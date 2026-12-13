@@ -1,15 +1,187 @@
 # open-sharc-toolchain
 
-An open-source toolchain for Analog Devices SHARC DSPs (first target: ADSP-2146x): assembler,
-linker, boot-stream builder, and a compiler (C first, then a DSP dataflow language), written in
-Rust from public documentation. See `docs/architecture.md`. Licences: below.
+An open-source compiler toolchain for the **Analog Devices SHARC** family of digital signal
+processors (DSPs), written in Rust from the public manuals.
+
+It turns C (or a [Faust](https://faust.grame.fr) audio program) into a program a SHARC chip can
+boot from: a C compiler, an assembler, a linker and a boot-stream builder, plus tools to
+inspect, measure and verify the result. Two chips are supported:
+
+| chip | core | option |
+|---|---|---|
+| ADSP-2146x (e.g. ADSP-21469) | SHARC | `-mcpu=adsp-2146x` (default) |
+| ADSP-2156x (e.g. ADSP-21569) | SHARC+ | `-mcpu=adsp-2156x` |
+
+## Why this exists
+
+The SHARC is a DSP used in audio equipment such as effects processors, mixers and synthesizers.
+The only compiler for it has been the vendor's own, which is proprietary. This project is an open
+alternative: you can read it, run it on any machine that runs Rust, change it, and build
+products with it without licence fees.
+
+It is a compiler built for the chip, not adapted to it. The SHARC addresses memory in 32-bit
+words (there are no bytes), reads two operands per cycle over two buses, runs two arithmetic
+units in lock-step (SIMD), and loops in hardware without overhead. General-purpose compilers
+assume none of that; this one is designed around it.
+
+## What is in it
+
+| you want to | tool |
+|---|---|
+| compile, link and package a C program in one step | `sharc-build` |
+| compile C to SHARC assembly | `sharc-cc` |
+| assemble SHARC assembly into an object file | `sharc-as` |
+| link object files into an executable (ELF) | `sharc-ld` |
+| turn an executable into a boot stream for the chip | `sharc-ldr` (SHARC), `sharc-romldr` (SHARC+ boot ROM) |
+| look inside objects and executables | `sharc-objdump`, `sharc-nm`, `sharc-size`, `sharc-addr2line` |
+| get a guaranteed worst-case execution time | `sharc-wcet` |
+| check that an optimised build means the same as the source | `sharc-cc-tv` (translation validation) |
+
+The library that ends up inside your program (start-up code, interrupt handling, maths library,
+DSP library) is in `crates/libsharc-rt`.
+
+To run and debug programs on a PC you also need the simulator,
+[open-sharc-sim](https://github.com/labeth/open-sharc-sim), a separate repository.
+
+## Getting started
+
+You need [Rust](https://rustup.rs) (stable; CI uses 1.94) and git. Check the two repositories
+out side by side, because the tests run programs on the simulator:
+
+```sh
+git clone https://github.com/labeth/open-sharc-toolchain
+git clone https://github.com/labeth/open-sharc-sim
+cd open-sharc-toolchain
+cargo build --release          # the tools land in target/release/
+```
+
+### Your first program
+
+Save this as `gain.c`:
+
+```c
+float buf[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+volatile float result;
+
+static void gain(float *x, int n, float g) {
+    for (int i = 0; i < n; i++) x[i] *= g;
+}
+
+int main(void) {
+    gain(buf, 8, 0.5f);
+    float s = 0;
+    for (int i = 0; i < 8; i++) s += buf[i];
+    result = s;                       /* 18.0 */
+    return 0;
+}
+```
+
+Build it:
+
+```sh
+target/release/sharc-build -o gain.ldr gain.c
+```
+
+This compiles, links with the run-time library and writes three files: `gain.ldr` (the boot
+stream you would put in the chip's flash), `gain.elf` (the executable) and `gain.map` (where
+everything went in memory). It also prints how full each memory block is.
+
+To see the assembly the compiler produced:
+
+```sh
+target/release/sharc-cc -O2 -S -o gain.s gain.c
+```
+
+### Run it on the simulator
+
+Build the simulator once (`cd ../open-sharc-sim && cargo build --release`), then run the
+program in its debugger: stop at `main`, run to its end, and print `result`.
+
+```text
+$ ../open-sharc-sim/target/release/sharc-dbg gain.elf
+(sharc) b _main
+(sharc) c
+(sharc) finish
+(sharc) p result
+(sharc) result @ 0xb2035 = Some(41900000)
+(sharc) q
+```
+
+`0x41900000` is 18.0 as a 32-bit float. Type `help` for the other commands (step, registers,
+memory, disassembly, backtrace).
+
+To measure instead of debug, `sharc-dbg --profile gain.elf` prints the cycle count, where the
+stalls came from, and the cycles spent in each function and hardware loop.
+
+### Audio programs written in Faust
+
+[Faust](https://faust.grame.fr) is a language for audio effects and synthesizers.
+`scripts/faust/faust2sharc.py` turns a `.dsp` file into C that `sharc-cc` compiles; see
+`docs/faust.md`.
+
+## How it works
+
+```text
+ C source ──► cfront ──► sir ──► optimiser ──► sharc-cc backend ──► assembly
+                         (IR)                                          │
+                                                         sharc-as ◄────┘
+                                                            │ objects
+                                    run-time library ──► sharc-ld ──► ELF ──► sharc-ldr ──► boot stream
+```
+
+- **cfront** reads C11 with 32-bit `char` (the SHARC has no smaller unit), like the vendor's model.
+- **sir** is the compiler's intermediate representation: a typed SSA form with DSP operations
+  (saturation, fractional multiply-accumulate, circular buffers, two-lane SIMD) and an
+  interpreter that computes exactly what the chip computes. Most optimisations work here.
+- **sharc-cc** selects instructions, allocates registers over the two register files, forms
+  hardware loops, software-pipelines loops (modulo scheduling) and packs several operations into
+  one instruction.
+- **sharc-isa** describes the instruction set and the machine's timing as data. The simulator
+  uses the same description, so the compiler's cost model and the simulator cannot drift apart.
+
+The design decisions are recorded in `docs/architecture.md` and `model/decisions.yml`.
+
+## How we know it is right
+
+- Optimised code is checked against the unoptimised interpreter: outputs must be bit-identical.
+- `sharc-cc-tv` and `sir-tv` check, per function, that the optimised program computes the same
+  as the source (translation validation, `docs/translation-validation.md`).
+- Kernels and whole programs run on the simulator and are compared with golden results; cycle
+  counts and code sizes have budgets that the tests enforce (`docs/perf.md`).
+- Parts of the compiler are proved with Kani and checked with Miri and fuzzing
+  (`docs/static-analysis.md`).
+
+## Repository map
+
+| where | what |
+|---|---|
+| `crates/cfront` | C front end |
+| `crates/sir`, `crates/sir-*` | intermediate representation, optimiser, bounds, e-graphs, SMT and translation validation |
+| `crates/sharc-cc`, `crates/sharc-cc-tv` | the compiler backend and its validator |
+| `crates/sharc-isa` | instruction set and machine model |
+| `crates/sharc-as`, `sharc-ld`, `sharc-ldr`, `sharc-obj`, `sharc-binutils` | assembler, linker, boot streams, object format, inspection tools |
+| `crates/libsharc-rt` | run-time library linked into your programs (MIT) |
+| `crates/sharc-wcet` | worst-case execution time analysis |
+| `crates/sharc-bench` | benchmark kernels and the performance tests |
+| `crates/sharc-superopt` | superoptimiser that finds and proves peephole rules |
+| `docs/` | ABI, assembler syntax, object format, SHARC+ notes, performance tables |
+| `model/` | requirements, architecture and decisions in machine-readable form |
+
+## Status
+
+Usable and tested, still young. The ADSP-2146x is the most complete target; SHARC+ works from
+assembler to run-time and its compiler tuning continues (`docs/sharc-plus.md`). Known gaps and
+open questions are in `docs/open-questions.md`. Contributions are welcome: please read
+`CONTRIBUTING.md` first, because everything here must come from public documentation.
 
 ## Licences
 
+In short: **the tools are GPL, and nothing they put into your program is.** You can build closed,
+commercial products with this toolchain.
+
 - **The tools are GPL-3.0-or-later** (`LICENSE`): the compiler, assembler, linker, boot-stream
-  builder, analysers, the in-toolchain simulators, tests and scripts.
-- **Everything that ends up inside a user's program is MIT** (`LICENSES/MIT.txt`), so a product
-  built with the toolchain is never bound by the GPL. Each such file says
+  builder, analysers, tests and scripts.
+- **Everything that ends up inside your program is MIT** (`LICENSES/MIT.txt`). Each such file says
   `SPDX-License-Identifier: MIT`:
   - `crates/libsharc-rt` (the run-time library: start-up code and interrupt dispatch, helpers,
     libm, DSP library, SHARC+ support);
@@ -26,3 +198,6 @@ Rust from public documentation. See `docs/architecture.md`. Licences: below.
   (ADR-TC-LICENCE-GPL).
 - Third-party code keeps its own licence (`docs/third-party.md`). GPL-3.0-compatible copyleft code
   may enter the tools, never the run-time parts.
+
+SHARC, SHARC+ and Analog Devices are trademarks of Analog Devices, Inc. This project is not
+affiliated with or endorsed by Analog Devices.
