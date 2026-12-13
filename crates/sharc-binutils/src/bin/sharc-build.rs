@@ -1,12 +1,21 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-BINUTILS
 //! `sharc-build -o OUT.ldr [-T mem] [-I dir] [-D name[=v]] [-g] [--ext-init FILE] [-e entry]
-//!  [--nostdlib [-lm]] [--keep DIR] [--strict-dag] inputs...`
+//!  [--nostdlib [-lm]] [--keep DIR] [--strict-dag] [--faust-sir PATH | --faust-via c [--faust
+//!  PATH]] [--faust-header DIR] [--exact] inputs...`
 //!
 //! One command from sources to an SPI-slave boot stream: `.s`/`.asm` are assembled with
 //! sharc-as, `.c` compiled with the `sharc-cc` binary (`$SHARC_CC`, next to this program, or on
 //! PATH); with C inputs the link goes through `sharc-cc` (crt0 and libsharc-rt), otherwise
 //! sharc-ld links directly. Then sharc-ldr builds the stream with the built-in kernel. Writes
 //! OUT.ldr, OUT.elf and OUT.map and prints the memory use (sharc-size).
+//!
+//! A Faust program `NAME.dsp` (docs/faust.md) goes through the SIR backend of tools/faust-sir
+//! (`--faust-sir PATH`, `$FAUST_SIR`, `target/faust-sir/bin/faust-sir` or `faust-sir` on PATH),
+//! or with `--faust-via c` through Faust's C backend (`--faust PATH`, `$FAUST`, ...), behind the
+//! licence gate. sharc-build writes `NAME.h` for the program's C (the prelude, the `NAME` struct
+//! type, `initNAME`, `computeNAME`, ...) into `--faust-header DIR`, else the `--keep` directory,
+//! else OUT's directory, and compiles C with `-I` that directory, so `#include "NAME.h"` finds
+//! it. The module is compiled with `-O2 -ffast-math`, with `--exact` without fast math.
 //!
 //! `-lm` with `--nostdlib`: the link still goes through `sharc-cc` (`-nostdlib -lm`), which
 //! adds only the libm members the program calls (no crt0, no rt.c).
@@ -91,7 +100,13 @@ fn link_direct(
     std::fs::write(map, r.map).unwrap_or_else(|e| fail(format!("{}: {e}", map.display())));
 }
 
-const USAGE: &str = "usage: sharc-build -o OUT.ldr [-T mem] [-I dir] [-D n[=v]] [-g] [--ext-init FILE] [-e entry] [--nostdlib [-lm]] [--keep DIR] [--strict-dag] inputs...";
+const USAGE: &str =
+    "usage: sharc-build -o OUT.ldr [-T mem] [-I dir] [-D n[=v]] [-g] [--ext-init FILE] [-e entry]
+         [--nostdlib [-lm]] [--keep DIR] [--strict-dag]
+         [--faust-sir PATH | --faust-via c [--faust PATH]] [--faust-header DIR] [--exact] inputs...
+inputs: .c, .s/.asm, .o/.elf, and Faust programs NAME.dsp (C code includes \"NAME.h\";
+--faust-header DIR, else the --keep directory, else OUT's directory; -O2 -ffast-math,
+--exact without fast math; docs/faust.md)";
 
 /// The command line.
 #[derive(Default)]
@@ -106,6 +121,11 @@ struct Cli {
     opts: sharc_as::Options,
     cflags: Vec<String>,
     inputs: Vec<String>,
+    faust: Option<String>,
+    faust_sir: Option<String>,
+    faust_header: Option<String>,
+    faust_c: bool,
+    exact: bool,
 }
 
 // TRLC-LINKS: REQ-TC-030
@@ -136,6 +156,7 @@ impl Cli {
             "--nostdlib" | "-nostdlib" => self.nostdlib = true,
             "-lm" => self.libm = true,
             "--strict-dag" => self.opts.strict_dag = true,
+            "--exact" => self.exact = true,
             "-g" => {
                 self.opts.debug = true;
                 self.cflags.push(a.to_string());
@@ -154,6 +175,9 @@ impl Cli {
             "-e" => Some(&mut self.entry),
             "--ext-init" => Some(&mut self.ext),
             "--keep" => Some(&mut self.keep),
+            "--faust" => Some(&mut self.faust),
+            "--faust-sir" => Some(&mut self.faust_sir),
+            "--faust-header" => Some(&mut self.faust_header),
             _ => None,
         }
     }
@@ -171,6 +195,11 @@ impl Cli {
         match a.as_str() {
             "-I" => self.include(need(it, &a)),
             "-D" => self.define(need(it, &a)),
+            "--faust-via" => match need(it, &a).as_str() {
+                "sir" => self.faust_c = false,
+                "c" => self.faust_c = true,
+                v => fail(format!("--faust-via: sir or c, not {v}")),
+            },
             "-h" | "--help" => return false,
             _ if a.starts_with('-') => fail(format!("unknown option {a}")),
             _ => self.inputs.push(a),
@@ -227,10 +256,75 @@ impl Cli {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-055
+    /// The directory of the Faust programs' headers: `--faust-header`, else `--keep`, else
+    /// OUT's directory.
+    fn header_dir(&self, out: &Path) -> PathBuf {
+        match (&self.faust_header, &self.keep) {
+            (Some(d), _) | (None, Some(d)) => PathBuf::from(d),
+            _ => out
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-055
+    // ENGMODEL-LINKS: DO-TC-FAUST-PROGRAM, DO-TC-SIR-MODULE
+    /// 0. Faust: each `.dsp` input's module written into `tmp` (by input index) and its
+    ///    header into the header directory, which the C compiles then search.
+    fn faust_modules(&mut self, tmp: &Path, out: &Path) -> Vec<Option<PathBuf>> {
+        use sharc_faust::module::{self, Via};
+        let dsps: Vec<(usize, PathBuf)> = (self.inputs.iter().enumerate())
+            .filter(|(_, f)| f.ends_with(".dsp"))
+            .map(|(k, f)| (k, PathBuf::from(f)))
+            .collect();
+        let mut srcs = vec![None; self.inputs.len()];
+        if dsps.is_empty() {
+            return srcs;
+        }
+        let (via, faust) = match self.faust_c {
+            true => (
+                Via::C,
+                sharc_faust::find_tool(self.faust.as_deref(), "FAUST", "faust"),
+            ),
+            false => (
+                Via::Sir,
+                sharc_faust::find_tool(self.faust_sir.as_deref(), "FAUST_SIR", "faust-sir"),
+            ),
+        };
+        let hdir = self.header_dir(out);
+        std::fs::create_dir_all(&hdir).unwrap_or_else(|e| fail(format!("{}: {e}", hdir.display())));
+        for (k, dsp) in dsps {
+            let m = module::build(&dsp, via, &faust)
+                .unwrap_or_else(|e| fail(format!("{}: {e}", dsp.display())));
+            let h = hdir.join(format!("{}.h", m.name));
+            std::fs::write(&h, &m.header).unwrap_or_else(|e| fail(format!("{}: {e}", h.display())));
+            let src = tmp.join(format!("{k}-{}.{}", m.name, m.ext));
+            std::fs::write(&src, &m.source)
+                .unwrap_or_else(|e| fail(format!("{}: {e}", src.display())));
+            srcs[k] = Some(src);
+        }
+        self.include(hdir.display().to_string());
+        srcs
+    }
+
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-055
+    /// Compiles a Faust module `src` into `o`: `-O2 -ffast-math` (`--exact`: `-O2`).
+    fn compile_faust(&self, src: &Path, o: &Path) {
+        let mut c = Command::new(sharc_cc());
+        c.arg("-c").arg(src).arg("-o").arg(o).arg("-O2");
+        if !self.exact {
+            c.arg("-ffast-math");
+        }
+        c.args(&self.cflags);
+        run_cc(c);
+    }
+
     // TRLC-LINKS: REQ-TC-030
-    /// 1. objects: the inputs assembled or compiled into `tmp` (objects as they are);
-    ///    whether there was C.
-    fn objects(&self, tmp: &Path) -> (Vec<PathBuf>, bool) {
+    /// 1. objects: the inputs assembled or compiled into `tmp` (objects as they are, Faust
+    ///    programs from their modules `faust`); whether there was C.
+    fn objects(&self, tmp: &Path, faust: &[Option<PathBuf>]) -> (Vec<PathBuf>, bool) {
         let mut objs: Vec<PathBuf> = Vec::new();
         let mut have_c = false;
         for (k, f) in self.inputs.iter().enumerate() {
@@ -239,6 +333,10 @@ impl Cli {
             let o = tmp.join(format!("{k}-{stem}.o"));
             match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
                 "s" | "S" | "asm" => self.assemble(p, &o),
+                "dsp" => {
+                    have_c = true;
+                    self.compile_faust(faust[k].as_deref().unwrap_or(p), &o);
+                }
                 "c" => {
                     have_c = true;
                     self.compile(f, &o);
@@ -362,7 +460,7 @@ fn check_image(exe: &sharc_obj::Object, (elf, strict_dag): (&Path, bool)) {
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, DO-TC-EXECUTABLE, DO-TC-BOOT-STREAM
 // TRLC-LINKS: REQ-TC-030
 fn main() {
-    let Some(cli) = parse_args(std::env::args().skip(1).collect()) else {
+    let Some(mut cli) = parse_args(std::env::args().skip(1).collect()) else {
         println!("{USAGE}");
         return;
     };
@@ -371,7 +469,8 @@ fn main() {
         fail("no inputs");
     }
     let tmp = cli.tmp_dir();
-    let (objs, have_c) = cli.objects(&tmp);
+    let faust = cli.faust_modules(&tmp, &out);
+    let (objs, have_c) = cli.objects(&tmp, &faust);
     let elf = out.with_extension("elf");
     let map = out.with_extension("map");
     let mem = cli.memory_map();

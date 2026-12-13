@@ -10,6 +10,7 @@ sharc-isa = { path = "../sharc-isa" }
 sharc-ld = { path = "../sharc-ld" }
 sharc-as = { path = "../sharc-as" }
 sharc-ldr = { path = "../sharc-ldr" }
+sharc-faust = { path = "../sharc-faust" }
 
 [dev-dependencies]
 

@@ -32,7 +32,7 @@ impl std::fmt::Display for Refused {
     // TRLC-LINKS: REQ-TC-055
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         for (k, v) in &self.0 {
-            writeln!(f, "licence not allowed in this repository: {k}: {v}")?;
+            writeln!(f, "licence not allowed (docs/faust.md, Licences): {k}: {v}")?;
         }
         Ok(())
     }

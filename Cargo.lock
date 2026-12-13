@@ -644,6 +644,7 @@ name = "sharc-binutils"
 version = "0.1.0"
 dependencies = [
  "sharc-as",
+ "sharc-faust",
  "sharc-isa",
  "sharc-ld",
  "sharc-ldr",
