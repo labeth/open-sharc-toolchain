@@ -94,9 +94,8 @@ pub fn build_exact(cx: &Ctx, p: &Params, (ii, ms): (i32, u64)) -> Result<Schedul
         if !s.exact(left) {
             return Err(last.unwrap_or(Miss::Times(s.note)));
         }
-        s.sink();
-        s.hoist();
-        s.sink();
+        // the solved times as they are: the register bounds hold for them, a sink or hoist
+        // after them would lengthen lives past those bounds
         s.split_loads();
         match color(&s) {
             Err(why @ (Why::Again(_) | Why::Full(_))) => last = Some(Miss::Registers(why)),

@@ -749,9 +749,12 @@ compute (`tests/wide.rs`). What does not hold yet:
   incremental: refinements add clauses to the same solver. A value without a preferred group counts in the role
   group its multifunction readers read it in. On a register miss for want of room the file bound keeps one more
   register free and the same model is solved again. The register phase colours exactly (REQ-TC-897) when its
-  greedy orders miss. Status: small descriptions reach their pipelined II (select 9 where iterative scheduling
-  gave 18); on the tracking kernel at II 64 the times are found on both CPUs but the registers still miss (the
-  file, after the role groups), so no pipelined kernel yet.
+  greedy orders miss. The solved times are coloured as they are: the bounds hold for them, and the sink and
+  hoist passes of iterative scheduling, run after them before, moved readers of loaded values later past those
+  bounds (the role groups crowded at every refinement). Status: small descriptions reach their pipelined II
+  (select 9 where iterative scheduling gave 18); the tracking kernel's description reaches a pipelined kernel
+  that the evaluator times at its II: II 64 on the 2146x and II 72 on the 2156x (the bound is 60; lower IIs are
+  not tried yet).
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 
