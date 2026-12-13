@@ -110,7 +110,7 @@ fn remove_spans(code: &str, head: &str, tail: &str) -> (String, usize) {
     let mut out = String::new();
     let mut from = 0;
     let mut n = 0;
-    while let Some((a, b)) = text::span(code, head, tail, from) {
+    while let Some((a, b)) = text::span(code, (head, tail), from) {
         out.push_str(&code[from..a]);
         out.push('\n');
         from = b;
@@ -139,6 +139,25 @@ pub fn adapt(code: &str, name: &str) -> Result<String, Error> {
 }
 
 // TRLC-LINKS: REQ-TC-055
+/// `HEAD[N]` as (HEAD, Some(N)), or `decl` as (decl, None).
+fn array_suffix(decl: &str) -> Option<(&str, Option<u64>)> {
+    let Some(d) = decl.strip_suffix(']') else {
+        return Some((decl, None));
+    };
+    let (head, n) = d.rsplit_once('[')?;
+    let (v, rest) = text::number_prefix(n)?;
+    rest.is_empty().then_some((head, Some(v)))
+}
+
+// TRLC-LINKS: REQ-TC-055
+/// A member's type: a letter or `_` first, then words and spaces, ending in a space.
+fn is_member_type(ty: &str) -> bool {
+    let starts = ty.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    let words = ty.chars().all(|c| text::is_word(c) || c == ' ');
+    starts && words && ty.ends_with(' ')
+}
+
+// TRLC-LINKS: REQ-TC-055
 /// (name, array length or None) of a struct member line `\tTYPE NAME[N];` (type words and
 /// spaces only), or None for any other line.
 fn member(line: &str) -> Option<(&str, Option<u64>)> {
@@ -146,25 +165,10 @@ fn member(line: &str) -> Option<(&str, Option<u64>)> {
     if decl.len() == line.len() {
         return None;
     }
-    let decl = decl.trim_end().strip_suffix(';')?;
-    let (head, len) = match decl.strip_suffix(']') {
-        Some(d) => {
-            let (h, n) = d.rsplit_once('[')?;
-            let (v, rest) = text::number_prefix(n)?;
-            if !rest.is_empty() {
-                return None;
-            }
-            (h, Some(v))
-        }
-        None => (decl, None),
-    };
+    let (head, len) = array_suffix(decl.trim_end().strip_suffix(';')?)?;
     let start = head.rfind(|c| !text::is_word(c)).map_or(0, |k| k + 1);
     let (ty, name) = head.split_at(start);
-    let first = ty.chars().next()?;
-    let typed = (first.is_ascii_alphabetic() || first == '_')
-        && ty.chars().all(|c| text::is_word(c) || c == ' ')
-        && ty.ends_with(' ');
-    (typed && !name.is_empty()).then_some((name, len))
+    (is_member_type(ty) && !name.is_empty()).then_some((name, len))
 }
 
 // TRLC-LINKS: REQ-TC-055
@@ -184,7 +188,7 @@ pub fn scalars_first(code: &str, name: &str) -> Result<String, Error> {
         return Ok(code.to_string());
     };
     let head = format!("\nvoid compute{name}(");
-    let body = text::span(code, &head, "\n}\n", 0).map_or("", |(a, b)| &code[a..b]);
+    let body = text::span(code, (&head, "\n}\n"), 0).map_or("", |(a, b)| &code[a..b]);
     let size = |k: usize| members[k].1.unwrap_or(1);
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by_key(|&k| {
@@ -402,11 +406,21 @@ int getNumOutputsk(k* RESTRICT dsp) {\n\treturn 2;\n}\n\
     // TRLC-LINKS: REQ-TC-055
     #[test]
     fn member_lines() {
-        assert_eq!(member("\tfloat fRec0[3];"), Some(("fRec0", Some(3))));
-        assert_eq!(member("\tunsigned int x;  "), Some(("x", None)));
-        assert_eq!(member("\tfloat* p;"), None);
-        assert_eq!(member("float x;"), None);
-        assert_eq!(member("\tfoo;"), None);
+        let lines = [
+            "\tfloat fRec0[3];",
+            "\tunsigned int x;  ",
+            "\tfloat* p;",
+            "float x;",
+            "\tfoo;",
+        ];
+        let want = [
+            Some(("fRec0", Some(3))),
+            Some(("x", None)),
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(lines.map(member), want);
     }
 
     // TRLC-LINKS: REQ-TC-055

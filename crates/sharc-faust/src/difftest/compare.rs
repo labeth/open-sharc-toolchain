@@ -146,34 +146,37 @@ pub fn failure(err: &str) -> &'static str {
 }
 
 // TRLC-LINKS: REQ-TC-070
-/// C's `%.Pg`.
-pub fn fmt_g(x: f64, p: usize) -> String {
-    if x.is_nan() {
-        return "nan".into();
+/// A decimal without trailing zeros after its point (and without the point then).
+fn trim_zeros(s: &str) -> &str {
+    match s.contains('.') {
+        true => s.trim_end_matches('0').trim_end_matches('.'),
+        false => s,
     }
-    if x.is_infinite() {
-        return if x > 0.0 { "inf" } else { "-inf" }.into();
-    }
-    if x == 0.0 {
-        return "0".into();
-    }
-    let p = p.max(1);
+}
+
+// TRLC-LINKS: REQ-TC-070
+/// C's `%.Pg` of a finite, non-zero `x`.
+fn fmt_g_finite(x: f64, p: usize) -> String {
     let sci = format!("{:.*e}", p - 1, x);
     let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
-    let trim = |s: &str| {
-        if s.contains('.') {
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            s.to_string()
-        }
-    };
     if exp < -4 || exp >= p as i32 {
         let sign = if exp < 0 { '-' } else { '+' };
-        format!("{}e{sign}{:02}", trim(mant), exp.abs())
-    } else {
-        let decimals = usize::try_from(p as i32 - 1 - exp).unwrap_or(0);
-        trim(&format!("{x:.decimals$}"))
+        return format!("{}e{sign}{:02}", trim_zeros(mant), exp.abs());
+    }
+    let decimals = usize::try_from(p as i32 - 1 - exp).unwrap_or(0);
+    trim_zeros(&format!("{x:.decimals$}")).to_string()
+}
+
+// TRLC-LINKS: REQ-TC-070
+/// C's `%.Pg`.
+pub fn fmt_g(x: f64, p: usize) -> String {
+    match x {
+        _ if x.is_nan() => "nan".into(),
+        f64::INFINITY => "inf".into(),
+        f64::NEG_INFINITY => "-inf".into(),
+        0.0 => "0".into(),
+        _ => fmt_g_finite(x, p.max(1)),
     }
 }
 
@@ -219,12 +222,10 @@ mod tests {
         let nan1 = 0x7FC0_0000;
         let nan2 = 0xFFC0_0001;
         let c = compare(&[nan1, 0x3F80_0000], &[nan2, 0x4000_0000]).unwrap();
-        assert_eq!(field(&c, "diff"), 1.0);
-        assert_eq!(field(&c, "first"), 1.0);
-        assert_eq!(field(&c, "abs"), 1.0);
-        assert_eq!(field(&c, "rel"), 0.5);
-        assert_eq!(verdict("O2", &c, 0.0), "MISMATCH");
-        assert_eq!(verdict("fast", &c, 0.1), "close");
+        let fields = ["diff", "first", "abs", "rel"].map(|k| field(&c, k));
+        assert_eq!(fields, [1.0, 1.0, 1.0, 0.5]);
+        let verdicts = [verdict("O2", &c, 0.0), verdict("fast", &c, 0.1)];
+        assert_eq!(verdicts, ["MISMATCH", "close"]);
         assert!(compare(&[1], &[]).is_err());
     }
 

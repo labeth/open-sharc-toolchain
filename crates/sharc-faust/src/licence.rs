@@ -100,6 +100,15 @@ fn library_metadata(code: &str) -> (Vec<Pair>, Vec<String>) {
 }
 
 // TRLC-LINKS: REQ-TC-055
+/// Sets the value of key `k` in `pairs` (appended when new).
+fn set_pair(pairs: &mut Vec<Pair>, k: &str, v: &str) {
+    match pairs.iter_mut().find(|(x, _)| x == k) {
+        Some(slot) => v.clone_into(&mut slot.1),
+        None => pairs.push((k.to_string(), v.to_string())),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-055
 fn undeclared_note(f: &str) -> Option<&'static str> {
     UNDECLARED.iter().find(|(k, _)| *k == f).map(|(_, v)| *v)
 }
@@ -119,14 +128,12 @@ pub fn check(code: &str) -> Result<Vec<Pair>, Refused> {
         .filter(|(_, v)| !ALLOWED.contains(&v.as_str()))
         .cloned()
         .collect();
-    for f in &used {
-        if !declared(f) && undeclared_note(f).is_none() {
-            let why = "no licence declared and not checked by hand (UNDECLARED)".to_string();
-            match bad.iter_mut().find(|(k, _)| k == f) {
-                Some(slot) => slot.1 = why,
-                None => bad.push((f.clone(), why)),
-            }
-        }
+    let why = "no licence declared and not checked by hand (UNDECLARED)";
+    for f in used
+        .iter()
+        .filter(|f| !declared(f) && undeclared_note(f).is_none())
+    {
+        set_pair(&mut bad, f, why);
     }
     if !bad.is_empty() {
         bad.sort();

@@ -93,11 +93,93 @@ fn parse_cpus(list: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// An option of the test and how its value sets the arguments.
+type Opt = (&'static str, fn(&mut Args, String) -> Result<(), String>);
+
+// TRLC-LINKS: REQ-TC-070
+fn path(v: String) -> Option<PathBuf> {
+    Some(PathBuf::from(v))
+}
+
+// TRLC-LINKS: REQ-TC-070, REQ-TC-151
+fn parse_via(v: String) -> Result<Via, String> {
+    match v.as_str() {
+        "c" => Ok(Via::C),
+        "sir" => Ok(Via::Sir),
+        "both" => Ok(Via::Both),
+        _ => Err(format!("--via: c, sir or both, not {v}")),
+    }
+}
+
+/// The options of the test.
+const OPTS: &[Opt] = &[
+    ("--work", |a, v| {
+        a.work = PathBuf::from(v);
+        Ok(())
+    }),
+    ("--sets", |a, v| {
+        a.sets = v.split(',').map(str::to_string).collect();
+        Ok(())
+    }),
+    ("--frames", |a, v| {
+        a.frames = num(Some(v), "--frames")?;
+        Ok(())
+    }),
+    ("--settings", |a, v| {
+        a.settings = num(Some(v), "--settings")?;
+        Ok(())
+    }),
+    ("--jobs", |a, v| {
+        a.jobs = num::<usize>(Some(v), "--jobs")?.max(1);
+        Ok(())
+    }),
+    ("--timeout", |a, v| {
+        a.timeout = Duration::from_secs(num(Some(v), "--timeout")?);
+        Ok(())
+    }),
+    ("--max-steps", |a, v| {
+        a.max_steps = num(Some(v), "--max-steps")?;
+        Ok(())
+    }),
+    ("--faust", |a, v| {
+        a.faust = PathBuf::from(v);
+        Ok(())
+    }),
+    ("--faust-sir", |a, v| {
+        a.faust_sir = PathBuf::from(v);
+        Ok(())
+    }),
+    ("--sharc-bench", |a, v| {
+        a.sharc_bench = PathBuf::from(v);
+        Ok(())
+    }),
+    ("--wav", |a, v| {
+        a.wav = path(v);
+        Ok(())
+    }),
+    ("--json", |a, v| {
+        a.json = path(v);
+        Ok(())
+    }),
+    ("--resume", |a, v| {
+        a.resume = path(v);
+        Ok(())
+    }),
+    ("--cpus", |a, v| {
+        a.cpus = parse_cpus(&v)?;
+        Ok(())
+    }),
+    ("--via", |a, v| {
+        a.via = parse_via(v)?;
+        Ok(())
+    }),
+];
+
 impl Args {
     // TRLC-LINKS: REQ-TC-070
-    /// The command line after `difftest` (Err: the message; `--help` gives the usage).
-    pub fn parse(args: Vec<String>) -> Result<Args, String> {
-        let mut a = Args {
+    /// The defaults.
+    fn new() -> Args {
+        Args {
             dsp: Vec::new(),
             work: PathBuf::new(),
             sets: vec!["O2".into(), "Os".into(), "fast".into()],
@@ -114,48 +196,43 @@ impl Args {
             wav: None,
             json: None,
             resume: None,
-        };
-        let mut work = None;
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-070
+    /// The command line after `difftest` (Err: the message; `--help` gives the usage).
+    pub fn parse(args: Vec<String>) -> Result<Args, String> {
+        let mut a = Args::new();
         let mut it = args.into_iter();
         while let Some(x) = it.next() {
-            let mut val = || it.next().ok_or_else(|| format!("{x} needs a value"));
-            match x.as_str() {
-                "--work" => work = Some(PathBuf::from(val()?)),
-                "--sets" => a.sets = val()?.split(',').map(str::to_string).collect(),
-                "--frames" => a.frames = num(val().ok(), &x)?,
-                "--settings" => a.settings = num(val().ok(), &x)?,
-                "--jobs" => a.jobs = num::<usize>(val().ok(), &x)?.max(1),
-                "--timeout" => a.timeout = Duration::from_secs(num(val().ok(), &x)?),
-                "--max-steps" => a.max_steps = num(val().ok(), &x)?,
-                "--faust" => a.faust = PathBuf::from(val()?),
-                "--faust-sir" => a.faust_sir = PathBuf::from(val()?),
-                "--sharc-bench" => a.sharc_bench = PathBuf::from(val()?),
-                "--wav" => a.wav = Some(PathBuf::from(val()?)),
-                "--json" => a.json = Some(PathBuf::from(val()?)),
-                "--resume" => a.resume = Some(PathBuf::from(val()?)),
-                "--cpus" => a.cpus = parse_cpus(&val()?)?,
-                "--via" => {
-                    a.via = match val()?.as_str() {
-                        "c" => Via::C,
-                        "sir" => Via::Sir,
-                        "both" => Via::Both,
-                        v => return Err(format!("--via: c, sir or both, not {v}")),
-                    }
-                }
-                "-h" | "--help" => return Err(USAGE.into()),
-                _ if x.starts_with('-') => return Err(format!("unknown option {x}\n{USAGE}")),
-                _ => a.dsp.push(x),
+            if let Some((_, set)) = OPTS.iter().find(|(n, _)| *n == x) {
+                set(
+                    &mut a,
+                    it.next().ok_or_else(|| format!("{x} needs a value"))?,
+                )?;
+            } else if x.starts_with('-') {
+                return Err(format!("unknown option {x}\n{USAGE}"));
+            } else {
+                a.dsp.push(x);
             }
         }
-        let work = work.ok_or_else(|| format!("--work is required\n{USAGE}"))?;
-        a.work = std::path::absolute(&work).map_err(|e| e.to_string())?;
-        if !a.frames.is_multiple_of(32) || a.frames == 0 {
+        a.check()
+    }
+
+    // TRLC-LINKS: REQ-TC-070
+    /// The arguments after the checks of the whole command line.
+    fn check(mut self) -> Result<Args, String> {
+        if self.work.as_os_str().is_empty() {
+            return Err(format!("--work is required\n{USAGE}"));
+        }
+        self.work = std::path::absolute(&self.work).map_err(|e| e.to_string())?;
+        if !self.frames.is_multiple_of(32) || self.frames == 0 {
             return Err("--frames must be a multiple of 32".into());
         }
-        if a.dsp.is_empty() {
+        if self.dsp.is_empty() {
             return Err(USAGE.into());
         }
-        Ok(a)
+        Ok(self)
     }
 }
 
@@ -236,7 +313,7 @@ fn columns(a: &Args) -> Vec<(String, String, String)> {
 
 // TRLC-LINKS: REQ-TC-525
 /// The result of flag set `set` on processor `cpu` (Null if not run).
-fn set_result<'a>(r: &'a Value, cpu: &str, set: &str, a: &Args) -> &'a Value {
+fn set_result<'a>(r: &'a Value, (cpu, set): (&str, &str), a: &Args) -> &'a Value {
     let sets = if cpu == a.cpus[0] {
         r.get("sets")
     } else {
@@ -308,7 +385,7 @@ pub fn report(results: &[Value], a: &Args) -> String {
         }
         let cells: Vec<String> = cols
             .iter()
-            .map(|(_, cpu, set)| set_cell(set_result(r, cpu, set, a)))
+            .map(|(_, cpu, set)| set_cell(set_result(r, (cpu, set), a)))
             .collect();
         let n = |k| r.get(k).and_then(Value::as_f64).unwrap_or(0.0);
         s += &format!(
@@ -332,7 +409,7 @@ fn progress(r: &Value, a: &Args) -> String {
     let v: Vec<String> = columns(a)
         .iter()
         .map(|(h, cpu, set)| {
-            let x = set_result(r, cpu, set, a);
+            let x = set_result(r, (cpu, set), a);
             let verdict = x.get("verdict").and_then(Value::as_str).unwrap_or("?");
             format!("{h}:{verdict}")
         })
@@ -383,6 +460,32 @@ fn append(path: &Path, r: &Value) -> Result<(), String> {
     writeln!(f, "{}", r.to_json()).map_err(|e| e.to_string())
 }
 
+/// The programs left to test.
+type Queue<'a> = Mutex<std::vec::IntoIter<&'a String>>;
+
+// TRLC-LINKS: REQ-TC-070
+/// Tests programs from `queue` until it is empty, sending each result.
+fn worker(queue: &Queue, (names, a): (&BTreeMap<String, String>, &Args), tx: &mpsc::Sender<Value>) {
+    while let Some(dsp) = queue.lock().ok().and_then(|mut q| q.next()) {
+        let name = &names[dsp];
+        let r = run::test_program(dsp, name, a).unwrap_or_else(|e| harness_error(dsp, name, &e));
+        if tx.send(r).is_err() {
+            return;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-070
+/// One finished program: its progress line, its `--resume` line, its place in `done`.
+fn record(r: Value, a: &Args, done: &mut BTreeMap<String, Value>) -> Result<(), String> {
+    eprintln!("{}", progress(&r, a));
+    if let Some(p) = &a.resume {
+        append(p, &r)?;
+    }
+    done.insert(str_of(&r, "dsp").to_string(), r);
+    Ok(())
+}
+
 // TRLC-LINKS: REQ-TC-070, REQ-TC-525, REQ-TC-526
 /// Runs the test over every program (`--jobs` at once) and returns the report; the progress
 /// goes to standard error.
@@ -394,27 +497,12 @@ pub fn main(a: &Args) -> Result<String, String> {
     let (tx, rx) = mpsc::channel();
     std::thread::scope(|s| -> Result<(), String> {
         for _ in 0..a.jobs {
-            let tx = tx.clone();
-            let (queue, names) = (&queue, &names);
-            s.spawn(move || loop {
-                let Some(dsp) = queue.lock().ok().and_then(|mut q| q.next()) else {
-                    break;
-                };
-                let name = &names[dsp];
-                let r = run::test_program(dsp, name, a)
-                    .unwrap_or_else(|e| harness_error(dsp, name, &e));
-                if tx.send(r).is_err() {
-                    break;
-                }
-            });
+            let (tx, queue, names) = (tx.clone(), &queue, &names);
+            s.spawn(move || worker(queue, (names, a), &tx));
         }
         drop(tx);
         for r in rx {
-            eprintln!("{}", progress(&r, a));
-            if let Some(p) = &a.resume {
-                append(p, &r)?;
-            }
-            done.insert(str_of(&r, "dsp").to_string(), r);
+            record(r, a, &mut done)?;
         }
         Ok(())
     })?;

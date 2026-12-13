@@ -32,7 +32,7 @@ fn last_line(stderr: &str) -> String {
 // TRLC-LINKS: REQ-TC-070, REQ-TC-151
 /// Faust's output of `dsp` (class NAME) in `lang` (`c` or `sir`) and `precision`, run from
 /// the program's directory.
-pub fn faust(dsp: &Path, faust: &Path, lang: &str, precision: &str) -> Result<String, Skip> {
+pub fn faust(dsp: &Path, faust: &Path, (lang, precision): (&str, &str)) -> Result<String, Skip> {
     let abs = std::path::absolute(dsp).unwrap_or_else(|_| dsp.to_path_buf());
     let dir = abs.parent().unwrap_or(Path::new("."));
     let file = abs.file_name().unwrap_or_default();
@@ -226,11 +226,10 @@ mod tests {
         let c = "static float ftbl0fdSIG0[65536];\nvoid initfd(fd* dsp, int sample_rate) {\n\
                  void computefd(fd* dsp) {\nfd* newfd() {\nstatic int x;\n";
         let p = place(c);
-        assert!(p.starts_with(&format!("{EXT_DATA}static float ftbl0")));
-        assert!(p.contains(&format!("{EXT_CODE}void initfd(")));
-        assert!(p.contains("\nvoid computefd("));
-        assert!(p.contains(&format!("{EXT_CODE}fd* newfd(")));
-        assert!(p.contains("\nstatic int x;"));
+        let lines: Vec<&str> = p.lines().collect();
+        let placed = lines.iter().map(|l| l.starts_with("__attribute__"));
+        assert_eq!(placed.collect::<Vec<_>>(), [true, true, false, true, false]);
+        assert!(lines[0].starts_with(EXT_DATA) && lines[1].starts_with(EXT_CODE));
     }
 
     // TRLC-LINKS: REQ-TC-070

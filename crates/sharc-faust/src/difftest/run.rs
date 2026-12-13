@@ -3,7 +3,7 @@
 //! and compared.
 
 use super::compare::{compare, failure, field, verdict, EXACT_SETS, PASSING};
-use super::proc::{run_for, Ran};
+use super::proc::{run_for, stdout_of, Ran};
 use super::program::{self, Skip, RATE};
 use super::{Args, Via, NAME, SIGNALS};
 use crate::json::{self, Value};
@@ -134,36 +134,26 @@ impl Prog<'_> {
         };
         let exe = self.path.with_extension(format!("glibc_{kind}"));
         let driver = self.path.with_file_name("host_main.c");
-        Some((|| {
-            write(&driver, HOST_MAIN)?;
-            let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-            let mut c = Command::new(cc);
-            c.arg("-O2")
-                .args(flags)
-                .args(["-msse2", "-mfpmath=sse", "-w"]);
-            c.arg(src).arg(&driver).arg("-lm").arg("-o").arg(&exe);
-            match run_for(c, Duration::from_secs(300)) {
-                Ran::Done(o) if o.ok => {}
-                Ran::Done(o) => return Err(format!("cc failed ({}): {}", o.status, o.stderr)),
-                Ran::Timeout => return Err("cc timed out".into()),
-                Ran::Error(e) => return Err(e),
-            }
-            let mut r = Command::new(&exe);
-            r.arg(self.words.to_string());
-            match run_for(r, self.a.timeout) {
-                Ran::Done(o) if o.ok => hex_words(o.stdout.split_whitespace()),
-                Ran::Done(o) => Err(format!("{} failed ({})", exe.display(), o.status)),
-                Ran::Timeout => Err(format!("{} timed out", exe.display())),
-                Ran::Error(e) => Err(e),
-            }
-        })())
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        let mut c = Command::new(cc);
+        c.arg("-O2")
+            .args(flags)
+            .args(["-msse2", "-mfpmath=sse", "-w"]);
+        c.arg(src).arg(&driver).arg("-lm").arg("-o").arg(&exe);
+        let mut r = Command::new(&exe);
+        r.arg(self.words.to_string());
+        let words = write(&driver, HOST_MAIN)
+            .and_then(|()| stdout_of(c, Duration::from_secs(300)))
+            .and_then(|_| stdout_of(r, self.a.timeout))
+            .and_then(|out| hex_words(out.split_whitespace()));
+        Some(words)
     }
 
     // TRLC-LINKS: REQ-TC-070
     /// Writes the program from Faust's double-precision output next to it (`path_double`).
     fn double_c(&mut self) {
         let dsp = PathBuf::from(super::str_of(&self.res, "dsp"));
-        let Ok(code) = program::faust(&dsp, &self.a.faust, "c", "-double") else {
+        let Ok(code) = program::faust(&dsp, &self.a.faust, ("c", "-double")) else {
             return;
         };
         let Ok(p) = program::program_c(&code, self.a.frames, self.a.settings) else {
@@ -188,23 +178,25 @@ impl Prog<'_> {
         self.double_c();
         for kind in ["strict", "fast", "double"] {
             match self.run_glibc(kind) {
-                Some(Ok(w)) => {
-                    self.refs.insert(kind, w);
-                }
+                Some(Ok(w)) => _ = self.refs.insert(kind, w),
                 Some(Err(e)) => self
                     .res
                     .set("glibc_error", Value::Str(e.chars().take(300).collect())),
                 None => {}
             }
         }
-        let Some(strict) = self.refs.get("strict") else {
-            return Ok(());
-        };
-        for (kind, key) in [
+        self.distances()
+    }
+
+    // TRLC-LINKS: REQ-TC-070
+    /// The glibc builds' distances from the strict one (fast math, binary64).
+    fn distances(&mut self) -> Result<(), String> {
+        let pairs = [
             ("fast", "x86_fast_vs_strict"),
             ("double", "float_vs_double"),
-        ] {
-            if let Some(w) = self.refs.get(kind) {
+        ];
+        for (kind, key) in pairs {
+            if let (Some(strict), Some(w)) = (self.refs.get("strict"), self.refs.get(kind)) {
                 let c = compare(strict, w)?;
                 self.res.set(key, c);
             }
@@ -219,47 +211,73 @@ impl Prog<'_> {
         let via = if self.a.via == Via::C { "c" } else { "sir" };
         let run = match self.sim_words(set, via, cpu) {
             Ok(r) => r,
-            Err(mut failed) => {
-                if self.a.via == Via::Both {
-                    let c = match self.sim_words(set, "c", cpu) {
-                        Ok(r) => obj(vec![
-                            ("verdict", Value::Str("ran".into())),
-                            ("cycles", Value::Num(r.cycles)),
-                        ]),
-                        Err(f) => f,
-                    };
-                    failed.set("c_path", c);
-                }
-                return Ok(failed);
-            }
+            Err(failed) => return Ok(self.after_failure(failed, set, cpu)),
         };
         let c = compare(&run.sim, &run.host)?;
-        let sens = ["x86_fast_vs_strict", "float_vs_double"]
-            .iter()
-            .filter_map(|k| self.res.get(k))
-            .map(|c| field(c, "rel"))
-            .fold(0.0, f64::max);
         let mut out = obj(vec![
-            ("verdict", Value::Str(verdict(set, &c, sens).into())),
+            (
+                "verdict",
+                Value::Str(verdict(set, &c, self.sensitivity()).into()),
+            ),
             ("cycles", Value::Num(run.cycles)),
             ("vs_x86", c),
         ]);
-        let key = (set.to_string(), cpu.to_string());
-        self.words_of.insert(key.clone(), run.sim);
+        self.words_of
+            .insert((set.to_string(), cpu.to_string()), run.sim);
         if self.a.via == Via::Both {
             self.with_c_path(&mut out, set, cpu)?;
         }
-        if let Some(dir) = &self.a.wav {
-            if cpu == self.a.cpus[0] {
-                self.wavs(dir, set, &run.host)?;
-            }
-        }
-        if set == self.a.sets[0] {
-            if let Some(strict) = self.refs.get("strict") {
-                out.set("glibc_vs_x86", compare(strict, &run.host)?);
-            }
-        }
+        self.extras(&mut out, (set, cpu), &run.host)?;
         Ok(out)
+    }
+
+    // TRLC-LINKS: REQ-TC-070
+    /// The program's sensitivity to rounding: the larger relative distance of fast math against
+    /// strict on x86 and of binary32 against binary64.
+    fn sensitivity(&self) -> f64 {
+        ["x86_fast_vs_strict", "float_vs_double"]
+            .iter()
+            .filter_map(|k| self.res.get(k))
+            .map(|c| field(c, "rel"))
+            .fold(0.0, f64::max)
+    }
+
+    // TRLC-LINKS: REQ-TC-151, REQ-TC-527
+    /// A failed run of `set` (`failed`: its verdict) with `--via both` the C path's run beside it
+    /// (`c_path`: its failure, or `ran` and its cycles), so that a crash shows whether it is the
+    /// SIR path's alone.
+    fn after_failure(&self, mut failed: Value, set: &str, cpu: &str) -> Value {
+        if self.a.via == Via::Both {
+            let c = self.sim_words(set, "c", cpu).map_or_else(
+                |f| f,
+                |r| {
+                    obj(vec![
+                        ("verdict", Value::Str("ran".into())),
+                        ("cycles", Value::Num(r.cycles)),
+                    ])
+                },
+            );
+            failed.set("c_path", c);
+        }
+        failed
+    }
+
+    // TRLC-LINKS: REQ-TC-070, REQ-TC-525
+    /// The WAV files (`--wav`, first processor) and the glibc distance (first flag set) of a run
+    /// of `set` on `cpu` (`host`: the x86 oracle's words).
+    fn extras(
+        &self,
+        out: &mut Value,
+        (set, cpu): (&str, &str),
+        host: &[u32],
+    ) -> Result<(), String> {
+        if let (Some(dir), true) = (&self.a.wav, cpu == self.a.cpus[0]) {
+            self.wavs(dir, set, host)?;
+        }
+        if let (Some(strict), true) = (self.refs.get("strict"), set == self.a.sets[0]) {
+            out.set("glibc_vs_x86", compare(strict, host)?);
+        }
+        Ok(())
     }
 
     // TRLC-LINKS: REQ-TC-151, REQ-TC-528
@@ -366,7 +384,7 @@ fn write_wav(path: &Path, samples: &[f64], channels: u16) -> Result<(), String> 
 // TRLC-LINKS: REQ-TC-151
 /// Writes the SIR module and its harness next to the C program.
 fn sir_program(p: &mut Prog, dsp: &Path, nin: u64) -> Result<(), Skip> {
-    let text = program::faust(dsp, &p.a.faust_sir, "sir", "-single")?;
+    let text = program::faust(dsp, &p.a.faust_sir, ("sir", "-single"))?;
     let class = crate::gen::sir_class(&text, NAME)
         .ok_or_else(|| Skip("faust -lang sir: no class header".into()))?;
     if (class.inputs, class.outputs) != (nin, p.nout) {
@@ -388,32 +406,39 @@ fn sir_program(p: &mut Prog, dsp: &Path, nin: u64) -> Result<(), Skip> {
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-070, REQ-TC-525, REQ-TC-526
-/// Generates, runs and compares one program in every flag set on every processor: its result.
-pub fn test_program(dsp: &str, name: &str, a: &Args) -> Result<Value, String> {
+// TRLC-LINKS: REQ-TC-070, REQ-TC-151
+/// Generates the C (and with `--via sir|both` the SIR module and harness) of one program: the
+/// program, or Err(Ok(result)) when it is skipped, Err(Err(message)) on a harness error.
+fn prepare<'a>(dsp: &str, name: &str, a: &'a Args) -> Result<Prog<'a>, Result<Value, String>> {
     let mut res = obj(vec![
         ("program", Value::Str(name.into())),
         ("dsp", Value::Str(dsp.into())),
         ("sets", Value::Obj(Vec::new())),
     ]);
-    let generated = program::faust(Path::new(dsp), &a.faust, "c", "-single")
+    let generated = program::faust(Path::new(dsp), &a.faust, ("c", "-single"))
         .and_then(|code| program::program_c(&code, a.frames, a.settings));
     let c = match generated {
         Ok(c) => c,
         Err(Skip(why)) => {
             res.set("skip", Value::Str(why));
-            return Ok(res);
+            return Err(Ok(res));
         }
     };
     let dir = a.work.join(name);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("{name}.c"));
-    write(&path, &c.text)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))
+        .and_then(|()| write(&path, &c.text))
+        .map_err(Err)?;
     let words = u64::from(a.settings) * SIGNALS as u64 * u64::from(a.frames) * c.nout;
-    res.set("path", Value::Str(path.display().to_string()));
-    res.set("nin", Value::Num(c.nin as f64));
-    res.set("nout", Value::Num(c.nout as f64));
-    res.set("words", Value::Num(words as f64));
+    for (k, v) in [
+        ("path", Value::Str(path.display().to_string())),
+        ("nin", Value::Num(c.nin as f64)),
+        ("nout", Value::Num(c.nout as f64)),
+        ("words", Value::Num(words as f64)),
+    ] {
+        res.set(k, v);
+    }
     let mut p = Prog {
         res,
         a,
@@ -428,22 +453,34 @@ pub fn test_program(dsp: &str, name: &str, a: &Args) -> Result<Value, String> {
     if a.via != Via::C {
         if let Err(Skip(why)) = sir_program(&mut p, Path::new(dsp), c.nin) {
             p.res.set("skip", Value::Str(format!("sir: {why}")));
-            return Ok(p.res);
+            return Err(Ok(p.res));
         }
     }
+    Ok(p)
+}
+
+// TRLC-LINKS: REQ-TC-070, REQ-TC-525, REQ-TC-526
+/// Generates, runs and compares one program in every flag set on every processor: its result.
+pub fn test_program(dsp: &str, name: &str, a: &Args) -> Result<Value, String> {
+    let mut p = match prepare(dsp, name, a) {
+        Ok(p) => p,
+        Err(done) => return done,
+    };
     p.glibc_refs()?;
     let cpu0 = a.cpus[0].clone();
-    let mut sets = Vec::new();
-    for s in &a.sets {
-        sets.push((s.clone(), p.one_set(s, &cpu0)?));
-    }
+    let sets = a
+        .sets
+        .iter()
+        .map(|s| Ok((s.clone(), p.one_set(s, &cpu0)?)))
+        .collect::<Result<Vec<_>, String>>()?;
     p.res.set("sets", Value::Obj(sets));
     let mut targets = Vec::new();
     for cpu in &a.cpus[1..] {
-        let mut sets = Vec::new();
-        for s in &a.sets {
-            sets.push((s.clone(), p.target_set(s, cpu)?));
-        }
+        let sets = a
+            .sets
+            .iter()
+            .map(|s| Ok((s.clone(), p.target_set(s, cpu)?)))
+            .collect::<Result<Vec<_>, String>>()?;
         targets.push((cpu.clone(), Value::Obj(sets)));
     }
     if !targets.is_empty() {

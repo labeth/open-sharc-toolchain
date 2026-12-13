@@ -79,3 +79,15 @@ pub fn run_for(mut c: Command, limit: Duration) -> Ran {
         stderr: err.join().unwrap_or_default(),
     })
 }
+
+// TRLC-LINKS: REQ-TC-070
+/// The standard output of `c` run to success within `limit`, or what went wrong.
+pub fn stdout_of(c: Command, limit: Duration) -> Result<String, String> {
+    let name = c.get_program().to_string_lossy().into_owned();
+    match run_for(c, limit) {
+        Ran::Done(o) if o.ok => Ok(o.stdout),
+        Ran::Done(o) => Err(format!("{name} failed ({}): {}", o.status, o.stderr)),
+        Ran::Timeout => Err(format!("{name} timed out")),
+        Ran::Error(e) => Err(e),
+    }
+}

@@ -45,34 +45,69 @@ struct Cli {
     asm: bool,
 }
 
+/// An option with a value and the setting it fills.
+type ValueOpt = (&'static str, fn(&mut Cli, String));
+
+/// The options with a value.
+const VALUE_OPTS: &[ValueOpt] = &[
+    ("-o", |c, v| c.req.out = v),
+    ("--out", |c, v| c.req.out = v),
+    ("--faust", |c, v| c.faust = Some(v)),
+    ("--faust-sir", |c, v| c.faust_sir = Some(v)),
+    ("--sharc-cc", |c, v| c.sharc_cc = Some(v)),
+];
+
+/// An option without a value and the setting it makes.
+type Flag = (&'static str, fn(&mut Cli));
+
+/// The options without a value.
+const FLAGS: &[Flag] = &[
+    ("--bench", |c| c.req.bench = true),
+    ("--scalars-first", |c| c.req.scalars_first = true),
+    ("--sir", |c| c.sir = true),
+    ("--exact", |c| c.exact = true),
+    ("-S", |c| c.asm = true),
+];
+
 // TRLC-LINKS: REQ-TC-055
-fn parse(args: Vec<String>) -> Cli {
-    let mut cli = Cli::default();
+/// One option `a` (its value from `it`); false: not an option.
+fn option(cli: &mut Cli, a: &str, it: &mut impl Iterator<Item = String>) -> bool {
+    if let Some((_, set)) = FLAGS.iter().find(|(n, _)| *n == a) {
+        set(cli);
+    } else if let Some((_, set)) = VALUE_OPTS.iter().find(|(n, _)| *n == a) {
+        set(
+            cli,
+            it.next()
+                .unwrap_or_else(|| fail(format!("{a} needs a value"))),
+        );
+    } else if a == "-h" || a == "--help" {
+        println!("{USAGE}");
+        exit(0)
+    } else {
+        return false;
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-055
+/// The positional arguments NAME and DSP after the options, which `cli` takes.
+fn positional(cli: &mut Cli, args: Vec<String>) -> Vec<String> {
     let mut pos = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        let mut val = || {
-            it.next()
-                .unwrap_or_else(|| fail(format!("{a} needs a value")))
-        };
-        match a.as_str() {
-            "-o" | "--out" => cli.req.out = val(),
-            "--bench" => cli.req.bench = true,
-            "--scalars-first" => cli.req.scalars_first = true,
-            "--sir" => cli.sir = true,
-            "--faust" => cli.faust = Some(val()),
-            "--faust-sir" => cli.faust_sir = Some(val()),
-            "--sharc-cc" => cli.sharc_cc = Some(val()),
-            "--exact" => cli.exact = true,
-            "-S" => cli.asm = true,
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                exit(0)
-            }
-            _ if a.starts_with('-') => fail(format!("unknown option {a}\n{USAGE}")),
-            _ => pos.push(a),
+        match (option(cli, &a, &mut it), a.starts_with('-')) {
+            (true, _) => {}
+            (false, true) => fail(format!("unknown option {a}\n{USAGE}")),
+            (false, false) => pos.push(a),
         }
     }
+    pos
+}
+
+// TRLC-LINKS: REQ-TC-055
+fn parse(args: Vec<String>) -> Cli {
+    let mut cli = Cli::default();
+    let pos = positional(&mut cli, args);
     let [name, dsp] = <[String; 2]>::try_from(pos).unwrap_or_else(|_| fail(USAGE));
     if cli.req.out.is_empty() {
         fail(format!("no -o OUT.c\n{USAGE}"));

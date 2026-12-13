@@ -124,7 +124,7 @@ struct Cli {
     faust: Option<String>,
     faust_sir: Option<String>,
     faust_header: Option<String>,
-    faust_c: bool,
+    faust_via: Option<String>,
     exact: bool,
 }
 
@@ -148,6 +148,22 @@ fn parse_args(args: Vec<String>) -> Option<Cli> {
     Some(cli)
 }
 
+/// An option with a file or name value and the setting it fills.
+type Slot = (&'static str, fn(&mut Cli) -> &mut Option<String>);
+
+/// The options with a file or name value.
+const SLOTS: &[Slot] = &[
+    ("-o", |c| &mut c.out),
+    ("-T", |c| &mut c.mem_file),
+    ("-e", |c| &mut c.entry),
+    ("--ext-init", |c| &mut c.ext),
+    ("--keep", |c| &mut c.keep),
+    ("--faust", |c| &mut c.faust),
+    ("--faust-sir", |c| &mut c.faust_sir),
+    ("--faust-via", |c| &mut c.faust_via),
+    ("--faust-header", |c| &mut c.faust_header),
+];
+
 impl Cli {
     // TRLC-LINKS: REQ-TC-030
     /// The options without a value (false: `a` is none of them).
@@ -169,17 +185,8 @@ impl Cli {
     // TRLC-LINKS: REQ-TC-030
     /// The setting of an option with a file or name value.
     fn slot(&mut self, a: &str) -> Option<&mut Option<String>> {
-        match a {
-            "-o" => Some(&mut self.out),
-            "-T" => Some(&mut self.mem_file),
-            "-e" => Some(&mut self.entry),
-            "--ext-init" => Some(&mut self.ext),
-            "--keep" => Some(&mut self.keep),
-            "--faust" => Some(&mut self.faust),
-            "--faust-sir" => Some(&mut self.faust_sir),
-            "--faust-header" => Some(&mut self.faust_header),
-            _ => None,
-        }
+        let (_, field) = SLOTS.iter().find(|(name, _)| *name == a)?;
+        Some(field(self))
     }
 
     // TRLC-LINKS: REQ-TC-030
@@ -195,11 +202,6 @@ impl Cli {
         match a.as_str() {
             "-I" => self.include(need(it, &a)),
             "-D" => self.define(need(it, &a)),
-            "--faust-via" => match need(it, &a).as_str() {
-                "sir" => self.faust_c = false,
-                "c" => self.faust_c = true,
-                v => fail(format!("--faust-via: sir or c, not {v}")),
-            },
             "-h" | "--help" => return false,
             _ if a.starts_with('-') => fail(format!("unknown option {a}")),
             _ => self.inputs.push(a),
@@ -283,15 +285,16 @@ impl Cli {
         if dsps.is_empty() {
             return srcs;
         }
-        let (via, faust) = match self.faust_c {
-            true => (
+        let (via, faust) = match self.faust_via.as_deref() {
+            Some("c") => (
                 Via::C,
                 sharc_faust::find_tool(self.faust.as_deref(), "FAUST", "faust"),
             ),
-            false => (
+            None | Some("sir") => (
                 Via::Sir,
                 sharc_faust::find_tool(self.faust_sir.as_deref(), "FAUST_SIR", "faust-sir"),
             ),
+            Some(v) => fail(format!("--faust-via: sir or c, not {v}")),
         };
         let hdir = self.header_dir(out);
         std::fs::create_dir_all(&hdir).unwrap_or_else(|e| fail(format!("{}: {e}", hdir.display())));

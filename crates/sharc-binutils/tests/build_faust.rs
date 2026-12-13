@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-// TRLC-LINKS: REQ-TC-030, REQ-TC-055
 /// `$env`, else the first of `built` (relative to the repository) that exists.
 fn tool(env: &str, built: &[&str]) -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -15,38 +15,38 @@ fn body(file: &'static str) -> &'static str {
 // TRLC-LINKS: REQ-TC-055
 /// The prelude of generated C: `FAUSTFLOAT`, the UI and metadata glue types, integer max/min.
 pub fn prelude() -> &'static str {
-    body(include_str!("../mit/prelude.c"))
+    body(include_str!("../mit/prelude.c.in"))
 }
 
 // TRLC-LINKS: REQ-TC-055
 /// The sharc-bench harness (`--bench`): `@name@`, `@nin@`, `@nout@`.
 pub fn bench_harness() -> &'static str {
-    body(include_str!("../mit/bench_harness.c"))
+    body(include_str!("../mit/bench_harness.c.in"))
 }
 
 // TRLC-LINKS: REQ-TC-055
 /// The SIR module's declarations: `@name@`, `@words@`.
 pub fn sir_decls() -> &'static str {
-    body(include_str!("../mit/sir_decls.c"))
+    body(include_str!("../mit/sir_decls.c.in"))
 }
 
 // TRLC-LINKS: REQ-TC-070
 /// The difftest's bump allocator for Faust's table sub-containers.
 pub fn difftest_alloc() -> &'static str {
-    body(include_str!("../mit/difftest_alloc.c"))
+    body(include_str!("../mit/difftest_alloc.c.in"))
 }
 
 // TRLC-LINKS: REQ-TC-070
 /// The difftest harness: `@name@`, `@frames@`, `@nset@`, `@nin@`, `@nout@`, `@rate@`,
 /// `@ratio@`.
 pub fn difftest_harness() -> &'static str {
-    body(include_str!("../mit/difftest_harness.c"))
+    body(include_str!("../mit/difftest_harness.c.in"))
 }
 
 // TRLC-LINKS: REQ-TC-151
 /// The difftest's SIR-path declarations: `@name@`, `@words@`.
 pub fn difftest_sir_decls() -> &'static str {
-    body(include_str!("../mit/difftest_sir_decls.c"))
+    body(include_str!("../mit/difftest_sir_decls.c.in"))
 }
 
 // TRLC-LINKS: REQ-TC-055
@@ -96,7 +96,7 @@ pub fn count_word(text: &str, w: &str) -> usize {
 // TRLC-LINKS: REQ-TC-055
 /// The first span of `code` that starts with `head` and ends with the first `tail` after it
 /// (regex `head.*?tail` with `.` matching newlines): (start, end).
-pub fn span(code: &str, head: &str, tail: &str, from: usize) -> Option<(usize, usize)> {
+pub fn span(code: &str, (head, tail): (&str, &str), from: usize) -> Option<(usize, usize)> {
     let at = from + code[from..].find(head)?;
     let body = at + head.len();
     let end = body + code[body..].find(tail)? + tail.len();
@@ -120,6 +120,6 @@ mod tests {
     fn words_are_whole() {
         assert_eq!(count_word("fRec0[0] = fRec0[1] + fRec01;", "fRec0"), 2);
         assert_eq!(count_word("a_b a", "a"), 1);
-        assert_eq!(span("x\nf() {\n}\ny", "\nf()", "\n}\n", 0), Some((1, 10)));
+        assert_eq!(span("x\nf() {\n}\ny", ("\nf()", "\n}\n"), 0), Some((1, 10)));
     }
 }

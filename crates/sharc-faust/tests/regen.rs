@@ -25,7 +25,6 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-// TRLC-LINKS: REQ-TC-055
 /// The Faust executable `file` (`$env`, the repository's tools/faust-sir build, or PATH) when it
 /// runs and is the release the generator is built for.
 fn tool(env: &str, file: &str) -> Option<PathBuf> {
@@ -48,7 +47,6 @@ static inline int max(int a, int b) { return a < b ? b : a; }
 static inline int min(int a, int b) { return a < b ? a : b; }
 ";
 
-// TRLC-LINKS: REQ-TC-055
 /// The request in the header of a committed file (`sharc-faust NAME DSP -o OUT [--bench]` on
 /// its second line), run from the directory its paths are relative to.
 fn request(committed: &str) -> Request {
@@ -74,7 +72,6 @@ fn request(committed: &str) -> Request {
     }
 }
 
-// TRLC-LINKS: REQ-TC-055
 /// A committed file, its header naming sharc-faust where it names the Python script that
 /// generated it before.
 fn read(rel: &str) -> String {
@@ -88,11 +85,9 @@ fn read(rel: &str) -> String {
         .replacen("python3 scripts/faust/faust2sharc.py ", "sharc-faust ", 1)
 }
 
-// TRLC-LINKS: REQ-TC-055
 /// The SIR files of a check: the backend, the committed module file, the backend's environment.
 type SirCheck<'a> = (&'a Path, &'a str, &'a [(&'a str, &'a str)]);
 
-// TRLC-LINKS: REQ-TC-055
 /// Checks one committed C file (and with `faust_sir` its `_h.c` and `.sir`); returns the
 /// differences.
 fn check(rel: &str, faust: &Path, faust_sir: Option<SirCheck>) -> Vec<String> {
@@ -131,14 +126,49 @@ fn check(rel: &str, faust: &Path, faust_sir: Option<SirCheck>) -> Vec<String> {
     bad
 }
 
+/// The committed SIR test programs (crates/sharc-bench/tests/faust_*.rs).
+const SIR_PROGRAMS: &[&str] = &[
+    "hold",
+    "held_split",
+    "flag_ranges",
+    "lanes_bank",
+    "lanes_hold",
+    "lanes_mixed",
+    "lanes_stereo",
+    "lanes_svf",
+    "mirror_taps",
+];
+
+/// The SIR programs' files that differ from the generator's output.
+fn sir_programs_differ(faust: &Path, fs: &Path) -> Vec<String> {
+    let data = "crates/sharc-bench/tests/data/faust_sir";
+    let mut bad = Vec::new();
+    for n in SIR_PROGRAMS {
+        let sir = format!("{data}/{n}.sir");
+        bad.extend(check(
+            &format!("{data}/{n}.c"),
+            faust,
+            Some((fs, &sir, &[])),
+        ));
+    }
+    // the module without the event rewrite, beside the same C
+    let plain = format!("{data}/hold_plain.sir");
+    let env = [("FAUST_SIR_EVENTS", "0")];
+    bad.extend(check(
+        &format!("{data}/hold.c"),
+        faust,
+        Some((fs, &plain, &env)),
+    ));
+    bad
+}
+
 // TRLC-LINKS: REQ-TC-055
 #[test]
 fn committed_generated_sources_are_reproduced() {
     let Some(faust) = tool("FAUST", "faust") else {
-        eprintln!("skipped: no Faust (set FAUST or build tools/faust-sir)");
+        eprintln!("skipped: no Faust 2.79.3 (set FAUST or build tools/faust-sir)");
         return;
     };
-    let fs = tool("FAUST_SIR", "faust-sir");
     let mut bad = Vec::new();
     for k in ["comp", "eqchain", "schroeder", "string"] {
         bad.extend(check(
@@ -147,41 +177,12 @@ fn committed_generated_sources_are_reproduced() {
             None,
         ));
     }
-    let Some(fs) = fs else {
-        eprintln!("SIR files skipped: no faust-sir (set FAUST_SIR or build tools/faust-sir)");
-        assert!(
-            bad.is_empty(),
-            "differ from the generator's output: {bad:?}"
-        );
-        return;
-    };
-    let data = "crates/sharc-bench/tests/data/faust_sir";
-    let sir_programs = [
-        "hold",
-        "held_split",
-        "flag_ranges",
-        "lanes_bank",
-        "lanes_hold",
-        "lanes_mixed",
-        "lanes_stereo",
-        "lanes_svf",
-        "mirror_taps",
-    ];
-    for n in sir_programs {
-        let sir = format!("{data}/{n}.sir");
-        bad.extend(check(
-            &format!("{data}/{n}.c"),
-            &faust,
-            Some((&fs, &sir, &[])),
-        ));
+    match tool("FAUST_SIR", "faust-sir") {
+        Some(fs) => bad.extend(sir_programs_differ(&faust, &fs)),
+        None => {
+            eprintln!("SIR files skipped: no faust-sir (set FAUST_SIR or build tools/faust-sir)")
+        }
     }
-    let plain = format!("{data}/hold_plain.sir");
-    let env = [("FAUST_SIR_EVENTS", "0")];
-    bad.extend(check(
-        &format!("{data}/hold.c"),
-        &faust,
-        Some((&fs, &plain, &env)),
-    ));
     assert!(
         bad.is_empty(),
         "differ from the generator's output: {bad:?}"

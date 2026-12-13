@@ -65,46 +65,68 @@ pub fn pairs(times: &Times, factor: f64, plus: f64) -> Vec<Row> {
     rows
 }
 
+/// The options of `compile-ratio`: (factor, plus, top) and the times files.
+struct Opts {
+    factor: f64,
+    plus: f64,
+    top: usize,
+    files: Vec<String>,
+}
+
+// TRLC-LINKS: REQ-TC-260
+fn number<T: std::str::FromStr>(opt: &str, v: Option<String>) -> Result<T, String> {
+    v.and_then(|x| x.parse().ok())
+        .ok_or_else(|| format!("{opt}: a number"))
+}
+
+// TRLC-LINKS: REQ-TC-260
+fn parse(args: Vec<String>) -> Result<Opts, String> {
+    let mut o = Opts {
+        factor: 3.0,
+        plus: 2.0,
+        top: 10,
+        files: Vec::new(),
+    };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--factor" => o.factor = number(&a, it.next())?,
+            "--plus" => o.plus = number(&a, it.next())?,
+            "--top" => o.top = number(&a, it.next())?,
+            _ if a.starts_with('-') => return Err(USAGE.into()),
+            _ => o.files.push(a),
+        }
+    }
+    if o.files.is_empty() {
+        return Err(USAGE.into());
+    }
+    Ok(o)
+}
+
 // TRLC-LINKS: REQ-TC-260
 /// The report of `compile-ratio` and whether a compile is over the bound.
 pub fn main(args: Vec<String>) -> Result<(String, bool), String> {
-    let (mut factor, mut plus, mut top) = (3.0, 2.0, 10usize);
-    let mut files = Vec::new();
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        let mut val = || it.next().ok_or_else(|| format!("{a} needs a value"));
-        match a.as_str() {
-            "--factor" => factor = val()?.parse().map_err(|_| "--factor: a number")?,
-            "--plus" => plus = val()?.parse().map_err(|_| "--plus: a number")?,
-            "--top" => top = val()?.parse().map_err(|_| "--top: a number")?,
-            "-h" | "--help" => return Err(USAGE.into()),
-            _ => files.push(a),
-        }
-    }
-    if files.is_empty() {
-        return Err(USAGE.into());
-    }
+    let o = parse(args)?;
     let mut times = Times::new();
-    for f in &files {
-        load(
-            &std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
-            &mut times,
-        )?;
+    for f in &o.files {
+        let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
+        load(&text, &mut times)?;
     }
-    let rows = pairs(&times, factor, plus);
+    let rows = pairs(&times, o.factor, o.plus);
     let mut s = String::new();
-    for r in rows.iter().take(top) {
+    for r in rows.iter().take(o.top) {
         s += &format!(
             "{:.2} {:<48} {:<5} SHARC+ {:7.1} s  ADSP-2146x {:7.1} s\n",
             r.ratio, r.name, r.set, r.plus, r.twin
         );
     }
     let over = rows.iter().filter(|r| r.ratio > 1.0).count();
+    let g = |x| crate::difftest::compare::fmt_g(x, 6);
     s += &format!(
         "compiles {}, over {} x + {} s: {over}\n",
         rows.len(),
-        crate::difftest::compare::fmt_g(factor, 6),
-        crate::difftest::compare::fmt_g(plus, 6)
+        g(o.factor),
+        g(o.plus)
     );
     Ok((s, over > 0))
 }

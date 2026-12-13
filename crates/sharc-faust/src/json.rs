@@ -83,26 +83,22 @@ impl Value {
             Value::Bool(b) => s.push_str(if *b { "true" } else { "false" }),
             Value::Num(x) => write_num(s, *x),
             Value::Str(t) => write_str(s, t),
-            Value::Arr(a) => {
-                s.push('[');
-                for (k, v) in a.iter().enumerate() {
-                    s.push_str(if k > 0 { ", " } else { "" });
-                    v.write(s);
-                }
-                s.push(']');
-            }
-            Value::Obj(m) => {
-                s.push('{');
-                for (k, (key, v)) in m.iter().enumerate() {
-                    s.push_str(if k > 0 { ", " } else { "" });
-                    write_str(s, key);
-                    s.push_str(": ");
-                    v.write(s);
-                }
-                s.push('}');
-            }
+            Value::Arr(a) => s.push_str(&items_text("[]", a, Value::to_json)),
+            Value::Obj(m) => s.push_str(&items_text("{}", m, |(k, v)| {
+                let mut t = String::new();
+                write_str(&mut t, k);
+                t + ": " + &v.to_json()
+            })),
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-070
+/// `items` between the two characters of `brackets`, separated by `, `.
+fn items_text<T>(brackets: &str, items: &[T], one: impl Fn(&T) -> String) -> String {
+    let (open, close) = brackets.split_at(1);
+    let parts: Vec<String> = items.iter().map(one).collect();
+    format!("{open}{}{close}", parts.join(", "))
 }
 
 // TRLC-LINKS: REQ-TC-070
@@ -121,19 +117,28 @@ fn write_num(s: &mut String, x: f64) {
 }
 
 // TRLC-LINKS: REQ-TC-070
+/// The escape of a character a JSON string cannot hold as it is.
+fn escape(c: char) -> Option<String> {
+    let named = [
+        ('"', "\\\""),
+        ('\\', "\\\\"),
+        ('\n', "\\n"),
+        ('\r', "\\r"),
+        ('\t', "\\t"),
+    ];
+    match named.iter().find(|(x, _)| *x == c) {
+        Some((_, e)) => Some((*e).to_string()),
+        None => ((c as u32) < 0x20).then(|| format!("\\u{:04x}", c as u32)),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-070
 fn write_str(s: &mut String, t: &str) {
     s.push('"');
     for c in t.chars() {
-        match c {
-            '"' => s.push_str("\\\""),
-            '\\' => s.push_str("\\\\"),
-            '\n' => s.push_str("\\n"),
-            '\r' => s.push_str("\\r"),
-            '\t' => s.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(s, "\\u{:04x}", c as u32);
-            }
-            c => s.push(c),
+        match escape(c) {
+            Some(e) => s.push_str(&e),
+            None => s.push(c),
         }
     }
     s.push('"');
@@ -180,7 +185,7 @@ impl Parser<'_> {
     // TRLC-LINKS: REQ-TC-070
     fn value(&mut self) -> Result<Value, String> {
         self.ws();
-        let lits = [
+        let literals = [
             ("null", Value::Null),
             ("true", Value::Bool(true)),
             ("false", Value::Bool(false)),
@@ -188,7 +193,7 @@ impl Parser<'_> {
             ("Infinity", Value::Num(f64::INFINITY)),
             ("-Infinity", Value::Num(f64::NEG_INFINITY)),
         ];
-        for (l, v) in lits {
+        for (l, v) in literals {
             if self.eat(l) {
                 return Ok(v);
             }
