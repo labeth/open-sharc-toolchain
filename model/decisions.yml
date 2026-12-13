@@ -2375,3 +2375,29 @@ decisions:
     kernel producer exists.'
   - Flip guards for held tones, lazy counters and the mode-table form of the guard (X3, X4) are later steps of the
     same pass and need per-instance private storage (open contract point of the design).
+- id: ADR-TC-CI-SHARDS
+  title: The tests built once with an optimised, fully checked profile and run in parallel shards
+  status: proposed
+  date: '2026-12-13'
+  context: 'One CI job ran cargo test --workspace (debug build) and the weekly release benchmark budgets. On
+    2026-12-13 GitHub cancelled it at the 6-hour job limit: unoptimised, single end-to-end tests (the C compiler and
+    the simulator on a small program) take 25 to 80 minutes each (dual_add_sub_bit_exact 82, random_programs_agree
+    33, libm_sim 28, determinism 27, golden_2146x 26), and cargo test runs one test binary at a time. The suite
+    tripled in the week before. Public repositories get standard runners free: 4 vCPU, 16 GB, 6 hours per job, 20
+    concurrent jobs per account.'
+  decision: 'The tests are compiled once, in the job test-build, with the Cargo profile ci-test: the dev profile at
+    opt-level 2 with debug assertions and overflow checks on (so no test loses a check; not --release, which drops
+    them) and no debug info (a smaller archive). cargo-nextest archives the build; the matrix job test-shard runs it
+    in n slices (--partition slice:k/n, the tests dealt round-robin), every test in its own process, all 4 vCPU per
+    slice, fail-fast off. nextest''s profile ci gives every test a time budget: reported as slow after a minute,
+    terminated and failed past the budget (.config/nextest.toml). The aggregate job rust (all tests passed) is the
+    one check of fmt, clippy, the test build, every slice and the weekly benchmark budgets. Runs on main are not
+    cancelled by a newer push.'
+  consequences:
+  - The compiler's output does not depend on how the host compiled the compiler, so golden files, listings and cycle
+    budgets compare the same in ci-test as in the debug build.
+  - A test that needs more than its budget fails loudly instead of growing the job; it is split or made cheaper.
+  - More slices are one more number in the shard list; the JUnit reports of the slices give per-test durations for
+    rebalancing.
+  - Doctests, which nextest does not run, run in test-build (cargo test --profile ci-test --doc).
+  - Locally, cargo nextest run --cargo-profile ci-test (or cargo test --profile ci-test) runs the suite as CI does.
