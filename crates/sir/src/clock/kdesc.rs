@@ -340,21 +340,90 @@ impl Build<'_> {
             _ => return Err(format!("nodes {a} and {b} are not one operation")),
         };
         let name = format!("n{a}");
-        if i.op == Opcode::Load {
-            let s = self.stream(ka[0], false)?;
-            return match a == b {
-                true => Ok(self.define(name, format!("load S{s}@0 bcast"))),
-                false => Err("a lane pair reads two streams".into()),
-            };
+        match i.op {
+            Opcode::Load => self.sample(name, a == b, ka[0]),
+            Opcode::Select => self.select(name, (&ka, &kb)),
+            Opcode::Conv => self.float(name, a, (ka[0], kb[0])),
+            op => self.plain(name, (op, self.dag.ty(a)), (&ka, &kb)),
         }
-        let Some(word) = keyword(i.op, self.dag.ty(a)) else {
-            return Err(format!("operation {} has no kernel form", i.op.name()));
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The statement `name` of operation `op` on type `ty` with operands `ka` (lane x) and
+    /// `kb` (lane y): its keyword and the operands' registers.
+    fn plain(
+        &mut self,
+        name: String,
+        (op, ty): (Opcode, Type),
+        (ka, kb): (&[Id], &[Id]),
+    ) -> R<String> {
+        let Some(word) = keyword(op, ty) else {
+            return Err(format!("operation {} has no kernel form", op.name()));
         };
         let mut rhs = word.to_string();
-        for (x, y) in ka.iter().zip(&kb) {
+        for (x, y) in ka.iter().zip(kb) {
             rhs = format!("{rhs} {}", self.value(*x, *y)?);
         }
         self.ops += 1;
+        Ok(self.define(name, rhs))
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The statement `name` of a load of the stream word at address node `addr`: the
+    /// sample of the iteration in both lanes (`same`: the lanes read one node).
+    fn sample(&mut self, name: String, same: bool, addr: Id) -> R<String> {
+        let s = self.stream(addr, false)?;
+        match same {
+            true => Ok(self.define(name, format!("load S{s}@0 bcast"))),
+            false => Err("a lane pair reads two streams".into()),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-867
+    /// The statement `name` of conversion node `n` of `x` (lane x) and `y` (lane y): a
+    /// signed integer as a float is the engine's `floatby` with a scale of zero.
+    fn float(&mut self, name: String, n: Id, (x, y): (Id, Id)) -> R<String> {
+        if self.dag.ty(n) != Type::F32 || self.dag.ty(x) != Type::I32 {
+            return Err("a conversion without a kernel form".into());
+        }
+        let r = self.value(x, y)?;
+        let zero = self.table(Ref::Int(0), Ref::Int(0), true);
+        self.ops += 1;
+        Ok(self.define(name, format!("floatby {r} {zero}")))
+    }
+
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-867
+    /// The statement `name` of a select with operands `ka` (lane x) and `kb` (lane y): its
+    /// condition is a compare (of floats, of signed integers, or for equality), which the
+    /// engine's select makes itself. The engine writes the result to the register of the
+    /// else operand, so that one is copied first.
+    fn select(&mut self, name: String, (ka, kb): (&[Id], &[Id])) -> R<String> {
+        let cmp = |n: Id| self.dag.args_of(n, Opcode::Cmp).map(|k| (n, k.to_vec()));
+        let (Some((ca, la)), Some((cb, lb))) = (cmp(ka[0]), cmp(kb[0])) else {
+            return Err("a select whose condition is no compare".into());
+        };
+        let cond = |n: Id| match self.dag.as_op(n).map(|(i, _)| i.imm.clone()) {
+            Some(Imm::Cond(c)) => Some(c),
+            _ => None,
+        };
+        let (Some(c), ty) = (
+            cond(ca).filter(|c| Some(*c) == cond(cb)),
+            self.dag.ty(la[0]),
+        ) else {
+            return Err("the lanes of a select compare differently".into());
+        };
+        let word = match (ty, c) {
+            (Type::F32, _) => "fsel",
+            (Type::I32, _) | (Type::U32, Cond::Eq | Cond::Ne) => "isel",
+            _ => return Err("a select on a compare without a kernel form".into()),
+        };
+        let l = self.value(la[0], lb[0])?;
+        let r = self.value(la[1], lb[1])?;
+        let then = self.value(ka[1], kb[1])?;
+        let other = self.value(ka[2], kb[2])?;
+        let other = self.define(format!("{name}e"), format!("copy {other}"));
+        self.ops += 1;
+        let rhs = format!("{word}.{} {l} {r} {then} {other}", c.name());
         Ok(self.define(name, rhs))
     }
 

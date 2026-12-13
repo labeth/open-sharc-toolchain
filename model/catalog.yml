@@ -386,6 +386,10 @@ catalog:
   - id: FEAT-CLOCK-FORCE
     name: forcing of active modes is enabled
     definition: sharc-cc runs with SIR_CLOCK_FORCE=1, which forces the guard rows of active modes instead of testing them.
+  - id: FEAT-CLOCK-FREEZE
+    name: freezing of levels is enabled
+    definition: sharc-cc runs with SIR_CLOCK_FREEZE=1 (with SIR_CLOCK_FORCE=1), which carries the level conditions of a
+      clocked loop as frozen values with flip tests instead of forcing their rows.
   - id: FEAT-CLOCK-PROVER
     name: a prover of guard obligations is registered
     definition: The compiler has registered a prover of the clocking pass's guard obligations (sir::clock::set_prover).

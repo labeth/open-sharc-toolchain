@@ -73,6 +73,7 @@ pub fn finish(m: &mut Module) {
 /// bound. The functions added are not optimised.
 pub fn bind_module(m: &mut Module, cpu: Cpu, how: sir::clock::Guard) -> usize {
     sir::clock::set_prover(crate::clock_obligation);
+    sir::clock::set_asker(crate::clock_question);
     let mut make = |r: &Request| make(r, cpu, false);
     let mut n = 0;
     for fi in 0..m.funcs.len() {
@@ -88,6 +89,7 @@ pub fn bind_module(m: &mut Module, cpu: Cpu, how: sir::clock::Guard) -> usize {
 /// with the guard `how`. Nothing is bound and no kernel is made.
 pub fn descriptions(m: &Module, how: sir::clock::Guard) -> Vec<String> {
     sir::clock::set_prover(crate::clock_obligation);
+    sir::clock::set_asker(crate::clock_question);
     let mut seen = Vec::new();
     let mut make = |r: &Request| {
         seen.push(r.desc.ksd.clone());
@@ -148,7 +150,7 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
     if let Some(s) = record.and_then(replay) {
         return Ok(s);
     }
-    let found = search::search(cx, b).ok_or("no schedule")?;
+    let found = search::search_why(cx, b).map_err(|why| why.to_string())?;
     if let Some(c) = &cache {
         let r = sharc_ksyn::cache::Record {
             ii: found.sched.ii,

@@ -77,6 +77,7 @@ fn asm_of(mut m: sir::Module, b: Build, cpu: Cpu) -> String {
             fire: matches!(b, Build::Fired | Build::ExitFired),
             exit: matches!(b, Build::Exit | Build::ExitFired),
             force: Some(b == Build::Forced),
+            freeze: Some(false),
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
         assert_eq!(bound, 1, "the loop is bound\n{m}");

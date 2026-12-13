@@ -2760,6 +2760,20 @@ fn clock_obligation(f: &sir::Function) -> bool {
     v.discharged()
 }
 
+// TRLC-LINKS: REQ-TC-868
+/// The prover of the clocking pass's *questions* (`sir::clock::set_asker`): the proof
+/// ledger again, but a no is an answer (the pass then takes its other form, which has its
+/// own obligation), so nothing is reported for it; update mode records the no as well and
+/// asks no solver for it again.
+fn clock_question(f: &sir::Function) -> bool {
+    let v = sir_smt::ledger::ask(f, CLOCK_OBLIGATION_MS);
+    if v == sir_smt::ledger::Verdict::Proved {
+        let name = sir_smt::ledger::name_of(f);
+        eprintln!("sharc-cc: note: guard question {name} proved and recorded");
+    }
+    v.discharged()
+}
+
 // TRLC-LINKS: REQ-TC-200, REQ-TC-203
 /// `sir::opt::optimize` with the hooks: observers see every pass, and the
 /// [`hooks::Point::AfterSirOpt`] passes run after it.
@@ -2779,6 +2793,7 @@ pub fn optimize_with(m: &mut Module, o: &driver::Opts, hk: &hooks::Active) -> Re
 pub fn optimize_sir(m: &mut Module, hk: &hooks::Active) -> Result<(), String> {
     if sir::clock::enabled() {
         sir::clock::set_prover(clock_obligation);
+        sir::clock::set_asker(clock_question);
     }
     if hk.observing() {
         // The first failure is kept; the remaining passes still run (the IR stays valid).

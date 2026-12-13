@@ -19,7 +19,7 @@
 use super::dnf::{Atom, Conj, Dnf};
 use super::expr::{Dag, Id, Key, Node};
 use super::rates::{Rate, Rates};
-use super::table::KTest;
+use super::table::{Coef, KTest};
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +43,9 @@ pub(crate) struct Plan {
     pub tests: Vec<KTest>,
     /// The value of every test as a node ([`super::table::test_nodes`]).
     pub test_vals: Vec<Id>,
+    /// Carried words that are no coefficient of a test (frozen values, [`super::freeze`]),
+    /// with their types. Word nodes number these first, then the tests' coefficients.
+    pub words: Vec<(Coef, Type)>,
     /// Private words the hot path stores, with their hot values.
     pub stores: BTreeMap<Key, Id>,
     /// Hot values of the back edge's arguments.
@@ -55,19 +58,69 @@ pub(crate) struct Plan {
     pub assumed: usize,
 }
 
-struct Planner<'a, 'b> {
-    rates: &'b mut Rates<'a>,
-    dag: Dag,
+pub(super) struct Planner<'a, 'b> {
+    pub(super) rates: &'b mut Rates<'a>,
+    pub(super) dag: Dag,
     /// Exact rows (literals of the original equations).
     rows: BTreeSet<Conj>,
     /// Nodes replaced under an assumption (a held word's next value by the word).
-    subst: BTreeMap<Id, Id>,
+    pub(super) subst: BTreeMap<Id, Id>,
     memo: BTreeMap<Id, Id>,
+    /// Values of the loop header (they change from iteration to iteration).
+    pub(super) header: &'b BTreeSet<Value>,
+    /// The frozen values ([`super::freeze`]).
+    pub(super) fz: super::freeze::Frozen,
 }
 
-// TRLC-LINKS: REQ-TC-792, REQ-TC-793
-/// The plan for the loop of `rates`; `None` when no assumption could be made.
+impl Plan {
+    // TRLC-LINKS: REQ-TC-867
+    /// Every carried word in the order of the word nodes, with its type.
+    pub(crate) fn coefs(&self) -> impl Iterator<Item = (&Coef, Type)> {
+        let own = self.words.iter().map(|(c, ty)| (c, *ty));
+        let tests = self.tests.iter().flat_map(|t| &t.coefs);
+        own.chain(tests.map(|c| (c, Type::F32)))
+    }
+}
+
+/// The tests, the rows that stay and the exact row of every row ([`Planner::guard`]).
+type Guarded = (Vec<KTest>, Vec<Vec<Test>>, BTreeMap<BTreeSet<Test>, Conj>);
+
+/// Most rounds of [`plan`] that turn levels into frozen values.
+const ROUNDS: usize = 6;
+
+// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867
+/// The plan for the loop of `rates`; `None` when no assumption could be made. With
+/// forced rows and `SIR_CLOCK_FREEZE=1`, the conditions whose rows were forced (levels) are
+/// planned again as frozen values ([`super::freeze`]) until no row is forced; when that
+/// fails the plan with the forced rows stands.
 pub(crate) fn plan(rates: &mut Rates, header: &BTreeSet<Value>) -> Option<Plan> {
+    let (first, mut found) = plan_with(rates, header, &BTreeSet::new())?;
+    if !super::freeze::freezing() || found.is_empty() {
+        return Some(first);
+    }
+    let mut levels = BTreeSet::new();
+    for _ in 0..ROUNDS {
+        levels.append(&mut found);
+        let Some((p, more)) = plan_with(rates, header, &levels) else {
+            break;
+        };
+        if more.is_empty() {
+            return Some(p);
+        }
+        found = more;
+    }
+    Some(first)
+}
+
+// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867
+/// One round of [`plan`]: the rows of `levels` are not assumed false. The plan, and the
+/// rows it forces; `None` when no assumption could be made or a level could not be
+/// frozen.
+fn plan_with(
+    rates: &mut Rates,
+    header: &BTreeSet<Value>,
+    levels: &BTreeSet<Conj>,
+) -> Option<(Plan, BTreeSet<Conj>)> {
     let dag = rates.lf.dag.clone();
     let mut p = Planner {
         rates,
@@ -75,6 +128,8 @@ pub(crate) fn plan(rates: &mut Rates, header: &BTreeSet<Value>) -> Option<Plan> 
         rows: BTreeSet::new(),
         subst: BTreeMap::new(),
         memo: BTreeMap::new(),
+        header,
+        fz: super::freeze::Frozen::new(levels),
     };
     let assumed = p.assume_words();
     if assumed == 0 {
@@ -88,26 +143,51 @@ pub(crate) fn plan(rates: &mut Rates, header: &BTreeSet<Value>) -> Option<Plan> 
         .iter()
         .map(|o| (p.hot(o.addr), p.hot(o.val)))
         .collect();
-    let rows = p.tests();
-    let written = lf.next.keys().cloned().collect();
-    let later = if forcing() {
-        p.later(&rows, header)
-    } else {
-        BTreeMap::new()
-    };
-    let (tests, rows) = table_form(&p.dag, (rows, &later), (&stores, header, &written));
-    let test_vals = super::table::test_nodes(&mut p.dag, &tests);
-    Some(Plan {
+    let (tests, rows, of) = p.guard(&stores)?;
+    let words = p.fz.words(&p.dag);
+    let test_vals = super::table::test_nodes(&mut p.dag, &tests, words.len() as u32);
+    let forced = forced_rows(&tests, &of);
+    let plan = Plan {
         dag: p.dag,
         rows,
         tests,
         test_vals,
+        words,
         stores,
         carried,
         outs,
         shadows,
         assumed,
-    })
+    };
+    Some((plan, forced))
+}
+
+// TRLC-LINKS: REQ-TC-867
+/// The exact rows (`of`: by their tests) that the forces of `tests` stand for, with the
+/// rows those imply.
+fn forced_rows(tests: &[KTest], of: &BTreeMap<BTreeSet<Test>, Conj>) -> BTreeSet<Conj> {
+    let mut out = BTreeSet::new();
+    for (cond, cmps) in tests
+        .iter()
+        .filter(|t| t.diffs.is_empty())
+        .flat_map(|t| &t.rows)
+    {
+        for conj in cond {
+            let modes = conj.iter().map(|(n, pos)| Test::Mode(*n, *pos));
+            let row: BTreeSet<Test> = modes.chain(cmps.iter().map(|c| Test::Cmp(*c))).collect();
+            let implied = of.iter().filter(|(r, _)| row.is_subset(r));
+            out.extend(implied.map(|(_, c)| c.clone()));
+        }
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-867
+/// `SIR_CLOCK_TRACE`: why a round of [`plan`] froze nothing, on standard error.
+fn note(why: &str) {
+    if std::env::var_os("SIR_CLOCK_TRACE").is_some() {
+        eprintln!("clock: frozen values: {why}");
+    }
 }
 
 thread_local! {
@@ -119,7 +199,7 @@ thread_local! {
 // TRLC-LINKS: REQ-TC-860
 /// Whether rows of an active mode are forced instead of tested ([`super::table`]):
 /// what [`with_force`] set, else `SIR_CLOCK_FORCE=1`.
-fn forcing() -> bool {
+pub(super) fn forcing() -> bool {
     let env = || std::env::var("SIR_CLOCK_FORCE").is_ok_and(|v| v == "1");
     FORCE.with(|c| c.get()).unwrap_or_else(env)
 }
@@ -141,9 +221,10 @@ pub(crate) fn with_force<T>(on: bool, f: impl FnOnce() -> T) -> T {
 /// `carried`, the header's) and words the body never stores (not in `written`), without
 /// reading other memory (a stream the loop writes may overlap it). `later`: the compares and
 /// mode words of `rows` one iteration later ([`Planner::later`]; empty unless rows are forced).
+/// `flips`: the proved flip tests of the frozen values, joined with the others.
 fn table_form(
     dag: &Dag,
-    (rows, later): (Vec<Vec<Test>>, &BTreeMap<Id, Id>),
+    (rows, later, flips): (Vec<Vec<Test>>, &BTreeMap<Id, Id>, Vec<KTest>),
     (stores, carried, written): (&BTreeMap<Key, Id>, &BTreeSet<Value>, &BTreeSet<Key>),
 ) -> (Vec<KTest>, Vec<Vec<Test>>) {
     if std::env::var("SIR_CLOCK_TABLE").is_ok_and(|v| v == "0") {
@@ -163,6 +244,7 @@ fn table_form(
         fixed: &fixed,
         force: forcing(),
         later,
+        flips,
     };
     super::table::build(dag, &rows, &facts)
 }
@@ -175,6 +257,46 @@ fn all_compares() -> bool {
 }
 
 impl Planner<'_, '_> {
+    // TRLC-LINKS: REQ-TC-796, REQ-TC-867
+    /// The guard of the planned hot values (`stores`: the words the hot path stores): the
+    /// difference tests with the flip tests of the frozen values, the rows that stay, and
+    /// the exact row of every row. `None` when a level could not be frozen.
+    fn guard(&mut self, stores: &BTreeMap<Key, Id>) -> Option<Guarded> {
+        let (rows, of) = self.tests();
+        let Some(flips) = self.flips() else {
+            note("a level is not frozen (its integer, a guess or the proof of a flip test)");
+            return None;
+        };
+        let (lf, header) = (self.rates.lf, self.header);
+        let written = lf.next.keys().cloned().collect();
+        let later = match forcing() {
+            true => self.later(&rows, header),
+            false => BTreeMap::new(),
+        };
+        let asked = flips.len();
+        let facts = (stores, header, &written);
+        let (tests, rows) = table_form(&self.dag, (rows, &later, flips), facts);
+        if asked > 0 && tests.len() < asked {
+            // The join of the tests is not proved: nothing may be frozen.
+            note("the join of the tests with the flip tests is not proved");
+            return None;
+        }
+        Some((tests, rows, of))
+    }
+
+    // TRLC-LINKS: REQ-TC-867
+    /// The hot value of the select or conversion `i` on `args` when an assumption about it
+    /// was not made since `denied` because its row is a level: the frozen value. A level
+    /// that cannot be frozen fails the round.
+    fn level(&mut self, denied: usize, (i, args): (&Inst, &[Id])) -> Option<Id> {
+        if self.fz.denied == denied {
+            return None;
+        }
+        let h = self.frozen(i, args);
+        self.fz.failed |= h.is_none();
+        h
+    }
+
     // TRLC-LINKS: REQ-TC-864
     /// Every compare and mode word of `rows` one iteration later, where that is known
     /// ([`Dag::later`]): the words by the exact values the iteration leaves (an iteration
@@ -221,9 +343,15 @@ impl Planner<'_, '_> {
                 _ => continue,
             };
             let Some(to) = to else { continue };
+            let denied = self.fz.denied;
             if self.refute(&cond) {
                 self.subst.insert(lf.next[&k], to);
                 n += 1;
+            } else if self.fz.denied > denied
+                && self.dag.args_of(lf.next[&k], Opcode::Select).is_none()
+            {
+                // A level whose word is no select: nothing to freeze.
+                self.fz.failed = true;
             }
         }
         n
@@ -231,10 +359,16 @@ impl Planner<'_, '_> {
 
     // TRLC-LINKS: REQ-TC-792
     /// Whether `cond` may be assumed false: every conjunction has a row (then the rows are
-    /// part of the guard).
+    /// part of the guard), and none of them is a level.
     fn refute(&mut self, cond: &Dnf) -> bool {
         let rows: Option<Vec<Conj>> = cond.0.iter().map(|c| self.row(c)).collect();
         match rows {
+            Some(rows) if rows.iter().any(|r| self.fz.levels.contains(r)) => {
+                // A level: it holds for many iterations in a row, so it is not assumed
+                // false; the caller freezes the value instead.
+                self.fz.denied += 1;
+                false
+            }
             Some(rows) => {
                 self.rows.extend(rows);
                 true
@@ -283,7 +417,7 @@ impl Planner<'_, '_> {
 
     // TRLC-LINKS: REQ-TC-793
     /// The hot value of node `n`.
-    fn hot(&mut self, n: Id) -> Id {
+    pub(super) fn hot(&mut self, n: Id) -> Id {
         if let Some(h) = self.memo.get(&n) {
             return *h;
         }
@@ -303,6 +437,7 @@ impl Planner<'_, '_> {
         let Node::Op(i, args) = self.dag.node(n).clone() else {
             return n;
         };
+        let denied = self.fz.denied;
         if i.op == Opcode::Select {
             if let Some(arm) = self.folded(&args) {
                 return self.hot(arm);
@@ -310,6 +445,9 @@ impl Planner<'_, '_> {
         }
         if let Some(z) = self.zero_converted(&i, &args) {
             return z;
+        }
+        if let Some(h) = self.level(denied, (&i, &args)) {
+            return h;
         }
         let hot: Vec<Id> = args.iter().map(|a| self.hot(*a)).collect();
         if hot == args {
@@ -335,7 +473,7 @@ impl Planner<'_, '_> {
     // TRLC-LINKS: REQ-TC-793
     /// The arm a select with operands `args` takes when its condition, or the condition's
     /// negation, is refuted.
-    fn folded(&mut self, args: &[Id]) -> Option<Id> {
+    pub(super) fn folded(&mut self, args: &[Id]) -> Option<Id> {
         let c = self.rates.nz(args[0]);
         if self.zero(args[0]) {
             return Some(args[2]);
@@ -346,15 +484,16 @@ impl Planner<'_, '_> {
 
     // TRLC-LINKS: REQ-TC-793
     /// Whether integer node `n` is zero on the hot path (proved, or assumed with rows).
-    fn zero(&mut self, n: Id) -> bool {
+    pub(super) fn zero(&mut self, n: Id) -> bool {
         let c = self.rates.nz(n);
         c.is_never() || (!c.is_always() && self.refute(&c))
     }
 
     // TRLC-LINKS: REQ-TC-792
     /// The rows as tests on hot values (the hot value of a compare may need more rows:
-    /// repeated until none is new).
-    fn tests(&mut self) -> Vec<Vec<Test>> {
+    /// repeated until none is new), and the exact row of each.
+    fn tests(&mut self) -> (Vec<Vec<Test>>, BTreeMap<BTreeSet<Test>, Conj>) {
+        let mut of = BTreeMap::new();
         let mut seen: BTreeSet<Conj> = BTreeSet::new();
         if crate::opt::inject::on("clock_drop_row") {
             seen.extend(self.rows.first().cloned());
@@ -366,9 +505,11 @@ impl Planner<'_, '_> {
                 (Atom::Cmp(n), _) => Some(Test::Cmp(self.hot(*n))),
                 (Atom::Opaque(_), _) => None,
             });
-            out.insert(tests.collect());
+            let tests: Vec<Test> = tests.collect();
+            of.insert(tests.iter().copied().collect(), row.clone());
+            out.insert(tests);
             seen.insert(row);
         }
-        out.into_iter().collect()
+        (out.into_iter().collect(), of)
     }
 }

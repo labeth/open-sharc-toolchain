@@ -338,8 +338,8 @@ impl<'a> Cx<'a> {
         if let Some(v) = coefs.get(&ix) {
             return Ok(*v);
         }
-        let mut words = self.plan.tests.iter().flat_map(|t| &t.coefs);
-        let c = words
+        let mut words = self.plan.coefs();
+        let (c, _) = words
             .nth(ix as usize)
             .ok_or("an unknown coefficient word")?;
         let v = table::coef_value(b, c);
@@ -1130,13 +1130,12 @@ fn env_word(pointers: usize) -> u32 {
 /// iteration of any kernel of the loop may have to store again, so the outside values it
 /// reads are known before there is a kernel.
 fn every_coef(cx: &Cx) -> Vec<TableWord> {
-    let n = cx.plan.tests.iter().flat_map(|t| &t.coefs).count() as u32;
-    let word = |ix: u32| TableWord {
-        word: ix,
-        value: Some(Ref::Coef(ix)),
-        int: false,
+    let word = |(ix, (_, ty)): (usize, (&table::Coef, Type))| TableWord {
+        word: ix as u32,
+        value: Some(Ref::Coef(ix as u32)),
+        int: ty != Type::F32,
     };
-    (0..n).map(word).collect()
+    cx.plan.coefs().enumerate().map(word).collect()
 }
 
 // TRLC-LINKS: REQ-TC-833

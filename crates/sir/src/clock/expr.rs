@@ -75,9 +75,9 @@ impl Dag {
     }
 
     // TRLC-LINKS: REQ-TC-796
-    /// The node of coefficient word `ix` (a float).
-    pub(crate) fn word(&mut self, ix: u32) -> Id {
-        self.intern(NodeKey::Word(ix), Node::Word(ix), Type::F32)
+    /// The node of carried word `ix`, of type `ty` (a coefficient word is a float).
+    pub(crate) fn word(&mut self, ix: u32, ty: Type) -> Id {
+        self.intern(NodeKey::Word(ix), Node::Word(ix), ty)
     }
 
     // TRLC-LINKS: REQ-TC-790

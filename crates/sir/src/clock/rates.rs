@@ -208,7 +208,7 @@ impl<'a> Rates<'a> {
 
     // TRLC-LINKS: REQ-TC-791
     /// Whether `k` is a mode word: a stored 0/1 word that is not a counter.
-    fn is_mode(&self, k: &Key) -> bool {
+    pub(crate) fn is_mode(&self, k: &Key) -> bool {
         self.flags.contains(k) && self.lf.next.contains_key(k) && !self.counters.contains_key(k)
     }
 

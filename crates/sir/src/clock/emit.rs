@@ -365,7 +365,7 @@ impl<'a> Builder<'a> {
     /// end.
     fn carry_coefs(&mut self) -> Vec<Value> {
         let plan = self.plan;
-        let words: Vec<&table::Coef> = plan.tests.iter().flat_map(|t| &t.coefs).collect();
+        let words: Vec<(&table::Coef, Type)> = plan.coefs().collect();
         if words.is_empty() {
             return Vec::new();
         }
@@ -376,7 +376,8 @@ impl<'a> Builder<'a> {
             .collect();
         self.edge = true;
         for b in sources {
-            let vals: Vec<Value> = words.iter().map(|c| table::coef_value(self, c)).collect();
+            let vals = words.iter().map(|(c, _)| table::coef_value(self, c));
+            let vals: Vec<Value> = vals.collect();
             self.val.clear();
             self.f.blocks[b].insts.append(&mut self.insts);
             let ts = self.f.blocks[b].term.targets_mut();
@@ -384,9 +385,9 @@ impl<'a> Builder<'a> {
             to_header.for_each(|t| t.args.extend(&vals));
         }
         self.edge = false;
-        let n = words.len();
-        (0..n)
-            .map(|_| self.f.add_param(header, Type::F32))
+        let tys: Vec<Type> = words.iter().map(|w| w.1).collect();
+        tys.into_iter()
+            .map(|ty| self.f.add_param(header, ty))
             .collect()
     }
 

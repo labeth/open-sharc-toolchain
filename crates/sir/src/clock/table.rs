@@ -38,12 +38,33 @@ const F32: Type = Type::F32;
 pub type Prover = fn(&Function) -> bool;
 
 static PROVER: OnceLock<Prover> = OnceLock::new();
+static ASKER: OnceLock<Prover> = OnceLock::new();
 static PROVED: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 
 // TRLC-LINKS: REQ-TC-796
 /// Registers the prover of guard obligations (once per process; later calls are ignored).
 pub fn set_prover(p: Prover) {
     let _ = PROVER.set(p);
+}
+
+// TRLC-LINKS: REQ-TC-868
+/// Registers the prover of *questions* (once per process): claims the pass asks to choose
+/// between two forms that are each sound on their own, such as "this row is an edge". A
+/// no is an answer, so that prover reports nothing for it. Without one the prover of
+/// [`set_prover`] is asked.
+pub fn set_asker(p: Prover) {
+    let _ = ASKER.set(p);
+}
+
+// TRLC-LINKS: REQ-TC-868
+/// Whether question `f` is answered with yes: asked once per distinct function text.
+fn asked(f: &Function) -> bool {
+    let Some(p) = ASKER.get().or(PROVER.get()) else {
+        return false;
+    };
+    let key = format!("?{f}");
+    let mut memo = PROVED.lock().unwrap_or_else(|e| e.into_inner());
+    *memo.entry(key).or_insert_with(|| p(f))
 }
 
 // TRLC-LINKS: REQ-TC-796
@@ -112,6 +133,8 @@ pub(crate) struct Facts<'a> {
     pub force: bool,
     /// A compare one iteration later, in terms of this iteration, where that is known.
     pub later: &'a BTreeMap<Id, Id>,
+    /// Proved flip tests ([`flip`]): joined with the others.
+    pub flips: Vec<KTest>,
 }
 
 /// Where the instructions of a test or a coefficient go.
@@ -166,9 +189,21 @@ fn mode_conj<S: Sink>(s: &mut S, conj: &ModeConj) -> S::V {
     all.unwrap_or_else(|| bits(s, Type::I1, 1))
 }
 
+// TRLC-LINKS: REQ-TC-867
+/// The node that word `c` is whatever the mode words are (a frozen value), if it is one.
+fn always(c: &Coef) -> Option<Id> {
+    match &c.cases[..] {
+        [(cond, Src::Node(n))] if cond.iter().any(|conj| conj.is_empty()) => Some(*n),
+        _ => None,
+    }
+}
+
 // TRLC-LINKS: REQ-TC-796
 /// The value of coefficient word `c` for the mode words as they are here.
 pub(crate) fn coef_value<S: Sink>(s: &mut S, c: &Coef) -> S::V {
+    if let Some(n) = always(c) {
+        return s.node(n);
+    }
     let mut v = bits(s, F32, c.off);
     for (cond, src) in c.cases.iter().rev() {
         let on = mode_cond(s, cond);
@@ -253,14 +288,14 @@ impl Sink for Eqs<'_> {
 // TRLC-LINKS: REQ-TC-798
 /// The value of every test of `tests` as a node of `dag`: the operations of
 /// [`test_value`] on the tests' variables and on the carried coefficient words
-/// ([`Node::Word`], numbered over all tests in order). As nodes the tests are operations
+/// ([`Node::Word`], numbered over all tests in order from `first`). As nodes the tests are operations
 /// of the hot values like any other, so the lane classes cover them.
-pub(crate) fn test_nodes(dag: &mut Dag, tests: &[KTest]) -> Vec<Id> {
-    let mut at = 0;
+pub(crate) fn test_nodes(dag: &mut Dag, tests: &[KTest], first: u32) -> Vec<Id> {
+    let mut at = first;
     let mut out = Vec::new();
     for t in tests {
         let cv: Vec<Id> = (0..t.coefs.len() as u32)
-            .map(|k| dag.word(at + k))
+            .map(|k| dag.word(at + k, F32))
             .collect();
         at += t.coefs.len() as u32;
         out.push(test_value(&mut Eqs(dag), t, &cv));
@@ -806,12 +841,96 @@ pub(crate) fn edge_obligation(
 /// a row fires its test once per event, so it stays a test; a row without the proof is a
 /// level, which may hold for as long as its mode lasts.
 fn edge(dag: &Dag, row: (&ModeDnf, &[Id]), later: &BTreeMap<Id, Id>) -> bool {
-    edge_obligation(dag, row, later).is_some_and(|f| proved(&f))
+    edge_obligation(dag, row, later).is_some_and(|f| asked(&f))
+}
+
+/// A float compare of the hot path whose truth is *guessed* (docs/design/clocking.md
+/// section 4.14): the values frozen at an edge were computed with `guess` for its truth,
+/// so the guard has to fire when the truth differs, while the compare matters (`on`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Guessed {
+    /// The compare, on hot values.
+    pub cmp: Id,
+    /// The guess: an `i1` node computed at an edge.
+    pub guess: Id,
+    /// The mode condition under which a frozen value depends on the compare.
+    pub on: ModeDnf,
+    /// The side that is greater when the compare holds, and the other one: the hot node
+    /// and, for a side that only changes at an edge, the node it is there.
+    pub p: (Id, Option<Id>),
+    pub q: (Id, Option<Id>),
+    /// Plus one while the guess is true, minus one while it is false (an edge node).
+    pub sign: Id,
+    /// The sign times the side that only changes at an edge (an edge node).
+    pub level: Option<Id>,
+}
+
+// TRLC-LINKS: REQ-TC-867
+/// The flip test of `a`: the difference `s * p - s * q` with the sign word `s`, which is
+/// above zero only if `p > q` while the guess is true and only if `q > p` while it is
+/// false; the product of a side that only changes at an edge is a word of its own. While
+/// the compare does not matter the words make the difference plus one or plus infinity.
+/// `None` when neither side varies (the guess is then the truth).
+pub(crate) fn flip(a: &Guessed) -> Option<KTest> {
+    let on = |src: Src, off: u32| Coef {
+        cases: vec![(a.on.clone(), src)],
+        off,
+    };
+    let sign = on(Src::Node(a.sign), 0);
+    let level = a.level.map(Src::Node);
+    let (more, d) = match (a.p.1, a.q.1, level) {
+        (None, None, _) => (
+            on(Src::Bits(0), ONE),
+            Diff {
+                offset: Some(1),
+                ..diff(Side::Scaled(0, a.p.0), Side::Scaled(0, a.q.0))
+            },
+        ),
+        (None, Some(_), Some(l)) => (
+            on(l, INF ^ SIGN),
+            diff(Side::Scaled(0, a.p.0), Side::Word(1)),
+        ),
+        (Some(_), None, Some(l)) => (on(l, INF), diff(Side::Word(1), Side::Scaled(0, a.q.0))),
+        _ => return None,
+    };
+    Some(KTest {
+        coefs: vec![sign, more],
+        diffs: vec![d],
+        rows: Vec::new(),
+    })
+}
+
+// TRLC-LINKS: REQ-TC-867
+/// The obligation of flip test `t` of `a`: for any sides, mode words and guess, "the
+/// compare matters, its truth is not the guess, and the test is above zero".
+pub(crate) fn flip_obligation(dag: &Dag, a: &Guessed, t: &KTest) -> Function {
+    let mut ob = Ob::new(dag);
+    for (hot, edge) in [a.p, a.q] {
+        if dag.const_of(hot).is_some() {
+            // A constant is itself (the sign word's one may be the same node).
+            continue;
+        }
+        let v = ob.free(hot);
+        // A side that only changes at an edge has there the value the hot path reads.
+        ob.val.extend(edge.map(|e| (e, v)));
+    }
+    let g = ob.free(a.guess);
+    let cv: Vec<Value> = t.coefs.iter().map(|c| coef_value(&mut ob, c)).collect();
+    let d = test_value(&mut ob, t, &cv);
+    let mut bad = quiet(&mut ob, &[d]);
+    let on = mode_cond(&mut ob, &a.on);
+    bad = ob.push((Opcode::And, Type::I1), Imm::None, vec![bad, on]);
+    let truth = ob.node(a.cmp);
+    let differs = ob.push((Opcode::Xor, Type::I1), Imm::None, vec![truth, g]);
+    bad = ob.push((Opcode::And, Type::I1), Imm::None, vec![bad, differs]);
+    ob.finish(bad)
 }
 
 // TRLC-LINKS: REQ-TC-796, REQ-TC-860
 /// The guard `rows` as proved difference tests and the rows that stay. No tests without a
 /// prover, or when joining the tests by their minimum is not proved.
+/// The flip tests of `facts` are joined with the others, and are in the result only if the
+/// join is proved.
 pub(crate) fn build(dag: &Dag, rows: &[Vec<Test>], facts: &Facts) -> (Vec<KTest>, Vec<Vec<Test>>) {
     let (mut by_cmps, mut rest) = by_compares(rows, facts);
     let force = facts
@@ -831,6 +950,7 @@ pub(crate) fn build(dag: &Dag, rows: &[Vec<Test>], facts: &Facts) -> (Vec<KTest>
     }
     let (mut tests, left) = tests_of(dag, groups);
     tests.extend(force);
+    tests.extend(facts.flips.iter().cloned());
     let joined = tests.len() < 2 || proved(&join_obligation(dag, tests.len()));
     let undone = if joined {
         Vec::new()

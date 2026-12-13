@@ -22,6 +22,7 @@ mod dnf;
 mod emit;
 mod expr;
 mod fold;
+mod freeze;
 mod kdesc;
 mod lanes;
 mod lift;
@@ -36,7 +37,7 @@ pub use fold::{obligation as fold_obligation, Fold};
 pub use kdesc::{KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
 pub use lanes::LaneReport;
 pub use residual::ResidualReport;
-pub use table::{set_prover, Prover};
+pub use table::{set_asker, set_prover, Prover};
 
 use crate::ir::*;
 use crate::loopcopy::innermost_loops;
@@ -107,6 +108,9 @@ pub struct Guard {
     /// `Some`: whether the rows of an active mode are forced instead of tested (4.9),
     /// whatever the environment says (`SIR_CLOCK_FORCE=1`).
     pub force: Option<bool>,
+    /// `Some`: whether the levels among those rows are frozen instead of forced (4.14),
+    /// whatever the environment says (`SIR_CLOCK_FREEZE=1`).
+    pub freeze: Option<bool>,
 }
 
 type Bind<'a, 'm> = (Guard, &'a mut Maker<'m>);
@@ -120,9 +124,13 @@ fn bind_loop(f: &mut Function, l: &crate::loopcopy::Loop, how: Bind) -> Result<A
     let defs = head.insts.iter().filter_map(|i| i.result);
     let carried = head.params.iter().copied().chain(defs).collect();
     let mut planned = || plan::plan(&mut rates, &carried);
-    let plan = match how.0.force {
+    let forced = || match how.0.force {
         Some(on) => plan::with_force(on, planned),
         None => planned(),
+    };
+    let plan = match how.0.freeze {
+        Some(on) => freeze::with_freeze(on, forced),
+        None => forced(),
     };
     let plan = plan.filter(|p| p.assumed >= ASSUMED_MIN);
     let plan = plan.ok_or("nothing to assume")?;
@@ -211,6 +219,20 @@ pub fn clock_loops(f: &mut Function) -> bool {
     changed
 }
 
+// TRLC-LINKS: REQ-TC-793, REQ-TC-867
+/// [`clock_loops`] with the rows forced and the levels frozen as `how` says (its other
+/// fields are for bound kernels), whatever the environment says.
+pub fn clock_loops_as(f: &mut Function, how: Guard) -> bool {
+    let forced = |f: &mut Function| match how.force {
+        Some(on) => plan::with_force(on, || clock_loops(f)),
+        None => clock_loops(f),
+    };
+    match how.freeze {
+        Some(on) => freeze::with_freeze(on, || forced(f)),
+        None => forced(f),
+    }
+}
+
 // TRLC-LINKS: REQ-TC-798
 /// The lane plan (units, classes, pairs of the hot equations; docs/design/clocking.md
 /// section 4.3) of every innermost loop of `f` that the pass would clock, in numbers. `f`
@@ -261,6 +283,20 @@ pub fn forced_reports(f: &Function) -> Vec<(usize, usize)> {
         .iter()
         .map(count)
         .collect()
+}
+
+// TRLC-LINKS: REQ-TC-867
+/// Per loop of `f` that the pass would clock, with rows forced and levels frozen
+/// (docs/design/clocking.md section 4.14): the number of tests, the number of rows still
+/// forced, and the number of carried words that are frozen values. `f` is not changed.
+pub fn frozen_reports(f: &Function) -> Vec<(usize, usize, usize)> {
+    let count = |(_, p): &(Vec<Value>, plan::Plan)| {
+        let (force, tests): (Vec<_>, Vec<_>) = p.tests.iter().partition(|t| t.diffs.is_empty());
+        let forced = force.iter().map(|t| t.rows.len()).sum();
+        (tests.len(), forced, p.words.len())
+    };
+    let plans = plan::with_force(true, || freeze::with_freeze(true, || plans(f)));
+    plans.iter().map(count).collect()
 }
 
 // TRLC-LINKS: REQ-TC-798
@@ -344,6 +380,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         fire: set("SIR_CLOCK_FIRE", "1"),
         exit: set("SIR_CLOCK_GUARD", "exit"),
         force: None,
+        freeze: None,
     };
     let mut make = |r: &Request| maker(r);
     match bind_planned(f, (lf, plan), (how, &mut make)) {

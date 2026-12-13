@@ -660,9 +660,82 @@ fn only_levels_are_forced() {
     let [(tests, forced)] = reports.as_slice() else {
         panic!("one clocked loop: {reports:?}");
     };
+    // The one refusal is the latch's edge question (asked once per process: another test
+    // of this file may have asked it before).
     let refused = ASKED.with_borrow(|a| a.iter().filter(|(_, ok)| !ok).count());
-    assert_eq!((*forced, refused), (1, 1), "tests {tests}");
+    assert!(refused <= 1, "refused {refused}");
+    assert_eq!(*forced, 1, "tests {tests}");
     assert!(*tests >= 2, "the edges keep their tests: {tests}");
+}
+
+/// Runs `f` of a [`LEVELS`] module twice for 32 samples of a seeded input scaled by `gain`
+/// (some samples NaN, infinite or zero when `wild`) from the given mode words; the instance
+/// and the output words.
+fn run_levels(
+    m: &sir::Module,
+    (seed, gain, wild): (u32, f32, bool),
+    modes: (u32, u32),
+) -> Vec<u32> {
+    let mut it = sir::Interp::new(m);
+    let addr = |it: &sir::Interp, n: &str| it.addr_of(n).unwrap();
+    let (d, x, y) = (addr(&it, "d"), addr(&it, "x"), addr(&it, "y"));
+    let mut s = seed;
+    for k in 0..64 {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let v = ((s >> 9) as f32 * (1.0 / 4_194_304.0) - 1.0) * gain;
+        let bits = match (wild, s % 23) {
+            (true, 0) => 0x7FC0_0000,
+            (true, 1) => 0x7F80_0000,
+            (true, 2) => 0,
+            _ => v.to_bits(),
+        };
+        it.mem(Space::Dm).write(x + k, bits);
+    }
+    for (k, w) in [0, modes.0, 0, 0, modes.1, 0].iter().enumerate() {
+        it.mem(Space::Dm).write(d + k as u32, *w);
+    }
+    for _ in 0..2 {
+        let args = [Val::W(d), Val::i32(32), Val::W(x), Val::W(y)];
+        it.call("f", &args).unwrap();
+    }
+    let mut out = it.read_global("d", 6).unwrap();
+    out.extend(it.read_global("y", 64).unwrap());
+    out
+}
+
+// TRLC-LINKS: REQ-TC-867
+/// With the levels frozen no row of [`LEVELS`] is forced: the latch's select chooses by a
+/// carried word, computed at the edges from the mode word and a guess of `e > 1.0`, and
+/// the guard has a flip test for that compare. The flip test is proved for a free guess;
+/// the clocked loop gives the original's results from every mode, for inputs from silence
+/// to events on every sample.
+#[test]
+fn levels_are_frozen() {
+    sir::clock::set_prover(prover);
+    let m = sir::parse_module(LEVELS).unwrap();
+    let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
+    let reports = sir::clock::frozen_reports(f);
+    let [(tests, forced, words)] = reports.as_slice() else {
+        panic!("one clocked loop: {reports:?}");
+    };
+    assert_eq!(
+        *forced, 0,
+        "no row is forced (tests {tests}, words {words})"
+    );
+    assert!(*words >= 1 && *tests >= 3, "tests {tests}, words {words}");
+    let mut c = m.clone();
+    let how = sir::clock::Guard {
+        force: Some(true),
+        freeze: Some(true),
+        ..Default::default()
+    };
+    let cf = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
+    assert!(sir::clock::clock_loops_as(cf, how), "the loop qualifies");
+    sir::verify_module(&c).unwrap_or_else(|e| panic!("{e:?}\n{c}"));
+    for (input, modes) in cases() {
+        let (a, b) = (run_levels(&m, input, modes), run_levels(&c, input, modes));
+        assert_eq!(a, b, "{input:?} modes {modes:?}");
+    }
 }
 
 // TRLC-LINKS: REQ-TC-865

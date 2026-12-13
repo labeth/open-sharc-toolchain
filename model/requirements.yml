@@ -6491,6 +6491,33 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs and clockk_pipeline.rs (every test on both
     processors).
+- id: REQ-TC-867
+  title: Level conditions of a clocked loop are frozen
+  text: Where forcing of active modes is enabled and freezing of levels is enabled, when the compiler clocks a sample
+    loop, the toolchain shall give each select and each integer-to-float conversion whose condition has a level row a
+    hot form that reads a carried word computed before the loop and after every exact iteration from the mode words
+    and a guess of every float compare of the condition, add to the guard per guessed compare with a varying side a
+    difference test whose obligation (the compare matters, its truth is not the guess, and the test is above zero
+    never hold together) is discharged through the proof ledger, and keep the forced plan where a level cannot be
+    frozen or a proof is missing.
+  status: approved
+  notes: |-
+    Approved by the owner on 2026-12-13. Drafted by agent clock9 on 2026-12-13 under ADR-TC-CLOCK (proposed). The
+    frozen select of docs/design/clocking.md section 4 item 1, built as section 4.14. sir::clock::freeze,
+    sir::clock::plan (rounds, levels), sir::clock::table (flip, flip_obligation), sir::clock::kdesc (select,
+    floatby). Off by default (SIR_CLOCK_FREEZE=1 with SIR_CLOCK_FORCE=1). Not built - the above(y) refinement (a
+    test fires on equality), counter deadlines.
+    Reworded on 2026-12-14 to pass the EARS and catalog rules (the condition of the approved text moved into the
+    forEach-style subject), meaning unchanged.
+    AI approved: Claude Opus 5.5 2026-12-14
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs (levels_are_frozen).
 - id: REQ-TC-868
   title: A claim that chooses between two sound forms is a question
   text: When the clocking pass asks a question, the toolchain shall decide the claim as a question, recording in the
