@@ -23,6 +23,7 @@ env:
   EMG_COMMIT: 3e1d08b4e9c9c77a3419af98502913ffab846f47   # engineering-model-go v0.19.0
   KANI_VERSION: '0.68.0'          # cargo-kani of the proofs (ADR-TC-KANI); engkani parses this version's output
   NEXTEST_VERSION: '0.9.152'      # cargo-nextest of the test build and shards (ADR-TC-CI-SHARDS)
+  LLVM_COV_VERSION: '0.9.2'       # cargo-llvm-cov of the weekly coverage report
 jobs:
   clippy:
     # fmt and clippy (default and all features); the tests are the jobs below
@@ -101,7 +102,9 @@ jobs:
 
   test-shard:
     # One slice of the archived tests per job (nextest --partition slice:k/n: the tests in order,
-    # dealt round-robin). More slices: add numbers to `shard`; n follows from the list.
+    # dealt round-robin). More slices: add numbers to `shard`; n follows from the list. The slowest
+    # tests start first in their slice (priority in .config/nextest.toml), so a slice takes about
+    # as long as its slowest test or a quarter of its test-minutes, whichever is more.
     needs: test-build
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -180,18 +183,37 @@ jobs:
         run: cargo test --release -p sharc-bench -- --ignored
 
   rust:
-    # The one check of the Rust jobs: fmt and clippy, the test build, every test slice and, weekly,
-    # the release benchmark budgets. Fails when any of them failed or was cancelled.
+    # The one check of a run (docs/ci.md): every job below passed. The per-push jobs must pass on
+    # every event; the weekly ones (WEEKLY, the jobs whose `if:` limits them to schedule and
+    # dispatch) must pass on schedule and dispatch and are skipped otherwise. A failed, cancelled
+    # or missing job fails this check, and the job summary lists every job's result. Coverage is a
+    # report, not a gate (ADR-TC-STATIC-ANALYSIS), so it is not here.
     name: all tests passed
     if: always()
-    needs: [clippy, test-build, test-shard, bench-release]
+    needs: [clippy, test-build, test-shard, lint, deny, model, quint, bench-release, fuzz, kani]
     runs-on: ubuntu-latest
     steps:
-      - name: a Rust job failed, was cancelled or did not run
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || needs.test-shard.result != 'success'
-        run: exit 1
-      - name: all tests passed
-        run: echo "clippy, test build, every test slice (and weekly the benchmark budgets) passed"
+      - name: every job passed (the weekly ones on schedule and dispatch)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          WEEKLY: bench-release fuzz kani
+        run: |
+          case "$EVENT" in schedule|workflow_dispatch) weekly_run=1 ;; *) weekly_run=0 ;; esac
+          bad=0
+          { echo "| job | result |"; echo "|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
+          while read -r job result; do
+            echo "| $job | $result |" >> "$GITHUB_STEP_SUMMARY"
+            case "$result" in
+              success) ;;
+              skipped)
+                if [ "$weekly_run" = 1 ] || [[ " $WEEKLY " != *" $job "* ]]; then
+                  echo "::error::$job did not run"; bad=1
+                fi ;;
+              *) echo "::error::$job: $result"; bad=1 ;;
+            esac
+          done < <(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")
+          exit "$bad"
 
   lint:
     # The scripts/lint.sh steps not run above: the lint ratchet (lint-ratchet.toml), unused
@@ -354,11 +376,14 @@ jobs:
           engquint check --model model/engmod.yml --mode both
           git diff --exit-code -- model/generated/quint/results.json
 
-  coverage:
-    # weekly and manual only (saves Actions minutes)
+  coverage-build:
+    # weekly and manual only (saves Actions minutes). Line coverage per crate (cargo-llvm-cov), a
+    # report in the job summary, not a gate. Built and sharded like the tests (ADR-TC-CI-SHARDS):
+    # the tests with the profile ci-test, instrumented (cargo llvm-cov show-env), in one nextest
+    # archive; coverage-shard runs its slices; coverage merges their profiles into the report.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    # Line coverage per crate (cargo-llvm-cov): a report in the job summary, not a gate.
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -379,13 +404,120 @@ jobs:
           key: coverage
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov@0.9.2
-      - name: z3, cvc5 (proof tests)
-        run: sudo apt-get update && sudo apt-get install -y z3 cvc5
-      - name: coverage
+          tool: cargo-llvm-cov@${{ env.LLVM_COV_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - name: build and archive the instrumented tests
         working-directory: open-sharc-toolchain
         run: |
-          (cd . && cargo llvm-cov --workspace --summary-only) | tee -a "$GITHUB_WORKSPACE/coverage.txt"
+          eval "$(cargo llvm-cov show-env --sh)"
+          cargo nextest archive --cargo-profile ci-test --workspace --archive-file target/coverage-archive.tar.zst
+          echo "instrumented test archive: $(du -h target/coverage-archive.tar.zst | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: coverage-archive
+          path: open-sharc-toolchain/target/coverage-archive.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  coverage-shard:
+    # One slice of the instrumented tests, as test-shard; writes the slice's merged profile. The
+    # tests' verdicts are test-shard's: a failing test here is a warning, its profile still counts.
+    needs: coverage-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - name: z3, cvc5 (proof tests)
+        run: sudo apt-get update && sudo apt-get install -y z3 cvc5
+      - uses: actions/download-artifact@v5
+        with:
+          name: coverage-archive
+          path: open-sharc-toolchain/target
+      - name: test (slice ${{ matrix.shard }} of ${{ strategy.job-total }}), instrumented
+        working-directory: open-sharc-toolchain
+        env:
+          FV_REQUIRE_Z3: '1'
+          SIR_SMT_REQUIRE: '1'
+          # no %p: the processes of one test binary merge into a few files (%4m), not one per test
+          LLVM_PROFILE_FILE: ${{ github.workspace }}/profiles/cov-%4m.profraw
+        run: |
+          cargo nextest run --profile coverage --archive-file target/coverage-archive.tar.zst \
+            --workspace-remap . --extract-to . --extract-overwrite \
+            --partition "slice:${{ matrix.shard }}/${{ strategy.job-total }}" \
+            || echo "::warning::tests failed in this coverage slice (their verdict is test-shard's)"
+      - name: merge the slice's profiles
+        run: |
+          bin="$(rustc --print target-libdir)/../bin"
+          "$bin/llvm-profdata" merge -sparse profiles/*.profraw -o "coverage-${{ matrix.shard }}.profdata"
+          echo "$(find profiles -name '*.profraw' | wc -l) raw profiles"; ls -l "coverage-${{ matrix.shard }}.profdata"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: coverage-profile-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}.profdata
+          if-no-files-found: error
+          retention-days: 1
+
+  coverage:
+    # The report: the slices' profiles merged, against the instrumented binaries of the archive.
+    needs: [coverage-build, coverage-shard]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@${{ env.LLVM_COV_VERSION }}
+      - uses: actions/download-artifact@v5
+        with:
+          name: coverage-archive
+          path: open-sharc-toolchain/target
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: coverage-profile-*
+          path: profiles
+          merge-multiple: true
+      - name: coverage
+        working-directory: open-sharc-toolchain
+        env:
+          # cargo-llvm-cov reads the binaries of target/ci-test and the profile
+          # target/open-sharc-toolchain.profdata (no *.profraw: they were merged per slice)
+          CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/open-sharc-toolchain/target
+          CARGO_LLVM_COV_BUILD_DIR: ${{ github.workspace }}/open-sharc-toolchain/target
+        run: |
+          tar --zstd -xf target/coverage-archive.tar.zst
+          bin="$(rustc --print target-libdir)/../bin"
+          "$bin/llvm-profdata" merge -sparse "$GITHUB_WORKSPACE"/profiles/*.profdata -o target/open-sharc-toolchain.profdata
+          cargo llvm-cov report --profile ci-test --summary-only | tee "$GITHUB_WORKSPACE/coverage.txt"
           { echo '```'; cat "$GITHUB_WORKSPACE/coverage.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v5
         with:
