@@ -241,14 +241,20 @@ impl Color<'_, '_, '_> {
     }
 
     // TRLC-LINKS: REQ-TC-783
-    /// The computes that read registers they do not name (their time and those registers)
-    /// and the computes that write through two-cycle units.
+    /// The computes that read registers they do not name (their time and those registers,
+    /// as encoded alone or packed with the multiply of their row) and the computes that
+    /// write through two-cycle units.
     fn profiles(&self) -> (Vec<(i32, u16)>, Vec<usize>) {
         let cx = self.s.rows.cx;
-        let mut known: BTreeMap<Opc, (u16, bool)> = BTreeMap::new();
+        let r = &self.s.rows;
+        let packed = |o: usize| {
+            let slot = r.mrt.at(self.at(o));
+            slot.alu == Some(o) && slot.mul.is_some()
+        };
+        let mut known: BTreeMap<(Opc, bool), (u16, bool)> = BTreeMap::new();
         let mut profile = |o: usize| match cx.g.ops[o].kind {
-            Kind::Compute(opc) => *known.entry(opc).or_insert_with(|| {
-                crate::timing_plus::compute_profile(opc, cx.m.cpu).unwrap_or_default()
+            Kind::Compute(opc) => *known.entry((opc, packed(o))).or_insert_with(|| {
+                crate::timing_plus::compute_profile(opc, packed(o), cx.m.cpu).unwrap_or_default()
             }),
             _ => (0, false),
         };

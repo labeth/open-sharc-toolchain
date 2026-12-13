@@ -660,7 +660,7 @@ ones and the trk descriptions on both CPUs through the validator and the evaluat
    holds them); they are coloured as circular arcs with the constraints that remain: pins, the role group
    of each operand of an instruction that packs a multiply with an ALU op, a select's result in its else
    operand's register; on SHARC+, no two-cycle result written within the stall distance before a compute that
-   reads a register it does not name (a unary ALU operation's unused operand field, R0 as encoded: the stall rules
+   reads a register it does not name (a unary ALU operation's unused operand field: R0 alone, R12 packed; the stall rules
    count it as read; the field and the units come from the encoded instruction, `timing_plus::compute_profile`)
    takes that register. Loaded values are cut where their readers are far apart and a bus slot is free (a
    second load). The result is the `Schedule` of 5 (parts with registers, value instances), so layout,
