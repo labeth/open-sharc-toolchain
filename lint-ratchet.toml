@@ -23,7 +23,7 @@ added = "2026-11-27"
 reason = "instruction and object encoders: a silent truncating `as` hides a wrong field width"
 crates = ["sharc-isa", "sharc-obj", "sharc-ldr"]
 [workspace.lint.baseline]
-"sharc-isa" = 64
+"sharc-isa" = 55
 "sharc-ldr" = 24
 "sharc-obj" = 38
 
@@ -33,7 +33,7 @@ added = "2026-11-27"
 reason = "instruction and object encoders: a signed value cast to unsigned is usually a bug"
 crates = ["sharc-isa", "sharc-obj", "sharc-ldr"]
 [workspace.lint.baseline]
-"sharc-isa" = 19
+"sharc-isa" = 13
 "sharc-ldr" = 3
 "sharc-obj" = 5
 
