@@ -2390,9 +2390,11 @@ decisions:
     them) and no debug info (a smaller archive). cargo-nextest archives the build; the matrix job test-shard runs it
     in n slices (--partition slice:k/n, the tests dealt round-robin), every test in its own process, all 4 vCPU per
     slice, fail-fast off. nextest''s profile ci gives every test a time budget: reported as slow after a minute,
-    terminated and failed past the budget (.config/nextest.toml). The aggregate job rust (all tests passed) is the
-    one check of fmt, clippy, the test build, every slice and the weekly benchmark budgets. Runs on main are not
-    cancelled by a newer push.'
+    terminated and failed past the budget (.config/nextest.toml); the slowest tests, from the slices'' JUnit
+    reports, start first in their slice (nextest priorities). The weekly coverage report is built and sharded the
+    same way, instrumented, and the slices'' profiles merged. The aggregate job rust (all tests passed) is the one
+    check of a run: every job but the coverage report, the weekly ones (benchmark budgets, fuzzing, Kani) on
+    schedule and dispatch only. Runs on main are not cancelled by a newer push.'
   consequences:
   - The compiler's output does not depend on how the host compiled the compiler, so golden files, listings and cycle
     budgets compare the same in ci-test as in the debug build.
@@ -2401,3 +2403,7 @@ decisions:
     rebalancing.
   - Doctests, which nextest does not run, run in test-build (cargo test --profile ci-test --doc).
   - Locally, cargo nextest run --cargo-profile ci-test (or cargo test --profile ci-test) runs the suite as CI does.
+  - 'First run (2026-12-13): 1174 tests, 160 test-minutes, test build 7 minutes, the six slices 3 to 30 minutes.
+    One test (the slot-filling validation, 26 minutes of cvc5 queries running into the per-query timeout) sets the
+    length of a run; the per-test budget is 25 minutes, about three times the next longest, and that test has its
+    own until its queries get cheaper.'

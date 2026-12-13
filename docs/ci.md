@@ -9,9 +9,11 @@
 | `test-build` | compiles every test of the workspace once with the Cargo profile `ci-test` (below) and archives them with `cargo nextest archive`; runs the doctests, which nextest does not |
 | `test-shard` | one job per slice of the archived tests (`--partition slice:k/n`), all running at once; see below |
 | `bench-release` | weekly and on manual dispatch: the `-ffast-math` and `-Os` benchmark budgets (`cargo test --release -p sharc-bench -- --ignored`) |
-| `rust` (all tests passed) | the one check of the jobs above: fails when one of them failed, was cancelled or did not run |
 | `deny` | `cargo deny check licenses bans sources` against `deny.toml` (this repository's licence allow-list) |
 | `model` | builds the engineering-model-go CLIs at a pinned commit and runs `model/generate.sh` (validation at the model's tier) and uploads the rendered documentation as the artifact `model-docs` |
+| `lint`, `quint`, `fuzz`, `kani` | the remaining `scripts/lint.sh` steps; the Quint models (run per push, run and verify weekly); weekly the fuzzing smoke run and the Kani proofs (docs/static-analysis.md) |
+| `coverage-build`, `coverage-shard`, `coverage` | weekly and on manual dispatch: line coverage per crate, a report in the job summary, not a gate; built and sharded like the tests (below) |
+| `rust` (all tests passed) | the one check of a run: every job above but coverage passed (below) |
 
 ## Tests: built once, run in shards (ADR-TC-CI-SHARDS)
 
@@ -30,13 +32,34 @@ test job hit GitHub's 6-hour job limit. Now:
   once as the runner has vCPUs (4 on a public repository's standard runner), every test run even
   after a failure. n is the length of the `shard` list in the workflow; nextest deals the tests
   round-robin in order, so the tests of one binary, often of similar cost, spread over the slices.
+- **Slowest first.** nextest deals the tests out without knowing their durations, so the
+  slowest tests (from the shards' JUnit reports) get a priority in `.config/nextest.toml` and start
+  first in their slice: a slice takes about as long as its slowest test or a quarter of its
+  test-minutes, whichever is more. On 2026-12-13 the suite was 1174 tests and 160 test-minutes;
+  one test, `sharc-cc-tv::slotfill filled_code_validates`, took 26 minutes (cvc5 queries running
+  into the per-query solver timeout) and so set the length of the run: about 7 minutes of build,
+  then about 30 of tests. More slices do not make a run shorter while that test is the longest.
 - **A time budget per test.** nextest reports a test running over a minute as SLOW and terminates
-  it, failing, past the budget in `.config/nextest.toml`; a slow new test is noticed in the
-  pull request that adds it, not when the suite hits the job limit. Each shard writes its slowest
-  tests to the job summary (`scripts/ci-slowest.sh`) and uploads its JUnit report, the per-test
-  durations to rebalance by.
+  it, failing, past the budget in `.config/nextest.toml`: 25 minutes, about three times the
+  longest test but the one above, which has its own budget of 75. A slow new test is noticed in
+  the pull request that adds it, not when the suite hits the job limit. Each shard writes its
+  slowest tests to the job summary (`scripts/ci-slowest.sh`) and uploads its JUnit report, the
+  per-test durations to rebalance and to set the priorities and budgets by.
+- **Coverage (weekly).** `coverage-build` builds the same tests with the profile `ci-test`,
+  instrumented (`cargo llvm-cov show-env`), into a second archive; `coverage-shard` runs its
+  slices with nextest's profile `coverage` (twice the time budgets), every process of a test
+  binary writing into a few raw profiles (`LLVM_PROFILE_FILE` with `%4m`, no `%p`), merged per
+  slice with `llvm-profdata`; `coverage` merges the slices' profiles and writes
+  `cargo llvm-cov report --summary-only` to the job summary. A test failing there is a warning:
+  the tests' verdict is `test-shard`'s.
 - **Concurrency.** A newer push cancels a branch's running CI; on `main` every commit's run
   finishes (one more waits).
+- **One check.** The job `rust`, named *all tests passed*, needs every job of the run but the
+  coverage report and lists their results in its summary. The per-push jobs must pass on every
+  event. The weekly jobs (`bench-release`, `fuzz`, `kani`; the list `WEEKLY` in the job) must pass
+  on the schedule and on manual dispatch and are skipped otherwise; a job that failed, was
+  cancelled or did not run when it should have fails the check. So a push, a pull request, the
+  weekly run and a dispatch each have one result, and a red weekly run is red in this check too.
 
 Locally: `cargo nextest run --cargo-profile ci-test` (or `cargo test --profile ci-test`) runs the
 suite as CI does; `cargo nextest run --cargo-profile ci-test --partition slice:2/6` one slice.
