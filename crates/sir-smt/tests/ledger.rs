@@ -168,3 +168,41 @@ fn folds_are_recorded() {
         }
     }
 }
+
+// TRLC-LINKS: REQ-TC-868
+/// A question is answered yes or no: update mode records a no as well (an entry named
+/// `@no_..`, no discharged obligation), a later compile answers it without the solver, and
+/// a no never counts as discharged, also not for [`Proofs::decide`].
+#[test]
+fn a_no_is_recorded_and_not_asked_again() {
+    let path = scratch("ledger_questions.sir");
+    let mut p = Proofs {
+        path: Some(path.clone()),
+        update: true,
+        ..Proofs::default()
+    };
+    let mut asked = 0;
+    let mut prove = |f: &sir::Function| {
+        asked += 1;
+        f.to_string() == NEVER
+    };
+    assert_eq!(p.ask(&func(OFTEN), &mut prove), Verdict::Refused);
+    assert_eq!(p.ask(&func(OFTEN), &mut prove), Verdict::Refused);
+    assert_eq!(p.ask(&func(NEVER), &mut prove), Verdict::Proved);
+    assert_eq!(asked, 2, "the no is not asked again");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("@no_") && text.contains("@ob_"), "{text}");
+    let read = Ledger::parse(&text);
+    assert_eq!(read.len(), 1, "a no is no discharged obligation");
+    assert!(read.refuses(&func(OFTEN)) && !read.holds(&func(OFTEN)));
+    assert_eq!(read.render(), text, "the file is its own rendering");
+    let mut locked = Proofs {
+        local: read,
+        ..Proofs::default()
+    };
+    let mut no = |_: &sir::Function| -> bool { panic!("solver asked") };
+    assert_eq!(locked.ask(&func(OFTEN), &mut no), Verdict::Refused);
+    assert_eq!(locked.ask(&func(NEVER), &mut no), Verdict::Recorded);
+    assert_eq!(locked.decide(&func(OFTEN), &mut no), Verdict::Missing);
+    assert!(!Verdict::Refused.discharged());
+}

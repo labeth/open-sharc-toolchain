@@ -346,6 +346,10 @@ catalog:
   - id: EVT-PROOF-ASK
     name: a pass asks whether a proof obligation is discharged
     definition: A compiler pass asks the proof ledger (crates/sir-smt) whether an obligation is discharged.
+  - id: EVT-CLOCK-QUESTION
+    name: the clocking pass asks a question
+    definition: The clocking pass asks a claim only to choose between two forms that each have their own proof
+      obligation (such as "this row is an edge"), so that a no is an answer and not a fault (sir::clock::set_asker).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

@@ -6491,6 +6491,28 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs and clockk_pipeline.rs (every test on both
     processors).
+- id: REQ-TC-868
+  title: A claim that chooses between two sound forms is a question
+  text: When the clocking pass asks a question, the toolchain shall decide the claim as a question, recording in the
+    proof ledger a no as well as a yes, answering a recorded no without a solver, and reporting nothing for a no.
+  status: approved
+  notes: |-
+    Approved by the owner on 2026-12-13. Drafted by agent clock9 on 2026-12-13 under ADR-TC-CLOCK (proposed). A
+    forced compile of the tracking loop warned five times that an obligation was not discharged and exact rows were
+    kept; the claims were the edge questions of its level rows, and no row was kept. sir_smt::ledger (Proofs::ask,
+    entries named @no_), sir::clock::table (set_asker, asked), sharc-cc (clock_question).
+    Reworded on 2026-12-14 to pass the EARS and catalog rules (the condition of the approved text moved into
+    EVT-CLOCK-QUESTION), meaning unchanged.
+    AI approved: Claude Opus 5.5 2026-12-14
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-SIR-TV
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/ledger.rs (a_no_is_recorded_and_not_asked_again).
 - id: REQ-TC-787
   title: Integer multiply, minimum and maximum in kernels
   text: When the kernel engine emits a kernel, the toolchain shall emit each integer multiply, minimum or maximum of the

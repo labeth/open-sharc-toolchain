@@ -58,11 +58,21 @@ pub fn name_of(f: &Function) -> String {
     entry_name(&plain_text(f))
 }
 
-/// A set of discharged obligations.
+/// A set of discharged obligations, and of *questions* the solvers answered with no
+/// (entries named `@no_..`: a claim asked to choose between two sound forms, such as
+/// "this row is an edge"; a recorded no only saves asking again).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ledger {
     /// Entry name to the obligation's text under the name `@obligation`.
     entries: BTreeMap<String, String>,
+    /// The same for the questions answered with no.
+    refused: BTreeMap<String, String>,
+}
+
+// TRLC-LINKS: REQ-TC-868
+/// The entry name of a question with text `plain` that was answered with no.
+fn refusal_name(plain: &str) -> String {
+    entry_name(plain).replacen("@ob_", "@no_", 1)
 }
 
 // TRLC-LINKS: REQ-TC-797
@@ -92,14 +102,16 @@ impl Ledger {
     /// The entries of ledger text `text`. A function whose name is not the hash of its text
     /// under the current [`ENCODING`] is not an entry.
     pub fn parse(text: &str) -> Ledger {
-        let mut entries = BTreeMap::new();
+        let (mut entries, mut refused) = (BTreeMap::new(), BTreeMap::new());
         for (name, body) in chunks(text) {
             let plain = body.replacen(&name, PLAIN, 1);
             if entry_name(&plain) == name {
                 entries.insert(name, plain);
+            } else if refusal_name(&plain) == name {
+                refused.insert(name, plain);
             }
         }
-        Ledger { entries }
+        Ledger { entries, refused }
     }
 
     // TRLC-LINKS: REQ-TC-797
@@ -119,7 +131,22 @@ impl Ledger {
     /// Records obligation `f`. The caller has discharged it.
     pub fn record(&mut self, f: &Function) {
         let plain = plain_text(f);
+        self.refused.remove(&refusal_name(&plain));
         self.entries.insert(entry_name(&plain), plain);
+    }
+
+    // TRLC-LINKS: REQ-TC-868
+    /// Whether question `f` is recorded as answered with no.
+    pub fn refuses(&self, f: &Function) -> bool {
+        let plain = plain_text(f);
+        self.refused.get(&refusal_name(&plain)) == Some(&plain)
+    }
+
+    // TRLC-LINKS: REQ-TC-868
+    /// Records that the solvers did not discharge question `f`.
+    pub fn record_refused(&mut self, f: &Function) {
+        let plain = plain_text(f);
+        self.refused.insert(refusal_name(&plain), plain);
     }
 
     // TRLC-LINKS: REQ-TC-797
@@ -129,7 +156,7 @@ impl Ledger {
             "; sir-smt proof ledger, encoding {ENCODING}: obligations the solvers discharged.\n\
              ; Written with SIR_PROOFS_UPDATE=1 (docs/design/clocking.md section 3.1); not edited by hand.\n"
         );
-        for (name, plain) in &self.entries {
+        for (name, plain) in self.entries.iter().chain(&self.refused) {
             s.push_str(&plain.replacen(PLAIN, name, 1));
         }
         s
@@ -229,6 +256,40 @@ impl Proofs {
         Verdict::Proved
     }
 
+    // TRLC-LINKS: REQ-TC-868
+    /// Answers question `f`: a claim whose failure is an answer, not a fault. Like
+    /// [`Proofs::decide`], but a recorded no is [`Verdict::Refused`] without a solver, and
+    /// update mode records the answer either way.
+    pub fn ask(&mut self, f: &Function, prove: &mut dyn FnMut(&Function) -> bool) -> Verdict {
+        if self.builtin.holds(f) || self.local.holds(f) {
+            return Verdict::Recorded;
+        }
+        if self.builtin.refuses(f) || self.local.refuses(f) {
+            return Verdict::Refused;
+        }
+        match self.update {
+            true => self.answered(f, prove(f)),
+            false => Verdict::Missing,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-868
+    /// Records the solvers' answer `yes` to question `f` and writes the file.
+    fn answered(&mut self, f: &Function, yes: bool) -> Verdict {
+        let verdict = match yes {
+            true => {
+                self.local.record(f);
+                Verdict::Proved
+            }
+            false => {
+                self.local.record_refused(f);
+                Verdict::Refused
+            }
+        };
+        self.write();
+        verdict
+    }
+
     // TRLC-LINKS: REQ-TC-797
     /// Writes the build's ledger (whole file, through a temporary beside it).
     fn write(&self) {
@@ -255,4 +316,13 @@ pub fn decide(f: &Function, timeout_ms: u64) -> Verdict {
     let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let proofs = s.get_or_insert_with(Proofs::from_env);
     proofs.decide(f, &mut |g| crate::oblige::discharged(g, timeout_ms))
+}
+
+// TRLC-LINKS: REQ-TC-868
+/// Answers question `f` for this process's build ([`Proofs::ask`]), in update mode by
+/// [`crate::oblige::discharged`] within `timeout_ms`.
+pub fn ask(f: &Function, timeout_ms: u64) -> Verdict {
+    let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let proofs = s.get_or_insert_with(Proofs::from_env);
+    proofs.ask(f, &mut |g| crate::oblige::discharged(g, timeout_ms))
 }
