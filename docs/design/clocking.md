@@ -823,6 +823,54 @@ schedule at II 98..=138 ... core: no schedule"); the guard keeps 8 registers for
 two words are hot-stored now, so the rest needs them as the iteration found them). Until that is solved the
 frozen form runs with the exit guard only, whose routine is the whole exact iteration.
 
+### 4.15 What one fire costs, and a refill that did not pay (2026-12-14)
+
+trk with frozen levels and the exit guard (4.14), adsp-2146x, per entry of the routine (simulator profile per
+instruction; the bench run with every sample firing, `SIR_CLOCK_FIRE=1`, gives the same split):
+
+| part | cycles a fire |
+|---|---:|
+| the shim (pushes, the call, restores) | 71 |
+| the exact iteration's body | about 714 |
+| the table words again (`Cx::fill`: values, then 103 stores) | about 584 |
+| the exact function in all | 1298 |
+
+Today's loop runs about 154 instructions per sample (190 cycles). The exact function runs 990 instructions on
+every fire, for these reasons:
+
+- **State in memory.** In the loop, today's code keeps the carried values in registers from sample to sample.
+  The exact function loads every word it reads and stores the 188 words the iteration writes, once per fire.
+  Only state that the kernel and the routine share in the engine's records cuts this (4.13, "engine-owned
+  paired records"); the instance-resident block alone does not.
+- **The table again.** 103 stores to the kernel's instance, each 2 cycles: the backend addresses the block
+  through a DAG2 register (`PM(n, I8)`), so each store meets the instruction fetch on the PM bus. A word used
+  by both lanes is stored twice (`PM(97)`, `PM(98)`: the same value). The values computed again are the
+  coefficient words of every row and the frozen and flip words (4.14).
+
+**Tried: store a table word again only when its source words changed** (built, measured, not kept). The
+idea was general: a table word computed only from instance words the hot path never stores holds its value
+until the exact iteration changes one of them. So the routine would compare those words' bits at entry and
+at the end, one test per set of source words, and skip the group's computation and stores when none
+changed. It is sound, and trk's hashes were today's on the bench and with every sample firing. It does not
+pay: trk's table words fall into 26 to 63 groups by their source words (the two exact functions
+of a compile). The sources (per band: the period, counter and envelope words)
+change on every exact iteration, both on the events of a normal run and on every sample of the
+always-firing run. The tests are paid every time, and the routine grew from 1298 to 1854 cycles a fire (bench
+455.1 -> 479.0, always firing 1656.6 -> 2213.1, adsp-2146x). It needs table words whose sources change more
+rarely than the routine runs, which trk does not have.
+
+**What it means for firmware.** The always-firing cost is a fire on every sample: the serial hot iteration
+(about 360 cycles) plus a fire. The serial hot iteration alone is already above today's whole sample (190), so
+no change to the routine brings the always-firing cost to today's. Under the factory rule a firmware build
+keeps today's loop, the WCET-safe variant, and the default does that today (the switches are off). The parts
+that would lower the cost of a fire, in order of size:
+
+1. the call guard (4.8), whose routine is the rest instead of the whole iteration (the engine's schedule
+   for the frozen description is open);
+2. state shared by the kernel and the routine in engine-owned records, with the table filled once per
+   instance in the instance-resident block (4.13), which removes most loads, stores and table stores of a fire;
+3. a pipelined kernel instead of the serial one, for the hot iteration.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
