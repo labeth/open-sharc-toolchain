@@ -1,0 +1,21 @@
+# cargo-nextest configuration (docs/ci.md, ADR-TC-CI-SHARDS). CI builds the tests once with the
+# Cargo profile ci-test, archives them, and runs the archive in shards with the profile `ci` below.
+
+[profile.default]
+# a test running longer than a minute is reported as SLOW (locally too)
+slow-timeout = { period = "60s" }
+
+[profile.ci]
+# every test runs and reports, also after a failure
+fail-fast = false
+test-threads = "num-cpus"
+failure-output = "immediate-final"
+final-status-level = "slow"
+# Time budget per test, against regrowth: SLOW after 1 minute, terminated and failed after 30
+# minutes (terminate-after counts periods). A test that needs more is split or made cheaper, not
+# given more time. The budget is lowered as the shards' JUnit durations show the real maximum.
+slow-timeout = { period = "60s", terminate-after = 30 }
+
+[profile.ci.junit]
+# target/nextest/ci/junit.xml: per-test durations, uploaded by every shard
+path = "junit.xml"

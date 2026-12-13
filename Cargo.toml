@@ -11,6 +11,20 @@ version = "0.1.0"
 opt-level = 3
 debug = 1
 
+# The test suite in CI (docs/ci.md, ADR-TC-CI-SHARDS): the dev profile with the optimiser on, so the
+# compiler and simulator run end-to-end tests many times faster. Every check of the dev profile
+# stays: debug assertions, integer overflow checks. No debug info, so the archive the shards share
+# stays small (panics still name file and line). The compiler's output does not depend on the host's
+# optimisation level, so golden files and listings compare the same. Locally:
+# `cargo nextest run --cargo-profile ci-test` or `cargo test --profile ci-test`.
+[profile.ci-test]
+inherits = "dev"
+opt-level = 2
+debug = false
+debug-assertions = true
+overflow-checks = true
+incremental = false
+
 # Lints for every member crate (`[lints] workspace = true` in its Cargo.toml). Enforced by CI's
 # `clippy -D warnings`; lints main is not yet clean for are counted in lint-ratchet.toml instead.
 # What runs and how to suppress a finding with a reason: docs/static-analysis.md.
