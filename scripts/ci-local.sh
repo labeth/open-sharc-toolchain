@@ -43,6 +43,7 @@ def subst(text, env, matrix):
         e = m.group(1).strip()
         if e.startswith("env."): return env.get(e[4:], "")
         if e.startswith("matrix."): return str(matrix.get(e[7:], ""))
+        if e in ("strategy.job-index", "strategy.job-total"): return str(strategy[e[9:]])
         if e == "github.workspace": return ws
         if e == "github.event_name": return "workflow_dispatch"
         if e in ("github.ref", "github.ref_name"): return "main"
@@ -71,7 +72,8 @@ for wf in wfs:
         mx = (job.get("strategy") or {}).get("matrix") or {}
         keys = [k for k in mx if k not in ("include", "exclude")]
         combos = [dict(zip(keys, v)) for v in itertools.product(*[mx[k] for k in keys])] or [{}]
-        for matrix in combos:
+        for index, matrix in enumerate(combos):
+            strategy = {"job-index": index, "job-total": len(combos)}   # read by subst
             lab = label + (f"[{','.join(map(str, matrix.values()))}]" if matrix else "")
             env = dict(os.environ); env.update(wenv)
             jtmp = tempfile.mkdtemp(prefix="ci-local-")

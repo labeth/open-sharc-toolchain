@@ -1,4 +1,4 @@
-# CI: Rust (fmt, clippy -D warnings, test), static analysis (scripts/lint.sh), dependency policy (cargo-deny) and the engineering model.
+# CI: Rust (fmt, clippy -D warnings; the tests built once and run in parallel shards), static analysis (scripts/lint.sh), dependency policy (cargo-deny) and the engineering model.
 # The simulator open-sharc-sim (a dev-dependency of the tests) is checked out next to this repository (see docs/ci.md).
 name: ci
 on:
@@ -14,15 +14,18 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # a newer push replaces a branch's run; main runs every commit to the end (one waits at most)
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
   RUST_VERSION: '1.94.0'          # bump together with the local toolchain
   NIGHTLY: nightly-2026-11-26     # Miri and cargo-fuzz only (docs/static-analysis.md)
   EMG_COMMIT: 3e1d08b4e9c9c77a3419af98502913ffab846f47   # engineering-model-go v0.19.0
   KANI_VERSION: '0.68.0'          # cargo-kani of the proofs (ADR-TC-KANI); engkani parses this version's output
+  NEXTEST_VERSION: '0.9.152'      # cargo-nextest of the test build and shards (ADR-TC-CI-SHARDS)
 jobs:
-  rust:
+  clippy:
+    # fmt and clippy (default and all features); the tests are the jobs below
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -52,20 +55,143 @@ jobs:
       - name: clippy (all features)
         working-directory: open-sharc-toolchain
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  test-build:
+    # Builds every test of the workspace once, with the Cargo profile ci-test (the dev profile
+    # optimised, debug assertions and overflow checks on; ADR-TC-CI-SHARDS), into one nextest
+    # archive that the test-shard jobs run.
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: open-sharc-toolchain -> target
+          key: ci-test
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - name: build and archive the tests
+        working-directory: open-sharc-toolchain
+        run: |
+          cargo nextest archive --cargo-profile ci-test --workspace --archive-file target/nextest-archive.tar.zst
+          ls -l target/nextest-archive.tar.zst
+          echo "test archive: $(du -h target/nextest-archive.tar.zst | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+      - name: doctests (nextest does not run them)
+        working-directory: open-sharc-toolchain
+        run: cargo test --profile ci-test --workspace --doc
+      - uses: actions/upload-artifact@v5
+        with:
+          name: nextest-archive
+          path: open-sharc-toolchain/target/nextest-archive.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0   # zstd already
+
+  test-shard:
+    # One slice of the archived tests per job (nextest --partition slice:k/n: the tests in order,
+    # dealt round-robin). More slices: add numbers to `shard`; n follows from the list.
+    needs: test-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false   # every shard reports
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - name: z3, cvc5 (solvers for the proof and translation-validation tests; both legs, ADR-TC-017)
         run: |
           sudo apt-get update && sudo apt-get install -y z3 cvc5
           z3 -version; cvc5 --version | head -1
-      - name: test
+      - uses: actions/download-artifact@v5
+        with:
+          name: nextest-archive
+          path: open-sharc-toolchain/target
+      - name: test (slice ${{ matrix.shard }} of ${{ strategy.job-total }})
         working-directory: open-sharc-toolchain
         env:
           FV_REQUIRE_Z3: '1'     # a missing solver fails the proof tests instead of skipping them
           SIR_SMT_REQUIRE: '1'
-        run: cargo test --workspace
-      - name: benchmark budgets, -ffast-math and -Os (weekly and manual only; ADR-TC-PERF-BENCH)
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        # extracted into this checkout, so target/ is where the build job had it (env! paths)
+        run: >-
+          cargo nextest run --profile ci --archive-file target/nextest-archive.tar.zst
+          --workspace-remap . --extract-to . --extract-overwrite
+          --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
+      - name: slowest tests of this slice
+        if: always()
+        working-directory: open-sharc-toolchain
+        run: scripts/ci-slowest.sh target/nextest/ci/junit.xml 15 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: junit-${{ matrix.shard }}
+          path: open-sharc-toolchain/target/nextest/ci/junit.xml
+          retention-days: 14
+
+  bench-release:
+    # weekly and manual only (ADR-TC-PERF-BENCH): the benchmark budgets of -ffast-math and -Os
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: open-sharc-toolchain -> target
+          key: release
+      - name: benchmark budgets, -ffast-math and -Os
         working-directory: open-sharc-toolchain
         run: cargo test --release -p sharc-bench -- --ignored
+
+  rust:
+    # The one check of the Rust jobs: fmt and clippy, the test build, every test slice and, weekly,
+    # the release benchmark budgets. Fails when any of them failed or was cancelled.
+    name: all tests passed
+    if: always()
+    needs: [clippy, test-build, test-shard, bench-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: a Rust job failed, was cancelled or did not run
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || needs.test-shard.result != 'success'
+        run: exit 1
+      - name: all tests passed
+        run: echo "clippy, test build, every test slice (and weekly the benchmark budgets) passed"
 
   lint:
     # The scripts/lint.sh steps not run above: the lint ratchet (lint-ratchet.toml), unused
