@@ -11,11 +11,56 @@ fail-fast = false
 test-threads = "num-cpus"
 failure-output = "immediate-final"
 final-status-level = "slow"
-# Time budget per test, against regrowth: SLOW after 1 minute, terminated and failed after 30
-# minutes (terminate-after counts periods). A test that needs more is split or made cheaper, not
-# given more time. The budget is lowered as the shards' JUnit durations show the real maximum.
-slow-timeout = { period = "60s", terminate-after = 30 }
+# Time budget per test, against regrowth: SLOW after a minute, terminated and failed after 25
+# minutes (terminate-after counts periods): about 3x the longest test in CI except the one with its
+# own budget below. A test that needs more is split or made cheaper, not given more time.
+slow-timeout = { period = "60s", terminate-after = 25 }
 
 [profile.ci.junit]
 # target/nextest/ci/junit.xml: per-test durations, uploaded by every shard
 path = "junit.xml"
+
+# The weekly coverage slices: the same tests, instrumented, so slower; twice the time budgets.
+[profile.coverage]
+inherits = "ci"
+slow-timeout = { period = "120s", terminate-after = 25 }
+
+[[profile.coverage.overrides]]
+filter = 'binary_id(sharc-cc-tv::slotfill) & test(=filled_code_validates)'
+slow-timeout = { period = "120s", terminate-after = 75 }
+
+# The slowest tests start first in their slice, so a slice ends about when its slowest test does
+# (durations: the CI shards' JUnit reports, 2026-12-13; refresh them when rebalancing). The
+# default profile's overrides apply to every profile; a filter that matches no test is harmless.
+[[profile.default.overrides]]
+# 26 minutes in CI: the slot-filling validation, nearly all of it cvc5 queries that run into the
+# per-query solver timeout (SIR_TV_TIMEOUT_MS). Its own budget until those queries get cheaper.
+filter = 'binary_id(sharc-cc-tv::slotfill) & test(=filled_code_validates)'
+priority = 100
+slow-timeout = { period = "60s", terminate-after = 75 }
+
+[[profile.default.overrides]]
+# 4 to 8 minutes
+filter = '''
+    (binary_id(sharc-cc::dual_add_sub) & test(/^dual_add_sub_(bit_exact|in_assembly)$/))
+    | (binary_id(sharc-cc::random) & test(=random_programs_agree))
+    | (binary_id(sharc-cc::slp) & test(=lane_pairs_bit_exact))
+    | (binary_id(sharc-cc::ring_circbuf) & test(=random_ring_shapes))
+    | (binary_id(sharc-bench::golden_2146x) & test(=adsp2146x_output_unchanged))
+    | binary_id(sharc-cc::libm_sim)
+    | (binary_id(sharc-cc::determinism) & test(=objects_identical_across_processes))
+    | (binary_id(sharc-cc-tv::slotfill) & test(/_is_a_counterexample$/))
+'''
+priority = 50
+
+[[profile.default.overrides]]
+# 2 to 4 minutes
+filter = '''
+    (binary_id(sharc-cc::slp) & test(=lane_pairs_found))
+    | (binary_id(sir-tv::ring_wrap) & test(=wrapped_rings_validate))
+    | (binary_id(sharc-cc-tv::sstream_findings) & test(=a_wrong_struct_stream_step_is_a_counterexample))
+    | (binary_id(sharc-bench::kernels) & test(=o2_kernels))
+    | (binary_id(sharc-cc::bitfield_vs_host) & test(=bitfield_assignment_values_match_host_o2))
+    | (binary_id(sharc-cc::faust_gap) & test(=r2_libm_clamps_are_inline))
+'''
+priority = 20
