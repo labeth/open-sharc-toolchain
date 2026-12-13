@@ -115,21 +115,35 @@ stalls came from, and the cycles spent in each function and hardware loop.
 
 ### Audio programs written in Faust
 
-[Faust](https://faust.grame.fr) is a language for audio effects and synthesizers.
-`scripts/faust/faust2sharc.py` turns a `.dsp` file into C that `sharc-cc` compiles; see
-`docs/faust.md`.
+[Faust](https://faust.grame.fr) is a language for audio effects and synthesizers. There are
+two ways in, both driven by `scripts/faust/faust2sharc.py` (`docs/faust.md`):
+
+- **Direct (recommended):** `tools/faust-sir` builds the Faust compiler with an extra backend,
+  `-lang sir`, that writes the compiler's intermediate representation (sir, below) straight
+  from the Faust program, with no C in between. It passes on what Faust knows and C cannot
+  say: which pointers never alias, which state is read-only, which delay lines are rings, which
+  values only change on an event. That is what makes the fastest code.
+  `tools/faust-sir/build.sh` builds it (a pinned Faust release plus our backend; needs cmake
+  and g++), then `faust2sharc.py ... --sir target/faust-sir/bin/faust-sir`.
+- **Through C:** the stock Faust compiler writes C (`faust -lang c`) and `sharc-cc` compiles it.
+  Nothing extra to build; useful for checking and for any Faust install.
+
+The two paths are checked against each other: the same program must give the same output.
 
 ## How it works
 
 ```text
  C source ──► cfront ──► sir ──► optimiser ──► sharc-cc backend ──► assembly
                          (IR)                                          │
+ Faust ──► faust-sir ─────┘                                            │
                                                          sharc-as ◄────┘
                                                             │ objects
                                     run-time library ──► sharc-ld ──► ELF ──► sharc-ldr ──► boot stream
 ```
 
 - **cfront** reads C11 with 32-bit `char` (the SHARC has no smaller unit), like the vendor's model.
+- **faust-sir** is the Faust compiler with a sir backend (`tools/faust-sir`): Faust programs
+  enter here, skipping C.
 - **sir** is the compiler's intermediate representation: a typed SSA form with DSP operations
   (saturation, fractional multiply-accumulate, circular buffers, two-lane SIMD) and an
   interpreter that computes exactly what the chip computes. Most optimisations work here.
