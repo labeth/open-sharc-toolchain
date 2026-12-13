@@ -678,6 +678,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharc-faust"
+version = "0.1.0"
+
+[[package]]
 name = "sharc-isa"
 version = "0.1.0"
 

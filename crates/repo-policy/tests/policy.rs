@@ -21,6 +21,7 @@ const RUNTIME_PATHS: &[&str] = &[
     "crates/cfront/src/headers.rs", // the compiler's built-in C headers
     "crates/sharc-ld/mem/",         // default memory descriptions
     "crates/sharc-ldr/kernel/",     // boot kernel, part of every boot stream
+    "crates/sharc-faust/mit/",      // texts the Faust front end pastes into generated sources
 ];
 
 /// Sibling repositories checked out next to this one (CI and the local workspace).

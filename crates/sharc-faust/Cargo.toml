@@ -1,0 +1,12 @@
+[package]
+name = "sharc-faust"
+description = "Faust front end: a Faust .dsp program through Faust's C or SIR backend into sources sharc-cc compiles, with the licence gate, the module header, the sharc-bench harness and the Faust differential test"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
