@@ -740,6 +740,89 @@ Not built, in this order of use: the frozen selects; the kernel instance next to
 cycles a sample at blocks of 32, which is 1.4 % of the fired and 5 % of the hot cost today); the clocked
 state in engine-owned paired records instead of lane stores to the instance (the engine's DM traffic bound).
 
+### 4.14 Frozen values: levels without a force (REQ-TC-867)
+
+Switch: `SIR_CLOCK_FREEZE=1` with `SIR_CLOCK_FORCE=1` (off by default; `sir::clock::Guard::freeze` for a
+caller). This is the frozen select of section 4 item 1, built in `sir::clock::freeze` on the mode-table form.
+
+**Which conditions.** Planning runs in rounds (`plan::plan`). The first round is the plan of 4.9; the rows its
+force stands for are the *levels* (4.9: a row without the edge proof). The next round does not assume those
+rows false (`Planner::refute` refuses them), so the select or integer-to-float conversion that needed the
+assumption is planned as a frozen value instead; rows that only appear then (a compare inside a frozen
+condition that is itself guarded by a level) are found by the following round. The rounds end when no row is
+forced (at most 6); if a level cannot be frozen, a flip test is not proved or the join of the tests is not, the
+plan of the first round stands (the force).
+
+**What is frozen.** The integer `n` of the condition (the select's condition, the conversion's operand) must
+be built from mode words the hot path does not store, constants, ordered float compares and integer
+operations; a part that is zero on the hot path by rows that are edges is zero. `n` is computed *at the
+edges* (before the loop and after every exact iteration, where the coefficient words are computed) from the
+mode words as they are there and a **guess** of every float compare, and is carried:
+
+| the value | hot form |
+|---|---|
+| a float select whose arms change at edges only | one carried word (the whole select is computed at the edge) |
+| any other select | `select(W != 0, hot a, hot b)` with `W` the carried integer |
+| `(float) n` | the carried converted word |
+
+"Changes at edges only": constants, values from before the loop, words the hot path does not store, other
+frozen values, and operations of those. So a chain of selects over held words costs the hot path nothing, and
+a latch `x = c ? e : x'` is one select and one store per sample (it is a tick word of the hot path now).
+
+**The guess** of a compare is the compare on the state an exact iteration leaves: a side that changes at
+edges only as the hot path will read it; a varying side with every value the iteration stored read back from
+its word (`fRec19[0] > K` is guessed from the word `fRec19`). A compare with a sample or a header value in a
+varying side has no guess and its integer is not frozen. Any guess is sound; this one is the compare's truth
+if the varying side does not move.
+
+**Flip tests** (`table::flip`). Per guessed compare with a varying side, one difference test
+`d = s * p - s * q`, `p` the side that is greater when the compare holds, `s` a carried sign word: `+1` while
+the guess is true (`d > 0` only if `p > q`), `-1` while it is false (`d > 0` only if `q > p`). The product of a
+side that changes at edges only is a word of its own (`s * p - t`). A compare whose two sides change at edges
+only needs no test: its guess is its truth. The test fires on equality (for `>` while the guess is false, for
+`>=` while it is true); the `above(y)` refinement of section 4 item 1 is not built.
+A test is *on* only while a frozen integer depends on its compare: for every assignment of the integer's mode
+words and guesses the integer is evaluated (at most 16 of them, else nothing is frozen), and the mode
+assignments under which flipping the guess changes it become the mode condition of the words (off: `s = 0`
+and an offset of one, or a threshold of minus infinity, so the test is quiet).
+
+**Obligation** (ledger): for any sides, mode words and guess, "the compare matters, its truth is not the
+guess, and the test is above zero" never holds (`table::flip_obligation`). With every flip test quiet every
+guessed compare has its guessed truth, the mode words are those of the last edge, so each frozen integer is
+the exact one, by the induction of section 2.3 over the node order.
+
+**Carried words.** `Plan::words` are carried words that are no coefficient of a test; word nodes number them
+first, and an integer word has an integer header parameter and an `int` table entry. The description gets
+`isel` / `fsel` for a select on a compare (the else operand copied first, the engine's rule) and `floatby`
+with a zero scale for a counter read as a float.
+
+**Edges are questions** (REQ-TC-868). "This row is an edge" decides between two forms that are each sound,
+so a no is an answer and not a fault: `sir::clock::set_asker` registers a second prover for such claims, the
+compiler reports nothing for a no, and the ledger records the no as an entry named `@no_..`
+(`ledger::Proofs::ask`), so update mode asks no solver for it again. This replaces the five "was not
+discharged; the exact guard rows are kept" warnings of a forced compile of trk, whose text was wrong for
+this kind of claim.
+
+**trk** (2026-12-13; serial kernel as 4.12, `SIR_CLOCK_GUARD=exit`; cycles a sample adsp-2146x / adsp-2156x,
+one run each; every hash today's). The guard is the 5 crossing tests and 11 flip tests (one envelope level,
+and per band its share of the envelope and its counter against the period), no force; 13 carried words are
+frozen values. Fires are entries of the routine per sample.
+
+| run | today's code | exit, levels forced | exit, levels frozen | fires, forced | fires, frozen |
+|---|---:|---:|---:|---:|---:|
+| bench (256) | 189.6 / 203.3 | 342.1 / 406.6 | 455.1 / 521.2 | 4.3 % | 4.3 % |
+| held tone (4096) | 505.2 / 486.1 | 1167.8 / 1149.9 | 446.6 / 512.8 | 88.2 % | 3.7 % |
+| long (32768) | - | - | 451.1 / 516.7 | - | 4.0 % |
+| bench, always firing | - | - | 1656.6 / 1604.2 | | |
+
+The frozen fire rates are the event counts of 4.13 (11, 150 and 1324 samples). The held tone is below
+today's code on the adsp-2146x and above it on the adsp-2156x; the bench is slower than with the force,
+because the flip tests and the frozen select are more work for a serial hot iteration (about 420 / 485
+cycles). **Open:** with the default call guard the engine finds no schedule for this description ("no
+schedule at II 98..=138 ... core: no schedule"); the guard keeps 8 registers for 12 words there (the latch's
+two words are hot-stored now, so the rest needs them as the iteration found them). Until that is solved the
+frozen form runs with the exit guard only, whose routine is the whole exact iteration.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
@@ -764,6 +847,9 @@ state in engine-owned paired records instead of lane stores to the instance (the
 - REQ-TC-864: only the level rows of an active mode are forced; an edge, proved, keeps its test.
 - REQ-TC-865: the tests of a call guard read their words before the hot stores.
 - REQ-TC-866: the simulator harness of the tests takes the processor; bound loops run on both.
+- REQ-TC-867: levels are frozen: the integer of a level condition is carried, computed at the edges from
+  guessed compares, with a proved flip test per compare.
+- REQ-TC-868: a claim that chooses between two sound forms is a question: a no is recorded and not reported.
 
 ## 6. Gates (S2)
 
