@@ -136,6 +136,7 @@ pub struct File<'a> {
 }
 
 impl std::fmt::Debug for File<'_> {
+    // TRLC-LINKS: REQ-TC-390, REQ-TC-391
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("File")
             .field("stem", &self.stem)
