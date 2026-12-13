@@ -1,0 +1,904 @@
+# KSYN: the kernel synthesis engine (design)
+
+Status: design for ADR-TC-KSYN (proposed). Owner of the code: crate `crates/sharc-ksyn` (unit FU-TC-KSYN).
+Stage S1 of the round-2 structural plan. This document is written before the code and
+is kept current with it.
+
+## 1. Purpose and scope
+
+KSYN is the one code generator for the hot code of a DSP program on SHARC (ADSP-2146x) and SHARC+ (ADSP-2156x):
+
+- **loops**: the per-sample loop of a block function, or one *pass* of a block-pass distribution (a loop over a
+  32-sample block that reads and writes per-instance records);
+- **routines**: small out-of-line routines with branches, such as the rare/event routine a superset guard calls.
+
+It takes a *kernel description* (section 3), produced by the SIR stages streampass/clocking (later stages; until
+then written by hand or by standalone generators), and returns a validated kernel: SHARC assembly for the setup,
+prologue, steady loop and epilogue, a report of where every value lives, and the data layout of the tables and
+records it uses.
+
+KSYN solves instruction scheduling, register allocation and multifunction packing **together**, under an exact
+machine model, by a deterministic seeded search. It never changes what is computed: every float operation of the
+description is emitted with the same operands in the same order, so outputs stay bit-identical. Formulation
+choices (lane pairing, pass partition, rare-path outlining) are the producer's; KSYN reports the cycle cost of a
+formulation so that the producer can search over formulations with KSYN as its cost oracle.
+
+Not in scope: anything outside kernels (the rest of the function stays on sharc-cc's normal backend), choosing the
+formulation, and proving formulation rewrites (those are SIR-level, sir-tv / sir-smt).
+
+## 2. Architecture
+
+```
+          kernel description (.ksd text or KDesc value)
+                         |
+                  desc::parse / check            input contract, section 3
+                         |
+                  ir::lower                     ops, values, memory dependences (derived), roles
+                         |
+      +------------------+------------------+
+      |       search (seeded, budgeted)      |    search.rs, section 5
+      |   for II = lower bound, +1, ...      |
+      |     for trial in budget:             |
+      |        sched::Attempt (integrated    |    sched.rs: modulo slots, MF packing,
+      |        modulo schedule + registers   |    register classes, remat/spill moves
+      |        + spill/remat moves)          |
+      |        layout + addressing           |    layout.rs: record/table order, I/M registers
+      |        timing::cycles (exact model)  |    timing.rs, section 4
+      |     local search around the best     |
+      +------------------+------------------+
+                         |
+                  emit (asm text)                emit.rs: setup / prologue / kernel / epilogue
+                         |
+                  validate                       validate.rs, section 6: encode + loop rules,
+                         |                       symbolic lane-aware check, timing re-check
+                  Kernel { asm, report, layout, cycles, key }
+                         |
+                  cache (content hash -> replay record)   cache.rs
+```
+
+Crate boundaries:
+
+- `sharc-ksyn` depends on `sharc-isa` (machine model, encodings) and `sharc-as` (the assembler: every emitted
+  instruction is assembled and decoded back, so encodability and the timing evaluation use exactly the words that
+  will run). It does **not** depend on sharc-cc or the simulator.
+- `sharc-cc` will depend on `sharc-ksyn` (stage S2): a driver hook builds the description from SIR, calls the
+  engine, converts the kernel to MIR (`MI::Verbatim` lines for the packed body, with the register contract as
+  defs/uses), and runs `racheck` and the MIR layout TV (`sharc-cc-tv` mir.rs) on the function as today. Any
+  failure or a cost above the conventional compile falls back to today's path (section 6).
+- The binary `sharc-ksyn` (same crate) runs a description file: `sharc-ksyn --cpu adsp-2146x desc.ksd -o out`,
+  writing `out.s` and `out.report`. It is the standalone and test entry point.
+- The differential timing test (engine cycles == simulator cycles) is a test of `sharc-ksyn` with the simulator as
+  a dev-dependency only.
+
+Modules (one file each, small functions; IDs of the requirements in section 9):
+
+| module | role |
+|---|---|
+| `desc` | the description types and the `.ksd` text parser/printer (round-trip) |
+| `ir` | lowering: values, ops, operand roles, memory dependences from program order |
+| `model` | the machine model view the engine uses, built from `sharc_isa::machine` (section 4) |
+| `sched` | one attempt: modulo reservation table, register file state, placement, remat/spill moves |
+| `layout` | table/record word order from the schedule, index/modify register assignment |
+| `emit` | assembly text of setup, prologue passes, kernel, epilogue passes; the report (`emit_loop`, `emit_ptr`, `emit_exit`, `emit_frame`) |
+| `timing` | exact cycle evaluation of emitted code (decoded words) |
+| `search` | seeded randomized restarts + hill climbing within a trial budget |
+| `validate` | encode/loop-rule check, symbolic two-lane check against the description |
+| `cache` | content hash of (description, CPU, engine and model versions, budget), replay records |
+| `routine` | routines with branches (blocks, conditional branches, calls), section 3.4 |
+
+## 3. Input contract: the kernel description
+
+A description is a sequential program for **one iteration** of a counted loop (or for one invocation of a
+routine) plus declarations of the memory it touches. Its meaning is: run the op list in order, `count` times; a load
+returns the last value stored to that word in program order (in this or an earlier iteration), or the initial memory.
+KSYN derives every dependence from this order; the producer never states scheduling edges.
+
+### 3.1 Declarations
+
+- `kernel NAME` and `lanes 1|2`: SISD, or SIMD over a lane pair (every op computes PEx and PEy).
+- `region NAME KIND [bus=dm|pm|any] [len=N] [step=S] [sym=SYMBOL]`. KINDs:
+  - `table`: read-only in the kernel, filled by setup code (lane constants, invariants). KSYN chooses the word order
+    (access order, so one post-modify stream reads it) and the bus per access, splitting into a DM and a PM table.
+  - `record`: per-instance state words read and written in the loop (filter state, event mode words). KSYN chooses
+    the order and the bus unless `fixed`.
+  - `fixed`: words at producer-given offsets (`obj ... at=K`), e.g. scratch words shared with a routine.
+  - `stream`: an external array advancing by `step` words per iteration (inputs, outputs, block records).
+  - `ring`: a circular window of `len` words advancing by `step` per iteration (histories).
+  - `scratch`: engine-private words (spill slots, section 5.2): every load of a word follows a plain store to it
+    in the same iteration, no guard routine touches them, and they are not part of the kernel's result. The
+    engine adds this region itself; a description may declare one (`check` enforces the rules).
+  - `pair` / `bcast` access width is per object: a SIMD access moves the word and the next one (x, y lanes), a
+    broadcast access (`bcast`) gives both lanes the same word.
+- `obj REGION.NAME [x=EXPR y=EXPR] [at=K] [int]`: a word pair (or word) of a region; `x`/`y` are the setup
+  expressions (C text) of table entries, copied into the setup code; `int` stores them as integer words (address
+  bases, masks).
+  The `x` / `y` text is a reference the producer resolves; KSYN never reads it. A standalone producer copies it as
+  C into the setup function; a compiler names its own values (`x=%12`) and stores them itself, from the kernel's
+  `setup` list: every table word with its block symbol, word offset and reference (REQ-TC-794).
+- `pin NAME rN = CONST`: a value held in a fixed register for the whole kernel (both lanes).
+- `live-in` / `live-out` registers of the surrounding code: none for loops (everything passes through memory);
+  routines name the registers they receive and must preserve (section 3.4).
+
+### 3.2 Ops (one per line, in program order)
+
+```
+v = load REGION.OBJ [bcast]           v = fmul a b        v = fadd a b       v = fsub a b
+store REGION.OBJ v [swap|lane=x|y]    v = fmin a b        v = fmax a b       v = fabs a
+v = swap a                (x<-y, y<-x lane exchange: R = S)
+v, w = faddsub a b        (dual add/subtract)
+v = float a [by z]        v = trunc a     v = fix a       v = iadd a b   v = isub a b   v = iand a b ...
+guard call|exit SYMBOL if le|lt|eq|ne on v [keep a,b ...] [writes OBJ,...] [reads OBJ,...]
+v = imul a b    v = imin a b    v = imax a b    v = recips a    v = copy a
+v = fsel.CMP a b c d      v = isel.CMP a b c d      (CMP: eq ne lt le gt ge; c where a CMP b, else d)
+q = fdiv a b two          (the compiler's fast division: RECIPS b and two Newton-Raphson steps)
+v = load R@K idx i span N (gather: word K + i of a still stream region or a ring, 0 <= i < N)
+store R@K idx i span N v  (scatter: v to that word)
+```
+
+`imul` is the integer multiply's low word (`Rn = Rx * Ry (SSI)`), `imin` / `imax` signed integer minimum and
+maximum, `copy` a register copy. A select is a compare in the ALU field of one instruction (`COMP(Fx, Fy)` or
+`COMP(Rx, Ry)`; a float `gt` / `ge` exchanges the operands and tests `LT` / `LE`, because an unordered compare
+clears AZ and AN, as sharc-cc does) and the conditional register transfer `IF cc Rd = Rc` as an instruction of its
+own in the next one; in SIMD each processing element tests its own flags. The transfer writes the register of the
+else operand `d`, so `d` must not be read after the select (the description copies it first) and the select's two
+choices differ. `fdiv` expands into eight op statements on values `q~s` .. `q~r2`, the sequence of sharc-cc's
+`arith_div_fast` (sir::arith::fdiv_fast), so it gives the compiler's bits; `two` holds 2.0 (a table entry or pin).
+
+A gather reads the word `K + i` of a stream region that does not move (`step=0`, e.g. an instance pointer):
+the description computes the index (a ring of a power-of-two length is `iand` with its mask) and guarantees
+`0 <= i < N`. The engine moves `i` to M4 (kept from the chains), then loads `R = DM(M4, Ig)` alone in its
+instruction once the modify register may address (the machine's DAG-register distance); `Ig` points at word `K`
+from entry and never moves. Its memory order treats the whole span as read. Validation reads a symbolic index as
+the term `gather(base, i, a, m[a], ...)` over the span's words written so far, on both sides. The index may be any value, a load's
+included (the load is planned to arrive by the transfer). Single lane, no
+guard, loop statements only.
+
+A scatter (`store R@K idx i span N v`, REQ-TC-850) is the mirror: `M4 = i` as for a gather, then
+`DM(M4, Ig) = R` alone in its instruction, `v` read there (a register, or a load planned to arrive). Its memory
+order treats the whole span as written, so gathers, plain accesses and other scatters of the span keep program
+order (may-alias), and a value loaded from the span is not loaded again across it (`sched::is_store`).
+Validation writes every word `a` of the span the term `scatter(i, a - base, v, m[a])` on both sides (a known
+index writes the word itself), so gathers after it read the same terms.
+
+Gathers and scatters also address a ring (REQ-TC-850): the index counts from the ring's base, not from its moving
+place (pre-modify addressing does not wrap, PGR 6-23), so the description computes the wrapped index (`iand` with
+the mask of a power-of-two ring) and `K + N <= len`. `Ig` is set to `base + K` at entry (no circular registers);
+the span is ordered against every access of the ring at every distance. Next items: SIMD gathers and scatters (a
+pair or a word per lane at two indices) and an index relative to the ring's place are not built.
+
+A lane store (`store REGION.OBJ v lane=x|y`, lanes 2, REQ-TC-821) writes one lane's value to that lane's word of
+the pair and leaves the other word as it was, so a value without a partner in a SIMD kernel can be stored. The
+engine moves the lane (`R` or `S`) to a scratch DAG register in an instruction of its own memory slots (a register
+transfer; compute may share it), then stores the scratch register, a one-word access in SIMD, alone in the next
+instruction (compute may share it). The scratch register is an index register no chain uses, else a modify register
+no access or gather uses, of the other DAG than the store's index register (one per DAG in use), saved by the frame.
+The other form, `IF TF DM(..) = R` with BTF set in one PE's ASTAT, takes one instruction instead of two memory
+slots but no compute, needs the flag kept across guard routines and is not proved by the validator; it is a next
+item for memory-bound kernels. Validation: the reference writes only the lane's word, and the whole memory is
+compared, so a paired store or the other lane's value is refused (tests/validate.rs changed_lane_store_fails);
+tests/semantics.rs lane_stores_keep_the_other_word runs it on the simulator, tests/timing.rs on the lanes
+description. No `swap`, `junky` or `keepx` with `lane`.
+
+The kernel function takes one argument per stream region (declaration order), then the count: R4, R8, R12, then
+the caller's stack words (docs/abi.md), so a kernel may have any number of pointers (records, an instance, streams).
+
+Integer and conversion ops follow the SHARC ALU semantics; float ops are SHARC float ops with RND32. Every op is a
+value term: same op, same operands, same order. `store ... swap` stores the lane-exchanged pair (`DM(..) = S`). A
+`guard call` calls an out-of-line routine when the condition (`le`, `lt`, `eq`, `ne`) holds on the ALU flags of
+`v`, the result of a float add, subtract, min, max or abs or of a fixed-point `iadd`, `isub`, `iand`, `imin` or
+`imax` (REQ-TC-822): AZ the result zero (all bits clear for fixed point, either zero for float), AN negative. For
+an overflowing `iadd` / `isub` (ALUSAT clear) AN is bit 31 of the wrapped result, but LT / LE test AN xor AV (PGR
+Table 4-37 footnotes 1-4, p. 4-93), so they hold on the sign of the exact sum or difference (the simulator,
+tests/semantics.rs integer_guards_test_the_result_flags); `imin` of float bit patterns orders a
+negative NaN (all ones) as -1, below every non-negative pattern. The validator compares the flag-setting value's
+term and the condition text, so the flag semantics are the simulator test's, with every store before it in program order done and the `keep` values readable in registers by the
+routine (they are reported). The routine may read and write any region; loads after the guard (in program order,
+and every load of later iterations) see its stores.
+
+### 3.3 What KSYN derives
+
+- Memory dependences per word: store->load (true, also across iterations at distance 1), load->store (anti),
+  store->store (output). Distinct objects never alias (the producer guarantees it: compiler-private tables and
+  records, `noalias` streams).
+- Operand roles for multifunction packing (multiplier x/y, ALU x/y; commutative ops may swap operands).
+- Bounds: the resource lower bound of II (compute ops per unit, accesses per bus, PM-cache sets) and the recurrence
+  bound (latency around memory or register recurrences).
+
+### 3.4 Routines
+
+A `routine SYM` section after the kernel describes the routine the guard calls (`src/rksd.rs`, IR
+`src/routine.rs`):
+
+- `table NAME x=EXPR [int]` and `state NAME [init=EXPR] [int]`: the routine's words, in the kernel instance's DM
+  part after the kernel's words (REQ-TC-886; `SYM_INST_DM` is the DM part's size with them, `SYM_setup(inst,
+  PARAM)` fills tables from the setup parameter, `SYM_clear(inst)` sets state words).
+- `block NAME`, then one statement per line: `v = const C`, `v = keep VAL x|y` (a value the guard keeps, entry
+  block only), `v = iter` (the iteration number at the call: the stream pointer plus its bias word),
+  `v = load PLACE`, `store PLACE v`, `v = OP a [b]` (fmul fadd fsub fmin fmax fabs fneg float trunc iadd isub iand
+  ior bset K, bclr K, fdiv), `v = sel TEST then a else b`; the block ends with `br TEST then B1 else B2`,
+  `jump B` or `return`. `TEST` is `eq|ne|lt|le|gt|ge a [b]` or `set|clr K a`.
+- `PLACE` is a word, a kernel object lane `REGION.OBJ[.x|.y]` (stream objects: the iteration at the call; objects
+  with two copies: every copy is written), or a ring word `REGION.OBJ[.x|.y] back K` (K iterations before the
+  call).
+
+KSYN lowers each block to SISD instruction templates on variables (`rgen`), allocates registers over the routine
+by liveness and graph colouring (`ralloc`; free registers first, then pins, then kernel-live registers), and emits
+the text (`remit`): `BIT CLR MODE1 PEYEN` at the entry and `RTS (DB); BIT SET MODE1 PEYEN; NOP` at the return,
+the registers it keeps that it writes saved per call below the stack pointer (`MODIFY(I7, -n)` first, slot `k` at
+`DM(1 + k, I7)`, DAG1 registers through a DAG2 pointer set to `I7`) and restored at the return, pins it writes
+set again. It owns no static data (REQ-TC-886).
+Division calls `__sharc_fdiv` with the ABI call sequence. Ring words are addressed through an index register of
+the ring's bus (the pointer itself for a lag-0 word). Blocks are laid out in description order, so the
+description puts the no-event path first.
+
+Who saves what (REQ-TC-885). The kernel is a C function (docs/abi.md): its frame saves the callee-saved
+registers it writes (`Kernel::saves`). The routine is the kernel's callee and keeps (`remit::keeps`):
+- the data registers the kernel holds across the call (`Kernel::live`) and the pins (set again at the return);
+- the kernel's chain index registers, I6 and I7;
+- every callee-saved data and index register the kernel's frame does not save: the kernel's caller holds them.
+Every other R and I register is its own; it writes no M, L or B register. It picks registers it need not save
+first (data: `ralloc` costs; index: caller-saved I4, I12, I13 and those the frame saves), else saves the one it
+writes. A run-time call may write the caller-saved I4, I12, I13 and R0-R2, R4, R8, R12, so with a division the
+routine keeps no value of its own there across the call and saves those of them it keeps. The validation
+checks it from both sides: the routine's (`rvalidate`) at every block end (a kept register not saved is
+unchanged) and at the return (all of them back); the kernel's (`validate`) makes every data and index register
+outside the set unknown at a fired call, so a fired course that needs one fails, and its return checks the
+caller's callee-saved registers. Mutation tests: a routine without the restore of a register it saves
+(tests/routine.rs), a kernel that claims a save it does not make (tests/validate.rs). Simulator
+(tests/instance.rs, both CPUs): a routine that writes every register it may, and a compiled one with ring words
+and a division, fired, leave the caller's callee-saved registers, I0, I6, I7, the constant M and zero L
+registers as the stub set them.
+
+### 3.5 Producers and no special cases
+
+The engine has no knowledge of any program. The same description fields cover trk (three SIMD lane pairs, a guard
+call), rotary passes (records between passes, broadcast loads, conversions, integer address arithmetic) and C
+loops. A description that uses a construct KSYN does not support is refused with a reason, and the caller keeps
+today's code.
+
+### 3.6 Exit guards (REQ-TC-820)
+
+`guard exit SYM if COND on v [keep ...] [writes ...]` is the clocked loop's shape
+(docs/design/clocking.md 4.3): when the condition holds in iteration n, the hot body of n does not happen at all;
+the routine runs the exact iteration n instead, and the loop goes on with n + 1.
+
+Contract (the description): the exit guard precedes every store in program order, and no store has a
+last-iteration patch (`junky`, `keepx`); `check` refuses anything else with a reason. Gathers take no guard.
+
+Order (`ir::guard_edges`): every access before the guard comes first and every access after it later (distance
+0), so no store of n is done when it fires; every store of iteration n - 1 comes before it (store -> guard,
+distance 1); the next iteration's accesses wait for it where the routine may write their object. In a
+multi-stage schedule (section 5.1) iteration n + 1 may have started at the guard of n, but none of its stores
+(they follow its own guard, a pass later): re-entering through the prologue runs it again from its start.
+
+Code (`emit_exit`): the guard's instruction is a conditional branch out of the iteration, by site:
+
+| site | branch | iterations left after the fired one (R0) |
+|---|---|---|
+| prologue pass j (guard of stage g <= lo + j) | `IF c JUMP fire_p[C]` | the entry's loop passes word + C, C = D - 1 - (lo + j - g) |
+| hardware loop | `IF c CALL fire_b` (the loop still runs in the fire code) | `CURLCNTR` + D - 1 - hi + g (one less when the guard belongs to the body's next iteration of a one-stage schedule), then `POP LOOP, POP PCSTK; POP PCSTK` |
+| epilogue pass j | `IF c JUMP fire_z[C]` | C = g - lo - 1 - j |
+| pass b of an entry of m <= D iterations without the loop | `IF c JUMP fire_z[C]` | C = m - 1 - (b - g) |
+
+(`lo`, `hi`: the first and last stage, `D = hi - lo` prologue passes, section 5.1; a one-stage schedule has
+`D = 1`: `fire_p`, `fire_b`, `fire_z` as before.)
+
+Each fire code calls the routine (registers as at the guard: kept values, pointers with the contract's leads),
+puts the count in R0 and goes to `next` (SISD): every chain is moved by one MODIFY to where the entry of n + 1
+expects it (its start in the place of n + 1, modulo a block's length), then 0 left -> `done` (the normal exit
+path), m <= D left -> the entry `one` (m = 1) or `fewM` (every pass of m iterations without the loop, the
+chains tracked as in the prologue), else the loop passes word = R0 - D and `enter` (mode bits, pins,
+prologue, loop). The fire code the always-firing guard takes falls through into `next`. The
+routine's contract: an `exit` line, no data register live across its call (the kernel reloads pins at the entry);
+it keeps the DAG registers of the kernel's chains. The kernel advances the stream pointers itself, so the
+routine only runs the iteration.
+
+Validation: besides the counts without firing, fire courses (count, fired iterations) (2, {0}), (2, {1}),
+(2, {0, 1}), (3, {1}), (4, {0, 2}), (5, {2, 3}), (5, {4}), (6, all) take every site and every re-entry. The
+symbolic run follows the control flow (`symx_flow`: PC and loop stacks, counter loops, branches on concrete
+counts, guard branches as the course says, `CURLCNTR`, the pops; at the return both stacks must be empty). At
+each call of the routine the memory must be the description's before the fired iteration (every store of n - 1,
+none of n); the routine then writes fresh values (`fire<n>:OBJ.x` / `fire<n>@ADDR`) to every word the
+iteration stores and every word of the objects it may write, on both sides, so loads after the re-entry must
+read them. Mutation tests: a store scheduled before the guard (the guard -> store edges dropped) passes the
+no-fire counts and is refused at the routine of a fired iteration; edits of the fire and re-entry code (a chain
+step dropped, a wrong count, a stack entry left, the one-iteration entry skipped) are refused.
+
+Timing: the steady state (the search's II) is the never-firing loop as before. The always-fire cost (every
+iteration exits, calls the routine, re-enters through the prologue; the routine's own cycles not counted) is
+reported apart (`sharc-ksyn --emit`: `always fire: ... per iteration (... per event over the II)`), from the
+symbolic run's path (`validate::path`) through the same evaluators (`timing::run_steps`). The PM conflict fetch
+on SHARC+ follows the path up to a taken branch that is not delayed, then runs sequentially, as the simulator's.
+The differential test (`tests/timing.rs exit_paths_match_simulator`) runs two exit kernels at three rotations
+(guard in the prologue or epilogue, its loop branch of the body's own or next iteration) on both CPUs, with the
+guard never firing, always firing, and firing at the first, consecutive, middle, next-to-last and last
+iterations: the evaluator gives the simulator's cycles for every executed instruction. Synthetic kernels
+(exitk SIMD, exit1 SISD with a ring), always fire per event over the II: 21-26 / 13-19 (exitk), 16-21 / 10-16
+(exit1) cycles on adsp-2146x / adsp-2156x, depending on the rotation.
+
+Not done: a delayed exit branch or fire code without the extra jumps (cheaper events); exit guards with
+last-iteration patches.
+
+### 3.7 Residual guard calls (REQ-TC-858, REQ-TC-859)
+
+`guard call SYM if COND on v [keep ...] [writes OBJ,...] reads OBJ,...` is a residual call, the shape of a
+residual split (the hand trk kernel; the clocking pass builds it): the kernel stores the iteration's hot results, then
+calls the routine, which only adds the event's effects. The `reads` clause marks the form.
+
+Contract (the description; `check` refuses anything else with a reason):
+- the call follows, in program order, every access of the objects the routine reads or writes (`reads`, `writes`;
+  no `writes`: every object); it is a call, not an exit; none of those objects has a `junky` / `keepx` store or a
+  gather / scatter;
+- the routine reads and writes only the words of those objects that its own iteration accessed (loads and
+  stores, per lane word; for streams and rings: the iteration's words, not the object's later ones);
+- it keeps every data register of `Kernel::live` and the pins, the C ABI's callee-kept registers the kernel's
+  frame does not save, and the kernel's chain index registers (section 3.4, `remit::keeps`); every other data and
+  index register and the flags are its own. `Kernel::live` is the set the kernel holds across the call (`live_at`); the routine saves and
+  restores those it writes (a KSYN routine does, `remit`), and their cost is the fire path's.
+
+Order (`ir::residual_edges`): every access of the routine's objects comes before the call (distance 0); an access
+of the next iteration or the one after waits for the call only when it touches a word the call's iteration
+accessed through those objects (by region and word, so ring and stream words that other objects reach later
+count) and the routine may write that word or the access stores to it. No other access is ordered against the
+call: stores the routine does not read never wait for it. When the call is the only reader of its flag value,
+the flag op follows the routine's accesses too (`late_flags`), since the ALU stays quiet from the flag op to the
+call. A call returning with a plain RTS is never among the loop's last three (ADSP-2146x, PGR 4-74) or five
+(SHARC+, PRM 4-41) instructions (`Model::call_tail`, placement), and the validator refuses such a routine call.
+
+Cost: the evaluator times the kernel with the call taken in every iteration (`timing::fire_cycles`, the routine's
+own cycles not counted) and reports the live registers' save and restore apart (`timing::save_cycles`: one store
+and one load per register of `Kernel::live`, no pairing assumed), on both CPUs (the CLI's `always fire` line).
+
+Validation: the fire courses of section 3.6 (single, consecutive, every iteration; each prologue, loop and
+epilogue site). In a fired iteration the reference (`symref::call`) gives the routine the words it may read as
+the iteration left them and writes fresh values to those it may write, and the iteration goes on; the kernel run
+must show the same words at its call, the routine's effect then lands, and every data and index register outside the
+kept set above becomes unknown (`Ctl::keeps`), so a value the kernel holds across the call outside `Kernel::live`
+fails. Mutation tests (tests/validate.rs): a store the routine reads placed after the call, and a live register
+left out of `Kernel::live`, are refused in a fired course; the contract cases are refused by `check`.
+Simulator (tests/timing.rs): residual kernels (SIMD with a record recurrence, SISD with a ring word a later
+iteration reads through another object), one stage and three, both CPUs: the evaluator gives the simulator's
+cycles with the call never, always and sometimes firing, and a routine that inverts every register outside the
+kept set leaves the results as the empty routine does.
+
+## 4. Machine model: one source of truth
+
+The engine reads every timing number from `sharc_isa::machine::Machine` (ADR-TC-SHARCPLUS-TIMING), the model
+the scheduler of sharc-cc, sharc-wcet and the simulator's SHARC+ stall charging already share:
+
+| rule | source |
+|---|---|
+| result latency into a compute (1 on 2146x, 2 on SHARC+) | `latency(Dep::TwoCycleResult)` |
+| load or move result to a use | `latency(Dep::True)` |
+| both multiplier operands from the previous compute (2146x 1 stall; SHARC+ N-1 2, N-2 1) | `stall(Hazard::MulOperandsFresh, d)` |
+| float multiply, then a fixed-point operand (2146x) | `stall(Hazard::FmulToFixed, d)` |
+| fresh two-cycle result moved out of the PE (SHARC+ swap / ureg move) | `stall(Hazard::TwoCycleResult, d)` |
+| DAG register written, then used for an address | `stall(Hazard::DagLoadToAddr / DagImmToAddr, d)` |
+| DM and PM access to the same block | `extra(Extra::DmPmSameBlock)` |
+| compute, then a conditional branch or call | `stall(Hazard::CondBranchAfterCompute, d)`, `flow_cost` |
+| PM-bus data access vs the fetch of instruction n+D; conflict cache of 16 sets x 2 entries, LRU | new: `Machine::pm_conflict()` (D = 2 on 2146x, 5 on SHARC+), this change adds it to the trait |
+| operand fields a compute reads (SHARC+ "phantom" reads: the unused field of `ABS`, the MF fields) | the decoded `sharc_isa` compute fields, as the simulator reads them |
+
+The engine never keeps its own table of these numbers. Rules the trait does not hold yet are added to the trait
+(and the simulator reads them from there), not to the engine.
+
+The **exact evaluator** (`timing`, `timing_plus`) runs the emitted code as decoded words along its executed path
+(straight code, the hardware loop, each guard call taken or not, the return) through an issue model built from
+those rules: one cycle per instruction, plus its stalls (ADSP-2146x: `sharc_wcet::pipe`; SHARC+: a history of
+the last results as the simulator keeps it), the PM conflict cache state (fetch n+D, sequential on the 2146x,
+along the path on SHARC+), mode register writes, the taken branch, taken conditional calls, and SHARC+'s loop exit
+flush (E2, unless the loop runs F1-active) and branch predictor (128 sets x 2 ways, 2-bit counters, no prediction
+in the last three instructions of a loop). It is the reported cycle count. The search accepts a schedule only
+when the evaluator times its emitted loop at exactly II cycles per iteration (the difference of a 64- and a
+32-iteration call, guard not taken), so ordering attempts by II is ordering them by the evaluator's steady state;
+the fixed per-call part (frame, prologue, epilogue) is reported, not ranked.
+
+The branch predictor and the mode-write costs are in the shared model: `Machine::predictor` and
+`sharc_isa::btb::Btb` (the simulator, the engine and the WCET analyser's worst branch cost use the same code), and
+`sharc_isa::machine::mode_write_extra` with `Extra::ModeWrite` and `Extra::SimdModeToggle`. SHARC+ mode writes
+follow PRM table 4-42 rows 6-7 (an SREG update 5 cycles, a BIT SET/CLR of MODE1 PEYEN alone 0); the simulator used
+to charge the 2146x's 1 cycle (its open question "SREG/SYSCTL effect latency ... the 2146x mode-write cost is
+kept") and now reads the model.
+
+**Differential test** (REQ-TC-783): generated kernels (random descriptions of each op class on both CPUs, and the
+G1/G2 kernels) are run on the simulator (`sharc` crate, dev-dependency), and the engine's predicted cycles must
+equal the simulator's cycles for the loop, the prologue and the epilogue. A mismatch is a model bug to fix in the
+trait or the simulator, never a fudge factor.
+
+## 5. Search
+
+One **attempt** is a deterministic function of (description, CPU, II, seed, knobs):
+
+1. Order: priority = height (latency-weighted longest path to the end) + a program-order term + per-op noise drawn
+   from the seed. Knobs (drawn from the seed): the program-order weight, the lookahead window, the register reserve
+   per class.
+2. Placement, op by op, at the earliest cycle >= ready time where the modulo reservation table has the unit and
+   bus slots (compute field: MUL, ALU, or both as one multifunction with operand-group constraints; one DM and one
+   PM access; one register move), the PM conflict sets allow a PM access (at most 2 per set modulo II, with the
+   rotation the emitter will use), and every operand and the result get registers:
+   - a register holds a value from its write to its last read; occupancy is checked modulo II (so a value lives at
+     most II cycles; longer lifetimes are split by a move or a spill);
+   - operand registers must be in the multifunction group of their role when the op shares the compute field;
+     otherwise any register;
+   - loads are placed backward from their first use, as late as the bus allows (short lifetimes);
+3. **No deadlock**: when a placement fails for lack of a register, the attempt does not fail; it applies a move:
+   - *rematerialise*: a load whose value has another use far away is re-issued before that use (tables and
+     records are re-read; the earlier copy's register is released);
+   - *spill*: a computed value with a far next use is stored to a private spill pair slot (a region KSYN adds,
+     2-word lane-paired, REQ-TC-385/386 P3 amendment) and reloaded before the use;
+   - *move*: a value whose role group is full is copied to a free register of the right group (`R = R`, one compute
+     slot or a ureg move);
+   - only when none applies within II cycles does the attempt fail (then the search raises II).
+4. Layout and addressing: record and table words are ordered by first access time per bus, so each region is read
+   by one post-modify stream; modify registers come from the access deltas (at most the free M registers per DAG).
+   An access alone in its instruction, of a place that does not move circularly (tables, records, non-circular
+   streams), rides on a chain of its place as `DM(imm, Ii)` (type 4, no update, `imm` in -32..31 from the chain's
+   next post-modify access; broadcast loads through I1 / I9 too, PRM "Broadcast Load Mode"); one out of range
+   joins the chain (REQ-TC-786); when offsets leave a DAG short of index or modify registers, that DAG is
+   addressed with chains only (the G1 trk kernels keep their seeds: II 64 now 2360 cycles per 32-call, II 70
+   unchanged). The `lone` knob makes loads and stores prefer instructions without another
+   access, so passes with more accesses than modify registers allow still address; the DM/PM placement of regions puts DM-side regions in block 1 and PM-side
+   regions in block 2, so no instruction has a block conflict.
+5. Emission and exact timing: the evaluator's cycles are the attempt's score.
+
+The **search**: for II from the lower bound up, run `budget` attempts with seeds `hash(key, II, k)`; keep the best
+(cycles, then fewer moves, then lowest seed); then hill-climb: perturb the noise of the ops on the critical
+resource or register class of the best attempt and keep improvements. The budget is counted in attempts, not
+time, so builds are deterministic. No hashed containers iterate in the engine (`BTreeMap` / vectors only).
+
+**Bounds and declines** (REQ-TC-840, `bound`). The search starts at the highest of: compute fields
+(multifunction multiply/ALU pairs, single-field ops, a select two, a guard two), data buses (a region the
+description puts on DM or PM keeps that bus, a region on either bus takes one bus for all its accesses, tables
+split per access, exact over the reachable splits; gathers, guards, selects' copies, register transfers and lane
+stores (two) and broadcasts through a scratch DAG register (two) take whole instructions; a PM access past the
+32 entries of the PM conflict cache, 16 sets x 2 ways on both CPUs, stalls at least one cycle per iteration and
+counts as one, REQ-TC-894), recurrences, the
+critical path within the stages an iteration may span
+(`Budget::stages`, section 5.1), and an exit guard's tail (latency to the guard, its
+instruction, the stores after it). **Second broadcast region** (REQ-TC-842, `ir::broadcast_via`): only I1
+broadcasts on DM and I9 on PM, and one index register points at one place, so of the regions a description fixes
+on one bus with broadcast loads the one with the most keeps the broadcast register and the others' broadcast loads
+go through a scratch DAG register of the other DAG: `Ix = DM(...)` alone in its instruction, then `Rn = Ix` in
+the next (a transfer to a data register writes both processing elements in SIMD; `symx` and the simulator agree).
+The scratch is apart from the patches' and lane stores' and its DAG is saved like theirs; kernels without such a
+region keep their code byte for byte (`tests/semantics.rs second_broadcast_region_reaches_both_lanes`). A
+search that finds nothing returns `Decline`: the bounds and, per II tried, the
+commonest reasons attempts missed (`place_why`: the check that kept the failing op from most of its times -
+compute field, bus slot, an operand load's bus slot or register, multifunction groups, hazards, result
+register; an iteration longer than II; the addressing's index or modify registers; the evaluator).
+
+**Robust rules** (`Knobs::robust`, `Budget::robust`, default on; off reproduces the kernels of the engine
+before them): a reload or an unshared load takes a bus slot only while the accesses still to place keep their
+slots and a quarter of them as margin (`place_room`); solo accesses are addressed latest first and start a
+chain of their own when out of every chain's offset range, while an index register and their step's modify
+register are left; an exact attempt whose accesses ran out of index or modify registers is retried with
+`Knobs::pairs` 6, 3 and 0: only that many accesses of places at producer-given offsets (streams, fixed
+regions, rings) may share an instruction, the others go alone (type 4, no modify register). Rotary passes of
+streampass (computerotary, 17 descriptions): 14 schedule (budget 60 attempts, climb 500), e.g. bb8 p2 II 40
+for bound 38 (was none), bb1 p10 47 / 42, bb1 p3 45 / 40; the others 20-60 % above their bound, the misses
+naming the one-stage window (the iteration needs more than II), multifunction pairing (compute field) and
+operand registers. Rotary L2 with the rules: II 71 (adsp-2146x, was 72) and 84 (adsp-2156x).
+
+### 5.1 Multi-stage emission (REQ-TC-841)
+
+An iteration may take longer than II: the scheduler places its ops up to `stages * II` (the attempt's
+`Knobs::stages`; with the robust rules each attempt draws it from 1 up to `Budget::stages`, `KSYN_STAGES`, default
+3 in the binary), and registers are held modulo II as before (a value lives at most II cycles). The emitter runs
+part `p` at body position `q = (t - r) mod II` in stage `sigma = floor((t - r) / II)` (`layout::stage_of`, `r`
+the rotation): pass `b` of the loop runs it for iteration `b - sigma`. With `lo` the stage of time 0 (-1 when
+`r > 0`) and `hi` the last part's stage (at least `lo + 1`), `D = hi - lo`:
+
+- prologue: passes `lo .. lo + D - 1`, each with the parts of iterations >= 0 (the first from the body position
+  of time 0);
+- loop: `count - D` whole passes (one less with patches: the peeled pass follows the loop);
+- epilogue: passes `lo .. lo + D - 1` counted from the count, each with the parts of iterations < count (the
+  last up to its last part); a `keepx` word is saved before the pass that stores the last iteration's word.
+
+A one-stage schedule (`D = 1`) gives exactly the code of the earlier emitter (rotation prologue, `count - 1`
+bodies, epilogue), byte for byte. The least count is `Kernel::min_count = D + 1 + peel` (contract line
+`stages S min_count M` when `D > 1`); an exit kernel's re-entry with fewer iterations left takes an entry
+without the loop (section 3.6).
+
+Chains in the straight passes (`emit_ptr`): a pass that runs only some stages skips the other stages' accesses,
+so a chain's post-modify walk can break. The emitter tracks where each chain points (a word address in the frame
+of the entry's first iteration, or after the loop of the count) and before an instruction that reads the chain
+(an access of its own, an access riding on it by offset, a guard whose routine gets the pointers) moves it with
+one `MODIFY(Ii, d)` (the shortest way round a block) to where the steady body points it there: its next access
+in body order, iteration `b - sigma`. After the loop the chains are where the steady body leaves them; at the
+end a ring chain is moved to its start for iteration `count` (the exit reads the phase there). A chain starts
+where the steady body points it at its first reader in the prologue (least stage, then body order), so a chain
+whose accesses run in body order through the passes needs no move, which is every chain of a one-stage
+schedule.
+
+Validation and timing are unchanged in kind: the symbolic run and the evaluators follow the emitted code, the
+counts start at `min_count`, and an exit kernel with `D > 1` adds fire courses that reach every prologue,
+loop and epilogue site and every entry without the loop (`validate::fire_courses`). Tests:
+`tests/validate.rs multi_stage_kernels_validate` and `tests/timing.rs multi_stage_matches_simulator` (every
+shared description, rotation 1, up to four stages, both CPUs; the exit kernels never, always and sometimes
+firing).
+
+### 5.2 Registers and spills (REQ-TC-843)
+
+Registers are held modulo II (`regs`): a value lives at most II cycles, from its write to its last read. A loaded
+value whose uses are far apart is loaded again (rematerialised); a computed value cannot be, and a value that
+waits for a far use keeps its register. In large passes (trk_hot: 230 ops over three lane pairs) the registers
+fill with such values, operands of ready ops find no register and the ops' deadlines pass.
+
+A spill is a rewrite of the description (`spill`), not a move inside an attempt: value `v` gets a scratch word
+`KSPILL.sK` (region kind `scratch`, bus `any`), `store KSPILL.sK v` right after its statement and
+`v~rK = load KSPILL.sK` before its first use that reads the reload; uses the spill keeps direct (`Spill::direct`)
+read `v` as before, a guard's flags and kept values always do. Every later stage treats the store and the reload as
+ordinary accesses: the reload is a load placed on demand before its use (and loaded again when its uses are far
+apart), the word's dependences come from program order (store before the reload; the reload before the next
+iteration's store, distance 1), the layout orders the scratch block like a record. Scratch words are not ordered
+against a guard (`ir::barrier`), so a spill may be stored before an exit guard: the routine never reads it, and an
+iteration that re-enters through the prologue stores it again. Values, objects and regions keep their indices;
+the new ones follow, so the kernel is validated against the description before the rewrite
+(`Ctx::rewritten`, `Ctx::orig`: `symref` runs it, the scratch blocks are skipped like the save areas).
+
+Choice by cost (`search::Rounds`, robust rules only): a failed attempt names the computed values it held longest
+without a read (at least half an II, with a use a reload could serve; `sched::Wish`, four at most) and which of
+their uses it had placed. When an II's restarts and climb find nothing, the values named most often (by summed
+age, `Budget::spill` per round) are spilled, each keeping direct the uses most attempts had placed, and the II is
+searched again, up to `Budget::spill` rounds, while the bound with the spills' accesses stays at the II; only
+values at least a tenth of the failed attempts named are spilled. Each II starts from the description without
+spills (a schedule a higher II finds without them needs no extra accesses). The library's default budget has no
+rounds (a caller that allows them emits from the rewritten description); the binary allows 3 rounds of 4 values
+(`KSYN_SPILL_ROUNDS`, `KSYN_SPILL_PER`). `Found::spills` and the cache record (`spills=` field) carry the rounds;
+`spill::apply_rounds` rebuilds the description. Tests: `tests/validate.rs spilled_kernels_validate` (every shared
+description with every computed value spilled, `spill::every`, up to three stages, exit guards included, both
+CPUs), `wrong_spill_reload_fails`, `tests/semantics.rs spilled_values_reach_their_uses` (simulator).
+
+Gathers: a gather's index read from a loaded value in a register must be there at the transfer, `lead`
+instructions before the gather (`ready_vi` adds the lead for loaded values as `data_lat` does for computed ones);
+the spilled gather kernels found it.
+
+**Cache** (`cache`): the key is an FNV-1a 64 hash of the canonical description text (`ksd::print`), the CPU,
+the engine version and the budget (the machine model is versioned with the engine). The record is the II and the
+knobs of the attempt that made the schedule, one text line per key in the cache file (`--cache FILE`); with a hit
+the engine replays that one attempt (G1 kernel: 0.58 s searched, 0.03 s replayed, the same text). A record that
+does not parse or no longer replays is ignored and the search runs and stores again.
+
+
+### 5.3 Register pressure in placement (REQ-TC-844..846)
+
+The attempt is a cycle-driven list scheduler; on its own it places every ready op as early as
+the units allow, so computes from loads only fill the 16 registers long before their consumers
+(trk_hot: full by cycle ~17). Robust attempts draw a lateness knob `late` (off, 0, 1, 2, 4):
+
+- **Late placement.** Each cycle an early start is estimated for every unplaced op (placed
+  predecessors and latencies, and the unplaced computes it depends on at two a cycle). An op
+  that opens more computed values than it closes waits while its result would be held longer
+  than `late` cycles before its last consumer; through a chain (the last use combines it with
+  loaded values only into one new value) the chain's end counts. Ops near their deadline never
+  wait, and when nothing else is ready the least waiting go.
+- **Closers first.** An op that ends a held value's life joins the candidates outside the
+  program-order window.
+- **Room.** An op opening more values than it closes is placed only while three registers stay
+  free for operand loads (`sched::RESERVE`).
+- **Squares.** Every operand position is a use: `x * x` closes `x` (it held its register for the
+  kernel before).
+- **Exit guards.** Stores follow an exit guard, so values made before it and read after it
+  cross it in registers (`bound::guard_live`). A decline names their count; when attempts fail
+  and the count exceeds 13, the next spill round (5.2) spills the excess.
+
+**Portfolio (REQ-TC-847).** The rules above help some descriptions and hurt others, so a robust
+search is two searches with fixed budgets: first without the rules (the attempts before them,
+seed for seed, with the whole budget), then with them at the IIs below the one the first found,
+with a fixed share of the attempts and climb steps (`Budget::pressure`, percent, default 100,
+`KSYN_PRESSURE`). The lower II wins, the first search on a tie; no description gets worse than
+without the rules, and the cost is at most the first search plus the share.
+
+### 5.4 Rematerialization (REQ-TC-856..857)
+
+A value made before an exit guard and read after it from loads, pins and invariants alone (a
+cone of at most `remat::MAX_CONE` computes, no gather, no pinned result, nothing of the
+iteration before) can be made again after the guard instead of crossing it: `remat::apply`
+clones the cone's computes with fresh values just before the first statement after the guard
+that reads it, those reads take the clone, and computes nobody reads any more are dropped (a
+value read only after the guard moves there). The cone's loaded values are loads, which the
+scheduler loads again when their uses are far apart, so the rewrite adds no memory statements.
+A spill round (5.2) carries it as `mV` (`Spill::remat`), so caches, `apply_rounds` and
+validation against the description before the rewrite (`Ctx::rewritten`) are shared with spills.
+
+The exit-guard round chooses per value, earliest made first: rematerialize when the loaded
+values the cone reads that nothing after the guard reads yet (the loads it may add) are at most
+the two accesses a spill costs and the bound with the clones' computes stays at the II (compute
+slack at that II); otherwise spill (`Budget::remat`, `KSYN_REMAT`).
+### 5.5 The constructive core (REQ-TC-872..879)
+
+The attempt of section 5 decides an op's time and its registers in one greedy step and never takes a step
+back, so a register or a row it gave away early can leave it without a move (trk_force: no schedule at 2.2
+times its bound). Sections 5.2-5.4 reduce how often that happens; none of them bounds it. The constructive
+core replaces "an attempt may fail anywhere" by a guarantee, and the seeded search stays as an optimiser.
+
+**Guarantee (REQ-TC-872).** Every description that `check` accepts and whose bounds are finite gets a
+schedule at an II no larger than its *serial length* S: the instructions of the description run one
+statement at a time in program order (each statement's own template, latency and hazard gaps as empty
+instructions, a spill store and reload where program-order liveness exceeds the registers). The engine's
+result is the best of the strategies, so its II is at most S. The serial schedule exists by construction:
+
+- order: every same-iteration edge runs forward in program order (`ir`), so delaying a statement meets every
+  latency, hazard and quiet-row rule; loop-carried edges hold with the iteration inside one II and a tail
+  gap of the largest latency;
+- rows: one statement per instruction, so no unit, bus or multifunction-group conflict; a region of either
+  bus goes to DM; accesses the description fixes on PM stay within the conflict cache or `bound` declines;
+- registers: a statement needs its operands and results at once (`check` bounds that against 16 less the
+  pins, guard `keep` values included); a value not needed is loaded again or spilled (`spill::apply`,
+  furthest next use first), so program-order liveness never exceeds the file;
+- addressing: every access is alone in its instruction and rides its region's chain or its own.
+
+What `check` and `bound` do not yet refuse but the serial schedule cannot emit is an engine defect with a
+named event, not a decline; the tests run the serial schedule for every shared description, the generated
+ones and the trk descriptions on both CPUs through the validator and the evaluator.
+
+**Layers.** Times and registers are separate phases over one exact reservation model:
+
+1. *Rows* (`rows`, REQ-TC-873): the modulo reservation table of 5 without registers. A node is a statement's
+   template: a compute field; a bus slot; a select's compare and its copy alone; a gather's transfer, index
+   row and load alone; a lane store's or a scratch broadcast's two instructions; and the guard as one node,
+   its flag op, the ALU-quiet rows, the compute-free row and the call alone (REQ-TC-875), so the call's rows
+   are reserved as a block before any compute is placed and are never found one at a time. `fits`, `put` and
+   `take` (undo) are exact for units, buses, PM conflict sets, hazards between neighbours and the
+   multifunction field; register groups are left to phase 3.
+2. *Times* (`ims`, REQ-TC-874): iterative modulo scheduling (Rau 1994). Nodes by priority (the guard node
+   first, then height at this II; a load right after its first consumer); a node takes the first row with
+   room in its window from the placed neighbours (forward from the earliest start when predecessors are
+   placed, backward from the latest when only successors are, so loads and producers sit next to their
+   readers); with no row it is forced at the window's edge and the nodes holding those rows or breaking an
+   edge are evicted and queued again. Register reach is an edge: a reader at most II after the write (no
+   modulo variable expansion; a value never overlaps its next copy). The budget is a multiple of the node
+   count; the span stays within `stages * II`. A sink pass then moves each producer as late as its readers
+   allow, so results do not wait in registers (REQ-TC-879). The serial driver is the same layer without
+   eviction: program order, the next free row.
+3. *Registers* (`color`, REQ-TC-876): the schedule gives modulo lifetimes (write to last read, as `regs`
+   holds them); they are coloured as circular arcs with the constraints that remain: pins, the role group
+   of each operand of an instruction that packs a multiply with an ALU op, a select's result in its else
+   operand's register. Loaded values are cut where their readers are far apart and a bus slot is free (a
+   second load). The result is the `Schedule` of 5 (parts with registers, value instances), so layout,
+   emission, the evaluator and the validator are unchanged and remain the only judges.
+4. *Repair* (REQ-TC-877): when colouring fails it names the cause and the times are made again: more values
+   live than registers at a row -> spill (or, by 5.4, rematerialize) the computed value with the longest
+   wait there, a rewrite of the description as in 5.2; a packed pair whose operands cannot meet their
+   groups -> that pair is kept apart; an addressing failure -> fewer shared accesses (`pairs`); an
+   evaluator stall -> the two instructions are kept apart. Each repair removes a cause for good, and the
+   chain ends at the serial schedule, which needs none: hence the guarantee.
+
+**Portfolio (REQ-TC-878).** The core is one more strategy of 5.3's portfolio: per II from the bound up it
+runs once (deterministic, no seed) before the seeded attempts; the search of 5-5.4 then runs as before at
+the IIs below the core's result, and the serial schedule is the last resort after the span. The lowest II
+wins and the earlier strategy on a tie, so no description gets worse; without the robust rules the core
+does not run and the kernels are those of the engine before it, byte for byte. A cache record carries the
+strategy (`;core=1`) and its repairs with the spills.
+
+Not in this design: modulo variable expansion or rotating copies for values that would live longer than II
+(section 10), and an exact (ILP/SAT) schedule for small kernels; both fit behind the same layers.
+
+**Status of the implementation (2026-12-13, work in progress).** Modules `rows` (reservation table with
+undo), `ims` (times), `color` (registers) and `core` (repair loop, judges, serial driver); off by default
+(`KSYN_CORE=1` runs the core first and the old search below its II, `KSYN_CORE=2` the core and the serial
+schedule only; the result line names the layer). Differences from the text above: a load statement is a node
+of its own (placed right before its first placed reader) and a later pass splits it for far readers; the
+guard is anchored at a fixed time (two stages, then one, then free) and nodes get static windows from the
+edges; a spill round takes the values that wait longest at the fullest row; a multiply and an ALU op share
+an instruction only when their operands fit their values' preferred role groups, and values that crowd a
+role group are kept out of packed instructions on the next round.
+
+What holds: on the shared test descriptions, forty generated ones and twenty over a still record of many
+scattered words the core returns a validated kernel at an II no larger than the serial length on both CPUs
+(`tests/core.rs`); the wide addressing's kernels compute on the simulator the words the searched kernels
+compute (`tests/wide.rs`). What does not hold yet:
+
+- The guarantee on large records: addressing is now constructive (REQ-TC-890, 2026-12-13). With the robust
+  rules, when the post-modify chains leave the registers short (a core schedule: first), every access gets
+  a form that needs no modify register: an access alone among the accesses of its instruction rides by
+  offset, type 4 (`-32..=31`, a data register, compute beside it) or type 15 (a 32-bit offset, any
+  register, no compute beside it), on a chain of its place or on a *still* chain (an index register at a
+  fixed word, never post-modified) of a place that does not move between iterations; a data-register
+  access post-modifies by an immediate (type 4, `DM(Ii, imm)`) instead of a modify register. The repair
+  of an addressing miss goes up to `alone` 3: every access alone in its instruction without compute, so
+  every access of a fixed place may ride by any offset. The serial length S counts that (each access an
+  instruction of its own), the serial driver takes each load right before its first successor in the
+  iteration (not all loads first), and the core runs only up to S, so the result is never above S. The
+  tracking kernel's serial schedule exists (II 280 on the 2146x, 353 on the 2156x, validated, evaluator
+  steady == II). Not covered yet: two broadcast places on one DAG (one broadcast index register each) and
+  a circular place whose chain needs more distinct large steps than modify registers; a pointer-set
+  instruction (`Ia = MODIFY(Ib, imm)`) in a row of its own is the planned fallback for both.
+- Quality on large kernels (2026-12-13, REQ-TC-891, REQ-TC-892). The times phase now places a pipelined
+  schedule first *backward* from the anchored guard: from the last row down, each row takes the nodes whose
+  successors in the iteration are placed, the one with the latest earliest start first, so a node meets its
+  successors fixed and its window open below and no window of one instruction arises between the guard and the
+  next-iteration edges. What it leaves goes to iterative scheduling, whose forced row is the one where the
+  nodes in the way and the neighbours whose edges break cost least to evict (more the more often a node was
+  evicted). Each anchor tries the backward placement, then iterative scheduling alone; a move of a placed node
+  (sink, hoist) restores it where it was when it fits nowhere else. On the tracking kernel (2146x) the times
+  are found from II 84 (the bound is 72; before: none up to 132). The registers then fail: loaded record
+  words read along long chains crowd the role groups and the file. A loaded value that lives too long is now
+  loaded again for its readers after the widest gap between its reads (`Spill::again`, `reload`), before any
+  write of its object and only while the table has spare bus slots; on the tracking kernel the bus is then
+  the limit (97 accesses at II 84) and the times fail again after a dozen such rounds, so the kernel still
+  gets the serial schedule. What is missing is register-aware placement: tried and dropped (each made the
+  times fail at every II): refusing packed pairs whose operands' known lives crowd a role group, and gating
+  the backward rows by the values live. On the small descriptions the core's II sum is 2 % lower than with
+  iterative scheduling alone (better on 37 of 160 cases, worse on 7); the old search stays the optimiser.
+- Why iterative scheduling fails on large kernels (2026-12-13, measured on trk1_rt): not the static windows.
+  Each node's window from the edges, the anchor and the stage count is wide (on the 2146x at II 64 at least 38
+  rows with the guard anchored, 169 free); what collapses is the window between placed neighbours. The
+  backward pass packs the chains below the anchor as late as they go, so a node left over meets a window of
+  two or three rows; the forced row past it breaks one successor's edge (cheaper than the blockers), that
+  successor is forced later, and the cascade drives the chains into their latest starts, where a few
+  multiplies evict each other until the budget is spent: at every II from 60 to 100.
+- Exact times (REQ-TC-895, REQ-TC-896; prototype, `KSYN_EXACT=<ms>`): the times of one II as a SAT problem.
+  Each node's start is order-encoded over its window, cut to a deadline of the latest earliest start plus one
+  II; an option per time and bus that fits an empty table; each edge one clause per time; per row modulo II
+  the template's claims with the table's conflict rules (one multiply, ALU op, move, call, conditional copy,
+  gather and access per bus; the pairs of claims that exclude each other; packed pairs by the pairing rules),
+  PM accesses within each fetch conflict set's ways, and the stall rules. The workspace's SAT solver (`z3
+  -dimacs`, `sir-smt`) solves it; the table replays the times and a placement it refuses becomes a clause.
+  Register pressure is lazy: where the replayed times hold more values than registers at a row (the file less
+  the pins, or the role group the values prefer), that row gets an at-most bound over "value live at that
+  time" variables and the solver runs again. The solver is CaDiCaL in process (`sir_smt::sat`, ADR-TC-KSYN-SAT),
+  incremental: refinements add clauses to the same solver. A value without a preferred group counts in the role
+  group its multifunction readers read it in. On a register miss for want of room the file bound keeps one more
+  register free and the same model is solved again. The register phase colours exactly (REQ-TC-897) when its
+  greedy orders miss. Status: small descriptions reach their pipelined II (select 9 where iterative scheduling
+  gave 18); on the tracking kernel at II 64 the times are found on both CPUs but the registers still miss (the
+  file, after the role groups), so no pipelined kernel yet.
+
+### 5.6 State per instance and per call (REQ-TC-880..889)
+
+Owner rule: a kernel's state is per instance or per call, never static, so a kernel is reentrant (an interrupt,
+or the guard's routine, may call it again) and several instances may run interleaved.
+
+- **Per call, in the frame** (REQ-TC-880, REQ-TC-881): the function reserves its frame below the stack pointer
+  first (`MODIFY(I7, -N)`, so an interrupt pushes below it; the return's `RFRAME` frees it). Frame word `j` is
+  `DM(-2-j, I6)`. Order: the data and DAG2 register saves (`DM(-2-j, I6)`), the DAG1 register saves
+  (`PM(-2-j, I12)`, `I12 = I6` set before the reservation), the per-call context words (count, loop count, the
+  guard's stream biases, saved `keepx` words), then the scratch blocks (spill slots, section 5.2): a chain over
+  one is based from the frame's bottom (`I = I7; MODIFY(I, N - lo); B = I; L = len`). The routine reads a bias
+  through `I6` too (a `CALL` keeps the kernel's frame pointer). Before: two 32-word save areas `_NAME_save` /
+  `_NAME_savep`, these words in `_NAME_ctx`, and `_NAME_KSPILL` in `.data`.
+- **Per instance** (REQ-TC-882): what is kept from call to call is in memory the caller passes, the
+  function's first argument: `NAME(inst, streams..., count)` (`Kernel::inst`). Its DM part: word 0 the PM
+  part's address (when there are PM blocks), the kept context words (iteration base, ring phases), the DM
+  blocks (tables, records, fixed words, rings); its PM part: the PM blocks. Tables are instance words: the
+  caller fills them once per instance (`NAME_setup(inst, pm, PARAM)`, 0 cycles per call; a prologue fill would
+  cost a store per word per call); `NAME_clear(inst, pm)` zeroes the state and links the PM part. The
+  kernel emits no data of its own (`tests/frame.rs` `no_engine_static_data`). The instance pointer is a
+  per-call context word (frame). The entry bases a block's first chain from the instance (`I = R4;
+  MODIFY(I, off); B = I`), the block's other chains copy its base (`B = B`); the setup steps run in waves
+  (every chain's first step before any second one), so no index register is read just after it is written.
+  Straight-line code outside the loop (the once statements, the `keepx` saves) reaches a block word
+  through a chain over the block whose word is known there, else through instance registers loaded from
+  the frame; after the loop (the `keepx` restores, the kept words) through instance registers loaded
+  from the frame. Instance registers are only caller-saved ones (I4, I12, I13) or ones the function saves
+  anyway. No DAG register is loaded through an index register of its own DAG (PGR 9-13): a DAG1 instance
+  register comes from the frame through a DAG2 one (`I12 = DM(-k, I6); I4 = I12`), the PM part's register is
+  of the other DAG when one is spare; with no register of the other DAG spare the word goes through a free
+  data register (after the loop R0: `R0 = DM(-k, I6); I4 = R0`, the same +1 instruction), a ring phase's
+  modify register too (`R0 = PM(k, I12); M12 = R0`), and straight-line code without one declines (REQ-TC-888).
+  The kernel validator (crate::symx) and the routine's (crate::rexec) refuse such a load; the routine loads
+  through a data register. The guard routine loads its instance registers at its entry from the kernel's frame (a `CALL`
+  keeps `I6`; a register the kernel's chains use is saved by the routine) and bases a ring word on the
+  instance. Its own words (tables, state) are instance words after the kernel's DM part, its register saves
+  are per call below `I7` (REQ-TC-886, section 3.4).
+- Tests (REQ-TC-884, `tests/instance.rs`, simulator, both CPUs): two instances called in turn give each
+  its words alone; a call nested in the guard's routine (a hand routine that saves every register as an
+  interrupt's handler would) leaves the outer call's words and gives the nested instance its words alone.
+  With a compiled routine (REQ-TC-886): two instances in turn, the routine firing, give each its words (the
+  routine's included) alone, and a call nested inside the compiled routine after its saves (`CALL` of that
+  hand routine) leaves the outer call's words and gives the nested instance its words alone.
+- The contract (`Kernel::contract`) names the instance (`inst DM(-k, I6) dm D pm P`: the frame word of
+  its pointer, its parts' words), every context word (`ctx base inst K`, `frame N count DM(-k, I6)`,
+  `ptr ... bias DM(-k, I6)`, `ptr ... phase inst K`) and places (`place OBJ dm inst K`: word K of the
+  instance's part on that bus; `place OBJ dm frame N`); `Kernel::ctx_operand` / `ctx_frame` / `ctx_inst`
+  give them to a producer.
+- Cost: the timing evaluators run the emitted words, so the frame's setup (the reservation, `I12 = I6`, a frame
+  chain's base) is in every call's cycles (`tests/frame.rs`, `KSYN_FRAME_REPORT=1`). The saves take one word per
+  instruction: the frame is one memory block, where a DM and PM pair would conflict (the simulator's 2146x adds
+  the cycle; the evaluators see no addresses), and two single moves cost what the pair and its conflict cost.
+
+## 6. Validation and fallback
+
+Every kernel the engine returns has passed, in the engine:
+
+1. **Encode and rule check**: the emitted text assembles with `sharc-as` (so every multifunction obeys the register
+   groups and every instruction form exists) and the assembler's loop and hazard rules (`sharc_as::loops`,
+   `hazards`) report nothing (e.g. no call in the last instructions of a loop).
+2. **Symbolic lane-aware check** (`validate`, `symx`, `symref`, slp_tv style): the kernel is linked with a stub
+   guard routine and its decoded words run per processing element on terms (`symx`: pair accesses, broadcast
+   loads, `S` register exchange, post-modify and circular buffers, the hardware loop, SISD stretches), registers
+   and memory holding hash-consed terms of uninterpreted operations (commutative operands sorted, integer
+   operations on concrete operands computed). The description runs on the same initial memory (`symref`; table
+   entries labelled `OBJ.x` / `OBJ.y` in every copy). For counts D+peel+1, D+peel+2 and D+peel+4 (prologue
+   passes, steady state, peeled last iteration, epilogue passes; `Kernel::min_count` is the first) the check compares every word either side wrote (scratch aside), the
+   guard's condition and kept values in each iteration and lane, the contract's pointers and biases at each call,
+   the context block's iteration base and ring phases after the call, and the caller's registers (docs/abi.md).
+   This subsumes a register allocation check for the kernel: every register read is shown to hold the value the
+   description reads.
+3. **Timing**: the evaluator's cycles are computed from the emitted words.
+
+`sharc-ksyn --emit` writes a kernel only after it validates and declines it otherwise; the search keeps only
+schedules the emitter can address.
+
+In sharc-cc (S2) the kernel then also passes `racheck` (as an allocation of the kernel's own values) and the MIR
+layout TV. Any failure, an unsupported construct, or an engine cycle count not below the conventional compile's
+estimate, keeps today's code for that loop: the engine can decline but cannot make a loop slower under the model.
+
+## 7. Lessons applied from S0
+
+- The S0 Python generators deadlocked on registers above ~55 ops per pass because values were allocated before
+  their consumers were placed and nothing could free a register. KSYN treats register shortage as a search event
+  (remat, spill, move), not a failure, and keeps each class's pressure in the priority function.
+- Per-instance state in one memory block costs DM+PM same-block stalls: KSYN places the DM-side and PM-side words
+  of a kernel in different blocks and checks every type-1 pair against the placement.
+- The event slice as compiled C cost ~354 cycles per no-event call: routines are compiled by KSYN with the guard's
+  register contract (only clobbered preserved registers are saved) and the no-event path laid out first.
+- On SHARC+ a single-sample list schedule is ~10 % worse than a rotated/modulo one: KSYN is modulo-native.
+
+## 8. Gates (S1)
+
+| gate | target |
+|---|---|
+| G1 | the hand trk loop from its description: <= 64 (2146x) / <= 70 (2156x) instructions per sample, out hash 5e6318e4 (short) and 33cb0aaf (long) |
+| G2 | a 90-op rotary pass (hand L2 size) without deadlock, within 5 % of the hand pass cycles |
+| G3 | trk's rare/event routine compiled by KSYN, within 2x of the hand's no-event path (~30 cycles) |
+
+Status (2026-12-12). G1 passed: the engine's trk schedules at II 64 (adsp-2146x) and II 70 (adsp-2156x) give
+out hashes 5e6318e4 (short) and 33cb0aaf (long) on both CPUs; `_trk_kern` 73.6 / 80.5 cycles per sample against
+the hand's 73.9 / 81.4. The schedules are reproducible from the description, CPU, seed and budget
+(`KSYN_FIX=pre=0,single=1,rotation=6`, seeds 42 / 101, climb 20000 / 150000). Emission (layout, addressing,
+rotation prologue) still runs through an external prototype emitter (outside this repository, on the
+clean-room generator), which needs one load per value (`single`) and rotation 6.
+
+G1 from Rust (2026-12-12): the in-crate emitter, evaluator, validation and cache replace the glue. The same
+searches give II 64 / 70; `sharc-ksyn --emit` validates the kernels (evaluator 64.00 / 70.00 cycles per
+iteration) and the harness gives out hashes 5e6318e4 (short) and 33cb0aaf (long) on both CPUs, `_trk_loop`
+74.3-74.6 / 81.3-81.5 cycles per sample (hand 73.9 / 81.4; the loop now includes the guard's call and the
+pointer contract). The rare routine is still the hand's, bound to the kernel's contract by an external test harness
+(G3).
+
+G2 (2026-12-13). The rotary L2 pass (clean-room `build_L2`: both stages of one sample, 91 compute ops, 21 table
+constants, 9 broadcast record loads, 16 record stores) schedules without
+deadlock at II 72 (adsp-2146x, 24k attempts, 27 s) and II 84 (adsp-2156x, 51k attempts, 53 s) and validates;
+evaluator 2478 / 2869 cycles per 32-sample call, 77.4 / 89.7 cycles per sample against the hand pass's 83.8 / 87.8
+(-7.6 % / +2.1 %). It needed offset addressing (above): with post-modify chains only, the 50+ accesses ran out of
+modify and index registers at any II. The hand's stage A -> B scratch stream (`rk_g`) is a register value here.
+
+G3 (2026-12-13). trk's rare routine (127 blocks, transcribed from the clean-room generator's semantics) is compiled by KSYN (822 / 832 instructions on adsp-2146x / adsp-2156x) and replaces
+the hand routine in the external harness. Every block validates (`rvalidate`,
+`rexec`, `rsem`: per-block symbolic run of the linked words against the description from the allocation's
+invariant, six ring phases, division as a term, the ABI call sequence and the kernel's registers checked). Out
+hashes 5e6318e4 (short), 33cb0aaf (long) and 008d70a0 (held tone) on both CPUs. `_trk_rare` cycles per sample
+(hand in brackets): short (no-event path) 7.4 (7.4) / 9.5 (9.4), long 14.2 (13.4) / 13.9 (13.8), held tone
+63.4 (56.9) / 57.1 (56.4); at most 1.11x the hand's.
+
+## 9. Requirements and decision (drafts, `model/`)
+
+- ADR-TC-KSYN (proposed): one kernel synthesis engine in a separate crate, description contract, exact model from
+  `sharc_isa::machine`, deterministic budgeted search with a content-hash cache, in-engine validation plus sharc-cc
+  racheck/TV, fallback to today's path.
+- REQ-TC-780: kernel description contract (parse, check, refuse unsupported constructs with a reason).
+- REQ-TC-781: integrated modulo scheduling with register allocation and multifunction packing; register shortage
+  resolved by remat/spill/move.
+- REQ-TC-782: deterministic budgeted search and content-hash cache.
+- REQ-TC-783: exact timing evaluation from the shared machine model; differential test against the simulator.
+- REQ-TC-784: validation of every emitted kernel (encode, loop rules, symbolic lane-aware check), fallback.
+- REQ-TC-785: routines (blocks, branches, calls) with a caller register contract.
+- REQ-TC-822: guards on fixed-point ALU results (`iadd isub iand imin imax`), conditions `le lt eq ne`.
+- REQ-TC-821: lane stores (section 3.2): one lane's word of a SIMD kernel, the other word unchanged.
+- REQ-TC-841: multi-stage emission (section 5.1): iterations longer than II run over prologue, loop and
+  epilogue passes; chains moved where skipped stages break their walk; exit guards at every site.
+- REQ-TC-850: scatters (`store R@K idx i span N v`, section 3.2) to still streams and rings; gathers and
+  scatters of a ring count from its base.
+- REQ-TC-820: exit guards (section 3.6): leave the loop before any store of the fired iteration, the routine runs
+  it, re-entry through the prologue with the iterations left; validated with fire courses, always-fire cost.
+
+## 10. Open points
+
+- The modulo schedule needs no rotating registers: lifetimes over II are split by moves or spills; unrolling by 2
+  (modulo variable expansion) is a later search move.
+- Register-carried recurrences (a value kept in a register across iterations) are part of the contract
+  (`carry v = init OBJ next w`) but the first version routes recurrences through records.
+- SHARC+ WCET: sharc-wcet analyses the 2146x only (`sharc_wcet::machine`); its branch cost already takes the
+  predictor's worst case, the not-taken mispredict (11) is charged once SHARC+ analysis exists.

@@ -2756,9 +2756,15 @@ requirements:
   title: No stack access inside a SIMD region after the final allocation
   text: Where SIMD code generation is enabled, the toolchain shall keep a SIMD form of a loop or straight-line region only
     where the allocation that the emitted code uses places no spill-slot or stack access between the region's SIMD mode
-    entry and exit.
+    entry and exit, except loads and stores of 2-word lane-paired spill slots in a dedicated pair-spill area that an
+    index register other than the frame and stack pointers addresses.
   status: approved
-  notes: Approved by the coordinator under the owner's delegation (owner 2026-12-06, "work auto take recommended decisions never ask me"). In SIMD mode a single-word stack access also moves the next word for PEy (PGR table 6-4), so a spill store
+  notes: Amended 2026-12-12 (owner, "approve all", run9 decisions item 5, P3) to allow the pair-spill area; the
+    feature is crate::pairspill, behind SHARC_CC_SIMD_PAIRSPILL=1 until it wins everywhere. A pair slot is a 1-word
+    spill slot whose every access is a 32-bit DM load or store of a data register and whose stores all run in SIMD mode
+    when a load does; it gets 2 words of one frame slot of fixed size (bounded, per activation), reached through a
+    DAG1 index register the function does not otherwise name (I0, I2, I3, I5, or I1 without broadcast pointers;
+    callee-saved, saved by the frame; interrupt handlers save what they use). Previously approved by the coordinator under the owner's delegation (owner 2026-12-06, "work auto take recommended decisions never ask me"). In SIMD mode a single-word stack access also moves the next word for PEy (PGR table 6-4), so a spill store
     overwrites a neighbouring slot, a saved register or the return address. The SIMD trials judged a region on an
     allocation made without the passes that run before the final one (the SHARC+ list schedule, multiplier/ALU pairs);
     on SHARC+ with -ffast-math trk's latch-copy region was list-scheduled into 18 live values and spilled inside the
@@ -2777,10 +2783,13 @@ requirements:
 - id: REQ-TC-386
   title: Finished code without stack accesses in SIMD mode
   text: Where SIMD code generation is enabled, the toolchain shall refuse with a diagnostic a function whose finished code
-    executes a spill-slot access, a register allocation spill, or an access addressed from the frame or stack pointer in
-    SIMD mode.
+    executes a spill-slot access, a register allocation spill other than a load or store of a 2-word lane-paired slot of
+    the pair-spill area, or an access addressed from the frame or stack pointer in SIMD mode.
   status: approved
-  notes: Approved by the coordinator under the owner's delegation (owner 2026-12-06, "work auto take recommended decisions never ask me"). The register allocation check modelled a SIMD-mode slot store as writing the next spill slot, but the frame
+  notes: Amended 2026-12-12 (owner, "approve all", run9 decisions item 5, P3) for the pair-spill area (REQ-TC-385).
+    The register allocation check models a SIMD-mode pair-slot store as writing both of the slot's words (PEx's half
+    to word 0, PEy's to word 1) and a SIMD reload as reading both, so a reload whose PEy word a SISD store left stale
+    is refused where the PEy half is used. Previously approved by the coordinator under the owner's delegation (owner 2026-12-06, "work auto take recommended decisions never ask me"). The register allocation check modelled a SIMD-mode slot store as writing the next spill slot, but the frame
     layout decides what the next word is (a saved register or the return address), so it accepted the trk allocation
     that overwrote the return address; it now refuses inserted spill code in SIMD mode. The finished-code check runs on
     every compile, after the frame layout and the later passes, independently of how the allocator placed the code.
@@ -2792,7 +2801,9 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc unit tests of simd::check_stack_free (a seeded spill store in a SIMD region refused,
-    the same store outside accepted) and of the register allocation check (seeded SIMD-mode spill code refused).
+    the same store outside accepted), of the register allocation check (seeded SIMD-mode spill code refused; with pair
+    spills a SIMD store and reload of a pair slot accepted, a SIMD reload after a SISD store refused where PEy is used)
+    and of pairspill (a SIMD spill slot moved to the pair-spill area, the finished-code check then clean).
 - id: REQ-TC-320
   title: One memory home per two-slot recursion
   text: When the compiler compiles a translation unit, the toolchain shall keep a recursion of an innermost loop that
@@ -5802,6 +5813,1036 @@ requirements:
   - test
   verificationCriteria: sir tests/evgate.rs (interpreter equality over held and per-sample factors, work moved off the
     common block); Faust trk out words bit-identical on adsp-2146x and adsp-2156x (256-sample and 1024-block runs).
+- id: REQ-TC-770
+  title: Whole-loop SIR lane plan for SIMD-resident loops
+  text: Where the SIR lane planner is enabled, when the compiler compiles a translation unit, the toolchain shall plan the
+    body of each innermost loop as one straight-line run of lane pairs, joining two operations only when they are the
+    same operation or a float add and a float subtract under an exact lane adapter (sign fold into an invariant factor,
+    or the (+1, -1) pad multiply), report the plan and hand it to the backend's lane planner, without changing the
+    generated code.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Agent run9-sirplan, 2026-12-12. crates/sir/src/laneinterleave/laneplan.rs
+    (+ laneplan/{grow,cost,loopview}.rs); export format sir::laneinterleave::BlockPlan (the backend lane planner that
+    consumes it is not in this repository yet). SIR_LANEPLAN=1 plans and reports. Adapter exactness tested on
+    the SHARC arithmetic model in every rounding mode and boundary (laneplan/tests.rs) and on the simulator (both CPUs).
+    Report only; no requirement yet allows the pad multiply in emitted code.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: sir unit tests laneplan (pad and sign-fold identities bit for bit over specials and random
+    40-bit images in all four modes; two-lane plan with a pad); out hashes of the four Faust benches unchanged with the
+    switches on and off.
+- id: REQ-TC-740
+  title: Lane-paired layout of a module-private state object
+  text: Where the pair layout is enabled, when the compiler compiles a translation unit, the toolchain shall place the
+    lane-1 word of each lane pair that the SIR lane interleaver matches in a module-private noalias state object
+    directly after the lane-0 word, with every constant-offset access, ronly and range fact and private-word hint of
+    that object rewritten in every function of the module, for each such object whose pointers leave the module only
+    as single-word addresses.
+  status: approved
+  notes: Agent run9-p4layout, 2026-12-12 (ADR-TC-PAIR-LAYOUT accepted by the owner). crates/sir/src/pairlayout.rs, pairs recorded by crates/sir/src/laneinterleave.rs, applied
+    at the end of sir::opt::optimize_observed. Off by default; SIR_PAIR_LAYOUT=1 enables it, SIR_PAIR_LAYOUT_TRACE=1
+    prints the pairs and moves.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: sir unit tests (pairlayout permutation and fact splitting); trk, rotary, tape_echo and
+    shimmer out hashes (256 samples) and long.sh hashes (1024 blocks) identical with the switch on and off on
+    ADSP-2146x and SHARC+.
+
+- id: REQ-TC-780
+  title: Kernel description contract
+  text: When the kernel engine reads a kernel description, the toolchain shall refuse every construct outside the
+    description contract with its line and a reason.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-12 under ADR-TC-KSYN (proposed); docs/design/ksyn.md.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/ksd.rs (print-parse round trip, refusals name the line).
+- id: REQ-TC-781
+  title: Integrated kernel scheduling
+  text: When the kernel engine schedules a kernel description, the toolchain shall place every operation, register and
+    memory access of one iteration in a repeating table of II instructions that respects the machine model's
+    latencies, hazards, register groups, bus and conflict-cache limits, choosing registers together with times.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-12 under ADR-TC-KSYN (proposed); docs/design/ksyn.md.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/search.rs on both CPUs; Faust trk kernel II 64 (adsp-2146x) and 70 (adsp-2156x)
+    bit-identical through an external prototype emitter.
+- id: REQ-TC-782
+  title: Deterministic kernel search
+  text: When the kernel engine searches for a schedule, the toolchain shall derive every choice from the given seed and
+    budget so that the same description, CPU, seed and budget give the same schedule.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-12 under ADR-TC-KSYN (proposed); docs/design/ksyn.md.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/search.rs (two runs give the same report; a cache record replays the
+    search's schedule).
+- id: REQ-TC-783
+  title: Kernel timing from the shared machine model
+  text: When the kernel engine predicts the cycles of a kernel, the toolchain shall give the simulator's cycle count for
+    every executed instruction, taking latencies, stalls and conflict rules only from the shared machine model.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-12 under ADR-TC-KSYN (proposed); docs/design/ksyn.md.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/model.rs (groups, latencies, encodings); crates/sharc-ksyn/tests/timing.rs
+    (per-instruction cycles equal the sharc simulator's for every kernel of eight descriptions on adsp-2146x and
+    adsp-2156x; the Faust trk kernels through KSYN_DIFF_KSD).
+- id: REQ-TC-784
+  title: Validated kernel output with fallback
+  text: When the kernel engine emits a kernel, the toolchain shall publish it only when its encoding, loop rules and
+    lane-aware meaning pass validation, so that the compiler's own code is kept otherwise.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-12 under ADR-TC-KSYN (proposed); docs/design/ksyn.md.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs (every kernel of eight descriptions validates on both CPUs;
+    kernels with one operation or address step changed are refused).
+- id: REQ-TC-785
+  title: Kernel routines with a register contract
+  text: When the kernel engine schedules a kernel routine, the toolchain shall keep the caller's register contract for
+    every register the routine reads or writes across its blocks, branches and calls.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-12 under ADR-TC-KSYN (proposed); docs/design/ksyn.md.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/routine.rs compiles a routine with kept values, state and table
+    words, stream, fixed and ring words, division, selects and every test kind for its kernel on adsp-2146x and
+    adsp-2156x and validates every block (crate::rvalidate); replacing any of its instructions by a NOP, or flipping
+    any branch or select condition, fails the validation.
+- id: REQ-TC-786
+  title: Offset addressing of lone kernel accesses
+  text: When the kernel engine emits a kernel, the toolchain shall address each access that is the only access of its
+    instruction and whose words do not move circularly as an offset from the index register of a chain of the same
+    place, without a modify register.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 4.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs offset_addressed_pass_validates on both CPUs; the rotary L2
+    pass validates at II 72 (adsp-2146x) and 84 (adsp-2156x).
+- id: REQ-TC-790
+  title: Sample loop bodies lifted to equations
+  text: When the compiler clocks a sample loop, the toolchain shall lift one iteration of the loop to equations over the
+    private words of non-escaping noalias parameter objects, values from outside the body and pure operations, leaving
+    the loop unchanged whenever the body has a call that may touch memory, a volatile access, a conditional access
+    through another pointer or an access that the facts do not separate from the private words.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 2.
+    Off by default (SIR_CLOCK=1).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/tests/clock.rs loop_with_call_declines (function unchanged) and
+    clocked_loop_matches_original (a conditional store, a counter and a mode word lift).
+- id: REQ-TC-791
+  title: Rates of state words and exact change conditions
+  text: When the compiler clocks a sample loop, the toolchain shall classify each stored private word as shadow, counter,
+    held or tick from its equation, and derive the condition under which a held word changes or a counter resets as a
+    disjunction of conjunctions of mode-word tests, float compares and opaque integer tests.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 2.2
+    (rules X1 and X4 of the round-2 design). Faust trk at the hook point, 188 stored words, 100 held, 5 counters, 48
+    shadows, 35 tick.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/tests/clock.rs clocked_loop_matches_original (mode word, latch and counter are
+    assumed; the guarded body equals the original on inputs without and with events).
+- id: REQ-TC-792
+  title: Superset guard by weakening only
+  text: When the compiler clocks a sample loop, the toolchain shall assume a held word unchanged, a counter stepping or
+    a select condition false only where every conjunction of the exact condition has a guard row made by dropping
+    literals from it, so that the guard is true whenever an assumption could be wrong.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 3
+    (rule X2). A row keeps every mode literal and one positive float compare; a conjunction without both has no row
+    and its assumption is not made.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/tests/clock.rs dropped_row_is_caught (fault injection clock_drop_row, the results
+    differ from the original) and clocked_loop_matches_original.
+- id: REQ-TC-793
+  title: Guarded sample body, bit-identical
+  text: When the compiler clocks a sample loop, the toolchain shall run the original body whenever the guard is true
+    and otherwise store the values of the body simplified under the assumptions, so that every output and every state
+    word after the loop equals the original loop's.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md sections 1
+    and 2.3. Faust trk with SIR_CLOCK=1, out hashes 5e6318e4 (short) and 33cb0aaf (long) on adsp-2146x and adsp-2156x.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/tests/clock.rs clocked_loop_matches_original (instance words and outputs equal for
+    88 seeded inputs, two calls each).
+- id: REQ-TC-794
+  title: Table words with producer value references
+  text: When the kernel engine emits a kernel, the toolchain shall report every table word with its data block symbol,
+    its word offset and the description's reference to the value it holds, without interpreting the reference.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock on 2026-12-13 (coordinator decision of the same day, the description references
+    compiler values, not C text); docs/design/ksyn.md section 3.1. The C setup function of a standalone producer is unchanged.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs table_words_carry_value_references.
+- id: REQ-TC-795
+  title: Guard obligations with sign-exact float arithmetic
+  text: When a pass states a proof obligation, the toolchain shall report the obligation, a one-block function without
+    memory accesses that returns a truth value, discharged only if a solver shows that no arguments make it return 1,
+    with every non-rounding case of 32-bit float addition, subtraction and multiplication (NaN, infinity, zero, sign,
+    exact cancellation, multiplication by one) encoded as the reference arithmetic computes it and only the magnitude of
+    a rounded result left open.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock2) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 3. sir_smt::fexact, sir_smt::oblige. A function that is no obligation, a timeout and a missing solver are
+    not a proof.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-TV
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/fexact.rs encodings_agree_with_the_reference (60000 operand pairs against
+    sir::arith), difference_test_is_a_superset (three true and two false obligations), products_share_their_magnitude,
+    functions_that_are_no_obligation_are_unknown.
+- id: REQ-TC-796
+  title: Mode-table guard with proved difference tests
+  text: Where a prover of guard obligations is registered, when the compiler clocks a sample loop, the toolchain shall
+    replace the guard rows of a float compare by a difference test on coefficient words that are carried around the loop
+    and recomputed from the mode words before the loop and after every iteration that ran the original body (the
+    greatest of the differences of the row's compares when it has several), only if for every replaced row the
+    obligation "the row holds and the test does not fire" is discharged, keeping the rows otherwise.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock2) on 2026-12-13 under ADR-TC-CLOCK (proposed), rule X3 of the round-2
+    design; docs/design/clocking.md section 2.4. sir::clock::table; the prover is sir_smt::oblige, registered by
+    sharc-cc when SIR_CLOCK=1. SIR_CLOCK_TABLE=0 keeps every row.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs table_guard_matches_original (three difference tests for
+    four compares, instance words and outputs equal for 360 seeded inputs with NaN and infinite samples),
+    rows_keep_every_compare (a row with two compares as the maximum of two differences) and
+    wrong_coefficient_is_refused (fault injection clock_bad_coef).
+- id: REQ-TC-797
+  title: Proof ledger instead of a solver in a compile
+  text: When a pass asks whether a proof obligation is discharged, the toolchain shall answer during a compile from the
+    recorded obligation texts of the compiled-in ledger and of the ledger file the build names, without starting a
+    solver, treating an obligation without a recorded entry of exactly its text and of the current encoding version as
+    not discharged and warning naming it, and proving and recording missing obligations only when the build asks for it.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock3) on 2026-12-13 under ADR-TC-CLOCK (proposed), coordinator requirement
+    "generated code must not depend on the environment"; docs/design/clocking.md section 3.1. sir_smt::ledger,
+    crates/sir-smt/proofs/obligations.sir; SIR_PROOFS=FILE, SIR_PROOFS_UPDATE=1.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-TV
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/ledger.rs locked_compile_asks_no_solver, update_records_what_is_proved,
+    edited_entries_are_ignored, ledger_entries_are_proved (every committed entry discharged again by both solvers),
+    joins_are_recorded; crates/sir-smt/tests/clock_table.rs missing_entry_keeps_the_rows; all pass with and without
+    z3 and cvc5 installed.
+- id: REQ-TC-798
+  title: Lane classes of a clocked loop's hot equations
+  text: When the compiler plans the lanes of a clocked sample loop, the toolchain shall partition the operations of its hot
+    values into units (the recursion cores of the stored words, units shared by independent cores, and tails), put two
+    units into one class only if one is the other with the same operations in the same operand order up to constants,
+    the unit's own words and a one-to-one renaming of values from outside, and report the lane pairs of each class with
+    the word pairs a kernel reads as neighbours and the table entries, without changing the program.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock3) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 4.3. sir::clock::lanes, sir::clock::lane_reports. First stage of the kernel description producer;
+    commuted operands and sign adapters are not used.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/tests/clock.rs bands_pair_into_lanes (four bands differing in a constant, two
+    classes of four units, four pairs, neighbour words four apart) and odd_band_stays_alone.
+- id: REQ-TC-830
+  title: Guard of a lane kernel as a proved fold
+  text: When the compiler plans the lanes of a clocked sample loop, the toolchain shall give the guard of a two-lane kernel
+    with difference tests as the float minimum of each lane's differences followed by the signed integer minimum of the
+    two lane results, firing when that integer is not above zero, with each difference test in the lane of its unit, and
+    use this guard only when the obligation that it is quiet while a difference is not above zero is discharged.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock4) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 4.4. sir::clock::fold, sir::clock::table::test_nodes (tests as nodes of the equations, one unit per
+    test). The flags of a float MIN do not fire on a NaN result, so the last step is an integer minimum.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs tests_ride_their_lanes and fold_without_minimum_is_refused;
+    crates/sir-smt/tests/ledger.rs folds_are_recorded.
+- id: REQ-TC-831
+  title: Kernel description of a clocked loop's hot path
+  text: When the compiler describes a clocked sample loop as a kernel, the toolchain shall write, for a loop whose guard is
+    a proved fold, a kernel description of its hot path that computes every operation of the hot values once with its
+    operands in their order, reads and writes the instance words in place (a lane pair as one access of two neighbouring
+    words, a single unit by a broadcast load and a one-lane store), names every value the loop does not compute as a
+    table entry with a reference per lane, and places the guard before every store, giving no description, with a
+    reason, for a loop it cannot describe this way.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock4) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 4.5. sir::clock::kdesc, sir::clock::kernel_descs, Lanes::settled. The description is text for the
+    kernel engine (docs/design/ksyn.md section 3); it uses the engine's exit guard, one-lane store and guard on
+    an integer result (REQ-TC-820, REQ-TC-821, REQ-TC-822).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs bands_have_a_kernel_description (the engine's parser
+    and checker accept it; pair and one-lane stores, table references, the exit guard before the stores).
+- id: REQ-TC-832
+  title: Lane pairs across iterations (skew pairs)
+  text: When the compiler plans the lanes of a clocked sample loop, the toolchain shall plan two single units of one lane
+    class that cannot be the lanes of one iteration because one is computed from the other as one lane pair in which the
+    unit computed first runs one iteration ahead of its partner, only when that unit reads only stream samples,
+    constants, its own words and words the loop never stores, and no coefficient word, and plan no such pair for a unit
+    that reads a value of the same iteration, a word of another unit or a coefficient word.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock4) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 4.6. Lanes::leads, Lanes::skewed, LaneReport.skew. A stream read is an outside value of its unit, so a
+    filter on the input sample is of the class of the same filter on a computed value. The plan only; the kernel
+    description, the lead-in and the exact iteration of a skewed kernel are not built.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/tests/clock.rs a_cascade_pairs_across_iterations (two filters in series are a
+    skew pair and save the ALU statement; independent bands have none).
+- id: REQ-TC-833
+  title: Binding a clocked loop to a kernel
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall replace the loop's iterations by a call of
+    the kernel that is taken only when the loop runs and no stream the kernel writes overlaps another stream of the same
+    memory space, fill every table word of the kernel before the call, provide the exact iteration as a function of the
+    instance pointer and the stream pointers of one iteration that runs the original body once and then stores again
+    every table word the iteration may have changed, and leave the original loop in place for every other case, so that
+    state and output words are bit-identical to the original loop's.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock5) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 4.7. sir::clock::bind. Outside values the exact iteration reads are computed again (constants, word
+    addresses) or passed in an environment block. Shadow words are set from their home words after the kernel.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs bound_bands_match_the_interpreter (three bands, input in program
+    memory; today's code, the kernel and the kernel with a forced guard against the interpreter, block sizes 1, 2,
+    3, 64, an event at the first, a middle and the last sample).
+- id: REQ-TC-834
+  title: The kernel hook for clocked loops and its fallback
+  text: Where the kernel hook is enabled, the toolchain shall ask the kernel synthesis engine for a kernel of a clocked
+    loop's description, leave the loop as it is when the engine refuses the description, finds no schedule, fails to
+    emit or validate, gives a kernel that keeps registers across its guard, or gives one whose iteration is not shorter
+    than the estimate of the loop's present code, and run the functions the hook adds through the function passes of the
+    pipeline.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock5) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 4.7. sharc_cc::clockk (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, off by default), sir::clock::set_kernel_maker,
+    take_added, sir::opt::optimize_added. A stream is on the bus of its pointer's type, so a caller's DM buffer is
+    never read over the PM bus.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs bound_bands_match_the_interpreter;
+    crates/sharc-cc/tests/clockk_pipeline.rs (the pipeline binds the loop with the switch and leaves a loop with
+    its input in data memory as it is).
+- id: REQ-TC-835
+  title: The split of an exact iteration into a part ahead and the rest
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall state beforehand, for a kernel whose lanes
+    run in different iterations, on the lifted equations, that the part computed ahead followed by the rest, on the
+    memory the part ahead left, computes every stored word, every other store and every carried value of the exact
+    iteration, and bind the loop only when both sides are the same equations or the statement is discharged by the proof
+    ledger.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock5) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    sections 4.6 and 4.7. sir::clock::split (Split::obligation, Split::holds), sir::clock::split_obligations.
+    Without skew pairs the part ahead is empty and the statement is the identity; that is the only split bound
+    today.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs a_part_ahead_is_exact_or_refused (no part ahead and a part ahead of
+    words only their own equations read are the identity; for a mode word stored early there is an obligation
+    that the ledger does not hold and the solvers refute).
+- id: REQ-TC-836
+  title: The shim from a kernel's fire code to a C ABI function
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall make the routine an exit kernel calls for
+    the exact iteration clear the MODE1 bits the kernel set, save the index and modify registers the ABI lets a callee
+    change and the base, index and length registers of every circular chain of the kernel, clear those length registers,
+    pass each pointer of the kernel's contract less its lead in the ABI's argument registers, call the function with the
+    ABI's call sequence, restore the registers (a base register before its index register) and return with the MODE1
+    bits set again.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock5) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
+    section 4.7, docs/abi.md (Registers, Call sequence, Machine state). sharc_cc::clockk::shim. The saves are
+    stack words and any number of pointers is passed (REQ-TC-837, REQ-TC-838).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs bound_bands_match_the_interpreter (the forced guard calls the shim on
+    every sample from the prologue, loop and epilogue sites of the kernel).
+- id: REQ-TC-837
+  title: Nothing of a kernel call in static storage of the binding
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall pass the values from outside the loop that
+    the exact iteration reads as arguments of the kernel's call behind its count, in stack words of the caller's frame,
+    have the routine pass their address to the exact iteration and keep the registers it saves in stack words, and
+    define no static storage for a call.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock6) on 2026-12-13 under ADR-TC-CLOCK (proposed); owner rule per instance
+    or per call, never static (reentrancy, several instances, interrupts). docs/design/clocking.md section 4.7.
+    sir::clock::bind (env_word, every_coef, rewrite), sharc_cc::clockk::shim. The kernel's own table, context
+    and save blocks are the engine's (sharc-ksyn) and are still static, filled at every entry.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs two_instances_take_turns (two instances with their own
+    threshold argument, a block of each in turn, the loop, its kernel and the forced guard against the
+    interpreter; the assembly names no environment or save block).
+- id: REQ-TC-838
+  title: Kernels of any number of pointers bound to loops
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall pass, for a kernel with more pointers than
+    the ABI has argument registers, the later pointers and the count of the kernel's call as stack arguments, with the
+    routine passing the arguments of the exact iteration from the fourth on in stack words of its own call.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock6) on 2026-12-13 under ADR-TC-CLOCK (proposed); the engine takes any
+    number of pointers (REQ-TC-799). docs/design/clocking.md section 4.7, docs/abi.md (Calling convention).
+    sharc_cc::clockk::{shim, arguments}. A stream store of one lane of a paired value still declines in
+    sir::clock::kdesc.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs four_pointers_bind (an instance, an input and two output
+    blocks with a threshold argument; the loop, its kernel and the forced guard against the interpreter for
+    blocks of 1, 2, 3 and 64 samples).
+- id: REQ-TC-839
+  title: The guard after the stores and the rest of the exact iteration
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall make the routine of a kernel whose guard is
+    a call after the stores of its iteration run the rest of the exact iteration on the memory the hot iteration left,
+    reading a value the hot iteration stored from the word that holds it, reading a word the hot iteration overwrote
+    from registers the guard keeps for it, storing no word the hot iteration stored with its exact value, putting a word
+    the hot iteration stored with another value back before the original code stores to it, and keeping both lanes of
+    every register that is live across the call, and bind no loop for which a value the rest needs is in neither place.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock6) on 2026-12-13 under ADR-TC-CLOCK (proposed), on the coordinator's
+    decision of that day (the call after the stores replaces the exit before them as the bound form; the exit
+    stays an option, SIR_CLOCK_GUARD=exit). docs/design/clocking.md section 4.8. sir::clock::bind (Form::Rest,
+    Exact::rest), sir::clock::kdesc (Options::old, Build::keep), sir::clock::residual (the analysis),
+    sharc_cc::clockk::shim. Each replacement is by a place that holds the same node of the lifted equations.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (every program with the guard as a call and as an exit,
+    as proved and firing on every sample, against the interpreter), crates/sir/tests/clock.rs
+    rest_after_the_hot_iteration.
+- id: REQ-TC-860
+  title: Guard rows of an active mode forced by a coefficient word
+  text: Where forcing of active modes is enabled, when the compiler clocks a sample loop, the toolchain shall test no guard
+    row whose mode condition has a mode word that is not zero on the hot path, making one coefficient word fire the
+    guard on every iteration in which the mode condition of one of those rows holds, using it only when for every such
+    row the obligation "the mode condition holds and the word is above zero" is discharged, and keeping the tests of
+    rows whose mode condition holds with every mode word zero.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock6) on 2026-12-13 under ADR-TC-CLOCK (proposed), on the coordinator's
+    order (level rows folded into a force term). docs/design/clocking.md section 4.9. Off by default
+    (SIR_CLOCK_FORCE=1, sir::clock::Guard::force). sir::clock::table::forced, sir::clock::fold (the word is in
+    both lanes). The guard then fires on every iteration of an active mode; the always-fire cost is reported
+    with every measurement.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (the Forced build of every program against the
+    interpreter).
+- id: REQ-TC-861
+  title: The kernel instance of a bound loop is memory of the call
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall pass the kernel its instance as a block of
+    the calling function's own frame, with the kernel's state words zero and its table words filled before the call,
+    have the guard's routine store table words to the block whose address it takes from the kernel's frame, define no
+    static storage for the binding, and bind no kernel whose instance needs program memory.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock7) on 2026-12-13 under ADR-TC-CLOCK (proposed), for the engine's
+    instance contract (REQ-TC-882). docs/design/clocking.md section 4.11. sir::clock::bind (rewrite, fill),
+    sharc_cc::clockk (synth_dm, arguments). The kernel of a clocked loop keeps nothing of its own from call to
+    call (its state is the loop's instance), so a block per call is enough; the cost is the table fill per call.
+    A block kept with the loop's instance (filled once) needs the front end to reserve words there; not built.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (every build against the interpreter;
+    two_instances_take_turns; no static block in the assembly).
+- id: REQ-TC-862
+  title: The guard call of a bound loop lists what its routine reads and writes
+  text: When the compiler describes a clocked sample loop as a kernel, the toolchain shall list, on the guard of a loop
+    whose guard is a call after the stores, the objects of the loop's memory that the routine's function reads and those
+    it writes, taken from the loads, stores and calls of that function, listing every object for an access whose place
+    is not known or for a call.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock7) on 2026-12-13 under ADR-TC-CLOCK (proposed). The engine's residual
+    call (REQ-TC-858). docs/design/clocking.md section 4.11. sir::clock::bind::touched,
+    sir::clock::kdesc (Place, Touched, Build::call).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (the_guard_lists_what_the_routine_touches; in every
+    other test the engine validates the kernel of such a description, and the simulator runs it).
+- id: REQ-TC-863
+  title: The pairing validator bounds the terms of a load
+  text: The toolchain shall refuse, in the translation validation of lane pairing, code in which the stores a load may see
+    amount to more than a fixed number of term nodes, so that the code is left unpaired instead of the validator's terms
+    growing without bound.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock7) on 2026-12-13. Found with the routine's function of the tracking
+    kernel (a straight region of 128 operations with stores and loads through several base registers); the
+    terms doubled per step and the compiler ran out of memory (35 GB). crates/sharc-cc/src/slp_tv.rs
+    (CHAIN_NODES, fits). Shared terms (hash-consing) would lift the limit; not built.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/slp_tv.rs unit test a_chain_beyond_the_budget_is_refused.
+- id: REQ-TC-864
+  title: Only level rows of an active mode are forced
+  text: Where forcing of active modes is enabled, when the compiler clocks a sample loop, the toolchain shall keep the
+    difference test of a row of an active mode for which it is proved that the row cannot hold in two consecutive
+    iterations (an edge), stating the proof obligation as the row in one iteration and, with every word replaced by the
+    exact value the iteration leaves, in the next, sending it to the proof ledger like every other obligation, and
+    forcing a row without the proof.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock8) on 2026-12-13 under ADR-TC-CLOCK (proposed). Found by measuring
+    the tracking loop - the force held on 67 to 97 percent of the samples because the zero-crossing rows
+    (edges, one iteration per event) were forced with the level rows. docs/design/clocking.md section 4.9.
+    sir::clock::expr (Dag::later), sir::clock::plan (Planner::later), sir::clock::table (edge_obligation,
+    forced). The choice is one of cost only - a tested and a forced row each have their own obligation.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs (only_levels_are_forced).
+- id: REQ-TC-865
+  title: The tests of a call guard read their words before the hot stores
+  text: When the compiler describes a clocked sample loop as a kernel, the toolchain shall place, for a loop whose guard is
+    a call after the stores, the guard's fold with every load its tests need before the stores, so that a test reads an
+    instance word the hot iteration stores as the iteration found it.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock8) on 2026-12-13 under ADR-TC-CLOCK (proposed). A fault found with
+    the tracking loop - the crossing test read the sample before after the hot store of that word, so no
+    crossing was seen (wrong output on the held tone once the forced rows no longer hid it).
+    sir::clock::kdesc (Build::fold, describe).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs (a_test_loads_before_the_stores);
+    crates/sharc-cc/tests/clockk_sim.rs (a_test_reads_the_word_as_the_iteration_found_it).
+- id: REQ-TC-866
+  title: The simulator harness of the tests runs a program on either processor
+  text: The toolchain shall provide a test harness that assembles, links and runs one compiled function in the simulator on
+    a given processor, with that processor's assembler mode, default memory map and core, and run every build of the
+    tests of bound loops on the ADSP-2146x and on the ADSP-2156x.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock8) on 2026-12-13. crates/sharc-bench/src/simrun.rs (build_for);
+    crates/sharc-cc/tests/clockk_sim.rs, clockk_pipeline.rs.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs and clockk_pipeline.rs (every test on both
+    processors).
+- id: REQ-TC-787
+  title: Integer multiply, minimum and maximum in kernels
+  text: When the kernel engine emits a kernel, the toolchain shall emit each integer multiply, minimum or maximum of the
+    kernel description as the SHARC integer operation (the low word of the signed product, the signed minimum or
+    maximum) in each lane.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed), for the stream passes (run9-stream);
+    docs/design/ksyn.md section 3.2.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs selects_and_integer_ops_compute on both CPUs (wrapping
+    products, signed minimum and maximum per lane); tests/validate.rs and tests/timing.rs on the intdiv description.
+- id: REQ-TC-788
+  title: Compare and select in kernels
+  text: When the kernel engine emits a kernel, the toolchain shall emit each select of the kernel description on a float
+    compare or an integer compare as a compare followed by a conditional register transfer that gives, in each lane, the
+    chosen value where the compare holds under IEEE ordering (an unordered compare holds only for not-equal) and the
+    else value otherwise.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 3.2. The
+    else value must not be read after the select (the description copies it).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs selects_and_integer_ops_compute on both CPUs (every
+    compare, NaN and signed zero, SIMD lanes); tests/validate.rs and tests/timing.rs on the sel description;
+    tests/ksd.rs select_else_read_later_is_refused.
+- id: REQ-TC-789
+  title: Fast division in kernels
+  text: When the kernel engine emits a kernel, the toolchain shall emit each fast float division of the kernel description
+    as the reciprocal seed and two Newton-Raphson steps in the order and operand roles of the compiler's fast division,
+    so that the kernel gives the compiler's bits.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed); sharc-cc isel arith_div_fast,
+    sir::arith::fdiv_fast; docs/design/ksyn.md section 3.2.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/ksd.rs fdiv_is_the_compilers_sequence; tests/validate.rs and
+    tests/timing.rs on the intdiv description, both CPUs.
+- id: REQ-TC-819
+  title: Indexed gather loads in kernels
+  text: When the kernel engine emits a kernel, the toolchain shall emit each load of the kernel description from a word of a
+    still stream region at a computed index within a declared span as a load of the word at the region's pointer plus
+    the object's offset plus the index, ordered against every access of the kernel to the span.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed), for the stream passes' delay lines
+    (masked indices into instance arrays); docs/design/ksyn.md section 3.2. Single lane, no guard.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs gathers_read_the_indexed_words on both CPUs (a span
+    stored into by the previous iteration); tests/validate.rs and tests/timing.rs on the gather description;
+    tests/ksd.rs gathers_parse_and_are_refused_where_unsupported.
+- id: REQ-TC-820
+  title: Exit guards in kernels
+  text: When the kernel engine emits a kernel, the toolchain shall make each exit guard of the kernel description leave the
+    loop at the guard before any store of the fired iteration and after every store of the iteration before, call the
+    routine, and enter the loop again through its prologue with the iterations left, the pointers at the following
+    iteration.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed), from the run9-clock coordinator
+    decision on the exact iteration (docs/design/clocking.md 4.3); docs/design/ksyn.md section 3.6. The always-fire
+    cost (exit, routine call, re-entry) is reported apart from the steady state.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs emitted_kernels_validate (exitk, exit1 with fire
+    courses), store_before_exit_guard_fails, changed_exit_code_fails, exit_guard_contract; tests/timing.rs
+    exit_paths_match_simulator on both CPUs (never, always and pattern firing); tests/ksd.rs exit_guard_roundtrip.
+- id: REQ-TC-821
+  title: One-lane stores in SIMD kernels
+  text: When the kernel engine emits a kernel, the toolchain shall emit each store of one lane of a value in a two-lane
+    kernel description as a write of that lane's value to that lane's word of the object that leaves the other lane's
+    word unchanged.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed), for values without a partner in
+    SIMD kernels (trk); docs/design/ksyn.md section 3.2. A transfer to a scratch DAG register and a one-word store.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs lane_stores_keep_the_other_word on both CPUs;
+    tests/validate.rs changed_lane_store_fails and emitted_kernels_validate, tests/timing.rs
+    evaluator_matches_simulator on the lanes description; tests/ksd.rs
+    lane_stores_parse_and_are_refused_where_unsupported.
+- id: REQ-TC-822
+  title: Guards on fixed-point results in kernels
+  text: When the kernel engine emits a kernel, the toolchain shall emit each guard of the kernel description that tests a
+    fixed-point add, subtract, and, minimum or maximum result with le, lt, eq or ne as a branch on the ALU flags that
+    result sets.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed), for the NaN-safe guard fold
+    (REQ-TC-830, imin of float bit patterns); docs/design/ksyn.md section 3.2. After an overflowing add or subtract
+    le and lt hold on the exact result's sign (PGR Table 4-37 footnotes, AN xor AV).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs integer_guards_test_the_result_flags (five ops, four
+    conditions, float bit patterns and overflow, both CPUs, validated kernels); tests/ksd.rs integer_guards_parse.
+- id: REQ-TC-840
+  title: Kernel search bounds and decline reasons
+  text: If the kernel engine finds no schedule for a description, then the toolchain shall report the lower bounds of the
+    initiation interval with the limit that sets each and, per initiation interval tried, the limits that stopped its
+    attempts.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn3 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed), for the rotary pass
+    descriptions of streampass that found no schedule without a reason; docs/design/ksyn.md section 5. Bounds -
+    compute fields (multifunction pairs), data buses per region bus, recurrences, the critical path within the
+    stages an iteration may span.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/search.rs bounds_name_the_binding_limit and
+    scattered_offsets_schedule_near_the_bound (a streampass rotary pass within 15 % of its bound on both CPUs,
+    validated; none without the robust rules).
+- id: REQ-TC-841
+  title: Multi-stage kernel emission
+  text: When the kernel engine emits a kernel, the toolchain shall run each iteration's stages of a schedule that spans more
+    stages than one pass of the loop in consecutive passes through prologue, loop and epilogue passes, with every index
+    register at the address its next access or guard expects.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn4 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed), for passes whose
+    iterations need more than II instructions (the one-stage window named by the decline reasons of REQ-TC-840);
+    docs/design/ksyn.md section 5.1. One-stage schedules keep their code byte for byte; exit guards fire from every
+    site and re-enter with any count.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs multi_stage_kernels_validate and tests/timing.rs
+    multi_stage_matches_simulator (every shared description over up to four stages on both CPUs, exit kernels with
+    the guard never, always and sometimes firing).
+- id: REQ-TC-842
+  title: Broadcast loads from more regions than broadcast registers
+  text: When the kernel engine emits a kernel, the toolchain shall give both lanes each word of the kernel description's
+    broadcast loads from more than one region fixed on one data bus, loading the words of all but one region through a
+    scratch DAG register and a register transfer.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn4 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); the trk descriptions
+    (INST and S0 on DM) declined before any II. docs/design/ksyn.md section 5 (bounds and declines).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs second_broadcast_region_reaches_both_lanes (both
+    CPUs, simulated outputs equal the description's).
+- id: REQ-TC-843
+  title: Spills of computed values to engine-private scratch words
+  text: When the kernel engine runs a rewrite round, the toolchain shall rewrite a description whose attempts at an
+    initiation interval failed with values held in registers waiting for far uses so that such a value is stored to an
+    engine-private scratch word after it is computed and loaded again for its later uses, within the bus bound at that
+    interval, and validate the kernel against the description before the rewrite.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn5 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.2. Scratch words are not ordered against a guard (no routine reads them), so a spill may be stored before an
+    exit guard. Robust rules only (KSYN_ROBUST=0 keeps the earlier kernels byte for byte).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs spilled_kernels_validate (every shared description with
+    every computed value spilled, up to three stages, both CPUs) and wrong_spill_reload_fails; tests/semantics.rs
+    spilled_values_reach_their_uses (simulated outputs equal the unspilled kernels').
+- id: REQ-TC-844
+  title: Lifetime-sensitive kernel placement
+  text: When the kernel engine searches for a schedule, the toolchain shall hold back, while an attempt places ops, a
+    compute that opens more register values than it closes while its results would wait more than the attempt's lateness
+    knob for their last consumer of the same iteration (estimated from dependences and the unplaced compute work),
+    consider ops that end a held value's life outside the program-order window, and count every operand position as a
+    use of a held value.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn6 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.3. Robust rules only (KSYN_ROBUST=0 keeps the earlier kernels byte for byte); the knob is drawn per attempt
+    (off, 0, 1, 2, 4 cycles).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/search.rs squares_and_late_placement_keep_the_press_in_registers
+    (a press of squares schedules and validates on both CPUs).
+- id: REQ-TC-845
+  title: Register-pressure checks in kernel placement
+  text: Where the lateness knob is on, when the kernel engine searches for a schedule, the toolchain shall place an op that
+    opens more computed values than it closes only while three registers stay free for operand loads (or its deadline is
+    near), and report, when it declines a description with an exit guard, how many computed values cross the guard in
+    registers.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn6 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.3. The crossing count is made before the guard and read after it (the description language puts every store
+    after an exit guard).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/search.rs guard_live_names_values_read_after_the_guard.
+- id: REQ-TC-846
+  title: Spills of values that cross an exit guard
+  text: When the kernel engine runs a rewrite round, the toolchain shall make the round after failed attempts at an
+    initiation interval in which more computed values cross an exit guard than the registers hold beside the three kept
+    for operand loads spill the excess, the earliest made first, read directly before the guard and from the reload
+    after it.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn6 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.3. Uses the spill rewrite of REQ-TC-843; later rounds follow the failed attempts' wishes.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs spilled_kernels_validate (any spill plan validates) and a trk_hot measurement.
+- id: REQ-TC-847
+  title: Kernel search portfolio with and without the register-pressure rules
+  text: Where the robust rules are enabled, when the kernel engine searches for a schedule, the toolchain shall first search
+    without the register-pressure rules with the whole seeded budget, then search with them at the initiation intervals
+    below the one the first search found with a fixed share of the attempts and climb steps, and keep the kernel of the
+    lower initiation interval, the first search's on a tie.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn7 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.3. The rules of REQ-TC-844..846 helped some rotary passes and hurt others; the portfolio keeps the gains and no
+    description gets worse. KSYN_PRESSURE sets the share in percent (default 100, 0 off).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: KSYN_ROBUST=0 kernels byte-identical and a rotary k3 measurement (every pass
+    at most the II of the search before the pressure rules).
+- id: REQ-TC-856
+  title: Rematerialization of values across an exit guard
+  text: When the kernel engine runs a rewrite round, the toolchain shall make a value that the round names, made before an
+    exit guard from loads, pins and invariants by at most eight computes of the same iteration, none of them a gather or
+    writing a pinned value, and of which every read after the guard may take another value, again with fresh values just
+    before the first statement after the guard that reads it, have those reads take the new value, drop computes no
+    statement reads any more, and validate the kernel against the description before the rewrite.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn7 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.4. Carried in spill rounds as `mV` (src/remat.rs).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs rematerialized_kernels_validate (every shared description
+    with an exit guard, every eligible value made again, both CPUs).
+- id: REQ-TC-857
+  title: Choice between rematerialization and spill at an exit guard
+  text: When the kernel engine runs a rewrite round, the toolchain shall relieve a value that crosses an exit guard by
+    making it again after the guard when that adds at most two loads and the bound with the added computes stays at the
+    initiation interval searched, and by spilling it otherwise.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn7 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.4. A spill costs two bus accesses (store and reload); KSYN_REMAT=0 turns the choice off.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs rematerialized_kernels_validate and trk_hot and va measurements.
+- id: REQ-TC-850
+  title: Indexed scatter stores and ring spans in kernels
+  text: When the kernel engine emits a kernel, the toolchain shall emit each store of the kernel description to a word of a
+    still stream region or of a ring at a computed index within a declared span as a store at the region's start plus
+    the object's offset plus the index, the start of a ring being its base, ordered against every access of the kernel
+    to the span, with gathers reading ring spans from the same start.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kscat (run9-kscat) on 2026-12-13 under ADR-TC-KSYN (proposed), for the delay-ring write
+    passes (masked indices into rings and instance arrays); docs/design/ksyn.md section 3.2. Single lane, no guard;
+    a ring span is ordered against every access of the ring.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs scatters_write_the_indexed_words and
+    ring_scatters_write_from_the_base on both CPUs; tests/validate.rs changed_scatter_fails and, with
+    tests/timing.rs, the scatter and scatring descriptions; tests/ksd.rs
+    scatters_parse_and_are_refused_where_unsupported.
+- id: REQ-TC-799
+  title: Kernels with any number of pointer arguments
+  text: When the kernel engine emits a kernel, the toolchain shall take the pointers after the third argument word and the
+    count from the caller's stack words as the ABI places them for a kernel description that has more stream regions
+    than argument registers.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-ksyn on 2026-12-13 under ADR-TC-KSYN (proposed); docs/abi.md, docs/design/ksyn.md
+    section 3.2.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs and tests/timing.rs on the nptr description (four
+    pointers, two stack words) on both CPUs.
 - id: REQ-TC-711
   title: SIMD iteration pairing of loops with conditions and exact divisions
   text: Where SIMD code generation is enabled, the toolchain shall pair the iterations of a loop whose conditional
@@ -5825,3 +6866,537 @@ requirements:
   - test
   verificationCriteria: 'crates/sharc-cc/tests/fdiv_inline_sim.rs: the hardware-loop divisions (paired) equal
     sir::arith::fdiv for every special class pair; AVC tri bit-identical paired and unpaired.'
+- id: REQ-TC-858
+  title: Residual guard call order
+  text: When the kernel engine schedules a kernel description, the toolchain shall, for a guard call that names the objects
+    its routine reads, refuse the description unless the call follows every access of the objects the routine reads or
+    writes, order every such access before the call, order an access of a later iteration after the call only when it
+    touches a word the call's iteration accessed through those objects and the routine may write that word or the access
+    stores to it, and order no other access against the call.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn8 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 3.7.
+    ir::residual_edges, check::check_residual; the flag op follows the routine's accesses when the call is its only
+    reader.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs residual_call_contract, store_after_residual_call_fails; tests/timing.rs
+    residual_paths_match_simulator.
+- id: REQ-TC-859
+  title: Residual guard call fire path
+  text: When the kernel engine emits a kernel, the toolchain shall report the registers the kernel holds across a guard call
+    as the set the routine keeps, place no guard call that returns with a plain return among the last three (ADSP-2146x)
+    or five (SHARC+) instructions of the loop, and report the cycles of a call whose guard fires in every iteration
+    apart from the save and restore of those registers, one store and one load each.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn8 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 3.7.
+    timing::fire_cycles, timing::save_cycles, Model::call_tail.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/timing.rs residual_paths_match_simulator, residual_fire_keeps_live_registers.
+- id: REQ-TC-870
+  title: Validation of residual guard calls
+  text: When the kernel engine validates a kernel, the toolchain shall check a kernel with a residual guard call in courses
+    where the guard fires in single, consecutive and all iterations, comparing at each call the words the routine may
+    read with the description's, applying the routine's writes, and treating every data register outside the kept set as
+    unknown after the call.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn8 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 3.7.
+    symref::call, Ctl::keeps, validate same_words.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs store_after_residual_call_fails, clobbered_live_register_fails,
+    emitted_kernels_validate (resid, resid1).
+- id: REQ-TC-871
+  title: Simulator differential of residual guard calls
+  text: When the maintainer runs the kernel engine tests, the toolchain shall run kernels with a residual guard call on the
+    simulator of both CPUs with the call never, always and sometimes firing, showing that the evaluator gives the
+    simulator's cycles and that a routine changing every register outside the kept set leaves the results unchanged.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn8 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 3.7.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/timing.rs residual_paths_match_simulator, residual_fire_keeps_live_registers.
+- id: REQ-TC-880
+  title: Kernel register saves and per-call words in the call's frame
+  text: When the kernel engine emits a kernel, the toolchain shall keep the kernel's register saves and per-call context
+    words (count, loop count, the guard's stream biases, saved keepx words) in the call's stack frame, reserved below
+    the stack pointer before its first use, with no static save area or static per-call word.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.6.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/frame.rs saves_and_call_words_in_the_frame; crates/sharc-ksyn/tests/validate.rs
+    emitted_kernels_validate; crates/sharc-ksyn/tests/timing.rs evaluator_matches_simulator.
+- id: REQ-TC-881
+  title: Kernel spill slots in the call's frame
+  text: When the kernel engine emits a kernel, the toolchain shall place the kernel's engine-private scratch words (spill
+    slots) in the call's stack frame, after its per-call context words, with the chains over them based on the stack
+    pointer and no scratch block in the kernel's data.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.6.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/frame.rs spill_slots_in_the_frame; crates/sharc-ksyn/tests/validate.rs
+    spilled_kernels_validate.
+- id: REQ-TC-882
+  title: Kernel kept state per instance
+  text: When the kernel engine emits a kernel, the toolchain shall keep what the kernel and its guard routine keep from call
+    to call (iteration base, ring phases, records, fixed words, rings, tables, the routine's state and tables) in memory
+    the caller passes per instance, with no static data of its own.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.6.
+    The kernel's part holds (agent kstat2, 2026-12-13); the routine's word block (`_SYM_W`) is still static.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/frame.rs no_engine_static_data.
+- id: REQ-TC-883
+  title: Per-call and always-fire cost of the kernel's state
+  text: When the maintainer runs the kernel engine tests, the toolchain shall report, per test kernel and CPU, the cycles of
+    a call and of a call whose guard fires in every iteration, from the timing evaluators that run the emitted words
+    with the frame and instance setup.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.6.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/frame.rs cost_report (KSYN_FRAME_REPORT=1).
+- id: REQ-TC-884
+  title: Simulator test of interleaved and nested kernel instances
+  text: When the maintainer runs the kernel engine tests, the toolchain shall run two instances of an emitted kernel
+    interleaved, and a call nested in the guard's routine as an interrupt would make it, on the simulator of both CPUs,
+    showing each instance's results equal to its runs alone.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.6.
+    Holds for the kernel (agent kstat2, 2026-12-13) with RESID1, SCATTER_RING, EXIT and PATCHES interleaved; RESID1 nested
+    from a hand guard routine that saves every register.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/instance.rs two_instances_interleaved and
+    nested_call_from_the_guard_routine.
+- id: REQ-TC-885
+  title: Guard routine register contract across the kernel call
+  text: When the kernel engine schedules a kernel routine, the toolchain shall make a guard routine keep the data registers
+    the kernel holds across its call, the pins, the kernel's chain index registers, the frame and stack pointers, and
+    every callee-saved register of the C ABI that the kernel's frame does not save, saving and restoring those of them
+    it writes, with the validators refusing a routine or kernel for which a fired call leaves one of them changed.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat3 (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    3.4. Found by kstat2 - the routine's ring and instance index registers (callee-saved registers the kernel does not
+    use) were neither saved by the kernel nor by the routine.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/routine.rs unsaved_kept_register_fails, tests/validate.rs
+    unsaved_callee_register_fails, tests/instance.rs clobbering_routine_keeps_the_callers_registers and
+    compiled_routine_keeps_the_callers_registers (simulator, both CPUs).
+- id: REQ-TC-886
+  title: Guard routine state per instance and saves per call
+  text: When the kernel engine schedules a kernel routine, the toolchain shall give a compiled guard routine no static data
+    of its own, with its table and state words in the kernel instance the caller passes and the registers it saves saved
+    per call below the stack pointer.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat3 (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md sections
+    3.4 and 5.6; completes REQ-TC-882 for the routine.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/frame.rs no_engine_static_data (with a routine), tests/instance.rs
+    compiled_routine_instances_interleaved and nested_call_in_the_compiled_routine (simulator, both CPUs), and the
+    routine validation (tests/routine.rs).
+- id: REQ-TC-887
+  title: Guard routine words of a circular stream wrap
+  text: When the kernel engine schedules a kernel routine, the toolchain shall address a word of a circular stream in a
+    compiled guard routine at an offset from the kernel's pointer within the stream's circular buffer, with the routine
+    validation placing circular stream pointers at both ends of their buffers and refusing an access that does not wrap.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat4 (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    3.4. A pre-modify address does not wrap (PGR 6-21); the routine moves the pointer with MODIFY (the chain's B and L)
+    and back at the block's exit.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/routine.rs unwrapped_circular_read_fails and
+    routine_compiles_and_validates, tests/instance.rs compiled_routine_instances_interleaved with RARE's circular stream
+    (simulator, both CPUs).
+- id: REQ-TC-888
+  title: No DAG register loaded through its own DAG
+  text: When the kernel engine emits a kernel, the toolchain shall load no index, modify, length or base register of the
+    kernel or its guard routine from memory through an index register of the same DAG, going through a free data
+    register when no register of the other DAG is spare, with the kernel validator refusing such a load.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat4 (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.6; PGR 9-13. The symx refusal also found a ring phase's modify register loaded through the instance register of
+    its DAG at the entry (scatring, spilled).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs no_spare_dag2_register_bounces_through_a_data_register
+    and spilled_kernels_validate, tests/routine.rs same_dag_load_fails.
+- id: REQ-TC-889
+  title: Exit guard calls under the routine register contract
+  text: When the kernel engine validates a kernel, the toolchain shall check a kernel with an exit guard as one with a
+    residual guard against the guard routine's register contract (REQ-TC-885), leaving every register outside it unknown
+    after the call.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent kstat4 (run9-kstat) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    3.4. Before, an exit guard's call was assumed to keep every register.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs unsaved_callee_register_fails (EXIT, EXIT1 and RESID, both
+    CPUs).
+- id: REQ-TC-872
+  title: Kernel schedule guarantee at the serial length
+  text: When the kernel engine schedules a kernel description, the toolchain shall return, for every kernel description its
+    checker accepts and whose bounds are finite, a validated schedule at an initiation interval no larger than the
+    description's serial length, which is the length of its statements run one per instruction in program order with
+    their latency gaps and the spills program-order liveness needs.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs serial_schedule_exists_for_every_description (shared,
+    generated and trk descriptions, both CPUs, validated and timed).
+- id: REQ-TC-873
+  title: Register-free reservation model of kernel statements
+  text: When the kernel engine schedules a kernel description, the toolchain shall place each statement as one node of its
+    instruction template in a modulo reservation table that is exact for compute fields, bus slots, PM conflict sets,
+    whole-instruction ops and hazards between neighbouring instructions, with placement and its undo, and without
+    register state.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs rows_put_and_take_restore_the_table (planned, not yet written); the evaluator accepts
+    every core schedule at its II.
+- id: REQ-TC-874
+  title: Iterative modulo scheduling with eviction
+  text: When the kernel engine schedules a kernel description, the toolchain shall schedule its nodes at an initiation
+    interval by iterative modulo scheduling, in which nodes in priority order take the first row with room in the window
+    their placed neighbours leave, a node without a row is forced and the nodes in its way are evicted and queued again,
+    within a budget proportional to the node count, with every reader at most one initiation interval after its value's
+    write.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs core_schedules_shared_descriptions (planned, not yet written).
+- id: REQ-TC-875
+  title: Guard call reserved as one block of rows
+  text: When the kernel engine schedules a kernel description, the toolchain shall place a guard call together with its flag
+    operation as one node holding the call's instruction, the compute-free instruction before it and the ALU-quiet
+    instructions from the flag operation, before any other compute is placed.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs guard_block_keeps_its_rows (planned, not yet written).
+- id: REQ-TC-876
+  title: Register allocation as a phase over modulo lifetimes
+  text: When the kernel engine assigns the registers of a schedule, the toolchain shall assign data registers after the
+    times are fixed, colouring the modulo lifetimes of the value instances under the pins, the multifunction role groups
+    of packed instructions and a select's result register, and cutting a loaded value into several loads where its
+    readers are far apart and a bus slot is free.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs coloured_schedules_validate (planned, not yet written) (every register read holds the
+    description's value, by the symbolic validator).
+- id: REQ-TC-877
+  title: Repair and re-schedule on allocation failure
+  text: If a check refuses a core schedule, then the toolchain shall name the cause (register allocation, addressing or the
+    evaluator), apply the repair that removes it (a spill or rematerialization of the computed value waiting longest
+    where more values are live than registers, keeping a packed pair apart, fewer shared accesses, keeping two stalling
+    instructions apart) and schedule again, ending at the serial schedule.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs register_shortage_is_repaired_by_spills (planned, not yet written).
+- id: REQ-TC-878
+  title: Constructive core in the search portfolio
+  text: When the kernel engine searches for a schedule, the toolchain shall run the constructive core as one strategy of its
+    search portfolio and keep the schedule of the lowest initiation interval, the earlier strategy on a tie, emitting
+    without the robust rules the kernels of the engine before the core byte for byte and replaying a core schedule from
+    a cache record.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: KSYN_ROBUST=0 kernels byte-identical with the engine before the core, tests/core.rs
+    core_result_replays (planned, not yet written), a rotary k3 comparison.
+- id: REQ-TC-879
+  title: Lifetime-reducing placement of producers
+  text: When the kernel engine fixes the times of a core schedule, the toolchain shall move each producer as late as its
+    readers and the reservation table allow, and place each load at the latest free bus slot before its first reader.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn10 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs sink_shortens_lifetimes (planned, not yet written).
+- id: REQ-TC-890
+  title: Kernel addressing without extra modify registers
+  text: When the kernel engine emits a kernel, the toolchain shall give every memory access of a robust schedule an
+    addressing form that needs no modify register beyond the constant ones when the post-modify chains leave the index
+    or modify registers short, namely an offset from an index register (a 6-bit offset beside compute for a data
+    register, a 32-bit offset in an instruction without other fields) on a chain of its place or on an index register
+    that is never moved for a place that does not move between iterations, or a post-modify by an immediate for a data
+    register, with the serial schedule keeping every access alone in its instruction without compute, so that the
+    addressing of a checker-accepted description never runs out of index registers.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn11 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5. Robust and core schedules only; the default search (robust rules off) addresses as before.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/wide.rs wide_addressing_computes_the_searched_words (simulator, both
+    CPUs); crates/sharc-ksyn/tests/core.rs serial_schedule_exists_for_every_description (twenty scattered still-record
+    descriptions).
+- id: REQ-TC-891
+  title: Backward placement from the anchored guard and bounded eviction
+  text: When the kernel engine schedules a kernel description, the toolchain shall make the constructive core place the
+    nodes of a pipelined schedule first backward from the anchored guard, each row taking the nodes whose successors in
+    the iteration are placed with the latest earliest start first, place the nodes left by eviction where the nodes in
+    the way and the neighbours whose edges break cost least to evict, a node costing more the more often it was evicted,
+    try iterative scheduling alone where the backward placement finds no schedule, and never lose a placed node in a
+    move.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn12 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs serial_schedule_exists_for_every_description (core II sum and layers printed with KSYN_CORE_TABLE).
+- id: REQ-TC-892
+  title: Second loads of long-lived loaded values
+  text: When the kernel engine schedules a kernel description, the toolchain shall make the constructive core load a loaded
+    value that lives too long for the registers or for the role group of a packed instruction again from its own object
+    for its readers after the widest gap between its reads, before any write of the object and only while the
+    reservation table has spare bus slots, with the kernel computing the words of the description before the rewrite.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn12 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5. A spill round entry with the again flag; cache text prefix l.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs second_loads_read_the_same_words.
+- id: REQ-TC-893
+  title: Residual-call routine writes every copy in the validator's reference
+  text: When the kernel engine validates a kernel, the toolchain shall give, in the reference run of a residual guard call,
+    each word the routine writes the same fresh value in every copy of its object (both bus blocks of a table object),
+    as the routine contract requires, and name in a memory mismatch report the subterms where the kernel's and the
+    description's values first differ.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn13 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md sections
+    3.4 and 3.7. Before, the reference refreshed only the copy it had read, so a kernel reading the other copy after a
+    fired call was refused (a false rejection, never a false acceptance; tables are never stored by the loop). The
+    report printed both values three levels deep, where they could read the same.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs residual_call_writes_every_copy,
+    mismatch_names_the_first_difference.
+- id: REQ-TC-894
+  title: PM conflict cache in the data-bus bound
+  text: When the kernel engine schedules a kernel description, the toolchain shall count in the lower bound on the
+    initiation interval, for each PM-bus data access past the entries of the target's PM conflict cache (sets times
+    ways), at least one stall cycle per iteration, minimised over the bus split of the accesses that may take either
+    bus, naming the cache when it raises the bound.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn13 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5 (Bounds and declines). Both CPUs 16 sets x 2 ways, LRU, one stall per miss (PGR 4-80..4-84, PRM rev 1.5
+    4-48..4-50); the evaluator (timing.rs) already models the stalls. trk_force_r 72 -> 79, trk1_rt 54 -> 60.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/search.rs pm_conflict_cache_counts_in_the_bus_bound.
+- id: REQ-TC-895
+  title: Exact times phase of the constructive core
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    encode the modulo schedule of the core's nodes at one initiation interval as a satisfiability problem (each node's
+    start within its window, every dependence edge, the reservation table's claims per row modulo the interval with the
+    table's conflict rules, the PM fetch conflict sets and the stall rules) and solve it with the workspace's SAT solver
+    within a time budget, with the reservation table replaying the solver's times and a placement it refuses added to
+    the problem as a clause before the solver runs again, so the table stays the judge.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn14 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5. Prototype (crates/sharc-ksyn/src/ims/exact.rs) behind KSYN_EXACT=<ms>; the solver is CaDiCaL in process,
+    incremental, through sir-smt sat::Solver (ADR-TC-KSYN-SAT). Motivation - iterative modulo scheduling exhausts
+    its budget on trk1_rt at every II 60..100 although the static windows are wide (the collapse is dynamic
+    eviction cascades).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_times_validate.
+- id: REQ-TC-896
+  title: Register pressure in the exact times phase
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    bound, at each row modulo the interval where the replayed times hold more values live than registers (the whole file
+    less the pins, or the role group a value prefers), the values live there to the registers available, counted as the
+    register phase counts lives, and solve again.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn14 (run9-ksyn) on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section
+    5.5. Lazy (row by row) because the bound on every row made the trk1_rt CNF about 25 times slower to solve.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_times_validate (trk1_rt measured by hand).
+- id: REQ-TC-897
+  title: Exact register colouring when the greedy orders miss
+  text: When the kernel engine assigns the registers of a schedule, the toolchain shall colour, where the register phase of
+    the constructive core finds no register for a value instance in any of its greedy orders, the instances' modulo
+    lives exactly (each one register of its allowed set, instances whose rows meet never sharing one) with the
+    workspace's SAT solver within a time budget, and report the miss only when that finds no colouring.
+  status: approved
+  notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent ksyn14 on 2026-12-13 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. On the
+    tracking kernel the exact times kept up to six registers of the file free and the greedy colouring still missed
+    (circular lives with role-group masks fragment).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_colouring.

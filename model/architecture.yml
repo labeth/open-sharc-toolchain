@@ -103,6 +103,14 @@ architecture:
       checked against the simulator.'
     tags:
     - crate:sharc-wcet
+  - id: FU-TC-KSYN
+    name: Kernel synthesis engine
+    group: FG-TC-COMPILER
+    prose: 'sharc-ksyn: integrated modulo scheduling, register allocation and multifunction packing of a
+      straight-line SIMD kernel given as a description (docs/design/ksyn.md), with deterministic seeded search and
+      the timing and encoding rules of the shared machine model (sharc-isa machine.rs).'
+    tags:
+    - crate:sharc-ksyn
   - id: FU-TC-SIR-BOUNDS
     name: Static bounds checking
     group: FG-TC-COMPILER
@@ -446,7 +454,7 @@ architecture:
     owner: FU-TC-SIR-TV
   - id: IF-TC-SMT-API
     name: SMT semantics and solver library
-    protocol: Rust API of sir-smt (term, sem::pure, solver::check)
+    protocol: Rust API of sir-smt (term, sem::pure, solver::check, solver::solve_dimacs, sat::Solver)
     owner: FU-TC-SIR-TV
   - id: IF-TC-SMT-SOLVER
     name: Solver processes

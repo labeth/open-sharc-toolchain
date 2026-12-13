@@ -1,0 +1,814 @@
+# Clocking: guarded sample bodies from a lifted equation system (design)
+
+Status: design for ADR-TC-CLOCK (proposed), stage S2 of the round-2 structural plan
+(rules X1-X4 of its design F). Owner of the code: `crates/sir/src/clock/`
+(unit FU-TC-SIR-OPT). Written before the code and kept current with it. Off by default (`SIR_CLOCK=1` turns it on)
+until the owner approves the requirements below.
+
+## 1. Purpose
+
+Event-driven sample loops (pitch trackers, gates, detectors) spend most of their operations on logic whose result
+almost never changes: latches `x = c ? e : x'`, 0/1 mode words, counters. The clocking pass rewrites the body of
+such a loop into
+
+```
+hot:   every-sample values F (the body simplified under "no event"), and a guard g
+       cbr g -> cold | fast
+cold:  the original body, minus the values the hot block already holds          (rare)
+fast:  the stores of the F values that differ from "unchanged"; next iteration
+exit:  if the loop ran: every shadow word gets its home word's value
+```
+
+The guard is a *superset* test: whenever any simplification the hot path assumed could be wrong, g is true, and the
+cold path computes the unmodified reference equations. Outputs and every state word are bit-identical on every
+input; only the cost moves. The hot part (straight-line float code plus one test) is what the kernel engine
+(docs/design/ksyn.md) schedules as the loop; the cold part is the rare routine behind its `guard call`.
+
+## 2. Stages
+
+| stage | module | what it does | trust |
+|---|---|---|---|
+| lift | `clock::lift`, `clock::expr` | one iteration of a qualifying loop as hash-consed equations: `next(w)` per stored word, over `prev(w)`, stream reads, invariants and pure operations; joins become selects on path conditions | pass (re-emission is the inverse; interpreter differential tests, sir-tv) |
+| rates (X1, X4) | `clock::rates`, `clock::dnf` | classifies each stored word: *shadow* (never read as found, same next value as another word: Faust's `x[0]` beside `x[1]`), *counter* (`k * (n' + 1)`), *held* (select chain ending in the word, or 0/1 mode word), *tick*; derives the exact change condition as a DNF over literals (mode word non-zero, float compare, opaque integer test) | analysis only |
+| guard and hot values (X2) | `clock::plan` | makes an assumption only when every conjunction of its exact condition has a row (all its mode literals, one positive float compare); the hot value of a node is the node with the assumptions applied | row derivation is weakening only, see section 3 |
+| emit | `clock::emit` | the body above: hot block from the equations, the original body as the cold path with hot values reused, the exit fix-up of shadows | pass |
+
+### 2.1 Qualifying loops
+
+An innermost counted loop whose body is acyclic, with every memory access either a word at a constant offset of a
+`noalias` parameter object (the instance), or a stream access through a loop-invariant pointer at the induction
+index, and with calls only to `nomem` functions. Anything else declines and the function is left as it is. No rule
+names a program: the pass reads the equations.
+
+### 2.2 Rates
+
+- A word whose `next` is `sel(c, e, prev)` is **held** with change condition `c`.
+- An integer word with a `range 0 1` fact is a **mode** word: held, change condition `nz(next) != nz(prev)`.
+- An integer word with `next = k * (prev + 1)` is a **counter** with reset condition `not nz(k)`.
+- Everything else is **tick**.
+- Integer values that tick-rate float code reads (conversions, select conditions) are assumed zero on the hot path;
+  their being non-zero joins the exact condition.
+
+`nz` distributes over integer products (and), `|` (or), `1 - x` (not, with the 0/1 range), selects and compares
+against zero; float compares are atoms; anything else is an opaque literal that no weakening may drop.
+
+### 2.3 What stays exact
+
+The hot path never rewrites float arithmetic: each F value is an N value, or an N value with selects folded.
+A held word's F is "unchanged", so its store is only in the cold part. A counter's F is `prev + 1` (first version:
+stored every sample; X4's lazy form, a time stamp materialised in the cold part and at loop exit, is a later step
+of this pass and changes no value). A shadow word is not stored in the loop at all: the original body never reads
+its old value, so only its value after the loop matters, and that is its home word's.
+
+### 2.4 The mode-table guard (X3)
+
+The rows of section 2.3 test mode words in the loop: for trk 31 rows, about 120 integer operations per sample.
+`clock::table` moves the mode words out of the loop. The rows of one compare, `modes and (x < y)` (or `<=`, `==`;
+`>` and `>=` with the sides exchanged), become one **difference test**: a float `d` that is not above zero whenever a
+row holds. The mode words select **coefficient words**, float values carried around the loop (header parameters):
+computed from the mode words before the loop, and again at the end of every cold iteration, the only place where a
+mode word changes (a mode word that the hot path stores keeps its rows). Three forms:
+
+| compare | test | coefficient words |
+|---|---|---|
+| a side is a constant, a value from before the loop, or computed from words the body never stores | `d = t - y` or `d = x - t` | `t`: the side while the rows are on, else `+inf` / `-inf` |
+| both sides vary | `d = a * X - b * Y + k` (`x = c * X` if `x` is a product by a constant, else `X = x`, `c = 1`) | `a`, `b`: the constants while on, else 0; `k`: 0 while on, else 1 |
+| two compares on the same two variables, on under complementary mode values (hysteresis) | `d = a * M - b * S` | `a`, `b`: per mode value the coefficient of `x - y` (a zero constant side is dropped) |
+
+**Rows with several compares.** A row keeps every positive float compare of its conjunction that reads no
+counter (`SIR_CLOCK_ROWS=1`: one compare, a cheaper guard that fires more often). Its test is the **maximum** of
+its compares' differences: all must be at or below zero. In a shared test the first compare of each side shares
+the difference and every other compare is a difference that is *open* (not above zero) while its rows are off.
+Rows implied by a row with fewer literals are dropped first.
+
+The guard is `not (min(d1, ..., dn) > 0)`, or-ed with the rows that stay. "Not above zero" rather than "below or
+equal": a NaN difference (an infinite or NaN operand times a zero coefficient) fires. The test fires on equality
+where a strict compare does not; that only costs a cold iteration.
+
+For Faust trk, one compare per row: 31 rows on 11 compares become 6 difference tests (five hysteresis pairs
+`sgn * z - kk * e`, and the shared threshold test), 11 coefficient words. With every compare: 10 tests of two
+differences each (five hysteresis pairs with the crossing's `z' <= 0`, five "valid and total envelope above K and
+band envelope above 0.01 total"), 30 coefficient words. No row left either way; the hot block has no integer
+operation.
+
+## 3. Proof obligations
+
+- **Difference tests (REQ-TC-796).** Nothing in `clock::table` is trusted. For every row a test stands for, an
+  obligation function is built *by the code that emits the test* (the same `coef_value`, `test_value`, `quiet`
+  on another sink): parameters are the mode words, the variables and the outside values, all free; the result is
+  "the row holds and the test is above zero". One more obligation covers the join by `min` ("the least is above
+  zero and one difference is not"). A test is used only if the registered prover discharges every obligation of
+  its rows; without a prover (the `sir` crate alone) or without a recorded proof (section 3.1), the rows stay.
+  A fault injection (`clock_bad_coef`: a coefficient with the wrong sign) shows the prover refusing.
+- **The prover (REQ-TC-795)** is `sir_smt::oblige` with `sir_smt::fexact`: every case of `sir::arith`'s 32-bit
+  add, subtract and multiply that does not round is encoded exactly (NaN and infinity rules, zero operands, the
+  sign of every result, exact cancellation, multiply by one); only the magnitude of a rounded result is an
+  uninterpreted function, of the operand magnitudes in a fixed order, never a NaN. The reference arithmetic is one
+  model of the encoding, so `unsat` holds for it (tested against `sir::arith` on 60000 operand pairs). This is
+  less than a bit-exact adder and enough for sign arguments, which is what a superset test needs; an obligation
+  that needs the rounded magnitude is simply not proved. Distinct obligation texts are decided once per process.
+
+### 3.1 The proof ledger: no solver in a build (REQ-TC-797)
+
+Generated code must not depend on what is installed, or on how fast a solver answers on a loaded machine. A compile
+therefore never starts a solver. `sir_smt::ledger` keeps discharged obligations as text:
+
+- **Entry.** An obligation function, named `@ob_<hash>`: a 64-bit hash of the encoding version
+  (`ledger::ENCODING`, raised when `fexact`, `sem` or `oblige` change what a proof means) and of the function's
+  text. An obligation is discharged when a ledger holds a function of **exactly its text**; the hash only names
+  the entry, and marks entries of another encoding or edited by hand, which are ignored.
+- **Ledgers.** One is compiled into the compiler (`crates/sir-smt/proofs/obligations.sir`, committed): the
+  joins of 2 to 32 tests, the rows of the test loops and of the Faust tracker. A build adds its own file with
+  `SIR_PROOFS=FILE` (committed with the program, like a lock file).
+- **Locked compile (default).** Ledgers only. A missing obligation is not discharged, whether or not solvers are
+  installed: the exact rows stay and `sharc-cc` warns, naming the entry. Same input and ledgers, same code.
+- **Update mode** (`SIR_PROOFS=FILE SIR_PROOFS_UPDATE=1`, development and CI): a missing obligation goes to the
+  solvers (both legs must agree, section 3) and, when discharged, is written to `FILE` (whole file, name order).
+  The compile that records an entry produces what a locked compile with the new file produces. To refresh the
+  committed ledger: `FILE` is `crates/sir-smt/proofs/obligations.sir` (absolute path), run the `sir-smt` tests
+  `clock_table` and `ledger` and compile the programs whose rows it should hold, then rebuild.
+- **Re-check.** `ledger_entries_are_proved` (`crates/sir-smt/tests/ledger.rs`) discharges every committed entry
+  again whenever the solvers are installed (`SIR_SMT_REQUIRE=1` in CI makes their absence an error), and checks
+  that the file is its own rendering. A stale encoding that was not raised shows up there.
+
+The trust added is the text comparison and the committed file; the file is re-proved by the test above.
+
+
+- **Rows are sub-conjunctions.** Every assumption has an exact condition in DNF; it is made only if each
+  conjunction has a row that is a subset of its literals. "Row false" then implies "conjunction false" without any
+  arithmetic: the argument is set inclusion, re-checked where the assumption is applied (`Planner::refute`).
+- **Hot compares.** A row's compare is evaluated on hot values, not exact ones. This is sound by induction over the
+  node order: an assumption about a node has conditions built only from that node's operands, so the first violated
+  assumption (in node order) has rows whose hot compares are still exact, and one of them is true.
+- **Exact cold path.** The cold path is the original body; the hot block only adds loads of private words (always
+  readable, ADR-TC-IFCONV-SPECLOAD), pure float operations and compares. Integer division in the hot values declines.
+- **Checks.** Interpreter differential tests with fault injection (`clock_drop_row`: a guard without one row must
+  change a result); sir-tv validates the pass like every other (`before` / `after`; UNKNOWN is acceptable, a
+  counterexample never); bit-identical bench hashes.
+- **More obligations come with the kernel producer.** It replaces a row's test by a cheaper superset
+  (`a < b` by `fl(a - b) <= 0`, an OR across lanes by `MIN`, mode literals folded into coefficient words the rare path
+  rewrites: X2/X3). Each replacement is one obligation "exact row true and kernel test false is unsatisfiable", a
+  small SIR function per instance; the SIR pass already states and proves the ones of section 2.4, and the
+  producer's lane form (one template per class, a guard on flags) adds its own in the same way.
+
+## 4. From the clocked body to a kernel (next steps, in order)
+
+1. **Flip guards** (held tones). What fires on a held tone in trk (from `SIR_CLOCK_TRACE=2`), and the design
+   on the mode-table form of section 2.4:
+   - *Rows weakened to one compare* (built, section 2.4 "rows with several compares"). A zero crossing is
+     `mode and z > 0 and z' <= 0`; with one compare its row fires on every sample of the positive half wave.
+   - *Level conditions.* The other rows are `valid and total envelope > K and band envelope > 0.01 * total`:
+     the change condition of a latch `x = c ? e : x'` (the period that goes to the output). On a held tone `c`
+     holds on every sample although `x` does not change. Not built. Design:
+     - **Edge or level, proved.** A change condition is an *edge* when it cannot hold in two consecutive
+       iterations: `c(t) and c(t+1)` with the words of `t+1` replaced by their next values of `t` is
+       unsatisfiable (the crossing: `z > 0 and z' <= 0`, then `z' = z > 0`). One obligation per condition, same
+       prover. Edges keep rows (one cold iteration per event). Everything else is a level.
+     - **Frozen selects** for levels. A select (or `conv`) whose integer condition `n` is built from stable mode
+       words, float compares (atoms) and integer operations gets the hot value `sel(W, hot(a), hot(b))` with `W`
+       a carried word: `n` evaluated on the mode words and on a *guess* of every atom's truth. The guard fires
+       when an atom's truth differs from its guess. Any guess is sound; the guess is the atom's hot value in the
+       last cold iteration (false before the loop), and `W` and the flip coefficient words are recomputed where
+       the coefficient words are (cold latches, preheader; the hot block's values dominate the latches, so the
+       edge code must be emitted after the hot block). The latch is then a tick word of the hot path (one select
+       and one store per sample); an edge-triggered form (no store while `e` is held-rate) is a later refinement.
+     - **Flip test of an atom** `x > y`: a difference with a sign word, `d = s * x - t`: `s = 1, t = y` while the
+       guess is true (quiet `d > 0` implies `x > y`), `s = -1, t = -above(y)` while it is false (quiet implies
+       `above(y) > x`, that is `y >= x`; `above` is the next float, computed on the bits at the edge, with
+       denormals as zero). Exact in both directions when a side is fixed, so a signal resting on its threshold
+       (silence against `> 0`) does not fire. With two varying sides `d = s * x - s * y`, which fires on
+       equality while the guess is false. Obligation per atom: "truth differs from the guess and the test is
+       quiet" with the guess a free parameter.
+     - `clock::table::Coef` becomes "a word computed at an edge from mode words and guesses" (today: a select
+       chain over mode conditions); `Sink` gets `guess(atom)` (preheader: false; latch: hot value; obligation:
+       parameter); `expr::Node` gets a carried-word leaf for `W`.
+   - *Counter deadlines.* A compare of a counter (`reads_converted`) inside a frozen integer flips at a known
+     iteration: the loop is split there instead of testing it per sample.
+   Gate: held-tone trk below today's compiler.
+2. **Lazy counters** (X4).
+3. **Kernel description producer** (`sharc-cc` hook): lanes by anti-unification of the hot equations (classes of
+   recursion cores, pairing), tables for invariants, records for tick state, the guard as `guard call`, the cold
+   part as the rare routine (KSYN routine, G3) or a SIR function on today's backend; calls the engine and keeps
+   today's code on decline or no gain.
+
+### 4.3 Lane classes (first stage of the producer, REQ-TC-798)
+
+`clock::lanes` reads the plan of a clocked loop (nothing is rewritten) and gives the SIMD formulation a kernel
+description needs:
+
+- **Units.** The words the hot path stores form a graph ("the next value reads the word"); its strongly connected
+  components are the *recursion cores*. Every operation of the hot values (stored values, outputs, difference
+  tests) belongs to one unit: the core whose next values need it first (in dependence order), a *shared* unit
+  when several independent cores need it, a *tail* when no core does. Tails are split by the tail value (an
+  output, a difference test) that needs the operation, so one test is one unit; operations several tail values
+  need are a tail of their own.
+- **Classes** by anti-unification against the class's first unit: the same operations with the same operand
+  order, where a constant, a value from before the loop, a word the hot path never stores or a carried
+  coefficient word may differ (a **table entry** with one value per lane), the unit's own words map one to one
+  (**neighbour words**: the kernel reads lane x and lane y as one pair access; a word no operation of its own
+  unit reads is matched through its next value), and outside values map one to one (a broadcast when both lanes
+  read the same node, an earlier pair in lane order, else a gathered pair). Operand order is never changed, so no
+  operation changes and no arithmetic identity is used; commuted operands and the +-1 adapters (a sign folded
+  into a table entry) are a later widening and need the `sir::arith` identities stated as obligations first.
+- **Pairs.** Two units of a class pair only if neither is computed from the other in the same iteration (the two
+  stages of one cascade are not two lanes). Of the possible pairs the best is taken until none is left: first
+  those whose producers are settled (paired, or without a possible partner), then the most outside values read
+  as one register, then the most own words that are neighbours in memory already, then unit order; either unit
+  may be lane x.
+
+`sir::clock::lane_reports` gives the result in numbers (`SIR_CLOCK_TRACE=1` prints it, `=3` every unit). Faust
+trk: 218 operations (168 of the hot values, 50 of the ten difference tests) in 39 units; classes of 10 (filter
+stages), 6 (envelopes), 5 and 5 (the two kinds of test: each kind is one template), 5 and 5 (delay words,
+counters) and three single units. 15 pairs cover 158 operations (79 SIMD operations), 60 stay single (the fifth
+band, whose two stages feed each other; the input filter; the shared and the output operations): 139 operation
+slots per sample instead of 218. 41 table entries. Every pair follows Faust's own layout: 14 of the 15 neighbour
+word pairs are adjacent words of the instance, so no layout change is needed for them; the one that is not
+(words 24 and 214: the total envelope with the fifth band's) stays two single lanes unless the lane-paired
+layout applies. Outside values of the pairs: 4 broadcast, 14 aligned, 1 gathered.
+
+### 4.4 The guard of a lane kernel: the fold (REQ-TC-830)
+
+In the clocked loop the guard is `not (min(d1, ..., dn) > 0)`. In a two-lane kernel the tests of a lane pair are
+one register (a test of a single unit is the same value in both lanes), and the kernel branches on the flags of
+one instruction. `clock::fold` gives the guard in that form:
+
+```
+mx = float MIN of lane x's differences        my = float MIN of lane y's differences
+g  = signed integer minimum of the words mx and my          fire when g <= 0 (fixed-point LE)
+```
+
+The last step is an integer operation on purpose. The flags of a float `MIN` do not say "not above zero": a NaN
+result clears both AZ and AN (so `IF LE` does not fire), and a NaN difference is reachable (a zero coefficient
+times an infinite value, infinity minus infinity). A float `MIN` gives no denormal and gives NaN as all ones, so
+as an integer its result is positive exactly when it is a float above zero, and the integer minimum of the two
+lanes is positive exactly when both are. A lane with one difference takes the `MIN` of it with itself. In a
+kernel description this is `m = fmin ...` per lane register, `s = swap m`, `g = imin m s`, `guard ... if le on g`.
+
+Obligation, built by `fold::obligation` and decided by the ledger like every other: for any differences, "the
+fold is quiet and one difference is not above zero". With the row and join obligations of section 3 it gives:
+a row holds, so its test is not above zero, so the fold fires. The ledger holds the folds of one to four pairs
+with up to two single tests and the tracker's (six tests per lane). A fold without proof is not used (the
+kernel producer then keeps today's code). The test `fold_without_minimum_is_refused` shows the solvers finding
+the positive denormal when a difference's float word is read as an integer without the `MIN`.
+
+### 4.5 The kernel description (REQ-TC-831)
+
+`clock::kdesc` writes the description text the engine reads (docs/design/ksyn.md section 3) from the plan, the
+lane pairs and the fold; `sir::clock::kernel_descs` returns it per loop with what the caller has to resolve, or
+the reason there is none (`SIR_CLOCK_KSD=FILE` writes it during a compile). The `sir` crate does not depend on
+the engine: the text is the interface, and the engine's parser and checker validate it.
+
+- **Pairs that run.** A pair of the lane plan is kept only if its own words are neighbours in memory as the
+  instance is laid out (lane y's word follows lane x's) and no outside value has to be gathered from two
+  registers; any other pair is two single units (`Lanes::settled`), and the fold is the one of the pairs left.
+  A lane-paired layout (P4) would widen this for a provably module-private instance type; it is not applied.
+- **Regions.** `INST`: the instance as a still stream region (`step=0`), one object per word, read and written
+  in place: a pair by a pair access, a single unit's word by a broadcast load and a **one-lane store**
+  (`store INST@K v lane=x`). `S<n>`: one stream region per sample pointer (`base + induction`), read by a
+  broadcast, written by a one-lane store. `TAB`: a table entry per distinct pair of lane values that no
+  operation of the loop computes, with a reference per lane the caller resolves: `k:BITS` a float constant,
+  `i:N` an integer constant, `c:N` carried coefficient word N, `v:N` a value from before the loop, `w:K`
+  instance word K, which the hot path never stores. Never-stored instance words go through the table so that
+  the instance's bus carries only the words that change every sample; the caller writes those entries when the
+  kernel is entered, and again after a cold iteration for the words the body stores at all (with the
+  coefficient words).
+- **Single units compute the same in both lanes** (broadcast loads, table entries with one reference, values of
+  other single units). A SIMD conditional call is taken only when both lanes agree, so no lane without meaning
+  may reach the guard; a single unit that would read one lane of a pair declines the description.
+- **Statements.** Every value on demand from the stores, the outputs and the tests, operands first, each
+  operation once with its operands in the order of the equations (`fmul fadd fsub fmin fmax fabs`, `iadd isub
+  iand imul imin imax`; a conversion of a constant is a table entry computed as the interpreter does); an
+  exchanged pair is a `swap`. Then the fold and the exit guard, then every store: the guard stands
+  before every store of its iteration, and when it fires nothing of the iteration is stored and the exact
+  iteration runs instead (the engine's exit guard). Anything else (another operation, a second carried value, a
+  stream access that is not `base + induction`, guard rows without a difference test) declines with a reason.
+- **Engine forms used** (REQ-TC-820..822): the exit guard `guard exit SYM if le on g writes ...`
+  (the `writes` list names the table entries with a coefficient word or an instance word: what the exact
+  iteration may change), the one-lane store, and the guard on an integer result. The engine parses and checks
+  the description (`bands_have_a_kernel_description`).
+
+Faust trk: 145 compute statements (138 of the equations in 79 pair and 59 single statements, 7 of the fold),
+55 table entries, 48 instance accesses (24 loads, 24 stores), an input and an output stream.
+
+**What the engine does with it** (adsp-2146x; `sharc-ksyn` on the text `SIR_CLOCK_KSD=FILE`
+writes): the description parses and checks, the bound is II 86 (86 ALU operations: 60 of the equations, 26 of
+the tests and the fold; recurrence 34, critical path 33), and no kernel comes out, for three reasons, none of
+them a matter of search effort:
+
+1. *Two broadcast places on one bus.* A broadcast load goes through I1 (DM) or I9 (PM) only. The input stream
+   and the single words of the instance are both read by broadcast and both are `bus=dm`, so the emitter runs
+   out of index registers at every II, already for three bands (`bands(3)`: 766 of 766 schedules). With the
+   input stream declared `bus=pm` the three bands give a validated kernel (II 24 against a bound of 14, always
+   fire 23 cycles per event over the II); whether a caller's buffer may be read over the PM bus on the hardware
+   is not decided here.
+2. *The instance in place.* Without the guard and with the input on PM, the body schedules (loose length 102)
+   and every emission fails in addressing (357 of 357): 49 accesses to 24 scattered places of one still region,
+   nine of them broadcast loads that must share I1, against five loadable modify values per DAG. The engine's
+   addressing is built for blocks it lays out in access order.
+3. *Registers across the exit guard.* No store may precede the guard, and the guard ends a 33 cycle chain that
+   97 of the 145 statements feed. With the smallest part before the guard, 18 computed values (pairs) are live
+   across it, against 16 registers and no spill; the scheduler places about 50 operations and stops, at any II.
+   Stores to a private frame before the guard would be harmless, but the contract refuses every store there.
+
+So the kernel for trk waits for a decision: state in records the engine lays out (the per-call frame of the hand-written description, II 64 / 70 with copy-in/out and a call guard), or engine work on 1 to 3. The pairing also
+sets the bound: 59 single statements keep the ALU at 86; a matching of the ten filter stages across stages
+needs the compiler's layout of a module-private instance (P4).
+
+Not built yet, in order: the cold part as a routine; the `sharc-cc` hook that resolves the table references,
+places the kernel in the function and falls back on decline or no gain.
+
+Two contract questions stop the description (for the coordinator):
+
+- **Neighbour words with state left in the instance.** A pair access reads a word and the next one. With no
+  copy-in/out, the five pairs above either stay single lanes (two accesses and a lane merge per pair, or the
+  units unpaired), or the instance is laid out by the compiler: every function of the module addresses it at
+  constant offsets of a `noalias N` parameter, so a module-level permutation of its words is checkable; it is
+  not built and changes what a debugger or a C harness that reads fields sees.
+- **The exact iteration after the hot stores.** The clocked SIR form branches before any store: the cold block
+  is the original body on the words as the iteration found them. A kernel's guard call sees every store before
+  it in program order done, and the stores after it still happen with hot values. So either the guard precedes
+  all stores and the kernel must *skip* that iteration's stores after the routine ran the exact body (not in the
+  engine's contract today), or the routine runs after the stores and needs the previous value of every word the
+  hot path overwrote: Faust's two-word delay lines (`x[0]`, `x[1]`: the 48 shadow words) hold exactly that if
+  the hot path writes `x[0]` and reads `x[1]` alternately (a ring of two, as the hand kernel's `HIST` ring),
+  which is a layout the instance already has room for.
+
+Coordinator decisions (2026-12-13) on the two questions, and what follows from them:
+
+- **Neighbour words:** the approved lane-paired layout mechanism (`pairlayout`, ADR-TC-PAIR-LAYOUT) places
+  the non-adjacent pairs, only when the instance type is provably private to the module (no field address or
+  layout visible outside); otherwise those pairs stay single lanes. No other permutation. Not merged here yet.
+- **Exact iteration:** a guard placement `before-stores` in the engine contract: the call is scheduled before
+  every store of its iteration, and the routine runs the whole exact iteration. The ring-of-two form is rejected.
+  What this placement has to mean, from the engine's dependence rules (`sharc-ksyn` `ir::guard_edges`):
+  1. every store of the *previous* iteration is done before the call (a new order edge store -> guard at
+     distance 1; today's barrier has only load -> guard and guard -> later accesses);
+  2. loads of the next iteration come after the call (already so for the objects the routine writes);
+  3. **the kernel's own stores of the fired iteration must not happen**: they would overwrite the routine's
+     exact words with hot values, and the computations feeding them may be scheduled after the call, so the
+     routine cannot hand exact values back in registers either. A scheduling constraint alone is therefore not
+     sound. The sound form is an *exit*: on fire the kernel leaves the hardware loop at the call (with 1 and 2
+     nothing of an earlier iteration is pending and nothing of a later one has started), the routine runs the
+     exact iteration and advances the streams, and the kernel is entered again through its prologue with the
+     remaining count: the shape of the clocked SIR loop (section 1). It costs a loop exit and a prologue per
+     event, which belongs in the always-fire number.
+  Point 3 changes the loop emitter, both evaluators and the symbolic check of the engine, so it is not a small
+  contract addition; it is open with the coordinator and the engine's owner, and nothing was changed in
+  `crates/sharc-ksyn`.
+
+Open contract points (for the coordinator; the same questions arise in S3):
+
+- **Per-instance private storage.** Mode-table coefficients (X3), lane-ordered records and the PM-side copies need
+  words that belong to the DSP instance but not to Faust's struct, in two memory blocks. Proposed: the Faust SIR
+  backend reserves a `private %0 OFF WORDS` region (zeroed by the init functions) and the compiler lays its records
+  out there; a second-block region needs a second instance object or an allocation call in `init`.
+- **Stream skew.** A kernel that reads input ahead of writing output is only valid when the buffers do not
+  overlap; the producer versions on it.
+- **Setup code.** Table entries are C text in the engine's description; from SIR they are invariant values of the
+  loop preheader, stored by SIR code the producer emits.
+
+### 4.6 Lane pairs across iterations: skew pairs (REQ-TC-832)
+
+A lane pair needs two units of one class that do not depend on each other in the iteration. Units in series
+(a filter and the filter of its output) stay single, and so does the unit at the head of the chain. A *skew
+pair* runs them in one register in different iterations: lane x computes the first unit for iteration n + 1
+while lane y computes its partner for n.
+
+- **Who may lead** (`Lanes::leads`). The unit one iteration ahead is computed from stream samples, constants,
+  its own words and words the loop never stores, and from nothing else: no value of the same iteration, no word
+  of another unit, no coefficient word. Two things follow. Its values for n + 1 need nothing iteration n
+  computes, so they can be computed during n. And its hot values are the exact values whatever any guard says
+  (the hot and the exact equations differ only where a coefficient word stands for its expression), so a guard
+  that fires in n does not make what was computed ahead wrong.
+- **Classes.** A stream read (the load and its address) is an outside value of its unit, not an operation of it;
+  the high-pass on the input sample is then of the class of the band filters.
+- **The plan** (`Lanes::skewed`, after `settled`): a single unit that may lead is paired with the first single
+  unit of its class that is computed from it. Every statement still computes the operations of one iteration of
+  each lane in their order, so the values are the hot values (no reassociation, no new operation); only the
+  iteration a lane works on differs. `LaneReport.skew`, `alu`, `skew_alu` give the pairs and the ALU statements
+  without and with them.
+- **Faust trk**: one skew pair, the input high-pass (unit 0) ahead of the first stage of band E (unit 22). ALU
+  statements of the units 79 -> 73; with the 7 of the fold the engine's ALU bound goes 86 -> 80. The second stage
+  of band E stays single (three units in a chain give one pair). The other single ALU statements are the two
+  envelope followers on words 24 and 214 (4; a pair if the words were neighbours or loaded one lane at a time),
+  the shared unit (3), the output tail (4), a counter (1) and the odd test of each of two test classes (3 + 3),
+  which no pairing of whole units removes. The tests and the fold are 26 of the 86.
+
+What a kernel with a skew pair needs, none of it built:
+
+1. *The values that cross.* Every other unit reads the leading unit's values and old words of iteration n, which
+   the lane computed one kernel iteration earlier: they are carried in words of the per-call frame (written
+   after the guard, read before it). trk: three values of the high-pass.
+2. *Mixed operands.* The pair's first operands are a stream sample in lane x and a computed value in lane y, and
+   its own words are not neighbours. Both need a register built from two sources without an ALU statement:
+   one-lane loads (the instance words; the sample and the computed value through two neighbouring frame words).
+   A select per merge would cost the ALU statements the pair saves.
+3. *The ends.* With A the leading units' part of an iteration and C the exact iteration without it (reading A's
+   values from the frame): a block of N samples is A(0), N - 1 kernel iterations, C(N - 1); a guard that fires
+   in kernel iteration k runs C(k) and A(k + 1) before the kernel is entered again. Without skew A is empty and
+   C is the exact iteration, so the hook is one mechanism. The leading unit reads sample n + 1 before output n
+   is written: the buffers must not overlap (the producer versions on it, as for any stream skew).
+
+### 4.7 Binding a loop to its kernel: the hook and the exact iteration (REQ-TC-833..836)
+
+`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1`: instead of the guarded SIR form of section 1, a clocked loop is bound to a
+kernel of its description (4.5). `sir::clock::bind` rewrites the function, `sharc_cc::clockk` asks the engine and
+writes the guard's routine. A loop without a kernel stays as it is (today's code, not the guarded form).
+
+```
+pre:    ok = the loop runs for at least the kernel's fewest iterations (one more than the passes an
+        iteration spans), and no written stream overlaps another stream of its memory space
+        cbr ok -> bound | header(start)              the loop stays in the function: the fallback
+bound:  every table word (constants, values, coefficient words, never-stored instance words), in the
+        kernel's instance k: a block of this frame (4.11)
+        call kernel(k, instance, stream pointers.., count, outside values the exact iteration needs..)
+        each shadow word = its home word
+        br header(bound)                             the loop's own test leaves
+
+kernel: hot iterations; when the fold fires in iteration n: CALL routine, then on with n + 1 (ksyn.md 3.6)
+routine (shim, assembly): kernel mode off, registers pushed, exact(instance, pointers of n.., address of
+        the outside values), restored
+exact (SIR, compiled by the backend): one iteration of the original body at those pointers,
+        then the table words the iteration may have changed (coefficient and instance words), again
+```
+
+- **The exact iteration** is a function of its own, built from the loop's blocks unchanged: the header enters
+  the body without its test, every edge back to the header or out of the loop goes to the block that stores
+  the table words again and returns. Its parameters are the instance pointer and one pointer per stream; the
+  induction value is zero, so `base + induction` is the pointer of the fired iteration (an induction value or a
+  stream pointer read in any other way declines). A value from outside the loop is computed again when it
+  is a constant or computed from constants and the instance pointer (the word addresses); every other one (a
+  parameter, a loaded value, anything computed from a stream pointer) is an **argument of the kernel's call**
+  behind its count, in stack words of the caller's frame (unused argument words fill the registers first, so
+  none of them is in a register the kernel would have to keep). The kernel does not read them; they are at
+  `I6 + 1 + k` of its frame (docs/abi.md), and the routine passes that address as the last argument of the
+  exact iteration, which loads the words it needs. So the values belong to the call: two instances, or a
+  second call from an interrupt, never share them, and the binding defines no static storage (REQ-TC-837).
+  Which values those are is known before there is a kernel (the coefficient words of the plan are all that a
+  table can bring in), so the routine is written with or without the argument. The function runs through the function passes of the pipeline
+  after the module's other functions (`sir::opt::optimize_added`).
+- **The part ahead (A) and the rest (C).** The mechanism is the split of 4.6: a block is `A(0)`, the kernel,
+  `C(N - 1)`, and a fired guard runs `C(k)`, `A(k + 1)`. `clock::split` holds the part ahead (the words it
+  stores, the values it hands to C) and states "A, then C on the memory A left, computes what the exact
+  iteration computes" on the lifted equations: every stored word, every other store's address and value and
+  the carried values, as an obligation function ("some result differs") over any state words, samples and
+  outside values. Where both sides are the same equations it holds by identity; otherwise it goes to the proof
+  ledger like every other obligation, and a split that is not discharged does not bind. Without skew pairs A is
+  empty, C is the exact iteration and the obligation is the identity; that is the only split bound today
+  (a kernel with a part ahead needs the skewed description, 4.6). The test
+  `a_part_ahead_is_exact_or_refused` shows both: a part ahead that stores a filter state and an envelope (words
+  only their own equations read) is exact by identity; one that stores a mode word early is refused (the latch
+  reads the word as the iteration found it; the solvers find the counterexample).
+- **The shim** (`clockk::shim`, generic for any exit kernel, from the kernel's contract and docs/abi.md). At the
+  routine's call the kernel is in its loop mode (`PEYEN` and the broadcast bits of MODE1), its chains are in DAG
+  registers, its table blocks are circular (B and L set), no data register is live, and I6 / I7 are the frame
+  and stack pointer of the kernel's own frame (it is entered by `CJUMP`, reserves its frame below the stack
+  pointer and keeps its saves there, ksyn.md 5.6). The shim clears the kernel's MODE1 bits; pushes I4, I12, I13, M4, M12 (the DAG registers the
+  ABI lets a callee change) and, for every index register whose L the kernel sets, its B, I and L (through R0:
+  no data register is live), and clears that L (the ABI wants every L zero); passes each pointer as the chain
+  register minus the contract's lead, then the address of the outside values, in R4, R8, R12 and from the
+  fourth on in stack words below the pushed registers (REQ-TC-838); calls with `CJUMP` and the two pushes;
+  restores (B before I: a write to B loads I) and drops its stack words; returns with `RTS (DB)` and the mode
+  bits set in the delay slot. The registers the ABI calls callee-saved cover the kernel's other index and
+  modify registers; the constant modify registers are never written by a kernel. Every word the shim writes
+  is on the stack, and so is every word of the kernel (its frame, and its instance in the caller's frame:
+  4.11); nothing of a bound loop is static.
+- **Caller buffers.** A stream is read on the bus of its pointer's type: DM unless the program says PM. The
+  three-band test program binds with its input in program memory and in data memory (there the input and the
+  instance's single words are two broadcast places on one bus, which the engine has since REQ-TC-842). A PM
+  read of a caller's DM buffer behind a run-time address check is not built.
+- **The engine's budget** (`clockk::budget`): 40 attempts per II (`SIR_CLOCK_ATTEMPTS`), an iteration may span
+  three stages (`SIR_CLOCK_STAGES`, REQ-TC-841), no spill rounds unless `SIR_CLOCK_SPILLS` gives some
+  (REQ-TC-843: the kernel is then emitted from the description the engine rewrote and validated against the
+  one it was given). The fewest iterations of a call are the kernel's (`Kernel::min_count`: one more than the
+  passes an iteration spans, and one for a peeled last iteration).
+- **Pointers.** Any number (REQ-TC-838): the kernel takes the fourth pointer on and its count from the stack,
+  and so does the exact iteration from the routine.
+- **Fallback** (the loop untouched): no plan or no description; the words are not those of one instance
+  parameter; the header's test is not `induction < bound` from a constant start; an operand of the kernel
+  defined in the loop; the exact iteration is no function (above); the split is not
+  discharged; the engine refuses the description, finds no schedule, or its emitter or validator fails; the
+  kernel keeps registers across its guard; the kernel's II is not below the instructions of one iteration of
+  the loop as it is (an estimate of today's cost; `SIR_CLOCK_GAIN=0` skips it). At run time: fewer
+  iterations than the kernel's entry takes (`Kernel::min_count`), or a written stream overlaps another one of the same memory space (the kernel orders accesses of
+  different streams freely, so an exact in-place buffer also takes the loop).
+- **Validation** (adsp-2146x simulator): `clockk_sim` runs the three-band program as it is, bound to its kernel
+  and bound with the forced guard, for block sizes 1, 2, 3 and 64 with no event and with an event at the first,
+  a middle and the last sample; instance and output words equal the interpreter's in every run (a block of one
+  sample takes the fallback loop). `clockk_pipeline` does the same through the optimiser with the switches set,
+  with the input block in program memory and in data memory. `four_pointers_bind` adds a second output block.
+  `two_instances_take_turns` runs two instances with their own threshold argument, a block of each in turn.
+  The simulator stub of the tests sets `CBUFEN` as crt0 does (docs/abi.md, machine state): a kernel's table
+  chains are circular, and without the bit a chain reads past its block from the second round on (found with
+  the second instance: the single program's wrapped words happened not to matter).
+- **Forced guard** (`SIR_CLOCK_FIRE=1`, `KernelOptions.fire`): the last step of the fold is the word minus
+  itself, so `le` holds on every iteration and every sample runs the exact iteration through the kernel's fire
+  and re-entry code: the worst case, and a test of that path.
+
+### 4.8 The guard after the stores: the hot iteration and the rest (REQ-TC-839)
+
+Decision (coordinator, 2026-12-13): for a clocked loop the guard of the kernel is a **call after the stores**
+of its iteration, and the routine runs what is left of the exact iteration. This reverses the exit before the
+stores of 4.5 / 4.7 as the form a loop is bound with; the exit guard stays an option of the engine and of the
+binding (`SIR_CLOCK_GUARD=exit`, `sir::clock::Guard::exit`), and both forms are tested.
+
+Why. With an exit no store may precede the guard, and in trk 97 of the 145 statements feed the guard: 18
+computed values are live across it against 13 usable registers (engine finding). The best
+hand kernel does not have the problem because its conditional call stands behind the stores and its routine
+only adds what an event changes (in the clean-room generator the call is ordered after the output,
+history and envelope stores; the routine saves the registers that are live, when it runs). The general form:
+
+```
+exact(n)  =  H(n) ; R(n)        H: the hot iteration with every store it does
+                                R: the rest, on the memory H left
+```
+
+**What R is** (`sir::clock::bind`, `Form::Rest`). R is built from the blocks of the loop, like the exact
+iteration of 4.7, so it keeps the branches of the cold code. The equations of the lifted iteration say what
+each value is (`Lifted::node_of`) and what H stored (`Plan::stores`, `Plan::outs`); nodes are hash-consed, so
+equal nodes are equal values:
+
+1. a value whose node H stored in an instance word is read from that word (in R's entry block, before any
+   store of R), and its computation goes away with everything only it needed;
+2. a load of a word as the iteration found it, where H has stored another value, is read from another word
+   if H stored exactly that value there (a shifted delay word), else from the **frame** of the call;
+3. a store of a word whose exact value is the hot value (the same node) is removed: H did it. A store to a
+   stream with the address and value of a hot store is removed too;
+4. a word H stored with a value that is not its exact one is first put back as the iteration found it (from
+   the frame, after the loads of 1), and then the original code stores to it on the paths where it does;
+5. every other load and store stays: the word is as the iteration found it;
+6. a load of a later value of a word whose stores were removed (a word stored twice in the iteration and read
+   in between) has no place in memory: the loop is not bound.
+
+Then the table words the iteration may have changed are stored again, as in 4.7. Every step replaces a value
+by the place that holds the same node, or leaves the original code on the memory the original code saw, so
+"H, then R, is the exact iteration" holds by identity of nodes, the way the empty part ahead of 4.7 does; a
+rest that needed an argument beyond that would go to the proof ledger as an obligation function. The tests
+run H and R on every sample (the forced guard) against the interpreter.
+
+**The frame** is not memory of the kernel: the guard *keeps* the registers the hot path loaded those words to
+(`guard call .. keep r,..`, the engine's contract), and the routine's shim pushes both lanes of each onto the
+stack and passes the address (frame word `2 i + lane`). So the words belong to the call, the kernel has no
+extra access, and the cost is a register held from the load to the guard.
+
+**The shim after a call guard** (4.7, `clockk::shim`): the kernel goes on after the routine, so both lanes of
+every register of `Kernel::live` are pushed before and loaded after the call (a C function keeps neither the
+caller-saved registers nor any PEy register).
+
+**What `residual_reports` says** (the analysis, `SIR_CLOCK_TRACE=1`), Faust trk: the exact iteration stores
+188 instance words, the hot path 38; R writes the other 150, 5 of the 38 again, and the output sample; it
+computes 588 operations of its own (all rows together, as straight-line equations) and one the hot path also
+computes; it reads 38 hot values back from memory and needs 5 words as the iteration found them (offsets 83,
+84, 155, 156, 212).
+
+### 4.9 Rows of an active mode are forced, not tested (REQ-TC-860)
+
+Switch: `SIR_CLOCK_FORCE=1` (off by default; `sir::clock::Guard::force` for a caller). The best hand kernel
+has one difference test per lane where the clock pass had five: its level conditions (which hold for many
+samples in a row while a voice is live) are no hot tests at all. A word in the spare lane of the fold makes
+the guard fire on every sample of the live mode, and the routine evaluates the conditions exactly.
+
+The general form, in the mode table (`table::forced`): a row is "these mode words have these values and these
+compares hold". A row of an **active mode** has a mode word that is *not zero* in its conjunction. All of them
+are taken out of the tests and become one **force**: a test without a difference, whose value is one
+coefficient word,
+
+```
+force  =  -1.0   while one of the mode conjunctions of those rows holds
+          +inf   else
+```
+
+**Only levels are forced** (REQ-TC-864). A row of an active mode that is an *edge* keeps its difference test:
+it is proved that the row cannot hold in two iterations in a row. The obligation (`table::edge_obligation`) is
+"a row holds, and one iteration later a mode condition and every compare hold again", the later iteration with
+every word replaced by the exact value this one leaves (`Dag::later` over `Lifted::next`: an iteration whose row
+holds is an exact one); what a load reads is a free value, and a compare or mode literal whose later value is
+not known (it reads the next sample) is left out of the later half, which only strengthens the claim. A zero
+crossing (`z > 0` and the sample before `<= 0`: the sample before is then `z`) and a row that clears its own
+mode word are edges; a latch condition that holds while its mode lasts is not, and is forced. The choice is one
+of cost only (either form has its own soundness obligation), so a missing ledger entry means "level".
+Known wart: the edge obligation of a level is refused by the solvers and not recorded, so a compile with the
+switch warns about it each time.
+
+It is a coefficient word like the others (4.3): carried around the loop, computed before it and again after
+every cold iteration, which is the only place a mode word changes. In the fold it is in both lanes. Rows of the
+rest mode (every mode word zero) keep their difference tests, so the guard is quiet while nothing is active.
+
+**Obligation** (ledger, REQ-TC-796): per row, "the mode condition of the row holds and the force word is above
+zero" never holds. That is the row's own obligation without its compares (dropping them only makes the claim
+stronger), and the solvers get it in that form: with the compares of trk they did not finish.
+
+**Cost.** The guard fires on every iteration of an active mode: hot iteration + shim + rest, per sample. That
+is the always-fire cost while a voice is live; the deadline counter (4.1c) is the planned way to cut it. For
+the factory-WCET rule the always-fire cost has to be reported with every measurement of a forced kernel.
+
+**trk** (Faust, 2146x, call guard): 10 difference tests become 5 and the force; operations 216 -> 186, ALU
+statements 79 -> 67, multiplies 61 -> 55, loads 83 -> 72; the engine's II bound goes 86 -> 72. The engine
+finds no schedule yet in either case (72..112 with the force: "an operand's load finds no free bus slot",
+"no register for the result"); the guard keeps 6 registers for 10 words of the rest (4.8).
+
+### 4.10 Measurements of the band program (2026-12-13)
+
+Band program (3 bands, 2146x, quiet input, `measure_bands` in clockk_sim.rs; statements = assembly statements
+of the whole module incl. the fallback loop and the routine's function):
+
+| build | cycles a sample | block of 64 | statements |
+|---|---|---|---|
+| Loop (today's code) | 70 | 4562 | 530 |
+| Kernel (call after the stores) | 18 | 1660 | 1011 |
+| Fired (call, always fire) | 226 | 14725 | 971 |
+| Exit (exit before the stores) | 22 | 1906 | 1116 |
+| ExitFired (exit, always fire) | 249 | 16187 | 1037 |
+| Forced (call, force term, rest mode) | 21 | 1845 | 1010 |
+
+The always-fire cost is 3.2 times today's loop (226 against 70): under the factory-WCET rule a build that must
+bound the worst case keeps today's loop. The Forced build is 3 cycles slower than Kernel on the quiet input
+although it has fewer tests; not looked into. Since REQ-TC-866 the harness takes the processor and
+`measure_bands` prints both (2026-12-13, after the merges of 4.11: Loop 70 / 73, Kernel 27 / 27, Fired 223 / 219,
+Exit 29 / 30, ExitFired 246 / 252; Forced equals Kernel, its rows being edges).
+
+### 4.11 The engine's instance contract and the routine's lists (REQ-TC-861, REQ-TC-862)
+
+The engine no longer has static storage (ksyn.md 5.6): a kernel is `NAME(k, pointers.., count)`, where `k`
+is its instance, memory the caller owns: the table words, the context words it keeps from call to call
+and, for a description with rings or records, their words. The binding of 4.7 follows:
+
+```
+bound:  k = stack block of the kernel's instance words        (the bound function's own frame)
+        every table word's value, then the stores to k; every other word of k = 0
+        call kernel(k, instance, stream pointers.., count, outside values..)
+exact(instance, stream pointers.., k, [outside values], [frame])
+        ...  the table words the iteration may have changed, again, in k
+shim:   passes k from the kernel's frame (`Kernel::inst_frame`: the kernel saves its first argument there)
+```
+
+- **Why a block of the call is right here.** The kernel of a clocked loop reaches all state of the loop
+  through the instance pointer of the program (region `INST`); what the engine calls its instance holds only
+  the tables and the iteration base. Nothing in it outlives the call, so it is made per call: two instances,
+  or a second call from an interrupt or from the routine, each have their own. The price is the fill per
+  call (trk: 94 stores and their values), as before this change, when the fill went to static blocks.
+- **Not built: the block next to the program's instance.** Filled once per instance (`NAME_setup`) it would
+  cost nothing per call, but the words have to be reserved where the C or Faust instance lives, which only
+  the front end can do (the size is known after the engine has run). A kernel with state of its own (rings,
+  records) will need it; a description of a clocked loop has none today.
+- **Program memory.** A frame has no PM part. When the engine puts table words into PM, the hook asks again
+  with the tables in DM (`region TAB table bus=dm`); a kernel that still needs PM words is not bound.
+- **The lists of the guard** (the engine's residual call, ksyn.md 3.7). The routine's function is built
+  first (the probe of 4.8 that also finds the kept words); `bind::touched` reads its loads, stores and calls:
+  instance words by offset, stream words of the iteration by their base pointer, the pointers of the call
+  (outside values, frame, `k`) aside; a call or an access anywhere else means "any of it". The description
+  lists the objects with one of those places: `writes` (after the table words the fill may change) and
+  `reads`. Only their accesses are ordered against the call. trk: of 38 instance objects and two streams the
+  routine reads 24 instance objects (hot results it takes from memory instead of computing them again; no
+  table word and not the input sample) and writes three and the output sample.
+- **Engine budget.** `SIR_CLOCK_CORE` = `search::Budget::core`: 2 takes the constructive core and the serial
+  schedule alone (ksyn.md 5.5), which every accepted description has.
+
+### 4.12 trk through the compiler on the engine (2026-12-13)
+
+Faust trk, `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 SIR_CLOCK_FORCE=1 SIR_CLOCK_CORE=2 SIR_CLOCK_GAIN=0`: the loop
+is bound to the serial kernel of its description (II 280 on the adsp-2146x, 353 on the adsp-2156x; the guard
+keeps 6 registers, no register is live across the call). Cycles a sample of the compute function with the
+kernel, the shim and the routine's function, adsp-2146x / adsp-2156x, one run each; the output hashes are
+today's in every run (bench 5e6318e4, long 33cb0aaf, held tone 008d70a0):
+
+| run | today's code | bound to the kernel |
+|---|---:|---:|
+| bench (256 samples) | 189.6 / 203.3 | 901.0 / 953.6 |
+| long (32768 samples) | - | 1150.6 / 1192.0 |
+| held tone (4096 samples) | 505.2 / 486.1 | 1169.7 / 1209.1 |
+| bench, guard always firing (`SIR_CLOCK_FIRE=1`) | - | 1187.0 / 1228.6 |
+
+Statements of the module's assembly: 3113 today, 5467 bound (kernel 643, routine's function 1394, shim 79,
+the compute function 1581 with the loop kept as the fallback, against 1345).
+
+Reading. This proves the path (description, engine, validated kernel, instance per call, shim, rest of the
+iteration, both CPUs), not a gain: the bound loop is 4.7 times today's code on the bench and 2.3 to 2.5 times
+on the held tone. Two causes, both known: the serial kernel is 280 / 353 cycles where the description's bound
+is 72, and with the force term (4.9) the guard fires on every sample of a live voice, which is most of these
+inputs, so nearly every sample pays the routine as well (always firing costs 1187 / 1229, the bench 901 / 954).
+The always-fire cost is 6.3 / 6.0 times today's bench. The switches stay off; the fallback is today's loop.
+
+### 4.13 Why the force fired on nearly every sample, and what is left (2026-12-13, clock8)
+
+Counted per sample on the three inputs (the Faust C with the harness inputs, compiled natively with a probe
+in the loop; scratch only). "Events" are the samples where the exact iteration is needed at all: a zero
+crossing of an armed band, a band arming, or a level condition of a valid band changing its truth.
+
+| input | samples | some band armed | some band valid | force of 4.9 as built | events | level flips |
+|---|---:|---:|---:|---:|---:|---:|
+| bench | 256 | 66.8 % | 0 % | 66.8 % | 4.3 % (7 crossings, 4 armings) | 0 |
+| held tone | 4096 | 97.0 % | 87.8 % | 97.0 % | 3.7 % | 0 |
+| long | 32768 | 93.9 % | 13.0 % | 95.6 % | 4.0 % | 4 samples |
+
+So the inputs do not have an event on every sample (about 4 %); the predicate was over-conservative, twice:
+
+1. *Armed* (a band between its negative threshold and the next rising crossing: most of the time on any
+   signal) was an active mode, so its crossing rows were forced, though a crossing is an edge with a cheap
+   test. Fixed: only levels are forced (4.9, REQ-TC-864). The trk guard is now 5 tests (arming and crossing
+   of a band share one, as without the force) and the force of the five "valid" level rows.
+2. *Valid* (a period is latched) holds on 88 % of the held tone, and its rows are levels: the output adds the
+   latched period while they hold. Their truth changes on 0 to 4 samples of these inputs. Not fixed: this
+   needs the frozen selects of section 4 item 1 (the hot path carries the guessed truth and the guard tests
+   a flip), which is the next step for the held tone.
+
+A fault found on the way (REQ-TC-865): the description of a call guard wrote the fold after the stores, so
+the crossing test read the sample before *after* the hot store of that word, and no crossing was ever seen.
+The forced rows had hidden it (every sample of an armed band ran the rest anyway); with item 1 the held tone
+and long hashes were wrong until the fold moved before the stores.
+
+Faust trk bound to the serial kernel, as 4.12, cycles a sample adsp-2146x / adsp-2156x, one run each, every
+hash today's (5e6318e4 / 33cb0aaf / 008d70a0):
+
+| run | today's code | 4.12 (every active row forced) | now (levels forced) |
+|---|---:|---:|---:|
+| bench (256) | 189.6 / 203.3 | 901.0 / 953.6 | 357.8 / 433.7 |
+| long (32768) | - | 1150.6 / 1192.0 | 466.8 / 538.6 |
+| held tone (4096) | 505.2 / 486.1 | 1169.7 / 1209.1 | 1110.1 / 1168.5 |
+| bench, always firing | - | 1187.0 / 1228.6 | 1205.7 / 1243.1 |
+
+Reading (2146x): the numbers fit `hot + fires * (fired - hot)` with hot about 302 and fired about 1189: bench
+4.3 % fires, long 16.5 %, held tone 89 %. The serial hot iteration alone (302) is above today's bench (189.6),
+so no input wins yet. What each remaining step buys, by the same arithmetic: frozen selects bring every input
+to about 4 % fires, about 355 on this kernel, which is below today's held tone (505) but not today's bench; a
+kernel at the description's bound (II 72) with 4 % fires of today's routine (about 900 cycles each: shim and a
+rest of 588 operations) is about 125, still above the bench gate of 92, so the routine's cost per fire has to
+come down as well (36 of those cycles). The always-fire cost stays 6.4 / 6.1 times today's bench.
+
+Not built, in this order of use: the frozen selects; the kernel instance next to the program's instance
+(4.11; the fill it would save is at most the whole of the compute function outside the kernel, 17.0 / 15.8
+cycles a sample at blocks of 32, which is 1.4 % of the fired and 5 % of the hot cost today); the clocked
+state in engine-owned paired records instead of lane stores to the instance (the engine's DM traffic bound).
+
+## 5. Requirements and decision (drafts, `model/`, status proposed)
+
+- ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
+- REQ-TC-790: lifting a qualifying loop body to equations and declining otherwise.
+- REQ-TC-791: rate classification and the exact change condition (X1).
+- REQ-TC-792: superset guard rows by weakening only, with a per-instance obligation (X2).
+- REQ-TC-793: the guarded body is bit-identical to the original body (hot = simplified under the guard, cold = exact).
+- REQ-TC-795: obligations as functions, discharged with sign-exact float arithmetic (`sir-smt`).
+- REQ-TC-796: the mode-table guard: difference tests on carried coefficient words, each row proved (X3).
+- REQ-TC-797: the proof ledger: a compile decides obligations from recorded texts and starts no solver.
+- REQ-TC-798: lane classes of the hot equations (units, anti-unification with kept operand order, pairs).
+- REQ-TC-830: the guard of a lane kernel as a fold with an integer last step, proved per shape.
+- REQ-TC-831: the kernel description of a clocked loop's hot path, over the instance in place.
+- REQ-TC-832: lane pairs across iterations (skew pairs) for units in series.
+- REQ-TC-833: binding a clocked loop to a kernel; the exact iteration as a function.
+- REQ-TC-834: the kernel hook of the compiler and its fallback.
+- REQ-TC-835: the split of an iteration into a part ahead and the rest, with its obligation.
+- REQ-TC-836: the shim from a kernel's fire code to a C ABI function.
+- REQ-TC-861: the kernel instance of a bound loop is a block of the call; no static storage.
+- REQ-TC-862: the guard call lists what the routine's function reads and writes.
+- REQ-TC-863: the pairing validator bounds the terms of a load (found with the routine of trk).
+- REQ-TC-864: only the level rows of an active mode are forced; an edge, proved, keeps its test.
+- REQ-TC-865: the tests of a call guard read their words before the hot stores.
+- REQ-TC-866: the simulator harness of the tests takes the processor; bound loops run on both.
+
+## 6. Gates (S2)
+
+| gate | target |
+|---|---|
+| bench | trk <= 92 / <= 100 comp c/s (adsp-2146x / adsp-2156x), hashes 5e6318e4 short, 33cb0aaf long |
+| held tone | below today's compiler on the same simulator |
+| default | guard on by default only if held-tone trk <= today |
+
+## 7. Status (2026-12-13)
+
+`sir::clock` is in the pipeline after the first `canon_loops` of the function stage, behind `SIR_CLOCK=1`.
+
+- Faust trk: lifted (188 stored words: 100 held, 5 counters, 48 shadows, 35 tick), 105 assumptions, 31 rows. Hot
+  block: 80 mul, 71 add/sub, 7 max, 6 abs, 11 float compares, 90 loads; fast block: 39 stores. This is the
+  operation count design F derived by hand from the C (80 mul, 71 add/sub, 7 max, 6 abs, 11 tests).
+- Bit-identical: 5e6318e4 (256 samples) on adsp-2146x and adsp-2156x, 33cb0aaf (32768 samples).
+- The cold path runs on few samples of the bench (its instructions execute once or twice in 256 samples).
+- Through today's backend alone the clocked trk is **slower** (658 / 671 comp c/s against 189.6 / 203.3): the 31
+  rows are integer logic on mode words (about 120 `cmp`/`and`/`or`), and the hot block is neither paired nor
+  packed (587 instructions per sample). The pass therefore stays off; the gates of section 6 are decided by the
+  kernel producer, not by this pass.
+- rotary, tape_echo, shimmer: decline (the body does not lift: ring accesses under conditions), unchanged.
+
+Mode-table guard (2026-12-13, clock2): on, with `SIR_CLOCK=1`, when a prover is registered (sharc-cc does).
+trk: every row becomes a proved difference test (section 2.4), no integer operation in the hot block; compile time
+of trk.sir 0.7 s with the ledger (section 3.1; 1.5 s when the four row obligations are proved in update mode). Hot block with every compare: 95 mul, 91 add/sub, 17 max, 10 min, 6 abs,
+1 compare. Through today's backend (comp c/s, adsp-2146x / adsp-2156x, one run each; hashes 5e6318e4, 33cb0aaf,
+008d70a0 in every row):
+
+| variant | bench (256) | held tone (4096) |
+|---|---:|---:|
+| today's compiler | 189.6 / 203.3 | 505.2 / 486.1 |
+| exact rows (`SIR_CLOCK_TABLE=0`) | 658.1 / 671.1 | 845.9 / 824.9 |
+| table, one compare per row (`SIR_CLOCK_ROWS=1`) | 544.0 / 604.5 | 768.8 / 801.9 |
+| table, every compare (default with `SIR_CLOCK=1`) | 386.4 / 467.8 | 835.1 / 882.0 |
+| the same, guard always firing (`SIR_CLOCK_FIRE=1`) | 698.1 / 750.8 | |
+
+Every clocked variant is still slower than today's code on this backend (about 220 unpaired float operations per
+sample), so the pass stays off and the gates of section 6 are open: they are decided by the kernel producer. Rows
+with every compare help the bench (a crossing fires at the edge) and not the held tone, where the level tests
+hold on every sample (section 4, frozen selects).
+
+Lane classes (2026-12-13, clock3, clock4): sections 4.3 and 4.4 (tests as units, the fold); analysis only, the
+generated code is unchanged.
+
+Next, in order: flip guards as designed in section 4 (rows with every compare, frozen integers, deadlines), the
+kernel description producer with lanes, lazy counters.

@@ -2267,3 +2267,93 @@ decisions:
     282-program run is deferred to the next full gate (owner rule: full gates after asm parity). Verification
     criteria that named scripts/faust/difftest.py name sharc-faust difftest.'
   - Faust itself stays an external tool; the build and the tests need neither Faust nor Python for Faust.
+- id: ADR-TC-PAIR-LAYOUT
+  title: Lane-paired word layout of compiler-private state objects
+  status: accepted
+  date: '2026-12-12'
+  context: 'A Faust dsp struct is an opaque `float w[N]` to the harness and the firmware: only the module''s own
+    functions (init, UI, compute) know where a field lies. Lanes that the backend pairs into SIMD regions can keep their
+    state words far apart (rotary: 626/632, 628/634; stage 0: 45/337, 54/339, 55/340, 52/42), so each lane-1 word costs
+    a SISD access plus an `S = R` copy where one SIMD access at word o would move word o + 1 to PEy (PGR table 6-4).
+    The hand-written asm keeps lane pairs in adjacent words and loads them right before use. Owner approval: 2026-12-12.'
+  decision: 'After the SIR passes, sir `pairlayout` may permute the words of the object that `noalias N` parameters
+    point to, consistently in every function of the module, so that lane 1''s word of each pair the lane interleaver
+    matched lies right after lane 0''s. Legality (escape check): every pointer based on such a parameter is used only
+    by loads and stores at constant offsets, by indexed accesses inside a `ring` or `lanes` region (which never move),
+    as the object argument of a module function, or as a single-word address passed to an external or indirect callee
+    (UI zones, which stay put); anything else (stored, returned, compared, passed at another offset) leaves the layout
+    unchanged. Words of two-word values, word 0 and words reached through parameters without a `noalias` extent stay
+    put. `ronly` / `range` facts and private-word hints follow their words. Behind `SIR_PAIR_LAYOUT=1` until it wins
+    or is neutral on every bench x CPU with identical outputs; then on by default with `SIR_PAIR_LAYOUT=0` as the
+    off switch.'
+  consequences:
+  - 'The layout of a module''s private state object is no longer the producer''s (faust-sir''s) layout; code outside
+    the module that relies on field offsets (none today: the harness and firmware only pass the pointer and receive
+    UI zone addresses at run time) must not be linked against a module compiled with the switch.'
+  - Data movement only; outputs bit-identical by construction (checked on trk, rotary, tape_echo, shimmer, 256-sample
+    and 1024-block hashes).
+  - The SIR interleaver only finds rotary's bright-filter pairs (626/632, 628/634); the stage-0 pairs that the
+    backend's slpblock wants (horn vs drum filters) are not isomorphic at SIR level, so the gain waits for a pair
+    source that sees them (slpblock gather pairs, or P1/P3 keeping stage 0).
+
+- id: ADR-TC-KSYN
+  title: A kernel synthesis engine for hot straight-line SIMD kernels (separate crate, description contract)
+  status: proposed
+  date: '2026-12-12'
+  context: 'The compiler''s list scheduler and allocator leave the Faust kernels 2-5x above clean-room hand assembly
+    (trk 82.6 / 92.4 c/s, rotary 350.9 / 376.7); the hand results come from integrated scheduling, allocation and
+    multifunction packing with a search, which the per-pass compiler pipeline cannot express.'
+  decision: 'A new crate sharc-ksyn takes a kernel description (IF-TC-KSD), schedules it by integrated modulo
+    scheduling with register allocation and multifunction packing under the shared machine model of sharc-isa
+    (latencies, hazards, register groups, PM conflict cache), with a deterministic seeded search and hill climbing,
+    and emits only validated kernels, else the compiler''s code is kept. No bench-specific code paths: every rule
+    comes from the description or the machine model. Design: docs/design/ksyn.md.'
+  consequences:
+  - 'Faust trk loop body at the hand''s length: II 64 (adsp-2146x) and 70 (adsp-2156x), bit-identical (5e6318e4
+    short, 33cb0aaf long), emitted for now through an external prototype emitter.'
+  - sharc-isa gains Machine::pm_conflict (the conflict cache parameters per CPU), shared with the simulator's rule.
+  - Emission, the differential timing test and validation are still to come; until then no compiler path uses the
+    engine.
+- id: ADR-TC-KSYN-SAT
+  title: In-process incremental SAT solver (CaDiCaL) for the kernel engine's exact times phase
+  status: proposed
+  date: '2026-12-13'
+  context: 'The kernel engine''s exact times phase (REQ-TC-895, REQ-TC-896) solves one SAT problem per initiation
+    interval and refines it many times (refused placements, register bounds per row). Through the z3 SAT leg as a
+    process every refinement restarts the solver from scratch, and z3''s SAT engine is slow on these instances: on
+    the tracking kernel at II 64 (58.8k variables, 236k clauses) z3 needs 53 s where CaDiCaL needs 2.7 s. Options:
+    a solver binary from the system (needs a package install), the cadical crate (MIT, vendored C++ built with cc),
+    a pure-Rust solver (batsat, varisat).'
+  decision: 'sir-smt gains sat::Solver, CaDiCaL 1.9.5 in process through the cadical crate (MIT), incremental
+    (clauses added between solves, assumptions, a time budget per solve). sharc-ksyn uses only this interface,
+    never the crate directly. It is a search solver, not a proof leg: translation validation keeps its two solver
+    processes (ADR-TC-017), and a model from sat::Solver is always checked by its caller (the engine replays it
+    through its reservation table and judges the kernel). z3 stays a test-only cross-check of sat::Solver on small
+    formulas. A pure-Rust solver is the fallback if the C++ build becomes a problem.'
+  consequences:
+  - Building sir-smt (and so sharc-ksyn) compiles C++17 source with the system compiler (g++ or clang++); the
+    consequence "no C library or bindings" of ADR-TC-017 now holds for the proof legs only.
+  - New tool-only dependencies cadical, cc and their build helpers (docs/third-party.md); cargo deny clean; never
+    in the MIT run-time parts.
+- id: ADR-TC-CLOCK
+  title: Clocked sample bodies (lifted equations, superset guard, exact cold path)
+  status: proposed
+  date: '2026-12-13'
+  context: 'Event-driven Faust sample loops (trk: 60 selects, 61 compares, 5 divisions per sample) spend most of their
+    operations on logic whose result changes on a few samples in a hundred; the clean-room hand kernel keeps only the
+    filters, the envelopes and a guard in the loop and runs the rest out of line. The compiler''s event passes
+    (evgate, evchain, evhoist, rejoin) recover parts of this pattern by pattern.'
+  decision: 'A SIR pass (sir::clock) lifts one iteration of a qualifying loop to equations, classifies the state words
+    by rate (shadow, counter, held, tick), derives the exact change conditions, weakens them to guard rows by dropping
+    literals only, and rewrites the body: a hot block computes the every-sample values and the guard, the original
+    body runs when the guard is true, the hot values are stored otherwise. No rule names a program. Off by default
+    (SIR_CLOCK=1) until the kernel producer of stage S2 uses the hot block as the KSYN loop and the original body as
+    the rare routine. Design: docs/design/clocking.md.'
+  consequences:
+  - 'Faust trk: 105 assumptions, 31 guard rows, hot block 80 mul, 71 add/sub, 7 max, 6 abs as the round-2 design
+    predicted; bit-identical (5e6318e4 short, 33cb0aaf long) on both CPUs.'
+  - 'Through today''s backend alone the guarded body is slower (trk 658 / 671 comp c/s against 189.6 / 203.3): the
+    guard is integer logic and the hot block is neither paired nor packed. The pass therefore stays off until the
+    kernel producer exists.'
+  - Flip guards for held tones, lazy counters and the mode-table form of the guard (X3, X4) are later steps of the
+    same pass and need per-instance private storage (open contract point of the design).

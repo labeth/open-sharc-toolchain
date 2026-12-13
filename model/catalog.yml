@@ -282,6 +282,70 @@ catalog:
     definition: The simulator's core is about to execute an instruction at an address outside every allocated
       executable section of the program sharc-bench runs, after a return to a bad address or a jump through a
       clobbered register.
+  - id: EVT-KSYN-READ
+    name: the kernel engine reads a kernel description
+    definition: sharc-ksyn reads a .ksd kernel description (docs/design/ksyn.md section 1).
+  - id: EVT-KSYN-SCHEDULE
+    name: the kernel engine schedules a kernel description
+    definition: sharc-ksyn places the operations, registers and memory accesses of one iteration of a kernel in a
+      repeating table.
+  - id: EVT-KSYN-SEARCH
+    name: the kernel engine searches for a schedule
+    definition: sharc-ksyn runs its seeded restarts and hill climbing over schedule attempts, or replays a cached one.
+  - id: EVT-KSYN-PREDICT
+    name: the kernel engine predicts the cycles of a kernel
+    definition: sharc-ksyn's timing evaluator runs an emitted kernel's instructions along its executed path.
+  - id: EVT-KSYN-EMIT
+    name: the kernel engine emits a kernel
+    definition: sharc-ksyn writes the assembly text, setup C and guard contract of a scheduled kernel.
+  - id: EVT-KSYN-ROUTINE
+    name: the kernel engine schedules a kernel routine
+    definition: sharc-ksyn schedules a routine of several blocks with branches and calls, such as a kernel's rare
+      guard routine.
+  - id: EVT-KSYN-NO-SCHEDULE
+    name: the kernel engine finds no schedule for a description
+    definition: sharc-ksyn's search ends without a schedule at any initiation interval it tried for a kernel description.
+  - id: EVT-KSYN-REWRITE
+    name: the kernel engine runs a rewrite round
+    definition: Between search rounds sharc-ksyn rewrites a description (spills to engine-private scratch words,
+      rematerialization after an exit guard) and searches the rewritten description again.
+  - id: EVT-KSYN-VALIDATE
+    name: the kernel engine validates a kernel
+    definition: sharc-ksyn's validators run an emitted kernel or guard routine against its description.
+  - id: EVT-KSYN-REGISTERS
+    name: the kernel engine assigns the registers of a schedule
+    definition: The register phase of sharc-ksyn's constructive core gives data registers to the value instances of a
+      schedule whose times are fixed.
+  - id: EVT-KSYN-TIMES
+    name: the kernel engine fixes the times of a core schedule
+    definition: The times phase of sharc-ksyn's constructive core ends with a start row for every node.
+  - id: EVT-KSYN-REFUSED
+    name: a check refuses a core schedule
+    definition: Register allocation, addressing or the timing evaluator refuses a schedule of sharc-ksyn's constructive
+      core.
+  - id: EVT-KSYN-TESTS
+    name: the maintainer runs the kernel engine tests
+    definition: The maintainer runs the tests of crates/sharc-ksyn (cargo test -p sharc-ksyn).
+  - id: EVT-CLOCK
+    name: the compiler clocks a sample loop
+    definition: The clocking pass (crates/sir/src/clock, SIR_CLOCK=1) lifts, classifies and guards a sample loop.
+  - id: EVT-CLOCK-PLAN
+    name: the compiler plans the lanes of a clocked sample loop
+    definition: The clocking pass groups the hot values of a clocked sample loop into lane classes and lane pairs.
+  - id: EVT-CLOCK-DESCRIBE
+    name: the compiler describes a clocked sample loop as a kernel
+    definition: The clocking pass writes a kernel description (.ksd) of a clocked sample loop's hot path.
+  - id: EVT-CLOCK-BIND
+    name: the compiler binds a clocked loop to a kernel
+    definition: sharc-cc replaces a clocked loop's iterations by a call of a synthesised kernel (crates/sharc-cc/src/clockk.rs,
+      SIR_CLOCK_KERNEL=1).
+  - id: EVT-PROOF-STATE
+    name: a pass states a proof obligation
+    definition: A compiler pass states a proof obligation as a one-block sir function without memory accesses that returns
+      a truth value (crates/sir-smt).
+  - id: EVT-PROOF-ASK
+    name: a pass asks whether a proof obligation is discharged
+    definition: A compiler pass asks the proof ledger (crates/sir-smt) whether an obligation is discharged.
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled
@@ -305,3 +369,28 @@ catalog:
   - id: FEAT-PROFILE-USE
     name: a cycle profile is given
     definition: sharc-cc runs with -fprofile-use=FILE (a per-function cycle profile, "# sharc-profile v1").
+  - id: FEAT-PAIR-LAYOUT
+    name: the pair layout is enabled
+    definition: sharc-cc runs with SIR_PAIR_LAYOUT=1, which lays out lane pairs of module-private state objects
+      (crates/sir/src/pairlayout.rs, ADR-TC-PAIR-LAYOUT).
+  - id: FEAT-LANEPLAN
+    name: the SIR lane planner is enabled
+    definition: sharc-cc runs with SIR_LANEPLAN=1 (crates/sir/src/laneinterleave/laneplan.rs).
+  - id: FEAT-CLOCK-KERNEL
+    name: the kernel hook is enabled
+    definition: sharc-cc runs with SIR_CLOCK_KERNEL=1, which asks the kernel synthesis engine for kernels of clocked loops.
+  - id: FEAT-CLOCK-FORCE
+    name: forcing of active modes is enabled
+    definition: sharc-cc runs with SIR_CLOCK_FORCE=1, which forces the guard rows of active modes instead of testing them.
+  - id: FEAT-CLOCK-PROVER
+    name: a prover of guard obligations is registered
+    definition: The compiler has registered a prover of the clocking pass's guard obligations (sir::clock::set_prover).
+  - id: FEAT-KSYN-LATENESS
+    name: the lateness knob is on
+    definition: An attempt of sharc-ksyn's search runs with a lateness bound (the late knob of the attempt at 0 or more).
+  - id: FEAT-KSYN-ROBUST
+    name: the robust rules are enabled
+    definition: sharc-ksyn runs with its robust rules (KSYN_ROBUST, on by default in the sharc-ksyn tool).
+  - id: FEAT-KSYN-EXACT
+    name: the exact times phase is enabled
+    definition: sharc-ksyn runs with KSYN_EXACT set to a time budget in milliseconds for its SAT-based phases.
