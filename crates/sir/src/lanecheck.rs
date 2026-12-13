@@ -107,6 +107,7 @@ pub struct LaneCheck {
 pub type Edge<'a> = (&'a Target, &'a [Value]);
 
 /// An instruction about to run: its argument values and types.
+#[derive(Debug)]
 pub struct Step<'a> {
     pub inst: &'a Inst,
     pub args: &'a [Val],

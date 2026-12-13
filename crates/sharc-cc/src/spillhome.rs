@@ -81,6 +81,7 @@ pub enum Touch {
 type PrivateIndex = BTreeMap<Home, Vec<(usize, bool)>>;
 
 /// What the original code says about the words homes may live in.
+#[derive(Debug)]
 pub struct Oracle<'a> {
     spans: Spans<'a>,
     /// Possible roots: virtual registers defined once, in the entry block, by a copy of a
@@ -438,6 +439,7 @@ enum Node {
 }
 
 /// The allocation [`apply`] works on.
+#[derive(Debug)]
 pub struct Final<'a> {
     pub mf: &'a mut MFunc,
     /// Original instruction of every final one (`None`: inserted).
@@ -1181,6 +1183,7 @@ fn exclusive_scopes(oracle: &Oracle, h: Home) -> Vec<(Option<u32>, bool)> {
 
 /// The exclusive words of a function ([`MFunc::exclusive`]) whose base is defined once,
 /// with the instruction range of each scoped one's DO loop.
+#[derive(Debug)]
 pub struct ExclusiveIndex {
     words: Vec<(Exclusive, Option<(usize, usize)>)>,
 }

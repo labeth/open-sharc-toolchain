@@ -57,7 +57,7 @@ impl Span {
 pub(crate) type Defs = std::rc::Rc<BTreeMap<Reg, Vec<usize>>>;
 
 /// The span analysis of one function (cheap to clone: the definitions are shared).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct Spans<'a> {
     mf: &'a MFunc,
     defs: Defs,

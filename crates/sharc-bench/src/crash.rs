@@ -7,6 +7,7 @@
 use sharc_obj::Object;
 
 /// The executable sections of a program: [first, end) word addresses.
+#[derive(Debug)]
 pub struct CodeMap {
     ranges: Vec<(u32, u32)>,
 }
@@ -35,7 +36,7 @@ impl CodeMap {
 const TRAIL: usize = 8;
 
 /// The last instruction addresses executed, oldest first (a ring).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Trail {
     pcs: [u32; TRAIL],
     n: usize,

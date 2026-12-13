@@ -575,6 +575,7 @@ fn candidate(pey: bool, v: &T) -> bool {
 
 /// The code of a lane-paired loop: the original body, and the SIMD body with the code that
 /// enters (`prologue`, ending in `SimdOn`) and leaves (`epilogue`, with `SimdOff`) it.
+#[derive(Debug)]
 pub struct LoopCode<'a> {
     pub before: &'a [MI],
     pub prologue: &'a [MI],
@@ -745,6 +746,7 @@ fn run_regions(mf: &MFunc, a: &mut State, code: &[MI]) -> Result<(), String> {
 
 /// Straight-line code and its SIMD form ([`check_straight`]): the original operations of both
 /// lanes in program order, and the code replacing them.
+#[derive(Debug)]
 pub struct StraightCode<'a> {
     pub before: &'a [MI],
     pub after: &'a [MI],

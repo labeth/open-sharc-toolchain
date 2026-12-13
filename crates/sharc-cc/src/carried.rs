@@ -38,7 +38,7 @@ const R_FILE: usize = 16;
 type Segs = BTreeMap<Reg, Vec<(usize, usize)>>;
 
 /// What copy coalescing ([`crate::regalloc::coalesce`]) must know of the splits.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Carried {
     /// The old values split off (`p2`): never merged back into `p`.
     pub apart: BTreeSet<u32>,

@@ -135,6 +135,14 @@ pub struct File<'a> {
     pub explicit: &'a dyn Fn(&str) -> bool,
 }
 
+impl std::fmt::Debug for File<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("File")
+            .field("stem", &self.stem)
+            .finish_non_exhaustive()
+    }
+}
+
 // TRLC-LINKS: REQ-TC-390, REQ-TC-391
 /// Sets `opt_size` and `heat` of the module's functions from the profile, except those whose speed or
 /// size an attribute fixes (`file.explicit`). Returns the diagnostics: qualified profile lines of

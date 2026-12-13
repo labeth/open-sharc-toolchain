@@ -635,6 +635,7 @@ pub const RULES: &[Rule] = &[
 ];
 
 /// A function's instructions with the liveness after each of them ([`liveness`]).
+#[derive(Debug)]
 pub struct Site<'a> {
     pub insts: &'a [MI],
     pub live: &'a [u32],

@@ -1391,6 +1391,7 @@ fn propagate(ins: &mut [Option<State>], s: usize, st: &State) -> bool {
 }
 
 /// The allocation of one function as [`check`] reads it.
+#[derive(Debug)]
 pub struct Allocation<'a> {
     /// The code the allocator was given.
     pub orig: &'a [MI],
