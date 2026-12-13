@@ -54,7 +54,7 @@ filter = '''
 priority = 50
 
 [[profile.default.overrides]]
-# 2 to 4 minutes
+# 2 to 4 minutes (the kernel engine's and the clocking pass's: timed locally, 2026-12-13)
 filter = '''
     (binary_id(sharc-cc::slp) & test(=lane_pairs_found))
     | (binary_id(sir-tv::ring_wrap) & test(=wrapped_rings_validate))
@@ -62,5 +62,8 @@ filter = '''
     | (binary_id(sharc-bench::kernels) & test(=o2_kernels))
     | (binary_id(sharc-cc::bitfield_vs_host) & test(=bitfield_assignment_values_match_host_o2))
     | (binary_id(sharc-cc::faust_gap) & test(=r2_libm_clamps_are_inline))
+    | (binary_id(sharc-ksyn::core) & test(=serial_schedule_exists_for_every_description))
+    | (binary_id(sir-smt::ledger) & test(=ledger_entries_are_proved))
+    | binary_id(sharc-cc::clockk_sim)
 '''
 priority = 20
