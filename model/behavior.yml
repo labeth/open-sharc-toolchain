@@ -1,0 +1,2610 @@
+schemaVersion: 3
+behavior:
+  flows:
+  - id: FLOW-TC-BUILD
+    title: A program is built from source into an executable and a boot stream
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: FU-TC-LDR
+    description: The data that crosses each interface of the toolchain when a C or assembly program is compiled, assembled,
+      linked, turned into a boot stream and run in the simulator, and the public specifications each step follows.
+    entry:
+    - compile-c
+    - build-boot-stream
+    - assemble-source
+    - assemble-runtime
+    - disassemble
+    - decode-for-sir
+    exits:
+    - follow-pgr
+    - follow-elf
+    - deliver-boot-stream
+    - run-in-simulator
+    - deliver-link-map
+    steps:
+    - id: compile-c
+      kind: integration_call
+      next:
+      - parse-c
+      ref: FU-TC-CC
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-CC
+      interfaceRef: IF-TC-CLI
+      action: 'The developer runs sharc-cc on a C translation unit and gets an object file.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+      - DO-TC-OBJECT
+    - id: parse-c
+      kind: integration_call
+      next:
+      - read-c-language
+      - lower-to-sir
+      ref: FU-TC-CFRONT
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-CFRONT
+      interfaceRef: IF-TC-CFRONT-API
+      action: 'sharc-cc hands the translation unit to cfront, which preprocesses, parses and checks it.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+    - id: read-c-language
+      kind: integration_call
+      ref: REF-ISO-C11
+      sourceRef: FU-TC-CFRONT
+      destinationRef: REF-ISO-C11
+      interfaceRef: IF-TC-C11-SPEC
+      action: 'cfront reads the translation unit by the rules of C11 with CHAR_BIT 32.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+    - id: lower-to-sir
+      kind: integration_call
+      next:
+      - select-instructions
+      ref: FU-TC-SIR
+      sourceRef: FU-TC-CFRONT
+      destinationRef: FU-TC-SIR
+      interfaceRef: IF-TC-SIR
+      action: 'cfront lowers the checked translation unit into a sir module.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: select-instructions
+      kind: integration_call
+      next:
+      - assemble-generated-code
+      ref: FU-TC-SIR
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-SIR
+      interfaceRef: IF-TC-SIR
+      action: 'sharc-cc reads the optimised sir module and selects SHARC instructions.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: assemble-generated-code
+      kind: integration_call
+      next:
+      - encode-instructions
+      - write-object
+      ref: FU-TC-AS
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-AS
+      interfaceRef: IF-TC-AS
+      action: 'sharc-cc passes the assembly it generated to the sharc-as library, which returns the object.'
+      dataRefs:
+      - DO-TC-ASM-SOURCE
+      - DO-TC-OBJECT
+    - id: assemble-source
+      kind: integration_call
+      next:
+      - encode-instructions
+      - write-object
+      ref: FU-TC-AS
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-AS
+      interfaceRef: IF-TC-AS
+      action: 'The developer runs sharc-as on a source file in PGR syntax and gets an object file.'
+      dataRefs:
+      - DO-TC-ASM-SOURCE
+      - DO-TC-OBJECT
+    - id: assemble-runtime
+      kind: integration_call
+      next:
+      - encode-instructions
+      - write-object
+      ref: FU-TC-AS
+      sourceRef: FU-TC-RT
+      destinationRef: FU-TC-AS
+      interfaceRef: IF-TC-AS
+      action: 'The run-time library''s assembly sources (crt0, interrupt dispatch, DSP routines) are assembled by sharc-as.'
+      dataRefs:
+      - DO-TC-ASM-SOURCE
+    - id: encode-instructions
+      kind: integration_call
+      next:
+      - follow-pgr
+      ref: FU-TC-ISA
+      sourceRef: FU-TC-AS
+      destinationRef: FU-TC-ISA
+      interfaceRef: IF-TC-ISA-API
+      action: 'sharc-as parses each instruction with the sharc-isa syntax tables and encodes it into its instruction word.'
+      dataRefs:
+      - DO-TC-INSTRUCTION
+    - id: follow-pgr
+      kind: integration_call
+      ref: REF-SHARC-PGR
+      sourceRef: FU-TC-ISA
+      destinationRef: REF-SHARC-PGR
+      interfaceRef: IF-TC-PGR-SPEC
+      action: 'Every form of the sharc-isa tables follows an opcode drawing of the Programming Reference and cites its page.'
+      dataRefs:
+      - DO-TC-INSTRUCTION
+    - id: write-object
+      kind: integration_call
+      next:
+      - follow-elf
+      - read-memory-description
+      ref: FU-TC-OBJ
+      sourceRef: FU-TC-AS
+      destinationRef: FU-TC-OBJ
+      interfaceRef: IF-TC-ELF
+      action: 'sharc-as writes its sections, symbols and relocations through sharc-obj into an ELF32 object.'
+      dataRefs:
+      - DO-TC-OBJECT
+    - id: follow-elf
+      kind: integration_call
+      ref: REF-ELF-GABI
+      sourceRef: FU-TC-OBJ
+      destinationRef: REF-ELF-GABI
+      interfaceRef: IF-TC-ELF-SPEC
+      action: 'sharc-obj reads and writes objects in the ELF32 layout of the System V gABI with the SHARC extensions of docs/object-format.md.'
+      dataRefs:
+      - DO-TC-OBJECT
+    - id: read-memory-description
+      kind: integration_call
+      next:
+      - link-objects
+      ref: FU-TC-LD
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-LD
+      interfaceRef: IF-TC-MEMORY-DESC
+      action: 'sharc-ld (or sharc-cc for its link) reads the memory description of -T, or the target''s built-in one,
+        which sharc-ld --print-default-memory prints.'
+      dataRefs:
+      - DO-TC-MEMORY-MAP
+    - id: link-objects
+      kind: integration_call
+      next:
+      - read-executable
+      - run-in-simulator
+      - deliver-link-map
+      ref: FU-TC-OBJ
+      sourceRef: FU-TC-LD
+      destinationRef: FU-TC-OBJ
+      interfaceRef: IF-TC-ELF
+      action: 'sharc-ld reads the objects through sharc-obj and writes the linked executable.'
+      dataRefs:
+      - DO-TC-OBJECT
+      - DO-TC-EXECUTABLE
+    - id: build-boot-stream
+      kind: integration_call
+      next:
+      - read-executable
+      ref: FU-TC-LDR
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-LDR
+      interfaceRef: IF-TC-LDR-CLI
+      action: 'The developer runs sharc-ldr build (or sharc-romldr build for SHARC+) on the executable; sharc-ldr walk
+        reads a stream back and reports every malformed block.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+      - DO-TC-BOOT-STREAM
+    - id: read-executable
+      kind: integration_call
+      next:
+      - follow-loader-format
+      ref: FU-TC-OBJ
+      sourceRef: FU-TC-LDR
+      destinationRef: FU-TC-OBJ
+      interfaceRef: IF-TC-ELF
+      action: 'sharc-ldr reads the executable through sharc-obj.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+    - id: follow-loader-format
+      kind: integration_call
+      next:
+      - follow-boot-modes
+      ref: REF-LOADER-MANUAL
+      sourceRef: FU-TC-LDR
+      destinationRef: REF-LOADER-MANUAL
+      interfaceRef: IF-TC-LOADER-SPEC
+      action: 'sharc-ldr writes the blocks, tags and packing of the public loader format.'
+      dataRefs:
+      - DO-TC-BOOT-STREAM
+    - id: follow-boot-modes
+      kind: integration_call
+      next:
+      - deliver-boot-stream
+      ref: REF-ADSP2146X-HWR
+      sourceRef: FU-TC-LDR
+      destinationRef: REF-ADSP2146X-HWR
+      interfaceRef: IF-TC-HWR-SPEC
+      action: 'The boot stream and its kernel follow the boot modes and memory map of the Hardware Reference.'
+      dataRefs:
+      - DO-TC-BOOT-STREAM
+    - id: deliver-link-map
+      kind: integration_call
+      ref: ACT-DSP-DEVELOPER
+      sourceRef: FU-TC-LD
+      destinationRef: ACT-DSP-DEVELOPER
+      interfaceRef: IF-TC-LINK-MAP
+      action: 'On request (-Map; sharc-build always) the developer gets the map file of the link: memory use and free
+        ranges per block, section placement and symbols with their sizes.'
+      dataRefs:
+      - DO-TC-LINK-MAP
+    - id: deliver-boot-stream
+      kind: integration_call
+      ref: ACT-DSP-DEVELOPER
+      sourceRef: FU-TC-LDR
+      destinationRef: ACT-DSP-DEVELOPER
+      interfaceRef: IF-TC-BOOT-STREAM
+      action: 'The developer gets the boot stream to program into the boot memory.'
+      dataRefs:
+      - DO-TC-BOOT-STREAM
+    - id: disassemble
+      kind: integration_call
+      next:
+      - follow-pgr
+      ref: FU-TC-ISA
+      sourceRef: FU-TC-BINUTILS
+      destinationRef: FU-TC-ISA
+      interfaceRef: IF-TC-ISA-API
+      action: 'sharc-objdump reads an object and decodes its instruction words with the sharc-isa tables.'
+      dataRefs:
+      - DO-TC-INSTRUCTION
+      - DO-TC-OBJECT
+    - id: decode-for-sir
+      kind: integration_call
+      next:
+      - follow-pgr
+      ref: FU-TC-ISA
+      sourceRef: FU-TC-SIR
+      destinationRef: FU-TC-ISA
+      interfaceRef: IF-TC-ISA-API
+      action: 'sir uses the sharc-isa compute tables for the bit-exact semantics of the processing-element operations.'
+      dataRefs:
+      - DO-TC-INSTRUCTION
+    - id: run-in-simulator
+      kind: integration_call
+      ref: REF-SIMULATOR
+      sourceRef: FU-TC-CC
+      destinationRef: REF-SIMULATOR
+      interfaceRef: IF-TC-SIM-API
+      action: 'The end-to-end tests load the linked executable into the simulator''s SHARC core, run it and compare the results with the sir interpreter.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+  - id: FLOW-TC-VALIDATE
+    title: Each optimisation step of a compilation is validated
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: ACT-DSP-DEVELOPER
+    description: With -fvalidate, sharc-cc-tv observes every sir pass and the machine-IR steps fill_delay_slots and
+      finish_loops, asks both solvers whether the function before and after can differ, replays a solver's model in
+      the sir interpreter and fails the compilation on a confirmed counterexample (docs/translation-validation.md).
+    entry:
+    - run-validating-compiler
+    exits:
+    - report-verdict
+    steps:
+    - id: run-validating-compiler
+      kind: integration_call
+      next:
+      - observe-pass
+      ref: FU-TC-SIR-TV
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-SIR-TV
+      interfaceRef: IF-TC-TV-API
+      action: 'The developer runs sharc-cc-tv -fvalidate on a translation unit.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+    - id: observe-pass
+      kind: integration_call
+      next:
+      - ask-solvers
+      ref: FU-TC-CC
+      sourceRef: FU-TC-SIR-TV
+      destinationRef: FU-TC-CC
+      interfaceRef: IF-TC-PASS-HOOK
+      action: 'The registered PassObserver receives each function before and after a sir pass or a machine-IR step.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+      - DO-TC-MIR
+    - id: ask-solvers
+      kind: integration_call
+      next:
+      - replay-counterexample
+      - report-verdict
+      ref: REF-SMT-SOLVERS
+      sourceRef: FU-TC-SIR-TV
+      destinationRef: REF-SMT-SOLVERS
+      interfaceRef: IF-TC-SMT-SOLVER
+      action: 'sir-smt sends the bit-blasted query to z3 as a SAT solver and the SMT-LIB2 query to cvc5; a proof needs
+        both to answer unsat.'
+      dataRefs:
+      - DO-TC-SMT-QUERY
+    - id: replay-counterexample
+      kind: integration_call
+      next:
+      - report-verdict
+      ref: FU-TC-SIR
+      sourceRef: FU-TC-SIR-TV
+      destinationRef: FU-TC-SIR
+      interfaceRef: IF-TC-SIR
+      action: 'sir-tv runs both functions in the sir interpreter on the solver''s inputs to confirm the difference.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: report-verdict
+      kind: integration_call
+      ref: ACT-DSP-DEVELOPER
+      sourceRef: FU-TC-SIR-TV
+      destinationRef: ACT-DSP-DEVELOPER
+      interfaceRef: IF-TC-TV-API
+      action: 'sharc-cc-tv reports the verdict per pass and, on a counterexample, fails the compilation and writes the
+        before and after functions as a test case.'
+      dataRefs:
+      - DO-TC-TV-VERDICT
+      - DO-TC-TV-CASE
+  - id: FLOW-TC-PROVE-RULES
+    title: Rewrite rules are proven and mined
+    kind: data
+    frequency: on-demand
+    sourceRef: FU-TC-CC
+    destinationRef: REF-SMT-SOLVERS
+    description: With -fegraph sharc-cc runs the e-graph optimiser, whose rules are proven by both solver legs; the
+      superoptimiser mines windows at the after-peep hook and proves every instance of the peep_proven rules.
+    entry:
+    - optimise-egraph
+    - mine-windows
+    exits:
+    - prove-with-solvers
+    steps:
+    - id: optimise-egraph
+      kind: integration_call
+      next:
+      - prove-rule
+      ref: FU-TC-SIR-EGRAPH
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-SIR-EGRAPH
+      interfaceRef: IF-TC-EGRAPH-API
+      action: 'sharc-cc -fegraph passes each sir module to sir_egraph::optimize_module, which replaces a block only by a
+        strictly cheaper extraction.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: mine-windows
+      kind: integration_call
+      next:
+      - collect-after-peep
+      ref: FU-TC-SUPEROPT
+      sourceRef: ACT-MAINTAINER
+      destinationRef: FU-TC-SUPEROPT
+      interfaceRef: IF-TC-MINE-CLI
+      action: 'The maintainer runs sharc-mine over a manifest of C files and gets the most frequent windows with their
+        shorter equivalents.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+      - DO-TC-MINED-WINDOWS
+    - id: collect-after-peep
+      kind: integration_call
+      next:
+      - prove-rule
+      ref: FU-TC-CC
+      sourceRef: FU-TC-SUPEROPT
+      destinationRef: FU-TC-CC
+      interfaceRef: IF-TC-PASS-HOOK
+      action: 'sharc-mine reads the final machine IR of each function at the after-peep hook point.'
+      dataRefs:
+      - DO-TC-MIR
+    - id: prove-rule
+      kind: integration_call
+      next:
+      - prove-with-solvers
+      ref: FU-TC-SIR-TV
+      sourceRef: FU-TC-SIR-EGRAPH
+      destinationRef: FU-TC-SIR-TV
+      interfaceRef: IF-TC-SMT-API
+      action: 'Both sides of every rule instance are built with sir_smt::sem and checked with sir_smt::solver.'
+      dataRefs:
+      - DO-TC-SMT-QUERY
+    - id: prove-with-solvers
+      kind: integration_call
+      ref: REF-SMT-SOLVERS
+      sourceRef: FU-TC-SIR-TV
+      destinationRef: REF-SMT-SOLVERS
+      interfaceRef: IF-TC-SMT-SOLVER
+      action: 'The query goes to both solver processes; a rule passes only when both answer unsat.'
+      dataRefs:
+      - DO-TC-SMT-QUERY
+  - id: FLOW-TC-WCET
+    title: A worst-case execution time bound is computed for a linked image
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: ACT-DSP-DEVELOPER
+    description: sharc-wcet reads a linked image and its WCET facts, reconstructs the flow graph with the sharc-isa
+      decoder, bounds the loops, applies the timing rules of the Programming Reference and reports the bound or
+      UNBOUNDED; the tests compare every bound with the simulator.
+    entry:
+    - analyse-entry
+    - emit-loop-bounds
+    exits:
+    - report-bound
+    - check-against-simulator
+    steps:
+    - id: emit-loop-bounds
+      kind: integration_call
+      next:
+      - analyse-entry
+      ref: FU-TC-WCET
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-WCET
+      interfaceRef: IF-TC-WCET-ANNOT
+      action: 'sharc-cc writes the bounds of #pragma loop_count into the .wcet.loops section that sharc-wcet reads.'
+      dataRefs:
+      - DO-TC-WCET-FACTS
+    - id: analyse-entry
+      kind: integration_call
+      next:
+      - read-image
+      ref: FU-TC-WCET
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-WCET
+      interfaceRef: IF-TC-WCET-CLI
+      action: 'The developer runs sharc-wcet on an image with entry symbols, annotation files and optionally a preset
+        graph.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+      - DO-TC-WCET-FACTS
+      - DO-TC-PRESET-GRAPH
+    - id: read-image
+      kind: integration_call
+      next:
+      - decode-image
+      ref: FU-TC-OBJ
+      sourceRef: FU-TC-WCET
+      destinationRef: FU-TC-OBJ
+      interfaceRef: IF-TC-ELF
+      action: 'sharc-wcet reads sections, symbols, .wcet.loops and .wcet.guards of the executable through sharc-obj.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+    - id: decode-image
+      kind: integration_call
+      next:
+      - apply-timing-rules
+      ref: FU-TC-ISA
+      sourceRef: FU-TC-WCET
+      destinationRef: FU-TC-ISA
+      interfaceRef: IF-TC-ISA-API
+      action: 'sharc-wcet decodes every reached instruction word with the sharc-isa tables and their timing model.'
+      dataRefs:
+      - DO-TC-INSTRUCTION
+    - id: apply-timing-rules
+      kind: integration_call
+      next:
+      - report-bound
+      ref: REF-SHARC-PGR
+      sourceRef: FU-TC-WCET
+      destinationRef: REF-SHARC-PGR
+      interfaceRef: IF-TC-PGR-SPEC
+      action: 'Stalls, branch costs, loop set-up and memory conflicts follow the cited Programming Reference pages;
+        DDR2 timing follows the Hardware Reference.'
+      dataRefs:
+      - DO-TC-INSTRUCTION
+    - id: report-bound
+      kind: integration_call
+      ref: ACT-DSP-DEVELOPER
+      sourceRef: FU-TC-WCET
+      destinationRef: ACT-DSP-DEVELOPER
+      interfaceRef: IF-TC-WCET-CLI
+      action: 'sharc-wcet prints the bound or UNBOUNDED with its reasons and the assumptions, or whether the preset fits
+        the period.'
+      dataRefs:
+      - DO-TC-WCET-REPORT
+    - id: check-against-simulator
+      kind: integration_call
+      ref: REF-SIMULATOR
+      sourceRef: FU-TC-WCET
+      destinationRef: REF-SIMULATOR
+      interfaceRef: IF-TC-SIM-API
+      action: 'The soundness tests run each kernel in the simulator and assert bound >= measured cycles.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+  - id: FLOW-TC-BOUNDS
+    title: Every memory access of a program is checked against its object
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: ACT-DSP-DEVELOPER
+    description: sir-bounds compiles the configured C sources to optimised sir through the sharc-cc driver, interprets
+      them abstractly and reports a verdict per access, checking the assumption uses against the baseline.
+    entry:
+    - check-configuration
+    exits:
+    - report-accesses
+    steps:
+    - id: check-configuration
+      kind: integration_call
+      next:
+      - compile-to-sir
+      ref: FU-TC-SIR-BOUNDS
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-SIR-BOUNDS
+      interfaceRef: IF-TC-BOUNDS-CLI
+      action: 'The developer runs sir-bounds on a configuration, a baseline and the assembly sources of its contracts.'
+      dataRefs:
+      - DO-TC-BOUNDS-CONFIG
+      - DO-TC-BOUNDS-BASELINE
+      - DO-TC-ASM-SOURCE
+    - id: compile-to-sir
+      kind: integration_call
+      next:
+      - analyse-sir
+      ref: FU-TC-CC
+      sourceRef: FU-TC-SIR-BOUNDS
+      destinationRef: FU-TC-CC
+      interfaceRef: IF-TC-CC-DRIVER
+      action: 'sir-bounds compiles each source with its build flags through sharc_cc::driver to optimised sir.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+      - DO-TC-SIR-MODULE
+    - id: analyse-sir
+      kind: integration_call
+      next:
+      - report-accesses
+      ref: FU-TC-SIR
+      sourceRef: FU-TC-SIR-BOUNDS
+      destinationRef: FU-TC-SIR
+      interfaceRef: IF-TC-SIR
+      action: 'sir-bounds walks the sir functions with value ranges, linear relations and the memory model.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: report-accesses
+      kind: integration_call
+      ref: ACT-DSP-DEVELOPER
+      sourceRef: FU-TC-SIR-BOUNDS
+      destinationRef: ACT-DSP-DEVELOPER
+      interfaceRef: IF-TC-BOUNDS-CLI
+      action: 'sir-bounds prints each access with its verdict and fails when an assumption use exceeds the baseline.'
+      dataRefs:
+      - DO-TC-BOUNDS-REPORT
+  - id: FLOW-TC-BENCH
+    title: Kernel cycles are measured against their budgets
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-MAINTAINER
+    destinationRef: ACT-MAINTAINER
+    description: sharc-bench compiles each kernel with sharc-cc, runs it in the simulator, checks the results against
+      the sir interpreter and an x86 build, and compares cycles and stack accesses with budgets.toml (ADR-TC-PERF-BENCH).
+    entry:
+    - run-bench
+    exits:
+    - report-budgets
+    steps:
+    - id: run-bench
+      kind: integration_call
+      next:
+      - compile-kernel
+      ref: FU-TC-BENCH
+      sourceRef: ACT-MAINTAINER
+      destinationRef: FU-TC-BENCH
+      interfaceRef: IF-TC-BENCH-CLI
+      action: 'The maintainer runs sharc-bench (or cargo test -p sharc-bench) with the accepted budgets.'
+      dataRefs:
+      - DO-TC-BUDGETS
+    - id: compile-kernel
+      kind: integration_call
+      next:
+      - run-kernel
+      - build-on-host
+      ref: FU-TC-CC
+      sourceRef: FU-TC-BENCH
+      destinationRef: FU-TC-CC
+      interfaceRef: IF-TC-CC-DRIVER
+      action: 'sharc-bench compiles each kernel through sharc_cc::driver and links it with the run-time library.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+      - DO-TC-EXECUTABLE
+    - id: run-kernel
+      kind: integration_call
+      next:
+      - report-budgets
+      ref: REF-SIMULATOR
+      sourceRef: FU-TC-BENCH
+      destinationRef: REF-SIMULATOR
+      interfaceRef: IF-TC-SIM-API
+      action: 'The kernel runs in the simulator''s SHARC core, which counts its cycles and stack accesses.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+    - id: build-on-host
+      kind: integration_call
+      next:
+      - report-budgets
+      ref: REF-HOST-CC
+      sourceRef: FU-TC-BENCH
+      destinationRef: REF-HOST-CC
+      interfaceRef: IF-TC-HOST-CC
+      action: 'The same C is built for x86-64 and run as the bit-exact oracle of default and -Os builds.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+    - id: report-budgets
+      kind: integration_call
+      ref: ACT-MAINTAINER
+      sourceRef: FU-TC-BENCH
+      destinationRef: ACT-MAINTAINER
+      interfaceRef: IF-TC-BENCH-CLI
+      action: 'sharc-bench fails a kernel above its budget + 5 %, reports improvements and with --update-budgets rewrites
+        budgets.toml and the docs/perf.md table.'
+      dataRefs:
+      - DO-TC-BUDGETS
+  - id: FLOW-TC-INSPECT
+    title: Objects and executables are inspected
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: ACT-DSP-DEVELOPER
+    description: The binary utilities read objects and executables through sharc-obj and print disassembly, symbols,
+      sizes, source lines and hardware-loop findings.
+    entry:
+    - run-binutils
+    exits:
+    - read-for-listing
+    steps:
+    - id: run-binutils
+      kind: integration_call
+      next:
+      - read-for-listing
+      ref: FU-TC-BINUTILS
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-BINUTILS
+      interfaceRef: IF-TC-BINUTILS-CLI
+      action: 'The developer runs sharc-objdump, sharc-nm, sharc-size, sharc-addr2line or sharc-loopcheck on objects or
+        executables and gets a listing.'
+      dataRefs:
+      - DO-TC-OBJECT
+      - DO-TC-EXECUTABLE
+      - DO-TC-LISTING
+    - id: read-for-listing
+      kind: integration_call
+      ref: FU-TC-OBJ
+      sourceRef: FU-TC-BINUTILS
+      destinationRef: FU-TC-OBJ
+      interfaceRef: IF-TC-ELF
+      action: 'The utilities read sections, symbols, relocations and .debug_line through sharc-obj.'
+      dataRefs:
+      - DO-TC-OBJECT
+      - DO-TC-EXECUTABLE
+  - id: FLOW-TC-COMPILE-PASSES
+    title: A translation unit passes through every compiler phase and pass
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: FU-TC-LDR
+    description: 'The data that each phase of sharc-cc hands to the next: the typed syntax tree, the sir module through the pass pipeline (scalar, control-flow, loop, memory and ring passes in the order of ADR-TC-LOOP-PASS-ORDER), the legalised module, machine IR before and after allocation, the assembly with its WCET loop bounds, the object, the executable placed by the memory map and the boot stream.'
+    entry:
+    - cc-drive
+    exits:
+    - cc-observe-steps
+    - cc-build-boot-image
+    steps:
+    - id: cc-drive
+      kind: integration_call
+      next:
+      - cc-parse-front-end
+      ref: FU-TC-CC-DRIVER
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-CC-DRIVER
+      interfaceRef: IF-TC-CLI
+      action: 'The developer runs sharc-cc; the driver parses the options and runs the phases for each input, stopping after --emit-sir, -S or -c.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+    - id: cc-parse-front-end
+      kind: integration_call
+      next:
+      - cc-lower-checked-tree
+      ref: FU-TC-CFRONT
+      sourceRef: FU-TC-CC-DRIVER
+      destinationRef: FU-TC-CFRONT
+      interfaceRef: IF-TC-CFRONT-API
+      action: 'The driver hands the translation unit to cfront, which preprocesses, parses and checks it into a typed syntax tree.'
+      dataRefs:
+      - DO-TC-C-SOURCE
+      - DO-TC-C-AST
+    - id: cc-lower-checked-tree
+      kind: integration_call
+      next:
+      - cc-run-early-passes
+      ref: FU-TC-SIR
+      sourceRef: FU-TC-CFRONT
+      destinationRef: FU-TC-SIR
+      interfaceRef: IF-TC-SIR
+      action: 'cfront lowers the typed syntax tree into a sir module, which the sir verifier checks.'
+      dataRefs:
+      - DO-TC-C-AST
+      - DO-TC-SIR-MODULE
+    - id: cc-run-early-passes
+      kind: integration_call
+      next:
+      - cc-inline-calls
+      ref: FU-TC-SIR-OPT
+      sourceRef: FU-TC-CC-DRIVER
+      destinationRef: FU-TC-SIR-OPT
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'The pass pipeline runs the early scalar passes on every function (remove_unreachable, fold_constants, simplify, mem2reg, dce).'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: cc-inline-calls
+      kind: integration_call
+      next:
+      - cc-clean-up
+      ref: FU-TC-SIR-OPT
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-SIR
+      interfaceRef: IF-TC-SIR
+      action: 'inline_calls copies small callees into their callers across the module.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: cc-clean-up
+      kind: integration_call
+      next:
+      - cc-if-convert
+      ref: FU-TC-SIR-OPT
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-SIR-OPT
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'Three cleanup rounds per function (fold_constants, simplify, bool_arith, fold_branches, remove_unreachable, remove_dead_params, dce), then load_cse, div_pow2, div_const and hoist_loop_constants.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: cc-if-convert
+      kind: integration_call
+      next:
+      - cc-shape-loops
+      ref: FU-TC-SIR-CFOPT
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-SIR-CFOPT
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'if_convert makes the safe diamonds and triangles straight-line code and bool_arith turns 0/1 arithmetic into i1 logic.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: cc-shape-loops
+      kind: integration_call
+      next:
+      - cc-version-and-promote
+      ref: FU-TC-SIR-LOOPOPT
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-SIR-LOOPOPT
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'canon_loops, the unrolling passes, licm and later the induction passes (rem_counters, strength_reduce, merge_pointer_ivs, jam_outer_pairs) shape the loops.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: cc-version-and-promote
+      kind: integration_call
+      next:
+      - cc-ring-idioms
+      ref: FU-TC-SIR-MEMOPT
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-SIR-MEMOPT
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'interchange_cascades, version_loops and promote_loop_memory run with the loop facts that the interchange and versioning tests prove; a second round follows the induction passes.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+      - DO-TC-LOOP-FACTS
+    - id: cc-ring-idioms
+      kind: integration_call
+      next:
+      - cc-demote
+      ref: FU-TC-SIR-RING
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-SIR-RING
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'ring_idioms and wrapped_rings turn the ring positions of the promoted loops into circ values.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: cc-demote
+      kind: integration_call
+      next:
+      - cc-observe-steps
+      - cc-legalise
+      ref: FU-TC-SIR-MEMOPT
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-SIR-MEMOPT
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'The late cleanup runs if-conversion, bool_arith, canon_loops and remove_dead_cycles, and demote_for_pressure moves promoted words back to their homes under the loop facts.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+      - DO-TC-LOOP-FACTS
+    - id: cc-observe-steps
+      kind: integration_call
+      ref: FU-TC-CC
+      sourceRef: FU-TC-SIR-OPT
+      destinationRef: FU-TC-CC
+      interfaceRef: IF-TC-PASS-HOOK
+      action: 'Each sir pass and machine-IR stage is reported to the registered observers (translation validation, tracing) with the function before and after it.'
+      dataRefs:
+      - DO-TC-PASS-STEP
+    - id: cc-legalise
+      kind: integration_call
+      next:
+      - cc-select-instructions
+      ref: FU-TC-CC-ISEL
+      sourceRef: FU-TC-CC-DRIVER
+      destinationRef: FU-TC-CC-ISEL
+      interfaceRef: IF-TC-SIR
+      action: 'legalize replaces operations without a short SHARC sequence by run-time helper calls; the legalised module is verified.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+      - DO-TC-LEGAL-SIR
+    - id: cc-select-instructions
+      kind: integration_call
+      next:
+      - cc-schedule-loops
+      ref: FU-TC-CC-ISEL
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-CC-ISEL
+      interfaceRef: IF-TC-SIR
+      action: 'Instruction selection turns each legalised function into machine IR over virtual registers with hardware loops, SIMD and lane-paired regions.'
+      dataRefs:
+      - DO-TC-LEGAL-SIR
+      - DO-TC-MIR
+    - id: cc-schedule-loops
+      kind: integration_call
+      next:
+      - cc-allocate-registers
+      ref: FU-TC-CC-SCHED
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-CC-SCHED
+      interfaceRef: IF-TC-MIR-STAGE
+      action: 'The modulo scheduler pipelines hardware DO-loop bodies and, for SHARC+, the list scheduler orders straight-line code, before allocation.'
+      dataRefs:
+      - DO-TC-MIR
+    - id: cc-allocate-registers
+      kind: integration_call
+      next:
+      - cc-finish-function
+      ref: FU-TC-CC-REGALLOC
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-CC-REGALLOC
+      interfaceRef: IF-TC-MIR-STAGE
+      action: 'The register allocator assigns both register files and the DAG registers, trying the ring, steered and hard-wired M variants.'
+      dataRefs:
+      - DO-TC-MIR
+      - DO-TC-ALLOCATED-MIR
+    - id: cc-finish-function
+      kind: integration_call
+      next:
+      - cc-emit-assembly
+      ref: FU-TC-CC-FINISH
+      sourceRef: FU-TC-CC
+      destinationRef: FU-TC-CC-FINISH
+      interfaceRef: IF-TC-MIR-STAGE
+      action: 'finish_function runs frame, peephole, branch layout, packing, delay-slot filling and finish_loops on the allocated function and checks bundles, hardware loops and the ABI.'
+      dataRefs:
+      - DO-TC-ALLOCATED-MIR
+    - id: cc-emit-assembly
+      kind: integration_call
+      next:
+      - cc-assemble-unit
+      ref: FU-TC-CC
+      sourceRef: FU-TC-CC-DRIVER
+      destinationRef: FU-TC-CC
+      interfaceRef: IF-TC-CC-DRIVER
+      action: 'The backend writes the assembly text of the module with its .wcet.loops entries.'
+      dataRefs:
+      - DO-TC-ASM-SOURCE
+      - DO-TC-WCET-FACTS
+    - id: cc-assemble-unit
+      kind: integration_call
+      next:
+      - cc-link-unit
+      ref: FU-TC-AS
+      sourceRef: FU-TC-CC-DRIVER
+      destinationRef: FU-TC-AS
+      interfaceRef: IF-TC-AS
+      action: 'The driver assembles the text with the sharc-as library into an object.'
+      dataRefs:
+      - DO-TC-ASM-SOURCE
+      - DO-TC-OBJECT
+    - id: cc-link-unit
+      kind: integration_call
+      next:
+      - cc-build-boot-image
+      ref: FU-TC-LD
+      sourceRef: FU-TC-CC-DRIVER
+      destinationRef: FU-TC-LD
+      interfaceRef: IF-TC-ELF
+      action: 'The driver links the objects with the run-time library through the sharc-ld library, placing the sections by the target''s memory map.'
+      dataRefs:
+      - DO-TC-OBJECT
+      - DO-TC-MEMORY-MAP
+      - DO-TC-EXECUTABLE
+    - id: cc-build-boot-image
+      kind: integration_call
+      ref: FU-TC-LDR
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-LDR
+      interfaceRef: IF-TC-LDR-CLI
+      action: 'The developer turns the executable into a boot stream with sharc-ldr build.'
+      dataRefs:
+      - DO-TC-EXECUTABLE
+      - DO-TC-BOOT-STREAM
+  - id: FLOW-TC-FAUST-SIR
+    title: A Faust program reaches the compiler as a sir module
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: FU-TC-SIR-OPT
+    description: 'The Faust sir backend (tools/faust-sir, on the Faust branches) writes a sir module that keeps the facts Faust knows; sharc-cc reads it as a .sir input and compiles it like C.'
+    entry:
+    - faust-translate-faust
+    exits:
+    - faust-optimise-sir-input
+    steps:
+    - id: faust-translate-faust
+      kind: integration_call
+      next:
+      - faust-read-sir-input
+      ref: REF-FAUST-SIR
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: REF-FAUST-SIR
+      interfaceRef: IF-TC-FAUST-SIR
+      action: 'The developer runs Faust with -lang sir on a Faust program and gets a sir module (a build input like generated C; the toolchain''s builds need no Faust).'
+      dataRefs:
+      - DO-TC-FAUST-PROGRAM
+      - DO-TC-SIR-MODULE
+    - id: faust-read-sir-input
+      kind: integration_call
+      next:
+      - faust-optimise-sir-input
+      ref: FU-TC-CC-DRIVER
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-CC-DRIVER
+      interfaceRef: IF-TC-CLI
+      action: 'The developer passes the .sir file to sharc-cc, which parses it and runs the sir verifier.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+    - id: faust-optimise-sir-input
+      kind: integration_call
+      ref: FU-TC-SIR-OPT
+      sourceRef: FU-TC-CC-DRIVER
+      destinationRef: FU-TC-SIR-OPT
+      interfaceRef: IF-TC-SIR-PASS
+      action: 'The module goes through the same pass pipeline and code generation as a lowered C translation unit (FLOW-TC-COMPILE-PASSES).'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+  relationships:
+  - type: contains
+    from: FG-TC-ISA
+    to: FU-TC-ISA
+  - type: deployed_to
+    from: FU-TC-ISA
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-ISA
+    to: FU-TC-OBJ
+  - type: deployed_to
+    from: FU-TC-OBJ
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-BINUTILS
+    to: FU-TC-AS
+  - type: deployed_to
+    from: FU-TC-AS
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-BINUTILS
+    to: FU-TC-LD
+  - type: deployed_to
+    from: FU-TC-LD
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-BINUTILS
+    to: FU-TC-LDR
+  - type: deployed_to
+    from: FU-TC-LDR
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-BINUTILS
+    to: FU-TC-BINUTILS
+  - type: deployed_to
+    from: FU-TC-BINUTILS
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-SIR
+  - type: deployed_to
+    from: FU-TC-SIR
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-CC
+  - type: deployed_to
+    from: FU-TC-CC
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-CFRONT
+  - type: deployed_to
+    from: FU-TC-CFRONT
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-RUNTIME
+    to: FU-TC-RT
+  - type: deployed_to
+    from: FU-TC-RT
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-AS
+    to: IF-TC-ISA-API
+  - type: depends_on
+    from: FU-TC-AS
+    to: IF-TC-ELF
+  - type: depends_on
+    from: FU-TC-LD
+    to: IF-TC-ELF
+  - type: depends_on
+    from: FU-TC-LDR
+    to: IF-TC-ELF
+  - type: depends_on
+    from: FU-TC-BINUTILS
+    to: IF-TC-ISA-API
+  - type: depends_on
+    from: FU-TC-BINUTILS
+    to: IF-TC-ELF
+  - type: depends_on
+    from: FU-TC-CC
+    to: IF-TC-SIR
+  - type: depends_on
+    from: FU-TC-CC
+    to: IF-TC-AS
+  - type: depends_on
+    from: FU-TC-CC
+    to: IF-TC-ELF
+  - type: depends_on
+    from: FU-TC-CFRONT
+    to: IF-TC-SIR
+  - type: depends_on
+    from: FU-TC-RT
+    to: IF-TC-AS
+  - type: depends_on
+    from: FU-TC-ISA
+    to: IF-TC-PGR-SPEC
+  - type: depends_on
+    from: FU-TC-OBJ
+    to: IF-TC-ELF-SPEC
+  - type: depends_on
+    from: FU-TC-LDR
+    to: IF-TC-LOADER-SPEC
+  - type: depends_on
+    from: FU-TC-LDR
+    to: IF-TC-HWR-SPEC
+  - type: depends_on
+    from: FU-TC-CFRONT
+    to: IF-TC-C11-SPEC
+  - type: depends_on
+    from: FU-TC-RT
+    to: IF-TC-HWR-SPEC
+  - type: depends_on
+    from: FU-TC-SIR
+    to: IF-TC-SIM-API
+  - type: depends_on
+    from: FU-TC-AS
+    to: IF-TC-SIM-API
+  - type: depends_on
+    from: FU-TC-SIR
+    to: IF-TC-ISA-API
+  - type: implements
+    from: FU-TC-ISA
+    to: IF-TC-ISA-API
+  - type: implements
+    from: FU-TC-OBJ
+    to: IF-TC-ELF
+  - type: implements
+    from: FU-TC-LDR
+    to: IF-TC-BOOT-STREAM
+  - type: implements
+    from: FU-TC-SIR
+    to: IF-TC-SIR
+  - type: implements
+    from: FU-TC-CC
+    to: IF-TC-CLI
+  - type: implements
+    from: FU-TC-AS
+    to: IF-TC-AS
+  - type: writes
+    from: FU-TC-AS
+    to: DO-TC-OBJECT
+  - type: reads
+    from: FU-TC-LD
+    to: DO-TC-OBJECT
+  - type: writes
+    from: FU-TC-LD
+    to: DO-TC-OBJECT
+  - type: writes
+    from: FU-TC-LDR
+    to: DO-TC-BOOT-STREAM
+  - type: interacts_with
+    from: ACT-DSP-DEVELOPER
+    to: IF-TC-CLI
+  - type: interacts_with
+    from: ACT-DSP-DEVELOPER
+    to: IF-TC-AS
+  - type: satisfies
+    from: FU-TC-ISA
+    to: CTRL-TC-ROUND-TRIP
+  - type: satisfies
+    from: FU-TC-AS
+    to: CTRL-TC-ROUND-TRIP
+  - type: satisfies
+    from: FU-TC-BINUTILS
+    to: CTRL-TC-ROUND-TRIP
+  - type: satisfies
+    from: FU-TC-OBJ
+    to: CTRL-TC-ROUND-TRIP
+  - type: satisfies
+    from: FU-TC-ISA
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-OBJ
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-AS
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-LD
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-LDR
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-BINUTILS
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-SIR
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-CC
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-CFRONT
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-RT
+    to: CTRL-TC-MANUAL-TESTS
+  - type: satisfies
+    from: FU-TC-AS
+    to: CTRL-TC-SIM-E2E
+  - type: satisfies
+    from: FU-TC-LD
+    to: CTRL-TC-SIM-E2E
+  - type: satisfies
+    from: FU-TC-LDR
+    to: CTRL-TC-SIM-E2E
+  - type: satisfies
+    from: FU-TC-CC
+    to: CTRL-TC-SIM-E2E
+  - type: satisfies
+    from: FU-TC-SIR
+    to: CTRL-TC-SIM-E2E
+  - type: satisfies
+    from: FU-TC-RT
+    to: CTRL-TC-SIM-E2E
+  - type: satisfies
+    from: FU-TC-ISA
+    to: CTRL-TC-PROVENANCE-SCAN
+  - type: contains
+    from: FG-TC-BINUTILS
+    to: FU-TC-POLICY
+  - type: deployed_to
+    from: FU-TC-POLICY
+    to: DEP-DEV-PC
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-BENCH
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-FAUST-SIR
+  - type: deployed_to
+    from: FU-TC-FAUST-SIR
+    to: DEP-DEV-PC
+  - type: deployed_to
+    from: FU-TC-BENCH
+    to: DEP-DEV-PC
+  - type: satisfies
+    from: FU-TC-BENCH
+    to: CTRL-TC-PERF-BUDGETS
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-SIR-OPT
+  - type: deployed_to
+    from: FU-TC-SIR-OPT
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-SIR-OPT
+    to: IF-TC-SIR
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-SIR-CFOPT
+  - type: deployed_to
+    from: FU-TC-SIR-CFOPT
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-SIR-CFOPT
+    to: IF-TC-SIR
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-SIR-LOOPOPT
+  - type: deployed_to
+    from: FU-TC-SIR-LOOPOPT
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-SIR-LOOPOPT
+    to: IF-TC-SIR
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-SIR-MEMOPT
+  - type: deployed_to
+    from: FU-TC-SIR-MEMOPT
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-SIR-MEMOPT
+    to: IF-TC-SIR
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-SIR-RING
+  - type: deployed_to
+    from: FU-TC-SIR-RING
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-SIR-RING
+    to: IF-TC-SIR
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-CC-DRIVER
+  - type: deployed_to
+    from: FU-TC-CC-DRIVER
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-CC-DRIVER
+    to: IF-TC-CFRONT-API
+  - type: depends_on
+    from: FU-TC-CC-DRIVER
+    to: IF-TC-SIR
+  - type: depends_on
+    from: FU-TC-CC-DRIVER
+    to: IF-TC-AS
+  - type: depends_on
+    from: FU-TC-CC-DRIVER
+    to: IF-TC-ELF
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-CC-ISEL
+  - type: deployed_to
+    from: FU-TC-CC-ISEL
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-CC-ISEL
+    to: IF-TC-SIR
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-CC-SCHED
+  - type: deployed_to
+    from: FU-TC-CC-SCHED
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-CC-SCHED
+    to: IF-TC-ISA-API
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-CC-REGALLOC
+  - type: deployed_to
+    from: FU-TC-CC-REGALLOC
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-CC-REGALLOC
+    to: IF-TC-ISA-API
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-CC-FINISH
+  - type: deployed_to
+    from: FU-TC-CC-FINISH
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-CC-FINISH
+    to: IF-TC-ISA-API
+  - type: implements
+    from: FU-TC-SIR-OPT
+    to: IF-TC-SIR-PASS
+  - type: implements
+    from: FU-TC-CC-FINISH
+    to: IF-TC-MIR-STAGE
+  - type: implements
+    from: FU-TC-CC-DRIVER
+    to: IF-TC-CC-DRIVER
+  - type: depends_on
+    from: FU-TC-CC
+    to: IF-TC-MIR-STAGE
+  - type: interacts_with
+    from: ACT-DSP-DEVELOPER
+    to: IF-TC-FAUST-SIR
+  - type: writes
+    from: FU-TC-CC-DRIVER
+    to: DO-TC-EXECUTABLE
+  - type: reads
+    from: FU-TC-SIR-MEMOPT
+    to: DO-TC-LOOP-FACTS
+  - type: writes
+    from: FU-TC-SIR-MEMOPT
+    to: DO-TC-LOOP-FACTS
+  events:
+  - id: EVT-SM-AS-STAGE-DONE
+    name: Assembler stage finished
+    description: Preprocessing, pass 1, relaxation or pass 2 finished without an error.
+    requirements: [REQ-TC-010, REQ-TC-012]
+  - id: EVT-SM-AS-ERROR
+    name: Assembler stage reported an error
+    description: A stage reported an invalid line (file, line, column, reason).
+    requirements: [REQ-TC-011]
+  - id: EVT-SM-AS-LAYOUT-CHANGED
+    name: Relaxation round changed the layout
+    description: A relaxation round changed an instruction size, moved an item or newly marked a loop tail.
+    requirements: [REQ-TC-010, REQ-TC-033]
+  - id: EVT-SM-AS-LAYOUT-STABLE
+    name: Relaxation round left the layout unchanged
+    description: A relaxation round changed no size, offset or loop-tail mark.
+    requirements: [REQ-TC-010]
+  - id: EVT-SM-LDR-KERNEL-READ
+    name: Kernel prefix read
+    description: The stream holds at least the kernel's words, which are taken as the kernel.
+    requirements: [REQ-TC-032]
+  - id: EVT-SM-LDR-SHORT
+    name: Stream shorter than the kernel
+    description: The stream ends before the kernel's words.
+    requirements: [REQ-TC-032]
+  - id: EVT-SM-LDR-BLOCK
+    name: Block read
+    description: A three-word header with a known tag and its whole payload were read, and the block has no defect.
+    requirements: [REQ-TC-030, REQ-TC-032]
+  - id: EVT-SM-LDR-BLOCK-DEFECT
+    name: Defective block read
+    description: A block was read whole but breaks a rule (count 0 for a tag that needs a count).
+    requirements: [REQ-TC-032]
+  - id: EVT-SM-LDR-FINAL-INIT
+    name: FINAL_INIT read
+    description: The FINAL_INIT block and its IVT payload were read and no word follows.
+    requirements: [REQ-TC-030, REQ-TC-032]
+  - id: EVT-SM-LDR-FINAL-TRAILING
+    name: FINAL_INIT read with trailing words
+    description: The FINAL_INIT block was read and words follow it.
+    requirements: [REQ-TC-032]
+  - id: EVT-SM-LDR-BROKEN
+    name: Stream broken
+    description: A header is truncated, its tag is unknown or its payload runs past the end of the stream.
+    requirements: [REQ-TC-032]
+  - id: EVT-SM-WCET-GRAPH-BUILT
+    name: Flow graph built
+    description: Every instruction reachable from the entry was explored in its sequencer context with the value analysis.
+    requirements: [REQ-TC-110]
+  - id: EVT-SM-WCET-ANALYSIS-ERROR
+    name: Analysis cannot start
+    description: The entry symbol, an annotation or the image is invalid (for example a SHARC+ image).
+    requirements: [REQ-TC-110, REQ-TC-112]
+  - id: EVT-SM-WCET-LOOP-BOUNDED
+    name: Loop bounded
+    description: LCNTR, an induction variable, abstract unrolling, .wcet.loops or an annotation bounds a loop.
+    requirements: [REQ-TC-110, REQ-TC-112]
+  - id: EVT-SM-WCET-LOOP-UNBOUNDED
+    name: Loop without a bound
+    description: No method bounds a loop, or a part of the code cannot be analysed (an issue is recorded).
+    requirements: [REQ-TC-111]
+  - id: EVT-SM-WCET-NO-RETURN
+    name: No path returns
+    description: The longest-path computation finds no path from the entry to a return.
+    requirements: [REQ-TC-111]
+  - id: EVT-SM-WCET-PATHS-DONE
+    name: Longest path computed
+    description: Loop costs and the longest path of the acyclic rest were computed.
+    requirements: [REQ-TC-110]
+  - id: EVT-SM-TV-UNSUPPORTED
+    name: Pair outside the model
+    description: The pass changed the signature or the function is variadic.
+    requirements: [REQ-TC-100]
+  - id: EVT-SM-TV-AFTER-LOOPS-LONGER
+    name: Function after the pass loops longer
+    description: The bound check finds that the function after the pass can run its loops more often than its unrolling
+      covers.
+    requirements: [REQ-TC-100]
+  - id: EVT-SM-TV-NO-DIFFERENCE-COMPLETE
+    name: No difference for every input
+    description: Both solvers answer unsat and no loop of either side can exceed its unrolling.
+    requirements: [REQ-TC-100, REQ-TC-102]
+  - id: EVT-SM-TV-NO-DIFFERENCE-BOUNDED
+    name: No difference up to the bound
+    description: Both solvers answer unsat for every run whose loops stay within k iterations.
+    requirements: [REQ-TC-100, REQ-TC-102]
+  - id: EVT-SM-TV-DIFFERENCE
+    name: Solver model of a difference
+    description: A solver gives inputs for which an observable result differs.
+    requirements: [REQ-TC-100, REQ-TC-101]
+  - id: EVT-SM-TV-TIMEOUT
+    name: Solver timeout
+    description: A query did not finish within SIR_TV_TIMEOUT_MS.
+    requirements: [REQ-TC-100]
+  - id: EVT-SM-TV-UNDECIDED
+    name: Query undecided
+    description: The solvers disagree or fail, or the encoding exceeds its size limit.
+    requirements: [REQ-TC-100, REQ-TC-102]
+  - id: EVT-SM-TV-INDUCTION-PROVEN
+    name: Inductive proof succeeded
+    description: The equality invariant at the loop headers is inductive for a pass that kept the control-flow graph.
+    requirements: [REQ-TC-100]
+  - id: EVT-SM-TV-INDUCTION-FAILED
+    name: Inductive proof failed
+    description: The inductive proof does not apply or does not succeed.
+    requirements: [REQ-TC-100]
+  - id: EVT-SM-TV-REPLAY-DIFFERS
+    name: Interpreter confirms the difference
+    description: Both functions run in the sir interpreter on the solver's inputs give different results.
+    requirements: [REQ-TC-101]
+  - id: EVT-SM-TV-REPLAY-AGREES
+    name: Interpreter refutes the difference
+    description: Both functions run in the sir interpreter on the solver's inputs give the same results, or both runs stop
+      before their end.
+    requirements: [REQ-TC-101, REQ-TC-103, REQ-TC-550]
+  - id: EVT-SM-BOUNDS-COMPILED
+    name: Sources compiled to sir
+    description: Every configured source was compiled to optimised sir and linked into one module.
+    requirements: [REQ-TC-120]
+  - id: EVT-SM-BOUNDS-ERROR
+    name: Configuration or compile error
+    description: The configuration, a source or a baseline cannot be read or compiled.
+    requirements: [REQ-TC-120]
+  - id: EVT-SM-BOUNDS-PASS-CHANGED
+    name: Fixpoint pass changed something
+    description: A pass over the entries changed the heap or a function result.
+    requirements: [REQ-TC-120]
+  - id: EVT-SM-BOUNDS-PASS-STABLE
+    name: Fixpoint pass changed nothing
+    description: A pass over the entries changed neither the heap nor any result.
+    requirements: [REQ-TC-120]
+  - id: EVT-SM-BOUNDS-FROZEN-DONE
+    name: Unreached functions analysed
+    description: The functions no entry reaches were analysed with unknown arguments against the frozen heap and every
+      access has its verdict.
+    requirements: [REQ-TC-120, REQ-TC-121]
+  - id: EVT-SM-BOUNDS-USE-NEW
+    name: Assumption use beyond the baseline
+    description: The run uses an assumption more often than the baseline lists.
+    requirements: [REQ-TC-122]
+  - id: EVT-SM-BOUNDS-COMPARED
+    name: Baseline compared
+    description: Every assumption use of the run was compared with the baseline.
+    requirements: [REQ-TC-122]
+  - id: EVT-SM-BOUNDS-NO-BASELINE
+    name: Run without a baseline
+    description: The run was started without --baseline, so nothing is compared.
+    requirements: [REQ-TC-120]
+  - id: EVT-SM-SIROPT-EARLY-DONE
+    name: Early passes and inlining done
+    description: The early passes ran on every function and inline_calls ran on the module.
+    requirements: [REQ-TC-200, REQ-TC-205]
+  - id: EVT-SM-SIROPT-ROUND-DONE
+    name: Cleanup round done
+    description: One round of the scalar cleanup passes finished on the function.
+    requirements: [REQ-TC-200, REQ-TC-204]
+  - id: EVT-SM-SIROPT-LOOPS-DONE
+    name: Loop shaping done
+    description: If-conversion, load_cse, the division passes, canon_loops, unrolling and licm finished on the function.
+    requirements: [REQ-TC-200]
+  - id: EVT-SM-SIROPT-MEMORY-DONE
+    name: Memory round done
+    description: Interchange, versioning, promotion and the ring passes of one round finished.
+    requirements: [REQ-TC-200, REQ-TC-212]
+  - id: EVT-SM-SIROPT-REVERSION
+    name: Second versioning round requested
+    description: The function has the version attribute, so versioning and promotion run again with the induction pointers.
+    requirements: [REQ-TC-200, REQ-TC-212]
+  - id: EVT-SM-SIROPT-NO-VERSION
+    name: No second versioning round
+    description: The function does not have the version attribute.
+    requirements: [REQ-TC-200]
+  - id: EVT-SM-SIROPT-OBSERVER-FAILED
+    name: A pass observer failed
+    description: An observer of a pass (for example the translation validator) returned an error; the passes keep running.
+    requirements: [REQ-TC-203]
+  - id: EVT-SM-SIROPT-FINISHED
+    name: Pipeline finished
+    description: The late cleanup and demotion finished on the function.
+    requirements: [REQ-TC-200, REQ-TC-203]
+  - id: EVT-SM-CCD-ARGS-PARSED
+    name: Command line parsed
+    description: parse_args accepted the command line.
+    requirements: [REQ-TC-226]
+  - id: EVT-SM-CCD-SIR-READY
+    name: Optimised sir ready
+    description: The input was lowered from C or read as sir, verified and optimised.
+    requirements: [REQ-TC-226]
+  - id: EVT-SM-CCD-ASM-READY
+    name: Assembly ready
+    description: The backend produced the assembly text of the module.
+    requirements: [REQ-TC-226]
+  - id: EVT-SM-CCD-OBJECT-READY
+    name: Objects ready
+    description: Every input is an object (assembled or read).
+    requirements: [REQ-TC-226]
+  - id: EVT-SM-CCD-LINKED
+    name: Linked
+    description: sharc-ld linked the objects with the run-time library and the executable was written.
+    requirements: [REQ-TC-226]
+  - id: EVT-SM-CCD-STOP
+    name: Stop option reached
+    description: The phase that --emit-sir, -S or -c names finished and its output was written.
+    requirements: [REQ-TC-226]
+  - id: EVT-SM-CCD-FAILED
+    name: Phase failed
+    description: A phase returned an error, which main prints with the input's name before exiting with status 1.
+    requirements: [REQ-TC-227]
+  - id: EVT-SM-CCF-SELECTED
+    name: Instructions selected
+    description: Instruction selection and the clean-ups before allocation finished for the function.
+    requirements: [REQ-TC-232]
+  - id: EVT-SM-CCF-TRIAL
+    name: Trial allocation
+    description: Another variant (without rings, steered pointers, hard-wired M registers, a SIMD or pipelining trial) was allocated for comparison.
+    requirements: [REQ-TC-220, REQ-TC-232]
+  - id: EVT-SM-CCF-PIPELINE-PAYS
+    name: Pipelining pays
+    description: The trial allocation of a pipelined loop needs no more spill slots than without pipelining, or its added
+      spill code costs less than half of what the shorter loop saves.
+    requirements: [REQ-TC-218]
+  - id: EVT-SM-CCF-PIPELINE-KEPT
+    name: Pipelined loop kept
+    description: pipeline_and_allocate keeps a loop pipelined.
+    requirements: [REQ-TC-218]
+  - id: EVT-SM-CCF-CHOSEN
+    name: Variant chosen
+    description: The variant with the lowest estimated weighted size was kept.
+    requirements: [REQ-TC-220, REQ-TC-232]
+  - id: EVT-SM-CCF-CHECKED
+    name: Final checks passed
+    description: The machine-IR stages finished and bundle::check, loopcheck::check and loopcheck::check_abi passed.
+    requirements: [REQ-TC-222, REQ-TC-232]
+  - id: EVT-SM-CCF-UNSUPPORTED
+    name: Function unsupported
+    description: Selection, allocation or a final check reported the function as unsupported.
+    requirements: [REQ-TC-222, REQ-TC-232]
+  - id: EVT-SM-SMT-LEG-SAT
+    name: A leg answered sat
+    description: A solver leg found a model; the other legs are stopped.
+    requirements: [REQ-TC-229]
+  - id: EVT-SM-SMT-LEG-UNSAT
+    name: A leg answered unsat
+    description: A solver leg proved the query unsatisfiable.
+    requirements: [REQ-TC-229, REQ-TC-102]
+  - id: EVT-SM-SMT-LEG-UNKNOWN
+    name: A leg could not decide
+    description: A solver leg timed out, could not start or gave up.
+    requirements: [REQ-TC-229]
+  - id: EVT-SM-SMT-ALL-ANSWERED
+    name: Every leg answered
+    description: The answer channel closed with no sat answer.
+    requirements: [REQ-TC-229]
+  - id: EVT-SM-WCETFP-JOIN
+    name: A state changed a node
+    description: A propagated state joined into a node's state changed it, so the node goes back on the worklist.
+    requirements: [REQ-TC-230]
+  - id: EVT-SM-WCETFP-STABLE
+    name: A state changed nothing
+    description: A propagated state is already covered by the node's state.
+    requirements: [REQ-TC-230]
+  - id: EVT-SM-WCETFP-EMPTY
+    name: Worklist empty
+    description: No node is left on the worklist.
+    requirements: [REQ-TC-230]
+  - id: EVT-SM-WCETFP-BUDGET
+    name: Step budget exceeded
+    description: The worklist ran more than MAX_STEPS node visits.
+    requirements: [REQ-TC-231]
+  - id: EVT-SM-EVC-FLAGS-CLEAR
+    name: Every event flag of the run is zero
+    description: The head's one test finds the or of the run's event flags zero.
+    requirements: [REQ-TC-303]
+  - id: EVT-SM-EVC-FLAG-SET
+    name: An event flag of the run is set
+    description: The head's one test finds the or of the run's event flags non-zero.
+    requirements: [REQ-TC-303]
+  - id: EVT-SM-EVC-GUARD-TESTED
+    name: Guard tested
+    description: The original region tests one event guard of the run.
+    requirements: [REQ-TC-303]
+  - id: EVT-SM-EVC-REGION-DONE
+    name: Region left
+    description: Control reaches the join block that every path through the region reaches.
+    requirements: [REQ-TC-303]
+  - id: EVT-SM-SF-HOST-FOUND
+    name: Host with a free move slot found
+    description: A guest data move can pass every instruction up to a host whose bundle with it is encodable.
+    requirements: [REQ-TC-331]
+  - id: EVT-SM-SF-FREE-REGISTER
+    name: Free register for a blocked load
+    description: A load that a register conflict of its destination blocks finds a data register free from its new
+      place to the last read of its value.
+    requirements: [REQ-TC-333]
+  - id: EVT-SM-SF-NO-SLOT
+    name: No slot for the guest
+    description: A guest finds no host within the window and no renamed placement; it stays.
+    requirements: [REQ-TC-331]
+  - id: EVT-SM-SF-NOT-COSTLIER
+    name: Filled order not costlier
+    description: The function with its filled runs costs no more cycles than before (crate::ordered_cost, counting
+      DAG write-to-use stalls and PM-bus cache conflicts).
+    requirements: [REQ-TC-331]
+  - id: EVT-SM-SF-COSTLIER
+    name: Filled order costlier
+    description: The function with its filled runs would cost more cycles than before.
+    requirements: [REQ-TC-331]
+  - id: EVT-SM-IMM-LOAD
+    name: Immediate load
+    description: An instruction Rn = k of the tracked data register and immediate, outside a SIMD region.
+    requirements: [REQ-TC-314]
+  - id: EVT-SM-IMM-DEFINE
+    name: Register defined otherwise
+    description: An instruction other than Rn = k defines the tracked register.
+    requirements: [REQ-TC-314]
+  - id: EVT-SM-IMM-NOT-FALLTHROUGH
+    name: Control does not only fall through
+    description: A label, the first instruction of a DO loop, a call, a SIMD mode switch or any instruction that is not
+      plain; another path may reach the next instruction.
+    requirements: [REQ-TC-314]
+  - id: EVT-SM-RGC-STORE-ONE
+    name: Store to one word of a mirrored pair
+    description: A store gives a guard word, or the line word it mirrors, a value the other word does not hold.
+    requirements: [REQ-TC-362, REQ-TC-363]
+  - id: EVT-SM-RGC-STORE-SYNC
+    name: Store that makes the pair equal
+    description: A store gives the other word of the pair the same value (the mirroring store of the Faust backend).
+    requirements: [REQ-TC-362, REQ-TC-363]
+  - id: EVT-SM-RGC-LOAD
+    name: Load of a word of a mirrored pair
+    description: The interpreter, with fact checks on, loads a guard word or the line word it mirrors.
+    requirements: [REQ-TC-362]
+  machines:
+  - id: SM-TC-AS-ASSEMBLE
+    name: Assembling one source
+    description: sharc-as runs the preprocessor, pass 1 (statements, macros, label offsets), VISA relaxation and pass
+      2 (encoding, relocations, restriction checks); any error suppresses the object (lib.rs assemble_with_fs).
+    owner: FU-TC-AS
+    initial: STATE-AS-PREPROCESSING
+    variables:
+    - {name: errors, type: Boolean, initial: false}
+    - {name: objectWritten, type: Boolean, initial: false}
+    states:
+    - id: STATE-AS-PREPROCESSING
+      name: Preprocessing
+      description: Includes, defines and conditionals are expanded into lines.
+      requirements: [REQ-TC-010]
+    - id: STATE-AS-PASS1
+      name: Pass 1
+      description: Statements are split, macros expanded and labels assigned section offsets.
+      requirements: [REQ-TC-010, REQ-TC-011]
+    - id: STATE-AS-RELAXING
+      name: Relaxing
+      description: VISA sections get the shortest instruction forms (SM-TC-AS-RELAX).
+      requirements: [REQ-TC-010, REQ-TC-033]
+    - id: STATE-AS-PASS2
+      name: Pass 2
+      description: Instructions and data are encoded with all labels known; symbolic operands become relocations; hardware
+        loop and hazard restrictions are checked.
+      requirements: [REQ-TC-010, REQ-TC-012, REQ-TC-033]
+    - id: STATE-AS-OBJECT
+      name: Object written
+      description: The ELF32 object is returned.
+      final: true
+      requirements: [REQ-TC-012]
+    - id: STATE-AS-NO-OBJECT
+      name: No object
+      description: Errors were reported and no object is returned.
+      final: true
+      requirements: [REQ-TC-011]
+    transitions:
+    - {id: TR-AS-PP-DONE, from: STATE-AS-PREPROCESSING, to: STATE-AS-PASS1, on: EVT-SM-AS-STAGE-DONE, requirements: [REQ-TC-010],
+      description: The preprocessor reported no error.}
+    - {id: TR-AS-PP-ERROR, from: STATE-AS-PREPROCESSING, to: STATE-AS-NO-OBJECT, on: EVT-SM-AS-ERROR, effect: errors := true,
+      requirements: [REQ-TC-011], description: A preprocessor error ends the run.}
+    - {id: TR-AS-PASS1-DONE, from: STATE-AS-PASS1, to: STATE-AS-RELAXING, on: EVT-SM-AS-STAGE-DONE, requirements: [REQ-TC-010],
+      description: Pass 1 reported no error.}
+    - {id: TR-AS-PASS1-ERROR, from: STATE-AS-PASS1, to: STATE-AS-NO-OBJECT, on: EVT-SM-AS-ERROR, effect: errors := true,
+      requirements: [REQ-TC-011], description: An error in pass 1 skips relaxation and pass 2.}
+    - {id: TR-AS-RELAX-DONE, from: STATE-AS-RELAXING, to: STATE-AS-PASS2, on: EVT-SM-AS-STAGE-DONE, requirements: [REQ-TC-010],
+      description: Relaxation ended (it reports no errors).}
+    - {id: TR-AS-PASS2-DONE, from: STATE-AS-PASS2, to: STATE-AS-OBJECT, on: EVT-SM-AS-STAGE-DONE, effect: objectWritten := true,
+      requirements: [REQ-TC-012], description: Pass 2 encoded everything without an error.}
+    - {id: TR-AS-PASS2-ERROR, from: STATE-AS-PASS2, to: STATE-AS-NO-OBJECT, on: EVT-SM-AS-ERROR, effect: errors := true,
+      requirements: [REQ-TC-011, REQ-TC-033], description: 'An encoding, range or restriction error suppresses the object.'}
+    invariants:
+    - id: INV-AS-NO-OBJECT-ON-ERROR
+      requirements: [REQ-TC-011]
+      expr: objectWritten implies not errors
+      description: An object is produced only when no stage reported an error.
+    - id: INV-AS-ERROR-MEANS-NO-OBJECT
+      requirements: [REQ-TC-011]
+      expr: in_state(STATE-AS-NO-OBJECT) implies (errors and not objectWritten)
+      description: A run that ends without an object has reported an error.
+    - id: INV-AS-OBJECT-ONLY-AT-END
+      requirements: [REQ-TC-012]
+      expr: objectWritten implies in_state(STATE-AS-OBJECT)
+      description: The object exists only once pass 2 has finished.
+  - id: SM-TC-AS-RELAX
+    name: VISA relaxation of a section
+    description: Rounds of layout over a VISA section (asm/layout.rs relax_section); rounds 0 to 15 may shrink or grow
+      instructions, from round 16 sizes may only grow, and at most 64 rounds run. The variable round counts the rounds
+      that changed the layout.
+    owner: FU-TC-AS
+    initial: STATE-AS-RELAX-FREE
+    variables:
+    - {name: round, type: Integer, initial: 0}
+    states:
+    - id: STATE-AS-RELAX-FREE
+      name: Free sizing
+      description: Each instruction takes the shortest form its operands allow at the current offsets.
+      requirements: [REQ-TC-010]
+    - id: STATE-AS-RELAX-GROW
+      name: Grow-only sizing
+      description: An instruction keeps at least its size of the previous round, so the layout reaches a fixpoint.
+      requirements: [REQ-TC-010]
+    - id: STATE-AS-RELAX-STABLE
+      name: Layout fixed
+      description: The section layout is final; loop tails keep 48-bit forms.
+      final: true
+      requirements: [REQ-TC-010, REQ-TC-033]
+    transitions:
+    - {id: TR-AS-RELAX-FREE-ROUND, from: STATE-AS-RELAX-FREE, to: STATE-AS-RELAX-FREE, on: EVT-SM-AS-LAYOUT-CHANGED,
+      guard: round < 15, effect: round := round + 1, requirements: [REQ-TC-010], description: Another free round follows.}
+    - {id: TR-AS-RELAX-START-GROW, from: STATE-AS-RELAX-FREE, to: STATE-AS-RELAX-GROW, on: EVT-SM-AS-LAYOUT-CHANGED,
+      guard: round >= 15, effect: round := round + 1, requirements: [REQ-TC-010], description: Round 16 onwards may only grow.}
+    - {id: TR-AS-RELAX-GROW-ROUND, from: STATE-AS-RELAX-GROW, to: STATE-AS-RELAX-GROW, on: EVT-SM-AS-LAYOUT-CHANGED,
+      guard: round < 63, effect: round := round + 1, requirements: [REQ-TC-010], description: Another grow-only round follows.}
+    - {id: TR-AS-RELAX-ROUND-LIMIT, from: STATE-AS-RELAX-GROW, to: STATE-AS-RELAX-STABLE, on: EVT-SM-AS-LAYOUT-CHANGED,
+      guard: round >= 63, effect: round := round + 1, requirements: [REQ-TC-010], description: The 64th round ends relaxation;
+        pass 2 reports an operand that no longer fits its form.}
+    - {id: TR-AS-RELAX-FREE-FIXED, from: STATE-AS-RELAX-FREE, to: STATE-AS-RELAX-STABLE, on: EVT-SM-AS-LAYOUT-STABLE,
+      requirements: [REQ-TC-010], description: The layout did not change in a free round.}
+    - {id: TR-AS-RELAX-GROW-FIXED, from: STATE-AS-RELAX-GROW, to: STATE-AS-RELAX-STABLE, on: EVT-SM-AS-LAYOUT-STABLE,
+      requirements: [REQ-TC-010], description: The layout did not change in a grow-only round.}
+    invariants:
+    - id: INV-AS-RELAX-TERMINATES
+      requirements: [REQ-TC-010]
+      expr: round <= 64
+      description: Relaxation runs at most 64 rounds.
+    - id: INV-AS-RELAX-GROW-AFTER-16
+      requirements: [REQ-TC-010]
+      expr: in_state(STATE-AS-RELAX-GROW) implies round >= 16
+      description: Sizes are held grow-only only after 16 rounds of free sizing.
+  - id: SM-TC-LDR-WALK
+    name: Walking a boot stream
+    description: sharc-ldr walk (stream.rs walk) reads the kernel prefix, then block after block until FINAL_INIT, a
+      broken header or the end of the stream, and collects a problem for every malformed block.
+    owner: FU-TC-LDR
+    initial: STATE-LDR-KERNEL
+    variables:
+    - {name: blocks, type: Integer, initial: 0}
+    - {name: problems, type: Integer, initial: 0}
+    - {name: finalSeen, type: Boolean, initial: false}
+    states:
+    - id: STATE-LDR-KERNEL
+      name: Reading the kernel
+      description: The first kernel_words words (384 normally, 0 without a kernel) are the boot kernel.
+      requirements: [REQ-TC-031, REQ-TC-032]
+    - id: STATE-LDR-BLOCKS
+      name: Reading blocks
+      description: Each three-word header (tag, count, address) and its packed payload is read and checked.
+      requirements: [REQ-TC-030, REQ-TC-032]
+    - id: STATE-LDR-FINAL
+      name: FINAL_INIT reached
+      description: The FINAL_INIT block with its IVT ended the stream.
+      final: true
+      requirements: [REQ-TC-030, REQ-TC-032]
+    - id: STATE-LDR-DEFECTIVE
+      name: Stream broken
+      description: The walk stopped at a truncated header, an unknown tag or a payload past the end; the stream is
+        returned with the problem.
+      final: true
+      requirements: [REQ-TC-032]
+    - id: STATE-LDR-REJECTED
+      name: Stream rejected
+      description: The stream is shorter than the kernel; the walk returns an error.
+      final: true
+      requirements: [REQ-TC-032]
+    transitions:
+    - {id: TR-LDR-KERNEL-READ, from: STATE-LDR-KERNEL, to: STATE-LDR-BLOCKS, on: EVT-SM-LDR-KERNEL-READ, requirements: [REQ-TC-032],
+      description: The kernel prefix is taken.}
+    - {id: TR-LDR-SHORT, from: STATE-LDR-KERNEL, to: STATE-LDR-REJECTED, on: EVT-SM-LDR-SHORT, requirements: [REQ-TC-032],
+      description: A stream shorter than its kernel is an error.}
+    - {id: TR-LDR-BLOCK, from: STATE-LDR-BLOCKS, to: STATE-LDR-BLOCKS, on: EVT-SM-LDR-BLOCK, effect: blocks := blocks + 1,
+      requirements: [REQ-TC-030, REQ-TC-032], description: A well-formed block is kept.}
+    - {id: TR-LDR-BLOCK-DEFECT, from: STATE-LDR-BLOCKS, to: STATE-LDR-BLOCKS, on: EVT-SM-LDR-BLOCK-DEFECT, effect: blocks := blocks
+        + 1; problems := problems + 1, requirements: [REQ-TC-032], description: The block is kept and its defect reported;
+        the walk goes on.}
+    - {id: TR-LDR-FINAL, from: STATE-LDR-BLOCKS, to: STATE-LDR-FINAL, on: EVT-SM-LDR-FINAL-INIT, effect: blocks := blocks
+        + 1; finalSeen := true, requirements: [REQ-TC-030, REQ-TC-032], description: FINAL_INIT ends the stream.}
+    - {id: TR-LDR-FINAL-TRAILING, from: STATE-LDR-BLOCKS, to: STATE-LDR-FINAL, on: EVT-SM-LDR-FINAL-TRAILING, effect: blocks
+        := blocks + 1; finalSeen := true; problems := problems + 1, requirements: [REQ-TC-032], description: Words after
+        FINAL_INIT are reported.}
+    - {id: TR-LDR-BROKEN, from: STATE-LDR-BLOCKS, to: STATE-LDR-DEFECTIVE, on: EVT-SM-LDR-BROKEN, effect: problems := problems
+        + 1, requirements: [REQ-TC-032], description: The walk stops and reports where the stream broke.}
+    invariants:
+    - id: INV-LDR-BROKEN-STREAM-REPORTED
+      requirements: [REQ-TC-032]
+      expr: in_state(STATE-LDR-DEFECTIVE) implies problems >= 1
+      description: A walk that stops before FINAL_INIT has reported why.
+    - id: INV-LDR-NOTHING-AFTER-FINAL
+      requirements: [REQ-TC-030, REQ-TC-032]
+      expr: finalSeen implies in_state(STATE-LDR-FINAL)
+      description: No block is read after FINAL_INIT.
+    - id: INV-LDR-PROBLEMS-PER-BLOCK
+      requirements: [REQ-TC-032]
+      expr: problems <= blocks + 1
+      description: Every block contributes at most one problem, and a broken stream one more.
+  - id: SM-TC-WCET-CALL
+    name: Bounding one call
+    description: sharc-wcet (lib.rs run, explore.rs, timing.rs) explores the flow graph from the entry, bounds every loop
+      and computes the longest path; any loop without a bound makes the result UNBOUNDED.
+    owner: FU-TC-WCET
+    initial: STATE-WCET-EXPLORING
+    variables:
+    - {name: unbounded, type: Integer, initial: 0}
+    - {name: boundReported, type: Boolean, initial: false}
+    states:
+    - id: STATE-WCET-EXPLORING
+      name: Exploring
+      description: Instructions in their sequencer context (delayed-branch slots, hardware loop stack) and calls are
+        explored with the value analysis.
+      requirements: [REQ-TC-110]
+    - id: STATE-WCET-BOUNDING
+      name: Bounding loops
+      description: Each natural loop gets a bound from LCNTR, induction, abstract unrolling, .wcet.loops or annotations,
+        and costs from the timing rules.
+      requirements: [REQ-TC-110, REQ-TC-111, REQ-TC-112]
+    - id: STATE-WCET-BOUNDED
+      name: Bounded
+      description: The bound in core cycles is reported with its assumptions.
+      final: true
+      requirements: [REQ-TC-110, REQ-TC-112]
+    - id: STATE-WCET-UNBOUNDED
+      name: UNBOUNDED
+      description: UNBOUNDED is reported with every loop or issue that has no bound.
+      final: true
+      requirements: [REQ-TC-111]
+    - id: STATE-WCET-FAILED
+      name: Not analysed
+      description: The analysis could not start; the command exits with status 1.
+      final: true
+      requirements: [REQ-TC-110]
+    transitions:
+    - {id: TR-WCET-GRAPH-BUILT, from: STATE-WCET-EXPLORING, to: STATE-WCET-BOUNDING, on: EVT-SM-WCET-GRAPH-BUILT, requirements: [
+          REQ-TC-110], description: The flow graph is complete.}
+    - {id: TR-WCET-FAILED, from: STATE-WCET-EXPLORING, to: STATE-WCET-FAILED, on: EVT-SM-WCET-ANALYSIS-ERROR, requirements: [
+          REQ-TC-110], description: 'An invalid entry, annotation or image ends the analysis.'}
+    - {id: TR-WCET-LOOP-BOUNDED, from: STATE-WCET-BOUNDING, to: STATE-WCET-BOUNDING, on: EVT-SM-WCET-LOOP-BOUNDED, requirements: [
+          REQ-TC-110, REQ-TC-112], description: A loop is costed with its bound.}
+    - {id: TR-WCET-LOOP-UNBOUNDED, from: STATE-WCET-BOUNDING, to: STATE-WCET-BOUNDING, on: EVT-SM-WCET-LOOP-UNBOUNDED, effect: unbounded
+        := unbounded + 1, requirements: [REQ-TC-111], description: The loop is recorded as unbounded and costed once for the
+        partial figure.}
+    - {id: TR-WCET-NO-RETURN, from: STATE-WCET-BOUNDING, to: STATE-WCET-UNBOUNDED, on: EVT-SM-WCET-NO-RETURN, effect: unbounded
+        := unbounded + 1, requirements: [REQ-TC-111], description: A function with no returning path is unbounded.}
+    - {id: TR-WCET-BOUND, from: STATE-WCET-BOUNDING, to: STATE-WCET-BOUNDED, on: EVT-SM-WCET-PATHS-DONE, guard: unbounded ==
+        0, effect: boundReported := true, requirements: [REQ-TC-110], description: 'Every loop is bounded, so the longest path
+        is the bound.'}
+    - {id: TR-WCET-NO-BOUND, from: STATE-WCET-BOUNDING, to: STATE-WCET-UNBOUNDED, on: EVT-SM-WCET-PATHS-DONE, guard: unbounded
+        > 0, requirements: [REQ-TC-111], description: An unbounded loop withholds the bound.}
+    invariants:
+    - id: INV-WCET-NEVER-GUESSED
+      requirements: [REQ-TC-110, REQ-TC-111]
+      expr: boundReported implies unbounded == 0
+      description: A bound is reported only when every loop has a derived or stated bound.
+    - id: INV-WCET-UNBOUNDED-HAS-REASON
+      requirements: [REQ-TC-111]
+      expr: in_state(STATE-WCET-UNBOUNDED) implies unbounded >= 1
+      description: UNBOUNDED always names at least one loop or issue.
+    - id: INV-WCET-BOUND-ONLY-AT-END
+      requirements: [REQ-TC-110]
+      expr: boundReported implies in_state(STATE-WCET-BOUNDED)
+      description: The bound is reported only after the longest path is known.
+  - id: SM-TC-TV-VALIDATE
+    name: Validating one function after one pass
+    description: sir-tv validate (lib.rs validate_with, validate_k, attempt; replay.rs confirm; induct.rs prove) and the
+      verdict handling of sharc-cc-tv (outcome). The unbounded inductive proof runs first; the bounded check finds
+      differences and is the fallback. compilationFailed is the effect of the default mode; SIR_TV_STRICT=1 also fails on
+      UNKNOWN.
+    owner: FU-TC-SIR-TV
+    initial: STATE-TV-INDUCTING
+    variables:
+    - {name: attempts, type: Integer, initial: 0}
+    - {name: kReduced, type: Boolean, initial: false}
+    - {name: solversUnsat, type: Boolean, initial: false}
+    - {name: replayConfirmed, type: Boolean, initial: false}
+    - {name: compilationFailed, type: Boolean, initial: false}
+    states:
+    - id: STATE-TV-CHECKING
+      name: Checking
+      description: The pair is encoded with loops unrolled k times and the solvers are asked for a difference.
+      requirements: [REQ-TC-100, REQ-TC-102, REQ-TC-103]
+    - id: STATE-TV-INDUCTING
+      name: Inductive proof
+      description: An inductive proof at corresponding loop headers is tried first, with candidate relations from the pass's
+        witness and guessed templates, within its time budget.
+      requirements: [REQ-TC-100, REQ-TC-107]
+    - id: STATE-TV-REPLAYING
+      name: Replaying
+      description: The solver's inputs are run through both functions in the sir interpreter, external functions as the
+        same function of their arguments on both sides.
+      requirements: [REQ-TC-101, REQ-TC-550]
+    - id: STATE-TV-PROVEN
+      name: PROVEN
+      description: The functions agree for every input.
+      final: true
+      requirements: [REQ-TC-100, REQ-TC-102]
+    - id: STATE-TV-PROVEN-UP-TO-K
+      name: PROVEN-UP-TO-K
+      description: The functions agree on every run whose loops stay within k iterations.
+      final: true
+      requirements: [REQ-TC-100, REQ-TC-102]
+    - id: STATE-TV-COUNTEREXAMPLE
+      name: COUNTEREXAMPLE
+      description: The interpreter confirmed a difference; the compilation fails and a test case is written.
+      final: true
+      requirements: [REQ-TC-101]
+    - id: STATE-TV-UNKNOWN
+      name: UNKNOWN
+      description: Neither a proof nor a confirmed difference; reported per pass.
+      final: true
+      requirements: [REQ-TC-100]
+    transitions:
+    - {id: TR-TV-UNSUPPORTED, from: STATE-TV-INDUCTING, to: STATE-TV-UNKNOWN, on: EVT-SM-TV-UNSUPPORTED, requirements: [REQ-TC-100],
+      description: A changed signature or a variadic function is not modelled.}
+    - {id: TR-TV-RETRY-LONGER, from: STATE-TV-CHECKING, to: STATE-TV-CHECKING, on: EVT-SM-TV-AFTER-LOOPS-LONGER, guard: attempts
+        < 2, effect: attempts := attempts + 1, requirements: [REQ-TC-100], description: The function after the pass is unrolled
+        2k + 2 times and checked again.}
+    - {id: TR-TV-LONGER-GIVE-UP, from: STATE-TV-CHECKING, to: STATE-TV-UNKNOWN, on: EVT-SM-TV-AFTER-LOOPS-LONGER, guard: attempts
+        >= 2, effect: attempts := attempts + 1, requirements: [REQ-TC-100], description: After three attempts the verdict is
+        UNKNOWN.}
+    - {id: TR-TV-PROVEN-COMPLETE, from: STATE-TV-CHECKING, to: STATE-TV-PROVEN, on: EVT-SM-TV-NO-DIFFERENCE-COMPLETE, effect: solversUnsat
+        := true, requirements: [REQ-TC-100, REQ-TC-102], description: Both solvers prove the functions equal without a loop bound.}
+    - {id: TR-TV-PROVEN-BOUNDED, from: STATE-TV-CHECKING, to: STATE-TV-PROVEN-UP-TO-K, on: EVT-SM-TV-NO-DIFFERENCE-BOUNDED,
+      effect: solversUnsat := true, requirements: [REQ-TC-100, REQ-TC-102], description: Both solvers prove the functions
+        equal up to k.}
+    - {id: TR-TV-INDUCTION-PROVEN, from: STATE-TV-INDUCTING, to: STATE-TV-PROVEN, on: EVT-SM-TV-INDUCTION-PROVEN, effect: solversUnsat
+        := true, requirements: [REQ-TC-100, REQ-TC-102, REQ-TC-107], description: Both solvers prove the relation inductive;
+        the functions agree for every input and trip count.}
+    - {id: TR-TV-INDUCTION-FAILED, from: STATE-TV-INDUCTING, to: STATE-TV-CHECKING, on: EVT-SM-TV-INDUCTION-FAILED, requirements: [
+          REQ-TC-100, REQ-TC-107], description: No inductive relation found (or its budget spent); the bounded check runs.}
+    - {id: TR-TV-DIFFERENCE, from: STATE-TV-CHECKING, to: STATE-TV-REPLAYING, on: EVT-SM-TV-DIFFERENCE, requirements: [REQ-TC-101],
+      description: A solver model is turned into concrete inputs.}
+    - {id: TR-TV-TIMEOUT-RETRY, from: STATE-TV-CHECKING, to: STATE-TV-CHECKING, on: EVT-SM-TV-TIMEOUT, guard: not kReduced, effect: kReduced
+        := true; attempts := 0, requirements: [REQ-TC-100], description: A timeout is retried once with k = 1; the first verdict
+        is kept if that is UNKNOWN too.}
+    - {id: TR-TV-TIMEOUT-GIVE-UP, from: STATE-TV-CHECKING, to: STATE-TV-UNKNOWN, on: EVT-SM-TV-TIMEOUT, guard: kReduced, requirements: [
+          REQ-TC-100], description: A second timeout gives UNKNOWN.}
+    - {id: TR-TV-UNDECIDED, from: STATE-TV-CHECKING, to: STATE-TV-UNKNOWN, on: EVT-SM-TV-UNDECIDED, requirements: [REQ-TC-100,
+          REQ-TC-102], description: Disagreeing or failing solvers never give a proof.}
+    - {id: TR-TV-REPLAY-CONFIRMS, from: STATE-TV-REPLAYING, to: STATE-TV-COUNTEREXAMPLE, on: EVT-SM-TV-REPLAY-DIFFERS, effect: replayConfirmed
+        := true; compilationFailed := true, requirements: [REQ-TC-101], description: The compilation fails and the case is
+        written.}
+    - {id: TR-TV-REPLAY-REFUTES, from: STATE-TV-REPLAYING, to: STATE-TV-UNKNOWN, on: EVT-SM-TV-REPLAY-AGREES, requirements: [REQ-TC-101,
+          REQ-TC-103, REQ-TC-550], description: A difference the interpreter does not reproduce (or that two runs both stopped
+          before their end show) is no counterexample.}
+    invariants:
+    - id: INV-TV-PROOF-NEEDS-BOTH-SOLVERS
+      requirements: [REQ-TC-100, REQ-TC-102]
+      expr: (in_state(STATE-TV-PROVEN) or in_state(STATE-TV-PROVEN-UP-TO-K)) implies solversUnsat
+      description: A proven verdict rests on both solvers answering unsat.
+    - id: INV-TV-FAIL-ONLY-ON-CONFIRMED-DIFFERENCE
+      requirements: [REQ-TC-101]
+      expr: compilationFailed implies (replayConfirmed and in_state(STATE-TV-COUNTEREXAMPLE))
+      description: The compilation fails only on a difference the interpreter confirmed.
+    - id: INV-TV-COUNTEREXAMPLE-FAILS
+      requirements: [REQ-TC-101]
+      expr: in_state(STATE-TV-COUNTEREXAMPLE) implies compilationFailed
+      description: A confirmed counterexample always fails the compilation.
+    - id: INV-TV-ATTEMPTS-BOUNDED
+      requirements: [REQ-TC-100]
+      expr: attempts <= 3
+      description: At most three attempts are made per loop bound.
+  - id: SM-TC-BOUNDS-RUN
+    name: Checking a program's memory accesses
+    description: sir-bounds (main.rs run, analyze/fixpoint.rs run and run_frozen, report.rs check_baseline) compiles the
+      sources, iterates passes over the entries to a fixpoint (at most 150), analyses the unreached functions against the
+      frozen heap and compares the assumption uses with the baseline.
+    owner: FU-TC-SIR-BOUNDS
+    initial: STATE-BOUNDS-COMPILING
+    variables:
+    - {name: passes, type: Integer, initial: 0}
+    - {name: converged, type: Boolean, initial: false}
+    - {name: newUses, type: Integer, initial: 0}
+    - {name: gated, type: Boolean, initial: false}
+    states:
+    - id: STATE-BOUNDS-COMPILING
+      name: Compiling
+      description: The configured sources are compiled to optimised sir through the sharc-cc driver and linked.
+      requirements: [REQ-TC-120]
+    - id: STATE-BOUNDS-FIXPOINT
+      name: Fixpoint iteration
+      description: Passes over the entries with up to 12 contexts per function, widening at loop headers.
+      requirements: [REQ-TC-120, REQ-TC-121]
+    - id: STATE-BOUNDS-FROZEN
+      name: Unreached functions
+      description: Functions no entry reaches are analysed with unknown arguments against the frozen heap.
+      requirements: [REQ-TC-120]
+    - id: STATE-BOUNDS-BASELINE
+      name: Comparing with the baseline
+      description: The verdicts are reported and the assumption uses are compared with the baseline.
+      requirements: [REQ-TC-120, REQ-TC-122]
+    - id: STATE-BOUNDS-PASSED
+      name: Passed
+      description: The command exits with status 0.
+      final: true
+      requirements: [REQ-TC-120, REQ-TC-122]
+    - id: STATE-BOUNDS-FAILED
+      name: Failed
+      description: An assumption use beyond the baseline or a run that did not converge fails the check (exit 1).
+      final: true
+      requirements: [REQ-TC-122]
+    - id: STATE-BOUNDS-ERROR
+      name: Error
+      description: The configuration or a source could not be read or compiled (exit 2).
+      final: true
+      requirements: [REQ-TC-120]
+    transitions:
+    - {id: TR-BOUNDS-COMPILED, from: STATE-BOUNDS-COMPILING, to: STATE-BOUNDS-FIXPOINT, on: EVT-SM-BOUNDS-COMPILED, requirements: [
+          REQ-TC-120], description: The module is ready for the analysis.}
+    - {id: TR-BOUNDS-ERROR, from: STATE-BOUNDS-COMPILING, to: STATE-BOUNDS-ERROR, on: EVT-SM-BOUNDS-ERROR, requirements: [REQ-TC-120],
+      description: A read or compile error ends the run.}
+    - {id: TR-BOUNDS-PASS, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FIXPOINT, on: EVT-SM-BOUNDS-PASS-CHANGED, guard: passes
+        < 149, effect: passes := passes + 1, requirements: [REQ-TC-120], description: Another pass follows.}
+    - {id: TR-BOUNDS-PASS-LIMIT, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FROZEN, on: EVT-SM-BOUNDS-PASS-CHANGED, guard: passes
+        >= 149, effect: passes := passes + 1, requirements: [REQ-TC-120], description: The 150th pass ends the iteration without
+        convergence; the report says NOT CONVERGED.}
+    - {id: TR-BOUNDS-CONVERGED, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FROZEN, on: EVT-SM-BOUNDS-PASS-STABLE, effect: passes
+        := passes + 1; converged := true, requirements: [REQ-TC-120], description: 'Nothing changed, so the results are a fixpoint.'}
+    - {id: TR-BOUNDS-FROZEN-DONE, from: STATE-BOUNDS-FROZEN, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-FROZEN-DONE, requirements: [
+          REQ-TC-120], description: Every access has its verdict.}
+    - {id: TR-BOUNDS-NEW-USE, from: STATE-BOUNDS-BASELINE, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-USE-NEW, effect: newUses
+        := newUses + 1, requirements: [REQ-TC-122], description: The use is reported as a baseline failure.}
+    - {id: TR-BOUNDS-ACCEPTED, from: STATE-BOUNDS-BASELINE, to: STATE-BOUNDS-PASSED, on: EVT-SM-BOUNDS-COMPARED, guard: newUses
+        == 0 and converged, effect: gated := true, requirements: [REQ-TC-122], description: The run stays within the baseline.}
+    - {id: TR-BOUNDS-REJECTED, from: STATE-BOUNDS-BASELINE, to: STATE-BOUNDS-FAILED, on: EVT-SM-BOUNDS-COMPARED, guard: newUses
+        > 0 or not converged, effect: gated := true, requirements: [REQ-TC-122], description: The check fails.}
+    - {id: TR-BOUNDS-UNGATED, from: STATE-BOUNDS-BASELINE, to: STATE-BOUNDS-PASSED, on: EVT-SM-BOUNDS-NO-BASELINE, requirements: [
+          REQ-TC-120], description: Without --baseline the report is printed and the command exits 0.}
+    invariants:
+    - id: INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT
+      requirements: [REQ-TC-122]
+      expr: (in_state(STATE-BOUNDS-PASSED) and gated) implies (newUses == 0 and converged)
+      description: A baseline check passes only when no assumption use exceeds the baseline and the analysis converged.
+    - id: INV-BOUNDS-PASSES-BOUNDED
+      requirements: [REQ-TC-120]
+      expr: passes <= 150
+      description: The fixpoint iteration runs at most 150 passes.
+    - id: INV-BOUNDS-FAILED-HAS-CAUSE
+      requirements: [REQ-TC-122]
+      expr: in_state(STATE-BOUNDS-FAILED) implies (newUses > 0 or not converged)
+      description: A failed check names a use beyond the baseline or the missing convergence.
+  - id: SM-TC-SIR-PIPELINE
+    name: Optimising one function through the sir pass pipeline
+    description: sir opt.rs optimize_observed and Steps (early, inline_calls, cleanup, unroll, memory, induction, function)
+      with sharc-cc optimize_sir. The early passes run on every function and inline_calls on the module before the
+      per-function phases; cleanup runs exactly three rounds; versioning and promotion run once, and a second time after
+      the induction passes when the function has the version attribute. An observer failure is kept and the passes keep
+      running; the compilation then fails with it.
+    owner: FU-TC-SIR-OPT
+    initial: STATE-SIROPT-EARLY
+    variables:
+    - {name: inlined, type: Boolean, initial: false}
+    - {name: cleanupRounds, type: Integer, initial: 0}
+    - {name: memoryRounds, type: Integer, initial: 0}
+    - {name: observerFailed, type: Boolean, initial: false}
+    states:
+    - id: STATE-SIROPT-EARLY
+      name: Early passes
+      description: remove_unreachable, fold_constants, simplify, mem2reg and dce on every function, then inline_calls.
+      requirements: [REQ-TC-200, REQ-TC-204]
+    - id: STATE-SIROPT-CLEANUP
+      name: Cleanup rounds
+      description: mem2reg, then rounds of fold_constants, simplify, bool_arith, fold_branches, remove_unreachable,
+        remove_dead_params and dce.
+      requirements: [REQ-TC-200, REQ-TC-204]
+    - id: STATE-SIROPT-LOOPS
+      name: Loop shaping
+      description: if_convert, load_cse, div_pow2, div_const, hoist_loop_constants, canon_loops, the unrolling passes, licm
+        and canon_loops again.
+      requirements: [REQ-TC-200, REQ-TC-207, REQ-TC-208, REQ-TC-209]
+    - id: STATE-SIROPT-MEMORY
+      name: Versioning and promotion
+      description: interchange_cascades and version_loops (version attribute), promote_loop_memory and the ring passes,
+        with the loop facts of this function.
+      requirements: [REQ-TC-200, REQ-TC-211, REQ-TC-212, REQ-TC-213, REQ-TC-215]
+    - id: STATE-SIROPT-INDUCTION
+      name: Induction passes
+      description: rem_counters, licm, strength_reduce, merge_pointer_ivs, jam_outer_pairs, load_cse and dce.
+      requirements: [REQ-TC-200, REQ-TC-210, REQ-TC-216]
+    - id: STATE-SIROPT-LATE
+      name: Late cleanup and demotion
+      description: if_convert, bool_arith, canon_loops, remove_dead_cycles, hoist_loop_constants, demote_for_pressure and dce.
+      requirements: [REQ-TC-200, REQ-TC-145]
+    - id: STATE-SIROPT-DONE
+      name: Optimised
+      description: The function is optimised and every observer accepted every pass.
+      final: true
+      requirements: [REQ-TC-200, REQ-TC-201]
+    - id: STATE-SIROPT-REJECTED
+      name: Rejected by an observer
+      description: The pipeline finished, and the compilation fails with the first observer failure.
+      final: true
+      requirements: [REQ-TC-203]
+    transitions:
+    - {id: TR-SIROPT-INLINED, from: STATE-SIROPT-EARLY, to: STATE-SIROPT-CLEANUP, on: EVT-SM-SIROPT-EARLY-DONE, effect: inlined := true, requirements: [REQ-TC-200, REQ-TC-205], description: 'inline_calls ran between the early and the per-function passes.'}
+    - {id: TR-SIROPT-ROUND, from: STATE-SIROPT-CLEANUP, to: STATE-SIROPT-CLEANUP, on: EVT-SM-SIROPT-ROUND-DONE, guard: cleanupRounds < 2, effect: cleanupRounds := cleanupRounds + 1, requirements: [REQ-TC-200, REQ-TC-204], description: 'Another cleanup round follows.'}
+    - {id: TR-SIROPT-LAST-ROUND, from: STATE-SIROPT-CLEANUP, to: STATE-SIROPT-LOOPS, on: EVT-SM-SIROPT-ROUND-DONE, guard: cleanupRounds == 2, effect: cleanupRounds := cleanupRounds + 1, requirements: [REQ-TC-200], description: 'The third round ends the cleanup.'}
+    - {id: TR-SIROPT-LOOPS-DONE, from: STATE-SIROPT-LOOPS, to: STATE-SIROPT-MEMORY, on: EVT-SM-SIROPT-LOOPS-DONE, effect: memoryRounds := memoryRounds + 1, requirements: [REQ-TC-200], description: 'The first versioning and promotion round starts.'}
+    - {id: TR-SIROPT-FIRST-MEMORY-DONE, from: STATE-SIROPT-MEMORY, to: STATE-SIROPT-INDUCTION, on: EVT-SM-SIROPT-MEMORY-DONE, guard: memoryRounds == 1, requirements: [REQ-TC-200], description: 'The induction passes follow the first round.'}
+    - {id: TR-SIROPT-SECOND-MEMORY-DONE, from: STATE-SIROPT-MEMORY, to: STATE-SIROPT-LATE, on: EVT-SM-SIROPT-MEMORY-DONE, guard: memoryRounds == 2, requirements: [REQ-TC-200, REQ-TC-212], description: 'The second round goes straight to the late cleanup.'}
+    - {id: TR-SIROPT-REVERSION, from: STATE-SIROPT-INDUCTION, to: STATE-SIROPT-MEMORY, on: EVT-SM-SIROPT-REVERSION, guard: memoryRounds < 2, effect: memoryRounds := memoryRounds + 1, requirements: [REQ-TC-200, REQ-TC-212], description: 'Versioning and promotion again, with the induction pointers strength reduction made.'}
+    - {id: TR-SIROPT-NO-VERSION, from: STATE-SIROPT-INDUCTION, to: STATE-SIROPT-LATE, on: EVT-SM-SIROPT-NO-VERSION, requirements: [ REQ-TC-200], description: 'Without the version attribute the late cleanup follows.'}
+    - {id: TR-SIROPT-FAIL-EARLY, from: STATE-SIROPT-EARLY, to: STATE-SIROPT-EARLY, on: EVT-SM-SIROPT-OBSERVER-FAILED, effect: observerFailed := true, requirements: [REQ-TC-203], description: 'The failure is kept; the passes go on.'}
+    - {id: TR-SIROPT-FAIL-CLEANUP, from: STATE-SIROPT-CLEANUP, to: STATE-SIROPT-CLEANUP, on: EVT-SM-SIROPT-OBSERVER-FAILED, effect: observerFailed := true, requirements: [REQ-TC-203], description: 'The failure is kept; the passes go on.'}
+    - {id: TR-SIROPT-FAIL-LOOPS, from: STATE-SIROPT-LOOPS, to: STATE-SIROPT-LOOPS, on: EVT-SM-SIROPT-OBSERVER-FAILED, effect: observerFailed := true, requirements: [REQ-TC-203], description: 'The failure is kept; the passes go on.'}
+    - {id: TR-SIROPT-FAIL-MEMORY, from: STATE-SIROPT-MEMORY, to: STATE-SIROPT-MEMORY, on: EVT-SM-SIROPT-OBSERVER-FAILED, effect: observerFailed := true, requirements: [REQ-TC-203], description: 'The failure is kept; the passes go on.'}
+    - {id: TR-SIROPT-FAIL-INDUCTION, from: STATE-SIROPT-INDUCTION, to: STATE-SIROPT-INDUCTION, on: EVT-SM-SIROPT-OBSERVER-FAILED, effect: observerFailed := true, requirements: [REQ-TC-203], description: 'The failure is kept; the passes go on.'}
+    - {id: TR-SIROPT-FAIL-LATE, from: STATE-SIROPT-LATE, to: STATE-SIROPT-LATE, on: EVT-SM-SIROPT-OBSERVER-FAILED, effect: observerFailed := true, requirements: [REQ-TC-203], description: 'The failure is kept; the passes go on.'}
+    - {id: TR-SIROPT-ACCEPTED, from: STATE-SIROPT-LATE, to: STATE-SIROPT-DONE, on: EVT-SM-SIROPT-FINISHED, guard: not observerFailed, requirements: [REQ-TC-200, REQ-TC-203], description: 'Every observer accepted every pass.'}
+    - {id: TR-SIROPT-REJECTED, from: STATE-SIROPT-LATE, to: STATE-SIROPT-REJECTED, on: EVT-SM-SIROPT-FINISHED, guard: observerFailed, requirements: [REQ-TC-203], description: 'optimize_sir returns the first failure.'}
+    invariants:
+    - id: INV-SIROPT-CLEANUP-ROUNDS
+      requirements: [REQ-TC-200]
+      expr: cleanupRounds <= 3
+      description: The cleanup runs at most three rounds.
+    - id: INV-SIROPT-CLEANUP-BEFORE-LOOPS
+      requirements: [REQ-TC-200]
+      expr: (in_state(STATE-SIROPT-LOOPS) or in_state(STATE-SIROPT-MEMORY) or in_state(STATE-SIROPT-INDUCTION) or in_state(STATE-SIROPT-LATE)
+        or in_state(STATE-SIROPT-DONE) or in_state(STATE-SIROPT-REJECTED)) implies cleanupRounds == 3
+      description: The loop passes see a function after all three cleanup rounds.
+    - id: INV-SIROPT-INLINE-FIRST
+      requirements: [REQ-TC-200, REQ-TC-205]
+      expr: (not in_state(STATE-SIROPT-EARLY)) implies inlined
+      description: The per-function phases run only after inlining.
+    - id: INV-SIROPT-MEMORY-ROUNDS
+      requirements: [REQ-TC-200, REQ-TC-212]
+      expr: memoryRounds <= 2
+      description: Versioning and promotion run at most twice per function.
+    - id: INV-SIROPT-DEMOTE-AFTER-PROMOTE
+      requirements: [REQ-TC-200, REQ-TC-145]
+      expr: in_state(STATE-SIROPT-LATE) implies memoryRounds >= 1
+      description: Demotion runs only after promotion.
+    - id: INV-SIROPT-FAILURE-NOT-LOST
+      requirements: [REQ-TC-203]
+      expr: (in_state(STATE-SIROPT-DONE) implies not observerFailed) and (in_state(STATE-SIROPT-REJECTED) implies observerFailed)
+      description: A kept observer failure always fails the compilation, and only a failure does.
+  - id: SM-TC-CC-DRIVER
+    name: Driver phases of one compilation
+    description: sharc-cc main.rs and driver.rs run (run_whole_program for --whole-program has the same phases over
+      several units). Each phase ends in an error, the next phase, or the output that --emit-sir, -S or -c asks for; the
+      executable is written only after the link.
+    owner: FU-TC-CC-DRIVER
+    initial: STATE-CCD-ARGS
+    variables:
+    - {name: stopOutput, type: Boolean, initial: false}
+    - {name: exeWritten, type: Boolean, initial: false}
+    - {name: failed, type: Boolean, initial: false}
+    states:
+    - id: STATE-CCD-ARGS
+      name: Parsing the command line
+      requirements: [REQ-TC-226]
+    - id: STATE-CCD-FRONT
+      name: Front end and sir optimisation
+      description: C through cfront or a .sir input through the sir verifier, then the pass pipeline.
+      requirements: [REQ-TC-226]
+    - id: STATE-CCD-CODEGEN
+      name: Code generation
+      description: Legalisation, selection, allocation, final stages and assembly text.
+      requirements: [REQ-TC-226]
+    - id: STATE-CCD-ASSEMBLE
+      name: Assembling
+      description: The sharc-as library turns each assembly text into an object; .o inputs are read.
+      requirements: [REQ-TC-226]
+    - id: STATE-CCD-LINK
+      name: Linking
+      description: The sharc-ld library links the objects with the run-time library by the target's memory map.
+      requirements: [REQ-TC-226]
+    - id: STATE-CCD-DONE
+      name: Output written
+      final: true
+      requirements: [REQ-TC-226]
+    - id: STATE-CCD-FAILED
+      name: Failed
+      description: The error is printed and the command exits with status 1.
+      final: true
+      requirements: [REQ-TC-227]
+    transitions:
+    - {id: TR-CCD-ARGS, from: STATE-CCD-ARGS, to: STATE-CCD-FRONT, on: EVT-SM-CCD-ARGS-PARSED, requirements: [REQ-TC-226], description: 'The options are valid.'}
+    - {id: TR-CCD-ARGS-FAILED, from: STATE-CCD-ARGS, to: STATE-CCD-FAILED, on: EVT-SM-CCD-FAILED, effect: failed := true, requirements: [ REQ-TC-227], description: 'An invalid option, no input, or -o with several inputs.'}
+    - {id: TR-CCD-SIR, from: STATE-CCD-FRONT, to: STATE-CCD-CODEGEN, on: EVT-SM-CCD-SIR-READY, requirements: [REQ-TC-226], description: 'The optimised sir goes to the backend.'}
+    - {id: TR-CCD-EMIT-SIR, from: STATE-CCD-FRONT, to: STATE-CCD-DONE, on: EVT-SM-CCD-STOP, effect: stopOutput := true, requirements: [ REQ-TC-226], description: '--emit-sir writes the optimised module.'}
+    - {id: TR-CCD-FRONT-FAILED, from: STATE-CCD-FRONT, to: STATE-CCD-FAILED, on: EVT-SM-CCD-FAILED, effect: failed := true, requirements: [ REQ-TC-227], description: 'A C or sir error, or an observer failure.'}
+    - {id: TR-CCD-ASM, from: STATE-CCD-CODEGEN, to: STATE-CCD-ASSEMBLE, on: EVT-SM-CCD-ASM-READY, requirements: [REQ-TC-226], description: 'The assembly goes to the assembler.'}
+    - {id: TR-CCD-EMIT-ASM, from: STATE-CCD-CODEGEN, to: STATE-CCD-DONE, on: EVT-SM-CCD-STOP, effect: stopOutput := true, requirements: [ REQ-TC-226], description: '-S writes the assembly.'}
+    - {id: TR-CCD-CODEGEN-FAILED, from: STATE-CCD-CODEGEN, to: STATE-CCD-FAILED, on: EVT-SM-CCD-FAILED, effect: failed := true, requirements: [ REQ-TC-227], description: 'An unsupported construct.'}
+    - {id: TR-CCD-OBJECTS, from: STATE-CCD-ASSEMBLE, to: STATE-CCD-LINK, on: EVT-SM-CCD-OBJECT-READY, requirements: [REQ-TC-226], description: 'Every input is an object.'}
+    - {id: TR-CCD-EMIT-OBJECT, from: STATE-CCD-ASSEMBLE, to: STATE-CCD-DONE, on: EVT-SM-CCD-STOP, effect: stopOutput := true, requirements: [ REQ-TC-226], description: '-c writes the objects.'}
+    - {id: TR-CCD-ASSEMBLE-FAILED, from: STATE-CCD-ASSEMBLE, to: STATE-CCD-FAILED, on: EVT-SM-CCD-FAILED, effect: failed := true, requirements: [ REQ-TC-227], description: 'An assembler error.'}
+    - {id: TR-CCD-LINKED, from: STATE-CCD-LINK, to: STATE-CCD-DONE, on: EVT-SM-CCD-LINKED, effect: exeWritten := true, requirements: [ REQ-TC-226], description: 'The executable (and the map) is written.'}
+    - {id: TR-CCD-LINK-FAILED, from: STATE-CCD-LINK, to: STATE-CCD-FAILED, on: EVT-SM-CCD-FAILED, effect: failed := true, requirements: [ REQ-TC-227], description: 'An undefined symbol or a region overflow.'}
+    invariants:
+    - id: INV-CCD-NO-EXE-ON-FAILURE
+      requirements: [REQ-TC-227]
+      expr: failed implies not exeWritten
+      description: A failed compilation writes no executable.
+    - id: INV-CCD-EXE-AFTER-LINK
+      requirements: [REQ-TC-226, REQ-TC-227]
+      expr: exeWritten implies in_state(STATE-CCD-DONE)
+      description: The executable is written only after the link.
+    - id: INV-CCD-DONE-HAS-OUTPUT
+      requirements: [REQ-TC-226]
+      expr: in_state(STATE-CCD-DONE) implies ((stopOutput or exeWritten) and not (stopOutput and exeWritten))
+      description: A finished compilation wrote exactly one kind of output, the stop phase's or the executable.
+    - id: INV-CCD-FAILED-STATE
+      requirements: [REQ-TC-227]
+      expr: in_state(STATE-CCD-FAILED) implies failed
+      description: The failed state is entered only through an error.
+  - id: SM-TC-CC-FUNCTION
+    name: Compiling one function in the backend
+    description: sharc-cc lib.rs FnCompiler::compile (select, allocate, with_or_without_rings, steered_variant,
+      fixed_m_variant, pipeline_and_allocate) and finish_function. Trial allocations of other variants are compared by
+      estimated weighted size; exactly one variant goes through the final stages and checks.
+    owner: FU-TC-CC
+    initial: STATE-CCF-SELECTING
+    variables:
+    - {name: trials, type: Integer, initial: 0}
+    - {name: chosen, type: Boolean, initial: false}
+    - {name: checked, type: Boolean, initial: false}
+    - {name: pipelinePays, type: Boolean, initial: false}
+    - {name: pipelined, type: Boolean, initial: false}
+    states:
+    - id: STATE-CCF-SELECTING
+      name: Selecting
+      description: isel::select and the clean-ups before allocation.
+      requirements: [REQ-TC-232]
+    - id: STATE-CCF-ALLOCATING
+      name: Allocating trials
+      description: Pipelining and allocation of the variants.
+      requirements: [REQ-TC-218, REQ-TC-219, REQ-TC-220, REQ-TC-232]
+    - id: STATE-CCF-FINISHING
+      name: Finishing
+      description: The machine-IR stages of finish_function on the chosen variant.
+      requirements: [REQ-TC-222, REQ-TC-232]
+    - id: STATE-CCF-DONE
+      name: Finished
+      final: true
+      requirements: [REQ-TC-232]
+    - id: STATE-CCF-UNSUPPORTED
+      name: Unsupported
+      final: true
+      requirements: [REQ-TC-222, REQ-TC-232]
+    transitions:
+    - {id: TR-CCF-SELECTED, from: STATE-CCF-SELECTING, to: STATE-CCF-ALLOCATING, on: EVT-SM-CCF-SELECTED, effect: trials := 1, requirements: [REQ-TC-232], description: 'The first variant is allocated.'}
+    - {id: TR-CCF-SELECT-FAILED, from: STATE-CCF-SELECTING, to: STATE-CCF-UNSUPPORTED, on: EVT-SM-CCF-UNSUPPORTED, requirements: [ REQ-TC-232], description: 'An operation has no selection, or a fast interrupt handler calls a function.'}
+    - {id: TR-CCF-TRIAL, from: STATE-CCF-ALLOCATING, to: STATE-CCF-ALLOCATING, on: EVT-SM-CCF-TRIAL, effect: trials := trials + 1, requirements: [REQ-TC-220, REQ-TC-232], description: 'Another variant is allocated for comparison.'}
+    - {id: TR-CCF-PIPELINE-PAYS, from: STATE-CCF-ALLOCATING, to: STATE-CCF-ALLOCATING, on: EVT-SM-CCF-PIPELINE-PAYS, effect: pipelinePays
+        := true, requirements: [REQ-TC-218], description: 'The pipelining trial is no worse in spills, or cheap enough.'}
+    - {id: TR-CCF-PIPELINE-KEPT, from: STATE-CCF-ALLOCATING, to: STATE-CCF-ALLOCATING, on: EVT-SM-CCF-PIPELINE-KEPT, guard: pipelinePays,
+      effect: pipelined := true, requirements: [REQ-TC-218], description: 'The loop stays pipelined.'}
+    - {id: TR-CCF-CHOSEN, from: STATE-CCF-ALLOCATING, to: STATE-CCF-FINISHING, on: EVT-SM-CCF-CHOSEN, effect: chosen := true, requirements: [ REQ-TC-220, REQ-TC-232], description: 'The cheapest variant goes on.'}
+    - {id: TR-CCF-ALLOC-FAILED, from: STATE-CCF-ALLOCATING, to: STATE-CCF-UNSUPPORTED, on: EVT-SM-CCF-UNSUPPORTED, requirements: [ REQ-TC-232], description: 'No variant could be allocated.'}
+    - {id: TR-CCF-CHECKED, from: STATE-CCF-FINISHING, to: STATE-CCF-DONE, on: EVT-SM-CCF-CHECKED, effect: checked := true, requirements: [ REQ-TC-222, REQ-TC-232], description: 'Every final check passed.'}
+    - {id: TR-CCF-CHECK-FAILED, from: STATE-CCF-FINISHING, to: STATE-CCF-UNSUPPORTED, on: EVT-SM-CCF-UNSUPPORTED, requirements: [ REQ-TC-222], description: 'A bundle, hardware-loop or ABI check failed.'}
+    invariants:
+    - id: INV-CCF-DONE-IS-CHECKED
+      requirements: [REQ-TC-222, REQ-TC-232]
+      expr: in_state(STATE-CCF-DONE) implies (chosen and checked)
+      description: A finished function is one chosen variant that passed the final checks.
+    - id: INV-CCF-CHOICE-AFTER-TRIAL
+      requirements: [REQ-TC-220, REQ-TC-232]
+      expr: chosen implies trials >= 1
+      description: A variant is chosen only among allocated trials.
+    - id: INV-CCF-PIPELINE-PAYS
+      requirements: [REQ-TC-218]
+      expr: pipelined implies pipelinePays
+      description: A loop is kept pipelined only when its trial allocation shows that pipelining pays.
+    - id: INV-CCF-FINISH-ONE-VARIANT
+      requirements: [REQ-TC-232]
+      expr: in_state(STATE-CCF-FINISHING) implies (chosen and not checked)
+      description: The final stages run on the chosen variant only.
+  - id: SM-TC-SMT-LEGS
+    name: Combining the solver legs of one query
+    description: sir-smt solver.rs check, collect_answers and combine with the default legs sat (bit-blasting, z3 -dimacs)
+      and cvc5 (SIR_SMT_SOLVERS selects others). The first sat answer decides and stops the other legs; unsat needs every
+      leg; anything else is unknown.
+    owner: FU-TC-SIR-TV
+    initial: STATE-SMT-WAITING
+    variables:
+    - {name: legs, type: Integer, initial: 2}
+    - {name: unsat, type: Integer, initial: 0}
+    - {name: unknown, type: Integer, initial: 0}
+    - {name: satSeen, type: Boolean, initial: false}
+    states:
+    - id: STATE-SMT-WAITING
+      name: Waiting for the legs
+      requirements: [REQ-TC-229]
+    - id: STATE-SMT-SAT
+      name: Sat
+      description: The model goes to the interpreter replay.
+      final: true
+      requirements: [REQ-TC-229]
+    - id: STATE-SMT-UNSAT
+      name: Unsat
+      final: true
+      requirements: [REQ-TC-229, REQ-TC-102]
+    - id: STATE-SMT-UNKNOWN
+      name: Unknown
+      description: The reasons of the undecided legs are reported.
+      final: true
+      requirements: [REQ-TC-229]
+    transitions:
+    - {id: TR-SMT-SAT, from: STATE-SMT-WAITING, to: STATE-SMT-SAT, on: EVT-SM-SMT-LEG-SAT, guard: unsat + unknown < legs, effect: satSeen := true, requirements: [REQ-TC-229], description: 'The first sat stops the other legs.'}
+    - {id: TR-SMT-UNSAT-LEG, from: STATE-SMT-WAITING, to: STATE-SMT-WAITING, on: EVT-SM-SMT-LEG-UNSAT, guard: unsat + unknown < legs, effect: unsat := unsat + 1, requirements: [REQ-TC-229, REQ-TC-102], description: 'One more leg proved the query unsat.'}
+    - {id: TR-SMT-UNKNOWN-LEG, from: STATE-SMT-WAITING, to: STATE-SMT-WAITING, on: EVT-SM-SMT-LEG-UNKNOWN, guard: unsat + unknown < legs, effect: unknown := unknown + 1, requirements: [REQ-TC-229], description: 'One leg could not decide.'}
+    - {id: TR-SMT-ALL-UNSAT, from: STATE-SMT-WAITING, to: STATE-SMT-UNSAT, on: EVT-SM-SMT-ALL-ANSWERED, guard: unsat == legs, requirements: [ REQ-TC-229, REQ-TC-102], description: 'Every leg answered unsat.'}
+    - {id: TR-SMT-UNDECIDED, from: STATE-SMT-WAITING, to: STATE-SMT-UNKNOWN, on: EVT-SM-SMT-ALL-ANSWERED, guard: unsat + unknown == legs and unsat < legs, requirements: [REQ-TC-229], description: 'At least one leg could not decide.'}
+    invariants:
+    - id: INV-SMT-UNSAT-NEEDS-EVERY-LEG
+      requirements: [REQ-TC-229, REQ-TC-102]
+      expr: in_state(STATE-SMT-UNSAT) implies (unsat == legs and unknown == 0)
+      description: Unsat is reported only when every leg answered unsat.
+    - id: INV-SMT-ANSWERS-BOUNDED
+      requirements: [REQ-TC-229]
+      expr: unsat + unknown <= legs
+      description: Each leg answers at most once.
+    - id: INV-SMT-SAT-DECIDES
+      requirements: [REQ-TC-229]
+      expr: satSeen implies in_state(STATE-SMT-SAT)
+      description: A sat answer ends the query as sat.
+  - id: SM-TC-WCET-FIXPOINT
+    name: Value analysis of one function to its fixpoint
+    description: sharc-wcet explore.rs explore_inner (worklist, MAX_STEPS 2000000) and the join of a node's state with
+      widening from the fourth arrival (WIDEN_AFTER 3, val.rs widen with the thresholds). The model follows one node's
+      visits; a diverging analysis is an issue that makes the call UNBOUNDED (SM-TC-WCET-CALL).
+    owner: FU-TC-WCET
+    initial: STATE-WCETFP-ITERATING
+    variables:
+    - {name: visits, type: Integer, initial: 0}
+    - {name: widened, type: Boolean, initial: false}
+    - {name: converged, type: Boolean, initial: false}
+    - {name: issue, type: Boolean, initial: false}
+    states:
+    - id: STATE-WCETFP-ITERATING
+      name: Iterating
+      description: Nodes are taken from the worklist and their successors get the propagated states.
+      requirements: [REQ-TC-230]
+    - id: STATE-WCETFP-CONVERGED
+      name: Converged
+      description: No state changes any more; the states are a fixpoint.
+      final: true
+      requirements: [REQ-TC-230]
+    - id: STATE-WCETFP-DIVERGED
+      name: Not converged
+      description: The issue "value analysis did not converge" is recorded; the call gets no bound.
+      final: true
+      requirements: [REQ-TC-231]
+    transitions:
+    - {id: TR-WCETFP-JOIN, from: STATE-WCETFP-ITERATING, to: STATE-WCETFP-ITERATING, on: EVT-SM-WCETFP-JOIN, guard: visits < 3, effect: visits := visits + 1, requirements: [REQ-TC-230], description: 'The node''s state is joined without widening.'}
+    - {id: TR-WCETFP-WIDEN, from: STATE-WCETFP-ITERATING, to: STATE-WCETFP-ITERATING, on: EVT-SM-WCETFP-JOIN, guard: visits >= 3, effect: visits := visits + 1; widened := true, requirements: [REQ-TC-230], description: 'From the fourth arrival the join widens to the next threshold.'}
+    - {id: TR-WCETFP-STABLE, from: STATE-WCETFP-ITERATING, to: STATE-WCETFP-ITERATING, on: EVT-SM-WCETFP-STABLE, requirements: [ REQ-TC-230], description: 'Nothing changes; the node is not queued again.'}
+    - {id: TR-WCETFP-CONVERGED, from: STATE-WCETFP-ITERATING, to: STATE-WCETFP-CONVERGED, on: EVT-SM-WCETFP-EMPTY, effect: converged := true, requirements: [REQ-TC-230], description: 'The worklist is empty.'}
+    - {id: TR-WCETFP-BUDGET, from: STATE-WCETFP-ITERATING, to: STATE-WCETFP-DIVERGED, on: EVT-SM-WCETFP-BUDGET, effect: issue := true, requirements: [REQ-TC-231], description: 'The step budget ends the iteration with an issue.'}
+    invariants:
+    - id: INV-WCETFP-WIDEN-AFTER-THREE
+      requirements: [REQ-TC-230]
+      expr: widened implies visits >= 4
+      description: Widening starts only from the fourth arrival at a node.
+    - id: INV-WCETFP-DIVERGED-HAS-ISSUE
+      requirements: [REQ-TC-231]
+      expr: in_state(STATE-WCETFP-DIVERGED) implies (issue and not converged)
+      description: A diverging analysis is recorded as an issue and is never taken as a fixpoint.
+    - id: INV-WCETFP-CONVERGED-CLEAN
+      requirements: [REQ-TC-230, REQ-TC-231]
+      expr: converged implies (in_state(STATE-WCETFP-CONVERGED) and not issue)
+      description: Only an empty worklist is a fixpoint.
+  - id: SM-TC-EVCHAIN-RUN
+    name: One iteration through a versioned run of event guards
+    description: An innermost loop body whose run of event guards sir evchain.rs merge_event_guards versioned. The head
+      tests the or of the run's flags once; with every flag zero the copy of the region's hot blocks runs, in which every
+      guard goes straight to its hot side; otherwise the original region runs and tests every guard. A run folds at least
+      MIN_GUARDS (3) guards; the model follows a run of three.
+    owner: FU-TC-SIR-CFOPT
+    initial: STATE-EVC-HEAD
+    variables:
+    - {name: guards, type: Integer, initial: 3}
+    - {name: tested, type: Integer, initial: 0}
+    - {name: anyEvent, type: Boolean, initial: false}
+    - {name: copyRan, type: Boolean, initial: false}
+    states:
+    - id: STATE-EVC-HEAD
+      name: Flag test
+      description: The head block ors the run's flags (all known before the first guard) and branches once.
+      requirements: [REQ-TC-303]
+    - id: STATE-EVC-COPY
+      name: Common-path copy
+      description: The copy of the region's hot blocks, every guard folded to its hot side.
+      requirements: [REQ-TC-303]
+    - id: STATE-EVC-ORIGINAL
+      name: Original region
+      description: The region as it was, every guard tested; it runs only when an event happens.
+      requirements: [REQ-TC-303]
+    - id: STATE-EVC-JOIN
+      name: Joined
+      description: The join block receives the live-out values of whichever version ran.
+      final: true
+      requirements: [REQ-TC-303]
+    transitions:
+    - {id: TR-EVC-NO-EVENT, from: STATE-EVC-HEAD, to: STATE-EVC-COPY, on: EVT-SM-EVC-FLAGS-CLEAR, effect: copyRan := true,
+      requirements: [REQ-TC-303], description: 'Every flag is zero: each guard would take its hot side.'}
+    - {id: TR-EVC-EVENT, from: STATE-EVC-HEAD, to: STATE-EVC-ORIGINAL, on: EVT-SM-EVC-FLAG-SET, effect: anyEvent := true,
+      requirements: [REQ-TC-303], description: 'An event happened: the original region tests every guard.'}
+    - {id: TR-EVC-GUARD, from: STATE-EVC-ORIGINAL, to: STATE-EVC-ORIGINAL, on: EVT-SM-EVC-GUARD-TESTED, guard: tested < guards,
+      effect: tested := tested + 1, requirements: [REQ-TC-303], description: 'The next guard of the run is tested.'}
+    - {id: TR-EVC-ORIGINAL-DONE, from: STATE-EVC-ORIGINAL, to: STATE-EVC-JOIN, on: EVT-SM-EVC-REGION-DONE, guard: tested == guards,
+      requirements: [REQ-TC-303], description: 'Every guard was tested; the region joins.'}
+    - {id: TR-EVC-COPY-DONE, from: STATE-EVC-COPY, to: STATE-EVC-JOIN, on: EVT-SM-EVC-REGION-DONE, requirements: [REQ-TC-303],
+      description: 'The copy joins without testing a guard.'}
+    invariants:
+    - id: INV-EVC-RUN-LENGTH
+      requirements: [REQ-TC-303]
+      expr: guards >= 3
+      description: A versioned run folds at least three guards.
+    - id: INV-EVC-COPY-ONLY-WITHOUT-EVENTS
+      requirements: [REQ-TC-303]
+      expr: copyRan implies not anyEvent
+      description: The copy runs only when no flag of the run is set.
+    - id: INV-EVC-ONE-TEST-ON-COMMON-PATH
+      requirements: [REQ-TC-303]
+      expr: copyRan implies tested == 0
+      description: The common path takes the one flag test and no guard test.
+    - id: INV-EVC-EVENT-TESTS-EVERY-GUARD
+      requirements: [REQ-TC-303]
+      expr: (in_state(STATE-EVC-JOIN) and anyEvent) implies tested == guards
+      description: With an event, every guard of the run is tested as before the versioning.
+  - id: SM-TC-SLOTFILL-RUN
+    name: Slot filling of one function
+    description: sharc-cc slotfill.rs run after packing. In each straight-line run outside SIMD regions (fill) each guest
+      data move goes into the free move slot of a host (Run::try_host, moving only past instructions Run::passes allows),
+      or, as a load blocked by a register conflict of its destination, into a data register free up to the last read of
+      its value (Run::place_renamed), or stays. The function keeps the filled order only when it costs no more cycles
+      than before (crate::ordered_cost with DAG write-to-use stalls and PM-bus cache conflicts).
+    owner: FU-TC-CC
+    initial: STATE-SF-FILLING
+    variables:
+    - {name: moved, type: Integer, initial: 0}
+    - {name: renamed, type: Integer, initial: 0}
+    - {name: newOrder, type: Boolean, initial: false}
+    states:
+    - id: STATE-SF-FILLING
+      name: Placing guests
+      description: Guests are taken one by one and placed or left.
+      requirements: [REQ-TC-331, REQ-TC-333]
+    - id: STATE-SF-NEW-ORDER
+      name: New order kept
+      description: The function keeps its filled runs.
+      final: true
+      requirements: [REQ-TC-331]
+    - id: STATE-SF-OLD-ORDER
+      name: Old order kept
+      description: The function stays as packing left it.
+      final: true
+      requirements: [REQ-TC-331]
+    transitions:
+    - {id: TR-SF-PLACE, from: STATE-SF-FILLING, to: STATE-SF-FILLING, on: EVT-SM-SF-HOST-FOUND, effect: moved := moved + 1,
+      requirements: [REQ-TC-331], description: 'The guest joins its host; its own instruction disappears.'}
+    - {id: TR-SF-RENAME, from: STATE-SF-FILLING, to: STATE-SF-FILLING, on: EVT-SM-SF-FREE-REGISTER, effect: moved := moved + 1; renamed := renamed + 1,
+      requirements: [REQ-TC-333], description: 'The blocked load moves into the free register; its reads are renamed.'}
+    - {id: TR-SF-STAY, from: STATE-SF-FILLING, to: STATE-SF-FILLING, on: EVT-SM-SF-NO-SLOT, requirements: [REQ-TC-331],
+      description: 'The guest keeps its instruction.'}
+    - {id: TR-SF-NOT-COSTLIER, from: STATE-SF-FILLING, to: STATE-SF-NEW-ORDER, on: EVT-SM-SF-NOT-COSTLIER, guard: moved > 0,
+      effect: newOrder := true, requirements: [REQ-TC-331], description: 'The filled order costs no more cycles.'}
+    - {id: TR-SF-NOTHING-MOVED, from: STATE-SF-FILLING, to: STATE-SF-OLD-ORDER, on: EVT-SM-SF-NOT-COSTLIER, guard: moved == 0,
+      requirements: [REQ-TC-331], description: 'No guest moved; nothing changes.'}
+    - {id: TR-SF-COSTLIER, from: STATE-SF-FILLING, to: STATE-SF-OLD-ORDER, on: EVT-SM-SF-COSTLIER,
+      requirements: [REQ-TC-331], description: 'The old order is kept.'}
+    invariants:
+    - id: INV-SF-RENAMED-ARE-MOVED
+      requirements: [REQ-TC-333]
+      expr: renamed <= moved
+      description: Every renamed load is a moved guest.
+    - id: INV-SF-NEW-ORDER-MOVES
+      requirements: [REQ-TC-331]
+      expr: newOrder implies (moved > 0 and in_state(STATE-SF-NEW-ORDER))
+      description: The function changes only when a guest moved and the filled order costs no more cycles.
+    - id: INV-SF-OLD-ORDER-UNCHANGED
+      requirements: [REQ-TC-331]
+      expr: in_state(STATE-SF-OLD-ORDER) implies not newOrder
+      description: A function whose filled order would cost more keeps its old order.
+  - id: SM-TC-IMM-REUSE
+    name: Immediate loads of one data register
+    description: sharc-cc cpool.rs drop_repeated_immediates over the instructions of a function, for one data register
+      and one immediate k. known is what the pass knows (track_immediates), holds what the register holds; a load Rn = k
+      is removed when the register is known to hold k on every path to it.
+    owner: FU-TC-CC
+    initial: STATE-IMM-SCANNING
+    variables:
+    - {name: known, type: Boolean, initial: false}
+    - {name: holds, type: Boolean, initial: false}
+    - {name: dropped, type: Integer, initial: 0}
+    - {name: droppedHeld, type: Boolean, initial: true}
+    states:
+    - id: STATE-IMM-SCANNING
+      name: Scanning
+      description: The instructions are visited in order.
+      requirements: [REQ-TC-314]
+    transitions:
+    - {id: TR-IMM-DROP, from: STATE-IMM-SCANNING, to: STATE-IMM-SCANNING, on: EVT-SM-IMM-LOAD, guard: known,
+      effect: dropped := dropped + 1; droppedHeld := holds, requirements: [REQ-TC-314],
+      description: 'The register holds k on every path: the load is removed.'}
+    - {id: TR-IMM-KEEP, from: STATE-IMM-SCANNING, to: STATE-IMM-SCANNING, on: EVT-SM-IMM-LOAD, guard: not known,
+      effect: known := true; holds := true, requirements: [REQ-TC-314], description: 'The load stays and sets the register.'}
+    - {id: TR-IMM-DEFINE, from: STATE-IMM-SCANNING, to: STATE-IMM-SCANNING, on: EVT-SM-IMM-DEFINE,
+      effect: known := false; holds := false, requirements: [REQ-TC-314], description: 'Another value is written.'}
+    - {id: TR-IMM-FORGET, from: STATE-IMM-SCANNING, to: STATE-IMM-SCANNING, on: EVT-SM-IMM-NOT-FALLTHROUGH,
+      effect: known := false; holds := false, requirements: [REQ-TC-314], description: 'Another path may bring another
+        value (the model takes the worst case); the pass forgets k.'}
+    invariants:
+    - id: INV-IMM-KNOWN-HOLDS
+      requirements: [REQ-TC-314]
+      expr: known implies holds
+      description: The pass knows k only where the register holds it on every path.
+    - id: INV-IMM-DROPPED-HELD
+      requirements: [REQ-TC-314]
+      expr: droppedHeld
+      description: Each removed load finds k already in its register (checked in the state after every removal), so
+        results stay bit-identical.
+  - id: SM-TC-RING-GUARD-CHECK
+    name: Fact check of one mirrored pair of a ring region
+    description: The sir interpreter with fact checks on (interp.rs fact_load, facts.rs Checker::guard_read) and one pair
+      of a ring region with guard words, a guard word and the line word it mirrors. Stores change the pair; a load of
+      either word stops the run when the two words differ.
+    owner: FU-TC-SIR
+    initial: STATE-RGC-RUNNING
+    variables:
+    - {name: differ, type: Boolean, initial: false}
+    - {name: stopped, type: Boolean, initial: false}
+    - {name: loads, type: Integer, initial: 0}
+    states:
+    - id: STATE-RGC-RUNNING
+      name: Running
+      description: The run goes on; every load of the pair so far saw two equal words.
+      requirements: [REQ-TC-362]
+    - id: STATE-RGC-STOPPED
+      name: Stopped by the fact check
+      description: The run stops with the broken promise (guard word and the word it mirrors).
+      final: true
+      requirements: [REQ-TC-362]
+    transitions:
+    - {id: TR-RGC-STORE-ONE, from: STATE-RGC-RUNNING, to: STATE-RGC-RUNNING, on: EVT-SM-RGC-STORE-ONE, effect: differ := true,
+      requirements: [REQ-TC-362, REQ-TC-363], description: 'One word of the pair changes.'}
+    - {id: TR-RGC-STORE-SYNC, from: STATE-RGC-RUNNING, to: STATE-RGC-RUNNING, on: EVT-SM-RGC-STORE-SYNC, effect: differ := false,
+      requirements: [REQ-TC-362, REQ-TC-363], description: 'The other word gets the same value.'}
+    - {id: TR-RGC-LOAD-EQUAL, from: STATE-RGC-RUNNING, to: STATE-RGC-RUNNING, on: EVT-SM-RGC-LOAD, guard: not differ,
+      effect: loads := loads + 1, requirements: [REQ-TC-362], description: 'The words are equal; the load reads either.'}
+    - {id: TR-RGC-LOAD-DIFFER, from: STATE-RGC-RUNNING, to: STATE-RGC-STOPPED, on: EVT-SM-RGC-LOAD, guard: differ,
+      effect: stopped := true, requirements: [REQ-TC-362], description: 'The words differ; the run stops.'}
+    invariants:
+    - id: INV-RGC-STOP-ONLY-ON-DIFFER
+      requirements: [REQ-TC-362]
+      expr: stopped implies differ
+      description: The check stops a run only on a load of a pair whose words differ.
+    - id: INV-RGC-STOPPED-STATE
+      requirements: [REQ-TC-362]
+      expr: in_state(STATE-RGC-STOPPED) implies stopped
+      description: The stopped state is entered only through a failed check.

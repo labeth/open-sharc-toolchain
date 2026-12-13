@@ -1,0 +1,1050 @@
+# Compiler performance (simulator cycles)
+
+Measured with `cargo test -p sharc-cc --test dsp_sim bench -- --nocapture`: each kernel from
+`crates/libsharc-rt/src/dsp.c` compiled by sharc-cc, run in the `sharc` simulator (cycles
+include stalls), minus an empty `main`. Lower is better. Every row is produced by code that
+passes the differential tests (sir interpreter vs mirsim vs the simulator).
+
+| step | FIR fract 64x16 | biquad float 64x4 | FFT float 64 |
+|---|---|---|---|
+| initial backend (instructions, not cycles) | 51 256 | 19 190 | 31 776 |
+| + mem2reg fix, loop constant hoisting, `Rn = Rx + 1`, `DM(Mx, Ix)`, accumulator spilling, hardware DO loops | 42 953 cycles (41.9/tap) | 11 210 (43.8/section) | 25 647 (133.6/butterfly) |
+| + compute/dual-move packing (multifunction types 1, 3, 4, 5) | 38 118 (37.2/tap) | 10 186 (39.8/section) | 24 432 (127.2/butterfly) |
+| + in-place loop-carried accumulators, dead block-parameter removal | 22 583 (22.1/tap) | 8 511 (33.2/section) | 20 753 (108.1/butterfly) |
+| + address strength reduction (pointer induction variables, post-modify `DM(Ix, 1)`), in-place loop updates, LICM, dead DO counters; FIR kernel rewritten branch-free | 9 758 (9.5/tap; inner loop 3 instructions/tap) | 7 553 (29.5/section) | 20 122 (104.8/butterfly) |
+| + modulo scheduling of DO-loop bodies, multiplier/ALU multifunction bundles, type 1 dual moves through the constant M registers, short loops without NOP padding, `acc.zero` for `0.0k`, inlining of small functions, `u32` and negated-index strength reduction | 7 755 (7.6/tap; inner loop 2 instructions/tap, both operands in DM) | 7 617 (29.8/section) | 20 026 (104.3/butterfly) |
+| + copy coalescing (block-parameter and accumulator copies), scaled-index strength reduction (`c + 5 * s`), modulo scheduling with eviction (Rau's IMS), base-register offsets adjusted across the pointer step, memory disambiguation by base and offset | 6 445 (6.3/tap) | 6 019 (23.5/section) | 19 657 (102.4/butterfly) |
+
+Dot products with one operand in PM (`crates/sharc-cc/tests/dsp_sim.rs` `bench_kernels`,
+256 taps, `x` in DM block 1, `h` in PM block 2; the kernel is one multifunction instruction,
+`F12 = F1 * F4, F8 = F8 + F12, R1 = DM(I4, M6), R4 = PM(I12, M14)` or
+`MRB = MRB + R1 * R2 (SSF), R1 = DM(I4, M6), R2 = PM(I12, M14)`):
+
+| step | float `s += x[k] * h[k]` | fract `__builtin_mac` |
+|---|---|---|
+| modulo scheduling + multifunction (before: `float __pm h[N]` was placed in DM, so DM and PM hit one block, +1 stall per tap) | 540 (2.11/tap) | 555 (2.17/tap) |
+| + `__pm` arrays placed in PM data (cfront: the qualifier of the element type) | 280 (1.09/tap) | 295 (1.15/tap) |
+
+User kernels after copy coalescing, scaled strength reduction and IMS: biquad cascade 7 142,
+bq_block 3 586, SVF 25 514, FIR 36 619, node mix 39 816, LSTM 1 428 256, WaveNet
+4 532 771, partitioned conv 127 611. The biquad loops are not pipelined: coefficient and
+state pointers may alias in C, so each state store orders the next section's loads.
+
+After SIMD vectorisation of element-wise loops and complete unrolling of loops of at most 4
+iterations: biquad cascade 7 106, bq_block 3 486, SVF 25 518, FIR 34 503 (2.1/tap), node mix
+37 392 (its `accumulate` runs in PEx/PEy; the gain ramp and crossfade carry a float
+recurrence and stay scalar), LSTM 1 428 230, WaveNet 4 526 815, conv 127 604.
+
+After the faster correctly rounded `__sharc_fdiv` (float reciprocal estimate, exact integer
+remainder correction; about 230 cycles per call including the call, was about 450): node mix
+27 504, LSTM 887 073 (25.5 per gate MAC), WaveNet 3 399 502 (25.5 per MAC); the others
+unchanged.
+
+With `-ffast-math` (`SHARC_CC_BENCH_FAST=1`: `float` division as RECIPS + two Newton
+steps inline, at most 3 ulp, still bit-exact against the interpreter): node mix 20 014,
+LSTM 347 543 (10.0 per gate MAC), WaveNet 3 683 110 (27.7 per MAC); the others unchanged.
+
+User kernels (table below, `bench_users`) after modulo scheduling and inlining: biquad cascade 7 142,
+bq_block 4 234 (u32 index strength-reduced), SVF 31 515 (inlined), FIR 36 619 (2.2/tap,
+was 8.2), node mix 43 691, LSTM 1 626 890, WaveNet 4 749 485, partitioned conv 127 167.
+
+Next steps (in order): pointer induction variables with post-modify addressing, compute +
+dual-move packing, SIMD for 2-lane vectors, modulo scheduling. Hand-written SHARC FIR inner
+loops reach 1 cycle per tap (PGR multifunction compute with dual moves): that is the target.
+
+## Benchmark harness: accepted cycles
+
+`crates/sharc-bench` (README.md there) runs every kernel below in the simulator. It checks the
+results bit for bit against the `sir` interpreter and against an x86 build of the same C
+(default and `-Os` builds). It checks `-ffast-math` builds against the interpreter within 1e-4.
+`cargo test` fails when a kernel's cycles or stack accesses exceed the accepted value below by
+more than 5 %.
+
+The table is generated from `crates/sharc-bench/budgets.toml` by
+`cargo run -p sharc-bench --release -- --update-budgets`, and a test fails when the two differ.
+It shows simulator cycles of `bench_run()` (stalls included) and the instructions of it that
+access the stack. The first twelve rows are the kernels of the sections below; the
+`kernels/` rows are the research kernel set, the clean-room piano kernels and the math-library
+kernels (libm and its fast tier, docs/libm.md). The sections
+after this one are the history of individual optimisation steps. Their `cargo test -p sharc-cc
+--test bench_users` commands now correspond to `cargo test -p sharc-bench -- --nocapture`, which
+runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_BENCH_FAST=1` and
+`SHARC_CC_BENCH_OS=1` correspond to `sharc-bench --all --set fast` and `--set Os`.
+
+<!-- bench:begin -->
+| kernel | file | -O2 cycles | per inner-loop unit | -O2 stack accesses | -ffast-math cycles | -Os cycles |
+|---|---|---|---|---|---|---|
+| biquad cascade (struct), 32 samples x 8 sections | `biquad_cascade.c` | 1 590 | 6.2 per section | 44 | 1 590 | 6 979 |
+| bq_block (locals), 8 filters x 32 samples | `bq_block.c` | 1 623 | 6.3 per sample | 27 | 1 623 | 3 309 |
+| SVF tick, 16 voices x 32 samples | `svf_voices.c` | 6 527 | 12.7 per voice-sample | 27 | 6 527 | 40 484 |
+| FIR float, 32 samples x 512 taps | `fir_cab.c` | 17 116 | 1.0 per tap | 17 | 17 122 | 34 270 |
+| FIR float, 32 samples x 512 taps, coefficients in PM | `fir_cab_pm.c` | 8 924 | 0.5 per tap | 17 | 8 930 | 17 920 |
+| graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 8 825 | 11.5 per node-sample | 37 | 7 250 | 17 104 |
+| LSTM H=16, 32 samples | `lstm_cell.c` | 183 596 | 5.3 per gate MAC | 4 651 | 166 228 | 439 134 |
+| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 470 932 | 3.5 per MAC | 21 803 | 437 205 | 1 910 134 |
+| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 266 | 7.9 per bin-partition | 44 | 17 266 | 31 869 |
+| WaveNet residual 1x1 alone, C=16, 32 frames | `wn1x1.c` | 22 792 | 2.8 per MAC | 15 | 22 792 | 22 817 |
+| WaveNet 1x1, two channels per pass in C, paired weights in PM | `wn1x1_pair.c` | 11 725 | 1.4 per MAC | 19 | 11 725 | 13 561 |
+| WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 806 | 1.4 per MAC | 32 | 11 806 | 22 815 |
+| FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 264 | 2.2 per tap | 21 | 42 861 | 72 397 |
+| chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 274 | 32.3 per sample | 231 | 8 274 | 10 249 |
+| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 756 | 256.9 per sample | 2 983 | 40 588 | 91 827 |
+| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 122 096 | 476.9 per sample | 6 575 | 73 398 | 171 203 |
+| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 146 668 | 572.9 per sample | 11 789 | 100 207 | 283 934 |
+| FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 821 | 175.1 per sample | 263 | 44 821 | 123 316 |
+| piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 782 | 105.4 per string-sample | 26 653 | 323 782 | 447 245 |
+| piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 878 | 116 430 |
+| waveshaper 2x oversampled, tanhf (libm), 8 x 32 samples | `shaper_tanh.c` | 69 073 | 134.9 per tanh | 6 477 | 69 073 | 79 216 |
+| waveshaper 2x oversampled, tanhf_fast, 8 x 32 samples | `shaper_tanh_fast.c` | 79 215 | 154.7 per tanh | 10 823 | 79 215 | 126 556 |
+| compressor, dB gain computer by log10f / expf (libm), 8 x 32 samples | `comp_db.c` | 37 650 | 147.1 per sample | 3 417 | 37 650 | 37 882 |
+| compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 271 | 59.7 per sample | 27 | 15 271 | 38 903 |
+| 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 121 090 | 236.5 per voice-sample | 15 423 | 121 090 | 129 497 |
+| 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 803 | 93.4 per voice-sample | 1 747 | 47 803 | 108 333 |
+| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 86 707 | 1354.8 per section set-up | 6 541 | 59 013 | 104 920 |
+| Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 31 876 |
+| Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 147 | 86.5 per sample | 5 045 | 22 147 | 29 591 |
+| Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 70 341 | 274.8 per sample | 7 116 | 68 348 | 85 917 |
+| Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 701 | 22.3 per sample | 581 | 5 701 | 13 047 |
+<!-- bench:end -->
+
+### Combined compiler after the 2026-12-03 integration
+
+agent/perf-bench2, agent/simd, agent/loops, agent/libm and agent/model-up merged into main;
+`--update-budgets` on the result gives the best value of each branch for every kernel (the
+improvements add up; budgets.toml was already at those values). Cycles of `bench_run()`:
+
+| kernel | -O2 798a290 | -O2 now | -ffast-math 798a290 | -ffast-math now | -Os 798a290 | -Os now |
+|---|---|---|---|---|---|---|
+| `biquad_cascade.c` | 5 993 | 1 733 (-71.1 %) | 5 993 | 1 733 (-71.1 %) | 7 192 | 7 192 |
+| `bq_block.c` | 1 949 | 1 774 (-9.0 %) | 1 949 | 1 774 (-9.0 %) | 3 708 | 3 541 (-4.5 %) |
+| `svf_voices.c` | 7 985 | 7 938 (-0.6 %) | 7 985 | 7 938 (-0.6 %) | 43 108 | 43 061 (-0.1 %) |
+| `fir_cab.c` | 17 648 | 17 648 | 30 368 | 17 656 (-41.9 %) | 36 228 | 36 228 |
+| `fir_cab_pm.c` | 9 459 | 9 459 | 30 362 | 9 465 (-68.8 %) | 19 830 | 19 830 |
+| `node_mix.c` | 13 493 | 13 493 | 10 042 | 10 042 | 24 206 | 24 206 |
+| `lstm_cell.c` | 393 832 | 372 328 (-5.5 %) | 230 597 | 204 997 (-11.1 %) | 494 205 | 468 605 (-5.2 %) |
+| `wavenet_layers.c` | 790 575 | 774 191 (-2.1 %) | 719 413 | 698 933 (-2.8 %) | 2 247 037 | 2 226 557 (-0.9 %) |
+| `conv_cmac.c` | 25 570 | 25 570 | 25 570 | 25 570 | 41 604 | 41 604 |
+| `wn1x1.c` | 28 279 | 28 279 | 35 961 | 35 961 | 28 308 | 28 308 |
+| `wn1x1_pair.c` | 14 537 | 14 830 (+2.0 %) | 14 537 | 14 830 (+2.0 %) | 36 298 | 36 589 (+0.8 %) |
+| `wn1x1_io.c` | 19 036 | 19 036 | 19 036 | 19 036 | 30 319 | 30 319 |
+| `fir128.c` | 76 241 | 75 473 (-1.0 %) | 51 411 | 50 643 (-1.5 %) | 77 585 | 76 561 (-1.3 %) |
+| `chorus.c` | 9 662 | 8 915 (-7.7 %) | 9 662 | 8 915 (-7.7 %) | 13 364 | 13 364 |
+| `shaper_os2.c` | 102 491 | 83 331 (-18.7 %) | 70 806 | 53 882 (-23.9 %) | 110 502 | 103 334 (-6.5 %) |
+| `shaper_os4.c` | 187 499 | 178 539 (-4.8 %) | 116 886 | 102 806 (-12.0 %) | 205 238 | 191 926 (-6.5 %) |
+| `nam_layer.c` | 321 495 | 292 823 (-8.9 %) | 265 268 | 243 492 (-8.2 %) | 390 711 | 394 526 (+1.0 %) |
+| `fdn8.c` | 174 577 | 104 955 (-39.9 %) | 174 577 | 104 955 (-39.9 %) | 155 335 | 145 095 (-6.6 %) |
+| `piano_string.c` | 397 047 | 396 023 (-0.3 %) | 397 047 | 396 023 (-0.3 %) | 532 264 | 532 264 |
+| `piano_longit.c` | 123 431 | 115 831 (-6.2 %) | 94 255 | 86 663 (-8.1 %) | 123 666 | 123 666 |
+
+Two kernels (four entries) are slower than at 798a290, both from agent/loops, all within the +5 % budget:
+
+- `wn1x1_pair.c`, +293 cycles at -O2 and -ffast-math, +291 at -Os: `canon_loops` gives the
+  strided output-channel loop (`o += 2`, 8 trips) a new `u32` trip counter (ADR-TC-LOOP-CANON),
+  but the backend keeps that middle loop a compare-and-branch loop, so the counter costs an
+  increment and a copy per pass and two more callee-saved registers. Measured with the pass
+  switched off: 14 537 / 36 298 cycles, the 798a290 values. Fix: skip the rewrite when the old
+  counter stays live and the loop does not become a DO loop (open, owner of agent/loops).
+- `nam_layer.c` at -Os, +3 815 cycles: the stall-aware scheduler latencies (sched
+  `stall_lat`). Without them -Os would be 382 519 cycles, but -O2 and -ffast-math would
+  lose 18 432 cycles each (311 255 / 261 924), so they stay; why they lengthen the -Os
+  schedule is open (owner of agent/loops).
+
+### Lane pairing before iteration pairing (`-ffast-math` FIR)
+
+With `-ffast-math`, the user FIR kernels ran slower than in the default build: `fir_cab.c` took
+30 368 cycles against 17 648, and `fir_cab_pm.c` took 30 362 against 9 459. In both, sir's
+`jam_outer_pairs` computes two output samples per pass of the tap loop. The default build runs
+the two samples in PEx and PEy (lane pairing, `slp.rs`): one broadcast coefficient load and
+one downward history stream, 2 instructions for 2 taps. With reassociation allowed,
+`simd::vectorize` first tried iteration pairing (`simd.rs`, taps 2k and 2k + 1) on the same
+jammed body. That gave 4 partial sums, two offset loads of the history stream plus a
+`MODIFY(I4, -2)`, and an index-register stall on the next load: 5 instructions plus 2 stall
+cycles for 4 taps. `vectorize` now tries lane pairing first. Lane pairing is bit-exact and
+needs no tail loop or fallback loop.
+
+| kernel, `-ffast-math` | before | after |
+|---|---|---|
+| `fir_cab.c` | 30 368 | 17 656 |
+| `fir_cab_pm.c` | 30 362 | 9 465 |
+
+Every other kernel in every flag set has the same cycles as before. The per-push test
+`kernels::fast_guards` keeps the two `-ffast-math` budgets.
+
+### Iteration pairing by work (`-ffast-math` WaveNet 1x1)
+
+With `-ffast-math`, `wn1x1.c` took 35 961 cycles against 28 279 in the default build. Its
+inner loop is a 16-tap dot product of 6 operations that pipelines to 2 cycles per tap.
+Iteration pairing (`simd.rs`) halves the 16 iterations, but costs more in set-up around each
+paired loop than that saves: the pair count and its test, the M registers, MODE1 on and off,
+the partial sums combined, and the odd-count test. This happens 512 times per block.
+
+`simd.rs` now pairs a loop whose trip count is a constant only when half the trip count times
+the body length (the operations saved) is at least `MIN_PAIRED_WORK`. Loops with an unknown
+count are paired as before. Measured over every kernel at -O2 and `-ffast-math` for limits 0
+(before), 33, 49 and 65:
+
+- **Slower when paired:** the 16-tap dot products (work 48) and the 8-tap phases of the
+  waveshapers (work 24).
+- **Faster when paired:** 32 iterations of 4 operations (work 64, the FIR block copies) and the
+  piano resonators (work 72 to 88).
+- **Limit 49** keeps every gain except one: a 16-iteration loop of 4 operations in the biquad
+  cascade (work 32), +35 cycles.
+- **A trip count alone** (no pairing below 24 iterations) cost `piano_longit.c` 34 %.
+
+The table below lists the kernels that changed (`SHARC_CC_SIMD_MIN_WORK=0` gives the
+"before" column):
+
+| kernel | set | before | after |
+|---|---|---|---|
+| `wn1x1.c` | -ffast-math | 35 961 | 28 279 |
+| `wavenet_layers.c` | -ffast-math | 698 933 | 668 024 |
+| `shaper_os2.c` | -ffast-math | 53 882 | 50 188 |
+| `shaper_tanh.c` | -ffast-math | 89 335 | 85 495 |
+| `shaper_tanh_fast.c` | -ffast-math | 96 454 | 95 278 |
+| `eq_setup.c` | -ffast-math | 159 580 | 159 508 |
+| `eq_setup.c` | -O2 | 197 756 | 197 684 |
+| `svf_voices.c` | -O2, -ffast-math | 7 938 | 7 934 |
+| `wavenet_layers.c` | -O2 | 774 191 | 774 738 |
+| `biquad_cascade.c` | -O2, -ffast-math | 1 733 | 1 768 |
+
+`wn1x1.c` is in `kernels::fast_guards` too.
+
+## User kernels
+
+Hot C kernels of the project's own DSP code (the function each follows is named in each file
+under `crates/sharc-cc/tests/bench/`), at the sizes an application runs them (32-sample blocks at
+48 kHz; budget 300 000 cycles per block per DSP at 450 MHz). Measured with
+`cargo test -p sharc-cc --test bench_users -- --nocapture`: simulator cycles of
+`bench_run()` (stalls included), every result checked bit for bit against the `sir`
+interpreter (unoptimised and optimised IR). Code generation is deterministic (ordered
+containers only in the compiler passes; `tests/determinism.rs` compares objects from separate
+processes byte for byte), so the counts are reproducible.
+
+| kernel | file | cycles | per inner-loop unit |
+|---|---|---|---|
+| biquad cascade (struct), 32 samples x 8 sections | `biquad_cascade.c` | 7 134 | 27.9 per section |
+| bq_block (locals), 8 filters x 32 samples | `bq_block.c` | 6 631 | 25.9 per sample |
+| SVF tick, 16 voices x 32 samples | `svf_voices.c` | 44 898 | 87.7 per voice-sample |
+| FIR float, 32 samples x 512 taps | `fir_cab.c` | 134 494 | 8.2 per tap |
+| graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 60 302 | 78.5 per node-sample |
+| LSTM H=16, 32 samples | `lstm_cell.c` | 1 790 122 | 51.4 per gate MAC |
+| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 4 873 069 | 36.6 per MAC |
+| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 165 152 | 75.9 per bin-partition |
+
+Hand-written references (the project's own assembly generators): biquad 8 cycles per
+section and sample (target for compiled C: 12), FIR 0.5 cycle per tap, partitioned
+convolution 2.0 cycles per bin and partition, WaveNet (K C + 4) cycles per output-channel pair
+and frame (about 0.5 cycle per MAC), LSTM about (H + 4) cycles per gate-row pair, tanh 10
+cycles per value.
+
+What costs most, in order:
+
+- Float division is the correctly rounded bit-serial `__sharc_fdiv` (libsharc-rt `rt.c`, a
+  26-step loop), roughly 450 cycles per call: most of the LSTM row (5 divisions per unit and
+  sample), a large part of WaveNet (16 per layer and frame) and of the graph-node row (one per
+  ramp). The hand-written kernels use RECIPS plus two Newton steps (about 1 ulp).
+- More pointer streams than DAG1 index registers: the convolution MAC walks six arrays, and
+  three of its pointers live in the frame, each reloaded, post-modified and stored back every
+  iteration (I8-I15 are not used for DM data); `p % P` is an `__sharc_srem` call.
+- No inlining, not even of `static inline`: `svf_tick`, `dm_fabs`, `sigmoid_dsp`,
+  `tanh_dsp` stay calls (frame, argument and spill traffic per sample).
+- An `unsigned` loop index is not strength-reduced: `bq_block` with `uint32_t i` indexes
+  through `M4 = i` every iteration (25.9 cycles/sample); with `int i`, 17.9.
+- No SIMD or multifunction MAC in the FIR/WaveNet/LSTM inner loops (8.2 cycles per tap vs 0.5).
+
+## Second optimisation phase (user kernels, `bench_users`)
+
+Cycles of `bench_run()` per kernel (same programs and checks as the table above; fast-math
+rows are checked within a tolerance of the in-order result instead of bit for bit, see
+below).
+
+| step | biquad cascade | bq_block | SVF | FIR | node mix | LSTM | WaveNet | conv |
+|---|---|---|---|---|---|---|---|---|
+| start of the phase (modulo scheduling, SIMD element-wise loops, DAG2 pointers) | 7 106 | 3 461 | 22 243 | 34 503 | 27 248 | 830 721 | 3 287 630 | 85 303 |
+| + inlining passes arguments directly (address-taken locals stay promotable), redundant load elimination, `/` and `%` by constant powers of two as shifts and masks | 7 103 | 3 421 | 14 551 | 34 503 | 26 551 | 830 721 | 3 287 630 | 26 092 |
+| + run-time alias checks: loops versioned so the modulo scheduler may overlap iterations through pointers that may alias | 7 103 | 3 421 | 14 551 | 34 503 | 24 751 | 830 721 | 3 287 630 | 26 092 |
+| + `(i + c) % P` wraparound counters, type-punning locals in registers (`__sharc_fdiv` 210 cycles per call, was 231) | 7 103 | 3 421 | 14 551 | 34 503 | 23 839 | 782 081 | 3 248 718 | 26 092 |
+| `-ffast-math`, start of the phase (`div.fast` only) | | | | | 20 014 | 347 543 | 3 683 110 | |
+| `-ffast-math` + reassociated reductions (PEx/PEy partial sums) and the steps above | 7 103 | 3 421 | 14 551 | 34 503 | 16 775 | 313 885 | 2 557 186 | 26 092 |
+
+- The crossfade loop (`o[k] = o[k] * w + dry[k] * (1 - w)`, `o` loaded and stored through
+  two pointer registers) went from 7 to 4 instructions per sample; the check is
+  `b2 - b1 == c` (same iteration, in place) or `|b2 - b1 - c| > (stages - 1) |step|`.
+- bq_block and the biquad cascade are bound by their state recurrence, not by aliasing; the
+  cascade also reloads `bq->nsec` per section (the state stores may alias the struct).
+- FIR (`acc += h[k] * p[-k]`) walks its operands in opposite directions, which the SIMD
+  pairing (implicit word at address + 1) cannot split; it stays at 2 instructions per tap.
+- The fast-math results differ from the in-order ones by at most 1.3e-7 relative to the
+  largest output (LSTM 3.0e-8, WaveNet 1.3e-7, all others 0).
+
+`__sharc_fsqrt` (correctly rounded): float reciprocal-square-root estimate and an exact
+integer remainder correction, 199 cycles per call including the call (was 1 135, the
+27-step bit-serial loop; `rt_sim` `float_sqrt_many_cases`, 5 015 inputs).
+
+## Third optimisation phase (determinism, downward SIMD streams, loop memory promotion, division)
+
+`bench_users` cycles of `bench_run()` (same programs and checks as above; code generation
+is now deterministic, so repeated runs give the same counts). Default build, bit-exact
+against the interpreter:
+
+| step | biquad cascade | bq_block | SVF | FIR | node mix | LSTM | WaveNet | conv |
+|---|---|---|---|---|---|---|---|---|
+| start of the phase (end of the second phase) | 7 103 | 3 421 | 14 551 | 34 503 | 23 839 | 782 081 | 3 248 718 | 26 092 |
+| + deterministic codegen, SIMD with downward pointers (complement registers; M2/M10 saved where used) | 7 103 | 3 421 | 14 551 | 34 503 | 23 844 | 782 088 | 3 248 721 | 26 100 |
+| + scalar promotion of loop memory (struct state and invariant fields in registers) | 7 103 | 3 421 | 11 615 | 34 503 | 23 844 | 777 672 | 1 695 569 | 26 100 |
+| + equal entry-block constants merged | 7 103 | 3 397 | 10 563 | 34 497 | 19 947 | 772 581 | 1 762 222 | 26 091 |
+| + `__sharc_fdiv` fast path in assembly (~75 cycles per call, was 210) | 7 103 | 3 397 | 10 563 | 34 497 | 13 779 | 447 480 | 1 502 680 | 26 091 |
+| + loop versioning on the reloaded section count (biquad cascade) | 6 421 | 3 397 | 10 563 | 34 497 | 13 779 | 447 480 | 1 502 680 | 26 091 |
+
+`-ffast-math` (reductions reassociated, `div.fast`; within the documented tolerance):
+
+| step | biquad cascade | bq_block | SVF | FIR | node mix | LSTM | WaveNet | conv |
+|---|---|---|---|---|---|---|---|---|
+| start of the phase | 7 103 | 3 421 | 14 551 | 34 503 | 16 775 | 313 885 | 2 557 186 | 26 092 |
+| + SIMD with downward pointers (FIR `h[k] * p[-k]` two taps per pass) | 7 103 | 3 421 | 14 551 | 19 087 | 16 780 | 313 889 | 2 557 189 | 26 100 |
+| end of the phase (all steps above) | 6 421 | 3 397 | 10 563 | 19 081 | 11 877 | 297 790 | 1 354 210 | 26 091 |
+
+- FIR under `-ffast-math`: the inner loop is `F8 = F12 * F3, R12 = DM(I4, M4);`
+  `F0 = F0 + F8, S3 = DM(I0, M2);` (two taps per two instructions; `S3 = DM(..)` loads PEy's
+  F3 from `p - 2j - 1` and PEx's from `p - 2j`, PGR 6-27). The default build keeps the
+  in-order float sum (2 instructions per tap); one instruction per tap there needs `h` in
+  another memory block (`__pm`), since a DM and a PM access to the same block in one cycle
+  stall (PGR 4-110).
+- WaveNet and SVF: the promoted words are per-channel/per-voice state and coefficients
+  addressed from one struct or array base, the other streams being different globals.
+- Biquad cascade with loop versioning on its reloaded bound (`version_loop_bounds`: entry
+  test that the state stores cannot reach `bq->nsec`, then a counted DO loop): 7 103 ->
+  6 421 cycles (25.1 per section). The section loop is not yet software-pipelined, and the
+  entry test (about 30 instructions per sample, i1 arithmetic through conditional
+  increments) runs once per sample: next targets.
+- `dsp_sim` kernels (`cargo test -p sharc-cc --test dsp_sim bench -- --nocapture`): FIR
+  fract 6 061, biquad float 6 019, FFT 64 points 18 779 cycles (was 19 709), dot products
+  283 cycles for 256 taps.
+- `__f40` division and square root (`__sharc_fdiv40`, `__sharc_fsqrt40`, C with 64-bit
+  integer arithmetic): about 6 300 cycles per call (`f40_c` many-cases test).
+- 64-bit multiplication inline (the multiplier's 32 x 32 -> 64 integer product,
+  `MRF = Rx * Ry (UUI)`, plus cross terms; none for a zero-extended operand) instead of a
+  `__sharc_mul64` call: `__sharc_fdiv40` 372 -> 348 cycles, `__sharc_fsqrt40` 476 -> 445,
+  `__sharc_mul64` itself 105 -> 76 (one call each from the simulator, operands 1.5 / 3.0;
+  their 64-bit remainder steps use it).
+- Compile time: the modulo scheduler skips initiation intervals below the recurrence bound
+  (Bellman-Ford positive-cycle test), biquad cascade 2.1 s -> 0.5 s (same code).
+
+## Loops: canonical counted loops, if-conversion, unrolling (kbench)
+
+Cycles of `bench_run()` of the piano-dsp research kernels (`kbench`: each kernel compiled
+by sharc-cc -O2, run in the `sharc` simulator, `bench_init` subtracted; 8 blocks of 32
+samples), per sample in brackets. Every column adds one change to the one before it; every
+kernel's output is bit-identical in every column.
+
+| kernel | main 34c99ec | + canonical counted loops, inner DO levels kept | + if-conversion | + conditional compute, shared compares, flag groups, late if-conversion | + full unrolling of nested constant loops, scheduler size cap | + stall latencies in the modulo scheduler |
+|---|---|---|---|---|---|---|
+| string (6 polarisations) | 2 155 184 (8 419) | 1 603 240 (6 263) | 1 593 256 (6 224) | 1 593 256 | 1 593 256 | 1 385 896 (5 414) |
+| string2 | 2 152 079 (8 407) | 1 569 935 (6 133) | 1 559 183 (6 091) | 1 529 999 (5 977) | 1 529 999 | 1 526 927 (5 965) |
+| longit | 760 891 (2 972) | 520 731 (2 034) | 520 731 | 520 731 | 520 731 | 501 931 (1 961) |
+| fdn | 174 577 (682) | 174 577 | 163 316 (638) | 163 316 | 105 471 (412) | 104 955 (410) |
+| nam | 321 495 (1 256) | 321 495 | 311 255 (1 216) | 311 255 | 311 255 | 292 823 (1 144) |
+| shaper2 / shaper4 | 102 491 / 187 499 | same | 98 395 / 179 307 | 97 627 / 178 539 | 83 331 / 178 539 | same |
+| chorus | 9 662 (37.7) | 9 662 | 9 662 | 9 662 | 9 662 | 8 915 (34.8) |
+| biquad / fir | 48 201 / 76 241 | same | same | 48 201 / 75 473 | 48 156 / 75 473 | same |
+| k-simd (bq1_mono, bq1_st_il, bq_secmajor, bq_st_il, bq_st_jam, op_mono, op_st_il, svf_pair) | 24 728, 17 891, 13 995, 62 346, 79 391, 23 641, 12 112, 18 194 | same | same | same | bq_st_jam 77 487, op_mono 21 795, others same | same |
+
+- Canonical counted loops (sir `canon_loops`, decision ADR-TC-LOOP-CANON): `k <= f->n`,
+  `k != n`, downward and strided loops become `i < n` loops, so the runtime-order filter
+  taps of string/longit become DO loops and are software-pipelined (a tap was about 16
+  cycles of compare, branch and integer work; now 7, still with two DAG load stalls). The
+  research estimate from a hand rewrite of the source was 6 336 cycles per sample.
+- In nests deeper than three DO levels the outermost loops stay branch loops; the
+  innermost three keep their DO (it was the other way round).
+- If-conversion (sir `if_convert`, decision ADR-TC-IFCONV): FDN's ring wrap
+  `p == len ? 0 : p`, the shapers' and NAM's clamps and the string kernel's bridge choice
+  become selects; their loops are one block (pipelinable). The selects are still a move
+  plus a conditional move each, with a 0/1 materialisation when one compare feeds two.
+- Conditional compute (isel): `select c, x op y, b` with the operation used only there is
+  `Rd = b; IF cc Rd = x op y` (PGR 4-91); every select of one compare in a block reuses the
+  compare (re-emitted only after a flag write). The modulo scheduler tracks the ALU,
+  multiplier and shifter flag groups separately (PGR A-17, tables 3-8 and 4-37), so a
+  multiply may sit between a compare and its conditional instruction. If-conversion also
+  runs after loop-memory promotion and treats two `addr @g` of one global as one word
+  (shaper's `yp == 0 ? NT - 1 : yp - 1` on a promoted global).
+- Full unrolling (sir `full_unroll`, decision ADR-TC-UNROLL): loops holding inner loops
+  are unrolled outer first when the copies fit (16 trips, 256 instructions per loop); the
+  inner bounds then fold to constants. FDN's Hadamard butterfly (`h *= 2`, `a += 2 * h`,
+  `j < a + h`) becomes 12 straight-line butterflies (-35 %, 412 cycles per sample; the
+  research measured 436 with the butterfly written out by hand and 412 with the ring wrap
+  branch-free as well), shaper2's two polyphase branches become two copies of the tap loop
+  (-15 %). Each round removes the dead copies, folds and hoists the new constant bounds and
+  hands the small inner loops to `unroll_small_loops`.
+  Chains of up to 4 trips stay with the old unroller's 96-instruction budget: unrolling
+  NAM's 4-trip channel loops beyond it measured 1 % slower (straight-line code is not
+  software-pipelined). `split_slots` gives each word of a local array its own slot once
+  all its indices are constants (none of these kernels reaches that yet).
+- The modulo scheduler skips loop bodies over 96 operations (`sched::MAX_PIPELINE_OPS`):
+  a fully unrolled 8-line FDN body kept it busy for over 15 minutes.
+- Stall latencies (sched `stall_lat`, the rules of sharc-wcet `pipe.rs`): a dependence from
+  a write of an I or M register to an address generation through it gets latency 3 (two
+  stall cycles next to it, one with an instruction between, PGR 4-111..4-113 table 4-53),
+  a multiplier whose two operands were both just computed gets 2 (PGR 4-111). Latencies
+  are costs only; the order constraints are unchanged. The string kernel's masked tap
+  `M4 = R14; R14 = DM(M4, I3)` no longer stalls (-13 %), NAM -6 %, chorus -8 %. The float
+  multiply before a fixed-point compute (PGR 4-118) is a resource hazard, not a dependence,
+  and is not modelled yet; the hard-wired M4/M12 (plan step S1) still serialise the masked
+  accesses of a loop.
+- `remove_dead_cycles`: a strided counter (`o += 2`) that a trip counter replaced and
+  strength reduction emptied is removed (wn1x1_pair 14 830 -> 14 532, 37 -> 29 stack
+  accesses).
+- Allocatable M registers (plan step S1), measured and not adopted: classes M1 = M4, M0,
+  M1, M3 and M2 = M12, M8, M9, M11 for the variable index and step of `DM(Mx, Iy)` /
+  `MODIFY(Iy, Mx)` (allocated, spilled through a data register, callee-saved ones saved by
+  the frame). chorus 8 915 -> 8 435 (-5.4 %), but nam_layer 292 823 -> 308 039 (+5.2 %,
+  stack accesses 33 541 -> 37 709): the masked accesses of the pipelined channel loops
+  overlap, which keeps more data registers live and spills outside the loop. With two M
+  registers per DAG nam_layer is 342 022 and chorus 11 240 (M spills). Needs register
+  pressure in the pipelining decision first; the patch is kept with the research notes
+  (piano-dsp/m-alloc-experiment.patch).
+- Allocatable M registers, adopted with a trial allocation: a function that uses virtual M
+  registers is also selected with M4/M12 hard-wired, both are allocated, and the one with
+  fewer estimated executed instructions (regalloc::frequencies over the allocated code) is
+  kept. chorus 8 915 -> 8 435 (-5.4 %), nam_layer keeps the hard-wired variant (unchanged),
+  every other kernel unchanged. A whole-function max-live gate was tried first and could
+  not tell the two apart (I1 is over its 6 registers either way).
+
+## Register allocation: lifetime holes, splitting around loops (idea 4, second step)
+
+`bench_users` cycles of `bench_run()` and its stack accesses (as in the first step below),
+default build, bit-exact against the interpreter, on main eb7dfff (sim fc77143). Each row adds
+one change to the one above it.
+
+| kernel | main | + lifetime holes | + pipelining by spill cost | + splitting around loops | + weighted spill choice | stack accesses (main -> now) |
+|---|---|---|---|---|---|---|
+| biquad cascade | 6 027 | 5 993 | 5 993 | 5 993 | 5 993 | 27 -> 25 |
+| bq_block | 3 209 | 3 170 | 1 979 | 1 971 | 1 949 | 59 -> 31 |
+| SVF | 10 354 | 10 349 | 7 983 | 7 985 | 7 985 | 33 -> 81 |
+| FIR | 17 684 | 17 648 | 17 648 | 17 648 | 17 648 | 19 -> 15 |
+| FIR, coefficients in PM | 9 495 | 9 459 | 9 459 | 9 459 | 9 459 | 21 -> 19 |
+| node mix | 13 495 | 13 493 | 13 493 | 13 493 | 13 493 | 373 -> 371 |
+| LSTM | 412 211 | 395 752 | 395 752 | 395 752 | 393 832 | 37 361 -> 34 509 |
+| WaveNet | 904 496 | 828 397 | 828 397 | 811 693 | 790 575 | 77 837 -> 35 179 |
+| conv | 25 568 | 25 570 | 25 570 | 25 570 | 25 570 | 34 -> 36 |
+| WaveNet 1x1 alone | 28 279 | 28 279 | 28 279 | 28 279 | 28 279 | 21 -> 21 |
+| WaveNet 1x1, paired weights | 15 051 | 14 537 | 14 537 | 14 537 | 14 537 | 35 -> 33 |
+| WaveNet 1x1, input-major weights | 20 836 | 19 036 | 19 036 | 19 036 | 19 036 | 35 -> 27 |
+
+`dsp_sim`: FFT 18 341 -> 18 059 cycles, the others within 2 cycles; with `-fegraph
+-fproven-peep` biquad 5 625 -> 5 439 and FFT 17 736 -> 16 987.
+
+An application build: block 0 26 288 -> 25 762 and block 1 15 216 -> 14 550 instructions;
+its rendered outputs bit-identical to the previous toolchain's; DSP loads 0.1 to 1.5 percentage
+points lower.
+
+- Lifetime holes. Two values conflict only where both are live (exact live segments), not
+  where their linear-scan hulls overlap: a value can take a register in another's hole,
+  typically the paths of a pipelined loop's prologue, kernel and short-trip fallback, and
+  if/else arms. That alone lets many loops allocate without spills (WaveNet -8 %, LSTM -4 %).
+- Pipelining by spill cost. The pipelining decision kept a loop only if allocation needed no
+  more spill slots. SVF's state-update loop (II 11, 18 instructions unpipelined) and
+  bq_block's loop (II 5) were rejected for a few cheap spills outside the loop (entry
+  constants used after the outer loop, the outer counter). A loop is now also kept when
+  the spill code it adds costs less than half of what the shorter loop saves, each
+  instruction weighted 10^(loop depth) (`regalloc::spill_cost`, `SHARC_CC_PIPE_SPILL_COST=0`
+  off). SVF -23 %, bq_block -38 %. The SVF stack accesses rise (33 -> 81): the spill code is
+  outside the inner loop.
+- Splitting around loops (regalloc `apply_splits`). Where the linear scan must free a
+  register inside a loop, a value live through that loop without a reference in it is split
+  rather than spilled: stored after each of its definitions (a constant needs no store),
+  reloaded at each loop exit where it is live, and kept in its register outside. With
+  lifetime holes the loop then uses that register. A preferring interval (multifunction
+  groups) whose group is full may split a group-register occupant out of its loop the same
+  way. `SHARC_CC_NO_SPLIT=1` turns it off.
+- Weighted spill choice. The spilled interval is the one with the fewest references per
+  position, each weighted 10^(loop depth) (it was the one ending last). It measured slower
+  before; with holes and splitting it is faster everywhere it changes anything, so it is the
+  default now (`SHARC_CC_SPILL_WEIGHT=0` off).
+- Reloads hoisted before loops (`SHARC_CC_SPILL_HOIST=1`) still lose on LSTM (+1.4 %), and
+  group preferences for hoisted constants (`SHARC_CC_HOIST_PREFS=1`) gain 16 cycles in SVF
+  only: both stay off.
+- The missed group preferences of svf_voices and bq_block named in the first step came from
+  these rejected pipelined trials; in the kept allocations the remaining split bundles are
+  values whose preferences conflict between two bundles (a multiplier operand in one, an
+  ALU operand in another), which needs a copy, not an allocation choice.
+- `dagsplit::fold` no longer joins a pointer move into a post-modify-by-immediate access:
+  `PM(I12, 1) = I5` has no encoding (type 4 takes data registers only). The new allocation
+  put such a pointer store into DAG2 in an application's graph code, where the base never had.
+- The allocation checker now covers the rewriting too (docs/translation-validation.md).
+- Code size: conv_cmac `-O2` 407 -> 530 units (the pipelined scalar fallback of its versioned
+  SIMD loop, no spills needed any more), `dsp.c` with the flags 435 / 483 -> 519 / 573; the
+  other files shrink. Budgets updated (code_size.rs).
+
+## Division by a constant (sir `div_const`)
+
+In functions compiled for speed, `x / d` and `x % d` for a 32-bit constant `d` that is not a
+power of two (those are shifts, `div_pow2`) are a multiply by a magic number instead of a call
+of `__sharc_udiv` / `__sharc_sdiv` / `__sharc_urem` / `__sharc_srem` (about 80 cycles):
+Granlund and Montgomery's sequences, exact for every dividend (`sir` tests/div_const.rs against
+the interpreter's division). The high word of the product is the multiplier's 32 x 32 -> 64
+integer product (`MRF = Rx * Ry (UUI)`, read from MR1F; 64-bit shifts by a constant are now
+inline). Unsigned `x / 10`: `MRF = R4 * R0 (UUI)` with `R0 = 0xCCCCCCCD`, `R0 = MR1F`,
+`R0 = LSHIFT R0 BY -3`, four instructions; divisors without a short magic number (7) take
+three more, signed ones about eight. Functions compiled for size keep the shorter call.
+
+In an application's C (profile build), 8 call sites still divide by a variable (tempo and
+sequencer lengths and counts); 11 constant divisions sit in functions compiled for size.
+
+## Code size: `-Os` and `-O2`
+
+Instruction units (48-bit words of the code sections) per file compiled to an object,
+measured by `cargo test -p sharc-cc --test code_size -- --nocapture`; the test fails if a
+file grows more than 5 % past these sizes, or if `-Os` gets larger than `-O2`. `-Os`: no
+unrolling, no loop versioning (sir), inlining only of callees of at most 6 IR instructions,
+no SIMD loop copies, software pipelining only where it adds at most 4 instructions. Per
+function, `__attribute__((hot))` / `__attribute__((optimize("O2")))` select speed in an
+`-Os` file and `cold` / `optimize("Os")` size in an `-O2` one.
+
+| file | -Os | -O2 | -Os cycles (`bench_run`) | -O2 cycles |
+|---|---|---|---|---|
+| `biquad_cascade.c` | 249 | 490 | 7 166 | 6 421 |
+| `bq_block.c` | 339 | 461 | 3 727 | 3 397 |
+| `conv_cmac.c` | 247 | 407 | 48 687 | 26 091 |
+| `fir_cab.c` | 179 | 424 | 69 142 | 34 497 |
+| `lstm_cell.c` | 424 | 752 | 556 881 | 447 480 |
+| `node_mix.c` | 342 | 653 | 23 812 | 13 779 |
+| `svf_voices.c` | 390 | 455 | 40 111 | 10 563 |
+| `wavenet_layers.c` | 692 | 1 004 | 2 829 565 | 1 502 680 |
+| libsharc-rt `dsp.c` | 479 | 533 | | |
+| libsharc-rt `rt.c` | 2 631 | 3 545 | | |
+| libsharc-rt `softdouble.c` | 3 648 | 5 866 | | |
+| total | 9 620 | 14 590 | | |
+
+`-Os` cycles: `SHARC_CC_BENCH_OS=1 cargo test -p sharc-cc --test bench_users -- --nocapture`
+(still bit-exact).
+
+Run-time library as the driver links it (fourth phase): built with `-Os`, the hot routines
+marked `__attribute__((hot))` (integer and 64-bit division and multiplication, `fsqrt`,
+`fdiv40`/`fsqrt40` and their static helpers; `__sharc_fdiv` is assembly; in `dsp.c` and
+`accel.c` the block kernels):
+
+| file | as linked (`-Os` + hot) | all `-O2` |
+|---|---|---|
+| libsharc-rt `rt.c` | 3 095 (3 253 with the faster f40 helpers) | 3 545 (3 703) |
+| libsharc-rt `softdouble.c` | 3 648 | 5 866 |
+| libsharc-rt `dsp.c` (kernels hot; not linked by default) | 503 | 533 |
+
+Cycles of every `bench_users` kernel and `dsp_sim` kernel are unchanged by this (the hot
+helpers are the ones they call); `__sharc_fdiv` 89 and `__sharc_fsqrt` 180 cycles per call
+in the `rt_sim` loops, f40 division/sqrt as before. Software double (`-fdouble64`) is now
+the `-Os` build.
+
+## Fourth optimisation phase
+
+`bench_users` cycles (default build, bit-exact; code size in instruction units from
+`tests/code_size.rs`, `-O2`):
+
+| step | biquad cascade | bq_block | SVF | FIR | node mix | LSTM | WaveNet | conv | `biquad_cascade.c` size |
+|---|---|---|---|---|---|---|---|---|---|
+| start of the phase | 6 421 | 3 397 | 10 563 | 34 497 | 13 779 | 447 480 | 1 502 680 | 26 091 | 490 |
+| + run-time library at `-Os` with hot helpers | 6 421 | 3 397 | 10 563 | 34 497 | 13 779 | 447 480 | 1 502 680 | 26 091 | 490 |
+| + versioning entry test as a compare-and-branch chain (was i1 arithmetic) | 6 097 | 3 397 | 10 563 | 34 497 | 13 779 | 447 480 | 1 502 680 | 26 091 | |
+
+- Promotion through unrelated pointer parameters (versioned on a span check per struct and
+  pointer): `svf_run(svf_t *f, const float *in, float *o, int n)` (state `f->ic1`, `f->ic2`
+  and coefficients in registers in the copy, 7 instead of 14 instructions per sample),
+  10 calls x 32 samples with its driver: 7 810 -> 7 630 cycles (the check and the extra copy
+  cost about 15 cycles per call). The `bench_users` kernels address their state through
+  globals, so their counts do not change; code size `-O2` total 14 590 -> 14 711 units.
+- f40 division and square root (`f40_c` many-cases test, 900 divisions and 1 007 square
+  roots): 12 069 696 -> 3 469 216 cycles (about 1 800 per call, was 6 300): a 40-bit float
+  estimate (float reciprocal or square root plus one Newton step) and an exact remainder in
+  64-bit words, instead of 64-bit long division and a bit-serial square root.
+- f40 stack arguments and `u32` conversions added (no cycle change elsewhere).
+- Biquad cascade section loop: the modulo schedule reaches II 15 (12 with the scheduler's
+  whole-range alias check, which needs the coefficient step 5 handled by a multiply). That
+  variant gave 5 905 cycles here but made `dsp_sim`'s `sharc_biquad_f` (4 sections) slower
+  (6 019 -> 7 049): the check runs once per sample and costs more than three instructions
+  per section saved, so it is not kept. The bound is memory traffic (7 loads and 2 stores per
+  section on one DM bus, plus two pointer MODIFYs): next, post-modify addressing by an M
+  register for the step-5 coefficient pointer, the coefficients on the PM bus, and the
+  checks hoisted out of the sample loop when their inputs are invariant there.
+
+## Two processing elements on independent outputs (idea 5)
+
+The two processing elements compute two independent results, each in its original order,
+so the default build stays bit-exact (no `-ffast-math`):
+
+- `sir::jam` (`jam_outer_pairs`): unroll-and-jam by two of an outer loop around one inner
+  loop (two output channels, two FIR outputs per pass), only where every inner-loop load
+  of the second iteration reads the first one's word or the next word.
+- `sir::opt::merge_pointer_ivs`: the two iterations' pointers into one stream become one
+  pointer at offsets 0 and 1; strength reduction of `c * i + k` indices (`w[2 * i + 1]`).
+- sharc-cc `slp`: the fused body's two lanes run in PEx and PEy; a word both lanes read is
+  a broadcast load (I1 with BDCST1, I9 with BDCST9, PGR 6-28), words at address and
+  address + 1 move in one SIMD access (PGR table 6-4). Every pairing is proven by `slp_tv`.
+- isel: constant-trip hardware loops skip the entry test, and the pipeliner skips its
+  short-trip fallback for them; no in-place pointer step while a pointer derived from it
+  is used later in the block (a latent miscompile the merged pointers exposed).
+
+The `-ffast-math`-free FIR gain comes from two outputs per pass (the taps broadcast); the
+WaveNet layers gain mostly from the strength-reduced tap pointers (`w[i * K + t]`, one
+pointer at offsets 0..2). The rest of the WaveNet layer kernel keeps its row-major
+weights, which the processing elements cannot share.
+
+`bench_users` cycles (default build, bit-exact against the interpreter):
+
+| kernel | main (f34a6ff) | these passes | per unit |
+|---|---|---|---|
+| biquad cascade | 6 106 | 6 027 | 23.5 per section |
+| bq_block | 3 406 | 3 209 | 12.5 per sample |
+| SVF | 10 572 | 10 354 | 20.2 per voice-sample |
+| FIR (`fir_cab.c`) | 34 504 | 17 684 | 2.1 -> 1.1 per tap |
+| FIR, coefficients `__pm` (`fir_cab_pm.c`, new) |  | 17 671 | 1.1 per tap |
+| node mix | 13 788 | 13 610 | 17.7 per node-sample |
+| LSTM | 447 870 | 413 494 | 12.9 -> 11.9 per gate MAC |
+| WaveNet layers | 1 547 453 | 911 726 | 11.6 -> 6.8 per MAC |
+| conv | 26 101 | 25 568 | 11.8 per bin-partition |
+| WaveNet 1x1 (`wn1x1.c`, new) | 35 972 | 28 279 | 4.4 -> 3.5 per MAC |
+| WaveNet 1x1 two channels per pass (`wn1x1_pair.c`, new) | 63 220 | 18 633 | 7.7 -> 2.3 per MAC |
+| WaveNet 1x1 input-major (`wn1x1_io.c`, new) | 80 523 | 24 416 | 9.8 -> 3.0 per MAC |
+
+The WaveNet 1x1 kernels: `wn1x1.c` is the reference loop (weights `[o][i]`, neighbouring
+channels C words apart, which the processing elements cannot share without moving data);
+`wn1x1_pair.c` is the same loop written two channels per pass with the weights stored as
+pairs in PM, the layout of the hand-written generator; `wn1x1_io.c` stores the weights
+input-major, `[i][o]`, so the compiler pairs the plain loop itself.
+
+Still open:
+
+- The SIMD multiply-accumulate loops are scheduled at one instruction per pair of MACs,
+  but the allocator does not yet give the multiplier operands registers from R0-R3 and
+  R4-R7, so the multifunction instruction is split in two (register allocation, tc-idea4).
+  With it, the inner loops run 2 MACs (or 2 taps) per cycle.
+- Per output pair the jammed outer loop still spends about 30 cycles outside the inner
+  loop (outer control, the SIMD switch and its copies, the stores): the next step is to run
+  the outer body in SIMD too, which halves the pre- and post-loop loads and stores.
+- Data placement: `__pm` places an array in block 2 (PM data). Automatic placement is not
+  done: the application's own memory maps decide what fits in block 2.
+
+## Section-major cascades (plan r2 step S3)
+
+`sir::interchange` (pass `interchange_cascades`) turns a filter cascade written sample-major
+(`for i { x = in[i]; for k { x = f_k(x, state_k) } out[i] = x }`) into section-major order
+(`for k { for i { out[i] = f_k(src[i], state_k) } src = out }`). Each section's state and
+coefficients are then invariant words of the sample loop, which promotion keeps in
+registers: the biquad's sample loop is five instructions (the multiplier bound), the same
+loop as the hand rewrite `bq_secmajor.c`. Bit-exact: every value is computed by the same
+operations from the same operands.
+
+The legality test runs once per call in front of the interchanged nest (the original nest is
+the fallback): at least one sample, 1 <= sections < 2^20, the spans the sections touch (one
+per base pointer, `base + step * t + offset`), the output, the input and the words the
+original reloads per sample (section count, coefficient and state pointers) pairwise disjoint
+where one of them is stored, and the input equal to or disjoint from the output. What it
+proves is handed to `promote_loop_memory` (the versioning assumptions), so no second test
+per section is needed.
+
+Pass order (agreed with the sibling plan's unrolling and if-conversion work):
+`licm` -> `interchange_cascades` -> `version_loops` -> `promote_loop_memory` -> ... ->
+`jam_outer_pairs`. `unroll_small_loops` runs before `licm` and skips the section loop of
+every nest the interchange matches (`interchange::section_loops`), so a short section loop
+keeps its trip count whatever limit complete unrolling uses (decision
+ADR-TC-SECTION-MAJOR). The sample loop that the interchange creates is an ordinary
+innermost loop afterwards: unrolling, if-conversion, pipelining and lane pairing apply to it.
+
+Kernel runner (`research/piano-dsp/kernel`, cycles of `bench_run`, output words hashed and
+equal before and after):
+
+| kernel | main (34c99ec) | section-major | per unit |
+|---|---|---|---|
+| `k/biquad.c` (8 sections, `c[k].b0`, 8 blocks of 32) | 48 201 | 14 779 | 23.5 -> 7.2 per section-sample (hand rewrite `bq_secmajor.c`: 13 995, 6.8) |
+| `bench_users` `biquad_cascade.c` (struct of pointers, 32 x 8) | 5 993 | 1 733 | 23.4 -> 6.8 per section-sample |
+| `k/fdn.c`, `k/nam.c`, `k/fir.c`, `k/chorus.c`, `k-simd/*` (other), `svf_voices.c` | | unchanged | no cascade nest |
+
+The run-time test costs about 100 cycles per call (8 span pairs for the struct-of-pointers
+cascade): the difference between 7.2 and the hand rewrite's 6.8 per section-sample.
+
+Still open: wavefront pairing of two sections in PEx/PEy one sample apart (plan step S7).
+A version that links the two sections through the output buffer in place (lane B reads
+`out[i - 1]`, which lane A stored one iteration earlier; both halves pair as adjacent words)
+is paired by `slp` and scheduled at II 6 for two section-samples, but the allocator does not
+give its multiplier and ALU operands registers from their groups in SIMD loops (PGR figure
+3-9), the bundles are split and the loop runs at 10 instructions: 14 561 on `k/biquad.c` and
+1 963 on the bench cascade, no gain. It waits for the multiplier operand classes in SIMD
+loops (plan step S11).
+
+Multiplier/ALU operand groups (first S11 step, decision ADR-TC-OPERAND-GROUPS): the pipeliner
+asked for the groups by operand position, which over-subscribes R0-R3 when one value
+multiplies several coefficients written first. Where the positional groups overflow, the
+operand pairs of the loop are now two-coloured (commutative operations may swap):
+`svf_voices.c` 7 938 -> 6 850 cycles (-13.7 %), every other sharc-bench kernel unchanged.
+Parked (plan steps S7, S13, S5):
+
+- S7, wavefront pairing, does not pay at 32-sample blocks. With a split that
+  reloads a value after the SIMD region instead of inside it (patch kept in the research
+  notes, neutral on all sharc-bench kernels alone), the pair loop of a standalone cascade
+  function runs at 7 instructions for two section-samples (3.5 per section-sample against
+  5), but each pair of sections adds about 100 cycles of fixed cost: the SIMD switch and its
+  copies, the one-sample prologue and epilogue, and the state loads and stores of two
+  sections. Over 32 samples that cancels the saving: `k/biquad.c` 14 779 -> 14 516 (-1.8 %).
+  Inlined into a caller (sharc-bench `biquad_cascade.c`) the loop also keeps three
+  coefficient copies and loop counters live across the multiplier group, its bundles split,
+  and it loses (1 741 -> 1 963). It needs longer blocks or one SIMD region around the whole
+  section loop (S13, merged regions and pair loads instead of `Sx = Rx` copies) to win; the
+  code is on the local branch `agent/simd2-s7-wip`.
+- S5, planar stereo streams paired through a 2x2 transpose (one dual DM + PM load and one
+  `Rx <-> Sy` swap per two samples, the swap of decision ADR-TC-SIMD-SWAP), needs `slp` to
+  accept two pointers at the same offset when the loop is unrolled by two (even trip count
+  or a SISD tail) and `slp_tv` to model the transpose (its test exists in
+  `tests/swap.rs`). No sharc-bench kernel is a planar stereo recurrence; the research
+  kernels `bq1_mono.c` and `op_mono.c` are the measure (expected 1.8-2x).
+
+## SIMD loops at their bound, invariant pools (research compiler-ideas/simd X1, X2, X6)
+
+- **Strides of SIMD regions**: the dependence test now knows the M registers the code before
+  a loop loads with constants (lane pairing steps its pointers by M4 = 2), so the accesses of
+  a SIMD loop get offsets and alias checks instead of "may alias always". In SIMD mode every
+  access also moves the word at address + 1 (PGR table 6-4): offsets conflict within one
+  word, and the run-time alias checks widen by one word.
+- **Carried copies** (`x = y` that carries a recurrence's value) are coalesced, and an
+  in-place body whose pointer step closed a recurrence through the whole data path reads
+  through a twin pointer; each variant is kept only if it gives a shorter kernel.
+- A multiplier/ALU bundle whose halves share an operand register cannot get registers from
+  the groups (PGR figure 3-9): the scheduler no longer forms it (the packer split it again).
+- **Invariant pool**: a lane-paired loop whose allocation fails keeps its lane-pair and
+  shared invariants in a stack pool (lane 0 at word 2j, lane 1 at 2j + 1, written before
+  the region) and re-loads them with a SIMD load before each use; `slp_tv` models the pool.
+- `SHARC_CC_SLP_DEBUG=1` prints why each loop is not paired or why its SIMD trial is
+  dropped; accesses at computed addresses (gathers) are never paired.
+
+Cycles of `bench_run` (sharc-bench -O2, outputs bit-identical, base agent/fgap 7a18324):
+
+| kernel | before | after |
+|---|---|---|
+| `simd/repro/st_il.c` (stereo one-pole + ramp, interleaved) | 1 671 | 1 315 (II 5 -> 3) |
+| `simd/repro/fbank_pairs.c` (two SVF bands per pass) | 33 475 | 18 323 (now paired) |
+| `simd/repro/fdn8_pairs.c` | 46 416 | 45 058 |
+| `k-simd/op_st_il.c` (in-place stereo one-pole) | 12 112 | 8 410 |
+| `k-simd/op_mono.c` (in-place one-pole, SISD) | 21 795 | 14 446 |
+| `node_mix.c` | 13 493 | 12 216 |
+| new-fx port `shimmer` | 277 473 | 275 921 |
+| other sharc-bench kernels, `bq1_*`, `svf_pair.c` | | unchanged |
+
+`svf_pair.c` stayed SISD here: its bus words `busp[i][0]`, `busp[i][1]` were read and
+written through four pointer IVs, so lane 1 was not at lane 0's pointer + 1 (one pointer and
+paired since the next section).
+
+## Paired outer iterations with alias tests, dual add/subtract (research compiler-ideas/simd X3a, X4a)
+
+- **Run-time alias test for unroll-and-jam** (`sir/src/jamdep.rs`): the jam runs `Pre` and
+  the inner loop of iteration `o + 1` before the `Post` stores of iteration `o`. Pairs it
+  cannot prove apart (different globals, or affine addresses over the same leaves whose
+  difference no inner step in range bridges) are tested in the jammed pass: the stored word
+  differs from each early `Pre` load and lies outside each inner load stream's span
+  `[first, first + step (T - 1)]`; otherwise that pass runs iteration `o` alone, as before.
+  Lane 1's `Pre` loads of words lane 0 already loaded reuse lane 0's values, so both lanes
+  start their streams at one pointer (a broadcast). This pairs the hand-written `amp_fir` shape
+  (output, history and coefficient pointers from a struct).
+- **Stores in the inner loop** (X3a): the jam pairs nests whose inner body stores, when every
+  reordered pair is proved apart (constant trip counts bound the span); a store pairs only at
+  lane 0's word + 1. Lane pairing (`slp`, `slp_tv`) treats pointers rooted at different
+  globals (`ptr_roots.rs`: every definition an `I = _sym`, a copy or MODIFY of such a
+  register, or a post-modify step) as different words.
+- **One pointer per global stream**: `merge_pointer_ivs` compares entry values with every
+  `addr @g+off` replaced by the first `addr @g` (two `addr` instructions of one global
+  started separate pointer IVs): `svf_pair.c`'s bus words are now one pointer and pair.
+- **Alias test at the loop entry** (REQ-TC-421, `sir/src/jamhoist.rs`): when every tested
+  address steps by a constant per outer iteration and the inner trip count does not depend on
+  the outer one, the per-pass test is replaced by one test before the outer loop that covers all
+  passes, recorded as a disjoint guard for sharc-wcet. `sir/src/jamsplit.rs` then copies the
+  jammed nest (at most `SPLIT_MAX` instructions): the entry chooses once between the copy whose
+  passes go straight into the fused inner loop and the original loop (the guard's fallback).
+- **Dual add/subtract** (X4a, `Ra = Rx + Ry, Rs = Rx - Ry`, PGR 12-13): an addition and a
+  subtraction of the same operands share one compute field (any registers, float or fixed),
+  in SISD and SIMD code alike; the scheduler and the packer form them like multiplier/ALU
+  pairs.
+
+Cycles of `bench_run` (sharc-bench -O2, outputs bit-identical, base main c84e241):
+
+| kernel | before | after |
+|---|---|---|
+| asm-vs-c `fir_c.c` (`amp_fir`, 64 taps; hand asm 22K) | 45 701 | 34 029 (paired, alias test) |
+| k-simd `svf_pair.c` | 16 634 | 8 466 (one bus pointer, paired) |
+| simd/repro `fdn8_pairs.c` | 40 518 | 23 126 (dual add/sub, stack accesses 5 042 -> 794) |
+| simd/repro `fdn8_rows.c` | 26 695 | 24 671 (dual add/sub) |
+| asm-vs-c `rvmix_c.c` (reverb Hadamard mix) | 25 288 | 21 240 |
+| `wn1x1_pair.c` / `wavenet_layers.c` | 13 764 / 755 864 | 13 437 / 737 177 |
+| `lstm_cell.c` (-O2 / fast) | 297 669 / 204 997 | 298 469 / 207 333 (+0.3 % / +1.1 %) |
+| `fir128`, `conv_cmac`, `fdn8`, rv damp/ap/out, ports | | unchanged (+-3 cycles) |
+
+All 93 sharc-bench kernel/flag runs bit-identical. Proven WCET of an application's blocks: reverb
+29 699 -> 29 155, rotary UNBOUNDED -> 22 658 (the constant pool no longer holds hardware-loop
+counts), no block higher. The dual pairs come from the scheduler only: the packer would
+change the order of ALU status writes that the MIR validator follows.
+
+Not done (next steps): the row-pair layout transform of scratch matrices (X3b; FDN line rows
+`v[k][i]` stay 32 words apart, so the FDN damping loops still do not pair), cross-lane
+butterflies (X4b), planar L/R transposes (X5).
+
+## Register allocation: rematerialisation (idea 4, first step)
+
+`bench_users` cycles of `bench_run()` and the stack accesses it executes (instructions with a
+DM/PM access through I6 or I7, counted in the simulator by program address: spills,
+reloads, locals in memory, saves and restores). Default build, bit-exact against the
+interpreter.
+
+First step on main f34a6ff (before the paired outputs):
+
+| step | biquad cascade | bq_block | SVF | FIR | node mix | LSTM | WaveNet | conv |
+|---|---|---|---|---|---|---|---|---|
+| baseline: cycles | 6 106 | 3 406 | 10 572 | 34 504 | 13 788 | 447 870 | 1 547 453 | 26 101 |
+| baseline: stack accesses | 31 | 93 | 83 | 21 | 379 | 55 733 | 224 431 | 40 |
+| + spilled constants rematerialised at each use: cycles | 6 106 | 3 402 | 10 572 | 34 504 | 13 788 | 448 161 | 1 543 133 | 26 101 |
+| stack accesses | 31 | 59 | 83 | 21 | 379 | 37 365 | 79 439 | 40 |
+| + once per loop entry (innermost loop holding the uses): cycles | 6 106 | 3 402 | 10 572 | 34 504 | 13 788 | 448 161 | 1 479 325 | 26 101 |
+| stack accesses | 31 | 59 | 83 | 21 | 379 | 37 365 | 79 855 | 40 |
+
+With the group-preference handling, on main cfc91fd (paired outputs, sim 56886ff):
+
+| kernel | main | this step | stack accesses |
+|---|---|---|---|
+| biquad cascade | 6 027 | 6 027 | 27 |
+| bq_block | 3 209 | 3 209 | 59 |
+| SVF | 10 354 | 10 354 | 33 |
+| FIR | 17 684 | 17 684 | 19 |
+| FIR, coefficients in PM | 17 671 | 9 495 | 21 |
+| node mix | 13 610 | 13 495 | 373 |
+| LSTM | 413 494 | 412 211 | 37 361 |
+| WaveNet | 911 726 | 904 496 | 77 837 |
+| conv | 25 568 | 25 568 | 34 |
+| WaveNet 1x1 alone | 28 279 | 28 279 | 21 |
+| WaveNet 1x1, paired weights | 18 633 | 15 051 | 35 |
+| WaveNet 1x1, input-major weights | 24 416 | 20 836 | 35 |
+
+`dsp_sim`: dot product float 270 -> 273 cycles, the others unchanged (dot product fract
+269, FIR fract 5 997, biquad float 5 499, FFT 18 341). An application build: block 0
+26 783 -> 26 546 instructions, block 1 16 243 -> 16 249; NAM models -3 cycles per block,
+same output.
+
+- A spilled register whose every definition is one immediate load (`R4 = 0x3`) is
+  recreated instead of stored and reloaded (regalloc.rs `spill_split`). Uses inside a loop
+  share one load at the end of each block that enters the loop's header from outside. Other
+  uses get one load each. Inside SIMD regions nothing is rematerialised.
+- Rematerialising at each use alone removes most of the stack traffic (WaveNet -65 %,
+  LSTM -33 %) but hardly any cycles: an immediate load costs the same cycle as the reload it
+  replaces. The gain comes from the loop-entry placement. WaveNet's convolution loop keeps
+  its constants 2 and 3 in registers (22 -> 19 instructions per 3 MACs), -4.4 %.
+- LSTM: its stack traffic is values live across the five `__sharc_fdiv` calls per unit
+  (callee-saved registers run out), not constants. Per-callee clobber sets (whole-program
+  mode, idea 3) are the lever there.
+- WaveNet's convolution loop still computes `w[i*K + t]` for t = 1, 2 as `i*3 + t` with an
+  integer multiply in every iteration. Offsets 1 and 2 from the stepped pointer would save
+  about 8 of its 19 instructions (sir strength reduction, not the allocator).
+- Reloading a spilled slot once before a loop that does not define the value is also
+  implemented. It is off by default (`SHARC_CC_SPILL_HOIST=1`): LSTM 450 017, WaveNet
+  1 486 141 cycles with it. The reloaded register lives across the whole loop, so other
+  values spill instead. Live-range splitting has to choose which values those are.
+- Multifunction group preferences (R0-R3 / R4-R7 multiplier operands, `mf.prefs`) were
+  lost to long-lived values that took those registers first, e.g. entry-block constants.
+  Now reloads keep a value's preference, a preferring interval whose group is full moves a
+  non-preferring occupant (or evicts a constant), and other intervals take the free
+  register the fewest overlapping preferring intervals want. That keeps the paired MAC
+  loops at one instruction (`F14 = F0 * F5, F9 = F9 + F14, R5 = DM(I1, M6), R0 = PM(I9,
+  M12)`). `SHARC_CC_PREFS_TRACE=1` lists missed preferences.
+- The software-pipelining and SIMD decisions (`pipeline_and_allocate`) count a
+  rematerialised value like a spill slot, so they are unchanged. Counting them as free
+  accepted more pipelined loops in cold code (FIR `-O2` 446 -> 497 units, no cycle change).
+- `regalloc::check_assignment` checks every allocation in debug builds and with
+  `SHARC_CC_CHECK_RA=1` (docs/translation-validation.md).
+
+## Per-callee clobber sets (`-fipa-ra`, idea 3, second part)
+
+The functions of a run are compiled callees first. Each caller then knows which caller-saved
+registers its compiled callees write (sharc-cc `ipra`, docs/abi.md). The option is on by
+default with `--whole-program` and off per file, so default builds and the sharc-bench
+budgets do not change.
+
+An application's DSP C was compiled with the same compiler in every variant. The test image
+is its test image (built without cross-file `static inline` helpers, so cross-file inlining
+matters more there than in the product image), compiled through one `--units` run. The table
+gives the budget test's cycles per block, summed over its 26 blocks, and the test image's
+`.text` + `.text2` words.
+
+| build | cycles (sum) | code words |
+|---|---|---|
+| per file (today) | 278 763 | 41 616 |
+| per file, `-fipa-ra` (a file's own callees only) | 278 757 | 41 613 |
+| whole program, inlining off, `-fipa-ra` | 277 682 (-0.39 %) | 41 392 (-224) |
+| whole program, `-fno-ipa-ra` | 264 412 (-5.1 %) | 45 891 (+4 275) |
+| whole program (inlining and `-fipa-ra`) | 263 916 (-5.3 %) | 45 801 (+4 185) |
+
+- The sets alone save the most in a synth block (-478 cycles per block), chorus and the
+  delays (-60 to -107) and a gate (-109). They come from callers that keep loop indices and pointers
+  in R1, R4, R8, R12, I4 and M4 across calls to small C callees, instead of in callee-saved
+  registers they would have to save. Code shrinks with them in every variant.
+- Product image (`--units` with the same per-file options):
+  - Sets only: block 0 25 390 -> 25 335 instructions, block 1 14 256 -> 14 207.
+  - Inlining and sets: block 0 25 945 (+555), block 1 14 536 (+280).
+- Renders on that image: both variants give outputs bit-identical to the per-file build,
+  with DSP loads unchanged or up to 0.1 percentage points lower.
+- Calls to assembly kernels, run-time helpers and through pointers (a graph's `run_node`)
+  keep the ABI set. `__sharc_fdiv` writes every caller-saved data register
+  anyway, so a declared set for it would not help LSTM.
+
+## Branch layout and bool arithmetic (selects/DESIGN.md steps 1-2, 2026-12-04)
+
+`sharc-cc` `branch.rs` (after allocation): `IF cc JUMP L1; JUMP L2; L1:` inverted, jump
+threading, loop exits moved out of line (the body is entered by falling through), and
+unconditional jumps take their delay slots from the target. Every rewrite keeps or lowers the
+cycles of each path. `sir` `boolarith.rs` + `isel_chain.rs`: 0/1 products of compares become
+`i1` logic and flag chains (`COMP; IF NOT cc d = d - d`), no multiplies.
+
+Cycles per sample (sharc-bench `--hot`, 21469), base = agent/fgap 7a18324; outputs
+bit-identical in every column:
+
+| program | base O2 / fast | branch layout | + bool arithmetic |
+|---|---|---|---|
+| hand ptrack_c (trk_block) | 614.6 / 614.7 | 526.0 / 526.1 (-14.4 %) | 522.0 / 522.1 (-15.1 %) |
+| trk (Faust) | 1924.9 / 1527.2 | 1924.6 / 1526.0 | 1872.6 / 1481.0 (-2.7 / -3.0 %) |
+| shimmer | 1632.7 / 1614.5 | 1632.8 / 1614.6 | 1592.8 / 1574.8 (-2.4 %) |
+| flanger | 266.2 / 264.2 | 261.4 / 261.4 (-1.8 / -1.1 %) | 261.4 / 261.4 |
+| rotary | 1192.6 / 1194.9 | 1189.7 / 1194.9 | 1189.4 / 1194.8 |
+| tape_echo | 1004.1 / 843.0 | 1001.5 / 843.3 | 1002.9 / 844.8 (+0.2 % fast) |
+| crybaby | 32.6 / 30.7 | 32.5 / 30.6 | 32.5 / 30.6 |
+
+sharc-bench kernels (93 runs, branch layout): no rise, geometric mean -1.4 % (wn1x1* -4.5 to
+-5.5 %, svf_voices -Os -3.5 %, shaper_tanh -1.5 %).
+
+Tried and dropped: placing every natural loop's body after its header in isel (geomean -3.1 %
+and ptrack -16 %, but via a different allocation: trk -O2 +1.4 %, nam_layer +4.2 %,
+shaper_tanh_fast +3.9 %). Bool arithmetic gains less than estimated on trk (-45 instead of
+-120 cycles): most of its 0/1 values are loop-carried header parameters (`iRec1[1]`), which
+the `conv a`-based rules do not see.
+
+Translation validation: `branch_layout` changes the branch structure, so sharc-cc-tv now keeps
+branch and trip-count decisions across product steps; loop functions whose two sides drift
+apart end UNKNOWN (no counterexample on the reproducers, ptrack_c, d_layout, s_sah,
+k_boolarith).
+
+## Unswitching, held-state memoisation, late select regions (selects/DESIGN.md steps 3-4, 2026-12-05)
+
+`sir` `unswitch.rs` (after the first promotion round): an innermost loop that tests a
+loop-invariant `i1` (Faust bypass switches, `iSlowN ? a : b`) runs as one copy per value; a
+header parameter whose latch arguments are all one constant (Faust's first-sample pulse
+`iVec0[1]`) gets a steady-state copy entered when the entry value already equals it. Caps: 2
+conditions, 600 SIR instructions for all copies of a loop; off at `-Os` and
+`-fno-version-loops`. `memo.rs` gives values of large loop bodies (over 96 SIR instructions)
+that only change when held state (`x = c ? new : x`) changes a carried copy, recomputed under
+the change predicate; `sink.rs`/`region.rs` move the selects whose condition implies a
+predicate, with the pure work only they need, into an inline region (`cbr C, R, J`): the
+skipping path pays one taken jump, the region path a not-taken one, so with at least 8
+cycles of moved work no path is slower than the if-converted block. `ifconv.rs` converts arms
+over its fixed limits (4, 16 in loops) when the selects beat the branch on average and on the
+slower path. Toggles: `SIR_UNSWITCH=0`, `SIR_MEMO=0`, `SIR_SINK=0` (trace `SIR_SINK_TRACE=1`).
+
+Cycles per sample (sharc-bench `--hot`, 21469), base = main c84e241; outputs bit-identical in
+every column:
+
+| program | base O2 / fast | after O2 / fast |
+|---|---|---|
+| trk (Faust) | 1824.7 / 1469.0 | 1230.9 / 1092.2 (-32.5 / -25.6 %) |
+| crybaby (bench: bypass half the time) | 32.1 / 30.6 | 27.1 / 25.6 (-16 %) |
+| crybaby, effect on (fast) | 30.6 | 26.6 (-13 %) |
+| flanger (bench) | 235.4 / 230.3 | 221.3 / 220.8 (-6 / -4 %) |
+| flanger, effect on (fast) | 246.3 | 220.2 (-10.6 %) |
+| rotary, tape_echo, shimmer | 1126.5 / 1083.9, 881.0 / 810.4, 1252.8 / 1201.8 | unchanged |
+
+An application (21469 renders + sharc-wcet): all 11 renders bit-identical; proven bounds
+fall by 99 to 180 cycles on most configurations and stay equal on the rest. Unswitching
+skips loops with calls: in per-channel loops around block calls the entry test did not pay
+back (+11 cycles on five bounds before that rule).
+
+Attribution (fast): crybaby and flanger gain from unswitching (flanger also from its steady
+copy); trk gains from memo + regions together (with `SIR_MEMO=0` the region planner forms
+no region on trk: the triggers' selects cannot be separated from the work that uses them). Sinking 8-cycle cones under a condition of
+unknown probability cost flanger 10 cycles per sample, hence the 24-cycle minimum without a
+held-state trigger.
+
+## Latch copies: one memory home per two-slot recursion (GAP2 row D, 2026-12-06)
+
+`sir` `latch.rs` (`coalesce_latches`, last pass of the per-function pipeline): Faust keeps each
+recursion in two struct words and copies `x[0]` into `x[1]` every sample. Promoted words lose the
+copy in the register allocator (sharc-cc `carried.rs`); words that stay in memory (interleaved
+lane pairs, words only event regions touch) kept a load and a store per word and sample, on trk
+in two extra SIMD regions. The pass keeps such a recursion in `x[1]`'s word alone inside an
+innermost loop left from its header: `x[0]`'s stores and reads move to `x[1]`, reads of the old
+value after the new one use a load of it from before the first store, the copies go, and a
+block on the exit edge stores `x[1]` into `x[0]` if the loop ran (the header's test on the entry
+values). Afterwards the held arm of Faust's event form (`x[0] = x[1]`) stores nothing, empty
+arms fold, and a three-slot recursion's `x[2] = x[1]` moves up to right after the last read of
+`x[2]`. Conditions and proof sketch: module documentation; decision ADR-TC-LATCH-HOME. Toggle:
+`SIR_NO_LATCH=1`.
+
+SIR path (faust-sir lanes), cycles per sample, 256 samples, `-O2 -ffast-math`, base = main
+54b5c3d; output words identical in every row:
+
+| program | base | after |
+|---|---|---|
+| trk | 716.1 | 660.7 (-7.7 %) |
+| rotary | 1012.4 | 952.7 (-5.9 %) |
+| tape_echo | 788.6 | 692.0 (-12.2 %) |
+| shimmer | 1114.6 | 1029.6 (-7.6 %) |
+| crybaby | 20.4 | 16.6 (-18.6 %) |
+| flanger | 142.7 | 142.7 |
+
+trk's hot loop: 25 memory-to-memory copy pairs (16 of them SIMD in two extra regions) -> none; 3
+SIMD regions -> 2 (the band-pair signal regions). The C path is unchanged (its recursions are
+promoted; trk C keeps 5 spilled carried copies at the latch that `carried.rs` does not split,
+730.2).
+## Faust lane SIMD in stages (agent/lanesimd, 2026-12-06)
+
+`slpblock` (REQ-TC-175) now cuts a run's lane pairing into convex stages, each its own region
+and trial (REQ-TC-350), seeds pairings also from two stored values of the same shape
+(REQ-TC-351), pairs delay-line taps read at each lane's own index as gathers through PEy's
+next-word access and a lane exchange (REQ-TC-353), orders run memory by address spans and
+noalias extents (REQ-TC-352), and keeps an unpaired operation on its side of the region (only
+what the region needs moves above it). The lane work of a later run moves into an earlier run
+it executes exactly when, above the code between, when nothing there conflicts (REQ-TC-356):
+trk's two band pairs share one region across the first pair's crossing bookkeeping. The
+allocator reloads a spilled region input once before the region instead of dropping the region
+(REQ-TC-355). Decision ADR-TC-LANESIMD-STAGES.
+
+Cycles per sample, 256 samples, `-O2 -ffast-math`, base = main 54b5c3d; output words identical
+in every row (SIR path: faust-sir with lanes facts; C path: Faust's C output):
+
+| program | SIR base | SIR after | C base | C after |
+|---|---|---|---|---|
+| trk | 716.1 | 664.4 (-7.2 %) | 730.2 | 730.2 |
+| lanes_svf | 132.7 | 123.7 (-6.8 %) | 139.1 | 139.1 |
+| AdditiveSynth | 459.4 | 444.4 (-3.3 %) | 300.9 | 300.9 |
+| filterBank | 1906.3 | 1895.3 (-0.6 %) | 2159.0 | 2159.0 |
+| graphicEqLab | 5305.0 | 5292.0 (-0.2 %) | 4315.5 | 4315.5 |
+| rotary | 1012.4 | 1011.4 | 1009.5 | 1008.5 |
+| tape_echo, shimmer, crybaby, flanger, dbmeter, fourSourcesToOcto | | unchanged | | unchanged |
+
+trk: the second band-pair region allocates now (it was dropped: the reorder had hoisted the
+independent bookkeeping above it, and a spilled input was reloaded inside it), and both pairs'
+signal work runs in one region (180 paired operations), the two latch-copy groups in a second.
+Merged with latch coalescing (agent/latchcoal, ADR-TC-LATCH-HOME; trial merge, not committed) trk
+runs at 620.9 (latchcoal alone 660.7): there the fused band region does not allocate and the
+trial keeps the two band-pair regions without the move (NOFUSE), the latch regions are gone. rotary: the L/R
+mic and drum/horn pairings form (up to ~100 paired operations per stage, taps as gathers) but
+do not allocate in its loop of 106 spill slots, so only the old 36-operation region stays; the
+hand assembly runs the whole loop in SIMD mode with interleaved state (research
+asm-ref/rotary/REPORT.md). PEYEN cannot stay set across code with stores or branches (a SISD
+store in SIMD mode also writes the next word, a branch in SIMD mode tests both PEs), hence the
+move of the lane work instead of a longer region.
+
+## SHARC+ (`-mcpu=adsp-2156x`, sharcplus_cycles, 2026-12-05)
+
+`sharc-bench` SHARC+ runs (`sim::run_on_sharc_plus`) now link as `-mcpu=adsp-2156x` links:
+ADSP-21569 memory map, SHARC+ crt0, run-time library and libm, F1-active loops; the simulator
+(open-sharc-sim) charges loop exits by loop mode. Every kernel at -O2,
+outputs equal the sir interpreter bit for bit; full tables in docs/sharc-plus.md.
+
+| measurement | before (21469 layout) | now (21569 layout) |
+|---|---|---|
+| 2146x schedule -> SHARC+ schedule, 20 kernels | 3686389 -> 3414192 (-7.4 %) | 3106842 -> 2921787 (-6.0 %) |
+| 2146x schedule -> SHARC+ schedule, all 31 kernels | wavenet_layers stopped (0xBC000) | 4045412 -> 3810847 (-5.8 %) |
+| E2-active -> F1-active loops (SHARC+ schedule) | 3275253 -> 3129812 (-4.4 %, 29 kernels, scratch simulator) | 4003259 -> 3810847 (-4.8 %, 31 kernels) |
+
+Largest SHARC+ schedule gains: faust_schroeder -38.1 %, fir_cab -31.7 %, fir128 -30.6 %,
+faust_string -20.9 %, wn1x1 -19.8 %. Slower: wavenet_layers +1.8 %, wn1x1_pair +1.5 %,
+node_mix +0.5 %, fir_cab_pm +0.1 %. The 2146x production target and its golden output are
+unchanged (golden_2146x).

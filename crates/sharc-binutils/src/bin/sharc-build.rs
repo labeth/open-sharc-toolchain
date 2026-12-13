@@ -1,0 +1,396 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-BINUTILS
+//! `sharc-build -o OUT.ldr [-T mem] [-I dir] [-D name[=v]] [-g] [--ext-init FILE] [-e entry]
+//!  [--nostdlib [-lm]] [--keep DIR] [--strict-dag] inputs...`
+//!
+//! One command from sources to an SPI-slave boot stream: `.s`/`.asm` are assembled with
+//! sharc-as, `.c` compiled with the `sharc-cc` binary (`$SHARC_CC`, next to this program, or on
+//! PATH); with C inputs the link goes through `sharc-cc` (crt0 and libsharc-rt), otherwise
+//! sharc-ld links directly. Then sharc-ldr builds the stream with the built-in kernel. Writes
+//! OUT.ldr, OUT.elf and OUT.map and prints the memory use (sharc-size).
+//!
+//! `-lm` with `--nostdlib`: the link still goes through `sharc-cc` (`-nostdlib -lm`), which
+//! adds only the libm members the program calls (no crt0, no rt.c).
+//!
+//! `--strict-dag`: same-DAG loads are errors too, in the assembler and over the image
+//! (docs/assembler.md rule R1; by default they are warnings, same-DAG stores always errors).
+
+use std::path::{Path, PathBuf};
+use std::process::{exit, Command};
+
+// TRLC-LINKS: REQ-TC-030
+fn fail(m: impl std::fmt::Display) -> ! {
+    eprintln!("sharc-build: {m}");
+    exit(1)
+}
+
+// TRLC-LINKS: REQ-TC-030
+fn sharc_cc() -> PathBuf {
+    if let Ok(p) = std::env::var("SHARC_CC") {
+        return PathBuf::from(p);
+    }
+    if let Ok(me) = std::env::current_exe() {
+        let p = me.with_file_name("sharc-cc");
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from("sharc-cc")
+}
+
+// TRLC-LINKS: REQ-TC-030, REQ-TC-020
+/// Runs the sharc-cc link; exits when it fails.
+fn run_cc(mut c: Command) {
+    let st = c
+        .status()
+        .unwrap_or_else(|e| fail(format!("cannot run sharc-cc ({e}); set SHARC_CC")));
+    if !st.success() {
+        exit(1);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-372
+/// How the link (and so the map file) names object `o`: relative to the build directory
+/// `tmp` for the objects built there, so the map does not depend on the temporary
+/// directory's name; else as given.
+fn link_name(o: &Path, tmp: &Path) -> PathBuf {
+    o.strip_prefix(tmp)
+        .map_or_else(|_| o.to_path_buf(), Path::to_path_buf)
+}
+
+// TRLC-LINKS: REQ-TC-030, REQ-TC-020, REQ-TC-372
+/// Links the objects (built in `tmp` or given) with sharc-ld directly (no C run time) and
+/// writes the ELF and the map.
+fn link_direct(
+    (objs, tmp): (&[PathBuf], &Path),
+    (mem, entry): (&sharc_ld::memory::MemoryMap, &Option<String>),
+    (elf, map): (&Path, &Path),
+) {
+    let mut ins = Vec::new();
+    for o in objs {
+        let b = std::fs::read(o).unwrap_or_else(|e| fail(format!("{}: {e}", o.display())));
+        let obj =
+            sharc_obj::Object::parse(&b).unwrap_or_else(|e| fail(format!("{}: {e}", o.display())));
+        ins.push(sharc_ld::Input {
+            name: link_name(o, tmp).display().to_string(),
+            obj,
+        });
+    }
+    let r = sharc_ld::link(
+        &ins,
+        mem,
+        &sharc_ld::Options {
+            entry: entry.clone(),
+        },
+    )
+    .unwrap_or_else(|e| fail(e));
+    for w in &r.warnings {
+        eprintln!("sharc-build: warning: {w}");
+    }
+    std::fs::write(elf, r.exe.to_bytes())
+        .unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
+    std::fs::write(map, r.map).unwrap_or_else(|e| fail(format!("{}: {e}", map.display())));
+}
+
+const USAGE: &str = "usage: sharc-build -o OUT.ldr [-T mem] [-I dir] [-D n[=v]] [-g] [--ext-init FILE] [-e entry] [--nostdlib [-lm]] [--keep DIR] [--strict-dag] inputs...";
+
+/// The command line.
+#[derive(Default)]
+struct Cli {
+    out: Option<String>,
+    mem_file: Option<String>,
+    entry: Option<String>,
+    ext: Option<String>,
+    keep: Option<String>,
+    nostdlib: bool,
+    libm: bool,
+    opts: sharc_as::Options,
+    cflags: Vec<String>,
+    inputs: Vec<String>,
+}
+
+// TRLC-LINKS: REQ-TC-030
+/// The value of option `a` (the next argument).
+fn need(it: &mut impl Iterator<Item = String>, a: &str) -> String {
+    it.next()
+        .unwrap_or_else(|| fail(format!("{a} needs an argument")))
+}
+
+// TRLC-LINKS: REQ-TC-030
+/// The command line (None: `--help`, the usage is printed).
+fn parse_args(args: Vec<String>) -> Option<Cli> {
+    let mut cli = Cli::default();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if !cli.arg(a, &mut it) {
+            return None;
+        }
+    }
+    Some(cli)
+}
+
+impl Cli {
+    // TRLC-LINKS: REQ-TC-030
+    /// The options without a value (false: `a` is none of them).
+    fn flag(&mut self, a: &str) -> bool {
+        match a {
+            "--nostdlib" | "-nostdlib" => self.nostdlib = true,
+            "-lm" => self.libm = true,
+            "--strict-dag" => self.opts.strict_dag = true,
+            "-g" => {
+                self.opts.debug = true;
+                self.cflags.push(a.to_string());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// The setting of an option with a file or name value.
+    fn slot(&mut self, a: &str) -> Option<&mut Option<String>> {
+        match a {
+            "-o" => Some(&mut self.out),
+            "-T" => Some(&mut self.mem_file),
+            "-e" => Some(&mut self.entry),
+            "--ext-init" => Some(&mut self.ext),
+            "--keep" => Some(&mut self.keep),
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// One argument (false: `--help`).
+    fn arg(&mut self, a: String, it: &mut impl Iterator<Item = String>) -> bool {
+        if self.flag(&a) {
+            return true;
+        }
+        if let Some(slot) = self.slot(&a) {
+            *slot = Some(need(it, &a));
+            return true;
+        }
+        match a.as_str() {
+            "-I" => self.include(need(it, &a)),
+            "-D" => self.define(need(it, &a)),
+            "-h" | "--help" => return false,
+            _ if a.starts_with('-') => fail(format!("unknown option {a}")),
+            _ => self.inputs.push(a),
+        }
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    fn include(&mut self, d: String) {
+        self.opts.include_dirs.push(PathBuf::from(&d));
+        self.cflags.extend(["-I".to_string(), d]);
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    fn define(&mut self, d: String) {
+        let (n, v) = d.split_once('=').unwrap_or((&d, "1"));
+        self.opts.defines.push((n.into(), v.into()));
+        self.cflags.extend(["-D".to_string(), d.clone()]);
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// The directory of the intermediate objects (`--keep DIR`, else a temporary one).
+    fn tmp_dir(&self) -> PathBuf {
+        let tmp = match &self.keep {
+            Some(d) => PathBuf::from(d),
+            None => std::env::temp_dir().join(format!("sharc-build-{}", std::process::id())),
+        };
+        std::fs::create_dir_all(&tmp).unwrap_or_else(|e| fail(format!("{}: {e}", tmp.display())));
+        tmp
+    }
+
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-010
+    /// Assembles `p` into `o`; exits when it fails.
+    fn assemble(&self, p: &Path, o: &Path) {
+        let (obj, d) = sharc_as::assemble_file(p, &self.opts);
+        for w in d.warnings.iter().chain(&d.errors) {
+            eprintln!("{w}");
+        }
+        let obj = obj.unwrap_or_else(|| exit(1));
+        std::fs::write(o, obj.to_bytes()).unwrap_or_else(|e| fail(format!("{}: {e}", o.display())));
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// Compiles the C file `f` into `o` with the `sharc-cc` binary; exits when it fails.
+    fn compile(&self, f: &str, o: &Path) {
+        let st = Command::new(sharc_cc())
+            .args(["-c", f, "-o"])
+            .arg(o)
+            .args(&self.cflags)
+            .status()
+            .unwrap_or_else(|e| fail(format!("cannot run sharc-cc ({e}); set SHARC_CC")));
+        if !st.success() {
+            exit(1);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// 1. objects: the inputs assembled or compiled into `tmp` (objects as they are);
+    ///    whether there was C.
+    fn objects(&self, tmp: &Path) -> (Vec<PathBuf>, bool) {
+        let mut objs: Vec<PathBuf> = Vec::new();
+        let mut have_c = false;
+        for (k, f) in self.inputs.iter().enumerate() {
+            let p = Path::new(f);
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("in");
+            let o = tmp.join(format!("{k}-{stem}.o"));
+            match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
+                "s" | "S" | "asm" => self.assemble(p, &o),
+                "c" => {
+                    have_c = true;
+                    self.compile(f, &o);
+                }
+                "o" | "elf" => {
+                    objs.push(p.to_path_buf());
+                    continue;
+                }
+                x => fail(format!("{f}: unknown input type '.{x}'")),
+            }
+            objs.push(o);
+        }
+        (objs, have_c)
+    }
+
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-020
+    fn memory_map(&self) -> sharc_ld::memory::MemoryMap {
+        let mem_text = match &self.mem_file {
+            Some(f) => std::fs::read_to_string(f).unwrap_or_else(|e| fail(format!("{f}: {e}"))),
+            None => sharc_ld::memory::ADSP21469.to_string(),
+        };
+        sharc_ld::memory::MemoryMap::parse(&mem_text).unwrap_or_else(|e| fail(e))
+    }
+
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-020, REQ-TC-372
+    /// The link through `sharc-cc` (crt0 and libsharc-rt, or `-nostdlib -lm`), run in the
+    /// build directory `tmp` so the objects built there have names without it ([`link_name`]).
+    fn cc_link(&self, (objs, tmp): (&[PathBuf], &Path), (elf, map): (&Path, &Path)) {
+        let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let mut c = Command::new(sharc_cc());
+        c.current_dir(tmp);
+        c.args(objs.iter().map(|o| match o.starts_with(tmp) {
+            true => link_name(o, tmp),
+            false => abs(o),
+        }));
+        c.arg("-o").arg(abs(elf)).arg("-Map").arg(abs(map));
+        if self.nostdlib {
+            c.args(["-nostdlib", "-lm"]);
+        }
+        if let Some(f) = &self.mem_file {
+            c.arg("-T").arg(abs(Path::new(f)));
+        }
+        if let Some(e) = &self.entry {
+            c.args(["-e", e]);
+        }
+        run_cc(c);
+    }
+
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-020
+    /// 2. link: with C inputs through `sharc-cc`, otherwise sharc-ld directly.
+    fn link(
+        &self,
+        (objs, have_c, tmp): (&[PathBuf], bool, &Path),
+        mem: &sharc_ld::memory::MemoryMap,
+        (elf, map): (&Path, &Path),
+    ) {
+        if have_c && (!self.nostdlib || self.libm) {
+            self.cc_link((objs, tmp), (elf, map));
+        } else {
+            link_direct((objs, tmp), (mem, &self.entry), (elf, map));
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// The loader options (`--ext-init`).
+    fn ldr_options(&self) -> sharc_ldr::build::Options {
+        let mut lopts = sharc_ldr::build::Options::default();
+        if let Some(f) = &self.ext {
+            let t = std::fs::read_to_string(f).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+            lopts.ext_init = Some(
+                sharc_ldr::ext::ExtInit::parse(&t).unwrap_or_else(|e| fail(format!("{f}: {e}"))),
+            );
+        }
+        lopts
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// 3. boot stream: built with the kernel, checked and written to `out`; (words, blocks).
+    fn boot_stream(&self, exe: &sharc_obj::Object, out: &Path) -> (usize, usize) {
+        let lopts = self.ldr_options();
+        let kernel = sharc_ldr::kernel::kernel_words_for(lopts.ext_init.as_ref())
+            .unwrap_or_else(|e| fail(e));
+        let built = sharc_ldr::build::build(exe, &kernel, &lopts).unwrap_or_else(|e| fail(e));
+        for w in &built.warnings {
+            eprintln!("sharc-build: warning: {w}");
+        }
+        let s = sharc_ldr::stream::walk(&built.words, sharc_ldr::stream::KERNEL_WORDS)
+            .unwrap_or_else(|e| fail(e));
+        if !s.problems.is_empty() {
+            fail(format!("stream check failed: {:?}", s.problems));
+        }
+        std::fs::write(out, sharc_ldr::stream::words_to_bytes(&built.words))
+            .unwrap_or_else(|e| fail(format!("{}: {e}", out.display())));
+        (built.words.len(), s.blocks.len())
+    }
+}
+
+// TRLC-LINKS: REQ-TC-030, REQ-TC-033
+/// Hardware-loop restrictions, effect-latency hazards and the ABI facts (sharc-binutils
+/// abicheck) over the whole image (objects may come from elsewhere); exits on an error.
+fn check_image(exe: &sharc_obj::Object, (elf, strict_dag): (&Path, bool)) {
+    let mut loop_errors = 0;
+    for (sec, at, f) in sharc_binutils::loopcheck::check_object(exe) {
+        if f.error || (strict_dag && sharc_as::restrict::is_r1(&f.msg)) {
+            loop_errors += 1;
+            eprintln!(
+                "{}: {sec} {:#x} {at}: error: {}",
+                elf.display(),
+                f.addr,
+                f.msg
+            );
+        }
+    }
+    if loop_errors > 0 {
+        fail(format!(
+            "{loop_errors} hardware-loop, hazard or ABI error(s) (PGR 4-54..4-74, A-31..A-35, docs/abi.md)"
+        ));
+    }
+}
+
+// ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, DO-TC-EXECUTABLE, DO-TC-BOOT-STREAM
+// TRLC-LINKS: REQ-TC-030
+fn main() {
+    let Some(cli) = parse_args(std::env::args().skip(1).collect()) else {
+        println!("{USAGE}");
+        return;
+    };
+    let out = PathBuf::from(cli.out.clone().unwrap_or_else(|| fail("no -o OUT.ldr")));
+    if cli.inputs.is_empty() {
+        fail("no inputs");
+    }
+    let tmp = cli.tmp_dir();
+    let (objs, have_c) = cli.objects(&tmp);
+    let elf = out.with_extension("elf");
+    let map = out.with_extension("map");
+    let mem = cli.memory_map();
+    cli.link((&objs, have_c, &tmp), &mem, (&elf, &map));
+    let b = std::fs::read(&elf).unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
+    let exe = sharc_obj::Object::parse(&b).unwrap_or_else(|e| fail(e));
+    check_image(&exe, (&elf, cli.opts.strict_dag));
+    let (words, blocks) = cli.boot_stream(&exe, &out);
+    if cli.keep.is_none() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    print!("{}", sharc_binutils::size::size_report(&exe, &mem));
+    println!(
+        "\n{}: {} words ({} blocks), entry {:#x}; {} {}",
+        out.display(),
+        words,
+        blocks,
+        exe.entry,
+        elf.display(),
+        map.display()
+    );
+}

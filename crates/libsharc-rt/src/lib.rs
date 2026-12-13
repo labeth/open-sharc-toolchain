@@ -1,0 +1,69 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-RT
+// SPDX-License-Identifier: MIT
+//! `libsharc-rt`: the run-time library for code compiled by `sharc-cc`, written in C and
+//! SHARC assembly for our own toolchain (docs/abi.md).
+//!
+//! * [`CRT0_S`]: reset entry `_start`, interrupt vector table (section `.ivt`), interrupt
+//!   dispatcher.
+//! * [`RT_C`]: helper routines the backend calls (32/64-bit division, 64-bit shifts and
+//!   compares, float division and square root, conversions), the string functions and
+//!   `sharc_install_isr`.
+//! * [`SOFTDOUBLE_C`]: IEEE binary64 helpers for `-fdouble64` (`__sharc_d*`).
+//! * [`DSP_C`]: DSP kernels (FIR, biquad IIR, FFT).
+//! * [`ACCEL_C`], [`ACCEL_H`]: polling drivers for the ADSP-2146x FIR, IIR and FFT
+//!   accelerators (built with a register header `adsp2146x.h` on the include path).
+//!
+//! * [`CRT0_PLUS_S`], [`SEC_PLUS_C`], [`DP_PLUS_S`]: the SHARC+ (ADSP-2156x) start-up code, SEC
+//!   dispatch and native double helpers, used instead of `crt0.s` with `-mcpu=adsp-2156x`.
+//!
+//! * [`LIBM`]: the `<math.h>` functions, one family per source (docs/libm.md), linked as
+//!   lazy members so a program pulls in only the families it calls; [`LIBM_H`] is their
+//!   internal helper header.
+//!
+//! The sources are embedded so the driver can build them without a file-system layout.
+
+/// Start-up code and interrupt dispatch (assembly).
+pub const CRT0_S: &str = include_str!("crt0.s");
+/// Compiler helper routines and the minimal C library (C).
+pub const RT_C: &str = include_str!("rt.c");
+/// Soft double (IEEE binary64) helper routines (C).
+pub const SOFTDOUBLE_C: &str = include_str!("softdouble.c");
+/// DSP kernels: FIR (fract), biquad cascade (float), radix-2 FFT (float).
+pub const DSP_C: &str = include_str!("dsp.c");
+/// Drivers for the FIR/IIR/FFT hardware accelerators (C; needs `adsp2146x.h` and `accel.h`).
+pub const ACCEL_C: &str = include_str!("accel.c");
+/// Public API of the accelerator drivers.
+pub const ACCEL_H: &str = include_str!("accel.h");
+
+/// SHARC+ (-mcpu=adsp-2156x) start-up code, vector table and dispatcher (assembly).
+pub const CRT0_PLUS_S: &str = include_str!("sharcplus/crt0.s");
+/// SHARC+ System Event Controller dispatch (C).
+pub const SEC_PLUS_C: &str = include_str!("sharcplus/sec.c");
+/// SHARC+ native binary64 helpers that replace their softdouble.c versions (assembly).
+pub const DP_PLUS_S: &str = include_str!("sharcplus/dp.s");
+
+/// Internal helper header of the libm sources (spliced in for `#include "libm.h"`).
+pub const LIBM_H: &str = include_str!("libm/libm.h");
+/// The libm sources: (file name, C source). Each one becomes one lazy link member.
+pub const LIBM: &[(&str, &str)] = &[
+    ("fabsf.c", include_str!("libm/fabsf.c")),
+    ("fround.c", include_str!("libm/fround.c")),
+    ("fexp.c", include_str!("libm/fexp.c")),
+    ("fmodf.c", include_str!("libm/fmodf.c")),
+    ("fminmax.c", include_str!("libm/fminmax.c")),
+    ("nextafterf.c", include_str!("libm/nextafterf.c")),
+    ("sqrtf.c", include_str!("libm/sqrtf.c")),
+    ("exp.c", include_str!("libm/exp.c")),
+    ("log.c", include_str!("libm/log.c")),
+    ("trig.c", include_str!("libm/trig.c")),
+    ("atan.c", include_str!("libm/atan.c")),
+    ("hyp.c", include_str!("libm/hyp.c")),
+    ("pow.c", include_str!("libm/pow.c")),
+];
+
+// TRLC-LINKS: REQ-TC-062
+/// A libm source with its `#include "libm.h"` line replaced by [`LIBM_H`] (the sources are
+/// embedded, so there is no include directory to find it in).
+pub fn libm_source(src: &str) -> String {
+    src.replace("#include \"libm.h\"", LIBM_H)
+}

@@ -1,0 +1,12 @@
+[package]
+name = "sir"
+description = "Typed SSA IR with SHARC DSP primitives, verifier and bit-exact interpreter"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sharc-isa = { path = "../sharc-isa" }
+
+[lints]
+workspace = true

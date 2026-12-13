@@ -1,0 +1,60 @@
+# Fuzz targets (cargo-fuzz, nightly; docs/static-analysis.md). A workspace of its own: the
+# libFuzzer runtime is not a dependency of the tools.
+[package]
+name = "sharc-toolchain-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sharc-as = { path = "../crates/sharc-as" }
+sharc-isa = { path = "../crates/sharc-isa" }
+sharc-obj = { path = "../crates/sharc-obj" }
+cfront = { path = "../crates/cfront" }
+sir-smt = { path = "../crates/sir-smt" }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "asm"
+path = "fuzz_targets/asm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cfront"
+path = "fuzz_targets/cfront.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "isa_decode"
+path = "fuzz_targets/isa_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "smt_output"
+path = "fuzz_targets/smt_output.rs"
+test = false
+doc = false
+bench = false

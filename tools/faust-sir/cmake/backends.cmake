@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Backends of the faust-sir build (tools/faust-sir/build.sh): the C backend (the reference
+# the SIR backend is tested against) and the SIR backend, in the faust executable only.
+set ( C_BACKEND    COMPILER CACHE STRING "Include C backend" FORCE )
+set ( SIR_BACKEND  COMPILER CACHE STRING "Include SIR backend" FORCE )
+set ( FIR_BACKEND  COMPILER CACHE STRING "Include FIR backend" FORCE )
+set ( CODEBOX_BACKEND OFF CACHE STRING "Include CODEBOX backend" FORCE )
+set ( CPP_BACKEND OFF CACHE STRING "Include CPP backend" FORCE )
+set ( CMAJOR_BACKEND OFF CACHE STRING "Include CMAJOR backend" FORCE )
+set ( CSHARP_BACKEND OFF CACHE STRING "Include CSHARP backend" FORCE )
+set ( DLANG_BACKEND OFF CACHE STRING "Include DLANG backend" FORCE )
+set ( INTERP_BACKEND OFF CACHE STRING "Include INTERP backend" FORCE )
+set ( JAVA_BACKEND OFF CACHE STRING "Include JAVA backend" FORCE )
+set ( JAX_BACKEND OFF CACHE STRING "Include JAX backend" FORCE )
+set ( JULIA_BACKEND OFF CACHE STRING "Include JULIA backend" FORCE )
+set ( JSFX_BACKEND OFF CACHE STRING "Include JSFX backend" FORCE )
+set ( LLVM_BACKEND OFF CACHE STRING "Include LLVM backend" FORCE )
+set ( OLDCPP_BACKEND OFF CACHE STRING "Include OLDCPP backend" FORCE )
+set ( RUST_BACKEND OFF CACHE STRING "Include RUST backend" FORCE )
+set ( SDF3_BACKEND OFF CACHE STRING "Include SDF3 backend" FORCE )
+set ( TEMPLATE_BACKEND OFF CACHE STRING "Include TEMPLATE backend" FORCE )
+set ( VHDL_BACKEND OFF CACHE STRING "Include VHDL backend" FORCE )
+set ( WASM_BACKEND OFF CACHE STRING "Include WASM backend" FORCE )

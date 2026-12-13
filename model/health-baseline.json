@@ -1,0 +1,11 @@
+{
+  "schema": "engmod-health-baseline/1",
+  "entries": [
+    {
+      "path": "crates/sir-egraph/src/lib.rs",
+      "function": "Guarded.apply_one",
+      "code": "health.excess_arguments",
+      "value": 5
+    }
+  ]
+}

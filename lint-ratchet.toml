@@ -1,0 +1,54 @@
+# Lint ratchet (scripts/lint-ratchet.py, docs/static-analysis.md): lints wanted on main but not yet
+# clean, with the number of findings per crate on the date added. CI fails if a count rises or a
+# crate without a baseline gets a finding. Lower the counts with `--update`; a lint at zero moves
+# to [workspace.lints] in Cargo.toml. Owners fix their crates; new code does not add findings.
+
+[[workspace]]
+path = "."
+
+[[workspace.lint]]
+name = "missing_debug_implementations"
+added = "2026-11-27"
+reason = "every public type is Debug, so test failures and logs can show it"
+crates = ["*"]
+[workspace.lint.baseline]
+"cfront" = 1
+"sharc-as" = 8
+"sharc-ld" = 3
+"sharc-ldr" = 1
+
+[[workspace.lint]]
+name = "clippy::cast_possible_truncation"
+added = "2026-11-27"
+reason = "instruction and object encoders: a silent truncating `as` hides a wrong field width"
+crates = ["sharc-isa", "sharc-obj", "sharc-ldr"]
+[workspace.lint.baseline]
+"sharc-isa" = 64
+"sharc-ldr" = 24
+"sharc-obj" = 38
+
+[[workspace.lint]]
+name = "clippy::cast_sign_loss"
+added = "2026-11-27"
+reason = "instruction and object encoders: a signed value cast to unsigned is usually a bug"
+crates = ["sharc-isa", "sharc-obj", "sharc-ldr"]
+[workspace.lint.baseline]
+"sharc-isa" = 19
+"sharc-ldr" = 3
+"sharc-obj" = 5
+
+[[workspace.lint]]
+name = "clippy::indexing_slicing"
+added = "2026-11-27"
+reason = "sharc-obj reads object files from outside: no input may panic the tools"
+crates = ["sharc-obj"]
+[workspace.lint.baseline]
+"sharc-obj" = 30
+
+[[workspace.lint]]
+name = "clippy::arithmetic_side_effects"
+added = "2026-11-27"
+reason = "sharc-obj reads object files from outside: offsets and sizes must not overflow"
+crates = ["sharc-obj"]
+[workspace.lint.baseline]
+"sharc-obj" = 70

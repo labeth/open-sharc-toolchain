@@ -1,0 +1,2237 @@
+schemaVersion: 3
+decisions:
+- id: ADR-TC-MODEL-TIER
+  title: The toolchain's engineering model is held to the product life-cycle tier
+  status: accepted
+  date: '2026-11-27'
+  context: 'Owner decision: every open-source repository''s engineering model is held to the product life-cycle
+    tier, like open-dso-core, so that every requirement is approved, traced to code and tests, and every gap is
+    visible. The models compose each other, and a product-tier model refuses a dependency below its tier.'
+  decision: 'The model declares its life-cycle tier in engmod.yml and requirement links are strict: every requirement
+    realizes a capability of this model, is linked from code and tests (TRLC-LINKS), and is approved; a gap that
+    cannot be closed yet is a POA&M item with its reason. The security bundle commits the model to control, risk
+    and trust-boundary records for its external interfaces.
+
+
+    Tier: Product
+
+
+    Bundles: Foundation, Security
+
+    '
+  consequences:
+  - Missing TRLC-LINKS markers and unlinked requirements are errors.
+  - Requirements for features not built yet carry POA&M deferrals naming the milestone.
+  - All four models move together, since each composes the others' publications.
+- id: ADR-TC-001
+  title: Own compiler infrastructure in Rust instead of LLVM or GCC
+  status: accepted
+  date: '2026-11-26'
+  context: 'The ADSP-2146x has no byte addressing: the smallest addressable unit is a 16-bit short word and the
+    natural unit a 32-bit word (CHAR_BIT 32). LLVM, clang and rustc assume 8-bit bytes throughout (non-8-bit-byte
+    support is not upstream), and an out-of-tree backend is costly to maintain; hardware loop stacks, circular DAG
+    buffers, dual-PE SIMD, 40-bit float and multifunction packing fit poorly. GCC''s BITS_PER_UNIT != 8 support
+    has rotted since the c4x removal and GCC is GPL.'
+  decision: 'Own infrastructure in Rust: sharc-isa (ISA as data), sharc-as, sharc-ld, sharc-ldr, binutils, the sir
+    IR with a bit-exact interpreter, the sharc-cc backend, frontends and libsharc-rt (docs/architecture.md).'
+  consequences:
+  - 'Designed around SHARC: word-addressed memory, PM/DM dual buses, SIMD, zero-overhead loops, circular buffers,
+    multifunction compute with dual moves.'
+  - The same IR runs on a PC through the interpreter, so sounds can be tested before deploying.
+  - We write the optimiser ourselves; quality is measured against hand-written assembly (REQ-TC-053).
+- id: ADR-TC-002
+  title: C frontend first, then a DSP dataflow language
+  status: accepted
+  date: '2026-11-26'
+  context: Existing DSP code is mostly C; sound blocks are naturally block diagrams. A Rust subset frontend is attractive
+    but depends on 8-bit-byte assumptions in the language.
+  decision: The first frontend is C11 with CHAR_BIT 32 (the same data model as the vendor compiler, so existing
+    DSP C ports); a dataflow DSP language for sound blocks follows, compiling block diagrams to sir. A Rust subset
+    frontend may follow later.
+  consequences:
+  - sir must cover C semantics on a word-addressed machine first.
+  - The dataflow language reuses sir and the backend unchanged.
+- id: ADR-TC-003
+  title: ELF32 with a private e_machine
+  status: accepted
+  date: '2026-11-26'
+  context: Tools need a relocatable object and executable format. A new format needs its own readers; the registered
+    SHARC ELF machine number belongs to the vendor's object format, whose details are not public.
+  decision: Objects and executables are System V gABI ELF32 little-endian with the private e_machine 0x9053 (EM_SHARC_OPEN);
+    SHARC rules give meaning only to fields the gABI leaves to the processor (docs/object-format.md).
+  consequences:
+  - Generic ELF tools can walk the files.
+  - Our files are never confused with vendor objects, and vice versa.
+- id: ADR-TC-004
+  title: An own open boot kernel
+  status: accepted
+  date: '2026-11-26'
+  context: A 2146x boot stream starts with a boot kernel that loads the remaining blocks. The vendor kernel is part
+    of the vendor toolchain and may not be copied.
+  decision: The toolchain writes its own boot kernel from the public loader manual and the hardware reference, and
+    sharc-ldr builds streams with it.
+  consequences:
+  - Boot streams are fully open and reproducible (REQ-TC-031).
+  - The kernel is tested by booting in the simulator's SPI slave boot.
+- id: ADR-TC-005
+  title: MIT licence
+  status: superseded
+  date: '2026-11-26'
+  context: The toolchain should be usable by anyone, including for proprietary DSP code, and share code with the
+    MIT simulator.
+  decision: The toolchain is MIT licensed; dependencies must be permissive (MIT, Apache-2.0, BSD); the run-time
+    library carries no licence obligation into user binaries.
+  consequences:
+  - No GPL code in any crate or the run-time library.
+  - 'Superseded by ADR-TC-009: copyleft dependencies are no longer excluded outright; they come with a relicensing
+    proposal.'
+- id: ADR-TC-006
+  title: 'Provenance: public documentation only'
+  status: accepted
+  date: '2026-11-26'
+  context: The vendor toolchain is proprietary; its output, headers, libraries, linker files and run-time sources
+    must not shape ours.
+  decision: The toolchain is written only from the public ADI manuals and public standards. Public syntax (mnemonics
+    and register names as printed in the manuals) is used for compatibility; nothing else of the vendor toolchain.
+    Each encoding cites its manual page; ambiguities go to docs/open-questions.md. A provenance scan runs before
+    every push and blocks it on a hit.
+  consequences:
+  - Test data is produced by our own tools only (REQ-TC-081).
+- id: ADR-TC-007
+  title: Instruction set shared with the simulator
+  status: accepted
+  date: '2026-11-26'
+  context: The simulator's SHARC core and the toolchain both need decode tables and syntax; two copies would drift.
+  decision: sharc-isa is the single description of the instruction set; the simulator's sharc crate depends on it,
+    and the toolchain's end-to-end tests depend on the simulator only as a dev dependency.
+  consequences:
+  - An ISA fix reaches both at once.
+  - 'The model dependency runs one way: the simulator model depends on this model''s FU-TC-ISA.'
+- id: ADR-TC-008
+  title: Own word-addressed C ABI (version 0)
+  status: accepted
+  date: '2026-11-26'
+  context: Compiled code, assembly and libsharc-rt must agree on data layout, registers and calls. The vendor's
+    ABI is part of its proprietary toolchain documentation; the 2146x has no byte addressing.
+  decision: 'sharc-cc defines its own ABI in docs/abi.md, from the PGR only: every C integer type up to long is
+    one 32-bit word (CHAR_BIT 32), long long two words, float IEEE single with denormals flushed, double the same
+    as float by default (binary64 in software with -fdouble64), _Fract and _Accum on the fixed-point and 80-bit
+    MR formats, word pointers with __pm for PM data; fixed MODE1 state, L registers 0 and constant modify registers
+    at every call boundary; I7 stack pointer, I6 frame pointer, a DM stack growing down.'
+  consequences:
+  - Own assembly and C interoperate through one documented contract; objects from the vendor toolchain are not link-compatible
+    (ADR-TC-003 already keeps the formats apart).
+  - The ABI is versioned; a change bumps the version in docs/abi.md and the ELF e_flags if layout changes.
+- id: ADR-TC-009
+  title: MIT while no copyleft code is needed; relicense to GPL-3.0-or-later on proposal
+  status: superseded
+  date: '2026-11-26'
+  context: 'Owner decision: commercial reuse is not a goal and copyleft is fine. The project''s DSP code is GPL-3.0-or-later
+    to use open GPL DSP code. MIT code is GPL-compatible, so the GPL parts can use this repository as it is.'
+  decision: The toolchain stays MIT while it needs no copyleft code. Dependencies under MIT, BSD, Apache-2.0 (with
+    or without the LLVM exception), ISC, zlib, Unicode, CC0 and MPL-2.0 may be used and are recorded in docs/third-party.md.
+    If GPL or LGPL code would give a clear advantage, the gain and the relicensing of this repository to GPL-3.0-or-later
+    are proposed in docs/licence-proposals.md and approved by the coordinator. GPL-2.0-only and non-free code are
+    excluded in every repository.
+  consequences:
+  - CI checks every dependency's licence against the allow-list in deny.toml (cargo-deny).
+  - A GPL-2.0-only tool (for example the Unicorn oracle) stays outside the build in every case.
+  - 'Superseded by ADR-TC-LICENCE-GPL (2026-12-04): the tools are GPL-3.0-or-later and the run-time parts MIT, by
+    owner decision rather than by a relicensing proposal.'
+- id: ADR-TC-010
+  title: Typed SSA IR with explicit mode semantics
+  status: accepted
+  date: '2026-11-27'
+  context: The SHARC's arithmetic depends on MODE1 bits (rounding, saturation, 32/40-bit float); an IR that inherits
+    them implicitly cannot be interpreted or optimised safely. A mode-dependent IR was the alternative.
+  decision: sir is a typed SSA IR with block parameters whose semantics are defined by the sir interpreter; rounding
+    and saturation are explicit per operation, never implied by mode bits. Compiled code runs with a fixed MODE1
+    (RND32=1, TRUNC=0, ALUSAT=0, CBUFEN=1, docs/abi.md) and the backend inserts mode changes around operations that
+    need others.
+  consequences:
+  - The interpreter is the reference for differential tests (REQ-TC-050, REQ-TC-052).
+  - Mode switches cost cycles where a program mixes rounding modes.
+- id: ADR-TC-011
+  title: Calls through an RFRAME frame in DM, not the hardware PC stack
+  status: accepted
+  date: '2026-11-27'
+  context: 'The SHARC PC stack is 30 entries deep: deep or recursive C call chains would overflow it. CALL/RTS on
+    the PC stack was the alternative.'
+  decision: Calls use CJUMP/RFRAME with I6 as frame pointer and I7 as stack pointer on an empty-descending DM stack
+    (docs/abi.md).
+  consequences:
+  - Unbounded call depth within memory; the PC stack is left to hardware loops and interrupts.
+- id: ADR-TC-012
+  title: Register calling convention
+  status: accepted
+  date: '2026-11-27'
+  context: Arguments, results and preserved registers must be fixed for C and assembly to interoperate.
+  decision: Arguments in R4, R8, R12, then the stack; results in R0 (R1 for the high word); callee-saved R3, R5-R7,
+    R9-R11, R13-R15 and I0-I3, I5, I8-I11, I14, I15 (docs/abi.md).
+  consequences:
+  - Hand-written assembly follows the same table.
+- id: ADR-TC-013
+  title: C identifiers prefixed with an underscore in assembly
+  status: accepted
+  date: '2026-11-27'
+  context: C names can collide with SHARC register and keyword names in assembly (for example a C function named
+    r0). Unmangled names were the alternative.
+  decision: Every C identifier is emitted with a leading underscore in assembly and object symbols.
+  consequences:
+  - Assembly calling C writes _name.
+- id: ADR-TC-014
+  title: Software divide and square root, correctly rounded
+  status: accepted
+  date: '2026-11-27'
+  context: The 2146x has no divide or square-root instruction; RECIPS/RSQRTS give seeds from a ROM table whose contents
+    are not public, so Newton iterations from them would not be bit-reproducible in the interpreter.
+  decision: Division and square root are correctly rounded software routines in libsharc-rt.
+  consequences:
+  - Bit-exact agreement between the interpreter, the simulator and the unit.
+  - Slower than seed-based iteration; a faster path can be added later if the seed table becomes documented.
+- id: ADR-TC-015
+  title: Own C frontend
+  status: accepted
+  date: '2026-11-27'
+  context: No existing Rust C parser supports CHAR_BIT 32 and the DSP extensions (_Fract, _Accum, __pm) and works
+    offline.
+  decision: 'cfront is our own C11 frontend: preprocessor, parser and semantic analysis to a typed AST, lowered
+    to sir.'
+  consequences:
+  - We maintain C conformance ourselves (REQ-TC-051).
+- id: ADR-TC-016
+  title: Interrupts through a common dispatcher
+  status: accepted
+  date: '2026-11-27'
+  context: C interrupt handlers need the ABI machine state (MODE1, L registers 0) that an interrupt can break.
+  decision: A common dispatcher saves state with PUSH STS, clears the L registers and calls the C handler registered
+    in a table with sharc_install_isr.
+  consequences:
+  - Handlers are plain C functions; the dispatcher's entry cost is paid per interrupt.
+- id: ADR-TC-017
+  title: Translation validation with two independent solvers, own bit-blasting, solvers as processes
+  status: accepted
+  date: '2026-11-27'
+  context: 'Translation validation (sir-tv, docs/translation-validation.md) needs an SMT solver. Options were the
+    z3 Rust crate (C library and bindings at build time), an own SMT-LIB2 emitter driving solver binaries, or an
+    own solver. The Fedora z3 4.15.8 build answers some 32-bit bit-vector queries wrongly through its word-level
+    simplifier (ground bvneg of constants with the top bit set; a satisfiable query answered unsat), and its
+    bit-blast tactic runs the same simplifier, so no z3 tactic chain can be trusted on that build.'
+  decision: 'sir-smt builds hash-consed terms itself and has two solver legs that run as separate processes: (1)
+    its own bit-blaster (Tseitin CNF, lazy Ackermann reduction of memories and uninterpreted functions) with z3
+    used only as a SAT solver (z3 -dimacs), and (2) cvc5 on the SMT-LIB2 text. A query counts as unsat (a proof)
+    only when both legs say unsat; sat from either leg is replayed in the sir interpreter before it is reported as a
+    counterexample; disagreement is Unknown. z3 as an SMT solver is never trusted (leg z3smt exists only for
+    comparison). The known-bad query is a regression test that must answer sat on every leg. Versions: local
+    Fedora z3 4.15.8 and cvc5 1.3.2; CI Ubuntu 24.04 packages z3 and cvc5 (apt), both used the same way.'
+  consequences:
+  - No C library, bindings or new crate dependency; a normal build needs no solver.
+  - Solver bugs in either leg alone cannot produce a false proof.
+  - Bit-blasting costs time on multiplier-heavy queries (timeouts give Unknown, not a proof).
+- id: ADR-TC-MODEL-RENDERS
+  title: Rendered model documentation is a CI artifact, not committed
+  status: accepted
+  date: '2026-11-27'
+  context: model/generate.sh renders ARCHITECTURE.adoc, DECISIONS.adoc, the views and TRACE-MATRIX.json. Committed
+    renders churned about a megabyte per model pass and went stale between passes; a sibling repository
+    already uploads its renders as an artifact.
+  decision: The YAML model is the only committed source. model/generated/ is ignored; the CI model job validates
+    the model and uploads model/generated/ as the artifact model-docs. Locally, model/generate.sh renders the same
+    files.
+  consequences:
+  - Reviewers read the rendered documentation from the CI run of a commit (artifact model-docs).
+  - History holds only model changes.
+- id: ADR-TC-STATIC-ANALYSIS
+  title: Curated lints with a ratchet, supply-chain and C static analysis
+  status: accepted
+  date: '2026-11-27'
+  context: Clippy defaults miss unsafe-code and outside-input hazards, blanket pedantic buries them in style findings,
+    and fixing every finding at once would stall other work. Supply-chain, embedded-target and C checks were not run
+    at all. Details in docs/static-analysis.md (qa-lint).
+  decision: Static analysis uses a curated lint set enforced in CI by one local entry point (scripts/lint.sh), with a
+    ratchet for findings main is not yet clean for, plus supply-chain, embedded-target, C and coverage checks as listed
+    below.
+  consequences:
+  - 'Lint set (D1): a curated [workspace.lints] (unsafe_op_in_unsafe_fn and missing_safety_doc deny, raw-pointer cast
+    lints, dbg/todo/mem_forget, unused_qualifications, a 14-lint pedantic subset) enforced by clippy -D warnings; not
+    blanket pedantic, which is mostly style and buries the useful lints. Generated register-access crates do not inherit
+    it.'
+  - 'Ratchet (D2): lints main is not yet clean for are listed in lint-ratchet.toml with per-crate counts, a date and
+    a reason, allowed in the gate, counted by scripts/lint-ratchet.py, and may only fall; a lint at 0 moves into [workspace.lints].
+    C code has the same in c-ratchet.txt.'
+  - 'Outside input (D3): indexing_slicing and arithmetic_side_effects apply in the crates that parse outside input (sharc-obj).
+    cast_possible_truncation and cast_sign_loss apply only to register and bus models and encoders.'
+  - 'Supply chain (D4): full cargo deny check (advisories included; unmaintained crates only with dated ignores) for
+    every workspace; cargo-machete with machete-allow.txt (crate, dependency, reason, date); typos with the shared typos.toml.'
+  - 'Embedded targets (D5): clippy for thumbv7em-none-eabihf, thumbv7em-none-eabi, thumbv7m-none-eabi and thumbv6m-none-eabi
+    on the no_std crates, images and templates (NOSTD in scripts/lint.sh), where the repo has them.'
+  - 'Toolchains (D6): nightly (pinned nightly-2026-11-26) only for Miri (scripts/miri.sh, without the JIT) and cargo-fuzz
+    (fuzz/, its own workspace; 60 s per target in CI, longer runs locally); stable 1.94 for everything else. typos-cli
+    1.40.0 and cargo-machete 0.9.1 are pinned as the last releases that build on 1.94.'
+  - 'C code (D7): host builds with -Wall -Wextra -Wconversion -Werror (missing-field-initializers off for designated
+    initializers), clang-tidy (bugprone, cert, clang-analyzer, misc, a readability subset; checks assuming 8-bit char
+    or 64-bit size_t off, since the SHARC has 32-bit words), cppcheck, and ASan/UBSan runs of the C tests (scripts/c-check.sh),
+    where the repo has C code.'
+  - 'Coverage (D8): a cargo-llvm-cov report job, not a gate.'
+  - Before merging, agents run scripts/lint.sh fmt clippy nostd ratchet (the full scripts/lint.sh before milestones);
+    it runs the CI checks with the ratchet allowances.
+- id: ADR-TC-PERMISSIVE-DEPENDENCIES
+  title: Third-party dependencies under permissive licences only
+  status: superseded
+  date: '2026-11-28'
+  context: The owner is considering a company and may keep parts closed; until that is decided no third-party copyleft
+    code may enter any repository (WORKTREES.md, Licences). The cargo-deny allow-list admitted MPL-2.0, a file-level
+    copyleft licence.
+  decision: deny.toml allows third-party crates only under MIT, MIT-0, Apache-2.0 (also WITH LLVM-exception), BSD-2-Clause,
+    BSD-3-Clause, ISC, Zlib, Unicode-3.0, Unicode-DFS-2016, CC0-1.0 and BSL-1.0 (the Boost Software License, permissive).
+    MPL-2.0 is removed.
+  consequences:
+  - Every current dependency of the main workspace passed the tightened list on 2026-11-28; none needed MPL-2.0.
+  - The fuzz/ workspace uses libfuzzer-sys, whose bundled libFuzzer is under NCSA.
+  - A third-party crate under any other licence needs the coordinator's approval.
+  - NCSA (University of Illinois/NCSA, permissive and BSD-style; libFuzzer in libfuzzer-sys) is allowed too (coordinator, 2026-11-28). CI checks the licences of every workspace with a tracked Cargo.lock, fuzz/ included.
+  - 'Superseded by ADR-TC-LICENCE-GPL (2026-12-04): the tools may take GPL-3.0-compatible copyleft (GPL-3.0,
+    GPL-2.0-or-later, LGPL, MPL-2.0); the permissive-only rule now holds only for the MIT run-time parts.'
+- id: ADR-TC-CI-MINUTES
+  title: Heavy CI jobs weekly and on demand; a local CI run while Actions is unavailable
+  status: accepted
+  date: '2026-11-28'
+  context: On 2026-11-28 GitHub Actions stopped starting jobs in the owner's account (failed payment or spending limit),
+    after a day of many pushes, each running every job. Billing is the owner's decision; until it is resolved, no workflow
+    runs.
+  decision: To save Actions minutes, pushes and pull requests run only lint, unit tests, policy, licences and the model;
+    fuzz and coverage run on a weekly schedule and on manual dispatch (coordinator, 2026-11-28). scripts/ci-local.sh
+    runs every job of this repository's workflows on the local machine, under the memory cap, one job at a time; the
+    model agent runs it on main once per pass and records the result per commit in model/PASSLOG.md.
+  consequences:
+  - A regression that only the heavy jobs find can sit on main up to a week; ci-local.sh and the regression cycle cover
+    the gap.
+  - While Actions is unavailable the CI status of a commit is its ci-local.sh result.
+- id: ADR-TC-SIMD-SWAP
+  title: The register swap Rx <-> Sy as a two-address machine instruction checked half by half
+  status: accepted
+  date: '2026-12-02'
+  context: Moving values between the processing elements (the 2x2 transpose of two planar streams, the carried
+    operand of a skewed filter cascade) needs the type 5 swap Rx <-> Sy (PGR 2-7, 9-22), which the assembler and
+    the simulator already had but machine IR did not. It writes one half of each of its two registers, which neither
+    the allocator's liveness (one value per register) nor the register allocation checker (a written register gets
+    a new value) expressed. Options were a pseudo expanded into FromS/SimdOn copies (three instructions, mode
+    switches), a new partial-definition concept throughout the backend, or the swap as an instruction that reads
+    and writes both operands.
+  decision: MI::Swap(x, y) lists both registers as read and written (two-address, like an accumulator MAC), so
+    liveness, interference, spilling, scheduling and the layout checker (sharc-cc-tv) treat it conservatively
+    without new concepts. The precise effect lives in the checkers and the simulator only - mirsim and slp_tv
+    exchange R(x) with S(y); racheck reads the PEx half of x and the PEy half of y and gives exactly those two
+    locations new values, the other halves keeping theirs. In a bundle (type 5, compute plus swap), racheck accepts
+    only bundles where no other part writes the swap's registers and no part listed after it names them, so the
+    parallel reading and the split reading of bundle::finalize agree.
+  consequences:
+  - A spill of a swapped register outside a SIMD region keeps one word; racheck rejects such an allocation when
+    the PEy half is read later (tested), it is not silently accepted.
+  - The hazard checker of sharc-as already counted the swap as a move naming an S register (secondary register
+    sets, PEYEN); no new hazard rule.
+- id: ADR-TC-SECTION-MAJOR
+  title: Filter cascades interchanged section-major, guarded by their own run-time test, before versioning and promotion
+  status: accepted
+  date: '2026-12-02'
+  context: A cascade written sample-major (for each sample, for each section) reloads and stores every section's
+    state and coefficients per sample, about 23.5 cycles per section-sample on the biquad; written section-major the
+    same arithmetic runs at the multiplier bound with the state in registers (6.8, measured on a bit-exact hand
+    rewrite). Firmware passes state and coefficients through a struct of pointers, so the interchange is legal only
+    when the output buffer, the state, the coefficients and the struct fields do not overlap, which C cannot show
+    statically. Options were to require restrict or a pragma, to let the existing versioning test each new inner loop
+    (one test per section per call), or to test once per call in front of the interchanged nest. A sibling branch
+    adds complete unrolling of small loops, which would unroll a short section loop before it can be interchanged.
+  decision: The sir pass interchange_cascades (crates/sir/src/interchange.rs) runs after licm and before
+    version_loops and promote_loop_memory. It matches the nest strictly (straight-line blocks, one carried value,
+    section accesses affine in the section number, each stored word touched by one section only), and puts one
+    run-time test per call in front of the interchanged nest (at least one sample, 1 <= sections < 2^20, the
+    touched spans pairwise disjoint where one is stored, input equal to or disjoint from the output); the original
+    nest stays as the fallback. The facts the test proves are handed to promotion (the versioning assumptions set),
+    and the new loops are marked as already versioned. unroll_small_loops skips the section loop of every nest the
+    pass matches (interchange::section_loops), so complete unrolling and the interchange compose in that order
+    whatever trip-count limit unrolling uses.
+  consequences:
+  - Each interchanged function grows by the test (16 compares and the span arithmetic for the struct-of-pointers
+    biquad, about 100 cycles per call) and a copy of the nest; -Os builds and functions without versioning keep the
+    original nest only.
+  - The result is bit-exact (same operations on the same operands per value); the pass is checked by sir-tv on
+    every -fvalidate build, with two injected bugs as counterexamples.
+  - Measured (kernel runner, bit-exact) - k/biquad.c 48 201 -> 14 779 cycles, the bench_users cascade 5 993 ->
+    1 733; no other kernel changes.
+  - Wavefront pairing of two sections in the two processing elements (plan step S7) builds on the section-major
+    form.
+  - sir full_unroll (agent/loops) runs before the interchange and does not consult section_loops, so a nest small
+    enough to unroll completely (constant 4 samples x 2 sections) becomes straight-line code instead; the merged
+    order is recorded in ADR-TC-LOOP-PASS-ORDER.
+- id: ADR-TC-LOOP-CANON
+  title: Counted loops are canonicalised on C's signed-overflow rule; the innermost three DO levels are kept
+  status: accepted
+  date: '2026-12-02'
+  context: The backend's hardware DO loop (PGR 4-45) and the sir unroller accept only `for (i = i0; i < n; i++)`
+    on a counter of the loop header. `k <= n`, `k != n`, downward and strided loops stayed compare-and-branch loops
+    (about 16 cycles per tap of the string kernel's runtime-order filters instead of 7), and in nests deeper than
+    three levels the backend dropped the innermost DO loops, where the time goes.
+  decision: 'sir pass `canon_loops` (crates/sir/src/canon.rs) rewrites `i32` counted loops to the canonical form:
+    `i <= n` becomes `i < n + 1`, `i != n` (step +1) becomes `i < n`, operands and edges are normalised, and other
+    steps or downward loops get a new `u32` counter `j < trips` with `trips = lo < hi ? (hi - lo - 1) / |s| + 1 : 0`
+    computed on the entry edge. The rewrite is exact except where the original counter would overflow, which is
+    undefined behaviour for C''s `int` (C11 6.5p5); `u32` counters are never rewritten. It runs after constant
+    hoisting (before full unrolling), after the first licm and at the end of the pipeline (bounds made invariant
+    by promotion). In the backend, a nest deeper than three DO levels now keeps the innermost three.'
+  consequences:
+  - Translation validation reports PROVEN-UP-TO-K for the pass, since the inputs on which the sides differ make
+    the original loop run more than 2^31 times.
+  - String kernel (kbench) 8 419 -> 6 336 cycles per sample, measured by rewriting the source before.
+  - The loop stack keeps the ABI budget of three levels in normal code (docs/abi.md).
+- id: ADR-TC-IFCONV
+  title: If-conversion speculates only pure, cheap arms and loads of words the head already accesses
+  status: accepted
+  date: '2026-12-02'
+  context: cfront lowers `?:` and `if` to branches and nothing turned control flow into `select`, so a loop body with
+    a clamp or a ring wrap was several blocks (no software pipelining, about 4-5 cycles per conditional branch, PGR
+    4-115) and `?:` cost a branch even in straight-line code (the math library measured sin at 38.6 cycles with `?:`
+    and about 10 branch-free).
+  decision: 'sir pass `if_convert` (crates/sir/src/ifconv.rs) turns diamonds and triangles whose arms are single-predecessor
+    blocks into `select`s. Arms are speculated, so they hold only pure instructions: no store, call, intrinsic, stack
+    slot, volatile access, division, remainder, square root or 64-bit arithmetic (calls or long sequences), and a load
+    only of a word the head block itself loads or stores (same base and index), so no new access to a peripheral, an
+    unmapped address or external memory is created. Arms of up to 4 instructions are converted anywhere, up to 16
+    inside loops. Selects are never turned into MIN/MAX/CLIP (NaN and signed-zero results differ). The backend computes
+    a select''s single-use true operand under the condition (`IF cc Rd = Rx op Ry`, PGR 4-91) and lets the selects of
+    one compare share its flags; the modulo scheduler tracks ALU, multiplier and shifter flags as separate groups
+    (PGR A-17, table 3-8, table 4-37), so a multiply may sit between a compare and its conditional instruction.'
+  consequences:
+  - Both arms run, so an arm that is long and rarely taken costs more than its branch (a profile-guided limit is
+    future work, plan C6).
+  - The pass runs after the first cleanup (after inlining) and again after full unrolling.
+- id: ADR-TC-UNSWITCH-SINK
+  title: Loop unswitching with size caps, late select sinking and held-state memoisation; if-conversion by cycle
+    cost (amends ADR-TC-IFCONV)
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-UNSWITCH-SINK is accepted by the owner on 2026-12-06 (owner, to the coordinator: "Accept").'
+    independence: other-person
+  context: 'Faust code selects in its sample loop on switches that never change during a call (bypass checkboxes,
+    `iSlowN ? a : b`, 56 of about 208 corpus programs) and on its first-sample pulse `1 - iVec0[1]` (58 programs),
+    and computes every sample what only a rare trigger uses (trk''s per-band division, period tests and shift
+    register, `c ? new : x[1]`). If-conversion made all of it straight-line, so both arms always run; source-level
+    emulation measured crybaby -19 %, flanger (effect on) -24 % and trk 1527 to about 1150-1190 cycles per sample
+    (research compiler-ideas/selects/DESIGN.md). ADR-TC-IFCONV used fixed arm limits (4, 16 in loops).'
+  decision: 'sir `unswitch` (after the first promotion round) copies a call-free innermost loop per value of a loop-invariant
+    `i1` that a select or branch in it tests, and versions it on a header parameter whose every latch argument is
+    the same constant (entered when the entry value equals it); the copies fold their selects. Caps: at most 2
+    conditions and 600 SIR instructions for all copies of a loop; off at -Os and with -fno-version-loops; copies
+    inherit the versioning facts of their loop. sir `memo` gives values of large loop bodies (over 96 SIR
+    instructions) that change only when held state changes (`x = c ? new : x`) a carried copy and recomputes them
+    under the change predicate; sir `sink` then moves the pure work that only feeds the selected operands of one
+    condition into an inline region (`cbr c, R, J`), only for cones of at least 8 cycles, so neither path takes
+    more cycles than the if-converted code and no WCET bound rises. Both run after promotion and if-conversion and
+    before demotion. If-conversion keeps its speculation rules and always converts arms up to 4 instructions (16 in
+    loops); larger arms only where the selects cost fewer cycles than the branch both on average and on the slower
+    path. Every rewrite is exact; sharc-cc-tv validates each pass (CFG changes bounded).'
+  consequences:
+  - Code grows by the loop copies (at most 4 per loop and 600 SIR instructions); `.wcet.loops` counts carry over to
+    every copy. Until the compiler emits `.wcet.guards` (agent/regress), WCET bounds every copy separately; the
+    application bounds are reported per patch.
+  - Large Faust loop bodies get blocks again (regions); cold-block placement after the hardware-loop end
+    (ADR-TC-BRANCHES "cold blocks wait for a profile or an owner decision") is not part of this decision.
+  - The 2146x golden code changes; all outputs stay bit-identical.
+- id: ADR-TC-IFCONV-SPECLOAD
+  title: If-conversion may load words of a noalias object where no path gets slower (amends ADR-TC-IFCONV)
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-IFCONV-SPECLOAD is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'After if-conversion, Faust''s trk kept 14 select diamonds `IF NE JUMP / JUMP (DB)` per sample whose arm
+    loads a field of the DSP struct (`c ? x : fRec[1]`): ADR-TC-IFCONV speculates a load only of a word the head
+    block itself accesses (research asm-ref/trk/GAP2.md row G, G1). The DSP pointer carries `noalias N` with N the
+    struct size, but `noalias` (LLVM''s definition) did not say that the N words exist.'
+  decision: '`noalias N` also states that the N words are the caller''s object for the whole call (LLVM''s
+    `dereferenceable`). sir `if_convert` may speculate a single-word, non-volatile load of `ptradd %k, c` (or `%k`)
+    with `0 <= c < N`; arms that need this rule convert only where the selects take no more cycles than either path
+    of the branch (the rare arm of an event is never run on the common path, and no WCET bound rises).
+    `SIR_IFCONV_SPEC=0` turns the rule off.'
+  consequences:
+  - Faust programs lose the branches of these selects (trk SIR path about 13 cycles per sample); producers must state
+    `noalias N` only for objects of at least N words (tools/faust-sir does, the C front end states none).
+  - C code (no noalias facts) is unchanged. A rule for words a dominating block accesses was tried and dropped; on
+    the firmware it raised register pressure (a register save in looper) and moved trk's C path +2 cycles per
+    sample; a pressure-aware version is future work.
+- id: ADR-TC-IFCONV-EVENTS
+  title: Event code out of the common path - cold layout in hardware loops and one flag test per run of event guards
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-IFCONV-EVENTS is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'ADR-TC-BRANCHES leaves layouts that trade one path against another (static branch probabilities, cold
+    blocks) to a profile or an owner decision. After sinking (ADR-TC-UNSWITCH-SINK) the trk sample loop passes 12
+    event guards that jump over their event code every sample (5 cycles each) and tests the same five crossing
+    flags about 20 times; the hand assembly tests them once and calls the event code out of line (research
+    asm-ref/trk/GAP2.md row G, G2: 114 cycles per sample against 6).'
+  decision: 'Only for code with branch hints (`cbr.pN`, Faust event regions; C has none): sir `freq::cold_blocks` marks
+    blocks at or below 10 % frequency, the true targets of branches whose condition implies an event flag
+    (REQ-TC-302) and the blocks they dominate. sharc-cc isel places the cold blocks of a hardware loop body
+    before its latch when there are at least two runs of them (`SHARC_CC_COLD_LAYOUT=0`: off). sir
+    `merge_event_guards` (last in the pipeline, `SIR_EVCHAIN=0`: off) versions a run of at least three event guards
+    of an innermost loop whose flags are known before the first of them: one `or` of the flags and one test lead to
+    the original region (some event) or to a copy of its hot blocks with every guard folded to its common side (no
+    event; at most 256 SIR instructions). Both are exact; sharc-cc-tv validates the SIR pass.'
+  consequences:
+  - trk SIR path 703 -> 605 cycles per sample (--fast, bench signal; 716 -> 605 with ADR-TC-IFCONV-SPECLOAD);
+    the event path pays a taken jump into the moved
+    blocks and back, and one flag test per run, so the proven WCET of hinted (Faust) code rises; factory patches are
+    C without hints and keep their code.
+  - Code grows by the copied region (trk about 80 instructions).
+  - A wrong hint only makes code slower; outputs stay bit-identical.
+- id: ADR-TC-BRANCHES
+  title: Branch layout only where no path gets slower; 0/1 compare products as i1 logic
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-BRANCHES is accepted by the owner on 2026-12-05 (owner, to the coordinator, accepting this and four other compiler ADRs: "Accept all").'
+    independence: other-person
+  context: Hand-written loops spent about a quarter of their cycles on branches (ptrack_c 146 of 615 cycles per
+    sample, research selects/DESIGN.md) - `IF cc JUMP L1; JUMP L2; L1:` pairs, jumps to jumps, loop exits between a
+    header and its body - and Faust code multiplies 0/1 compare results (75 integer multiplies per sample in trk).
+  decision: 'sharc-cc `branch.rs` runs by default after allocation: inversion, jump threading, loop exits moved after
+    the function end (outside hardware loops only), and delay slots filled from the target of unconditional jumps
+    (not at -Os). Each rewrite keeps or lowers the cycles of every path, so it never raises a WCET bound; layouts that
+    trade one path against another (static branch probabilities, cold blocks) wait for a profile or an owner
+    decision. sir `bool_arith` rewrites 0/1 integer arithmetic on compares into i1 logic and isel computes and-chains
+    of compares as flag chains. sharc-cc-tv keeps branch and trip-count decisions across product steps; a check whose
+    sides drift apart ends UNKNOWN.'
+  consequences:
+  - The golden 2146x code changes; all outputs stay bit-identical.
+  - Moving the loop-exit code costs a taken jump once per loop exit instead of once per iteration.
+  - Placing loop bodies in isel (before allocation) was measured and not adopted, because it changes allocation
+    in both directions.
+- id: ADR-TC-UNROLL
+  title: Full unrolling up to 16 trips and 256 instructions per loop; the modulo scheduler skips bodies over 96 operations
+  status: accepted
+  date: '2026-12-03'
+  context: Complete unrolling stopped at 4 trips of a single-block counted loop, so nested constant loops (the
+    8-line FDN's Hadamard butterfly with `h *= 2`, `a += 2 * h`, `j < a + h`) stayed loops with a local array in
+    memory. Written out by hand the butterfly made the FDN 36 % faster, but fully unrolled bodies of a few hundred
+    operations kept the modulo scheduler busy for over 15 minutes.
+  decision: 'sir `full_unroll` (crates/sir/src/unroll.rs) unrolls natural loops with one header exit whose counter
+    enters as a constant and is stepped by add, sub, mul or shl with a constant against a constant bound (trip count
+    found by running the counter): outer loops first, inner bounds folded between rounds; at most 16 trips and 256
+    copied instructions per loop, a function grows by at most a quarter of its size or 256 instructions per pass;
+    a loop holding inner loops or branches always, a single-block body only above 4 trips over a local array (smaller
+    ones stay with unroll_small_loops, whose straight-line copies of a big body lose its pipelining). `split_slots`
+    then gives every word of a local array of 2-16 words accessed only at constant offsets its own slot, which
+    mem2reg promotes. sharc-cc `sched::transform` skips bodies over 96 operations (MAX_PIPELINE_OPS).'
+  consequences:
+  - Code grows at -O2 (never at -Os, where unrolling is off).
+  - Translation validation of a 16-trip unroll needs SIR_TV_K >= 16 to be more than vacuous.
+- id: ADR-TC-CONST-POOL
+  title: Loop immediates come from a per-function constant pool after register allocation
+  status: accepted
+  date: '2026-12-03'
+  context: A data register immediate load (type 17a, PGR 9-61) never shares an instruction with a computation. In
+    loops where the allocator rematerialises float constants, as in the inline fast tanh, about 30 of 78
+    instructions per sample were such loads. A pool in sir was rejected because simd.rs vectorises only loops
+    whose loads use +1 post-modified pointers.
+  decision: 'sharc-cc cpool, after allocation and before the frame pass: in a function with at least 4 loop
+    immediates (8 when the base is callee-saved), outside SIMD regions and interrupt handlers, `Rn = <data32>` in a
+    loop becomes `Rn = DM(k, Ik)` from a read-only DM object `<function>.cpool` of up to 32 words (the 6-bit
+    immediate, packable into type 4a, PGR 9-17). Ik is a DAG1 index register the function does not name (I4 when
+    there is no call, else I0, I2, I3, I5; never I1, which BDCST1 may broadcast); it is loaded at the entry and
+    saved by the frame pass when callee-saved. The pool is a module global, so the emitter and mirsim need no
+    change.'
+  consequences:
+  - The fast tanh in a loop 78.6 -> 68.8 cycles per call; the sharc-bench kernels are unchanged (none has enough
+    loop immediates).
+  - In SIMD regions immediates stay (a load there would also fill PEy's complement register from the next word).
+- id: ADR-TC-CIRCBUF
+  title: DAG circular buffers only inside call-free hardware loops, recognised in sir as circ values
+  status: accepted
+  date: '2026-12-03'
+  context: Ring buffers indexed with `& mask` cost an AND, an M-register load and two DAG load stalls per tap; the
+    SHARC's circular buffering (B and L registers, PGR 6-19..6-23) does the wrap for free with post-modify.
+    Compiled code never sets B or L, and the ABI requires all L = 0 at every function boundary (docs/abi.md).
+  decision: 'Step A1: sir pass `ring_idioms` (crates/sir/src/ring.rs, `-fcircbuf`) turns `base[(c * p + inv + k)
+    & m]` in a loop (counter p with a constant step s, c = +1 or -1, m = 2^j - 1, |c s| and |k| below m + 1, base and
+    inv loop-invariant) into one `circ` header parameter per (index, mask, base), stepped by `circ.add` on the back
+    edge, accesses through `circ.ptr` (of `circ.add c, k` for an offset). Exact by construction; sir-tv validates
+    it. Off by default until the backend keeps a circ in a DAG register (A2) and the ABI check exists (A3). The
+    backend rules for A2/A3: a ring lives only between a CircSet before and a CircClr on every exit of one
+    call-free DO loop; L is cleared before any call, return or branch out; loopcheck::check_abi verifies that L may
+    be non-zero nowhere else; circ-class values are never spilled (the loop falls back to data registers).'
+  consequences:
+  - Until A2, `-fcircbuf` code is correct but slower (circ.add becomes compares and selects).
+  - The existing __builtin_circptr already produces the same circ form, so the explicit opt-in shares the backend
+    path once A2 lands.
+- id: ADR-TC-CIRCBUF-IDIOMS
+  title: Ring idioms of real code (struct positions, wrapped positions); -fcircbuf stays off by default
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-04'
+    statement: 'ADR-TC-CIRCBUF-IDIOMS is accepted by the owner on 2026-12-04 (owner, to the coordinator: "Accept: off by default").'
+    independence: other-person
+  context: 'Plan A2 (ADR-TC-CIRCBUF) put rings of hardware loops in DAG index registers, but no sharc-bench kernel
+    and no firmware block matched A1''s `base[(p + k) & m]` with a local counter, so -fcircbuf changed nothing on
+    real code. A survey of the kernels and of an application''s DSP code found: Faust''s `fRec[(IOTA - d) & m]`
+    with IOTA a struct field (faust_string, faust_schroeder); the application delay line''s `b[pos] = x; pos = (pos +
+    1u) & mask` with a run-time mask from the struct (dl_write_block, used by delay and chorus);
+    compare wraps `p + 1 == n ? 0 : p + 1` and `pos == 0 ? n - 1 : pos - 1` (fdn8, fir128, shaper_os4, looper);
+    no `% n` and no pointer wrap in any per-sample loop. Modulated taps (chorus `(w - di) & m`) are no ring.'
+  decision: 'Under -fcircbuf: (1) promotion and versioning see struct fields beside a masked ring
+    (`ptradd b, (x & m)` reaches only `[off(b), off(b) + m]`; offsets through several `ptradd`s), so a struct
+    position becomes a loop counter and A1 applies; the counter may also step masked (`w = (w + 1) & m`) when the
+    accesses are masked by a mask it covers. (2) sir pass `wrapped_rings` (crates/sir/src/ring/wrap.rs) recognises
+    positions stepped as `(p + s) & m` (m constant or loop-invariant), `q >= n ? 0 : q` / `q == n ? 0 : q` (q = p +
+    1, and the negations), `q >= n ? q - n : q` and `p == 0 ? n - 1 : p - 1`, `i32` or `u32`, with accesses
+    `base[p]` or at the next position, in innermost call-free loops, and versions the loop on an entry test (`0 <=
+    p0 < L`, `|s| < L < 2^30`, a power of two for a run-time mask): the copy accesses through `circ` values (an
+    access at the next position is a tap at offset s), the original is the fallback. Not under -Os or
+    -fno-version-loops. Outer loops are left alone: with the inner loop''s pointers the copy measured 10-20 %
+    slower (fir128, shaper_os4, shaper_tanh_fast). (3) The backend keeps a ring of run-time length in a DAG
+    register too (L from a data register; the DAG wraps once like `circ.add`). sir-tv validates every form
+    (crates/sir-tv/tests/ring_wrap.rs); the interpreter checks them against the original at starts inside and
+    outside the ring (crates/sir/tests/ring_wrap.rs), and mirsim and the simulator agree end to end
+    (crates/sharc-cc/tests/ring_circbuf.rs).
+    Default: -fcircbuf stays off (measured below); Faust-generated code should be built with it per file.'
+  consequences:
+  - 'sharc-bench, -O2, cycles off -> on (out[] identical in all 19 kernels): faust_eqchain 69676 -> 40562 (-41.8
+    %, no ring: the struct-field promotion of (1)), faust_string 15046 -> 10061 (-33.1 %), faust_schroeder 42438 ->
+    36552 (-13.9 %); the other 16 kernels identical (chorus, fdn8, piano_string, nam_layer: modulated taps,
+    positions in arrays of structs or rings of outer loops). Executed stack accesses rise in faust_eqchain (6901 ->
+    15909) and faust_string (317 -> 445).'
+  - 'An application''s DSP code (scratch copy, -fegraph -fproven-peep with and without -fcircbuf), budget
+    harness, simulated cycles per 32-sample block: delay 4011 -> 3962 (-1.2 %), delay ping-pong 5938 -> 5851 (-1.5
+    %), chorus 5770 -> 5723 (-0.8 %), comp 2046 -> 2040, tuner 3831 -> 3826, looper 5505 -> 5502; tremolo, octaver,
+    envfilter, synth_wt +3, strip, bassamp, synth_fm +1; the rest equal. All 11 application renders (3 s, both DSPs)
+    are byte-identical with and without; simulated peak DSP 2 load 14.0 -> 13.9 % (one patch) and 18.2 -> 18.1 %
+    (another), the rest equal.'
+  - 'The static WCET bounds (application WCET harness) get worse, because the analysis takes the fallback loop
+    plus the entry test: delay 15148 -> 15230 (+0.5 %), chorus 20570 -> 20611 (+0.2 %), every other entry equal;
+    DSP 2 bounds of the patches with delay or chorus +41 to +123 cycles (Clean Shimmer 198189 -> 198312). The
+    firmware budgets on the proven bound, so it gains nothing from -fcircbuf until the WCET analysis can use the
+    entry test.'
+  - 'Default off by these numbers: the large gains are in Faust code (which should set -fcircbuf, e.g. through the
+    `// sharc-cc-flags:` line of a vendored file), the firmware''s proven bound gets slightly worse, and the
+    2146x golden guard stays byte-identical. Follow-ups: the struct-field promotion of (1) measured on its own as a
+    default-on candidate (it is ring-independent); entry-test facts for sharc-wcet.'
+  - 'sir-tv: PROVEN-UP-TO-1 (the default loop bound) for all twelve wrapped forms and for wrapped_rings on the
+    firmware''s dl_write_block; the struct-position chain (promote_loop_memory, ring_idioms) PROVEN-UP-TO-4 on its
+    test shape; on the whole Faust compute functions ring_idioms and promote_loop_memory end UNKNOWN (solver
+    time-out), never a counterexample. Versioning doubles the code of each versioned loop.'
+- id: ADR-TC-M-ALLOC
+  title: Variable index and step registers are allocatable M registers, chosen per function by a trial allocation
+  status: accepted
+  date: '2026-12-03'
+  context: A variable index `DM(Mx, Iy)` or step `MODIFY(Iy, Mx)` used the hard-wired M4/M12, which serialised the
+    indexed accesses of a pipelined loop. Allocating M registers overlaps them, but in a NAM layer that kept more
+    index registers live around the loops and the function got 5 % slower; neither the spill-cost estimate nor a
+    whole-function max-live count predicted it.
+  decision: 'isel gives variable index and step registers virtual classes M1 (M4, M0, M1, M3; DAG1) and M2 (M12, M8,
+    M9, M11; DAG2); M5-M7 and M13-M15 stay the ABI constants and M2/M10 the SIMD step registers. Spills go through a
+    data register; callee-saved ones are saved by the frame pass; fast interrupt handlers keep M4/M12. A function that
+    uses virtual M registers is also selected with M4/M12 hard-wired; both are allocated and the variant with fewer
+    estimated executed instructions (regalloc::frequencies over the allocated code) is kept, the hard-wired one on a
+    tie.'
+  consequences:
+  - Functions with variable indices are selected and allocated twice (compile time).
+  - The circular buffers (plan A2) reuse the M classes for variable ring steps.
+- id: ADR-TC-LOOP-PASS-ORDER
+  title: Order of the loop passes (canonicalisation, if-conversion, unrolling, interchange, pairing)
+  status: accepted
+  date: '2026-12-03'
+  context: Several loop transformations are developed in parallel (agent/loops, agent/simd) and each one's input
+    shape is another's output.
+  decision: 'In sir: cleanup after inlining, if_convert (so loop bodies are one block), canon_loops (counted
+    loops in the `i < n` form), unroll_small_loops and full_unroll (constant trips, outer first), cleanup,
+    split_slots and mem2reg, if_convert again (diamonds left by unrolled bodies), licm, canon_loops, versioning,
+    promotion, strength reduction, then at the end if_convert and canon_loops once more (promoted values and
+    bounds). The section-major interchange of filter cascades (agent/simd, ADR-TC-SECTION-MAJOR) runs after
+    licm and the second canon_loops and before version_loops and promote_loop_memory (licm -> canon_loops ->
+    interchange_cascades -> version_loops -> promote_loop_memory), so it sees canonical counters and invariant
+    bounds; full_unroll runs earlier. unroll_small_loops leaves the section loop of a matching nest alone; a nest
+    with constant sample and section counts small enough for full_unroll (4 x 2 measured) is unrolled completely
+    instead and the interchange then finds no nest, while larger constant nests (8 x 4) and run-time counts are
+    interchanged. PEx/PEy pairing and SIMD work on the backend''s machine IR after if-conversion has made the
+    bodies straight-line.'
+  consequences:
+  - A pass that needs canonical loops runs after canon_loops; a pass that creates diamonds should run before the
+    last if_convert.
+- id: ADR-TC-LIBM-LAZY
+  title: libm members are lazy link inputs (archive semantics in sharc-ld), not a separate archive format
+  status: accepted
+  date: '2026-12-02'
+  context: The driver links crt0, all of rt.c and all of softdouble.c into every program. Adding <math.h> the same
+    way would grow every image by the whole library. sharc-ld had no archives and no section garbage collection.
+  decision: sharc-ld gets link_lazy((inputs, lazy), ...) with archive semantics (a lazy object is linked when it
+    defines a global symbol a linked object leaves undefined, repeated until closed; selected members follow the
+    normal inputs in their given order). The driver compiles each libm source (crates/libsharc-rt/src/libm, one
+    function family per file) once per process with fixed options (-O2, no fast math) and offers them lazily on
+    every link; -lm offers them with -nostdlib too (sharc-build --nostdlib -lm links through sharc-cc). rt.c and
+    softdouble.c stay whole, so existing images do not change. Alternatives were a Unix ar archive (a file format
+    to define and parse for no gain while the sources are embedded) and section garbage collection (needs one
+    section per function from the compiler and changes every existing image).
+  consequences:
+  - A program without math calls links byte-identically to before (tests/libm_link.rs).
+  - Granularity is one source file; a family (e.g. floorf/ceilf/truncf) comes in together.
+  - The input-order rule keeps images deterministic whatever order references are found in.
+- id: ADR-TC-LIBM-HOST-MODEL
+  title: libm in portable float C, checked exhaustively on the host as a bit-exact model of the SHARC
+  status: accepted
+  date: '2026-12-02'
+  context: Checking all 2^32 inputs of one function in the simulator takes about 7 hours; on the host it takes
+    minutes. The float functions must hold stated ulp bounds over every input.
+  decision: Every libm function is written in C that uses only float + - * and correctly rounded /, integer
+    operations and bit casts through a union (no binary64, no float-to-int conversion outside the int range, no
+    RECIPS/RSQRTS). The same source is built by the host cc with SSE, no contraction and MXCSR FTZ|DAZ
+    (tests/libmhost/harness.c), which computes the SHARC's bits; tests/libm_host.rs checks first that sir::arith
+    (the simulator's model) equals SSE with FTZ|DAZ on 10^6 boundary operands, then sweeps the functions against
+    glibc's binary64 functions. tests/libm_sim.rs checks the simulator equals the host build on inputs of every
+    class and holds the cycle budgets. Alternatives were 40-bit (__f40) or binary64 intermediates (no host model)
+    and checking in the simulator only (sampling, no exhaustive proof).
+  consequences:
+  - Wider intermediate precision comes from float pairs (two-sum, Dekker products), not from __f40.
+  - Hand assembly later must reproduce the C's bits (bit-identical, the C stays the specification).
+  - The fast tier avoids RECIPS so its results do not depend on the unpublished seed table.
+- id: ADR-TC-HEALTH-BASELINE
+  title: Code health at the product tier with a committed baseline of existing debt
+  status: accepted
+  date: '2026-12-02'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-03'
+    statement: 'ADR-TC-HEALTH-BASELINE is accepted by the owner on 2026-12-03 (owner decision of 2026-12-03, relayed with the
+      integration task).'
+    independence: other-person
+  context: 'Owner request (relayed by the coordinator, 2026-12-02): turn on the code-health checks of the engineering
+    model at the product tier. The engine (v0.14.1) scores every source file, tests included, and at product every
+    finding and every file below the floor of 10.0 is an error. The crates were not written to those limits, and
+    rewriting the compiler to meet them at once would stall the work of every other agent.'
+  decision: 'engmod.yml has a health block at the product limits (no raised threshold, no lowered floor). The findings
+    that existed when the check was turned on are listed in model/health-baseline.json, written by enghealth baseline
+    write; the baseline can only shrink. CI runs enghealth scan --fail-on-error and enghealth baseline write --check
+    on every push, and enghealth check against the base revision on pull requests, so new code meets the limits and
+    no existing finding gets worse.'
+  consequences:
+  - A new or changed function must meet the product limits; a new or worsened high finding fails the pull request (health.regression).
+  - A baseline entry that matches nothing is an error at product (health.baseline_stale), so fixing debt means rewriting
+    the baseline in the same commit (enghealth baseline write).
+  - Growing the baseline or weakening the health block needs an accepted policyDecision.
+  - 'Entries forced by a trait signature stay in the baseline rather than being hidden behind a macro, which would be
+    an unrecorded waiver (owner decision of 2026-12-03, relayed by the coordinator). sir-egraph src/lib.rs
+    Guarded.apply_one (excess_arguments, 5 parameters) is fixed by the third-party egg crate''s Applier::apply_one, a
+    required method; egg''s ConditionalApplier cannot add the computed constants, so it stays. sharc-ldr
+    tests/boot_sim.rs Bus.ext_write (excess_arguments, 4 parameters) is fixed by SharcBus::ext_write of our own
+    open-sharc-sim; the plan is that the sim''s health work changes that trait method to take one struct, and the
+    entry is removed then.'
+- id: ADR-TC-KANI
+  title: Kani proofs for the pure core of the instruction set, object format and boot stream
+  status: accepted
+  date: '2026-12-02'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-03'
+    statement: 'ADR-TC-KANI is accepted by the owner on 2026-12-03 (owner decision of 2026-12-03, relayed with the
+      integration task).'
+    independence: other-person
+  context: 'Owner request (2026-12-02): turn on Kani. Tests and fuzzing sample the inputs; the decode and encode tables,
+    the relocation fields and the boot-stream packing are small pure functions whose every input a bounded model checker
+    can cover.'
+  decision: Kani harnesses live in a kani_proofs module of each crate, compiled only under cfg(kani), and link the
+    requirement they prove with TRLC-LINKS. scripts/kani.sh runs cargo kani per crate and records the run with engkani
+    record into model/generated/kani/results.json, which is committed; the CI job kani (weekly and on manual dispatch,
+    like miri and fuzz) runs it again and fails when the record differs.
+  consequences:
+  - Kani 0.68 is pinned (cargo install --locked kani-verifier --version 0.68.0).
+  - A harness states its property with assertions and shows with kani::cover! that its inputs reach it; a harness whose
+    run is vacuous is no evidence.
+  - A change to a crate with harnesses makes its record stale until scripts/kani.sh is run again.
+  - 'Not proved yet: the whole 48-bit decode/encode round trip of sharc-isa (every form, both spaces) ran over 20
+    minutes and 4 GB of CBMC without a result; it stays covered by the round_trip_random test and the isa_decode fuzz
+    target. A proof that the boot-stream walker never panics did not fit in 4 GB even for five-word streams (the
+    cost is the formatting of its messages). Neither did a proof that the ELF reader never panics on 60-byte inputs with
+    one section header; it stays covered by tests and the elf fuzz target.'
+- id: ADR-TC-HEALTH-POLICY-INTRO
+  title: The health block's excludes and the POA&M due dates as introduced with schema 3
+  status: accepted
+  date: '2026-12-03'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-03'
+    statement: 'ADR-TC-HEALTH-POLICY-INTRO is accepted by the owner on 2026-12-03 (owner, to the coordinator: "go with your recommendations", after the coordinator recommended accepting it).'
+    independence: other-person
+  context: 'enghealth check against 798a290 (the main before the model upgrade, without a health block or POA&M due
+    dates) reports four policy weakenings, all from agent/model-up 3ab00cc - health.exclude gains target/** and
+    fuzz/target/** (cargo build output, not source), and POAM-TC-HELPER-MARKERS and POAM-TC-UNBUILT gain the due dates
+    2027-03-31 and 2027-06-30 (schema 3 requires a due date; the dates are the owner''s decision of 2026-12-03). They
+    are weakenings only relative to a base that had no health policy.'
+  decision: 'Record these four as intended and name this decision as health.policyDecision in engmod.yml, so that
+    enghealth check against a base before the upgrade passes.'
+  consequences:
+  - Until the owner accepts it, enghealth check against 798a290 reports the four weakenings; against agent/model-up or
+    later bases they do not appear.
+- id: ADR-TC-PERF-BENCH
+  title: Cycle budgets in a toolchain crate, checked by an x86 build of the same C
+  status: accepted
+  date: '2026-12-02'
+  context: Compiler changes moved kernel cycles without any test noticing; sharc-cc's bench_users printed cycles that
+    were copied into docs/perf.md by hand. Product budgets (percent of a DSP per block) live with
+    the application. Options were a separate benchmark repository, extending the application's bench, or a crate in this workspace;
+    for the oracle, the sir interpreter alone or also a host build; for the kernel list, a TOML file or a Rust table.
+  decision: 'A workspace crate crates/sharc-bench (publish = false) holds the kernels, a library, the sharc-bench
+    command line and the budget tests, so a budget changes in the same commit as the compiler change that moves it
+    (as code_size.rs does). Oracles: the sir interpreter (unoptimised and optimised IR) and, for default and -Os
+    builds, the same C built by the host C compiler with SSE, -ffp-contract=off, float constants and FTZ/DAZ, bit for
+    bit; -ffast-math builds within 1e-4 of the interpreter. Budgets: budgets.toml holds the accepted cycles and stack
+    accesses per flag set; a run fails above the accepted value + 5 % (the code-size margin) and reports an
+    improvement over 3 % without failing; --update-budgets rewrites the file and the docs/perf.md table, and a test
+    fails when the table and the file differ. The kernel list is a Rust table with include_str! (checked at compile
+    time, no TOML dependency); budgets.toml is a small TOML subset parsed in the crate. The twelve kernels of
+    sharc-cc tests/bench stay there (code_size, determinism, sharc-cc-tv and sharc-wcet read that directory); new
+    kernels go to crates/sharc-bench/kernels. The default (-O2) set runs per push; -ffast-math and -Os weekly.'
+  consequences:
+  - cargo test needs a host C compiler for x86-64; a missing one fails with its name (nothing is skipped).
+  - sharc-cc tests/bench_users.rs is replaced by cargo test -p sharc-bench (same assertions and cycles).
+  - The x86 oracle does not apply to kernels whose results depend on RECIPS/RSQRTS seeds, _Fract or __f40 (Kernel::host
+    false); the interpreter still checks them.
+  - Piano kernels from the research set that derive from GPL-2.0 code stay out; the waveguide string and
+    longitudinal-mode kernels are clean-room rewrites from the literature.
+- id: ADR-TC-SHARCPLUS-TARGET
+  title: SHARC+ as a second target of one instruction table, beside an unchanged 2146x API
+  status: accepted
+  date: '2026-12-03'
+  context: 'The owner asked for SHARC+ support (2026-12-03) with the ADSP-2146x staying the production target and
+    not regressing. The SHARC+ instruction set is a superset (PRM tables 1-5..1-7) whose new forms sit in 2146x
+    space that is undefined (compute opcodes), reserved (7a, 22a bits) or unassigned (14d, 19a opcodes); only the
+    2146x EMUIDLE word changes meaning (SYNC). The simulator (open-sharc-sim) builds against sharc-isa by path and
+    matches Insn, Kind, Compute and Move exhaustively and constructs them literally, so new variants or fields there
+    break it. Alternatives: a separate SHARC+ crate (two drifting tables), new variants and fields in Insn (a
+    breaking change across two repositories at once), or a target layer over the unchanged types.'
+  decision: 'One form table: each form carries the cores that have it and the forms it shadows on those cores;
+    sharc_isa::target::decode(w, space, cpu) selects the forms of the target, crate::decode stays the 2146x
+    decoder. A SHARC+ instruction is a TInsn = Insn + Ext (sub-word/exclusive modifiers, SYNC, B2W/W2B, MODIFY
+    scaling); 64-bit computes stay Compute::Invalid in the Insn and are named by dp::DpOp. -mcpu= (adsp-2146x
+    default, adsp-2156x) reaches sharc-as (Options::cpu), sharc-cc (Opts::cpu), sharc-objdump (ELF e_flags family
+    2) and sharc-ld (refuses mixed families). A byte-identity guard (sharc-bench tests/golden_2146x.rs, REQ-TC-090)
+    holds 2146x output to the hashes taken at the branch point.'
+  consequences:
+  - The 2146x decode, text and encodings are unchanged; the simulator keeps building against main.
+  - Phase 2 (simulator SHARC+ core) consumes TInsn; folding Ext into Insn later is one coordinated change in both
+    repositories.
+  - A change meant to alter 2146x output regenerates tests/golden_2146x.txt in the same commit and says so.
+  - SHARC+ linking needs -nostdlib and a memory file until the run-time library and memory map exist (phases 3-5).
+- id: ADR-TC-SHARCPLUS-TIMING
+  title: One machine timing model trait in sharc-isa for scheduler, WCET and simulator
+  status: accepted
+  date: '2026-12-03'
+  context: 'The 2146x timing numbers lived in three places: sharc-cc sched.rs (latencies 3 and 2), sharc-wcet
+    pipe.rs/explore.rs/timing.rs (stalls, branch and loop costs, IOP accesses) and the simulator. SHARC+ has a
+    different pipeline (PRM tables 4-35..4-43), so each would need a second copy. Options: a new crate, a module of
+    sharc-isa (all three consumers depend on it), or per-consumer models.'
+  decision: 'sharc_isa::machine::Machine (stall per hazard and distance, flow cost, per-instruction extras, short
+    loop extras, scheduler latency per dependence), selected by Cpu::machine(). Adsp2146x holds exactly the numbers
+    the tools used (each with its PGR page) and sharc-cc and sharc-wcet now read them from it; SharcPlus holds the
+    PRM table values as a provisional model. sharc-cc takes the target per compilation through a thread-local
+    (crate::target, like crate::seed) to keep the change to shared compiler code small; sharc-wcet refuses SHARC+
+    images until its phase-7 model exists.'
+  consequences:
+  - The 2146x scheduler and WCET results are unchanged (golden_2146x and the sharc-wcet tests).
+  - Phase 6 adds SHARC+ hazards (two-cycle float units, 64-bit computes, BTB) to the trait; the simulator's stall
+    charging moves onto it in phase 2.
+- id: ADR-TC-SHARCPLUS-BOOT
+  title: SHARC+ images boot through the on-chip boot ROM with our own stream writer
+  status: accepted
+  date: '2026-12-03'
+  context: 'The ADSP-2156x boots from an on-chip ROM that parses a stream of 16-byte block headers (HWR ch. 40); the
+    2146x needs our SPI-slave kernel and the 214xx block tags. Options: port the kernel, use the vendor elfloader
+    (excluded by CONTRIBUTING), or write the documented ROM format ourselves.'
+  decision: 'sharc-ldr rom.rs writes and walks ROM streams: a first block (BFLAG_FIRST | BFLAG_IGNORE) naming the entry,
+    one normal block per run of initialised bytes and one fill block per NOBITS section, BFLAG_FINAL on the last,
+    targets as byte addresses (48-bit words six little-endian bytes each, PRM Table 6-6), BFLAG_AUX unused. The tool
+    is a separate binary, sharc-romldr. The SHARC+ start-up (libsharc-rt sharcplus/crt0.s) moves the IVT to L1,
+    enables the L1 caches and the SEC; mem/adsp21569.mem keeps the cache areas and the ROM''s L2 scratch free.'
+  consequences:
+  - No boot kernel of ours runs on SHARC+; UART0 or SPI host boot can push our streams directly.
+  - The entry-address form, HDRCHK coverage and BFLAG_AUX are open questions to settle on silicon.
+
+- id: ADR-TC-OPERAND-GROUPS
+  title: Multiplier and ALU operand groups chosen per loop by two-colouring where positional groups overflow
+  status: accepted
+  date: '2026-12-03'
+  context: A multiplier/ALU multifunction instruction needs its multiplier operands in R0-R3 and R4-R7 and its ALU
+    operands in R8-R11 and R12-R15 (PGR figure 3-9); otherwise bundle::finalize splits it after allocation. The
+    pipeliner asked the allocator for these groups by operand position (first operand low group), although
+    multiplication and addition are commutative and realize swaps the operands. A filter whose input multiplies
+    three coefficients and whose output multiplies two, each written coefficient first, then asks for five values
+    in the four registers of R0-R3, and bundles split.
+  decision: The pipeliner collects the operand pairs of all multiplier/ALU bundles of a loop (bundle::loop_prefs).
+    Where the positional groups fit (at most four values per group, no value in both), they are kept. Otherwise the
+    pairs are two-coloured per unit - the two operands of a pair go to different groups, a non-commutative ALU
+    operation keeps its order, and each connected component that is free to flip takes the orientation that
+    balances the two groups, larger components first. Pairs that cannot be coloured (a value paired with itself,
+    an odd cycle, contradicting fixed pairs) keep the positional preference.
+  consequences:
+  - sharc-bench - svf_voices 7 938 -> 6 850 cycles (-13.7 %, O2 and -ffast-math); every other kernel unchanged.
+    Colouring every loop (also where positional groups fit) was measured too and lost up to 0.9 % on bq_block,
+    node_mix and the biquad cascade, with more callee-saved registers saved.
+  - Long-lived values without a preference can still occupy group registers in the loop (the SIMD wavefront loop of
+    a cascade, plan step S7); that needs splitting them around the loop, not addressed here.
+- id: ADR-TC-IPA-RA
+  title: Per-callee clobber sets taken from each callee's finished code, opt-in (-fipa-ra, default in whole-program mode)
+  status: accepted
+  date: '2026-12-03'
+  context: 'Idea 3 of the compiler ideas (whole program): a caller assumes every call writes the whole caller-saved
+    set of docs/abi.md, so values live across a call go to callee-saved registers, which the caller saves and
+    restores, or to the stack. MFunc::call_clobbers and regalloc::clobbered_by (allocator and racheck) already took
+    a narrower set per callee, but nothing filled it. Options were: a calling convention with fewer callee-saved
+    registers (breaks every hand-written assembly kernel); clobber sets declared per function or for the assembly
+    helpers (hand-kept, unchecked trust; __sharc_fdiv writes every caller-saved data register anyway); or sets
+    computed by the compiler from code it has itself finished, as GCC''s -fipa-ra does.'
+  decision: 'sharc-cc compiles the functions of a run callees first (post-order of the call graph, across all
+    units of a whole-program run, or within one file) and computes each finished function''s set from its final
+    machine code (ipra::clobbers_of: MI::defs_uses of every instruction, the sets of its callees, plus R2 for the
+    caller''s CJUMP). A function with inline or verbatim assembly, an indirect call, a call to a function without
+    a set, or an interrupt attribute has none, so its callers assume the ABI set. A call binds as the linker binds
+    it (own unit first, else the single exporting unit). The convention is unchanged: every function still
+    preserves the callee-saved registers, so assembly and other builds call it as before. -fipa-ra is on by
+    default with --whole-program and off per file, so default builds are byte-identical. mirsim checks every call
+    with a set at run time (registers outside the set unchanged on return), independently of the scan, and the
+    random differential test runs every program with the sets.'
+  consequences:
+  - Every unit of a whole-program run must be linked into the program; docs/abi.md says so.
+  - A callee's code change can change its callers' code (the firmware adopting the mode rebuilds all units together,
+    which build.sh does).
+  - Gains are limited to the caller-saved registers callees leave alone (mostly R1, R4, R8, R12, I4, M4 and the MR
+    registers); calls to assembly kernels and run-time helpers keep the ABI set.
+- id: ADR-TC-SHARCPLUS-F1-LOOPS
+  title: The assembler marks SHARC+ counter loops F1-active; the linker pads code for the branch predictor
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-SHARCPLUS-F1-LOOPS is accepted by the owner on 2026-12-05 (owner, to the coordinator, accepting this and four other compiler ADRs: "Accept all").'
+    independence: other-person
+  context: 'A SHARC+ counter loop is E2-active by default and flushes eleven pipeline stages when it ends; with the
+    mode bit (bit 23 of DO UNTIL, `(F)`) it is F1-active and ends without the flush, which is legal when its last
+    eleven instructions hold no change of flow or IDLE (PRM 4-31..4-37). The PRM states that "the assembler
+    identifies loops which are safe to execute in F1-active mode". Options: the compiler emits `(F)` from its own
+    analysis of the machine code; the assembler decides for every loop (compiled or hand-written); or both, the
+    assembler checking the compiler.'
+  decision: 'sharc-as decides: on SHARC+ it sets `(F)` on every counter loop that satisfies rule F (sharc_as::loops:
+    no JUMP, CALL, CJUMP, RTS, RTI, IDLE, DO, inner loop end, IF NOT LCE or loop-resource change in the last eleven
+    instructions, no branch of the body into them), checks an explicit `(F)` with the same rule, and
+    `--no-f1-loops` (sharc-cc `-mno-f1-loops`) turns the marking off. sharc-cc emits no `(F)`. sharc-ld ends every
+    SHARC+ code output section with twelve 48-bit NOPs (PRM 4-13). The 2146x output is unchanged.'
+  consequences:
+  - Compiled code, the run-time library and hand-written kernels get F1-active loops alike, from one analysis on the
+    final instruction words; the compiler's `-S` output does not show `(F)` (the disassembly does).
+  - A wrong `(F)` miscounts loops on silicon, so rule F is conservative (docs/open-questions.md, sp-f1-entry) and
+    the simulator should check the PRM rule dynamically.
+  - The simulator charges no exit flush for counter loops longer than four instructions today; until it reads the
+    mode bit, cycle numbers of either mode are the same there.
+- id: ADR-TC-SHARCPLUS-LOOP-TAILS
+  title: Compiled SHARC+ loops keep calls out of their last five instructions; sharc-as rejects them in compiler output
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-SHARCPLUS-LOOP-TAILS is accepted by the owner on 2026-12-05 (owner, to the coordinator: "Accept both").'
+    independence: other-person
+  context: 'A CALL among the last five instructions of a SHARC+ loop has its RTS treated as RTS (LR) (PRM 4-41), and
+    IF NOT LCE among the last eleven depends on the loop mode (PRM 4-40). sharc-as (ADR-TC-SHARCPLUS-F1-LOOPS, rules
+    P3 and P4) only warned, and the -mcpu=adsp-2156x builds of lstm_cell, wavenet_layers and piano_longit had the
+    conditional call of a division fix-up stub there: exact in the simulator, forbidden by the manual. Options:
+    schedule the call earlier, pad with NOPs, rotate the loop, or keep the warning.'
+  decision: 'On SHARC+ sharc-cc peep::finish_loops pads a loop body with NOPs until none of its last five
+    instructions is a call (the fix-up stub calls, the only calls compiled bodies hold) and loopcheck rejects the
+    rest; the 2146x keeps its last-three rule (output byte-identical, golden_2146x). SHARC+ compiler output starts
+    with the directive `.strict_loop_tails`, under which sharc-as reports P3 and P4 as errors; hand-written
+    assembly keeps the warnings. P1, P2 and P5 were errors already and compiled code (ISA, counter loops, no IF NOT
+    LCE) cannot break them.'
+  consequences:
+  - A SHARC+ loop whose fix-up call ended its body gets up to two NOPs per iteration; measured on the SHARC+
+    schedule (docs/sharc-plus.md) lstm_cell +0.3 %, wavenet_layers +0.4 %, piano_longit 0 (set-up code only), all
+    31 kernels +0.13 %. The loop stays E2-active as before (the call is still among its last eleven instructions).
+  - Assembly written by sharc-cc -S and assembled by hand is checked as strictly; inline asm() in compiled C is
+    compiler output too.
+  - Moving the call earlier or rotating the loop could remove the NOPs; not done (the call depends on the
+    division just before it and its result is used after it).
+- id: ADR-TC-FAUST-C
+  title: Faust programs through Faust's C backend, generated C committed behind a licence gate
+  status: accepted
+  date: '2026-12-03'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-03'
+    statement: 'ADR-TC-FAUST-C is accepted by the owner on 2026-12-03 (owner, to the coordinator: "assumption ok").'
+    independence: other-person
+  context: Faust (functional audio DSP language, GRAME) is a source of tested effects and a way to write DSP code
+    for the SHARC. Options were Faust's C backend into sharc-cc, its LLVM IR backend (needs an LLVM front end the
+    toolchain does not have), a Faust architecture file of our own, or a new Faust backend emitting sir. Generated
+    code could be committed or regenerated at build time. The Faust compiler is LGPL-2.1-or-later and the
+    faustlibraries mix per-function licences (MIT-style STK-4.3, LGPL with the Faust exception, GPLv3, MIT, none).
+  decision: 'scripts/faust/faust2sharc.py runs faust -lang c -single and makes the output self-contained for sharc-cc
+    (drops stdlib.h and the calloc/free allocation functions, declares the UI and metadata glue types, optionally
+    appends a sharc-bench harness). The generated C is committed (the build and tests do not need Faust). The
+    script admits only Faust library code whose declared licence is MIT-style STK-4.3 or LGPL with the Faust
+    exception, plus functions checked by hand (UNDECLARED); everything else, including functions with no declared
+    licence and GPL ones, stops it. Faust 2.79.3 is installed at user level from Fedora 43''s faust package.'
+  consequences:
+  - Effects whose library code has no declared licence (re.jcrev, re.satrev through fb_comb_common;
+    co.compressor_mono through amp_follower_ar; physmodels.lib) cannot be committed; the benchmark uses our own
+    Faust sources for a reverb, a compressor and a string instead.
+  - The gate sees only library functions that emit metadata; each .dsp file names its library functions and their
+    licences for review.
+  - Regenerating needs Faust installed; a change in Faust's C output shape stops the script (allocation functions
+    not found) instead of producing wrong C.
+  - What the generated C needs from the compiler is tracked in docs/faust.md (struct-state promotion, index
+    register pressure, pow(10, x)).
+  - 'Amended by ADR-TC-LICENCE-GPL (2026-12-04): with the tools GPL-3.0-or-later, Faust''s GPL and LGPL code is
+    licence-compatible with the repository and a Faust-based front end or backend may live in-tree. The gate stays
+    the default for generated C, which belongs to the user''s program; the prelude and harness it pastes in are MIT.'
+- id: ADR-TC-LOCATED-LINK-DEFERRALS
+  title: Located per-file link deferrals replace the code-wide helper deferral
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-04'
+    statement: 'ADR-TC-LOCATED-LINK-DEFERRALS is accepted by the owner on 2026-12-04 (owner, to the coordinator: "Accept and merge").'
+    independence: other-person
+  context: 'POAM-TC-HELPER-MARKERS deferred code.missing_trlc_link with a pattern entry (no path), which defers every
+    missing link in the repository and is lifecycle.poam_defers_pattern (an error from engine v0.15). With engine
+    v0.14.2 a located entry can name a file with several unlinked functions. After the linking pass, missing links
+    remain only in sharc-cc, sir, sharc-isa and sharc-ld (80 files, not yet linked) and in 100 functions of the
+    linked crates that serve no approved requirement (23 files).'
+  decision: 'POAM-TC-HELPER-MARKERS defers code.missing_trlc_link per file for those four crates only, and
+    POAM-TC-UNLINKED-QUESTIONS (due 2027-01-31) defers the 23 files, each with the owner question it raises (spec gap,
+    debug output or dead code). Every other missing link is an error. enghealth check counts the 103 located entries
+    as new deferrals against a base whose pattern entry it does not count; once accepted, this decision becomes
+    health.policyDecision in engmod.yml (a proposed one there is health.waiver_unjustified, an error in generate.sh).'
+  consequences:
+  - The deferred set is narrower than before (four crates and 23 named files instead of the whole repository), and it
+    can only shrink without a new decision.
+  - Until the owner accepts this decision, enghealth check against a base before it reports two policy weakenings.
+- id: ADR-TC-FDIV-INLINE
+  title: Exact inline float division and square root; leaf fix-up stubs called inside hardware loops
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-FDIV-INLINE is accepted by the owner on 2026-12-05 (owner, to the coordinator, accepting this and four other compiler ADRs: "Accept all").'
+    independence: other-person
+  context: 'At -O2 f32 division and sqrtf were calls of __sharc_fdiv / __sharc_fsqrt (60-160 cycles), and a call in
+    a loop body forbade the hardware loop (docs/abi.md "Hardware loops"). The design study
+    research/compiler-ideas/fdiv (DESIGN.md) gives correctly rounded inline sequences (RECIPS/RSQRTS estimates in
+    40-bit mode biased below the exact value, one exact integer rounding test) whose zero, denormal, infinite and
+    NaN operands need a short fix-up.'
+  decision: 'sharc-cc expands f32 division and square root inline (REQ-TC-056) where the block is on a CFG cycle
+    or on every path of its function, not at -Os or in cold functions; elsewhere and at -Os it calls the run-time
+    routines. Special operands take `IF cond CALL` of a per-site leaf stub emitted after the function body: it
+    writes only the result register and ASTAT, uses no stack, loop, DAG or other register, contains no DO or call
+    and returns with RTS (DB). ABI change (docs/abi.md "Hardware loops"): such a call may stand in a DO loop
+    body (PGR 4-74), never among its last three instructions; loopcheck and finish_loops treat it as a branch.
+    Code in external memory gets two instructions after a MODE1 write.'
+  consequences:
+  - 'Bit-identical outputs: all 93 sharc-bench kernel runs, the 40-program Faust difftest subset at -O2/-Os and
+    the 11 factory patch renders equal main''s. Cycles -O2: lstm_cell -19.6 %, shaper_os4 -12.9 %, node_mix -9.3 %,
+    shaper_os2 -8.0 %, eq_setup -6.2 %; division loop 80.8 -> 45.8 cycles/element, sqrt loop 158.7 -> 50.9.'
+  - 'The 2146x golden reference (crates/sharc-bench/tests/golden_2146x.txt) changes in 14 entries (12 -O2 kernels,
+    libm sqrtf.c and trig.c): code only, every output bit-identical; regeneration needs the owner''s go.'
+  - 'Code size: ~30 words per inline site plus an 11-word stub (code_size budgets of lstm_cell, node_mix, dsp.c
+    raised).'
+  - 'Known: Faust rotary +5.8 % after the merge with DAG steering: with no call left the sample loop becomes a
+    hardware loop and the allocator rematerialises its float constants at each use (152 loads per sample); handed
+    to agent/dagsteer.'
+- id: ADR-TC-LICENCE-GPL
+  title: Tools GPL-3.0-or-later, run-time parts MIT
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-04'
+    statement: 'ADR-TC-LICENCE-GPL is accepted by the owner on 2026-12-04 (owner, to the coordinator: "i can still
+      use the compiler in a company with GPL i dont deliver it. you can relicense it all"; and on its scope: "i dont
+      want someone to be limited in the product they create using the toolchain").'
+    independence: other-person
+  context: 'The toolchain was MIT (ADR-TC-005, ADR-TC-009) and took permissive dependencies only
+    (ADR-TC-PERMISSIVE-DEPENDENCIES, 2026-11-28), to keep the owner''s options open for a possible company that
+    might keep parts closed (WORKTREES.md, Licences, 2026-11-27). A company can use a GPL compiler without
+    restriction as long as it does not deliver the compiler, and the compiler is not delivered with products. What
+    is delivered is the user''s program: compiler output and the run-time code linked into it, which must not be
+    bound by the GPL. Options were staying MIT, GPL for everything, or GPL for the tools with the run-time parts
+    MIT (the model of GCC and its run-time library exception).'
+  decision: 'The tools (compiler, assembler, linker, boot-stream builder, analysers, in-toolchain simulators, tests,
+    scripts) are GPL-3.0-or-later (LICENSE, workspace Cargo.toml). Everything that ends up inside a user''s program
+    stays MIT (LICENSES/MIT.txt) and is marked SPDX-License-Identifier: MIT: libsharc-rt (license = "MIT"), cfront''s
+    built-in headers (crates/cfront/src/headers.rs), the default memory descriptions (crates/sharc-ld/mem), the boot
+    kernel (crates/sharc-ldr/kernel) and the prelude and harness texts the Faust scripts paste into generated C. The
+    output of the tools from the user''s sources is not covered by the GPL: a GPLv3 section 7 additional permission
+    (LICENSES/GPL-3.0-output-exception.txt, after Bison''s skeleton exception) lets Output, including any of the
+    tools'' own code copied into it, be used under terms of the user''s choice (README, Licences).
+    Third-party code keeps its own licence; deny.toml allows GPL-3.0-compatible licences (GPL-3.0, GPL-2.0-or-later,
+    LGPL-2.1/3.0, MPL-2.0) besides the permissive ones, for the tools only.'
+  consequences:
+  - Third-party GPL, LGPL and MPL code may enter the tools with its provenance in docs/third-party.md; the MIT
+    run-time parts take permissive code only. GPL-2.0-only, AGPL without a decision and non-free code stay out.
+  - A Faust-based front end or backend may live in-tree (ADR-TC-FAUST-C amended); generated C stays free of GPL
+    library code by default, since it is part of the user's program.
+  - Supersedes ADR-TC-009 and ADR-TC-PERMISSIVE-DEPENDENCIES (ADR-TC-005 was already superseded).
+  - repo-policy checks the licence fields (workspace GPL-3.0-or-later, libsharc-rt MIT) and the MIT marking of every
+    run-time file (runtime_parts_mit).
+  - Crates of the simulator that depend on toolchain crates (sharc-isa, sharc-obj, sharc-as, sharc-ld) now link
+    GPL-3.0-or-later code; that repository's licence policy (deny.toml) must allow it.
+- id: ADR-TC-GOLDEN-POLICY
+  title: Optimisation commits may regenerate the 2146x golden code in the same commit when outputs stay bit-identical
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-04'
+    statement: 'ADR-TC-GOLDEN-POLICY is accepted by the owner on 2026-12-04 (owner, to the coordinator, asked whether to accept "optimisation commits regenerate the golden code in-commit" as the standing rule: "Yes, merge when check passes").'
+    independence: other-person
+  context: 'golden_2146x hashes the code the toolchain produces for the 2146x production target (REQ-TC-090), so every
+    optimisation that changes instruction selection, scheduling or allocation changes its expected hashes, even when
+    every output sample is unchanged. The owner''s order of work is bit-identical optimisations first.'
+  decision: 'A commit that changes generated 2146x code may regenerate golden_2146x.txt in the same commit
+    (SHARC_GOLDEN_UPDATE=1 cargo test -p sharc-bench --test golden_2146x), provided the commit message names the
+    changed entries and why, and all outputs stay bit-identical: every sharc-bench kernel output, the firmware factory
+    renders and the Faust difftest. A change of any output is not covered by this decision and needs its own.'
+  consequences:
+  - Agents and contributors regenerate the golden expectation as part of an optimisation commit without a separate
+    approval; the guard still catches accidental code changes in commits that are not meant to change code.
+  - Output identity is checked by the bench output hashes, the factory render comparison and the difftest.
+- id: ADR-TC-FRAME-WINDOWS
+  title: Hot-first frame layout with a second imm6 window from I7, shared spill slots and frame-resident loop constants
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-FRAME-WINDOWS is accepted by the owner on 2026-12-05 (owner, to the coordinator, accepting this and four other compiler ADRs: "Accept all").'
+    independence: other-person
+  context: A data move shares an instruction with a computation only with a 6-bit offset (-32..31, PGR 9-17).
+    Frames put the save area first and the slots in creation order, so in functions with large frames (Faust
+    compute() with many spills, trk 226 slots) most slot accesses had 32-bit offsets and never packed. Functions
+    whose DAG1 index registers are all taken got no constant pool, so their loop constants stayed type-17
+    immediates, which never pack. Research note compiler-ideas/packing D1, D5 (roadmap PK-2/3/4/6, owner
+    decision D8).
+  decision: For a normal function whose save area and slots exceed 31 words, frame.rs places slots by estimated
+    accesses per word into window A (I6-2..I6-32), then window B (I7+1+out_args..I7+31, valid in the whole body
+    because calls are undone by RFRAME and nothing else moves I7), with the save area, address-taken and cold
+    slots between them; slots never live at the same time share one slot. -Os, interrupt handlers and small
+    frames keep the old layout. A function without a free DAG1 index register keeps its loop immediates that only
+    float computations read in frame slots that its entry fills through R2; integer, compared and loop-count
+    immediates stay in the instruction so that sharc-wcet still bounds loops from them. Pools of more than 32
+    values are addressed from their word 32 (64 entries). docs/abi.md "Stack and frames" describes the layout;
+    linkage words and stack arguments are unchanged, so callers and assembly see no difference.
+  consequences:
+  - Cycles per sample (fast) against agent/fgap - trk -6.8 %, rotary -8.8 %, tape_echo -2.7 %, shimmer -4.3 %;
+    hand ports photovibe -2 %, harmonizer -1 %; kernels faust_eqchain -13 %, shaper_tanh_fast up to -8.7 %;
+    outputs bit-identical. Stack accesses rise where constants become loads.
+  - A debugger or a hand-written routine that assumed slots right below the save area must read the layout from
+    docs/abi.md; nothing in the repositories did.
+  - Frame constants that an integer computation reads would hide loop bounds from sharc-wcet (seen as +26 000
+    cycles on every firmware node entry); the float-only rule keeps the proven bounds.
+- id: ADR-TC-TV-FIRST-SAT
+  title: Translation validation takes the first solver leg that answers sat and stops the other leg
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-TV-FIRST-SAT is accepted by the owner on 2026-12-05 (owner, to the coordinator: "Accept").'
+    independence: other-person
+  context: 'ADR-TC-017 runs two solver legs per query and waits for both; sat against unsat was reported as Unknown.
+    On the csmith bug-hunt programs (bughunt triage, 18 programs) one leg often answers sat within seconds while the
+    other runs to the 30 s query limit, and most such models are then not confirmed by the interpreter (Unknown):
+    over 200 s of a 426 s run were spent this way.'
+  decision: 'sir-smt stops the remaining legs (kills their processes) as soon as one leg answers sat and returns that
+    model. Unsat still needs every leg (proofs unchanged). The model is replayed in the sir interpreter as before: only
+    a confirmed replay is a counterexample, otherwise the verdict is Unknown. A sat/unsat disagreement is therefore no
+    longer detected as such; it ends in a confirmed counterexample (the unsat leg was wrong) or Unknown.'
+  consequences:
+  - No new proof can come from this change; counterexamples stay interpreter-confirmed.
+  - Queries with a quick sat cost the time of the faster leg instead of the slower one.
+  - Solver-leg disagreement is no longer counted; a wrong unsat on one leg is only noticed when the other leg is
+    sat and the replay confirms it.
+- id: ADR-TC-INDEX-SPANS
+  title: Index value ranges in default builds, under a register-pressure gate (D6)
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-INDEX-SPANS is accepted by the owner on 2026-12-05 (owner, to the coordinator, accepting this and four other compiler ADRs: "Accept all").'
+    independence: other-person
+  context: 'Promotion kept a struct word in a register only if every other access of the loop provably missed it; a
+    Faust delay line `d->fVec[(IOTA - k) & m]` beside the state proved that only with -fcircbuf (the mask rule was
+    gated to keep default code as it was). Measured on the six Faust programs (fast): span-proven promotion alone
+    gives flanger -12 % and shimmer -12 %, but rotary +9 % and tape_echo +29 % (their loops hold 100+ more words
+    than the register file; the excess goes to stack slots). Demotion to the struct (REQ-TC-145) lost at every
+    budget because the struct accesses then use the PM bus.'
+  decision: 'Index ranges (crates/sir/src/span.rs: masks, remainders, add/sub, mul/shl/shr scaling, min/max,
+    selects narrowed by their compare, block-parameter hulls) are on in default builds; -fno-index-spans restores the
+    previous rule. Words that only index ranges prove disjoint are promoted, and loops versioned for them, only
+    while the loop''s SIR register pressure plus the promoted words stays at most 48 (SIR_SPAN_PRESSURE).
+    Demotion stays off (SIR_DEMOTE_BUDGET) until the backend keeps such a struct pointer in DAG1.'
+  consequences:
+  - 2146x golden kernel hashes change (17 entries); all outputs stay bit-identical.
+  - flanger -12 %, faust_schroeder -14.9 %; faust_string +20.2 % (an M register written right before its use, a
+    backend scheduling issue) and shimmer's possible -12 % is not taken (pressure gate).
+- id: ADR-TC-FIELD-VERSION
+  title: Loops reading fields through pointers are versioned on the fields' entry values; no type-based aliasing
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-FIELD-VERSION is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'Firmware-style kernels read their state and parameters through struct pointers (`a->n`, `a->gain`,
+    `a->out[i]`, `out[0][i]`). C lets a `float *` point at a struct''s float field, so a store through `a->out`
+    may change `a->gain`; under -fno-strict-aliasing semantics it may change `a->n` and `a->out` too. The loop
+    memory passes could not prove the fields untouched, the store addresses were not induction pointers until the
+    fields were known invariant, and every field was reloaded every sample: dk_pan 5.1x, dk_envmix 4.6x,
+    dk_squares 4.0x, dk_bq 3.9x the hand assembly (research asm-vs-c and asm-vs-c2, reason A). C11 6.5p7 (effective
+    types) would let a compiler assume a `float` store never changes a pointer or integer object, and restrict
+    (6.7.3.1) that a restrict parameter''s object is reached only through it; neither separates same-type fields
+    (`a->gain` against `a->out[i]`), and the firmware reads float state through `uint32_t *` and copies float
+    buffers as words (dsp/lib/la_kern.c, dsp/engine/mem.c, dsp/engine/graph.c), which type-based aliasing would
+    miscompile.'
+  decision: 'sir::fieldver (REQ-TC-390) versions a counted loop whose bound or store bases are fields read at
+    loop-invariant addresses, or that reads such fields and stores no word at an invariant address: the copy reads
+    each field''s entry value, the original loop is the fallback, and the entry test bounds every store stream
+    `[B + s k0 + c_lo, B + s (N - 1) + c_hi]` against each group of field words with one root (at most 6 pairs,
+    N - k0 < 2^20). Read-only fields other than the bound and the stream bases are kept in registers only while the
+    loop''s SIR register pressure plus those fields stays at most 14 (SIR_FIELD_PRESSURE). Code size: loop bodies
+    of at most 64 SIR instructions, at most 4 loops per function, and with -fprofile-use only in functions with at
+    least 1 % of the profiled cycles (SIR_FIELD_HEAT, FuncAttrs.heat), because the backend SIMD-versions and
+    pipelines the copy (several times the loop''s size; versioning every eligible firmware loop overflowed the test
+    image''s block 0 by ~1K words). Fields in the function''s own stack slots (a local pointer table whose address
+    escaped, the engine''s run_node ins/outs) are never versioned, and with a profile only loops whose bound or a
+    store base is a field are: in the firmware such reload-only copies saved ~2 cycles per sample (biquads of
+    32-sample blocks; renders 0.0-0.1 % of a block) while sharc-wcet could not bound their stores (the block''s output
+    table, run_node''s tables) and kept the fallback, so every factory patch''s proven WCET rose 0.2-0.6 % and engine
+    block 1 lost 253 words. It runs after the cascade interchange, whose loops it leaves alone. The tests
+    and the fallback form a disjoint guard (REQ-TC-160). On wherever loop versioning is (-O2; not -Os, not
+    -fno-version-loops). sharc-cc keeps -fno-strict-aliasing semantics: no type-based alias rule is used. restrict
+    stays parsed and unused here (the Faust noalias fact of agent/factuse is its future carrier).'
+  consequences:
+  - 'asm-vs-c kernels, cycles (outputs identical): dk_bq 14562 -> 4786 (1.28x asm), dk_pan 18254 -> 5213 (1.35x),
+    dk_envmix 12399 -> 3279 (1.08x), dk_squares 115273 -> 36101 (1.26x), rv_out 9217 -> 5841 (0.85x), dk_osc 19564
+    -> 11567 (1.30x), dk_noise 16581 -> 8789 (1.33x), amp_bq 2340 -> 2188.'
+  - 'sharc-bench kernels: only fdn8 changes, 98293 -> 94212 (-4.2 %, stack 567 -> 327); golden_2146x fdn8 (O2,
+    fast) regenerated under ADR-TC-GOLDEN-POLICY.'
+  - Each versioned loop costs an entry test of about 6 + 4 per pair cycles and a second copy of the loop in code
+    memory; WCET charges the fallback unless the guard is discharged. sharc-wcet discharges a disjoint guard that
+    compares a state object with the analysed call's frame (a local output array), also when the test sits at a
+    callee's first instruction (REQ-TC-114).
+  - 'Firmware (board/profile.txt): no loop versioned; engine image and renders as on main, factory WCET unchanged by
+    the compiler (sharc-wcet''s frame rule discharges guards of other passes; see the branch report).'
+- id: ADR-TC-FAUST-SIR
+  title: A Faust backend emitting sir, built from a small patch set on pinned Faust sources
+  status: accepted
+  date: '2026-12-04'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-04'
+    statement: 'ADR-TC-FAUST-SIR is accepted by the owner on 2026-12-04 (owner, to the coordinator: "Accept").'
+    independence: other-person
+  context: 'Faust programs reach sharc-cc as Faust''s C output (ADR-TC-FAUST-C). The C loses facts Faust knows and the
+    compiler needs to reach hand-written speed: that the DSP state is private and not aliased by the buffers, the
+    delay-line sizes and ring masks, which values are control rate, sample-and-hold (event-rate) structure, and
+    par() lane groups (faust-backend/DESIGN.md, which measured the event-rate rewrite alone at 1527 to 790
+    cycles/sample on the pitch tracker). Options were a lifter of the C (DESIGN step A), a translator of
+    -lang wast/interp output, or a backend inside Faust working from FIR, its imperative IR. The owner decided on
+    2026-12-04 to build the backend directly (no interim lifter) and made the toolchain''s tools GPL-3.0-or-later,
+    while everything that ends up in a user''s program stays MIT. The Faust compiler is LGPL-2.1-or-later.'
+  decision: 'tools/faust-sir holds a `-lang sir` FIR backend for Faust (src/: a code container and an instruction
+    visitor, GPL-3.0-or-later as the toolchain''s tools) and the minimal patch that registers it (patches/: one
+    cmake line set,
+    the include, the dispatch and the backend listing; 25 lines). tools/faust-sir/build.sh clones Faust at tag
+    2.79.3, refuses any commit but 384f648988c05640a42637cb89e7191e9ad7d6eb, applies the patches, copies src/ in as
+    compiler/generator/sir, fetches faustlibraries at the commit Faust records, and builds only the faust executable
+    with the C, FIR and SIR backends (cmake, no LLVM, user level). The backend reuses Faust''s scalar
+    InstructionsCompiler unchanged, so the FIR is the one Faust''s C backend prints, and translates it operation for
+    operation with C semantics: binary32 by default, bit-exact with the C path; the facts Faust knows become sir
+    attributes (the facts decision of step B). The generated .sir is a build input like the generated C: the
+    toolchain''s builds and tests need no Faust. Rebasing on a new Faust release is: bump the tag and commit in
+    build.sh, apply the patch (git apply --3way), rebuild, and accept the release only when the Faust difftest
+    over the corpus is bit-exact on both paths (README.md, "Rebasing").'
+  consequences:
+  - The backend sees FIR's struct fields, delay lines and loops as Faust built them, without pattern matching on C
+    text; it can mark private state, rings and event regions exactly.
+  - FIR is not a stable interface; the backend is pinned to Faust 2.79.3 and a Faust upgrade is a reviewed change
+    with the difftest as its gate. The patch touches three upstream files only, so it rebases easily.
+  - The backend sources are GPL-3.0-or-later (a tool, built outside cargo; Faust's LGPL-2.1-or-later allows it); no
+    generated .sir contains backend code
+    (it holds only the translated program, under the licences of the Faust library code in it, checked by the same
+    gate as faust2sharc.py), and nothing in libsharc-rt, the headers or the startup code comes from it.
+  - Unsupported Faust modes (-vec, -omp, -sch, -double, -mem, -os, -ec, -inpl, -it, soundfiles) are refused with a
+    message, not translated untested.
+- id: ADR-TC-RING-DEFAULT
+  title: Wrapped ring positions become DAG circular buffers by default at -O2 (compare-and-select wraps and constant
+    masks); -fcircbuf stays off
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-RING-DEFAULT is accepted by the owner on 2026-12-06 (owner, to the coordinator: "Accept").'
+    independence: other-person
+  context: 'The reverb and shimmer ring kernels (rv_damp_ring, rv_allpass_ring; research/asm-vs-c reason B) wrap their
+    position with `p = p + 1u < len ? p + 1u : 0u`. Compiled at -O2 every access was `M4 = Rp; DM(M4, Ib)` with a
+    two-cycle DAG stall, the wrap a compare and select, and the loop was not pipelined because the output pointer may
+    alias the ring: rv_damp_ring 3.16x the hand assembly, which keeps the ring in I4/B4/L4 with post-modify. The
+    wrapped_rings pass (ADR-TC-CIRCBUF-IDIOMS) did not even match the kernels (the compare and the select each compute
+    their own `p + 1`), and it runs only with -fcircbuf, which the owner kept off by default (2026-12-04) because the
+    run-time-mask rings of the firmware delay lines raised their proven bounds (delay +82, chorus +41 cycles).'
+  decision: 'By default at -O2 (not -Os or -fno-version-loops; -fno-wrapped-rings turns it off), sir `wrapped_rings`
+    versions innermost call-free loops whose position wraps by a compare and select (up, up by s with subtraction,
+    down) or by a constant power-of-two mask, and the backend keeps those rings in DAG index registers with B and L
+    (crate::circ). Run-time masks, the masked-index idioms (`ring_idioms`) and the struct-position promotion stay
+    under -fcircbuf. The pipeliner''s alias versioning separates a ring register from another base by the whole buffer
+    `[B, B + L)` after run-time tests of the ring''s start, step and end (REQ-TC-234; sched/ring.rs), so a ring loop
+    pipelines when its output misses the ring. With it: the wrap test accepts a recomputed `p + s`, dead select cycles
+    of the position go (canon remove_dead_cycles), a `circ.new` position is an ALU add instead of an M-register
+    MODIFY, and `(x + c1) - c2` index chains fold to `x + c` (reassoc combine_offsets, REQ-TC-235) so they
+    strength-reduce to post-modified pointers.'
+  consequences:
+  - 'research/asm-vs-c kernels, sharc-bench -O2 cycles main 8e4239a -> this branch (asm), out[] identical:
+    rv_damp_ring 8097 -> 3299 (2562, 3.16x -> 1.29x), rv_allpass_ring 8185 -> 4778 (5262, 1.56x -> 0.91x),
+    rv_read_mod 14321 -> 14305 (13424, 1.07x), amp_os_up 11410 -> 11394 (9594, 1.19x), amp_os_down 14238 -> 13945
+    (10003, 1.42x -> 1.39x; the rest is the per-sample loop that is no hardware loop because o->n, o->cd and o->half
+    are reloaded through the struct pointer, asm-vs-c reason A).'
+  - 'The other 25 C kernels of research/asm-vs-c: unchanged cycles and outputs. sharc-bench budgets (all sets):
+    wn1x1_io -3.2 % (O2, fast, Os), wavenet_layers -0.6 %, Faust and shaper kernels at -Os -0.3 to -1.5 % (a libm
+    `add 0, x`), fdn8 -9 cycles; shaper_tanh_fast +0.9 % (O2, fast) and +0.2 % (Os), shaper_os2 -Os +0.25 %,
+    faust_comp O2 +0.3 % (register allocation of the simplified code, one more spill); every out[] identical.'
+  - 'Every versioned ring loop carries a ring guard record (REQ-TC-160) and the pipeliner''s fallback a disjoint
+    guard; the analyser counts the fallback (the original loop) plus the entry tests until a guard is discharged.
+    That is why run-time masks stay under -fcircbuf: the firmware delay lines would get rings and their bounds rise.'
+  - 'Firmware a76acea (factory_patches, test image): all 11 renders byte-identical; every per-patch WCET bound falls
+    (DSP 1 -1 to -3, DSP 2 -19 to -43 cycles; entries cab_1024 -3, chorus -7, drums -24, metronome -12, nine
+    run_node entries -1; none rises). Of the DSP sources only engine/hw_spi_dma.c gets a ring (SPI link, not in the
+    test image); lib/fx_dl.c is unchanged.'
+  - 'Rejected on the way: combining `(x + c1) + c2` where the inner sum stays live (dmath kept `e` and `e + 1`; the
+    combined constant cost comp''s bound +4 cycles), so combine_offsets only rewrites chains whose inner step dies.'
+  - Versioning doubles the code of each versioned loop; -Os code gets no rings.
+
+- id: ADR-TC-DELAYTAP-MIRROR
+  title: Mirrored Faust delay lines (guard words) read from one anchor; masked tap indices without inner masks
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-DELAYTAP-MIRROR is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'Faust indexes a delay line as `buf[(p - ((t + k) & m)) & m]`. Compiled, each tap was an addition, two
+    masks, a subtraction and an M-register write with a two-cycle DAG stall before the load (research/faust-gap #5,
+    asm-ref/rotary "delay-tap addressing", about 160 cycles/sample on rotary). The hand assembly keeps mirrored lines
+    and reads the four taps of a cubic interpolation by post-modify from one pointer. The circular-buffer path
+    (ring_idioms, -fcircbuf) does not take modulated taps and stays off by default for the firmware''s WCET
+    (ADR-TC-RING-DEFAULT); the sir `ring` fact already had guard words, but nothing produced or used them.'
+  decision: 'sir ring::delay_taps (default, every optimisation level, after the second promotion round): (1) an index
+    masked by 2^j - 1 drops inner masks by 2^k - 1 (k >= j) and is rebuilt as `(T + k) & m` from a sum T shared by
+    the block (exact modulo 2^j, REQ-TC-360); (2) with a `ring %k OFF LEN GUARD` fact and GUARD > 0, loads of one block
+    whose indices differ only by constants within GUARD read at constant offsets from one anchor
+    `buf + ((T + k0) & m)` (REQ-TC-361). The ring promise now holds at loads of either word of a mirrored pair
+    (REQ-TC-362; it held at guard-word loads only). tools/faust-sir sizes each line''s guard by the largest constant
+    span of its load groups (only for lines whose groups hold at least three taps more than groups: a mirror store
+    costs about what three taps save, and shimmer''s lone pairs ran 0.4 % slower mirrored), capped by FAUST_SIR_RING_GUARD (default 8; 0 none), adds one scratch word, repeats every
+    store into the line at LEN + min(i, GUARD) (a MIN, a pointer and a store per write), and reports the extra words
+    in the header (REQ-TC-363). The DSP struct grows by GUARD + 1 words per mirrored line: a memory layout change of
+    the SIR path; harnesses size the struct from the header. Full mirrors (LEN extra words, as the hand assembly)
+    were not taken: same read cost here, up to 2x the delay memory. The C path keeps its layout (no guard words);
+    it gets rewrite (1) only. No circular-buffer registers are added, so no WCET ring bounds are involved.'
+  consequences:
+  - 'Measurements: see HANDOFF.md of agent/delaytap (cycles per sample, both paths, rotary, tape_echo, shimmer,
+    flanger; asm-vs-c kernels; application WCET).'
+  - 'Data memory (SIR path): rotary +6 words, tape_echo +4, shimmer 0, flanger 0.'
+- id: ADR-TC-SHARCPLUS-DOUBLE
+  title: SHARC+ double inline on register pairs with COMP semantics (pair argument convention left open)
+  status: accepted
+  date: '2026-12-05'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-05'
+    statement: 'ADR-TC-SHARCPLUS-DOUBLE is accepted by the owner on 2026-12-05 (owner, to the coordinator: "Accept both").'
+    independence: other-person
+  context: 'With -mcpu=adsp-2156x -fdouble64 every double +, -, * and the float/int conversions were calls to
+    libsharc-rt sharcplus/dp.s (about 28 cycles each on the 11-stage pipeline), comparisons calls to the IEEE
+    soft-double __sharc_dcmp, and loops with them stayed software loops (design study sharcplus, item C). The
+    hardware has 64-bit add, subtract, multiply, COMP and conversions on even/odd register pairs (PRM Table 3-13).
+    Doubles were passed as two argument words (R4, R8), a second one on the stack.'
+  decision: 'On SHARC+ the compiler selects the 64-bit instructions (sharc-cc dp.rs, isel/dp.rs); the register
+    allocator places each 64-bit operand in an even/odd pair, and where it cannot, moves the operands through free
+    physical pairs and allocates again. Double comparisons use COMP (denormals compare as zero, NaN unordered),
+    which sir::dpplus now models for this target, so comparisons follow the hardware rules like the arithmetic
+    already does. Division, square root, min/max and the 64-bit integer conversions stay calls. The calling
+    convention stays the 2146x one. Not taken, for the owner: passing two-word arguments in the pairs R5:4, R9:8,
+    R13:12 (design study item C) saves the moves into a pair and the stack words of a second double per call, but
+    the rule must cover every two-word argument (softdouble.c and rt.c take u64 words), so 2146x-compiled code no
+    longer calls the SHARC+ run-time library correctly; sharc-bench''s 2146x-schedule column (tests
+    sharcplus_cycles) links exactly that. It was implemented and reverted on agent/plusdp. The 2146x is
+    unchanged.'
+  consequences:
+  - About 5x fewer cycles on double arithmetic (kernels/dp_biquad.c, docs/sharc-plus.md); hardware loops form around
+    double code.
+  - SHARC+ -fdouble64 comparisons of denormal operands change (they compared as IEEE before, now as zero).
+  - The simulator's 64-bit FIX/TRUNC overflow fix (open-sharc-sim) is needed by the toolchain tests.
+- id: ADR-TC-LATCH-HOME
+  title: One memory home per two-slot recursion (Faust latch copies), exit store when the loop ran
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-LATCH-HOME and REQ-TC-320..323 are accepted by the owner on 2026-12-06 (owner, to the coordinator: "Accept").'
+    independence: other-person
+  context: 'Faust keeps every recursion in two struct words, x[0] and x[1], and copies x[0] into x[1] at the end of
+    each sample. Words that loop promotion keeps in registers lose the copy to the register allocator (sharc-cc
+    carried.rs, REQ-TC-252). Words that stay in memory on purpose keep it: interleaved lane pairs (ADR-TC-FAUST-SIR,
+    one SIMD access moves both lanes) and words only cold event regions touch (REQ-TC-154). On the SIR path of trk
+    these were 41 load/store pairs per sample, 77 cycles, 12 of them SIMD inside two extra mode-switch regions
+    (research asm-ref/trk/GAP2.md row D); the hand assembly has none.'
+  decision: 'sir latch.rs (coalesce_latches) runs last in the per-function pipeline, after demotion. In an innermost
+    loop left only from its header, a pair of one-word struct or global words A, B at invariant addresses, which every
+    other access of the body provably misses (no call other than call.nomem, no volatile access), is kept in B alone
+    when every store to B is a copy of A''s current value, A is read only after it was stored on every path of the
+    iteration, no store to A follows a copy, every latch is reached only after a copy, and the header stores
+    neither: A''s accesses move to B, the copies go, reads of B that may follow a store to A (and no copy) read the
+    old value (an existing load of it that dominates them, or one new load before the first store). A block on the
+    exit edge stores B into A when the loop ran, tested by the header''s own condition on the entry values (computed
+    in the preheader), so a loop that never ran changes neither word and the memory after the loop is the
+    original''s. Afterwards a store of a home of a value just loaded from it is removed, a store from a join
+    parameter moves into the predecessors that do not hold the value already (Faust''s held arm x[0] = x[1] stores
+    nothing), and a conditional branch whose two arms became empty jumps to the join. Pure data movement: bit
+    identical by construction; sharc-cc-tv validates the pass (CFG change: bounded). SIR_NO_LATCH=1 turns it off.'
+  consequences:
+  - 'SIR-path cycles per sample (256 samples, -O2 -ffast-math): trk 716.1 -> 660.7, rotary 1012.4 -> 956.7,
+    tape_echo 788.6 -> 698.0, shimmer 1114.6 -> 1029.6, crybaby 20.4 -> 16.6, flanger unchanged; outputs identical.
+    The two extra SIMD regions of trk''s latch copies are gone (GAP2 row C partly; the two band-pair signal regions
+    remain).'
+  - Each call pays the exit block (a load and a store per coalesced pair, plus one test) once instead of a load and
+    a store per pair and sample.
+  - The C path is unchanged (its recursions are promoted; carried.rs keeps its register copies apart); the 2146x
+    golden code changes only where a loop keeps such a pair in memory.
+  - 'Open: the exit store is needed only because x[0] stays observable after the call; a producer fact that the
+    words are dead after the function (Faust: x[0] is written before it is read in every call) would remove it.'
+- id: ADR-TC-LANESIMD-STAGES
+  title: Lane pairing in stages, value seeds, gathers, run fusion and region-aware reloads
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-LANESIMD-STAGES is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'slpblock (REQ-TC-175) paired a straight-line run only as one convex region seeded by stores to adjacent
+    words. Faust programs whose lanes are not interleaved state (rotary: L/R mics, drum/horn paths) or whose lanes
+    leave through SISD code (a delay-line tap at each lane''s own index) got nothing; on trk the second band-pair
+    region was dropped because the reorder hoisted all independent operations above the region (values live across
+    it) and the allocator could not reload a spilled input inside a region (research asm-ref/trk/GAP2.md rows A1, C;
+    asm-ref/rotary/REPORT.md).'
+  decision: 'A run''s pairing is cut into convex stages by its dependences (stage + 1 past an unpaired operation,
+    partners share a stage, an input defined by a paired operation comes later); each stage is its own trial
+    candidate (identifier REGION | label << 10 | run << 4 | stage) and the run is list-scheduled around the kept
+    regions, an operation that neither feeds nor follows a region keeping its side. Two stored values with
+    expression trees of the same shape seed a pairing (the largest estimates first). Two loads from one base at
+    indices computed by paired operations pair as a gather: `M0 = Rx; M1 = Sx; r = DM(M1, I - 1); u = DM(M0, I - 1);
+    Rr <-> Su`, only where the address is a root register plus at least one word (the word below is in the same
+    object). Run dependences use address spans (masks, offsets, noalias parameter extents, MFunc::noalias). A SIMD
+    trial counts only if its candidate was applied in that build mode; SPLIT is tried before ISOLATED. Before pairing,
+    the lane work of a later run moves into an earlier run it executes exactly when (dominance, every path from the
+    earlier run reaches it in the iteration), above the code between when nothing there conflicts (registers, address
+    spans, flags, calls), so one region holds both (the region trial of the earlier run first tries NOFUSE, without the
+    move, when the fused build does not fit). The allocator
+    reloads a spilled value a straight-line region reads once before its SimdOn (region_reloads). Every region is
+    validated (slp_tv, which now models pre-modify addresses and the PEy complements of FromS and immediate loads in
+    SIMD mode).'
+  consequences:
+  - 'SIR path, 256 samples, -O2 -ffast-math (main 54b5c3d -> agent/lanesimd): trk 716.1 -> 664.4, lanes_svf 132.7 ->
+    123.7, AdditiveSynth 459.4 -> 444.4, filterBank 1906.3 -> 1895.3, graphicEqLab 5305.0 -> 5292.0, rotary 1012.4 ->
+    1011.4, others unchanged; C path unchanged except rotary 1009.5 -> 1008.5; outputs identical (docs/perf.md).'
+  - 'rotary''s L/R and drum/horn pairings form (up to 100 paired operations per stage) but do not allocate in its
+    high-pressure loop (106 spill slots): the regions need more than the 16 data registers or reload inside. A
+    whole-loop SIMD form (the hand assembly) or allocator support for 2-word spill slots inside regions is the next
+    step.'
+  - 'trk: both band pairs in one region per sample (the second pair''s signal work moved above the first pair''s
+    bookkeeping) and both latch-copy groups in one more region (GAP2 row C). Merged with latch coalescing
+    (ADR-TC-LATCH-HOME) trk runs at 620.9 cycles per sample; there the fused band region does not allocate and the
+    two band-pair regions stay apart (NOFUSE), the latch regions are gone.'
+  - Compile time grows with value seeds (at most 48 per run, tree estimates capped at 96 operations).
+- id: ADR-TC-MFPAIR-DEFAULT
+  title: Multiplier/ALU pair scheduling of straight-line code as a default best-of allocation variant
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-MFPAIR-DEFAULT is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'Multiplier/ALU multifunction instructions (PGR 3-33, 11-92) were formed only inside modulo-scheduled
+    loops: the post-allocation packer merges only adjacent computations whose registers already fit the operand
+    groups of PGR figure 3-9, and program order rarely puts an independent multiplication and ALU operation next to
+    each other (the earlier straight-line preference variant, SHARC_CC_PAIR_PREFS, measured at most 0.2 %). The
+    hand-written trk asm executes 44 pairs per sample; compiled Faust code 0 (compiler-ideas/slotfill/DESIGN.md
+    part (c)). A pair also takes two computations that the packer could each give a data move, and its operand
+    groups constrain allocation, so pairing does not pay everywhere.'
+  decision: 'sharc-cc schedules pairs before allocation (crate::mfpair: a later independent operation of the other
+    unit is pulled up next to a multiplication or ALU operation within 24 operations of a straight-line run, runs
+    end at flag readers, a run forms no more pairs than its computations exceed its memory accesses) and gives the
+    pairs operand-group preferences. It allocates each function with candidate pairs a second time this way and
+    keeps that allocation only when the finished code is estimated faster (finished_size), as the steering and
+    rotation variants do; pairs an allocation split are left out and the function allocated again (at most twice).
+    Default on for ADSP-2146x speed builds, off for size (-Os) and off for SHARC+ (-mcpu=adsp-2156x), where the
+    pairs and the moves added to scheduled bundles measured slower (sharcplus_cycles total +0.17 %, faust_eqchain
+    +9 %): SHARC+ results take two cycles and its list schedule already fills them with independent work.
+    SHARC_CC_MFPAIR=0 turns it off, =2 forces it.'
+  consequences:
+  - Outputs are bit-identical (each half computes what the separate instruction computes, operations move only past
+    independent ones); the 2146x golden code changes under ADR-TC-GOLDEN-POLICY.
+  - Compile time of functions with candidate pairs rises (faust-gap programs at -O2 -ffast-math 40-85 %).
+  - Loops that are register-bound (trk) or move-bound gain nothing yet; the estimate keeps their old code. Their
+    pairs pay once slot filling (agent/slotfill) frees move slots and register homes lower the pressure.
+  - 'SHARC+: superseded by ADR-TC-SHARCPLUS-POSTSCHED (2026-12-07): on by default with the post-allocation scheduler.'
+- id: ADR-TC-BOOKKEEP-VALUES
+  title: Exact bookkeeping rewrites for sample loops (zero-arm selects, compares at their uses, negated constant
+    products, repeated immediates, held subexpressions in the Faust SIR backend)
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-BOOKKEEP-VALUES is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'In the trk pitch tracker the per-sample bookkeeping (crossing tests, armed flags, counters, selection
+    tests) cost about 145 cycles of compute and 173 of memory per sample against 25 and 8 in the hand assembly
+    (research asm-ref/trk/GAP2.md rows E and F). Much of it was code generation of 0/1 values: every `c ? x : 0`
+    needed a register holding 0, which the allocator rematerialised as a constant-pool load at each use (35 loads of
+    0 per sample); a crossing flag `t != 0` used by the event region and again by later selects was kept as a 0/1
+    word (`d = 0; COMP; IF cc d = d + 1`, then `PASS d` at each use); `-(0.3f * e)` was a multiply and a negation;
+    back-to-back uses of one constant loaded it twice. The asm''s own encodings (an armed sentinel, a deadline
+    countdown, MIN on float bits) are exact only for finite inputs below about 1e30 and are not used.'
+  decision: 'Five rewrites, each exact for every input (NaN, infinities, signed zeros, denormals): sharc-cc isel
+    computes a one-word select with an all-zero arm as `d = other; IF cc d = d XOR d` (the condition or its
+    complement; SHARC conditions come in exact pairs); sir `remat_compares` copies a compare of one value with
+    constants whose every use is a select or branch condition into each other block that uses it, so isel defers
+    each copy beside its use (last sir pass); sir `fold_neg_mul` turns `neg (mul c, x)` into `mul (-c), x` (sign
+    and magnitude multiplier); sharc-cc cpool drops `Rn = k` when Rn holds k on the straight path (after
+    allocation); the Faust SIR backend splits held subexpressions (a select or three operations reading only one
+    clock''s hold words, constants and held values, never from a select''s arms) into locals, so its event caches
+    compute them only on events (new cache words in the DSP struct). sharc-cc blockdeps (slpblock''s dependence
+    graph) now keeps a conditional computation before the next flag writer: without it a compare could move above
+    a conditional operation that tests the previous compare (a latent bug of the flag chains, exposed by the XOR
+    clears).'
+  consequences:
+  - trk -O2 -ffast-math on the SIR path 716.1 -> 656.3 cycles per sample (660.0 with the old .sir), C path 730.2 ->
+    712.0; other Faust programs 0.1-2.2 cycles per sample faster; all outputs bit-identical.
+  - The Faust SIR backend's DSP struct grows by one word per held subexpression (trk 248 -> 253 words); harnesses
+    take the size from the module's class line.
+  - The 2146x golden code changes; all outputs stay bit-identical (ADR-TC-GOLDEN-POLICY).
+  - 'Not done (they need range facts or are not exact): the armed flag as a 0/1 range fact, counter rebasing (E3),
+    compare with 0 as PASS (AN of a NaN or -0 result is not documented precisely enough), store-to-load forwarding
+    across blocks (measured slower, register pressure).'
+- id: ADR-TC-SLOTFILL-DEFAULT
+  title: Slot filling and index windows on by default for the ADSP-2146x
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-SLOTFILL-DEFAULT is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'After packing, about 40 % of the instructions of the Faust sample loops were move-only, while about as many
+    computations had an empty move slot; peep::pack merged only neighbours, and a third of the moves could not pack at
+    all because their offset was outside the 6-bit immediate (research compiler-ideas/slotfill/DESIGN.md (a)).'
+  decision: 'sharc-cc moves each move-only instruction into a free slot of another instruction of its straight-line
+    run (slotfill.rs, after pack, also in the cost estimate), renaming a blocked load into a register that is dead
+    inside the run, and gives DO loops index windows (window.rs: a spare index register set to a base plus a constant
+    before the loop, chosen on a trial of the finished frame) so far accesses pack. Both are on by default on the
+    2146x; SHARC+ keeps them off until its timing model and WCET support exist (SHARC_CC_SLOTFILL=1 turns slot
+    filling on there). SHARC_CC_SLOTFILL=0 and SHARC_CC_WINDOWS=0 turn them off. The golden 2146x code is regenerated
+    under ADR-TC-GOLDEN-POLICY (outputs bit-identical).'
+  consequences:
+  - 'Cycles per sample (256 samples, --fast; all outputs md5-identical): trk C 730.2 -> 611.4, trk SIR 716.1 -> 632.0,
+    rotary C 1009.5 -> 895.4, rotary SIR 1012.4 -> 905.4, shimmer C 1110.6 -> 1050.4, tape_echo C 785.6 -> 765.1,
+    flanger C 149.8 -> 140.0; asm-vs-c C kernels equal or faster (fm -2787, osc -2093, wt -2051 cycles per call).'
+  - Functions with index windows save and restore up to three more callee-saved index registers.
+  - Code size only falls (instructions merge; a window adds one MODIFY per loop entry).
+  - 'SHARC+: superseded by ADR-TC-SHARCPLUS-POSTSCHED (2026-12-07): slot filling on by default with the post-allocation scheduler.'
+
+- id: ADR-TC-SHARCPLUS-POSTSCHED
+  title: SHARC+ post-allocation latency scheduling, with slot filling and multiplier/ALU pairs on by default
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-SHARCPLUS-POSTSCHED is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'Compiled SHARC+ code read two-cycle float results in the next instruction: the pre-allocation list schedule
+    (crate::listsched) spaced them, but spills, frame code and the packer then put producers and consumers next to
+    each other again. Slot filling and multiplier/ALU pairing were 2146x-only (ADR-TC-SLOTFILL-DEFAULT,
+    ADR-TC-MFPAIR-DEFAULT) because, without a latency-aware pass after them, they undid that spacing and measured
+    slower on SHARC+. The cost estimate that picks allocation variants counted no SHARC+ result stalls.'
+  decision: 'For -mcpu=adsp-2156x sharc-cc schedules every straight-line run of allocated code once more, after slot
+    filling (crate::postsched: bundling list scheduling by the shared timing model, bundles checked by bundle::realize,
+    a run keeps its new order only when the model counts fewer cycles, loop bodies over two passes, I6/I7 linkage
+    instructions stay in place, frame slots independent of known globals). The finished-code estimate counts SHARC+
+    result stalls, also across loop back edges. With it, slot filling and multiplier/ALU pairing (outside modulo
+    kernels) are on by default on SHARC+ too. SHARC_CC_POSTSCHED=0 restores the previous SHARC+ output;
+    SHARC_CC_SLOTFILL=0 and SHARC_CC_MFPAIR_PLUS=0 turn the two off. ADSP-2146x output is unchanged (every change is
+    gated on the target).'
+  consequences:
+  - 'Cycles per sample on the SHARC+ core (asm-ref-plus kernels, 256 samples, outputs bit-identical): trk C 755.0 ->
+    699.7, trk SIR -O2 1009.9 -> 952.2, rotary C 1001.0 -> 921.1, rotary SIR -O2 947.3 -> 865.5; biquad 81.0 -> 80.6,
+    FIR 94.6 -> 94.5.'
+  - Supersedes the SHARC+ parts of ADR-TC-SLOTFILL-DEFAULT and ADR-TC-MFPAIR-DEFAULT.
+  - SHARC+ compile time rises (the scheduler runs on every run of the finished code and of each estimate).
+
+- id: ADR-TC-SLOTFILL-TV-FACTS
+  title: The machine-IR check names registers by position and relies on stated ABI facts
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-SLOTFILL-TV-FACTS is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'Slot filling renames loads and moves accesses past stores through other pointers; index windows address
+    frame and state words through a new register. The machine-IR check keyed every instruction by its exact text and
+    treated every barrier as reading and writing everything, so it could prove none of these (DESIGN (a) A.6).'
+  decision: 'sharc-cc-tv mir.rs keys an instruction by its text with registers named in order of appearance (written
+    ones apart) and positional inputs; a whole register write does not read the old value; commutative operands are
+    ordered by value. It relies on these facts, the same ones the compiler uses: a function with no assembly whose
+    frame address never leaves I6/I7 (index windows excepted) has a private frame that no other pointer reaches; SISD
+    accesses touch one word; MODIFY of index registers whose L is still 0 (docs/abi.md) is linear; DAG registers keep
+    their values across SIMD/rounding mode switches, and callee-saved index and modify registers across direct calls;
+    a value computed from I6/I7 by address arithmetic is a stack address. Equal states keep their linear relations
+    and mode facts when renamed to the canonical state.'
+  consequences:
+  - Slot filling, renamed loads and index windows validate (sharc-cc-tv tests/slotfill.rs; injected misplacements
+    are counterexamples).
+  - A miscompile that only an ABI violation of a callee could expose is out of the check's reach, as before for the
+    frame/global separation.
+
+- id: ADR-TC-CSTREAM
+  title: Constant streams in compiler-made tables, chosen by the finished-code estimate
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-CSTREAM is accepted under the owner''s delegation (owner 2026-12-06: "work auto take
+      recommended decisions never ask me").'
+    independence: other-person
+  context: 'Type 1 instructions read DM and PM in one cycle, but only through two post-modify pointers. The memory-bound
+    Faust loops (trk) read their float constants with immediate loads or through the DM constant pool
+    (crate::cpool), never post-modify, so the PM half of type 1 stayed unused (research compiler-ideas/slotfill
+    DESIGN.md (a) SF-4).'
+  decision: 'sharc-cc may read the float immediates of an innermost DO loop''s spine (and, alternately DM/PM, the frame
+    words the loop only reads) from compiler-made tables `<function>.cs<n>{p,d}`: one word per use point in
+    execution order, `.pmdata` (and a DM data section), read through a callee-saved or free index register with
+    post-modify +1, the last read stepping back by a modify register set before the DO (linear, L = 0). Frame words
+    are copied into a writable table before the DO. Neighbouring DM/PM reads are joined into one instruction. The
+    function keeps the variant (none, PM only, split) with the lowest ordered_cost of the finished code
+    (REQ-TC-335); integer immediates stay immediates for WCET. Knobs: SHARC_CC_CSTREAM=0|1, SHARC_CC_CSTREAM_MODE.'
+  consequences:
+  - Functions may get extra .pmdata/.data tables and save one or two more callee-saved DAG registers.
+  - On loops without post-modify DM partners (trk SIR today) the estimate keeps the code unchanged; the gain comes
+    with SF-1 stack streams, whose post-modify frame reads pair with the PM table.
+  - sharc-wcet bounds the tables' reads like any post-modify access (tests/pm_streams.rs).
+- id: ADR-TC-FSTREAM
+  title: Frame streams laid out in load order, chosen by the finished-code estimate
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-FSTREAM is accepted under the owner''s delegation (owner 2026-12-06: "work auto take
+      recommended decisions never ask me").'
+    independence: other-person
+  context: 'A DM/PM pair (type 1) needs two post-modify accesses. The hot Faust loops (trk, rotary, tape_echo,
+    shimmer) reach their frame state with immediate offsets only, so the PM constant stream (ADR-TC-CSTREAM) found
+    no DM partner and was never chosen there (research compiler-ideas/slotfill DESIGN.md (a) SF-1).'
+  decision: 'sharc-cc may merge the one-word frame slots that an innermost DO loop''s spine loads into one slot in the
+    order of their first spine loads (at most 33) and read them there through a free DAG1 index register (callee-
+    saved when the loop calls) with post-modify +1, the last read stepping back by an imm6 post-modify (linear,
+    L = 0); every other access of the loop to them is relative to that register at its static stream position.
+    The plan is made on the allocation; stage fstream rewrites the loop after the frame layout and leaves a loop
+    whose code does not match the plan unchanged. The function keeps the stream variant (constant streams by mode,
+    with and without frame streams) with the lowest ordered_cost of the finished code (REQ-TC-335). The stream
+    register is a frame-derived address base like an index window for frame privacy (slotfill, sharc-cc-tv).
+    Knob: SHARC_CC_FSTREAM=0.'
+  consequences:
+  - Functions may save one more callee-saved DAG1 register and lay out some frame words outside the imm6 windows.
+  - Compile time of functions with streamable loops grows by the extra finishing variants.
+  - sharc-cc-tv models post-modify steps of linear (frame-derived, L = 0) index registers.
+- id: ADR-TC-PMDATA-BLOCK
+  title: The stack, .pmdata and DM data in three different internal blocks
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-PMDATA-BLOCK is accepted by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'A DM and a PM access in one instruction cost one more cycle when both address the same internal block
+    (PGR 4-110). Slot filling therefore never formed a new DM/PM pair (slotfill new_dual_bus), so the PM half of type 1
+    moves stayed unused in memory-bound loops (research compiler-ideas/slotfill/DESIGN.md (a) SF-4). The compiler does
+    not see the memory map. Every map in use places .pmdata in BLOCK2, the stack in BLOCK3 and .data/.bss in BLOCK1:
+    the built-in adsp21469.mem and adsp21569.mem, an application''s own maps
+    and the simulator test maps.'
+  decision: 'sharc-cc assumes that the stack, .pmdata and .data/.bss/.rodata lie in three different internal blocks,
+    and may pair a stack access with an access to an object of the module in a default data section (DM or PM bus
+    either way) in one instruction; later, .pmdata accesses with .data/.bss/.rodata ones. sharc-ld enforces the
+    assumption: a memory map that places two of them in one internal block is an error (REQ-TC-460; the stack is the
+    region of __stack_start or __stack_end). sharc-wcet needs no change: it charges the cycle from the
+    regions it proves (timing.rs same_block_cost).'
+  consequences:
+  - A user memory map that puts two of them into one block no longer links; such a map must move a section (a section
+    or stack it does not define is not checked).
+  - The assumption is about speed only; were it false, results would stay the same and pairs would cost a cycle.
+- id: ADR-TC-RANGES-FACTS
+  title: Value-range facts from the Faust SIR backend and their use (flag products, exact conversions)
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-RANGES-FACTS is accepted by the owner''s delegation on 2026-12-06 (owner: "i trust what you recommend for decision"; the coordinator recommends accepting it).'
+    independence: other-person
+  context: 'Faust keeps flags and counters of sample loops in int state words (trk: the armed flag
+    `iRec11[0] = c ? 1 : iRec11[1] * (1 - x)`, the crossing counters, held 0/1 caches). The compiler saw them as
+    arbitrary 32-bit words, so `armed * (1 - cross)` stayed a multiply with `1 - cross` materialised, and the
+    counter reset `(1 - cross) * (cnt + 1)` a second multiply (research asm-ref/trk/GAP2.md rows E/F; trkbook''s
+    hand-written i1 form of the flag cost +27 cycles, ADR-TC-BOOKKEEP-VALUES "not done"). The program bounds these
+    words, but only across method calls, which no pass of the compiler can see.'
+  decision: 'The Faust SIR backend derives an invariant interval for each integer struct field by abstract
+    interpretation over all methods (flow-insensitive, widening, 32-bit wrapping arithmetic) and states the narrow
+    ones as a new function fact `range %k OFF WORDS LO HI` on compute: a promise that every load and store of those
+    words during the call reads or writes a signed integer in LO..=HI. The interpreter checks it at every load and
+    store (fact checks, sir-tv replay), like ronly and ring. sir derives value ranges from the facts, constants and
+    truth values (vrange) and rewrites flag products: `a * (1 - b)` with b 0 or a as `a - b`, `(1 - b) * y` as a
+    select of 0 under `b != 0` (boolrange, only in functions with range facts). sharc-cc converts truth values and
+    integers within 2^24 in magnitude to binary32 without RND (exact). The flag words stay i32 words (no i1
+    loop-carried values), so lane pairing and the event-guard recognition (freq::ColdOps) see the forms they saw
+    before.'
+  consequences:
+  - trk SIR (256 samples, fast) 386.5 -> 380.8 cycles per sample; flanger SIR -1.0; other programs unchanged; all
+    outputs bit-identical.
+  - A harness that writes a range word between calls with a value outside the range breaks the promise (the
+    struct is the program's own state; Faust's init writes in range).
+  - 'Not done: counter rebasing (E3) gains little while the counter is needed every sample and the loop spills; the
+    asm''s deadline form needs a counter bound the program lacks. Flag words as i1 in isel (no materialisation)
+    measured no change after remat_compares and was dropped.'
+- id: ADR-TC-FIR-BUSES
+  title: Paired-iteration broadcasts on the PM bus, and the paired-iteration alias test at the loop entry
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-FIR-BUSES is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'C pointers are DM pointers. The allocator moves DM pointers into DAG2 registers and turns their accesses
+    into PM accesses when DAG1 is full (REQ-TC-096, regalloc::flip_spaces: internal memory is one address space for
+    both buses), but only after scheduling, so a jammed SIMD FIR (broadcast coefficient and lane history loads) kept
+    two DM loads per tap (II 2 instead of 1). The jam''s run-time alias test (REQ-TC-240) ran in every pass (some 40
+    cycles per pass of a 64-tap FIR). Measured on the asm-vs-c amp FIR (64 taps, 8 blocks of 32): C 33789 cycles
+    against the hand assembly''s 21932.'
+  decision: 'A lane-paired loop whose lanes load only from DM takes its broadcast loads from PM through I9 with BDCST9
+    (sharc-cc slp.rs, REQ-TC-420). The jam''s alias test is evaluated once at the outer loop''s entry when every
+    address steps by a constant per outer iteration (exact for equal steps, address hulls otherwise, extents below
+    2^20, no wrap), and recorded as a disjoint guard (sir jamhoist.rs, REQ-TC-421). The words read and written are the
+    same; only the bus and the time of the test change. Moving one pointer of every two-pointer SISD loop to the PM bus
+    before scheduling was tried and dropped: the kernels'' arrays mostly share a memory block, where a DM and a PM
+    access in one instruction wait a cycle, so the pair saved nothing and the pointer copies cost (amp_os_down +312
+    cycles).'
+  consequences:
+  - amp FIR 64 taps 33789 -> 17480 cycles (hand assembly 21932), output identical.
+  - A DM pointer into external memory would be read through the PM bus in a paired loop; the same assumption as
+    REQ-TC-096 (internal memory), no new one.
+- id: ADR-TC-RING-COLD
+  title: The fallback loop of a ring version is not software-pipelined
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-RING-COLD is accepted, decided by the coordinator under the owner''s delegation (owner
+      2026-12-06: "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'sir wrapped_rings (ADR-TC-RING-DEFAULT) versions a ring loop on the position''s start; the original loop
+    stays as the fallback, which runs only when the position starts outside the ring. Since compare-and-wrap loops
+    pipeline (REQ-TC-423, agent/fir) that fallback was pipelined too: its schedule needed one more callee-saved
+    register, saved and restored on every call although the fallback never ran (rv_damp_ring 3299 -> 3331,
+    rv_allpass_ring 4778 -> 4810 cycles), and it added code.'
+  decision: 'Instruction selection leaves every hardware loop whose header a ring guard''s fallback block dominates
+    unpipelined (sharc-cc isel.rs not_pipelined, sir guard.rs under_fallback; REQ-TC-426). Other guards'' fallbacks
+    (alias, range, unswitch) are real paths (in-place buffers) and keep pipelining.'
+  consequences:
+  - 'rv_damp_ring 3331 -> 3299, rv_allpass_ring 4810 -> 4557 cycles (with ADR-TC-FIR-PASSES), outputs identical:
+    the +32 regressions of agent/fir are gone.'
+  - 'The fallback runs at its unpipelined speed again, as before agent/fir: the bound of a path through it is the
+    one main had.'
+- id: ADR-TC-FIR-PASSES
+  title: 'Per-pass overhead of the FIR family: alias tests known at the entry, post-modify chains, loop exits with
+    hardware loops out of line, the paired-iteration test chosen once, and guard records for fall-through fallbacks'
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-FIR-PASSES is accepted, decided by the coordinator under the owner''s delegation (owner
+      2026-12-06: "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'After agent/fir the asm-vs-c FIR family still lost cycles outside its inner loops (sharc-bench -O2, hand
+    assembly in brackets): amp_os_down 12184 (9987), eng_ramp 1899 (1583), amp_fir 17480 (21932, ~45 cycles per pass of
+    two outputs). The in-place ramp ran a run-time window test between two copies of one pointer; the oversampler''s
+    deinterleave stepped its input pointer with a MODIFY after two offset reads (six instructions and a DAG stall per
+    sample, unpipelinable); the jammed loops'' exits (history shifts, shared by the versioned copies) stayed in line,
+    so every pass jumped back into the loop; and every jammed pass branched on the hoisted alias test (REQ-TC-421).'
+  decision: 'Four exact rewrites. (1) The pipeliner omits the alias test of a pointer pair that holds one value at the
+    loop entry (copies of one register in the straight-line code that alone reaches the loop) when the window test
+    would pass for that value (sharc-cc sched/entry.rs, REQ-TC-427). (2) A pointer whose uses in a straight-line
+    hardware loop body are data-register accesses at constant offsets followed by one constant step is stepped by
+    post-modify in each access (6-bit immediate, type 4; sched/postmod.rs, REQ-TC-428), in every such loop, pipelined
+    or not. (3) Branch layout moves a loop exit out of line also when it holds whole hardware loops or other jumps
+    enter it (branch.rs, REQ-TC-429); no path through the changed jumps gets slower. (4) A jammed outer nest whose
+    alias test was hoisted (REQ-TC-421) is copied whole: the entry branches once on the test to the copy, whose passes
+    go straight into the fused loop, or to the original single-iteration loop; the entry''s branch is the disjoint
+    guard for timing analysis (sir jamsplit.rs, REQ-TC-495; nests up to 400 sir instructions, not at -Os). (5) The
+    labels of guard fallbacks are kept, so a fallback entered by falling through from its test keeps its
+    `.wcet.guards` record (wcet.rs fallback_labels, REQ-TC-496; code unchanged).'
+  consequences:
+  - 'research/asm-vs-c kernels, sharc-bench -O2 cycles agent/fir 9aa0373 -> agent/fir2 (hand assembly), outputs
+    identical: amp_fir 17480 -> 16784 (21932), amp_os_up 9548 -> 9380 (9578), amp_os_down 12184 -> 10504 (9987),
+    eng_ramp 1899 -> 1739 (1583), rv_allpass_ring 4810 -> 4557 (5262), rv_damp_ring 3331 -> 3299 (2562),
+    rv_read_mod 12530 and syn_va 56275 unchanged.'
+  - 'A split nest adds one copy of the single-iteration outer loop (code size per block in the agent''s report); a
+    nest above the cap keeps the per-pass test.'
+  - 'Still open: the paired pass''s two header tests (`t < n`, `t + 1 < n`) and its taken jump into the paired path,
+    the inner loop''s trip-count test repeated every pass (its count is the same in every pass), the in-place ramp''s
+    second pointer in a callee-saved DAG1 register, and the ring kernels'' entry tests (sir ring guard plus the
+    pipeliner''s ring check, which proves the start again).'
+
+- id: ADR-TC-WCET-RING-FACTS
+  title: Ring facts let the timing analysis decide the ring tests of versioned ring kernels
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-WCET-RING-FACTS is accepted on 2026-12-06, decided by the coordinator under the owner''s
+      delegation (owner 2026-12-06: "work auto take recommended decisions never ask me"); the recommended option was
+      taken.'
+    independence: other-person
+  context: 'The firmware''s reverb diffuser rv_allpass_ring compiled by sharc-cc is 9 % faster than the hand kernel
+    in the simulator (bench 5262 -> 4778), but its proven bound rose (hardware image 2922 -> 3081): its ring version
+    runs after the entry test p < len (with 2 <= len < 2^30), and the pipelined copy after the modulo scheduler''s
+    ring checks ptr - base < len and base + len - 1 >= base, which re-prove the start facts on purpose (sched/ring.rs).
+    The caller''s ring structure keeps pos < len, but the analysis sees only an unknown position and length, so both
+    fallbacks were charged. A `guard SYM#*` assumption drops them too, but it assumes the compiler''s tests rather than
+    the program''s invariant, and would hide a fallback the code really takes for another reason.'
+  decision: 'A new annotation `ring SYM buf=B len=L pos=P lens=LO..HI` states the ring invariant of every call of a
+    function (register arguments 0..2; the buffer''s len words are an object of their own, which no other object or
+    pointer of the call reaches): an assumption printed with the result, which the firmware keeps and checks beside
+    its other facts. At the function''s entry the length and position ranges narrow their registers, an unknown buffer
+    pointer becomes that object (so the alias checks against the other pointers compare distinct objects: the
+    shimmer and reverb read their diffuser rings in a loop, at inexact addresses), and the
+    value analysis carries exact linear forms of the three arguments (modulo 2^32) through moves, fixed-point
+    additions and subtractions, constant loads and non-circular DAG updates; anything else forgets them. State::refine
+    drops a conditional branch side when the fact decides the comparison: two numbers inside [0, 2^31) by the sign of
+    their difference over the fact''s corners, or two ring addresses (unsigned) whose offsets are words of the ring.
+    The guards themselves stay as they are; their fallback edges become infeasible like any decided test. No
+    compiler change: a guard-condition record (REQ-TC-160 style) would have the analyser trust the compiler''s
+    description of its own tests, while the forms check the code the compiler emitted.'
+  consequences:
+  - 'rv_allpass_ring in C on the hardware image: 3081 -> 2858 cycles with the fact (hand kernel 2922); the guard
+    report shows no kept fallback.'
+  - A wrong fact is unsound (tests/ring_facts.rs seeds one and shows the measured call above the bound), so a ring
+    fact needs the same checking as the program's other facts (its own tests).
+  - Only register arguments are covered; stack arguments, spilled positions and circular index updates are not
+    followed (no case needs them yet).
+- id: ADR-TC-WCET-TWO-WORD-CONFLICT
+  title: A two-word internal access conflicts with the instruction fetch once
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-06'
+    statement: 'ADR-TC-WCET-TWO-WORD-CONFLICT is accepted on 2026-12-06, decided by the coordinator under the owner''s
+      delegation (owner 2026-12-06: "work auto take recommended decisions never ask me"); the recommended option was
+      taken.'
+    independence: other-person
+  context: 'The firmware''s buffer copy eng_copy in C (sharc-cc pairs it into a SIMD loop: a SIMD load and store per
+    two words, mode switches around it) ran faster than the hand kernel in the simulator (bench 1519 -> 1495) but
+    bounded higher (119 -> 145). The loop''s two accesses were charged 3 cycles each: the fetch-block conflict (PGR
+    4-83, 7-20 rule 1; docs/open-questions.md item 1) once per word of the pair. The PGR describes a SIMD normal-word
+    access as one transfer whose two words use the two 32-bit lanes of the 64-bit DM or PM data bus (7-39, figure
+    7-16), and a long word as one 64-bit access; an odd SIMD address is supported with no extra cycle stated. The
+    alternative, a deterministic cost-model choice in sharc-cc that prefers the SISD loop when its bound is lower,
+    would keep a slower loop because of an over-charge.'
+  decision: 'A two-word internal access costs one fetch-block conflict cycle where it may meet the fetch block, as a
+    single-word access. External accesses still read both words (DDR2 model unchanged); the DM/PM same-block cycle is
+    per instruction as before. sharc-cc keeps the SIMD copy.'
+  consequences:
+  - 'eng_copy in C on the hardware image: 145 -> 113 cycles (hand kernel 119); bounds of every SIMD or long-word
+    internal access that may meet the fetch block fall by a cycle per access, also in asm kernels.'
+  - The simulator does not model fetch-block conflicts, so its cycles stay covered; the change rests on the PGR's bus
+    description.
+- id: ADR-TC-CALLER-SAVED-RECOLOR
+  title: 'Allocation clean-ups: values of a callee-saved register moved to a free caller-saved one (pointers also
+    across DAGs), loop-split stores only where an exit reload reads them, and a per-round spill index'
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-CALLER-SAVED-RECOLOR is accepted, decided by the coordinator under the owner''s delegation
+      (owner 2026-12-06: "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'Linear scan gives caller-saved registers first, but a value that finds them taken gets a callee-saved one,
+    which every call then saves and restores, although a caller-saved register is often free over its whole life
+    (eng_ramp: its store pointer in I0, four instructions per call). Loop splits stored the value after every
+    definition, also in later loops no exit reload is reached from (amp_os_down stored a pointer every iteration of
+    its history shifts). spill_split asked every instruction for every spilled value (about a third of the compile
+    time of large Faust functions).'
+  decision: '(1) Once an allocation round converges, the values of each callee-saved register that the code does not
+    name itself move together to one caller-saved register free over all of them (sharc-cc recolor.rs, REQ-TC-510); a
+    DM pointer that may live in DAG2 may move to I12/I13, using the PM bus, unless that adds instructions (a load or
+    store through its new DAG, a MODIFY across DAGs). Not in interrupt handlers (they save every register) and not for
+    circular buffers, modify registers, accumulators, SHARC+ pairs or values in SIMD regions. (2) A loop split stores
+    only after definitions that reach an exit reload before another definition (splitstore.rs, REQ-TC-511). (3) The
+    references of a round''s spilled values are indexed once per round (spillidx.rs, REQ-TC-513); output unchanged.'
+  consequences:
+  - 'research/asm-vs-c kernels, sharc-bench -O2 cycles agent/fir2 -> agent/regpress, outputs identical: eng_ramp
+    1739 -> 1677, amp_os_down 10504 -> 10248, gate 9180 -> 9056, iir3 5500 -> 5376, dkbq 4722 -> 4642, rvlow 3554 ->
+    3493, va 56275 -> 56215, eight more kernels 9-46 cycles faster, none slower; firmware code block 0 29451 -> 29316,
+    block 1 17187 -> 17060 words.'
+  - 'Faust trk/rotary/tape_echo/shimmer unchanged (their values cross libm calls); trk C compile 27.6 -> 22.0 s.'
+  - 'Whole-program callers see the callee''s larger caller-saved clobber set (ipra); measured no loss on the kernels.'
+
+- id: ADR-TC-SPILL-HOME
+  title: 'Spill to home: spill slots of values copied from or to a struct word live in that word, with loop
+    versioning''s private words in the IR and the allocation checker extended to memory locations'
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-SPILL-HOME is accepted, decided by the coordinator under the owner''s delegation
+      (owner 2026-12-06: "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'Faust state promoted to registers (struct word loaded before the loop, stored after it) does not fit the
+    registers of a large DSP loop: the allocator spilled each carried value to a stack slot, so every call copied
+    struct -> slot and slot -> struct (trk C path 27 cycles/sample after agent/presplit) and latch copies moved values
+    slot to slot. The struct word itself is a valid spill location wherever nothing else can observe it.'
+  decision: '(1) After an allocation converges, sharc-cc spillhome.rs moves groups of one-word spill slots onto the
+    struct word they are copied from or to, when a must-analysis over the function proves it unobservable; the copies
+    that become stores of the word''s own content and the reloads nobody reads go (REQ-TC-514). (2) The alias facts:
+    own frame, other constant offsets of the same root, noalias roots whose pointers do not escape, and the words a
+    versioned loop copy keeps to itself, which loop versioning now records in the IR (`private %ROOT OFF [loads]` block
+    marks, a new part of the SIR text form; REQ-TC-515). (3) racheck checks home spill code as it checks slot code
+    (REQ-TC-516). (4) Home words only their own accesses touch are independent of other accesses for packing and slot
+    filling (REQ-TC-517). On by default; SHARC_CC_NO_SPILL_HOME=1 turns it off.'
+  consequences:
+  - 'Faust trk -O2/-ffast-math C path 672.0/582.1 -> 627.6/535.7 cycles/sample, SIR path 380.6 -> 373.6, outputs
+    identical; computetrk code 4774 -> 4366 words (C path).'
+  - 'The SIR text form gains block marks; sharc-cc-tv''s machine-IR check reads MFunc::exclusive and proves packed home
+    spill code only where the fact holds (scoped addresses).'
+
+- id: ADR-TC-COLD-FALLBACK
+  title: Alias and ring guard fallbacks count as cold in the compiler's estimates
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-COLD-FALLBACK is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'A versioned loop (sir guard) has a fast copy and the original loop as fallback. Without branch hints
+    (the C path) both copies counted the same executions, so every estimate (spill cost, frame layout, index windows,
+    the finished-code estimate that picks slot filling, windows and stream variants) weighed the fallback as much as
+    the copy that runs: on trk C the estimate ranked frame streams slower although they ran 13 cycles per sample
+    faster.'
+  decision: 'sharc-cc counts the blocks that only the fallback of an alias (disjoint ranges) or ring placement guard
+    reaches with 1/16 of their loops'' executions (at least one), and plans no frame stream for a loop there.
+    Unswitching and range guards keep their weight (both of their paths are ordinary).'
+  consequences:
+  - Code of programs whose buffers do alias (the fallback runs) may be finished for the copy that does not run; the
+    results stay the same, only cycles of that path may differ.
+  - The firmware's versioned loops may change allocation, frame layout and windows (assembly diff reported).
+  - sharc-wcet is unaffected (it bounds both paths unless the guard is discharged).
+- id: ADR-TC-SHORT-FALLBACK
+  title: The trip-count fallback of a pipelined loop counts as cold in the compiler's estimates
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-SHORT-FALLBACK is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me"); recorded by the run-3 integration.'
+    independence: other-person
+  context: 'A software-pipelined loop with a run-time count is entered only when the count fills its stages (`if n <
+    S goto fallback`, S at most 6); the original loop behind the test runs otherwise. The estimates count a loop with
+    an unknown count as ten passes, yet weighed the fallback as much as the pipelined kernel (sched.rs records the
+    test as a range guard, which ADR-TC-COLD-FALLBACK keeps at full weight). After sir dupcarry (REQ-TC-512) made
+    faust_string''s sample loop pipelinable with allocatable M registers, that variant was estimated 671 against 471
+    for the hard-wired M4 variant without the pipeline, and the kernel ran 8719 cycles instead of 6191 (+12.3 % over
+    the accepted 7767).'
+  decision: 'sharc-cc counts the blocks that only the fallback of a pipelined loop''s trip-count test (no alias
+    test; with one it is already a disjoint guard) reaches like a cold guard fallback: 1/16 of their loops''
+    executions, at least one, and no frame stream for a loop there. Sir range guards (zero-trip and bound tests)
+    keep their weight.'
+  consequences:
+  - Programs that call a pipelined loop with fewer passes than its stages (the fallback runs) may get code finished
+    for the pipelined copy; results stay the same, only cycles of that path may differ.
+  - Allocation, frame layout and windows of functions with pipelined loops may change (kernel table, Faust programs
+    and firmware assembly diff reported); faust_string O2/fast 8719 -> 6191 cycles.
+  - sharc-wcet is unaffected (it bounds both paths unless the guard is discharged).
+- id: ADR-TC-FSTREAM-LONG
+  title: Frame streams beyond 33 words step back through a modify register
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-FSTREAM-LONG is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'ADR-TC-FSTREAM limited a frame stream to 33 words (the imm6 step back). trk C''s versioned hot loop loads
+    108 distinct frame words per sample; 33 of them in the stream, the rest through I6/I7 and index windows.'
+  decision: 'A frame stream may hold up to 128 words; above 33 its last read steps back by a free DAG1 modify register
+    (M0..M4, callee-saved when the loop calls) set to 1 - n before the DO. A word that another access of the loop
+    (a store, a second load, a side block) would address beyond a six-bit offset from the stream pointer stays out
+    of the stream, so every access through the pointer still packs with a computation. Amends ADR-TC-FSTREAM.'
+  consequences:
+  - One more callee-saved modify register may be saved per function with a long stream.
+  - sharc-cc-tv models a post-modify through a modify register that holds an immediate.
+- id: ADR-TC-SSTREAM
+  title: Struct streams over the far loads of a fixed base, chosen by the finished-code estimate
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-SSTREAM is decided by the coordinator under the owner''s delegation (owner 2026-12-06: "work
+      auto take recommended decisions never ask me").'
+    independence: other-person
+  context: 'The Faust SIR path keeps DSP state in a struct reached through a pointer parameter (rotary, trk SIR: about
+    45 struct reads per sample on the spine, most of them beyond a six-bit offset). Index windows (REQ-TC-334) make
+    such reads packable 64 words at a time, one spare index register each; frame streams (ADR-TC-FSTREAM) need
+    compiler-owned layout. A producer field order cannot be trusted as a fact.'
+  decision: 'sharc-cc may read the far spine loads (offset outside six bits) of an innermost DO loop through one base
+    register the loop does not write (DAG1 I0..I5, not circular) through a spare DAG1 index register set to the
+    first read''s address before the DO, each read post-modifying it to the next read''s actual offset (six-bit
+    immediate, or a spare modify register M0..M4 loaded before the DO), the last one back to the first (linear, L =
+    0). The layout is unchanged; field order is only a hint. Near reads, SIMD-region reads, bundles and conditional
+    reads stay on the base; other far accesses within six bits of the pointer''s static place become relative to it.
+    Registers are callee-saved when the loop calls and are chosen before index windows (which take what is left).
+    The variant (alone and with each constant/frame stream variant) is kept only when ordered_cost of the finished
+    code is lower (REQ-TC-335). On by default on the ADSP-2146x with constant streams; SHARC_CC_SSTREAM=0 turns it
+    off. SHARC+: off (as constant streams and slot filling).'
+  consequences:
+  - Functions with streamable loops finish up to twice as many stream variants (compile time).
+  - A function may save one more callee-saved index register and up to five modify registers.
+  - sharc-cc-tv validates stage sstream (linear post-modify through loaded modify registers, as for frame streams).
+- id: ADR-TC-FASTMATH-OUTPUTS
+  title: At -ffast-math outputs may change when a reassociating transform is or is not applied; -O2 and -Os outputs
+    stay bit-identical
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-FASTMATH-OUTPUTS is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me"); recorded by the run-3 integration.'
+    independence: other-person
+  context: 'The owner''s rule is that optimisations keep the outputs bit-identical. At -ffast-math the compiler may
+    reassociate floating-point sums (SIMD reductions split a dot product into two lanes and add the partial sums at
+    the end), so whether such a transform is applied changes the evaluation order and with it the last bits of the
+    result. A change elsewhere (agent/slotfill REQ-TC-465: spill counts in the SIMD trials) made two SIMD dot-product
+    loops of the kernel shaper_os4 no longer accepted; its -ffast-math output changed to exactly the output of the same
+    tree built without SIMD (SHARC_CC_NOSIMD=1), i.e. to the sequential order, which is as valid as the reduction
+    order.'
+  decision: '(1) -O2 and -Os outputs stay bit-identical across optimisation changes (golden_2146x output hashes,
+    kernel tables, Faust programs, firmware renders); a difference there is a bug. (2) At -ffast-math an output may
+    change only when a reassociating transform (a SIMD or lane reduction, a reassociated sum) is applied where it was
+    not, or no longer applied where it was. Each such change is accepted only after the new output was shown equal to
+    the output of a valid evaluation order of the same tree, normally the build with the reassociating transforms off
+    (SHARC_CC_NOSIMD=1) or the previous tree''s output, and is listed in the integration report with the transform
+    that explains it. (3) The golden and kernel checks treat -ffast-math rows accordingly: a changed fast row whose
+    output equals such a reference is regenerated with that justification; any other change blocks the merge.'
+  consequences:
+  - Integration runs build the reference (NOSIMD) output for every -ffast-math row whose output changed and compare.
+  - The Faust difftest keeps classifying fast rows as exact or close against the host; close rows are not failures.
+  - Firmware is built without -ffast-math, so its renders stay bit-identical under rule (1).
+- id: ADR-TC-GENERATED-C-SCOPE
+  title: C and C++ sources in the trace scope; generated Faust kernels left out; a unit for the Faust sir backend
+  status: accepted
+  date: '2026-12-06'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-GENERATED-C-SCOPE is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me"); recorded by the run-4 integration.'
+    independence: other-person
+  context: 'The engine scans C and C++ sources for trace markers from engineering-model-go PR 38 (C/C++ markers):
+    every function definition needs TRLC-LINKS and every file an owner unit. libsharc-rt, libm, the sharc-bench
+    kernels and hunt run-time and tools/faust-sir carried few markers, the Faust backend sources had no functional
+    unit (only REF-FAUST-SIR, the external Faust compiler they are built into), and four sharc-bench kernels
+    (faust_*.c) are Faust''s C output with a generated prelude and harness, written by scripts/faust/faust2sharc.py and
+    regenerated from crates/sharc-bench/faust/*.dsp, never edited.'
+  decision: 'Every hand-written C and C++ function is linked to the requirement it implements or verifies (spec
+    gaps became REQ-TC-475..478). tools/faust-sir/src gets the functional unit FU-TC-FAUST-SIR (group
+    FG-TC-COMPILER); REF-FAUST-SIR stays the Faust compiler that build.sh builds it into, and IF-TC-FAUST-SIR keeps
+    its owner. The generated kernels crates/sharc-bench/kernels/faust_*.c are excluded from the code scan
+    (inferenceHints.exclude): they contain no code of ours to link, and markers written into them would be lost at
+    the next regeneration. A hand-written file must never match that pattern.'
+  consequences:
+  - Generated C is checked by what generates it (faust2sharc.py, linked like the other scripts) and by the
+    sharc-bench budgets and x86 oracle of REQ-TC-071, not by markers.
+  - The trace scope of the engine with C/C++ scanning and of the pinned engine (no C/C++ scanning) both pass.
+- id: ADR-TC-21569-DDR3-REGION
+  title: ADSP-21569 default memory map places .exttext and .ext2 in DMC0 DDR3 while keeping .ext in L2 SRAM
+  status: accepted
+  date: '2026-12-07'
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-07'
+    statement: 'ADR-TC-21569-DDR3-REGION is decided by the coordinator under the owner''s delegation (owner 2026-12-06:
+      "work auto take recommended decisions never ask me"); recorded by the run-4 integration.'
+    independence: other-person
+  context: 'crates/sharc-ld/mem/adsp21569.mem mapped only L1 blocks 0-3 and 1 MB L2 SRAM (placing both .ext and .ext2
+    in L2, and letting .exttext orphan into L1 CODE). Six of the l40 Faust differential-test programs (quadEcho,
+    smoothDelay, stereoEcho, churchOrgan, inlooper and graphicEqLab) overflowed L2 data or L1 code on SHARC+ (NOFIT),
+    because no SHARC+ L2 SRAM is large enough for their delay lines and tables. The ADSP-2156x data sheet (Table 6 p. 9)
+    and open-sharc-sim (plus::sysmem::SysMem) model 512 MB DDR3 behind DMC0: normal-word data 0x10000000-0x17FFFFFF
+    (bytes 0x80000000-0x9FFFFFFF) and 48-bit ISA fetch 0x00400000-0x004FFFFF (bytes 0x80000000-0x805FFFFF, aliasing
+    normal words 0x10000000-0x1017FFFF).'
+  decision: 'Keep L1 (BLOCK0-BLOCK3) and L2 (memory L2, region EXT for .ext/.extbss) intact in
+    crates/sharc-ld/mem/adsp21569.mem (MIT-licensed), and add DMC0 DDR3 memories DDR3CODE (region EXTCODE, pm48
+    0x400000..0x4FFFFF, 6 MB = 1M instructions) for .exttext/.exttext.* and DDR3 (region EXT2, nw32
+    0x10180000..0x17FFFFFF, 506 MB, starting right above the ISA code alias) for .ext2/.ext2.*, matching
+    adsp21469.mem section names. In sharc-bench (simrun::new_core), initialise DMC0 on the simulator SHARC+ core with
+    the default 4 Gbit x16 DDR3-1066 registers (HWR ch. 9, matching MemTiming::default().ddr_default) as a board boot
+    init block would, so programs linked with adsp21569.mem load and run .ext2 and .exttext through DMC0 and crt0''s
+    I-cache cleanly.'
+  consequences:
+  - Small external buffers (.ext, .extbss) stay in fast on-chip L2 SRAM without touching DDR3.
+  - Large data (.ext2, up to 506 MB) and cold code (.exttext, up to 1M instructions) fit in DMC0 DDR3, allowing the
+    six previously NOFIT Faust programs to link and run bit-exact on SHARC+.
+  - Bare-metal hardware boot streams loading DDR3 sections still need a DMC0 init block and DMC0 byte-address support
+    in sharc-romldr before running on silicon.
+  - crates/sharc-ld/mem/adsp21569.mem remains MIT-licensed.
+- id: ADR-TC-STEADY-MEM
+  title: Steady-state loop copies for memory words set to one constant (amends ADR-TC-UNSWITCH-SINK's cap for them)
+  status: accepted
+  date: '2026-12-11'
+  context: 'Faust''s first-sample pulse (`iVec0[0] = 1; fTemp0 = iVec0[1]; ...; iVec0[1] = iVec0[0]`, 58 corpus
+    programs) stays in memory when the promotion pressure gate keeps the loop''s struct words there (rotary,
+    tape_echo). sir unswitch only versions header parameters, and its 600-instruction cap excludes the large Faust
+    sample loops anyway, so `(float)iVec0[1]` and every product with it are computed each sample (research
+    run9-ideas idea 7; raising the unswitch cap measured 0).'
+  decision: 'sir `version_steady_words` (after `unswitch_loops`) gives a call-free innermost loop a copy entered when
+    a set of memory words at loop-invariant addresses inside a `noalias` parameter''s extent hold their constants:
+    every store of the loop to such a word writes its constant, directly or as a load of another word of the set,
+    and no other store may touch them. The copy reads the constants, drops the stores to the words, and loads the
+    read-only words used beside them once before the loop; the folded constants are hoisted so that licm moves the
+    invariant products out. Cap: 2048 SIR instructions for both copies of a loop; off at -Os, with
+    -fno-version-loops and with `SIR_STEADY_MEM=0`.'
+  consequences:
+  - Code of an affected loop doubles (rotary, tape_echo). The original loop runs only while a word differs (Faust
+    the first block after instanceClear); no path is slower than before apart from the entry test, so WCET bounds
+    do not rise except by the test; factory patches are C without such words.
+  - 'Measured (1024-block run, cycles/sample incl. hash loop): tape_echo 439.9 -> 429.7 (2146x), 511.5 -> 500.0
+    (2156x); rotary 568.5 -> 567.8, 614.1 -> 613.5. The 256-sample bench runs the generic copy for 1 of 8 blocks.'
+- id: ADR-TC-SCATTERED-PROMOTE
+  title: Promote scattered struct words despite the index-span pressure gate (amends REQ-TC-144's gate)
+  status: accepted
+  date: '2026-12-11'
+  context: 'The promotion pressure gate (`SIR_SPAN_PRESSURE`, 48) keeps every word that only index ranges prove
+    disjoint in memory when the loop is under pressure. Where the words lie close together the backend''s index
+    windows reach them and they pack beside computations, but shimmer''s 57 state words lie between delay lines over
+    about 20 K words (23 distinct 64-word spans): 141 (2146x) / 166 (2156x) accesses per sample take an instruction
+    each (research run9-ideas idea 5). Lifting the gate for all loops measured shimmer -86 / -92 but rotary +94 /
+    +75 and tape_echo +106 / +27 (their words lie in 4 spans).'
+  decision: 'sir promotion keeps the span-proven candidates of a loop under pressure when they lie in more than 8
+    distinct 64-word spans of their roots (no set of index windows reaches them); the allocator then spills the
+    values it cannot hold to frame slots, which the hot frame layout places in packable windows.'
+  consequences:
+  - shimmer 852.4 -> 766.5 (2146x) / 788.8 -> 696.7 (2156x) cycles per sample, bit-identical over 1024 blocks; trk,
+    rotary and tape_echo unchanged
+    (their words lie in at most 4 spans).
+  - Either all or none of a loop's span-proven candidates is promoted, as before (only the threshold test changes).

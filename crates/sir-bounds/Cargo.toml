@@ -1,0 +1,13 @@
+[package]
+name = "sir-bounds"
+description = "Static bounds checking of sir programs: value-range analysis, memory model, per-access verdicts"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sir = { path = "../sir" }
+sharc-cc = { path = "../sharc-cc" }
+
+[lints]
+workspace = true

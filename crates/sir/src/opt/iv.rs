@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
+//! Loop strength reduction of indexed addresses (`strength_reduce`), linear-combination
+//! analysis (`linear`), and merging of pointer induction variables (`merge_pointer_ivs`, docs/architecture.md).
+
+use super::util::{
+    apply_subst, collect_natural_body, const_of, def_of, defined_in_body, loop_latches, plain_inst,
+    subst_block, Emitter,
+};
+use crate::ir::*;
+use crate::verify::idoms;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Single-latch natural loop with plain `br` entry and latch edges.
+struct SimpleLoop {
+    h: usize,
+    latch: usize,
+    entries: Vec<usize>,
+    body: BTreeSet<usize>,
+}
+
+/// Matched `ptradd base, linear(p)` candidate for [`strength_reduce`].
+struct SrCand {
+    b: usize,
+    ii: usize,
+    k: usize,
+    pty: Type,
+    step: i64,
+    pa: Inst,
+    sign: i64,
+    inv: Option<Value>,
+    inv_minus: bool,
+    conv: bool,
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Loop strength reduction of addresses: inside a loop with an induction parameter `i`
+/// (`i' = i +/- c` on the single back edge), `ptradd base, e` with `e` = `i`, `i + inv`,
+/// `inv + i`, `inv - i` or `-(i32)i` (base and inv defined outside the loop) becomes a new pointer
+/// parameter stepped by the back edge, so the backend can use post-modify addressing.
+pub fn strength_reduce(f: &mut Function) {
+    let mut guard = 0;
+    while strength_reduce_one(f) && guard < 64 {
+        guard += 1;
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Whether `v` is a conversion (or bitcast) of the counter `p` to i32.
+fn neg_conv_of(f: &Function, v: Value, p: Value) -> bool {
+    let conv = def_of(f, v).map(|(b, k)| &f.blocks[b].insts[k]);
+    f.ty(v) == Type::I32
+        && conv.is_some_and(|i| matches!(i.op, Opcode::Conv | Opcode::Bitcast) && i.args[0] == p)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Strength-reduces one eligible address computation in `f`, returning whether any changed.
+fn strength_reduce_one(f: &mut Function) -> bool {
+    let idom = idoms(f);
+    let preds = f.preds();
+    for h in 1..f.blocks.len() {
+        let Some(lp) = find_simple_loop(f, (&idom, &preds), h) else {
+            continue;
+        };
+        if let Some(cand) = find_sr_in_loop(f, &lp) {
+            rewrite_sr_cand(f, &lp, &cand);
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Recognises a single-latch loop at header `h` whose latch and entry edges are plain `br h(...)`.
+fn find_simple_loop(
+    f: &Function,
+    (idom, preds): (&[Option<Block>], &[Vec<Block>]),
+    h: usize,
+) -> Option<SimpleLoop> {
+    let latches = loop_latches(idom, preds, h);
+    if latches.len() != 1 {
+        return None;
+    }
+    let latch = latches[0];
+    let entries: Vec<usize> = preds[h]
+        .iter()
+        .map(|p| p.0 as usize)
+        .filter(|&p| p != latch)
+        .collect();
+    if entries.is_empty() || !br_targets(f, latch, h) {
+        return None;
+    }
+    if !entries.iter().all(|&e| br_targets(f, e, h)) {
+        return None;
+    }
+    let body = collect_natural_body(preds, h, &[latch]);
+    Some(SimpleLoop {
+        h,
+        latch,
+        entries,
+        body,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Returns whether block `b` ends in an unconditional `br` to header `h`.
+fn br_targets(f: &Function, b: usize, h: usize) -> bool {
+    matches!(&f.blocks[b].term, Term::Br(t) if t.block.0 as usize == h)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Extracts the constant step `c` when `la` is `p + c`, `c + p`, or `p - (-c)`.
+fn counter_step(f: &Function, p: Value, la: Value) -> Option<i64> {
+    let (b, idx) = def_of(f, la)?;
+    let i = &f.blocks[b].insts[idx];
+    if i.flags.sat {
+        return None;
+    }
+    let raw = match i.op {
+        Opcode::Add if i.args[0] == p => const_of(f, i.args[1]),
+        Opcode::Add if i.args[1] == p => const_of(f, i.args[0]),
+        Opcode::Sub if i.args[0] == p => const_of(f, i.args[1]).map(|c| -c),
+        _ => None,
+    }?;
+    Some(raw as i32 as i64)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Matches `p * c`, `c * p`, or `p << c` (non-saturating, `0 < |c| < 2^20`), returning `c`.
+fn scaled_counter(f: &Function, p: Value, v: Value) -> Option<i64> {
+    let (db, di) = def_of(f, v)?;
+    let i = &f.blocks[db].insts[di];
+    match i.op {
+        Opcode::Mul if !i.flags.sat => scaled_mul(f, i, p),
+        Opcode::Shl if i.args[0] == p => const_of(f, i.args[1])
+            .filter(|k| (0..20).contains(k))
+            .map(|k| 1i64 << k),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Extracts the constant factor `c` from `p * c` or `c * p` when `0 < |c| < 2^20`.
+fn scaled_mul(f: &Function, i: &Inst, p: Value) -> Option<i64> {
+    let other = if i.args[0] == p {
+        i.args[1]
+    } else if i.args[1] == p {
+        i.args[0]
+    } else {
+        return None;
+    };
+    const_of(f, other)
+        .map(|c| c as i32 as i64)
+        .filter(|&c| c != 0 && c.abs() < 1 << 20)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Matches `idx` as `sign * p + inv` (with `inv_minus` when subtracted from `inv` or negated).
+fn linear_index(
+    f: &Function,
+    (body, p): (&BTreeSet<usize>, Value),
+    idx: Value,
+) -> Option<(i64, Option<Value>, bool)> {
+    if idx == p {
+        return Some((1, None, false));
+    }
+    let (db, di) = def_of(f, idx)?;
+    let i = &f.blocks[db].insts[di];
+    if let Some(hit) = linear_add_sub(f, (body, p), i) {
+        return Some(hit);
+    }
+    scaled_counter(f, p, idx).map(|c| (c, None, false))
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Matches `add`/`sub`/`neg` forms of `linear_index`.
+fn linear_add_sub(
+    f: &Function,
+    (body, p): (&BTreeSet<usize>, Value),
+    i: &Inst,
+) -> Option<(i64, Option<Value>, bool)> {
+    if i.flags.sat {
+        return None;
+    }
+    match i.op {
+        Opcode::Add => linear_add(f, (body, p), i),
+        Opcode::Sub if i.args[1] == p && !defined_in_body(f, body, i.args[0]) => {
+            Some((-1, Some(i.args[0]), true))
+        }
+        Opcode::Neg if i.args[0] == p => Some((-1, None, true)),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Matches `p + inv`, `inv + p`, `c*p + inv`, or `inv + c*p` where `inv` is loop-invariant.
+fn linear_add(
+    f: &Function,
+    (body, p): (&BTreeSet<usize>, Value),
+    i: &Inst,
+) -> Option<(i64, Option<Value>, bool)> {
+    let (a, b) = (i.args[0], i.args[1]);
+    if a == p && !defined_in_body(f, body, b) {
+        return Some((1, Some(b), false));
+    }
+    if b == p && !defined_in_body(f, body, a) {
+        return Some((1, Some(a), false));
+    }
+    if let Some(c) = scaled_counter(f, p, a).filter(|_| !defined_in_body(f, body, b)) {
+        return Some((c, Some(b), false));
+    }
+    scaled_counter(f, p, b)
+        .filter(|_| !defined_in_body(f, body, a))
+        .map(|c| (c, Some(a), false))
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Matches `idx` directly or through an unsigned-to-`i32` modular conversion/negation.
+fn match_ptradd_index(
+    f: &Function,
+    (body, p, pty): (&BTreeSet<usize>, Value, Type),
+    idx: Value,
+) -> Option<(i64, Option<Value>, bool, bool)> {
+    if let Some((sign, inv, inv_minus)) = linear_index(f, (body, p), idx) {
+        return Some((sign, inv, inv_minus, false));
+    }
+    if pty == Type::I32 {
+        return None;
+    }
+    let (db, di) = def_of(f, idx)?;
+    let i = &f.blocks[db].insts[di];
+    if matches!(i.op, Opcode::Conv | Opcode::Bitcast) && f.ty(i.args[0]) == pty {
+        let (sign, inv, inv_minus) = linear_index(f, (body, p), i.args[0])?;
+        return Some((sign, inv, inv_minus, true));
+    }
+    let neg = i.op == Opcode::Neg && !i.flags.sat;
+    (neg && neg_conv_of(f, i.args[0], p)).then_some((-1, None, true, true))
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Searches `lp` for the first strength-reducible `ptradd` across all integer header counters.
+fn find_sr_in_loop(f: &Function, lp: &SimpleLoop) -> Option<SrCand> {
+    let mut blocks: Vec<usize> = lp.body.iter().copied().collect();
+    blocks.sort();
+    for (k, &p) in f.blocks[lp.h].params.iter().enumerate() {
+        if let Some(cand) = find_sr_for_param(f, lp, (&blocks, k, p)) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Searches `blocks` for a `ptradd` linear in header counter `(k, p)`.
+fn find_sr_for_param(
+    f: &Function,
+    lp: &SimpleLoop,
+    (blocks, k, p): (&[usize], usize, Value),
+) -> Option<SrCand> {
+    let pty = f.ty(p);
+    if !matches!(pty, Type::I32 | Type::U32) {
+        return None;
+    }
+    let Term::Br(t) = &f.blocks[lp.latch].term else {
+        unreachable!();
+    };
+    let step = counter_step(f, p, t.args[k])?;
+    for &b in blocks {
+        if let Some(cand) = find_sr_in_block(f, lp, (b, k, p, pty, step)) {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Scans block `b` for a matching `ptradd base, linear(p)` instruction.
+fn find_sr_in_block(
+    f: &Function,
+    lp: &SimpleLoop,
+    (b, k, p, pty, step): (usize, usize, Value, Type, i64),
+) -> Option<SrCand> {
+    for (ii, pa) in f.blocks[b].insts.iter().enumerate() {
+        if pa.op != Opcode::PtrAdd || defined_in_body(f, &lp.body, pa.args[0]) {
+            continue;
+        }
+        let Some((sign, inv, inv_minus, conv)) =
+            match_ptradd_index(f, (&lp.body, p, pty), pa.args[1])
+        else {
+            continue;
+        };
+        return Some(SrCand {
+            b,
+            ii,
+            k,
+            pty,
+            step,
+            pa: pa.clone(),
+            sign,
+            inv,
+            inv_minus,
+            conv,
+        });
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Emits the invariant-plus-counter entry offset when `cand.inv` is `Some(iv)`.
+fn emit_entry_with_inv(em: &mut Emitter, cand: &SrCand, (p0, iv): (Value, Value)) -> Value {
+    let pty = cand.pty;
+    if !cand.inv_minus && cand.sign != 1 {
+        let c = em.konst(pty, cand.sign);
+        let m = em.push(Opcode::Mul, pty, vec![p0, c]);
+        return em.push(Opcode::Add, pty, vec![m, iv]);
+    }
+    let (op, args) = if cand.inv_minus {
+        (Opcode::Sub, vec![iv, p0])
+    } else {
+        (Opcode::Add, vec![p0, iv])
+    };
+    em.push(op, pty, args)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Emits the initial entry-edge offset expression for `cand` given entry counter `p0`.
+fn emit_entry_offset(f: &mut Function, cand: &SrCand, p0: Value) -> (Vec<Inst>, Value) {
+    let mut out = Vec::new();
+    let mut em = Emitter { f, out: &mut out };
+    let pty = cand.pty;
+    let off = match cand.inv {
+        Some(iv) => emit_entry_with_inv(&mut em, cand, (p0, iv)),
+        None if cand.inv_minus => em.push(Opcode::Neg, pty, vec![p0]),
+        None if cand.sign != 1 => {
+            let c = em.konst(pty, cand.sign);
+            em.push(Opcode::Mul, pty, vec![p0, c])
+        }
+        None => p0,
+    };
+    let off = if cand.conv {
+        em.push(Opcode::Conv, Type::I32, vec![off])
+    } else {
+        off
+    };
+    (out, off)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Rewrites `lp` to carry `cand`'s address as a stepped pointer parameter `q`.
+fn rewrite_sr_cand(f: &mut Function, lp: &SimpleLoop, cand: &SrCand) {
+    let pt = f.ty(cand.pa.result.unwrap());
+    let base = cand.pa.args[0];
+    let q = f.add_param(Block(lp.h as u32), pt);
+    for &e in &lp.entries {
+        let Term::Br(t) = &f.blocks[e].term else {
+            unreachable!();
+        };
+        let p0 = t.args[cand.k];
+        let (mut insts, off) = emit_entry_offset(f, cand, p0);
+        let q0 = Emitter { f, out: &mut insts }.push(Opcode::PtrAdd, pt, vec![base, off]);
+        f.blocks[e].insts.extend(insts);
+        if let Term::Br(t) = &mut f.blocks[e].term {
+            t.args.push(q0);
+        }
+    }
+    let mut step_insts = Vec::new();
+    let qn = {
+        let mut em = Emitter {
+            f,
+            out: &mut step_insts,
+        };
+        let c = em.konst(Type::I32, (cand.sign * cand.step) as i32 as i64);
+        em.push(Opcode::PtrAdd, pt, vec![q, c])
+    };
+    f.blocks[lp.latch].insts.extend(step_insts);
+    if let Term::Br(t) = &mut f.blocks[lp.latch].term {
+        t.args.push(qn);
+    }
+    let r = cand.pa.result.unwrap();
+    f.blocks[cand.b].insts.remove(cand.ii);
+    let map = BTreeMap::from([(r, q)]);
+    apply_subst(f, &map);
+}
+
+type Lin = (BTreeMap<Value, u32>, u32);
+
+// TRLC-LINKS: REQ-TC-216
+/// Computes `x + m * y` modulo 2^32 on linear combinations of leaf values.
+fn lin_add(mut x: Lin, y: Lin, m: u32) -> Lin {
+    for (l, n) in y.0 {
+        let e = x.0.entry(l).or_insert(0);
+        *e = e.wrapping_add(n.wrapping_mul(m));
+    }
+    x.0.retain(|_, n| *n != 0);
+    (x.0, x.1.wrapping_add(y.1.wrapping_mul(m)))
+}
+
+// TRLC-LINKS: REQ-TC-216
+/// Scales linear combination `x` by `m` modulo 2^32.
+fn lin_scale(x: Lin, m: u32) -> Lin {
+    lin_add((BTreeMap::new(), 0), x, m)
+}
+
+// TRLC-LINKS: REQ-TC-216
+/// A value as a linear combination of leaf values plus a constant, modulo 2^32: through
+/// `ptradd`, `add`, `sub`, `neg` and multiplication or left shift by constants (all
+/// wrapping, without saturation).
+pub(crate) fn linear(f: &Function, v: Value, depth: u32) -> Lin {
+    let leaf = || (BTreeMap::from([(v, 1u32)]), 0u32);
+    if depth == 0 {
+        return leaf();
+    }
+    let Some((b, k)) = def_of(f, v) else {
+        return leaf();
+    };
+    let i = &f.blocks[b].insts[k];
+    let int = |t: Type| matches!(t, Type::I32 | Type::U32 | Type::Ptr(_));
+    if i.flags.sat || !i.ty.is_some_and(int) {
+        return leaf();
+    }
+    linear_inst(f, i, depth - 1).unwrap_or_else(leaf)
+}
+
+// TRLC-LINKS: REQ-TC-216
+/// Evaluates one linear instruction at remaining recursion budget `rem`.
+fn linear_inst(f: &Function, i: &Inst, rem: u32) -> Option<Lin> {
+    match i.op {
+        Opcode::Const => linear_const(i),
+        Opcode::PtrAdd | Opcode::Add => Some(lin_add(
+            linear(f, i.args[0], rem),
+            linear(f, i.args[1], rem),
+            1,
+        )),
+        Opcode::Sub => Some(lin_add(
+            linear(f, i.args[0], rem),
+            linear(f, i.args[1], rem),
+            u32::MAX,
+        )),
+        Opcode::Neg => Some(lin_scale(linear(f, i.args[0], rem), u32::MAX)),
+        Opcode::Mul => linear_mul(f, i, rem),
+        Opcode::Shl => linear_shl(f, i, rem),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-216
+/// Evaluates an integer constant for [`linear`].
+fn linear_const(i: &Inst) -> Option<Lin> {
+    match i.imm {
+        Imm::Int(n) => Some((BTreeMap::new(), n as u32)),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-216
+/// Evaluates a constant-shift `shl` for [`linear`].
+fn linear_shl(f: &Function, i: &Inst, rem: u32) -> Option<Lin> {
+    const_of(f, i.args[1])
+        .filter(|c| (0..32).contains(c))
+        .map(|c| lin_scale(linear(f, i.args[0], rem), 1 << c))
+}
+
+// TRLC-LINKS: REQ-TC-216
+/// Evaluates `mul` by a constant on either side for [`linear`].
+fn linear_mul(f: &Function, i: &Inst, rem: u32) -> Option<Lin> {
+    match (const_of(f, i.args[0]), const_of(f, i.args[1])) {
+        (_, Some(c)) => Some(lin_scale(linear(f, i.args[0], rem), c as u32)),
+        (Some(c), _) => Some(lin_scale(linear(f, i.args[1], rem), c as u32)),
+        _ => None,
+    }
+}
+
+/// Header and edge-argument tables for a loop examined by [`merge_pointer_ivs`].
+struct MergeLoop {
+    params: Vec<Value>,
+    largs: Vec<Value>,
+    eargs: Vec<Vec<Value>>,
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Merges pointer induction parameters of one loop that walk the same stream: a header
+/// parameter `q2` whose latch value is `q2 + s` while another's, `q1`, is `q1 + s`, and
+/// whose entry values are `q1`'s plus the same constant `k` on every entry edge, is
+/// `q1 + k` at every arrival at the header (by induction over the back edge). Its uses then
+/// read `ptradd q1, k`, so the accesses go through one pointer at constant offsets, as
+/// `w[2 * i]` and `w[2 * i + 1]` (the backend pairs such accesses for the two processing
+/// elements, sharc-cc `slp`). The dead parameter is removed afterwards.
+pub fn merge_pointer_ivs(f: &mut Function) {
+    let idom = idoms(f);
+    let preds = f.preds();
+    for h in 1..f.blocks.len() {
+        let Some(lp) = find_merge_loop(f, (&idom, &preds), h) else {
+            continue;
+        };
+        let map = find_iv_merges(f, &lp);
+        for (q2, (q1, k)) in map {
+            rewrite_merged_iv(f, q2, (q1, k));
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Collects header parameters and branch arguments for a single-latch loop at `h`.
+fn find_merge_loop(
+    f: &Function,
+    (idom, preds): (&[Option<Block>], &[Vec<Block>]),
+    h: usize,
+) -> Option<MergeLoop> {
+    let latches = loop_latches(idom, preds, h);
+    if latches.len() != 1 {
+        return None;
+    }
+    let latch = latches[0];
+    let entries: Vec<usize> = preds[h]
+        .iter()
+        .map(|p| p.0 as usize)
+        .filter(|&p| p != latch)
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let largs = br_args_to(f, latch, h)?;
+    let eargs: Vec<Vec<Value>> = entries
+        .iter()
+        .map(|&e| br_args_to(f, e, h))
+        .collect::<Option<_>>()?;
+    Some(MergeLoop {
+        params: f.blocks[h].params.clone(),
+        largs,
+        eargs,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Returns branch arguments if block `b` ends in an unconditional `br` to `h`.
+fn br_args_to(f: &Function, b: usize, h: usize) -> Option<Vec<Value>> {
+    match &f.blocks[b].term {
+        Term::Br(t) if t.block.0 as usize == h => Some(t.args.clone()),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Computes constant step `s` when header pointer parameter `q` steps by `q + s` on the latch.
+fn ptr_iv_step(f: &Function, q: Value, la: Value) -> Option<u32> {
+    if !matches!(f.ty(q), Type::Ptr(_)) {
+        return None;
+    }
+    let (mut t, c) = linear(f, la, 4);
+    (t.remove(&q) == Some(1) && t.is_empty()).then_some(c)
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Returns the constant non-negative offset `a2 - a1 <= 2^20` if identical on every entry edge.
+fn entry_const_diff(f: &Function, eargs: &[Vec<Value>], (k1, k2): (usize, usize)) -> Option<i64> {
+    let mut kk: Option<u32> = None;
+    for ea in eargs {
+        let (t1, c1) = crate::jamdep::linear_addr(f, ea[k1]);
+        let (t2, c2) = crate::jamdep::linear_addr(f, ea[k2]);
+        let d = c2.wrapping_sub(c1);
+        if t1 != t2 || kk.is_some_and(|x| x != d) {
+            return None;
+        }
+        kk = Some(d);
+    }
+    let kc = kk? as i32;
+    (0..=1 << 20).contains(&kc).then_some(kc as i64)
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Finds `q2 -> (q1, k)` pairs of pointer induction parameters sharing a constant-offset stream.
+fn find_iv_merges(f: &Function, lp: &MergeLoop) -> BTreeMap<Value, (Value, i64)> {
+    let steps: Vec<Option<u32>> = (0..lp.params.len())
+        .map(|k| ptr_iv_step(f, lp.params[k], lp.largs[k]))
+        .collect();
+    let mut map = BTreeMap::new();
+    let mut merged = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    for k2 in 0..lp.params.len() {
+        let Some(s2) = steps[k2] else { continue };
+        if targets.contains(&k2) {
+            continue;
+        }
+        let Some((k1, off)) = find_base_iv(f, lp, (&steps, &merged, k2, s2)) else {
+            continue;
+        };
+        map.insert(lp.params[k2], (lp.params[k1], off));
+        merged.insert(k2);
+        targets.insert(k1);
+    }
+    map
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Finds the first surviving parameter `k1` from which `k2` differs by a constant offset.
+fn find_base_iv(
+    f: &Function,
+    lp: &MergeLoop,
+    (steps, merged, k2, s2): (&[Option<u32>], &BTreeSet<usize>, usize, u32),
+) -> Option<(usize, i64)> {
+    for (k1, &s1) in steps.iter().enumerate() {
+        if k1 == k2 || merged.contains(&k1) {
+            continue;
+        }
+        if s1 != Some(s2) || f.ty(lp.params[k1]) != f.ty(lp.params[k2]) {
+            continue;
+        }
+        if let Some(off) = entry_const_diff(f, &lp.eargs, (k1, k2)) {
+            return Some((k1, off));
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Returns whether block `blk` references value `v` in any instruction or terminator.
+fn block_uses(blk: &BlockData, v: Value) -> bool {
+    if blk.insts.iter().any(|i| i.args.contains(&v)) {
+        return true;
+    }
+    blk.term.uses().into_iter().any(|u| u == v)
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// Replaces every block's uses of `q2` with `ptradd q1, k` inserted at the top of that block.
+fn rewrite_merged_iv(f: &mut Function, q2: Value, (q1, k): (Value, i64)) {
+    let ty = f.ty(q2);
+    for b in 0..f.blocks.len() {
+        if !block_uses(&f.blocks[b], q2) {
+            continue;
+        }
+        let c = f.new_value(Type::I32);
+        let r = f.new_value(ty);
+        let one = BTreeMap::from([(q2, r)]);
+        let blk = &mut f.blocks[b];
+        subst_block(blk, &one);
+        blk.insts.insert(
+            0,
+            plain_inst((Some(r), Some(ty)), Opcode::PtrAdd, vec![q1, c]),
+        );
+        blk.insts.insert(
+            0,
+            Inst {
+                result: Some(c),
+                ty: Some(Type::I32),
+                op: Opcode::Const,
+                flags: Flags::default(),
+                imm: Imm::Int(k),
+                args: vec![],
+            },
+        );
+    }
+}

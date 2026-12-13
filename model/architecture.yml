@@ -1,0 +1,578 @@
+schemaVersion: 3
+architecture:
+  functionalGroups:
+  - id: FG-TC-ISA
+    name: Instruction set and object format
+    description: The SHARC instruction set as data and the ELF32 object format every tool shares.
+    prose: The SHARC instruction set as data and the ELF32 object format every tool shares.
+  - id: FG-TC-BINUTILS
+    name: Assembler, linker and binary tools
+    description: Assembler, linker, boot-stream builder, objdump and nm.
+    prose: Assembler, linker, boot-stream builder, objdump and nm.
+  - id: FG-TC-COMPILER
+    name: Compiler
+    description: The sir IR and interpreter, the SHARC backend and the C frontend; later a DSP dataflow language.
+    prose: The sir IR and interpreter, the SHARC backend and the C frontend; later a DSP dataflow language.
+  - id: FG-TC-RUNTIME
+    name: Run-time library
+    description: crt0, interrupt dispatch, libc subset and the DSP math library.
+    prose: crt0, interrupt dispatch, libc subset and the DSP math library.
+  functionalUnits:
+  - id: FU-TC-ISA
+    name: SHARC instruction set
+    group: FG-TC-ISA
+    prose: 'sharc-isa: register codes, conditions, compute fields, instruction forms (decode and encode tables)
+      and the PGR assembly syntax, shared with the simulator open-sharc-sim. Coverage: universal registers, conditions,
+      compute fields, instruction forms with decode and encode, disassembly.'
+    tags:
+    - crate:sharc-isa
+  - id: FU-TC-OBJ
+    name: Object format
+    group: FG-TC-ISA
+    prose: 'sharc-obj: ELF32 little-endian with the private e_machine 0x9053, word-addressed sections of 16/32/40/48/64-bit
+      width, symbols and SHARC RELA relocations (docs/object-format.md). Coverage: ELF32 objects and executables,
+      word sections, symbols, RELA relocations. Documented in: docs/object-format.md.'
+    tags:
+    - crate:sharc-obj
+  - id: FU-TC-AS
+    name: Assembler
+    group: FG-TC-BINUTILS
+    prose: 'sharc-as: assembles the PGR syntax (ADI-compatible subset, so manual examples assemble) into ELF32 relocatable
+      objects with SHARC memory spaces. Coverage: PGR syntax, preprocessor, directives, relocations (docs/assembler.md).
+      Open questions: 2. Documented in: docs/assembler.md.'
+    tags:
+    - crate:sharc-as
+  - id: FU-TC-LD
+    name: Linker
+    group: FG-TC-BINUTILS
+    prose: 'sharc-ld: links objects against a memory-map description (internal blocks, external DDR2), with overlays.
+      Coverage: linking in progress (README). Open questions: shared with sharc-ldr, 6.'
+    tags:
+    - crate:sharc-ld
+  - id: FU-TC-LDR
+    name: Boot-stream builder
+    group: FG-TC-BINUTILS
+    prose: 'sharc-ldr: builds and verifies boot streams in the public loader format (SPI slave 32-bit packing, block
+      tags, final init) with our own open boot kernel. Coverage: boot-stream builder in progress (README).'
+    tags:
+    - crate:sharc-ldr
+  - id: FU-TC-BINUTILS
+    name: Binary utilities
+    group: FG-TC-BINUTILS
+    prose: 'sharc-binutils: sharc-objdump and sharc-nm. Coverage: placeholder.'
+    tags:
+    - crate:sharc-binutils
+  - id: FU-TC-SIR
+    name: sir IR and interpreter
+    group: FG-TC-COMPILER
+    prose: 'sir: typed SSA IR with DSP primitives (fixed and float arithmetic, saturation, fractional MAC, circular
+      buffers, 2-vectors for SIMD) and an interpreter with bit-exact SHARC arithmetic; later a native JIT/AOT for
+      PC testing. Coverage: IR and bit-exact arithmetic in progress; markers on all files.'
+    tags:
+    - crate:sir
+  - id: FU-TC-SIR-TV
+    name: Translation validation
+    group: FG-TC-COMPILER
+    prose: 'sir-smt (sir semantics as SMT terms, own bit-blaster, z3 SAT and cvc5 legs), sir-tv (equivalence of a
+      function before and after each sir pass: bounded unrolling, interpreter replay of counterexamples) and
+      sharc-cc-tv (sharc-cc with -fvalidate; machine-IR check of fill_delay_slots and finish_loops).'
+    tags:
+    - crate:sir-smt
+    - crate:sir-tv
+    - crate:sharc-cc-tv
+  - id: FU-TC-SIR-EGRAPH
+    name: E-graph optimiser
+    group: FG-TC-COMPILER
+    prose: 'sir-egraph: equality saturation on sir (egg, deterministic) with typed rewrite rules, each proven by both
+      sir-smt solver legs; size or cycle extraction. Off unless sharc-cc -fegraph.'
+    tags:
+    - crate:sir-egraph
+  - id: FU-TC-SUPEROPT
+    name: Peephole superoptimiser
+    group: FG-TC-COMPILER
+    prose: 'sharc-superopt: mining of machine-IR windows from compiled code, enumerative search for shorter
+      equivalents, and proofs (both sir-smt legs) of every instance of the sharc-cc peep_proven rules. Off unless
+      sharc-cc -fproven-peep.'
+    tags:
+    - crate:sharc-superopt
+  - id: FU-TC-WCET
+    name: Worst-case execution time analysis
+    group: FG-TC-COMPILER
+    prose: 'sharc-wcet: static worst-case execution time bounds of linked SHARC images (control-flow reconstruction,
+      loop bounds from induction analysis and annotations, pipeline and memory timing after the PGR stall rules),
+      checked against the simulator.'
+    tags:
+    - crate:sharc-wcet
+  - id: FU-TC-SIR-BOUNDS
+    name: Static bounds checking
+    group: FG-TC-COMPILER
+    prose: 'sir-bounds: value-range analysis and a memory model over sir programs, giving a verdict for every memory
+      access (in bounds, out of bounds or unknown).'
+    tags:
+    - crate:sir-bounds
+  - id: FU-TC-CC
+    name: SHARC backend
+    group: FG-TC-COMPILER
+    prose: 'sharc-cc: sir to SHARC - instruction selection, register allocation over both register files, hardware-loop
+      formation, modulo scheduling, multifunction and dual-move packing, SIMD selection. Coverage: machine IR and
+      legalisation, instruction selection, linear-scan allocation, frames, ABI v0 (docs/abi.md), mirsim executor
+      with differential tests, command-line driver; simulator end-to-end tests pass (compile, assemble, link, run).
+      Documented in: docs/abi.md and docs/perf.md (benchmarks).'
+    tags:
+    - crate:sharc-cc
+  - id: FU-TC-BENCH
+    name: Performance regression harness
+    group: FG-TC-COMPILER
+    prose: 'sharc-bench: sound kernels (filters, FIRs, modulated delay, oversampled waveshapers, NAM layers, FDN
+      reverb, waveguide piano strings) compiled by sharc-cc and run in the simulator; every result checked against
+      the sir interpreter and, for default builds, an x86 build of the same C bit for bit; cycle and stack-access
+      budgets per kernel and flag set (budgets.toml) with the generated table in docs/perf.md. Command line
+      sharc-bench. Documented in: crates/sharc-bench/README.md, docs/perf.md.'
+    tags:
+    - crate:sharc-bench
+  - id: FU-TC-CFRONT
+    name: C frontend
+    group: FG-TC-COMPILER
+    prose: 'cfront: C11 with CHAR_BIT 32 (preprocessor, parser, semantic analysis) to sir. Coverage: preprocessor,
+      parser and semantic analysis to a typed AST, linkage merging, initializers, pragmas, C snippet corpus.'
+    tags:
+    - crate:cfront
+  - id: FU-TC-RT
+    name: Run-time library
+    group: FG-TC-RUNTIME
+    prose: 'libsharc-rt: crt0, interrupt dispatch, memcpy and friends, float/fixed helpers, a DSP math library (FIR/IIR/FFT,
+      also driving the 2146x accelerators). Coverage: skeleton.'
+    tags:
+    - crate:libsharc-rt
+  - id: FU-TC-FAUST-SIR
+    name: Faust sir backend
+    group: FG-TC-COMPILER
+    prose: 'tools/faust-sir/src: the sir backend that tools/faust-sir/build.sh builds into Faust (REF-FAUST-SIR,
+      -lang sir). It translates the FIR of Faust''s scalar mode operation for operation into a sir module with the
+      functions of Faust''s C output, states the facts every such program has (noalias pointers, rings, read-only
+      fields, private tables, rare event regions), and adds lane groups (sir_lanes), event regions with held values
+      (sir_event), guard words of mirrored delay lines and value ranges of integer fields (sir_ranges). GPL-3.0-or-later,
+      a tool: nothing of it enters libsharc-rt. Documented in: tools/faust-sir/README.md.'
+    tags:
+    - tool:faust-sir
+  - id: FU-TC-POLICY
+    name: Repository policy checks
+    group: FG-TC-BINUTILS
+    prose: 'repo-policy: tests run in CI that check the repository against its own rules: the licence of every crate,
+      every registry dependency recorded in docs/third-party.md, no vendor or vendor-product names (by hash), no
+      firmware images, vendor tool output, captures, impulse responses or build directories, and a source citation
+      in every modelling source file (exempt files listed with reasons). Owned by the model agent.'
+    tags:
+    - crate:repo-policy
+  - id: FU-TC-SIR-OPT
+    name: sir pass pipeline and scalar passes
+    group: FG-TC-COMPILER
+    prose: 'sir::opt (opt.rs): the fixed pass pipeline over a sir module (optimize, optimize_observed with its OptEvent
+      per pass): per function the early passes (remove_unreachable, fold_constants, simplify, mem2reg, dce), then the
+      module-level inline_calls (callees of at most 60 instructions, 6 in an opt_size caller), then per function three
+      cleanup rounds (fold_constants, combine_offsets, simplify, bool_arith, fold_branches, remove_unreachable,
+      remove_dead_params, dce),
+      if-conversion, load_cse, div_pow2, div_const, hoist_loop_constants, canon_loops, the loop passes, the memory
+      passes, the induction passes (rem_counters, licm, combine_offsets, strength_reduce, merge_pointer_ivs,
+      jam_outer_pairs) and the
+      late cleanup (if-conversion, bool_arith, canon_loops, remove_dead_cycles, demote_for_pressure, dce). Every pass
+      preserves the interpreter semantics; the order is ADR-TC-LOOP-PASS-ORDER.'
+    tags:
+    - crate:sir
+  - id: FU-TC-SIR-CFOPT
+    name: If-conversion and 0/1 logic
+    group: FG-TC-COMPILER
+    prose: 'sir::ifconv (speculation-safe diamonds and triangles to select, ADR-TC-IFCONV, loads of noalias objects
+      ADR-TC-IFCONV-SPECLOAD) and sir::boolarith (products and sums of 0/1 compare results as i1 logic,
+      ADR-TC-BRANCHES), run after the cleanup rounds, after unrolling and after promotion; sir::evchain (one flag test
+      for a run of event guards, ADR-TC-IFCONV-EVENTS) last.'
+    tags:
+    - crate:sir
+  - id: FU-TC-SIR-LOOPOPT
+    name: Loop shape passes
+    group: FG-TC-COMPILER
+    prose: 'sir::canon (counted-loop canonicalisation on the signed-overflow rule, remove_dead_cycles; ADR-TC-LOOP-CANON),
+      sir::unroll (full unrolling of constant-trip loops up to 16 trips and 256 instructions, split_slots;
+      ADR-TC-UNROLL), sir::jam (unroll-and-jam by two for the two processing elements, bit-exact) and the loop parts of
+      sir::opt (unroll_small_loops, hoist_loop_constants, licm, strength_reduce, rem_counters, merge_pointer_ivs), and
+      sir::reassoc (combine_offsets: `(x + c1) - c2` to `x + c`, so index chains strength-reduce).'
+    tags:
+    - crate:sir
+  - id: FU-TC-SIR-MEMOPT
+    name: Loop memory passes
+    group: FG-TC-COMPILER
+    prose: 'sir::interchange (section-major interchange of filter cascades under their own run-time test,
+      ADR-TC-SECTION-MAJOR), sir::fieldver (loops reading fields through pointers versioned on the fields'' entry
+      values, ADR-TC-FIELD-VERSION), the versioning (version_loops, version_loop_bounds) and promotion (promote_loop_memory,
+      load_cse) of sir::opt, sir::span (index value ranges, ADR-TC-INDEX-SPANS) and sir::demote (promoted words back
+      to their homes under register pressure). The interchange and versioning facts (headers, proven disjoint pairs)
+      are handed to promotion and demotion within one function.'
+    tags:
+    - crate:sir
+  - id: FU-TC-SIR-RING
+    name: Ring-buffer idioms
+    group: FG-TC-COMPILER
+    prose: 'sir::ring and sir::ring::wrap: masked and wrapped ring positions of a loop become circ values (ring_idioms,
+      wrapped_rings) that the backend keeps in DAG registers with -fcircbuf (ADR-TC-CIRCBUF, ADR-TC-CIRCBUF-IDIOMS);
+      wrapped_rings and the DAG rings also by default at -O2 unless -fno-wrapped-rings (ADR-TC-RING-DEFAULT).
+      sir::ring::taps (delay_taps): masked delay-line indices without inner masks, and the taps of mirrored lines
+      (ring facts with guard words, from tools/faust-sir) read from one anchor (ADR-TC-DELAYTAP-MIRROR).'
+    tags:
+    - crate:sir
+  - id: FU-TC-CC-DRIVER
+    name: Compiler driver
+    group: FG-TC-COMPILER
+    prose: 'sharc-cc main.rs, driver.rs and wp.rs: parses the command line, runs the phases C (cfront) or .sir input to
+      optimised sir, sir to assembly, assembly to object (sharc-as library) and objects to an executable (sharc-ld
+      library with the default memory map of the target), stopping after --emit-sir, -S or -c; --whole-program compiles
+      several units in one run.'
+    tags:
+    - crate:sharc-cc
+  - id: FU-TC-CC-ISEL
+    name: Legalisation and instruction selection
+    group: FG-TC-COMPILER
+    prose: 'sharc-cc legalize (helper calls for operations without a short SHARC sequence), isel and isel_chain (sir to
+      machine IR over virtual registers, hardware-loop formation), simd (two iterations per pass in PEx and PEy) and slp
+      (lane pairing of two independent results).'
+    tags:
+    - crate:sharc-cc
+  - id: FU-TC-CC-SCHED
+    name: Scheduling and packing
+    group: FG-TC-COMPILER
+    prose: 'sharc-cc sched (modulo scheduling of hardware DO-loop bodies on virtual registers), listsched (list
+      scheduling for SHARC+), bundle (multifunction instruction rules and final legalisation), dagdist (DAG register
+      write-to-use distance) and the packer peep::pack (dual moves and multifunction packing).'
+    tags:
+    - crate:sharc-cc
+  - id: FU-TC-CC-REGALLOC
+    name: Register allocation
+    group: FG-TC-COMPILER
+    prose: 'sharc-cc regalloc (liveness and linear scan per register class with spilling and rematerialisation, DAG
+      steering), ipra (per-callee clobber sets, ADR-TC-IPA-RA), circ (circular buffers in DAG registers), dagsplit (no
+      DAG register as data of a same-DAG access) and racheck (independent check of a finished allocation). The trial
+      variants (rings or not, steered, hard-wired M registers; ADR-TC-M-ALLOC) are chosen by estimated weighted size.'
+    tags:
+    - crate:sharc-cc
+  - id: FU-TC-CC-FINISH
+    name: Frame and final machine-IR stages
+    group: FG-TC-COMPILER
+    prose: 'sharc-cc frame (prologue, epilogue, call and return sequences, docs/abi.md), peep (local clean-ups,
+      post-modify folding, delay-slot filling, finish_loops), branch (branch layout, ADR-TC-BRANCHES), cpool (loop
+      constant pool, ADR-TC-CONST-POOL) and the final checks bundle::check, loopcheck::check and loopcheck::check_abi.'
+    tags:
+    - crate:sharc-cc
+  contract:
+    provides:
+    - id: CAP-TC-ISA
+      kind: capability
+      note: Describe the ADSP-2146x instruction set once, as data, exactly as the Programming Reference defines
+        it, for the toolchain and the simulator.
+    - id: CAP-TC-ASSEMBLE
+      kind: capability
+      note: Assemble PGR-syntax SHARC assembly into relocatable objects.
+    - id: CAP-TC-LINK
+      kind: capability
+      note: Link objects into executables placed by a memory map.
+    - id: CAP-TC-BOOT
+      kind: capability
+      note: Build boot streams that a 2146x boots from, with an open boot kernel.
+    - id: CAP-TC-COMPILE
+      kind: capability
+      note: Compile C (and later a DSP dataflow language) into efficient SHARC code.
+    - id: CAP-TC-RUNTIME
+      kind: capability
+      note: Provide the run-time and DSP library that compiled programs need.
+    - id: CAP-TC-VERIFIED
+      kind: capability
+      note: Verify every tool end to end in the simulator against the bit-exact IR interpreter.
+    - id: CAP-TC-ANALYSIS
+      kind: capability
+      note: Prove properties of compiled programs statically - the equivalence of each optimisation step, the bounds
+        of every memory access and the worst-case execution time of a call.
+    - id: CAP-TC-PROVENANCE
+      kind: capability
+      note: Contain only what public documentation and our own work define.
+  actors:
+  - id: ACT-DSP-DEVELOPER
+    name: DSP developer
+    description: Writes SHARC assembly, C or dataflow code and builds it with the toolchain.
+  - id: ACT-MAINTAINER
+    name: Toolchain maintainer
+    description: Writes the tools from the public manuals.
+  referencedElements:
+  - id: REF-SHARC-PGR
+    kind: standard
+    name: SHARC Processor Programming Reference rev 2.4
+    publisher: Analog Devices
+  - id: REF-ADSP2146X-HWR
+    kind: standard
+    name: ADSP-214xx Hardware Reference rev 1.1 and ADSP-21467/21469 data sheet
+    publisher: Analog Devices
+  - id: REF-LOADER-MANUAL
+    kind: standard
+    name: Loader manual (boot stream format)
+    publisher: Analog Devices
+  - id: REF-ELF-GABI
+    kind: standard
+    name: System V gABI (ELF32) and DWARF
+    publisher: System V ABI / DWARF committee
+  - id: REF-ISO-C11
+    kind: standard
+    name: ISO/IEC 9899:2011 (C11)
+    publisher: ISO
+  - id: REF-SIMULATOR
+    kind: external-tool
+    name: open-sharc-sim SHARC core (dev-only test dependency)
+    publisher: open-sharc-sim
+  - id: REF-SMT-SOLVERS
+    kind: external-tool
+    name: z3 (as a SAT solver on DIMACS) and cvc5 (SMT-LIB2), run as processes
+    publisher: Microsoft Research / Stanford and Iowa
+  - id: REF-HOST-CC
+    kind: external-tool
+    name: Host C compiler for x86-64 (cc), the oracle build of sharc-bench
+    publisher: GCC / LLVM projects
+  - id: REF-FAUST-SIR
+    kind: external-tool
+    name: Faust compiler with the sir backend (tools/faust-sir, -lang sir), run outside the toolchain's builds
+    publisher: GRAME (Faust) with the toolchain's backend patch
+  interfaces:
+  - id: IF-TC-ISA-API
+    name: Instruction-set tables API
+    protocol: Rust API (decode, encode, syntax)
+    owner: FU-TC-ISA
+  - id: IF-TC-ELF
+    name: Object and executable files
+    protocol: ELF32, e_machine 0x9053 (docs/object-format.md)
+    owner: FU-TC-OBJ
+  - id: IF-TC-LINK-MAP
+    name: Link map file
+    protocol: 'Text, one part per `## ` heading (crates/sharc-ld README, "Map file"): memories, regions, blocks with
+      free ranges, sections with input sections, symbols, section symbols with sizes; columns of a part are only
+      appended to'
+    owner: FU-TC-LD
+  - id: IF-TC-MEMORY-DESC
+    name: Memory description file
+    protocol: 'Text, one statement per line, # comments (crates/sharc-ld/src/memory.rs module doc): memory, region,
+      place, symbol, overlay, orphan and entry; inclusive ranges in the view a region names (pm48, ep40, nw32, sw16,
+      lw64); the built-in descriptions are crates/sharc-ld/mem/*.mem, printed by sharc-ld --print-default-memory'
+    owner: FU-TC-LD
+  - id: IF-TC-BOOT-STREAM
+    name: Boot stream
+    protocol: Loader format, SPI slave 32-bit packing
+    owner: FU-TC-LDR
+  - id: IF-TC-SIR
+    name: sir IR
+    protocol: Rust API and text form
+    owner: FU-TC-SIR
+  - id: IF-TC-CLI
+    name: Compiler and linker command lines
+    protocol: sharc-cc and sharc-ld command lines (the other tools have their own interfaces below)
+    owner: FU-TC-CC-DRIVER
+  - id: IF-TC-AS
+    name: Assembler library and command line
+    protocol: Rust API of sharc-as (assemble a source text into an object) and the sharc-as command line
+    owner: FU-TC-AS
+  - id: IF-TC-PGR-SPEC
+    name: Programming Reference instruction encodings and syntax
+    protocol: printed specification (PGR chapters 9-12, opcode drawings and syntax tables)
+    owner: REF-SHARC-PGR
+  - id: IF-TC-ELF-SPEC
+    name: ELF32 file format
+    protocol: printed specification (System V gABI ELF32, DWARF)
+    owner: REF-ELF-GABI
+  - id: IF-TC-LOADER-SPEC
+    name: Loader stream format
+    protocol: printed specification (block headers, tags, SPI slave packing)
+    owner: REF-LOADER-MANUAL
+  - id: IF-TC-HWR-SPEC
+    name: Hardware Reference memory map, boot modes and interrupt vectors
+    protocol: printed specification (ADSP-214xx Hardware Reference, ADSP-21467/21469 data sheet)
+    owner: REF-ADSP2146X-HWR
+  - id: IF-TC-C11-SPEC
+    name: C11 language
+    protocol: printed specification (ISO/IEC 9899:2011)
+    owner: REF-ISO-C11
+  - id: IF-TC-SIM-API
+    name: Simulator core API
+    protocol: Rust API of the open-sharc-sim sharc and adsp2146x crates (load an executable, run, read registers
+      and memory); a dev-only test dependency
+    owner: REF-SIMULATOR
+  - id: IF-TC-CC-DRIVER
+    name: Compiler driver library
+    protocol: Rust API sharc_cc::driver (parse_args, to_sir, to_asm, c_to_sir) used by tools that compile C without the
+      command line
+    owner: FU-TC-CC-DRIVER
+  - id: IF-TC-PASS-HOOK
+    name: Compiler pass hooks
+    protocol: Rust API sharc_cc::hooks (PassObserver called with each function before and after a sir pass or a
+      machine-IR step; inject for fault injection; the after-peep point; -fegraph calls sir_egraph::optimize_module)
+    owner: FU-TC-CC
+  - id: IF-TC-CFRONT-API
+    name: C frontend library
+    protocol: Rust API of cfront (preprocess, parse and check a translation unit, lower it to a sir module)
+    owner: FU-TC-CFRONT
+  - id: IF-TC-LDR-CLI
+    name: Boot-stream tool command lines
+    protocol: sharc-ldr build|walk and sharc-romldr build|walk (binary or hex streams)
+    owner: FU-TC-LDR
+  - id: IF-TC-BINUTILS-CLI
+    name: Binary utility command lines
+    protocol: sharc-objdump, sharc-nm, sharc-size, sharc-addr2line, sharc-loopcheck and sharc-build
+    owner: FU-TC-BINUTILS
+  - id: IF-TC-WCET-CLI
+    name: WCET analyser command line
+    protocol: sharc-wcet IMAGE.elf --entry SYM [--graph FILE] [--annot FILE] (exit 0 bounded or fits, 2 unbounded or
+      does not fit, 1 error)
+    owner: FU-TC-WCET
+  - id: IF-TC-WCET-ANNOT
+    name: WCET facts
+    protocol: Annotation file grammar of sharc-wcet src/annot.rs (entry, arg, mem, loop, total, calls, icall, guard,
+      regions), the .wcet.loops section that sharc-cc emits for '#pragma loop_count' (header, max, min per entry) and
+      the .wcet.guards section of versioning guards that sharc-cc emits for versioned loops (fallback or test-block
+      range, id and record kind, guard kind per record; README "Guards")
+    owner: FU-TC-WCET
+  - id: IF-TC-BOUNDS-CLI
+    name: Bounds checker command line
+    protocol: sir-bounds CONFIG [--baseline FILE] [--write-baseline FILE DATE] [--all] [--asm FILE.s ...] with the
+      configuration syntax of src/config.rs (exit 0 pass, 1 findings, 2 error)
+    owner: FU-TC-SIR-BOUNDS
+  - id: IF-TC-TV-API
+    name: Translation validator library
+    protocol: Rust API sir_tv::validate(before, after) with the verdicts PROVEN, PROVEN-UP-TO-K, COUNTEREXAMPLE and
+      UNKNOWN, and the sharc-cc-tv command line (-fvalidate, SIR_TV_* environment)
+    owner: FU-TC-SIR-TV
+  - id: IF-TC-SMT-API
+    name: SMT semantics and solver library
+    protocol: Rust API of sir-smt (term, sem::pure, solver::check)
+    owner: FU-TC-SIR-TV
+  - id: IF-TC-SMT-SOLVER
+    name: Solver processes
+    protocol: DIMACS CNF to z3 -dimacs and SMT-LIB2 to cvc5 on standard input, verdict on standard output
+    owner: REF-SMT-SOLVERS
+  - id: IF-TC-EGRAPH-API
+    name: E-graph optimiser library
+    protocol: Rust API sir_egraph::optimize_module (size or cycle extraction) and the proven rule catalogue
+    owner: FU-TC-SIR-EGRAPH
+  - id: IF-TC-MINE-CLI
+    name: Peephole miner command line
+    protocol: sharc-mine [-I dir] [-D def] [--] manifest (one '-Os|-O2 [flags] path' per line)
+    owner: FU-TC-SUPEROPT
+  - id: IF-TC-BENCH-CLI
+    name: Benchmark harness command line
+    protocol: sharc-bench command line (run, --update-budgets) with budgets.toml and the docs/perf.md table
+    owner: FU-TC-BENCH
+  - id: IF-TC-HOST-CC
+    name: Host C compiler command line
+    protocol: cc for x86-64 with SSE, -ffp-contract=off and FTZ/DAZ set by the harness
+    owner: REF-HOST-CC
+  - id: IF-TC-SIR-PASS
+    name: sir pass
+    protocol: 'Rust function over one verified sir function (fn(&mut sir::Function), some returning whether they changed
+      it) that the pass pipeline of sir::opt runs in a fixed order; each preserves the interpreter semantics'
+    owner: FU-TC-SIR-OPT
+  - id: IF-TC-MIR-STAGE
+    name: Machine-IR stage
+    protocol: 'Rust function over one allocated machine-IR function (fn(&mut MFunc)) that finish_function runs through
+      hooks::Active::mir_stage, observable before and after'
+    owner: FU-TC-CC-FINISH
+  - id: IF-TC-FAUST-SIR
+    name: Faust sir backend command line
+    protocol: faust -lang sir PROGRAM.dsp (the Faust executable built by tools/faust-sir/build.sh) writing a sir module
+      in the text form of IF-TC-SIR
+    owner: REF-FAUST-SIR
+  dataObjects:
+  - id: DO-TC-OBJECT
+    name: ELF32 object or executable
+    termRef: TERM-OBJECT
+  - id: DO-TC-BOOT-STREAM
+    name: Boot stream
+    termRef: TERM-BOOT-STREAM
+  - id: DO-TC-INSTRUCTION
+    name: Instruction word and its decoded form
+    termRef: TERM-INSTRUCTION
+  - id: DO-TC-ASM-SOURCE
+    name: Assembly source in PGR syntax
+    termRef: TERM-ASM-SOURCE
+  - id: DO-TC-C-SOURCE
+    name: C translation unit
+    termRef: TERM-C-SOURCE
+  - id: DO-TC-SIR-MODULE
+    name: sir module
+    termRef: TERM-SIR
+  - id: DO-TC-MIR
+    name: Machine IR of a function
+    termRef: TERM-MIR
+  - id: DO-TC-EXECUTABLE
+    name: Linked executable image
+    termRef: TERM-EXECUTABLE
+  - id: DO-TC-LINK-MAP
+    name: Link map file
+    termRef: TERM-LINK-MAP
+  - id: DO-TC-WCET-FACTS
+    name: WCET annotations and compiler loop bounds
+    termRef: TERM-WCET-FACTS
+  - id: DO-TC-PRESET-GRAPH
+    name: Preset graph
+    termRef: TERM-PRESET-GRAPH
+  - id: DO-TC-WCET-REPORT
+    name: WCET bound or UNBOUNDED report
+    termRef: TERM-WCET-REPORT
+  - id: DO-TC-BOUNDS-CONFIG
+    name: Bounds checker configuration
+    termRef: TERM-BOUNDS-CONFIG
+  - id: DO-TC-BOUNDS-BASELINE
+    name: Accepted assumption baseline
+    termRef: TERM-BOUNDS-BASELINE
+  - id: DO-TC-BOUNDS-REPORT
+    name: Access verdict report
+    termRef: TERM-BOUNDS-REPORT
+  - id: DO-TC-SMT-QUERY
+    name: Solver query
+    termRef: TERM-SMT-QUERY
+  - id: DO-TC-TV-VERDICT
+    name: Validation verdict
+    termRef: TERM-TV-VERDICT
+  - id: DO-TC-TV-CASE
+    name: Counterexample test case
+    termRef: TERM-TV-CASE
+  - id: DO-TC-BUDGETS
+    name: Cycle and stack-access budgets
+    termRef: TERM-BUDGETS
+  - id: DO-TC-LISTING
+    name: Disassembly and symbol listing
+    termRef: TERM-LISTING
+  - id: DO-TC-MINED-WINDOWS
+    name: Mined instruction windows
+    termRef: TERM-MINED-WINDOWS
+  - id: DO-TC-C-AST
+    name: Typed C syntax tree
+    termRef: TERM-C-AST
+  - id: DO-TC-LEGAL-SIR
+    name: Legalised sir module
+    termRef: TERM-LEGAL-SIR
+  - id: DO-TC-LOOP-FACTS
+    name: Loop facts of a function
+    termRef: TERM-LOOP-FACTS
+  - id: DO-TC-ALLOCATED-MIR
+    name: Allocated machine IR of a function
+    termRef: TERM-ALLOCATED-MIR
+  - id: DO-TC-PASS-STEP
+    name: Observed pass step
+    termRef: TERM-PASS-STEP
+  - id: DO-TC-MEMORY-MAP
+    name: Memory map
+    termRef: TERM-MEMORY-MAP
+  - id: DO-TC-FAUST-PROGRAM
+    name: Faust program
+    termRef: TERM-FAUST-PROGRAM
+  - id: DO-TC-SOLVER-ANSWER
+    name: Solver leg answer
+    termRef: TERM-SOLVER-ANSWER
+  - id: DO-TC-ABSTRACT-STATE
+    name: Abstract machine state
+    termRef: TERM-ABSTRACT-STATE
+  deploymentTargets:
+  - id: DEP-DEV-PC
+    name: Developer PC (Rust stable)
+    environment: development

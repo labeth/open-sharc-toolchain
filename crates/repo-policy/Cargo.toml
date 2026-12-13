@@ -1,0 +1,16 @@
+[package]
+name = "repo-policy"
+description = "Repository policy checks: licence fields, recorded dependencies, provenance and content rules"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+# workflow_files_parse: a YAML parser without the encoding feature (MIT OR Apache-2.0)
+yaml-rust2 = { version = "0.10", default-features = false }
+
+[lints]
+workspace = true

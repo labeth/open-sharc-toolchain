@@ -1,0 +1,11 @@
+[package]
+name = "libsharc-rt"
+description = "SHARC run-time library sources (crt0, helpers, DSP library) for sharc-cc"
+edition.workspace = true
+license = "MIT"  # run-time code linked into user programs (README, Licences)
+version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

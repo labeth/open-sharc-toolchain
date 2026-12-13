@@ -1,0 +1,356 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-BENCH
+//! Compile, link and run a kernel in the `sharc` simulator (ADSP-21469 memory map, crt0 and
+//! libsharc-rt as the driver links them; SHARC+ runs: the ADSP-21569 map and the SHARC+
+//! run-time library, [`run_on_sharc_plus`]).
+
+use sharc::{NullBus, Sharc};
+use sharc_obj::{Object, Width};
+use std::collections::{BTreeMap, HashMap};
+
+const MAIN_INIT: &str = "void bench_init(void);\nint main(void) { bench_init(); return 7; }\n";
+const MAIN_RUN: &str = "void bench_init(void);\nvoid bench_run(void);\n\
+                        int main(void) { bench_init(); bench_run(); return 7; }\n";
+
+/// Instructions executed before a run counts as hung.
+const MAX_STEPS: u64 = 200_000_000;
+
+// TRLC-LINKS: REQ-TC-071
+/// [`MAX_STEPS`], or `SHARC_BENCH_MAX_STEPS` for programs that run longer
+/// (scripts/faust/difftest.py).
+fn max_steps() -> u64 {
+    std::env::var("SHARC_BENCH_MAX_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MAX_STEPS)
+}
+
+/// One executed instruction address in a [`Run`] profile.
+#[derive(Clone, Debug)]
+pub struct Hot {
+    pub pc: u32,
+    /// The nearest symbol at or below `pc`.
+    pub func: String,
+    pub count: u64,
+    pub cycles: u64,
+    pub text: String,
+}
+
+/// A simulator measurement of `bench_run()`.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub out: Vec<u32>,
+    pub cycles: u64,
+    pub stack: u64,
+    /// The most expensive instructions (by cycles), in address order, when asked for.
+    pub hot: Vec<Hot>,
+}
+
+/// An edit of the compiler's assembly output for one source (by file name), applied before
+/// assembling: how the tests inject a miscompile.
+pub type AsmEdit<'a> = &'a dyn Fn(&str, String) -> String;
+
+// ENGMODEL-LINKS: IF-TC-CC-DRIVER, FLOW-TC-BENCH, DO-TC-C-SOURCE, DO-TC-EXECUTABLE
+/// Compiles the sources with `o`, links them and returns the executable.
+// TRLC-LINKS: REQ-TC-071
+pub fn build(sources: &[(&str, &str)], o: &sharc_cc::driver::Opts) -> Result<Object, String> {
+    build_edited(sources, o, &|_, a| a)
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// [`build`] with `edit` applied to each source's assembly.
+pub fn build_edited(
+    sources: &[(&str, &str)],
+    o: &sharc_cc::driver::Opts,
+    edit: AsmEdit,
+) -> Result<Object, String> {
+    let mut objs = Vec::new();
+    for (name, src) in sources {
+        objs.push((name.to_string(), compile_edited((name, src), o, edit)?));
+    }
+    Ok(sharc_cc::driver::link(objs, o)?.exe)
+}
+
+struct Exec {
+    code: u32,
+    cycles: u64,
+    sim: Sharc,
+    hist: Hist,
+}
+
+// TRLC-LINKS: REQ-TC-071, REQ-TC-527
+/// Runs a program from `_start` until the core idles: a fetch outside the program's code is
+/// a crash (`crash:`, [`crate::crash::report`]), a simulator stop `stopped:`, more than
+/// [`max_steps`] instructions `timeout at pc`.
+fn exec(exe: &Object) -> Result<Exec, String> {
+    let mut s = crate::simrun::load(exe)?;
+    let sym = |n: &str| exe.symbols.iter().find(|x| x.name == n).map(|x| x.value);
+    s.core.pc = sym("_start").ok_or("no _start")?;
+    let (cycles, hist) = step_program(exe, &mut s)?;
+    let code = s
+        .read_dm32(sym("__sharc_exit_code").ok_or("no exit code symbol")?)
+        .ok_or("exit code unreadable")?;
+    Ok(Exec {
+        code,
+        cycles,
+        sim: s,
+        hist,
+    })
+}
+
+/// Per address: (executions, cycles).
+type Hist = HashMap<u32, (u64, u64)>;
+
+// TRLC-LINKS: REQ-TC-071, REQ-TC-527
+/// Steps the loaded program until the core idles: (cycles, profile), or the crash, stop or
+/// timeout of [`exec`].
+fn step_program(exe: &Object, s: &mut Sharc) -> Result<(u64, Hist), String> {
+    let code = crate::crash::CodeMap::of(exe);
+    let mut trail = crate::crash::Trail::default();
+    let mut bus = NullBus;
+    let (mut steps, mut cycles, limit) = (0u64, 0u64, max_steps());
+    let mut hist = Hist::new();
+    while !s.core.idle {
+        steps += 1;
+        let pc = s.core.pc;
+        trail.push(pc);
+        if !code.contains(pc) {
+            return Err(crate::crash::report(exe, &trail, pc));
+        }
+        if steps > limit {
+            return Err(format!("timeout at pc {:#x}", pc));
+        }
+        let c = u64::from(s.step(&mut bus).map_err(|e| {
+            let why = format!("{:?} at {:#x}", e, s.core.pc);
+            crate::crash::stopped(exe, &trail, &why)
+        })?);
+        cycles += c;
+        let e = hist.entry(pc).or_insert((0, 0));
+        e.0 += 1;
+        e.1 += c;
+    }
+    Ok((cycles, hist))
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn text_words(exe: &Object) -> BTreeMap<u32, u64> {
+    let code = exe
+        .sections
+        .iter()
+        .filter(|s| s.width == Width::W48 && s.flags.alloc && !s.flags.nobits);
+    code.flat_map(|sec| {
+        sec.data
+            .iter()
+            .enumerate()
+            .map(move |(k, w)| (sec.addr + k as u32, *w))
+    })
+    .collect()
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn disasm(words: &BTreeMap<u32, u64>, pc: u32) -> Option<String> {
+    words
+        .get(&pc)
+        .and_then(|w| sharc_isa::decode(*w, sharc_isa::Space::Isa).ok())
+        .map(|i| i.to_string())
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// True if a disassembled instruction has a `DM(..)`/`PM(..)` access through I6 or I7 (the
+/// frame and stack pointers, docs/abi.md): spills, reloads, locals in memory, saves, restores.
+pub fn stack_access(t: &str) -> bool {
+    ["DM(", "PM("].iter().any(|sp| {
+        t.match_indices(sp).any(|(k, _)| {
+            let rest = &t[k + 3..];
+            let inner = &rest[..rest.find(')').unwrap_or(rest.len())];
+            inner
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| tok == "I6" || tok == "I7")
+        })
+    })
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// Executed stack accesses and the `hot` most expensive instructions of a profile.
+fn profile(exe: &Object, hist: &HashMap<u32, (u64, u64)>, hot: usize) -> (u64, Vec<Hot>) {
+    let words = text_words(exe);
+    let stack = hist
+        .iter()
+        .filter(|(pc, _)| disasm(&words, **pc).is_some_and(|t| stack_access(&t)))
+        .map(|(_, (n, _))| n)
+        .sum();
+    let mut v: Vec<(u32, (u64, u64))> = hist.iter().map(|(a, c)| (*a, *c)).collect();
+    v.sort_by_key(|x| (std::cmp::Reverse(x.1 .1), x.0));
+    v.truncate(hot);
+    v.sort();
+    let mut fsyms: Vec<(u32, &str)> = exe
+        .symbols
+        .iter()
+        .filter(|s| s.name.starts_with('_'))
+        .map(|s| (s.value, s.name.as_str()))
+        .collect();
+    fsyms.sort();
+    let hot = v
+        .into_iter()
+        .map(|(pc, (count, cycles))| Hot {
+            pc,
+            func: fsyms
+                .iter()
+                .rev()
+                .find(|x| x.0 <= pc)
+                .map_or(String::new(), |x| x.1.to_string()),
+            count,
+            cycles,
+            text: disasm(&words, pc).unwrap_or_else(|| "?".into()),
+        })
+        .collect();
+    (stack, hot)
+}
+
+/// Runs a kernel source: `out[..words]` and the cycles and stack accesses of `bench_run()`
+/// (both programs' counts minus the `bench_init()`-only program's), and the `hot` most
+/// expensive instructions of the full run.
+// TRLC-LINKS: REQ-TC-071, REQ-TC-070
+pub fn run(
+    (src, name): (&str, &str),
+    (words, hot): (u32, usize),
+    o: &sharc_cc::driver::Opts,
+) -> Result<Run, String> {
+    run_edited((src, name), (words, hot), (o, &|_, a| a))
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// [`run`] with `edit` applied to the assembly of every source.
+pub fn run_edited(
+    (src, name): (&str, &str),
+    (words, hot): (u32, usize),
+    (o, edit): (&sharc_cc::driver::Opts, AsmEdit),
+) -> Result<Run, String> {
+    run_sources(&[(src, name)], (words, hot), (o, edit))
+}
+
+// TRLC-LINKS: REQ-TC-071, REQ-TC-151
+/// [`run`] of a kernel made of several sources (C and `.sir`, by name), linked together.
+pub fn run_sources(
+    sources: &[(&str, &str)],
+    (words, hot): (u32, usize),
+    (o, edit): (&sharc_cc::driver::Opts, AsmEdit),
+) -> Result<Run, String> {
+    // The kernel is compiled once and linked into both programs: a large kernel (Faust
+    // output) takes longer to compile than to run.
+    let mut kernel = Vec::new();
+    for (src, name) in sources {
+        kernel.push((name.to_string(), compile_edited((name, src), o, edit)?));
+    }
+    let with_main = |main: &str| -> Result<Object, String> {
+        let m = compile_edited(("main.c", main), o, edit)?;
+        let mut objs = kernel.clone();
+        objs.push(("main.c".to_string(), m));
+        Ok(sharc_cc::driver::link(objs, o)?.exe)
+    };
+    measure((&with_main(MAIN_INIT)?, &with_main(MAIN_RUN)?), words, hot)
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// One source compiled with `o` and `edit` applied to its assembly, assembled.
+fn compile_edited(
+    (name, src): (&str, &str),
+    o: &sharc_cc::driver::Opts,
+    edit: AsmEdit,
+) -> Result<Object, String> {
+    let asm = edit(name, sharc_cc::driver::to_asm(src, name, o)?);
+    keep_asm(name, &asm);
+    sharc_cc::driver::assemble(&asm, name, o)
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// With `SHARC_BENCH_ASM_DIR` set, writes `asm` there as `<name>.s` (to compare the code two
+/// compiler builds emit for a benchmark). A write failure is reported, not fatal.
+fn keep_asm(name: &str, asm: &str) {
+    let Some(dir) = std::env::var_os("SHARC_BENCH_ASM_DIR") else {
+        return;
+    };
+    let path = std::path::Path::new(&dir).join(format!("{name}.s"));
+    if let Err(e) = std::fs::write(&path, asm) {
+        eprintln!("{}: {e}", path.display());
+    }
+}
+
+// TRLC-LINKS: REQ-TC-095, REQ-TC-092
+/// Runs a kernel on the simulator's SHARC+ core: compiled with `codegen` (its `-mcpu` sets the
+/// schedule), assembled for SHARC+ (the assembler's SHARC+ loop rules and F1-active loops,
+/// `codegen.no_f1_loops`) and linked as a SHARC+ program: the ADSP-21569 memory map
+/// (sharc-ld/mem/adsp21569.mem) and the SHARC+ run-time library, as `-mcpu=adsp-2156x` links.
+/// The ELF flags then select the SHARC+ core in [`crate::simrun::load`].
+pub fn run_on_sharc_plus(
+    (src, name): (&str, &str),
+    words: u32,
+    codegen: &sharc_cc::driver::Opts,
+) -> Result<Run, String> {
+    let exe0 = build_for_plus_core(&[(name, src), ("main.c", MAIN_INIT)], codegen)?;
+    let exe1 = build_for_plus_core(&[(name, src), ("main.c", MAIN_RUN)], codegen)?;
+    measure((&exe0, &exe1), words, 0)
+}
+
+// TRLC-LINKS: REQ-TC-095, REQ-TC-131, REQ-TC-092
+/// The sources compiled with `codegen`, assembled and linked for SHARC+ (whatever schedule
+/// `codegen.cpu` asks for: the SHARC+ instruction set is a superset of the 2146x one).
+pub fn build_for_plus_core(
+    sources: &[(&str, &str)],
+    codegen: &sharc_cc::driver::Opts,
+) -> Result<Object, String> {
+    let plus = sharc_cc::driver::Opts {
+        cpu: sharc_isa::target::Cpu::Adsp2156x,
+        ..codegen.clone()
+    };
+    let mut objs = Vec::new();
+    for (name, src) in sources {
+        let asm = sharc_cc::driver::to_asm(src, name, codegen)?;
+        objs.push((
+            name.to_string(),
+            sharc_cc::driver::assemble(&asm, name, &plus)?,
+        ));
+    }
+    Ok(sharc_cc::driver::link(objs, &plus)?.exe)
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// `bench_run()`'s output, cycles and stack accesses: the run program's counts minus the
+/// init-only program's.
+fn measure((exe0, exe1): (&Object, &Object), words: u32, hot: usize) -> Result<Run, String> {
+    let r0 = exec(exe0)?;
+    let mut r1 = exec(exe1)?;
+    if (r0.code, r1.code) != (7, 7) {
+        return Err(format!("crash: exit codes {} {}", r0.code, r1.code));
+    }
+    let (st0, _) = profile(exe0, &r0.hist, 0);
+    let (st1, hot) = profile(exe1, &r1.hist, hot);
+    let a = exe1
+        .symbols
+        .iter()
+        .find(|s| s.name == "_out")
+        .ok_or("no _out")?
+        .value;
+    let out = (0..words)
+        .map(|i| crate::simrun::read_dm32(&mut r1.sim, a + i).ok_or("out[] unreadable"))
+        .collect::<Result<Vec<u32>, _>>()?;
+    Ok(Run {
+        out,
+        cycles: r1.cycles - r0.cycles,
+        stack: st1.saturating_sub(st0),
+        hot,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stack_access;
+
+    // TRLC-LINKS: REQ-TC-071
+    #[test]
+    fn stack_accesses() {
+        assert!(stack_access("R4 = DM(-3, I6)"));
+        assert!(stack_access("DM(I7, M7) = R2"));
+        assert!(!stack_access("R4 = DM(I4, M6)"));
+        assert!(!stack_access("F8 = F8 + F12"));
+    }
+}

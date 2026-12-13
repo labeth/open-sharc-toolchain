@@ -1,0 +1,528 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-BENCH
+//! `sharc-bench`: measure C kernels in the simulator (README.md).
+//!
+//! ```text
+//! sharc-bench FILE.c [--fast | --os] [--out N] [--hot N] [--asm] [--host] [--json]
+//!             [--host-words] [--sim A.c,B.sir [--check-facts]] [--cpu adsp-2156x]
+//! sharc-bench --all [--set O2,fast,Os] [--json]
+//! sharc-bench --update-budgets
+//! ```
+//!
+//! A single file is compiled, run and reported (cycles of `bench_run()`, stack accesses, the
+//! first `--out` words of `out[]`); `--host` also compares `out[..N]` with the x86 build, and
+//! `--host-words` (with `--json`) reports the x86 build's words instead of judging them, in
+//! every set (scripts/faust/difftest.py measures the differences itself). `--sim` runs other
+//! sources in the simulator (a harness and a `.sir` module, `difftest.py --via sir`) while
+//! the x86 build stays FILE.c; `--check-facts` also runs them in the sir interpreter with the
+//! modules' promises checked and requires the simulator's words. `--cpu adsp-2156x` compiles
+//! for SHARC+ (`-mcpu=adsp-2156x`) and runs on the simulator's SHARC+ core (the x86 build is
+//! unchanged). A file
+//! named like a harness kernel uses that kernel's oracles and budget. `--all` checks every
+//! kernel against every oracle and its budget. `--update-budgets` measures every kernel in
+//! every set, rewrites `budgets.toml` and the docs/perf.md table.
+
+use sharc_bench::{budget, check, host, kernel, parallel, sim, threads, Set, KERNELS};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: sharc-bench FILE.c [--fast | --os] [--out N] [--hot N] [--asm] \
+                     [--host] [--json] [--host-words] [--sim A.c,B.sir [--check-facts]] \
+                     [--cpu adsp-2156x]\n       sharc-bench --all [--set O2,fast,Os] [--json]\n       \
+                     sharc-bench --update-budgets";
+
+struct Args {
+    file: Option<String>,
+    sim: Vec<String>,
+    check_facts: bool,
+    cpu: sharc_isa::target::Cpu,
+    set: Set,
+    sets: Vec<Set>,
+    out: u32,
+    hot: usize,
+    asm: bool,
+    host: bool,
+    host_words: bool,
+    json: bool,
+    all: bool,
+    update: bool,
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn number(v: Option<String>, f: &str) -> Result<u64, String> {
+    v.and_then(|x| x.parse().ok())
+        .ok_or_else(|| format!("{} needs a number", f))
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// The options without a value (false: `x` is none of them).
+fn flag(a: &mut Args, x: &str) -> bool {
+    match x {
+        "--fast" => a.set = Set::Fast,
+        "--os" => a.set = Set::Os,
+        _ => return other_flag(a, x),
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn other_flag(a: &mut Args, x: &str) -> bool {
+    match x {
+        "--asm" => a.asm = true,
+        "--host" => a.host = true,
+        "--host-words" => a.host_words = true,
+        "--json" => a.json = true,
+        "--all" => a.all = true,
+        "--update-budgets" => a.update = true,
+        _ => return sim_flag(a, x),
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-150
+/// The flags of `--sim` runs (`--check-facts`).
+fn sim_flag(a: &mut Args, x: &str) -> bool {
+    a.check_facts |= x == "--check-facts";
+    x == "--check-facts"
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// `--set O2,fast,Os`.
+fn parse_sets(v: &str) -> Result<Vec<Set>, String> {
+    v.split(',')
+        .map(|s| Set::parse(s).ok_or_else(|| format!("unknown set {}", s)))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// The options with a value (false: `x` is none of them).
+fn valued(a: &mut Args, x: &str, it: &mut impl Iterator<Item = String>) -> Result<bool, String> {
+    match x {
+        "--out" => a.out = u32::try_from(number(it.next(), "--out")?).map_err(|e| e.to_string())?,
+        "--hot" => {
+            a.hot = usize::try_from(number(it.next(), "--hot")?).map_err(|e| e.to_string())?
+        }
+        "--set" => a.sets = parse_sets(&it.next().ok_or("--set needs a list")?)?,
+        "--sim" => {
+            let v = it.next().ok_or("--sim needs a list of files")?;
+            a.sim = v.split(',').map(String::from).collect();
+        }
+        "--cpu" => a.cpu = parse_cpu(it.next())?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+// TRLC-LINKS: REQ-TC-525
+/// `--cpu NAME`: a processor `-mcpu` accepts.
+fn parse_cpu(v: Option<String>) -> Result<sharc_isa::target::Cpu, String> {
+    let v = v.ok_or("--cpu needs a processor")?;
+    sharc_isa::target::Cpu::parse(&v).ok_or_else(|| format!("unknown processor {}", v))
+}
+
+// TRLC-LINKS: REQ-TC-151
+/// `--sim`: runs the listed sources (a harness and a `.sir` module) in the simulator; with
+/// `--check-facts` also in the sir interpreter with the promises checked, and in a bit-exact
+/// set the two must agree.
+fn run_sim_sources(a: &Args, o: &sharc_cc::driver::Opts) -> Result<sim::Run, String> {
+    let srcs = read_sources(&a.sim)?;
+    let refs: Vec<(&str, &str)> = srcs.iter().map(|(s, n)| (s.as_str(), n.as_str())).collect();
+    let r = sim::run_sources(&refs, (a.out, a.hot), (o, &|_, x| x))?;
+    if !a.check_facts {
+        return Ok(r);
+    }
+    let w = sharc_bench::interp_checked(&refs, a.out, a.set == Set::Fast)?;
+    match sharc_bench::first_diff(&w, &r.out).filter(|_| a.set.bit_exact()) {
+        Some(d) => Err(format!("interpreter vs simulator: {}", d)),
+        None => Ok(r),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-151
+/// The text and file name of each path.
+fn read_sources(paths: &[String]) -> Result<Vec<(String, String)>, String> {
+    paths
+        .iter()
+        .map(|p| {
+            let s = std::fs::read_to_string(p).map_err(|e| format!("{}: {}", p, e))?;
+            let n = std::path::Path::new(p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("bad file name")?;
+            Ok((s, n.to_string()))
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn parse() -> Result<Args, String> {
+    let mut a = Args {
+        file: None,
+        sim: Vec::new(),
+        check_facts: false,
+        cpu: sharc_isa::target::Cpu::Adsp2146x,
+        set: Set::O2,
+        sets: vec![Set::O2],
+        out: 4,
+        hot: 0,
+        asm: false,
+        host: false,
+        host_words: false,
+        json: false,
+        all: false,
+        update: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(x) = it.next() {
+        arg(&mut a, &x, &mut it)?;
+    }
+    let what = a.file.is_some() || a.all || a.update;
+    if !what {
+        return Err(USAGE.into());
+    }
+    Ok(a)
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// One argument.
+fn arg(a: &mut Args, x: &str, it: &mut impl Iterator<Item = String>) -> Result<(), String> {
+    if flag(a, x) || valued(a, x, it)? {
+        return Ok(());
+    }
+    match x {
+        "-h" | "--help" => Err(USAGE.into()),
+        f if !f.starts_with('-') && a.file.is_none() => {
+            a.file = Some(f.into());
+            Ok(())
+        }
+        f => Err(format!("unknown argument {}\n{}", f, USAGE)),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn budgets_path() -> std::path::PathBuf {
+    root().join("budgets.toml")
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn perf_md_path() -> std::path::PathBuf {
+    root().join("../../docs/perf.md")
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// `--asm`: the assembly of the kernel written next to it.
+fn write_asm((src, name): (&str, &str), o: &sharc_cc::driver::Opts) -> Result<(), String> {
+    let asm = sharc_cc::driver::to_asm(src, name, o)?;
+    let p = format!("{}.s", name);
+    std::fs::write(&p, asm).map_err(|e| e.to_string())?;
+    eprintln!("wrote {}", p);
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// `--host`: the x86 build gives the same words (empty status without it).
+fn host_status(a: &Args, (src, name): (&str, &str), r: &sim::Run) -> Result<String, String> {
+    if !(a.host && a.set.bit_exact()) {
+        return Ok(String::new());
+    }
+    let x = host::run(src, name, a.out)?;
+    match sharc_bench::first_diff(&x, &r.out) {
+        Some(d) => Err(format!("x86 vs simulator: {}", d)),
+        None => Ok(format!("x86 equal ({} words)", a.out)),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// The status of a run: the x86 comparison (`--host`), then the budget of a harness kernel.
+fn status(a: &Args, (src, name): (&str, &str), r: &sim::Run) -> Result<String, String> {
+    let status = host_status(a, (src, name), r)?;
+    let Some(k) = kernel(name).filter(|k| k.src == src) else {
+        return Ok(status);
+    };
+    let budgets = load_budgets()?;
+    Ok(match budgets.get(a.set, k.file) {
+        Some(acc) => match budget::judge(acc, r.cycles, r.stack) {
+            Ok(n) => n.unwrap_or_else(|| "within budget".into()),
+            Err(e) => format!("OVER BUDGET: {}", e),
+        },
+        None => status,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// Words as a JSON array of 8-digit hexadecimal strings.
+fn json_words(w: &[u32]) -> String {
+    let v: Vec<String> = w.iter().map(|w| format!("\"{:08x}\"", w)).collect();
+    format!("[{}]", v.join(","))
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// `--host-words`: the x86 build's `out[..N]` as a JSON field (empty without it).
+fn host_words(a: &Args, (src, name): (&str, &str)) -> Result<String, String> {
+    if !a.host_words {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        ",\"host\":{}",
+        json_words(&host::run(src, name, a.out)?)
+    ))
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn print_json(a: &Args, (name, status, host): (&str, &str, &str), r: &sim::Run) {
+    let hot: Vec<String> = r
+        .hot
+        .iter()
+        .map(|h| {
+            format!(
+                "{{\"pc\":{},\"func\":{},\"count\":{},\"cycles\":{},\"text\":{}}}",
+                h.pc,
+                json_str(&h.func),
+                h.count,
+                h.cycles,
+                json_str(&h.text)
+            )
+        })
+        .collect();
+    println!(
+        "{{\"file\":{},\"set\":\"{}\",\"cpu\":\"{}\",\"cycles\":{},\"stack\":{},\"out\":{},\"hot\":[{}],\"status\":{}{}}}",
+        json_str(name),
+        a.set.name(),
+        a.cpu.name(),
+        r.cycles,
+        r.stack,
+        json_words(&r.out),
+        hot.join(","),
+        json_str(status),
+        host
+    );
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn print_text(a: &Args, (name, status): (&str, &str), r: &sim::Run) {
+    println!(
+        "{} [{}] cycles {} stack accesses {}",
+        name,
+        a.set.name(),
+        r.cycles,
+        r.stack
+    );
+    let v: Vec<String> = r
+        .out
+        .iter()
+        .map(|w| format!("{:.7e}", f32::from_bits(*w)))
+        .collect();
+    println!("out {}", v.join(" "));
+    for h in &r.hot {
+        println!(
+            "hot {:#07x} {:<18} {:>9} {:>9} {}",
+            h.pc, h.func, h.count, h.cycles, h.text
+        );
+    }
+    if !status.is_empty() {
+        println!("{}", status);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn one(a: &Args, path: &str) -> Result<(), String> {
+    let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?;
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("bad file name")?
+        .to_string();
+    let o = sharc_cc::driver::Opts {
+        cpu: a.cpu,
+        ..a.set.opts()
+    };
+    if a.asm {
+        write_asm((&src, &name), &o)?;
+    }
+    let r = if a.sim.is_empty() {
+        sim::run((&src, &name), (a.out, a.hot), &o)?
+    } else {
+        run_sim_sources(a, &o)?
+    };
+    let status = status(a, (&src, &name), &r)?;
+    if a.json {
+        print_json(a, (&name, &status, &host_words(a, (&src, &name))?), &r);
+    } else {
+        print_text(a, (&name, &status), &r);
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn load_budgets() -> Result<budget::Budgets, String> {
+    let t = std::fs::read_to_string(budgets_path()).map_err(|e| e.to_string())?;
+    budget::Budgets::parse(&t)
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// Every kernel in every set of `sets`: (set, file, result).
+fn measure_all(sets: &[Set]) -> Vec<(Set, &'static str, Result<sharc_bench::Measured, String>)> {
+    let jobs: Vec<(Set, &sharc_bench::Kernel)> = sets
+        .iter()
+        .flat_map(|s| KERNELS.iter().map(move |k| (*s, k)))
+        .collect();
+    let res = parallel(&jobs, threads(), |(s, k)| check(k, *s));
+    jobs.iter()
+        .zip(res)
+        .map(|((s, k), r)| (*s, k.file, r))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// The budget verdict of a measurement; true if it fails.
+fn verdict(
+    budgets: &budget::Budgets,
+    (set, file): (Set, &str),
+    m: &sharc_bench::Measured,
+) -> (String, bool) {
+    match budgets.get(set, file) {
+        None => ("NO BUDGET".to_string(), true),
+        Some(acc) => match budget::judge(acc, m.cycles, m.stack) {
+            Ok(n) => (n.unwrap_or_else(|| "ok".into()), false),
+            Err(e) => (format!("OVER BUDGET: {}", e), true),
+        },
+    }
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// The report line of one measurement; true if it fails.
+fn measured_line(
+    a: &Args,
+    (set, file): (Set, &str),
+    (m, budgets): (&sharc_bench::Measured, &budget::Budgets),
+) -> (String, bool) {
+    let (v, failed) = verdict(budgets, (set, file), m);
+    let line = if a.json {
+        format!(
+            "{{\"set\":\"{}\",\"file\":{},\"cycles\":{},\"stack\":{},\"status\":{}}}",
+            set.name(),
+            json_str(file),
+            m.cycles,
+            m.stack,
+            json_str(&v)
+        )
+    } else {
+        format!(
+            "{:<5} {:<20} {:>10} {:>7}  {}",
+            set.name(),
+            file,
+            m.cycles,
+            m.stack,
+            v
+        )
+    };
+    (line, failed)
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// The report line of a failed run.
+fn failed_line(a: &Args, (set, file): (Set, &str), e: &str) -> String {
+    if a.json {
+        format!(
+            "{{\"set\":\"{}\",\"file\":{},\"error\":{}}}",
+            set.name(),
+            json_str(file),
+            json_str(e)
+        )
+    } else {
+        format!("{:<5} {:<20} FAILED: {}", set.name(), file, e)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn all(a: &Args) -> Result<(), String> {
+    let budgets = load_budgets()?;
+    let mut fails = 0;
+    for (set, file, r) in measure_all(&a.sets) {
+        let (line, failed) = match r {
+            Ok(m) => measured_line(a, (set, file), (&m, &budgets)),
+            Err(e) => (failed_line(a, (set, file), &e), true),
+        };
+        fails += failed as usize;
+        println!("{}", line);
+    }
+    if fails > 0 {
+        return Err(format!("{} kernel runs failed", fails));
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-071
+fn update() -> Result<(), String> {
+    let mut b = budget::Budgets::default();
+    let mut errs = Vec::new();
+    for (set, file, r) in measure_all(&Set::ALL) {
+        match r {
+            Ok(m) => {
+                eprintln!(
+                    "{:<5} {:<20} {:>10} {:>7}",
+                    set.name(),
+                    file,
+                    m.cycles,
+                    m.stack
+                );
+                b.0.insert(
+                    (set, file.to_string()),
+                    budget::Accepted {
+                        cycles: m.cycles,
+                        stack: m.stack,
+                    },
+                );
+            }
+            Err(e) => errs.push(format!("{} {}: {}", set.name(), file, e)),
+        }
+    }
+    if !errs.is_empty() {
+        return Err(format!("not updated, oracles failed:\n{}", errs.join("\n")));
+    }
+    std::fs::write(budgets_path(), b.format(KERNELS)).map_err(|e| e.to_string())?;
+    let md = std::fs::read_to_string(perf_md_path()).map_err(|e| e.to_string())?;
+    let md = budget::splice(&md, &b.perf_table(KERNELS))?;
+    std::fs::write(perf_md_path(), md).map_err(|e| e.to_string())?;
+    eprintln!("wrote budgets.toml and the docs/perf.md table");
+    Ok(())
+}
+
+// ENGMODEL-LINKS: IF-TC-BENCH-CLI, FLOW-TC-BENCH, DO-TC-BUDGETS
+// TRLC-LINKS: REQ-TC-071
+fn main() -> ExitCode {
+    let r = parse().and_then(|a| {
+        if a.update {
+            update()
+        } else if a.all {
+            all(&a)
+        } else {
+            one(&a, a.file.as_deref().unwrap_or_default())
+        }
+    });
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::FAILURE
+        }
+    }
+}

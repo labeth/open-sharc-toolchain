@@ -1,0 +1,316 @@
+# sharc-cc ABI (ADSP-2146x)
+
+Status: version 0, implemented by `sharc-cc` and `libsharc-rt`. Every rule cites the SHARC
+Processor Programming Reference (PGR rev 2.4) where it depends on hardware behaviour.
+
+## Data model
+
+| C type | size (32-bit words) | representation |
+|---|---|---|
+| `char`, `signed char`, `unsigned char`, `short`, `int`, `long`, `_Bool`, enums | 1 | 32-bit two's complement (`CHAR_BIT` = 32: the smallest addressable unit is a 32-bit word in normal-word space) |
+| `long long` | 2 | low word at the lower address |
+| `float` | 1 | IEEE single, SHARC flavour: denormals flush to zero (PGR 3-38) |
+| `double`, `long double` | 1 (default) or 2 (`-fdouble64`) | default: same as `float`; with `-fdouble64`: IEEE binary64 in software, low word first |
+| `__f40` (and `long double` with `-flong-double=40`) | 2 | SHARC 40-bit extended float (sign, 8-bit exponent, 31-bit fraction, PGR 3-37): word 0 = register bits 39-8, word 1 = bits 7-0 in its low byte (written and read through PX, PGR 2-10) |
+| `_Fract` (1.31), `unsigned _Fract` (0.32) | 1 | fractional fixed point (PGR C-6) |
+| `_Accum` | 3 | the 80-bit multiplier accumulator image: MR0, MR1, MR2 |
+| pointers | 1 | word address; `__pm` pointers address PM data, others DM |
+
+No padding: every object is word aligned and structure members are consecutive words.
+
+Static objects go to `.data`, `.rodata`, `.bss` (DM) or `.pmdata` (`__pm`).
+`__attribute__((section("x")))` on an object puts it in output section `x` instead, initial
+words included (zeros for an object without initialiser). The 21469 memory map places
+`.ext` (and `.ext.*`) in DDR2: for data larger than internal memory, such as long delay lines.
+On a function it names the code section: `.exttext` is DDR2 code (ISA addresses 0x200000 on).
+Any name works, as with GCC (`mycode`, `seg_pmco`, `.data.my-buf`): the compiler declares a
+section code (`"ax"`, pm48) or data (`"aw"`, nw32) by what it holds when the name alone would
+make the assembler take the other kind, and quotes names that are not one assembler name; a
+section holding both a function and an object is an error ("section type conflict"). Names no
+`place` rule of the memory map matches go where its `orphan code` / `orphan data` rules say:
+the 21469 and 21569 maps put them in internal CODE and DATA.
+
+## Machine state assumed by compiled code
+
+These hold at every function boundary and are established by `crt0`:
+
+* MODE1: `CBUFEN` = 1 (circular buffering on), `TRUNC` = 0 (round to nearest), `RND32` = 1
+  (32-bit float boundary), `ALUSAT` = 0, `PEYEN` = 0 (SISD), all secondary-register bits
+  (`SRCU`, `SRD1H`, `SRD1L`, `SRD2H`, `SRD2L`, `SRRFH`, `SRRFL`) = 0, `BR0`/`BR8` = 0
+  (PGR A-3..A-6). The PEy data registers S0-S15 are scratch (not preserved; compiled code
+  uses them only inside its own SIMD regions). Code that changes a bit (e.g. `ALUSAT` around a saturating conversion,
+  `RND32` for 40-bit float, `PEYEN` for SIMD) restores it before the next call, return or
+  branch out of the region. A write to MODE1 is followed by one instruction before an
+  instruction that depends on it (effect latency, PGR 4-40, A-2).
+* All L registers (L0-L15) are 0, so every I register addresses linearly (PGR 6-23).
+  Code that sets up a circular buffer in an I register clears the L register again before a
+  call or return.
+* Constant modify registers: `M5 = 0`, `M6 = 1`, `M7 = -1`, `M13 = 0`, `M14 = 1`,
+  `M15 = -1`. They are never written outside `crt0`, so interrupt handlers may use them.
+* `I7` is the stack pointer, `I6` the frame pointer (both DAG1, DM space, PGR 6-1).
+* The floating-point exception interrupts (`FLTOI`, `FLTUI`, `FLTII`, `FIXI`) are masked
+  (`crt0` leaves them so): the inline float division and square root run their normal-path
+  sequence on zero, denormal, infinite and NaN operands too before the fix-up stub replaces
+  the result, and the sticky status bits they set are never read.
+
+## Stack and frames
+
+The stack lives in DM and grows towards lower addresses. `I7` points at the next free
+word ("empty descending"): a push is `DM(I7, M7) = reg;`, which stores then decrements
+(post-modify, PGR 6-9).
+
+Frame of a function `f` while it runs:
+
+```
+higher addresses
+  I6 + 1 + k   stack argument k (written by the caller)
+  I6 + 0       caller's I6
+  I6 - 1       return address - 1
+  I6 - 2 ...   callee-saved registers, locals, spill slots, outgoing stack arguments
+  I7 + 1       lowest used word
+lower addresses
+```
+
+Inside `I6 - 2 ...` the order is the compiler's choice; callers and callees see only the
+linkage words and the stack arguments. sharc-cc lays it out as follows:
+
+- When the save area and the locals fit in 31 words, or the function is an interrupt
+  handler or compiled for size: callee-saved registers from `I6 - 2` down, then the slots
+  in creation order, then the outgoing stack arguments.
+- Otherwise ("hot-first", for multifunction packing: an access with a 6-bit offset,
+  -32..31, can share an instruction with a computation, PGR 9-17, a 32-bit offset cannot):
+  - window A, `I6 - 2 .. I6 - 32`: the slots with the most estimated accesses per word;
+  - the callee-saved registers, address-taken locals and the colder slots;
+  - window B, the next-hottest slots, addressed from I7 as `DM(k, I7)` with
+    `1 + out_args <= k <= 31`: I7 stays at the bottom of the frame throughout the body
+    (a call's two pushes are undone by the callee's `RFRAME`), and an interrupt handler
+    only writes below I7;
+  - the outgoing stack arguments at `I7 + 1 ...`.
+- Spill slots whose values are never live at the same time share one slot (also only for
+  frames larger than 31 words), and loop constants of a function without a free DAG1 index
+  register live in frame slots that the function's entry fills (`sharc_cc::cpool`).
+
+### Call sequence
+
+```
+    DM(1, I7) = R0;            // outgoing stack arguments, if any: DM(1 + k, I7)
+    CJUMP f (DB);              // R2 = I6, I6 = I7, jump (PGR 4-119, type 25a)
+    DM(I7, M7) = R2;           // push caller's I6
+    DM(I7, M7) = PC;           // push return address - 1
+```
+
+`CJUMP` does not use the PC stack (only 30 entries, PGR 4-14), so call depth is limited only
+by DM. `CJUMP` has no indirect form (type 25a), so an indirect call loads the target into
+`I13` and spells the same effect out: `R2 = I6; I6 = I7; JUMP (M13, I13) (DB);` followed by
+the same two pushes.
+
+### Return sequence
+
+```
+    I12 = DM(M7, I6);          // return address - 1
+    JUMP (M14, I12) (DB);      // to return address
+    <one instruction, often a register restore>
+    RFRAME;                    // I7 = I6, I6 = DM(0, I6) (PGR 4-120)
+```
+
+### Shared save and restore (functions compiled for size)
+
+A function compiled for size (`-Os`, `cold`, or cold in a `-fprofile-use` profile) may save
+its callee-saved data registers through shared libsharc-rt routines, and it always returns
+through one. The frame layout does not change. Callers see nothing, so code that uses these
+routines and code that saves inline call each other freely, assembly included.
+
+- **Order.** The routines use the data registers in the order R3, R5, R6, R7, R9, R10, R11,
+  R13, R14, R15, which is sharc-cc's allocation order. Register k of this order lives at
+  `DM(-2 - k, I6)`. A function whose last saved register of the order has index n - 1 saves
+  the first n registers, a superset of the ones it uses. Its other saved registers (I, M)
+  follow at `DM(-2 - n - j, I6)` and are saved inline.
+- **Saving.** `CALL __sharc_save_r<n>;` comes after the prologue's `MODIFY(I7, -size)`, so
+  an interrupt cannot overwrite the save area. It stores the n registers and returns with
+  `RTS`. This is the only use of the PC stack in compiled code. The routine nests no deeper
+  than one entry and finishes before the function body runs (PGR 4-14).
+- **Returning.** `JUMP __sharc_restore_r<n>;` takes the place of the restores and the return
+  sequence. It loads the n registers and returns exactly as the inline sequence above does.
+  `__sharc_restore_r0` only returns. The function restores its I and M registers inline
+  before the jump.
+- **Index registers.** When at least three of I0, I1, I2, I3, I5, I8, I9, I10, I11, I14, I15
+  are saved, the same scheme applies to them (sharc-cc mir::SHARED_ISAVE). They sit right
+  after the n data registers. The prologue does `I4 = MODIFY(I6, -2 - n); CALL
+  __sharc_save_i<m>;`, which puts register k of that order at `DM(-k, I4)`. The epilogue
+  does `I4 = MODIFY(I6, -2 - n); CALL __sharc_restore_i<m>;` before its
+  `JUMP __sharc_restore_r<n>`. I4 is caller-saved and carries no argument or result, so it
+  is free at both points.
+- **DAG registers.** The PGR does not allow a DAG register (I, M, L, B) to be the data of a
+  memory access through its own DAG (PGR 9-13, 9-56, 6-15; sharc-as rule R1). So inline saves
+  and restores of I0-I5, M0-M3 and L0-L5 go through R2 (`R2 = I0; DM(-k, I6) = R2`), as do
+  the shared routines for I0-I3 and I5. DAG2 registers are stored through I6 or I4 directly.
+  R2 is free at both points: a scratch register, and saved first by interrupt handlers.
+- **Linking.** Code compiled for size therefore needs libsharc-rt's `rt.c` linked in, as it
+  already does for division. `sharc-cc` links it by default.
+
+## Registers
+
+| registers | role |
+|---|---|
+| R0 | return value (low word of 64-bit values in R0, high word in R1) |
+| R4, R8, R12 | the first three argument words |
+| R0, R1, R2, R4, R8, R12 | caller-saved (R2 is clobbered by `CJUMP`) |
+| R3, R5, R6, R7, R9, R10, R11, R13, R14, R15 | callee-saved |
+| MRF, MRB | caller-saved |
+| I6, I7 | frame and stack pointer |
+| I4, I12, I13 | caller-saved (I12, I13 are used by return and indirect call) |
+| I0-I3, I5, I8-I11, I14, I15 | callee-saved (their L registers are 0 on entry and exit) |
+| M4, M12 | caller-saved |
+| M0-M3, M8-M11 | callee-saved |
+| M5-M7, M13-M15 | constants (above) |
+| B registers | caller-saved |
+| ASTATx/y, STKYx/y, USTAT1-4 | caller-saved |
+| loop stack, PC stack, status stack | balanced across calls |
+
+### Per-callee clobber sets (`-fipa-ra`)
+
+With `-fipa-ra` (on by default with `--whole-program`, sharc-cc `ipra`), the functions of a
+run are compiled callees first. A direct call from code of the same run to a compiled function
+assumes only the caller-saved registers that function may write, itself or through its
+calls, plus R2 (written by the caller's own `CJUMP`). The caller may keep other values in the
+remaining caller-saved registers across that call.
+
+The convention above does not change. Every function still preserves the callee-saved
+registers, and may be called from hand-written assembly, through a pointer or from another
+build as before. A callee has no narrower set, so its callers assume the whole caller-saved
+set, when it:
+
+- is an interrupt handler;
+- contains inline or verbatim assembly;
+- makes an indirect call;
+- calls a function without a set: assembly, libsharc-rt helpers, other builds, or a cycle of
+  the call graph.
+
+A call binds as the linker binds it: to the function of the caller's own file, or to the one
+file of the run that exports the name. So every file of a whole-program run must be linked
+into the program, and the program must not define the name elsewhere (that would be a
+duplicate symbol anyway).
+
+Arguments: each argument occupies one word (two for 64-bit types, low word first; three
+for `_Accum`). Argument words are assigned in order to R4, R8, R12; the remaining words go to
+the stack (word k after the register words at `I6 + 1 + k` in the callee). A multi-word
+argument never straddles registers and stack: if it does not fit in the remaining argument
+registers it and all later arguments go to the stack. Variadic arguments always go on the
+stack after the fixed stack arguments; `va_start` gives the address of the first one.
+Structures and unions are passed and returned by address: the caller passes a pointer to a
+copy (arguments) or to the result buffer (as a hidden first argument).
+
+Return values: 32-bit in R0 (F0 for floats, same register), 64-bit in R0 (low) and R1
+(high), `_Accum` in MRF, `__f40` in F0 (all 40 bits).
+
+`__f40` arguments occupy one argument register each, holding the whole 40-bit value (data
+registers are 40 bits wide and register-to-register moves keep all 40, PGR 2-2, 3-37); an
+`__f40` argument that does not fit in R4/R8/R12 (and a variadic one) takes two stack words
+in the memory layout (bits 39-8, then bits 7-0 in the low byte), moved through PX. Callee-saved registers are saved with 32-bit stores, so their
+low 8 bits do not survive a call: compiled code never keeps an `__f40` value in a register
+across a call (it is spilled, both words through PX). Arithmetic on `__f40` runs with
+MODE1 RND32 clear and restores it before any call, return or branch out of the region
+(above); `/` and `__builtin_sqrtf40` call `__sharc_fdiv40` / `__sharc_fsqrt40`
+(correctly rounded at the 40-bit boundary).
+
+## Hardware loops
+
+Compiled code uses `LCNTR = n, DO end UNTIL LCE;` loops (PGR 4-45) only when:
+
+* the loop body contains no calls (so the loop stack is used only by the innermost
+  function: at most 3 nested levels in normal code, leaving 3 for interrupt handlers;
+  the loop stack has 6 entries, PGR 4-52), except `IF cond CALL` of a compiler-generated
+  *fix-up stub* of the same function (the special operands of an inline float division or
+  square root, sharc-cc `mir::Comp::Fixup`): the stub follows the function body, writes
+  only the result register and ASTAT, uses no stack, loop, DAG or other register, contains
+  no DO or call, and returns with `RTS (DB)` (PGR 4-74: a CALL in a loop body returns into
+  it; the PC stack holds the return address),
+* the trip count is known to be at least 1 when the loop starts (a zero count is tested
+  before the `DO`),
+* no branch, the fix-up calls included, is among the last three instructions of the body
+  (PGR 4-55); the backend pads with `NOP` where needed,
+* nested loops never share an end address (PGR 4-70).
+
+## Interrupt handlers
+
+A function with the `interrupt` attribute is entered from an interrupt vector and returns
+with `RTI`.
+
+* Default (`interrupt`): nestable. The prologue executes `PUSH STS;` (saving ASTATx,
+  ASTATy, MODE1 and applying MMASK, PGR 4-40), then `BIT SET MODE1 RND32` (compiled code
+  clears RND32 around 40-bit float operations, and MMASK can only clear bits), saves on the DM stack every register it
+  uses including scratch registers, the loop/MR registers it touches, and USTAT/ASTAT
+  contents implicitly via the status stack. To set up its frame it pushes the interrupted R2
+  and then, through R2, the interrupted I6: `DM(I7, M7) = R2; R2 = I6; DM(I7, M7) = R2`.
+  I6 cannot be stored through I7 directly (same DAG, see above). After `RFRAME` the
+  epilogue reloads R2 from `DM(1, I7)` and pops it. The epilogue restores the saved registers, executes
+  `POP STS;` and `RTI;`. For IRQ2-0 and timer interrupts the hardware also pushes the
+  status stack on entry and pops it on `RTI` (PGR 4-15); the explicit push/pop pair nests
+  inside, so the same handler works on every vector.
+* Fast (`interrupt("fast")`): not nestable (`NESTM` must stay clear while it runs). After
+  `PUSH STS;` it sets `SRRFH | SRRFL | SRD1L | SRD2H | SRD2L | SRCU` in MODE1 and works in
+  the alternate (secondary) register files (PGR 2-14), saving nothing else. `I4-I7` and
+  `M4-M7` stay primary (DAG1 high half), so the stack pointer and the constants M5-M7 are
+  shared; the handler does not use I4 or M4. `crt0` initialises the alternate DAG2
+  registers to the same constants (`M13 = 0`, `M14 = 1`, `M15 = -1`) and all alternate L
+  registers to 0. `POP STS;` restores MODE1 (and so the primary registers) before `RTI;`.
+  The multiplier result registers are shared (SRCU swaps MRF and MRB): the handler saves
+  those it uses. It cannot call functions (callees use the primary DAG1 high half), so
+  sharc-cc rejects calls, run-time helpers included. Vector: `JUMP _handler;` without a
+  status push (the handler pushes STS itself).
+* `crt0` sets MMASK so that pushing the status stack clears `PEYEN`, `ALUSAT`, `BR0`, `BR8`
+  and the secondary-register bits: handlers start in the ABI mode even if interrupted code
+  was inside a temporary mode change.
+
+Vectors: `libsharc-rt` provides the IVT (section `.ivt`, interrupt numbers per PGR Table
+B-2). Each vector pushes R0, loads its number and enters a common dispatcher that saves the
+caller-saved state and the L registers (cleared while the handler runs) and calls the
+ordinary C function registered with `sharc_install_isr(irq, handler)`, passing the
+interrupt number as its argument. `interrupt` functions are for hand-written vector tables
+(`JUMP _handler;` in a vector): they must not be installed with `sharc_install_isr`.
+Unmasking (IMASK/LIRPTL) is left to the program.
+
+Symbols: every C identifier with linkage is prefixed with `_` in assembly (`main` is
+`_main`), so C names cannot collide with register names or assembler keywords.
+
+## Run-time helper routines
+
+The backend calls these (`libsharc-rt`), using the normal calling convention. Their results
+are defined bit for bit by the `sir` interpreter (`sir::arith`, `sir::interp::convert`).
+
+| routine | operation |
+|---|---|
+| `__sharc_udiv`, `__sharc_sdiv`, `__sharc_urem`, `__sharc_srem` | 32-bit division (no divide instruction exists); `x / 0` gives all ones (unsigned) |
+| `__sharc_udiv64`, `__sharc_sdiv64`, `__sharc_urem64`, `__sharc_srem64`, `__sharc_mul64` | 64-bit integer helpers |
+| `__sharc_fdiv`, `__sharc_fsqrt` | correctly rounded float division and square root in the SHARC float format (flush to zero); at -O2 the compiler expands both inline with the same results (RECIPS/RSQRTS estimate, one exact integer rounding test, a fix-up stub for special operands), at -Os and in `cold` functions it calls these |
+| `__sharc_d*` | soft binary64: add, sub, mul, div, sqrt, compare, conversions |
+
+## SHARC+ (`-mcpu=adsp-2156x`)
+
+The calling convention, register roles and frame layout are the same as on the ADSP-2146x
+(word-addressed C, CHAR_BIT 32). Differences in the run-time library (libsharc-rt
+`src/sharcplus/`):
+
+* `crt0.s`: 32 interrupt vectors (SHARC+ Core Programming Reference "PRM" Table 4-46) in
+  `.ivt` at the start of L1 block 0, activated with `CMMR_SYSCTL.IIVT`; the L1 instruction,
+  DM and PM caches enabled at 128 Kbit each (`SHL1C_CFG`, PRM Table 33-2), whose areas
+  `mem/adsp21569.mem` leaves free. Every interrupt pushes the status stack and `RTI` pops it
+  (PRM 4-73..4-74), so the vectors do not `PUSH STS` and the dispatcher does not `POP STS`.
+  `LIRPTL` does not exist; interrupts are masked in `IMASK` only.
+* System interrupts arrive as core interrupt SECI (15): `sec.c` reads the source ID, acknowledges
+  it, calls the handler installed with `sharc_install_sec_isr(sid, handler)` (which also enables
+  the source for the SHARC core in `SEC_SCTL[sid]`) and ends it with `SEC_END` (HWR 6-18).
+  `sharc_install_isr` still installs core-interrupt handlers (numbers of PRM Table 4-46).
+* With `-fdouble64`, the compiler computes `double` `+`, `-`, `*`, comparisons and the
+  conversions to and from `float` and `int` inline with the 64-bit float instructions on
+  register pairs (sharc-cc `dp.rs`, ADR-TC-SHARCPLUS-DOUBLE); `__sharc_dadd`, `__sharc_dsub`,
+  `__sharc_dmul`, `__sharc_f2d`, `__sharc_d2f`, `__sharc_i2d` and `__sharc_d2i` (`dp.s`)
+  compute the same for hand-written code and the 2146x-scheduled builds of sharc-bench. The
+  hardware flushes denormals (in comparisons too: a denormal compares equal to zero) and
+  gives all ones for NaN inputs, unlike the IEEE soft double of the 2146x
+  (docs/open-questions.md #sp-double). Division, square root, min/max and the 64-bit integer
+  and fixed-point conversions stay in software. Arguments are passed as on the 2146x: a
+  `double` in R4 (low) and R8 (high) or on the stack; the compiler moves it into a register
+  pair where an operation needs one (a pair convention, R5:4/R9:8, is an open proposal in
+  ADR-TC-SHARCPLUS-DOUBLE).
+* C sees `__SHARC_PLUS__` and `__ADSP2156x__` defined.

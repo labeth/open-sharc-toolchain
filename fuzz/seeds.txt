@@ -1,0 +1,6 @@
+asm crates/sharc-as/tests/data
+asm crates/libsharc-rt/src
+asm crates/sharc-ldr/kernel
+cfront crates/cfront/tests/corpus/ok
+cfront crates/cfront/tests/corpus/err
+cfront crates/sharc-cc/tests/bench

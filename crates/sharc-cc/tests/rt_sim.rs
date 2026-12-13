@@ -1,0 +1,395 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! The C run-time helpers (libsharc-rt rt.c), compiled by sharc-cc and run in the `sharc`
+//! simulator, must compute exactly the bits the `sir` interpreter defines.
+
+mod simrun;
+use sir::interp::Val;
+use sir::Type;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn word(&mut self) -> u32 {
+        let r = self.next();
+        match r % 7 {
+            0 => [0u32, 1, u32::MAX, 0x8000_0000, 0x7FFF_FFFF, 2, 3][(r >> 8) as usize % 7],
+            1 => (r >> 16) as u32 % 1000,
+            2 => (r >> 20) as u32 >> ((r >> 4) % 32),
+            3 => {
+                let f = [
+                    0.5f32,
+                    -1.25,
+                    3.0,
+                    1e-3,
+                    1e10,
+                    -7.5e-5,
+                    0.0,
+                    -0.0,
+                    2.0e38,
+                    1.0e-37,
+                    f32::INFINITY,
+                    f32::NAN,
+                ];
+                f[(r >> 8) as usize % f.len()].to_bits()
+            }
+            _ => (r >> 13) as u32,
+        }
+    }
+}
+
+fn rt_asm() -> String {
+    // As the driver builds it (-Os, hot helpers at -O2).
+    let o = sharc_cc::driver::runtime_opts();
+    let m = sharc_cc::c_to_sir(libsharc_rt::RT_C, "rt.c", &o).unwrap();
+    sharc_cc::compile(&m).unwrap()
+}
+
+fn host(name: &str, args: &[Val]) -> (u32, u32) {
+    let empty = sir::Module::default();
+    let mut it = sir::Interp::new(&empty);
+    sharc_cc::legalize::host_helpers(&mut it);
+    match it.call(name, args).unwrap() {
+        Some(Val::W(w)) => (w, 0),
+        Some(Val::D(d)) => (d as u32, (d >> 32) as u32),
+        r => panic!("{:?}", r),
+    }
+}
+
+/// A run-time helper: its name, parameter types and whether it returns two words.
+type Helper = (&'static str, &'static [Type], bool);
+
+const HELPERS: &[Helper] = &[
+    ("__sharc_udiv", &[Type::U32, Type::U32], false),
+    ("__sharc_urem", &[Type::U32, Type::U32], false),
+    ("__sharc_sdiv", &[Type::I32, Type::I32], false),
+    ("__sharc_srem", &[Type::I32, Type::I32], false),
+    ("__sharc_mul64", &[Type::U64, Type::U64], true),
+    ("__sharc_udiv64", &[Type::U64, Type::U64], true),
+    ("__sharc_urem64", &[Type::U64, Type::U64], true),
+    ("__sharc_sdiv64", &[Type::I64, Type::I64], true),
+    ("__sharc_srem64", &[Type::I64, Type::I64], true),
+    ("__sharc_shl64", &[Type::U64, Type::I32], true),
+    ("__sharc_lshr64", &[Type::U64, Type::I32], true),
+    ("__sharc_ashr64", &[Type::I64, Type::I32], true),
+    ("__sharc_scmp64", &[Type::I64, Type::I64], false),
+    ("__sharc_ucmp64", &[Type::U64, Type::U64], false),
+    ("__sharc_fdiv", &[Type::F32, Type::F32], false),
+    ("__sharc_fsqrt", &[Type::F32], false),
+    ("__sharc_l2f", &[Type::I64], false),
+    ("__sharc_ul2f", &[Type::U64], false),
+    ("__sharc_f2l", &[Type::F32], true),
+    ("__sharc_f2ul", &[Type::F32], true),
+    ("__sharc_uq2f", &[Type::UQ32], false),
+    ("__sharc_f2uq", &[Type::F32], false),
+];
+
+/// Random arguments of the types `tys` of helper `name` (shift counts of the 64-bit
+/// helpers below 80).
+// TRLC-LINKS: REQ-TC-052, REQ-TC-217
+fn rand_args(rng: &mut Rng, name: &str, tys: &[Type]) -> Vec<Val> {
+    tys.iter()
+        .map(|t| match t {
+            Type::U64 | Type::I64 => {
+                let hi = if rng.next().is_multiple_of(3) {
+                    0
+                } else {
+                    rng.word()
+                };
+                Val::D((hi as u64) << 32 | rng.word() as u64)
+            }
+            Type::I32 if tys.len() == 2 && name.contains("64") => Val::W(rng.word() % 80),
+            _ => Val::W(rng.word()),
+        })
+        .collect()
+}
+
+/// The compiled run-time library and the number of random cases per helper.
+struct RtRun<'a> {
+    asm: &'a str,
+    n: usize,
+}
+
+/// The mismatches of helper `h` in the simulator against the interpreter on `run.n`
+/// random cases.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070, REQ-TC-217
+fn helper_fails(run: &RtRun, h: &Helper, rng: &mut Rng) -> Vec<String> {
+    let (name, tys, wide) = *h;
+    let l = simrun::build(run.asm, name).unwrap_or_else(|e| panic!("{}", e));
+    let mut fails = Vec::new();
+    for _ in 0..run.n {
+        let args = rand_args(rng, name, tys);
+        let want = host(name, &args);
+        let (w, nstack) = simrun::layout(&args, tys, tys.len());
+        let (r0, r1, _, _) =
+            simrun::run(&l, &w, nstack).unwrap_or_else(|e| panic!("{} {:?}: {}", name, args, e));
+        let got = (r0, if wide { r1 } else { 0 });
+        if got != want {
+            fails.push(format!(
+                "{}({:x?}) = {:x?}, want {:x?}",
+                name, args, got, want
+            ));
+        }
+    }
+    fails
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070, REQ-TC-217
+#[test]
+fn runtime_helpers_match_interpreter() {
+    let asm = rt_asm();
+    let n: usize = std::env::var("SHARC_RT_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(40);
+    let run = RtRun { asm: &asm, n };
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let fails: Vec<String> = HELPERS
+        .iter()
+        .flat_map(|h| helper_fails(&run, h, &mut rng))
+        .collect();
+    assert!(
+        fails.is_empty(),
+        "{} mismatches:\n{}",
+        fails.len(),
+        fails[..fails.len().min(30)].join("\n")
+    );
+}
+
+/// Words as a C initializer list.
+// TRLC-LINKS: REQ-TC-052
+fn words(v: &[u32]) -> String {
+    v.iter()
+        .map(|x| format!("0x{:X}u", x))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A normal float of random sign, significand and exponent.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn rand_normal(r: &mut Rng) -> u32 {
+    (r.next() as u32 & 0x807F_FFFF) | (((r.next() % 254) as u32 + 1) << 23)
+}
+
+/// Every pair of special and boundary operands of the division test.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn special_pairs() -> Vec<(u32, u32)> {
+    let specials = [
+        0u32,
+        0x8000_0000,
+        1,
+        0x3F80_0000,
+        0xBF80_0000,
+        0x7F7F_FFFF,
+        0x0080_0000,
+        0x7F80_0000,
+        0xFF80_0000,
+        0x7FC0_0000,
+        0x3FFF_FFFF,
+        0x3F80_0001,
+        0x4040_0000,
+        0x3EAA_AAAB,
+    ];
+    specials
+        .iter()
+        .flat_map(|a| specials.iter().map(move |b| (*a, *b)))
+        .collect()
+}
+
+/// A random division: a normal dividend over a random normal divisor, or (one in four) a
+/// divisor with the dividend's significand +-small (quotient near 1).
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn random_pair(r: &mut Rng) -> (u32, u32) {
+    let a = rand_normal(r);
+    let b = match r.next() % 4 {
+        0 => {
+            (a & 0xFF80_0000)
+                | ((a & 0x7F_FFFF)
+                    .wrapping_add((r.next() % 5) as u32)
+                    .wrapping_sub(2)
+                    & 0x7F_FFFF)
+        }
+        _ => rand_normal(r),
+    };
+    (a, b)
+}
+
+/// `__sharc_fdiv` (float division) over many operand pairs in one simulator run, against
+/// `sir::arith::fdiv` bit for bit: random significands and exponents, quotients near 1, 2
+/// and powers of two, ties, overflow and underflow, specials.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+#[test]
+fn float_division_many_cases() {
+    let mut r = Rng(0xD1F1_5EED_0000_0001);
+    let mut pairs = special_pairs();
+    for _ in 0..3000 {
+        pairs.push(random_pair(&mut r));
+    }
+    let n = pairs.len();
+    let xa: Vec<u32> = pairs.iter().map(|p| p.0).collect();
+    let xb: Vec<u32> = pairs.iter().map(|p| p.1).collect();
+    let src = format!(
+        "union u {{ unsigned w; float f; }};\nunion u xa[{n}] = {{ {} }};\nunion u xb[{n}] = {{ {} }};\nunsigned q[{n}];\nint main(void) {{ for (int k = 0; k < {n}; k++) {{ union u t; t.f = xa[k].f / xb[k].f; q[k] = t.w; }} return 0; }}\n",
+        words(&xa),
+        words(&xb)
+    );
+    let (_, cycles, s, exe) = simrun::run_c_program(&[("d.c", &src)]).unwrap();
+    eprintln!(
+        "{} divisions: {} cycles ({:.0} per division)",
+        n,
+        cycles,
+        cycles as f64 / n as f64
+    );
+    let a = exe.symbols.iter().find(|x| x.name == "_q").unwrap().value;
+    let m = sir::arith::FMode::ABI;
+    for (k, (x, y)) in pairs.iter().enumerate() {
+        let want = sir::arith::f40_to_32(sir::arith::fdiv(
+            sir::arith::f32_to_40(*x),
+            sir::arith::f32_to_40(*y),
+            m,
+        ));
+        let got = s.read_dm32(a + k as u32).unwrap();
+        assert_eq!(got, want, "{:08X} / {:08X}", x, y);
+    }
+}
+
+/// The inputs of the square-root test: specials, random significands over the whole
+/// exponent range, exact squares and inputs next to a rounding midpoint.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn sqrt_inputs(r: &mut Rng) -> Vec<u32> {
+    let mut xs: Vec<u32> = vec![
+        0,
+        0x8000_0000,
+        1,
+        0x0080_0000,
+        0x0080_0001,
+        0x3F80_0000,
+        0x4000_0000,
+        0x4080_0000,
+        0x3F7F_FFFF,
+        0x7F7F_FFFF,
+        0x7F80_0000,
+        0xFF80_0000,
+        0x7FC0_0000,
+        0xBF80_0000,
+        0x4040_0000,
+    ];
+    for _ in 0..1500 {
+        xs.push((r.next() as u32 & 0x007F_FFFF) | (((r.next() % 254) as u32 + 1) << 23));
+    }
+    for _ in 0..500 {
+        // Exact squares of 12-bit significands.
+        let q = (r.next() % 4096) as f32 + 1.0;
+        let e = (r.next() % 60) as i32 - 30;
+        xs.push((q * q * 2f32.powi(2 * e)).to_bits());
+    }
+    for _ in 0..1000 {
+        // (q + 1/2)^2 for a 24-bit q, rounded to float, and its neighbours.
+        let q = (1u64 << 23) + r.next() % (1u64 << 23);
+        let v = ((q as f64 + 0.5) * (q as f64 + 0.5)) * 2f64.powi(-46);
+        let b = (v as f32).to_bits();
+        let e = ((r.next() % 40) as u32) << 24; // even exponent change keeps the pattern
+        xs.extend([b, b + 1, b - 1].map(|w| w.wrapping_add(e) & 0x7FFF_FFFF));
+    }
+    xs
+}
+
+/// `__sharc_fsqrt` over many inputs in one simulator run, against `sir::arith::fsqrt` bit
+/// for bit: specials, random significands over the whole exponent range, exact squares and
+/// inputs whose square root lies next to a rounding midpoint.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+#[test]
+fn float_sqrt_many_cases() {
+    let xs = sqrt_inputs(&mut Rng(0x5A27_0000_0000_0001));
+    let n = xs.len();
+    let src = format!(
+        "union u {{ unsigned w; float f; }};\nfloat _sharc_fsqrt(float);\nunion u xa[{n}] = {{ {} }};\nunsigned q[{n}];\nint main(void) {{ for (int k = 0; k < {n}; k++) {{ union u t; t.f = _sharc_fsqrt(xa[k].f); q[k] = t.w; }} return 0; }}\n",
+        words(&xs)
+    );
+    let (_, cycles, s, exe) = simrun::run_c_program(&[("s.c", &src)]).unwrap();
+    eprintln!(
+        "{} square roots: {} cycles ({:.0} per call)",
+        n,
+        cycles,
+        cycles as f64 / n as f64
+    );
+    let a = exe.symbols.iter().find(|x| x.name == "_q").unwrap().value;
+    let m = sir::arith::FMode::ABI;
+    for (k, x) in xs.iter().enumerate() {
+        let want = sir::arith::f40_to_32(sir::arith::fsqrt(sir::arith::f32_to_40(*x), m));
+        let got = s.read_dm32(a + k as u32).unwrap();
+        assert_eq!(got, want, "sqrt {:08X}", x);
+    }
+}
+
+/// Expected ISO C11 7.24.4 `strcmp` result (-1, 0, 1) for NUL-terminated 32-bit
+/// `unsigned char` strings.
+fn iso_strcmp(a: &[u32], b: &[u32]) -> i32 {
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        if x != y || x == 0 {
+            return x.cmp(&y) as i32;
+        }
+    }
+    0
+}
+
+/// C source calling libsharc-rt's `strcmp` on every ordered pair of `strs` and storing the
+/// results into `out`.
+fn strcmp_program(strs: &[&[u32]]) -> String {
+    let n = strs.len();
+    let mut src = String::from("int strcmp(const char *a, const char *b);\n");
+    for (i, s) in strs.iter().enumerate() {
+        let init: Vec<String> = s.iter().map(|w| format!("(char)0x{w:X}u")).collect();
+        src.push_str(&format!(
+            "static const char s{i}[] = {{ {} }};\n",
+            init.join(", ")
+        ));
+    }
+    let names: Vec<String> = (0..n).map(|i| format!("s{i}")).collect();
+    src.push_str(&format!(
+        "static const char *const strs[{n}] = {{ {} }};\nint out[{}];\n\
+         int main(void) {{ int k = 0; for (int i = 0; i < {n}; i++) \
+         for (int j = 0; j < {n}; j++) out[k++] = strcmp(strs[i], strs[j]); return 0; }}\n",
+        names.join(", "),
+        n * n
+    ));
+    src
+}
+
+/// `strcmp` in libsharc-rt compares characters as `unsigned char` (ISO C11 7.24.4),
+/// including characters with bit 31 set (which plain signed 32-bit `char` orders below 0).
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+#[test]
+fn strcmp_unsigned_char_order() {
+    let strs: &[&[u32]] = &[
+        &[0],
+        &[b'a' as u32, 0],
+        &[b'a' as u32, b'b' as u32, 0],
+        &[b'a' as u32, b'b' as u32, b'c' as u32, 0],
+        &[b'a' as u32, b'b' as u32, b'd' as u32, 0],
+        &[1, 0],
+        &[0x7FFF_FFFF, 0],
+        &[0x8000_0000, 0],
+        &[0xFFFF_FFFF, 0],
+        &[b'a' as u32, 0x8000_0000, 0],
+        &[b'a' as u32, 0x8000_0000, 1, 0],
+        &[b'a' as u32, 0x8000_0000, 0xFFFF_FFFF, 0],
+        &[b'a' as u32, 0, 0xFFFF_FFFF, 0],
+        &[b'a' as u32, 0, 1, 0],
+    ];
+    let src = strcmp_program(strs);
+    let (_, _, sim, exe) = simrun::run_c_program(&[("c.c", &src)]).unwrap();
+    let out = exe.symbols.iter().find(|x| x.name == "_out").unwrap().value;
+    let n = strs.len();
+    for (i, a) in strs.iter().enumerate() {
+        for (j, b) in strs.iter().enumerate() {
+            let got = sim.read_dm32(out + (i * n + j) as u32).unwrap() as i32;
+            let want = iso_strcmp(a, b);
+            assert_eq!(got, want, "strcmp({a:x?}, {b:x?}) = {got}, want {want}");
+        }
+    }
+}

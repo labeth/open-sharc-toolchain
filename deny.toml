@@ -1,0 +1,52 @@
+# cargo-deny: dependency licence and source policy (CI job "deny"). Licence of this repository:
+# GPL-3.0-or-later (ADR-TC-LICENCE-GPL). Any GPL-3-compatible licence is allowed; AGPL-3.0 only by
+# decision. GPL-2.0-only and non-free licences are excluded in every repository.
+[graph]
+all-features = true
+
+[licenses]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+# Permissive licences, and GPL-3.0-compatible copyleft (ADR-TC-LICENCE-GPL, which supersedes
+# ADR-TC-PERMISSIVE-DEPENDENCIES): every third-party crate is recorded in docs/third-party.md.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "BSL-1.0",  # Boost Software License: permissive
+    "NCSA",  # University of Illinois/NCSA: permissive, BSD-style (libFuzzer in libfuzzer-sys)
+    # copyleft compatible with GPL-3.0-or-later
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "GPL-2.0-or-later",  # usable as GPL-3.0; GPL-2.0-only stays out
+    "LGPL-2.1-only",  # its section 3 allows conversion to the GPL
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "MPL-2.0",  # file-level copyleft; GPL-compatible through its section 3.3
+]
+# Our own unpublished workspace crates are checked through their Cargo.toml licence field only.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# RustSec advisories (CI job "deny" runs every check). Vulnerabilities and yanked versions fail;
+# an unmaintained crate is accepted only with an entry here (reason and date), until replaced.
+[advisories]
+yanked = "deny"
+ignore = []

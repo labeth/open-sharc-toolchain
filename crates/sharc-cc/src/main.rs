@@ -1,0 +1,21 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-CC-DRIVER
+//! `sharc-cc` command line: compiles `.sir` (and, with cfront, `.c`) to SHARC assembly.
+//!
+//! ```text
+//! sharc-cc [-S] [-o out.s] [--emit-sir] [-I dir] [-D name[=v]] input
+//! ```
+
+use std::process::ExitCode;
+
+// TRLC-LINKS: REQ-TC-227
+// ENGMODEL-LINKS: SM-TC-CC-DRIVER, STATE-CCD-FAILED, EVT-SM-CCD-FAILED
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match sharc_cc::driver::run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("sharc-cc: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}

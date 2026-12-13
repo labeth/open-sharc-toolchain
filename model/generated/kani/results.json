@@ -1,0 +1,451 @@
+{
+  "schema": "engmod-kani-results/1",
+  "kaniVersion": "0.68.0",
+  "cbmcVersion": "6.11.0",
+  "harnesses": [
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::branch_layout_inversion_threading_and_slots_never_lengthen_path",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 315,
+      "verdict": "successful",
+      "checks": 144,
+      "failedChecks": 0,
+      "unreachableChecks": 1,
+      "covers": {
+        "total": 4,
+        "satisfied": 4,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 6,
+      "unwindSource": "attribute",
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::branch_rotate_outside_and_loop_cost_monotonicity",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 365,
+      "verdict": "successful",
+      "checks": 208,
+      "failedChecks": 0,
+      "unreachableChecks": 1,
+      "covers": {
+        "total": 5,
+        "satisfied": 5,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 6,
+      "unwindSource": "attribute",
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::bundle_dual_moves_and_const_m_legality",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 547,
+      "verdict": "successful",
+      "checks": 242,
+      "failedChecks": 0,
+      "unreachableChecks": 1,
+      "covers": {
+        "total": 6,
+        "satisfied": 6,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 6,
+      "unwindSource": "attribute",
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::bundle_multifunction_operand_groups_and_pairs",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 487,
+      "verdict": "successful",
+      "checks": 407,
+      "failedChecks": 0,
+      "unreachableChecks": 5,
+      "covers": {
+        "total": 5,
+        "satisfied": 5,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 4,
+      "unwindSource": "attribute",
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::hot_layout_places_densest_slots_in_windows",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 183,
+      "verdict": "successful",
+      "checks": 683,
+      "failedChecks": 0,
+      "unreachableChecks": 1,
+      "covers": {
+        "total": 5,
+        "satisfied": 5,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 5,
+      "unwindSource": "attribute",
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::mfpair_clearly_faster_requires_strict_margin",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 405,
+      "verdict": "successful",
+      "checks": 7,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 3,
+        "satisfied": 3,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::mfpair_plus_kernel_protects_modulo_scheduled_loops",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 591,
+      "verdict": "successful",
+      "checks": 530,
+      "failedChecks": 0,
+      "unreachableChecks": 2,
+      "covers": {
+        "total": 4,
+        "satisfied": 4,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 8,
+      "unwindSource": "attribute",
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::mfpair_ready_and_budget_enforce_dep_order",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 425,
+      "verdict": "successful",
+      "checks": 75,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 5,
+        "satisfied": 5,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::pipeline_acceptance_enforces_spill_cost_rule",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 223,
+      "verdict": "successful",
+      "checks": 6,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 5,
+        "satisfied": 5,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-cc",
+      "crateDir": "../crates/sharc-cc",
+      "harness": "kani_proofs::result_stalls_counts_sharcplus_two_cycle_and_wrap_delta",
+      "file": "../crates/sharc-cc/src/kani_proofs.rs",
+      "line": 631,
+      "verdict": "successful",
+      "checks": 506,
+      "failedChecks": 0,
+      "unreachableChecks": 1,
+      "covers": {
+        "total": 3,
+        "satisfied": 3,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 16,
+      "unwindSource": "attribute",
+      "sourceSha256": "b321cde09cb42b7c4aa72b13ed6552a969276db5b2abcaebe56b55976e33d407"
+    },
+    {
+      "crate": "sharc-isa",
+      "crateDir": "../crates/sharc-isa",
+      "harness": "kani_proofs::compute_field_round_trip",
+      "file": "../crates/sharc-isa/src/kani_proofs.rs",
+      "line": 18,
+      "verdict": "successful",
+      "checks": 510,
+      "failedChecks": 0,
+      "unreachableChecks": 1,
+      "covers": {
+        "total": 2,
+        "satisfied": 2,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 50,
+      "unwindSource": "attribute",
+      "sourceSha256": "831a45f3a0e89c62a264e4c88c0c815f8680229623ffa5ecf569aace16fee678"
+    },
+    {
+      "crate": "sharc-isa",
+      "crateDir": "../crates/sharc-isa",
+      "harness": "kani_proofs::form_fields_pack_what_they_extract",
+      "file": "../crates/sharc-isa/src/kani_proofs.rs",
+      "line": 55,
+      "verdict": "successful",
+      "checks": 410,
+      "failedChecks": 0,
+      "unreachableChecks": 1,
+      "covers": {
+        "total": 2,
+        "satisfied": 2,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 16,
+      "unwindSource": "attribute",
+      "sourceSha256": "831a45f3a0e89c62a264e4c88c0c815f8680229623ffa5ecf569aace16fee678"
+    },
+    {
+      "crate": "sharc-isa",
+      "crateDir": "../crates/sharc-isa",
+      "harness": "kani_proofs::mul_opcode_round_trip",
+      "file": "../crates/sharc-isa/src/kani_proofs.rs",
+      "line": 30,
+      "verdict": "successful",
+      "checks": 51,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 2,
+        "satisfied": 2,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 50,
+      "unwindSource": "attribute",
+      "sourceSha256": "831a45f3a0e89c62a264e4c88c0c815f8680229623ffa5ecf569aace16fee678"
+    },
+    {
+      "crate": "sharc-isa",
+      "crateDir": "../crates/sharc-isa",
+      "harness": "kani_proofs::short_compute_round_trip",
+      "file": "../crates/sharc-isa/src/kani_proofs.rs",
+      "line": 44,
+      "verdict": "successful",
+      "checks": 8,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 0,
+        "satisfied": 0,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 50,
+      "unwindSource": "attribute",
+      "sourceSha256": "831a45f3a0e89c62a264e4c88c0c815f8680229623ffa5ecf569aace16fee678"
+    },
+    {
+      "crate": "sharc-ldr",
+      "crateDir": "../crates/sharc-ldr",
+      "harness": "kani_proofs::pack16_and_pack64_round_trip",
+      "file": "../crates/sharc-ldr/src/kani_proofs.rs",
+      "line": 38,
+      "verdict": "successful",
+      "checks": 870,
+      "failedChecks": 0,
+      "unreachableChecks": 8,
+      "covers": {
+        "total": 0,
+        "satisfied": 0,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 20,
+      "unwindSource": "attribute",
+      "sourceSha256": "3b3f84e4661a15043b1625ff721cf456e00318b613c0c5a5302880baf563fd11"
+    },
+    {
+      "crate": "sharc-ldr",
+      "crateDir": "../crates/sharc-ldr",
+      "harness": "kani_proofs::pack48_pads_odd_count_with_zero",
+      "file": "../crates/sharc-ldr/src/kani_proofs.rs",
+      "line": 27,
+      "verdict": "successful",
+      "checks": 483,
+      "failedChecks": 0,
+      "unreachableChecks": 7,
+      "covers": {
+        "total": 0,
+        "satisfied": 0,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 20,
+      "unwindSource": "attribute",
+      "sourceSha256": "3b3f84e4661a15043b1625ff721cf456e00318b613c0c5a5302880baf563fd11"
+    },
+    {
+      "crate": "sharc-ldr",
+      "crateDir": "../crates/sharc-ldr",
+      "harness": "kani_proofs::pack48_round_trip",
+      "file": "../crates/sharc-ldr/src/kani_proofs.rs",
+      "line": 15,
+      "verdict": "successful",
+      "checks": 491,
+      "failedChecks": 0,
+      "unreachableChecks": 8,
+      "covers": {
+        "total": 0,
+        "satisfied": 0,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 20,
+      "unwindSource": "attribute",
+      "sourceSha256": "3b3f84e4661a15043b1625ff721cf456e00318b613c0c5a5302880baf563fd11"
+    },
+    {
+      "crate": "sharc-ldr",
+      "crateDir": "../crates/sharc-ldr",
+      "harness": "kani_proofs::tag_word_round_trip",
+      "file": "../crates/sharc-ldr/src/kani_proofs.rs",
+      "line": 50,
+      "verdict": "successful",
+      "checks": 52,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 1,
+        "satisfied": 1,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "3b3f84e4661a15043b1625ff721cf456e00318b613c0c5a5302880baf563fd11"
+    },
+    {
+      "crate": "sharc-obj",
+      "crateDir": "../crates/sharc-obj",
+      "harness": "kani_proofs::reloc_apply_writes_only_its_field",
+      "file": "../crates/sharc-obj/src/kani_proofs.rs",
+      "line": 16,
+      "verdict": "successful",
+      "checks": 209,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 2,
+        "satisfied": 2,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "3b35fdde0b46fae49a5e130c07408131cf630976f61a37db7a6634b34301a08b"
+    },
+    {
+      "crate": "sir",
+      "crateDir": "../crates/sir",
+      "harness": "kani_proofs::bool_arith_identities_exact_for_all_words",
+      "file": "../crates/sir/src/kani_proofs.rs",
+      "line": 82,
+      "verdict": "successful",
+      "checks": 77,
+      "failedChecks": 0,
+      "unreachableChecks": 13,
+      "covers": {
+        "total": 4,
+        "satisfied": 4,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "e45df1db619f90eb07915b1fc6a5183be3f0b3e42f2c6e0ced5b6a026b614353"
+    },
+    {
+      "crate": "sir",
+      "crateDir": "../crates/sir",
+      "harness": "kani_proofs::dead_cycle_purity_preserves_all_side_effects_and_volatile_loads",
+      "file": "../crates/sir/src/kani_proofs.rs",
+      "line": 25,
+      "verdict": "successful",
+      "checks": 126,
+      "failedChecks": 0,
+      "unreachableChecks": 2,
+      "covers": {
+        "total": 4,
+        "satisfied": 4,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "unwind": 4,
+      "unwindSource": "attribute",
+      "sourceSha256": "e45df1db619f90eb07915b1fc6a5183be3f0b3e42f2c6e0ced5b6a026b614353"
+    },
+    {
+      "crate": "sir",
+      "crateDir": "../crates/sir",
+      "harness": "kani_proofs::neg_mul_identity_exact_for_all_sharc_floats",
+      "file": "../crates/sir/src/kani_proofs.rs",
+      "line": 99,
+      "verdict": "successful",
+      "checks": 54,
+      "failedChecks": 0,
+      "unreachableChecks": 4,
+      "covers": {
+        "total": 4,
+        "satisfied": 4,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "e45df1db619f90eb07915b1fc6a5183be3f0b3e42f2c6e0ced5b6a026b614353"
+    },
+    {
+      "crate": "sir",
+      "crateDir": "../crates/sir",
+      "harness": "kani_proofs::sir_arith_algebraic_identities_bit_exact",
+      "file": "../crates/sir/src/kani_proofs.rs",
+      "line": 125,
+      "verdict": "successful",
+      "checks": 15,
+      "failedChecks": 0,
+      "unreachableChecks": 0,
+      "covers": {
+        "total": 3,
+        "satisfied": 3,
+        "unsatisfiable": 0,
+        "unreachable": 0
+      },
+      "sourceSha256": "e45df1db619f90eb07915b1fc6a5183be3f0b3e42f2c6e0ced5b6a026b614353"
+    }
+  ]
+}

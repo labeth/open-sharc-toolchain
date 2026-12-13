@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! Distance between a DAG register write and its use, after allocation.
+//!
+//! An index or modify register written by one instruction and used to address memory by the
+//! next stalls two cycles, by the one after that one cycle (PGR 6-21, "DAG register write
+//! then use"). Delay-line taps are `Rt = IOTA - d; Rt = Rt AND mask; M4 = Rt; DM(M4, Ib)`
+//! (research/faust-gap r4), so every tap pays two cycles in program order.
+//!
+//! Every run of consecutive simple instructions (bundles included, after packing) keeps its
+//! program order except where the next instruction would stall: then the earliest ready
+//! instruction of the next [`WINDOW`] that does not stall goes first. Dependences
+//! ([`deps`]): registers, memory (a store keeps its order with every access) and flag
+//! groups. Running after the packer keeps a packed `compute, M4 = R` from closing the gap
+//! again.
+
+use crate::mir::{MFunc, Reg, MI};
+
+/// How many operations after the stalling one may move ahead of it.
+pub const WINDOW: usize = 16;
+
+// TRLC-LINKS: REQ-TC-096
+/// Whether early DAG writes are on ([`with_early`]; crate::weighted_size keys its estimates by it).
+pub(crate) fn early_on() -> bool {
+    EARLY.with(std::cell::Cell::get)
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// Reorders the straight-line runs of `mf` so that fewer operations use a DAG register the
+/// operation one or two before wrote. `SHARC_CC_NO_DAGDIST` turns it off.
+pub fn run(mf: &mut MFunc) {
+    if std::env::var_os("SHARC_CC_NO_DAGDIST").is_some() {
+        return;
+    }
+    let early = EARLY.with(std::cell::Cell::get);
+    let mut k = 0;
+    while k < mf.insts.len() {
+        let n = mf.insts[k..].iter().take_while(|mi| simple(mi)).count();
+        reorder(mf, (k, n), early);
+        k += n.max(1);
+    }
+}
+
+thread_local! {
+    static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// Runs `f` with [`run`] also trying to move index and modify register writes up
+/// ([`schedule_with`]; default off). crate::lib finishes a function that way when its
+/// estimate (`weighted_size`, after packing) is lower: an order with fewer stalls before
+/// packing may pack worse.
+pub fn with_early<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let old = EARLY.with(|c| c.replace(on));
+    let r = f();
+    EARLY.with(|c| c.set(old));
+    r
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// Reorders the run `insts[k..k + n]` in place when that removes stall cycles (`early`:
+/// the better of the plain and the [`schedule_with`] order).
+fn reorder(mf: &mut MFunc, (k, n): (usize, usize), early: bool) {
+    if n < 3 {
+        return;
+    }
+    let run: Vec<MI> = mf.insts[k..k + n].to_vec();
+    if stalls(run.iter()) == 0 {
+        return;
+    }
+    // The plain schedule, or the one moving DAG register writes up, whichever stalls less
+    // (the plain one on a tie).
+    let mut orders = vec![schedule(&run)];
+    if early {
+        orders.push(schedule_with(&run, true));
+    }
+    let best = orders
+        .into_iter()
+        .map(|o| o.iter().map(|x| run[*x].clone()).collect::<Vec<MI>>())
+        .min_by_key(|v| stalls(v.iter()))
+        .unwrap_or_default();
+    if stalls(best.iter()) < stalls(run.iter()) {
+        mf.insts.splice(k..k + n, best);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-096, REQ-TC-095
+/// Stall cycles of `ops` in this order ([`crate::dag_stall`]).
+pub(crate) fn stalls<'a>(ops: impl Iterator<Item = &'a MI>) -> u64 {
+    let v: Vec<&MI> = ops.collect();
+    (0..v.len())
+        .map(|j| {
+            let next: Vec<_> = (1..=crate::dag_window())
+                .map(|d| v.get(j + d).copied())
+                .collect();
+            crate::dag_stall(v[j], &next)
+        })
+        .sum()
+}
+
+// TRLC-LINKS: REQ-TC-096, REQ-TC-095
+/// The new order of `ops` (indices into `ops`): program order, except that an operation
+/// that would stall after the last two placed lets the first ready one of the next
+/// [`WINDOW`] that would not go first.
+pub fn schedule(ops: &[MI]) -> Vec<usize> {
+    schedule_with(ops, false)
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// Whether `mi` writes an index or modify register (crate::dag_stall's writes).
+fn dag_write(mi: &MI) -> bool {
+    parts(mi)
+        .iter()
+        .flat_map(|m| m.defs_uses().0)
+        .any(|r| matches!(r, Reg::I(_) | Reg::M(_)))
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// [`schedule`]; `early`: a ready operation of the next [`WINDOW`] that writes an index or
+/// modify register and would not stall goes before the program-order one (its use is then
+/// further away: two delay-line taps `M0 = R` of the second before the first tap's access).
+pub fn schedule_with(ops: &[MI], early: bool) -> Vec<usize> {
+    let n = ops.len();
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (f, t) in deps(ops) {
+        preds[t].push(f);
+    }
+    let mut st = Placing {
+        ops,
+        preds,
+        placed: vec![false; n],
+        order: Vec::with_capacity(n),
+    };
+    while st.order.len() < n {
+        // The first operation not placed is always ready: its predecessors come before it.
+        let first = (0..n).find(|k| !st.placed[*k]).unwrap();
+        let pick = st.pick(first, early);
+        st.placed[pick] = true;
+        st.order.push(pick);
+    }
+    st.order
+}
+
+/// The state of [`schedule_with`]: operations, their predecessors, what is placed, in order.
+struct Placing<'a> {
+    ops: &'a [MI],
+    preds: Vec<Vec<usize>>,
+    placed: Vec<bool>,
+    order: Vec<usize>,
+}
+
+impl Placing<'_> {
+    // TRLC-LINKS: REQ-TC-096
+    /// Operation `k` is not placed and its predecessors are.
+    fn ready(&self, k: usize) -> bool {
+        !self.placed[k] && self.preds[k].iter().all(|p| self.placed[*p])
+    }
+
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-095
+    /// Stall cycles of operation `k` placed next.
+    fn stall_of(&self, k: usize) -> u64 {
+        let last = |d: usize| {
+            self.order
+                .len()
+                .checked_sub(d)
+                .map(|j| &self.ops[self.order[j]])
+        };
+        (1..=crate::dag_window())
+            .map(|d| last(d).map_or(0, |p| crate::dag_stall_at(p, &self.ops[k], d)))
+            .max()
+            .unwrap_or(0)
+    }
+
+    // TRLC-LINKS: REQ-TC-096
+    /// The next operation after `first` (the first not placed): with `early` a ready DAG
+    /// register write of the window that does not stall; else `first` unless it stalls,
+    /// then the first ready one of the window that does not.
+    fn pick(&self, first: usize, early: bool) -> usize {
+        let window = first..self.ops.len().min(first + 1 + WINDOW);
+        let calm = |c: &usize| self.ready(*c) && self.stall_of(*c) == 0;
+        let hoist = window
+            .clone()
+            .filter(|c| early && dag_write(&self.ops[*c]))
+            .find(calm);
+        match hoist {
+            Some(h) => h,
+            None if self.stall_of(first) == 0 => first,
+            None => window
+                .filter(|c| self.ready(*c))
+                .min_by_key(|c| (self.stall_of(*c), *c))
+                .unwrap_or(first),
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// An instruction that may move within its run: a simple operation
+/// ([`crate::sched::straight_op`]) or a bundle of them, apart from a move to or from the
+/// frame or stack pointer, which is part of a fixed call or frame sequence
+/// (loopcheck::check_abi: `R2 = I6` right before an indirect call's linkage).
+pub(crate) fn simple(mi: &MI) -> bool {
+    parts(mi)
+        .iter()
+        .all(|m| crate::sched::straight_op(m) && !frame_move(m))
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// A register move that reads or writes I6 or I7.
+fn frame_move(mi: &MI) -> bool {
+    let frame = |r: &Reg| matches!(r, Reg::I(6 | 7));
+    matches!(mi, MI::Mov(_, d, s) if frame(d) || frame(s))
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// The parts of an instruction (a bundle's, or itself).
+fn parts(mi: &MI) -> &[MI] {
+    match mi {
+        MI::Multi(v) => v,
+        m => std::slice::from_ref(m),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// What an instruction touches, for [`depends`].
+struct Touch {
+    defs: Vec<Reg>,
+    uses: Vec<Reg>,
+    /// Some(stores) for a memory access.
+    mem: Option<bool>,
+    /// Per flag group (crate::sched::FLAG_ALL): written, read.
+    writes: [bool; 3],
+    reads: [bool; 3],
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// The registers, memory and flag groups `mi` touches.
+fn touch(mi: &MI) -> Touch {
+    use crate::sched::{flag_read, flags_written, FLAG_ALL};
+    let p = parts(mi);
+    let st = p.iter().any(|m| matches!(m, MI::St(..) | MI::StC(..)));
+    let ld = p.iter().any(|m| matches!(m, MI::Ld(..) | MI::LdC(..)));
+    let (defs, uses) = mi.defs_uses();
+    Touch {
+        defs,
+        uses,
+        mem: (st || ld).then_some(st),
+        writes: FLAG_ALL.map(|g| p.iter().any(|m| flags_written(m).contains(&g))),
+        reads: FLAG_ALL.map(|g| p.iter().any(|m| flag_read(m) == Some(g))),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// Whether `b` must stay after `a`: a register written by one and read or written by the
+/// other, or read by `a` and written by `b`; two memory accesses of which one stores; a flag
+/// group both touch and one writes. Flag writers keep their order (the sticky status bits
+/// too, so that the MIR check of sharc-cc-tv compares like with like).
+fn depends(a: &Touch, b: &Touch) -> bool {
+    reg_dep(a, b) || mem_dep(a, b) || flag_dep(a, b)
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// A register written by one and read or written by the other, or read by `a` and written
+/// by `b`.
+fn reg_dep(a: &Touch, b: &Touch) -> bool {
+    let hit = |x: &[Reg], y: &[Reg]| x.iter().any(|r| y.contains(r));
+    hit(&a.defs, &b.uses) || hit(&a.defs, &b.defs) || hit(&a.uses, &b.defs)
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// Two memory accesses of which one stores.
+fn mem_dep(a: &Touch, b: &Touch) -> bool {
+    matches!((a.mem, b.mem), (Some(x), Some(y)) if x || y)
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// A flag group both touch and at least one writes.
+fn flag_dep(a: &Touch, b: &Touch) -> bool {
+    (0..3).any(|g| writes_and_touches(a, b, g) || writes_and_touches(b, a, g))
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// `w` writes flag group `g` and `t` reads or writes it.
+fn writes_and_touches(w: &Touch, t: &Touch, g: usize) -> bool {
+    w.writes[g] && (t.writes[g] || t.reads[g])
+}
+
+// TRLC-LINKS: REQ-TC-096
+/// Dependences (earlier, later) of the run `ops` ([`depends`]).
+fn deps(ops: &[MI]) -> Vec<(usize, usize)> {
+    let t: Vec<Touch> = ops.iter().map(touch).collect();
+    let n = ops.len();
+    (0..n)
+        .flat_map(|a| (a + 1..n).map(move |b| (a, b)))
+        .filter(|&(a, b)| depends(&t[a], &t[b]))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{Addr, Comp, Op2, Reg};
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-096
+    /// `M4 = R0; DM(M4, I0)` followed by independent work: two independent operations move
+    /// between the write and the access; a dependent one stays after it.
+    #[test]
+    fn tap_write_moves_away_from_its_use() {
+        let (m4, i0, r0, r1, r2, r3) = (
+            Reg::M(4),
+            Reg::I(0),
+            Reg::R(0),
+            Reg::R(1),
+            Reg::R(2),
+            Reg::R(3),
+        );
+        let ops = vec![
+            MI::Mov(None, m4, r0),
+            MI::Ld(r1, false, Addr::PreM(i0, m4)),
+            MI::Comp(None, Comp::Op2(Op2::FAdd, r2, r1, r1)),
+            MI::Comp(None, Comp::Op2(Op2::FMul, r3, r0, r0)),
+            MI::Comp(None, Comp::Op2(Op2::FMul, r0, r3, r3)),
+        ];
+        let mut mf = MFunc {
+            insts: ops.clone(),
+            ..Default::default()
+        };
+        run(&mut mf);
+        assert_eq!(
+            mf.insts,
+            vec![
+                ops[0].clone(),
+                ops[3].clone(),
+                ops[4].clone(),
+                ops[1].clone(),
+                ops[2].clone()
+            ]
+        );
+        assert_eq!(stalls(mf.insts.iter()), 0);
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-096
+    /// Nothing moves across a dependence: `R0` is read by the M write and rewritten later.
+    #[test]
+    fn dependences_hold() {
+        let (m4, i0, r0, r1) = (Reg::M(4), Reg::I(0), Reg::R(0), Reg::R(1));
+        let ops = vec![
+            MI::Mov(None, m4, r0),
+            MI::Ld(r1, false, Addr::PreM(i0, m4)),
+            MI::St(r1, false, Addr::Off(i0, 3)),
+            MI::Ld(r0, false, Addr::Off(i0, 3)),
+        ];
+        let mut mf = MFunc {
+            insts: ops.clone(),
+            ..Default::default()
+        };
+        run(&mut mf);
+        assert_eq!(mf.insts, ops);
+    }
+
+    // TRLC-LINKS: REQ-TC-096
+    /// faust_string's two taps (research faust-gap r4 shape) in two M registers with a
+    /// serial use of each loaded value: the plain schedule leaves the second tap's
+    /// `M0 = R` right before its access; moving DAG writes up places it before the first
+    /// tap's access, and no stall is left.
+    #[test]
+    fn second_tap_write_moves_up() {
+        let (m4, m0, i2) = (Reg::M(4), Reg::M(0), Reg::I(2));
+        let r = Reg::R;
+        let ops = vec![
+            MI::Comp(None, Comp::Op2(Op2::Sub, r(8), r(6), r(1))),
+            MI::Comp(None, Comp::Op2(Op2::And, r(8), r(8), r(2))),
+            MI::Mov(None, m4, r(8)),
+            MI::Ld(r(8), false, Addr::PreM(i2, m4)),
+            MI::Comp(None, Comp::Op2(Op2::FMul, r(8), r(0), r(8))),
+            MI::Comp(None, Comp::Op2(Op2::Sub, r(5), r(6), r(12))),
+            MI::Comp(None, Comp::Op2(Op2::And, r(5), r(5), r(2))),
+            MI::Mov(None, m0, r(5)),
+            MI::Ld(r(5), false, Addr::PreM(i2, m0)),
+            MI::Comp(None, Comp::Op2(Op2::FMul, r(5), r(4), r(5))),
+        ];
+        let plain: Vec<MI> = schedule(&ops).iter().map(|k| ops[*k].clone()).collect();
+        assert!(stalls(plain.iter()) > 0);
+        let mut mf = MFunc {
+            insts: ops.clone(),
+            ..Default::default()
+        };
+        with_early(true, || run(&mut mf));
+        assert_eq!(stalls(mf.insts.iter()), 0, "{:?}", mf.insts);
+        let mut sorted = mf.insts.clone();
+        sorted.sort_by_key(|m| format!("{m:?}"));
+        let mut want = ops;
+        want.sort_by_key(|m| format!("{m:?}"));
+        assert_eq!(sorted, want);
+    }
+}

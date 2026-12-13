@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+# ADSP-21469 default memory description (sharc-ld syntax, see crates/sharc-ld/src/memory.rs).
+#
+# Internal SRAM per ADSP-21467/21469 data sheet rev B, Table 3 "Internal Memory Space":
+# normal-word ranges; the 48-bit, long and short views follow from the block base.
+memory BLOCK0 internal base 0x80000 normal 0x92000 .. 0x9DFFF   # 48-bit 0x8C000-0x93FFF
+memory BLOCK1 internal base 0xA0000 normal 0xB2000 .. 0xBDFFF   # 48-bit 0xAC000-0xB3FFF
+memory BLOCK2 internal base 0xC0000 normal 0xC0000 .. 0xC7FFF   # 48-bit 0xC0000-0xC5554
+memory BLOCK3 internal base 0xE0000 normal 0xE0000 .. 0xE7FFF   # 48-bit 0xE0000-0xE5554
+# External DDR2, bank 0 (data sheet external memory table: 0x0020 0000 - 0x03FF FFFF).
+memory DDR2 external normal 0x200000 .. 0x3FFFFFF
+
+# Interrupt vector table: 0x8C000-0x8C0FF (HWR 24-27, IVT_Start_Addr/IVT_End_Addr).
+# The boot kernel runs here during boot; the loader sends this region as FINAL_INIT.
+region IVT    BLOCK0 pm48 0x8C000 .. 0x8C0FF
+region CODE   BLOCK0 pm48 0x8C100 .. 0x93FFF
+region DATA   BLOCK1 nw32 0xB2000 .. 0xBDFFF
+region PMDATA BLOCK2 nw32 0xC0000 .. 0xC7FFF
+region DATA3  BLOCK3 nw32 0xE0000 .. 0xE3FFF
+region STACK  BLOCK3 nw32 0xE4000 .. 0xE7FFF
+# DDR2 is 16 bits wide: ISA code address L uses 16-bit locations 3L..3L+2 (HWR 4-44, table 4-9),
+# i.e. the data words 1.5L..; ISA code runs from bank 0 ISA addresses 0x200000-0x5FFFFF only
+# (data sheet table 5). So: data below 0x300000, code at ISA 0x200000- (= data words
+# 0x300000-0x47FFFF), more data above.
+region EXT     DDR2   nw32 0x200000 .. 0x2FFFFF
+region EXTCODE DDR2   pm48 0x200000 .. 0x2FFFFF
+region EXT2    DDR2   nw32 0x480000 .. 0x3FFFFFF
+
+place .ivt IVT
+place .text .text.* CODE
+place .vtext .vtext.* CODE
+place .data .data.* .rodata .rodata.* .bss .bss.* DATA
+place .pmdata .pmdata.* PMDATA
+place .data3 .data3.* .bss3 .bss3.* DATA3
+place .exttext .exttext.* EXTCODE
+place .ext .ext.* .extbss .extbss.* EXT
+place .ext2 .ext2.* EXT2
+# Sections named by the program (`__attribute__((section("mycode")))`) that no rule above
+# matches: code with the program's code, data with its data.
+orphan code CODE
+orphan data DATA
+
+symbol __stack_start = start STACK
+symbol __stack_end = end STACK
+entry _start

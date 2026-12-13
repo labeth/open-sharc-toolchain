@@ -1,0 +1,12 @@
+[package]
+name = "sir-smt"
+description = "SMT-LIB2 encoding of the sir semantics (bit-exact SHARC arithmetic) and a z3 process driver"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sir = { path = "../sir" }
+
+[lints]
+workspace = true

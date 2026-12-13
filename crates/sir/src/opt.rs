@@ -1,0 +1,525 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
+//! IR optimisations: promotion of stack slots to SSA values (mem2reg), constant folding,
+//! dead-code elimination and removal of unreachable blocks. Every pass preserves the
+//! interpreter semantics.
+
+mod cleanup;
+mod div;
+mod inline;
+mod ipcp;
+mod iv;
+mod licm;
+mod mem;
+mod promote;
+mod ptradd;
+mod rem;
+mod unroll;
+mod util;
+mod version;
+
+use crate::ir::*;
+use crate::witness::Witness;
+use std::collections::BTreeSet;
+
+pub use cleanup::{
+    dce, fold_branches, fold_constants, hoist_loop_constants, merge_blocks, remove_dead_params,
+    remove_unreachable, simplify,
+};
+pub use div::{div_const, div_pow2, magic_i32, magic_u32, magic_u32_short};
+pub use inline::{inline_calls, remove_unused_functions, INLINE_MAX, INLINE_MAX_SIZE};
+pub use ipcp::{fold_object_casts, specialize_calls};
+pub use iv::{merge_pointer_ivs, strength_reduce};
+pub use licm::licm;
+pub use mem::{load_cse, mem2reg};
+pub use promote::{promote_loop_memory, promote_loop_memory_witnessed};
+pub use rem::rem_counters;
+pub use unroll::{unroll_small_loops, UNROLL_TRIPS};
+pub use version::version_loop_bounds;
+
+pub(crate) use iv::linear;
+pub(crate) use mem::Root;
+pub(crate) use promote::{distinct_objects, loop_mem, object_of, AddrFacts, LoopMem};
+pub(crate) use util::{apply_subst, const_of, def_of};
+pub(crate) use version::Assumed;
+
+use promote::promote_with;
+use version::version_loops;
+
+/// Test-only switches that re-introduce fixed bugs, to show that the checkers (translation
+/// validation, the differential tests) catch them. Thread-local, off by default.
+#[doc(hidden)]
+pub mod inject {
+    use std::cell::RefCell;
+    thread_local! {
+        static ON: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    // TRLC-LINKS: REQ-TC-201
+    /// Turns a bug on or off for this thread: `promote_f40_store` (promote f40 words the loop
+    /// stores, open question 22).
+    pub fn set(name: &str, on: bool) {
+        ON.with(|v| {
+            let mut v = v.borrow_mut();
+            v.retain(|x| x != name);
+            if on {
+                v.push(name.to_string());
+            }
+        });
+    }
+    // TRLC-LINKS: REQ-TC-201
+    pub fn on(name: &str) -> bool {
+        ON.with(|v| v.borrow().iter().any(|x| x == name))
+    }
+}
+
+/// One step of [`optimize_observed`], for observers (translation validation, tracing).
+#[derive(Debug)]
+pub enum OptEvent<'a> {
+    /// A pass on one function: name, the function before and after it, and the module as it
+    /// was when `optimize` started (globals, externs, signatures).
+    Function {
+        pass: &'a str,
+        before: &'a Function,
+        after: &'a Function,
+        module: &'a Module,
+        /// The pass's hints for the validator, if it gives any (untrusted).
+        witness: Option<&'a Witness>,
+    },
+    /// A module-level pass (`inline_calls`): the module before and after.
+    Module {
+        pass: &'a str,
+        before: &'a Module,
+        after: &'a Module,
+    },
+}
+
+// TRLC-LINKS: REQ-TC-200
+/// Runs the standard pipeline on every function.
+pub fn optimize(m: &mut Module) {
+    optimize_observed(m, None);
+}
+
+/// Runs passes on one function and reports each to the observer, if any (then with copies
+/// of the function before the pass and the module as `optimize` found it).
+struct Steps<'o> {
+    obs: Option<&'o mut dyn FnMut(&OptEvent)>,
+    ctx: Option<Module>,
+}
+
+impl Steps<'_> {
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-696
+    /// Versioning and promotion ([`Self::memory`]), unswitching, then the pointers that
+    /// call-site specialisation rebuilt from their global as they were (before strength
+    /// reduction, which wants the plain pointers).
+    fn memory_and_unswitch(
+        &mut self,
+        f: &mut Function,
+        done: &mut BTreeSet<usize>,
+        assume: &mut Assumed,
+    ) {
+        self.memory(f, done, assume);
+        self.unswitch(f, done, assume);
+        if self.run(f, "fold_object_casts", fold_object_casts) {
+            self.run(f, "dce", dce);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-203
+    /// Runs `pass` on `f` and reports it as `name`; returns the pass's value.
+    fn run<R>(&mut self, f: &mut Function, name: &str, pass: impl FnOnce(&mut Function) -> R) -> R {
+        self.run_with(f, name, |f| (pass(f), Witness::default()))
+    }
+
+    // TRLC-LINKS: REQ-TC-203
+    /// [`Steps::run`] for a pass that returns a [`Witness`], which the observer receives.
+    fn run_witnessed(
+        &mut self,
+        f: &mut Function,
+        name: &str,
+        pass: impl FnOnce(&mut Function) -> Witness,
+    ) {
+        self.run_with(f, name, |f| ((), pass(f)));
+    }
+
+    // ENGMODEL-LINKS: DO-TC-PASS-STEP
+    // TRLC-LINKS: REQ-TC-203
+    /// Runs `pass` on `f` and reports it as `name` with its witness; returns its value.
+    fn run_with<R>(
+        &mut self,
+        f: &mut Function,
+        name: &str,
+        pass: impl FnOnce(&mut Function) -> (R, Witness),
+    ) -> R {
+        match (self.obs.as_mut(), self.ctx.as_ref()) {
+            (Some(o), Some(cx)) => {
+                let before = f.clone();
+                let (r, w) = pass(f);
+                o(&OptEvent::Function {
+                    pass: name,
+                    before: &before,
+                    after: f,
+                    module: cx,
+                    witness: (!w.is_empty()).then_some(&w),
+                });
+                r
+            }
+            _ => pass(f).0,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-207
+    /// `if_convert` and, if it changed anything, the cleanup after it.
+    fn if_convert(&mut self, f: &mut Function, simplify_after: bool) {
+        if self.run(f, "if_convert", crate::ifconv::if_convert) {
+            self.run(f, "remove_unreachable", remove_unreachable);
+            self.run(f, "merge_blocks", merge_blocks);
+            if simplify_after {
+                self.run(f, "simplify", simplify);
+            }
+            self.run(f, "dce", dce);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-200, REQ-TC-204
+    // ENGMODEL-LINKS: STATE-SIROPT-EARLY
+    /// Before inlining.
+    fn early(&mut self, f: &mut Function) {
+        self.run(f, "remove_unreachable", remove_unreachable);
+        self.run(f, "fold_constants", fold_constants);
+        self.run(f, "simplify", simplify);
+        self.run(f, "mem2reg", mem2reg);
+        self.run(f, "dce", dce);
+    }
+
+    // TRLC-LINKS: REQ-TC-200, REQ-TC-204
+    // ENGMODEL-LINKS: STATE-SIROPT-CLEANUP, TR-SIROPT-ROUND, TR-SIROPT-LAST-ROUND, EVT-SM-SIROPT-ROUND-DONE
+    /// After inlining: cleanup, if-conversion, divisions, counted loops.
+    fn cleanup(&mut self, f: &mut Function) {
+        self.run(f, "mem2reg", mem2reg);
+        for _ in 0..3 {
+            self.run(f, "fold_constants", fold_constants);
+            self.run(f, "combine_offsets", crate::reassoc::combine_offsets);
+            self.run(f, "simplify", simplify);
+            self.run(f, "bool_range", crate::boolrange::bool_range);
+            self.run(f, "bool_arith", crate::boolarith::bool_arith);
+            self.run(f, "fold_neg_mul", crate::negmul::fold_neg_mul);
+            self.run(f, "fold_branches", fold_branches);
+            self.run(f, "remove_unreachable", remove_unreachable);
+            self.run(f, "remove_dead_params", remove_dead_params);
+            self.run(f, "dce", dce);
+        }
+        self.if_convert(f, true);
+        if self.run(f, "simplify_fminmax", crate::fminmax::simplify_fminmax) {
+            self.run(f, "dce", dce);
+        }
+        self.run(f, "load_cse", load_cse);
+        self.run(f, "div_pow2", div_pow2);
+        self.run(f, "div_const", div_const);
+        self.run(f, "dce", dce);
+        self.run(f, "hoist_loop_constants", hoist_loop_constants);
+        self.run(f, "canon_loops", crate::canon::canon_loops);
+    }
+
+    // TRLC-LINKS: REQ-TC-200, REQ-TC-209
+    // ENGMODEL-LINKS: STATE-SIROPT-LOOPS
+    /// Complete unrolling and the cleanup after it.
+    fn unroll(&mut self, f: &mut Function) {
+        let small = f.attrs.unroll() && self.run(f, "unroll_small_loops", unroll_small_loops);
+        // Nested and multi-block loops with constant trips, outer loops first.
+        let full = f.attrs.unroll() && self.run(f, "full_unroll", crate::unroll::full_unroll);
+        if !(small || full) {
+            return;
+        }
+        self.run(f, "remove_unreachable", remove_unreachable);
+        self.run(f, "fold_constants", fold_constants);
+        self.run(f, "simplify", simplify);
+        self.run(f, "dce", dce);
+        // Local arrays indexed by constants now: one slot per word, then registers.
+        if self.run(f, "split_slots", crate::unroll::split_slots) {
+            self.run(f, "mem2reg", mem2reg);
+            self.run(f, "dce", dce);
+        }
+        // Unrolled copies of a loop body may leave diamonds behind each other.
+        self.if_convert(f, true);
+        self.run(f, "hoist_loop_constants", hoist_loop_constants);
+    }
+
+    // TRLC-LINKS: REQ-TC-200, REQ-TC-211, REQ-TC-212, REQ-TC-213
+    // ENGMODEL-LINKS: STATE-SIROPT-MEMORY, DO-TC-LOOP-FACTS
+    /// Interchange of filter cascades, versioning and promotion (first round).
+    fn memory(&mut self, f: &mut Function, done: &mut BTreeSet<usize>, assume: &mut Assumed) {
+        // Filter cascades section-major (before versioning and promotion, which then keep
+        // each section's state in registers under the facts its run-time test proved).
+        if f.attrs.version() && !inject::on("no_interchange") {
+            let facts = self.run(f, "interchange_cascades", crate::interchange::interchange);
+            done.extend(facts.headers);
+            assume.extend(
+                facts
+                    .assume
+                    .into_iter()
+                    .map(|(h, r, p)| (h, Root::Val(r), p)),
+            );
+        }
+        // Fields read through pointers (after interchange, whose loops are in `done`),
+        // versioned on their entry values (crate::fieldver).
+        if f.attrs.version() && !inject::on("no_field_version") {
+            self.run(f, "version_field_loops", |f| {
+                crate::fieldver::version_field_loops(f, done)
+            });
+        }
+        if f.attrs.version() {
+            self.run(f, "version_loops", |f| version_loops(f, done, assume));
+        }
+        self.run_witnessed(f, "promote_loop_memory", |f| promote_with(f, assume));
+    }
+
+    // TRLC-LINKS: REQ-TC-177, REQ-TC-694
+    /// Loop unswitching and steady-state versioning (of parameters and of memory words), after promotion (each copy keeps the
+    /// promoted words in registers); copies inherit their original's versioning facts. Only
+    /// folding follows: block numbers stay (`done` and `assume` name headers).
+    fn unswitch(&mut self, f: &mut Function, done: &mut BTreeSet<usize>, assume: &mut Assumed) {
+        let mut copied = self.run(f, "unswitch_loops", crate::unswitch::unswitch_loops);
+        inherit_facts(&copied, done, assume);
+        let steady = self.run(f, "version_steady_words", |f| {
+            crate::steadymem::version_steady_words(f, assume)
+        });
+        inherit_facts(&steady, done, assume);
+        let hoist = !steady.is_empty();
+        copied.extend(steady);
+        if copied.is_empty() {
+            return;
+        }
+        self.run(f, "fold_selects", crate::unswitch::fold_selects);
+        self.run(f, "fold_constants", fold_constants);
+        self.run(f, "fold_selects", crate::unswitch::fold_selects);
+        self.run(f, "fold_branches", fold_branches);
+        self.run(f, "dce", dce);
+        // The constants a steady copy folded to, out of the loop, so that licm hoists the
+        // computations that became invariant.
+        if hoist {
+            self.run(f, "hoist_loop_constants", hoist_loop_constants);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-178
+    /// Late select passes on large loop bodies (after promotion, before demotion):
+    /// memoisation of held-state values, then regions for the work only selects use.
+    fn sink(&mut self, f: &mut Function) {
+        if self.run(f, "memo_held", crate::memo::memo_held) {
+            self.run(f, "dce", dce);
+        }
+        if self.run(f, "sink_selects", crate::sink::sink_selects) {
+            self.run(f, "dce", dce);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-240, REQ-TC-200, REQ-TC-210, REQ-TC-216
+    // ENGMODEL-LINKS: STATE-SIROPT-INDUCTION
+    /// Remainder counters, strength reduction, pointer merging and unroll-and-jam.
+    fn induction(&mut self, f: &mut Function) {
+        self.run(f, "rem_counters", rem_counters);
+        self.run(f, "licm", licm);
+        // Index chains `i + c1 - c2` that unrolling and promotion left, as `i + c`.
+        self.run(f, "combine_offsets", crate::reassoc::combine_offsets);
+        self.run(f, "strength_reduce", strength_reduce);
+        self.run(f, "merge_pointer_ivs", merge_pointer_ivs);
+        self.run(f, "remove_dead_params", remove_dead_params);
+        // Strength reduction's entry offsets (`0 * c + inv`) fold away.
+        self.run(f, "fold_constants", fold_constants);
+        self.run(f, "simplify", simplify);
+        // Two outer iterations per pass, then their streams merged again (one pointer for
+        // both lanes' accesses).
+        let jam = f.attrs.simd() && f.attrs.unroll() && !inject::on("no_jam");
+        // A Post chain entered with the inner loop's result as a block argument
+        // (`br bb16(%acc)`) is one block for the jam (crate::jam::find wants plain chains).
+        if jam {
+            self.run(f, "merge_blocks", merge_blocks);
+        }
+        if jam && self.run(f, "jam_outer_pairs", crate::jam::jam_outer_pairs) {
+            self.run(f, "merge_pointer_ivs", merge_pointer_ivs);
+            self.run(f, "remove_dead_params", remove_dead_params);
+            self.run(f, "simplify", simplify);
+        }
+        self.run(f, "load_cse", load_cse);
+        self.run(f, "dce", dce);
+    }
+
+    // TRLC-LINKS: REQ-TC-303, REQ-TC-611, REQ-TC-612, REQ-TC-613, REQ-TC-614
+    /// Event-held hoisting, cold-only demotion, counter rebasing, and event guard merging.
+    fn late_events(&mut self, f: &mut Function, assume: &Assumed) {
+        if self.run(f, "hoist_event_held", crate::evhoist::hoist_event_held) {
+            self.run(f, "dce", dce);
+        }
+        if self.run(f, "demote_cold_carried", |f| {
+            crate::colddemote::demote_cold_carried(f, assume)
+        }) {
+            self.run(f, "dce", dce);
+        }
+        if self.run(f, "rebase_counters", crate::cntrebase::rebase_counters) {
+            self.run(f, "dce", dce);
+        }
+        if self.run(f, "merge_event_guards", crate::evchain::merge_event_guards) {
+            self.post_evchain_cleanup(f, assume);
+        }
+        // The merged test's flags gated on their held factors; their work leaves the
+        // common path.
+        if self.run(f, "gate_event_guards", crate::evgate::gate_event_guards) {
+            self.run(f, "remove_dead_params", remove_dead_params);
+            self.run(f, "dce", dce);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-303, REQ-TC-612, REQ-TC-614
+    /// Cleanup and second cold-only demotion round after `merge_event_guards`.
+    fn post_evchain_cleanup(&mut self, f: &mut Function, assume: &Assumed) {
+        self.run(f, "fold_constants", fold_constants);
+        self.run(f, "simplify", simplify);
+        self.run(f, "bool_arith", crate::boolarith::bool_arith);
+        self.run(f, "fold_branches", fold_branches);
+        self.run(f, "remove_unreachable", remove_unreachable);
+        self.run(f, "merge_blocks", merge_blocks);
+        self.run(f, "remove_dead_params", remove_dead_params);
+        self.run(f, "dce", dce);
+        if self.run(f, "demote_cold_carried", |f| {
+            crate::colddemote::demote_cold_carried(f, assume)
+        }) {
+            self.run(f, "remove_dead_params", remove_dead_params);
+            self.run(f, "dce", dce);
+        }
+    }
+
+    // ENGMODEL-LINKS: STATE-SIROPT-LATE, TR-SIROPT-LOOPS-DONE, TR-SIROPT-FIRST-MEMORY-DONE, TR-SIROPT-REVERSION, TR-SIROPT-NO-VERSION, TR-SIROPT-SECOND-MEMORY-DONE, EVT-SM-SIROPT-LOOPS-DONE, EVT-SM-SIROPT-MEMORY-DONE, EVT-SM-SIROPT-REVERSION, EVT-SM-SIROPT-NO-VERSION
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-177, REQ-TC-178, REQ-TC-303, REQ-TC-200
+    /// The per-function pipeline after inlining.
+    fn function(&mut self, f: &mut Function) {
+        self.cleanup(f);
+        self.unroll(f);
+        self.run(f, "licm", licm);
+        // Bounds that licm made loop-invariant (`k <= f->n`).
+        self.run(f, "canon_loops", crate::canon::canon_loops);
+        let mut assume = Assumed::new();
+        let mut done: BTreeSet<usize> = BTreeSet::new();
+        self.memory_and_unswitch(f, &mut done, &mut assume);
+        // Ring idioms of the promoted positions (`-fcircbuf`).
+        self.run(f, "ring_idioms", crate::ring::ring_idioms);
+        // Wrapped positions, once (the loop is versioned on the position's start).
+        self.run(f, "wrapped_rings", crate::ring::wrapped_rings);
+        self.induction(f);
+        // Again with the induction pointers that strength reduction made (versioning for
+        // words that only accesses through them may hit).
+        if f.attrs.version() {
+            self.run(f, "version_loops", |f| {
+                version_loops(f, &mut done, &mut assume)
+            });
+            self.run_witnessed(f, "promote_loop_memory", |f| promote_with(f, &assume));
+            // Ring positions this promotion freed (`d->iota` beside stores through output
+            // pointers).
+            self.run(f, "ring_idioms", crate::ring::ring_idioms);
+        }
+        // Delay-line taps of the promoted positions: masked indices without inner masks,
+        // mirrored lines read from one anchor (ADR-TC-DELAYTAP-MIRROR).
+        if self.run(f, "delay_taps", crate::ring::delay_taps) {
+            self.run(f, "dce", dce);
+        }
+        // Diamonds whose arms loaded words that promotion moved into registers.
+        self.if_convert(f, false);
+        if self.run(f, "simplify_fminmax", crate::fminmax::simplify_fminmax) {
+            self.run(f, "dce", dce);
+        }
+        // Products of the compares that if-conversion and promotion left (0/1 values), and
+        // of the flags that range facts show (REQ-TC-412).
+        let ranged = self.run(f, "bool_range", crate::boolrange::bool_range);
+        if self.run(f, "bool_arith", crate::boolarith::bool_arith) | ranged {
+            self.run(f, "dce", dce);
+        }
+        // Bounds that promotion and versioning made loop-invariant.
+        self.run(f, "canon_loops", crate::canon::canon_loops);
+        // Old counters that a trip counter replaced and strength reduction emptied.
+        self.run(f, "remove_dead_cycles", crate::canon::remove_dead_cycles);
+        self.run(f, "hoist_loop_constants", hoist_loop_constants);
+        self.sink(f);
+        // Promoted words back to their homes where the registers do not hold them.
+        self.run(f, "demote_for_pressure", |f| {
+            crate::demote::demote_assuming(f, &assume)
+        });
+        self.run(f, "dce", dce);
+        // Two-slot recursions kept in registers: one header parameter each (REQ-TC-512).
+        self.run(f, "merge_dup_carried", crate::dupcarry::merge_dup_carried);
+        // Two-slot recursions that stay in memory: one home each (Faust's latch copies).
+        self.run(f, "coalesce_latches", crate::latch::coalesce_latches);
+        self.late_events(f, &assume);
+        // Loop copies that unswitching made dead.
+        self.run(f, "remove_unreachable", remove_unreachable);
+        // Interleave matched isomorphic independent lane chains before compare remat/isel.
+        if f.attrs.simd() && !crate::laneinterleave::disabled() {
+            self.run(f, "lane_interleave", |f| {
+                crate::laneinterleave::interleave_lanes_assuming(f, &assume)
+            });
+        }
+        // Flags that cross blocks as compares at their uses (sharc-cc defers them there).
+        self.run(f, "remat_compares", crate::cmpremat::remat_compares);
+    }
+}
+
+// ENGMODEL-LINKS: DO-TC-LOOP-FACTS
+// TRLC-LINKS: REQ-TC-177
+/// Versioning facts of each unswitched loop for its copy: `done` and the assumptions of
+/// the original header hold for the copy header, with its renamed values.
+fn inherit_facts(
+    copied: &[crate::unswitch::Copied],
+    done: &mut BTreeSet<usize>,
+    assume: &mut Assumed,
+) {
+    for (h, hc, vm) in copied {
+        if done.contains(h) {
+            done.insert(*hc);
+        }
+        let mine: Vec<(usize, Root, Value)> = assume
+            .iter()
+            .filter(|(x, ..)| x == h)
+            .map(|(_, r, v)| (*hc, r.clone(), *vm.get(v).unwrap_or(v)))
+            .collect();
+        assume.extend(mine);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-200, REQ-TC-205
+// ENGMODEL-LINKS: SM-TC-SIR-PIPELINE, TR-SIROPT-INLINED, EVT-SM-SIROPT-EARLY-DONE, DO-TC-PASS-STEP
+/// [`optimize`], calling `obs` after every pass (per function, and once for the
+/// module-level `inline_calls`) with the state before and after it. Without an observer
+/// nothing is copied.
+pub fn optimize_observed(m: &mut Module, obs: Option<&mut dyn FnMut(&OptEvent)>) {
+    let ctx = obs.as_ref().map(|_| m.clone());
+    let mut st = Steps { obs, ctx };
+    for f in &mut m.funcs {
+        st.early(f);
+    }
+    match st.obs.as_mut() {
+        Some(o) => {
+            let before = m.clone();
+            inline_calls(m, INLINE_MAX);
+            o(&OptEvent::Module {
+                pass: "inline_calls",
+                before: &before,
+                after: m,
+            });
+        }
+        None => inline_calls(m, INLINE_MAX),
+    }
+    match st.obs.as_mut() {
+        Some(o) => {
+            let before = m.clone();
+            specialize_calls(m);
+            o(&OptEvent::Module {
+                pass: "specialize_calls",
+                before: &before,
+                after: m,
+            });
+        }
+        None => {
+            specialize_calls(m);
+        }
+    }
+    for f in &mut m.funcs {
+        st.function(f);
+    }
+}

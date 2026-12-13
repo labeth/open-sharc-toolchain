@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+
+[profile.release]
+opt-level = 3
+debug = 1
+
+# Lints for every member crate (`[lints] workspace = true` in its Cargo.toml). Enforced by CI's
+# `clippy -D warnings`; lints main is not yet clean for are counted in lint-ratchet.toml instead.
+# What runs and how to suppress a finding with a reason: docs/static-analysis.md.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+# harnesses of the Kani proofs are compiled only by cargo kani (scripts/kani.sh)
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[workspace.lints.clippy]
+# unsafe hygiene
+missing_safety_doc = "deny"
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+borrow_as_ptr = "warn"
+as_ptr_cast_mut = "warn"
+transmute_ptr_to_ptr = "warn"
+mem_forget = "warn"
+# leftovers that must not reach main
+dbg_macro = "warn"
+todo = "warn"
+# a pedantic subset: likely bugs and costly copies, not style
+checked_conversions = "warn"
+invalid_upcast_comparisons = "warn"
+mut_mut = "warn"
+ref_option_ref = "warn"
+same_functions_in_if_condition = "warn"
+trait_duplication_in_bounds = "warn"
+zero_sized_map_values = "warn"
+copy_iterator = "warn"
+no_effect_underscore_binding = "warn"
+implicit_clone = "warn"
+inconsistent_struct_constructor = "warn"
+large_stack_arrays = "warn"
+large_types_passed_by_value = "warn"
+manual_assert = "warn"

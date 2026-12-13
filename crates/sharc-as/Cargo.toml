@@ -1,0 +1,12 @@
+[package]
+name = "sharc-as"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sharc-isa = { path = "../sharc-isa" }
+sharc-obj = { path = "../sharc-obj" }
+
+[lints]
+workspace = true

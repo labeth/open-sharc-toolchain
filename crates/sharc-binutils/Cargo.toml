@@ -1,0 +1,17 @@
+[package]
+name = "sharc-binutils"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sharc-obj = { path = "../sharc-obj" }
+sharc-isa = { path = "../sharc-isa" }
+sharc-ld = { path = "../sharc-ld" }
+sharc-as = { path = "../sharc-as" }
+sharc-ldr = { path = "../sharc-ldr" }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

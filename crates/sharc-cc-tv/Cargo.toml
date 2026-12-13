@@ -1,0 +1,17 @@
+[package]
+name = "sharc-cc-tv"
+description = "sharc-cc with translation validation of every optimisation pass (-fvalidate)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sir = { path = "../sir" }
+sir-tv = { path = "../sir-tv" }
+sharc-cc = { path = "../sharc-cc" }
+
+[dev-dependencies]
+sir-smt = { path = "../sir-smt" }
+
+[lints]
+workspace = true

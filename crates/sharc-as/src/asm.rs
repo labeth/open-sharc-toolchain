@@ -1,0 +1,786 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-AS
+//! Statements, directives, the two passes and object emission.
+//!
+//! Pass 1 splits the preprocessed source into statements, expands `.macro`/`.rept`, assigns
+//! every label its section offset (every ISA instruction is one 48-bit word, data directives
+//! have a size known from their operand count), and records `.equ` definitions. Pass 2 encodes
+//! instructions and data with all labels known; operands that remain symbolic become
+//! relocations. Any error suppresses the object (REQ-TC-011).
+
+mod directive;
+mod layout;
+mod pass2;
+
+use crate::expr::{eval, Env, Val};
+use crate::lex::{split_commas, tokenize, Tok};
+use crate::pp::Line;
+use sharc_obj::*;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+#[derive(Clone, Debug)]
+struct Loc {
+    file: Rc<str>,
+    line: usize,
+}
+
+/// `.macro` definitions: name -> (parameters, body statements).
+type Macros = HashMap<String, MacroDef>;
+
+/// A macro: its parameters and body statements.
+type MacroDef = (Vec<String>, Vec<(Loc, String)>);
+
+#[derive(Clone, Debug)]
+enum Item {
+    /// Instruction and its `.loc` source position (file number, line, column).
+    Insn(Vec<Tok>, Option<(u32, u32, u32)>),
+    /// Data words of the section width; `hi32` = 32-bit value in bits 47..16 of a 48-bit word.
+    Data {
+        exprs: Vec<Vec<Tok>>,
+        hi32: bool,
+    },
+    Float(Vec<String>),
+    Raw(Vec<u64>),
+    Fill {
+        n: u32,
+        val: Vec<Tok>,
+    },
+    /// Alignment padding in a VISA section (its size follows instruction relaxation).
+    Align(u32),
+}
+
+struct Sec {
+    sec: Section,
+    items: Vec<(Loc, u32, Item)>,
+}
+
+#[derive(Clone)]
+enum Def {
+    Label { sec: usize, off: u32 },
+    Equ(Vec<Tok>, Loc),
+}
+
+#[derive(Default)]
+struct SymInfo {
+    global: bool,
+    weak: bool,
+    kind: Option<SymKind>,
+    size: Option<Vec<Tok>>,
+}
+
+pub struct Assembler {
+    secs: Vec<Sec>,
+    cur: Option<usize>,
+    prev: Option<usize>,
+    defs: HashMap<String, Def>,
+    info: HashMap<String, SymInfo>,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    /// `-g`: line info for the assembly source itself where no `.loc` is given.
+    pub debug: bool,
+    /// `.file N "name"`.
+    files: std::collections::BTreeMap<u32, String>,
+    /// Current `.loc`.
+    cur_loc: Option<(u32, u32, u32)>,
+    /// VISA sections: only 48-bit forms (`--visa-long`).
+    pub visa_long: bool,
+    /// Labels of VISA sections: (section, index of the next item) for relaxation.
+    label_items: HashMap<String, (usize, usize)>,
+    /// VISA items (section, item index) that must use 48-bit forms: the last four instructions
+    /// of hardware loops (PGR 4-54; eleven on SHARC+, PRM 4-42).
+    long_items: HashSet<(usize, usize)>,
+    /// Check the hardware-loop restrictions ([`crate::loops`]); on by default.
+    pub loop_check: bool,
+    pub strict_dag: bool,
+    /// Target processor (`-mcpu=`).
+    pub cpu: sharc_isa::target::Cpu,
+    /// SHARC+: do not mark counter loops F1-active (`--no-f1-loops`; crate::loops rule F).
+    pub no_f1_loops: bool,
+    /// The source is compiler output (`.strict_loop_tails`): the SHARC+ loop-tail warnings
+    /// (crate::loops P3, P4) are errors.
+    pub strict_tails: bool,
+    /// Open `.abi_exempt` ranges: (where, rule code, start label, section).
+    abi_open: Vec<(Loc, u32, String, usize)>,
+    abi_count: usize,
+}
+
+struct Ev<'a> {
+    a: &'a Assembler,
+    here: Option<(usize, u32)>,
+    busy: RefCell<HashSet<String>>,
+}
+
+impl Env for Ev<'_> {
+    // TRLC-LINKS: REQ-TC-010
+    fn lookup(&self, name: &str) -> Option<Val> {
+        match self.a.defs.get(name)? {
+            Def::Label { sec, off } => Some(Val::Sec {
+                sec: *sec,
+                off: *off as i64,
+            }),
+            Def::Equ(t, _) => {
+                if !self.busy.borrow_mut().insert(name.to_string()) {
+                    return None; // recursive definition
+                }
+                let v = eval(t, self, true).ok();
+                self.busy.borrow_mut().remove(name);
+                v
+            }
+        }
+    }
+    // TRLC-LINKS: REQ-TC-010
+    fn here(&self) -> Option<Val> {
+        self.here.map(|(sec, off)| Val::Sec {
+            sec,
+            off: off as i64,
+        })
+    }
+}
+
+/// What a section directive names: the section and its ADI-style qualifier, flags and view.
+struct SecSpec<'a> {
+    name: &'a str,
+    qual: Option<&'a str>,
+    flags: Option<&'a str>,
+    view: Option<&'a str>,
+}
+
+impl<'a> SecSpec<'a> {
+    // TRLC-LINKS: REQ-TC-012
+    fn named(name: &'a str) -> SecSpec<'a> {
+        SecSpec {
+            name,
+            qual: None,
+            flags: None,
+            view: None,
+        }
+    }
+}
+
+type SecKind = (Width, SecFlags);
+
+/// Section attributes: width and (exec, write, pm, nobits).
+type Attrs = (Width, [bool; 4]);
+
+// TRLC-LINKS: REQ-TC-012
+/// Allocated section attributes: width and (exec, write, pm, nobits).
+fn alloc_kind((w, [exec, write, pm, nobits]): Attrs) -> SecKind {
+    (
+        w,
+        SecFlags {
+            alloc: true,
+            exec,
+            write,
+            pm,
+            nobits,
+        },
+    )
+}
+
+const CODE: Attrs = (Width::W48, [true, false, true, false]);
+const DATA: Attrs = (Width::W32, [false, true, false, false]);
+
+/// Section attributes by name prefix (anything else is data).
+const BY_NAME: [(&[&str], Attrs); 4] = [
+    (&[".text", ".exttext", ".ivt", ".init"], CODE),
+    (&[".pmdata"], (Width::W32, [false, true, true, false])),
+    (
+        &[".bss", ".extbss", ".sbss"],
+        (Width::W32, [false, true, false, true]),
+    ),
+    (&[".rodata"], (Width::W32, [false, false, false, false])),
+];
+
+/// Section views: names, width and whether the view is program memory.
+const VIEWS: [(&[&str], Width, bool); 10] = [
+    (&["pm48", "code"], Width::W48, true),
+    (&["visa"], Width::W16, true),
+    (&["ep40"], Width::W40, false),
+    (&["pm40"], Width::W40, true),
+    (&["nw32", "dm32"], Width::W32, false),
+    (&["pm32"], Width::W32, true),
+    (&["sw16", "dm16"], Width::W16, false),
+    (&["pm16"], Width::W16, true),
+    (&["lw64", "dm64"], Width::W64, false),
+    (&["pm64"], Width::W64, true),
+];
+
+// TRLC-LINKS: REQ-TC-012
+fn kind_by_name(n: &str) -> SecKind {
+    let k = BY_NAME
+        .iter()
+        .find(|(pfx, _)| pfx.iter().any(|p| n.starts_with(p)))
+        .map_or(DATA, |e| e.1);
+    alloc_kind(k)
+}
+
+// TRLC-LINKS: REQ-TC-012
+/// The attributes `.section NAME` gives a section without qualifier, flags or view: code for
+/// `.text*`, `.exttext*`, `.ivt*`, `.init*`, NOBITS for `.bss*`, `.extbss*`, `.sbss*`, and so
+/// on; data for any other name. A compiler adds flags when what it puts there differs.
+pub fn section_flags_by_name(name: &str) -> SecFlags {
+    kind_by_name(name).1
+}
+
+// TRLC-LINKS: REQ-TC-012, REQ-TC-011
+fn kind_by_qual(q: &str) -> Result<SecKind, String> {
+    match q.to_ascii_lowercase().as_str() {
+        "pm" => Ok(alloc_kind(CODE)),
+        "dm" => Ok(alloc_kind(DATA)),
+        q => Err(format!("unknown section qualifier /{q}")),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-012, REQ-TC-011
+/// A flags string; one without 'a' declares a non-allocated section (tool data such as
+/// `.wcet.loops`, kept in the executable but not loaded).
+fn apply_flags(k: &mut SecKind, f: &str) -> Result<(), String> {
+    k.1.alloc = f.contains('a');
+    k.1.exec = f.contains('x');
+    k.1.write = f.contains('w');
+    k.1.nobits = f.contains('b');
+    match f.chars().find(|c| !"awxb".contains(*c)) {
+        Some(c) => Err(format!("unknown section flag '{c}'")),
+        None => Ok(()),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-012, REQ-TC-011
+/// A view sets the width and the memory; without flags it also decides `exec`.
+fn apply_view(k: &mut SecKind, v: &str, flags: bool) -> Result<(), String> {
+    let lv = v.to_ascii_lowercase();
+    let Some(&(_, w, pm)) = VIEWS.iter().find(|e| e.0.contains(&lv.as_str())) else {
+        return Err(format!("unknown section view '{lv}'"));
+    };
+    k.0 = w;
+    k.1.pm = pm;
+    if !flags {
+        k.1.exec = w == Width::W48 || v.eq_ignore_ascii_case("visa");
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-012, REQ-TC-011
+/// Section kind from name, ADI-style qualifier, flags and view (see `docs/assembler.md`).
+fn section_kind(spec: &SecSpec) -> Result<SecKind, String> {
+    let mut k = kind_by_name(spec.name);
+    if let Some(q) = spec.qual {
+        k = kind_by_qual(q)?;
+    }
+    if let Some(f) = spec.flags {
+        apply_flags(&mut k, f)?;
+    }
+    if let Some(v) = spec.view {
+        apply_view(&mut k, v, spec.flags.is_some())?;
+    }
+    if k.1.exec && !matches!(k.0, Width::W48 | Width::W16) {
+        return Err("executable sections must be pm48 (ISA) or visa (short-word code)".into());
+    }
+    Ok(k)
+}
+
+// TRLC-LINKS: REQ-TC-010
+fn tok_text(t: &[Tok]) -> String {
+    t.iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One statement: where it is, its text and its tokens.
+struct Stmt {
+    l: Loc,
+    s: String,
+    toks: Vec<Tok>,
+}
+
+/// The statements of one level (the source, a macro body or a `.rept` body) and the next one.
+struct Stmts {
+    v: Vec<(Loc, String)>,
+    k: usize,
+}
+
+impl Stmts {
+    // TRLC-LINKS: REQ-TC-010
+    fn next(&mut self) -> Option<(Loc, String)> {
+        let st = self.v.get(self.k).cloned();
+        self.k += 1;
+        st
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// The statements up to the `close` of an `open` block (nested blocks included), which is
+    /// consumed.
+    fn block(&mut self, open: &str, close: &str) -> Vec<(Loc, String)> {
+        let mut body = Vec::new();
+        let mut nest = 0;
+        while self.k < self.v.len() {
+            let t = self.v[self.k].1.trim().to_ascii_lowercase();
+            self.k += 1;
+            if t.starts_with(open) {
+                nest += 1;
+            }
+            let closing = t.starts_with(close);
+            if closing && nest == 0 {
+                break;
+            }
+            if closing {
+                nest -= 1;
+            }
+            body.push(self.v[self.k - 1].clone());
+        }
+        body
+    }
+}
+
+/// Pass 1's statement splitter: statements end at ';' (outside strings); directives, labels
+/// and macro calls also end at the end of a line, instructions continue on the next one.
+#[derive(Default)]
+struct Splitter {
+    stmts: Vec<(Loc, String)>,
+    pending: Option<(Loc, String)>,
+    macro_names: HashSet<String>,
+}
+
+impl Splitter {
+    // TRLC-LINKS: REQ-TC-010
+    fn line(&mut self, ln: &Line) {
+        self.note_macro(ln.text.trim_start());
+        let loc = Loc {
+            file: ln.file.clone(),
+            line: ln.line,
+        };
+        let rest = self.split_semicolons(&ln.text, &loc);
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return;
+        }
+        if let Some((_, p)) = self.pending.as_mut() {
+            p.push(' ');
+            p.push_str(rest);
+            return;
+        }
+        self.unterminated(rest, loc);
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// Remember the name of a `.macro` (its calls end at the end of a line).
+    fn note_macro(&mut self, tl: &str) {
+        if !tl.to_ascii_lowercase().starts_with(".macro") {
+            return;
+        }
+        let name = tl[6..]
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .find(|x| !x.is_empty());
+        if let Some(n) = name {
+            self.macro_names.insert(n.to_string());
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// Ends the statements of `text` at its semicolons; returns the text after the last one.
+    fn split_semicolons(&mut self, text: &str, loc: &Loc) -> String {
+        let mut cur = String::new();
+        let mut in_str = false;
+        for ch in text.chars() {
+            if ch == '"' {
+                in_str = !in_str;
+            }
+            if ch == ';' && !in_str {
+                self.end_stmt(std::mem::take(&mut cur), loc);
+                continue;
+            }
+            cur.push(ch);
+        }
+        cur
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    fn end_stmt(&mut self, t: String, loc: &Loc) {
+        match self.pending.take() {
+            Some((pl, mut p)) => {
+                p.push(' ');
+                p.push_str(&t);
+                self.stmts.push((pl, p));
+            }
+            None => self.stmts.push((loc.clone(), t)),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// A line without ';': directives and labels end here; instructions continue.
+    fn unterminated(&mut self, rest: &str, loc: Loc) {
+        let (label_part, body) = split_label(rest);
+        let body_t = body.trim();
+        let first_word = body_t
+            .split(|c: char| !crate::lex::is_ident_char(c))
+            .next()
+            .unwrap_or("");
+        if body_t.is_empty() || body_t.starts_with('.') || self.macro_names.contains(first_word) {
+            self.stmts.push((loc, rest.to_string()));
+            return;
+        }
+        if let Some(lp) = label_part {
+            self.stmts.push((loc.clone(), format!("{lp}:")));
+        }
+        self.pending = Some((loc, body_t.to_string()));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-010
+/// A macro body line with the parameters `pnames` (`\name`) replaced by `args`.
+fn expand_macro_line(t: &str, pnames: &[String], args: &[String]) -> String {
+    let mut t = t.to_string();
+    for (p, v) in pnames.iter().zip(args) {
+        t = t.replace(p.as_str(), v);
+    }
+    t
+}
+
+impl Default for Assembler {
+    // TRLC-LINKS: REQ-TC-010
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Assembler {
+    // TRLC-LINKS: REQ-TC-010
+    pub fn new() -> Assembler {
+        Assembler {
+            secs: Vec::new(),
+            cur: None,
+            prev: None,
+            defs: HashMap::new(),
+            info: HashMap::new(),
+            errors: Vec::new(),
+            warnings: Vec::new(),
+            debug: false,
+            files: std::collections::BTreeMap::new(),
+            cur_loc: None,
+            visa_long: false,
+            label_items: HashMap::new(),
+            abi_open: Vec::new(),
+            abi_count: 0,
+            long_items: HashSet::new(),
+            loop_check: true,
+            strict_dag: false,
+            cpu: sharc_isa::target::Cpu::default(),
+            no_f1_loops: false,
+            strict_tails: false,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-011
+    fn err(&mut self, l: &Loc, m: impl std::fmt::Display) {
+        self.errors
+            .push(format!("{}:{}: error: {m}", l.file, l.line));
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// The expression environment at `here` (section, offset).
+    fn ev(&self, here: Option<(usize, u32)>) -> Ev<'_> {
+        Ev {
+            a: self,
+            here,
+            busy: RefCell::new(HashSet::new()),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-012
+    /// Make section `name` current; `kind`: its attributes and whether they were written.
+    fn switch(&mut self, name: &str, (kind, explicit): (Result<SecKind, String>, bool), l: &Loc) {
+        let k = match kind {
+            Ok(k) => k,
+            Err(e) => return self.err(l, e),
+        };
+        let idx = match self.secs.iter().position(|s| s.sec.name == name) {
+            Some(i) => {
+                let s = &self.secs[i].sec;
+                if explicit && (s.width, s.flags) != k {
+                    self.err(
+                        l,
+                        format!("section {name} redeclared with different attributes"),
+                    );
+                }
+                i
+            }
+            None => {
+                self.secs.push(Sec {
+                    sec: Section::new(name, k.0, k.1),
+                    items: Vec::new(),
+                });
+                self.secs.len() - 1
+            }
+        };
+        self.prev = self.cur;
+        self.cur = Some(idx);
+    }
+
+    // TRLC-LINKS: REQ-TC-010, REQ-TC-011
+    fn cur_sec(&mut self, l: &Loc) -> Option<usize> {
+        if self.cur.is_none() {
+            self.err(l, "statement outside a section (use .section)");
+        }
+        self.cur
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    fn emit(&mut self, l: &Loc, item: Item, words: u32) {
+        let Some(s) = self.cur_sec(l) else { return };
+        let off = self.secs[s].sec.size;
+        self.secs[s].sec.size += words;
+        self.secs[s].items.push((l.clone(), off, item));
+    }
+
+    // TRLC-LINKS: REQ-TC-010, REQ-TC-011
+    fn define(&mut self, name: &str, d: Def, l: &Loc) {
+        if self.defs.contains_key(name) && matches!(d, Def::Label { .. }) {
+            return self.err(l, format!("symbol {name} defined twice"));
+        }
+        if let Some(Def::Label { .. }) = self.defs.get(name) {
+            return self.err(l, format!("symbol {name} is a label"));
+        }
+        self.defs.insert(name.to_string(), d);
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// Label `name` at the current end of section `sec` (also for VISA relaxation).
+    fn label_here(&mut self, name: &str, sec: usize, l: &Loc) {
+        let off = self.secs[sec].sec.size;
+        self.define(name, Def::Label { sec, off }, l);
+        let n = self.secs[sec].items.len();
+        self.label_items.insert(name.to_string(), (sec, n));
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    fn const_expr(&self, t: &[Tok], here: Option<(usize, u32)>) -> Result<i64, String> {
+        match eval(t, &self.ev(here), false)? {
+            Val::Abs(v) => Ok(v),
+            _ => Err(format!("'{}' must be a constant", tok_text(t))),
+        }
+    }
+
+    // ENGMODEL-LINKS: STATE-AS-PASS1
+    // TRLC-LINKS: REQ-TC-010
+    /// Pass 1 over preprocessed lines.
+    pub fn pass1(&mut self, lines: &[Line]) {
+        let mut sp = Splitter::default();
+        for ln in lines {
+            sp.line(ln);
+        }
+        if let Some((l, p)) = sp.pending {
+            self.err(&l, format!("missing ';' after '{}'", p.trim()));
+        }
+        let mut macros: Macros = HashMap::new();
+        self.run_stmts(sp.stmts, &mut macros, 0);
+        for (l, ..) in std::mem::take(&mut self.abi_open) {
+            self.err(&l, ".abi_exempt without .abi_exempt_end");
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010, REQ-TC-011
+    fn too_deep(&mut self, stmts: &[(Loc, String)], depth: usize) -> bool {
+        if depth <= 32 {
+            return false;
+        }
+        if let Some((l, _)) = stmts.first() {
+            self.err(l, "macro expansion too deep");
+        }
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    fn run_stmts(&mut self, stmts: Vec<(Loc, String)>, macros: &mut Macros, depth: usize) {
+        if self.too_deep(&stmts, depth) {
+            return;
+        }
+        let mut cur = Stmts { v: stmts, k: 0 };
+        while let Some((l, s)) = cur.next() {
+            let Some(s) = self.labels(&l, s.trim()) else {
+                return;
+            };
+            if s.is_empty() {
+                continue;
+            }
+            match tokenize(&s) {
+                Ok(toks) => self.statement(&mut cur, Stmt { l, s, toks }, (macros, depth)),
+                Err(e) => self.err(&l, e),
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// The leading labels (possibly several) of `s` defined; the rest of the statement, or
+    /// None outside a section.
+    fn labels(&mut self, l: &Loc, s: &str) -> Option<String> {
+        let mut s = s.to_string();
+        loop {
+            let (lab, body) = split_label(&s);
+            let Some(lab) = lab else { break };
+            let lab = lab.to_string();
+            let body = body.to_string();
+            let sec = self.cur_sec(l)?;
+            self.label_here(&lab, sec, l);
+            s = body.trim().to_string();
+        }
+        Some(s)
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    fn statement(&mut self, cur: &mut Stmts, st: Stmt, (macros, depth): (&mut Macros, usize)) {
+        let first = st.toks[0].id().unwrap_or("").to_string();
+        let fl = first.to_ascii_lowercase();
+        if fl == ".macro" {
+            return self.macro_def(cur, &st, macros);
+        }
+        if fl == ".rept" {
+            return self.rept(cur, &st, (macros, depth));
+        }
+        if let Some(m) = macros.get(&first).cloned() {
+            return self.macro_call(&st, (&first, m), (macros, depth));
+        }
+        if fl.starts_with('.') {
+            self.directive(&st, &fl);
+        } else {
+            self.instruction(&st.l, st.toks);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// `.macro name params` ... `.endm`.
+    fn macro_def(&mut self, cur: &mut Stmts, st: &Stmt, macros: &mut Macros) {
+        let Some(name) = st.toks.get(1).and_then(|t| t.id()).map(str::to_string) else {
+            return self.err(&st.l, ".macro needs a name");
+        };
+        let params: Vec<String> = split_commas(&st.toks[2..])
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .map(|p| tok_text(&p))
+            .collect();
+        let body = cur.block(".macro", ".endm");
+        macros.insert(name, (params, body));
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// `.rept n` ... `.endr`.
+    fn rept(&mut self, cur: &mut Stmts, st: &Stmt, (macros, depth): (&mut Macros, usize)) {
+        let n = match self.const_expr(&st.toks[1..], None) {
+            Ok(n) if (0..=100_000).contains(&n) => n,
+            Ok(_) => {
+                self.err(&st.l, ".rept count out of range");
+                0
+            }
+            Err(e) => {
+                self.err(&st.l, e);
+                0
+            }
+        };
+        let body = cur.block(".rept", ".endr");
+        for _ in 0..n {
+            self.run_stmts(body.clone(), macros, depth + 1);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// A call of macro `name`: its body with the arguments, at the line of the call.
+    fn macro_call(
+        &mut self,
+        st: &Stmt,
+        (name, (params, body)): (&str, MacroDef),
+        (macros, depth): (&mut Macros, usize),
+    ) {
+        let args: Vec<String> = if st.toks.len() == 1 {
+            Vec::new()
+        } else {
+            split_commas(&st.toks[1..])
+                .into_iter()
+                .map(|a| tok_text(&a))
+                .collect()
+        };
+        if args.len() > params.len() {
+            return self.err(
+                &st.l,
+                format!("macro {name} takes {} arguments", params.len()),
+            );
+        }
+        let mut a = args;
+        a.resize(params.len(), String::new());
+        let pnames: Vec<String> = params.iter().map(|p| format!("\\{p}")).collect();
+        let exp: Vec<(Loc, String)> = body
+            .iter()
+            .map(|(bl, t)| {
+                let l = Loc {
+                    file: bl.file.clone(),
+                    line: st.l.line,
+                };
+                (l, expand_macro_line(t, &pnames, &a))
+            })
+            .collect();
+        self.run_stmts(exp, macros, depth + 1);
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    fn instruction(&mut self, l: &Loc, toks: Vec<Tok>) {
+        match self.cur_sec(l) {
+            Some(sec) if self.secs[sec].sec.flags.exec => {
+                let src = self.cur_loc;
+                // VISA: provisional 3 parcels until relaxation
+                let n = if self.is_visa(sec) { 3 } else { 1 };
+                self.emit(l, Item::Insn(toks, src), n)
+            }
+            Some(_) => self.err(l, "instruction in a non-code section"),
+            None => {}
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    fn is_visa(&self, sec: usize) -> bool {
+        self.secs[sec].sec.flags.exec && self.secs[sec].sec.width == Width::W16
+    }
+}
+
+// TRLC-LINKS: REQ-TC-010, REQ-TC-091
+/// `F1:0` is a SHARC+ register pair (PRM 3-25), not a label `F1`: `name` a data register and
+/// `r` (from its ':') a ':' and a digit.
+fn reg_pair(name: &str, r: &str) -> bool {
+    let digit = r[1.min(r.len())..]
+        .trim_start()
+        .starts_with(|c: char| c.is_ascii_digit());
+    digit && sharc_isa::Ureg::parse(name).is_some_and(|u| u.is_dreg() || u.is_cdreg())
+}
+
+// TRLC-LINKS: REQ-TC-010
+/// Split a leading `label:` (identifier followed by ':', not `::`).
+fn split_label(s: &str) -> (Option<&str>, &str) {
+    let t = s.trim_start();
+    let end = t
+        .find(|c: char| !crate::lex::is_ident_char(c))
+        .unwrap_or(t.len());
+    if end > 0 && crate::lex::is_ident_start(t.chars().next().unwrap()) {
+        let rest = &t[end..];
+        let r = rest.trim_start();
+        if r.starts_with(':') && !r.starts_with("::") && !reg_pair(&t[..end], r) {
+            return (Some(&t[..end]), &r[1..]);
+        }
+    }
+    (None, s)
+}
+
+#[cfg(test)]
+mod split_label_tests {
+    use super::split_label;
+
+    // TRLC-LINKS: REQ-TC-010
+    #[test]
+    fn multibyte_after_a_name_is_not_sliced() {
+        // A multi-byte character right after a label-like name (or a register name) once
+        // made the register-pair test slice inside the character and panic.
+        for s in ["F1 é", "F1é", "lab €x", "R0 ü:0", "x\u{2028}"] {
+            assert_eq!(split_label(s), (None, s), "{s:?}");
+        }
+        assert_eq!(split_label("lab: é"), (Some("lab"), " é"));
+        assert_eq!(split_label("F1:0"), (None, "F1:0"));
+    }
+}

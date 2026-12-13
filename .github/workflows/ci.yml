@@ -1,0 +1,331 @@
+# CI: Rust (fmt, clippy -D warnings, test), static analysis (scripts/lint.sh), dependency policy (cargo-deny) and the engineering model.
+# The simulator open-sharc-sim (a dev-dependency of the tests) is checked out next to this repository (see docs/ci.md).
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # heavy jobs (miri, fuzz, coverage, kani, formal, memory-safety, full dsp tests) run weekly and on
+  # manual dispatch only, to save Actions minutes; pushes run lint, unit tests and policy
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: '1.94.0'          # bump together with the local toolchain
+  NIGHTLY: nightly-2026-11-26     # Miri and cargo-fuzz only (docs/static-analysis.md)
+  EMG_COMMIT: bc2631c7dcfccc253257535e19c3954bdb91c9bc   # engineering-model-go v0.16.0
+  KANI_VERSION: '0.68.0'          # cargo-kani of the proofs (ADR-TC-KANI); engkani parses this version's output
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: open-sharc-toolchain -> target
+      - name: fmt
+        working-directory: open-sharc-toolchain
+        run: scripts/lint.sh fmt   # this workspace's own packages only, not sibling path dependencies
+      - name: clippy
+        working-directory: open-sharc-toolchain
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: ALSA headers (the audio backend, on with --all-features)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: clippy (all features)
+        working-directory: open-sharc-toolchain
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: z3, cvc5 (solvers for the proof and translation-validation tests; both legs, ADR-TC-017)
+        run: |
+          sudo apt-get update && sudo apt-get install -y z3 cvc5
+          z3 -version; cvc5 --version | head -1
+      - name: test
+        working-directory: open-sharc-toolchain
+        env:
+          FV_REQUIRE_Z3: '1'     # a missing solver fails the proof tests instead of skipping them
+          SIR_SMT_REQUIRE: '1'
+        run: cargo test --workspace
+      - name: benchmark budgets, -ffast-math and -Os (weekly and manual only; ADR-TC-PERF-BENCH)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        working-directory: open-sharc-toolchain
+        run: cargo test --release -p sharc-bench -- --ignored
+
+  lint:
+    # The scripts/lint.sh steps not run above: the lint ratchet (lint-ratchet.toml), unused
+    # dependencies, spelling, shell, Python and workflow checks (docs/static-analysis.md).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: open-sharc-toolchain -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete@0.9.1,typos@1.40.0
+      - name: actionlint (a Go tool; the module checksum database verifies the pinned version)
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: ruff
+        run: pipx install ruff==0.17.6
+      - name: ratchet, machete, typos, shellcheck, ruff, actionlint
+        working-directory: open-sharc-toolchain
+        env:
+          LINT_STRICT: '1'
+        run: scripts/lint.sh ratchet machete typos shell python actions c
+
+  fuzz:
+    # weekly and manual only (saves Actions minutes)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Smoke run of every cargo-fuzz target in fuzz/ (60 s each); longer runs are local
+    # (scripts/fuzz.sh 3600). A crash uploads its input as an artifact.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: open-sharc-toolchain/fuzz -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - name: fuzz (60 s per target)
+        working-directory: open-sharc-toolchain
+        env:
+          FUZZ_TOOLCHAIN: ${{ env.NIGHTLY }}
+        run: scripts/fuzz.sh 60
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: open-sharc-toolchain/fuzz/artifacts/
+
+  kani:
+    # weekly and manual only, like miri and fuzz (ADR-TC-CI-MINUTES, ADR-TC-KANI)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Runs every Kani harness (scripts/kani.sh), records the runs with engkani and fails when a
+    # harness fails or the committed model/generated/kani/results.json is not what the run gives.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Install Kani and engkani
+        run: |
+          cargo install --locked kani-verifier --version "$KANI_VERSION"
+          cargo kani setup
+          go install "github.com/labeth/engineering-model-go/cmd/engkani@$EMG_COMMIT"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Kani proofs
+        working-directory: open-sharc-toolchain
+        run: scripts/kani.sh
+      - name: The committed record is the record of this run
+        working-directory: open-sharc-toolchain
+        run: git diff --exit-code -- model/generated/kani/results.json
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: kani-results
+          path: open-sharc-toolchain/model/generated/kani/results.json
+
+  quint:
+    # Quint models of the behavior machines (model/behavior.yml, engquint): quint run on every push,
+    # run and verify (Apalache) weekly and on manual dispatch, like kani (ADR-TC-CI-MINUTES). Fails on a
+    # violated invariant or a module that differs from the model; the weekly run must reproduce the
+    # committed model/generated/quint/results.json. The model has no dependencies, so no sibling checkout.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install engquint and the pinned Quint toolchain (Quint 0.33.1, Apalache 0.62.4)
+        run: |
+          go install "github.com/labeth/engineering-model-go/cmd/engquint@$EMG_COMMIT"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          engineering-model-go/scripts/install-quint-toolchain.sh
+          tools="$GITHUB_WORKSPACE/engineering-model-go/.engmod/tooling"
+          echo "ENGMOD_QUINT=$tools/quint/node_modules/.bin/quint" >> "$GITHUB_ENV"
+          echo "QUINT_HOME=$tools/quint-home" >> "$GITHUB_ENV"
+      - name: quint run (every push)
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+        working-directory: open-sharc-toolchain
+        run: engquint check --model model/engmod.yml --mode run --results "$RUNNER_TEMP/quint-results.json" --no-evidence
+      - name: quint run and verify (weekly)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        working-directory: open-sharc-toolchain
+        run: |
+          engquint check --model model/engmod.yml --mode both
+          git diff --exit-code -- model/generated/quint/results.json
+
+  coverage:
+    # weekly and manual only (saves Actions minutes)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Line coverage per crate (cargo-llvm-cov): a report in the job summary, not a gate.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: open-sharc-toolchain -> target
+          key: coverage
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.2
+      - name: z3, cvc5 (proof tests)
+        run: sudo apt-get update && sudo apt-get install -y z3 cvc5
+      - name: coverage
+        working-directory: open-sharc-toolchain
+        run: |
+          (cd . && cargo llvm-cov --workspace --summary-only) | tee -a "$GITHUB_WORKSPACE/coverage.txt"
+          { echo '```'; cat "$GITHUB_WORKSPACE/coverage.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: coverage
+          path: coverage.txt
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: advisories, licences, bans and sources (deny.toml)
+        working-directory: open-sharc-toolchain
+        run: cargo deny check
+      - name: licences of every other workspace (any directory with a tracked Cargo.lock, e.g. fuzz/)
+        working-directory: open-sharc-toolchain
+        run: |
+          for l in $(git ls-files '*/Cargo.lock'); do
+            d=$(dirname "$l"); echo "== $d"
+            cargo deny --manifest-path "$d/Cargo.toml" --config "$PWD/deny.toml" check licenses
+          done
+
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+          fetch-depth: 0   # enghealth check compares with the base revision
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Install engineering-model CLIs
+        run: |
+          for c in engdoc engview engtrace enghealth; do
+            go install "github.com/labeth/engineering-model-go/cmd/$c@$EMG_COMMIT"
+          done
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          python3 -c 'import yaml' || python3 -m pip install --user --break-system-packages pyyaml
+      - name: Validate the model and render the documentation
+        working-directory: open-sharc-toolchain
+        run: ./model/generate.sh
+      - name: Code health at the model's tier (committed baseline, ADR-TC-HEALTH-BASELINE)
+        working-directory: open-sharc-toolchain
+        run: |
+          enghealth baseline write --model model/engmod.yml --check
+          enghealth scan --model model/engmod.yml --fail-on-error --out "$RUNNER_TEMP/health.txt" \
+            || { cat "$RUNNER_TEMP/health.txt"; exit 1; }
+          tail -3 "$RUNNER_TEMP/health.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Code health against the base revision (pull requests)
+        if: github.event_name == 'pull_request'
+        working-directory: open-sharc-toolchain
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: enghealth check --model model/engmod.yml --base "origin/$BASE_REF"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: model-docs
+          path: open-sharc-toolchain/model/generated/
+          if-no-files-found: error

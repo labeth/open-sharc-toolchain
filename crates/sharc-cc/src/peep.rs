@@ -1,0 +1,945 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! Local machine-code clean-ups.
+
+use crate::mir::{Addr, MFunc, Reg, MI};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "peep_clean.rs"]
+mod clean;
+#[path = "peep_flags.rs"]
+mod flags;
+#[path = "peep_simd.rs"]
+mod simd_hoist;
+
+// TRLC-LINKS: REQ-TC-052
+/// The virtual destination of a side-effect-free instruction that [`dce`] may remove if unread.
+fn dce_pure_def(mi: &MI) -> Option<Reg> {
+    match mi {
+        MI::Li(d, _) | MI::Mov(None, d, _) | MI::SlotAddr(d, ..) => Some(*d),
+        MI::Modify(d, s, _) if d != s => Some(*d),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// One pass of [`dce`]; returns true if at least one instruction was removed.
+fn dce_step(mf: &mut MFunc) -> bool {
+    let uses: BTreeSet<Reg> = mf.insts.iter().flat_map(|mi| mi.defs_uses().1).collect();
+    let before = mf.insts.len();
+    mf.insts
+        .retain(|mi| dce_pure_def(mi).is_none_or(|d| !d.is_virtual() || uses.contains(&d)));
+    mf.insts.len() != before
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// Removes side-effect-free instructions whose virtual results are never read: immediate
+/// loads, register moves, slot addresses and MODIFY into a new register. Computations are
+/// kept because they also set status flags that a later conditional instruction may test.
+pub fn dce(mf: &mut MFunc) {
+    while dce_step(mf) {}
+}
+
+// TRLC-LINKS: REQ-TC-496, REQ-TC-600
+/// Removes labels that no jump, hardware loop, or WCET fallback references.
+fn strip_unused_labels(mf: &mut MFunc) {
+    let mut used: BTreeSet<u32> = crate::wcet::fallback_labels(mf).collect();
+    for mi in &mf.insts {
+        match mi {
+            MI::Jump(_, l, _) | MI::Do(_, l) | MI::LoopEnd(l) => {
+                used.insert(*l);
+            }
+            _ => {}
+        }
+    }
+    mf.insts
+        .retain(|mi| !matches!(mi, MI::Label(l) if !used.contains(l)));
+}
+
+// TRLC-LINKS: REQ-TC-496, REQ-TC-600
+/// Post-allocation clean-ups: jumps to the next instruction, outer-loop SIMD hoisting,
+/// local clean-ups, and labels nothing refers to.
+pub fn run(mf: &mut MFunc) {
+    jumps_to_next(mf);
+    simd_hoist::hoist_outer_simd(mf);
+    jumps_to_next(mf);
+    strip_unused_labels(mf);
+    clean::run(mf);
+    flags::run(mf);
+    jumps_to_next(mf);
+    strip_unused_labels(mf);
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// Whether `target` appears among the leading labels of `rest` before any real instruction.
+fn falls_through_to(rest: &[MI], target: u32) -> bool {
+    rest.iter()
+        .take_while(|mi| matches!(mi, MI::Label(_)))
+        .any(|mi| matches!(mi, MI::Label(x) if *x == target))
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// Whether `insts[i]` is a non-delayed unconditional jump to a label that immediately follows.
+fn is_fallthrough_jump(insts: &[MI], i: usize) -> bool {
+    matches!(insts[i], MI::Jump(None, l, false) if falls_through_to(&insts[i + 1..], l))
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn jumps_to_next(mf: &mut MFunc) {
+    let insts = &mf.insts;
+    mf.insts = (0..insts.len())
+        .filter(|&i| !is_fallthrough_jump(insts, i))
+        .map(|i| insts[i].clone())
+        .collect();
+}
+
+/// True if `mi` may execute in a delay slot after a branch instead of before it (PGR 4-23):
+/// no control flow, no mode or stack changes, and (for conditional branches) no status
+/// flag update, since the condition is tested by the branch.
+pub(crate) fn slot_ok(mi: &MI, cond: bool) -> bool {
+    match mi {
+        MI::Ld(..) | MI::St(..) | MI::Li(..) | MI::Modify(..) | MI::ModifyM(..) => !matches!(
+            mi,
+            MI::Li(Reg::Sys(_), _) | MI::Ld(Reg::Sys(_), ..) | MI::St(Reg::Sys(_), ..)
+        ),
+        MI::Mov(None, d, s) => !matches!(d, Reg::Sys(_)) && !matches!(s, Reg::Sys(_)),
+        MI::Comp(None, _) => !cond,
+        MI::Multi(v) => v.iter().all(|m| slot_ok(m, cond)),
+        _ => false,
+    }
+}
+
+thread_local! {
+    static RET_FILL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether the return's first delay slot is filled: by default; `-fno-fill-return-slot`,
+/// or `SHARC_CC_FILL_RET_SLOT=0` for the library entry points, turn it off. fv-tv's MIR
+/// check proves the moves (890 changed functions of the benchmarks, runtime and firmware,
+/// sharc-cc-tv 4ee3570).
+pub fn ret_fill() -> bool {
+    RET_FILL.with(|c| c.get())
+}
+
+/// The setting `SHARC_CC_FILL_RET_SLOT` asks for (on unless it is `0`).
+pub fn ret_fill_from_env() -> bool {
+    std::env::var_os("SHARC_CC_FILL_RET_SLOT").is_none_or(|v| v != "0")
+}
+
+/// Runs `f` with the return-slot fill on or off.
+pub fn with_ret_fill<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let old = RET_FILL.with(|c| c.replace(on));
+    let r = f();
+    RET_FILL.with(|c| c.set(old));
+    r
+}
+
+// TRLC-LINKS: REQ-TC-171
+/// Whether `mi` writes the word the return address is loaded from (`DM(-1, I6)`).
+pub(crate) fn stores_return_word(mi: &MI) -> bool {
+    match mi {
+        MI::St(_, _, Addr::Off(Reg::I(6), -1)) => true,
+        MI::Multi(v) => v.iter().any(stores_return_word),
+        _ => false,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-171
+/// Registers touched by the return jump and `RFRAME` sequence.
+fn is_frame_reg(r: &Reg) -> bool {
+    matches!(r, Reg::I(12) | Reg::M(14) | Reg::I(6) | Reg::I(7))
+}
+
+// TRLC-LINKS: REQ-TC-171
+/// A frame-pointer register restore other than `I12`.
+fn is_restore_load(mi: &MI) -> bool {
+    matches!(mi, MI::Ld(r, false, Addr::Off(Reg::I(6), _)) if *r != Reg::I(12))
+}
+
+// TRLC-LINKS: REQ-TC-171
+/// Any instruction before the `I12` load that may sit in the return delay slot and leaves
+/// `I12`, `M14`, `I6`, `I7` and the return address word alone (PGR 4-21; `RFRAME` in the
+/// second slot still sees the `I6` it reads).
+fn safe_in_return_slot(mi: &MI) -> bool {
+    if !slot_ok(mi, false) || stores_return_word(mi) {
+        return false;
+    }
+    let (d, u) = mi.defs_uses();
+    !d.iter().any(is_frame_reg) && !u.contains(&Reg::I(12))
+}
+
+/// State of [`fill_delay_slots`] as it streams instructions into `out`.
+struct DelaySlotFiller {
+    out: Vec<MI>,
+    /// Indices (in `out`) that are delay slots of an earlier branch, and must stay put.
+    pinned_until: usize,
+    /// `pinned_until` before the last indirect jump (its delay slots pin what follows, but
+    /// the instructions before it may still move into them).
+    pinned_before_jump: usize,
+}
+
+impl DelaySlotFiller {
+    // TRLC-LINKS: REQ-TC-052
+    fn new(cap: usize) -> Self {
+        Self {
+            out: Vec::with_capacity(cap),
+            pinned_until: 0,
+            pinned_before_jump: 0,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-171
+    fn push(&mut self, mi: MI) {
+        match &mi {
+            MI::Jump(_, _, false) => self.fill_jump(mi),
+            MI::Call(_) | MI::JumpInd(..) => self.push_call_or_ind(mi),
+            MI::Label(_) => {
+                self.out.push(mi);
+                self.pinned_until = self.out.len();
+            }
+            MI::Nop if self.after_delayed_ind_jump() => self.fill_return_slot(mi),
+            _ => self.out.push(mi),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn push_call_or_ind(&mut self, mi: MI) {
+        self.pinned_before_jump = self.pinned_until;
+        self.out.push(mi);
+        self.pinned_until = self.out.len() + 2;
+    }
+
+    // TRLC-LINKS: REQ-TC-171
+    fn after_delayed_ind_jump(&self) -> bool {
+        self.out.len() >= 2 && matches!(self.out.last(), Some(MI::JumpInd(_, _, true)))
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn pop_slot_cand(&mut self, cond: bool) -> Option<MI> {
+        if self.out.len() <= self.pinned_until {
+            return None;
+        }
+        let ok = self.out.last().is_some_and(|last| slot_ok(last, cond));
+        ok.then(|| self.out.pop().unwrap())
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn fill_jump(&mut self, orig: MI) {
+        let MI::Jump(c, l, false) = orig else {
+            unreachable!()
+        };
+        let cond = c.is_some();
+        let mut moved = Vec::new();
+        while moved.len() < 2 {
+            let Some(cand) = self.pop_slot_cand(cond) else {
+                break;
+            };
+            moved.push(cand);
+        }
+        if moved.is_empty() {
+            self.out.push(orig);
+            return;
+        }
+        moved.reverse();
+        let pad = 2 - moved.len();
+        self.out.push(MI::Jump(c, l, true));
+        if pad == 1 && self.stall_at(&moved[0], 2) < self.stall_at(&moved[0], 1) {
+            self.out.push(MI::Nop);
+            self.out.push(moved.pop().unwrap());
+        } else {
+            self.out.extend(moved);
+            self.out.extend((0..pad).map(|_| MI::Nop));
+        }
+        self.pinned_until = self.out.len();
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-600
+    /// Total DAG write-to-use stall cycles if `mi` executes `slot_dist` cycles after the
+    /// jump at the end of `self.out`.
+    fn stall_at(&self, mi: &MI, slot_dist: usize) -> u64 {
+        let mut s = 0u64;
+        let mut d = 0usize;
+        for prev in self.out[..self.out.len() - 1].iter().rev() {
+            if matches!(prev, MI::Label(_) | MI::LoopEnd(_) | MI::Loc(..)) {
+                continue;
+            }
+            d += 1;
+            s += crate::dag_stall_at(prev, mi, d + slot_dist);
+            if d >= 4 {
+                break;
+            }
+        }
+        s
+    }
+
+    // TRLC-LINKS: REQ-TC-171
+    /// Return: `JUMP (M14, I12) (DB); <slot>; RFRAME`. Before the jump: the `I12` load,
+    /// and before that possibly a restore or slot-safe instruction that can fill the slot.
+    fn can_move_into_return_slot(&self) -> bool {
+        let k = self.out.len();
+        if k < 3 || k - 3 < self.pinned_before_jump {
+            return false;
+        }
+        if !matches!(self.out[k - 2], MI::Ld(Reg::I(12), ..)) {
+            return false;
+        }
+        let cand = &self.out[k - 3];
+        is_restore_load(cand) || safe_in_return_slot(cand)
+    }
+
+    // TRLC-LINKS: REQ-TC-171
+    fn fill_return_slot(&mut self, mi: MI) {
+        if ret_fill() && self.can_move_into_return_slot() {
+            let k = self.out.len();
+            let r = self.out.remove(k - 3);
+            self.out.push(r);
+        } else {
+            self.out.push(mi);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-171
+/// Delayed-branch filling: up to two instructions that precede a jump in the same block
+/// move into its delay slots and the jump becomes `(DB)` (PGR 4-21). The return sequence's
+/// slot before `RFRAME` takes the last register restore.
+pub fn fill_delay_slots(mf: &mut MFunc) {
+    let old = std::mem::take(&mut mf.insts);
+    let mut filler = DelaySlotFiller::new(old.len());
+    for mi in old {
+        filler.push(mi);
+    }
+    mf.insts = filler.out;
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-056
+/// Whether the post-modify scan stops at `mi`: a branch (but not the call of a fix-up stub,
+/// which returns here and touches no index register), a label, raw assembly or a pseudo.
+fn ends_post_modify_scan(mi: &MI) -> bool {
+    let fixup = matches!(mi, MI::Comp(_, crate::mir::Comp::Fixup(..)));
+    (mi.is_branch() && !fixup) || matches!(mi, MI::Label(_) | MI::Raw(_) | MI::Use(_) | MI::Def(_))
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The index register of a zero-offset `Rn = DM/PM(0, Ix)` load or store.
+fn zero_offset_index(mi: &MI) -> Option<Reg> {
+    match mi {
+        MI::Ld(Reg::R(_), _, Addr::Off(ix @ Reg::I(_), 0))
+        | MI::St(Reg::R(_), _, Addr::Off(ix @ Reg::I(_), 0)) => Some(*ix),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The 6-bit step of `MODIFY(ix, c)` if `mi` steps `ix` in place within `-32..=31`.
+fn post_modify_step(mi: &MI, ix: Reg) -> Option<i32> {
+    match mi {
+        MI::Modify(d, s, c) if *d == ix && *s == ix => (-32..=31).contains(c).then_some(*c),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053
+fn touches_reg(mi: &MI, ix: Reg) -> bool {
+    let (d, u) = mi.defs_uses();
+    d.contains(&ix) || u.contains(&ix)
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Finds the first live `MODIFY` after `start` before anything else stops the scan or touches
+/// `ix`, returning `(index, step)` when it folds into a post-modify of `ix`.
+fn find_post_modify(
+    insts: &[MI],
+    kill: &[bool],
+    (start, ix): (usize, Reg),
+) -> Option<(usize, i32)> {
+    for (j, mi) in insts.iter().enumerate().skip(start) {
+        if kill[j] {
+            continue;
+        }
+        if matches!(mi, MI::Modify(..)) {
+            return post_modify_step(mi, ix).map(|c| (j, c));
+        }
+        if ends_post_modify_scan(mi) || touches_reg(mi, ix) {
+            return None;
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-053
+fn set_post_imm(mi: &mut MI, ix: Reg, c: i32) {
+    if let MI::Ld(_, _, a) | MI::St(_, _, a) = mi {
+        *a = Addr::PostImm(ix, c);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Post-modify folding: `Rn = DM(0, Ix); ...; MODIFY(Ix, c)` becomes `Rn = DM(Ix, c)` when
+/// nothing in between touches Ix and `c` fits the 6-bit immediate of the type 4 form
+/// (PGR 9-17); likewise for stores.
+pub fn fold_post_modify(mf: &mut MFunc) {
+    let n = mf.insts.len();
+    let mut kill = vec![false; n];
+    for i in 0..n {
+        let Some(ix) = zero_offset_index(&mf.insts[i]) else {
+            continue;
+        };
+        if let Some((j, c)) = find_post_modify(&mf.insts, &kill, (i + 1, ix)) {
+            set_post_imm(&mut mf.insts[i], ix, c);
+            kill[j] = true;
+        }
+    }
+    let mut k = 0;
+    mf.insts.retain(|_| {
+        let keep = !kill[k];
+        k += 1;
+        keep
+    });
+}
+
+// TRLC-LINKS: REQ-TC-033, REQ-TC-162
+/// Pseudos that occupy no instruction word in the loop body.
+fn is_pseudo(m: &MI) -> bool {
+    matches!(m, MI::Label(_) | MI::Use(_) | MI::Def(_) | MI::Loc(..))
+}
+
+// TRLC-LINKS: REQ-TC-033, REQ-TC-162
+/// Whether the current end of `out` can legally hold the end label of loop `l`.
+fn loop_end_ready(out: &[MI], ends: &BTreeSet<u32>, (l, plus): (u32, bool)) -> bool {
+    let k = out.iter().rposition(|m| !is_pseudo(m)).unwrap();
+    let empty = matches!(out[k], MI::Do(_, x) if x == l);
+    let shared = out[..k]
+        .iter()
+        .rev()
+        .take_while(|m| is_pseudo(m))
+        .any(|m| matches!(m, MI::Label(x) if ends.contains(x)));
+    // A label after the last instruction (the latch, emptied by coalescing) is
+    // still inside the body: a branch to it must reach the loop end, so the end
+    // instruction goes after it (PGR 4-45: the loop ends at the instruction at
+    // the end address).
+    let trailing_label = out[k + 1..].iter().any(|m| matches!(m, MI::Label(_)))
+        && !crate::hooks::inject::on("finish_loops_trailing_label");
+    // SimdOn/SimdOff are two instructions (the MODE1 write and its effect-latency
+    // NOP, PGR 3-41): the end label would go on the MODE1 write, leaving the NOP
+    // outside the body.
+    let multi = matches!(out[k], MI::SimdOn(..) | MI::SimdOff(_));
+    let blocked = [empty, shared, trailing_label, multi];
+    blocked.iter().all(|b| !b) && tail_ok(out, l, plus)
+}
+
+// TRLC-LINKS: REQ-TC-033, REQ-TC-162
+/// Pads `out` with NOPs until `loop_end_ready`, then places loop `l`'s end label on the last
+/// real instruction.
+fn close_loop(out: &mut Vec<MI>, ends: &mut BTreeSet<u32>, (l, plus): (u32, bool)) {
+    while !loop_end_ready(out, ends, (l, plus)) {
+        out.push(MI::Nop);
+    }
+    let k = out.iter().rposition(|m| !is_pseudo(m)).unwrap();
+    out.insert(k, MI::Label(l));
+    ends.insert(l);
+}
+
+// TRLC-LINKS: REQ-TC-054, REQ-TC-601
+/// In external memory (`.exttext*`, PGR Table A-11), MODE1 effect latency is 2 instructions
+/// rather than 1. `SimdOn` and `SimdOff` emit one trailing `NOP`, so add a second `MI::Nop`
+/// after each in external code to prevent compute/move hazards at step +2.
+fn pad_external_mode1(mf: &mut MFunc) {
+    if !mf.external_code {
+        return;
+    }
+    let mut out = Vec::with_capacity(mf.insts.len() + 8);
+    for (k, mi) in mf.insts.iter().enumerate() {
+        let needs_pad = matches!(mi, MI::SimdOn(..) | MI::SimdOff(_));
+        out.push(mi.clone());
+        if needs_pad && !matches!(mf.insts.get(k + 1), Some(MI::Nop)) {
+            out.push(MI::Nop);
+        }
+    }
+    mf.insts = out;
+}
+
+// TRLC-LINKS: REQ-TC-033, REQ-TC-162
+/// Resolves `LoopEnd` pseudos: makes sure none of the last three instructions of a DO body
+/// is a branch (PGR 4-55; NOPs are inserted; bodies of one to three instructions are
+/// allowed, the DO instruction itself is not part of the body) and puts the DO end label on
+/// the body's last instruction (never on a SimdOn or SimdOff: a NOP follows them then). Nested
+/// loops never end on the same instruction (PGR 4-70): an outer loop whose body would end on
+/// an inner loop's last instruction gets a NOP. On SHARC+ no call (of a fix-up stub) is among
+/// the last five instructions either (PRM 4-41: its RTS would be treated as RTS (LR)); see
+/// [`tail_ok`].
+pub fn finish_loops(mf: &mut MFunc) {
+    pad_external_mode1(mf);
+    let plus = crate::target::cpu().core() == sharc_isa::target::Core::SharcPlus;
+    let mut out: Vec<MI> = Vec::with_capacity(mf.insts.len() + 8);
+    let mut ends: BTreeSet<u32> = BTreeSet::new();
+    for mi in std::mem::take(&mut mf.insts) {
+        if let MI::LoopEnd(l) = mi {
+            close_loop(&mut out, &mut ends, (l, plus));
+        } else {
+            out.push(mi);
+        }
+    }
+    mf.insts = out;
+}
+
+// TRLC-LINKS: REQ-TC-033, REQ-TC-162
+/// Whether the body of loop `l` (the end of `out`, back to its DO) may end here: none of its
+/// last three instructions is a branch (PGR 4-55), and on SHARC+ (`plus`) none of its last
+/// five is a call (PRM 4-41; the only calls in compiled bodies are fix-up stub calls, which
+/// are branches too). Pseudos are not instructions.
+fn tail_ok(out: &[MI], l: u32, plus: bool) -> bool {
+    let body = out
+        .iter()
+        .rev()
+        .take_while(|m| !matches!(m, MI::Do(_, x) if *x == l))
+        .filter(|m| !is_pseudo(m));
+    let last = if plus { 5 } else { 3 };
+    body.take(last)
+        .enumerate()
+        .all(|(k, m)| tail_allows(k, m, plus))
+}
+
+// TRLC-LINKS: REQ-TC-033, REQ-TC-162
+/// Whether `m` may be the `k`-th last instruction of a loop body (0 = the last): no branch in
+/// the last three, no call in the last five on SHARC+ (`plus`).
+fn tail_allows(k: usize, m: &MI, plus: bool) -> bool {
+    if k < 3 && m.is_branch() {
+        return false;
+    }
+    !(plus && is_call(m))
+}
+
+// TRLC-LINKS: REQ-TC-162
+/// A call, also inside a multifunction instruction (the call of a fix-up stub included).
+pub(crate) fn is_call(m: &MI) -> bool {
+    match m {
+        MI::Multi(v) => v.iter().any(is_call),
+        MI::Call(_) | MI::CallInd(_) | MI::Comp(_, crate::mir::Comp::Fixup(..)) => true,
+        _ => false,
+    }
+}
+
+/// True if `b` may join an instruction that also performs `a` (listed before it): no RAW and
+/// no WAW. A WAR pair is fine, because all parts read before any writes (mirsim
+/// `exec_parallel`), which equals the sequential reading.
+/// Known objects of pointer registers before an instruction: register to global symbol.
+pub(crate) type Objs = BTreeMap<Reg, String>;
+
+/// What [`pack`] knows about addresses: the objects before each instruction and the
+/// exclusive home words (crate::spillhome).
+type PackFacts = (Vec<Objs>, crate::spillhome::ExclusiveIndex);
+
+// TRLC-LINKS: REQ-TC-242, REQ-TC-517
+/// The [`PackFacts`] of `mf`.
+fn pack_facts(mf: &MFunc) -> PackFacts {
+    (
+        pointer_objects(mf),
+        crate::spillhome::ExclusiveIndex::of(mf),
+    )
+}
+
+// TRLC-LINKS: REQ-TC-242, REQ-TC-517
+/// [`independent`], with the objects the registers are known to point into (`objs`, before
+/// the group): a store and a later access through pointers into different globals never
+/// meet (C11 6.5.6p8: pointer arithmetic stays inside its object); an exclusive home word
+/// (`homes` at instruction `at`, crate::spillhome) never meets an access at another address
+/// that cannot touch it.
+fn independent_objs(a: &MI, b: &MI, (facts, at): (&PackFacts, usize)) -> bool {
+    let (objs, homes) = (&facts.0[at], &facts.1);
+    let (da, _) = a.defs_uses();
+    let (db, ub) = b.defs_uses();
+    if da.iter().any(|r| ub.contains(r) || db.contains(r)) {
+        return false;
+    }
+    // Memory: the parts of a multifunction instruction read before they write, so a store
+    // of `a` followed by an access of `b` to the same word would see the old value (or the
+    // writes collide). Pack them only if the addresses certainly differ (an application's
+    // -fegraph chorus miscompile: `DM(I4, M6) = R8, R12 = PM(I9, M14)` with I4 = I9).
+    let (ma, mb) = (mem_accesses(a), mem_accesses(b));
+    let excl = |x: &Addr, (ys, y): (bool, &Addr), xs: bool| {
+        homes.apart(at, (x, y), ys) || homes.apart(at, (y, x), xs)
+    };
+    ma.iter().filter(|(st, _)| *st).all(|(_, x)| {
+        mb.iter().all(|(ys, y)| {
+            addr_distinct(x, y) || objects_differ(x, y, objs) || excl(x, (*ys, y), true)
+        })
+    })
+}
+
+/// The global an address certainly points into, if known.
+pub(crate) fn object_of<'a>(a: &'a Addr, objs: &'a Objs) -> Option<&'a str> {
+    match a {
+        Addr::Abs(s, _) => Some(s),
+        Addr::Off(r, _) | Addr::Post(r, _) | Addr::PostImm(r, _) | Addr::PreM(r, _) => {
+            objs.get(r).map(|s| s.as_str())
+        }
+        Addr::Slot(..) => None,
+    }
+}
+
+fn objects_differ(x: &Addr, y: &Addr, objs: &Objs) -> bool {
+    matches!((object_of(x, objs), object_of(y, objs)), (Some(p), Some(q)) if p != q)
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// Copies the known object of `s0` in `pre` to `d` in `st`, or forgets `d`.
+fn copy_object(st: &mut Objs, pre: &Objs, (d, s0): (Reg, Reg)) {
+    match pre.get(&s0) {
+        Some(o) => {
+            st.insert(d, o.clone());
+        }
+        None => {
+            st.remove(&d);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// Forgets every defined register of `m` except a store's post-modified base register.
+fn forget_non_post_defs(st: &mut Objs, m: &MI) {
+    let post_base = match m {
+        MI::St(_, _, Addr::Post(r, _) | Addr::PostImm(r, _)) => Some(*r),
+        _ => None,
+    };
+    for d in m.defs_uses().0 {
+        if Some(d) != post_base {
+            st.remove(&d);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// Transfers known pointer objects across one instruction part, reading sources from `pre`.
+fn step_object_part(st: &mut Objs, pre: &Objs, mi: &MI) {
+    use crate::mir::Imm;
+    match mi {
+        MI::Li(r, Imm::Sym(sym, _)) => {
+            st.insert(*r, sym.clone());
+        }
+        MI::Mov(None, d, s0) | MI::Modify(d, s0, _) | MI::ModifyM(d, s0, _) => {
+            copy_object(st, pre, (*d, *s0));
+        }
+        MI::Ld(d, _, _) | MI::LdC(d, _, _) => {
+            // A post-modify keeps the base's object; the loaded register is unknown.
+            st.remove(d);
+        }
+        MI::Call(_) | MI::CallInd(_) => {
+            st.retain(|r, _| !crate::regalloc::caller_saved(*r));
+        }
+        m => forget_non_post_defs(st, m),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-242
+fn step_objects(st: &mut Objs, mi: &MI) {
+    let pre = st.clone();
+    match mi {
+        MI::Multi(v) => v.iter().for_each(|p| step_object_part(st, &pre, p)),
+        m => step_object_part(st, &pre, m),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// Intersects `incoming` into `dst`; returns true when `dst` changed.
+fn meet_objects(dst: &mut Option<Objs>, incoming: &Objs) -> bool {
+    let new = match dst {
+        None => incoming.clone(),
+        Some(old) => old
+            .iter()
+            .filter(|(r, o)| incoming.get(r) == Some(o))
+            .map(|(r, o)| (*r, o.clone()))
+            .collect(),
+    };
+    if dst.as_ref() == Some(&new) {
+        return false;
+    }
+    *dst = Some(new);
+    true
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// Propagates known pointer objects across block `b` to its successors; returns true if any changed.
+fn propagate_block_objects(
+    mf: &MFunc,
+    cfg: &crate::regalloc::Cfg,
+    (b, inn): (usize, &mut [Option<Objs>]),
+) -> bool {
+    let Some(mut st) = inn[b].clone() else {
+        return false;
+    };
+    let (s0, e) = cfg.blocks[b];
+    for mi in &mf.insts[s0..e] {
+        step_objects(&mut st, mi);
+    }
+    let mut changed = false;
+    for &t in &cfg.succs[b] {
+        changed |= meet_objects(&mut inn[t], &st);
+    }
+    changed
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// One fixpoint sweep over all CFG blocks; returns true if any block entry state changed.
+fn propagate_objects(mf: &MFunc, cfg: &crate::regalloc::Cfg, inn: &mut [Option<Objs>]) -> bool {
+    let mut changed = false;
+    for b in 0..cfg.blocks.len() {
+        changed |= propagate_block_objects(mf, cfg, (b, inn));
+    }
+    changed
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// Records the known pointer objects before each instruction of block `b`.
+fn record_block_objects(mf: &MFunc, (s0, e): (usize, usize), (st, at): (&mut Objs, &mut [Objs])) {
+    for (slot, mi) in at[s0..e].iter_mut().zip(&mf.insts[s0..e]) {
+        *slot = st.clone();
+        step_objects(st, mi);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-242
+/// For each instruction, the registers known (on every path) to point into one global:
+/// set by `I = sym` and kept through moves, MODIFY and post-modify; anything else that
+/// writes a register, and calls (caller-saved registers), forget it.
+pub(crate) fn pointer_objects(mf: &MFunc) -> Vec<Objs> {
+    let n = mf.insts.len();
+    let mut at: Vec<Objs> = vec![Objs::new(); n];
+    if n == 0 {
+        return at;
+    }
+    let cfg = crate::regalloc::cfg(mf);
+    let mut inn: Vec<Option<Objs>> = vec![None; cfg.blocks.len()];
+    inn[0] = Some(Objs::new());
+    while propagate_objects(mf, &cfg, &mut inn) {}
+    for (b, &span) in cfg.blocks.iter().enumerate() {
+        let mut st = inn[b].clone().unwrap_or_default();
+        record_block_objects(mf, span, (&mut st, &mut at));
+    }
+    at
+}
+
+/// The memory accesses of an instruction: (store, address).
+fn mem_accesses(mi: &MI) -> Vec<(bool, Addr)> {
+    match mi {
+        MI::Ld(_, _, a) | MI::LdC(_, _, a) => vec![(false, a.clone())],
+        MI::St(_, _, a) | MI::StC(_, _, a) => vec![(true, a.clone())],
+        MI::Multi(v) => v.iter().flat_map(mem_accesses).collect(),
+        _ => Vec::new(),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-242, REQ-TC-332
+/// Whether two addresses, read at the start of one instruction, certainly name different
+/// words: one base register with different offsets, or different words of globals.
+pub(crate) fn addr_distinct(x: &Addr, y: &Addr) -> bool {
+    let off = |a: &Addr| match a {
+        Addr::Off(r, o) => Some((*r, *o)),
+        Addr::Post(r, _) | Addr::PostImm(r, _) => Some((*r, 0)),
+        _ => None,
+    };
+    match (x, y) {
+        (Addr::Abs(s1, o1), Addr::Abs(s2, o2)) => s1 != s2 || o1 != o2,
+        (Addr::Slot(s1, w1), Addr::Slot(s2, w2)) => s1 != s2 || w1 != w2,
+        _ => matches!((off(x), off(y)), (Some((r1, o1)), Some((r2, o2))) if r1 == r2 && o1 != o2),
+    }
+}
+
+/// Read-only context for [`pack`].
+struct PackCtx<'a> {
+    mf: &'a MFunc,
+    facts: &'a PackFacts,
+    old: &'a [MI],
+}
+
+impl PackCtx<'_> {
+    // TRLC-LINKS: REQ-TC-242, REQ-TC-517
+    /// Tries to append `old[j]` to `group` starting at `i`, returning `(trial, realized)`.
+    fn try_extend(&self, group: &[MI], (i, j): (usize, usize)) -> Option<(Vec<MI>, Vec<MI>)> {
+        let b = &self.old[j];
+        let more = pack_parts(self.mf, b)?;
+        if !group
+            .iter()
+            .all(|g| independent_objs(g, b, (self.facts, i)))
+        {
+            return None;
+        }
+        let mut trial = group.to_vec();
+        trial.extend(more);
+        // Dual add/subtract pairs come from the scheduler only: their status
+        // (from both results) differs from the sequential pair's.
+        if crate::bundle::has_dual(&trial) {
+            return None;
+        }
+        let realized = crate::bundle::realize(self.mf, &trial)?;
+        Some((trial, realized))
+    }
+
+    // TRLC-LINKS: REQ-TC-242, REQ-TC-517
+    /// Greedily packs a multifunction group starting at `i`, returning `(parts, next_index)`.
+    fn pack_from(&self, i: usize) -> Option<(Vec<MI>, usize)> {
+        let mut group = pack_parts(self.mf, &self.old[i])?;
+        let mut best: Option<Vec<MI>> = None;
+        let mut j = i + 1;
+        while j < self.old.len() && group.len() < 4 {
+            let Some((trial, realized)) = self.try_extend(&group, (i, j)) else {
+                break;
+            };
+            best = Some(realized);
+            group = trial;
+            j += 1;
+        }
+        best.map(|b| (b, j))
+    }
+}
+
+// TRLC-LINKS: REQ-TC-242, REQ-TC-517
+/// Compute + data-move packing (multifunction instructions, PGR 9-4..9-22): adjacent
+/// independent instructions in straight-line code become one instruction, either
+/// `compute, move`, `compute, DM(..) move, PM(..) move` (type 1), `DM move, PM move`, or a
+/// multiplier/ALU pair (with moves) when the registers fit (PGR 11-92).
+pub fn pack(mf: &mut MFunc) {
+    let facts = pack_facts(mf);
+    let old = std::mem::take(&mut mf.insts);
+    let ctx = PackCtx {
+        mf,
+        facts: &facts,
+        old: &old,
+    };
+    let mut out: Vec<MI> = Vec::with_capacity(old.len());
+    let mut i = 0;
+    while i < old.len() {
+        match ctx.pack_from(i) {
+            Some((b, next)) => {
+                // Kept in original order: a valid sequential reading (no RAW/WAW inside the
+                // group); the printer orders the parts as the syntax requires.
+                out.push(MI::Multi(b));
+                i = next;
+            }
+            None => {
+                out.push(old[i].clone());
+                i += 1;
+            }
+        }
+    }
+    mf.insts = out;
+}
+
+// TRLC-LINKS: REQ-TC-242, REQ-TC-343
+/// The parts an instruction brings into a packed group: itself if it can be part of a
+/// bundle, or the parts of a bundle the scheduler formed (a multiplier/ALU pair of
+/// crate::mfpair, which still has room for moves; never a dual add/subtract, whose status
+/// would then come from a different instruction; ADSP-2146x only, crate::mfpair::for_target),
+/// else `None`.
+fn pack_parts(mf: &MFunc, m: &MI) -> Option<Vec<MI>> {
+    use crate::bundle;
+    let candidate = |m: &MI| bundle::packable_comp(m) || bundle::move_kind(mf, m).is_some();
+    match m {
+        MI::Multi(v)
+            if crate::mfpair::for_target() && !bundle::has_dual(v) && v.iter().all(candidate) =>
+        {
+            Some(v.clone())
+        }
+        m if candidate(m) => Some(vec![m.clone()]),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-170
+/// True if the instruction may compute in floating point (RND32 matters, PGR 3-37).
+fn float_comp(mi: &MI) -> bool {
+    use crate::mir::{Comp, Op1, Op2};
+    match mi {
+        MI::Comp(_, c) => match c {
+            Comp::Op2(op, ..) => !matches!(
+                op,
+                Op2::Add
+                    | Op2::Sub
+                    | Op2::AddCi
+                    | Op2::SubCi
+                    | Op2::And
+                    | Op2::Or
+                    | Op2::Xor
+                    | Op2::Min
+                    | Op2::Max
+                    | Op2::Clip
+                    | Op2::Lshift
+                    | Op2::Ashift
+                    | Op2::Rot
+                    | Op2::Mul(..)
+            ),
+            Comp::Op1(op, ..) => !matches!(
+                op,
+                Op1::Pass
+                    | Op1::Neg
+                    | Op1::Abs
+                    | Op1::Not
+                    | Op1::Inc
+                    | Op1::Dec
+                    | Op1::Leftz
+                    | Op1::LshiftI(_)
+                    | Op1::AshiftI(_)
+                    | Op1::RotI(_)
+                    | Op1::Fext(..)
+                    | Op1::Fdep(..)
+                    | Op1::BsetI(_)
+                    | Op1::BclrI(_)
+            ),
+            Comp::Comp(..) | Comp::CompU(..) | Comp::Btst(..) => false,
+            Comp::FComp(..) | Comp::Dp(..) => true,
+            // Multiplier fixed-point operations.
+            _ => false,
+        },
+        MI::Multi(v) => v.iter().any(float_comp),
+        _ => false,
+    }
+}
+
+const RND32: u32 = 1 << 16;
+
+// TRLC-LINKS: REQ-TC-170
+/// Whether `insts[idx..idx + 2]` is `BIT <op> MODE1 RND32; NOP`.
+fn is_rnd32_pair(insts: &[MI], idx: usize, op: &str) -> bool {
+    let Some([first, MI::Nop]) = insts.get(idx..idx + 2) else {
+        return false;
+    };
+    matches!(first, MI::Bit(o, crate::mir::Sys::Mode1, m) if *o == op && *m == RND32)
+}
+
+// TRLC-LINKS: REQ-TC-170
+/// Whether `mi` terminates a scan between `BIT SET MODE1 RND32; NOP` and its matching `CLR`.
+fn stops_rnd40_merge(mi: &MI) -> bool {
+    if float_comp(mi) || mi.is_branch() {
+        return true;
+    }
+    matches!(mi, MI::Label(_) | MI::Bit(..) | MI::Raw(_) | MI::Asm(_))
+}
+
+// TRLC-LINKS: REQ-TC-170
+/// Index of the matching `BIT CLR MODE1 RND32; NOP` starting at `start`, if nothing
+/// float-sensitive or control-flow-changing intervenes.
+fn find_rnd40_clr(insts: &[MI], start: usize) -> Option<usize> {
+    let j = start + insts[start..].iter().position(stops_rnd40_merge)?;
+    is_rnd32_pair(insts, j, "CLR").then_some(j)
+}
+
+// TRLC-LINKS: REQ-TC-170
+/// Joins adjacent RND32-clear regions of f40 code (isel `with_rnd40`): `BIT SET MODE1 RND32;
+/// NOP; <no float computation, no label or branch>; BIT CLR MODE1 RND32; NOP` keeps only the
+/// instructions in between (RND32 affects floating-point operations only, PGR 3-37).
+pub fn merge_rnd40(mf: &mut MFunc) {
+    let mut k = 0;
+    while k + 1 < mf.insts.len() {
+        if !is_rnd32_pair(&mf.insts, k, "SET") {
+            k += 1;
+            continue;
+        }
+        match find_rnd40_clr(&mf.insts, k + 2) {
+            Some(j) => {
+                mf.insts.drain(j..j + 2);
+                mf.insts.drain(k..k + 2);
+            }
+            None => k += 1,
+        }
+    }
+}

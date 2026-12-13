@@ -1,0 +1,4 @@
+engmod.lock.local.yml
+generated/*
+!generated/kani/
+!generated/quint/

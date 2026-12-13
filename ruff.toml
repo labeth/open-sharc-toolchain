@@ -1,0 +1,16 @@
+# ruff: Python helper scripts (docs/static-analysis.md). Correctness and security rules, plus
+# import order; not pathlib or complexity style.
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "B", "I", "UP", "S", "SIM", "C4", "RUF", "PLE", "PLW", "PIE"]
+ignore = [
+    "S603", "S607", # helper scripts run our own tools (cargo, sharc-*) by name
+    "UP031",        # printf-style formatting is fine
+    "E702",         # several statements on a line in small generators
+    "S311",         # random numbers for test data, not cryptography
+    "E501",         # line length is rustfmt's business for Rust; generators print long lines
+    "SIM115",       # open().write() in short one-shot generators
+    "C408", "E741", "RUF007", "RUF046",  # style
+]

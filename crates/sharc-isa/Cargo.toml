@@ -1,0 +1,11 @@
+[package]
+name = "sharc-isa"
+description = "ADSP-2146x SHARC instruction set as data: decode/encode tables, registers, syntax"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

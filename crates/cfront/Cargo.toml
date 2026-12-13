@@ -1,0 +1,12 @@
+[package]
+name = "cfront"
+description = "C11 frontend (CHAR_BIT = 32) with SHARC DSP extensions, lowering to sir"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sir = { path = "../sir" }
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "sir-egraph"
+description = "Equality saturation on sir with z3-proven rewrite rules and size/cycle extraction"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sir = { path = "../sir" }
+egg = { version = "0.10", default-features = false, features = ["deterministic"] }
+
+[dev-dependencies]
+sir-smt = { path = "../sir-smt" }
+
+[lints]
+workspace = true

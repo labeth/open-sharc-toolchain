@@ -1,0 +1,6 @@
+/target
+*.ldr
+/private/
+/.engmod/
+HANDOFF.md
+__pycache__/

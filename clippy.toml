@@ -1,0 +1,6 @@
+# clippy configuration (docs/static-analysis.md). Tests may index and unwrap freely.
+allow-indexing-slicing-in-tests = true
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true

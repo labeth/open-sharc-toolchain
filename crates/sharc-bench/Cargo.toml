@@ -1,0 +1,22 @@
+[package]
+name = "sharc-bench"
+description = "Compiler performance regression harness: sound kernels compiled by sharc-cc, run in the simulator, checked against the sir interpreter and an x86 build, with cycle budgets"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+cfront = { path = "../cfront" }
+sir = { path = "../sir" }
+libsharc-rt = { path = "../libsharc-rt" }
+sharc-as = { path = "../sharc-as" }
+sharc-cc = { path = "../sharc-cc" }
+sharc-isa = { path = "../sharc-isa" }
+sharc-ld = { path = "../sharc-ld" }
+sharc-obj = { path = "../sharc-obj" }
+# the cycle-accurate simulator runs the kernels (sibling repository, as in sharc-cc's tests)
+sharc = { path = "../../../open-sharc-sim/crates/sharc" }
+
+[lints]
+workspace = true

@@ -1,0 +1,57 @@
+schemaVersion: 3
+views:
+- id: VIEW-SYSTEM
+  kind: architecture-intent
+  roots:
+  - FG-TC-ISA
+  - FG-TC-BINUTILS
+  - FG-TC-COMPILER
+  - FG-TC-RUNTIME
+- id: VIEW-COMMUNICATION
+  kind: communication
+  roots:
+  - IF-TC-ISA-API
+  - IF-TC-ELF
+  - IF-TC-BOOT-STREAM
+  - IF-TC-SIR
+  - IF-TC-CLI
+  excludeKinds:
+  - referenced_element
+- id: VIEW-VERIFICATION
+  kind: security
+  roots:
+  - CTRL-TC-MANUAL-TESTS
+  - CTRL-TC-ROUND-TRIP
+  - CTRL-TC-SIM-E2E
+  - CTRL-TC-PROVENANCE-SCAN
+- id: VIEW-TRACEABILITY
+  kind: traceability
+  roots:
+  - FU-TC-ISA
+  - FU-TC-AS
+  - FU-TC-CC
+  maxDepth: 1
+design:
+  id: DESIGN-SHARC-TOOLCHAIN
+  title: open-sharc-toolchain Architecture
+  functionalGroups:
+  - id: FG-TC-ISA
+    views:
+      architecture_intent:
+        title: Instruction set and object format
+        narrative: The SHARC instruction set as data and the ELF32 object format every tool shares.
+  - id: FG-TC-BINUTILS
+    views:
+      architecture_intent:
+        title: Assembler, linker and binary tools
+        narrative: Assembler, linker, boot-stream builder, objdump and nm.
+  - id: FG-TC-COMPILER
+    views:
+      architecture_intent:
+        title: Compiler
+        narrative: The sir IR and interpreter, the SHARC backend and the C frontend; later a DSP dataflow language.
+  - id: FG-TC-RUNTIME
+    views:
+      architecture_intent:
+        title: Run-time library
+        narrative: crt0, interrupt dispatch, libc subset and the DSP math library.

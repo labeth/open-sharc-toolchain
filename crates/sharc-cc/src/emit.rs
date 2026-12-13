@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! Assembly emission of a compiled module to `sharc-as` text (docs/architecture.md,
+//! docs/abi.md).
+
+use crate::mir::{self, MFunc};
+use crate::wcet;
+use sir::{InitWord, Module, Space};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+/// Default data sections in emission order: section name, memory space, and optional
+/// read-only flag (`None` for uninitialised objects).
+const DEFAULT_SECTIONS: [(&str, Space, Option<bool>); 6] = [
+    (".data", Space::Dm, Some(false)),
+    (".rodata", Space::Dm, Some(true)),
+    (".bss", Space::Dm, None),
+    (".pmdata", Space::Pm, Some(false)),
+    (".pmdata", Space::Pm, Some(true)),
+    (".pmdata", Space::Pm, None),
+];
+
+// TRLC-LINKS: REQ-TC-052
+/// Emits a whole module as assembly.
+pub fn emit(m: &Module, funcs: &[MFunc]) -> String {
+    emit_with(m, funcs, false)
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-223
+/// [`emit`]; `wcet_info` (`-fwcet-info`) also records the loop bounds the compiler found
+/// itself in `.wcet.loops` (crate::wcet).
+pub fn emit_with(m: &Module, funcs: &[MFunc], wcet_info: bool) -> String {
+    let mut e = Emitter {
+        s: String::new(),
+        m,
+        files: collect_loc_files(funcs),
+        wcet_info,
+        cur_sec: ".text",
+        wcet_entries: Vec::new(),
+        guard_recs: Vec::new(),
+    };
+    e.emit_module(funcs);
+    e.s
+}
+
+/// Stateful assembly emitter for one module.
+struct Emitter<'a> {
+    s: String,
+    m: &'a Module,
+    files: Vec<String>,
+    wcet_info: bool,
+    cur_sec: &'a str,
+    wcet_entries: Vec<wcet::Entry>,
+    guard_recs: Vec<wcet::GuardRec>,
+}
+
+impl<'a> Emitter<'a> {
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-223
+    fn emit_module(&mut self, funcs: &[MFunc]) {
+        emit_externs(&mut self.s, &self.m.externs);
+        emit_default_sections(&mut self.s, &self.m.globals);
+        emit_named_sections(&mut self.s, &self.m.globals);
+        emit_file_table(&mut self.s, &self.files);
+        if !funcs.is_empty() || !self.m.asm.is_empty() {
+            let _ = writeln!(self.s, "    .section .text;");
+        }
+        for f in funcs {
+            self.emit_function(f);
+        }
+        self.emit_file_asm();
+        emit_wcet_loops(&mut self.s, &self.wcet_entries);
+        emit_wcet_guards(&mut self.s, &self.guard_recs);
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-223
+    fn emit_function(&mut self, f: &MFunc) {
+        self.switch_code_section(f);
+        self.emit_function_header(f);
+        let (entries, do_labels) = wcet::loops(f, self.wcet_info);
+        self.wcet_entries.extend(entries);
+        let (grecs, glabels) = wcet::guards(f);
+        self.guard_recs.extend(grecs);
+        for k in 0..f.insts.len() {
+            self.emit_guard_labels(&glabels, k);
+            self.emit_inst(f, (k, &do_labels));
+        }
+        self.emit_guard_labels(&glabels, f.insts.len());
+        emit_fixup_stubs(&mut self.s, f);
+        let _ = writeln!(self.s, "    .size {}, . - {};", f.name, f.name);
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn switch_code_section(&mut self, f: &MFunc) {
+        // `__attribute__((section("x")))`; split-off pieces (dagsplit) are not in the module
+        // and stay in `.text`.
+        let sec = self
+            .m
+            .func(&f.name)
+            .and_then(|x| x.attrs.section.as_deref())
+            .unwrap_or(".text");
+        if sec != self.cur_sec {
+            let _ = writeln!(self.s, "    .section {};", named_section(sec, true, false));
+            self.cur_sec = sec;
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn emit_function_header(&mut self, f: &MFunc) {
+        let bind = if f.export { ".global" } else { ".local" };
+        let _ = writeln!(self.s, "    {} {};", bind, f.name);
+        let _ = writeln!(self.s, "    .type {}, @function;", f.name);
+        let _ = writeln!(self.s, "{}:", f.name);
+    }
+
+    // TRLC-LINKS: REQ-TC-223
+    fn emit_guard_labels(&mut self, glabels: &BTreeMap<usize, Vec<String>>, k: usize) {
+        for l in glabels.get(&k).into_iter().flatten() {
+            let _ = writeln!(self.s, "{}:", l);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-223
+    fn emit_inst(&mut self, f: &MFunc, (k, do_labels): (usize, &BTreeMap<usize, String>)) {
+        let i = &f.insts[k];
+        if i.wcet_loop().is_some() {
+            return;
+        }
+        if let mir::MI::Loc(p, l, c) = i {
+            let n = self.files.iter().position(|x| x == p).unwrap() + 1;
+            let _ = writeln!(self.s, "    .loc {} {} {};", n, l, c);
+            return;
+        }
+        if !self.emit_mi_text(&f.name, i) {
+            return;
+        }
+        if let Some(l) = do_labels.get(&k) {
+            let _ = writeln!(self.s, "{}:", l);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn emit_mi_text(&mut self, fname: &str, i: &mir::MI) -> bool {
+        let t = i.asm(fname);
+        if t.is_empty() {
+            return false;
+        }
+        let _ = if matches!(i, mir::MI::Label(_)) {
+            writeln!(self.s, "{}", t)
+        } else {
+            writeln!(self.s, "    {};", t)
+        };
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn emit_file_asm(&mut self) {
+        // File-scope assembly, verbatim.
+        if self.cur_sec != ".text" && !self.m.asm.is_empty() {
+            let _ = writeln!(self.s, "    .section .text;");
+        }
+        for l in self.m.asm.iter().flat_map(|a| a.lines()) {
+            let _ = writeln!(self.s, "{}", l);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn emit_externs(s: &mut String, externs: &[sir::Extern]) {
+    for e in externs {
+        let n = match e {
+            sir::Extern::Func(n, _) | sir::Extern::Data(n, _) => n,
+        };
+        let _ = writeln!(s, "    .extern {};", n);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn global_in_default_section(g: &sir::Global, sp: Space, init: Option<bool>) -> bool {
+    let matches_init = init.map_or(g.init.is_none(), |ro| g.init.is_some() && g.readonly == ro);
+    g.section.is_none() && g.space == sp && matches_init
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn emit_default_sections(s: &mut String, globals: &[sir::Global]) {
+    for (sec, sp, init) in DEFAULT_SECTIONS {
+        let gs: Vec<_> = globals
+            .iter()
+            .filter(|g| global_in_default_section(g, sp, init))
+            .collect();
+        emit_section(s, sec, &gs);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn emit_named_sections(s: &mut String, globals: &[sir::Global]) {
+    // Objects placed by `__attribute__((section("x")))`, by section in order of appearance.
+    let mut named: Vec<&str> = Vec::new();
+    for n in globals.iter().filter_map(|g| g.section.as_deref()) {
+        if !named.contains(&n) {
+            named.push(n);
+        }
+    }
+    for n in named {
+        let gs: Vec<_> = globals
+            .iter()
+            .filter(|g| g.section.as_deref() == Some(n))
+            .collect();
+        emit_named_section(s, n, &gs);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn loc_file(i: &mir::MI) -> Option<&String> {
+    match i {
+        mir::MI::Loc(p, ..) if i.wcet_loop().is_none() => Some(p),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn collect_loc_files(funcs: &[MFunc]) -> Vec<String> {
+    // Line table files (`.file N "path"`, numbered from 1).
+    let mut files = Vec::new();
+    for p in funcs.iter().flat_map(|f| &f.insts).filter_map(loc_file) {
+        if !files.contains(p) {
+            files.push(p.clone());
+        }
+    }
+    files
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn emit_file_table(s: &mut String, files: &[String]) {
+    for (k, p) in files.iter().enumerate() {
+        let _ = writeln!(
+            s,
+            "    .file {} \"{}\";",
+            k + 1,
+            p.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+    }
+}
+
+// TRLC-LINKS: REQ-TC-223
+/// Loop bounds for timing analysis (sharc-wcet): header address, max, min per loop.
+fn emit_wcet_loops(s: &mut String, wcet_entries: &[wcet::Entry]) {
+    if wcet_entries.is_empty() {
+        return;
+    }
+    let _ = writeln!(s, "    .section .wcet.loops, \"\", nw32;");
+    for (l, max, min) in wcet_entries {
+        let _ = writeln!(s, "    .word {}, {}, {};", l, max, min);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-223
+/// Versioning guards for timing analysis: fallback and test blocks per guard.
+fn emit_wcet_guards(s: &mut String, guard_recs: &[wcet::GuardRec]) {
+    if guard_recs.is_empty() {
+        return;
+    }
+    let _ = writeln!(s, "    .section .wcet.guards, \"\", nw32;");
+    for r in guard_recs {
+        let _ = writeln!(s, "    .word {};", r.join(", "));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-056
+/// The stubs of the [`mir::Comp::Fixup`] calls of `f`, after its body: one per distinct label
+/// (copies of a loop body with the same registers share it).
+fn emit_fixup_stubs(s: &mut String, f: &MFunc) {
+    let parts = f.insts.iter().flat_map(|i| match i {
+        mir::MI::Multi(v) => v.iter().collect::<Vec<_>>(),
+        o => vec![o],
+    });
+    let stubs = parts.filter_map(|i| match i {
+        mir::MI::Comp(_, mir::Comp::Fixup(k, d, a)) => Some((*k, *d, a.as_slice())),
+        _ => None,
+    });
+    let mut done = BTreeSet::new();
+    for site in stubs {
+        if done.insert(mir::fixup_label(&f.name, site)) {
+            write_lines(s, &mir::fixup_stub(&f.name, site));
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-056
+/// Assembly lines as the function emitter writes them: labels (ending in `:`) at the left
+/// margin, instructions indented and terminated by `;`.
+fn write_lines(s: &mut String, lines: &[String]) {
+    for l in lines {
+        let _ = if l.ends_with(':') {
+            writeln!(s, "{}", l)
+        } else {
+            writeln!(s, "    {};", l)
+        };
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// The objects `gs` in section `sec` (nothing if there are none).
+fn emit_section(s: &mut String, sec: &str, gs: &[&sir::Global]) {
+    if gs.is_empty() {
+        return;
+    }
+    let _ = writeln!(s, "    .section {};", sec);
+    gs.iter().for_each(|g| emit_global(s, g));
+}
+
+// TRLC-LINKS: REQ-TC-052
+fn quote_section_name(name: &str) -> String {
+    let plain = name.chars().next().is_some_and(|c| !c.is_ascii_digit())
+        && name.chars().all(sharc_as::lex::is_ident_char);
+    if plain {
+        name.to_string()
+    } else {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// The `.section` operands of a section named by `__attribute__((section("x")))`: the name,
+/// quoted unless it is one assembler name, and the flags and view of code (`code`) or data
+/// when the name alone would give the assembler's other kind (GCC takes any name: a function
+/// in `mycode` or `seg_pmco`, data in `.text.tab`). `zero`: the data are all zero words.
+fn named_section(name: &str, code: bool, zero: bool) -> String {
+    let mut op = quote_section_name(name);
+    let by_name = sharc_as::asm::section_flags_by_name(name);
+    let needs_data = by_name.exec || (by_name.nobits && !zero);
+    if code && !by_name.exec {
+        op.push_str(", \"ax\", pm48");
+    } else if !code && needs_data {
+        op.push_str(", \"aw\", nw32");
+    }
+    op
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// The objects `gs`, all placed by `__attribute__((section(name)))`.
+fn emit_named_section(s: &mut String, name: &str, gs: &[&sir::Global]) {
+    let zero = gs.iter().all(|g| g.init.is_none());
+    let _ = writeln!(s, "    .section {};", named_section(name, false, zero));
+    for g in gs {
+        emit_global(s, g);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// One object: its symbol, then its initial words or its size in zero words.
+fn emit_global(s: &mut String, g: &sir::Global) {
+    let bind = if g.export { ".global" } else { ".local" };
+    let _ = writeln!(s, "    {} {};", bind, g.name);
+    let _ = writeln!(s, "    .type {}, @object;", g.name);
+    let _ = writeln!(s, "{}:", g.name);
+    match &g.init {
+        None => {
+            let _ = writeln!(s, "    .space {};", g.words.max(1));
+        }
+        Some(ws) => ws.iter().for_each(|w| emit_init_word(s, w)),
+    }
+    let _ = writeln!(s, "    .size {}, {};", g.name, g.words.max(1));
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// One initial word of an object: a value, or an address with an optional offset.
+fn emit_init_word(s: &mut String, w: &InitWord) {
+    let _ = match w {
+        InitWord::Word(v) => writeln!(s, "    .word 0x{:X};", v),
+        InitWord::Addr(n, 0) => writeln!(s, "    .word {};", n),
+        InitWord::Addr(n, o) => writeln!(s, "    .word {} + {};", n, o),
+    };
+}

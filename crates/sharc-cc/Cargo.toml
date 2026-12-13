@@ -1,0 +1,30 @@
+[package]
+name = "sharc-cc"
+description = "SHARC compiler backend (sir -> SHARC assembly) and driver"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sir = { path = "../sir" }
+cfront = { path = "../cfront" }
+libsharc-rt = { path = "../libsharc-rt" }
+sharc-as = { path = "../sharc-as" }
+sharc-isa = { path = "../sharc-isa" }
+sharc-ld = { path = "../sharc-ld" }
+sharc-obj = { path = "../sharc-obj" }
+sir-egraph = { path = "../sir-egraph", optional = true }
+
+[features]
+# The e-graph optimiser (`-fegraph`, crates/sir-egraph); off unless the flag is given.
+default = ["egraph"]
+egraph = ["dep:sir-egraph"]
+
+[dev-dependencies]
+sharc = { path = "../../../open-sharc-sim/crates/sharc" }
+adsp2146x = { path = "../../../open-sharc-sim/crates/adsp2146x" }
+# the simulator harness the end-to-end tests share with the benchmarks (tests/simrun)
+sharc-bench = { path = "../sharc-bench" }
+
+[lints]
+workspace = true

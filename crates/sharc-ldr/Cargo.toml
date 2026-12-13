@@ -1,0 +1,19 @@
+[package]
+name = "sharc-ldr"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sharc-obj = { path = "../sharc-obj" }
+sharc-as = { path = "../sharc-as" }
+sharc-ld = { path = "../sharc-ld" }
+
+[dev-dependencies]
+sharc-isa = { path = "../sharc-isa" }
+sharc = { path = "../../../open-sharc-sim/crates/sharc" }
+adsp2146x = { path = "../../../open-sharc-sim/crates/adsp2146x" }
+sim-core = { path = "../../../open-sharc-sim/crates/sim-core" }
+
+[lints]
+workspace = true

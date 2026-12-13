@@ -1,0 +1,9 @@
+# constant divisors sir div_const replaces in the project's application C at -O2
+u32 3
+u32 5
+u32 6
+u32 7
+u32 10
+u32 48
+u32 251
+u32 450

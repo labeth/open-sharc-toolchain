@@ -1,0 +1,23 @@
+[package]
+name = "sharc-wcet"
+description = "Static worst-case execution time analysis of linked ADSP-2146x SHARC images"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sharc-isa = { path = "../sharc-isa" }
+sharc-obj = { path = "../sharc-obj" }
+
+[dev-dependencies]
+# soundness check: measured cycles of the cycle-accurate simulator against the bound
+sharc = { path = "../../../open-sharc-sim/crates/sharc" }
+# the external port and DDR2 controller timing (tests/ddr2_streams.rs)
+adsp2146x = { path = "../../../open-sharc-sim/crates/adsp2146x" }
+sim-core = { path = "../../../open-sharc-sim/crates/sim-core" }
+sharc-as = { path = "../sharc-as" }
+sharc-ld = { path = "../sharc-ld" }
+sharc-cc = { path = "../sharc-cc" }
+
+[lints]
+workspace = true

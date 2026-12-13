@@ -1,0 +1,1469 @@
+{
+  "schema": "engmod-quint-results/1",
+  "modules": [
+    {
+      "machine": "SM-TC-AS-ASSEMBLE",
+      "module": "sm_tc_as_assemble",
+      "qntFile": "generated/quint/sm_tc_as_assemble.qnt",
+      "qntSha256": "493f5fc8344b7a34b02495f033ab516557045829bf4324f79e2cb933aa2370c6",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_as_no_object_on_error",
+          "id": "INV-AS-NO-OBJECT-ON-ERROR",
+          "requirements": [
+            "REQ-TC-011"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 5
+          }
+        },
+        {
+          "name": "inv_as_error_means_no_object",
+          "id": "INV-AS-ERROR-MEANS-NO-OBJECT",
+          "requirements": [
+            "REQ-TC-011"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 5
+          }
+        },
+        {
+          "name": "inv_as_object_only_at_end",
+          "id": "INV-AS-OBJECT-ONLY-AT-END",
+          "requirements": [
+            "REQ-TC-012"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 5
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_as_preprocessing",
+          "state": "STATE-AS-PREPROCESSING",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_as_pass1",
+          "state": "STATE-AS-PASS1",
+          "witnessed": 5016,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_as_relaxing",
+          "state": "STATE-AS-RELAXING",
+          "witnessed": 2450,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_as_pass2",
+          "state": "STATE-AS-PASS2",
+          "witnessed": 2450,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_as_object",
+          "state": "STATE-AS-OBJECT",
+          "witnessed": 1256,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_as_no_object",
+          "state": "STATE-AS-NO-OBJECT",
+          "witnessed": 8744,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-AS-RELAX",
+      "module": "sm_tc_as_relax",
+      "qntFile": "generated/quint/sm_tc_as_relax.qnt",
+      "qntSha256": "2a73475de41ca5c6f2b145ae946db09555451c4ba8e87256a7e14ec0aaf032ac",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_as_relax_terminates",
+          "id": "INV-AS-RELAX-TERMINATES",
+          "requirements": [
+            "REQ-TC-010"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 15
+          }
+        },
+        {
+          "name": "inv_as_relax_grow_after_16",
+          "id": "INV-AS-RELAX-GROW-AFTER-16",
+          "requirements": [
+            "REQ-TC-010"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 15
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_as_relax_free",
+          "state": "STATE-AS-RELAX-FREE",
+          "witnessed": 5037,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_as_relax_grow",
+          "state": "STATE-AS-RELAX-GROW",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_as_relax_stable",
+          "state": "STATE-AS-RELAX-STABLE",
+          "witnessed": 10000,
+          "total": 10000
+        }
+      ],
+      "warnings": [
+        "unreachable state STATE-AS-RELAX-GROW: wit_state_as_relax_grow was witnessed in 0 of 10000 traces"
+      ]
+    },
+    {
+      "machine": "SM-TC-LDR-WALK",
+      "module": "sm_tc_ldr_walk",
+      "qntFile": "generated/quint/sm_tc_ldr_walk.qnt",
+      "qntSha256": "22c977c132e0822bd1e4b5e8c1f9b4fedfca420c9c93177ed4229bb9f1c539d3",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_ldr_broken_stream_reported",
+          "id": "INV-LDR-BROKEN-STREAM-REPORTED",
+          "requirements": [
+            "REQ-TC-032"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 12
+          }
+        },
+        {
+          "name": "inv_ldr_nothing_after_final",
+          "id": "INV-LDR-NOTHING-AFTER-FINAL",
+          "requirements": [
+            "REQ-TC-030",
+            "REQ-TC-032"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 12
+          }
+        },
+        {
+          "name": "inv_ldr_problems_per_block",
+          "id": "INV-LDR-PROBLEMS-PER-BLOCK",
+          "requirements": [
+            "REQ-TC-032"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 12
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_ldr_kernel",
+          "state": "STATE-LDR-KERNEL",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ldr_blocks",
+          "state": "STATE-LDR-BLOCKS",
+          "witnessed": 5024,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ldr_final",
+          "state": "STATE-LDR-FINAL",
+          "witnessed": 3346,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ldr_defective",
+          "state": "STATE-LDR-DEFECTIVE",
+          "witnessed": 1678,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ldr_rejected",
+          "state": "STATE-LDR-REJECTED",
+          "witnessed": 4976,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-WCET-CALL",
+      "module": "sm_tc_wcet_call",
+      "qntFile": "generated/quint/sm_tc_wcet_call.qnt",
+      "qntSha256": "9b32a0079d3dcb209fa32df07a09a408a98633c7c2b1581d28fa673cbac5ab2a",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_wcet_never_guessed",
+          "id": "INV-WCET-NEVER-GUESSED",
+          "requirements": [
+            "REQ-TC-110",
+            "REQ-TC-111"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 13
+          }
+        },
+        {
+          "name": "inv_wcet_unbounded_has_reason",
+          "id": "INV-WCET-UNBOUNDED-HAS-REASON",
+          "requirements": [
+            "REQ-TC-111"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 13
+          }
+        },
+        {
+          "name": "inv_wcet_bound_only_at_end",
+          "id": "INV-WCET-BOUND-ONLY-AT-END",
+          "requirements": [
+            "REQ-TC-110"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 13
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_wcet_exploring",
+          "state": "STATE-WCET-EXPLORING",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_wcet_bounding",
+          "state": "STATE-WCET-BOUNDING",
+          "witnessed": 5057,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_wcet_bounded",
+          "state": "STATE-WCET-BOUNDED",
+          "witnessed": 1713,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_wcet_unbounded",
+          "state": "STATE-WCET-UNBOUNDED",
+          "witnessed": 3344,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_wcet_failed",
+          "state": "STATE-WCET-FAILED",
+          "witnessed": 4943,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-TV-VALIDATE",
+      "module": "sm_tc_tv_validate",
+      "qntFile": "generated/quint/sm_tc_tv_validate.qnt",
+      "qntSha256": "9bddc7351cba6449c4ad977b0c8f40afd3e36d1b728203f82721029f2e3230f5",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_tv_proof_needs_both_solvers",
+          "id": "INV-TV-PROOF-NEEDS-BOTH-SOLVERS",
+          "requirements": [
+            "REQ-TC-100",
+            "REQ-TC-102"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 7
+          }
+        },
+        {
+          "name": "inv_tv_fail_only_on_confirmed_difference",
+          "id": "INV-TV-FAIL-ONLY-ON-CONFIRMED-DIFFERENCE",
+          "requirements": [
+            "REQ-TC-101"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 7
+          }
+        },
+        {
+          "name": "inv_tv_counterexample_fails",
+          "id": "INV-TV-COUNTEREXAMPLE-FAILS",
+          "requirements": [
+            "REQ-TC-101"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 7
+          }
+        },
+        {
+          "name": "inv_tv_attempts_bounded",
+          "id": "INV-TV-ATTEMPTS-BOUNDED",
+          "requirements": [
+            "REQ-TC-100"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 7
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_tv_checking",
+          "state": "STATE-TV-CHECKING",
+          "witnessed": 3337,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_tv_inducting",
+          "state": "STATE-TV-INDUCTING",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_tv_replaying",
+          "state": "STATE-TV-REPLAYING",
+          "witnessed": 795,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_tv_proven",
+          "state": "STATE-TV-PROVEN",
+          "witnessed": 4127,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_tv_proven_up_to_k",
+          "state": "STATE-TV-PROVEN-UP-TO-K",
+          "witnessed": 824,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_tv_counterexample",
+          "state": "STATE-TV-COUNTEREXAMPLE",
+          "witnessed": 370,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_tv_unknown",
+          "state": "STATE-TV-UNKNOWN",
+          "witnessed": 4679,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-BOUNDS-RUN",
+      "module": "sm_tc_bounds_run",
+      "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
+      "qntSha256": "5104b2ceda6f80f5e7201a3096f9e32a5266a53ac2071bc9777af5107b9ce04e",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_bounds_gate_needs_baseline_and_fixpoint",
+          "id": "INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT",
+          "requirements": [
+            "REQ-TC-122"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 20
+          }
+        },
+        {
+          "name": "inv_bounds_passes_bounded",
+          "id": "INV-BOUNDS-PASSES-BOUNDED",
+          "requirements": [
+            "REQ-TC-120"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 20
+          }
+        },
+        {
+          "name": "inv_bounds_failed_has_cause",
+          "id": "INV-BOUNDS-FAILED-HAS-CAUSE",
+          "requirements": [
+            "REQ-TC-122"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 20
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_bounds_compiling",
+          "state": "STATE-BOUNDS-COMPILING",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_bounds_fixpoint",
+          "state": "STATE-BOUNDS-FIXPOINT",
+          "witnessed": 4925,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_bounds_frozen",
+          "state": "STATE-BOUNDS-FROZEN",
+          "witnessed": 4925,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_bounds_baseline",
+          "state": "STATE-BOUNDS-BASELINE",
+          "witnessed": 4925,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_bounds_passed",
+          "state": "STATE-BOUNDS-PASSED",
+          "witnessed": 4057,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_bounds_failed",
+          "state": "STATE-BOUNDS-FAILED",
+          "witnessed": 868,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_bounds_error",
+          "state": "STATE-BOUNDS-ERROR",
+          "witnessed": 5075,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-SIR-PIPELINE",
+      "module": "sm_tc_sir_pipeline",
+      "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
+      "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_siropt_cleanup_rounds",
+          "id": "INV-SIROPT-CLEANUP-ROUNDS",
+          "requirements": [
+            "REQ-TC-200"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 9,
+            "traceMax": 21
+          }
+        },
+        {
+          "name": "inv_siropt_cleanup_before_loops",
+          "id": "INV-SIROPT-CLEANUP-BEFORE-LOOPS",
+          "requirements": [
+            "REQ-TC-200"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 9,
+            "traceMax": 21
+          }
+        },
+        {
+          "name": "inv_siropt_inline_first",
+          "id": "INV-SIROPT-INLINE-FIRST",
+          "requirements": [
+            "REQ-TC-200",
+            "REQ-TC-205"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 9,
+            "traceMax": 21
+          }
+        },
+        {
+          "name": "inv_siropt_memory_rounds",
+          "id": "INV-SIROPT-MEMORY-ROUNDS",
+          "requirements": [
+            "REQ-TC-200",
+            "REQ-TC-212"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 9,
+            "traceMax": 21
+          }
+        },
+        {
+          "name": "inv_siropt_demote_after_promote",
+          "id": "INV-SIROPT-DEMOTE-AFTER-PROMOTE",
+          "requirements": [
+            "REQ-TC-200",
+            "REQ-TC-145"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 9,
+            "traceMax": 21
+          }
+        },
+        {
+          "name": "inv_siropt_failure_not_lost",
+          "id": "INV-SIROPT-FAILURE-NOT-LOST",
+          "requirements": [
+            "REQ-TC-203"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 9,
+            "traceMax": 21
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_siropt_early",
+          "state": "STATE-SIROPT-EARLY",
+          "witnessed": 5008,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_siropt_cleanup",
+          "state": "STATE-SIROPT-CLEANUP",
+          "witnessed": 10000,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_siropt_loops",
+          "state": "STATE-SIROPT-LOOPS",
+          "witnessed": 9990,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_siropt_memory",
+          "state": "STATE-SIROPT-MEMORY",
+          "witnessed": 9944,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_siropt_induction",
+          "state": "STATE-SIROPT-INDUCTION",
+          "witnessed": 9761,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_siropt_late",
+          "state": "STATE-SIROPT-LATE",
+          "witnessed": 9224,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_siropt_done",
+          "state": "STATE-SIROPT-DONE",
+          "witnessed": 34,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_siropt_rejected",
+          "state": "STATE-SIROPT-REJECTED",
+          "witnessed": 8283,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-CC-DRIVER",
+      "module": "sm_tc_cc_driver",
+      "qntFile": "generated/quint/sm_tc_cc_driver.qnt",
+      "qntSha256": "753d757d24a061ca67073e25e51632c336ffbd1a7422e26adfbe4b401790199f",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_ccd_no_exe_on_failure",
+          "id": "INV-CCD-NO-EXE-ON-FAILURE",
+          "requirements": [
+            "REQ-TC-227"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 6
+          }
+        },
+        {
+          "name": "inv_ccd_exe_after_link",
+          "id": "INV-CCD-EXE-AFTER-LINK",
+          "requirements": [
+            "REQ-TC-226",
+            "REQ-TC-227"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 6
+          }
+        },
+        {
+          "name": "inv_ccd_done_has_output",
+          "id": "INV-CCD-DONE-HAS-OUTPUT",
+          "requirements": [
+            "REQ-TC-226"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 6
+          }
+        },
+        {
+          "name": "inv_ccd_failed_state",
+          "id": "INV-CCD-FAILED-STATE",
+          "requirements": [
+            "REQ-TC-227"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 6
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_ccd_args",
+          "state": "STATE-CCD-ARGS",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccd_front",
+          "state": "STATE-CCD-FRONT",
+          "witnessed": 4931,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccd_codegen",
+          "state": "STATE-CCD-CODEGEN",
+          "witnessed": 1622,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccd_assemble",
+          "state": "STATE-CCD-ASSEMBLE",
+          "witnessed": 540,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccd_link",
+          "state": "STATE-CCD-LINK",
+          "witnessed": 195,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccd_done",
+          "state": "STATE-CCD-DONE",
+          "witnessed": 2445,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccd_failed",
+          "state": "STATE-CCD-FAILED",
+          "witnessed": 7555,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-CC-FUNCTION",
+      "module": "sm_tc_cc_function",
+      "qntFile": "generated/quint/sm_tc_cc_function.qnt",
+      "qntSha256": "e1cd526bafc8a753176ffb5f6f6d148f74cc2491f2d47a0ca35af15fb6eccc56",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_ccf_done_is_checked",
+          "id": "INV-CCF-DONE-IS-CHECKED",
+          "requirements": [
+            "REQ-TC-222",
+            "REQ-TC-232"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 18
+          }
+        },
+        {
+          "name": "inv_ccf_choice_after_trial",
+          "id": "INV-CCF-CHOICE-AFTER-TRIAL",
+          "requirements": [
+            "REQ-TC-220",
+            "REQ-TC-232"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 18
+          }
+        },
+        {
+          "name": "inv_ccf_pipeline_pays",
+          "id": "INV-CCF-PIPELINE-PAYS",
+          "requirements": [
+            "REQ-TC-218"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 18
+          }
+        },
+        {
+          "name": "inv_ccf_finish_one_variant",
+          "id": "INV-CCF-FINISH-ONE-VARIANT",
+          "requirements": [
+            "REQ-TC-232"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 18
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_ccf_selecting",
+          "state": "STATE-CCF-SELECTING",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccf_allocating",
+          "state": "STATE-CCF-ALLOCATING",
+          "witnessed": 4983,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccf_finishing",
+          "state": "STATE-CCF-FINISHING",
+          "witnessed": 2426,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccf_done",
+          "state": "STATE-CCF-DONE",
+          "witnessed": 1214,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_ccf_unsupported",
+          "state": "STATE-CCF-UNSUPPORTED",
+          "witnessed": 8786,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-SMT-LEGS",
+      "module": "sm_tc_smt_legs",
+      "qntFile": "generated/quint/sm_tc_smt_legs.qnt",
+      "qntSha256": "5caf7c7d56650b404cedc9dbfc45368411571b554026680cc6ecd360e8a718c6",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_smt_unsat_needs_every_leg",
+          "id": "INV-SMT-UNSAT-NEEDS-EVERY-LEG",
+          "requirements": [
+            "REQ-TC-229",
+            "REQ-TC-102"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 4
+          }
+        },
+        {
+          "name": "inv_smt_answers_bounded",
+          "id": "INV-SMT-ANSWERS-BOUNDED",
+          "requirements": [
+            "REQ-TC-229"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 4
+          }
+        },
+        {
+          "name": "inv_smt_sat_decides",
+          "id": "INV-SMT-SAT-DECIDES",
+          "requirements": [
+            "REQ-TC-229"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 4
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_smt_waiting",
+          "state": "STATE-SMT-WAITING",
+          "witnessed": 6663,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_smt_sat",
+          "state": "STATE-SMT-SAT",
+          "witnessed": 5609,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_smt_unsat",
+          "state": "STATE-SMT-UNSAT",
+          "witnessed": 1130,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_smt_unknown",
+          "state": "STATE-SMT-UNKNOWN",
+          "witnessed": 3261,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-WCET-FIXPOINT",
+      "module": "sm_tc_wcet_fixpoint",
+      "qntFile": "generated/quint/sm_tc_wcet_fixpoint.qnt",
+      "qntSha256": "65618496e09520157683deeb71c9da01a4536b4b9180557cb865c704b4186745",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_wcetfp_widen_after_three",
+          "id": "INV-WCETFP-WIDEN-AFTER-THREE",
+          "requirements": [
+            "REQ-TC-230"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 20
+          }
+        },
+        {
+          "name": "inv_wcetfp_diverged_has_issue",
+          "id": "INV-WCETFP-DIVERGED-HAS-ISSUE",
+          "requirements": [
+            "REQ-TC-231"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 20
+          }
+        },
+        {
+          "name": "inv_wcetfp_converged_clean",
+          "id": "INV-WCETFP-CONVERGED-CLEAN",
+          "requirements": [
+            "REQ-TC-230",
+            "REQ-TC-231"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 20
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_wcetfp_iterating",
+          "state": "STATE-WCETFP-ITERATING",
+          "witnessed": 5028,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_wcetfp_converged",
+          "state": "STATE-WCETFP-CONVERGED",
+          "witnessed": 4972,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_wcetfp_diverged",
+          "state": "STATE-WCETFP-DIVERGED",
+          "witnessed": 5028,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-EVCHAIN-RUN",
+      "module": "sm_tc_evchain_run",
+      "qntFile": "generated/quint/sm_tc_evchain_run.qnt",
+      "qntSha256": "669d533093ec99f3ec57ca95ff0ef96022782bcb139fd90d9fe9702eb9ed5a95",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_evc_run_length",
+          "id": "INV-EVC-RUN-LENGTH",
+          "requirements": [
+            "REQ-TC-303"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 3,
+            "traceMax": 6
+          }
+        },
+        {
+          "name": "inv_evc_copy_only_without_events",
+          "id": "INV-EVC-COPY-ONLY-WITHOUT-EVENTS",
+          "requirements": [
+            "REQ-TC-303"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 3,
+            "traceMax": 6
+          }
+        },
+        {
+          "name": "inv_evc_one_test_on_common_path",
+          "id": "INV-EVC-ONE-TEST-ON-COMMON-PATH",
+          "requirements": [
+            "REQ-TC-303"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 3,
+            "traceMax": 6
+          }
+        },
+        {
+          "name": "inv_evc_event_tests_every_guard",
+          "id": "INV-EVC-EVENT-TESTS-EVERY-GUARD",
+          "requirements": [
+            "REQ-TC-303"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 3,
+            "traceMax": 6
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_evc_head",
+          "state": "STATE-EVC-HEAD",
+          "witnessed": 0,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_evc_copy",
+          "state": "STATE-EVC-COPY",
+          "witnessed": 5036,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_evc_original",
+          "state": "STATE-EVC-ORIGINAL",
+          "witnessed": 4964,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_evc_join",
+          "state": "STATE-EVC-JOIN",
+          "witnessed": 10000,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-SLOTFILL-RUN",
+      "module": "sm_tc_slotfill_run",
+      "qntFile": "generated/quint/sm_tc_slotfill_run.qnt",
+      "qntSha256": "6f0bb9411f70739849cf3f99c02e70da92f561d35cf118840bc0c9de973d79d2",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_sf_renamed_are_moved",
+          "id": "INV-SF-RENAMED-ARE-MOVED",
+          "requirements": [
+            "REQ-TC-333"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 18
+          }
+        },
+        {
+          "name": "inv_sf_new_order_moves",
+          "id": "INV-SF-NEW-ORDER-MOVES",
+          "requirements": [
+            "REQ-TC-331"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 18
+          }
+        },
+        {
+          "name": "inv_sf_old_order_unchanged",
+          "id": "INV-SF-OLD-ORDER-UNCHANGED",
+          "requirements": [
+            "REQ-TC-331"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 2,
+            "traceMax": 18
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_sf_filling",
+          "state": "STATE-SF-FILLING",
+          "witnessed": 6123,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_sf_new_order",
+          "state": "STATE-SF-NEW-ORDER",
+          "witnessed": 2546,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_sf_old_order",
+          "state": "STATE-SF-OLD-ORDER",
+          "witnessed": 7454,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-IMM-REUSE",
+      "module": "sm_tc_imm_reuse",
+      "qntFile": "generated/quint/sm_tc_imm_reuse.qnt",
+      "qntSha256": "3ea9c5aa008712e00b73110822d4e3d1acb606577983d14b3ef6e4ad5e32f658",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_imm_known_holds",
+          "id": "INV-IMM-KNOWN-HOLDS",
+          "requirements": [
+            "REQ-TC-314"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 21,
+            "traceMax": 21
+          }
+        },
+        {
+          "name": "inv_imm_dropped_held",
+          "id": "INV-IMM-DROPPED-HELD",
+          "requirements": [
+            "REQ-TC-314"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 21,
+            "traceMax": 21
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_imm_scanning",
+          "state": "STATE-IMM-SCANNING",
+          "witnessed": 10000,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "machine": "SM-TC-RING-GUARD-CHECK",
+      "module": "sm_tc_ring_guard_check",
+      "qntFile": "generated/quint/sm_tc_ring_guard_check.qnt",
+      "qntSha256": "453d77b502653dcdd047b5a6cd713985840e616d7e4726784a8180c48baff374",
+      "quintVersion": "0.33.1",
+      "backend": "typescript",
+      "modes": [
+        "run"
+      ],
+      "bounds": {
+        "maxSteps": 20,
+        "maxSamples": 10000,
+        "seed": "1",
+        "verifySteps": 10
+      },
+      "status": "pass",
+      "invariants": [
+        {
+          "name": "inv_rgc_stop_only_on_differ",
+          "id": "INV-RGC-STOP-ONLY-ON-DIFFER",
+          "requirements": [
+            "REQ-TC-362"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 3,
+            "traceMax": 21
+          }
+        },
+        {
+          "name": "inv_rgc_stopped_state",
+          "id": "INV-RGC-STOPPED-STATE",
+          "requirements": [
+            "REQ-TC-362"
+          ],
+          "status": "pass",
+          "run": {
+            "status": "pass",
+            "exitCode": 0,
+            "traceMin": 3,
+            "traceMax": 21
+          }
+        }
+      ],
+      "witnesses": [
+        {
+          "name": "wit_state_rgc_running",
+          "state": "STATE-RGC-RUNNING",
+          "witnessed": 10000,
+          "total": 10000
+        },
+        {
+          "name": "wit_state_rgc_stopped",
+          "state": "STATE-RGC-STOPPED",
+          "witnessed": 9231,
+          "total": 10000
+        }
+      ],
+      "warnings": []
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+open-sharc-toolchain Output Exception
+
+Additional permission under section 7 of the GNU General Public License, version 3
+("GPLv3"). It applies to every part of open-sharc-toolchain that is licensed under the
+GPLv3 or any later version and carries no notice to the contrary.
+
+1. Definitions.
+
+   "The Tools" are the programs of open-sharc-toolchain licensed under the GPLv3: among
+   them the C compiler, the assembler, the linker, the boot-stream builder, the kernel
+   generators and the scripts that generate source code.
+
+   "Output" is everything the Tools produce from input that you supply: source code,
+   assembly, object files, libraries, executables, boot streams, memory images, listings
+   and maps.
+
+   "Copied Material" is any part of the Tools' own source code, data or text that the
+   Tools place into Output, unchanged or transformed: for example instruction sequences,
+   routines, generated kernels, start-up, boot and loader code, tables and constants.
+
+2. Permission.
+
+   You may use, copy, modify and distribute Output, including any Copied Material in it,
+   alone or as part of a larger work, under terms of your choice. The GPLv3 does not
+   apply to Output by reason of its containing Copied Material.
+
+3. Limit.
+
+   This permission does not apply to a work that is itself a compiler, assembler, linker,
+   code generator or similar tool and that uses Copied Material to produce its own output.
+   Such a work remains subject to the GPLv3.
+
+4. Other licences.
+
+   This permission covers only material licensed under the GPLv3 in open-sharc-toolchain.
+   The run-time parts marked "SPDX-License-Identifier: MIT" are licensed under the MIT
+   licence (LICENSES/MIT.txt) and need no exception. Third-party material keeps its own
+   licence (docs/third-party.md).
+
+5. Modified versions.
+
+   If you modify the Tools, you may extend this permission to your version, but you are
+   not obliged to. If you do not wish to, delete this permission from your version.

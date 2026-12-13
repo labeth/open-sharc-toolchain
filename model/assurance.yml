@@ -1,0 +1,387 @@
+schemaVersion: 3
+assurance:
+  controls:
+  - id: CTRL-TC-MANUAL-TESTS
+    name: Manual-derived tests
+    category: verification
+    description: Every encoding and manual example is a test citing its PGR page.
+  - id: CTRL-TC-ROUND-TRIP
+    name: Round-trip tests
+    category: verification
+    description: Decode/encode, assemble/disassemble and write/read object round trips.
+  - id: CTRL-TC-SIM-E2E
+    name: End-to-end in the simulator
+    category: verification
+    description: Assemble or compile, link, boot and run in the simulator; compare with the sir interpreter.
+  - id: CTRL-TC-PERF-BUDGETS
+    name: Cycle budgets for compiled sound kernels
+    category: verification
+    description: sharc-bench runs the benchmark kernels in the simulator against the interpreter and x86 oracles and
+      fails above the accepted cycles + 5 % (crates/sharc-bench, REQ-TC-071).
+  - id: CTRL-TC-PROVENANCE-SCAN
+    name: Provenance scan before push
+    category: provenance
+    description: The repository is scanned for vendor names, strings and symbol names before every push; a hit blocks
+      it.
+  - id: CTRL-TC-PUBLICATION-GATE
+    name: Publication gate
+    category: provenance
+    description: 'The repository is private; pushes are backups and never held. Its visibility changes only when
+      docs/publication-blockers.md lists no open item: every provenance or licence finding is recorded there and
+      resolved (fixed, or ruled acceptable) first.'
+  risks:
+  - id: RISK-TC-SHARED-MISREADING
+    title: Toolchain and simulator share a misreading of the manual
+    statement: Both use sharc-isa, so an encoding error in it passes the end-to-end tests.
+    status: open
+    likelihood: medium
+    impact: high
+    response: mitigate
+    owner: ACT-MAINTAINER
+    appliesTo:
+    - FU-TC-ISA
+    relatedControls:
+    - CTRL-TC-MANUAL-TESTS
+    rationale: Encodings are tested against the PGR examples directly, not only end to end; real-unit runs of own
+      DSP code are the final check.
+  - id: RISK-TC-PROVENANCE-LEAK
+    title: Vendor toolchain content enters the repository
+    statement: Vendor header names, linker files or symbol names are copied for compatibility.
+    status: open
+    likelihood: low
+    impact: high
+    response: mitigate
+    owner: ACT-MAINTAINER
+    appliesTo:
+    - FU-TC-ISA
+    - FU-TC-OBJ
+    - FU-TC-AS
+    - FU-TC-LD
+    - FU-TC-LDR
+    - FU-TC-BINUTILS
+    - FU-TC-SIR
+    - FU-TC-CC
+    - FU-TC-CFRONT
+    - FU-TC-RT
+    relatedControls:
+    - CTRL-TC-PROVENANCE-SCAN
+  - id: RISK-TC-HELPER-MARKERS
+    title: Helper functions without requirement links
+    statement: The trace scanner requires TRLC-LINKS on every Rust function, including private helpers that implement
+      no requirement on their own; most helpers have none.
+    status: open
+    likelihood: low
+    impact: medium
+    response: mitigate
+    owner: ACT-MAINTAINER
+  - id: RISK-TC-LINKS-PENDING
+    title: Implemented requirements not yet linked
+    statement: Behaviour exists in code and tests, but the owner has not yet added the TRLC-LINKS markers that show
+      it.
+    status: open
+    likelihood: low
+    impact: medium
+    response: mitigate
+    owner: ACT-MAINTAINER
+  - id: RISK-TC-UNBUILT
+    title: Required features not built yet
+    statement: Approved requirements whose features are planned but not implemented.
+    status: open
+    likelihood: low
+    impact: medium
+    response: mitigate
+    owner: ACT-MAINTAINER
+  controlVerifications:
+  - id: CV-TC-MANUAL-TESTS
+    controlRef: CTRL-TC-MANUAL-TESTS
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+  - id: CV-TC-ROUND-TRIP
+    controlRef: CTRL-TC-ROUND-TRIP
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+  - id: CV-TC-SIM-E2E
+    controlRef: CTRL-TC-SIM-E2E
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+  - id: CV-TC-PERF-BUDGETS
+    controlRef: CTRL-TC-PERF-BUDGETS
+    method: test
+    status: not-run
+    owner: ACT-MAINTAINER
+  - id: CV-TC-PROVENANCE-SCAN
+    controlRef: CTRL-TC-PROVENANCE-SCAN
+    method: audit
+    status: not-run
+    owner: ACT-MAINTAINER
+  - id: CV-TC-PUBLICATION-GATE
+    controlRef: CTRL-TC-PUBLICATION-GATE
+    method: audit
+    status: partial
+    owner: ACT-MAINTAINER
+    findings:
+    - Open items are listed in docs/publication-blockers.md and reviewed on every model pass.
+  poamItems:
+  - id: POAM-TC-HELPER-MARKERS
+    riskRef: RISK-TC-HELPER-MARKERS
+    milestone: tier:product
+    status: in-progress
+    responsibleRole: ACT-MAINTAINER
+    dueDate: '2027-03-31'
+    reason: The crates still under active development by several agents (sharc-cc, sir) get
+      the TRLC-LINKS of their private helper functions from their owners as the files are touched; every other crate
+      is linked, and a function without a link there is an error. Requirement coverage itself is not deferred.
+    artifacts:
+    - path: crates/sharc-cc/
+      description: 'Reason: helper functions of sharc-cc (47 files) are linked by the crate owner as the files are touched;
+        each file is deferred below by its path.'
+    - path: crates/sir/
+      description: 'Reason: helper functions of sir (17 files) are linked by the crate owner as the files are touched;
+        each file is deferred below by its path.'
+    defers:
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/bundle.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/cpool.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/dagsplit.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/driver.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/frame.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/hooks.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/ipra.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/isel.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/legalize.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/lib.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/listsched.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/loopcheck.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/main.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/mir.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/mirsim.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/peep.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/peep_proven.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/profile.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/racheck.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/regalloc.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/sched.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/seed.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/simd.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/slp.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/slp_tv.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/target.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/wcet.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/src/wp.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/abi_check.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/c_basic.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/code_size.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/determinism.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/dsp_sim.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/fast_isr_sim.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/fdiv_bound.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/hooks.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/inline_asm_sim.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/interchange.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/ipra.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/libm_host.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/pack_memory.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/profile_use.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/search_seed.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/slp.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/softdouble_sim.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/wcet_loops.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-cc/tests/whole_program.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/arith.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/build.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/canon.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/dpplus.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/dpplus/tests.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/ifconv.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/interchange.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/interp.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/ir.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/jam.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/opt.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/ring.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/text.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/unroll.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/src/verify.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/tests/basic.rs
+    - code: code.missing_trlc_link
+      path: crates/sir/tests/div_const.rs
+  - id: POAM-TC-UNLINKED-QUESTIONS
+    riskRef: RISK-TC-HELPER-MARKERS
+    milestone: tier:product
+    status: planned
+    responsibleRole: ACT-MAINTAINER
+    dueDate: '2027-01-31'
+    reason: About 100 functions of the linked crates serve no approved requirement (spec gaps, debug output, possibly
+      dead code); the linking pass left them unlinked on purpose. Each file is an open owner question, named below,
+      to be answered by a requirement, a link, or removal.
+    artifacts:
+    - path: crates/cfront/examples/cfront.rs
+      description: 'Owner question: is the cfront example driver (argument handling, dump, -E) a developer tool that should serve a requirement (e.g. REQ-TC-051 diagnostics), or should it be dropped from the trace scope? Unlinked: apply, apply_prefixed, fail, dump, read_source, run_preprocess, run_parse, main.'
+    - path: crates/cfront/src/lower/mod.rs
+      description: 'Owner question: debug locations (-g line markers) have no requirement: add one (debug info for the simulator/debugger) or link to an existing one? Unlinked: debug_loc.'
+    - path: crates/cfront/src/parse/decl.rs
+      description: 'Owner question: GNU attributes, typeof, asm labels and file-scope asm have no requirement (spec gap): add a GNU-extension requirement or link to REQ-TC-051? Unlinked: attributes, attribute_list, attribute, attribute_args, attribute_arg, is_ident_attr_arg, typeof_spec, skip_asm_label, file_scope_asm, apply_attrs, apply_attr, attr_alignment.'
+    - path: crates/cfront/src/parse/expr.rs
+      description: 'Owner question: integer constant arguments of builtins: which builtin requirement does this serve (spec gap for the builtin catalog)? Unlinked: const_int_arg.'
+    - path: crates/cfront/src/parse/stmt.rs
+      description: 'Owner question: inline asm statements (GNU asm with operands and clobbers) have no requirement (spec gap): add one or link to an existing one? Unlinked: asm_statement, asm_qualifier, asm_template, asm_operands, asm_operand, asm_value, to_string.'
+    - path: crates/sharc-as/src/asm/directive.rs
+      description: 'Owner question: the .abi_exempt/.abi_exempt_end directives feed the ABI check, which has no requirement (spec gap): add an ABI-discipline check requirement? Unlinked: abi_rule, dir_abi_exempt, dir_abi_exempt_end.'
+    - path: crates/sharc-binutils/src/abicheck.rs
+      description: 'Owner question: the ABI/DAG-discipline checker (abicheck) implements no approved requirement (spec gap): add a requirement for it? Unlinked: rule_code, group, index, is_const_m, is_frame, is_ptr, exemptions, loaded, frame_modify, exempted, bad, writes, transfer, written, modify, move_addr, check.'
+    - path: crates/sharc-binutils/src/tests.rs
+      description: 'Owner question: tests of the ABI/DAG-discipline check: they verify the abicheck spec gap above; link them once that requirement exists? Unlinked: abi, abi_exempt_ranges, same_dag_transfers_in_images.'
+    - path: crates/sharc-binutils/tests/build_cli.rs
+      description: 'Owner question: tests of the ABI/DAG-discipline check: they verify the abicheck spec gap above; link them once that requirement exists? Unlinked: sharc_build_strict_dag.'
+    - path: crates/sharc-ldr/tests/boot_sim.rs
+      description: 'Owner question: boot_file is an ignored debug-aid test (boots any SHARC_LDR stream): keep it untraced as a debug aid or link it to the boot-stream requirement? Unlinked: boot_file.'
+    - path: crates/sharc-superopt/src/mine.rs
+      description: 'Owner question: live_after appears unused by the mining path (dead code?): remove it or link it to REQ-TC-106? Unlinked: live_after.'
+    - path: crates/sharc-superopt/src/sem.rs
+      description: 'Owner question: mul_ok is an unused-format guard (dead code?): remove it or link it to REQ-TC-102? Unlinked: mul_ok.'
+    - path: crates/sharc-wcet/src/explore.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: debug.'
+    - path: crates/sharc-wcet/src/induction.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: trace_candidate.'
+    - path: crates/sir-bounds/src/analyze/fixpoint.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: trace_time, debug_visit.'
+    - path: crates/sir-bounds/src/analyze/memfacts.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: kill_text.'
+    - path: crates/sir-bounds/src/analyze/mod.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: kill_debug.'
+    - path: crates/sir-bounds/src/mem.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: short, dump, dump, trace_line.'
+    - path: crates/sir-egraph/src/lib.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: bisect_allows.'
+    - path: crates/sir-tv/src/lib.rs
+      description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: debug_diffs.'
+    - path: scripts/faust/faust2sharc.py
+      description: 'Owner question: the Faust import script (ADR-TC-FAUST-C) has no requirement yet (spec gap): add one or link to an existing one? Unlinked: run_faust, library_metadata, undeclared, check_licences, adapt, channels, parse_args, header, compile_with, main.'
+    - path: scripts/libm/fit.py
+      description: 'Owner question: the polynomial fits behind the libm tables: link to the libm accuracy requirement (REQ-TC-062) or leave the offline fitting untraced? Unlinked: fit_exp2, fit_log2, fit_sinpi.'
+    - path: scripts/lint-ratchet.py
+      description: 'Owner question: the clippy lint ratchet is CI tooling: link it to a static-analysis requirement/control, or exclude CI scripts from the trace scope? Unlinked: clippy_cmd, run_clippy, compiler_message, finding_key, count_findings, members, toml_str, lint_lines, workspace_lines, write_config, parse_args, read_header, load_config, ratchet_crate, check_lint, prune_baseline, check_workspace, finish, main.'
+    defers:
+    - code: code.missing_trlc_link
+      path: crates/cfront/examples/cfront.rs
+    - code: code.missing_trlc_link
+      path: crates/cfront/src/lower/mod.rs
+    - code: code.missing_trlc_link
+      path: crates/cfront/src/parse/decl.rs
+    - code: code.missing_trlc_link
+      path: crates/cfront/src/parse/expr.rs
+    - code: code.missing_trlc_link
+      path: crates/cfront/src/parse/stmt.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-as/src/asm/directive.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-binutils/src/abicheck.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-binutils/src/tests.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-binutils/tests/build_cli.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-ldr/tests/boot_sim.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-superopt/src/mine.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-superopt/src/sem.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-wcet/src/explore.rs
+    - code: code.missing_trlc_link
+      path: crates/sharc-wcet/src/induction.rs
+    - code: code.missing_trlc_link
+      path: crates/sir-bounds/src/analyze/fixpoint.rs
+    - code: code.missing_trlc_link
+      path: crates/sir-bounds/src/analyze/memfacts.rs
+    - code: code.missing_trlc_link
+      path: crates/sir-bounds/src/analyze/mod.rs
+    - code: code.missing_trlc_link
+      path: crates/sir-bounds/src/mem.rs
+    - code: code.missing_trlc_link
+      path: crates/sir-egraph/src/lib.rs
+    - code: code.missing_trlc_link
+      path: crates/sir-tv/src/lib.rs
+    - code: code.missing_trlc_link
+      path: scripts/faust/faust2sharc.py
+    - code: code.missing_trlc_link
+      path: scripts/libm/fit.py
+    - code: code.missing_trlc_link
+      path: scripts/lint-ratchet.py
+  - id: POAM-TC-UNBUILT
+    riskRef: RISK-TC-UNBUILT
+    milestone: tier:product
+    status: planned
+    responsibleRole: ACT-MAINTAINER
+    dueDate: '2027-06-30'
+    reason: Linker overlays (REQ-TC-022) are planned but not implemented yet. The dataflow language (REQ-TC-055,
+      after the C frontend, ADR-TC-002) is built and traced in C++ (tools/faust-sir) under engineering-model-go
+      v0.16.0; SIMD selection (REQ-TC-054) is built and traced (sharc-cc simd.rs).
+    artifacts:
+    - path: model/requirements.yml
+      description: 'Reason per requirement: REQ-TC-022: linker overlays are not implemented.'

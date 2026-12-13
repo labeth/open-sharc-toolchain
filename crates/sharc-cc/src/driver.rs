@@ -1,0 +1,864 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! Command-line driver: compile (`-S`, `-c`), assemble and link with `libsharc-rt`.
+//!
+//! ```text
+//! sharc-cc -S x.c [-o x.s]           C or .sir to assembly
+//! sharc-cc -c x.c [-o x.o]           ... and assemble (sharc-as)
+//! sharc-cc a.c b.o c.s -o prog.elf   compile/assemble as needed and link with crt0 and the
+//!                                    run-time library on the default ADSP-21469 memory map
+//! options: -mcpu=adsp-2146x (default) | adsp-2156x,
+//!          -I dir, -D name[=value], -Os | -O2, -fno-unroll-loops, -fno-version-loops,
+//!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -fdouble64, -ffast-math,
+//!          -flong-double=40,
+//!          --emit-sir,
+//!          -nostdlib, -lm (libm even with -nostdlib), -T memfile,
+//!          -Map file, -e entry,
+//!          --whole-program, --units FILE (crate::wp), -fipa-ra (crate::ipra)
+//! ```
+
+use std::path::Path;
+
+/// The default memory description (crates/sharc-ld/mem/adsp21469.mem).
+pub const DEFAULT_MEM: &str = include_str!("../../sharc-ld/mem/adsp21469.mem");
+/// The default memory description for SHARC+ (crates/sharc-ld/mem/adsp21569.mem).
+pub const DEFAULT_MEM_PLUS: &str = include_str!("../../sharc-ld/mem/adsp21569.mem");
+
+/// The default memory description of a target.
+pub fn default_mem(cpu: sharc_isa::target::Cpu) -> &'static str {
+    if cpu.has_dp() {
+        DEFAULT_MEM_PLUS
+    } else {
+        DEFAULT_MEM
+    }
+}
+
+/// The C predefined macros of the target beyond cfront's own: `__SHARC_PLUS__` and
+/// `__ADSP2156x__` for SHARC+ (the run-time sources select their SHARC+ code with them);
+/// `__FAST_MATH__` with `-ffast-math`, as GCC and Clang define it (`<math.h>` then makes
+/// `fminf`/`fmaxf` the MIN/MAX instructions, which assume no NaN argument).
+pub fn target_defines(o: &Opts) -> Vec<(String, Option<String>)> {
+    let mut d = o.defines.clone();
+    if o.fast_math {
+        d.push(("__FAST_MATH__".into(), Some("1".into())));
+    }
+    if o.cpu.has_dp() {
+        d.push(("__SHARC_PLUS__".into(), Some("1".into())));
+        d.push(("__ADSP2156x__".into(), Some("1".into())));
+    }
+    d
+}
+
+/// Parsed options.
+#[derive(Default, Debug, Clone)]
+pub struct Opts {
+    pub inputs: Vec<String>,
+    pub output: Option<String>,
+    pub emit_sir: bool,
+    pub asm_only: bool,
+    pub compile_only: bool,
+    pub include_dirs: Vec<String>,
+    pub defines: Vec<(String, Option<String>)>,
+    pub double64: bool,
+    pub nostdlib: bool,
+    /// `-lm`: link the libm members (lazily) even with `-nostdlib`; without `-nostdlib` they
+    /// are always offered.
+    pub libm: bool,
+    pub memfile: Option<String>,
+    pub map: Option<String>,
+    pub entry: Option<String>,
+    /// `-g`: emit `.loc` line information (DWARF line table via sharc-as).
+    pub debug: bool,
+    /// `-ffast-math`: `float` division by RECIPS and two Newton steps (not correctly
+    /// rounded: at most 4 ulp for any seed table of the documented 8-bit accuracy, 3 with
+    /// the simulator's; the exact bits depend on the silicon's table, tests/fdiv_bound.rs).
+    pub fast_math: bool,
+    /// `-flong-double=40`: `long double` is the 40-bit `__f40`.
+    pub long_double40: bool,
+    /// `-Os`: optimise for size by default (functions marked `hot` or
+    /// `__attribute__((optimize("O2")))` still for speed); `-O2` (the default) the reverse.
+    pub opt_size: bool,
+    /// `-fno-unroll-loops`, `-fno-version-loops`, `-fno-inline-functions`, `-fno-simd`,
+    /// `-fno-modulo-sched`: one code-growing transformation off each (for `-O2` code).
+    pub no_unroll: bool,
+    pub no_version: bool,
+    pub no_inline: bool,
+    pub no_simd: bool,
+    pub no_pipeline: bool,
+    /// `-fcircbuf`: ring-buffer idioms to `circ` values (sir `ring_idioms`, `wrapped_rings`)
+    /// in DAG circular buffers; off by default (ADR-TC-CIRCBUF-IDIOMS).
+    pub circbuf: bool,
+    /// `-fno-index-spans`: the loop memory passes ignore index value ranges (sir `span`:
+    /// masks, remainders, clamps) and prove ring buffers disjoint from struct fields only
+    /// with `-fcircbuf`, as before 2026-12 (owner decision D6 pending).
+    pub no_index_spans: bool,
+    /// `-fno-wrapped-rings`: without `-fcircbuf`, wrapped ring positions (sir
+    /// `wrapped_rings`) stay as written; by default they become DAG circular buffers in a
+    /// versioned copy (ADR-TC-RING-DEFAULT).
+    pub no_wrapped_rings: bool,
+    /// `-fwcet-info`: also the loop bounds the compiler found itself in `.wcet.loops`.
+    pub wcet_info: bool,
+    /// `-fsearch-seed=N`: another, equally valid choice at the backend's heuristic ties
+    /// (crate::seed); 0 (the default) is the normal output.
+    pub search_seed: u64,
+    /// `-fno-fill-return-slot`: leave the return's first delay slot a NOP (by default it
+    /// takes the instruction before the return-address load).
+    pub no_fill_ret_slot: bool,
+    /// `-fdag-same-loads`: permit pre-modify loads of a DAG register through its own DAG
+    /// (crate::dagsplit; off by default, the PGR does not allow them).
+    pub dag_same_loads: bool,
+    /// `-fprofile-use=FILE` (with `-fprofile-hot=N`, `-fprofile-hot-call=N`): speed for the
+    /// functions the profile shows running, size for the others (crate::profile).
+    pub profile: Option<crate::profile::Use>,
+    /// `-Werror=profile`: a profile line naming a function this file lacks is an error.
+    pub werror_profile: bool,
+    /// Hook flags enabled with `-f<flag>` (registered hooks, crate::hooks) and disabled with
+    /// `-fno-<flag>`.
+    pub flags: std::collections::BTreeSet<String>,
+    pub no_flags: std::collections::BTreeSet<String>,
+    /// `--whole-program` (`-fwhole-program`): the C inputs are compiled together, small
+    /// functions inlined across files (crate::wp); each keeps its own output.
+    pub whole_program: bool,
+    /// `--units FILE`: further whole-program inputs, one per line with options of their own
+    /// (crate::wp::read_units); implies `--whole-program`.
+    pub units: Option<String>,
+    /// `-fwhole-program-inline=N`: largest function (instructions after the clean-ups
+    /// before inlining) another file may inline (crate::wp); default `sir::opt::INLINE_MAX`.
+    pub wp_inline_max: Option<usize>,
+    /// `-mcpu=`: the target processor (sharc_isa::target), the ADSP-2146x by default. For
+    /// SHARC+ the code is the 2146x code (the instruction set is a superset) scheduled with
+    /// the SHARC+ timing model, linked with the SHARC+ run-time library on the ADSP-21569
+    /// memory map.
+    pub cpu: sharc_isa::target::Cpu,
+    /// `-fipa-ra` / `-fno-ipa-ra`: callers know what their compiled callees write
+    /// (crate::ipra). Default: on with `--whole-program`, off for a single file.
+    pub ipa_ra: Option<bool>,
+    /// `-mno-f1-loops`: SHARC+ counter loops stay E2-active (an eleven-cycle flush at every
+    /// exit); by default the assembler marks the loops that may run F1-active `(F)`
+    /// (sharc_as::loops rule F, PRM 4-37).
+    pub no_f1_loops: bool,
+}
+
+impl Opts {
+    /// Whether per-callee clobber sets are used (`-fipa-ra`, crate::ipra).
+    pub fn ipa_ra(&self) -> bool {
+        self.ipa_ra.unwrap_or(self.whole_program)
+    }
+}
+
+/// The options without a value: each flag and how it sets [`Opts`].
+#[allow(clippy::type_complexity)]
+const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
+    (&["-S"], |o, _| o.asm_only = true),
+    (&["-c"], |o, _| o.compile_only = true),
+    (&["--emit-sir"], |o, _| o.emit_sir = true),
+    (&["-fdouble64"], |o, _| o.double64 = true),
+    (&["-nostdlib"], |o, _| o.nostdlib = true),
+    (&["-lm"], |o, _| o.libm = true),
+    (&["-g"], |o, _| o.debug = true),
+    (&["-ffast-math"], |o, _| o.fast_math = true),
+    (&["-flong-double=40", "-flong-double=32"], |o, a| {
+        o.long_double40 = a == "-flong-double=40"
+    }),
+    (&["-Os", "-Oz"], |o, _| o.opt_size = true),
+    (&["-fno-unroll-loops"], |o, _| o.no_unroll = true),
+    (&["-fno-version-loops"], |o, _| o.no_version = true),
+    (&["-fno-inline-functions"], |o, _| o.no_inline = true),
+    (&["-fno-simd", "-fno-tree-vectorize"], |o, _| {
+        o.no_simd = true
+    }),
+    (&["-fno-modulo-sched", "-fno-software-pipeline"], |o, _| {
+        o.no_pipeline = true
+    }),
+    (&["-fwcet-info"], |o, _| o.wcet_info = true),
+    (&["-fcircbuf"], |o, _| o.circbuf = true),
+    (&["-fwrapped-rings", "-fno-wrapped-rings"], |o, a| {
+        o.no_wrapped_rings = a.starts_with("-fno-")
+    }),
+    (&["-findex-spans", "-fno-index-spans"], |o, a| {
+        o.no_index_spans = a.starts_with("-fno-")
+    }),
+    (&["-ffill-return-slot"], |o, _| o.no_fill_ret_slot = false),
+    (&["-fno-fill-return-slot"], |o, _| o.no_fill_ret_slot = true),
+    (&["-mf1-loops"], |o, _| o.no_f1_loops = false),
+    (&["-mno-f1-loops"], |o, _| o.no_f1_loops = true),
+    (&["-fdag-same-loads", "-fno-dag-same-loads"], |o, a| {
+        o.dag_same_loads = a == "-fdag-same-loads"
+    }),
+    (&["-fipa-ra", "-fno-ipa-ra"], |o, a| {
+        o.ipa_ra = Some(a == "-fipa-ra")
+    }),
+    (&["-Werror=profile"], |o, _| o.werror_profile = true),
+    (&["--whole-program", "-fwhole-program"], |o, _| {
+        o.whole_program = true
+    }),
+    (&["-fno-whole-program"], |o, _| o.whole_program = false),
+    (&["-O", "-O0", "-O1", "-O2", "-O3"], |o, _| {
+        o.opt_size = false
+    }),
+];
+
+/// Sets the option of `a` when it is one of [`FLAGS`].
+fn set_flag(o: &mut Opts, a: &str) -> bool {
+    FLAGS
+        .iter()
+        .find(|(names, _)| names.contains(&a))
+        .map(|(_, set)| set(o, a))
+        .is_some()
+}
+
+/// The profile settings of `o`, created with the default hotness threshold 1.
+fn profile_use(o: &mut Opts) -> &mut crate::profile::Use {
+    o.profile.get_or_insert_with(|| crate::profile::Use {
+        hot: 1,
+        ..Default::default()
+    })
+}
+
+/// Options followed by a value (the next argument): how each stores it.
+#[allow(clippy::type_complexity)]
+const VALUE_OPTS: &[(&str, fn(&mut Opts, String))] = &[
+    ("-o", |o, v| o.output = Some(v)),
+    ("-T", |o, v| o.memfile = Some(v)),
+    ("-Map", |o, v| o.map = Some(v)),
+    ("-e", |o, v| o.entry = Some(v)),
+    ("-I", |o, v| o.include_dirs.push(v)),
+    ("-D", |o, v| o.defines.push(split_define(&v))),
+    ("--units", |o, v| {
+        o.units = Some(v);
+        o.whole_program = true;
+    }),
+];
+
+/// Options with a value after a prefix (`-fprofile-hot=N`): the prefix and the setter, which
+/// gets the whole argument.
+#[allow(clippy::type_complexity)]
+const PREFIX_OPTS: &[(&str, fn(&mut Opts, &str) -> Result<(), String>)] = &[
+    ("-fprofile-use=", opt_profile_use),
+    ("-fprofile-hot=", opt_profile_hot),
+    ("-fprofile-hot-call=", opt_profile_hot_call),
+    ("-fwhole-program-inline=", opt_wp_inline),
+    ("-fsearch-seed=", opt_search_seed),
+];
+
+/// The number after `prefix` in argument `s`; the error names it as `what`.
+// TRLC-LINKS: REQ-TC-226
+fn num_after<T: std::str::FromStr>(s: &str, prefix: &str, what: &str) -> Result<T, String> {
+    s[prefix.len()..]
+        .parse()
+        .map_err(|_| format!("bad {} in {}", what, s))
+}
+
+/// `-fprofile-use=FILE`: reads and parses the profile.
+// TRLC-LINKS: REQ-TC-391
+fn opt_profile_use(o: &mut Opts, s: &str) -> Result<(), String> {
+    let path = &s["-fprofile-use=".len()..];
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read profile {}: {}", path, e))?;
+    let p = crate::profile::Profile::parse(&text).map_err(|e| format!("{}: {}", path, e))?;
+    let u = profile_use(o);
+    u.profile = p;
+    u.loaded = true;
+    Ok(())
+}
+
+/// `-fprofile-hot=N`.
+// TRLC-LINKS: REQ-TC-391
+fn opt_profile_hot(o: &mut Opts, s: &str) -> Result<(), String> {
+    let n = num_after(s, "-fprofile-hot=", "number")?;
+    profile_use(o).hot = n;
+    Ok(())
+}
+
+/// `-fprofile-hot-call=N`.
+// TRLC-LINKS: REQ-TC-391
+fn opt_profile_hot_call(o: &mut Opts, s: &str) -> Result<(), String> {
+    let n = num_after(s, "-fprofile-hot-call=", "number")?;
+    profile_use(o).hot_call = Some(n);
+    Ok(())
+}
+
+/// `-fwhole-program-inline=N`.
+// TRLC-LINKS: REQ-TC-226
+fn opt_wp_inline(o: &mut Opts, s: &str) -> Result<(), String> {
+    o.wp_inline_max = Some(num_after(s, "-fwhole-program-inline=", "number")?);
+    Ok(())
+}
+
+/// `-fsearch-seed=N`.
+// TRLC-LINKS: REQ-TC-226
+fn opt_search_seed(o: &mut Opts, s: &str) -> Result<(), String> {
+    o.search_seed = num_after(s, "-fsearch-seed=", "seed")?;
+    Ok(())
+}
+
+/// `-f<hook>` and `-fno-<hook>` of a hook flag; false for any other argument.
+// TRLC-LINKS: REQ-TC-203
+fn hook_opt(o: &mut Opts, s: &str) -> bool {
+    if let Some(f) = s.strip_prefix("-fno-").filter(|f| hook_flag(f)) {
+        o.no_flags.insert(f.to_string());
+        return true;
+    }
+    if let Some(f) = s.strip_prefix("-f").filter(|f| hook_flag(f)) {
+        o.flags.insert(f.to_string());
+        return true;
+    }
+    false
+}
+
+/// One argument that is neither a flag nor an option with a separate value: a prefixed
+/// option, a hook flag, `-Idir`, `-Dname`, or an input file.
+// TRLC-LINKS: REQ-TC-226
+fn parse_word(o: &mut Opts, s: &str) -> Result<(), String> {
+    if let Some((_, set)) = PREFIX_OPTS.iter().find(|(p, _)| s.starts_with(p)) {
+        return set(o, s);
+    }
+    if hook_opt(o, s) {
+        return Ok(());
+    }
+    if let Some(d) = s.strip_prefix("-I") {
+        o.include_dirs.push(d.to_string());
+    } else if let Some(d) = s.strip_prefix("-D") {
+        o.defines.push(split_define(d));
+    } else if s.starts_with('-') {
+        return Err(format!("unknown option {}", s));
+    } else {
+        o.inputs.push(s.to_string());
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-226
+// ENGMODEL-LINKS: STATE-CCD-ARGS
+pub fn parse_args(args: &[String]) -> Result<Opts, String> {
+    let (mut o, args) = with_mcpu(args)?;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if let Some((_, set)) = VALUE_OPTS.iter().find(|(n, _)| n == a) {
+            i += 1;
+            let v = args.get(i).cloned();
+            set(&mut o, v.ok_or_else(|| format!("{} needs a value", a))?);
+        } else if !set_flag(&mut o, a) {
+            parse_word(&mut o, a)?;
+        }
+        i += 1;
+    }
+    Ok(o)
+}
+
+/// The options with the `-mcpu=` of `args` (the default target without one), and the other
+/// arguments.
+fn with_mcpu(args: &[String]) -> Result<(Opts, Vec<String>), String> {
+    let mut o = Opts::default();
+    let mut rest = Vec::new();
+    for a in args {
+        match a.strip_prefix("-mcpu=") {
+            Some(c) => {
+                o.cpu = sharc_isa::target::Cpu::parse(c)
+                    .ok_or_else(|| format!("unknown processor {c} (adsp-2146x, adsp-2156x)"))?
+            }
+            None => rest.push(a.clone()),
+        }
+    }
+    Ok((o, rest))
+}
+
+/// Flags of hooks (crate::hooks): the registered ones and the well-known names, so a build
+/// without them accepts the flag (and does nothing).
+fn hook_flag(f: &str) -> bool {
+    matches!(f, "egraph" | "validate" | "proven-peep")
+        || crate::hooks::registered().flags().contains(f)
+}
+
+fn split_define(d: &str) -> (String, Option<String>) {
+    match d.split_once('=') {
+        Some((n, v)) => (n.to_string(), Some(v.to_string())),
+        None => (d.to_string(), None),
+    }
+}
+
+// ENGMODEL-LINKS: STATE-CCD-FRONT, TR-CCD-SIR, TR-CCD-FRONT-FAILED, EVT-SM-CCD-SIR-READY, FLOW-TC-FAUST-SIR
+// TRLC-LINKS: REQ-TC-150, REQ-TC-151, REQ-TC-226
+/// Compiles one C or `.sir` source to a `sir` module.
+pub fn to_sir(src: &str, name: &str, o: &Opts) -> Result<sir::Module, String> {
+    let m = if name.ends_with(".sir") {
+        let mut m = sir::parse_module(src).map_err(|e| format!("{}: {}", name, e))?;
+        sir::verify_module(&m).map_err(|e| format!("{}: {}", name, e))?;
+        if sir::facts::uses_prec(&m) {
+            return Err(format!(
+                "{}: `prec` is reserved and not implemented yet",
+                name
+            ));
+        }
+        crate::sirin::apply(&mut m, o).map_err(|e| format!("{}: {}", name, e))?;
+        crate::optimize_with(&mut m, o, &crate::hooks::Active::for_opts(o))
+            .map_err(|e| format!("{}: {}", name, e))?;
+        m
+    } else {
+        crate::c_to_sir(src, name, o)?
+    };
+    sir::verify_module(&m).map_err(|e| format!("{}: internal error: {}", name, e))?;
+    Ok(m)
+}
+
+// TRLC-LINKS: REQ-TC-226
+// ENGMODEL-LINKS: STATE-CCD-CODEGEN, TR-CCD-ASM, TR-CCD-CODEGEN-FAILED, EVT-SM-CCD-ASM-READY
+/// Compiles one source (C, `.sir`) to assembly text.
+pub fn to_asm(src: &str, name: &str, o: &Opts) -> Result<String, String> {
+    let m = to_sir(src, name, o)?;
+    crate::compile_opts(&m, o).map_err(|e| format!("{}: {}", name, e))
+}
+
+// TRLC-LINKS: REQ-TC-131
+/// Assembles text with sharc-as.
+pub fn assemble(text: &str, name: &str, o: &Opts) -> Result<sharc_obj::Object, String> {
+    let opts = sharc_as::Options {
+        include_dirs: o
+            .include_dirs
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect(),
+        defines: o
+            .defines
+            .iter()
+            .map(|(n, v)| (n.clone(), v.clone().unwrap_or_else(|| "1".into())))
+            .collect(),
+        cpu: o.cpu,
+        no_f1_loops: o.no_f1_loops,
+        ..Default::default()
+    };
+    let (obj, d) = sharc_as::assemble_str(name, text, &opts);
+    for w in &d.warnings {
+        eprintln!("{}", w);
+    }
+    obj.ok_or_else(|| d.errors.join("\n"))
+}
+
+/// The run-time library as objects: crt0 and the compiled C helpers.
+/// Options the run-time library is built with: `-Os` (its hot routines, the division and
+/// square-root helpers, carry `__attribute__((hot))`).
+pub fn runtime_opts() -> Opts {
+    Opts {
+        opt_size: true,
+        ..Default::default()
+    }
+}
+
+pub fn runtime_objects(o: &Opts) -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    if o.cpu.has_dp() {
+        return runtime_objects_plus(o.cpu);
+    }
+    let ro = runtime_opts();
+    let rt = to_asm(libsharc_rt::RT_C, "libsharc-rt/rt.c", &ro)?;
+    let sd = to_asm(libsharc_rt::SOFTDOUBLE_C, "libsharc-rt/softdouble.c", &ro)?;
+    let _ = o;
+    Ok(vec![
+        (
+            "crt0.o".into(),
+            assemble(libsharc_rt::CRT0_S, "libsharc-rt/crt0.s", &Opts::default())?,
+        ),
+        (
+            "rt.o".into(),
+            assemble(&rt, "libsharc-rt/rt.s", &Opts::default())?,
+        ),
+        (
+            "softdouble.o".into(),
+            assemble(&sd, "libsharc-rt/softdouble.s", &Opts::default())?,
+        ),
+    ])
+}
+
+/// The SHARC+ run-time library: its crt0 (L1 IVT, caches, SEC), rt.c, softdouble.c without the
+/// helpers dp.s computes natively, and the SEC dispatch.
+fn runtime_objects_plus(
+    cpu: sharc_isa::target::Cpu,
+) -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    let ro = Opts {
+        cpu,
+        ..runtime_opts()
+    };
+    let a = Opts {
+        cpu,
+        ..Default::default()
+    };
+    let c = |src: &str, name: &str| assemble(&to_asm(src, name, &ro)?, name, &a);
+    let crt0 = libsharc_rt::CRT0_PLUS_S;
+    Ok(vec![
+        (
+            "crt0.o".into(),
+            assemble(crt0, "libsharc-rt/sharcplus/crt0.s", &a)?,
+        ),
+        ("rt.o".into(), c(libsharc_rt::RT_C, "libsharc-rt/rt.c")?),
+        (
+            "softdouble.o".into(),
+            c(libsharc_rt::SOFTDOUBLE_C, "libsharc-rt/softdouble.c")?,
+        ),
+        (
+            "sec.o".into(),
+            c(libsharc_rt::SEC_PLUS_C, "libsharc-rt/sharcplus/sec.c")?,
+        ),
+        (
+            "dp.o".into(),
+            assemble(libsharc_rt::DP_PLUS_S, "libsharc-rt/sharcplus/dp.s", &a)?,
+        ),
+    ])
+}
+
+/// Options libm is built with, whatever the program's flags: `-O2`, no fast math, so its
+/// results are the same bits in every build (docs/libm.md).
+pub fn libm_opts() -> Opts {
+    Opts::default()
+}
+
+/// The libm members as objects, one per source of `libsharc_rt::LIBM`, compiled once per
+/// process (the build does not depend on the program's options).
+pub fn libm_objects() -> Result<&'static [(String, sharc_obj::Object)], String> {
+    static CACHE: std::sync::OnceLock<Result<Vec<(String, sharc_obj::Object)>, String>> =
+        std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| libm_build(sharc_isa::target::Cpu::Adsp2146x))
+        .as_deref()
+        .map_err(|e| e.clone())
+}
+
+/// [`libm_objects`] for SHARC+.
+pub fn libm_objects_plus() -> Result<&'static [(String, sharc_obj::Object)], String> {
+    static CACHE: std::sync::OnceLock<Result<Vec<(String, sharc_obj::Object)>, String>> =
+        std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| libm_build(sharc_isa::target::Cpu::Adsp2156x))
+        .as_deref()
+        .map_err(|e| e.clone())
+}
+
+/// The libm members built for `cpu`.
+fn libm_build(cpu: sharc_isa::target::Cpu) -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    let lo = Opts { cpu, ..libm_opts() };
+    let a = Opts {
+        cpu,
+        ..Default::default()
+    };
+    libsharc_rt::LIBM
+        .iter()
+        .map(|(file, src)| {
+            let name = format!("libsharc-rt/libm/{file}");
+            let asm = to_asm(&libsharc_rt::libm_source(src), &name, &lo)?;
+            let obj = assemble(&asm, &name, &a)?;
+            Ok((format!("libm/{}", file.replace(".c", ".o")), obj))
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-226
+// ENGMODEL-LINKS: STATE-CCD-ASSEMBLE, TR-CCD-OBJECTS, TR-CCD-ASSEMBLE-FAILED, EVT-SM-CCD-OBJECT-READY
+/// Turns any input file into an object.
+pub fn input_object(path: &str, o: &Opts) -> Result<sharc_obj::Object, String> {
+    if path.ends_with(".o") {
+        let b = std::fs::read(path).map_err(|e| format!("{}: {}", path, e))?;
+        return sharc_obj::Object::parse(&b).map_err(|e| format!("{}: {:?}", path, e));
+    }
+    let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?;
+    let asm = if path.ends_with(".s") || path.ends_with(".asm") {
+        src
+    } else {
+        to_asm(&src, path, o)?
+    };
+    assemble(&asm, path, o)
+}
+
+// TRLC-LINKS: REQ-TC-226, REQ-TC-227
+// ENGMODEL-LINKS: STATE-CCD-LINK, TR-CCD-LINK-FAILED
+/// Links objects (plus the run-time library unless `nostdlib`). The libm members are lazy
+/// inputs (sharc_ld::link_lazy): only those the program refers to are linked, so a program
+/// without math calls gets the same image as without libm.
+pub fn link(objs: Vec<(String, sharc_obj::Object)>, o: &Opts) -> Result<sharc_ld::Output, String> {
+    let mut inputs = Vec::new();
+    if !o.nostdlib {
+        for (n, obj) in runtime_objects(o)? {
+            inputs.push(sharc_ld::Input { name: n, obj });
+        }
+    }
+    for (n, obj) in objs {
+        inputs.push(sharc_ld::Input { name: n, obj });
+    }
+    let mem = memory_map(o)?;
+    let opts = sharc_ld::Options {
+        entry: o.entry.clone(),
+    };
+    let lazy = lazy_libm(o)?;
+    sharc_ld::link_lazy((&inputs, &lazy), &mem, &opts).map_err(|e| e.to_string())
+}
+
+/// The memory map of `-T` (or the target's default map).
+fn memory_map(o: &Opts) -> Result<sharc_ld::memory::MemoryMap, String> {
+    let memtext = match &o.memfile {
+        Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{}: {}", f, e))?,
+        None => default_mem(o.cpu).to_string(),
+    };
+    sharc_ld::memory::MemoryMap::parse(&memtext).map_err(|e| format!("memory map: {:?}", e))
+}
+
+/// The libm members as lazy link inputs (none with `-nostdlib` unless `-lm`).
+fn lazy_libm(o: &Opts) -> Result<Vec<sharc_ld::Input>, String> {
+    if o.nostdlib && !o.libm {
+        return Ok(Vec::new());
+    }
+    let libm = if o.cpu.has_dp() {
+        libm_objects_plus()?
+    } else {
+        libm_objects()?
+    };
+    Ok(libm
+        .iter()
+        .map(|(n, obj)| sharc_ld::Input {
+            name: n.clone(),
+            obj: obj.clone(),
+        })
+        .collect())
+}
+
+fn with_ext(input: &str, ext: &str) -> String {
+    Path::new(input)
+        .with_extension(ext)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Writes an output file.
+// TRLC-LINKS: REQ-TC-226
+fn write_file(path: &str, data: impl AsRef<[u8]>) -> Result<(), String> {
+    std::fs::write(path, data).map_err(|e| format!("{}: {}", path, e))
+}
+
+/// Whether the run stops before linking (`--emit-sir`, `-S`, `-c`): one output per input.
+// TRLC-LINKS: REQ-TC-226
+fn separate_outputs(o: &Opts) -> bool {
+    o.emit_sir || o.asm_only || o.compile_only
+}
+
+/// One input of a per-file `--emit-sir`, `-S` or `-c` run, written to `-o` or next to it.
+// TRLC-LINKS: REQ-TC-226
+fn compile_one(input: &str, o: &Opts) -> Result<(), String> {
+    let src = std::fs::read_to_string(input).map_err(|e| format!("{}: {}", input, e))?;
+    let out = |ext: &str| o.output.clone().unwrap_or_else(|| with_ext(input, ext));
+    if o.emit_sir {
+        let m = to_sir(&src, input, o)?;
+        write_file(&out("sir"), m.to_string())
+    } else if o.asm_only {
+        let asm = to_asm(&src, input, o)?;
+        write_file(&out("s"), asm)
+    } else {
+        let obj = input_object(input, o)?;
+        write_file(&out("o"), obj.to_bytes())
+    }
+}
+
+/// A per-file `--emit-sir`, `-S` or `-c` run.
+// TRLC-LINKS: REQ-TC-226
+fn compile_each(o: &Opts) -> Result<(), String> {
+    if o.inputs.len() > 1 && o.output.is_some() {
+        return Err("-o with -S/-c/--emit-sir needs a single input".into());
+    }
+    for input in &o.inputs {
+        compile_one(input, o)?;
+    }
+    Ok(())
+}
+
+/// Links the objects and writes the executable (`-o`, else `a.elf`) and the `-Map` file.
+// TRLC-LINKS: REQ-TC-226, REQ-TC-227
+fn link_and_write(objs: Vec<(String, sharc_obj::Object)>, o: &Opts) -> Result<(), String> {
+    let out = link(objs, o)?;
+    for w in &out.warnings {
+        eprintln!("sharc-ld: warning: {}", w);
+    }
+    let path = o.output.clone().unwrap_or_else(|| "a.elf".into());
+    write_file(&path, out.exe.to_bytes())?;
+    if let Some(m) = &o.map {
+        write_file(m, &out.map)?;
+    }
+    Ok(())
+}
+
+/// Every input as an object, named by its path.
+// TRLC-LINKS: REQ-TC-226
+fn input_objects(inputs: &[String], o: &Opts) -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    inputs
+        .iter()
+        .map(|input| Ok((input.clone(), input_object(input, o)?)))
+        .collect()
+}
+
+/// Runs the driver with command-line arguments.
+// ENGMODEL-LINKS: IF-TC-CLI, FLOW-TC-BUILD, STATE-CCD-DONE, TR-CCD-ARGS, TR-CCD-ARGS-FAILED, TR-CCD-EMIT-SIR, TR-CCD-EMIT-ASM, TR-CCD-EMIT-OBJECT, TR-CCD-LINKED, EVT-SM-CCD-ARGS-PARSED, EVT-SM-CCD-STOP, EVT-SM-CCD-LINKED
+// TRLC-LINKS: REQ-TC-226, REQ-TC-227
+pub fn run(args: &[String]) -> Result<(), String> {
+    let o = parse_args(args)?;
+    if o.whole_program {
+        return run_whole_program(args, &o);
+    }
+    if o.inputs.is_empty() {
+        return Err("no input files".into());
+    }
+    if separate_outputs(&o) {
+        return compile_each(&o);
+    }
+    let objs = input_objects(&o.inputs, &o)?;
+    link_and_write(objs, &o)
+}
+
+/// The command-line inputs of a whole-program run: the units (C, `.sir`), each with the
+/// command's options, and the other inputs (`.o`, `.s`).
+// TRLC-LINKS: REQ-TC-226
+fn split_inputs(o: &Opts) -> (Vec<crate::wp::Unit>, Vec<String>) {
+    let (units, others): (Vec<&String>, Vec<&String>) = o
+        .inputs
+        .iter()
+        .partition(|input| crate::wp::is_unit_input(input));
+    let unit = |input: &String| {
+        let mut uo = o.clone();
+        uo.inputs = vec![input.clone()];
+        uo.units = None;
+        crate::wp::Unit {
+            input: input.clone(),
+            output: None,
+            opts: uo,
+        }
+    };
+    let units = units.into_iter().map(unit).collect();
+    (units, others.into_iter().cloned().collect())
+}
+
+/// The units and other inputs of a whole-program run, with the `--units` file's units; the
+/// options every unit shares are the command line without `--units` and its file.
+// TRLC-LINKS: REQ-TC-226
+fn collect_units(args: &[String], o: &Opts) -> Result<(Vec<crate::wp::Unit>, Vec<String>), String> {
+    let common = without_opt(args, "--units");
+    let (mut units, others) = split_inputs(o);
+    if let Some(f) = &o.units {
+        let shared: Vec<String> = common
+            .iter()
+            .filter(|a| !o.inputs.contains(a))
+            .cloned()
+            .collect();
+        units.extend(crate::wp::read_units(f, &without_output(&shared))?);
+    }
+    if units.is_empty() && others.is_empty() {
+        return Err("no input files".into());
+    }
+    Ok((units, others))
+}
+
+/// `-o` on the command line names the output of a single command-line input.
+// TRLC-LINKS: REQ-TC-226
+fn single_output(o: &Opts, units: &mut [crate::wp::Unit]) -> Result<(), String> {
+    let Some(out) = &o.output else {
+        return Ok(());
+    };
+    if o.inputs.len() != 1 || o.units.is_some() {
+        return Err("-o with -S/-c/--emit-sir needs a single input".into());
+    }
+    if let Some(u) = units.first_mut() {
+        u.output = Some(out.clone());
+    }
+    Ok(())
+}
+
+/// The output file of a unit: its `-o`, else its input with extension `ext`.
+// TRLC-LINKS: REQ-TC-226
+fn unit_out(u: &crate::wp::Unit, ext: &str) -> String {
+    u.output.clone().unwrap_or_else(|| with_ext(&u.input, ext))
+}
+
+/// `--emit-sir` of a whole-program run: every unit's `sir`.
+// TRLC-LINKS: REQ-TC-226
+fn write_units_sir(units: &[crate::wp::Unit]) -> Result<(), String> {
+    for (u, m) in units.iter().zip(crate::wp::to_sir(units)?) {
+        write_file(&unit_out(u, "sir"), m.to_string())?;
+    }
+    Ok(())
+}
+
+/// `-S` of a whole-program run: every unit's assembly text.
+// TRLC-LINKS: REQ-TC-226
+fn write_units_asm(units: &[crate::wp::Unit], asms: &[String]) -> Result<(), String> {
+    for (u, a) in units.iter().zip(asms) {
+        write_file(&unit_out(u, "s"), a)?;
+    }
+    Ok(())
+}
+
+/// Assembles every unit: with `-c` each object is written, else they are returned for the
+/// link.
+// TRLC-LINKS: REQ-TC-226
+fn assemble_units(
+    units: &[crate::wp::Unit],
+    asms: &[String],
+    o: &Opts,
+) -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    let mut objs = Vec::new();
+    for (u, a) in units.iter().zip(asms) {
+        let obj = assemble(a, &u.input, &u.opts)?;
+        if o.compile_only {
+            write_file(&unit_out(u, "o"), obj.to_bytes())?;
+        } else {
+            objs.push((u.input.clone(), obj));
+        }
+    }
+    Ok(objs)
+}
+
+/// `-c` of the inputs that are not units: each object next to its input.
+// TRLC-LINKS: REQ-TC-226
+fn write_other_objects(others: &[String], o: &Opts) -> Result<(), String> {
+    for input in others {
+        let obj = input_object(input, o)?;
+        write_file(&with_ext(input, "o"), obj.to_bytes())?;
+    }
+    Ok(())
+}
+
+/// `--whole-program` / `--units`: every C (and `.sir`) input is a unit of one whole-program
+/// compilation (crate::wp); `.o` and `.s` inputs are only assembled or linked.
+// TRLC-LINKS: REQ-TC-226
+fn run_whole_program(args: &[String], o: &Opts) -> Result<(), String> {
+    let (mut units, others) = collect_units(args, o)?;
+    if separate_outputs(o) {
+        single_output(o, &mut units)?;
+    }
+    if o.emit_sir {
+        return write_units_sir(&units);
+    }
+    let asms = crate::wp::to_asm(&units)?;
+    if o.asm_only {
+        return write_units_asm(&units, &asms);
+    }
+    let mut objs = assemble_units(&units, &asms, o)?;
+    if o.compile_only {
+        return write_other_objects(&others, o);
+    }
+    objs.extend(input_objects(&others, o)?);
+    link_and_write(objs, o)
+}
+
+/// Arguments without the option `name` and its value.
+// TRLC-LINKS: REQ-TC-226
+fn without_opt(args: &[String], name: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut k = 0;
+    while k < args.len() {
+        if args[k] == name {
+            k += 2;
+            continue;
+        }
+        v.push(args[k].clone());
+        k += 1;
+    }
+    v
+}
+
+/// Arguments without `-o FILE`.
+// TRLC-LINKS: REQ-TC-226
+fn without_output(args: &[String]) -> Vec<String> {
+    without_opt(args, "-o")
+}

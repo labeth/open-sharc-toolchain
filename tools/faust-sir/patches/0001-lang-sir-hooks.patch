@@ -1,0 +1,72 @@
+diff --git a/build/misc/llvm.cmake b/build/misc/llvm.cmake
+index b8a7aa9..eb7a166 100644
+--- a/build/misc/llvm.cmake
++++ b/build/misc/llvm.cmake
+@@ -82,6 +82,10 @@ function (scan_backends TARGET FLAG)
+     if (${POS} GREATER -1)
+         backend (SDF3 sdf3 ${TARGET})
+     endif()
++    string (FIND "${SIR_BACKEND}" ${FLAG} POS)
++    if (${POS} GREATER -1)
++        backend (SIR sir ${TARGET})
++    endif()
+     string (FIND "${TEMPLATE_BACKEND}" ${FLAG} POS)
+     if (${POS} GREATER -1)
+         backend (TEMPLATE template ${TARGET})
+diff --git a/compiler/global.cpp b/compiler/global.cpp
+index 5b1a7de..5cadf61 100644
+--- a/compiler/global.cpp
++++ b/compiler/global.cpp
+@@ -2066,6 +2066,10 @@ static void enumBackends(ostream& out)
+     out << dspto << "Template" << endl;
+ #endif
+ 
++#ifdef SIR_BUILD
++    out << dspto << "SIR (sharc-cc)" << endl;
++#endif
++
+ #ifdef VHDL_BUILD
+     out << dspto << "VHDL" << endl;
+ #endif
+diff --git a/compiler/libcode.cpp b/compiler/libcode.cpp
+index 107ed72..d05d7f6 100644
+--- a/compiler/libcode.cpp
++++ b/compiler/libcode.cpp
+@@ -129,6 +129,10 @@
+ #include "template_code_container.hh"
+ #endif
+ 
++#ifdef SIR_BUILD
++#include "sir_code_container.hh"
++#endif
++
+ #ifdef WASM_BUILD
+ #include "wasm_code_container.hh"
+ #include "wast_code_container.hh"
+@@ -470,6 +474,17 @@ static void compileC(Tree signals, int numInputs, int numOutputs, ostream* out)
+ #endif
+ }
+ 
++static void compileSir(Tree signals, int numInputs, int numOutputs, ostream* out)
++{
++#ifdef SIR_BUILD
++    gContainer = SirCodeContainer::createContainer(gGlobal->gClassName, numInputs, numOutputs, out);
++    gNewComp   = new InstructionsCompiler(gContainer);
++    gNewComp->compileMultiSignal(signals);
++#else
++    throw faustexception("ERROR : -lang sir not supported since SIR backend is not built\n");
++#endif
++}
++
+ static void compileCodebox(Tree signals, int numInputs, int numOutputs, ostream* out)
+ {
+ #ifdef CODEBOX_BUILD
+@@ -1073,6 +1088,8 @@ static void generateCode(Tree signals, int numInputs, int numOutputs, bool gener
+         compileFIR(signals, numInputs, numOutputs, gDst.get());
+     } else if (gGlobal->gOutputLang == "c") {
+         compileC(signals, numInputs, numOutputs, gDst.get());
++    } else if (gGlobal->gOutputLang == "sir") {
++        compileSir(signals, numInputs, numOutputs, gDst.get());
+     } else if (startWith(gGlobal->gOutputLang, "codebox")) {
+         compileCodebox(signals, numInputs, numOutputs, gDst.get());
+     } else if (gGlobal->gOutputLang == "cpp") {

@@ -1,0 +1,480 @@
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-BOUNDS
+//! Linear relations between SSA values, found syntactically per function: integers of the
+//! form `k * root + c` (through `add`/`sub`/`mul`/`shl` by constants and 32-bit `conv`/
+//! `bitcast`), and pointers of the form `B + O + k * I` where `I` is an integer block
+//! parameter of the same loop (pointer induction variables made by address strength
+//! reduction, `p = a + i` stepped as `p += 1; i += 1`).
+//!
+//! Every relation holds modulo 2^32 (32-bit integer and address arithmetic wraps alike), so
+//! it is valid whatever the values: at an access, the pointer's offset is `O + k * I` for the
+//! value range of `I` there (refined by the loop test), and when that range lies inside the
+//! object, the address is exactly that word.
+
+use sir::{Function, Imm, Inst, Opcode, Type, Value};
+
+/// `k * root + c`; `root == None` is the constant `c`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ILin {
+    pub root: Option<Value>,
+    pub k: i128,
+    pub c: i128,
+}
+
+/// `base + off + kv * inv + k * var`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PLin {
+    pub base: Value,
+    pub off: i128,
+    pub var: Option<(Value, i128)>,
+    /// A loop-invariant term (a value defined before the loop) of a solved block parameter.
+    pub inv: Option<(Value, i128)>,
+}
+
+#[derive(Debug)]
+pub struct Rel {
+    pub ilin: Vec<ILin>,
+    pub plin: Vec<PLin>,
+}
+
+// TRLC-LINKS: REQ-TC-120
+fn is32(t: Type) -> bool {
+    matches!(t, Type::I32 | Type::U32)
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// The block each value is defined in (a parameter or an instruction result).
+fn def_blocks(f: &Function) -> Vec<usize> {
+    let mut d = vec![0usize; f.values.len()];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let results = b.insts.iter().filter_map(|i| i.result);
+        for v in b.params.iter().copied().chain(results) {
+            d[v.0 as usize] = bi;
+        }
+    }
+    d
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// The argument lists of the edges into block `bi`.
+fn incoming(f: &Function, bi: usize) -> Vec<&[Value]> {
+    f.blocks
+        .iter()
+        .flat_map(|b| b.term.targets())
+        .filter(|t| t.block.0 as usize == bi)
+        .map(|t| t.args.as_slice())
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// The relation of an integer constant.
+fn const_lin(i: &Inst, rt: Type) -> Option<ILin> {
+    let Imm::Int(k) = i.imm else { return None };
+    let c = if rt == Type::U32 {
+        k as u32 as i128
+    } else {
+        k as i32 as i128
+    };
+    Some(ILin {
+        root: None,
+        k: 0,
+        c,
+    })
+}
+
+/// The relations of one function, computed in reverse post-order.
+struct Solver<'f> {
+    f: &'f Function,
+    order: Vec<usize>,
+    def_block: Vec<usize>,
+    ilin: Vec<ILin>,
+    plin: Vec<PLin>,
+}
+
+/// A candidate relation `P = B + O + k * I`: block `bi`'s pointer parameter `p` (number
+/// `pi`) and integer parameter `iv` (number `ii`).
+struct Cand {
+    bi: usize,
+    pi: usize,
+    p: Value,
+    ii: usize,
+    iv: Value,
+}
+
+/// What the incoming edges say about a candidate relation.
+#[derive(Default)]
+struct Fit {
+    base: Option<Value>,
+    k: Option<i128>,
+    off: Option<i128>,
+    /// (base-offset o, constant start c0) of edges whose counter is a constant.
+    pending: Vec<(i128, i128)>,
+    inv: Option<(Value, i128)>,
+    /// P-relative steps (d, c') of the back edges.
+    back: Vec<(i128, i128)>,
+}
+
+impl Fit {
+    // TRLC-LINKS: REQ-TC-120
+    /// An entry edge with `P = B + o + kr*r, I = r + cI`.
+    fn same_counter(&mut self, o: i128, kr: i128) -> Option<()> {
+        if self.k.is_some_and(|x| x != kr) || self.off.is_some_and(|x| x != o) {
+            return None;
+        }
+        self.k = Some(kr);
+        self.off = Some(o);
+        Some(())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The loop-invariant term of an entry edge (`before`: defined before the loop).
+    fn set_inv(&mut self, x: (Value, i128), before: bool) -> Option<()> {
+        if !before || self.inv.is_some_and(|y| y != x) {
+            return None;
+        }
+        self.inv = Some(x);
+        Some(())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The factor k of the back edges: P steps by d while I steps by c'.
+    fn apply_back(&mut self) -> Option<()> {
+        for (d, c) in std::mem::take(&mut self.back) {
+            if c == 0 {
+                (d == 0).then_some(())?;
+                continue;
+            }
+            if d % c != 0 {
+                return None;
+            }
+            let kk = d / c;
+            if self.k.is_some_and(|x| x != kk) {
+                return None;
+            }
+            self.k = Some(kk);
+        }
+        Some(())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The offset O of the entry edges whose counter starts at a constant.
+    fn apply_pending(&mut self, kk: i128) -> Option<()> {
+        for (o, c0) in std::mem::take(&mut self.pending) {
+            let oo = o - kk * c0;
+            if self.off.is_some_and(|x| x != oo) {
+                return None;
+            }
+            self.off = Some(oo);
+        }
+        Some(())
+    }
+}
+
+impl<'f> Solver<'f> {
+    // TRLC-LINKS: REQ-TC-120
+    fn new(f: &'f Function, rpo: &[sir::Block]) -> Solver<'f> {
+        let n = f.values.len();
+        let mut order = vec![usize::MAX; f.blocks.len()];
+        for (i, b) in rpo.iter().enumerate() {
+            order[b.0 as usize] = i;
+        }
+        Solver {
+            f,
+            order,
+            def_block: def_blocks(f),
+            ilin: (0..n)
+                .map(|v| ILin {
+                    root: Some(Value(v as u32)),
+                    k: 1,
+                    c: 0,
+                })
+                .collect(),
+            plin: (0..n)
+                .map(|v| PLin {
+                    base: Value(v as u32),
+                    off: 0,
+                    var: None,
+                    inv: None,
+                })
+                .collect(),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn block(&mut self, bi: usize) {
+        self.solve_params(bi);
+        for i in &self.f.blocks[bi].insts {
+            self.inst(i);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn konst(&self, v: Value) -> Option<i128> {
+        let l = self.ilin[v.0 as usize];
+        l.root.is_none().then_some(l.c)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn inst(&mut self, i: &Inst) {
+        let Some(r) = i.result else { return };
+        let ri = r.0 as usize;
+        if i.op == Opcode::PtrAdd {
+            self.plin[ri] = self.ptr_add(i, ri);
+            return;
+        }
+        if let Some(l) = self.int_lin(i) {
+            self.ilin[ri] = l;
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The relation of a 32-bit integer result.
+    fn int_lin(&self, i: &Inst) -> Option<ILin> {
+        let rt = i.ty.unwrap_or(Type::I32);
+        if !is32(rt) {
+            return None;
+        }
+        match i.op {
+            Opcode::Const => const_lin(i, rt),
+            Opcode::Add | Opcode::Sub => self.add_lin(i),
+            Opcode::Mul => self.mul_lin(i),
+            Opcode::Shl => self.shl_lin(i),
+            Opcode::Conv | Opcode::Bitcast if is32(self.f.ty(i.args[0])) => {
+                Some(self.ilin[i.args[0].0 as usize])
+            }
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn add_lin(&self, i: &Inst) -> Option<ILin> {
+        let (x, y) = (i.args[0], i.args[1]);
+        let sgn = if i.op == Opcode::Sub { -1 } else { 1 };
+        if let Some(c) = self.konst(y) {
+            let l = self.ilin[x.0 as usize];
+            return Some(ILin {
+                c: l.c + sgn * c,
+                ..l
+            });
+        }
+        match (self.konst(x), i.op) {
+            (Some(c), Opcode::Add) => {
+                let l = self.ilin[y.0 as usize];
+                Some(ILin { c: l.c + c, ..l })
+            }
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn mul_lin(&self, i: &Inst) -> Option<ILin> {
+        let (x, y) = (i.args[0], i.args[1]);
+        let (v, c) = match (self.konst(x), self.konst(y)) {
+            (_, Some(c)) => (x, c),
+            (Some(c), _) => (y, c),
+            _ => return None,
+        };
+        let l = self.ilin[v.0 as usize];
+        Some(ILin {
+            root: l.root,
+            k: l.k * c,
+            c: l.c * c,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn shl_lin(&self, i: &Inst) -> Option<ILin> {
+        let s = self.konst(i.args[1]).filter(|s| (0..31).contains(s))?;
+        let l = self.ilin[i.args[0].0 as usize];
+        Some(ILin {
+            root: l.root,
+            k: l.k << s,
+            c: l.c << s,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn ptr_add(&self, i: &Inst, ri: usize) -> PLin {
+        let p = self.plin[i.args[0].0 as usize];
+        let l = self.ilin[i.args[1].0 as usize];
+        match (p.var, l.root) {
+            (_, None) => PLin {
+                off: p.off + l.c,
+                ..p
+            },
+            (None, Some(r)) if p.inv.is_none() => PLin {
+                base: p.base,
+                off: p.off + l.c,
+                var: Some((r, l.k)),
+                inv: None,
+            },
+            (Some((v, k)), Some(r)) if v == r => PLin {
+                base: p.base,
+                off: p.off + l.c,
+                var: Some((v, k + l.k)),
+                inv: p.inv,
+            },
+            _ => PLin {
+                base: Value(ri as u32),
+                off: 0,
+                var: None,
+                inv: None,
+            },
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Whether `v` is defined before block `bi` (in the entry block, or earlier in RPO).
+    fn before(&self, v: Value, bi: usize) -> bool {
+        let d = self.def_block[v.0 as usize];
+        self.order[d] < self.order[bi] || d == 0
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// For each pointer parameter P of block `bi`, tries `P = B + O + k * I` with I an
+    /// integer parameter of the same block, checked on every incoming edge.
+    fn solve_params(&mut self, bi: usize) {
+        let f = self.f;
+        let params = &f.blocks[bi].params;
+        if params.is_empty() {
+            return;
+        }
+        let edges = incoming(f, bi);
+        if edges.is_empty() {
+            return;
+        }
+        for (pi, p) in params.iter().enumerate() {
+            if !matches!(f.ty(*p), Type::Ptr(_)) {
+                continue;
+            }
+            if let Some(l) = self.solve_param(bi, (pi, *p), &edges) {
+                self.plin[p.0 as usize] = l;
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The relation of pointer parameter `p` with the first integer parameter that fits.
+    fn solve_param(&self, bi: usize, (pi, p): (usize, Value), edges: &[&[Value]]) -> Option<PLin> {
+        let params = &self.f.blocks[bi].params;
+        params
+            .iter()
+            .enumerate()
+            .filter(|(_, iv)| is32(self.f.ty(**iv)))
+            .find_map(|(ii, iv)| {
+                let c = Cand {
+                    bi,
+                    pi,
+                    p,
+                    ii,
+                    iv: *iv,
+                };
+                self.try_counter(&c, edges)
+            })
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn try_counter(&self, c: &Cand, edges: &[&[Value]]) -> Option<PLin> {
+        let mut fit = Fit::default();
+        for args in edges {
+            self.edge(c, args, &mut fit)?;
+        }
+        fit.apply_back()?;
+        let kk = fit.k?;
+        fit.apply_pending(kk)?;
+        Some(PLin {
+            base: fit.base?,
+            off: fit.off?,
+            var: Some((c.iv, kk)),
+            inv: fit.inv,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// What one incoming edge says (`None`: the candidate does not fit).
+    fn edge(&self, c: &Cand, args: &[Value], fit: &mut Fit) -> Option<()> {
+        let ap = self.plin[args[c.pi].0 as usize];
+        let ai = self.ilin[args[c.ii].0 as usize];
+        if ap.base == c.p && ap.var.is_none() {
+            return back_edge(c, (ap, ai), fit);
+        }
+        // entry edge: base must be defined before this block
+        if !self.before(ap.base, c.bi) || fit.base.is_some_and(|b| b != ap.base) {
+            return None;
+        }
+        fit.base = Some(ap.base);
+        self.entry_edge(c, (ap, ai), fit)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    fn entry_edge(&self, c: &Cand, (ap, ai): (PLin, ILin), fit: &mut Fit) -> Option<()> {
+        match (ap.var, ai.root) {
+            (Some((r, kr)), Some(ri)) if r == ri && ai.k == 1 => {
+                // P = B + o + kr*r, I = r + cI
+                fit.same_counter(ap.off - kr * ai.c, kr)
+            }
+            (None, None) if ap.inv.is_none() => {
+                fit.pending.push((ap.off, ai.c));
+                Some(())
+            }
+            (Some((r, kr)), None) if ap.inv.is_none() => {
+                // P = B + o + kr*r with r defined before the loop, I = c0
+                fit.set_inv((r, kr), self.before(r, c.bi))?;
+                fit.pending.push((ap.off, ai.c));
+                Some(())
+            }
+            _ => None,
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// A back edge: P + d, counter I + c'.
+fn back_edge(c: &Cand, (ap, ai): (PLin, ILin), fit: &mut Fit) -> Option<()> {
+    if ai.root != Some(c.iv) || ai.k != 1 {
+        return None;
+    }
+    fit.back.push((ap.off, ai.c));
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-120
+pub fn compute(f: &Function) -> Rel {
+    let rpo = f.rpo();
+    let mut s = Solver::new(f, &rpo);
+    // two rounds: block parameters use relations of values defined later in RPO (back edges)
+    for _round in 0..2 {
+        for b in &rpo {
+            s.block(b.0 as usize);
+        }
+    }
+    Rel {
+        ilin: s.ilin,
+        plin: s.plin,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // TRLC-LINKS: REQ-TC-120
+    #[test]
+    fn strength_reduced_pointer() {
+        let src = "global @a: dm 32\n\
+                   func @f() {\n\
+                   bb0():\n  %0: u32 = const 0\n  %1: ptr.dm = addr @a\n  %2: i32 = conv %0\n  %3: ptr.dm = ptradd %1, %2\n  br bb1(%0, %3)\n\
+                   bb1(%4: u32, %5: ptr.dm):\n  %6: u32 = const 1\n  %7: u32 = add %4, %6\n  %8: i32 = const 1\n  %9: ptr.dm = ptradd %5, %8\n  %10: u32 = const 32\n  %11: i1 = cmp.lt %7, %10\n  cbr %11, bb1(%7, %9), bb2()\n\
+                   bb2():\n  ret\n}\n";
+        let m = sir::parse_module(src).unwrap();
+        let r = compute(&m.funcs[0]);
+        assert_eq!(
+            r.plin[5],
+            PLin {
+                base: Value(1),
+                off: 0,
+                var: Some((Value(4), 1)),
+                inv: None
+            }
+        );
+    }
+}

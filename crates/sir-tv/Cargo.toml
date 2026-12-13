@@ -1,0 +1,13 @@
+[package]
+name = "sir-tv"
+description = "Translation validation of the sir optimiser: per-pass equivalence proofs with SMT/SAT solvers"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sir = { path = "../sir" }
+sir-smt = { path = "../sir-smt" }
+
+[lints]
+workspace = true

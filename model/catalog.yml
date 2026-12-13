@@ -1,0 +1,307 @@
+schemaVersion: 3
+catalog:
+  systems:
+  - id: SYS-TOOLCHAIN
+    name: toolchain
+    definition: 'open-sharc-toolchain: an open assembler, linker, boot-stream builder and compiler for ADSP-2146x
+      SHARC DSPs.'
+    aliases:
+    - the toolchain
+    - open-sharc-toolchain
+  dataTerms:
+  - id: TERM-OBJECT
+    name: object file
+    definition: ELF32 file with SHARC word-addressed sections (docs/object-format.md).
+  - id: TERM-BOOT-STREAM
+    name: boot stream
+    definition: The block sequence a 2146x reads at boot, in the public loader format.
+  - id: TERM-SIR
+    name: sir
+    definition: The toolchain's typed SSA IR with DSP primitives.
+  - id: TERM-INSTRUCTION
+    name: instruction word
+    definition: A SHARC instruction as a 48-bit word (16 or 32 bits for the short VISA forms) and its decoded form.
+  - id: TERM-ASM-SOURCE
+    name: assembly source
+    definition: A source text in the Programming Reference assembly syntax.
+  - id: TERM-C-SOURCE
+    name: C translation unit
+    definition: A C11 source file with its includes, as the compiler reads it.
+  - id: TERM-WORD
+    name: word
+    definition: The smallest addressable unit on the 2146x data side (32 bits; CHAR_BIT is 32).
+  - id: TERM-MIR
+    name: machine IR
+    definition: sharc-cc's representation of a function as SHARC instructions over virtual or allocated registers, between instruction selection and assembly output.
+  - id: TERM-EXECUTABLE
+    name: executable image
+    definition: An ELF32 executable that sharc-ld linked and placed by a memory map, ready for a boot stream or the simulator.
+  - id: TERM-LINK-MAP
+    name: map file
+    definition: The text file a link writes on request, with the memories and regions and their use and free space,
+      the output sections with their input sections, and the symbols with their addresses and sizes.
+  - id: TERM-WCET-FACTS
+    name: WCET facts
+    definition: Annotation lines, .wcet.loops entries and .wcet.guards records that state loop bounds, argument values, memory regions, indirect call targets, flow totals, call counts and versioning guards for sharc-wcet.
+  - id: TERM-PRESET-GRAPH
+    name: preset graph
+    definition: The period, margin, blocks per DSP, interrupt arrivals and DMA words that sharc-wcet checks against one audio block period.
+  - id: TERM-WCET-REPORT
+    name: WCET report
+    definition: The bound in core cycles of one call, or UNBOUNDED with the loops and reasons, with the assumptions it rests on.
+  - id: TERM-BOUNDS-CONFIG
+    name: bounds configuration
+    definition: The C sources with build flags, owned absolute memory, entry points, allocators, assembly contracts and accepted assumptions that sir-bounds reads.
+  - id: TERM-BOUNDS-BASELINE
+    name: assumption baseline
+    definition: The accepted uses of assumptions, function by function, that a sir-bounds run may not exceed.
+  - id: TERM-BOUNDS-REPORT
+    name: access verdict report
+    definition: Each load and store with its verdict PROVEN-IN-BOUNDS, NEEDS-ASSUMPTION or POSSIBLE-OUT-OF-BOUNDS.
+  - id: TERM-SMT-QUERY
+    name: solver query
+    definition: A satisfiability question as DIMACS CNF or SMT-LIB2 text that asks whether two computations can differ.
+  - id: TERM-TV-VERDICT
+    name: validation verdict
+    definition: PROVEN, PROVEN-UP-TO-K, COUNTEREXAMPLE or UNKNOWN for one function and one pass.
+  - id: TERM-TV-CASE
+    name: counterexample case
+    definition: A sir module holding a function before a pass and its .after.sir companion holding it after the pass, written when validation finds a counterexample.
+  - id: TERM-BUDGETS
+    name: cycle budgets
+    definition: The accepted simulated cycles and stack accesses per kernel and flag set in crates/sharc-bench/budgets.toml.
+  - id: TERM-LISTING
+    name: listing
+    definition: Text that sharc-objdump, sharc-nm, sharc-size or sharc-addr2line prints about an object or executable.
+  - id: TERM-MINED-WINDOWS
+    name: mined windows
+    definition: Straight-line machine-IR windows of two or three instructions counted by shape, with the shorter equivalents found for them.
+  - id: TERM-C-AST
+    name: typed syntax tree
+    definition: cfront's checked representation of a preprocessed translation unit, with C types on every expression, before it is lowered to sir.
+  - id: TERM-LEGAL-SIR
+    name: legalised sir
+    definition: A sir module in which every operation without a short SHARC sequence is a call to a run-time helper, ready for instruction selection.
+  - id: TERM-LOOP-FACTS
+    name: loop facts
+    definition: The loop headers a section-major interchange produced and the pairs of words and access ranges a run-time versioning test proved disjoint, which promotion and demotion of the same function may assume.
+  - id: TERM-ALLOCATED-MIR
+    name: allocated machine IR
+    definition: Machine IR of a function after register allocation, over physical registers and stack slots, on which the frame and the final stages run.
+  - id: TERM-PASS-STEP
+    name: pass step
+    definition: The name of a sir pass or machine-IR stage with the function before and after it, as a pass observer receives it.
+  - id: TERM-MEMORY-MAP
+    name: memory map
+    definition: The description of a target's internal blocks and external memory that sharc-ld places sections by (crates/sharc-ld/mem/*.mem).
+  - id: TERM-FAUST-PROGRAM
+    name: Faust program
+    definition: A program in the Faust language that the Faust compiler translates into C or, with the sir backend, into a sir module.
+  - id: TERM-SOLVER-ANSWER
+    name: solver answer
+    definition: The answer of one solver leg to a query, satisfiable with a model, unsatisfiable or unknown with a reason.
+  - id: TERM-ABSTRACT-STATE
+    name: abstract state
+    definition: The value ranges of the registers and memory words, the loop stack and the sequencer context that sharc-wcet's value analysis holds at one node of the flow graph.
+  events:
+  - id: EVT-ASM-SOURCE
+    name: the assembler reads a source file
+    definition: The assembler reads a source file.
+  - id: EVT-ASM-ERROR
+    name: a source line is invalid
+    definition: A source line has no valid encoding or syntax.
+  - id: EVT-OBJ-MALFORMED
+    name: an object file is malformed
+    definition: An object file read by a tool is truncated or does not follow docs/object-format.md.
+  - id: EVT-LINK
+    name: the linker places a section
+    definition: The linker places a section.
+  - id: EVT-LINK-OVERFLOW
+    name: a section exceeds its memory region
+    definition: A section exceeds its memory region.
+  - id: EVT-BOOT-BUILD
+    name: the user builds a boot stream
+    definition: The user builds a boot stream.
+  - id: EVT-BOOT-WALK
+    name: the user walks a boot stream
+    definition: The user runs sharc-ldr walk or sharc-romldr walk, or a tool reads a boot stream back to verify it.
+  - id: EVT-COMPILE
+    name: the compiler compiles a translation unit
+    definition: The compiler compiles a translation unit.
+  - id: EVT-FAUST-SIR
+    name: the Faust SIR backend translates a Faust program
+    definition: Faust built by tools/faust-sir/build.sh runs with -lang sir on a Faust program and writes its sir module.
+  - id: EVT-FAUST-SIR-UNSUPPORTED
+    name: a Faust program needs a feature outside the supported set of the Faust SIR backend
+    definition: The program, or the Faust options it is compiled with, needs a mode, number format, memory option or
+      FIR construct outside the Supported list of tools/faust-sir/README.md.
+  - id: EVT-DECODE
+    name: a tool decodes an instruction word
+    definition: A tool decodes an instruction word.
+  - id: EVT-SIMD-ORDER
+    name: the compiler orders the memory accesses of a SIMD loop
+    definition: sharc-cc's scheduler orders the loads and stores of a loop in SIMD (both processing elements) form.
+  - id: EVT-LANE-PAIR-ALLOC-FAIL
+    name: the register allocation of a paired loop fails
+    definition: A trial register allocation of a loop whose two lanes or two iterations were paired for SIMD needs more
+      spills than the code without the pairing or puts a stack access into the SIMD region.
+  - id: EVT-JAM-PAIR
+    name: the compiler pairs two outer loop iterations
+    definition: sir's unroll-and-jam fuses two iterations of an outer loop into one pass whose inner loop runs both
+      iterations' bodies, for the two processing elements.
+  - id: EVT-LINK-MAP
+    name: the user requests a map file
+    definition: The user runs sharc-ld or sharc-cc with -Map, or sharc-build, which always writes OUT.map.
+  - id: EVT-LINK-DEFAULT-MEM
+    name: the user requests the default memory description
+    definition: The user runs sharc-ld --print-default-memory.
+  - id: EVT-LINK-MEM-INVALID
+    name: a line of a memory description is invalid
+    definition: A line of the memory description that sharc-ld or sharc-cc reads (-T, or the built-in one) is not a
+      statement of the memory description syntax, or its operands are invalid.
+  - id: EVT-SLP-DIAG
+    name: the user requests the lane pairing diagnostics
+    definition: The user runs sharc-cc with SHARC_CC_SLP_DEBUG set.
+  - id: EVT-OPT-PASS
+    name: the compiler finishes an optimisation pass
+    definition: A sir optimisation pass, or the machine-IR step fill_delay_slots or finish_loops, has rewritten a function.
+  - id: EVT-TV-COUNTEREXAMPLE
+    name: the validator finds a counterexample
+    definition: The solvers give inputs for which the function before a pass and the function after it compute different results, and the sir interpreter confirms the difference.
+  - id: EVT-TV-DIFFERENCE
+    name: the validator replays a solver model
+    definition: The solvers give inputs for which the function before a pass and the function after it may compute different results, and sir-tv runs both functions on them in the sir interpreter.
+  - id: EVT-REWRITE
+    name: the optimiser applies a rewrite rule
+    definition: The e-graph optimiser or the proven peephole pass replaces code by the right-hand side of one of its rules.
+  - id: EVT-WCET-ANALYSE
+    name: the user analyses an entry symbol
+    definition: The user runs sharc-wcet on a linked image with an entry symbol.
+  - id: EVT-WCET-PRESET
+    name: the user checks a preset graph
+    definition: The user runs sharc-wcet with a preset graph that assigns blocks, interrupts and DMA to the DSPs.
+  - id: EVT-LOOP-UNBOUNDED
+    name: a loop has no bound
+    definition: Neither the loop counter, an induction variable, abstract unrolling, a compiler-emitted bound nor an annotation bounds the iterations of a loop.
+  - id: EVT-BOUNDS-CHECK
+    name: the user checks a program configuration
+    definition: The user runs sir-bounds on a configuration that names C sources, entry points, owned memory and accepted assumptions.
+  - id: EVT-ASSUMPTION-NEW
+    name: an assumption use is missing from the baseline
+    definition: A memory access is in bounds only under an assumption whose use the sir-bounds baseline does not list.
+  - id: EVT-MINE
+    name: the maintainer mines compiled code
+    definition: The maintainer runs the sharc-superopt miner over machine IR that sharc-cc produced.
+  - id: EVT-SIR-OPTIMISE
+    name: the compiler optimises a sir module
+    definition: sharc-cc runs the sir pass pipeline on a lowered or read sir module.
+  - id: EVT-OPT-CLEANUP
+    name: the optimiser cleans up a function
+    definition: A scalar pass of the sir pipeline (fold_constants, combine_offsets, simplify, mem2reg, fold_branches, remove_unreachable, remove_dead_params, dce) runs on a function.
+  - id: EVT-OPT-INLINE
+    name: the optimiser inlines a call
+    definition: inline_calls copies a callee into a caller.
+  - id: EVT-OPT-DIV-CONST
+    name: the optimiser replaces a division by a constant
+    definition: div_pow2 or div_const replaces an integer division or remainder by a constant.
+  - id: EVT-OPT-REM-COUNTER
+    name: the optimiser replaces the remainder of a counted loop's induction value by a wraparound counter
+    definition: rem_counters replaces (i + c) % P in a counted loop by a counter that wraps at P.
+  - id: EVT-OPT-IFCONV
+    name: the optimiser if-converts a branch
+    definition: if_convert turns a diamond or triangle into straight-line code with selects.
+  - id: EVT-OPT-LOOP-CANON
+    name: the optimiser canonicalises a counted loop
+    definition: canon_loops rewrites a counted loop into the shape the unroller and the hardware-loop finder accept.
+  - id: EVT-OPT-UNROLL
+    name: the optimiser unrolls a loop
+    definition: unroll_small_loops or full_unroll replaces a loop by copies of its body.
+  - id: EVT-OPT-JAM
+    name: the optimiser jams two outer iterations
+    definition: jam_outer_pairs runs two iterations of an outer loop per pass with their inner loops fused.
+  - id: EVT-OPT-INTERCHANGE
+    name: the optimiser interchanges a filter cascade
+    definition: interchange_cascades turns a sample loop around a section loop into a section loop around a sample loop.
+  - id: EVT-OPT-VERSION
+    name: the optimiser versions a loop
+    definition: version_loops or version_loop_bounds puts a run-time test before a copy of a loop.
+  - id: EVT-OPT-PROMOTE
+    name: the optimiser promotes a memory word
+    definition: promote_loop_memory keeps a loop-invariant memory word in a register across a loop.
+  - id: EVT-OPT-LOAD-CSE
+    name: the optimiser reuses a loaded value
+    definition: load_cse replaces a load by a value loaded or stored earlier in the block.
+  - id: EVT-OPT-RING
+    name: the optimiser turns a ring position into a circular buffer
+    definition: ring_idioms or wrapped_rings replaces masked or wrapped ring indexes by a circ value.
+  - id: EVT-OPT-STRENGTH
+    name: the optimiser reduces an induction expression
+    definition: strength_reduce or merge_pointer_ivs replaces an indexed address by a stepped pointer.
+  - id: EVT-CC-LEGALISE
+    name: the compiler legalises a sir module
+    definition: sharc-cc's legalize replaces operations without a short SHARC sequence by helper calls.
+  - id: EVT-CC-ISEL
+    name: the compiler selects instructions for a function
+    definition: sharc-cc's instruction selection turns one legalised sir function into machine IR over virtual registers.
+  - id: EVT-CC-PIPELINE
+    name: the compiler pipelines a hardware loop
+    definition: sharc-cc's modulo scheduler overlaps iterations of a hardware DO-loop body.
+  - id: EVT-CC-REGALLOC
+    name: the compiler allocates the registers of a function
+    definition: sharc-cc's register allocator assigns physical registers to the virtual registers of a function.
+    aliases:
+    - the compiler allocates registers
+  - id: EVT-CC-PACK
+    name: the compiler packs instructions
+    definition: peep::pack or the bundle rules combine computations and data moves into one instruction.
+  - id: EVT-CC-FINISH
+    name: the compiler finishes a function
+    definition: finish_function runs the frame, peephole, layout, packing, delay-slot and loop stages and the final checks.
+  - id: EVT-CC-EMIT
+    name: the compiler writes the assembly of a module
+    definition: sharc-cc emits the assembly text of a compiled module for sharc-as.
+  - id: EVT-CC-PHASE-FAIL
+    name: a compiler phase fails
+    definition: A phase of the sharc-cc driver (front end, optimisation, code generation, assembly, link or file output) returns an error.
+  - id: EVT-SMT-LEG
+    name: a solver leg answers
+    definition: One solver leg (bit-blasting with z3 as a SAT solver, cvc5, or z3 on SMT-LIB2) returns its answer to a query.
+  - id: EVT-WCET-PROPAGATE
+    name: the analyser propagates a state to a node
+    definition: sharc-wcet's value analysis carries the abstract state after an instruction to a successor node of the flow graph.
+  - id: EVT-WCET-STEP-BUDGET
+    name: the value analysis exceeds its step budget
+    definition: The worklist of one function's value analysis has run more than its step budget of node visits.
+  - id: EVT-FAUST-DIFFTEST
+    name: the user runs the Faust differential test
+    definition: The user runs scripts/faust/difftest.py on Faust programs, which compiles them through Faust's C output,
+      the Faust SIR backend or both, runs them in the simulator with sharc-bench and compares their words with x86
+      builds of the same C.
+  - id: EVT-SIM-WILD-FETCH
+    name: a simulated program fetches outside its code
+    definition: The simulator's core is about to execute an instruction at an address outside every allocated
+      executable section of the program sharc-bench runs, after a return to a bad address or a jump through a
+      clobbered register.
+  features:
+  - id: FEAT-SIMD
+    name: SIMD code generation is enabled
+    definition: SIMD code generation is enabled.
+  - id: FEAT-IPA-RA
+    name: per-callee clobber sets are enabled
+    definition: sharc-cc runs with -fipa-ra, or with --whole-program, which enables it by default (ADR-TC-IPA-RA).
+  - id: FEAT-TV
+    name: translation validation is enabled
+    definition: sharc-cc-tv runs with -fvalidate, SHARC_CC_VALIDATE=1 or SHARC_CC_TV=1.
+  - id: FEAT-SHARCPLUS
+    name: the target processor is SHARC+
+    definition: -mcpu=adsp-2156x (or a part number of that family) selects the SHARC+ core, or an object's ELF
+      e_flags name the SHARC+ family.
+  - id: FEAT-PROVEN-REWRITES
+    name: proven rewriting is enabled
+    definition: sharc-cc runs with -fegraph or -fproven-peep.
+  - id: FEAT-WHOLE-PROGRAM
+    name: whole-program compilation is enabled
+    definition: sharc-cc compiles several translation units together with --whole-program (or -fwhole-program).
+  - id: FEAT-PROFILE-USE
+    name: a cycle profile is given
+    definition: sharc-cc runs with -fprofile-use=FILE (a per-function cycle profile, "# sharc-profile v1").
