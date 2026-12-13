@@ -1,0 +1,674 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
+//! The kernel description of a clocked loop's hot path (docs/design/clocking.md section
+//! 4.5, REQ-TC-831): the text the kernel engine reads (docs/design/ksyn.md section 3).
+//!
+//! The description is a two-lane kernel over the instance as it is laid out:
+//!
+//! - the instance is a still stream region `INST` (`step=0`), one object per word; a lane
+//!   pair reads and writes its own words as one pair access (lane y's word follows lane
+//!   x's), a single unit reads a word as a broadcast and stores it with a one-lane store;
+//! - what differs between the lanes without being computed in the loop is a table entry
+//!   `TAB.tN` with a reference per lane that the caller resolves ([`Ref`]): a constant, a
+//!   carried coefficient word, a value from before the loop, an instance word the hot path
+//!   never stores (so the instance bus carries only the words that change every sample);
+//! - a single unit computes the same in both lanes (broadcast loads, table entries with
+//!   one reference), so the guard, which a SIMD call takes only when both lanes agree,
+//!   never sees a lane without meaning;
+//! - the guard is the proved fold ([`super::fold`]) and stands before every store: when it
+//!   fires, nothing of the iteration is stored and the exact iteration runs instead.
+//!
+//! Anything else declines with a reason, and the loop keeps the code it has.
+
+use super::expr::{Dag, Id, Key, Node};
+use super::fold::Fold;
+use super::lanes::Lanes;
+use super::plan::Plan;
+use crate::ir::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What a lane of a table entry holds; the caller of the engine fills the word.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ref {
+    /// The bits of a float constant.
+    Bits(u32),
+    /// An integer constant.
+    Int(i64),
+    /// The instance word at this offset, as the kernel is entered.
+    Word(i64),
+    /// The carried coefficient word with this index ([`super::table`]).
+    Coef(u32),
+    /// A value defined before the loop.
+    Value(Value),
+}
+
+impl Ref {
+    // TRLC-LINKS: REQ-TC-831
+    /// The reference as the description's `x=` / `y=` text.
+    pub fn text(&self) -> String {
+        match self {
+            Ref::Bits(b) => format!("k:{b:08x}"),
+            Ref::Int(n) => format!("i:{n}"),
+            Ref::Word(o) => format!("w:{o}"),
+            Ref::Coef(c) => format!("c:{c}"),
+            Ref::Value(v) => format!("v:{}", v.0),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// The reference of the text [`Ref::text`] writes.
+    pub fn parse(t: &str) -> Option<Ref> {
+        let (kind, rest) = t.split_once(':')?;
+        Some(match kind {
+            "k" => Ref::Bits(u32::from_str_radix(rest, 16).ok()?),
+            "i" => Ref::Int(rest.parse().ok()?),
+            "w" => Ref::Word(rest.parse().ok()?),
+            "c" => Ref::Coef(rest.parse().ok()?),
+            "v" => Ref::Value(Value(rest.parse().ok()?)),
+            _ => return None,
+        })
+    }
+}
+
+/// A pointer argument of the kernel, in the order of its stream regions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    /// The instance (region `INST`).
+    Instance,
+    /// A sample stream at the induction index (region `S<n>`): its base pointer, and
+    /// whether the kernel writes it.
+    Stream { base: Value, written: bool },
+}
+
+/// A place of the loop's memory that the kernel reaches through an object of its
+/// description: an instance word (its offset), or a stream's word of the iteration (the
+/// stream's base pointer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    Word(i64),
+    Stream(Value),
+}
+
+/// What the routine of a call guard reads and writes of the loop's memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Touched {
+    pub reads: BTreeSet<Place>,
+    pub writes: BTreeSet<Place>,
+    /// It has an access whose place is not known: it may read and write any of it.
+    pub all: bool,
+}
+
+/// How the description is written.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// The kernel's name.
+    pub name: String,
+    /// The symbol of the routine the guard calls.
+    pub routine: String,
+    /// The guard fires on every iteration (the worst case of a kernel, for measuring and
+    /// for tests: every sample runs the exact iteration).
+    pub fire: bool,
+    /// `Some`: the guard is a call after the stores of its iteration (the routine runs the
+    /// rest of the exact iteration, docs/design/clocking.md 4.8) and keeps these instance
+    /// words, as the iteration found them, in registers for the routine. `None`: the
+    /// guard is an exit before the stores (the routine runs the exact iteration).
+    pub old: Option<Vec<i64>>,
+    /// For a call guard: what the routine reads and writes; the guard then lists the
+    /// objects of those places (`reads`, `writes`: the engine's residual call,
+    /// docs/design/ksyn.md 3.7), so only their accesses are ordered against the call.
+    /// `None`: no lists beyond the table words (a description nothing is bound to).
+    pub rest: Option<Touched>,
+}
+
+/// The description of one loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelDesc {
+    /// The description text.
+    pub ksd: String,
+    /// The kernel's pointer arguments; the iteration count follows them.
+    pub pointers: Vec<Pointer>,
+    /// The table entries by object name (`TAB.<name>`): lane x, lane y.
+    pub table: Vec<(String, Ref, Ref)>,
+    /// Compute statements of the iteration (one per lane pair or single operation).
+    pub ops: usize,
+    /// The guard is a call after the stores ([`Options::old`]).
+    pub after: bool,
+    /// The registers the guard keeps for the routine, and per instance word kept as the
+    /// iteration found it its place among their words: register `i / 2`, lane `i % 2`.
+    pub kept: Vec<String>,
+    pub old: BTreeMap<i64, u32>,
+}
+
+type R<T> = Result<T, String>;
+
+/// A description under construction.
+struct Build<'a> {
+    plan: &'a Plan,
+    dag: &'a Dag,
+    opt: &'a Options,
+    /// Nodes of paired units (operations, own words): lane x's node and lane y's.
+    mate: BTreeMap<Id, (Id, Id)>,
+    /// The loop's induction value.
+    ind: Value,
+    /// Register names by (lane x node, lane y node).
+    reg: BTreeMap<(Id, Id), String>,
+    tables: Vec<(String, Ref, Ref, bool)>,
+    /// Stream regions: base pointer, written, the pointer's memory space.
+    streams: Vec<(Value, bool, Space)>,
+    stmts: Vec<String>,
+    /// Loads so far (for their names).
+    loads: usize,
+    ops: usize,
+    kept: Vec<String>,
+    old: BTreeMap<i64, u32>,
+    /// The objects of the loop's memory the statements access, with their places.
+    objs: Vec<(String, Vec<Place>)>,
+}
+
+// TRLC-LINKS: REQ-TC-831
+/// The description keyword of SIR operation `op` on type `ty`.
+fn keyword(op: Opcode, ty: Type) -> Option<&'static str> {
+    const FLOAT: [(Opcode, &str); 6] = [
+        (Opcode::Mul, "fmul"),
+        (Opcode::Add, "fadd"),
+        (Opcode::Sub, "fsub"),
+        (Opcode::Min, "fmin"),
+        (Opcode::Max, "fmax"),
+        (Opcode::Abs, "fabs"),
+    ];
+    // Integer minimum and maximum are signed.
+    const INT: [(Opcode, &str, bool); 6] = [
+        (Opcode::Add, "iadd", false),
+        (Opcode::Sub, "isub", false),
+        (Opcode::And, "iand", false),
+        (Opcode::Mul, "imul", false),
+        (Opcode::Min, "imin", true),
+        (Opcode::Max, "imax", true),
+    ];
+    match ty {
+        Type::F32 => FLOAT.iter().find(|e| e.0 == op).map(|e| e.1),
+        Type::I32 => INT.iter().find(|e| e.0 == op).map(|e| e.1),
+        Type::U32 => INT.iter().find(|e| e.0 == op && !e.2).map(|e| e.1),
+        _ => None,
+    }
+}
+
+impl Build<'_> {
+    // TRLC-LINKS: REQ-TC-831
+    /// What node `n` is when no operation of the loop computes it: a constant (also the
+    /// conversion of one), a coefficient word, a value from before the loop, or an
+    /// instance word the hot path never stores.
+    fn fixed(&self, n: Id) -> Option<Ref> {
+        match self.dag.node(n) {
+            Node::Leaf(v) => (*v != self.ind).then_some(Ref::Value(*v)),
+            Node::Word(c) => Some(Ref::Coef(*c)),
+            Node::Prev(k) => (!self.plan.stores.contains_key(k)).then_some(Ref::Word(k.1)),
+            Node::Op(i, kids) => self.constant(n, (i, kids)),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The constant of operation node `n`: a constant, or a conversion of one (computed
+    /// as the interpreter does).
+    fn constant(&self, n: Id, (i, kids): (&Inst, &[Id])) -> Option<Ref> {
+        let ty = self.dag.ty(n);
+        let bits = match i.op {
+            Opcode::Const => self.dag.const_of(n)?,
+            Opcode::Conv => {
+                let from = self.dag.ty(kids[0]);
+                let c = self.dag.const_of(kids[0])?;
+                let v = crate::interp::Val::W(c as u32);
+                crate::interp::eval_pure(i, (&[v], &[from]), ty).w() as i64
+            }
+            _ => return None,
+        };
+        Some(if ty == Type::F32 {
+            Ref::Bits(bits as u32)
+        } else {
+            Ref::Int(bits)
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// Appends a statement that defines `name`.
+    fn define(&mut self, name: String, rhs: String) -> String {
+        self.stmts.push(format!("{name} = {rhs}"));
+        name
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The register with table entry (`x`, `y`): one entry per distinct pair of references.
+    fn table(&mut self, x: Ref, y: Ref, int: bool) -> String {
+        let at = self.tables.iter().position(|t| (&t.1, &t.2) == (&x, &y));
+        let at = at.unwrap_or_else(|| {
+            self.tables
+                .push((format!("t{}", self.tables.len()), x, y, int));
+            self.tables.len() - 1
+        });
+        let name = self.tables[at].0.clone();
+        self.loads += 1;
+        self.define(format!("T{at}_{}", self.loads), format!("load TAB.{name}"))
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The register with instance words `a` (lane x) and `b` (lane y): a broadcast of one
+    /// word, or a pair access of two neighbours.
+    fn words(&mut self, a: i64, b: i64) -> R<String> {
+        let flag = match b - a {
+            0 => " bcast",
+            1 => "",
+            _ => return Err(format!("words {a} and {b} are not neighbours")),
+        };
+        self.loads += 1;
+        let name = format!("w{a}_{}", self.loads);
+        self.objs
+            .push((format!("INST@{a}"), (a..=b).map(Place::Word).collect()));
+        Ok(self.define(name, format!("load INST@{a}{flag}")))
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The stream region of the access at address node `addr` (`base + induction`).
+    fn stream(&mut self, addr: Id, written: bool) -> R<usize> {
+        let leaf = |n: Id| match self.dag.node(n) {
+            Node::Leaf(v) => Some(*v),
+            _ => None,
+        };
+        let kids = self.dag.args_of(addr, Opcode::PtrAdd);
+        let parts = kids.and_then(|k| Some((leaf(k[0])?, leaf(k[1])?)));
+        let Some((base, _)) = parts.filter(|(b, i)| *i == self.ind && *b != self.ind) else {
+            return Err("a stream access that is not base + induction".into());
+        };
+        let Type::Ptr(space) = self.dag.ty(addr) else {
+            return Err("a stream address that is no pointer".into());
+        };
+        let at = self.streams.iter().position(|s| s.0 == base);
+        let at = at.unwrap_or_else(|| {
+            self.streams.push((base, false, space));
+            self.streams.len() - 1
+        });
+        self.streams[at].1 |= written;
+        self.objs
+            .push((format!("S{at}@0"), vec![Place::Stream(base)]));
+        Ok(at)
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The register that holds node `a` in lane x and node `b` in lane y.
+    fn value(&mut self, a: Id, b: Id) -> R<String> {
+        if let Some(r) = self.reg.get(&(a, b)) {
+            return Ok(r.clone());
+        }
+        let r = match (self.fixed(a), self.fixed(b)) {
+            (Some(x), Some(y)) => self.table(x, y, self.dag.ty(a) != Type::F32),
+            (None, None) => self.computed(a, b)?,
+            _ => {
+                return Err(format!(
+                    "nodes {a} and {b}: a constant beside a computed value"
+                ))
+            }
+        };
+        self.reg.insert((a, b), r.clone());
+        Ok(r)
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// [`Build::value`] of nodes the loop computes or stores: a pair of own words, the two
+    /// lanes of a pair (exchanged if need be), or a single unit's node for both lanes.
+    fn computed(&mut self, a: Id, b: Id) -> R<String> {
+        match self.mate.get(&a).copied() {
+            Some(m) if m == (a, b) => self.lanes(a, b),
+            Some((x, y)) if (y, x) == (a, b) => {
+                let r = self.value(x, y)?;
+                let name = format!("s{x}_{y}");
+                Ok(self.define(name, format!("swap {r}")))
+            }
+            None if a == b && !self.mate.contains_key(&b) => self.lanes(a, a),
+            _ => Err(format!(
+                "nodes {a} and {b} are not the lanes of one register"
+            )),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The statement that computes node `a` in lane x and its mate `b` in lane y.
+    fn lanes(&mut self, a: Id, b: Id) -> R<String> {
+        let (i, ka, kb) = match (self.dag.node(a).clone(), self.dag.node(b).clone()) {
+            (Node::Prev(x), Node::Prev(y)) => return self.words(x.1, y.1),
+            (Node::Op(i, ka), Node::Op(j, kb)) if i.op == j.op && ka.len() == kb.len() => {
+                (i, ka, kb)
+            }
+            _ => return Err(format!("nodes {a} and {b} are not one operation")),
+        };
+        let name = format!("n{a}");
+        if i.op == Opcode::Load {
+            let s = self.stream(ka[0], false)?;
+            return match a == b {
+                true => Ok(self.define(name, format!("load S{s}@0 bcast"))),
+                false => Err("a lane pair reads two streams".into()),
+            };
+        }
+        let Some(word) = keyword(i.op, self.dag.ty(a)) else {
+            return Err(format!("operation {} has no kernel form", i.op.name()));
+        };
+        let mut rhs = word.to_string();
+        for (x, y) in ka.iter().zip(&kb) {
+            rhs = format!("{rhs} {}", self.value(*x, *y)?);
+        }
+        self.ops += 1;
+        Ok(self.define(name, rhs))
+    }
+
+    // TRLC-LINKS: REQ-TC-830, REQ-TC-831, REQ-TC-865
+    /// The guard's word `g`: the fold of the test registers, the same in both lanes.
+    /// Every load a test needs is made here, so this stands before the stores also when
+    /// the guard's call stands after them: a test reads its words as the iteration found
+    /// them.
+    fn fold(&mut self, fold: &Fold) -> R<()> {
+        let tests = &self.plan.test_vals;
+        let mut m: Option<String> = None;
+        let lanes = fold.x.iter().zip(&fold.y);
+        let regs: R<Vec<String>> = lanes
+            .map(|(x, y)| self.value(tests[*x], tests[*y]))
+            .collect();
+        let regs = regs?;
+        let alone = regs.len() == 1;
+        for (k, r) in regs.iter().enumerate() {
+            m = Some(match m {
+                None if !alone => r.clone(),
+                None => self.define("m0".into(), format!("fmin {r} {r}")),
+                Some(m) => self.define(format!("m{k}"), format!("fmin {m} {r}")),
+            });
+        }
+        let m = m.ok_or("no difference test")?;
+        if self.opt.fire {
+            // Forced: the word minus itself is zero in both lanes, so `le` always holds.
+            self.define("g".into(), format!("isub {m} {m}"));
+        } else {
+            self.define("ms".into(), format!("swap {m}"));
+            self.define("g".into(), format!("imin {m} ms"));
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-839
+    /// The objects with a place in `of` (every object for `all`), each once.
+    fn objects(&self, of: &BTreeSet<Place>, all: bool) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        let hit = |o: &&(String, Vec<Place>)| all || o.1.iter().any(|p| of.contains(p));
+        for (name, _) in self.objs.iter().filter(hit) {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-839, REQ-TC-862
+    /// The guard statement on value `g`: a call or an exit, with the registers it keeps
+    /// and the table words its routine may write. A call guard whose routine is known
+    /// ([`Options::rest`]) also lists the objects of the loop's memory the routine
+    /// writes and those it reads: the engine's residual call. The routine reads no
+    /// table word; a routine that reads none of the objects gets every one listed (the
+    /// clause marks the form).
+    fn call(&self) -> String {
+        let tables = self.tables.iter().filter(|t| rewritten(t));
+        let mut writes: Vec<String> = tables.map(|t| format!("TAB.{}", t.0)).collect();
+        let mut reads = Vec::new();
+        if let Some(t) = self.opt.rest.as_ref().filter(|_| self.opt.old.is_some()) {
+            writes.extend(self.objects(&t.writes, t.all));
+            reads = self.objects(&t.reads, t.all);
+            if reads.is_empty() {
+                reads = self.objects(&t.reads, true);
+            }
+        }
+        let list = |word: &str, of: &[String]| match of.is_empty() {
+            true => String::new(),
+            false => format!(" {word} {}", of.join(",")),
+        };
+        let (keep, writes) = (list("keep", &self.kept), list("writes", &writes));
+        let reads = list("reads", &reads);
+        let how = if self.opt.old.is_some() {
+            "call"
+        } else {
+            "exit"
+        };
+        let routine = &self.opt.routine;
+        format!("guard {how} {routine} if le on g{keep}{writes}{reads}")
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// Finds, for every word the routine needs as the iteration found it, the register the
+    /// hot path loaded it to and its lane there, or loads it (with its neighbour if that
+    /// is needed too): the guard keeps those registers.
+    fn keep(&mut self) -> R<()> {
+        let words = self.opt.old.clone().unwrap_or_default();
+        for w in &words {
+            if self.old.contains_key(w) {
+                continue;
+            }
+            if let Some(found) = self.loaded(*w) {
+                self.kept_at(*w, found);
+                continue;
+            }
+            let pair = words.contains(&(w + 1)) && self.loaded(w + 1).is_none();
+            let reg = self.words(*w, w + i64::from(pair))?;
+            self.kept_at(*w, (reg.clone(), 0));
+            if pair {
+                self.kept_at(w + 1, (reg, 1));
+            }
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// The register the hot path loaded instance word `w` to, and the lane.
+    fn loaded(&self, w: i64) -> Option<(String, u32)> {
+        let is = |n: &Id| matches!(self.dag.node(*n), Node::Prev(k) if k.1 == w);
+        let mut regs = self.reg.iter();
+        regs.find_map(|((a, b), r)| match (is(a), is(b)) {
+            (true, _) => Some((r.clone(), 0)),
+            (_, true) => Some((r.clone(), 1)),
+            _ => None,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// Records that the guard keeps word `w` in lane `lane` of register `reg`.
+    fn kept_at(&mut self, w: i64, (reg, lane): (String, u32)) {
+        let at = self.kept.iter().position(|k| *k == reg);
+        let at = at.unwrap_or_else(|| {
+            self.kept.push(reg);
+            self.kept.len() - 1
+        });
+        self.old.insert(w, 2 * at as u32 + lane);
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The lane y word of the pair whose lane x word is `k`; `Some(None)` when `k` is a
+    /// lane y word itself, `None` when it is no word of a pair.
+    fn lane_word(&self, k: &Key) -> Option<Option<Key>> {
+        let dag = self.dag;
+        let is = |n: &Id, k: &Key| *dag.node(*n) == Node::Prev(k.clone());
+        let w = (0..dag.len() as Id).find(|n| is(n, k))?;
+        let (x, y) = self.mate.get(&w).copied()?;
+        let Node::Prev(ky) = dag.node(y) else {
+            return None;
+        };
+        Some((x == w).then(|| ky.clone()))
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The store of word `k` with next value `next`: a pair store with its lane y word, a
+    /// one-lane store of a single word, nothing for a lane y word.
+    fn store(&mut self, k: &Key, next: Id) -> R<Option<String>> {
+        let line = match self.lane_word(k) {
+            Some(None) => return Ok(None),
+            Some(Some(ky)) if ky.1 != k.1 + 1 => {
+                return Err(format!("words {} and {} are not neighbours", k.1, ky.1))
+            }
+            Some(Some(ky)) => {
+                let other = self.plan.stores.get(&ky).copied();
+                let r = self.value(next, other.ok_or("a lane word is not stored")?)?;
+                self.objs.push((
+                    format!("INST@{}", k.1),
+                    vec![Place::Word(k.1), Place::Word(ky.1)],
+                ));
+                format!("store INST@{} {r}", k.1)
+            }
+            None => {
+                self.objs
+                    .push((format!("INST@{}", k.1), vec![Place::Word(k.1)]));
+                format!("store INST@{} {} lane=x", k.1, self.value(next, next)?)
+            }
+        };
+        Ok(Some(line))
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The stores of the instance words: one pair store per lane pair of words, a one-lane
+    /// store per single word.
+    fn stores(&mut self) -> R<()> {
+        for (k, next) in &self.plan.stores {
+            let line = self.store(k, *next)?;
+            self.stmts.extend(line);
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The stores to the output streams (one lane: the sample of this iteration).
+    fn outs(&mut self) -> R<()> {
+        for (addr, val) in &self.plan.outs {
+            let s = self.stream(*addr, true)?;
+            let r = self.value(*val, *val)?;
+            self.stmts.push(format!("store S{s}@0 {r} lane=x"));
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The description's head: the kernel, its regions and the table objects. A stream is
+    /// read on the bus of its pointer's type: a caller's buffer is DM unless the program
+    /// itself says it lives in PM.
+    fn declarations(&self) -> String {
+        let bus = |s: Space| if s == Space::Pm { "pm" } else { "dm" };
+        let int = |i: bool| if i { " int" } else { "" };
+        let streams = self.streams.iter().enumerate();
+        let streams =
+            streams.map(|(s, st)| format!("region S{s} stream step=1 bus={}\n", bus(st.2)));
+        let objs = self.tables.iter();
+        let objs = objs
+            .map(|(n, x, y, i)| format!("obj TAB.{n} x={} y={}{}\n", x.text(), y.text(), int(*i)));
+        let (streams, objs): (String, String) = (streams.collect(), objs.collect());
+        format!(
+            "kernel {}\nlanes 2\nregion INST stream step=0 bus=dm\n{streams}region TAB table bus=any\n{objs}",
+            self.opt.name
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-831
+    /// The description text and what the caller resolves.
+    fn finish(self) -> KernelDesc {
+        let mut t = self.declarations();
+        t += &self.stmts.join("\n");
+        t.push('\n');
+        let streams = self.streams.into_iter();
+        let streams = streams.map(|(base, written, _)| Pointer::Stream { base, written });
+        KernelDesc {
+            ksd: t,
+            pointers: std::iter::once(Pointer::Instance).chain(streams).collect(),
+            table: self.tables.into_iter().map(|t| (t.0, t.1, t.2)).collect(),
+            ops: self.ops,
+            after: self.opt.old.is_some(),
+            kept: self.kept,
+            old: self.old,
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-831
+/// Whether the exact iteration may change table entry `t`: it holds a coefficient word or
+/// an instance word.
+fn rewritten(t: &(String, Ref, Ref, bool)) -> bool {
+    let moves = |r: &Ref| matches!(r, Ref::Coef(_) | Ref::Word(_));
+    moves(&t.1) || moves(&t.2)
+}
+
+// TRLC-LINKS: REQ-TC-831
+/// The nodes of the paired units of `lanes` (operations and own words) with their lanes.
+fn mates(lanes: &Lanes, dag: &Dag, core_of: &BTreeMap<Key, usize>) -> BTreeMap<Id, (Id, Id)> {
+    let own = |n: Id, u: usize| match dag.node(n) {
+        Node::Prev(k) => core_of.get(k) == Some(&u),
+        _ => lanes.units[u].ops.contains(&n),
+    };
+    let pairs = lanes.pairs.iter().filter_map(|(x, y)| Some((*x, (*y)?)));
+    let nodes = pairs.flat_map(|(x, y)| {
+        let all = lanes.lane_nodes((x, y)).into_iter();
+        all.filter(move |(_, a, b)| own(*a, x) && own(*b, y))
+    });
+    nodes
+        .flat_map(|(_, a, b)| [(a, (a, b)), (b, (a, b))])
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-831
+/// The loop's induction value: the one value the back edge carries, stepping by one.
+/// `params` are the header's parameters.
+fn induction(plan: &Plan, params: &[Value]) -> R<Value> {
+    let dag = &plan.dag;
+    let ([p], [c]) = (params, plan.carried.as_slice()) else {
+        return Err("the loop carries more than its induction value".into());
+    };
+    let step = dag.args_of(*c, Opcode::Add).filter(|a| {
+        let one = dag.const_of(a[1]) == Some(1);
+        one && *dag.node(a[0]) == Node::Leaf(*p)
+    });
+    step.map(|_| *p)
+        .ok_or_else(|| "the carried value is no induction".into())
+}
+
+// TRLC-LINKS: REQ-TC-831
+/// The kernel description of the hot path of `plan` (its loop header has parameters
+/// `params`), or why there is none.
+pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<KernelDesc> {
+    if !plan.rows.is_empty() {
+        return Err("guard rows without a difference test".into());
+    }
+    let (lanes, core_of) = super::lanes::lanes(plan);
+    let lanes = lanes.settled((&plan.dag, &core_of));
+    let fold = super::fold::proved(plan, &lanes).ok_or("no proved fold")?;
+    let mut b = Build {
+        plan,
+        dag: &plan.dag,
+        opt,
+        mate: mates(&lanes, &plan.dag, &core_of),
+        ind: induction(plan, params)?,
+        reg: BTreeMap::new(),
+        tables: Vec::new(),
+        streams: Vec::new(),
+        stmts: Vec::new(),
+        loads: 0,
+        ops: 0,
+        kept: Vec::new(),
+        old: BTreeMap::new(),
+        objs: Vec::new(),
+    };
+    // Every value first, then the stores: a load never follows a store. An exit guard
+    // stands before the stores, a call guard after them.
+    b.stores()?;
+    b.outs()?;
+    let is_store = |s: &String| s.starts_with("store ");
+    let (stores, values) = std::mem::take(&mut b.stmts).into_iter().partition(is_store);
+    b.stmts = values;
+    b.keep()?;
+    b.fold(&fold)?;
+    let call = b.call();
+    if opt.old.is_some() {
+        b.stmts.extend::<Vec<String>>(stores);
+        b.stmts.push(call);
+    } else {
+        b.stmts.push(call);
+        b.stmts.extend::<Vec<String>>(stores);
+    }
+    Ok(b.finish())
+}

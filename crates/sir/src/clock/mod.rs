@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
+//! Clocking: guarded sample bodies from a lifted equation system
+//! (docs/design/clocking.md, ADR-TC-CLOCK).
+//!
+//! The body of an event-driven sample loop is lifted to equations ([`lift`]), its state
+//! words are classified by rate ([`rates`]), a superset guard and the hot-path values are
+//! planned ([`plan`]) and the loop is rewritten ([`emit`]): a hot block computes the
+//! every-sample values and the guard; when the guard is false the hot values are stored,
+//! otherwise the original body runs. Outputs and state are bit-identical.
+//!
+//! `SIR_CLOCK=1` turns the pass on in the pipeline (off by default until the owner approves
+//! REQ-TC-790..793); `SIR_CLOCK_TRACE=1` reports what each loop was classified as.
+//!
+//! With `SIR_CLOCK_KERNEL=1` as well and a kernel maker registered ([`set_kernel_maker`]),
+//! a clocked loop is bound to a synthesised kernel instead ([`bind`], section 4.7 of the
+//! design); a loop the maker gives no kernel for stays as it is. `SIR_CLOCK_FIRE=1` makes
+//! the kernel's guard fire on every iteration.
+
+mod bind;
+mod dnf;
+mod emit;
+mod expr;
+mod fold;
+mod kdesc;
+mod lanes;
+mod lift;
+mod plan;
+mod rates;
+mod residual;
+mod split;
+mod table;
+
+pub use bind::{Added, Bound, Maker, Request, TableWord};
+pub use fold::{obligation as fold_obligation, Fold};
+pub use kdesc::{KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
+pub use lanes::LaneReport;
+pub use residual::ResidualReport;
+pub use table::{set_prover, Prover};
+
+use crate::ir::*;
+use crate::loopcopy::innermost_loops;
+use rates::{Rate, Rates};
+
+/// Fewest assumptions (held words, counters) that make the rewrite worth its guard.
+const ASSUMED_MIN: usize = 2;
+
+// TRLC-LINKS: REQ-TC-793
+/// Whether the pipeline runs the pass (`SIR_CLOCK=1`).
+pub fn enabled() -> bool {
+    std::env::var("SIR_CLOCK").is_ok_and(|v| v == "1")
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// Whether the pipeline binds clocked loops to kernels (`SIR_CLOCK_KERNEL=1`, with
+/// `SIR_CLOCK=1`).
+pub fn kernel_enabled() -> bool {
+    enabled() && std::env::var("SIR_CLOCK_KERNEL").is_ok_and(|v| v == "1")
+}
+
+/// A kernel maker the pipeline can call.
+pub type KernelMaker = fn(&Request) -> Result<Bound, String>;
+
+static MAKER: std::sync::OnceLock<KernelMaker> = std::sync::OnceLock::new();
+
+thread_local! {
+    /// What the loops bound on this thread added, until the driver takes it.
+    static ADDED: std::cell::RefCell<Added> = std::cell::RefCell::new(Added::default());
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// Registers the kernel maker of the pipeline (once per process; later calls are ignored).
+pub fn set_kernel_maker(m: KernelMaker) {
+    let _ = MAKER.set(m);
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// What the loops the pipeline bound on this thread add to their module (functions that
+/// still have to be optimised, globals, externals, assembly); the list is emptied.
+pub fn take_added() -> Added {
+    ADDED.with(|a| a.take())
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-834
+/// Binds every innermost loop of `f` that clocks and gets a kernel from `make`, with
+/// the guard as `how` says; what the module of `f` gets. A loop without a kernel is
+/// unchanged.
+pub fn bind_kernels(f: &mut Function, how: Guard, make: &mut Maker) -> Added {
+    let mut added = Added::default();
+    for l in innermost_loops(f) {
+        match bind_loop(f, &l, (how, make)) {
+            Ok(a) => added.extend(a),
+            Err(why) => trace(f, l.header, &format!("no kernel: {why}")),
+        }
+    }
+    added
+}
+
+/// The guard of a bound kernel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Guard {
+    /// It fires on every iteration (the worst case; for measuring and for tests).
+    pub fire: bool,
+    /// It is an exit before the hot stores and its routine runs the whole exact iteration
+    /// (clocking.md 4.7); else a call after them, whose routine runs the rest (4.8).
+    pub exit: bool,
+    /// `Some`: whether the rows of an active mode are forced instead of tested (4.9),
+    /// whatever the environment says (`SIR_CLOCK_FORCE=1`).
+    pub force: Option<bool>,
+}
+
+type Bind<'a, 'm> = (Guard, &'a mut Maker<'m>);
+
+// TRLC-LINKS: REQ-TC-833
+/// One loop of [`bind_kernels`].
+fn bind_loop(f: &mut Function, l: &crate::loopcopy::Loop, how: Bind) -> Result<Added, String> {
+    let lf = lift::lift(f, l).ok_or("the body does not lift")?;
+    let mut rates = Rates::new(f, &lf);
+    let head = &f.blocks[l.header];
+    let defs = head.insts.iter().filter_map(|i| i.result);
+    let carried = head.params.iter().copied().chain(defs).collect();
+    let mut planned = || plan::plan(&mut rates, &carried);
+    let plan = match how.0.force {
+        Some(on) => plan::with_force(on, planned),
+        None => planned(),
+    };
+    let plan = plan.filter(|p| p.assumed >= ASSUMED_MIN);
+    let plan = plan.ok_or("nothing to assume")?;
+    bind_planned(f, (&lf, &plan), how)
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// Binds the planned loop of `lf`.
+fn bind_planned(
+    f: &mut Function,
+    (lf, plan): (&lift::Lifted, &plan::Plan),
+    (how, make): Bind,
+) -> Result<Added, String> {
+    let names = bind::Names::of(f, lf.l.header);
+    let mut opt = KernelOptions {
+        name: names.kernel.clone(),
+        routine: names.routine.clone(),
+        fire: how.fire,
+        old: (!how.exit).then(Vec::new),
+        rest: None,
+    };
+    let params = f.blocks[lf.l.header].params.clone();
+    let job = |desc| bind::Job {
+        lf,
+        plan,
+        desc,
+        names: &names,
+    };
+    let first = kdesc::describe(plan, &params, &opt)?;
+    let desc = match how.exit {
+        true => first,
+        false => {
+            // The guard keeps the words the routine needs as the iteration found them.
+            // and its statement lists what the routine reads and writes.
+            let (old, touched) = bind::rest_of(f, &job(&first))?;
+            (opt.old, opt.rest) = (Some(old), Some(touched));
+            kdesc::describe(plan, &params, &opt)?
+        }
+    };
+    let job = job(&desc);
+    if let Some(path) = std::env::var_os("SIR_CLOCK_KSD").filter(|_| desc.after) {
+        // The description as the engine gets it (with what the guard keeps).
+        let _ = std::fs::write(path, &desc.ksd);
+    }
+    if desc.after {
+        let kept = format!("the guard keeps {:?} for words {:?}", desc.kept, desc.old);
+        trace(f, lf.l.header, &kept);
+    }
+    let added = bind::bind(f, &job, make)?;
+    trace(
+        f,
+        lf.l.header,
+        &format!("bound to kernel _{}", names.kernel),
+    );
+    Ok(added)
+}
+
+// TRLC-LINKS: REQ-TC-835
+/// For every innermost loop of `f` that clocks: the obligation of the split whose part
+/// ahead stores the instance words at the offsets `words` (with their exact next values,
+/// which the rest reads from those words), or `None` when that split is the exact
+/// iteration by identity.
+pub fn split_obligations(f: &Function, words: &[i64]) -> Vec<Option<Function>> {
+    let obligation = |l: &crate::loopcopy::Loop| {
+        let lf = lift::lift(f, l)?;
+        Some(split::Split::storing(&lf, words).obligation(&lf))
+    };
+    innermost_loops(f).iter().filter_map(obligation).collect()
+}
+
+// TRLC-LINKS: REQ-TC-796
+/// The obligation of joining `n` difference tests by their minimum, as the pass asks its
+/// prover for it (the same for every loop: a proof ledger records it once per `n`).
+pub fn join_obligation(n: usize) -> Function {
+    table::join_obligation(&expr::Dag::default(), n)
+}
+
+// TRLC-LINKS: REQ-TC-790, REQ-TC-793
+/// Rewrites every qualifying innermost loop of `f` into its guarded form; returns whether
+/// anything changed.
+pub fn clock_loops(f: &mut Function) -> bool {
+    let mut changed = false;
+    for l in innermost_loops(f) {
+        changed |= clock_loop(f, &l);
+    }
+    changed
+}
+
+// TRLC-LINKS: REQ-TC-798
+/// The lane plan (units, classes, pairs of the hot equations; docs/design/clocking.md
+/// section 4.3) of every innermost loop of `f` that the pass would clock, in numbers. `f`
+/// is not changed.
+pub fn lane_reports(f: &Function) -> Vec<LaneReport> {
+    plans(f).iter().map(|(_, p)| lanes::report(p)).collect()
+}
+
+// TRLC-LINKS: REQ-TC-831
+/// The kernel description (docs/design/clocking.md section 4.5) of the hot path of every
+/// innermost loop of `f` that the pass would clock, or the reason there is none. `f` is not
+/// changed.
+pub fn kernel_descs(f: &Function, opt: &KernelOptions) -> Vec<Result<KernelDesc, String>> {
+    let plans = plans(f);
+    let descs = plans
+        .iter()
+        .map(|(params, p)| kdesc::describe(p, params, opt));
+    descs.collect()
+}
+
+// TRLC-LINKS: REQ-TC-839
+/// The residual of every innermost loop of `f` that the pass would clock: what is left
+/// of the exact iteration after the hot one, and what it needs (`SIR_CLOCK_TRACE=1` prints
+/// it during a compile).
+pub fn residual_reports(f: &Function) -> Vec<ResidualReport> {
+    let report_of = |l: &crate::loopcopy::Loop| {
+        let lf = lift::lift(f, l)?;
+        let mut rates = Rates::new(f, &lf);
+        let head = &f.blocks[l.header];
+        let defs = head.insts.iter().filter_map(|i| i.result);
+        let carried = head.params.iter().copied().chain(defs).collect();
+        let plan = plan::plan(&mut rates, &carried).filter(|p| p.assumed >= ASSUMED_MIN)?;
+        Some(residual::report(&lf, &plan))
+    };
+    innermost_loops(f).iter().filter_map(report_of).collect()
+}
+
+// TRLC-LINKS: REQ-TC-864
+/// Per loop of `f` that the pass would clock, with the rows of an active mode forced
+/// (docs/design/clocking.md section 4.9): the number of difference tests, and the number
+/// of rows the force stands for (the levels; an edge keeps its test). `f` is not changed.
+pub fn forced_reports(f: &Function) -> Vec<(usize, usize)> {
+    let count = |(_, p): &(Vec<Value>, plan::Plan)| {
+        let (force, tests): (Vec<_>, Vec<_>) = p.tests.iter().partition(|t| t.diffs.is_empty());
+        (tests.len(), force.iter().map(|t| t.rows.len()).sum())
+    };
+    plan::with_force(true, || plans(f))
+        .iter()
+        .map(count)
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-798
+/// The plan of every innermost loop of `f` that the pass would clock, with the loop
+/// header's parameters.
+fn plans(f: &Function) -> Vec<(Vec<Value>, plan::Plan)> {
+    let plan_of = |l: &crate::loopcopy::Loop| {
+        let lf = lift::lift(f, l)?;
+        let mut rates = Rates::new(f, &lf);
+        let head = &f.blocks[l.header];
+        let defs = head.insts.iter().filter_map(|i| i.result);
+        let carried = head.params.iter().copied().chain(defs).collect();
+        let plan = plan::plan(&mut rates, &carried).filter(|p| p.assumed >= ASSUMED_MIN)?;
+        Some((head.params.clone(), plan))
+    };
+    innermost_loops(f).iter().filter_map(plan_of).collect()
+}
+
+// TRLC-LINKS: REQ-TC-790, REQ-TC-793
+/// One loop: lift, classify, plan, emit.
+fn clock_loop(f: &mut Function, l: &crate::loopcopy::Loop) -> bool {
+    let Some(lf) = lift::lift(f, l) else {
+        trace(f, l.header, "declined: the body does not lift");
+        return false;
+    };
+    let mut rates = Rates::new(f, &lf);
+    let summary = summary(&rates);
+    detail(&rates);
+    let head = &f.blocks[l.header];
+    let defs = head.insts.iter().filter_map(|i| i.result);
+    let carried = head.params.iter().copied().chain(defs).collect();
+    let Some(plan) = plan::plan(&mut rates, &carried).filter(|p| p.assumed >= ASSUMED_MIN) else {
+        trace(
+            f,
+            l.header,
+            &format!("declined: nothing to assume ({summary})"),
+        );
+        return false;
+    };
+    let rows = plan.rows.len();
+    rows_detail(&plan);
+    if std::env::var_os("SIR_CLOCK_TRACE").is_some() {
+        trace(f, l.header, &format!("{:?}", lanes::report(&plan)));
+        trace(f, l.header, &format!("{:?}", residual::report(&lf, &plan)));
+    }
+    if std::env::var("SIR_CLOCK_TRACE").is_ok_and(|v| v == "3") {
+        eprint!("{}", lanes::dump(&plan));
+    }
+    dump_ksd(f, l.header, &plan);
+    if kernel_enabled() {
+        return bind_in_pipeline(f, (&lf, &plan));
+    }
+    let done = emit::emit(f, &lf, &plan);
+    if let Some(path) = std::env::var_os("SIR_CLOCK_DUMP").filter(|_| done) {
+        let _ = std::fs::write(path, f.to_string());
+    }
+    let what = if done {
+        "clocked"
+    } else {
+        "declined: hot path traps"
+    };
+    let note = format!(
+        "{what}: {summary}, assumed {}, rows {rows}, difference tests {}",
+        plan.assumed,
+        plan.tests.len()
+    );
+    trace(f, l.header, &note);
+    done
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// The pipeline's binding of a planned loop (`SIR_CLOCK_KERNEL=1`): with the registered
+/// maker; what it adds waits for [`take_added`]. Without a kernel the loop stays as it is.
+fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) -> bool {
+    let Some(maker) = MAKER.get() else {
+        trace(f, lf.l.header, "no kernel: no kernel maker");
+        return false;
+    };
+    let set = |name: &str, v: &str| std::env::var(name).is_ok_and(|x| x == v);
+    let how = Guard {
+        fire: set("SIR_CLOCK_FIRE", "1"),
+        exit: set("SIR_CLOCK_GUARD", "exit"),
+        force: None,
+    };
+    let mut make = |r: &Request| maker(r);
+    match bind_planned(f, (lf, plan), (how, &mut make)) {
+        Ok(a) => {
+            ADDED.with(|all| all.borrow_mut().extend(a));
+            true
+        }
+        Err(why) => {
+            trace(f, lf.l.header, &format!("no kernel: {why}"));
+            false
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-831
+/// `SIR_CLOCK_KSD=FILE`: writes the kernel description of the loop to FILE, or the reason
+/// there is none to standard error.
+fn dump_ksd(f: &Function, header: usize, plan: &plan::Plan) {
+    let Some(path) = std::env::var_os("SIR_CLOCK_KSD") else {
+        return;
+    };
+    let name: String = f.name.chars().filter(char::is_ascii_alphanumeric).collect();
+    let opt = KernelOptions {
+        routine: format!("_{name}_cold"),
+        name: format!("{name}_hot"),
+        fire: false,
+        // The call form without the kept words (those need the routine's function).
+        old: (!std::env::var("SIR_CLOCK_GUARD").is_ok_and(|v| v == "exit")).then(Vec::new),
+        rest: None,
+    };
+    match kdesc::describe(plan, &f.blocks[header].params, &opt) {
+        Ok(d) => {
+            let _ = std::fs::write(path, d.ksd);
+        }
+        Err(why) => eprintln!("clock: {} bb{header}: no kernel description: {why}", f.name),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-791
+/// The number of words of each rate.
+fn summary(r: &Rates) -> String {
+    let count = |p: fn(&Rate) -> bool| r.word.values().filter(|x| p(x)).count();
+    format!(
+        "words {} held {} counters {} shadows {} tick {}",
+        r.word.len(),
+        count(|x| matches!(x, Rate::Held(_))),
+        count(|x| matches!(x, Rate::Counter { .. })),
+        count(|x| matches!(x, Rate::Shadow(_))),
+        count(|x| matches!(x, Rate::Tick)),
+    )
+}
+
+// TRLC-LINKS: REQ-TC-790
+/// `SIR_CLOCK_TRACE=1`: one line per loop on standard error.
+fn trace(f: &Function, header: usize, note: &str) {
+    if std::env::var_os("SIR_CLOCK_TRACE").is_some() {
+        eprintln!("clock: {} bb{header}: {note}", f.name);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-791
+/// `SIR_CLOCK_TRACE=2`: every word's rate and condition on standard error.
+fn detail(r: &Rates) {
+    if !std::env::var("SIR_CLOCK_TRACE").is_ok_and(|v| v == "2") {
+        return;
+    }
+    let dag = &r.lf.dag;
+    let lit = |(a, pos): &dnf::Lit| {
+        let n = match a {
+            dnf::Atom::Mode(n) => format!("M[{}]", dag.show(*n, 0)),
+            dnf::Atom::Cmp(n) => format!("A[{}]", dag.show(*n, 2)),
+            dnf::Atom::Opaque(n) => format!("T[{}]", dag.show(*n, 2)),
+        };
+        if *pos {
+            n
+        } else {
+            format!("!{n}")
+        }
+    };
+    let cond = |d: &dnf::Dnf| {
+        let cs =
+            d.0.iter()
+                .map(|c| c.iter().map(lit).collect::<Vec<_>>().join(" & "));
+        cs.collect::<Vec<_>>().join("\n      | ")
+    };
+    for (k, rate) in &r.word {
+        let next = dag.show(r.lf.next[k], 3);
+        match rate {
+            Rate::Held(d) => eprintln!("  w{} held: {}\n      next {next}", k.1, cond(d)),
+            Rate::Counter { reset, .. } => eprintln!("  w{} counter, reset: {}", k.1, cond(reset)),
+            Rate::Shadow(h) => eprintln!("  w{} shadow of w{}", k.1, h.1),
+            Rate::Tick => eprintln!("  w{} tick: {next}", k.1),
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-792
+/// `SIR_CLOCK_TRACE=2`: every guard row on standard error.
+fn rows_detail(p: &plan::Plan) {
+    if !std::env::var("SIR_CLOCK_TRACE").is_ok_and(|v| v == "2") {
+        return;
+    }
+    for row in &p.rows {
+        let test = |t: &plan::Test| match t {
+            plan::Test::Mode(n, pos) => {
+                format!("{}{}", if *pos { "" } else { "!" }, p.dag.show(*n, 0))
+            }
+            plan::Test::Cmp(n) => p.dag.show(*n, 3),
+        };
+        let ts: Vec<String> = row.iter().map(test).collect();
+        eprintln!("  row: {}", ts.join(" & "));
+    }
+    for t in &p.tests {
+        eprintln!(
+            "  test: {} differences, {} coefficient words",
+            t.diffs.len(),
+            t.coefs.len()
+        );
+        for (cond, cmps) in &t.rows {
+            let lit = |(n, pos): &(expr::Id, bool)| {
+                format!("{}{}", if *pos { "" } else { "!" }, p.dag.show(*n, 0))
+            };
+            let conj = |c: &table::ModeConj| c.iter().map(lit).collect::<Vec<_>>().join("&");
+            let on: Vec<String> = cond.iter().map(conj).collect();
+            let cs: Vec<String> = cmps.iter().map(|c| p.dag.show(*c, 2)).collect();
+            eprintln!("    [{}] {}", on.join(" | "), cs.join(" & "));
+        }
+    }
+}

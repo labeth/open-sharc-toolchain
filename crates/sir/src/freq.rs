@@ -246,16 +246,19 @@ impl<'a> ColdOps<'a> {
 }
 
 // TRLC-LINKS: REQ-TC-301
-/// `x` when `c` is `cmp.ne x, 0` (an integer zero constant).
+/// `x` when `c` is `cmp.ne x, 0` (an integer zero constant). `c` may be defined by any
+/// instruction, with any number of operands (a constant condition has none).
 fn ne_zero(f: &Function, defs: &Defs, c: Value) -> Option<Value> {
     let i = defs.get(&c)?;
-    let ne = i.op == Opcode::Cmp && matches!(i.imm, Imm::Cond(Cond::Ne));
-    let zero = |v: Value| {
-        defs.get(&v)
-            .is_some_and(|d| d.op == Opcode::Const && matches!(d.imm, Imm::Int(0)))
-            && f.ty(v).is_int()
-    };
-    (ne && zero(i.args[1])).then_some(i.args[0])
+    if i.op != Opcode::Cmp || !matches!(i.imm, Imm::Cond(Cond::Ne)) {
+        return None;
+    }
+    let (x, z) = (*i.args.first()?, *i.args.get(1)?);
+    let zero = defs
+        .get(&z)
+        .is_some_and(|d| d.op == Opcode::Const && matches!(d.imm, Imm::Int(0)))
+        && f.ty(z).is_int();
+    zero.then_some(x)
 }
 
 /// Instruction results to their defining instructions.

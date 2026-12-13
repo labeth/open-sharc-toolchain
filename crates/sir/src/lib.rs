@@ -25,6 +25,7 @@ pub mod boolarith;
 pub mod boolrange;
 pub mod build;
 pub mod canon;
+pub mod clock;
 pub mod cmpremat;
 pub mod cntrebase;
 pub mod colddemote;

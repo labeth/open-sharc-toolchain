@@ -1,0 +1,1241 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
+//! Binding a clocked loop to a kernel (docs/design/clocking.md section 4.7, REQ-TC-833).
+//!
+//! The hot path of the loop becomes a call of a synthesised kernel, the exact iteration a
+//! function of its own that the kernel's exit guard calls:
+//!
+//! ```text
+//!   pre:    ok = the loop runs for at least the kernel's fewest iterations and no written
+//!           stream overlaps another one
+//!           cbr ok -> bound | header(start)        (the loop itself stays: the fallback)
+//!   bound:  k = the kernel's instance: a block of this call's frame, its state words zero
+//!           every table word of the kernel in k (constants, coefficient words, instance words)
+//!           call kernel(k, instance, stream pointers.., count, outside values..)
+//!           each shadow word = its home word
+//!           br header(bound)                       (the loop's own exit follows)
+//!
+//!   exact(instance, stream pointers.., k, env):    (C ABI; called through a shim)
+//!           one iteration of the original body at these pointers
+//!           the table words (in k) the iteration may have changed, again
+//! ```
+//!
+//! The kernel keeps nothing of its own from call to call (its state is the loop's
+//! instance, which it reaches through a pointer), so its instance (docs/design/ksyn.md
+//! 5.6) is memory of the call: no kernel of a clocked loop has static storage
+//! (REQ-TC-861).
+//!
+//! The outside values the exact iteration needs are arguments of the kernel's call behind
+//! its count: words of the caller's frame, one set per call (nothing of a call is in static
+//! storage here: REQ-TC-837). The kernel does not read them; the routine hands their
+//! address (`env`) to the exact iteration.
+//!
+//! The split of an iteration into a part computed ahead (A) and the rest (C,
+//! [`super::split`]) is the general form; without lane pairs across iterations A is empty
+//! and C is the exact iteration.
+
+use super::emit::Builder;
+use super::expr::{Id, Key, Node};
+use super::kdesc::{KernelDesc, Place, Pointer, Ref, Touched};
+use super::lift::Lifted;
+use super::plan::Plan;
+use super::table;
+use crate::ir::*;
+use crate::opt::{AddrFacts, Root};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One word of a kernel's table: where it is and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableWord {
+    /// The word's offset in the kernel's instance (its DM part).
+    pub word: u32,
+    /// `None`: the word is zero.
+    pub value: Option<Ref>,
+    /// The word holds integer bits.
+    pub int: bool,
+}
+
+/// What a kernel maker is asked for.
+#[derive(Clone, Debug)]
+pub struct Request<'a> {
+    pub desc: &'a KernelDesc,
+    /// The symbol of the routine the kernel's guard calls (the maker defines it).
+    pub routine: &'a str,
+    /// The function the routine has to call with the C ABI: the kernel's pointers, in
+    /// their order, as they are for the fired iteration.
+    pub exact: &'a str,
+    /// Instructions of one iteration of the loop as it is (an estimate of today's cost).
+    pub today: usize,
+    /// The stack argument word of the kernel's call (docs/abi.md: word `k` is at
+    /// `I6 + 1 + k` in the kernel) where the outside values of the exact iteration start;
+    /// the routine passes that address as the last argument of `exact`. `None`: the exact
+    /// iteration takes no such argument.
+    pub env: Option<u32>,
+}
+
+/// A kernel for a [`Request`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bound {
+    /// The kernel function's symbol: its instance, the pointers in the description's
+    /// order, then the count.
+    pub kernel: String,
+    /// The words of the kernel's instance (DM; a kernel whose instance has a PM part is
+    /// none a loop is bound to) and the table words among them. Every other word is
+    /// state the kernel wants zero before its first call.
+    pub inst_words: u32,
+    pub tables: Vec<TableWord>,
+    /// The fewest iterations the kernel may be called for.
+    pub min_count: u32,
+    /// File-scope assembly: the kernel, its blocks and the guard's routine.
+    pub asm: String,
+}
+
+/// What binding adds to the module of the function.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Added {
+    pub funcs: Vec<Function>,
+    pub globals: Vec<Global>,
+    pub externs: Vec<Extern>,
+    pub asm: Vec<String>,
+}
+
+impl Added {
+    // TRLC-LINKS: REQ-TC-833
+    /// Appends `other`.
+    pub fn extend(&mut self, other: Added) {
+        self.funcs.extend(other.funcs);
+        self.globals.extend(other.globals);
+        self.externs.extend(other.externs);
+        self.asm.extend(other.asm);
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Moves everything into module `m`; the index of the first function added.
+    pub fn into_module(self, m: &mut Module) -> usize {
+        let first = m.funcs.len();
+        m.funcs.extend(self.funcs);
+        m.globals.extend(self.globals);
+        for e in self.externs {
+            if !m.externs.contains(&e) {
+                m.externs.push(e);
+            }
+        }
+        m.asm.extend(self.asm);
+        first
+    }
+}
+
+/// A kernel maker: the kernel of a description, or why there is none.
+pub type Maker<'m> = dyn FnMut(&Request) -> Result<Bound, String> + 'm;
+
+type R<T> = Result<T, String>;
+
+/// The argument words the C ABI passes in registers (docs/abi.md); later ones are words of
+/// the caller's frame.
+const ARG_REGS: usize = 3;
+
+/// The loop as binding reads it.
+struct Cx<'a> {
+    lf: &'a Lifted,
+    plan: &'a Plan,
+    /// The instance pointer (the root of every word).
+    inst: Value,
+    count: Count,
+    /// Stream base pointers in the kernel's order, and whether the kernel writes them.
+    streams: Vec<(Value, bool)>,
+}
+
+/// How the loop counts: `for (ind = start; ind < bound; ind++)`.
+#[derive(Clone, Copy)]
+struct Count {
+    ind: Value,
+    /// The first value: a constant that is not negative.
+    start: Value,
+    from: i64,
+    bound: Value,
+}
+
+/// The definitions of a function's values, and the blocks of one loop of it.
+struct Scope<'a> {
+    f: &'a Function,
+    body: &'a BTreeSet<usize>,
+    defs: BTreeMap<Value, (usize, usize)>,
+}
+
+impl Scope<'_> {
+    // TRLC-LINKS: REQ-TC-833
+    /// The instruction that defines `v`.
+    fn def(&self, v: Value) -> Option<&Inst> {
+        self.defs.get(&v).map(|(b, k)| &self.f.blocks[*b].insts[*k])
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Whether `v` is defined in the loop (an instruction or a block parameter).
+    fn inside(&self, v: Value) -> bool {
+        let by_inst = self
+            .defs
+            .get(&v)
+            .is_some_and(|(b, _)| self.body.contains(b));
+        let param = |b: &usize| self.f.blocks[*b].params.contains(&v);
+        by_inst || self.body.iter().any(param)
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// The bound of the header's test `ind < bound` (signed, the bound from outside the
+    /// loop, the loop entered on the true edge).
+    fn bound(&self, header: usize, ind: Value) -> R<Value> {
+        let Term::CondBr(c, t, _) = &self.f.blocks[header].term else {
+            return Err("the header does not test".into());
+        };
+        if !self.body.contains(&(t.block.0 as usize)) {
+            return Err("the loop is entered on the false edge".into());
+        }
+        let lt = |i: &&Inst| i.op == Opcode::Cmp && i.imm == Imm::Cond(Cond::Lt);
+        let int = self.f.ty(ind) == Type::I32;
+        match self.def(*c).filter(lt).map(|i| &i.args[..]) {
+            Some([a, n]) if *a == ind && int && !self.inside(*n) => Ok(*n),
+            _ => Err("the header's test is not induction < bound".into()),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// How the loop with header `header` and preheader `pre` counts.
+    fn count(&self, header: usize, pre: usize) -> R<Count> {
+        let [ind] = self.f.blocks[header].params[..] else {
+            return Err("the loop carries more than its induction value".into());
+        };
+        let bound = self.bound(header, ind)?;
+        let Term::Br(enter) = &self.f.blocks[pre].term else {
+            return Err("the preheader does not end in a branch".into());
+        };
+        let start = enter.args[0];
+        let konst = self.def(start).filter(|i| i.op == Opcode::Const);
+        match konst.map(|i| &i.imm) {
+            Some(Imm::Int(n)) if *n >= 0 => Ok(Count {
+                ind,
+                start,
+                from: *n,
+                bound,
+            }),
+            _ => Err("the induction does not start at a constant".into()),
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// The instruction that defines each value of `f`, by block.
+fn defs(f: &Function) -> BTreeMap<Value, (usize, usize)> {
+    let blocks = f.blocks.iter().enumerate();
+    let all = blocks.flat_map(|(b, blk)| {
+        let insts = blk.insts.iter().enumerate();
+        insts.filter_map(move |(k, i)| Some((i.result?, (b, k))))
+    });
+    all.collect()
+}
+
+/// An operation and the type of its result.
+type Head = (Opcode, Type);
+
+// TRLC-LINKS: REQ-TC-833
+/// Appends an instruction with a result to block `b` of `f`.
+fn push((f, b): (&mut Function, usize), (op, ty): Head, (imm, args): (Imm, Vec<Value>)) -> Value {
+    let r = f.new_value(ty);
+    f.blocks[b].insts.push(Inst {
+        result: Some(r),
+        ty: Some(ty),
+        op,
+        flags: Flags::default(),
+        imm,
+        args,
+    });
+    r
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// The instruction `op` with result `r` of type `ty`.
+fn inst((r, ty): (Value, Type), op: Opcode, (imm, args): (Imm, Vec<Value>)) -> Inst {
+    Inst {
+        result: Some(r),
+        ty: Some(ty),
+        op,
+        flags: Flags::default(),
+        imm,
+        args,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// The instance pointer: the parameter of `f` every word of `lf` is a word of.
+fn instance(f: &Function, lf: &Lifted) -> R<Value> {
+    let roots: BTreeSet<&Root> = lf.word_ty.keys().map(|k| &k.0).collect();
+    match roots.into_iter().collect::<Vec<_>>()[..] {
+        [Root::Val(v)] if f.params().contains(v) => Ok(*v),
+        _ => Err("the words are not those of one instance parameter".into()),
+    }
+}
+
+impl<'a> Cx<'a> {
+    // TRLC-LINKS: REQ-TC-833
+    /// The loop of `lf` in `f` as binding needs it, or why it does not bind.
+    fn new(f: &Function, (lf, plan): (&'a Lifted, &'a Plan), d: &KernelDesc) -> R<Cx<'a>> {
+        let l = &lf.l;
+        let scope = Scope {
+            f,
+            body: &l.body,
+            defs: defs(f),
+        };
+        let inst = instance(f, lf)?;
+        let count = scope.count(l.header, l.pre)?;
+        let streams = d.pointers.iter().filter_map(|p| match p {
+            Pointer::Stream { base, written } => Some((*base, *written)),
+            Pointer::Instance => None,
+        });
+        let streams: Vec<(Value, bool)> = streams.collect();
+        let refs = d.table.iter().flat_map(|t| [&t.1, &t.2]);
+        let outer = |r: &Ref| !matches!(r, Ref::Value(v) if scope.inside(*v));
+        let apart = |s: &(Value, bool)| !scope.inside(s.0) && s.0 != inst;
+        if !streams.iter().all(apart) || !refs.into_iter().all(outer) {
+            return Err("a kernel operand is defined in the loop".into());
+        }
+        Ok(Cx {
+            lf,
+            plan,
+            inst,
+            count,
+            streams,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Whether `v` is a stream base pointer.
+    fn base(&self, v: Value) -> bool {
+        self.streams.iter().any(|s| s.0 == v)
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Whether `v` is the induction value or a stream base pointer: values the exact
+    /// iteration may only read as `base + induction`.
+    fn special(&self, v: Value) -> bool {
+        v == self.count.ind || self.base(v)
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// The instance word at offset `k` as it is in memory.
+    fn word(&self, b: &mut Builder, k: i64) -> R<Value> {
+        let key: Key = (Root::Val(self.inst), k);
+        let ty = self
+            .lf
+            .word_ty
+            .get(&key)
+            .ok_or("an unknown instance word")?;
+        let a = b.address(&key);
+        Ok(b.push((Opcode::Load, *ty), Imm::None, vec![a]))
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Coefficient word `ix` for the mode words as they are in memory (once per `coefs`).
+    fn coef(&self, b: &mut Builder, ix: u32, coefs: &mut BTreeMap<u32, Value>) -> R<Value> {
+        if let Some(v) = coefs.get(&ix) {
+            return Ok(*v);
+        }
+        let mut words = self.plan.tests.iter().flat_map(|t| &t.coefs);
+        let c = words
+            .nth(ix as usize)
+            .ok_or("an unknown coefficient word")?;
+        let v = table::coef_value(b, c);
+        coefs.insert(ix, v);
+        Ok(v)
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// What table word `t` holds, as a value.
+    fn held(&self, b: &mut Builder, t: &TableWord, coefs: &mut BTreeMap<u32, Value>) -> R<Value> {
+        let ty = if t.int { Type::I32 } else { Type::F32 };
+        let konst = |b: &mut Builder, n: i64| b.push((Opcode::Const, ty), Imm::Int(n), vec![]);
+        Ok(match &t.value {
+            None => konst(b, 0),
+            Some(Ref::Bits(x)) => konst(b, i64::from(*x)),
+            Some(Ref::Int(n)) => konst(b, *n),
+            Some(Ref::Value(v)) => *v,
+            Some(Ref::Word(k)) => self.word(b, *k)?,
+            Some(Ref::Coef(ix)) => self.coef(b, *ix, coefs)?,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// The stores of the table words (`all`), or of those the exact iteration may change:
+    /// coefficient words and instance words, in the kernel's instance at `k`. Every
+    /// value first, then the stores: no load of the loop's instance follows a store to
+    /// the kernel's (the two are not known to be apart where the stores are read).
+    fn fill(&self, b: &mut Builder, (k, tables): (Value, &[TableWord]), all: bool) -> R<()> {
+        let mut coefs: BTreeMap<u32, Value> = BTreeMap::new();
+        let moves = |t: &&TableWord| matches!(t.value, Some(Ref::Coef(_) | Ref::Word(_)));
+        let tables: Vec<&TableWord> = tables.iter().filter(|t| all || moves(t)).collect();
+        let held = tables.iter().map(|t| self.held(b, t, &mut coefs));
+        let held: Vec<Value> = held.collect::<R<_>>()?;
+        for (t, v) in tables.iter().zip(held) {
+            let a = word_at(b, k, t.word);
+            b.store(a, v);
+        }
+        Ok(())
+    }
+}
+
+// TRLC-LINKS: REQ-TC-861
+/// The address of word `w` of the kernel's instance at `k`.
+fn word_at(b: &mut Builder, k: Value, w: u32) -> Value {
+    let off = b.push((Opcode::Const, Type::I32), Imm::Int(i64::from(w)), vec![]);
+    b.push(
+        (Opcode::PtrAdd, Type::Ptr(Space::Dm)),
+        Imm::None,
+        vec![k, off],
+    )
+}
+
+/// The exact iteration under construction: a copy of the function whose loop blocks stay.
+struct Exact<'a> {
+    cx: &'a Cx<'a>,
+    /// The function the loop is in (definitions outside the loop are read from it).
+    scope: Scope<'a>,
+    c: Function,
+    /// The pointer to the outside values handed over (a parameter).
+    env: Value,
+    /// The pointer to the kernel's instance (a parameter).
+    kernel: Value,
+    /// Outside values handed over, by word.
+    handed: Vec<Value>,
+    done: BTreeSet<Value>,
+    entry: Vec<Inst>,
+    /// The rest of an iteration after the hot one ([`Form::Rest`]): where its values come
+    /// from, and the frame of the words kept as the iteration found them.
+    subs: BTreeMap<Value, Sub>,
+    frame: Frame,
+}
+
+/// What the hot iteration left in memory, for the rest of the exact iteration.
+struct Left<'a> {
+    lf: &'a Lifted,
+    plan: &'a Plan,
+    facts: AddrFacts,
+    /// The instance word the hot iteration stored each value in, by node.
+    stored: BTreeMap<Id, i64>,
+    outs: BTreeSet<(Id, Id)>,
+}
+
+impl<'a> Left<'a> {
+    // TRLC-LINKS: REQ-TC-839
+    fn new(f: &Function, (lf, plan): (&'a Lifted, &'a Plan)) -> Left<'a> {
+        Left {
+            lf,
+            plan,
+            facts: AddrFacts::new(f),
+            stored: plan.stores.iter().map(|(k, v)| (*v, k.1)).collect(),
+            outs: plan.outs.iter().copied().collect(),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// The instance word address `a` is, if it is one.
+    fn word(&self, a: Value) -> Option<Key> {
+        Some(self.facts.key_of(a)).filter(|k| self.lf.word_ty.contains_key(k))
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// The hot iteration stored the exact value of word `k`.
+    fn same(&self, k: &Key) -> bool {
+        self.plan.stores.get(k) == self.lf.next.get(k)
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// The hot iteration did store `i`: an instance word it stored with the exact value,
+    /// or a stream store with the address and value of one of its own.
+    fn did(&self, i: &Inst) -> bool {
+        let node = |v: Value| self.lf.node_of.get(&v).copied();
+        match self.word(i.args[0]) {
+            Some(k) => self.same(&k),
+            None => node(i.args[0])
+                .zip(node(i.args[1]))
+                .is_some_and(|p| self.outs.contains(&p)),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// Where the rest reads the value `v` of instruction `i` instead of computing it, if
+    /// the hot iteration left it somewhere; the error is the word of a load that has no
+    /// place: an earlier value of a word whose stores the rest does not do.
+    fn place(&self, i: &Inst, v: Value) -> Result<Option<Sub>, i64> {
+        let Some(n) = self.lf.node_of.get(&v).copied() else {
+            return Ok(None);
+        };
+        let held = self.stored.get(&n).copied();
+        let loaded = (i.op == Opcode::Load).then(|| self.word(i.args[0]));
+        let prev = match self.plan.dag.node(n) {
+            Node::Prev(k) => Some(k.clone()),
+            _ => None,
+        };
+        let overwritten = |k: &Key| self.plan.stores.get(k).is_some_and(|v| *v != n);
+        match (prev, loaded.flatten()) {
+            // A word as the iteration found it that the hot iteration overwrote: another
+            // word may hold it (a shift), else the frame does.
+            (Some(k), _) if overwritten(&k) => Ok(Some(held.map_or(Sub::Old(k.1), Sub::Word))),
+            (Some(_), _) => Ok(None),
+            // A value the hot iteration computed and stored.
+            (None, _) if held.is_some() && !self.plan.dag.kids(n).is_empty() => {
+                Ok(held.map(Sub::Word))
+            }
+            (None, Some(k)) if self.same(&k) => Err(k.1),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// How the routine of a kernel's guard runs the exact iteration.
+#[derive(Clone, Copy)]
+pub(super) enum Form<'a> {
+    /// The whole exact iteration (the guard is an exit before the hot stores).
+    Whole,
+    /// The rest of it after the hot iteration and its stores (the guard is a call after
+    /// them), with the frame index of every instance word kept as the iteration found it;
+    /// `None`: the words are collected and numbered as they come.
+    Rest(Option<&'a BTreeMap<i64, u32>>),
+}
+
+/// Where the rest of an iteration reads a value the hot iteration left.
+#[derive(Clone, Copy)]
+enum Sub {
+    /// The instance word at this offset holds it.
+    Word(i64),
+    /// The frame holds it: the instance word at this offset as the iteration found it.
+    Old(i64),
+}
+
+/// The words of the frame: the pointer to it (a parameter), the index of each word, and
+/// whether new words get the next index.
+struct Frame {
+    ptr: Value,
+    at: BTreeMap<i64, u32>,
+    open: bool,
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// Whether instruction `i` computes its result from its operands alone.
+fn pure(i: &Inst) -> bool {
+    let fixed = matches!(i.op, Opcode::Load | Opcode::Stack);
+    !fixed && !i.op.has_side_effects() && i.result.is_some()
+}
+
+const STRAY: &str = "an induction value or stream pointer outside a stream address";
+
+impl Exact<'_> {
+    // TRLC-LINKS: REQ-TC-833
+    /// Whether outside value `v` can be computed again from constants and the instance
+    /// pointer (a stream base cannot: the function gets the pointer of its iteration).
+    fn again(&self, v: Value) -> bool {
+        if v == self.cx.inst {
+            return true;
+        }
+        let def = self.scope.def(v).filter(|i| !self.cx.special(v) && pure(i));
+        def.is_some_and(|i| i.args.iter().all(|a| self.again(*a)))
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Defines outside value `v` in the entry block as a word at the environment pointer.
+    fn hand_over(&mut self, v: Value) -> R<()> {
+        let ty = self.c.ty(v);
+        if ty.words() != 1 {
+            return Err("an outside value of more than one word".into());
+        }
+        let at = Imm::Int(self.handed.len() as i64);
+        self.handed.push(v);
+        let ptr = Type::Ptr(Space::Dm);
+        let k = self.c.new_value(Type::I32);
+        self.entry
+            .push(inst((k, Type::I32), Opcode::Const, (at, vec![])));
+        let a = self.c.new_value(ptr);
+        let add = (Imm::None, vec![self.env, k]);
+        self.entry.push(inst((a, ptr), Opcode::PtrAdd, add));
+        self.entry
+            .push(inst((v, ty), Opcode::Load, (Imm::None, vec![a])));
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Defines outside value `v` in the entry block: a parameter (the instance, a stream
+    /// pointer, the kernel's instance), zero for the induction value, the computation
+    /// again, or a word at the environment pointer.
+    fn define(&mut self, v: Value) -> R<()> {
+        let param = v == self.cx.inst || v == self.kernel || self.cx.base(v);
+        if !self.done.insert(v) || param {
+            return Ok(());
+        }
+        if self.given(v)? {
+            return Ok(());
+        }
+        let i = self.scope.def(v).cloned();
+        let i = i.ok_or("an outside value without definition")?;
+        for a in &i.args {
+            self.define(*a)?;
+        }
+        self.entry.push(i);
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-839
+    /// Defines `v` in the entry block if it is not computed again there: what the hot
+    /// iteration left, the counter of the one iteration (zero), or a value handed over.
+    /// Whether it did.
+    fn given(&mut self, v: Value) -> R<bool> {
+        if let Some(sub) = self.subs.get(&v).copied() {
+            self.left(v, sub)?;
+        } else if v == self.cx.count.ind {
+            let zero = (Imm::Int(0), vec![]);
+            let ty = self.c.ty(v);
+            self.entry.push(inst((v, ty), Opcode::Const, zero));
+        } else if !self.again(v) {
+            self.hand_over(v)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// The frame index of the instance word at offset `w` as the iteration found it.
+    fn framed(&mut self, w: i64) -> R<u32> {
+        let next = self.frame.at.len() as u32;
+        match self.frame.at.get(&w) {
+            Some(at) => Ok(*at),
+            None if self.frame.open => Ok(*self.frame.at.entry(w).or_insert(next)),
+            None => Err(format!("word {w} is not kept for the routine")),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// Appends to `insts` the load of word `at` from pointer `base` as value `v`.
+    fn word_load(&mut self, (base, at): (Value, i64), v: Value) -> Vec<Inst> {
+        let ptr = Type::Ptr(Space::Dm);
+        let k = self.c.new_value(Type::I32);
+        let a = self.c.new_value(ptr);
+        vec![
+            inst((k, Type::I32), Opcode::Const, (Imm::Int(at), vec![])),
+            inst((a, ptr), Opcode::PtrAdd, (Imm::None, vec![base, k])),
+            inst((v, self.c.ty(v)), Opcode::Load, (Imm::None, vec![a])),
+        ]
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// Defines value `v` of the rest in the entry block: a load of what the hot iteration
+    /// left (`sub`).
+    fn left(&mut self, v: Value, sub: Sub) -> R<()> {
+        let from = match sub {
+            Sub::Word(w) => (self.cx.inst, w),
+            Sub::Old(w) => (self.frame.ptr, i64::from(self.framed(w)?)),
+        };
+        let load = self.word_load(from, v);
+        self.entry.extend(load);
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-839
+    /// Turns the one iteration into its rest after the hot iteration (clocking.md 4.8).
+    /// A value the hot iteration left in an instance word is read from that word, a word
+    /// the hot iteration overwrote is read from the frame, the stores the hot iteration
+    /// did with the exact value are removed; `back` gets the stores that put the words
+    /// the hot iteration stored with another value back as the iteration found them
+    /// (they run after every load of the entry block).
+    fn rest(&mut self, back: &mut Vec<Inst>) -> R<()> {
+        let (lf, plan) = (self.cx.lf, self.cx.plan);
+        let left = Left::new(self.scope.f, (lf, plan));
+        let same = |k: &Key| left.same(k);
+        let mut subs = BTreeMap::new();
+        let mut bad = None;
+        let mut keep = |i: &Inst| match (i.op, i.result) {
+            (Opcode::Store, _) => !left.did(i),
+            (_, Some(v)) => {
+                let sub = left.place(i, v);
+                bad = bad.or(sub.as_ref().err().copied());
+                let sub = sub.ok().flatten();
+                subs.extend(sub.map(|s| (v, s)));
+                sub.is_none()
+            }
+            _ => true,
+        };
+        for b in &lf.l.body {
+            self.c.blocks[*b].insts.retain(&mut keep);
+        }
+        if let Some(w) = bad {
+            return Err(format!(
+                "word {w} is read between two stores of the iteration"
+            ));
+        }
+        self.subs = subs;
+        // The words the hot iteration stored with another value than the exact one: as
+        // the iteration found them again, then the original code stores what it stores.
+        let again = plan.stores.keys().filter(|k| !same(k));
+        for k in again.cloned().collect::<Vec<Key>>() {
+            let v = self.c.new_value(lf.word_ty[&k]);
+            let at = i64::from(self.framed(k.1)?);
+            back.extend(self.word_load((self.frame.ptr, at), v));
+            let a = self.c.new_value(Type::Ptr(Space::Dm));
+            let off = self.c.new_value(Type::I32);
+            back.push(inst(
+                (off, Type::I32),
+                Opcode::Const,
+                (Imm::Int(k.1), vec![]),
+            ));
+            let add = (Imm::None, vec![self.cx.inst, off]);
+            back.push(inst((a, Type::Ptr(Space::Dm)), Opcode::PtrAdd, add));
+            back.push(Inst {
+                result: None,
+                ty: None,
+                op: Opcode::Store,
+                flags: Flags::default(),
+                imm: Imm::None,
+                args: vec![a, v],
+            });
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Makes the copy run one iteration: the header enters the body without its test,
+    /// every edge back to the header or out of the loop goes to block `after`, and the
+    /// blocks outside the loop are emptied.
+    fn one_iteration(&mut self, after: Block) {
+        let l = &self.cx.lf.l;
+        let header = Block(l.header as u32);
+        let leaves = |t: &Target| t.block == header || !l.body.contains(&(t.block.0 as usize));
+        for b in 0..self.scope.f.blocks.len() {
+            let blk = &mut self.c.blocks[b];
+            (blk.loop_count, blk.prob, blk.wcet_guard) = (None, None, None);
+            blk.private.clear();
+            if !l.body.contains(&b) {
+                (blk.params, blk.insts, blk.term) = (Vec::new(), Vec::new(), Term::Unreachable);
+            }
+            let out = blk.term.targets_mut().into_iter().filter(|t| leaves(t));
+            out.for_each(|t| (t.block, t.args) = (after, Vec::new()));
+        }
+        let enter = self.scope.f.blocks[l.header].term.targets();
+        let entry = self.cx.lf.entry;
+        let enter = enter.into_iter().find(|t| t.block.0 as usize == entry);
+        let blk = &mut self.c.blocks[l.header];
+        blk.params.clear();
+        blk.term = Term::Br(enter.cloned().expect("clock: the header enters the body"));
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// The values the kept blocks (`kept`: the loop's and block `after`, whose every
+    /// instruction counts) need whatever else is removed: operands of stores, calls and
+    /// terminators.
+    fn roots(&self, kept: &[usize], after: usize) -> Vec<Value> {
+        let mut work = Vec::new();
+        for b in kept {
+            let blk = &self.c.blocks[*b];
+            let needed = |i: &&Inst| *b == after || i.op.has_side_effects();
+            let insts = blk.insts.iter().filter(needed);
+            work.extend(insts.flat_map(|i| i.args.iter().copied()));
+            work.extend(blk.term.uses());
+        }
+        work
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// The values the one iteration computes or reads (from `work` on), and those of them
+    /// from outside the kept blocks. An induction value or a stream base may only be read
+    /// as `base + induction`.
+    fn live(&self, kept: &[usize], mut work: Vec<Value>) -> R<(BTreeSet<Value>, BTreeSet<Value>)> {
+        let cx = self.cx;
+        let own = defs(&self.c);
+        let stream =
+            |i: &Inst| i.op == Opcode::PtrAdd && cx.base(i.args[0]) && i.args[1] == cx.count.ind;
+        let stray = |i: &Inst| i.args.iter().any(|a| cx.special(*a)) && !stream(i);
+        let param = |v: &Value| kept.iter().any(|b| self.c.blocks[*b].params.contains(v));
+        if work.iter().any(|v| cx.special(*v)) {
+            return Err(STRAY.into());
+        }
+        let (mut live, mut outside) = (BTreeSet::new(), BTreeSet::new());
+        while let Some(v) = work.pop() {
+            if !live.insert(v) {
+                continue;
+            }
+            let def = own.get(&v).filter(|(b, _)| kept.contains(b));
+            let Some((b, k)) = def else {
+                outside.extend((!param(&v)).then_some(v));
+                continue;
+            };
+            let i = &self.c.blocks[*b].insts[*k];
+            if stray(i) {
+                return Err(STRAY.into());
+            }
+            work.extend(i.args.iter().copied());
+        }
+        Ok((live, outside))
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Removes what the one iteration does not need from the loop blocks and returns the
+    /// outside values it reads.
+    fn needed(&mut self, after: Block) -> R<BTreeSet<Value>> {
+        let body = &self.cx.lf.l.body;
+        let after = after.0 as usize;
+        let kept: Vec<usize> = body.iter().copied().chain([after]).collect();
+        let (live, outside) = self.live(&kept, self.roots(&kept, after))?;
+        let keep = |i: &Inst| i.result.is_none_or(|r| live.contains(&r)) || i.op.has_side_effects();
+        for b in body {
+            self.c.blocks[*b].insts.retain(keep);
+        }
+        Ok(outside)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// The function `name` that runs one exact iteration of the loop of `cx` in `f` and then
+/// stores the table words of `tables` the iteration may have changed, with the outside
+/// values the caller has to hand over (by word). With `env` the function has a parameter
+/// that points to those words; without, an outside value to hand over is an error. For
+/// [`Form::Rest`] the function is the rest of the iteration after the hot one, and its
+/// last parameter points to the frame of kept words when there are any.
+fn exact(
+    (f, cx): (&Function, &Cx),
+    (name, env, form): (&str, bool, Form),
+    tables: &[TableWord],
+) -> R<Routine> {
+    let scope = Scope {
+        f,
+        body: &cx.lf.l.body,
+        defs: defs(f),
+    };
+    let mut c = f.clone();
+    let at = c.new_value(Type::Ptr(Space::Dm));
+    let kernel = c.new_value(Type::Ptr(Space::Dm));
+    let frame = Frame {
+        ptr: c.new_value(Type::Ptr(Space::Dm)),
+        at: match form {
+            Form::Rest(Some(at)) => at.clone(),
+            _ => BTreeMap::new(),
+        },
+        open: matches!(form, Form::Rest(None)),
+    };
+    let mut x = Exact {
+        cx,
+        scope,
+        c,
+        env: at,
+        kernel,
+        handed: Vec::new(),
+        done: BTreeSet::new(),
+        entry: Vec::new(),
+        subs: BTreeMap::new(),
+        frame,
+    };
+    let after = x.c.add_block();
+    x.one_iteration(after);
+    let mut back = Vec::new();
+    if matches!(form, Form::Rest(_)) {
+        x.rest(&mut back)?;
+    }
+    let mut b = Builder::outside(&mut x.c, cx.lf, cx.plan);
+    cx.fill(&mut b, (kernel, tables), false)?;
+    let insts = std::mem::take(&mut b.insts);
+    (x.c.block_mut(after).insts, x.c.block_mut(after).term) = (insts, Term::Ret(None));
+    for v in x.needed(after)? {
+        x.define(v)?;
+    }
+    x.entry.extend(back);
+    signed(x, (f, cx), (name, env))
+}
+
+/// The function a guard's routine calls, the outside values its caller hands over (by
+/// word of the environment), the instance words kept for it (by word of the frame) and
+/// what it reads and writes of the loop's memory.
+struct Routine {
+    func: Function,
+    handed: Vec<Value>,
+    old: BTreeMap<i64, u32>,
+    touched: Touched,
+}
+
+// TRLC-LINKS: REQ-TC-862
+/// What function `c`, the routine's function of the loop of `cx`, reads and writes of the
+/// loop's memory: instance words and the streams' words of its iteration. `own`: the
+/// pointers to memory of the call (outside values, frame, the kernel's instance). An
+/// access anywhere else, or a call, may be to any of it.
+fn touched(c: &Function, cx: &Cx, own: &[Value]) -> Touched {
+    let facts = AddrFacts::new(c);
+    let defs = defs(c);
+    let stream = |v: Value| {
+        let def = defs.get(&v).map(|(b, k)| &c.blocks[*b].insts[*k]);
+        let base = def.filter(|i| i.op == Opcode::PtrAdd).map(|i| i.args[0]);
+        [Some(v), base].into_iter().flatten().find(|p| cx.base(*p))
+    };
+    // The places of an access of `words` words at `a`; `None`: not known.
+    let places = |a: Value, words: i64| match facts.key_of(a) {
+        (Root::Val(v), at) if v == cx.inst => Some((at..at + words).map(Place::Word).collect()),
+        (Root::Val(v), _) if own.contains(&v) => Some(Vec::new()),
+        (Root::Val(v), _) => stream(v).map(|base| vec![Place::Stream(base)]),
+        (Root::Sym(_), _) => None,
+    };
+    let mut t = Touched::default();
+    for i in c.blocks.iter().flat_map(|b| &b.insts) {
+        let (list, words) = match i.op {
+            Opcode::Load => (&mut t.reads, i.ty.map_or(1, |ty| ty.words())),
+            Opcode::Store => (&mut t.writes, c.ty(i.args[1]).words()),
+            _ => {
+                t.all |= matches!(i.op, Opcode::Call | Opcode::CallInd);
+                continue;
+            }
+        };
+        let found = places(i.args[0], words as i64);
+        t.all |= found.is_none();
+        list.extend(found.unwrap_or_default());
+    }
+    t
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-837, REQ-TC-839
+/// The function `name` of the finished copy `x` of `f` with the values handed over: its
+/// parameters are the instance, the stream pointers, the kernel's instance, with `env`
+/// the pointer to those values, and the pointer to the frame if the frame has words.
+fn signed(x: Exact, (f, cx): (&Function, &Cx), (name, env): (&str, bool)) -> R<Routine> {
+    let (at, frame, kernel) = (x.env, x.frame, x.kernel);
+    let (mut c, handed, entry) = (x.c, x.handed, x.entry);
+    if !env && !handed.is_empty() {
+        return Err("an outside value the table words bring in".into());
+    }
+    let streams = cx.streams.iter().map(|s| s.0);
+    let params = std::iter::once(cx.inst).chain(streams).chain([kernel]);
+    let params = params.chain(env.then_some(at));
+    let framed = (!frame.at.is_empty()).then_some(frame.ptr);
+    let params: Vec<Value> = params.chain(framed).collect();
+    c.sig = Sig {
+        params: params.iter().map(|p| c.ty(*p)).collect(),
+        ret: None,
+        variadic: false,
+    };
+    let enter = Target {
+        block: Block(cx.lf.l.header as u32),
+        args: Vec::new(),
+    };
+    (c.blocks[0].params, c.blocks[0].insts, c.blocks[0].term) = (params, entry, Term::Br(enter));
+    c.name = name.to_string();
+    c.attrs = exact_attrs(f, cx.inst);
+    crate::opt::remove_unreachable(&mut c);
+    let touched = touched(&c, cx, &[at, frame.ptr, kernel]);
+    Ok(Routine {
+        func: c,
+        handed,
+        old: frame.at,
+        touched,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// The attributes of the exact iteration's function: those of `f` about the instance
+/// (now parameter 0) and about globals; exported, because assembly calls it.
+fn exact_attrs(f: &Function, inst: Value) -> FuncAttrs {
+    let at = f.params().iter().position(|p| *p == inst).unwrap_or(0) as u32;
+    let mut a = f.attrs.clone();
+    a.export = true;
+    a.init = false;
+    a.noalias.retain(|n| n.0 == at);
+    a.noalias.iter_mut().for_each(|n| n.0 = 0);
+    let global = |r: &Region| matches!(r.obj, ObjRef::Global(_));
+    a.regions
+        .retain(|r| r.obj == ObjRef::Param(at) || global(r));
+    let own = a.regions.iter_mut().filter(|r| !global(r));
+    own.for_each(|r| r.obj = ObjRef::Param(0));
+    a.lanes.clear();
+    a.objects.clear();
+    a
+}
+
+/// Instructions appended to a block of a function.
+struct At<'a> {
+    f: &'a mut Function,
+    b: usize,
+}
+
+impl At<'_> {
+    // TRLC-LINKS: REQ-TC-833
+    fn int(&mut self, op: Opcode, imm: Imm, args: Vec<Value>) -> Value {
+        push((self.f, self.b), (op, Type::I32), (imm, args))
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    fn bit(&mut self, op: Opcode, args: Vec<Value>) -> Value {
+        push((self.f, self.b), (op, Type::I1), (Imm::None, args))
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    fn cmp(&mut self, c: Cond, a: Value, b: Value) -> Value {
+        push(
+            (self.f, self.b),
+            (Opcode::Cmp, Type::I1),
+            (Imm::Cond(c), vec![a, b]),
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Whether the `left` words from `s` and from `t` overlap: `|s - t| < left`.
+    fn overlap(&mut self, (s, t): (Value, Value), left: Value) -> Value {
+        let d = self.int(Opcode::PtrDiff, Imm::None, vec![s, t]);
+        let zero = self.int(Opcode::Const, Imm::Int(0), vec![]);
+        let neg = self.int(Opcode::Sub, Imm::None, vec![zero, left]);
+        let lo = self.cmp(Cond::Lt, d, left);
+        let hi = self.cmp(Cond::Gt, d, neg);
+        self.bit(Opcode::And, vec![lo, hi])
+    }
+
+    // TRLC-LINKS: REQ-TC-833
+    /// Whether any two streams of `ptrs` (pointer, written) in one memory space, one of
+    /// them written, overlap over `left` words; `None` when no pair has to be tested.
+    fn overlaps(&mut self, ptrs: &[(Value, bool)], left: Value) -> Option<Value> {
+        let pairs = (0..ptrs.len()).flat_map(|k| (k + 1..ptrs.len()).map(move |j| (k, j)));
+        let pairs = pairs.map(|(k, j)| (ptrs[k], ptrs[j]));
+        let same = |(s, t): &((Value, bool), (Value, bool))| {
+            self.f.ty(s.0) == self.f.ty(t.0) && (s.1 || t.1)
+        };
+        let tested: Vec<_> = pairs.filter(same).collect();
+        let mut any = None;
+        for (s, t) in tested {
+            let bad = self.overlap((s.0, t.0), left);
+            any = Some(match any {
+                Some(a) => self.bit(Opcode::Or, vec![a, bad]),
+                None => bad,
+            });
+        }
+        any
+    }
+}
+
+/// The kernel's operands in the preheader: the stream pointers of the first iteration
+/// (with whether the kernel writes them) and the iteration count.
+struct Entry {
+    ptrs: Vec<(Value, bool)>,
+    left: Value,
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// Computes the kernel's operands at the end of the preheader.
+fn entry(f: &mut Function, cx: &Cx) -> Entry {
+    let (pre, n) = (cx.lf.l.pre, cx.count);
+    if n.from == 0 {
+        return Entry {
+            ptrs: cx.streams.clone(),
+            left: n.bound,
+        };
+    }
+    let mut at = At { f, b: pre };
+    let left = at.int(Opcode::Sub, Imm::None, vec![n.bound, n.start]);
+    let first = |s: &(Value, bool)| {
+        let ty = f.ty(s.0);
+        let p = push(
+            (&mut *f, pre),
+            (Opcode::PtrAdd, ty),
+            (Imm::None, vec![s.0, n.start]),
+        );
+        (p, s.1)
+    };
+    Entry {
+        ptrs: cx.streams.iter().map(first).collect(),
+        left,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// Whether the kernel runs, computed at the end of the preheader: the loop runs, for at
+/// least `least` iterations, and no written stream overlaps another one.
+fn runs(f: &mut Function, cx: &Cx, (e, least): (&Entry, u32)) -> R<Value> {
+    let l = &cx.lf.l;
+    let rp = crate::latch::ran_parts(f, l).ok_or("the header computes more than its test")?;
+    let ran = crate::latch::ran_in_preheader(f, l, &rp);
+    let mut at = At { f, b: l.pre };
+    let least = at.int(Opcode::Const, Imm::Int(i64::from(least)), vec![]);
+    let enough = at.cmp(Cond::Ge, e.left, least);
+    let ok = at.bit(Opcode::And, vec![ran, enough]);
+    Ok(match at.overlaps(&e.ptrs, e.left) {
+        Some(bad) => {
+            let apart = at.bit(Opcode::Not, vec![bad]);
+            at.bit(Opcode::And, vec![ok, apart])
+        }
+        None => ok,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// Rewrites `f`: the preheader tests whether the kernel may run and enters a new block
+/// that makes the kernel's instance in the frame (state words zero, tables filled),
+/// calls the kernel for every iteration with the outside values
+/// `env` of the exact iteration behind its own arguments (in stack words from
+/// [`env_word`] on), fixes the shadow words and enters the header with the bound, which
+/// leaves the loop. The types of the call's arguments.
+fn rewrite(f: &mut Function, cx: &Cx, (bound, env): (&Bound, &[Value])) -> R<Vec<Type>> {
+    let l = &cx.lf.l;
+    let e = entry(f, cx);
+    let ok = runs(f, cx, (&e, bound.min_count))?;
+    let mut b = Builder::outside(f, cx.lf, cx.plan);
+    let words = Imm::Int(i64::from(bound.inst_words.max(1)));
+    let k = b.push((Opcode::Stack, Type::Ptr(Space::Dm)), words, vec![]);
+    let table: BTreeSet<u32> = bound.tables.iter().map(|t| t.word).collect();
+    cx.fill(&mut b, (k, &bound.tables), true)?;
+    for w in (0..bound.inst_words).filter(|w| !table.contains(w)) {
+        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        let a = word_at(&mut b, k, w);
+        b.store(a, zero);
+    }
+    let ptrs = e.ptrs.iter().map(|p| p.0);
+    let mut args: Vec<Value> = [k, cx.inst].into_iter().chain(ptrs).collect();
+    args.push(e.left);
+    // Unused argument words up to the first stack word: every outside value is in the
+    // caller's frame, none in a register the kernel would have to keep.
+    while !env.is_empty() && args.len() < ARG_REGS {
+        args.push(b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]));
+    }
+    args.extend(env);
+    let tys: Vec<Type> = args.iter().map(|a| b.f.ty(*a)).collect();
+    b.insts.push(Inst {
+        result: None,
+        ty: None,
+        op: Opcode::Call,
+        flags: Flags::default(),
+        imm: Imm::Sym(bound.kernel.clone(), 0),
+        args,
+    });
+    for (shadow, home) in &cx.plan.shadows {
+        let ty = cx.lf.word_ty[home];
+        let (from, to) = (b.address(home), b.address(shadow));
+        let v = b.push((Opcode::Load, ty), Imm::None, vec![from]);
+        b.store(to, v);
+    }
+    let insts = std::mem::take(&mut b.insts);
+    let to = |block: Block, args: Vec<Value>| Target { block, args };
+    let header = Block(l.header as u32);
+    let run = f.add_block();
+    (f.block_mut(run).insts, f.block_mut(run).term) =
+        (insts, Term::Br(to(header, vec![cx.count.bound])));
+    f.blocks[l.pre].term = Term::CondBr(ok, to(run, Vec::new()), to(header, vec![cx.count.start]));
+    Ok(tys)
+}
+
+// TRLC-LINKS: REQ-TC-837
+/// The stack argument word of the kernel's call at which the outside values of the exact
+/// iteration start, for a kernel of `pointers` pointers: behind its instance, the
+/// pointers and the count, and not in an argument register.
+fn env_word(pointers: usize) -> u32 {
+    (pointers + 2).saturating_sub(ARG_REGS) as u32
+}
+
+// TRLC-LINKS: REQ-TC-837
+/// Table words that stand for every coefficient word of the plan of `cx`: what the exact
+/// iteration of any kernel of the loop may have to store again, so the outside values it
+/// reads are known before there is a kernel.
+fn every_coef(cx: &Cx) -> Vec<TableWord> {
+    let n = cx.plan.tests.iter().flat_map(|t| &t.coefs).count() as u32;
+    let word = |ix: u32| TableWord {
+        word: ix,
+        value: Some(Ref::Coef(ix)),
+        int: false,
+    };
+    (0..n).map(word).collect()
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// Instructions of one iteration of the loop as it is (constants and addresses aside).
+fn today(f: &Function, lf: &Lifted) -> usize {
+    let insts = lf.l.body.iter().flat_map(|b| &f.blocks[*b].insts);
+    insts
+        .filter(|i| !matches!(i.op, Opcode::Const | Opcode::PtrAdd))
+        .count()
+}
+
+/// Names of what a bound loop adds.
+pub(super) struct Names {
+    /// The kernel's name (its symbol has a leading underscore).
+    pub kernel: String,
+    /// The guard routine's symbol.
+    pub routine: String,
+    /// The exact iteration's function.
+    pub exact: String,
+}
+
+impl Names {
+    // TRLC-LINKS: REQ-TC-833
+    /// The names for loop `header` of function `f`.
+    pub(super) fn of(f: &Function, header: usize) -> Names {
+        let name: String = f.name.chars().filter(char::is_ascii_alphanumeric).collect();
+        let base = format!("ck{name}_{header}");
+        Names {
+            routine: format!("_{base}_cold"),
+            exact: format!("_{base}_exact"),
+            kernel: base,
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-833
+/// What the module gets for a bound loop: the exact iteration `cold`, the kernel (called
+/// with arguments of types `params`) as an external, the assembly.
+fn added(bound: Bound, (cold, params): (Function, Vec<Type>)) -> Added {
+    let sig = Sig {
+        params,
+        ret: None,
+        variadic: false,
+    };
+    let externs = vec![Extern::Func(bound.kernel.clone(), sig)];
+    Added {
+        funcs: vec![cold],
+        globals: Vec::new(),
+        externs,
+        asm: vec![bound.asm],
+    }
+}
+
+/// A planned loop with its kernel description and names.
+pub(super) struct Job<'a> {
+    pub lf: &'a Lifted,
+    pub plan: &'a Plan,
+    pub desc: &'a KernelDesc,
+    pub names: &'a Names,
+}
+
+// TRLC-LINKS: REQ-TC-839, REQ-TC-862
+/// The instance words the rest of the iteration of `job` after the hot one needs as the
+/// iteration found them although the hot iteration overwrites them, and what that rest
+/// reads and writes of the loop's memory.
+pub(super) fn rest_of(f: &Function, job: &Job) -> R<(Vec<i64>, Touched)> {
+    let cx = Cx::new(f, (job.lf, job.plan), job.desc)?;
+    let shape = (job.names.exact.as_str(), true, Form::Rest(None));
+    let probe = exact((f, &cx), shape, &every_coef(&cx))?;
+    Ok((probe.old.into_keys().collect(), probe.touched))
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-834, REQ-TC-839
+/// Binds the loop of `job` in `f` to the kernel `make` gives for its description; what the
+/// module gets, or why the loop stays as it is (`f` is then unchanged).
+pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
+    let (lf, names) = (job.lf, job.names);
+    let cx = Cx::new(f, (lf, job.plan), job.desc)?;
+    if !super::split::Split::default().holds(lf) {
+        return Err("the split of the iteration is not exact".into());
+    }
+    let name = names.exact.as_str();
+    let form = match job.desc.after {
+        true => Form::Rest(Some(&job.desc.old)),
+        false => Form::Whole,
+    };
+    // Without a kernel yet: whether the routine's function can be built at all, and
+    // whether it reads outside values that have to be handed over.
+    let probe = exact((f, &cx), (name, true, form), &every_coef(&cx))?;
+    let env = !probe.handed.is_empty();
+    let req = Request {
+        desc: job.desc,
+        routine: &names.routine,
+        exact: &names.exact,
+        today: today(f, lf),
+        env: env.then(|| env_word(job.desc.pointers.len())),
+    };
+    let bound = make(&req)?;
+    let cold = exact((&*f, &cx), (name, env, form), &bound.tables)?;
+    let params = rewrite(f, &cx, (&bound, &cold.handed))?;
+    Ok(added(bound, (cold.func, params)))
+}

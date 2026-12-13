@@ -208,6 +208,23 @@ fn no_hints_no_cold_blocks() {
     assert!(!sir::freq::cold_blocks(&m.funcs[0]).contains(&true));
 }
 
+/// A hinted `cbr` on a constant condition (what folding leaves of a guard that always or
+/// never fires) is an event flag without operands: its target is cold, nothing panics.
+// TRLC-LINKS: REQ-TC-301
+#[test]
+fn constant_condition_is_a_cold_flag() {
+    for k in ["0", "1"] {
+        let cmp = "%15: i1 = cmp.ne %11, %2";
+        assert!(EVENTS.contains(cmp));
+        let src = EVENTS.replace(cmp, &format!("%15: i1 = const {k}"));
+        let m = sir::parse_module(&src).unwrap();
+        sir::verify_module(&m).unwrap();
+        let cold = sir::freq::cold_blocks(&m.funcs[0]);
+        assert!(cold[3], "{cold:?}");
+        assert!(!cold[2] && !cold[4], "{cold:?}");
+    }
+}
+
 /// The three guards become one test of `f | g`; the result equals the original's whatever
 /// the flags.
 // TRLC-LINKS: REQ-TC-303

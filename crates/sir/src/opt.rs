@@ -55,7 +55,7 @@ pub mod inject {
     }
     // TRLC-LINKS: REQ-TC-201
     /// Turns a bug on or off for this thread: `promote_f40_store` (promote f40 words the loop
-    /// stores, open question 22).
+    /// stores, open question 22), `clock_drop_row` (the clocking guard without its first row).
     pub fn set(name: &str, on: bool) {
         ON.with(|v| {
             let mut v = v.borrow_mut();
@@ -96,6 +96,23 @@ pub enum OptEvent<'a> {
 /// Runs the standard pipeline on every function.
 pub fn optimize(m: &mut Module) {
     optimize_observed(m, None);
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// Runs the function passes of the pipeline on the functions of `m` from index `first` on:
+/// functions a pass added to the module after [`optimize`] ran (the exact iteration of a
+/// loop bound to a kernel, [`crate::clock`]). No module-level pass runs again.
+pub fn optimize_added(m: &mut Module, first: usize) {
+    let mut st = Steps {
+        obs: None,
+        ctx: None,
+    };
+    for f in &mut m.funcs[first..] {
+        st.early(f);
+    }
+    for f in &mut m.funcs[first..] {
+        st.function(f);
+    }
 }
 
 /// Runs passes on one function and reports each to the observer, if any (then with copies
@@ -321,6 +338,15 @@ impl Steps<'_> {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-793
+    /// Clocked sample bodies (`SIR_CLOCK=1`, crate::clock) and the cleanup after them.
+    fn clock(&mut self, f: &mut Function) {
+        if crate::clock::enabled() && self.run(f, "clock_loops", crate::clock::clock_loops) {
+            self.run(f, "remove_dead_params", remove_dead_params);
+            self.run(f, "dce", dce);
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-178
     /// Late select passes on large loop bodies (after promotion, before demotion):
     /// memoisation of held-state values, then regions for the work only selects use.
@@ -417,6 +443,7 @@ impl Steps<'_> {
         self.run(f, "licm", licm);
         // Bounds that licm made loop-invariant (`k <= f->n`).
         self.run(f, "canon_loops", crate::canon::canon_loops);
+        self.clock(f);
         let mut assume = Assumed::new();
         let mut done: BTreeSet<usize> = BTreeSet::new();
         self.memory_and_unswitch(f, &mut done, &mut assume);
