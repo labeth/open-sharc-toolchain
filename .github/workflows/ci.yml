@@ -19,7 +19,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_VERSION: '1.94.0'          # bump together with the local toolchain
   NIGHTLY: nightly-2026-11-26     # Miri and cargo-fuzz only (docs/static-analysis.md)
-  EMG_COMMIT: bc2631c7dcfccc253257535e19c3954bdb91c9bc   # engineering-model-go v0.16.0
+  EMG_COMMIT: 3e1d08b4e9c9c77a3419af98502913ffab846f47   # engineering-model-go v0.19.0
   KANI_VERSION: '0.68.0'          # cargo-kani of the proofs (ADR-TC-KANI); engkani parses this version's output
 jobs:
   rust:

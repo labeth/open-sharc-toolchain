@@ -376,7 +376,7 @@ assurance:
     responsibleRole: ACT-MAINTAINER
     dueDate: '2027-06-30'
     reason: Linker overlays (REQ-TC-022) are planned but not implemented yet. The dataflow language (REQ-TC-055,
-      after the C frontend, ADR-TC-002) is built and traced in C++ (tools/faust-sir) under engineering-model-go
+      after the C frontend, ADR-TC-002) is built and traced in C++ (tools/faust-sir), whose markers engineering-model-go reads since
       v0.16.0; SIMD selection (REQ-TC-054) is built and traced (sharc-cc simd.rs).
     artifacts:
     - path: model/requirements.yml
