@@ -309,3 +309,22 @@ fn loads_of(insn: &Insn) -> u16 {
         .filter(|r| r.is_dreg())
         .fold(0, |m, r| m | bit(r.index()))
 }
+
+/// The registers [`compute_profile`] gives a compute's operands and results.
+const NAMED: u16 = 0xf << 11;
+
+// TRLC-LINKS: REQ-TC-783
+/// What the SHARC+ stall rules see of the compute of `opc` as the encoder encodes it: the
+/// data registers they count as read beyond the ones the compute names (an operand field
+/// the operation does not use, which the encoder fills: a unary ALU operation's second
+/// operand), and whether it writes through a two-cycle unit (table 4-36 row 1). The
+/// compute is assembled with its results in R11, R12 and its operands in R13, R14; `None`
+/// when it does not assemble.
+pub fn compute_profile(opc: crate::desc::Opc, cpu: sharc_isa::target::Cpu) -> Option<(u16, bool)> {
+    let text = crate::text::compute(opc, &[11, 12], &[13, 14]);
+    let insn = crate::asm::one(&text, cpu).ok()?;
+    Some((
+        op_reads(&insn.op) & !NAMED,
+        two_cycle_writes(&insn.op).0 != 0,
+    ))
+}

@@ -132,6 +132,48 @@ fn kept_words_stored_before_the_call_have_a_serial_schedule() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-783, REQ-TC-876
+/// The rows and registers of the core hold every stall the evaluator counts: on every
+/// shared description and eighty generated ones, the first core run from the bound up that
+/// gives times and registers and emits gives a loop the evaluator times at the run's II, on both
+/// CPUs. A unary ALU operation counts its unused operand field (R0 as encoded) as read on
+/// the 2156x, so a two-cycle result just written there stalls it: the select description
+/// ran at 11 for its II 10 before the registers kept such results out of R0.
+#[test]
+fn core_schedules_run_at_their_ii() {
+    let mut texts = descriptions();
+    texts.extend((7..=86).map(random));
+    let bad = failures(&texts, |t, cpu| {
+        let d = ksd::parse(t).map_err(|e| format!("{e:?}"))?;
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let lb = search::ii_bound(&cx);
+        let p = core::params(3);
+        let Some((ii, s)) = (lb..lb + 12).find_map(|ii| Some((ii, core::build(&cx, ii, &p).ok()?)))
+        else {
+            return Ok(());
+        };
+        // an addressing miss is the core's repair, not a stall
+        let Ok(k) = emit(&cx, &s) else {
+            return Ok(());
+        };
+        let steady = sharc_ksyn::timing::steady(&cx, &k);
+        if steady == Ok(i64::from(ii)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} {cpu:?}: II {ii}, the evaluator gives {steady:?}",
+                d.name
+            ))
+        }
+    });
+    assert!(
+        bad.is_empty(),
+        "{} failures:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
 // TRLC-LINKS: REQ-TC-892
 /// Each plain loaded value of `d` read by two statements or more, loaded again for all its
 /// readers after the first (one round), where a reader comes before a write of its object.

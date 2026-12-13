@@ -14,6 +14,7 @@ use crate::mrt::Bus;
 use crate::prep::commutes;
 use crate::sched::{Part, PartKind, Schedule, VInst};
 use crate::spill::Spill;
+use sharc_isa::machine::Hazard;
 
 /// The share of the II (one in this many rows) whose bus slots second loads leave free,
 /// so the times stay findable after them (REQ-TC-892).
@@ -84,6 +85,7 @@ pub fn color(s: &Ims) -> Result<Schedule, Why> {
     };
     c.instances();
     c.groups()?;
+    c.unread();
     c.assign()?;
     Ok(c.schedule())
 }
@@ -213,6 +215,66 @@ impl Color<'_, '_, '_> {
         want.iter().for_each(|&(u, g)| self.mask[u] &= g);
         self.swapped[o] = swap;
         true
+    }
+
+    // TRLC-LINKS: REQ-TC-783, REQ-TC-876
+    /// Registers the stall rules count as read by a compute that does not name them (a
+    /// unary ALU operation's unused operand field, [`crate::timing_plus::compute_profile`])
+    /// are kept from the results of two-cycle units written within the stall's distance
+    /// before it (SHARC+), so such a read never waits for a result nobody reads.
+    fn unread(&mut self) {
+        let cx = self.s.rows.cx;
+        let (ii, far) = (self.s.rows.ii, cx.m.clear_dist(Hazard::TwoCycleResult));
+        if far <= 1 {
+            return;
+        }
+        let (reads, slow) = self.profiles();
+        for o in slow {
+            let w = self.at(o);
+            let near = |t: i32| (1..far).contains(&(t - w).rem_euclid(ii));
+            let keep = reads
+                .iter()
+                .filter(|r| near(r.0))
+                .fold(0u16, |m, r| m | r.1);
+            self.keep_out(o, keep);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-783
+    /// The computes that read registers they do not name (their time and those registers)
+    /// and the computes that write through two-cycle units.
+    fn profiles(&self) -> (Vec<(i32, u16)>, Vec<usize>) {
+        let cx = self.s.rows.cx;
+        let mut known: BTreeMap<Opc, (u16, bool)> = BTreeMap::new();
+        let mut profile = |o: usize| match cx.g.ops[o].kind {
+            Kind::Compute(opc) => *known.entry(opc).or_insert_with(|| {
+                crate::timing_plus::compute_profile(opc, cx.m.cpu).unwrap_or_default()
+            }),
+            _ => (0, false),
+        };
+        let (mut reads, mut slow) = (Vec::new(), Vec::new());
+        for o in (0..cx.g.ops.len()).filter(|&o| !self.s.rows.is_load(o)) {
+            let (unnamed, two) = profile(o);
+            if unnamed != 0 {
+                reads.push((self.at(o), unnamed));
+            }
+            if two {
+                slow.push(o);
+            }
+        }
+        (reads, slow)
+    }
+
+    // TRLC-LINKS: REQ-TC-783, REQ-TC-876
+    /// The results of op `o` take none of the registers `keep` (while another is left).
+    fn keep_out(&mut self, o: usize, keep: u16) {
+        let cx = self.s.rows.cx;
+        for k in cx.g.ops[o].dsts.iter().filter_map(|&v| self.of_val[v]) {
+            let u = self.inst[k].unit;
+            if self.mask[u] & !keep != 0 {
+                self.mask[u] &= !keep;
+            }
+        }
     }
 
     // TRLC-LINKS: REQ-TC-876
