@@ -71,6 +71,67 @@ fn serial_schedule_exists_for_every_description() {
     );
 }
 
+// TRLC-LINKS: REQ-TC-872, REQ-TC-858
+/// A residual call that keeps `k` record words as the iteration found them while the
+/// iteration stores new values to all of them before the call: each word is read at the
+/// start, and a chain over all of them runs before the stores.
+fn kept_stored(k: usize) -> String {
+    let mut t = String::from(
+        "kernel keptst\nlanes 1\nregion S record bus=dm\nregion IN stream step=1 bus=dm\n\
+         region OUT stream step=1 bus=dm\n",
+    );
+    (0..k).for_each(|i| t += &format!("obj S.s{i}\n"));
+    t += "u = load IN@0\n";
+    (0..k).for_each(|i| t += &format!("s{i} = load S.s{i}\na{i} = fmul u s{i}\n"));
+    t += "c1 = fadd a0 a1\n";
+    (2..k).for_each(|i| t += &format!("c{i} = fadd c{} a{i}\n", i - 1));
+    let last = format!("c{}", k - 1);
+    t += &format!("e0 = fmul {last} u\ne1 = fmul e0 u\ne2 = fmul e1 u\n");
+    (0..k).for_each(|i| t += &format!("b{i} = fsub a{i} e2\nstore S.s{i} b{i}\n"));
+    let objs: Vec<String> = (0..k).map(|i| format!("S.s{i}")).collect();
+    let keep: Vec<String> = (0..k).map(|i| format!("s{i}")).collect();
+    t += &format!(
+        "store OUT@0 e2\ng = fsub e2 u\nguard call _rare if le on g keep {} reads {} writes {}\n",
+        keep.join(","),
+        objs.join(","),
+        objs.join(",")
+    );
+    t
+}
+
+// TRLC-LINKS: REQ-TC-872
+/// The guarantee where the call keeps words the iteration stores before it: fourteen
+/// kept words cannot wait in registers from their first reads to the call, and no
+/// computed value is left to spill; the serial schedule loads each again before its store
+/// (and the waiting loaded values before their later readers), and its kernel emits,
+/// the evaluator times it at its II and it validates, on both CPUs; the settings survive
+/// the cache field.
+#[test]
+fn kept_words_stored_before_the_call_have_a_serial_schedule() {
+    let d = ksd::parse(&kept_stored(14)).expect("parses");
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let hit = core::serial(&cx, false).unwrap_or_else(|| panic!("{cpu:?}: no serial schedule"));
+        assert!(
+            !hit.params.refresh.is_empty(),
+            "{cpu:?}: no value loaded again"
+        );
+        let text = hit.params.text();
+        let back = sharc_ksyn::rows::Params::parse(&text);
+        assert_eq!(
+            back.as_ref(),
+            Some(&hit.params),
+            "{cpu:?}: cache field {text}"
+        );
+        let rd = spill::apply_rounds(&d, &hit.spills);
+        let rcx = Ctx::rewritten(&rd, &d, Model::new(cpu));
+        let k = emit(&rcx, &hit.sched).expect("emits");
+        let steady = sharc_ksyn::timing::steady(&rcx, &k);
+        assert_eq!(steady, Ok(i64::from(hit.sched.ii)), "{cpu:?}");
+        validate::validate(&rcx, &hit.sched, &k).unwrap_or_else(|e| panic!("{cpu:?}: {e}"));
+    }
+}
+
 // TRLC-LINKS: REQ-TC-892
 /// Each plain loaded value of `d` read by two statements or more, loaded again for all its
 /// readers after the first (one round), where a reader comes before a write of its object.

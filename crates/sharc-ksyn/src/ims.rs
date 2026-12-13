@@ -361,7 +361,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         order.sort_by_key(|&o| self.rank[o]);
         let mut front = 0;
         for o in order {
-            let lo = self.window(o).0.max(front);
+            let lo = self.window(o).0.max(front + self.refreshes(o, front));
             let Some(t) = (lo..=self.lst[o]).find(|&t| self.rows.fits(o, t)) else {
                 self.note = format!("serial: op {o} has no row from {lo}");
                 return false;
@@ -371,6 +371,67 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
         self.note = "a loop-carried edge is broken".into();
         self.edges_hold()
+    }
+
+    // TRLC-LINKS: REQ-TC-872
+    /// The rows the serial driver leaves free before node `o` (first free row `front`) for
+    /// second loads of the values of [`crate::rows::Params::refresh`]: one for each such
+    /// value `o` reads whose load and placed reads all lie before the row before `front`,
+    /// and one for each placed load of such a value whose word `o` stores while a
+    /// statement not placed yet reads the value. The loads of [`Ims::split_loads`] take
+    /// them, so the value does not wait in a register across statements that do not read
+    /// it, and when its word is stored it waits only from the store on.
+    fn refreshes(&self, o: usize, front: i32) -> i32 {
+        if self.rows.p.refresh.is_empty() {
+            return 0;
+        }
+        let g = &self.rows.cx.g;
+        let ops = (0..g.ops.len()).filter(|&u| self.rows.node_of(u).0 == o);
+        let mut loads: BTreeSet<usize> = ops
+            .flat_map(|u| g.ops[u].srcs.iter().copied())
+            .filter_map(|v| self.stale(v, front))
+            .collect();
+        let stored = self.ins[o]
+            .iter()
+            .map(|&e| self.edges[e])
+            .filter(|e| !e.data && e.dist == 0)
+            .map(|e| e.from)
+            .filter(|&l| self.read_after(l, o));
+        loads.extend(stored);
+        loads.len() as i32
+    }
+
+    // TRLC-LINKS: REQ-TC-872
+    /// The placed load of `v`, a value of [`crate::rows::Params::refresh`], when its load and
+    /// its placed reads all lie before the row before `front`.
+    fn stale(&self, v: usize, front: i32) -> Option<usize> {
+        let r = &self.rows;
+        let l = r.cx.g.prod[v].filter(|&l| self.reloaded(l))?;
+        let last = r.cx.g.uses[v]
+            .iter()
+            .filter(|x| r.t[r.node_of(x.0).0].is_some())
+            .map(|&x| self.read_time(x))
+            .fold(r.t[l]?, i32::max);
+        (front > last + 1).then_some(l)
+    }
+
+    // TRLC-LINKS: REQ-TC-872
+    /// Whether `l` is a placed load of a value of [`crate::rows::Params::refresh`] that a
+    /// node other than `o` and not placed yet reads.
+    fn read_after(&self, l: usize, o: usize) -> bool {
+        let r = &self.rows;
+        let later = |x: &(usize, usize)| {
+            let n = r.node_of(x.0).0;
+            n != o && r.t[n].is_none()
+        };
+        self.reloaded(l) && r.t[l].is_some() && r.cx.g.uses[r.cx.g.ops[l].dsts[0]].iter().any(later)
+    }
+
+    // TRLC-LINKS: REQ-TC-872
+    /// Whether op `l` loads a value of [`crate::rows::Params::refresh`].
+    fn reloaded(&self, l: usize) -> bool {
+        let r = &self.rows;
+        r.is_load(l) && r.p.refresh.contains(&r.cx.g.ops[l].dsts[0])
     }
 
     // TRLC-LINKS: REQ-TC-874, REQ-TC-875, REQ-TC-891

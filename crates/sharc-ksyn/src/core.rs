@@ -240,10 +240,18 @@ impl Fix {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-877
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-872
     /// A spill round of as many of the waiting values as are too many (those not spilled
     /// yet), else (loaded values wait too) loads shared less; `false` when neither is left.
+    /// The serial schedule first loads the waiting loaded values again.
     fn spill(&mut self, d: &Desc, full: &Full) -> bool {
+        let before = self.p.refresh.len();
+        if self.p.serial {
+            self.p.refresh.extend(full.loads.iter().copied());
+        }
+        if self.p.refresh.len() > before {
+            return true;
+        }
         let spilled = |v: &usize| self.rounds.iter().flatten().any(|s| s.val == *v);
         let pick: Vec<Spill> = full
             .vals
@@ -261,7 +269,7 @@ impl Fix {
             self.rounds.push(pick);
             return true;
         }
-        let shrink = full.loads && self.p.gap > 0;
+        let shrink = !full.loads.is_empty() && self.p.gap > 0;
         self.p.gap /= if shrink { 2 } else { 1 };
         shrink
     }

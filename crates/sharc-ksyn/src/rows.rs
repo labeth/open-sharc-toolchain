@@ -26,15 +26,22 @@ pub struct Params {
     pub gap: i32,
     /// Program order, one statement per instruction, no eviction (the serial schedule).
     pub serial: bool,
+    /// Loaded values the serial schedule loads again (REQ-TC-872): it leaves a row free
+    /// for a second load before a statement that reads one after other statements, and
+    /// before a store of its word while later statements still read the value.
+    pub refresh: BTreeSet<usize>,
     /// Iterations in flight at most.
     pub stages: i32,
 }
 
 impl Params {
     // TRLC-LINKS: REQ-TC-878
-    /// The settings as a cache field: `alone,gap,serial,stages` and the values kept apart.
+    /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart and
+    /// the values loaded again (`rV`).
     pub fn text(&self) -> String {
         let apart: String = self.apart.iter().map(|v| format!(",{v}")).collect();
+        let again: String = self.refresh.iter().map(|v| format!(",r{v}")).collect();
+        let apart = apart + &again;
         let serial = u8::from(self.serial);
         format!(
             "{},{},{serial},{}{apart}",
@@ -53,7 +60,18 @@ impl Params {
             gap: num(1)?,
             serial: num(2)? != 0,
             stages: num(3)?,
-            apart: f.iter().skip(4).map(pair).collect::<Option<_>>()?,
+            apart: f
+                .iter()
+                .skip(4)
+                .filter(|x| !x.starts_with('r'))
+                .map(pair)
+                .collect::<Option<_>>()?,
+            refresh: f
+                .iter()
+                .skip(4)
+                .filter_map(|x| x.strip_prefix('r'))
+                .map(|x| x.parse::<usize>().ok())
+                .collect::<Option<_>>()?,
         })
     }
 }

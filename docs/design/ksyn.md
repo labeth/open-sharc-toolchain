@@ -625,7 +625,12 @@ result is the best of the strategies, so its II is at most S. The serial schedul
   bus goes to DM; accesses the description fixes on PM stay within the conflict cache or `bound` declines;
 - registers: a statement needs its operands and results at once (`check` bounds that against 16 less the
   pins, guard `keep` values included); a value not needed is loaded again or spilled (`spill::apply`,
-  furthest next use first), so program-order liveness never exceeds the file;
+  furthest next use first), so program-order liveness never exceeds the file. Loading again needs a free bus
+  slot, which a schedule of one statement per instruction does not have: when loaded values wait at the
+  fullest row, the serial driver leaves a row free for each second load of those values
+  (`Params::refresh`): before a statement that reads one after other statements, and before a store of its
+  word while later statements still read the value loaded before (a value a residual call keeps from the
+  words the iteration stores waits from the store to the call, not from its first read);
 - addressing: every access is alone in its instruction and rides its region's chain or its own.
 
 What `check` and `bound` do not yet refuse but the serial schedule cannot emit is an engine defect with a

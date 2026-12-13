@@ -36,12 +36,12 @@ pub enum Why {
 }
 
 /// A row with more values live than registers: the computed values waiting there, longest
-/// first, how many too many are live, and whether loaded values wait there too.
+/// first, how many too many are live, and the loaded values waiting there too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Full {
     pub vals: Vec<usize>,
     pub over: usize,
-    pub loads: bool,
+    pub loads: Vec<usize>,
 }
 
 /// One value instance while colouring.
@@ -353,11 +353,14 @@ impl Color<'_, '_, '_> {
             return Why::Again(again);
         }
         let vals = at.iter().filter(|x| x.computed).map(|x| x.val).collect();
-        Why::Full(Full {
-            vals,
-            over,
-            loads: at.iter().any(|x| !x.computed && x.e - x.w > 2),
-        })
+        let mut loads: Vec<usize> = at
+            .iter()
+            .filter(|x| !x.computed && x.w > PIN_W && x.e - x.w > 2)
+            .map(|x| x.val)
+            .collect();
+        loads.sort_unstable();
+        loads.dedup();
+        Why::Full(Full { vals, over, loads })
     }
 
     // TRLC-LINKS: REQ-TC-877
