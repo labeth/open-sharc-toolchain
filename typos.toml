@@ -68,6 +68,8 @@ slicings = "slicings"
 anc = "anc"       # ancestors
 froms = "froms"   # FromS instructions (sharc-cc regalloc)
 tpos = "tpos"     # position of the loop counter t
+lits = "lits"     # literals of a SAT clause
+agains = "agains" # rows loaded again (sharc-ksyn color)
 lins = "lins"     # Lin (linear form) values
 yout = "yout"     # y output buffer in C test sources
 # hyphenated line breaks in text quoted from the manuals

@@ -1,0 +1,19 @@
+[package]
+name = "sharc-ksyn"
+description = "Kernel synthesis engine: integrated modulo scheduling, register allocation and multifunction packing for SHARC hot loops and routines"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+sharc-isa = { path = "../sharc-isa" }
+sharc-as = { path = "../sharc-as" }
+sharc-obj = { path = "../sharc-obj" }
+sharc-wcet = { path = "../sharc-wcet" }
+sharc-ld = { path = "../sharc-ld" }
+
+[dev-dependencies]
+sharc = { path = "../../../open-sharc-sim/crates/sharc" }
+
+[lints]
+workspace = true

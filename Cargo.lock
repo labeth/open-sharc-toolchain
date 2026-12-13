@@ -687,6 +687,18 @@ name = "sharc-isa"
 version = "0.1.0"
 
 [[package]]
+name = "sharc-ksyn"
+version = "0.1.0"
+dependencies = [
+ "sharc",
+ "sharc-as",
+ "sharc-isa",
+ "sharc-ld",
+ "sharc-obj",
+ "sharc-wcet",
+]
+
+[[package]]
 name = "sharc-ld"
 version = "0.1.0"
 dependencies = [

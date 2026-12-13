@@ -1,0 +1,709 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-KSYN
+//! The reservation table of the constructive core without registers (docs/design/ksyn.md
+//! 5.5 layer 1): each statement is one node holding the rows of its instruction template;
+//! `fits`, `put` and `take` are exact for units, buses, PM conflict sets, whole-instruction
+//! ops and the hazards between neighbouring instructions.
+
+use std::collections::BTreeSet;
+
+use crate::desc::{Opc, RegionKind};
+use crate::ir::{fixed_operand, gather_lead, Kind, Unit};
+use crate::mrt::{Bus, Mrt};
+use crate::prep::Ctx;
+use sharc_isa::machine::Hazard;
+
+/// The settings of one core run; repairs change them (REQ-TC-877).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Params {
+    /// Accesses alone in their instruction: 0 none, 1 those of places at producer-given
+    /// offsets, 2 all, 3 all and without compute beside them (each may then ride by any
+    /// offset, REQ-TC-890).
+    pub alone: u8,
+    /// Values no packed instruction (a multiply with an ALU op) may read.
+    pub apart: BTreeSet<usize>,
+    /// Readers of a loaded value at most this far apart share one load.
+    pub gap: i32,
+    /// Program order, one statement per instruction, no eviction (the serial schedule).
+    pub serial: bool,
+    /// Iterations in flight at most.
+    pub stages: i32,
+}
+
+impl Params {
+    // TRLC-LINKS: REQ-TC-878
+    /// The settings as a cache field: `alone,gap,serial,stages` and the values kept apart.
+    pub fn text(&self) -> String {
+        let apart: String = self.apart.iter().map(|v| format!(",{v}")).collect();
+        let serial = u8::from(self.serial);
+        format!(
+            "{},{},{serial},{}{apart}",
+            self.alone, self.gap, self.stages
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-878
+    /// The settings of a cache field ([`Params::text`]).
+    pub fn parse(t: &str) -> Option<Params> {
+        let f: Vec<&str> = t.split(',').collect();
+        let num = |k: usize| f.get(k)?.parse::<i32>().ok();
+        let pair = |x: &&str| x.parse::<usize>().ok();
+        Some(Params {
+            alone: num(0)? as u8,
+            gap: num(1)?,
+            serial: num(2)? != 0,
+            stages: num(3)?,
+            apart: f.iter().skip(4).map(pair).collect::<Option<_>>()?,
+        })
+    }
+}
+
+/// What a node holds in one row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    Mul,
+    Alu,
+    Mv,
+    Bus(Bus),
+    Call,
+    Cond,
+    Gather,
+    Solo,
+    NoAlu,
+    NoComp,
+}
+
+/// The table and the nodes placed in it.
+pub struct Rows<'c, 'a> {
+    pub cx: &'c Ctx<'a>,
+    pub p: &'c Params,
+    pub ii: i32,
+    pub(crate) mrt: Mrt,
+    /// The time of each placed op (a guard's flag op: with its guard).
+    pub t: Vec<Option<i32>>,
+    claims: Vec<Vec<(i32, Claim)>>,
+    /// The bus of each region with one bus.
+    pub region_bus: Vec<Option<Bus>>,
+    /// The guard's flag op, the guard, and the instructions between them.
+    pub flag: Option<(usize, usize, i32)>,
+}
+
+// TRLC-LINKS: REQ-TC-878
+/// Its name only: the state is large and holds references to shared data.
+impl<'c, 'a> std::fmt::Debug for Rows<'c, 'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rows").finish_non_exhaustive()
+    }
+}
+
+// TRLC-LINKS: REQ-TC-875
+/// The guard's flag op, the guard and the flag's lead (the latency of their edge).
+fn flag_of(cx: &Ctx) -> Option<(usize, usize, i32)> {
+    let g = cx.g.ops.iter().position(|o| o.kind == Kind::Guard)?;
+    let f = cx.g.prod[cx.g.ops[g].srcs[0]]?;
+    let e = cx.g.edges.iter().find(|e| e.from == f && e.to == g)?;
+    matches!(cx.unit(f), Unit::Alu).then_some((f, g, e.lat))
+}
+
+// TRLC-LINKS: REQ-TC-873, REQ-TC-875
+/// Whether slot `s` has room for a claim that needs a quiet instruction: a register move,
+/// a select's copy or the guard's quiet rows, a gather register, an access alone.
+fn quiet_free(s: &crate::mrt::Slot, claim: Claim) -> bool {
+    match claim {
+        Claim::Mv => s.control_free() && s.mem_free(),
+        Claim::Cond => s.empty() && !(s.no_alu || s.no_comp),
+        _ => field_free(s, claim),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-873, REQ-TC-875
+/// Whether the field of slot `s` that `claim` needs is free: no ALU op (the guard's quiet
+/// rows), no compute, the gather register, no access beside one alone.
+fn field_free(s: &crate::mrt::Slot, claim: Claim) -> bool {
+    match claim {
+        Claim::NoAlu => s.alu_free(),
+        Claim::NoComp => s.compute_free(),
+        Claim::Gather => s.gather.is_none(),
+        _ => s.mem_free(),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-873
+/// The field of slot `s` that claim `c` names an owner in (`None`: a bus or a flag).
+fn owner_field(s: &mut crate::mrt::Slot, c: Claim) -> Option<&mut Option<usize>> {
+    match c {
+        Claim::Mul => Some(&mut s.mul),
+        Claim::Alu => Some(&mut s.alu),
+        Claim::Mv => Some(&mut s.mv),
+        Claim::Call => Some(&mut s.call),
+        Claim::Cond => Some(&mut s.cond),
+        Claim::Gather => Some(&mut s.gather),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-873
+/// The flag of slot `s` that claim `c` sets (`None`: an owner field or a bus).
+fn flag_field(s: &mut crate::mrt::Slot, c: Claim) -> Option<&mut bool> {
+    match c {
+        Claim::Solo => Some(&mut s.solo_mem),
+        Claim::NoAlu => Some(&mut s.no_alu),
+        Claim::NoComp => Some(&mut s.no_comp),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-874
+/// The fields of slot `s` that keep compute `claim` out (`quiet`: the guard, when its
+/// quiet rows are there): the same field when taken, else the other compute field.
+fn compute_holders(s: &crate::mrt::Slot, claim: Claim, quiet: Option<usize>) -> Vec<Option<usize>> {
+    let ctl = [s.call, s.cond];
+    let own = match claim {
+        Claim::Mul if s.mul.is_some() => vec![s.mul],
+        Claim::Mul => vec![s.alu, quiet],
+        Claim::Alu if s.alu.is_some() => vec![s.alu, quiet],
+        Claim::Alu => vec![s.mul, quiet],
+        Claim::NoAlu => return vec![s.alu, s.cond],
+        _ => return vec![s.mul, s.alu, s.cond],
+    };
+    own.into_iter().chain(ctl).collect()
+}
+
+// TRLC-LINKS: REQ-TC-874
+/// The fields of slot `s` that keep a memory, move, gather or control `claim` out.
+fn other_holders(s: &crate::mrt::Slot, claim: Claim, quiet: Option<usize>) -> Vec<Option<usize>> {
+    match claim {
+        Claim::Bus(b) if s.bus(b).is_some() && !s.solo_mem => vec![s.bus(b), s.mv, s.call, s.cond],
+        Claim::Gather => vec![s.gather],
+        Claim::Call | Claim::Cond => {
+            vec![s.mul, s.alu, s.dm, s.pm, s.mv, s.call, s.cond, quiet]
+        }
+        _ => vec![s.dm, s.pm, s.mv, s.call, s.cond],
+    }
+}
+
+// TRLC-LINKS: REQ-TC-873
+/// The region of a plain access.
+pub(crate) fn region_of(cx: &Ctx, o: usize) -> Option<usize> {
+    match cx.g.ops[o].kind {
+        Kind::Load { obj, .. } | Kind::Store { obj, .. } => Some(cx.d.objs[obj].region),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-873
+/// One bus per region that is not a table: the description's, else DM while it has rows,
+/// then PM within the conflict cache (largest regions first).
+fn region_buses(cx: &Ctx, ii: i32) -> Vec<Option<Bus>> {
+    use crate::desc::Bus as DBus;
+    let n = cx.d.regions.len();
+    let mut count = vec![0i32; n];
+    (0..cx.g.ops.len())
+        .filter_map(|o| region_of(cx, o))
+        .for_each(|r| count[r] += 1);
+    let pm = cx.m.pm();
+    let mut room = [ii - 4, ii.min((pm.sets * pm.ways) as i32) - 2];
+    let mut out = vec![None; n];
+    let mut free: Vec<usize> = Vec::new();
+    for (r, reg) in cx.d.regions.iter().enumerate() {
+        match reg.bus {
+            DBus::Dm => (out[r], room[0]) = (Some(Bus::Dm), room[0] - count[r]),
+            DBus::Pm => (out[r], room[1]) = (Some(Bus::Pm), room[1] - count[r]),
+            DBus::Any if reg.kind != RegionKind::Table => free.push(r),
+            DBus::Any => room[0] -= count[r] / 2,
+        }
+    }
+    free.sort_by_key(|&r| (std::cmp::Reverse(count[r]), r));
+    for r in free {
+        let b = usize::from(room[0] < count[r] && room[1] >= count[r]);
+        room[b] -= count[r];
+        out[r] = Some([Bus::Dm, Bus::Pm][b]);
+    }
+    out
+}
+
+impl<'c, 'a> Rows<'c, 'a> {
+    // TRLC-LINKS: REQ-TC-873
+    pub fn new(cx: &'c Ctx<'a>, p: &'c Params, ii: i32) -> Self {
+        let n = cx.g.ops.len();
+        Rows {
+            cx,
+            p,
+            ii,
+            mrt: Mrt::new(ii, cx.m.pm(), 0),
+            t: vec![None; n],
+            claims: vec![Vec::new(); n],
+            region_bus: region_buses(cx, ii),
+            flag: flag_of(cx),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether op `o` is a plain load (it may get further load instructions).
+    pub fn is_load(&self, o: usize) -> bool {
+        matches!(self.cx.g.ops[o].kind, Kind::Load { via: false, .. })
+    }
+
+    // TRLC-LINKS: REQ-TC-875
+    /// Whether op `o` is a node of its own (not the guard's flag op).
+    pub fn is_node(&self, o: usize) -> bool {
+        self.flag.is_none_or(|f| f.0 != o)
+    }
+
+    // TRLC-LINKS: REQ-TC-875
+    /// The node op `o` belongs to and its time offset in it.
+    pub fn node_of(&self, o: usize) -> (usize, i32) {
+        match self.flag {
+            Some((f, g, q)) if f == o => (g, -q),
+            _ => (o, 0),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether access `o` goes alone in its instruction.
+    fn alone(&self, o: usize) -> bool {
+        let offset = region_of(self.cx, o).is_some_and(|r| {
+            !matches!(
+                self.cx.d.regions[r].kind,
+                RegionKind::Table | RegionKind::Record | RegionKind::Scratch
+            )
+        });
+        let solo = matches!(
+            self.cx.g.ops[o].kind,
+            Kind::Store { swap: true, .. } | Kind::Store { junk_y: true, .. }
+        );
+        let by_setting = match self.p.alone {
+            0 => false,
+            1 => offset,
+            _ => true,
+        };
+        solo || by_setting
+    }
+
+    // TRLC-LINKS: REQ-TC-890
+    /// The claims that keep an access at `t` alone in its instruction: no other access or
+    /// move, and (settings `alone` 3) no compute.
+    fn solo(&self, t: i32) -> Vec<(i32, Claim)> {
+        let mut c = vec![(t, Claim::Solo)];
+        if self.p.alone >= 3 {
+            c.push((t, Claim::NoComp));
+        }
+        c
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// The buses access `o` may take, DM first.
+    pub(crate) fn buses(&self, o: usize) -> Vec<Bus> {
+        match region_of(self.cx, o).and_then(|r| self.region_bus[r]) {
+            Some(b) => vec![b],
+            None => vec![Bus::Dm, Bus::Pm],
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// The claims of a plain access of `o` on `bus` at `t`.
+    pub(crate) fn access(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
+        let mut c = vec![(t, Claim::Bus(bus))];
+        if self.alone(o) {
+            c.extend(self.solo(t));
+        }
+        c
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// The claims of node `o` at `t` on `bus` (accesses), by its instruction template.
+    fn template(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
+        match self.cx.unit(o) {
+            Unit::Mul => vec![(t, Claim::Mul)],
+            Unit::Alu => vec![(t, Claim::Alu)],
+            Unit::Move => vec![(t, Claim::Mv)],
+            Unit::Sel => vec![(t - 1, Claim::Alu), (t, Claim::Cond)],
+            Unit::Call => self.guard_block(t),
+            _ => self.mem_template(o, t, bus),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// The claims of an access node `o` at `t` on `bus`: a broadcast through a register
+    /// (the load, then the move), a gather (the index move, the gather register held to
+    /// the load), a lane store (the move, then the store), a plain access.
+    fn mem_template(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
+        let k = &self.cx.g.ops[o].kind;
+        let mut c = match self.cx.unit(o) {
+            Unit::Via => vec![(t - 1, Claim::Bus(bus)), (t, Claim::Mv)],
+            Unit::Gather => {
+                let lead = gather_lead(&self.cx.m, k);
+                let held = (t - lead..=t).map(|u| (u, Claim::Gather));
+                let ends = [
+                    (t - lead, Claim::Mv),
+                    (t, Claim::Bus(Bus::Dm)),
+                    (t, Claim::Solo),
+                ];
+                return ends.into_iter().chain(held).collect();
+            }
+            _ if matches!(k, Kind::Store { lane: Some(_), .. }) => {
+                vec![(t - 1, Claim::Mv), (t, Claim::Bus(bus))]
+            }
+            _ => return self.access(o, t, bus),
+        };
+        let at = c
+            .iter()
+            .find(|x| matches!(x.1, Claim::Bus(_)))
+            .map_or(t, |x| x.0);
+        c.extend(self.solo(at));
+        c
+    }
+
+    // TRLC-LINKS: REQ-TC-875
+    /// The guard's block with the call at `t`: the flag op, the ALU-quiet instructions to
+    /// the call, the compute-free one before it where the machine stalls a conditional call
+    /// after a compute, the call alone.
+    fn guard_block(&self, t: i32) -> Vec<(i32, Claim)> {
+        let mut c = vec![(t, Claim::Call)];
+        let Some((_, _, q)) = self.flag else {
+            return c;
+        };
+        c.push((t - q, Claim::Alu));
+        c.extend((t - q + 1..t).map(|u| (u, Claim::NoAlu)));
+        if self.cx.m.clear_dist(Hazard::CondBranchAfterCompute) > 1 {
+            c.push((t - 1, Claim::NoComp));
+        }
+        c
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether a multiply `m` and an ALU op `a` may share the compute field: both have
+    /// multifunction roles, no value in two roles or kept out of packed instructions.
+    fn pair_ok(&self, m: Option<usize>, a: Option<usize>) -> bool {
+        let (Some(m), Some(a)) = (m, a) else {
+            return true;
+        };
+        let g = &self.cx.g;
+        let mut vals: Vec<usize> = g.ops[m]
+            .srcs
+            .iter()
+            .chain(&g.ops[a].srcs)
+            .copied()
+            .collect();
+        let n = vals.len();
+        vals.sort_unstable();
+        vals.dedup();
+        let roles = self.orient(m).is_some() && self.orient(a).is_some();
+        roles && vals.len() == n && !vals.iter().any(|v| self.p.apart.contains(v))
+    }
+
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-876
+    /// How op `o` reads its operands in a packed instruction: each in the role group its
+    /// value prefers (`Some(true)`: a commutative op's operands exchanged); `None`: no way,
+    /// the op is never packed.
+    pub(crate) fn orient(&self, o: usize) -> Option<bool> {
+        let roles = self.cx.roles[o].as_ref()?;
+        let srcs = &self.cx.g.ops[o].srcs;
+        let fits = |swap: bool| {
+            roles.iter().enumerate().all(|(k, role)| {
+                let v = srcs[if swap && roles.len() == 2 { 1 - k } else { k }];
+                self.cx.pref[v] == 0 || self.cx.pref[v] == self.cx.m.group(*role)
+            })
+        };
+        let swaps = crate::prep::commutes(&self.cx.g.ops[o].kind) && roles.len() == 2;
+        [false, true]
+            .into_iter()
+            .find(|&sw| (!sw || swaps) && fits(sw))
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether row `t` has room for `claim` of op `o`.
+    pub(crate) fn free(&self, o: usize, (t, claim): (i32, Claim)) -> bool {
+        let s = self.mrt.at(t);
+        match claim {
+            Claim::Mul | Claim::Alu => self.compute_free(o, t, claim),
+            Claim::Bus(b) => self.mrt.bus_free(t, b),
+            Claim::Call => s.empty() && !self.mrt.in_tail(t, self.tail()),
+            _ => quiet_free(s, claim),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether row `t` has room for compute `claim` (a multiply or an ALU op) of op `o`:
+    /// no call or conditional copy, its field free, and a packed pair allowed.
+    fn compute_free(&self, o: usize, t: i32, claim: Claim) -> bool {
+        let s = self.mrt.at(t);
+        let open = s.call.is_none() && s.cond.is_none();
+        let field = if claim == Claim::Mul {
+            s.mul.is_none() && !s.no_comp
+        } else {
+            s.alu_open()
+        };
+        open && field && self.pairs_with(o, s, claim)
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether op `o`'s `claim` may share slot `s` with the compute op already there: a
+    /// select's compare takes no multiply beside it; else the packed-pair rules.
+    fn pairs_with(&self, o: usize, s: &crate::mrt::Slot, claim: Claim) -> bool {
+        if claim == Claim::Mul {
+            return self.pair_ok(Some(o), s.alu);
+        }
+        if self.cx.unit(o) == Unit::Sel {
+            return s.mul.is_none();
+        }
+        let a = self.flag.filter(|f| f.1 == o).map_or(o, |f| f.0);
+        self.pair_ok(s.mul, Some(a))
+    }
+
+    // TRLC-LINKS: REQ-TC-859
+    /// The loop's last instructions a guard call may not be in (an exit leaves the loop).
+    fn tail(&self) -> i32 {
+        if self.cx.d.exit_guard() {
+            0
+        } else {
+            self.cx.m.call_tail()
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// The claims node `o` would hold at `t`, when every one has room and no hazard rule
+    /// is met (the first bus with room for an access).
+    pub(crate) fn plan(&self, o: usize, t: i32) -> Option<Vec<(i32, Claim)>> {
+        if t < self.lead(o) || !self.hazards_ok(o, t) {
+            return None;
+        }
+        self.buses(o)
+            .into_iter()
+            .map(|b| self.template(o, t, b))
+            .find(|c| c.iter().all(|&x| self.free(o, x)))
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Instructions node `o` holds before its time.
+    pub(crate) fn lead(&self, o: usize) -> i32 {
+        let k = &self.cx.g.ops[o].kind;
+        match self.cx.unit(o) {
+            Unit::Sel | Unit::Via => 1,
+            Unit::Call => self.flag.map_or(0, |f| f.2),
+            Unit::Gather => gather_lead(&self.cx.m, k),
+            Unit::Mem if matches!(k, Kind::Store { lane: Some(_), .. }) => 1,
+            _ => 0,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether node `o` fits at `t`.
+    pub fn fits(&self, o: usize, t: i32) -> bool {
+        self.plan(o, t).is_some()
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Place node `o` at `t` when it fits.
+    pub fn put(&mut self, o: usize, t: i32) -> bool {
+        let Some(c) = self.plan(o, t) else {
+            return false;
+        };
+        self.hold(o, c);
+        self.set_time(o, t);
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Node `o` is at `t` (a guard's flag op with it).
+    fn set_time(&mut self, o: usize, t: i32) {
+        self.t[o] = Some(t);
+        if let Some((f, _, q)) = self.flag.filter(|f| f.1 == o) {
+            self.t[f] = Some(t - q);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-879, REQ-TC-891
+    /// Move placed node `o` to the first of `times` where it fits; it stays where it was
+    /// when none does (its old claims are restored as they were, so a move never loses it).
+    pub fn move_first(&mut self, o: usize, times: impl IntoIterator<Item = i32>) {
+        let Some(old) = self.t[o] else {
+            return;
+        };
+        let held = self.claims[o].clone();
+        self.take(o);
+        if !times.into_iter().any(|t| self.put(o, t)) {
+            self.hold(o, held);
+            self.set_time(o, old);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Record `claims` of op `o` in the table.
+    pub(crate) fn hold(&mut self, o: usize, claims: Vec<(i32, Claim)>) {
+        let alu = self.flag.filter(|f| f.1 == o).map_or(o, |f| f.0);
+        for &(t, c) in &claims {
+            let who = if c == Claim::Alu { alu } else { o };
+            self.mark(t, c, Some(who));
+        }
+        self.claims[o].extend(claims);
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Take node `o` out of the table (the undo of [`Rows::put`]).
+    pub fn take(&mut self, o: usize) {
+        for (t, c) in std::mem::take(&mut self.claims[o]) {
+            self.mark(t, c, None);
+        }
+        self.t[o] = None;
+        if let Some((f, _, _)) = self.flag.filter(|f| f.1 == o) {
+            self.t[f] = None;
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Set (`who` given) or clear claim `c` in row `t`.
+    fn mark(&mut self, t: i32, c: Claim, who: Option<usize>) {
+        if let Claim::Bus(b) = c {
+            match who {
+                Some(p) => self.mrt.put_bus(t, b, p),
+                None => self.mrt.drop_bus(t, b),
+            }
+            return;
+        }
+        let s = self.mrt.at_mut(t);
+        if let Some(f) = owner_field(s, c) {
+            *f = who;
+        } else if let Some(f) = flag_field(s, c) {
+            *f = who.is_some();
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// The bus node `o` holds at time `t`.
+    pub(crate) fn bus_at(&self, o: usize, t: i32) -> Option<Bus> {
+        self.claims[o].iter().find_map(|&(u, c)| match c {
+            Claim::Bus(b) if u == t => Some(b),
+            _ => None,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-874
+    /// The nodes holding anything in the rows `lo..=hi`.
+    pub(crate) fn owners(&self, lo: i32, hi: i32) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for t in lo..=hi {
+            let s = self.mrt.at(t);
+            let f = [s.mul, s.alu, s.mv, s.dm, s.pm, s.call, s.cond, s.gather];
+            out.extend(f.into_iter().flatten().map(|o| self.node_of(o).0));
+            if s.no_alu || s.no_comp {
+                out.extend(self.flag.map(|f| f.1));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    // TRLC-LINKS: REQ-TC-874
+    /// The nodes whose fields keep `claim` of op `o` out of row `t`.
+    fn holders(&self, o: usize, (t, claim): (i32, Claim)) -> Vec<usize> {
+        let s = self.mrt.at(t);
+        let quiet = if s.no_alu || s.no_comp {
+            self.flag.map(|f| f.1)
+        } else {
+            None
+        };
+        let fields = match claim {
+            Claim::Mul | Claim::Alu | Claim::NoAlu | Claim::NoComp => {
+                compute_holders(s, claim, quiet)
+            }
+            _ => other_holders(s, claim, quiet),
+        };
+        let own = self.node_of(o).0;
+        fields
+            .into_iter()
+            .flatten()
+            .map(|x| self.node_of(x).0)
+            .filter(|&x| x != own)
+            .collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-874
+    /// The nodes to evict for node `o` at `t`: the holders of the fields its claims lack,
+    /// on the bus where they are fewest.
+    pub(crate) fn blockers(&self, o: usize, t: i32) -> Vec<usize> {
+        let of = |b: Bus| {
+            let mut v: Vec<usize> = self
+                .template(o, t, b)
+                .into_iter()
+                .filter(|&c| !self.free(o, c))
+                .flat_map(|c| self.holders(o, c))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let all = self.buses(o).into_iter().map(of);
+        all.min_by_key(Vec::len).unwrap_or_default()
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// The compute op of node `o` that the hazard rules see, and its time for the node at `t`.
+    fn compute_of(&self, o: usize, t: i32) -> Option<(usize, i32)> {
+        match self.cx.unit(o) {
+            Unit::Mul | Unit::Alu => Some((o, t)),
+            Unit::Sel => Some((o, t - 1)),
+            Unit::Call => self.flag.map(|f| (f.0, t - f.2)),
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-783
+    /// Stall-free placement of node `o` at `t`: no fixed-point compute right after a float
+    /// multiply, and no multiply reading two results of one instruction too early.
+    fn hazards_ok(&self, o: usize, t: i32) -> bool {
+        let Some((c, tc)) = self.compute_of(o, t) else {
+            return true;
+        };
+        let k = &self.cx.g.ops[c].kind;
+        let fmul = |x: &Kind| *x == Kind::Compute(Opc::FMul);
+        let fixed_late = fixed_operand(k) && self.near(tc, -1, &fmul);
+        let mul_early = fmul(k) && self.near(tc, 1, &|x: &Kind| fixed_operand(x));
+        !fixed_late && !mul_early && self.fresh_ok(c, tc)
+    }
+
+    // TRLC-LINKS: REQ-TC-783
+    /// Whether a compute matching `f` sits within the fixed-after-float-multiply stall
+    /// distance of `t`, before it (`dir` -1) or after it (1).
+    fn near(&self, t: i32, dir: i32, f: &dyn Fn(&Kind) -> bool) -> bool {
+        let fd = self.cx.m.clear_dist(Hazard::FmulToFixed);
+        (1..fd).any(|d| {
+            let s = self.mrt.at(t + dir * d);
+            [s.mul, s.alu]
+                .into_iter()
+                .flatten()
+                .any(|p| f(&self.cx.g.ops[p].kind))
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-783
+    /// With op `c` at `tc`: every float multiply among `c` and the readers of its results
+    /// reads two results of one instruction only at the model's clear distance.
+    fn fresh_ok(&self, c: usize, tc: i32) -> bool {
+        let g = &self.cx.g;
+        let at = |o: usize| if o == c { Some(tc) } else { self.t[o] };
+        let cd = self.cx.m.clear_dist(Hazard::MulOperandsFresh);
+        let ok = |m: usize| {
+            let w: Vec<Option<i32>> = g.ops[m]
+                .srcs
+                .iter()
+                .map(|&v| g.prod[v].filter(|&p| !self.is_load(p)).and_then(at))
+                .collect();
+            match (
+                at(m),
+                w.first().copied().flatten(),
+                w.get(1).copied().flatten(),
+            ) {
+                (Some(tm), Some(a), Some(b)) if a == b => tm - a >= cd,
+                _ => true,
+            }
+        };
+        let fmul = |o: &usize| g.ops[*o].kind == Kind::Compute(Opc::FMul);
+        let readers = g.ops[c]
+            .dsts
+            .iter()
+            .flat_map(|&v| g.uses[v].iter().map(|u| u.0));
+        std::iter::once(c).chain(readers).filter(fmul).all(ok)
+    }
+}

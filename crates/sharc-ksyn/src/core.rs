@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-KSYN
+//! The constructive core (docs/design/ksyn.md 5.5): times ([`crate::ims`]), registers
+//! ([`crate::color`]), the judges (emitter and evaluator) and the repairs between them; the
+//! serial schedule that needs none is the engine's guarantee.
+
+use crate::color::{color, Full, Why};
+use crate::desc::Desc;
+use crate::ims::Ims;
+use crate::prep::Ctx;
+use crate::rows::{Params, Rows};
+use crate::sched::Schedule;
+use crate::spill::Spill;
+
+/// A schedule of the core: the settings that give it at its II on the description with
+/// the spill rounds applied.
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub sched: Schedule,
+    pub params: Params,
+    pub spills: Vec<Vec<Spill>>,
+}
+
+/// Why one run gave no schedule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Miss {
+    /// No times at this II within the budget (the scheduler's note).
+    Times(String),
+    Registers(Why),
+    /// The addressing ran out of index or modify registers.
+    Address(String),
+    /// The emitter refused it, or the evaluator timed the loop above the II.
+    Judge(String),
+}
+
+/// Repairs tried at one II.
+const REPAIRS: usize = 40;
+/// Readers this far apart share a load at first.
+const GAP: i32 = 6;
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891
+/// One run: times, loads, registers, without the judges. The times are tried with the
+/// guard's call fixed before the loop end of the second pass, of the first, then free;
+/// each with the backward pass first, then by iterative scheduling alone. The first
+/// registers miss is the one repaired.
+pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
+    let mut notes = String::new();
+    let mut first: Option<Miss> = None;
+    let tries = anchors(cx, ii, p)
+        .into_iter()
+        .flat_map(|a| [(a, true), (a, false)]);
+    for (anchor, backward) in tries {
+        match times(Rows::new(cx, p, ii), (anchor, backward)).map(|s| color(&s)) {
+            Ok(Ok(sched)) => return Ok(sched),
+            Ok(Err(why)) => first = first.or(Some(Miss::Registers(why))),
+            Err(note) => notes.push_str(&format!("; {anchor:?}: {note}")),
+        }
+    }
+    Err(first.unwrap_or(Miss::Times(notes)))
+}
+
+// TRLC-LINKS: REQ-TC-875
+/// The times the guard's call is fixed at, in the order tried (`None`: free): before the
+/// loop end of the second pass (two stages or more), of the first, free; the serial
+/// schedule: free only.
+fn anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
+    let tail = cx.m.call_tail() + 1;
+    let all = [Some(2 * ii - tail), Some(ii - tail), None];
+    let skip = match (p.serial, p.stages < 2) {
+        (true, _) => 2,
+        (false, one) => usize::from(one),
+    };
+    all.into_iter().skip(skip).collect()
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-879
+/// The times of one run with the guard at `anchor` (the backward pass first when
+/// `backward`), the producers sunk and the loads split; the scheduler's note when there are
+/// none.
+fn times<'c, 'a>(
+    rows: Rows<'c, 'a>,
+    (anchor, backward): (Option<i32>, bool),
+) -> Result<Ims<'c, 'a>, String> {
+    let serial = rows.p.serial;
+    let Some(mut s) = Ims::new(rows, anchor) else {
+        return Err("a recurrence or the anchor leaves a node no time".into());
+    };
+    if !s.run(backward) {
+        return Err(s.note);
+    }
+    if !serial {
+        s.sink();
+        s.hoist();
+        s.sink();
+    }
+    s.split_loads();
+    Ok(s)
+}
+
+// TRLC-LINKS: REQ-TC-877, REQ-TC-783
+/// One run with the judges: the schedule emits, the evaluator times its loop at the II and
+/// the kernel validates against the description.
+fn judged(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
+    let s = build(cx, ii, p)?;
+    let k = crate::emit::emit(cx, &s).map_err(|e| {
+        if e.starts_with("out of index") || e.starts_with("out of modify") {
+            Miss::Address(e)
+        } else {
+            Miss::Judge(e)
+        }
+    })?;
+    match crate::timing::steady(cx, &k) {
+        Ok(c) if c == i64::from(ii) => {}
+        c => {
+            return Err(Miss::Judge(format!(
+                "the evaluator gives {c:?} per iteration"
+            )))
+        }
+    }
+    match crate::validate::validate(cx, &s, &k) {
+        Ok(_) => Ok(s),
+        Err(e) => Err(Miss::Judge(format!("validation: {e}"))),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-878
+/// The schedule the settings `p` give at `ii` (a cache record's replay; `cx` with the
+/// record's spills applied).
+pub fn replay(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
+    judged(cx, ii, p).ok()
+}
+
+/// Where the core starts at each II: the settings, and whether each miss is printed.
+pub struct Start {
+    pub params: Params,
+    pub log: bool,
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891
+/// Its name only: the state is large and holds references to shared data.
+impl std::fmt::Debug for Start {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Start").finish_non_exhaustive()
+    }
+}
+
+/// The settings and the description rewrites of a run, which the repairs grow.
+struct Fix {
+    p: Params,
+    rounds: Vec<Vec<Spill>>,
+}
+
+impl Fix {
+    // TRLC-LINKS: REQ-TC-877
+    /// The description of `cx` with the rewrites so far.
+    fn rewritten(&self, cx: &Ctx) -> Desc {
+        crate::spill::apply_rounds(cx.d, &self.rounds)
+    }
+
+    // TRLC-LINKS: REQ-TC-877
+    /// The schedule found with these settings.
+    fn hit(self, sched: Schedule) -> Hit {
+        Hit {
+            sched,
+            params: self.p,
+            spills: self.rounds,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-892
+    /// The repair of `miss` on the rewritten description `d`: values kept out of packed
+    /// instructions, loaded values loaded again, a spill of the first waiting values a
+    /// reload can serve (else loads shared less), accesses alone; `false` when none is
+    /// left.
+    fn repair(&mut self, d: &Desc, miss: &Miss) -> bool {
+        match miss {
+            Miss::Registers(Why::Apart(vals)) => {
+                let before = self.p.apart.len();
+                self.p.apart.extend(vals.iter().copied());
+                self.p.apart.len() > before
+            }
+            Miss::Registers(Why::Again(vals)) => {
+                self.rounds.push(vals.iter().map(again).collect());
+                true
+            }
+            Miss::Registers(Why::Full(full)) => self.spill(d, full),
+            Miss::Address(_) if self.p.alone < 3 => {
+                self.p.alone += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-877
+    /// A spill round of as many of the waiting values as are too many (those not spilled
+    /// yet), else (loaded values wait too) loads shared less; `false` when neither is left.
+    fn spill(&mut self, d: &Desc, full: &Full) -> bool {
+        let spilled = |v: &usize| self.rounds.iter().flatten().any(|s| s.val == *v);
+        let pick: Vec<Spill> = full
+            .vals
+            .iter()
+            .filter(|v| !spilled(v) && spillable(d, **v))
+            .take(full.over.max(1))
+            .map(|&val| Spill {
+                val,
+                direct: Vec::new(),
+                again: false,
+                remat: false,
+            })
+            .collect();
+        if !pick.is_empty() {
+            self.rounds.push(pick);
+            return true;
+        }
+        let shrink = full.loads && self.p.gap > 0;
+        self.p.gap /= if shrink { 2 } else { 1 };
+        shrink
+    }
+}
+
+// TRLC-LINKS: REQ-TC-892
+/// The second load of a loaded value, its `direct` statements keeping the first.
+fn again((val, direct): &(usize, Vec<usize>)) -> Spill {
+    Spill {
+        val: *val,
+        direct: direct.clone(),
+        remat: false,
+        again: true,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-877
+/// Whether a spill of `v` shortens its wait: a spill may store it and a statement reads it
+/// where a reload may stand in.
+fn spillable(d: &Desc, v: usize) -> bool {
+    let Some(at) = crate::spill::def_stmt(d, v) else {
+        return false;
+    };
+    d.stmts[at + 1..]
+        .iter()
+        .any(|s| crate::spill::renamable(d, s, v))
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877
+/// The core at `ii` from `start`: run, judge, repair and run again until a
+/// schedule stands or no repair is left.
+pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Option<Hit> {
+    let mut fix = Fix {
+        p: start.params.clone(),
+        rounds: Vec::new(),
+    };
+    for _ in 0..REPAIRS {
+        let d = fix.rewritten(cx);
+        let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
+        let t0 = std::time::Instant::now();
+        let c = if fix.rounds.is_empty() { cx } else { &rcx };
+        let miss = match judged(c, ii, &fix.p) {
+            Ok(sched) => return Some(fix.hit(sched)),
+            Err(m) => m,
+        };
+        if start.log {
+            eprintln!("core {ii}: {miss:?} ({} ms)", t0.elapsed().as_millis());
+        }
+        if !fix.repair(&d, &miss) {
+            return None;
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-874
+/// The settings the core starts from with `stages` iterations in flight.
+pub fn params(stages: i32) -> Params {
+    Params {
+        gap: GAP,
+        stages: stages.max(1),
+        ..Params::default()
+    }
+}
+
+// TRLC-LINKS: REQ-TC-872
+/// The settings of the serial schedule.
+pub fn serial_params() -> Params {
+    Params {
+        serial: true,
+        stages: 1,
+        ..Params::default()
+    }
+}
+
+// TRLC-LINKS: REQ-TC-872
+/// The serial length of `cx`'s description: the instructions of its statements one per
+/// instruction in program order with their gaps (before the spills its registers need),
+/// every access alone in its instruction without compute (REQ-TC-890), so that it may
+/// ride by any offset.
+pub fn serial_length(cx: &Ctx) -> Option<i32> {
+    let p = Params {
+        alone: 3,
+        ..serial_params()
+    };
+    length(cx, &p)
+}
+
+// TRLC-LINKS: REQ-TC-872
+/// The length of the serial schedule of `cx` with the settings `p`.
+fn length(cx: &Ctx, p: &Params) -> Option<i32> {
+    let wide = 8 * cx.g.ops.len() as i32 + 64;
+    let mut s = Ims::new(Rows::new(cx, p, wide), None)?;
+    s.run(false)
+        .then(|| s.rows.t.iter().flatten().map(|t| t + 1).max().unwrap_or(1))
+}
+
+// TRLC-LINKS: REQ-TC-872
+/// The serial schedule: the guarantee's schedule. Each round takes the serial length of
+/// the description with the rewrites so far and tries the IIs from it up (the loop-carried
+/// latencies and the call's place before the loop end need a few instructions more); a
+/// miss that is not of the times is repaired and the next round follows.
+pub fn serial(cx: &Ctx, log: bool) -> Option<Hit> {
+    let mut fix = Fix {
+        p: serial_params(),
+        rounds: Vec::new(),
+    };
+    for _ in 0..4 * REPAIRS {
+        let d = fix.rewritten(cx);
+        let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
+        let c = if fix.rounds.is_empty() { cx } else { &rcx };
+        let len = length(c, &fix.p)?;
+        let miss = match serial_at(c, len, &fix.p) {
+            Ok(sched) => return Some(fix.hit(sched)),
+            Err(m) => m,
+        };
+        if log {
+            eprintln!("serial {len}: {miss:?}");
+        }
+        if !fix.repair(&d, &miss) {
+            return None;
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-872
+/// The serial schedule of `c` at the first II from its length `len` up where one stands;
+/// the first miss that is not of the times, else the last.
+fn serial_at(c: &Ctx, len: i32, p: &Params) -> Result<Schedule, Miss> {
+    let mut miss = Miss::Times(String::new());
+    for ii in len..=len + SERIAL_PAD {
+        miss = match judged(c, ii, p) {
+            Ok(sched) => return Ok(sched),
+            Err(m) => m,
+        };
+        if !matches!(miss, Miss::Times(_)) {
+            break;
+        }
+    }
+    Err(miss)
+}
+
+/// Instructions past the serial length the serial schedule tries.
+const SERIAL_PAD: i32 = 16;
