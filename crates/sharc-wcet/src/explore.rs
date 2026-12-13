@@ -1194,16 +1194,13 @@ impl Analyzer<'_> {
 }
 
 // TRLC-LINKS: REQ-TC-110
-/// Cycles a taken branch loses (the machine model; ADSP-2146x: three, delayed one, PGR 4-20
-/// table 4-5, 4-21 table 4-7), with a loop abort one more (PGR 4-119). A CJUMP is a delayed
-/// call.
+/// Cycles a taken branch loses at worst whatever the branch predictor holds (the machine
+/// model, `sharc_isa::btb::worst`; ADSP-2146x: three, delayed one, PGR 4-20 table 4-5, 4-21
+/// table 4-7), with a loop abort one more (PGR 4-119). A CJUMP is a delayed call.
 fn branch_cost(insn: &Insn, db: bool, la: bool) -> u32 {
     let m = crate::machine();
-    let b = Cof::Branch {
-        delayed: db,
-        conditional: !insn.cond.is_true(),
-    };
-    m.flow_cost(b) + [0, m.flow_cost(Cof::LoopAbort)][la as usize]
+    let taken = sharc_isa::btb::worst(m, (!insn.cond.is_true(), db), true);
+    taken + [0, m.flow_cost(Cof::LoopAbort)][la as usize]
 }
 
 // TRLC-LINKS: REQ-TC-110

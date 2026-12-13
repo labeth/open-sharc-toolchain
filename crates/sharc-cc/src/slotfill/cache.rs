@@ -74,7 +74,7 @@ fn loop_fills(mf: &MFunc) -> Vec<Fills> {
         let calls = insts().any(|k| matches!(mf.insts[k], MI::Call(_) | MI::CallInd(_)));
         let fills: Fills = insts()
             .filter(|k| crate::is_pm_access(&mf.insts[*k]))
-            .map(|k| (k, icache::conflict_fetch(at[k])))
+            .map(|k| (k, icache::conflict_fetch(conflict(), at[k])))
             .collect();
         if !calls && !fills.is_empty() {
             out.push(fills);
@@ -86,20 +86,29 @@ fn loop_fills(mf: &MFunc) -> Vec<Fills> {
 // TRLC-LINKS: REQ-TC-538
 /// Whether the cache set of `addr` holds more than two of `fills`.
 fn crowded(fills: &Fills, addr: u32) -> bool {
-    !sharc_isa::icache::persistent(&fills.iter().map(|f| f.1).collect::<Vec<u32>>(), addr)
+    let fills: Vec<u32> = fills.iter().map(|f| f.1).collect();
+    !sharc_isa::icache::persistent(conflict(), &fills, addr)
+}
+
+// TRLC-LINKS: REQ-TC-538
+/// The target's PM-bus conflict and its cache (sharc_isa::machine).
+fn conflict() -> sharc_isa::machine::PmConflict {
+    crate::target::machine().pm_conflict()
 }
 
 // TRLC-LINKS: REQ-TC-538
 /// (accesses that miss, accesses beyond two per set) of a loop's `fills`.
 fn score(fills: &Fills) -> (usize, usize) {
     use sharc_isa::icache;
-    let mut per = [0usize; icache::SETS as usize];
+    let c = conflict();
+    let mut per = vec![0usize; c.sets as usize];
     for f in fills {
-        per[icache::set_of(f.1) as usize] += 1;
+        per[icache::set_of(c, f.1) as usize] += 1;
     }
-    let over = per.iter().filter(|c| **c > icache::WAYS);
+    let ways = c.ways as usize;
+    let over = per.iter().filter(|n| **n > ways);
     let misses = over.clone().sum();
-    (misses, over.map(|c| c - icache::WAYS).sum())
+    (misses, over.map(|n| n - ways).sum())
 }
 
 // TRLC-LINKS: REQ-TC-538
@@ -150,7 +159,7 @@ fn better(v: View, ((s, n), k): ((usize, usize), usize), fills: &Fills) -> Optio
     let (moved, rest) = r.split(h, p);
     let now = score(fills);
     for (j, parts) in r.homes(h, (&moved, &rest)) {
-        let fetch = sharc_isa::icache::conflict_fetch(at[s + j]);
+        let fetch = sharc_isa::icache::conflict_fetch(conflict(), at[s + j]);
         let new: Fills = fills
             .iter()
             .map(|f| if f.0 == k { (s + j, fetch) } else { *f })

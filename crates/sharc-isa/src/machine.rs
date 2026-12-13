@@ -13,10 +13,14 @@
 //! [`Adsp2146x`] is exactly the model the tools used before the trait existed (PGR rev 2.4
 //! pages per value). [`SharcPlus`] holds the values the SHARC+ Core Programming Reference
 //! (PRM rev 1.5, tables 4-35..4-43 pp. 4-64..4-68) gives for the same events plus the
-//! two-cycle float and multiply results; branches are charged as not predicted (BTB miss or
-//! mispredict). The BTB itself is not modelled yet.
+//! two-cycle float and multiply results; [`Machine::flow_cost`] charges branches as not
+//! predicted (BTB miss or mispredict), and [`Machine::predictor`] gives the SHARC+ branch
+//! predictor that [`crate::btb::Btb`] runs (none on the 2146x).
 
+use crate::btb::Predictor;
+use crate::insn::BitOp;
 use crate::target::Cpu;
+use crate::{Insn, Kind, MoveReg, Ureg};
 
 /// A hazard between an earlier instruction (the event) and the current one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,8 +69,10 @@ pub enum Flow {
 /// Cycles an instruction costs beyond its issue cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extra {
-    /// A write of MODE1 or MODE2.
+    /// A write of MODE1 or MODE2 (see [`mode_write_extra`]).
     ModeWrite,
+    /// A bit set, clear or toggle of MODE1's PEYEN alone (SIMD on or off).
+    SimdModeToggle,
     /// One status stack push or pop.
     StatusStackOp,
     /// A counter DO UNTIL of a 1, 2 or 4 instruction body.
@@ -130,6 +136,24 @@ pub trait Machine: Sync + core::fmt::Debug {
     /// Instructions from the producer to the consumer of a dependence that avoid a stall (0:
     /// both may share an instruction).
     fn latency(&self, d: Dep) -> i32;
+    /// The PM-bus data access conflict with instruction fetch and its conflict cache.
+    fn pm_conflict(&self) -> PmConflict;
+    /// The branch predictor, if the target has one ([`crate::btb`]).
+    fn predictor(&self) -> Option<Predictor>;
+}
+
+/// A PM-bus data access by an instruction running from internal memory conflicts with the
+/// fetch of the instruction `distance` instructions later on the executed path; a conflict
+/// cache of `sets` sets (by instruction address bits) of `ways` entries with LRU replacement
+/// holds the fetched instruction: a hit costs nothing, a miss stalls one cycle and fills it.
+/// `follows_loop`: the conflicting fetch is taken along the loop-back of a hardware loop
+/// (SHARC+); otherwise it is the sequential address (ADSP-2146x).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PmConflict {
+    pub distance: u32,
+    pub sets: u32,
+    pub ways: u32,
+    pub follows_loop: bool,
 }
 
 /// The ADSP-2146x (PGR rev 2.4).
@@ -161,9 +185,10 @@ const STALLS_2146X: [(Hazard, [u32; 2]); 11] = [
 ];
 
 /// Cycles of an instruction beyond its issue cycle (PGR pages).
-const EXTRAS_2146X: [(Extra, u32); 10] = [
-    // PGR A-2 effect latency, 4-40 status stack
+const EXTRAS_2146X: [(Extra, u32); 11] = [
+    // PGR A-2 effect latency, 4-40 status stack; PEYEN is a MODE1 bit like any other
     (Extra::ModeWrite, 1),
+    (Extra::SimdModeToggle, 1),
     (Extra::StatusStackOp, 1),
     // PGR 4-119
     (Extra::ShortCounterLoopSetup, 1),
@@ -209,9 +234,11 @@ const STALLS_PLUS: [(Hazard, u32); 11] = [
 ];
 
 /// Cycles of an instruction beyond its issue cycle on SHARC+ (PRM rev 1.5 tables).
-const EXTRAS_PLUS: [(Extra, u32); 12] = [
-    // table 4-42: SREG update to the instruction after next
+const EXTRAS_PLUS: [(Extra, u32); 13] = [
+    // table 4-42 p. 4-67 row "SREG or SYSCTL update to N+2 instruction": 5 (control
+    // dependence); row "Bit set/clear MODE1 PEYEN to N+2 instruction": 0
     (Extra::ModeWrite, 5),
+    (Extra::SimdModeToggle, 0),
     // not in the PRM stall tables: as the 2146x
     (Extra::StatusStackOp, 1),
     // table 4-41: start of a 1, 2, 4 instruction loop
@@ -231,6 +258,54 @@ const EXTRAS_PLUS: [(Extra, u32); 12] = [
     (Extra::Dp64Arith, 5),
     (Extra::Dp64Narrow, 2),
 ];
+
+/// MODE1's SIMD enable bit (PGR A-3).
+const MODE1_PEYEN: u32 = 0x20_0000;
+
+// TRLC-LINKS: REQ-TC-110, REQ-TC-095
+/// Whether `u` is MODE1 or MODE2.
+fn is_mode(u: Ureg) -> bool {
+    u == Ureg::MODE1 || u == Ureg::MODE2
+}
+
+// TRLC-LINKS: REQ-TC-110, REQ-TC-095
+/// Cycles of bit operation `op` with mask `data` on system register `sreg` beyond its issue
+/// cycle: on MODE1 or MODE2 [`Extra::ModeWrite`], except a set, clear or toggle of MODE1's
+/// PEYEN alone, [`Extra::SimdModeToggle`]; nothing on other registers.
+pub fn bit_op_extra(m: &dyn Machine, (op, sreg, data): (BitOp, Ureg, u32)) -> u32 {
+    if !is_mode(sreg) {
+        return 0;
+    }
+    let toggle =
+        sreg == Ureg::MODE1 && data == MODE1_PEYEN && !matches!(op, BitOp::Tst | BitOp::Xor);
+    m.extra(if toggle {
+        Extra::SimdModeToggle
+    } else {
+        Extra::ModeWrite
+    })
+}
+
+// TRLC-LINKS: REQ-TC-110, REQ-TC-095
+/// Cycles of the MODE1 / MODE2 writes of `insn` beyond its issue cycle: a bit operation
+/// ([`bit_op_extra`]), a register transfer or immediate load into a mode register, and each
+/// memory load into one ([`Extra::ModeWrite`] each).
+pub fn mode_write_extra(m: &dyn Machine, insn: &Insn) -> u32 {
+    let kind = match insn.kind {
+        Kind::Bit { op, sreg, data } => bit_op_extra(m, (op, sreg, data)),
+        Kind::UregMove { dst, .. } | Kind::LoadImm { dst, .. } if is_mode(dst) => {
+            m.extra(Extra::ModeWrite)
+        }
+        _ => 0,
+    };
+    let loads = insn
+        .mv
+        .iter()
+        .flatten()
+        .filter(|mv| !mv.write && matches!(mv.reg, MoveReg::Reg(u) if is_mode(u)))
+        .map(|_| m.extra(Extra::ModeWrite))
+        .sum::<u32>();
+    kind + loads
+}
 
 // TRLC-LINKS: REQ-TC-095, REQ-TC-110
 /// Scheduler latency: the next instruction (1), or the same one for an anti dependence (0),
@@ -295,6 +370,22 @@ impl Machine for Adsp2146x {
         // before any part writes (PGR 3-34, listings 3-4, 3-5); stalls as in `stall`.
         latency_from_stalls(self, d)
     }
+    // TRLC-LINKS: REQ-TC-110, REQ-TC-783
+    fn pm_conflict(&self) -> PmConflict {
+        // PGR 4-80..4-84: instruction n+2 (the sequential address), 32-entry cache of 16
+        // sets x 2, LRU
+        PmConflict {
+            distance: 2,
+            sets: 16,
+            ways: 2,
+            follows_loop: false,
+        }
+    }
+    // TRLC-LINKS: REQ-TC-110, REQ-TC-783
+    fn predictor(&self) -> Option<Predictor> {
+        // no branch prediction on the 2146x: taken branches lose PGR table 4-5's cycles
+        None
+    }
 }
 
 /// SHARC+ cores (PRM rev 1.5), provisional: see the module documentation.
@@ -341,6 +432,22 @@ impl Machine for SharcPlus {
     // TRLC-LINKS: REQ-TC-095
     fn latency(&self, d: Dep) -> i32 {
         latency_from_stalls(self, d)
+    }
+    // TRLC-LINKS: REQ-TC-095, REQ-TC-783
+    fn pm_conflict(&self) -> PmConflict {
+        // PRM rev 1.5 pp. 4-48..4-50, table 4-19: instruction n+5; figure 4-9: 32 entries,
+        // 16 sets x 2, LRU
+        PmConflict {
+            distance: 5,
+            sets: 16,
+            ways: 2,
+            follows_loop: true,
+        }
+    }
+    // TRLC-LINKS: REQ-TC-095, REQ-TC-783
+    fn predictor(&self) -> Option<Predictor> {
+        // PRM rev 1.5 pp. 4-11..4-13, table 4-4
+        Some(crate::btb::SHARC_PLUS)
     }
 }
 
@@ -452,5 +559,29 @@ mod tests {
             (a.latency(Dep::Dp64Forward), a.extra(Extra::Dp64Arith)),
             (1, 0)
         );
+    }
+
+    // TRLC-LINKS: REQ-TC-095, REQ-TC-110
+    /// Mode writes (PRM table 4-42 rows 6-7; PGR A-2): 5 on SHARC+ except a PEYEN-only bit
+    /// operation (0); 1 on the 2146x either way; other registers cost nothing.
+    #[test]
+    fn mode_writes() {
+        let (p, a) = (Cpu::Adsp2156x.machine(), m());
+        let cases = [
+            (p, BitOp::Set, Ureg::MODE1, MODE1_PEYEN, 0),
+            (p, BitOp::Clr, Ureg::MODE1, MODE1_PEYEN, 0),
+            (p, BitOp::Set, Ureg::MODE1, 0x100_0000, 5),
+            (p, BitOp::Set, Ureg::MODE1, MODE1_PEYEN | 0x80_0000, 5),
+            (a, BitOp::Set, Ureg::MODE1, MODE1_PEYEN, 1),
+            (a, BitOp::Clr, Ureg::MODE1, 0x100_0000, 1),
+            (p, BitOp::Set, Ureg::FLAGS, 1, 0),
+        ];
+        for (mach, op, sreg, data, cost) in cases {
+            assert_eq!(
+                bit_op_extra(mach, (op, sreg, data)),
+                cost,
+                "{op:?} {sreg:?} {data:#x}"
+            );
+        }
     }
 }

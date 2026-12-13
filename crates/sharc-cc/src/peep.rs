@@ -259,13 +259,14 @@ impl DelaySlotFiller {
     fn stall_at(&self, mi: &MI, slot_dist: usize) -> u64 {
         let mut s = 0u64;
         let mut d = 0usize;
+        let window = crate::dag_window();
         for prev in self.out[..self.out.len() - 1].iter().rev() {
             if matches!(prev, MI::Label(_) | MI::LoopEnd(_) | MI::Loc(..)) {
                 continue;
             }
             d += 1;
             s += crate::dag_stall_at(prev, mi, d + slot_dist);
-            if d >= 4 {
+            if d >= window {
                 break;
             }
         }

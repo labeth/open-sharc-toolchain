@@ -100,16 +100,18 @@ pub(super) fn reg_lat(mf: &MFunc, ops: &[Op], (from, to): (usize, usize)) -> Opt
         _ => None,
     };
     let kept = |k: &&Key| Some(**k) != skip;
+    let m = crate::target::machine();
     let mut xd = x.defs.iter().filter(kept);
     let lat = if xd.clone().any(|r| y.uses.contains(r)) {
-        Some(stall_lat(mf, &x.mi, &y.mi).max(1))
+        Some(stall_lat(mf, &x.mi, &y.mi).max(m.latency(Dep::True)))
     } else {
-        xd.any(|r| y.defs.contains(r)).then_some(1)
+        xd.any(|r| y.defs.contains(r))
+            .then(|| m.latency(Dep::Output))
     };
     let anti = x.uses.iter().filter(kept).any(|r| y.defs.contains(r));
     match (lat, anti) {
         (Some(l), _) => Some(l.max(0)),
-        (None, true) => Some(0),
+        (None, true) => Some(m.latency(Dep::Anti)),
         (None, false) => None,
     }
 }

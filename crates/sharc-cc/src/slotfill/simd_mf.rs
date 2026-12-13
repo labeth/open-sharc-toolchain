@@ -17,6 +17,7 @@ use super::simd_live::{part_full_r_def, simd_renamable_use};
 use super::{mem_independent, Item, Run};
 use crate::bundle;
 use crate::mir::{Comp, MFunc, Op1, Op2, Reg, MI};
+use sharc_isa::machine::Dep;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -355,7 +356,13 @@ fn dag_stalls(all: &[MI], w: usize) -> u64 {
 // TRLC-LINKS: REQ-TC-661
 fn result_stalls(mf: &MFunc, all: &[MI], lead: usize) -> u64 {
     (lead..all.len())
-        .map(|i| result_stall_at(mf, &all[i.saturating_sub(2)..i], &all[i]))
+        .map(|i| {
+            result_stall_at(
+                mf,
+                &all[i.saturating_sub(crate::result_window())..i],
+                &all[i],
+            )
+        })
         .sum()
 }
 
@@ -915,7 +922,7 @@ fn add_pair_edges(
         edges.push((i, j, lat));
     }
     if !mem_independent((&xi.mem, &xj.mem), (r.private, true)) {
-        edges.push((i, j, 1));
+        edges.push((i, j, machine().latency(Dep::Memory)));
     }
 }
 
@@ -927,21 +934,28 @@ fn pair_reg_lat(mf: &MFunc, (a, b): (&MI, &MI), (xi, xj): (&Item, &Item)) -> Opt
     if !raw && !waw && war_reg.is_none() {
         return None;
     }
-    let base = i32::from(raw || waw);
+    let base = match (raw, waw) {
+        (true, _) => machine().latency(Dep::True),
+        (false, true) => machine().latency(Dep::Output),
+        _ => 0,
+    };
     let raw_lat = if raw { raw_latency(mf, (a, b)) } else { 0 };
     let war_lat = war_reg.map_or(0, war_latency);
     Some(base.max(raw_lat).max(war_lat))
 }
 
 // TRLC-LINKS: REQ-TC-661
+/// The next instruction plus the stall of `b` right behind `a` (results, DAG registers).
 fn raw_latency(mf: &MFunc, (a, b): (&MI, &MI)) -> i32 {
-    let res = 1 + crate::sched::result_stall(mf, (a, b), 1);
-    let dag = if crate::dag_stall_at(a, b, 1) > 0 {
-        crate::dag_window() as i32 + 1
-    } else {
-        0
-    };
+    let next = machine().latency(Dep::True);
+    let res = next + crate::sched::result_stall(mf, (a, b), 1);
+    let dag = next + crate::dag_stall_at(a, b, 1) as i32;
     res.max(dag)
+}
+
+// TRLC-LINKS: REQ-TC-661
+fn machine() -> &'static dyn sharc_isa::machine::Machine {
+    crate::target::machine()
 }
 
 // TRLC-LINKS: REQ-TC-661
@@ -961,11 +975,9 @@ struct FlagTracker {
 impl FlagTracker {
     // TRLC-LINKS: REQ-TC-661
     fn record_read(&mut self, i: usize, edges: &mut Vec<(usize, usize, i32)>) {
-        if let Some(p) = self.last_alu {
-            edges.push((p, i, 1));
-        }
-        if let Some(p) = self.last_sh {
-            edges.push((p, i, 1));
+        let lat = machine().latency(Dep::True);
+        for p in [self.last_alu, self.last_sh].into_iter().flatten() {
+            edges.push((p, i, lat));
         }
         self.readers.push(i);
     }
@@ -978,8 +990,9 @@ impl FlagTracker {
             &mut self.last_sh
         };
         if let Some(p) = *slot {
-            edges.push((p, i, 1));
+            edges.push((p, i, machine().latency(Dep::Output)));
         }
+        // a reader stays before the next writer (an order, not a latency)
         edges.extend(
             self.readers
                 .iter()

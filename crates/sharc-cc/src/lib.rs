@@ -1876,6 +1876,7 @@ fn cost_parts(mf: &MFunc) -> [u64; 3] {
     let idx: Vec<usize> = (0..mf.insts.len())
         .filter(|k| !is_marker(&mf.insts[*k]))
         .collect();
+    let block_conflict = target::machine().extra(sharc_isa::machine::Extra::DmPmSameBlock) as u64;
     let (mut insts, mut pms, mut stalls) = (0u64, 0u64, 0u64);
     for (n, &k) in idx.iter().enumerate() {
         let pm = !cached[k] && is_pm_access(&mf.insts[k]);
@@ -1884,8 +1885,9 @@ fn cost_parts(mf: &MFunc) -> [u64; 3] {
         let next = |d: usize| idx.get(n + d).map(|j| &mf.insts[*j]);
         let window: Vec<_> = (1..=dag_window()).map(next).collect();
         stalls += dag_stall(&mf.insts[k], &window) * freq[k];
-        stalls += freq[k] * same_block[k] as u64;
-        stalls += result_stalls(mf, &idx[n.saturating_sub(2)..n], &mf.insts[k]) * freq[k];
+        stalls += freq[k] * same_block[k] as u64 * block_conflict;
+        stalls +=
+            result_stalls(mf, &idx[n.saturating_sub(result_window())..n], &mf.insts[k]) * freq[k];
     }
     stalls += loop_wrap_stalls(mf, &freq);
     if std::env::var_os("SHARC_CC_COST_TRACE").is_some() {
@@ -1970,11 +1972,12 @@ fn loop_wrap_stalls(mf: &MFunc, freq: &[u64]) -> u64 {
         let Some(body) = loop_body(mf, d, *end) else {
             continue;
         };
-        let tail = &body[body.len().saturating_sub(2)..];
-        for (j, &k) in body.iter().take(2).enumerate() {
+        let w = result_window();
+        let tail = &body[body.len().saturating_sub(w)..];
+        for (j, &k) in body.iter().take(w).enumerate() {
             // the last instructions of the pass before, then the first ones of this pass
             let prev: Vec<usize> = tail.iter().chain(&body[..j]).copied().collect();
-            let prev = &prev[prev.len().saturating_sub(2)..];
+            let prev = &prev[prev.len().saturating_sub(w)..];
             let wrap = result_stalls(mf, prev, &mf.insts[k]);
             let lin = result_stalls(mf, &body[..j], &mf.insts[k]);
             total += wrap_stall_delta(wrap, lin, freq[k]);
@@ -2056,6 +2059,22 @@ pub(crate) fn dag_window() -> usize {
         .count()
 }
 
+// TRLC-LINKS: REQ-TC-052, REQ-TC-095
+/// How many instructions after a computation a reader of its result may stall (two-cycle
+/// results, fresh multiplier operands, 64-bit forwarding; sharc_isa::machine): 2146x 1,
+/// SHARC+ 2.
+pub(crate) fn result_window() -> usize {
+    use sharc_isa::machine::Hazard;
+    let m = target::machine();
+    let hazards = [
+        Hazard::TwoCycleResult,
+        Hazard::MulOperandsFresh,
+        Hazard::Dp64Forward,
+    ];
+    let stalls = |d: u32| hazards.iter().any(|h| m.stall(*h, d) > 0);
+    (1..8).take_while(|&d| stalls(d)).count()
+}
+
 // TRLC-LINKS: REQ-TC-052
 /// Whether `x` addresses with an index or modify register `m` loads ([`dag_loads`]).
 fn dag_hit(m: &mir::MI, x: &mir::MI) -> bool {
@@ -2117,9 +2136,10 @@ pub(crate) fn dag_stall_at(m: &mir::MI, x: &mir::MI, d: usize) -> u64 {
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-096
 /// Per instruction: whether the instruction cache absorbs a PM-bus conflict there. A PM-bus
-/// data access conflicts with the fetch of the instruction two after it, which the cache then
-/// keeps (PGR 4-80): 16 sets by address bits 3-0, two entries each, least recently used
-/// replaced. In a loop that calls nothing, a set with at most two such instructions holds
+/// data access conflicts with the fetch of a later instruction, which the cache then keeps;
+/// distance and geometry come from the target's model (sharc_isa::machine `pm_conflict`;
+/// ADSP-2146x, PGR 4-80: the instruction two after it, 16 sets by address bits 3-0, two
+/// entries each, least recently used replaced). In a loop that calls nothing, a set with at most two such instructions holds
 /// them after the first iteration, and one with more misses every time (cyclic order,
 /// LRU); addresses are estimated by instruction positions in the loop. In a loop that calls
 /// (whose callees use the cache too) only at most 32 such instructions in all count as
@@ -2154,19 +2174,20 @@ fn loop_pm_cached(mf: &MFunc, range: &[usize]) -> Vec<(usize, bool)> {
     // function: the sets of two instructions collide when their offsets do, whatever the
     // function's address.
     use sharc_isa::icache;
+    let c = target::machine().pm_conflict();
     let at = word_offsets(mf);
     let pm: Vec<(usize, u32)> = range
         .iter()
         .copied()
         .filter(|k| is_pm_access(&mf.insts[*k]))
-        .map(|k| (k, icache::conflict_fetch(at[k])))
+        .map(|k| (k, icache::conflict_fetch(c, at[k])))
         .collect();
     let fills: Vec<u32> = pm.iter().map(|p| p.1).collect();
     let hit = |a: u32| {
         if calls {
-            pm.len() <= icache::SETS as usize * icache::WAYS
+            pm.len() <= icache::capacity(c)
         } else {
-            icache::persistent(&fills, a)
+            icache::persistent(c, &fills, a)
         }
     };
     pm.iter().map(|(k, a)| (*k, hit(*a))).collect()
@@ -2291,7 +2312,7 @@ fn body_result_stalls(mf: &MFunc, body: &[&mir::MI]) -> usize {
     };
     (0..n)
         .map(|j| {
-            (1..=2.min(n))
+            (1..=result_window().min(n))
                 .map(|d| stall(body[(j + n - d) % n], body[j], d as i32))
                 .max()
                 .unwrap_or(0)

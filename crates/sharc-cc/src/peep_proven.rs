@@ -57,7 +57,8 @@ pub fn rbit(r: Reg) -> u32 {
 pub fn cc_reads(c: Cc) -> u32 {
     match c {
         Cc::Eq | Cc::Ne => AZ,
-        Cc::Lt | Cc::Ge | Cc::Le | Cc::Gt => AZ | AN,
+        // PGR Table 4-37 footnotes 1-4: AV (with ALUSAT clear) inverts AN
+        Cc::Lt | Cc::Ge | Cc::Le | Cc::Gt => AZ | AN | AV,
         Cc::Ac | Cc::NotAc => AC,
         Cc::Av | Cc::NotAv => AV,
         Cc::Sz | Cc::NotSz => SZ,

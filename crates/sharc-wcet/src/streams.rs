@@ -763,7 +763,10 @@ impl Ctx<'_> {
             if !insn.mv.iter().flatten().any(|m| m.pm) {
                 continue;
             }
-            fills.insert(sharc_isa::icache::conflict_fetch(pc));
+            fills.insert(sharc_isa::icache::conflict_fetch(
+                crate::machine().pm_conflict(),
+                pc,
+            ));
             for &s1 in self.f.nodes[u].succs.keys() {
                 let two: Option<Vec<u32>> = self.f.nodes[s1]
                     .succs
@@ -782,7 +785,7 @@ impl Ctx<'_> {
     fn cache_persistent(&self) -> bool {
         self.fills().is_some_and(|fills| {
             let fills: Vec<u32> = fills.into_iter().collect();
-            sharc_isa::icache::all_persistent(&fills)
+            sharc_isa::icache::all_persistent(crate::machine().pm_conflict(), &fills)
         })
     }
 }

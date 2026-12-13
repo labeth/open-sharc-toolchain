@@ -1146,7 +1146,8 @@ fn region_cost(
     p: &Pairing,
     (copies, extra_fresh, lows, from_s, nquads): (usize, usize, usize, usize, usize),
 ) -> usize {
-    let entry_exit = ENTRY_EXIT + usize::from(plus_float_lat()) * 2;
+    // a two-cycle result stall at the entry and at the exit (sharc_isa::machine)
+    let entry_exit = ENTRY_EXIT + 2 * two_cycle_stall();
     let stalls = if plus_float_lat() {
         plus_chain_stalls(run, p, nquads)
     } else {
@@ -1157,9 +1158,15 @@ fn region_cost(
 }
 
 // TRLC-LINKS: REQ-TC-095, REQ-TC-175
+/// The stall of a two-cycle result read by the next instruction (SHARC+ 1, 2146x 0).
+fn two_cycle_stall() -> usize {
+    crate::target::machine().stall(sharc_isa::machine::Hazard::TwoCycleResult, 1) as usize
+}
+
+// TRLC-LINKS: REQ-TC-095, REQ-TC-175
 /// Whether the current target has 2-cycle float-to-compute RAW latency (SHARC+).
 fn plus_float_lat() -> bool {
-    crate::target::machine().stall(sharc_isa::machine::Hazard::TwoCycleResult, 1) > 0
+    two_cycle_stall() > 0
 }
 
 // TRLC-LINKS: REQ-TC-095, REQ-TC-598
@@ -1171,10 +1178,12 @@ fn plus_chain_stalls(run: &Run, p: &Pairing, _nquads: usize) -> usize {
         return 0;
     }
     let (succ, indeg) = stall_dag(run, &ops);
-    let lat: Vec<usize> = ops
-        .iter()
-        .map(|&x| 1 + usize::from(is_float_comp(&run.ops[x])))
-        .collect();
+    let m = crate::target::machine();
+    let dep = |x: usize| match is_float_comp(&run.ops[x]) {
+        true => sharc_isa::machine::Dep::TwoCycleResult,
+        false => sharc_isa::machine::Dep::True,
+    };
+    let lat: Vec<usize> = ops.iter().map(|&x| m.latency(dep(x)) as usize).collect();
     let height = backward_heights(&succ, &lat);
     let stalls = simulate_stalls((&succ, &lat, &height), indeg);
     let float_pairs = ops.iter().filter(|&&x| is_float_comp(&run.ops[x])).count();

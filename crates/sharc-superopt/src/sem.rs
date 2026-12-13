@@ -113,15 +113,22 @@ fn comp_supported(comp: &Comp) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-106
-/// Signed less than: AN and not AZ.
+/// Signed less than (PGR Table 4-37 footnote 2, p. 4-93): a fixed-point overflow without
+/// ALUSAT (AV set: only fixed-point operations set it here) inverts AN; otherwise AN and
+/// not AZ.
 fn lt(s: &State) -> bool {
-    s.an && !s.az
+    if s.av && !s.alusat {
+        !s.an
+    } else {
+        s.an && !s.az
+    }
 }
 
 // TRLC-LINKS: REQ-TC-106
-/// Signed less or equal: AN or AZ.
+/// Signed less or equal (footnote 4): LT's sign term or AZ.
 fn le(s: &State) -> bool {
-    s.an || s.az
+    let neg = if s.av && !s.alusat { !s.an } else { s.an };
+    neg || s.az
 }
 
 // TRLC-LINKS: REQ-TC-106

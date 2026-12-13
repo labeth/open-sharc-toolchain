@@ -74,29 +74,14 @@ fn x(e: Extra) -> u64 {
 }
 
 // TRLC-LINKS: REQ-TC-110
-fn is_mode(u: Ureg) -> bool {
-    u == Ureg::MODE1 || u == Ureg::MODE2
-}
-
-// TRLC-LINKS: REQ-TC-110
-/// MODE1/MODE2 writes (one cycle on the 2146x, PGR A-2 effect latency) and status stack pushes
-/// and pops (PGR 4-40).
+/// MODE1/MODE2 writes (`sharc_isa::machine::mode_write_extra`: PGR A-2 on the 2146x, PRM
+/// table 4-42 on SHARC+) and status stack pushes and pops (PGR 4-40).
 fn mode_cost(insn: &Insn) -> u64 {
-    let k = match insn.kind {
-        Kind::UregMove { dst, .. } | Kind::LoadImm { dst, .. } if is_mode(dst) => {
-            x(Extra::ModeWrite)
-        }
-        Kind::Bit { sreg, .. } if is_mode(sreg) => x(Extra::ModeWrite),
+    let stack = match insn.kind {
         Kind::Stack(sops) => (sops.push_sts as u64 + sops.pop_sts as u64) * x(Extra::StatusStackOp),
         _ => 0,
     };
-    let loads = insn
-        .mv
-        .iter()
-        .flatten()
-        .filter(|mv| !mv.write && matches!(mv.reg, MoveReg::Reg(u) if is_mode(u)))
-        .count() as u64;
-    k + loads * x(Extra::ModeWrite)
+    stack + u64::from(sharc_isa::machine::mode_write_extra(crate::machine(), insn))
 }
 
 // TRLC-LINKS: REQ-TC-110
@@ -348,7 +333,7 @@ impl Persist {
             return false;
         }
         let fills: Vec<u32> = fills.iter().copied().collect();
-        sharc_isa::icache::persistent(&fills, a)
+        sharc_isa::icache::persistent(crate::machine().pm_conflict(), &fills, a)
     }
 
     // TRLC-LINKS: REQ-TC-110

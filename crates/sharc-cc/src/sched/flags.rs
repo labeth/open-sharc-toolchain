@@ -111,6 +111,15 @@ pub(super) fn dead_writes(body: &[MI]) -> Dead {
 }
 
 // TRLC-LINKS: REQ-TC-423
+/// The latency of a flag order: after a write (an output dependence) or a read (an anti
+/// dependence), sharc_isa::machine.
+fn flag_lat(after_write: bool) -> i32 {
+    use sharc_isa::machine::Dep;
+    let dep = if after_write { Dep::Output } else { Dep::Anti };
+    crate::target::machine().latency(dep)
+}
+
+// TRLC-LINKS: REQ-TC-423
 /// The edges that keep each dead write in its gap: after the last flag event of its group
 /// before it (a reader, latency 0; a conditional writer, latency 1) and before the next live
 /// write after it (latency 1), around the loop (distance 1 when the neighbour wraps).
@@ -142,7 +151,7 @@ fn gap_of((body, dead): (&[MI], &Dead), (k, g): (usize, u8)) -> Vec<Edge> {
         out.push(Edge {
             from: j,
             to: k,
-            lat: i32::from(w),
+            lat: flag_lat(w),
             dist: i32::from(j > k),
         });
         if w {
@@ -154,7 +163,7 @@ fn gap_of((body, dead): (&[MI], &Dead), (k, g): (usize, u8)) -> Vec<Edge> {
         out.push(Edge {
             from: k,
             to: j,
-            lat: 1,
+            lat: flag_lat(true),
             dist: i32::from(j < k),
         });
     }

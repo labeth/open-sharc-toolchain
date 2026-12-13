@@ -1,46 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-ISA
-//! The ADSP-2146x instruction cache rule shared by the compiler (sharc-cc: where PM-bus data
-//! accesses go, DESIGN (a) SF-4) and the WCET analyser (sharc-wcet: which fetches it proves
-//! to hit), so the two agree by construction.
-//!
-//! The cache holds 32 instructions in 16 sets of two entries, set = address bits 3-0, least
-//! recently used replaced (PGR 4-81). An instruction is loaded into it when a PM-bus data
-//! access conflicts with its fetch: the fetch of the instruction two after the access (PGR
-//! 4-80). Persistence: when at most two distinct instructions of one set can be loaded
-//! during a loop, none of them is evicted inside the loop, so each misses at most once per
-//! entry of the loop. SHARC+ caches differently and needs its own rule.
+//! The conflict cache rule shared by the compiler (sharc-cc: where PM-bus data accesses go,
+//! DESIGN (a) SF-4) and the WCET analyser (sharc-wcet: which fetches it proves to hit), so the
+//! two agree by construction. Its geometry and the conflicting fetch come from the target's
+//! timing model ([`crate::machine::Machine::pm_conflict`]): on the ADSP-2146x 32 instructions
+//! in 16 sets of two entries, set = address bits 3-0, least recently used replaced (PGR
+//! 4-81), loaded by the fetch of the instruction two after a PM-bus data access (PGR 4-80).
+//! Persistence: when at most `ways` distinct instructions of one set can be loaded during a
+//! loop, none of them is evicted inside the loop, so each misses at most once per entry of
+//! the loop.
 
-/// Number of cache sets.
-pub const SETS: u32 = 16;
-
-/// Entries per set.
-pub const WAYS: usize = 2;
+use crate::machine::PmConflict;
 
 // TRLC-LINKS: REQ-TC-330
-/// The cache set of the instruction at address `addr` (address bits 3-0).
-pub fn set_of(addr: u32) -> u32 {
-    addr % SETS
+/// The cache set of the instruction at address `addr`.
+pub fn set_of(c: PmConflict, addr: u32) -> u32 {
+    addr % c.sets
 }
 
 // TRLC-LINKS: REQ-TC-330
-/// The address whose fetch a PM-bus data access at address `addr` conflicts with: the
-/// instruction two after it.
-pub fn conflict_fetch(addr: u32) -> u32 {
-    addr.wrapping_add(2)
+/// The address whose fetch a PM-bus data access at address `addr` conflicts with, in
+/// straight-line code: the instruction `c.distance` after it.
+pub fn conflict_fetch(c: PmConflict, addr: u32) -> u32 {
+    addr.wrapping_add(c.distance)
+}
+
+// TRLC-LINKS: REQ-TC-330
+/// The instructions the cache holds.
+pub fn capacity(c: PmConflict) -> usize {
+    c.sets as usize * c.ways as usize
 }
 
 // TRLC-LINKS: REQ-TC-330
 /// Whether the instruction at `addr` stays cached in a loop that can load the instructions
-/// `fills` (distinct addresses, `addr` among them): at most [`WAYS`] of them share its set.
-pub fn persistent(fills: &[u32], addr: u32) -> bool {
-    fills.iter().filter(|a| set_of(**a) == set_of(addr)).count() <= WAYS
+/// `fills` (distinct addresses, `addr` among them): at most `c.ways` of them share its set.
+pub fn persistent(c: PmConflict, fills: &[u32], addr: u32) -> bool {
+    let set = set_of(c, addr);
+    fills.iter().filter(|a| set_of(c, **a) == set).count() <= c.ways as usize
 }
 
 // TRLC-LINKS: REQ-TC-330
 /// Whether every instruction a loop can load (`fills`, distinct addresses) stays cached.
-pub fn all_persistent(fills: &[u32]) -> bool {
-    (0..SETS).all(|s| fills.iter().filter(|a| set_of(**a) == s).count() <= WAYS)
+pub fn all_persistent(c: PmConflict, fills: &[u32]) -> bool {
+    fills.iter().all(|a| persistent(c, fills, *a))
 }
 
 #[cfg(test)]
@@ -52,12 +54,14 @@ mod tests {
     /// four address bits and a PM access loads the fetch two after it.
     #[test]
     fn two_per_set_persist() {
-        assert_eq!(set_of(0x9_0013), 3);
-        assert_eq!(conflict_fetch(0x9_000F), 0x9_0011);
+        let c = crate::target::Cpu::Adsp2146x.machine().pm_conflict();
+        assert_eq!(set_of(c, 0x9_0013), 3);
+        assert_eq!(conflict_fetch(c, 0x9_000F), 0x9_0011);
+        assert_eq!(capacity(c), 32);
         let two = [0x100, 0x110, 0x101];
-        assert!(all_persistent(&two) && persistent(&two, 0x110));
+        assert!(all_persistent(c, &two) && persistent(c, &two, 0x110));
         let three = [0x100, 0x110, 0x120, 0x101];
-        assert!(!all_persistent(&three) && !persistent(&three, 0x100));
-        assert!(persistent(&three, 0x101));
+        assert!(!all_persistent(c, &three) && !persistent(c, &three, 0x100));
+        assert!(persistent(c, &three, 0x101));
     }
 }

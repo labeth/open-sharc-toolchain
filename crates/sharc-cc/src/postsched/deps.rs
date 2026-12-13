@@ -29,6 +29,7 @@
 use super::{access, frame, part_count, Cx};
 use crate::mir::{Addr, Comp, MFunc, Op1, Op2, Reg, MI};
 use crate::sched::View;
+use sharc_isa::machine::Dep;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Canonical address key of a memory access: a base register or interned symbol plus offset.
@@ -221,7 +222,7 @@ impl<'a> Mem<'a> {
             info,
             width: if cx.simd { 2 } else { 1 },
             private: cx.private,
-            lat: crate::target::machine().latency(sharc_isa::machine::Dep::Memory),
+            lat: crate::target::machine().latency(Dep::Memory),
         }
     }
 
@@ -380,7 +381,7 @@ pub(super) fn extend_flag_order(ops: &[MI], out: &mut Vec<(usize, usize, i32)>) 
 // TRLC-LINKS: REQ-TC-640
 fn push_chain(last: &mut Option<usize>, cur: usize, out: &mut Vec<(usize, usize, i32)>) {
     if let Some(prev) = *last {
-        out.push((prev, cur, 1));
+        out.push((prev, cur, crate::target::machine().latency(Dep::Output)));
     }
     *last = Some(cur);
 }
@@ -442,7 +443,7 @@ fn all_graph(cx: &Cx, ops: &[MI]) -> Vec<(usize, usize, i32)> {
 /// latency (module comment); `None` when an edge other than a register one could (a
 /// rebased access, memory latency above 1).
 pub(super) fn waits(cx: &Cx, seq: &[MI]) -> Option<Vec<Vec<(usize, i32)>>> {
-    let mem_lat = crate::target::machine().latency(sharc_isa::machine::Dep::Memory);
+    let mem_lat = crate::target::machine().latency(Dep::Memory);
     let parts = super::flatten(seq);
     let view = View::new(cx.mf, &parts);
     if view.rebased() || mem_lat > 1 {

@@ -211,16 +211,25 @@ fn mreg(r: &Reg) -> usize {
     }
 }
 
-/// LT: AN and not AZ (PGR Table 4-37); GE is its negation.
+/// LT (PGR Table 4-37 footnote 2, p. 4-93): `[!AF and (AN xor (AV and !ALUSAT))] or
+/// [AF and AN and !AZ]`; GE is its negation. Only fixed-point operations set AV here (a float
+/// result clears it), so a set AV without ALUSAT is a fixed-point overflow, whose AN (bit 31
+/// of the wrapped output) the condition inverts; otherwise AN and not AZ, which for a
+/// fixed-point result is AN.
 // TRLC-LINKS: REQ-TC-052
-fn lt(f: Flags) -> bool {
-    f.an && !f.az
+fn lt(f: Flags, alusat: bool) -> bool {
+    if f.av && !alusat {
+        !f.an
+    } else {
+        f.an && !f.az
+    }
 }
 
-/// LE: AN or AZ (PGR Table 4-37); GT is its negation.
+/// LE (PGR Table 4-37 footnote 4): LT's sign term or AZ; GT is its negation.
 // TRLC-LINKS: REQ-TC-052
-fn le(f: Flags) -> bool {
-    f.an || f.az
+fn le(f: Flags, alusat: bool) -> bool {
+    let neg = if f.av && !alusat { !f.an } else { f.an };
+    neg || f.az
 }
 
 /// The status-flag conditions: AC, AV, SZ and their negations ([`Sim::cond`] takes the
@@ -678,16 +687,16 @@ impl<'a> Sim<'a> {
 
     // TRLC-LINKS: REQ-TC-052
     fn cond(&self, c: Cc) -> bool {
-        // PGR Table 4-37: LT = AN and not AZ, LE = AN or AZ (stated as the ALU result
-        // being negative/zero).
-        let f = self.fl;
+        // PGR Table 4-37 footnotes 1-4 (p. 4-93): a fixed-point overflow without ALUSAT
+        // inverts AN.
+        let (f, sat) = (self.fl, self.alusat());
         match c {
             Cc::Eq => f.az,
             Cc::Ne => !f.az,
-            Cc::Lt => lt(f),
-            Cc::Ge => !lt(f),
-            Cc::Le => le(f),
-            Cc::Gt => !le(f),
+            Cc::Lt => lt(f, sat),
+            Cc::Ge => !lt(f, sat),
+            Cc::Le => le(f, sat),
+            Cc::Gt => !le(f, sat),
             c => status_cond(f, c),
         }
     }
