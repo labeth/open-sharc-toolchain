@@ -191,6 +191,12 @@ jobs:
         with:
           path: open-sharc-toolchain
           persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/engineering-model-go
+          ref: ${{ env.EMG_COMMIT }}
+          path: engineering-model-go
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'
