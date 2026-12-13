@@ -115,20 +115,68 @@ stalls came from, and the cycles spent in each function and hardware loop.
 
 ### Audio programs written in Faust
 
-[Faust](https://faust.grame.fr) is a language for audio effects and synthesizers. There are
-two ways in, both driven by `scripts/faust/faust2sharc.py` (`docs/faust.md`):
+[Faust](https://faust.grame.fr) is a language for audio effects and synthesizers: you describe
+the signal flow, and the Faust compiler generates the code. This toolchain compiles Faust
+programs **directly**, without going through C.
 
-- **Direct (recommended):** `tools/faust-sir` builds the Faust compiler with an extra backend,
-  `-lang sir`, that writes the compiler's intermediate representation (sir, below) straight
-  from the Faust program, with no C in between. It passes on what Faust knows and C cannot
-  say: which pointers never alias, which state is read-only, which delay lines are rings, which
-  values only change on an event. That is what makes the fastest code.
-  `tools/faust-sir/build.sh` builds it (a pinned Faust release plus our backend; needs cmake
-  and g++), then `faust2sharc.py ... --sir target/faust-sir/bin/faust-sir`.
-- **Through C:** the stock Faust compiler writes C (`faust -lang c`) and `sharc-cc` compiles it.
-  Nothing extra to build; useful for checking and for any Faust install.
+How it works: `tools/faust-sir` adds a backend to the Faust compiler, `faust -lang sir`, that
+writes this compiler's intermediate representation (sir, see below) instead of C. Faust knows
+things about a program that C has no way to say, and the backend passes them on: which pointers
+never overlap, which state is only read, which delay lines are ring buffers, which values change
+only when an event happens. The SHARC backend uses those facts to make faster code.
 
-The two paths are checked against each other: the same program must give the same output.
+1. Build the Faust compiler with the backend (once; needs cmake and g++, fetches a pinned Faust
+   release):
+
+   ```sh
+   tools/faust-sir/build.sh            # writes target/faust-sir/bin/faust and faust-sir
+   ```
+
+2. Compile a Faust program, here `gain.dsp`:
+
+   ```faust
+   import("stdfaust.lib");
+   process = _ * 0.5 : fi.lowpass(2, 1000);
+   ```
+
+   ```sh
+   python3 scripts/faust/faust2sharc.py gain gain.dsp -o gain.c \
+       --faust target/faust-sir/bin/faust --sir target/faust-sir/bin/faust-sir
+   target/release/sharc-cc -S gain.sir -o gain.s
+   ```
+
+   `gain.sir` is the program in sir; `sharc-cc` turns it into SHARC assembly. `gain_h.c`
+   declares what your C code needs to use it: the `gain` type and the functions `initgain` and
+   `computegain`.
+
+3. Call it from C and build:
+
+   ```c
+   #include "gain_h.c"
+
+   static gain dsp;
+   static float in[32], out[32];
+
+   int main(void) {
+       float *ins[1] = {in}, *outs[1] = {out};
+       initgain(&dsp, 48000);                 /* sample rate */
+       for (int i = 0; i < 32; i++) in[i] = 1.0f;
+       computegain(&dsp, 32, ins, outs);      /* 32 samples in, 32 out */
+       return 0;
+   }
+   ```
+
+   ```sh
+   target/release/sharc-build -o app.ldr main.c gain.s
+   ```
+
+The script also checks the licences of the Faust library code your program pulls in, and stops
+if one would not let you ship the result. `docs/faust.md` has the details, the options and the
+test tools.
+
+A plain Faust install works too: `faust -lang c` writes C that `sharc-cc` compiles (the
+`gain.c` the script writes alongside). It computes the same output, word for word, but without
+the facts above; the test suite uses it as a cross-check of the direct path.
 
 ## How it works
 
