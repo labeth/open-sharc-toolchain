@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// A finished process.
+#[derive(Debug)]
 pub struct Output {
     /// Exit status 0.
     pub ok: bool,
@@ -16,6 +17,7 @@ pub struct Output {
 }
 
 /// How a run ended.
+#[derive(Debug)]
 pub enum Ran {
     Done(Output),
     /// Killed at the time limit.

@@ -135,6 +135,7 @@ pub fn place(code: &str) -> String {
 }
 
 /// A generated test program.
+#[derive(Debug)]
 pub struct CProgram {
     pub text: String,
     pub nin: u64,

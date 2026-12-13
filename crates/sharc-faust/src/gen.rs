@@ -293,6 +293,7 @@ pub fn sir_decls(name: &str, words: u64) -> String {
 }
 
 /// Faust's C output made self-contained, checked by the licence gate.
+#[derive(Debug)]
 pub struct CProgram {
     /// The adapted C (no prelude, no header).
     pub code: String,
@@ -325,6 +326,7 @@ pub fn c_file(req: &Request, p: &CProgram) -> Result<String, Error> {
 }
 
 /// The SIR path's files.
+#[derive(Debug)]
 pub struct SirFiles {
     /// `OUT.sir`: the header as `;` comments, then the module.
     pub sir: String,

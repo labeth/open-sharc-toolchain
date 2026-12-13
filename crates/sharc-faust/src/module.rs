@@ -18,6 +18,7 @@ pub enum Via {
 }
 
 /// The sources of one Faust program.
+#[derive(Debug)]
 pub struct Module {
     /// The C name of the DSP: the struct type and the function suffix.
     pub name: String,
