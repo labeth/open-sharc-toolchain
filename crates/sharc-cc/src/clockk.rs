@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! Kernels for clocked loops (docs/design/clocking.md section 4.7, REQ-TC-834, REQ-TC-836):
+//! `sir::clock` describes the hot path of a clocked loop; here the kernel synthesis engine
+//! (`sharc-ksyn`) is asked for a validated kernel of that description, and the routine its
+//! exit guard calls is written: a shim from the kernel's fire code to the function that
+//! runs the exact iteration, which `sir::clock` builds and today's backend compiles.
+//!
+//! No kernel (the loop then stays as it is) when the engine refuses the description, finds
+//! no schedule, its emitter or validator fails, the kernel is no exit kernel without live
+//! registers, its instance needs program memory, or its iteration is not shorter than the
+//! estimate of today's code.
+//!
+//! The kernel's state is per call and per instance (docs/design/ksyn.md 5.6): its frame,
+//! and an instance block the bound function makes in its own frame for each call
+//! (`sir::clock::bind`); the routine gets that block's address from the kernel's frame.
+//! Nothing here is static (REQ-TC-861).
+//!
+//! Off by default: `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1`. `SIR_CLOCK_ATTEMPTS` sets the engine's
+//! attempts per II (default 40), `SIR_CLOCK_STAGES` the stages an iteration may span (3),
+//! `SIR_CLOCK_SPILLS` its spill rounds (0), `SIR_CLOCK_CORE` its constructive core (0 off,
+//! 1 before the searches, 2 alone: the serial schedule when nothing better stands),
+//! `SIR_CLOCK_CACHE=FILE` keeps its search cache, `SIR_CLOCK_GAIN=0` takes a kernel
+//! whatever today's estimate is.
+
+use sharc_isa::target::Cpu;
+use sharc_ksyn::emit::Kernel;
+use sharc_ksyn::{ksd, model::Model, prep::Ctx, search};
+use sir::clock::{Bound, Ref, Request, TableWord};
+use sir::Module;
+use std::cell::Cell;
+use std::collections::BTreeSet;
+
+thread_local! {
+    /// The target of the kernels the pipeline asks for on this thread.
+    static CPU: Cell<Option<Cpu>> = const { Cell::new(None) };
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// Runs `f` with the pipeline's kernel maker registered and `cpu` as the kernels' target.
+pub fn with<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
+    if sir::clock::kernel_enabled() {
+        sir::clock::set_kernel_maker(for_target);
+    }
+    let prev = CPU.with(|c| c.replace(Some(cpu)));
+    let r = f();
+    CPU.with(|c| c.set(prev));
+    r
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// The pipeline's maker: [`make`] for the target in effect.
+fn for_target(r: &Request) -> Result<Bound, String> {
+    let cpu = CPU.with(|c| c.get()).unwrap_or_else(crate::target::cpu);
+    let gain = !std::env::var("SIR_CLOCK_GAIN").is_ok_and(|v| v == "0");
+    make(r, cpu, gain)
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// Adds what the loops the pipeline bound need to module `m` and runs the function passes
+/// on the functions added (the exact iterations).
+pub fn finish(m: &mut Module) {
+    let added = sir::clock::take_added();
+    if !added.funcs.is_empty() {
+        let first = added.into_module(m);
+        sir::opt::optimize_added(m, first);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// Binds every clocked loop of `m` that gets a kernel for `cpu` with the guard `how`,
+/// whatever the environment says and whatever today's code costs; the number of loops
+/// bound. The functions added are not optimised.
+pub fn bind_module(m: &mut Module, cpu: Cpu, how: sir::clock::Guard) -> usize {
+    sir::clock::set_prover(crate::clock_obligation);
+    let mut make = |r: &Request| make(r, cpu, false);
+    let mut n = 0;
+    for fi in 0..m.funcs.len() {
+        let added = sir::clock::bind_kernels(&mut m.funcs[fi], how, &mut make);
+        n += added.funcs.len();
+        added.into_module(m);
+    }
+    n
+}
+
+// TRLC-LINKS: REQ-TC-862
+/// The descriptions the engine would be asked for if the clocked loops of `m` were bound
+/// with the guard `how`. Nothing is bound and no kernel is made.
+pub fn descriptions(m: &Module, how: sir::clock::Guard) -> Vec<String> {
+    sir::clock::set_prover(crate::clock_obligation);
+    let mut seen = Vec::new();
+    let mut make = |r: &Request| {
+        seen.push(r.desc.ksd.clone());
+        Err("only the description".to_string())
+    };
+    for f in &m.funcs {
+        sir::clock::bind_kernels(&mut f.clone(), how, &mut make);
+    }
+    seen
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// A numeric setting from the environment, else `d`.
+fn setting(name: &str, d: u32) -> u32 {
+    let v = std::env::var(name).ok();
+    v.and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// The engine's search budget: attempts per II, the stages an iteration may span
+/// (REQ-TC-841) and the spill rounds (REQ-TC-843) from the environment.
+fn budget() -> search::Budget {
+    search::Budget {
+        attempts: setting("SIR_CLOCK_ATTEMPTS", 40),
+        ii_span: 40,
+        seed: 1,
+        stages: setting("SIR_CLOCK_STAGES", 3) as i32,
+        core: setting("SIR_CLOCK_CORE", 0) as u8,
+        spill: (
+            setting("SIR_CLOCK_SPILLS", 0) as usize,
+            search::SPILLS_PER_ROUND,
+        ),
+        ..search::Budget::default()
+    }
+}
+
+/// A schedule and the spill rounds of the description it schedules.
+type Scheduled = (
+    sharc_ksyn::sched::Schedule,
+    Vec<Vec<sharc_ksyn::spill::Spill>>,
+);
+
+// TRLC-LINKS: REQ-TC-834
+/// The schedule of `cx` within budget `b`: replayed from the cache file if it has one,
+/// else searched (and recorded).
+fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
+    let cache = std::env::var_os("SIR_CLOCK_CACHE").map(std::path::PathBuf::from);
+    let key = sharc_ksyn::cache::key(cx, &b);
+    let replay = |r: sharc_ksyn::cache::Record| {
+        let rd = sharc_ksyn::spill::apply_rounds(cx.d, &r.spills);
+        let rcx = Ctx::rewritten(&rd, cx.orig, cx.m);
+        let at = if r.spills.is_empty() { cx } else { &rcx };
+        Some((sharc_ksyn::cache::replay(at, &r)?, r.spills))
+    };
+    let record = cache
+        .as_deref()
+        .and_then(|c| sharc_ksyn::cache::get(c, key));
+    if let Some(s) = record.and_then(replay) {
+        return Ok(s);
+    }
+    let found = search::search(cx, b).ok_or("no schedule")?;
+    if let Some(c) = &cache {
+        let r = sharc_ksyn::cache::Record {
+            ii: found.sched.ii,
+            knobs: found.knobs.clone(),
+            spills: found.spills.clone(),
+        };
+        let _ = sharc_ksyn::cache::put(c, key, &r);
+    }
+    Ok((found.sched, found.spills))
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// The validated kernel of description `text` with its II and the names of the
+/// description's values, or why there is none.
+fn synth(text: &str, cpu: Cpu) -> Result<(Kernel, i32, Vec<String>), String> {
+    let desc = ksd::parse(text).map_err(|e| format!("description: {e}"))?;
+    let cx = Ctx::new(&desc, Model::new(cpu));
+    let (sched, spills) = schedule(&cx, budget())?;
+    // The description the engine scheduled (with its spills); the kernel is validated
+    // against the one it was given.
+    let rd = sharc_ksyn::spill::apply_rounds(&desc, &spills);
+    let rcx = Ctx::rewritten(&rd, &desc, Model::new(cpu));
+    let cx = if spills.is_empty() { &cx } else { &rcx };
+    let k = sharc_ksyn::emit::emit(cx, &sched)?;
+    sharc_ksyn::validate::validate(cx, &sched, &k).map_err(|e| format!("validate: {e}"))?;
+    Ok((k, sched.ii, cx.d.vals.clone()))
+}
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-861
+/// The table words of kernel `k` (words of its instance's DM part) with their references.
+fn tables(k: &Kernel) -> Result<Vec<TableWord>, String> {
+    let word = |w: &sharc_ksyn::emit::TableWord| {
+        let value = match &w.value {
+            Some(t) => Some(Ref::parse(t).ok_or_else(|| format!("table reference {t}"))?),
+            None => None,
+        };
+        if w.bus != sharc_ksyn::mrt::Bus::Dm {
+            return Err("a table word in program memory".to_string());
+        }
+        Ok(TableWord {
+            word: w.word,
+            value,
+            int: w.int,
+        })
+    };
+    k.setup.iter().map(word).collect()
+}
+
+/// The table region as `sir::clock` declares it, and with its words in data memory.
+const TABLES: [&str; 2] = ["region TAB table bus=any\n", "region TAB table bus=dm\n"];
+
+// TRLC-LINKS: REQ-TC-861
+/// The validated kernel of description `text` whose instance is data memory alone (the
+/// instance is a block of the caller's frame): when the engine puts table words into
+/// program memory, the kernel of the description with its tables in data memory.
+fn synth_dm(text: &str, cpu: Cpu) -> Result<(Kernel, i32, Vec<String>), String> {
+    let found = synth(text, cpu)?;
+    if found.0.inst.pm == 0 {
+        return Ok(found);
+    }
+    let found = synth(&text.replacen(TABLES[0], TABLES[1], 1), cpu)?;
+    match found.0.inst.pm {
+        0 => Ok(found),
+        _ => Err("the kernel's instance needs program memory".into()),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// The kernel for request `r` on `cpu`, with the routine of its guard; `gain`: only a
+/// kernel whose iteration is shorter than the estimate of today's code.
+pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
+    let text = &r.desc.ksd;
+    let name = text.lines().next().and_then(|l| l.strip_prefix("kernel "));
+    let name = name.ok_or("a description without a name")?;
+    let (k, ii, vals) = synth_dm(text, cpu)?;
+    if k.exit == r.desc.after || (k.exit && k.live != 0) {
+        return Err("the kernel's guard is not the one asked for".into());
+    }
+    if gain && ii as usize >= r.today {
+        return Err(format!(
+            "no gain: II {ii} against {} instructions today",
+            r.today
+        ));
+    }
+    let shim = shim(&k, r, &vals)?;
+    Ok(Bound {
+        kernel: format!("_{name}"),
+        inst_words: k.inst.dm,
+        tables: tables(&k)?,
+        // One more than the passes an iteration spans, and one for a peeled last iteration.
+        min_count: k.min_count(),
+        asm: format!("{}{shim}", k.asm),
+    })
+}
+
+/// The DAG registers a C function may change (docs/abi.md, Registers): the kernel keeps
+/// its chains in any of them, so the shim saves them all.
+const CALLER_SAVED_DAG: [&str; 5] = ["I4", "I12", "I13", "M4", "M12"];
+
+/// The argument registers of the C ABI (docs/abi.md).
+const ARG_REGS: [&str; 3] = ["R4", "R8", "R12"];
+
+// TRLC-LINKS: REQ-TC-836
+/// The MODE1 bits the kernel sets for its loop (SIMD, broadcast loads), as its text names
+/// them; `None` for a kernel that sets none.
+fn mode_bits(asm: &str) -> Option<&str> {
+    let set = asm
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("BIT SET MODE1 "))?;
+    set.strip_suffix(';')
+}
+
+// TRLC-LINKS: REQ-TC-836
+/// The DAG registers whose length register the kernel sets to something other than zero
+/// (its circular blocks): their B and L registers are not what a C function expects.
+fn circular(asm: &str) -> BTreeSet<u8> {
+    let length = |l: &str| {
+        let (reg, value) = l.trim().strip_suffix(';')?.split_once(" = ")?;
+        let n: u8 = reg.strip_prefix('L')?.parse().ok()?;
+        (value.trim() != "0").then_some(n)
+    };
+    asm.lines().filter_map(length).collect()
+}
+
+// TRLC-LINKS: REQ-TC-836, REQ-TC-837, REQ-TC-838, REQ-TC-839
+/// The routine `r.routine` the guard of kernel `k` calls: a shim to the C ABI function
+/// `r.exact` (docs/abi.md). `vals` names the values of the kernel's description.
+///
+/// At the call the kernel is in its loop mode (SIMD and broadcast bits of MODE1 set), its
+/// chains are in DAG registers, some of them circular (B and L set), and I6 / I7 are the
+/// frame and stack pointer of the kernel's own frame (the kernel is entered by `CJUMP`,
+/// reserves its frame below the stack pointer and pushes nothing else, so I7 is the next
+/// free stack word, the stack arguments of the kernel's call are at `I6 + 1 ...` and the
+/// kernel's instance pointer is a word of its frame). After an exit guard no data register is live;
+/// after a call guard the kernel goes on with the registers of `Kernel::live`, and the
+/// guard keeps the registers of the description's `kept` list for the routine.
+///
+/// The shim clears the mode bits and pushes, in this order: both lanes of every live
+/// data register (a C function keeps neither the caller-saved registers nor any PEy
+/// register); the kept registers, as the frame the function reads (word `2 * i` and
+/// `2 * i + 1` are the lanes of kept register `i`); the DAG registers the ABI lets a
+/// callee change (I4, I12, I13, M4, M12) and, per circular register, its B, I and L
+/// registers (through R0: a DAG1 register is not stored through I7). It clears those L
+/// registers (the ABI wants every L zero) and passes each pointer (the chain register
+/// minus the contract's lead: the region's place of the fired iteration), the kernel's
+/// instance pointer, then the address of the outside values among the kernel's own stack
+/// arguments, then the frame's address: in R4, R8, R12, then in stack words below everything pushed. It calls
+/// with the ABI's sequence, restores (B before I: a write to B loads I; the data
+/// registers last), drops its stack words and returns with the mode bits set again. The
+/// callee keeps the registers the ABI calls callee-saved, which covers the other index
+/// and modify registers of the kernel; the constant modify registers are never written
+/// by a kernel. Every word the shim writes is on the stack: nothing of a call is in
+/// static storage.
+fn shim(k: &Kernel, r: &Request, vals: &[String]) -> Result<String, String> {
+    let circ = circular(&k.asm);
+    let mut dag: Vec<String> = CALLER_SAVED_DAG.iter().map(|r| r.to_string()).collect();
+    let chain = |c: &u8| [format!("B{c}"), format!("I{c}"), format!("L{c}")];
+    dag.extend(
+        circ.iter()
+            .flat_map(chain)
+            .filter(|r| !CALLER_SAVED_DAG.contains(&r.as_str())),
+    );
+    let lanes = |n: u8| [format!("R{n}"), format!("S{n}")];
+    let live: Vec<String> = (0..16u8)
+        .filter(|n| k.live >> n & 1 != 0)
+        .flat_map(lanes)
+        .collect();
+    let kept = kept(k, r, vals)?;
+    // Word 0 of the frame is the lowest address: pushed last.
+    let both = |n: &u8| [format!("S{n}"), format!("R{n}")];
+    let frame: Vec<String> = kept.iter().rev().flat_map(both).collect();
+    let bits = mode_bits(&k.asm);
+    let mut lines: Vec<String> = Vec::new();
+    lines.extend(
+        bits.iter()
+            .flat_map(|b| [format!("BIT CLR MODE1 {b}"), "NOP".into()]),
+    );
+    let direct = |reg: &String| format!("DM(I7, M7) = {reg}");
+    lines.extend(live.iter().chain(&frame).map(direct));
+    let push = |reg: &String| [format!("R0 = {reg}"), "DM(I7, M7) = R0".into()];
+    lines.extend(dag.iter().flat_map(push));
+    lines.extend(circ.iter().map(|c| format!("L{c} = 0")));
+    let mut args = arguments(k, r)?;
+    let out = (args.len() + usize::from(!frame.is_empty())).saturating_sub(ARG_REGS.len());
+    args.extend((!frame.is_empty()).then(|| Argument {
+        from: "I7".into(),
+        plus: (1 + out + dag.len()) as i64,
+    }));
+    lines.extend((out > 0).then(|| format!("MODIFY(I7, -{out})")));
+    for (j, arg) in args.iter().enumerate() {
+        let to = ARG_REGS.get(j).map_or("R0", |a| a);
+        lines.extend(arg.load(to));
+        let word = format!("DM({}, I7) = R0", 1 + j.saturating_sub(ARG_REGS.len()));
+        lines.extend((j >= ARG_REGS.len()).then_some(word));
+    }
+    lines.push(format!("CJUMP {} (DB)", r.exact));
+    lines.extend(["DM(I7, M7) = R2".into(), "DM(I7, M7) = PC".into()]);
+    // The word pushed as number j is at I7 + total - j.
+    let total = live.len() + frame.len() + dag.len() + out;
+    lines.extend(restores(&dag, total - live.len() - frame.len()));
+    let back = |(j, reg): (usize, &String)| format!("{reg} = DM({}, I7)", total - j);
+    lines.extend(live.iter().enumerate().map(back));
+    lines.push(format!("MODIFY(I7, {total})"));
+    lines.push("RTS (DB)".into());
+    lines.push(bits.map_or("NOP".into(), |b| format!("BIT SET MODE1 {b}")));
+    lines.push("NOP".into());
+    let body: String = lines.iter().map(|l| format!("    {l};\n")).collect();
+    Ok(format!(".section .text\n{}:\n{body}", r.routine))
+}
+
+// TRLC-LINKS: REQ-TC-839
+/// The data registers of the values the guard of kernel `k` keeps for the routine, in
+/// the order of the description's list.
+fn kept(k: &Kernel, r: &Request, vals: &[String]) -> Result<Vec<u8>, String> {
+    let reg = |name: &String| {
+        let held = k.keep.iter().find(|(v, _)| vals.get(*v) == Some(name));
+        held.map(|(_, reg)| *reg)
+            .ok_or(format!("the guard does not keep {name}"))
+    };
+    r.desc.kept.iter().map(reg).collect()
+}
+
+/// An argument of the exact iteration: a register of the kernel or a word of its frame,
+/// plus a constant.
+struct Argument {
+    from: String,
+    plus: i64,
+}
+
+impl Argument {
+    // TRLC-LINKS: REQ-TC-838
+    /// The instructions that put the argument into data register `to` (R1 is free: no data
+    /// register is live at the routine's call).
+    fn load(&self, to: &str) -> Vec<String> {
+        let mut lines = vec![format!("{to} = {}", self.from)];
+        if self.plus != 0 {
+            lines.push(format!("R1 = {}", self.plus));
+            lines.push(format!("{to} = {to} + R1"));
+        }
+        lines
+    }
+}
+
+// TRLC-LINKS: REQ-TC-836, REQ-TC-837, REQ-TC-838
+/// The arguments of the exact iteration of request `r` from kernel `k`: each pointer
+/// (region order) is its chain register less the contract's lead; then the kernel's
+/// instance pointer, a word of the kernel's frame; the last one, if the request has
+/// outside values, their address among the kernel's stack arguments.
+fn arguments(k: &Kernel, r: &Request) -> Result<Vec<Argument>, String> {
+    let pointer = |j: usize| {
+        let p = k.pointers.iter().find(|p| p.region == j);
+        let p = p.ok_or("a pointer the kernel's contract does not give")?;
+        Ok(Argument {
+            from: format!("I{}", p.ireg),
+            plus: -p.lead,
+        })
+    };
+    let ptrs = (0..r.desc.pointers.len()).map(pointer);
+    let mut args: Vec<Argument> = ptrs.collect::<Result<_, String>>()?;
+    args.push(Argument {
+        from: format!("DM({}, I6)", -2 - i64::from(k.inst_frame())),
+        plus: 0,
+    });
+    args.extend(r.env.map(|w| Argument {
+        from: "I6".into(),
+        plus: 1 + i64::from(w),
+    }));
+    Ok(args)
+}
+
+// TRLC-LINKS: REQ-TC-836, REQ-TC-837
+/// The loads of the registers `regs` from the stack words they were pushed to, the first
+/// of them at `I7 + top`: B registers first (a write to B loads I), then the index and
+/// modify registers, then L.
+fn restores(regs: &[String], top: usize) -> Vec<String> {
+    let order = |reg: &(usize, &String)| match reg.1.as_bytes()[0] {
+        b'B' => 0,
+        b'L' => 2,
+        _ => 1,
+    };
+    let mut back: Vec<(usize, &String)> = regs.iter().enumerate().collect();
+    back.sort_by_key(order);
+    let n = top;
+    let load =
+        |(at, reg): (usize, &String)| [format!("R0 = DM({}, I7)", n - at), format!("{reg} = R0")];
+    back.into_iter().flat_map(load).collect()
+}

@@ -12,6 +12,7 @@ pub mod branch;
 pub mod bundle;
 pub mod carried;
 pub mod circ;
+pub mod clockk;
 pub mod cpool;
 pub mod cstream;
 pub mod dagdist;
@@ -2732,11 +2733,40 @@ pub fn with_settings<T>(o: &driver::Opts, f: impl FnOnce() -> T) -> T {
     })
 }
 
+/// Solver time per guard obligation of the clocking pass (update mode), in milliseconds.
+const CLOCK_OBLIGATION_MS: u64 = 20_000;
+
+// TRLC-LINKS: REQ-TC-796, REQ-TC-797
+/// The prover of the clocking pass's guard obligations: the proof ledger
+/// (`sir_smt::ledger`). A compile starts no solver: an obligation that is not recorded is
+/// not discharged (the pass keeps its exact rows) and a warning names it. Only
+/// `SIR_PROOFS_UPDATE=1` proves (`sir_smt::oblige`) and records what is missing.
+fn clock_obligation(f: &sir::Function) -> bool {
+    use sir_smt::ledger::Verdict;
+    let v = sir_smt::ledger::decide(f, CLOCK_OBLIGATION_MS);
+    let name = sir_smt::ledger::name_of(f);
+    match v {
+        Verdict::Recorded => {}
+        Verdict::Proved => eprintln!("sharc-cc: note: guard obligation {name} proved and recorded"),
+        Verdict::Missing => eprintln!(
+            "sharc-cc: warning: guard obligation {name} is not in the proof ledger; the exact \
+             guard rows are kept (SIR_PROOFS=FILE SIR_PROOFS_UPDATE=1 proves and records it)"
+        ),
+        Verdict::Refused => eprintln!(
+            "sharc-cc: warning: guard obligation {name} was not discharged; the exact guard \
+             rows are kept"
+        ),
+    }
+    v.discharged()
+}
+
 // TRLC-LINKS: REQ-TC-200, REQ-TC-203
 /// `sir::opt::optimize` with the hooks: observers see every pass, and the
 /// [`hooks::Point::AfterSirOpt`] passes run after it.
 pub fn optimize_with(m: &mut Module, o: &driver::Opts, hk: &hooks::Active) -> Result<(), String> {
-    sir::laneinterleave::with_wide_simd(!o.cpu.has_dp(), || optimize_sir(m, hk))?;
+    clockk::with(o.cpu, || {
+        sir::laneinterleave::with_wide_simd(!o.cpu.has_dp(), || optimize_sir(m, hk))
+    })?;
     hk.run_ir(hooks::Point::AfterSirOpt, m, o)
 }
 
@@ -2747,6 +2777,9 @@ pub fn optimize_with(m: &mut Module, o: &driver::Opts, hk: &hooks::Active) -> Re
 /// nothing refers to any more are removed at the end.
 // TRLC-LINKS: REQ-TC-521
 pub fn optimize_sir(m: &mut Module, hk: &hooks::Active) -> Result<(), String> {
+    if sir::clock::enabled() {
+        sir::clock::set_prover(clock_obligation);
+    }
     if hk.observing() {
         // The first failure is kept; the remaining passes still run (the IR stays valid).
         let mut err: Option<String> = None;
@@ -2789,6 +2822,8 @@ pub fn optimize_sir(m: &mut Module, hk: &hooks::Active) -> Result<(), String> {
     } else {
         sir::opt::optimize(m);
     }
+    // The exact iterations of loops bound to kernels (REQ-TC-834; off by default).
+    clockk::finish(m);
     // `static` functions no call or address refers to any more (the headers' inline helpers).
     sir::opt::remove_unused_functions(m);
     Ok(())

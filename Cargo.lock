@@ -716,10 +716,12 @@ dependencies = [
  "sharc-as",
  "sharc-bench",
  "sharc-isa",
+ "sharc-ksyn",
  "sharc-ld",
  "sharc-obj",
  "sir",
  "sir-egraph",
+ "sir-smt",
 ]
 
 [[package]]

@@ -32,7 +32,8 @@ _start:
     M15 = -1;
     L0 = 0; L1 = 0; L2 = 0; L3 = 0; L4 = 0; L5 = 0; L6 = 0; L7 = 0;
     L8 = 0; L9 = 0; L10 = 0; L11 = 0; L12 = 0; L13 = 0; L14 = 0; L15 = 0;
-    BIT SET MODE1 0x11000;
+    // IRPTEN, RND32 and CBUFEN: the machine state of docs/abi.md, as crt0 leaves it.
+    BIT SET MODE1 0x1011000;
     BIT CLR MODE1 0x8000;
     NOP;
     I7 = __stack_end;
@@ -84,10 +85,21 @@ impl Linked {
 /// Assembles and links `asm` (which must define the function `func`) with the stub.
 // TRLC-LINKS: REQ-TC-070
 pub fn build(asm: &str, func: &str) -> Result<Linked, String> {
+    build_for(asm, func, sharc_isa::target::Cpu::default())
+}
+
+/// [`build`] for processor `cpu`: its assembler and its default memory map; [`run`] then
+/// runs the program on that processor's core (the executable's flags name it).
+// TRLC-LINKS: REQ-TC-070, REQ-TC-866
+pub fn build_for(asm: &str, func: &str, cpu: sharc_isa::target::Cpu) -> Result<Linked, String> {
     let stub = STUB.replace("__t_fn", func);
     let mut inputs = Vec::new();
+    let opts = sharc_as::Options {
+        cpu,
+        ..Default::default()
+    };
     for (name, text) in [("prog.s", asm), ("stub.s", stub.as_str())] {
-        let (obj, d) = sharc_as::assemble_str(name, text, &sharc_as::Options::default());
+        let (obj, d) = sharc_as::assemble_str(name, text, &opts);
         match obj {
             Some(o) => inputs.push(sharc_ld::Input {
                 name: name.into(),
@@ -96,11 +108,12 @@ pub fn build(asm: &str, func: &str) -> Result<Linked, String> {
             None => return Err(format!("{}: {}", name, d.errors.join("\n"))),
         }
     }
-    let memtext = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../sharc-ld/mem/adsp21469.mem"
-    ))
-    .map_err(|e| e.to_string())?;
+    let map = match cpu.has_dp() {
+        true => "adsp21569.mem",
+        false => "adsp21469.mem",
+    };
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../sharc-ld/mem/");
+    let memtext = std::fs::read_to_string(format!("{dir}{map}")).map_err(|e| e.to_string())?;
     let mem = sharc_ld::memory::MemoryMap::parse(&memtext).map_err(|e| format!("{:?}", e))?;
     let out =
         sharc_ld::link(&inputs, &mem, &sharc_ld::Options::default()).map_err(|e| e.to_string())?;

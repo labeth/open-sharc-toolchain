@@ -11,9 +11,11 @@ cfront = { path = "../cfront" }
 libsharc-rt = { path = "../libsharc-rt" }
 sharc-as = { path = "../sharc-as" }
 sharc-isa = { path = "../sharc-isa" }
+sharc-ksyn = { path = "../sharc-ksyn" }
 sharc-ld = { path = "../sharc-ld" }
 sharc-obj = { path = "../sharc-obj" }
 sir-egraph = { path = "../sir-egraph", optional = true }
+sir-smt = { path = "../sir-smt" }
 
 [features]
 # The e-graph optimiser (`-fegraph`, crates/sir-egraph); off unless the flag is given.

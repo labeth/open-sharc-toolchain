@@ -106,6 +106,42 @@ fn same(a: &T, b: &T) -> bool {
     split(a) == split(b)
 }
 
+/// The term nodes a load's store chain may have (REQ-TC-863). A load that may see stores
+/// carries them, and a store of such a value puts the chain into the next one: code that
+/// goes back and forth between stores and loads through bases not known to be apart
+/// doubles the terms with every step. Beyond the budget the code is not validated.
+const CHAIN_NODES: usize = 1 << 18;
+
+// TRLC-LINKS: REQ-TC-863
+/// Whether term `t` has at most `left` nodes; `left` is reduced by those counted.
+fn fits(t: &T, left: &mut usize) -> bool {
+    if *left == 0 {
+        return false;
+    }
+    *left -= 1;
+    match t {
+        T::Op(_, args) => args.iter().all(|x| fits(x, left)),
+        T::At(b, _) => fits(b, left),
+        T::Load(chain, a) => chain_fits(chain, left) && fits(a, left),
+        T::In(_) | T::Unk(..) | T::Const(_) | T::Slot(_) => true,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-863
+/// [`fits`] for the stores of `chain`.
+fn chain_fits(chain: &[(T, T)], left: &mut usize) -> bool {
+    chain.iter().all(|(a, v)| fits(a, left) && fits(v, left))
+}
+
+// TRLC-LINKS: REQ-TC-863
+/// The load of address `a` that may see the stores of `chain`, within the budget.
+fn carried(chain: &[(T, T)], a: T) -> Result<T, String> {
+    match chain_fits(chain, &mut CHAIN_NODES.clone()) {
+        true => Ok(T::Load(chain.to_vec(), Box::new(a))),
+        false => Err("the stores a load may see are too many terms".into()),
+    }
+}
+
 #[derive(Clone, Default)]
 struct Mem(Vec<(T, T)>);
 
@@ -129,18 +165,21 @@ impl Mem {
         }
         self.0.insert(k, (a, v));
     }
-    fn load(&self, a: T) -> T {
+    // TRLC-LINKS: REQ-TC-147, REQ-TC-863
+    /// The word at `a`: the value of the last store to it, or a load that carries the
+    /// stores it may see; an error when those are more than [`CHAIN_NODES`] term nodes.
+    fn load(&self, a: T) -> Result<T, String> {
         let a = at(&a, 0);
         for k in (0..self.0.len()).rev() {
             let (pa, v) = &self.0[k];
             if same(pa, &a) {
-                return v.clone();
+                return Ok(v.clone());
             }
             if !disjoint(pa, &a) {
-                return T::Load(self.0[..=k].to_vec(), Box::new(a));
+                return carried(&self.0[..=k], a);
             }
         }
-        T::Load(Vec::new(), Box::new(a))
+        Ok(T::Load(Vec::new(), Box::new(a)))
     }
 }
 
@@ -328,7 +367,7 @@ fn word(st: &State, a: &T) -> Result<T, String> {
             .get(&w)
             .cloned()
             .ok_or_else(|| format!("pool word {:?} not written", w)),
-        None => Ok(st.mem.load(a.clone())),
+        None => st.mem.load(a.clone()),
     }
 }
 
@@ -874,6 +913,31 @@ mod tests {
         let mut mf = MFunc::default();
         let regs = (0..n).map(|_| mf.vreg(Class::R)).collect();
         (mf, regs)
+    }
+
+    // TRLC-LINKS: REQ-TC-863
+    /// Stores and loads in turn through two bases not known to be apart: every load
+    /// carries the stores before it and is stored itself, so the terms double. The
+    /// memory refuses the load whose stores exceed the budget (and the ones before it
+    /// stay small enough to build).
+    #[test]
+    fn a_chain_beyond_the_budget_is_refused() {
+        let (_, regs) = r_func(2);
+        let (p, q) = (T::In(regs[0]), T::In(regs[1]));
+        let mut mem = Mem::default();
+        let mut steps = 0;
+        let refused = loop {
+            let v = match mem.load(at(&q, steps)) {
+                Ok(v) => v,
+                Err(why) => break why,
+            };
+            mem.store(at(&p, steps), v.clone());
+            mem.store(at(&q, steps + 100), v);
+            steps += 1;
+            assert!(steps < 64, "the terms double per step");
+        };
+        assert!(refused.contains("too many terms"), "{refused}");
+        assert!(steps > 4, "small chains are loaded: {steps}");
     }
 
     // TRLC-LINKS: REQ-TC-597
