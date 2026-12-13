@@ -1014,6 +1014,9 @@ decisions:
   - 'Amended by ADR-TC-LICENCE-GPL (2026-12-04): with the tools GPL-3.0-or-later, Faust''s GPL and LGPL code is
     licence-compatible with the repository and a Faust-based front end or backend may live in-tree. The gate stays
     the default for generated C, which belongs to the user''s program; the prelude and harness it pastes in are MIT.'
+  - 'Amended by ADR-TC-FAUST-RUST (2026-12-13): the script''s mechanics are the sharc-faust crate (generator,
+    gate, difftest) and a .dsp input of sharc-build; the gate, the admitted licences and committing generated code
+    are unchanged.'
 - id: ADR-TC-LOCATED-LINK-DEFERRALS
   title: Located per-file link deferrals replace the code-wide helper deferral
   status: accepted
@@ -2235,3 +2238,32 @@ decisions:
     rotary and tape_echo unchanged
     (their words lie in at most 4 spans).
   - Either all or none of a loop's span-proven candidates is promoted, as before (only the threshold test changes).
+- id: ADR-TC-FAUST-RUST
+  title: The Faust front end in Rust (sharc-faust) and Faust programs as sharc-build inputs; no Python for Faust
+  status: proposed
+  date: '2026-12-13'
+  context: 'ADR-TC-FAUST-C put the Faust front end in Python scripts (scripts/faust: faust2sharc.py, difftest.py,
+    compile_ratio.py). A user then needed Python, a separate generator run and a hand-written include path to use a
+    Faust program, and the gate and the generated texts lived outside the Rust tools and their tests, lints and trace
+    links. The owner''s target is one command: `sharc-build -o app.ldr main.c gain.dsp`.'
+  decision: 'The crate sharc-faust (GPL-3.0-or-later, a tool) does what the scripts did, with the same output: the
+    generator (Faust''s C output made self-contained, --scalars-first, the sharc-bench harness, the SIR module and
+    its declarations), the licence gate with the same ALLOWED and UNDECLARED semantics on both paths, the
+    differential test (`sharc-faust difftest`: same sets, signals, placement, tolerances, verdicts, --via c|sir|both,
+    --cpus, report) and `sharc-faust compile-ratio` (REQ-TC-260). The texts pasted into generated sources are files
+    under crates/sharc-faust/mit/, each SPDX-License-Identifier: MIT, checked by repo-policy. sharc-build takes
+    NAME.dsp inputs: the SIR backend (--faust-sir, $FAUST_SIR, target/faust-sir/bin, PATH) or with --faust-via c
+    Faust''s C backend, the gate, NAME.h (prelude under its own guard, the NAME type, the function declarations)
+    in --faust-header DIR, else the --keep directory, else the output''s directory, which the C inputs are compiled
+    with -I; the module at -O2 -ffast-math, --exact without fast math. The scripts are deleted.'
+  consequences:
+  - 'Byte identity with the scripts: on the same Faust binaries the Rust generator wrote the same bytes for 76 files
+    (the kernels, the SIR test programs'' .c, _h.c and .sir, hold_plain, --scalars-first and harness-less variants)
+    and refused the same library code; tests/regen.rs regenerates the committed files when Faust 2.79.3 is
+    available.'
+  - The committed generated files are not regenerated (their compiled code must not change); their headers still
+    name the script, and the regeneration test compares them with those lines naming sharc-faust.
+  - 'The difftest was compared with the script on a subset (6 programs, --via both, 2146x and 2156x); the full
+    282-program run is deferred to the next full gate (owner rule: full gates after asm parity). Verification
+    criteria that named scripts/faust/difftest.py name sharc-faust difftest.'
+  - Faust itself stays an external tool; the build and the tests need neither Faust nor Python for Faust.

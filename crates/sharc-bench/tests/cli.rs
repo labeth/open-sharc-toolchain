@@ -1,5 +1,5 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-BENCH
-//! The `sharc-bench FILE` options scripts/faust/difftest.py relies on: `--host-words` reports
+//! The `sharc-bench FILE` options sharc-faust difftest relies on: `--host-words` reports
 //! the x86 build's words next to the simulator's, `SHARC_BENCH_MAX_STEPS` bounds a run,
 //! `--cpu` selects the processor and a wild jump is reported as a crash.
 

@@ -3,7 +3,7 @@
 //! Faust programs through the SIR backend (tools/faust-sir) compute what Faust's C output
 //! computes. The test data is generated and committed, so this test needs no Faust:
 //! `faust/hold.dsp` (sample-and-hold, modelled on the pitch tracker's bands) through
-//! `scripts/faust/faust2sharc.py --bench --sir`, once with the event rewrite (`hold.sir`, the
+//! `sharc-faust --bench --sir`, once with the event rewrite (`hold.sir`, the
 //! default) and once without it (`hold_plain.sir`, `FAUST_SIR_EVENTS=0`).
 
 use sharc_bench::{sim, Set};

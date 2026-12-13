@@ -90,7 +90,7 @@ int main(void) {
 /// Calls through a declaration without a prototype (`int f();`, or an implicit declaration)
 /// pass the promoted arguments as a prototyped call would (C11 6.5.2.2p6). They used to stop
 /// the compiler (`call @_f with 2 arguments`: the extern had no parameters). Found by
-/// scripts/faust/difftest.py: Faust's C output calls `max`/`min` that an architecture file
+/// sharc-faust difftest: Faust's C output calls `max`/`min` that an architecture file
 /// defines.
 // TRLC-LINKS: REQ-TC-060, REQ-TC-070
 #[test]
@@ -112,7 +112,7 @@ int fl(float x) { return (int)(x * 4.0f); }
 /// `__attribute__((section(".ext")))` places an object in that output section, here DDR2 (the
 /// 21469 map's `.ext`), for data larger than internal memory. The attribute used to be
 /// accepted and ignored, so such an object overflowed the internal DATA region. Found by
-/// scripts/faust/difftest.py on Faust reverbs, whose delay lines exceed internal memory.
+/// sharc-faust difftest on Faust reverbs, whose delay lines exceed internal memory.
 // TRLC-LINKS: REQ-TC-060, REQ-TC-070
 #[test]
 fn section_attribute_places_data() {
@@ -143,7 +143,7 @@ int main(void) {
 
 /// `__attribute__((section(".exttext")))` on a function places its code in DDR2 (the 21469
 /// map's external code region), for programs larger than internal memory; it runs from there
-/// and calls back into internal code. Found by scripts/faust/difftest.py: larger Faust
+/// and calls back into internal code. Found by sharc-faust difftest: larger Faust
 /// programs (fdnRev) exceed the internal CODE region.
 // TRLC-LINKS: REQ-TC-060, REQ-TC-070
 #[test]
@@ -229,7 +229,7 @@ fn mix5_checksum() -> u32 {
 /// allocating its SIMD form never converged (every round spilled the reloads the last round
 /// put into the SIMD region), and that stopped the whole function (`register allocation did
 /// not converge`) instead of only rejecting the SIMD trial. Found by
-/// scripts/faust/difftest.py on Faust's misc/matrix.dsp (8x8); main fails the same way.
+/// sharc-faust difftest on Faust's misc/matrix.dsp (8x8); main fails the same way.
 // TRLC-LINKS: REQ-TC-052, REQ-TC-070
 #[test]
 fn simd_trial_that_cannot_allocate_is_rejected() {

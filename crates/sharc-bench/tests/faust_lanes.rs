@@ -5,7 +5,7 @@
 //! Faust's C output computes, and the checking interpreter confirms that no lane's values reach
 //! another lane. The test data is generated and committed (no Faust needed):
 //! `faust/lanes_{stereo,bank,mixed,hold,svf}.dsp` through
-//! `scripts/faust/faust2sharc.py NAME faust/NAME.dsp -o tests/data/faust_sir/NAME.c --bench --sir FAUST_SIR`.
+//! `sharc-faust NAME faust/NAME.dsp -o tests/data/faust_sir/NAME.c --bench --sir`.
 
 use sharc_bench::{sim, Set};
 

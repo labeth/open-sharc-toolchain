@@ -116,8 +116,8 @@ stalls came from, and the cycles spent in each function and hardware loop.
 ### Audio programs written in Faust
 
 [Faust](https://faust.grame.fr) is a language for audio effects and synthesizers: you describe
-the signal flow, and the Faust compiler generates the code. This toolchain compiles Faust
-programs **directly**, without going through C.
+the signal flow, and the Faust compiler generates the code. A Faust program is just one more
+input to `sharc-build`, and it is compiled **directly**, without going through C.
 
 How it works: `tools/faust-sir` adds a backend to the Faust compiler, `faust -lang sir`, that
 writes this compiler's intermediate representation (sir, see below) instead of C. Faust knows
@@ -132,27 +132,17 @@ only when an event happens. The SHARC backend uses those facts to make faster co
    tools/faust-sir/build.sh            # writes target/faust-sir/bin/faust and faust-sir
    ```
 
-2. Compile a Faust program, here `gain.dsp`:
+2. Write the Faust program, `gain.dsp`:
 
    ```faust
    import("stdfaust.lib");
    process = _ * 0.5 : fi.lowpass(2, 1000);
    ```
 
-   ```sh
-   python3 scripts/faust/faust2sharc.py gain gain.dsp -o gain.c \
-       --faust target/faust-sir/bin/faust --sir target/faust-sir/bin/faust-sir
-   target/release/sharc-cc -S gain.sir -o gain.s
-   ```
-
-   `gain.sir` is the program in sir; `sharc-cc` turns it into SHARC assembly. `gain_h.c`
-   declares what your C code needs to use it: the `gain` type and the functions `initgain` and
-   `computegain`.
-
-3. Call it from C and build:
+3. Call it from C, `main.c`:
 
    ```c
-   #include "gain_h.c"
+   #include "gain.h"                      /* written by sharc-build */
 
    static gain dsp;
    static float in[32], out[32];
@@ -166,17 +156,21 @@ only when an event happens. The SHARC backend uses those facts to make faster co
    }
    ```
 
+4. Build both in one step:
+
    ```sh
-   target/release/sharc-build -o app.ldr main.c gain.s
+   target/release/sharc-build -o app.ldr main.c gain.dsp
    ```
 
-The script also checks the licences of the Faust library code your program pulls in, and stops
-if one would not let you ship the result. `docs/faust.md` has the details, the options and the
-test tools.
+   `sharc-build` runs Faust, writes `gain.h` (the `gain` type and the functions `initgain`,
+   `computegain`, ...) next to `app.ldr`, compiles the program and links everything.
 
-A plain Faust install works too: `faust -lang c` writes C that `sharc-cc` compiles (the
-`gain.c` the script writes alongside). It computes the same output, word for word, but without
-the facts above; the test suite uses it as a cross-check of the direct path.
+Along the way it checks the licences of the Faust library code your program pulls in, and stops
+if one would not let you ship the result. Useful options: `--faust-sir PATH` (or `$FAUST_SIR`)
+if Faust is installed elsewhere; `--exact` for exact floating point (Faust code is compiled with
+fast maths by default); `--faust-via c` to go through Faust's ordinary C output instead, which
+works with any Faust 2.79.3 and computes the same output, word for word. `sharc-faust` is the
+same front end on its own, plus the Faust differential test. See `docs/faust.md`.
 
 ## How it works
 
@@ -250,8 +244,8 @@ commercial products with this toolchain.
   - `crates/cfront/src/headers.rs` (the compiler's built-in C headers);
   - `crates/sharc-ld/mem/*.mem` (default memory descriptions);
   - `crates/sharc-ldr/kernel/spi_slave.s` (the boot kernel written into every boot stream);
-  - the prelude and harness texts that `scripts/faust/faust2sharc.py` and
-    `scripts/faust/difftest.py` paste into generated C (marked in those scripts).
+  - `crates/sharc-faust/mit/` (the prelude, declarations and harness texts the Faust front end
+    pastes into generated sources).
 - **Output exception** (`LICENSES/GPL-3.0-output-exception.txt`, an additional permission under
   GPLv3 section 7, in the manner of Bison's parser-skeleton exception): the GPL covers the tools,
   not what they produce. The source, assembly, object code, executables and boot streams the tools

@@ -320,8 +320,6 @@ assurance:
       description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: bisect_allows.'
     - path: crates/sir-tv/src/lib.rs
       description: 'Owner question: debug/trace output behind environment variables serves no requirement: keep it as an untraced debug aid (needs a diagnosability requirement) or remove it? Unlinked: debug_diffs.'
-    - path: scripts/faust/faust2sharc.py
-      description: 'Owner question: the Faust import script (ADR-TC-FAUST-C) has no requirement yet (spec gap): add one or link to an existing one? Unlinked: run_faust, library_metadata, undeclared, check_licences, adapt, channels, parse_args, header, compile_with, main.'
     - path: scripts/libm/fit.py
       description: 'Owner question: the polynomial fits behind the libm tables: link to the libm accuracy requirement (REQ-TC-062) or leave the offline fitting untraced? Unlinked: fit_exp2, fit_log2, fit_sinpi.'
     - path: scripts/lint-ratchet.py
@@ -367,8 +365,6 @@ assurance:
       path: crates/sir-egraph/src/lib.rs
     - code: code.missing_trlc_link
       path: crates/sir-tv/src/lib.rs
-    - code: code.missing_trlc_link
-      path: scripts/faust/faust2sharc.py
     - code: code.missing_trlc_link
       path: scripts/libm/fit.py
     - code: code.missing_trlc_link

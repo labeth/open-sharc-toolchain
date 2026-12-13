@@ -35,7 +35,7 @@ minus `bench_init();` alone, with stalls included. The kernel table is `KERNELS`
   one translation unit (`src/libm.rs`). The x86 build compiles the libm sources and uses
   cfront's headers.
 
-- `faust_*.c` are Faust programs compiled to C by `scripts/faust/faust2sharc.py` (docs/faust.md);
+- `faust_*.c` are Faust programs compiled to C by `sharc-faust` (docs/faust.md);
   their `.dsp` sources are in `faust/`. Regenerating them needs Faust; the tests do not.
 
 Sources and licences are listed in docs/third-party.md.
@@ -108,10 +108,10 @@ sharc-bench --update-budgets
 - `--host` compares the output with the x86 build.
 - `--json` prints one JSON object.
 - `--host-words` (with `--json`) adds the x86 build's `out[..N]` as `"host"`, unjudged and in
-  every set: `scripts/faust/difftest.py` measures the differences itself (docs/faust.md).
+  every set: `sharc-faust difftest` measures the differences itself (docs/faust.md).
 - `--cpu adsp-2156x` compiles for SHARC+ (`-mcpu=adsp-2156x`), links with the ADSP-21569 map
-  and the SHARC+ run-time library and runs on the simulator's SHARC+ core (`difftest.py
-  --cpus 2146x,2156x`); the JSON names the processor (`"cpu"`).
+  and the SHARC+ run-time library and runs on the simulator's SHARC+ core (`sharc-faust
+  difftest --cpus 2146x,2156x`); the JSON names the processor (`"cpu"`).
 - A run that fetches outside the program's code (a return to a bad address, a jump through a
   clobbered register) stops at once with `crash: ...`, naming the branch that led there and the
   last instructions executed; an exit code other than main's is `crash: exit codes`.

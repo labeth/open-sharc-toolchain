@@ -11,8 +11,8 @@
 //! A single file is compiled, run and reported (cycles of `bench_run()`, stack accesses, the
 //! first `--out` words of `out[]`); `--host` also compares `out[..N]` with the x86 build, and
 //! `--host-words` (with `--json`) reports the x86 build's words instead of judging them, in
-//! every set (scripts/faust/difftest.py measures the differences itself). `--sim` runs other
-//! sources in the simulator (a harness and a `.sir` module, `difftest.py --via sir`) while
+//! every set (sharc-faust difftest measures the differences itself). `--sim` runs other
+//! sources in the simulator (a harness and a `.sir` module, `sharc-faust difftest --via sir`) while
 //! the x86 build stays FILE.c; `--check-facts` also runs them in the sir interpreter with the
 //! modules' promises checked and requires the simulator's words. `--cpu adsp-2156x` compiles
 //! for SHARC+ (`-mcpu=adsp-2156x`) and runs on the simulator's SHARC+ core (the x86 build is

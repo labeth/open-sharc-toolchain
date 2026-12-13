@@ -1,14 +1,57 @@
-# Faust front end (through Faust's C output)
+# Faust front end
 
-[Faust](https://faust.grame.fr) programs reach the SHARC through Faust's C backend.
-`scripts/faust/faust2sharc.py` turns a `.dsp` file into one C file that sharc-cc compiles
-(ADR-TC-FAUST-C). Faust is an external tool, not a dependency of the workspace: generated C is
-committed, so the build and the tests do not need Faust.
+[Faust](https://faust.grame.fr) programs reach the SHARC through the SIR backend of
+`tools/faust-sir` or through Faust's C backend. The front end is the `sharc-faust` crate
+(ADR-TC-FAUST-RUST; it replaced the Python scripts of ADR-TC-FAUST-C on 2026-12-13, with
+byte-identical output). Faust is an external tool, not a dependency of the workspace: generated
+sources are committed, so the build and the tests do not need Faust.
+
+## One command: a `.dsp` file as a `sharc-build` input
 
 ```text
-python3 scripts/faust/faust2sharc.py NAME file.dsp -o NAME.c [--bench]
-        [--sharc-cc target/release/sharc-cc [--exact] [-S]]
+sharc-build -o app.ldr main.c gain.dsp
 ```
+
+`main.c` includes `"gain.h"` and uses the program through its struct and functions:
+
+```c
+#include "gain.h"
+static gain dsp;                       /* the DSP state, placed by the program */
+...
+initgain(&dsp, 48000);
+computegain(&dsp, 32, inputs, outputs); /* FAUSTFLOAT** of the channels */
+```
+
+For each `NAME.dsp` input sharc-build
+
+1. runs the SIR backend (`faust-sir -lang sir -single -cn NAME`), or with `--faust-via c`
+   Faust's C backend;
+2. applies the licence gate (below) to the program's library code;
+3. writes `NAME.h`: the prelude (`FAUSTFLOAT`, the UI and metadata glue types, integer
+   `max`/`min`, under the guard `SHARC_FAUST_PRELUDE`), the `NAME` struct type (the SIR module's
+   size as a block of words, or Faust's struct with `--faust-via c`) and the declarations of
+   `initNAME`, `computeNAME`, `buildUserInterfaceNAME` and the other functions;
+4. compiles the module with `-O2 -ffast-math` (`--exact`: `-O2`) and the C inputs with `-I` the
+   header's directory, and links them.
+
+| knob | meaning |
+|---|---|
+| `--faust-sir PATH` | the SIR backend; else `$FAUST_SIR`, else `target/faust-sir/bin/faust-sir` of the build sharc-build belongs to (tools/faust-sir/build.sh's default), else `faust-sir` on PATH |
+| `--faust-via c` | Faust's C backend instead (any Faust 2.79.3; the compiler then sees no Faust facts) |
+| `--faust PATH` | Faust for `--faust-via c`; else `$FAUST`, `target/faust-sir/bin/faust`, `faust` on PATH |
+| `--faust-header DIR` | where `NAME.h` goes; else the `--keep` directory, else the directory of `-o` |
+| `--exact` | the module without `-ffast-math` (fast math is the default for Faust code, below) |
+
+`NAME` is the file's stem with every other character than a letter, digit or `_` made `_`.
+
+## The generator (`sharc-faust`)
+
+```text
+sharc-faust NAME file.dsp -o NAME.c [--bench] [--sir] [--scalars-first]
+        [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc target/release/sharc-cc [--exact] [-S]]
+```
+
+writes the committed test and benchmark sources:
 
 - Faust runs as `faust -lang c -single -cn NAME`: binary32 throughout (sharc-cc's `float`,
   docs/abi.md), the DSP struct named `NAME`.
@@ -23,13 +66,16 @@ python3 scripts/faust/faust2sharc.py NAME file.dsp -o NAME.c [--bench]
   - `initNAME(&dsp, 48000)` in `bench_init`;
   - 8 blocks of 32 frames in `bench_run`;
   - every output channel in `out[]`.
+- `--sir` also writes `NAME.sir` (the SIR backend's module, the header as `;` comments) and
+  `NAME_h.c` (the prelude, the module's declarations and with `--bench` the harness);
+  `sharc-bench NAME.c --sim NAME_h.c,NAME.sir` runs it against the x86 build of `NAME.c`.
 - `--sharc-cc` also compiles the result with `-O2 -ffast-math`, or with `-O2` alone when
   `--exact` is given. **Fast math is the default for Faust code** (since 2026-12-04): all 282
   runnable programs of the differential test below stay within its tolerance under it (135
   of them bit-exact), and it makes `fminf`/`fmaxf` one MIN/MAX instruction each (no NaN
   argument assumed) and division a reciprocal and two Newton steps (at most 4 ulp,
   docs/libm.md). Use `--exact` for C's NaN rules of `fminf`/`fmaxf` and correctly rounded
-  division; `--fast` is still accepted and changes nothing.
+  division.
 - `--scalars-first` reorders the DSP struct: scalars first (most used in `compute` first),
   then the arrays, smallest first. Faust's C names members only through the struct, so the
   order is free; hot scalars behind large delay lines otherwise sit beyond the 6-bit offset
@@ -37,9 +83,17 @@ python3 scripts/faust/faust2sharc.py NAME file.dsp -o NAME.c [--bench]
   shimmer -15, rotary -9, tape_echo +5, trk and the small programs unchanged; outputs
   identical). Opt-in: the committed Faust C (ADR-TC-FAUST-C) is not regenerated with it
   until the owner decides (roadmap D9).
-- The installed tool is Faust 2.79.3, from Fedora 43's `faust` package. It was extracted at
-  user level into `~/.local/opt/faust-2.79.3`, and `~/.local/bin/faust` adds its library
-  directory.
+- Faust is `--faust`, `$FAUST`, `target/faust-sir/bin/faust` or `faust` on PATH; the SIR
+  backend `--faust-sir`, `$FAUST_SIR`, `target/faust-sir/bin/faust-sir` or `faust-sir` on PATH.
+  Faust 2.79.3 is expected (tools/faust-sir builds it; Fedora 43's `faust` package is the same
+  release).
+- `crates/sharc-faust/tests/regen.rs` regenerates every committed generated file when Faust
+  2.79.3 is available (skipped otherwise) and compares it byte for byte. Files written by the
+  former Python script name it in their first two lines and are compared with those lines
+  naming sharc-faust; the four sharc-bench kernels predate the prelude's `max`/`min` lines and
+  are compared without them (regenerating them would change their compiled code); a `.sir`
+  module's text after the generator's comment lines follows the backend (tools/faust-sir), so
+  only the preamble is compared and a backend difference is printed.
 
 ## Licences
 
@@ -47,8 +101,9 @@ The Faust compiler (LGPL-2.1-or-later) runs as a tool and nothing of it is linke
 generated C carries the licences of the Faust code it was built from.
 
 **Our `.dsp` sources** in `crates/sharc-bench/faust/` are GPL-3.0-or-later, like the tools (they
-were MIT until 2026-12-04). **The prelude and harness** the script pastes into the generated C
-are MIT, so they never bind the user's program (README, Licences).
+were MIT until 2026-12-04). **The prelude, declarations and harnesses** the front end pastes
+into generated sources are MIT (`crates/sharc-faust/mit/`, each file marked
+`SPDX-License-Identifier: MIT`), so they never bind the user's program (README, Licences).
 
 **Since the relicensing to GPL-3.0-or-later (ADR-TC-LICENCE-GPL, 2026-12-04)**, Faust's GPL and
 LGPL code is compatible with this repository: GPL library code may be committed here as test
@@ -65,11 +120,12 @@ the repository was MIT) is kept as history in model/decisions.yml.
 - **LGPL with the Faust exception:** for example maths.lib, delays.lib and compressors.lib.
   The exception says the compiled code may be distributed under any licence.
 
-**The script's gate:**
+**The gate** (`crates/sharc-faust/src/licence.rs`; the generator, `sharc-build` and both paths):
 
-- It reads the `license` metadata Faust copies into the C and stops on anything else.
+- It reads the `license` metadata Faust copies into the C (the SIR module's
+  `; faust-sir declare` lines) and stops on anything else.
 - It stops on a function that declares no licence, unless that function was checked by hand
-  and listed in `UNDECLARED` in the script.
+  and listed in `UNDECLARED`.
 - It caught and kept out:
   - `filters.lib` `fb_comb_common` (no licence), which `re.jcrev` and `re.satrev` use;
   - `analyzers.lib` `amp_follower_ar` (no licence), which `co.compressor_mono` and the 1176
@@ -103,7 +159,7 @@ Measured on the kernels above (`sharc-bench FILE --hot N`, `--asm`).
 1. **`<stdlib.h>`, `calloc` and `free`.**
    - cfront has no built-in `stdlib.h`, and libsharc-rt has no heap.
    - Every Faust C file includes the header and defines `newNAME()` with `calloc`.
-   - The script removes both. A `stdlib.h` with the declarations, plus a small `calloc` or a
+   - The generator removes both. A `stdlib.h` with the declarations, plus a small `calloc` or a
      link-time error that names the function, would let unmodified Faust output compile.
 2. **Nothing else.**
    - cfront accepts the rest as it is: `__restrict__`, C99 `for` declarations, the UI
@@ -216,26 +272,33 @@ instead of masking every tap's index. Every masked index also loses its inner ma
 (compute, cycles/sample): C 1032 -> 987; SIR 1036 -> 988.
 
 ```text
-python3 scripts/faust/faust2sharc.py NAME x.dsp -o NAME.c --bench --sir faust-sir
+sharc-faust NAME x.dsp -o NAME.c --bench --sir
 sharc-bench NAME.c --fast --sim NAME_h.c,NAME.sir [--check-facts]
-python3 scripts/faust/difftest.py DSP... --work DIR --via both --faust-sir faust-sir
+sharc-faust difftest DSP... --work DIR --via both
 ```
 
 `--via both` also compares the two paths word for word (`sir_vs_c`, which must show no
 difference in any set) and reports the SIR path's cycles as a fraction of the C path's.
 
-## Differential test against x86 (`scripts/faust/difftest.py`)
+## Differential test against x86 (`sharc-faust difftest`)
 
-The script checks that a Faust program sounds the same compiled by sharc-cc as built for x86:
+The test checks that a Faust program sounds the same compiled by sharc-cc as built for x86:
 
 ```text
-python3 scripts/faust/difftest.py DSP... --work DIR [--sets O2,Os,fast] [--frames 1024]
-        [--settings 3] [--jobs 2] [--wav DIR] [--resume FILE.jsonl] [--cpus 2146x,2156x]
+sharc-faust difftest DSP... --work DIR [--sets O2,Os,fast] [--frames 1024]
+        [--settings 3] [--jobs 2] [--timeout S] [--max-steps N] [--wav DIR] [--json FILE]
+        [--resume FILE.jsonl] [--via c|sir|both] [--faust F] [--faust-sir F]
+        [--cpus 2146x,2156x] [--sharc-bench BIN]
 ```
+
+sharc-bench is `--sharc-bench`, else the one next to sharc-faust (the same `target/`
+directory), else on PATH. The report (Markdown) goes to standard output, one progress line per
+program to standard error; `--json` writes every result, `--resume` appends each to a JSON-lines
+file and skips the programs already in it.
 
 **How a program is run.**
 
-- The C is generated once by Faust and then made self-contained as by faust2sharc.py.
+- The C is generated once by Faust and then made self-contained as by the generator.
 - A harness is appended. It feeds four signals to every input, each from a cleared DSP state:
   an impulse, a 20 Hz to 20 kHz logarithmic sweep, uniform noise and a Karplus-Strong pluck.
 - The program runs under the default parameters and under two settings drawn uniformly from
@@ -275,3 +338,15 @@ python3 scripts/faust/difftest.py DSP... --work DIR [--sets O2,Os,fast] [--frame
 
 GPL or unlicensed Faust examples are tested locally only. Neither the generated C nor the
 `.dsp` files enter this repository.
+
+## SHARC+ compile time (`sharc-faust compile-ratio`)
+
+```text
+sharc-faust compile-ratio TIMES... [--factor 3] [--plus 2] [--top N]
+```
+
+checks REQ-TC-260 on compile times measured over the Faust corpus: each TIMES file has one line
+per compile, `NAME CPU SET rc=N WALL USER` (later files override earlier ones). Every SHARC+
+compile whose ADSP-2146x twin (same NAME and SET) is listed must take at most FACTOR times the
+twin's user time plus PLUS seconds; the largest ratios are printed, and the exit status is 1
+when a compile is over the bound.

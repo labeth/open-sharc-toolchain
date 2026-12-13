@@ -2266,7 +2266,7 @@ requirements:
   - SM-TC-RING-GUARD-CHECK
   verificationMethods:
   - test
-  verificationCriteria: scripts/faust/difftest.py --via both on rotary, tape_echo, shimmer and flanger (sir_vs_c 0
+  verificationCriteria: sharc-faust difftest --via both on rotary, tape_echo, shimmer and flanger (sir_vs_c 0
     differences, O2 exact) and with sharc-bench --check-facts.
 - id: REQ-TC-364
   title: Delay-line anchors in either address generator
@@ -2284,7 +2284,7 @@ requirements:
   - STATE-CCF-ALLOCATING
   verificationMethods:
   - test
-  verificationCriteria: sharc-cc tests (racheck and loopcheck on every compiled function), scripts/faust/difftest.py --via
+  verificationCriteria: sharc-cc tests (racheck and loopcheck on every compiled function), sharc-faust difftest --via
     both on rotary, tape_echo, shimmer and flanger (sir_vs_c 0 differences).
 - id: REQ-TC-240
   title: Run-time alias test for paired outer iterations
@@ -2414,7 +2414,7 @@ requirements:
   - FLOW-TC-FAUST-SIR
   verificationMethods:
   - test
-  verificationCriteria: scripts/faust/difftest.py --via both over the Faust corpus reports sir_vs_c with no differing
+  verificationCriteria: sharc-faust difftest --via both over the Faust corpus reports sir_vs_c with no differing
     word at -O2, -Os and fast math, and the SIR path exact against x86 at -O2 and -Os; sharc-cc tests/sir_input.rs
     checks the driver options and the C library meaning of .sir input.
 - id: REQ-TC-525
@@ -2424,7 +2424,7 @@ requirements:
     the same comparison of the SIR and C paths on each processor.
   status: approved
   notes: agent/plusdt. sharc-bench --cpu adsp-2156x (codegen -mcpu=adsp-2156x, the 21569 map and SHARC+ run-time
-    library, the simulator's SHARC+ core); scripts/faust/difftest.py --cpus 2146x,2156x (first processor = sets, others
+    library, the simulator's SHARC+ core); sharc-faust difftest --cpus 2146x,2156x (first processor = sets, others
     = targets[cpu]).
   realizes:
   - CAP-TC-VERIFIED
@@ -2433,14 +2433,14 @@ requirements:
   - FU-TC-BENCH
   verificationMethods:
   - test
-  verificationCriteria: sharc-bench tests/cli.rs cpu_option_runs_on_the_sharc_plus_core; scripts/faust/difftest.py
+  verificationCriteria: sharc-bench tests/cli.rs cpu_option_runs_on_the_sharc_plus_core; sharc-faust difftest
     --cpus 2146x,2156x --via both over the l40 Faust list reports a verdict per set on both processors.
 - id: REQ-TC-526
   title: Same words on both processors
   text: When the user runs the Faust differential test, the toolchain shall report a program whose simulator words in a
     bit-exact flag set differ between the first processor the user lists and another listed processor.
   status: approved
-  notes: agent/plusdt. scripts/faust/difftest.py cross_target (vs_cpu, verdict TARGET-DIFFERS at -O2 and -Os; the
+  notes: agent/plusdt. sharc-faust difftest target_set (vs_cpu, verdict TARGET-DIFFERS at -O2 and -Os; the
     fast-math distance is information).
   realizes:
   - CAP-TC-VERIFIED
@@ -2449,7 +2449,7 @@ requirements:
   - FU-TC-BENCH
   verificationMethods:
   - test
-  verificationCriteria: scripts/faust/difftest.py --cpus 2146x,2156x over the l40 Faust list gives vs_cpu for every
+  verificationCriteria: sharc-faust difftest --cpus 2146x,2156x over the l40 Faust list gives vs_cpu for every
     set of the second processor and TARGET-DIFFERS for a passing bit-exact set whose words differ.
 - id: REQ-TC-527
   title: Crashes in simulator runs
@@ -2458,7 +2458,7 @@ requirements:
   status: approved
   notes: agent/plusdt. sharc-bench crash.rs (CodeMap, Trail, report, a message that starts with the word crash
     and names a return or another branch and the source address), sim.rs step_program; a run that exits with another
-    code than main's is a crash too. difftest.py failure() makes both a CRASH verdict instead of a TIMEOUT at the
+    code than main's is a crash too. sharc-faust difftest failure() (compare.rs) makes both a CRASH verdict instead of a TIMEOUT at the
     instruction limit.
   realizes:
   - CAP-TC-VERIFIED
@@ -2475,7 +2475,7 @@ requirements:
   text: When the user runs the Faust differential test, the toolchain shall report a flag set whose C path crashes,
     times out or fails while its SIR path passes.
   status: approved
-  notes: agent/plusdt. scripts/faust/difftest.py c_path (verdicts C-CRASH, C-TIMEOUT, C-FAIL); before, only the SIR
+  notes: agent/plusdt. sharc-faust difftest with_c_path and after_failure (verdicts C-CRASH, C-TIMEOUT, C-FAIL); before, only the SIR
     path's verdict showed and a failing C path was visible in c_path alone.
   realizes:
   - CAP-TC-VERIFIED
@@ -2484,7 +2484,7 @@ requirements:
   - FU-TC-BENCH
   verificationMethods:
   - test
-  verificationCriteria: scripts/faust/difftest.py --via both reports C-CRASH for a program whose C path crashes on a
+  verificationCriteria: sharc-faust difftest --via both reports C-CRASH for a program whose C path crashes on a
     processor (l40 run on SHARC+, agent/plusdt report).
 - id: REQ-TC-152
   title: Event regions of the Faust SIR backend
@@ -2501,7 +2501,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-bench tests/faust_sir.rs event_rewrite_keeps_every_output_word and
-    backend_facts_hold_in_the_checking_interpreter; scripts/faust/difftest.py --via both over the Faust corpus with
+    backend_facts_hold_in_the_checking_interpreter; sharc-faust difftest --via both over the Faust corpus with
     the event rewrite on reports sir_vs_c with no differing word.
 - id: REQ-TC-153
   title: Lane groups of the Faust SIR backend
@@ -2559,7 +2559,7 @@ requirements:
   - test
   verificationCriteria: sir tests/factuse.rs (promotion under noalias, none for an escaping parameter or an access
     outside the extent; interpreter equality), sir-tv tests/basic.rs a_model_breaking_a_promise_is_no_counterexample,
-    scripts/faust/difftest.py --via both over the Faust corpus with no differing word, and SIR_NO_FACTS for the gain
+    sharc-faust difftest --via both over the Faust corpus with no differing word, and SIR_NO_FACTS for the gain
     of each fact.
 - id: REQ-TC-437
   title: Cold words left in memory
@@ -2577,7 +2577,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sir tests/factuse.rs (cold words left in memory, without hints cold words promoted too, block
-    frequencies; interpreter equality) and scripts/faust/difftest.py --via both with no differing word.
+    frequencies; interpreter equality) and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-438
   title: Spill code in rarely run blocks
   text: When the compiler compiles a translation unit, the toolchain shall use the noalias parameters and branch
@@ -2594,7 +2594,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sir tests/factuse.rs block_frequencies_follow_the_probabilities (the frequencies the
-    allocator weighs spill code with) and scripts/faust/difftest.py --via both with no differing word.
+    allocator weighs spill code with) and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-175
   title: Lane pairing of straight-line code
   text: Where SIMD code generation is enabled, the toolchain shall run two isomorphic computations of a straight-line
@@ -2610,7 +2610,7 @@ requirements:
   - test
   verificationCriteria: sharc-cc tests/slpblock.rs (paired band state in a region with cross-lane code around it,
     simulator words equal to the unpaired build, validation refusing a broken region), sharc-bench faust_lanes tests,
-    and scripts/faust/difftest.py --via both with no differing word.
+    and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-176
   title: Interleaved lane pairs of the Faust SIR backend
   text: When the Faust SIR backend translates a Faust program, the toolchain shall lay out each pair of lanes of a lane
@@ -2627,7 +2627,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sir tests/lanes.rs (stride-2 lanes parsed, printed and checked by the interpreter), sharc-bench
-    faust_lanes tests, and scripts/faust/difftest.py --via both over the lane programs with no differing word.
+    faust_lanes tests, and sharc-faust difftest --via both over the lane programs with no differing word.
 - id: REQ-TC-370
   title: Link map file
   text: When the user requests a map file, the toolchain shall write the memory regions with their use, every output
@@ -2813,7 +2813,7 @@ requirements:
   - test
   verificationCriteria: sir tests/latch.rs (interpreter equality of the return value and every word for trip counts
     0, 1, 2 and 5 with different entry words, old values read after the new one, the held arm of an event form, and
-    the shapes left alone); sharc-cc-tv on the reproducers reports no counterexample; scripts/faust/difftest.py --via
+    the shapes left alone); sharc-cc-tv on the reproducers reports no counterexample; sharc-faust difftest --via
     both with no differing word; trk, rotary, tape_echo, shimmer, crybaby and flanger cycles in the faust-gap harness.
 - id: REQ-TC-321
   title: Exit store of a coalesced recursion only after an iteration
@@ -2883,7 +2883,7 @@ requirements:
   - test
   verificationCriteria: sharc-cc tests/slpstage.rs (two mic paths with their delay-line taps in regions, simulator words
     equal to the interpreter's at -O2 and -Os, strict translation validation of every region), sharc-cc
-    tests/slpblock.rs, and scripts/faust/difftest.py --via both with no differing word.
+    tests/slpblock.rs, and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-351
   title: Lane pairs seeded by stored values
   text: Where SIMD code generation is enabled, the toolchain shall also pair two computations of a straight-line run
@@ -2900,7 +2900,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc tests/slpstage.rs (the two mic outputs stored to two arrays pair), and
-    scripts/faust/difftest.py --via both with no differing word.
+    sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-352
   title: Address spans in the dependences of straight-line runs
   text: Where SIMD code generation is enabled, the toolchain shall treat two memory accesses of a straight-line run as
@@ -2917,7 +2917,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc unit tests of addrspan.rs (spans of masks, offsets and sums; apart only for one root
-    or a noalias extent), tests/slpstage.rs, and scripts/faust/difftest.py --via both with no differing word.
+    or a noalias extent), tests/slpstage.rs, and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-353
   title: Gather pairs in SIMD regions
   text: Where SIMD code generation is enabled, the toolchain shall pair two loads of a straight-line run from one base
@@ -2953,7 +2953,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc tests/slpblock.rs and tests/slpstage.rs (regions allocated without stack accesses
-    inside), the sharc-cc test suite, and scripts/faust/difftest.py --via both with no differing word.
+    inside), the sharc-cc test suite, and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-356
   title: Lane work of a later straight-line run in the same SIMD region
   text: Where SIMD code generation is enabled, the toolchain shall move the paired lane work of a straight-line run, with
@@ -2977,7 +2977,7 @@ requirements:
   verificationCriteria: sharc-cc tests/slpfuse.rs (two band pairs with branchy bookkeeping between them in one region,
     simulator words equal to the interpreter's at -O2 and -Os, strict translation validation), unit tests of fuse.rs
     (a diamond between the runs moves; a branch around the later run, an inner loop holding it or an entry path
-    without the earlier run does not), and scripts/faust/difftest.py --via both with no differing word.
+    without the earlier run does not), and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-310
   title: Negated products by a constant as one multiply
   text: When the compiler compiles a translation unit, the toolchain shall compute the negation of a binary32 product of
@@ -3012,7 +3012,7 @@ requirements:
   - FLOW-TC-FAUST-SIR
   verificationMethods:
   - test
-  verificationCriteria: scripts/faust/difftest.py --via both over the lane and event programs (the pitch tracker
+  verificationCriteria: sharc-faust difftest --via both over the lane and event programs (the pitch tracker
     included) with no differing word in any flag set.
   notes: Research asm-ref/trk/GAP2.md row E (E1); ADR-TC-BOOKKEEP-VALUES.
 - id: REQ-TC-312
@@ -3032,7 +3032,7 @@ requirements:
   verificationCriteria: sharc-cc tests/bookkeep.rs (integer and float selects with either arm zero over NaN,
     infinities, signed zeros and denormals; interpreter, mirsim and simulator agree at -O2, -Os and fast math; the
     clears present), sharc-cc blockdeps unit test (a conditional computation orders the next flag writer), and
-    scripts/faust/difftest.py --via both with no differing word.
+    sharc-faust difftest --via both with no differing word.
   notes: Research asm-ref/trk/GAP2.md rows E (E2) and F (zero constants); ADR-TC-BOOKKEEP-VALUES.
 - id: REQ-TC-313
   title: Compares recomputed in their use blocks
@@ -3087,7 +3087,7 @@ requirements:
   verificationCriteria: sir tests/facts.rs (the text form, the verifier rules, a load and a store outside the range
     reported, none without the checks), sharc-bench tests/faust_ranges.rs (a crossing detector's armed flag gets a
     0..1 fact, its counter none; the fact checks pass over its run; C and SIR paths give the same words at -O2, -Os
-    and fast math), and scripts/faust/difftest.py --via both with no differing word.
+    and fast math), and sharc-faust difftest --via both with no differing word.
   notes: Research asm-ref/trk/GAP2.md rows E and F (flags and counters as integer state words); ADR-TC-RANGES-FACTS.
 - id: REQ-TC-411
   title: Value ranges of integer values
@@ -3122,7 +3122,7 @@ requirements:
   - test
   verificationCriteria: sir boolrange unit tests (the interpreter before and after over every 0/1 input and integer
     extremes of the other operand, with the fact checks; no rewrite without a range), sharc-bench
-    tests/faust_ranges.rs, sir-tv on the reproducer, and scripts/faust/difftest.py --via both with no differing
+    tests/faust_ranges.rs, sir-tv on the reproducer, and sharc-faust difftest --via both with no differing
     word.
   notes: Research asm-ref/trk/GAP2.md row E (E2, the armed flag and the counter reset); ADR-TC-RANGES-FACTS.
 - id: REQ-TC-414
@@ -3867,7 +3867,7 @@ requirements:
   verificationCriteria: sharc-cc listsched unit tests (the straight-line list scheduler, linear in its dependences
     apart from its ready queues, gives the order of the quadratic first version); a measurement of the bughunt2 Csmith
     corpus, the sharc-bench kernels, the firmware C files and the Faust compile-time scan (C and SIR at -O2, -Os and
-    -O2 -ffast-math) at both processors, checked by scripts/faust/compile_ratio.py, shows no unit over the bound.
+    -O2 -ffast-math) at both processors, checked by sharc-faust compile-ratio, shows no unit over the bound.
 - id: REQ-TC-470
   title: SIMD trials reuse their builds and allocations
   text: When the compiler allocates the registers of a function, the toolchain shall build each distinct SIMD form of
@@ -4425,7 +4425,7 @@ requirements:
   - test
   verificationCriteria: sharc-bench tests/faust_sir.rs backend_facts_hold_in_the_checking_interpreter (the facts of a
     generated module hold in the fact-checking interpreter and its words equal the C path's) and
-    scripts/faust/difftest.py --via both with no differing word.
+    sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-478
   title: Module interface of the Faust SIR backend
   text: When the Faust SIR backend translates a Faust program, the toolchain shall write a sir module with the functions
@@ -4433,7 +4433,7 @@ requirements:
     that states the DSP struct size in words, the numbers of inputs and outputs and each metadata item of the program.
   status: approved
   notes: 'Spec gap found by the C/C++ trace scan (agent/clinks, ADR-TC-GENERATED-C-SCOPE): a C harness written for
-    Faust''s -lang c -single output links with the module (tools/faust-sir/README.md, scripts/faust/faust2sharc.py
+    Faust''s -lang c -single output links with the module (tools/faust-sir/README.md, sharc-faust
     --sir). Approved under the owner''s delegation to the coordinator (round 8).'
   realizes:
   - CAP-TC-COMPILE
@@ -4444,7 +4444,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-bench tests/faust_sir.rs sir_path_equals_the_c_path (the harness generated for Faust's C
-    output links with the module and gives the C path's words) and scripts/faust/faust2sharc.py --sir, which reads the
+    output links with the module and gives the C path's words) and sharc-faust --sir, which reads the
     header's class, words, inputs and outputs.
 - id: REQ-TC-540
   title: Straight-line analyses without repeated scans or copies

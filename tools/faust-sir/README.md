@@ -9,7 +9,7 @@ Licence: the backend sources (`src/`), the patch and the build files are GPL-3.0
 tools are (IMPL-RULES 6; the Faust compiler they are built into is LGPL-2.1-or-later, which allows this). They are
 a tool: nothing from them enters libsharc-rt, the built-in headers or text pasted into generated output.
 A generated `.sir` file contains only the translated Faust program, under the licences of the Faust library code
-in it (`scripts/faust/faust2sharc.py` applies the same licence gate to both paths).
+in it (`sharc-faust` applies the same licence gate to both paths).
 
 ## Build
 
@@ -32,8 +32,8 @@ Results: `OUT/bin/faust` and `OUT/bin/faust-sir` (the same with `-I OUT/share/fa
 
 The first comment lines describe the module: `; faust-sir class NAME words N inputs I outputs O` (the DSP struct
 is N words; a harness allocates it as `float dsp[N]` or a struct of that size) and one
-`; faust-sir declare("key", "value")` line per metadata item. `scripts/faust/faust2sharc.py --sir` and
-`scripts/faust/difftest.py --via sir` use this path.
+`; faust-sir declare("key", "value")` line per metadata item. `sharc-faust --sir` and
+`sharc-faust difftest --via sir` use this path.
 
 Supported: the scalar mode with binary32 (`-single`), table sub-containers (rdtable/rwtable), waveforms, the
 user interface and metadata. Refused with a message: `-vec`, `-omp`, `-sch`, `-double`, `-quad`, fixed point,
@@ -45,7 +45,7 @@ The backend uses Faust's scalar `InstructionsCompiler` unchanged, so it sees the
 translates it operation for operation as C would evaluate it: binary32 arithmetic in Faust's order, C's
 int/float conversions, `?:` as branches, the libm functions by their C names (sharc-cc gives them the meaning
 `<math.h>` gives them in C, so `-ffast-math` means the same for both paths). The output is therefore bit-exact
-with the C path; `scripts/faust/difftest.py --via sir` checks it.
+with the C path; `sharc-faust difftest --via sir` checks it.
 
 ## Lanes
 
@@ -140,6 +140,6 @@ value in LO..=HI, which `--check-facts` confirms. The header reports
    `src/sir_lanes.cpp` compares statements by their `-lang fir` print (`fir_instructions.hh`): a
    change there can only change which channels are found; sharc-bench `tests/faust_lanes.rs`
    (regenerated with the new Faust) shows it.
-4. Gate: `scripts/faust/difftest.py --via sir` over the corpus must stay bit-exact against the C path at -O2,
+4. Gate: `sharc-faust difftest --via sir` over the corpus must stay bit-exact against the C path at -O2,
    -Os and fast math, and the C path against x86, as before the upgrade. Update `ADR-TC-FAUST-SIR` and
    `docs/faust.md` with the new version.

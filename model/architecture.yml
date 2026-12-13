@@ -127,9 +127,11 @@ architecture:
       reverb, waveguide piano strings) compiled by sharc-cc and run in the simulator; every result checked against
       the sir interpreter and, for default builds, an x86 build of the same C bit for bit; cycle and stack-access
       budgets per kernel and flag set (budgets.toml) with the generated table in docs/perf.md. Command line
-      sharc-bench. Documented in: crates/sharc-bench/README.md, docs/perf.md.'
+      sharc-bench. The Faust front end sharc-faust (generator, licence gate, differential test; the .dsp inputs of
+      sharc-build) belongs to it. Documented in: crates/sharc-bench/README.md, docs/perf.md, docs/faust.md.'
     tags:
     - crate:sharc-bench
+    - crate:sharc-faust
   - id: FU-TC-CFRONT
     name: C frontend
     group: FG-TC-COMPILER

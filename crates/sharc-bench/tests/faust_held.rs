@@ -5,7 +5,7 @@
 //! hold words, so the backend computes it on crossings only (one more event cache), and the
 //! program still computes what Faust's C output computes. The test data is generated and
 //! committed (no Faust needed): `faust/held_split.dsp` through
-//! `scripts/faust/faust2sharc.py held_split faust/held_split.dsp -o tests/data/faust_sir/held_split.c --bench --sir FAUST_SIR`.
+//! `sharc-faust held_split faust/held_split.dsp -o tests/data/faust_sir/held_split.c --bench --sir`.
 
 use sharc_bench::{sim, Set};
 

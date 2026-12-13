@@ -16,7 +16,7 @@ const MAX_STEPS: u64 = 200_000_000;
 
 // TRLC-LINKS: REQ-TC-071
 /// [`MAX_STEPS`], or `SHARC_BENCH_MAX_STEPS` for programs that run longer
-/// (scripts/faust/difftest.py).
+/// (sharc-faust difftest).
 fn max_steps() -> u64 {
     std::env::var("SHARC_BENCH_MAX_STEPS")
         .ok()

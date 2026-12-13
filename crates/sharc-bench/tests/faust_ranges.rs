@@ -5,7 +5,7 @@
 //! checks of the interpreter hold over the run; and the SIR path computes what Faust's C output
 //! computes, with the flag rewrites (sir boolrange, REQ-TC-412) applied. The test data is
 //! generated and committed (no Faust needed): `faust/flag_ranges.dsp` through
-//! `scripts/faust/faust2sharc.py flag_ranges faust/flag_ranges.dsp -o tests/data/faust_sir/flag_ranges.c --bench --sir FAUST_SIR`.
+//! `sharc-faust flag_ranges faust/flag_ranges.dsp -o tests/data/faust_sir/flag_ranges.c --bench --sir`.
 
 use sharc_bench::{sim, Set};
 

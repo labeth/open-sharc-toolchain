@@ -5,7 +5,7 @@
 //! words, the SIR path reads the four adjacent modulated taps and the two fixed taps from one
 //! anchor each, computes what Faust's C output computes, and keeps the guard promise in the
 //! checking interpreter. The test data is generated and committed (no Faust needed):
-//! `scripts/faust/faust2sharc.py mirror_taps faust/mirror_taps.dsp -o tests/data/faust_sir/mirror_taps.c --bench --sir FAUST_SIR`.
+//! `sharc-faust mirror_taps faust/mirror_taps.dsp -o tests/data/faust_sir/mirror_taps.c --bench --sir`.
 
 use sharc_bench::{sim, Set};
 

@@ -274,7 +274,7 @@ catalog:
     definition: The worklist of one function's value analysis has run more than its step budget of node visits.
   - id: EVT-FAUST-DIFFTEST
     name: the user runs the Faust differential test
-    definition: The user runs scripts/faust/difftest.py on Faust programs, which compiles them through Faust's C output,
+    definition: The user runs sharc-faust difftest on Faust programs, which compiles them through Faust's C output,
       the Faust SIR backend or both, runs them in the simulator with sharc-bench and compares their words with x86
       builds of the same C.
   - id: EVT-SIM-WILD-FETCH
