@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 
-/* ---- faust difftest allocator (MIT, this repository; scripts/faust/difftest.py) ---- */
+/* ---- faust difftest allocator (MIT, this repository; sharc-faust difftest) ---- */
 #define calloc dt_calloc
 #define free dt_free
 static float dt_heap[1 << 16] __attribute__((section(".ext2")));

@@ -993,7 +993,7 @@ void SirInstVisitor::visit(WhileLoopInst* inst)
 
 // ---- user interface ------------------------------------------------------------------------
 
-// Word offsets of the UIGlue members (scripts/faust/faust2sharc.py's PRELUDE).
+// Word offsets of the UIGlue members (the prelude, crates/sharc-faust/mit/prelude.c).
 enum {
     kUiInterface = 0,
     kOpenTabBox,

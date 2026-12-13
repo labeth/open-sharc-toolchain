@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 
-/* ---- faust difftest harness (MIT, this repository; scripts/faust/difftest.py) ---- */
+/* ---- faust difftest harness (MIT, this repository; sharc-faust difftest) ---- */
 #define DT_B 32
 #define DT_L @frames@
 #define DT_NSIG 4
