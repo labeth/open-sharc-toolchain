@@ -30,6 +30,7 @@ pub mod loopcheck;
 pub mod mfpair;
 pub mod mir;
 pub mod mirsim;
+pub mod pairspill;
 pub mod peep;
 pub mod peep_proven;
 pub mod postsched;
@@ -2355,6 +2356,10 @@ fn pipeline_and_allocate(
         got = pipeline_trials(&vbase, attrs.opt_size, nopipe)?;
     }
     if !simd::regions_clean(&got.0) {
+        got = pipeline_trials(&slptrial::simd_trials(base, true), attrs.opt_size, nopipe)?;
+    }
+    // Spill slots accessed in SIMD mode move to the pair-spill area (crate::pairspill).
+    if !pairspill::lower(&mut got.0, &mut got.1) {
         got = pipeline_trials(&slptrial::simd_trials(base, true), attrs.opt_size, nopipe)?;
     }
     if let Some(e) = got.0.ra_check_failed.take() {

@@ -174,6 +174,19 @@ impl BlockDag {
     // TRLC-LINKS: REQ-TC-630
     /// Builds the intra-block dependence DAG for `f.blocks[bi]`.
     pub(super) fn build(f: &Function, bi: usize, mem: &BlockMem) -> BlockDag {
+        Self::build_with((f, bi), mem, true)
+    }
+
+    // TRLC-LINKS: REQ-TC-770
+    /// [`BlockDag::build`] for a SIMD-resident loop body: a `select` is a conditional move
+    /// there (each PE tests its own condition), not a break of the straight-line run, so
+    /// only calls and volatile accesses order the block.
+    pub(super) fn build_resident(f: &Function, bi: usize, mem: &BlockMem) -> BlockDag {
+        Self::build_with((f, bi), mem, false)
+    }
+
+    // TRLC-LINKS: REQ-TC-630, REQ-TC-770
+    fn build_with((f, bi): (&Function, usize), mem: &BlockMem, select_barriers: bool) -> BlockDag {
         let insts = &f.blocks[bi].insts;
         let n = insts.len();
         let def_pos = collect_defs(insts);
@@ -181,7 +194,11 @@ impl BlockDag {
         add_ssa_edges(insts, &def_pos, &mut succ);
         add_mem_edges((f, insts, mem), &mut succ);
         let (cmp_of_sel, sel_of_cmp) = bind_cmp_selects(f, bi, &def_pos);
-        add_run_barrier_edges((f, insts), (&def_pos, &sel_of_cmp), &mut succ);
+        add_run_barrier_edges(
+            (f, insts),
+            (&def_pos, &sel_of_cmp, select_barriers),
+            &mut succ,
+        );
         for v in &mut succ {
             v.sort_unstable();
             v.dedup();
@@ -391,11 +408,11 @@ fn single_use_cmp(insts: &[Inst], ctx: &CmpCtx, k: usize) -> Option<usize> {
 /// stretches live values across calls.
 fn add_run_barrier_edges(
     (f, insts): (&Function, &[Inst]),
-    (def_pos, sel_of_cmp): (&BTreeMap<Value, usize>, &[Option<usize>]),
+    (def_pos, sel_of_cmp, selects): (&BTreeMap<Value, usize>, &[Option<usize>], bool),
     succ: &mut [Vec<usize>],
 ) {
     let barriers: Vec<usize> = (0..insts.len())
-        .filter(|&k| is_run_barrier((f, insts, def_pos), k))
+        .filter(|&k| is_run_barrier((f, insts, def_pos), k, selects))
         .collect();
     if barriers.is_empty() {
         return;
@@ -427,11 +444,12 @@ fn connect_to_barriers(k: usize, barriers: &[usize], succ: &mut [Vec<usize>]) {
 fn is_run_barrier(
     (f, insts, def_pos): (&Function, &[Inst], &BTreeMap<Value, usize>),
     k: usize,
+    selects: bool,
 ) -> bool {
     if matches!(classify_mem(f, &insts[k]), MemKind::Barrier) {
         return true;
     }
-    insts[k].op == Opcode::Select && !is_straight_select(insts, def_pos, k)
+    selects && insts[k].op == Opcode::Select && !is_straight_select(insts, def_pos, k)
 }
 
 // TRLC-LINKS: REQ-TC-630

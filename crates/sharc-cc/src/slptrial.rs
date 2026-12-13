@@ -708,12 +708,15 @@ pub(crate) fn simd_trials(base: &MFunc, nosimd: bool) -> MFunc {
     };
     let mut vaccepted: Vec<u32> = Vec::new();
     let mut vbase = base.clone();
+    // The estimated cost of `vbase` allocated, made when a trial needs it (pair spills).
+    let mut vcost: Option<u64> = None;
     for l in crate::seed_rotate(vcands) {
         let mut trial = vaccepted.clone();
         trial.push(l);
-        if let Some(mf) = simd_trial(&t, &trial) {
+        if let Some((mf, cost)) = simd_trial(&t, &trial, (&vbase, &mut vcost)) {
             vaccepted = trial;
             vbase = mf;
+            vcost = cost;
         }
     }
     if let Some(k) = key {
@@ -812,13 +815,29 @@ fn simd_candidates(t: &Trials) -> Vec<u32> {
 /// The SIMD trial `trial` (its last loop new) if it allocates cleanly without more spills
 /// than the function without SIMD forms; a lane-paired loop that does not is tried again with
 /// its invariants re-loaded from a pool (slp::set_pooled) instead of held in registers.
-fn simd_trial(t: &Trials, trial: &[u32]) -> Option<MFunc> {
+fn simd_trial(
+    t: &Trials,
+    trial: &[u32],
+    (vbase, vcost): (&MFunc, &mut Option<u64>),
+) -> Option<(MFunc, Option<u64>)> {
     let l = *trial.last()?;
     let fits = |r: &Alloc| r.2 && r.1 <= t.base_spills();
     let r = regalloc::with_spill_budget(budget(t), || trial_alloc(t, trial, &fits))?;
     report(t, l, &r);
     if fits(&r) || t.cost_kept.get() == Some(l) {
-        return Some(r.0);
+        return Some((r.0, None));
+    }
+    if let Some(c) = pays_with_pair_spills(t, &r, (vbase, vcost)) {
+        if slp::debug_on() {
+            eprintln!(
+                "simd {} loop {}: kept with pair spills ({} > {})",
+                t.base.name,
+                l,
+                r.1,
+                t.base_spills()
+            );
+        }
+        return Some((r.0, Some(c)));
     }
     if slp::debug_on() {
         let why = simd_drop_reason(r.2, r.1, t.base_spills());
@@ -832,8 +851,59 @@ fn simd_trial(t: &Trials, trial: &[u32]) -> Option<MFunc> {
 /// function without SIMD forms, since a trial with more is not kept whatever it spills. None
 /// while the trials report their spill counts or a search seed draws from the allocations.
 fn budget(t: &Trials) -> Option<usize> {
-    let b = t.base_spills();
+    let b = t.base_spills() + pair_spill_slack();
     (!reporting() && !crate::seed::active()).then_some(b)
+}
+
+// TRLC-LINKS: REQ-TC-385
+/// The spill slots a trial with pair spills (crate::pairspill) may add over the function
+/// without SIMD forms and still be judged by its estimated cost (`SHARC_CC_PAIRSPILL_SLACK`,
+/// measurements: no bench gained, and each judged trial costs two more allocations); 0 when
+/// pair spills are off or the knob is unset.
+fn pair_spill_slack() -> usize {
+    if !crate::pairspill::enabled() {
+        return 0;
+    }
+    std::env::var("SHARC_CC_PAIRSPILL_SLACK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+// TRLC-LINKS: REQ-TC-385, REQ-TC-543
+/// With pair spills on (crate::pairspill): the estimated cost of trial allocation `r`
+/// (allocated, lib.rs `weighted_size`) when its regions are clean, it adds at most
+/// [`pair_spill_slack`] spill slots more than the function without SIMD forms, and its
+/// estimate is below that of the forms kept so far (`vbase`, its estimate cached in `vcost`).
+fn pays_with_pair_spills(
+    t: &Trials,
+    r: &Alloc,
+    (vbase, vcost): (&MFunc, &mut Option<u64>),
+) -> Option<u64> {
+    let slack = pair_spill_slack();
+    if slack == 0 || !r.2 || r.1 > t.base_spills() + slack {
+        return None;
+    }
+    let cost = |mf: &MFunc| {
+        let mut m = mf.clone();
+        regalloc::allocate_dp(&mut m).ok()?;
+        Some(crate::weighted_size(&m))
+    };
+    let old = match *vcost {
+        Some(c) => c,
+        None => {
+            let c = cost(vbase)?;
+            *vcost = Some(c);
+            c
+        }
+    };
+    let new = cost(&r.0)?;
+    if slp::debug_on() {
+        eprintln!("simd {}: pair-spill trial cost {new} vs {old}", t.base.name);
+    }
+    // `SHARC_CC_PAIRSPILL_FORCE=1`: kept whatever the estimate (measurements).
+    let force = std::env::var_os("SHARC_CC_PAIRSPILL_FORCE").is_some();
+    (new < old || force).then_some(new)
 }
 
 // TRLC-LINKS: REQ-TC-147, REQ-TC-175

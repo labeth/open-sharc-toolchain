@@ -473,6 +473,9 @@ impl Ctx<'_> {
     /// slot, a saved register or the return address. It is refused.
     // TRLC-LINKS: REQ-TC-219, REQ-TC-053, REQ-TC-386
     fn inserted_simd(&self, st: &mut State, mi: &MI) -> Result<(), String> {
+        if let Some(r) = self.pair_spill(st, mi) {
+            return r;
+        }
         if matches!(mi, MI::Ld(..) | MI::St(..)) {
             return Err(format!(
                 "spill code in SIMD mode moves two words: {}",
@@ -493,6 +496,50 @@ impl Ctx<'_> {
             }
         }
         Ok(())
+    }
+
+    /// With SIMD pair spills on (crate::pairspill): an inserted SIMD-mode load or store of a
+    /// data register at word 0 of a 1-word spill slot moves a lane pair, PEx's half to word 0
+    /// and PEy's to word 1, both words owned by the slot once it is placed in the pair-spill
+    /// area (each pair slot gets 2 words there). A SIMD reload whose word 1 a SISD store left
+    /// stale finds no PEy fact, so a use that observes the PEy half is refused. None for any
+    /// other instruction.
+    // TRLC-LINKS: REQ-TC-219, REQ-TC-385, REQ-TC-386
+    fn pair_spill(&self, st: &mut State, mi: &MI) -> Option<Result<(), String>> {
+        if !crate::pairspill::enabled() {
+            return None;
+        }
+        let (r, a) = match mi {
+            MI::Ld(r, false, a @ Addr::Slot(_, 0)) | MI::St(r, false, a @ Addr::Slot(_, 0)) => {
+                (*r, a)
+            }
+            _ => return None,
+        };
+        let Some(Loc::Slot(s, 0)) = self.spill_slot(a) else {
+            return None;
+        };
+        let p = self.loc(r);
+        if !matches!(p, Reg::R(_)) || self.mf.slots.get(s as usize) != Some(&1) {
+            return None;
+        }
+        if let Err(e) = self.circ_untouched(st, mi) {
+            return Some(Err(e));
+        }
+        let (x, y) = (Loc::Slot(s, 0), Loc::Slot(s, 1));
+        if matches!(mi, MI::St(..)) {
+            let new = self.word(st.get(Loc::R(p)));
+            let newy = self.word(st.get(Loc::S(p)));
+            st.set(x, new);
+            st.set(y, newy);
+        } else {
+            let mut f = st.get(x);
+            f.remove(&Fact::Mem);
+            let mut fy = st.get(y);
+            fy.remove(&Fact::Mem);
+            self.ins_write(st, p, f);
+            st.set(Loc::S(p), fy);
+        }
+        Some(Ok(()))
     }
 
     /// An inserted accumulator transfer `mi` (computation `c`): clearing an accumulator,
@@ -1560,5 +1607,64 @@ mod tests {
         })
         .unwrap_err();
         assert!(e.contains("SIMD mode"), "{e}");
+    }
+
+    /// `orig`, `fin` and `origin` checked with the assignment of [`spilled`] and one 1-word
+    /// spill slot.
+    fn check_slot(orig: &[MI], fin: Vec<MI>, origin: &[Option<usize>]) -> Result<(), String> {
+        let mf = MFunc {
+            name: "f".into(),
+            insts: fin,
+            slots: vec![1],
+            ..Default::default()
+        };
+        let assign = BTreeMap::from([(1, Reg::R(0)), (2, Reg::R(15))]);
+        check(&Allocation {
+            orig,
+            orig_wide: &BTreeSet::new(),
+            mf: &mf,
+            origin,
+            assign: &assign,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-385, REQ-TC-386
+    /// With pair spills (crate::pairspill): a SIMD-mode store and reload of a 1-word spill
+    /// slot move the lane pair, so a SIMD store of the reloaded value is accepted; a SIMD
+    /// reload after a SISD spill store finds a stale PEy word and is refused.
+    #[test]
+    fn pair_spill_moves_both_lanes() {
+        crate::pairspill::with_pairspill(true, || {
+            let (_, mf, origin, _) = spilled(true);
+            let (orig, _, _, _) = spilled(true);
+            assert_eq!(check_slot(&orig, mf.insts, &origin), Ok(()));
+            let (ld, st) = (
+                MI::Ld(Reg::V(1), false, Addr::Off(Reg::I(4), 3)),
+                MI::St(Reg::V(1), false, Addr::Off(Reg::I(4), 1)),
+            );
+            let on = || MI::SimdOn(Vec::new(), 0);
+            let orig = vec![on(), ld.clone(), MI::SimdOff(0), on(), st, MI::SimdOff(0)];
+            let fin = vec![
+                on(),
+                ld,
+                MI::SimdOff(0),
+                MI::St(Reg::V(1), false, Addr::Slot(0, 0)),
+                on(),
+                MI::Ld(Reg::V(2), false, Addr::Slot(0, 0)),
+                MI::St(Reg::V(2), false, Addr::Off(Reg::I(4), 1)),
+                MI::SimdOff(0),
+            ];
+            let origin = [
+                Some(0),
+                Some(1),
+                Some(2),
+                None,
+                Some(3),
+                None,
+                Some(4),
+                Some(5),
+            ];
+            assert!(check_slot(&orig, fin, &origin).is_err());
+        });
     }
 }

@@ -44,6 +44,9 @@ pub(super) struct SimdInfo {
     inst_region: Vec<Option<usize>>,
     /// Per virtual register referenced in at least one SIMD region, its per-region summaries.
     vregs: BTreeMap<u32, Vec<RegionRef>>,
+    /// With pair spills on (crate::pairspill): the values whose spill code would only add
+    /// pair-slot accesses in SIMD mode ([`pairable`]).
+    pairable: BTreeSet<u32>,
 }
 
 // TRLC-LINKS: REQ-TC-355, REQ-TC-671
@@ -272,6 +275,93 @@ fn summarize_ref(
     }
 }
 
+// TRLC-LINKS: REQ-TC-670
+/// `SHARC_CC_NO_REGION_RELOAD`: every spill of a region value pollutes it.
+fn no_region_reload() -> bool {
+    std::env::var_os("SHARC_CC_NO_REGION_RELOAD").is_some()
+}
+
+// TRLC-LINKS: REQ-TC-670, REQ-TC-671
+/// Whether spilling a value with references `refs` in SIMD regions puts spill code into one:
+/// a region that is not straight-line, or that defines the value without a deferrable store
+/// (every reference, with `SHARC_CC_NO_REGION_RELOAD`).
+fn refs_pollute(refs: &[RegionRef]) -> bool {
+    no_region_reload()
+        || refs
+            .iter()
+            .any(|r| !r.straight || (!r.read_only && !r.deferrable_def))
+}
+
+// TRLC-LINKS: REQ-TC-385
+/// With pair spills on (crate::pairspill): the data-register values (not 40-bit) referenced
+/// only in straight-line regions, every definition inside one, where in each region that
+/// defines the value its first reference is an unconditional definition strictly inside it,
+/// and that live more than [`PAIR_MIN_LIFE`] instructions. Their spill stores then all run in
+/// SIMD mode (each storing the lane pair of the region that defined it), so a reload in any
+/// region finds the pair and a SISD reload the PEx half.
+fn pairable(mf: &MFunc, raws: &RegionRaws) -> BTreeSet<u32> {
+    if raws.is_empty() {
+        return BTreeSet::new();
+    }
+    let (defs, life) = defs_and_lives(mf);
+    raws.iter()
+        .filter(|(v, rs)| {
+            let long = life.get(v).is_some_and(|(a, b)| b - a > PAIR_MIN_LIFE);
+            pair_data(mf, **v) && defs_inside(rs, defs.get(v)) && long
+        })
+        .map(|(v, _)| *v)
+        .collect()
+}
+
+/// Per value referenced in a SIMD span, its raw references in each span.
+type RegionRaws = BTreeMap<u32, Vec<(SimdSpan, RawRef)>>;
+
+// TRLC-LINKS: REQ-TC-385
+/// Whether `v` is a 32-bit data-register value.
+fn pair_data(mf: &MFunc, v: u32) -> bool {
+    mf.vclass.get(v as usize) == Some(&Class::R) && !mf.wide.contains(&v)
+}
+
+// TRLC-LINKS: REQ-TC-385
+/// Whether the regions `rs` hold all `defs` definitions of a value, each region straight and,
+/// where it defines the value, first defining it unconditionally strictly inside.
+fn defs_inside(rs: &[(SimdSpan, RawRef)], defs: Option<&usize>) -> bool {
+    let inside: usize = rs.iter().map(|(_, r)| r.def_count).sum();
+    let first_defs = rs.iter().all(|((s, e, straight), r)| {
+        *straight && (r.def_count == 0 || is_clean_def(r, (*s, *e), true))
+    });
+    inside > 0 && defs == Some(&inside) && first_defs
+}
+
+// TRLC-LINKS: REQ-TC-385
+/// The number of definitions of each value of `mf` and its first and last reference.
+fn defs_and_lives(mf: &MFunc) -> (BTreeMap<u32, usize>, BTreeMap<u32, (usize, usize)>) {
+    let mut defs: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut life: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (i, mi) in mf.insts.iter().enumerate() {
+        let (d, u) = mi.defs_uses();
+        let vs = |rs: &[Reg]| {
+            rs.iter()
+                .filter_map(|r| match r {
+                    Reg::V(v) => Some(*v),
+                    _ => None,
+                })
+                .collect::<Vec<u32>>()
+        };
+        for v in vs(&d).into_iter().chain(vs(&u)) {
+            life.entry(v).or_insert((i, i)).1 = i;
+        }
+        for v in vs(&d) {
+            *defs.entry(v).or_default() += 1;
+        }
+    }
+    (defs, life)
+}
+
+/// The shortest life (instructions from first to last reference) of a value spilled to a
+/// pair slot: a spill reload's own short temporaries are never spilled again.
+const PAIR_MIN_LIFE: usize = 4;
+
 impl SimdInfo {
     // TRLC-LINKS: REQ-TC-670
     /// Builds the per-round SIMD region summary. Returns an empty summary immediately when
@@ -282,16 +372,23 @@ impl SimdInfo {
         }
         let (spans, inst_region) = collect_spans(mf);
         let mut vregs: BTreeMap<u32, Vec<RegionRef>> = BTreeMap::new();
+        let mut raws = RegionRaws::new();
+        let pairs = crate::pairspill::enabled();
         for (ri, &(s, e, straight)) in spans.iter().enumerate() {
-            for (v, raw) in &scan_span_refs(mf, (s, e)) {
-                let rr = summarize_ref(mf, (ri, s, e, straight), (*v, raw));
-                vregs.entry(*v).or_default().push(rr);
+            for (v, raw) in scan_span_refs(mf, (s, e)) {
+                let rr = summarize_ref(mf, (ri, s, e, straight), (v, &raw));
+                vregs.entry(v).or_default().push(rr);
+                raws.entry(v).or_default().push(((s, e, straight), raw));
             }
+        }
+        if !pairs {
+            raws.clear();
         }
         SimdInfo {
             has_simd: true,
             inst_region,
             vregs,
+            pairable: pairable(mf, &raws),
         }
     }
 
@@ -316,13 +413,13 @@ impl SimdInfo {
         if no_hoist.contains(&v) || mf.wide.contains(&v) {
             return true;
         }
-        if mf.vclass[v as usize] == Class::Mr
-            || std::env::var_os("SHARC_CC_NO_REGION_RELOAD").is_some()
-        {
+        if self.pairable.contains(&v) {
+            return false;
+        }
+        if mf.vclass[v as usize] == Class::Mr {
             return true;
         }
-        refs.iter()
-            .any(|r| !r.straight || (!r.read_only && !r.deferrable_def))
+        refs_pollute(refs)
     }
 
     // TRLC-LINKS: REQ-TC-670
@@ -340,9 +437,11 @@ impl SimdInfo {
     // TRLC-LINKS: REQ-TC-670
     /// True if `v` is defined inside SIMD region `ri`.
     fn is_def_in(&self, v: u32, ri: usize) -> bool {
-        self.vregs
-            .get(&v)
-            .is_some_and(|rs| rs.iter().any(|r| r.ri == ri && !r.read_only))
+        !self.pairable.contains(&v)
+            && self
+                .vregs
+                .get(&v)
+                .is_some_and(|rs| rs.iter().any(|r| r.ri == ri && !r.read_only))
     }
 
     // TRLC-LINKS: REQ-TC-670, REQ-TC-671
@@ -565,5 +664,32 @@ mod tests {
             ),
             (0, 1)
         );
+    }
+
+    // TRLC-LINKS: REQ-TC-385
+    /// With pair spills on: a long-lived value defined in a straight-line region before any
+    /// use there is pairable (its spill code only adds SIMD pair-slot stores); a live-in
+    /// defined in SISD code and a short-lived region value are not. Off: none.
+    #[test]
+    fn region_defined_values_are_pairable() {
+        let mut mf = MFunc::default();
+        let p = mf.vreg(Class::I1);
+        let (a, t, u) = (mf.vreg(Class::R), mf.vreg(Class::R), mf.vreg(Class::R));
+        mf.insts = vec![
+            MI::Mov(None, p, Reg::I(4)),
+            MI::Ld(a, false, Addr::Off(p, 0)),
+            MI::SimdOn(Vec::new(), 0),
+            MI::Comp(None, Comp::Op2(Op2::FAdd, t, a, a)),
+            MI::Comp(None, Comp::Op2(Op2::FMul, u, t, t)),
+            MI::SimdOff(0),
+            MI::St(u, false, Addr::Off(p, 2)),
+            MI::St(a, false, Addr::Off(p, 1)),
+            MI::St(t, false, Addr::Off(p, 3)),
+        ];
+        let Reg::V(tv) = t else { unreachable!() };
+        let on = crate::pairspill::with_pairspill(true, || super::SimdInfo::build(&mf));
+        assert_eq!(on.pairable, std::collections::BTreeSet::from([tv]));
+        let off = crate::pairspill::with_pairspill(false, || super::SimdInfo::build(&mf));
+        assert!(off.pairable.is_empty());
     }
 }

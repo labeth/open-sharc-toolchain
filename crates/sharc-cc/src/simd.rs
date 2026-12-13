@@ -45,6 +45,7 @@ use std::collections::BTreeSet;
 
 pub(crate) use emit::has_lanes_fixup;
 pub(crate) use verify::simd_states;
+pub(crate) use verify::stack_access_of;
 pub use verify::{check_stack_free, regions_clean};
 
 // TRLC-LINKS: REQ-TC-054

@@ -1605,7 +1605,7 @@ fn build(
     let cap = match (force_split, fused(id)) {
         (true, _) => split::SPLIT_CAP,
         (false, true) => split::fused_cap(),
-        (false, false) => split::DEFAULT_CAP,
+        (false, false) => split::default_cap(),
     };
     let regions = split::split_stage(run, p, (at, cap, force_split, fused(id), claimed));
     let mut out = Vec::new();

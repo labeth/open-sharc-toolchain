@@ -57,6 +57,7 @@ pub mod memo;
 pub mod negmul;
 mod noalias;
 pub mod opt;
+pub mod pairlayout;
 pub mod reassoc;
 mod region;
 mod rejoin;

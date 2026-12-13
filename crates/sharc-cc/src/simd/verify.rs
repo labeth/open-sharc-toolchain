@@ -3,7 +3,7 @@
 //! SIMD mode dataflow along control flow and region cleanliness / stack-access verification.
 
 use crate::mir::{Addr, MFunc, Reg, MI};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // TRLC-LINKS: REQ-TC-054, REQ-TC-386
 fn merge_label(cur: Option<bool>, incoming: Option<&Vec<bool>>) -> (Option<bool>, bool) {
@@ -107,6 +107,12 @@ pub fn check_stack_free(mf: &MFunc) -> Result<(), String> {
 }
 
 // TRLC-LINKS: REQ-TC-386
+/// Whether `mi` (or a part of it) accesses the stack.
+pub(crate) fn stack_access_of(mi: &MI) -> bool {
+    stack_access(mi).is_some()
+}
+
+// TRLC-LINKS: REQ-TC-386
 /// The first stack access of `mi` (in a multifunction instruction, any of its parts).
 fn stack_access(mi: &MI) -> Option<&MI> {
     match mi {
@@ -180,9 +186,18 @@ fn dump_unclean_region(mf: &MFunc, mi: &MI) {
 }
 
 // TRLC-LINKS: REQ-TC-054, REQ-TC-386
-fn inst_clean_in_simd(mf: &MFunc, simd_at: &[Option<bool>], item: (usize, &MI)) -> bool {
+fn inst_clean_in_simd(
+    mf: &MFunc,
+    (simd_at, pairs): (&[Option<bool>], &BTreeSet<u32>),
+    item: (usize, &MI),
+) -> bool {
     let (k, mi) = item;
     match mi {
+        MI::Ld(_, false, Addr::Slot(s, 0)) | MI::St(_, false, Addr::Slot(s, 0))
+            if pairs.contains(s) =>
+        {
+            true
+        }
         MI::Ld(_, _, a) | MI::St(_, _, a) | MI::LdC(_, _, a) | MI::StC(_, _, a) => {
             is_region_safe_addr(a)
         }
@@ -198,7 +213,8 @@ fn inst_clean_in_simd(mf: &MFunc, simd_at: &[Option<bool>], item: (usize, &MI)) 
 
 // TRLC-LINKS: REQ-TC-054, REQ-TC-386
 /// After allocation: a SIMD region must not contain stack accesses (spill code would move
-/// two words in SIMD mode).
+/// two words in SIMD mode), except the accesses of spill slots that become 2-word slots of
+/// the pair-spill area (crate::pairspill), when a register is free to address it.
 pub fn regions_clean(mf: &MFunc) -> bool {
     // SIMD mode at each instruction, along the control flow: a pipelined loop's paths
     // join with unconditional jumps between SIMD regions. Such a jump tests no condition,
@@ -208,13 +224,15 @@ pub fn regions_clean(mf: &MFunc) -> bool {
     if mixed {
         return false;
     }
+    // Spill slots that become 2-word slots of the pair-spill area (crate::pairspill).
+    let pairs = crate::pairspill::pair_slots(mf);
     for (k, mi) in mf.insts.iter().enumerate() {
         let on = simd_at[k] == Some(true) && !matches!(mi, MI::SimdOn(..));
-        if on && !inst_clean_in_simd(mf, &simd_at, (k, mi)) {
+        if on && !inst_clean_in_simd(mf, (&simd_at, &pairs), (k, mi)) {
             return false;
         }
     }
-    true
+    crate::pairspill::placeable(mf, &pairs)
 }
 
 #[cfg(test)]

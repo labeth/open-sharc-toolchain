@@ -123,6 +123,27 @@ impl Steps<'_> {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-740
+    /// The lane-paired layout of the object the interleaver paired words of
+    /// ([`crate::pairlayout`]), reported as a module pass.
+    fn pair_layout(&mut self, m: &mut Module) {
+        match self.obs.as_mut() {
+            Some(o) => {
+                let before = m.clone();
+                if crate::pairlayout::apply(m) {
+                    o(&OptEvent::Module {
+                        pass: "pair_layout",
+                        before: &before,
+                        after: m,
+                    });
+                }
+            }
+            None => {
+                crate::pairlayout::apply(m);
+            }
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-203
     /// Runs `pass` on `f` and reports it as `name`; returns the pass's value.
     fn run<R>(&mut self, f: &mut Function, name: &str, pass: impl FnOnce(&mut Function) -> R) -> R {
@@ -490,6 +511,8 @@ fn inherit_facts(
 pub fn optimize_observed(m: &mut Module, obs: Option<&mut dyn FnMut(&OptEvent)>) {
     let ctx = obs.as_ref().map(|_| m.clone());
     let mut st = Steps { obs, ctx };
+    crate::pairlayout::reset();
+    crate::laneinterleave::reset_plans();
     for f in &mut m.funcs {
         st.early(f);
     }
@@ -522,4 +545,5 @@ pub fn optimize_observed(m: &mut Module, obs: Option<&mut dyn FnMut(&OptEvent)>)
     for f in &mut m.funcs {
         st.function(f);
     }
+    st.pair_layout(m);
 }

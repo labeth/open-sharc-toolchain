@@ -50,6 +50,9 @@ struct MatchCx<'a> {
     insts: &'a [Inst],
     dag: &'a BlockDag,
     lane_tags: BTreeMap<usize, LaneTag>,
+    /// A float add matches a float subtract (the lane planner joins them through an exact
+    /// adapter, [`super::laneplan::Adapter`]).
+    adapted: bool,
 }
 
 /// Seed accumulator deduplicating candidate `(lo, hi)` pairs with pre-score `(lane_fact, est)`.
@@ -65,6 +68,25 @@ pub(super) fn find_chains(
     dag: &BlockDag,
     mem: &FuncMem,
 ) -> Vec<Chain> {
+    find_chains_with((f, bi), dag, (mem, false))
+}
+
+// TRLC-LINKS: REQ-TC-770
+/// [`find_chains`] with a float add matching a float subtract (for the lane planner).
+pub(super) fn find_chains_adapted(
+    (f, bi): (&Function, usize),
+    dag: &BlockDag,
+    mem: &FuncMem,
+) -> Vec<Chain> {
+    find_chains_with((f, bi), dag, (mem, true))
+}
+
+// TRLC-LINKS: REQ-TC-630
+fn find_chains_with(
+    (f, bi): (&Function, usize),
+    dag: &BlockDag,
+    (mem, adapted): (&FuncMem, bool),
+) -> Vec<Chain> {
     let insts = &f.blocks[bi].insts;
     let lane_tags = tag_lane_accesses(f, insts, mem);
     let cx = MatchCx {
@@ -72,6 +94,7 @@ pub(super) fn find_chains(
         insts,
         dag,
         lane_tags,
+        adapted,
     };
     let seeds = collect_seeds(&cx, bi);
     let mut chains: Vec<Chain> = seeds
@@ -372,13 +395,24 @@ fn op_key(cx: &MatchCx, k: usize) -> Option<OpKey> {
         _ => None,
     };
     Some(OpKey {
-        op: i.op,
+        op: key_op(cx, i),
         ty: i.ty,
         val_ty,
         flags: i.flags,
         imm: i.imm.clone(),
         has_cmp: cx.dag.cmp_of_sel[k].is_some(),
     })
+}
+
+// TRLC-LINKS: REQ-TC-770
+/// The operation a key compares: with adapters, a float subtract matches an add.
+fn key_op(cx: &MatchCx, i: &Inst) -> Opcode {
+    let adapt = cx.adapted && i.op == Opcode::Sub && i.ty == Some(Type::F32);
+    if adapt {
+        Opcode::Add
+    } else {
+        i.op
+    }
 }
 
 // TRLC-LINKS: REQ-TC-630

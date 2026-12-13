@@ -43,6 +43,19 @@ struct SplitCtx<'a> {
     claimed: &'a BTreeSet<usize>,
 }
 
+// TRLC-LINKS: REQ-TC-175, REQ-TC-385
+/// The register cap of a region ([`DEFAULT_CAP`]); with pair spills on (crate::pairspill) a
+/// region may spill, so `SHARC_CC_PAIRSPILL_CAP` may raise it (measurements).
+pub(super) fn default_cap() -> usize {
+    if !crate::pairspill::enabled() {
+        return DEFAULT_CAP;
+    }
+    std::env::var("SHARC_CC_PAIRSPILL_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_CAP)
+}
+
 // TRLC-LINKS: REQ-TC-356, REQ-TC-598
 /// The register cap of a fused run's regions ([`FUSED_CAP`]; `SHARC_CC_FUSED_CAP` overrides).
 pub(super) fn fused_cap() -> usize {

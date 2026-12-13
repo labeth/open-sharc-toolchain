@@ -22,6 +22,7 @@
 //! `SIR_NO_LANE_INTERLEAVE=1`; trace with `SIR_LANE_INTERLEAVE_TRACE=1`.
 
 mod deps;
+mod laneplan;
 mod match_lanes;
 mod sched;
 
@@ -29,6 +30,9 @@ use crate::ir::*;
 use crate::opt::{apply_subst, Assumed};
 use std::cell::Cell;
 use std::collections::BTreeMap;
+
+pub(crate) use laneplan::reset as reset_plans;
+pub use laneplan::{take_plans, Adapter, BlockPlan, LanePair};
 
 /// Minimum instructions in a block before searching for distant lane pairs.
 const MIN_BLOCK_INSTS: usize = 20;
@@ -91,6 +95,7 @@ pub(crate) fn interleave_lanes_assuming(f: &mut Function, assume: &Assumed) -> b
     if !has_candidate_block {
         return false;
     }
+    laneplan::plan_loops(f, assume);
     let func_mem = deps::FuncMem::new(f);
     let mut subst: BTreeMap<Value, Value> = BTreeMap::new();
     let mut changed = false;
@@ -129,6 +134,11 @@ fn interleave_block(
             dag.n
         );
     }
+    crate::pairlayout::note_pairs(
+        (f, &f.blocks[bi].insts),
+        &|v| func_mem.facts.key_of(v),
+        &pairs,
+    );
     collect_paired_load_cse((f, &f.blocks[bi].insts, func_mem), &pairs, subst);
     let old = std::mem::take(&mut f.blocks[bi].insts);
     let mut slots: Vec<Option<Inst>> = old.into_iter().map(Some).collect();
