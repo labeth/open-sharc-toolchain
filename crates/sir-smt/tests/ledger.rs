@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-TV
+//! The proof ledger (`sir_smt::ledger`, docs/design/clocking.md section 3.1): a compile
+//! reads recorded obligations and starts no solver; update mode proves and records; every
+//! committed entry is discharged again when the solvers are installed.
+
+use sir_smt::ledger::{Ledger, Proofs, Verdict};
+use std::path::PathBuf;
+
+/// "x > x": never 1.
+const NEVER: &str = "func @obligation(f32) -> i1 {
+bb0(%0: f32):
+  %1: i1 = cmp.gt %0, %0
+  ret %1
+}
+";
+
+/// "x >= x": 1 for every number.
+const OFTEN: &str = "func @obligation(f32) -> i1 {
+bb0(%0: f32):
+  %1: i1 = cmp.ge %0, %0
+  ret %1
+}
+";
+
+fn func(text: &str) -> sir::Function {
+    let m = sir::parse_module(text).unwrap();
+    m.funcs.into_iter().next().unwrap()
+}
+
+/// A fresh file name under the test's temporary directory.
+fn scratch(name: &str) -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_file(&p);
+    p
+}
+
+/// The solvers, or `None` (with a note) when they are not installed.
+fn solvers() -> Option<impl FnMut(&sir::Function) -> bool> {
+    if !sir_smt::solver::available() {
+        eprintln!("z3 or cvc5 not found; skipped");
+        return None;
+    }
+    Some(|f: &sir::Function| sir_smt::oblige::discharged(f, 60_000))
+}
+
+// TRLC-LINKS: REQ-TC-797
+/// A locked compile decides from the ledgers alone: a recorded obligation is discharged, a
+/// missing one is not, and the solver is never asked.
+#[test]
+fn locked_compile_asks_no_solver() {
+    let mut l = Ledger::default();
+    l.record(&func(NEVER));
+    let mut p = Proofs {
+        local: l,
+        ..Proofs::default()
+    };
+    let mut no = |_: &sir::Function| -> bool { panic!("solver asked") };
+    assert_eq!(p.decide(&func(NEVER), &mut no), Verdict::Recorded);
+    assert_eq!(p.decide(&func(OFTEN), &mut no), Verdict::Missing);
+    assert!(Verdict::Recorded.discharged() && !Verdict::Missing.discharged());
+    // The same answers from the text of the ledger, as another machine reads it.
+    let mut q = Proofs {
+        local: Ledger::parse(&p.local.render()),
+        ..Proofs::default()
+    };
+    assert_eq!(q.local, p.local);
+    assert_eq!(q.decide(&func(NEVER), &mut no), Verdict::Recorded);
+    assert_eq!(q.decide(&func(OFTEN), &mut no), Verdict::Missing);
+}
+
+// TRLC-LINKS: REQ-TC-797
+/// Update mode asks the prover once for a missing obligation, writes what it discharges
+/// (a later locked compile finds it in the file) and records nothing that is refused.
+#[test]
+fn update_records_what_is_proved() {
+    let path = scratch("ledger_update.sir");
+    let mut p = Proofs {
+        path: Some(path.clone()),
+        update: true,
+        ..Proofs::default()
+    };
+    let mut asked = 0;
+    let mut prove = |f: &sir::Function| {
+        asked += 1;
+        f.to_string() == NEVER
+    };
+    assert_eq!(p.decide(&func(NEVER), &mut prove), Verdict::Proved);
+    assert_eq!(p.decide(&func(NEVER), &mut prove), Verdict::Recorded);
+    assert_eq!(p.decide(&func(OFTEN), &mut prove), Verdict::Refused);
+    assert_eq!(asked, 2);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let read = Ledger::parse(&text);
+    assert_eq!(read.len(), 1);
+    assert!(read.holds(&func(NEVER)) && !read.holds(&func(OFTEN)));
+    assert_eq!(read.render(), text, "the file is its own rendering");
+}
+
+// TRLC-LINKS: REQ-TC-797
+/// An entry is its exact text under its hashed name: an edited body, an entry of another
+/// encoding and a renamed entry are not entries.
+#[test]
+fn edited_entries_are_ignored() {
+    let mut l = Ledger::default();
+    l.record(&func(NEVER));
+    let text = l.render();
+    assert!(text.contains("cmp.gt") && text.contains("@ob_"));
+    let edited = text.replace("cmp.gt", "cmp.ge");
+    assert!(Ledger::parse(&edited).is_empty());
+    assert!(!Ledger::parse(&edited).holds(&func(OFTEN)));
+    let renamed = text.replace("@ob_", "@ob_0");
+    assert!(Ledger::parse(&renamed).is_empty());
+    assert_eq!(Ledger::parse(&text).len(), 1);
+    assert!(Ledger::parse("").is_empty());
+}
+
+// TRLC-LINKS: REQ-TC-797
+/// The committed ledger has entries, is its own rendering (name order, nothing stale), and
+/// the solvers discharge every entry again; they refuse an obligation that can return 1.
+#[test]
+fn ledger_entries_are_proved() {
+    let committed = include_str!("../proofs/obligations.sir");
+    let l = Ledger::builtin();
+    assert!(!l.is_empty());
+    assert_eq!(l.render(), committed, "stale or hand-edited entries");
+    let Some(mut prove) = solvers() else { return };
+    for f in l.functions() {
+        assert!(l.holds(&f), "{}", f.name);
+        assert!(prove(&f), "{} is not discharged", f.name);
+    }
+    assert!(prove(&func(NEVER)));
+    assert!(!prove(&func(OFTEN)));
+}
+
+// TRLC-LINKS: REQ-TC-796, REQ-TC-797
+/// The join of 2 to 32 difference tests by their minimum is in the build's ledgers: a guard
+/// of any usual size needs entries for its rows only. (In update mode this test proves and
+/// records the joins.)
+#[test]
+fn joins_are_recorded() {
+    for n in 2..=32 {
+        let f = sir::clock::join_obligation(n);
+        let v = sir_smt::ledger::decide(&f, 120_000);
+        assert!(v.discharged(), "join of {n}: {v:?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-830, REQ-TC-797
+/// The folds of one to four lane pairs with up to two single tests are in the build's
+/// ledgers (lane x folds the even tests, lane y the odd ones, both the single ones). (In
+/// update mode this test proves and records them.)
+#[test]
+fn folds_are_recorded() {
+    for pairs in 1..=4usize {
+        for single in 0..=2usize {
+            let ones = (2 * pairs..2 * pairs + single).collect::<Vec<_>>();
+            let lane = |k: usize| (0..pairs).map(|p| 2 * p + k).chain(ones.clone()).collect();
+            let fold = sir::clock::Fold {
+                x: lane(0),
+                y: lane(1),
+            };
+            let f = sir::clock::fold_obligation(&fold, 2 * pairs + single).expect("a fold");
+            let v = sir_smt::ledger::decide(&f, 120_000);
+            assert!(
+                v.discharged(),
+                "fold of {pairs} pairs, {single} single: {v:?}"
+            );
+        }
+    }
+}

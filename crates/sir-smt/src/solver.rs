@@ -310,6 +310,19 @@ fn satisfies(clauses: &[Vec<i32>], units: &[i32], model: &[bool]) -> bool {
     clauses.iter().all(|cl| cl.iter().any(holds)) && units.iter().all(holds)
 }
 
+// TRLC-LINKS: REQ-TC-102, REQ-TC-895
+/// Runs the SAT solver (`z3 -dimacs`) on a DIMACS CNF `text` of `nvars` variables within
+/// `timeout_ms`: `Ok(Some(model))` (indexed by variable, entry 0 unused), `Ok(None)` for
+/// unsatisfiable, `Err` on a timeout or no solver. For callers with their own encoding
+/// (sharc-ksyn's exact modulo schedule); the model is the solver's, so the caller checks it.
+pub fn solve_dimacs(
+    text: &str,
+    timeout_ms: u64,
+    nvars: usize,
+) -> Result<Option<Vec<bool>>, String> {
+    run_sat(text, (timeout_ms, None), nvars)
+}
+
 // TRLC-LINKS: REQ-TC-102
 /// One SAT solver run: `Ok(Some(model))`, `Ok(None)` for unsatisfiable.
 fn run_sat(

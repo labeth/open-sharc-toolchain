@@ -246,7 +246,25 @@ impl Color<'_, '_, '_> {
                 Some(u) => miss = u,
             }
         }
+        self.reg = pins;
+        if self.exact(&cells) {
+            return Ok(());
+        }
         Err(self.why(&cells, miss))
+    }
+
+    // TRLC-LINKS: REQ-TC-897
+    /// The exact colouring of the units without a register ([`crate::colorsat`]); `false`
+    /// and no change when there is none.
+    fn exact(&mut self, cells: &[Vec<u64>]) -> bool {
+        let units: Vec<usize> = (0..self.inst.len())
+            .filter(|&u| self.inst[u].unit == u && self.reg[u].is_none())
+            .collect();
+        let Some(regs) = crate::colorsat::assign(&units, cells, &self.mask) else {
+            return false;
+        };
+        regs.into_iter().for_each(|(u, r)| self.reg[u] = Some(r));
+        true
     }
 
     // TRLC-LINKS: REQ-TC-876

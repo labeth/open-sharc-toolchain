@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+mod exact;
+
 use crate::ir::{read_early, Edge, Kind, Unit};
 use crate::mrt::Bus;
 use crate::rows::Rows;
@@ -49,11 +51,13 @@ pub struct Ims<'c, 'a> {
     pub loads: Vec<LoadAt>,
     /// Why [`Ims::run`] stopped.
     pub note: String,
+    /// The exact model of this II once built (kept for refinement, REQ-TC-896).
+    exact: Option<exact::Model>,
 }
 
-// TRLC-LINKS: REQ-TC-874
 /// Its name only: the state is large and holds references to shared data.
 impl<'c, 'a> std::fmt::Debug for Ims<'c, 'a> {
+    // TRLC-LINKS: REQ-TC-874
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Ims").finish_non_exhaustive()
     }
@@ -153,6 +157,7 @@ impl<'c, 'a> Ims<'c, 'a> {
             budget: 0,
             loads: Vec::new(),
             note: String::new(),
+            exact: None,
         };
         let guard = (0..n).find(|&o| s.rows.cx.unit(o) == Unit::Call);
         s.anchor = anchor.filter(|_| guard.is_some());

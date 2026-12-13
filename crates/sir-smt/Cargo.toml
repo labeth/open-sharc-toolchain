@@ -7,6 +7,10 @@ version.workspace = true
 
 [dependencies]
 sir = { path = "../sir" }
+cadical = "0.1.16"
+
+[dev-dependencies]
+sharc-ksyn = { path = "../sharc-ksyn" }
 
 [lints]
 workspace = true

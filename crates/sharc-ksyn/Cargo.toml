@@ -11,6 +11,7 @@ sharc-as = { path = "../sharc-as" }
 sharc-obj = { path = "../sharc-obj" }
 sharc-wcet = { path = "../sharc-wcet" }
 sharc-ld = { path = "../sharc-ld" }
+sir-smt = { path = "../sir-smt" }
 
 [dev-dependencies]
 sharc = { path = "../../../open-sharc-sim/crates/sharc" }

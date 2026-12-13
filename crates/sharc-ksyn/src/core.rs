@@ -35,6 +35,8 @@ pub enum Miss {
 
 /// Repairs tried at one II.
 const REPAIRS: usize = 40;
+/// Registers of the file the exact times may keep free, one more per register miss.
+const HEADROOM: usize = 6;
 /// Readers this far apart share a load at first.
 const GAP: i32 = 6;
 
@@ -46,6 +48,9 @@ const GAP: i32 = 6;
 pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
     let mut notes = String::new();
     let mut first: Option<Miss> = None;
+    if let Some(got) = exact_first(cx, ii, p) {
+        return got;
+    }
     let tries = anchors(cx, ii, p)
         .into_iter()
         .flat_map(|a| [(a, true), (a, false)]);
@@ -57,6 +62,49 @@ pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
         }
     }
     Err(first.unwrap_or(Miss::Times(notes)))
+}
+
+// TRLC-LINKS: REQ-TC-895
+/// The exact times first when `KSYN_EXACT` gives them a time budget in milliseconds (a
+/// prototype switch): their run unless it found no times (logged).
+fn exact_first(cx: &Ctx, ii: i32, p: &Params) -> Option<Result<Schedule, Miss>> {
+    let ms = std::env::var("KSYN_EXACT").ok()?.parse::<u64>().ok()?;
+    if p.serial {
+        return None;
+    }
+    let t0 = std::time::Instant::now();
+    let got = build_exact(cx, p, (ii, ms));
+    if let Err(Miss::Times(note)) = &got {
+        eprintln!("exact {ii}: {note} ({} ms)", t0.elapsed().as_millis());
+        return None;
+    }
+    Some(got)
+}
+
+// TRLC-LINKS: REQ-TC-895, REQ-TC-896
+/// One run with the exact times (the SAT model of [`crate::ims`], within `ms`
+/// milliseconds), loads and registers, without the judges.
+pub fn build_exact(cx: &Ctx, p: &Params, (ii, ms): (i32, u64)) -> Result<Schedule, Miss> {
+    let Some(mut s) = Ims::new(Rows::new(cx, p, ii), None) else {
+        return Err(Miss::Times("a recurrence leaves a node no time".into()));
+    };
+    let (mut last, t0) = (None, std::time::Instant::now());
+    for _ in 0..HEADROOM {
+        let left = ms.saturating_sub(t0.elapsed().as_millis() as u64);
+        if !s.exact(left) {
+            return Err(last.unwrap_or(Miss::Times(s.note)));
+        }
+        s.sink();
+        s.hoist();
+        s.sink();
+        s.split_loads();
+        match color(&s) {
+            Err(why @ (Why::Again(_) | Why::Full(_))) => last = Some(Miss::Registers(why)),
+            got => return got.map_err(Miss::Registers),
+        }
+        s.tighten();
+    }
+    Err(last.unwrap_or(Miss::Times(s.note)))
 }
 
 // TRLC-LINKS: REQ-TC-875
@@ -136,9 +184,9 @@ pub struct Start {
     pub log: bool,
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891
 /// Its name only: the state is large and holds references to shared data.
 impl std::fmt::Debug for Start {
+    // TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Start").finish_non_exhaustive()
     }

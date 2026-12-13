@@ -88,6 +88,13 @@ packages unpacked with `rpm2cpio`):
 | C-Vise | 2.11.0 | NCSA | reduction of failing programs (`interesting.sh`) |
 | GCC (`-m32`), gcov | system | GPL-3.0-or-later with the runtime exception | x86 oracle and EMI coverage |
 
+## CaDiCaL SAT solver (`cadical` crate, used by `crates/sir-smt`)
+
+`sir_smt::sat` links CaDiCaL 1.9.5 (Armin Biere and contributors, MIT) as C++ source vendored in
+the `cadical` crate (Rust bindings by M. Maroti, MIT), compiled by its build script with the
+`cc` crate and the system C++17 compiler. It is a tool dependency (the kernel engine's exact times
+phase, ADR-TC-KSYN-SAT) and never enters the MIT run-time parts.
+
 ## Rust dependencies (Cargo.lock)
 
 | crate | version | licence | source |
@@ -100,6 +107,8 @@ packages unpacked with `rpm2cpio`):
 | `bitflags` | 1.3.2 | MIT/Apache-2.0 | https://github.com/bitflags/bitflags |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
 | `bumpalo` | 3.20.4 | MIT OR Apache-2.0 | https://github.com/fitzgen/bumpalo |
+| `cadical` | 0.1.16 | MIT | https://github.com/mmaroti/cadical-rs/ |
+| `cc` | 1.14.0 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if |
 | `cranelift-assembler-x64` | 0.134.4 | Apache-2.0 WITH LLVM-exception |  |
 | `cranelift-assembler-x64-meta` | 0.134.4 | Apache-2.0 WITH LLVM-exception |  |
@@ -120,12 +129,14 @@ packages unpacked with `rpm2cpio`):
 | `egg` | 0.10.0 | MIT | https://github.com/egraphs-good/egg |
 | `env_logger` | 0.9.3 | MIT OR Apache-2.0 | https://github.com/env-logger-rs/env_logger/ |
 | `equivalent` | 1.0.3 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent |
+| `find-msvc-tools` | 0.1.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `fnv` | 1.0.7 | Apache-2.0 / MIT | https://github.com/servo/rust-fnv |
 | `foldhash` | 0.1.5 | Zlib | https://github.com/orlp/foldhash |
 | `foldhash` | 0.2.0 | Zlib | https://github.com/orlp/foldhash |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | `futures-task` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
 | `futures-util` | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
+| `getrandom` | 0.4.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | `gimli` | 0.33.0 | MIT OR Apache-2.0 | https://github.com/gimli-rs/gimli |
 | `hashbrown` | 0.15.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | `hashbrown` | 0.16.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
@@ -133,6 +144,7 @@ packages unpacked with `rpm2cpio`):
 | `hashlink` | 0.10.0 | MIT OR Apache-2.0 | https://github.com/kyren/hashlink |
 | `heck` | 0.5.0 | MIT OR Apache-2.0 | https://github.com/withoutboats/heck |
 | `indexmap` | 2.14.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap |
+| `jobserver` | 0.1.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/jobserver-rs |
 | `js-sys` | 0.3.107 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
 | `libm` | 0.2.16 | MIT | https://github.com/rust-lang/compiler-builtins |
@@ -147,6 +159,7 @@ packages unpacked with `rpm2cpio`):
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
 | `quanta` | 0.12.6 | MIT | https://github.com/metrics-rs/quanta |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
+| `r-efi` | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | https://github.com/r-efi/r-efi |
 | `raw-cpuid` | 11.6.0 | MIT | https://github.com/gz/rust-cpuid |
 | `regalloc2` | 0.15.3 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/regalloc2 |
 | `region` | 3.0.2 | MIT | https://github.com/darfink/region-rs |
@@ -156,6 +169,7 @@ packages unpacked with `rpm2cpio`):
 | `serde` | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| `shlex` | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | `slab` | 0.4.12 | MIT | https://github.com/tokio-rs/slab |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 | https://github.com/smallvec/smallvec |
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 | https://github.com/storyyeller/stable_deref_trait |

@@ -143,3 +143,49 @@ fn second_loads_read_the_same_words() {
         bad.join("\n")
     );
 }
+
+// TRLC-LINKS: REQ-TC-895
+/// The exact times (the SAT model of the times phase) on two shared descriptions at the
+/// II their dependences and rows allow, where iterative scheduling thrashed (the select's
+/// core II was 18 at the time): the kernel emits, the evaluator times it at the II and it
+/// validates. Skipped when the SAT solver cannot be started.
+#[test]
+fn exact_times_validate() {
+    if !sir_smt::solver::available() {
+        eprintln!("no SAT solver: skipped");
+        return;
+    }
+    let cases = [
+        (common::SELECT, Cpu::Adsp2146x, 9),
+        (common::PASS, Cpu::Adsp2146x, 9),
+    ];
+    for (text, cpu, ii) in cases {
+        let d = ksd::parse(text).expect("parses");
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let s = core::build_exact(&cx, &core::params(3), (ii, 60_000))
+            .unwrap_or_else(|m| panic!("{} {cpu:?} II {ii}: {m:?}", d.name));
+        let k = emit(&cx, &s).expect("emits");
+        let steady = sharc_ksyn::timing::steady(&cx, &k);
+        assert_eq!(steady, Ok(i64::from(ii)), "{} {cpu:?}", d.name);
+        validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{} {cpu:?}: {e}", d.name));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-897
+/// The exact colouring: a ring of four lives each meeting its two neighbours colours with
+/// two registers (alternating); three lives meeting each other do not.
+#[test]
+fn exact_colouring() {
+    use sharc_ksyn::colorsat::assign;
+    let row = |bits: u64| vec![bits];
+    let ring = [row(0b0011), row(0b0110), row(0b1100), row(0b1001)];
+    let two = [0b11u16; 4];
+    let got = assign(&[0, 1, 2, 3], &ring, &two).expect("a ring of four takes two registers");
+    for (k, &(_, r)) in got.iter().enumerate() {
+        let next = got[(k + 1) % 4].1;
+        assert_ne!(r, next, "neighbours share a register");
+        assert!(two[k] >> r & 1 != 0);
+    }
+    let clique = [row(0b111), row(0b111), row(0b111)];
+    assert_eq!(assign(&[0, 1, 2], &clique, &[0b11; 3]), None);
+}

@@ -88,9 +88,9 @@ pub struct Rows<'c, 'a> {
     pub flag: Option<(usize, usize, i32)>,
 }
 
-// TRLC-LINKS: REQ-TC-878
 /// Its name only: the state is large and holds references to shared data.
 impl<'c, 'a> std::fmt::Debug for Rows<'c, 'a> {
+    // TRLC-LINKS: REQ-TC-878
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Rows").finish_non_exhaustive()
     }
@@ -312,7 +312,7 @@ impl<'c, 'a> Rows<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-873
     /// The claims of node `o` at `t` on `bus` (accesses), by its instruction template.
-    fn template(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
+    pub(crate) fn template(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
         match self.cx.unit(o) {
             Unit::Mul => vec![(t, Claim::Mul)],
             Unit::Alu => vec![(t, Claim::Alu)],
@@ -374,7 +374,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873
     /// Whether a multiply `m` and an ALU op `a` may share the compute field: both have
     /// multifunction roles, no value in two roles or kept out of packed instructions.
-    fn pair_ok(&self, m: Option<usize>, a: Option<usize>) -> bool {
+    pub(crate) fn pair_ok(&self, m: Option<usize>, a: Option<usize>) -> bool {
         let (Some(m), Some(a)) = (m, a) else {
             return true;
         };
@@ -485,6 +485,28 @@ impl<'c, 'a> Rows<'c, 'a> {
             Unit::Mem if matches!(k, Kind::Store { lane: Some(_), .. }) => 1,
             _ => 0,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-895
+    /// The claims node `o` would hold at `t` on `bus` (an access's bus fixed), when every one
+    /// has room and no hazard rule is met.
+    pub(crate) fn plan_on(&self, o: usize, t: i32, bus: Bus) -> Option<Vec<(i32, Claim)>> {
+        if t < self.lead(o) || !self.hazards_ok(o, t) {
+            return None;
+        }
+        let c = self.template(o, t, bus);
+        c.iter().all(|&x| self.free(o, x)).then_some(c)
+    }
+
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-895
+    /// Place node `o` at `t` on `bus` when it fits there.
+    pub(crate) fn put_on(&mut self, o: usize, t: i32, bus: Bus) -> bool {
+        let Some(c) = self.plan_on(o, t, bus) else {
+            return false;
+        };
+        self.hold(o, c);
+        self.set_time(o, t);
+        true
     }
 
     // TRLC-LINKS: REQ-TC-873
@@ -640,7 +662,7 @@ impl<'c, 'a> Rows<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-873
     /// The compute op of node `o` that the hazard rules see, and its time for the node at `t`.
-    fn compute_of(&self, o: usize, t: i32) -> Option<(usize, i32)> {
+    pub(crate) fn compute_of(&self, o: usize, t: i32) -> Option<(usize, i32)> {
         match self.cx.unit(o) {
             Unit::Mul | Unit::Alu => Some((o, t)),
             Unit::Sel => Some((o, t - 1)),

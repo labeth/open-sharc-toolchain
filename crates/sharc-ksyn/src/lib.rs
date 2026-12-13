@@ -13,6 +13,7 @@ pub mod bound;
 pub mod cache;
 pub mod check;
 pub mod color;
+pub mod colorsat;
 pub mod core;
 pub mod desc;
 pub mod emit;
