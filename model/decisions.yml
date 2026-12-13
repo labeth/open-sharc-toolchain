@@ -18,11 +18,29 @@ decisions:
 
     Bundles: Foundation, Security
 
+
+    AI decides: yes
+
+    AI decides risk: RISK-TC-AI-DECIDES
+
     '
+  acceptedBy:
+    actor: '@labeth'
+    role: owner
+    date: '2026-12-13'
+    statement: 'ADR-TC-MODEL-TIER, with its lines AI decides: yes and AI decides risk: RISK-TC-AI-DECIDES, is accepted
+      by the owner on 2026-12-13 (owner, to the coordinator: "if the new model is out with AI can take decisions import it and set that flag so you can take decisions yourslef"; and: "you are approved to take the risk based decision to enable AI decisions making in the repis").'
+    independence: other-person
   consequences:
   - Missing TRLC-LINKS markers and unlinked requirements are errors.
   - Requirements for features not built yet carry POA&M deferrals naming the milestone.
   - All four models move together, since each composes the others' publications.
+  - 'The AI decides option of engineering-model-go (v0.18.0 and later) is on while RISK-TC-AI-DECIDES stays accepted
+    by the owner: an AI agent may accept a decision (acceptedBy role ai-decides, independence same-model) and
+    approve a requirement (a notes line AI approved: <agent> <YYYY-MM-DD>); each such record is an
+    acceptance.ai_decided warning the owner audits. Risks, threat scenarios, tier and information-class decisions
+    and this decision stay accepted by a person. AI decides: no, with the owner accepting this decision again,
+    turns the option off.'
 - id: ADR-TC-001
   title: Own compiler infrastructure in Rust instead of LLVM or GCC
   status: accepted

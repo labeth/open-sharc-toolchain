@@ -91,6 +91,25 @@ assurance:
     impact: medium
     response: mitigate
     owner: ACT-MAINTAINER
+  - id: RISK-TC-AI-DECIDES
+    title: Decisions and requirement approvals made by AI agents are wrong
+    statement: 'Under the AI decides option (ADR-TC-MODEL-TIER), AI agents accept decisions and approve requirements
+      of this model without a person''s review first; a wrong design choice, or a requirement approved with a
+      wrong or weakened meaning, then stands in the model and the code until the owner audits it.'
+    status: accepted
+    likelihood: medium
+    impact: medium
+    response: accept
+    rationale: 'Every record an AI agent makes is listed as an acceptance.ai_decided warning for the owner''s
+      audit; risks, threat scenarios, tier and information-class decisions and the tier decision itself stay
+      accepted by a person only; the owner turns the option off with AI decides: no in ADR-TC-MODEL-TIER.'
+    acceptedBy:
+      actor: '@labeth'
+      role: owner
+      date: '2026-12-13'
+      statement: 'RISK-TC-AI-DECIDES is accepted by the owner on 2026-12-13 (owner, to the coordinator: "if the new model is out with AI can take decisions import it and set that flag so you can take decisions yourslef";
+        and: "you are approved to take the risk based decision to enable AI decisions making in the repis").'
+      independence: other-person
   controlVerifications:
   - id: CV-TC-MANUAL-TESTS
     controlRef: CTRL-TC-MANUAL-TESTS

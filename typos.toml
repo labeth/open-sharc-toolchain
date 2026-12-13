@@ -75,3 +75,5 @@ yout = "yout"     # y output buffer in C test sources
 # hyphenated line breaks in text quoted from the manuals
 proces = "proces"
 infor = "infor"
+# the owner's words, quoted verbatim in acceptance statements (model/decisions.yml, model/assurance.yml)
+yourslef = "yourslef"
