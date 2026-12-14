@@ -2794,6 +2794,9 @@ pub fn optimize_sir(m: &mut Module, hk: &hooks::Active) -> Result<(), String> {
     if sir::clock::enabled() {
         sir::clock::set_prover(clock_obligation);
         sir::clock::set_asker(clock_question);
+        // Before any function is optimised: who writes the words of an instance with a
+        // reserve (docs/design/clocking.md 4.16).
+        sir::clock::survey(m);
     }
     if hk.observing() {
         // The first failure is kept; the remaining passes still run (the IR stays valid).

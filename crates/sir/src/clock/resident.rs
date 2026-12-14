@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
+//! A bound kernel's instance in the program's instance (docs/design/clocking.md 4.16,
+//! REQ-TC-869).
+//!
+//! A front end that states `reserve %k OFF WORDS` ([`crate::ir::Reserve`]) gives the
+//! compiler words of its instance and says who changes the others: the functions of the
+//! module that state the fact, and the environment through the one-word addresses they pass
+//! out. Then a kernel's instance can live there, from call to call, instead of in the frame
+//! of each call:
+//!
+//! ```text
+//!   k = instance + base                    (no block of the call)
+//!   a table word is *resident* when it is a constant, or computed only from instance words
+//!   that change in `init` functions and in the bound loop alone: it is stored when the
+//!   kernel's dirty word says so (after an `init` function or the fallback loop ran) and
+//!   again by the exact iteration when the iteration changes it; every other table word is
+//!   stored on every call, as before.
+//! ```
+//!
+//! [`survey`] reads the module once, before its functions are optimised: for each function
+//! with the fact, the words it stores or passes out. A module where a function without
+//! `init` calls one with it gets no resident kernel (inlining would move an `init` body out
+//! of the functions that mark the kernels dirty). The marks themselves (a store of 1 to the
+//! dirty word of every resident kernel before every return of every `init` function with
+//! the fact) are added with the kernels ([`mark_inits`]).
+
+use super::expr::{Dag, Id, Node};
+use super::lift::Lifted;
+use super::plan::Plan;
+use super::table::{self, Sink};
+use crate::ir::*;
+use crate::opt::{AddrFacts, Root};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The words a function changes of an object.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Writes {
+    pub words: BTreeSet<i64>,
+    /// Any word.
+    pub all: bool,
+}
+
+impl Writes {
+    // TRLC-LINKS: REQ-TC-869
+    fn add(&mut self, other: &Writes) {
+        self.words.extend(&other.words);
+        self.all |= other.all;
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    fn has(&self, w: i64) -> bool {
+        self.all || self.words.contains(&w)
+    }
+}
+
+/// What the module does to the words of the objects with a reserve.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Survey {
+    /// The module's reserve (`off`, `words`); `None`: no reserve, or none a kernel may use.
+    pub reserve: Option<(u32, u32)>,
+    /// The words each function without `init` stores or passes out, by name.
+    pub by_fn: BTreeMap<String, Writes>,
+    /// The words an `init` function passes out.
+    pub escaped: Writes,
+    /// The reserve's words taken by kernels so far.
+    pub taken: u32,
+}
+
+thread_local! {
+    static SURVEY: RefCell<Survey> = RefCell::new(Survey::default());
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Surveys module `m` for the kernels the clocking pass binds in it (on this thread). With
+/// a reserve, the `init` functions that state it are not inlined: their returns mark the
+/// kernels dirty, so their stores stay in them.
+pub fn survey(m: &mut Module) {
+    let s = survey_of(m);
+    if s.reserve.is_some() {
+        let inits = m
+            .funcs
+            .iter_mut()
+            .filter(|f| f.attrs.init && f.attrs.reserve.is_some());
+        inits.for_each(|f| f.attrs.noinline = true);
+    }
+    SURVEY.with(|x| *x.borrow_mut() = s);
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// The survey of module `m`, read with its stack slots as values (a front end's
+/// unoptimised code keeps the instance pointer in one).
+pub fn survey_of(m: &Module) -> Survey {
+    let mut m = m.clone();
+    m.funcs.iter_mut().for_each(crate::opt::mem2reg);
+    let m = &m;
+    let facts: BTreeSet<(u32, u32)> = m
+        .funcs
+        .iter()
+        .filter_map(|f| f.attrs.reserve.map(|r| (r.off, r.words)))
+        .collect();
+    let [reserve] = facts.into_iter().collect::<Vec<_>>()[..] else {
+        return Survey::default();
+    };
+    let with: BTreeMap<&str, u32> = m
+        .funcs
+        .iter()
+        .filter_map(|f| Some((f.name.as_str(), f.attrs.reserve?.param)))
+        .collect();
+    let mut s = Survey {
+        reserve: Some(reserve),
+        ..Survey::default()
+    };
+    for f in m.funcs.iter().filter(|f| f.attrs.reserve.is_some()) {
+        let Some(w) = writes_of(f, &with) else {
+            return Survey::default();
+        };
+        match f.attrs.init {
+            true => s.escaped.add(&w),
+            false => {
+                s.by_fn.insert(f.name.clone(), w);
+            }
+        }
+    }
+    s
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// The words function `f` changes of the object its reserve fact is about (a function
+/// without `init` by its stores and the addresses it passes out, one with `init` by the
+/// addresses alone, its stores being covered by its marks). Passing the object itself to
+/// a module function that states the fact on that parameter (`with`) is no write: that
+/// function is read on its own. Passing out the object's pointer itself is any word.
+/// `None`: the fact is on a parameter that is no pointer.
+fn writes_of(f: &Function, with: &BTreeMap<&str, u32>) -> Option<Writes> {
+    let r = f.attrs.reserve?;
+    let p = *f.params().get(r.param as usize)?;
+    if !matches!(f.ty(p), Type::Ptr(_)) {
+        return None;
+    }
+    let facts = AddrFacts::new(f);
+    let based = based_on(f, p);
+    let word = |a: Value| match facts.key_of(a) {
+        (Root::Val(v), at) if v == p => Some(at),
+        _ => None,
+    };
+    // The address of one word passed out, or (`None`) of any.
+    let out = |a: Value| word(a).filter(|_| a != p);
+    let mut w = Writes::default();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        let used = i.args.iter().enumerate().filter(|(_, a)| based.contains(a));
+        for (n, a) in used.collect::<Vec<_>>() {
+            match (i.op, n) {
+                (Opcode::Load, 0) | (Opcode::PtrAdd, 0) => {}
+                (Opcode::Store, 0) if !f.attrs.init => match word(*a) {
+                    Some(at) => _ = w.words.insert(at),
+                    None => w.all = true,
+                },
+                (Opcode::Store, 0) => {}
+                (Opcode::Call, _) => {
+                    let callee = match &i.imm {
+                        Imm::Sym(s, _) => Some(s.as_str()),
+                        _ => None,
+                    };
+                    let own = callee
+                        .and_then(|c| with.get(c))
+                        .is_some_and(|k| *k as usize == n);
+                    match (own && *a == p, out(*a)) {
+                        (true, _) => {}
+                        (false, Some(at)) => _ = w.words.insert(at),
+                        (false, None) => w.all = true,
+                    }
+                }
+                (Opcode::Cmp | Opcode::PtrDiff, _) => {}
+                // Pointer arithmetic: its uses are read as those of `based` values.
+                _ if i.result.is_some_and(|v| matches!(f.ty(v), Type::Ptr(_))) => {}
+                // Passed out: stored as a value, passed to a call, converted.
+                _ => match out(*a) {
+                    Some(at) => _ = w.words.insert(at),
+                    None => w.all = true,
+                },
+            }
+        }
+    }
+    let returned = f.blocks.iter().filter_map(|b| match b.term {
+        Term::Ret(Some(v)) => Some(v),
+        _ => None,
+    });
+    w.all |= returned.into_iter().any(|v| based.contains(&v));
+    Some(w)
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// The values of `f` based on pointer `p` (`p`, and pointer arithmetic on it).
+fn based_on(f: &Function, p: Value) -> BTreeSet<Value> {
+    let mut out = BTreeSet::from([p]);
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            let derived =
+                matches!(i.ty, Some(Type::Ptr(_))) && i.args.iter().any(|a| out.contains(a));
+            if let (true, Some(r)) = (derived, i.result) {
+                grew |= out.insert(r);
+            }
+        }
+        for b in &f.blocks {
+            for t in b.term.targets() {
+                let params = &f.blocks[t.block.0 as usize].params;
+                for (a, q) in t.args.iter().zip(params) {
+                    if out.contains(a) {
+                        grew |= out.insert(*q);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// The first free word of the reserve (its offset in the object) and the words left from
+/// it, which a kernel's instance and its dirty word may take; `None` when the module has
+/// no reserve, function `f` states none or none is left.
+pub(super) fn room(f: &Function) -> Option<(u32, u32)> {
+    let r = f.attrs.reserve?;
+    SURVEY.with(|s| {
+        let s = s.borrow();
+        let (off, words) = s.reserve.filter(|x| *x == (r.off, r.words))?;
+        let noalias = f.attrs.noalias.iter().find(|n| n.0 == r.param);
+        let covered = noalias.is_some_and(|n| u64::from(n.1) >= u64::from(off) + u64::from(words));
+        (covered && s.taken < words).then_some((off + s.taken, words - s.taken))
+    })
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Takes `words` words of the reserve (a kernel's instance and its dirty word); the offset
+/// of the first one in the object.
+pub(super) fn take(words: u32) -> Option<u32> {
+    SURVEY.with(|s| {
+        let mut s = s.borrow_mut();
+        let (off, all) = s.reserve?;
+        let at = s.taken;
+        (at + words <= all).then(|| {
+            s.taken += words;
+            off + at
+        })
+    })
+}
+
+/// The loop of a bound kernel as residency reads it.
+pub(super) struct Loop<'a> {
+    pub f: &'a Function,
+    pub lf: &'a Lifted,
+    pub plan: &'a Plan,
+    pub inst: Value,
+    pub facts: AddrFacts,
+}
+
+impl Loop<'_> {
+    // TRLC-LINKS: REQ-TC-869
+    /// The words other code than the `init` functions and the loop may change: those of
+    /// the other functions, those passed out, those this function stores outside the loop
+    /// (the shadows the binding stores after the call among them).
+    pub(super) fn foreign(&self) -> Writes {
+        let mut w = SURVEY.with(|s| {
+            let s = s.borrow();
+            let mut w = s.escaped.clone();
+            let others = s.by_fn.iter().filter(|(n, _)| **n != self.f.name);
+            others.for_each(|(_, x)| w.add(x));
+            w
+        });
+        let based = based_on(self.f, self.inst);
+        let outside = (0..self.f.blocks.len()).filter(|b| !self.lf.l.body.contains(b));
+        for i in outside.flat_map(|b| &self.f.blocks[b].insts) {
+            match i.op {
+                Opcode::Store if based.contains(&i.args[0]) => match self.facts.key_of(i.args[0]) {
+                    (Root::Val(v), at) if v == self.inst => _ = w.words.insert(at),
+                    _ => w.all = true,
+                },
+                Opcode::Call | Opcode::CallInd => w.all |= i.args.iter().any(|a| based.contains(a)),
+                _ => {}
+            }
+        }
+        w.words.extend(self.plan.shadows.iter().map(|(s, _)| s.1));
+        w
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// Whether a table word holding `r` stays right from call to call: a constant, or a
+    /// value of instance words that no code changes but the `init` functions and the loop
+    /// (words read before the loop: not even the loop). `foreign`: [`Loop::foreign`];
+    /// `below`: the first word of the reserve.
+    pub(super) fn resident(
+        &self,
+        r: Option<&super::kdesc::Ref>,
+        (foreign, below): (&Writes, i64),
+    ) -> bool {
+        use super::kdesc::Ref;
+        let mut src = Sources::default();
+        let ok = match r {
+            None | Some(Ref::Bits(_) | Ref::Int(_)) => true,
+            Some(Ref::Word(w)) => {
+                src.loop_words.insert(*w);
+                true
+            }
+            Some(Ref::Value(v)) => self.leaf(*v, &mut src),
+            Some(Ref::Coef(ix)) => self.coef(*ix, &mut src, &mut BTreeSet::new()),
+        };
+        let fine = |w: &i64| (0..below).contains(w) && !foreign.has(*w);
+        let unstored = |w: &i64| !self.lf.next.contains_key(&(Root::Val(self.inst), *w));
+        ok && src.loop_words.iter().all(fine) && src.before.iter().all(|w| fine(w) && unstored(w))
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// The sources of coefficient word `ix`; false if one is not an instance word.
+    fn coef(&self, ix: u32, src: &mut Sources, seen: &mut BTreeSet<u32>) -> bool {
+        if !seen.insert(ix) {
+            return true;
+        }
+        let Some((c, _)) = self.plan.coefs().nth(ix as usize) else {
+            return false;
+        };
+        let mut nodes = Nodes {
+            dag: &self.plan.dag,
+            seen: BTreeSet::new(),
+        };
+        table::coef_value(&mut nodes, c);
+        nodes.seen.into_iter().all(|n| match self.plan.dag.node(n) {
+            Node::Prev(k) if k.0 == Root::Val(self.inst) => {
+                src.loop_words.insert(k.1);
+                true
+            }
+            Node::Prev(_) => false,
+            Node::Leaf(v) => self.leaf(*v, src),
+            Node::Word(j) => self.coef(*j, src, seen),
+            Node::Op(..) => true,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// The sources of value `v` from outside the loop: true if it is computed from
+    /// constants, the instance pointer and instance words (`src.before`) alone.
+    fn leaf(&self, v: Value, src: &mut Sources) -> bool {
+        if v == self.inst {
+            return true;
+        }
+        let def = self.f.blocks.iter().enumerate().find_map(|(b, blk)| {
+            let i = blk.insts.iter().find(|i| i.result == Some(v))?;
+            (!self.lf.l.body.contains(&b)).then_some(i)
+        });
+        let Some(i) = def else {
+            return false;
+        };
+        match i.op {
+            Opcode::Const => true,
+            Opcode::Load => match self.facts.key_of(i.args[0]) {
+                (Root::Val(p), at) if p == self.inst => {
+                    src.before.insert(at);
+                    true
+                }
+                _ => false,
+            },
+            Opcode::Stack | Opcode::Call | Opcode::CallInd => false,
+            op if op.has_side_effects() || i.result.is_none() => false,
+            _ => i.args.iter().all(|a| self.leaf(*a, src)),
+        }
+    }
+}
+
+/// The instance words a table word is computed from: words as the loop finds them, and
+/// words read before the loop.
+#[derive(Default)]
+struct Sources {
+    loop_words: BTreeSet<i64>,
+    before: BTreeSet<i64>,
+}
+
+/// The nodes a computation over the equations reads (a [`Sink`] that builds nothing).
+struct Nodes<'a> {
+    dag: &'a Dag,
+    seen: BTreeSet<Id>,
+}
+
+impl Sink for Nodes<'_> {
+    type V = ();
+
+    // TRLC-LINKS: REQ-TC-869
+    fn push(&mut self, _: (Opcode, Type), _: Imm, _: Vec<()>) {}
+
+    // TRLC-LINKS: REQ-TC-869
+    fn node(&mut self, n: Id) {
+        if self.seen.insert(n) {
+            for k in self.dag.kids(n).to_vec() {
+                self.node(k);
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    fn node_ty(&self, n: Id) -> Type {
+        self.dag.ty(n)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Marks the kernels whose dirty words are `dirty` (offsets in the object) dirty at every
+/// return of every `init` function of `m` with the module's reserve fact: the next call
+/// stores their resident table words.
+pub fn mark_inits(m: &mut Module, dirty: &[u32]) {
+    if dirty.is_empty() {
+        return;
+    }
+    for f in m.funcs.iter_mut().filter(|f| f.attrs.init) {
+        let Some(r) = f.attrs.reserve else {
+            continue;
+        };
+        let Some(p) = f.params().get(r.param as usize).copied() else {
+            continue;
+        };
+        for b in 0..f.blocks.len() {
+            if !matches!(f.blocks[b].term, Term::Ret(_)) {
+                continue;
+            }
+            for d in dirty {
+                let one = f.new_value(Type::I32);
+                let off = f.new_value(Type::I32);
+                let a = f.new_value(f.ty(p));
+                let insts = [
+                    konst(one, 1),
+                    konst(off, i64::from(*d)),
+                    Inst {
+                        result: Some(a),
+                        ty: Some(f.ty(p)),
+                        op: Opcode::PtrAdd,
+                        flags: Flags::default(),
+                        imm: Imm::None,
+                        args: vec![p, off],
+                    },
+                    Inst {
+                        result: None,
+                        ty: None,
+                        op: Opcode::Store,
+                        flags: Flags::default(),
+                        imm: Imm::None,
+                        args: vec![a, one],
+                    },
+                ];
+                f.blocks[b].insts.extend(insts);
+            }
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// The integer constant `n` as value `r`.
+fn konst(r: Value, n: i64) -> Inst {
+    Inst {
+        result: Some(r),
+        ty: Some(Type::I32),
+        op: Opcode::Const,
+        flags: Flags::default(),
+        imm: Imm::Int(n),
+        args: Vec::new(),
+    }
+}

@@ -601,10 +601,31 @@ pub struct FuncAttrs {
     pub objects: Vec<(u32, String)>,
     /// `prec T` (reserved, not implemented): compute the function's floats in `T` (`f40`).
     pub prec: Option<Type>,
+    /// `reserve %k OFF WORDS`: the instance contract of a front end ([`Reserve`]).
+    pub reserve: Option<Reserve>,
     /// The function's share of the profiled cycles in thousandths (`-fprofile-use`; `None`
     /// without a profile): code-growing passes that only pay in hot code
     /// ([`crate::fieldver`]) skip functions below their threshold. Not part of the text form.
     pub heat: Option<u16>,
+}
+
+/// `reserve %k OFF WORDS` on pointer parameter `k` (a front end's instance contract,
+/// docs/design/clocking.md 4.16, REQ-TC-869):
+///
+/// - words `OFF..OFF + WORDS` of the object are the compiler's: the program as written
+///   neither reads nor writes them, and no code outside the module does;
+/// - every other word of the object is written only by the functions of this module that
+///   state the fact on the parameter that reaches it (all of them about objects of one
+///   kind, with the same `OFF` and `WORDS`), and by the program's environment through an
+///   address of one word that such a function passes out (a control).
+///
+/// A hint: it never changes what the program computes. The clocking pass keeps a bound
+/// kernel's instance there (crate::clock::resident).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reserve {
+    pub param: u32,
+    pub off: u32,
+    pub words: u32,
 }
 
 /// The object a function fact is about: a `noalias` pointer parameter's object (`%k`) or a

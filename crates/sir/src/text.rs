@@ -26,8 +26,9 @@
 //!
 //! Facts (crate::facts): `noalias N` after a pointer parameter; `private`, `ring LEN GUARD`,
 //! `init_const` and `prec T` after a global; `init`, `ring OBJ OFF LEN GUARD`,
-//! `ronly OBJ OFF WORDS`, `range OBJ OFF WORDS LO HI`, `lanes OBJ WIDTH [OFF ..]` and `prec T`
-//! after a function's other attributes (OBJ is `%k`, a parameter, or `@g`); `cbr.pN` gives a
+//! `ronly OBJ OFF WORDS`, `range OBJ OFF WORDS LO HI`, `lanes OBJ WIDTH [OFF ..]`, `prec T`
+//! and `reserve %k OFF WORDS` after a function's other attributes (OBJ is `%k`, a
+//! parameter, or `@g`); `cbr.pN` gives a
 //! branch probability in thousandths.
 //!
 //! Opcode suffixes: a condition (`cmp.lt`), a multiplier format (`acc.mac.ssf`), a lane
@@ -200,6 +201,9 @@ fn func_facts_str(a: &FuncAttrs) -> String {
     }
     if let Some(t) = a.prec {
         let _ = write!(s, " prec {}", t);
+    }
+    if let Some(r) = a.reserve {
+        let _ = write!(s, " reserve %{} {} {}", r.param, r.off, r.words);
     }
     s
 }
@@ -900,6 +904,13 @@ impl P {
             "range" => attrs.regions.push(self.range_region()?),
             "lanes" => attrs.lanes.push(self.lanes()?),
             "prec" => attrs.prec = Some(self.ty()?),
+            "reserve" => {
+                let ObjRef::Param(param) = self.obj()? else {
+                    return self.err("reserve: the object is a parameter");
+                };
+                let (off, words) = (self.count()?, self.count()?);
+                attrs.reserve = Some(Reserve { param, off, words });
+            }
             _ => return Ok(false),
         }
         Ok(true)

@@ -346,3 +346,129 @@ pub fn wide_got(l: &simrun::Linked, n: usize, p: usize) -> Vec<u32> {
         .flat_map(|(g, n)| (0..*n as u32).map(|k| l.sym(g) + k));
     words.map(|a| s.read_dm32(a).unwrap()).collect()
 }
+
+/// Words of the reserve of [`resident_module`]'s instances.
+pub const RESERVE: usize = 96;
+
+/// The driver of [`resident_module`]: `h(n, x, x2, t, t2, c)`.
+const RESIDENT: &str = "func @i(ptr.dm noalias ALL, f32) export init reserve %0 WORDS RESERVE {
+bb0(%0: ptr.dm, %1: f32):
+  %2: i32 = const 0
+  %3: ptr.dm = ptradd %0, %2
+  store %3, %1
+  %4: i32 = const 1
+  %5: ptr.dm = ptradd %0, %4
+  store %5, %1
+  ret
+}
+func @h(i32, ptr.pm, ptr.pm, f32, f32, f32) export {
+bb0(%0: i32, %1: ptr.pm, %2: ptr.pm, %3: f32, %4: f32, %5: f32):
+  %6: ptr.dm = addr @d
+  %7: ptr.dm = addr @d2
+  %8: ptr.dm = addr @y
+  %9: ptr.dm = addr @y2
+  call @f(%6, %0, %1, %8, %3)
+  call @f(%7, %0, %2, %9, %4)
+  call @i(%6, %5)
+  %10: ptr.pm = ptradd %1, %0
+  %11: ptr.dm = ptradd %8, %0
+  %12: i32 = const 1
+  call @f(%6, %12, %10, %11, %3)
+  %13: i32 = add %0, %12
+  %14: ptr.pm = ptradd %1, %13
+  %15: ptr.dm = ptradd %8, %13
+  call @f(%6, %0, %14, %15, %3)
+  %16: ptr.pm = ptradd %2, %0
+  %17: ptr.dm = ptradd %9, %0
+  call @f(%7, %0, %16, %17, %4)
+  ret
+}
+";
+
+// TRLC-LINKS: REQ-TC-869
+/// The pair program with a reserve of [`RESERVE`] words after each instance's
+/// `5 * BANDS` (`f` states it), an `init` function `i(d, c)` that sets the first two
+/// bands' coefficients to `c`, and `h(n, x, x2, t, t2, c)`: `n` samples of `d` and of
+/// `d2`, then `i(d, c)`, one sample of `d` (a call the kernel does not take), `n` more of
+/// `d` and `n` more of `d2`. A kernel whose instance stays in the reserve keeps table
+/// words from call to call: it has to see the new coefficients and the modes the one
+/// sample changed.
+pub fn resident_module() -> sir::Module {
+    let words = 5 * BANDS;
+    let all = words + RESERVE;
+    let zeros = ", 0x0".repeat(RESERVE);
+    let mut t = text("pm", true).replacen(
+        &format!("func @f(ptr.dm noalias {words},"),
+        &format!("func @f(ptr.dm noalias {all},"),
+        1,
+    );
+    t = t.replacen(
+        ") export range",
+        &format!(") export reserve %0 {words} {RESERVE} range"),
+        1,
+    );
+    let at = t.find("global @d: dm ").expect("the instance");
+    let end = at + t[at..].find("]\n").expect("its words");
+    t = format!("{}{zeros}{}", &t[..end], &t[end..]);
+    t = t.replacen(
+        &format!("global @d: dm {words} "),
+        &format!("global @d: dm {all} "),
+        1,
+    );
+    let mut st = vec![0u32; all];
+    for (b, c) in [0.25f32, -0.5, 0.5].iter().enumerate() {
+        st[b] = c.to_bits();
+    }
+    let second = format!(
+        "global @d2: dm {all} = [{}]\nglobal @y2: dm {BLOCK}\n",
+        hex(st)
+    );
+    let driver = RESIDENT
+        .replace("ALL", &all.to_string())
+        .replace("WORDS", &words.to_string())
+        .replace("RESERVE", &RESERVE.to_string());
+    sir::parse_module(&(t + &second + &driver)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The coefficient `i` sets in the runs of [`resident_module`].
+const RESIDENT_COEF: f32 = 0.75;
+
+// TRLC-LINKS: REQ-TC-869
+/// The arguments of `h(n, ..)` of [`resident_module`] with the input block at `x`.
+fn resident_args(n: usize, x: u32) -> [Val; 6] {
+    let [n, a, b, t, t2] = pair_args(n, x);
+    [n, a, b, t, t2, Val::W(RESIDENT_COEF.to_bits())]
+}
+
+/// The words compared after a run of [`resident_module`]: each instance's words before its
+/// reserve and both outputs.
+const RESIDENT_WORDS: [(&str, usize); 4] = [
+    ("d", 5 * BANDS),
+    ("d2", 5 * BANDS),
+    ("y", BLOCK),
+    ("y2", BLOCK),
+];
+
+// TRLC-LINKS: REQ-TC-869
+/// The words of [`RESIDENT_WORDS`] after `h(n, ..)` in the interpreter.
+pub fn resident_want(n: usize) -> Vec<u32> {
+    let m = resident_module();
+    let mut it = sir::Interp::new(&m);
+    let x = it.addr_of("x").unwrap();
+    it.call("h", &resident_args(n, x)).unwrap();
+    let read = |(g, n): &(&str, usize)| it.read_global(g, *n as u32).unwrap();
+    RESIDENT_WORDS.iter().flat_map(read).collect()
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// The same words after the compiled `h(n, ..)` in the simulator.
+pub fn resident_got(l: &simrun::Linked, n: usize) -> Vec<u32> {
+    let m = resident_module();
+    let tys = m.func("h").unwrap().sig.params.clone();
+    let (words, nstack) = simrun::layout(&resident_args(n, l.sym("x")), &tys, 6);
+    let (_, _, _, s) = simrun::run(l, &words, nstack).unwrap();
+    let words = RESIDENT_WORDS
+        .iter()
+        .flat_map(|(g, n)| (0..*n as u32).map(|k| l.sym(g) + k));
+    words.map(|a| s.read_dm32(a).unwrap()).collect()
+}

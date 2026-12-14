@@ -28,6 +28,7 @@ mod lanes;
 mod lift;
 mod plan;
 mod rates;
+mod resident;
 mod residual;
 mod split;
 mod table;
@@ -36,6 +37,7 @@ pub use bind::{Added, Bound, Maker, Request, TableWord};
 pub use fold::{obligation as fold_obligation, Fold};
 pub use kdesc::{KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
 pub use lanes::LaneReport;
+pub use resident::{mark_inits, survey, survey_of, Survey, Writes};
 pub use residual::ResidualReport;
 pub use table::{set_asker, set_prover, Prover};
 
@@ -111,6 +113,19 @@ pub struct Guard {
     /// `Some`: whether the levels among those rows are frozen instead of forced (4.14),
     /// whatever the environment says (`SIR_CLOCK_FREEZE=1`).
     pub freeze: Option<bool>,
+    /// `Some`: whether the instance words of the hot path are a record the engine lays
+    /// out in the kernel's instance (clocking.md 4.17; only where that instance is in the
+    /// reserve of the program's), whatever the environment says (`SIR_CLOCK_RECORD=1`).
+    pub record: Option<bool>,
+}
+
+// TRLC-LINKS: REQ-TC-900
+/// Whether the description of a loop in `f` takes the record form ([`Guard::record`]).
+fn record_form(f: &Function, how: &Guard) -> bool {
+    let asked = how
+        .record
+        .unwrap_or_else(|| std::env::var("SIR_CLOCK_RECORD").is_ok_and(|v| v == "1"));
+    asked && resident::room(f).is_some()
 }
 
 type Bind<'a, 'm> = (Guard, &'a mut Maker<'m>);
@@ -151,6 +166,7 @@ fn bind_planned(
         fire: how.fire,
         old: (!how.exit).then(Vec::new),
         rest: None,
+        record: record_form(f, &how),
     };
     let params = f.blocks[lf.l.header].params.clone();
     let job = |desc| bind::Job {
@@ -381,6 +397,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         exit: set("SIR_CLOCK_GUARD", "exit"),
         force: None,
         freeze: None,
+        record: None,
     };
     let mut make = |r: &Request| maker(r);
     match bind_planned(f, (lf, plan), (how, &mut make)) {
@@ -410,6 +427,7 @@ fn dump_ksd(f: &Function, header: usize, plan: &plan::Plan) {
         // The call form without the kept words (those need the routine's function).
         old: (!std::env::var("SIR_CLOCK_GUARD").is_ok_and(|v| v == "exit")).then(Vec::new),
         rest: None,
+        record: std::env::var("SIR_CLOCK_RECORD").is_ok_and(|v| v == "1"),
     };
     match kdesc::describe(plan, &f.blocks[header].params, &opt) {
         Ok(d) => {

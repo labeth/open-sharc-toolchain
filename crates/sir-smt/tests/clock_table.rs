@@ -482,6 +482,7 @@ fn description() -> sir::clock::KernelDesc {
         fire: false,
         old: None,
         rest: None,
+        record: false,
     };
     let mut ds = sir::clock::kernel_descs(f, &opt);
     assert_eq!(ds.len(), 1, "one clocked loop");
@@ -727,6 +728,7 @@ fn levels_are_frozen() {
     let how = sir::clock::Guard {
         force: Some(true),
         freeze: Some(true),
+        record: None,
         ..Default::default()
     };
     let cf = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
@@ -754,6 +756,7 @@ fn a_test_loads_before_the_stores() {
         fire: false,
         old: Some(Vec::new()),
         rest: None,
+        record: false,
     };
     let mut ds = sir::clock::kernel_descs(f, &opt);
     assert_eq!(ds.len(), 1, "one clocked loop");

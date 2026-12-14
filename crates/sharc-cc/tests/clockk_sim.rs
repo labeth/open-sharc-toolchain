@@ -11,6 +11,7 @@ mod clockk_bands;
 mod simrun;
 use clockk_bands::{cross_module, want_of, wide_got, wide_module, wide_want};
 use clockk_bands::{got, module, pair_got, pair_module, pair_want, want, BANDS, BLOCK, EVENTS};
+use clockk_bands::{resident_got, resident_module, resident_want, RESERVE};
 use sharc_isa::target::Cpu;
 use sir::interp::Val;
 
@@ -44,6 +45,10 @@ enum Build {
     /// As `Kernel`, with the rows of an active mode forced instead of tested: the guard
     /// fires on every sample of such a mode.
     Forced,
+    /// As `Kernel` and `Exit`, with the instance words of the hot path a record the
+    /// engine lays out in the kernel's instance (where that is in the program's reserve).
+    Record,
+    ExitRecord,
 }
 
 /// Every build.
@@ -75,9 +80,10 @@ fn asm_of(mut m: sir::Module, b: Build, cpu: Cpu) -> String {
     if b != Build::Loop {
         let how = sir::clock::Guard {
             fire: matches!(b, Build::Fired | Build::ExitFired),
-            exit: matches!(b, Build::Exit | Build::ExitFired),
+            exit: matches!(b, Build::Exit | Build::ExitFired | Build::ExitRecord),
             force: Some(b == Build::Forced),
             freeze: Some(false),
+            record: Some(matches!(b, Build::Record | Build::ExitRecord)),
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
         assert_eq!(bound, 1, "the loop is bound\n{m}");
@@ -182,6 +188,49 @@ fn two_instances_take_turns_on(cpu: Cpu) {
         eprintln!("pair n {n:2}: hash {:08x}", hash(&w));
         for (b, l) in &builds {
             assert_eq!(pair_got(l, n), w, "{b:?}: n = {n}");
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-900
+/// The kernel's instance in the reserve of the program's instance: two instances in turn,
+/// an `init` function between calls of one of them (new coefficients, which the kernel
+/// keeps as table words) and a call of one sample that takes the loop (with the event at
+/// that sample for `n = 2`, a mode change the kernel's table words depend on). The
+/// assembly makes no block of the call for the kernel's instance. The record builds keep
+/// the hot words in the kernel's instance during a call (REQ-TC-900).
+#[test]
+fn resident_instances_match_the_interpreter() {
+    CPUS.into_iter()
+        .for_each(resident_instances_match_the_interpreter_on);
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// [`resident_instances_match_the_interpreter`] on `cpu`.
+fn resident_instances_match_the_interpreter_on(cpu: Cpu) {
+    let records = [Build::Record, Build::ExitRecord];
+    let builds = BUILDS.into_iter().chain(records);
+    let builds: Vec<_> = builds
+        .map(|b| (b, linked_of(resident_module(), (b, cpu), "h")))
+        .collect();
+    // The kernel's instance is no block of the call: `f` makes no stack block.
+    let stack = |mut m: sir::Module| {
+        sharc_cc::clockk::bind_module(&mut m, cpu, sir::clock::Guard::default());
+        let f = m.func("f").unwrap();
+        let insts = f.blocks.iter().flat_map(|b| &b.insts);
+        insts.filter(|i| i.op == sir::Opcode::Stack).count()
+    };
+    assert!(RESERVE > 0 && stack(resident_module()) == 0);
+    assert_ne!(
+        stack(pair_module()),
+        0,
+        "without a reserve the block is in the frame"
+    );
+    for n in [1, 2, 3, BLOCK / 2 - 1] {
+        let w = resident_want(n);
+        eprintln!("resident n {n:2}: hash {:08x}", hash(&w));
+        for (b, l) in &builds {
+            assert_eq!(resident_got(l, n), w, "{b:?}: n = {n}");
         }
     }
 }

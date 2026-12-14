@@ -118,6 +118,12 @@ pub struct Options {
     /// docs/design/ksyn.md 3.7), so only their accesses are ordered against the call.
     /// `None`: no lists beyond the table words (a description nothing is bound to).
     pub rest: Option<Touched>,
+    /// The instance words the hot path reads and writes are a record the engine lays out
+    /// (region `REC`, object `REC.w<k>` for the words from `k`), not the program's
+    /// instance at its own offsets: the engine orders them for its pointers. The caller
+    /// copies them in and out ([`KernelDesc::record`]). A description whose words do not
+    /// make one object each keeps the instance.
+    pub record: bool,
 }
 
 /// The description of one loop.
@@ -137,6 +143,9 @@ pub struct KernelDesc {
     /// iteration found it its place among their words: register `i / 2`, lane `i % 2`.
     pub kept: Vec<String>,
     pub old: BTreeMap<i64, u32>,
+    /// The record's objects ([`Options::record`]): the instance word of lane x and of
+    /// lane y (`None`: a single word). Empty: the kernel reads the program's instance.
+    pub record: Vec<(i64, Option<i64>)>,
 }
 
 type R<T> = Result<T, String>;
@@ -641,18 +650,83 @@ impl Build<'_> {
         let mut t = self.declarations();
         t += &self.stmts.join("\n");
         t.push('\n');
+        let record = match self.opt.record {
+            true => record_of(&self.objs).unwrap_or_default(),
+            false => Vec::new(),
+        };
+        if !record.is_empty() {
+            t = as_record(&t, &record);
+        }
         let streams = self.streams.into_iter();
         let streams = streams.map(|(base, written, _)| Pointer::Stream { base, written });
+        let inst = record.is_empty().then_some(Pointer::Instance);
         KernelDesc {
             ksd: t,
-            pointers: std::iter::once(Pointer::Instance).chain(streams).collect(),
+            pointers: inst.into_iter().chain(streams).collect(),
             table: self.tables.into_iter().map(|t| (t.0, t.1, t.2)).collect(),
             ops: self.ops,
             after: self.opt.old.is_some(),
             kept: self.kept,
             old: self.old,
+            record,
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-900
+/// The record objects of the instance objects among `objs` (`INST@k`): lane x's word and
+/// lane y's. `None` when a word belongs to two objects (a pair and a single word, or two
+/// pairs): the record would hold it twice.
+fn record_of(objs: &[(String, Vec<Place>)]) -> Option<Vec<(i64, Option<i64>)>> {
+    let words = |p: &[Place]| -> Option<Vec<i64>> {
+        p.iter()
+            .map(|p| match p {
+                Place::Word(w) => Some(*w),
+                Place::Stream(_) => None,
+            })
+            .collect()
+    };
+    let inst = objs.iter().filter(|o| o.0.starts_with("INST@"));
+    let mut found: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for (_, places) in inst {
+        let w = words(places)?;
+        match found.get(&w[0]) {
+            Some(had) if *had != w => return None,
+            _ => _ = found.insert(w[0], w),
+        }
+    }
+    let mut owner: BTreeMap<i64, i64> = BTreeMap::new();
+    for (x, w) in &found {
+        if w.iter()
+            .any(|k| owner.insert(*k, *x).is_some_and(|o| o != *x))
+        {
+            return None;
+        }
+    }
+    Some(
+        found
+            .into_values()
+            .map(|w| (w[0], w.get(1).copied()))
+            .collect(),
+    )
+}
+
+// TRLC-LINKS: REQ-TC-900
+/// Description `t` with the instance region replaced by the record of `objs`: region
+/// `REC` after `lanes`, one object per entry, `INST@k` named `REC.wk`.
+fn as_record(t: &str, objs: &[(i64, Option<i64>)]) -> String {
+    let decl = objs.iter().map(|(x, _)| format!("obj REC.w{x}\n"));
+    let region = format!("region REC record bus=dm\n{}", decl.collect::<String>());
+    let t = t.replacen("region INST stream step=0 bus=dm\n", "", 1);
+    let mut out = String::new();
+    for line in t.lines() {
+        out += &line.replace("INST@", "REC.w");
+        out.push('\n');
+        if line.starts_with("lanes ") {
+            out += &region;
+        }
+    }
+    out
 }
 
 // TRLC-LINKS: REQ-TC-831
@@ -740,4 +814,39 @@ pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<Kernel
         b.stmts.extend::<Vec<String>>(stores);
     }
     Ok(b.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obj(at: i64, words: &[i64]) -> (String, Vec<Place>) {
+        (
+            format!("INST@{at}"),
+            words.iter().map(|w| Place::Word(*w)).collect(),
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-900
+    /// One record object per instance object; a word in two objects gives no record.
+    #[test]
+    fn record_objects_hold_each_word_once() {
+        let objs = [obj(4, &[4, 5]), obj(9, &[9]), obj(4, &[4, 5]), obj(9, &[9])];
+        assert_eq!(record_of(&objs), Some(vec![(4, Some(5)), (9, None)]));
+        assert_eq!(record_of(&[obj(4, &[4, 5]), obj(5, &[5])]), None);
+        assert_eq!(record_of(&[obj(4, &[4, 5]), obj(4, &[4])]), None);
+    }
+
+    // TRLC-LINKS: REQ-TC-900
+    /// The record form of a description: region `REC` with its objects after `lanes`, the
+    /// instance's objects renamed, no instance region.
+    #[test]
+    fn the_record_form_replaces_the_instance_region() {
+        let t =
+            "kernel k\nlanes 2\nregion INST stream step=0 bus=dm\nregion S0 stream step=1 bus=dm\n\
+                 a = load INST@4\nstore INST@9 a lane=x\n";
+        let want = "kernel k\nlanes 2\nregion REC record bus=dm\nobj REC.w4\nobj REC.w9\n\
+                    region S0 stream step=1 bus=dm\na = load REC.w4\nstore REC.w9 a lane=x\n";
+        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)]), want);
+    }
 }

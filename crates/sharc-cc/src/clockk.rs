@@ -28,10 +28,10 @@
 use sharc_isa::target::Cpu;
 use sharc_ksyn::emit::Kernel;
 use sharc_ksyn::{ksd, model::Model, prep::Ctx, search};
-use sir::clock::{Bound, Ref, Request, TableWord};
+use sir::clock::{Bound, Pointer, Ref, Request, TableWord};
 use sir::Module;
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 thread_local! {
     /// The target of the kernels the pipeline asks for on this thread.
@@ -87,6 +87,7 @@ pub fn finish(m: &mut Module) {
 pub fn bind_module(m: &mut Module, cpu: Cpu, how: sir::clock::Guard) -> usize {
     sir::clock::set_prover(crate::clock_obligation);
     sir::clock::set_asker(crate::clock_question);
+    sir::clock::survey(m);
     let mut make = |r: &Request| make(r, cpu, false);
     let mut n = 0;
     for fi in 0..m.funcs.len() {
@@ -185,7 +186,7 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
 // TRLC-LINKS: REQ-TC-834
 /// The validated kernel of description `text` with its II and the names of the
 /// description's values, or why there is none.
-fn synth(text: &str, cpu: Cpu) -> Result<(Kernel, i32, Vec<String>), String> {
+fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
     let desc = ksd::parse(text).map_err(|e| format!("description: {e}"))?;
     let cx = Ctx::new(&desc, Model::new(cpu));
     let (sched, spills) = schedule(&cx, budget())?;
@@ -196,7 +197,28 @@ fn synth(text: &str, cpu: Cpu) -> Result<(Kernel, i32, Vec<String>), String> {
     let cx = if spills.is_empty() { &cx } else { &rcx };
     let k = sharc_ksyn::emit::emit(cx, &sched)?;
     sharc_ksyn::validate::validate(cx, &sched, &k).map_err(|e| format!("validate: {e}"))?;
-    Ok((k, sched.ii, cx.d.vals.clone()))
+    let record = record_words(&k, cx.d)?;
+    Ok((k, sched.ii, cx.d.vals.clone(), record))
+}
+
+/// A validated kernel, its II, the description's values, and the words of its record.
+type Synth = (Kernel, i32, Vec<String>, BTreeMap<String, u32>);
+
+// TRLC-LINKS: REQ-TC-900
+/// The DM word of the kernel's instance of each object of region `REC` (lane x's word; lane
+/// y's follows it), by object name.
+fn record_words(k: &Kernel, d: &sharc_ksyn::desc::Desc) -> Result<BTreeMap<String, u32>, String> {
+    let Some(r) = d.regions.iter().position(|r| r.name == "REC") else {
+        return Ok(BTreeMap::new());
+    };
+    let objs = d.objs.iter().enumerate().filter(|(_, o)| o.region == r);
+    let word = |(o, obj): (usize, &sharc_ksyn::desc::Obj)| {
+        let at = k.layout.place.get(o).and_then(|p| p[0]);
+        let at = at.and_then(|(b, w)| Some(k.inst.blocks.get(b).copied()?? + w));
+        let at = at.ok_or_else(|| format!("record object {} is not in the instance", obj.name))?;
+        Ok((obj.name.clone(), at))
+    };
+    objs.map(word).collect()
 }
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-861
@@ -226,7 +248,7 @@ const TABLES: [&str; 2] = ["region TAB table bus=any\n", "region TAB table bus=d
 /// The validated kernel of description `text` whose instance is data memory alone (the
 /// instance is a block of the caller's frame): when the engine puts table words into
 /// program memory, the kernel of the description with its tables in data memory.
-fn synth_dm(text: &str, cpu: Cpu) -> Result<(Kernel, i32, Vec<String>), String> {
+fn synth_dm(text: &str, cpu: Cpu) -> Result<Synth, String> {
     let found = synth(text, cpu)?;
     if found.0.inst.pm == 0 {
         return Ok(found);
@@ -245,7 +267,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     let text = &r.desc.ksd;
     let name = text.lines().next().and_then(|l| l.strip_prefix("kernel "));
     let name = name.ok_or("a description without a name")?;
-    let (k, ii, vals) = synth_dm(text, cpu)?;
+    let (k, ii, vals, rec) = synth_dm(text, cpu)?;
     if k.exit == r.desc.after || (k.exit && k.live != 0) {
         return Err("the kernel's guard is not the one asked for".into());
     }
@@ -255,13 +277,30 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
             r.today
         ));
     }
-    let shim = shim(&k, r, &vals)?;
+    // The kernel's instance and its dirty word in the reserve of the program's instance.
+    let resident = r
+        .reserve
+        .is_some_and(|(_, w)| u64::from(k.inst.dm) < u64::from(w));
+    let record = r
+        .desc
+        .record
+        .iter()
+        .map(|(x, _)| rec.get(&format!("w{x}")).copied());
+    let record: Vec<u32> = record
+        .collect::<Option<_>>()
+        .ok_or("a record object the kernel does not place")?;
+    if !record.is_empty() && !resident {
+        return Err("a record whose kernel's instance is not in the program's".into());
+    }
+    let shim = shim(&k, (r, resident), &vals)?;
     Ok(Bound {
         kernel: format!("_{name}"),
         inst_words: k.inst.dm,
         tables: tables(&k)?,
         // One more than the passes an iteration spans, and one for a peeled last iteration.
         min_count: k.min_count(),
+        resident,
+        record,
         asm: format!("{}{shim}", k.asm),
     })
 }
@@ -324,7 +363,7 @@ fn circular(asm: &str) -> BTreeSet<u8> {
 /// and modify registers of the kernel; the constant modify registers are never written
 /// by a kernel. Every word the shim writes is on the stack: nothing of a call is in
 /// static storage.
-fn shim(k: &Kernel, r: &Request, vals: &[String]) -> Result<String, String> {
+fn shim(k: &Kernel, (r, resident): (&Request, bool), vals: &[String]) -> Result<String, String> {
     let circ = circular(&k.asm);
     let mut dag: Vec<String> = CALLER_SAVED_DAG.iter().map(|r| r.to_string()).collect();
     let chain = |c: &u8| [format!("B{c}"), format!("I{c}"), format!("L{c}")];
@@ -353,7 +392,7 @@ fn shim(k: &Kernel, r: &Request, vals: &[String]) -> Result<String, String> {
     let push = |reg: &String| [format!("R0 = {reg}"), "DM(I7, M7) = R0".into()];
     lines.extend(dag.iter().flat_map(push));
     lines.extend(circ.iter().map(|c| format!("L{c} = 0")));
-    let mut args = arguments(k, r)?;
+    let mut args = arguments(k, (r, resident))?;
     let out = (args.len() + usize::from(!frame.is_empty())).saturating_sub(ARG_REGS.len());
     args.extend((!frame.is_empty()).then(|| Argument {
         from: "I7".into(),
@@ -417,9 +456,10 @@ impl Argument {
 // TRLC-LINKS: REQ-TC-836, REQ-TC-837, REQ-TC-838
 /// The arguments of the exact iteration of request `r` from kernel `k`: each pointer
 /// (region order) is its chain register less the contract's lead; then the kernel's
-/// instance pointer, a word of the kernel's frame; the last one, if the request has
+/// instance pointer, a word of the kernel's frame (not for a `resident` instance, which the
+/// exact iteration finds in the program's instance); the last one, if the request has
 /// outside values, their address among the kernel's stack arguments.
-fn arguments(k: &Kernel, r: &Request) -> Result<Vec<Argument>, String> {
+fn arguments(k: &Kernel, (r, resident): (&Request, bool)) -> Result<Vec<Argument>, String> {
     let pointer = |j: usize| {
         let p = k.pointers.iter().find(|p| p.region == j);
         let p = p.ok_or("a pointer the kernel's contract does not give")?;
@@ -428,12 +468,25 @@ fn arguments(k: &Kernel, r: &Request) -> Result<Vec<Argument>, String> {
             plus: -p.lead,
         })
     };
-    let ptrs = (0..r.desc.pointers.len()).map(pointer);
-    let mut args: Vec<Argument> = ptrs.collect::<Result<_, String>>()?;
-    args.push(Argument {
+    // The pointers' regions: the instance's or the record's first, then the streams'.
+    let record = !r.desc.pointers.contains(&Pointer::Instance);
+    let first = usize::from(record);
+    let ptrs = (first..first + r.desc.pointers.len()).map(pointer);
+    let mut args: Vec<Argument> = Vec::new();
+    if record {
+        // A record: the kernel has no pointer to the program's instance, whose reserve
+        // its own instance is in.
+        let (base, _) = r.reserve.ok_or("a record without a reserve")?;
+        args.push(Argument {
+            from: format!("DM({}, I6)", -2 - i64::from(k.inst_frame())),
+            plus: -i64::from(base),
+        });
+    }
+    args.extend(ptrs.collect::<Result<Vec<_>, String>>()?);
+    args.extend((!resident).then(|| Argument {
         from: format!("DM({}, I6)", -2 - i64::from(k.inst_frame())),
         plus: 0,
-    });
+    }));
     args.extend(r.env.map(|w| Argument {
         from: "I6".into(),
         plus: 1 + i64::from(w),
