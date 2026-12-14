@@ -32,16 +32,37 @@ pub struct Params {
     pub refresh: BTreeSet<usize>,
     /// Iterations in flight at most.
     pub stages: i32,
+    /// The exact times phase's effort per run in SAT conflicts, shared by the solves of the
+    /// run (0: the phase is off). Deterministic: the times never depend on machine speed.
+    pub exact: u64,
+    /// The wall-clock safety cap of each solve in milliseconds (`None`: [`CAP_MS`]); a run
+    /// it stops fails ([`crate::core::Capped`]) and the search with it. Not a setting of
+    /// the result: no cache text.
+    pub cap_ms: Option<u64>,
 }
 
+/// The default wall-clock safety cap of one SAT solve: far above what the effort budgets
+/// take on any machine, so it never decides a result.
+pub const CAP_MS: u64 = 30 * 60 * 1000;
+
 impl Params {
+    // TRLC-LINKS: REQ-TC-898
+    /// The wall-clock safety cap of one solve.
+    pub fn cap(&self) -> u64 {
+        self.cap_ms.unwrap_or(CAP_MS)
+    }
+
     // TRLC-LINKS: REQ-TC-878
-    /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart and
-    /// the values loaded again (`rV`).
+    /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart, the
+    /// values loaded again (`rV`) and the exact phase's effort (`eN`, when on).
     pub fn text(&self) -> String {
         let apart: String = self.apart.iter().map(|v| format!(",{v}")).collect();
         let again: String = self.refresh.iter().map(|v| format!(",r{v}")).collect();
-        let apart = apart + &again;
+        let exact = match self.exact {
+            0 => String::new(),
+            n => format!(",e{n}"),
+        };
+        let apart = apart + &again + &exact;
         let serial = u8::from(self.serial);
         format!(
             "{},{},{serial},{}{apart}",
@@ -63,7 +84,7 @@ impl Params {
             apart: f
                 .iter()
                 .skip(4)
-                .filter(|x| !x.starts_with('r'))
+                .filter(|x| !x.starts_with(['r', 'e']))
                 .map(pair)
                 .collect::<Option<_>>()?,
             refresh: f
@@ -72,6 +93,11 @@ impl Params {
                 .filter_map(|x| x.strip_prefix('r'))
                 .map(|x| x.parse::<usize>().ok())
                 .collect::<Option<_>>()?,
+            exact: match f.iter().skip(4).find_map(|x| x.strip_prefix('e')) {
+                Some(n) => n.parse().ok()?,
+                None => 0,
+            },
+            cap_ms: None,
         })
     }
 }

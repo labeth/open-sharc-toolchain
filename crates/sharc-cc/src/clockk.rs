@@ -20,7 +20,9 @@
 //! attempts per II (default 40), `SIR_CLOCK_STAGES` the stages an iteration may span (3),
 //! `SIR_CLOCK_SPILLS` its spill rounds (0), `SIR_CLOCK_CORE` its constructive core (0 off,
 //! 1 before the searches, 2 alone: the serial schedule when nothing better stands),
-//! `SIR_CLOCK_CACHE=FILE` keeps its search cache, `SIR_CLOCK_GAIN=0` takes a kernel
+//! `SIR_CLOCK_EXACT` the effort of its exact times phase in SAT conflicts per run (0 off; an
+//! effort, so the kernel never depends on the machine), `SIR_CLOCK_MIN_II` the II its
+//! search starts at when above the bound (0), `SIR_CLOCK_CACHE=FILE` keeps its search cache, `SIR_CLOCK_GAIN=0` takes a kernel
 //! whatever today's estimate is.
 
 use sharc_isa::target::Cpu;
@@ -34,6 +36,17 @@ use std::collections::BTreeSet;
 thread_local! {
     /// The target of the kernels the pipeline asks for on this thread.
     static CPU: Cell<Option<Cpu>> = const { Cell::new(None) };
+    /// The engine's wall-clock safety cap stopped a search of this compilation (its note):
+    /// the compilation fails ([`take_capped`]), it never falls back to today's code.
+    static CAPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+// TRLC-LINKS: REQ-TC-898
+/// The error of a compilation whose kernel search the engine's wall-clock safety cap
+/// stopped (the first one), cleared; the pipeline fails with it rather than keep the loop
+/// as it is, which would make the output depend on the machine's speed or load.
+pub fn take_capped() -> Option<String> {
+    CAPPED.with(|c| c.borrow_mut().take())
 }
 
 // TRLC-LINKS: REQ-TC-834
@@ -118,6 +131,8 @@ fn budget() -> search::Budget {
         seed: 1,
         stages: setting("SIR_CLOCK_STAGES", 3) as i32,
         core: setting("SIR_CLOCK_CORE", 0) as u8,
+        exact: u64::from(setting("SIR_CLOCK_EXACT", 0)),
+        min_ii: setting("SIR_CLOCK_MIN_II", 0) as i32,
         spill: (
             setting("SIR_CLOCK_SPILLS", 0) as usize,
             search::SPILLS_PER_ROUND,
@@ -150,7 +165,12 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
     if let Some(s) = record.and_then(replay) {
         return Ok(s);
     }
-    let found = search::search_why(cx, b).map_err(|why| why.to_string())?;
+    let found = search::search_why(cx, b).map_err(|why| {
+        if let Some(note) = &why.capped {
+            CAPPED.with(|c| c.borrow_mut().get_or_insert_with(|| note.clone()).clone());
+        }
+        why.to_string()
+    })?;
     if let Some(c) = &cache {
         let r = sharc_ksyn::cache::Record {
             ii: found.sched.ii,

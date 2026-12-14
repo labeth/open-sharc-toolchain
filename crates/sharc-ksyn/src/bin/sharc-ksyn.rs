@@ -106,6 +106,8 @@ fn budget(attempts: u32) -> search::Budget {
         pressure: env("KSYN_PRESSURE", search::PRESSURE_SHARE as i64) as u32,
         remat: env("KSYN_REMAT", 1) != 0,
         core: env("KSYN_CORE", 0) as u8,
+        exact: env("KSYN_EXACT", 0).max(0) as u64,
+        cap_ms: None,
         spill: (
             env("KSYN_SPILL_ROUNDS", search::SPILL_ROUNDS as i64) as usize,
             env("KSYN_SPILL_PER", search::SPILLS_PER_ROUND as i64) as usize,
@@ -170,6 +172,10 @@ fn schedule(cx: &Ctx, a: &Args) -> Option<(Schedule, Vec<Vec<Spill>>)> {
     }
     let f = match search::search_why(cx, b) {
         Ok(f) => f,
+        Err(d) if d.capped.is_some() => {
+            eprintln!("error: {d}");
+            std::process::exit(2);
+        }
         Err(d) => {
             eprintln!("declined: {d}");
             return None;

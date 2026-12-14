@@ -4,17 +4,25 @@
 //! of [`crate::color`] leave a unit without a register, the units' circular lives are
 //! coloured as SAT (each unit one register of its mask, units whose rows meet never share
 //! one), solved by sir-smt's in-process solver. Greedy colouring of circular arcs can miss
-//! where a colouring exists; this does not, within its time budget.
+//! where a colouring exists; this does not, within its effort budget (SAT conflicts, so
+//! the answer never depends on the machine's speed or load).
 
-use sir_smt::sat::{Sat, Solver};
+use sir_smt::sat::{Effort, Sat, Solver};
 
-/// Time budget of one colouring.
-const BUDGET_MS: u64 = 10_000;
+/// The effort of one colouring in SAT conflicts.
+pub const EFFORT: u64 = 1_000_000;
 
-// TRLC-LINKS: REQ-TC-897
+// TRLC-LINKS: REQ-TC-897, REQ-TC-898
 /// A register for each of `units` within its `mask`, no two units whose `cells` (a bit per
-/// row modulo II) meet sharing one; `None` when there is none or the time is spent.
-pub fn assign(units: &[usize], cells: &[Vec<u64>], mask: &[u16]) -> Option<Vec<(usize, u8)>> {
+/// row modulo II) meet sharing one; `Ok(None)` when there is none or the effort is spent;
+/// `Err` (the note) when the solve hit the wall-clock safety cap `cap_ms`, whose answer
+/// the caller must not use.
+pub fn assign(
+    units: &[usize],
+    cells: &[Vec<u64>],
+    mask: &[u16],
+    cap_ms: u64,
+) -> Result<Option<Vec<(usize, u8)>>, String> {
     let var = |k: usize, r: u8| (k * 16 + r as usize + 1) as i32;
     let regs = |u: usize| (0..16u8).filter(move |r| mask[u] >> r & 1 != 0);
     let mut s = Solver::new();
@@ -28,13 +36,23 @@ pub fn assign(units: &[usize], cells: &[Vec<u64>], mask: &[u16]) -> Option<Vec<(
             s.add_clause(&[-var(a, r), -var(b, r)]);
         }
     }
-    let Sat::Model(m) = s.solve(&[], BUDGET_MS) else {
-        return None;
+    let effort = Effort {
+        conflicts: EFFORT,
+        cap_ms,
+    };
+    let m = match s.solve(&[], effort) {
+        Sat::Model(m) => m,
+        Sat::Capped => {
+            return Err(format!(
+                "colouring: a SAT solve hit the wall-clock safety cap ({cap_ms} ms)"
+            ))
+        }
+        Sat::Unsat | Sat::Unknown => return Ok(None),
     };
     let chosen = |k: usize| regs(units[k]).find(|&r| m.get(var(k, r) as usize) == Some(&true));
-    (0..units.len())
+    Ok((0..units.len())
         .map(|k| Some((units[k], chosen(k)?)))
-        .collect()
+        .collect())
 }
 
 // TRLC-LINKS: REQ-TC-897

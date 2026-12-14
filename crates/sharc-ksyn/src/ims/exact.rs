@@ -19,7 +19,7 @@ use crate::ir::{fixed_operand, Kind, Unit};
 use crate::mrt::Bus;
 use crate::rows::{Claim, Rows};
 use sharc_isa::machine::Hazard;
-use sir_smt::sat::{Sat, Solver};
+use sir_smt::sat::{Effort, Sat, Solver};
 
 /// Rounds of solve and replay before the model gives up.
 const ROUNDS: usize = 200;
@@ -208,14 +208,21 @@ pub(super) struct Model {
 }
 
 impl Model {
-    // TRLC-LINKS: REQ-TC-895
-    /// Solve with the clauses added since the last solve, within `ms` milliseconds.
-    fn solve(&mut self, ms: u64) -> Sat {
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-898
+    /// Solve with the clauses added since the last solve within `left` conflicts (less what
+    /// the solve spent) and the safety cap `cap_ms`.
+    fn solve(&mut self, left: &mut u64, cap_ms: u64) -> Sat {
         for c in &self.cnf.clauses[self.sent..] {
             self.sat.add_clause(c);
         }
         self.sent = self.cnf.clauses.len();
-        self.sat.solve(&[], ms)
+        let effort = Effort {
+            conflicts: *left,
+            cap_ms,
+        };
+        let got = self.sat.solve(&[], effort);
+        *left = left.saturating_sub(self.sat.spent());
+        got
     }
 
     // TRLC-LINKS: REQ-TC-895
@@ -290,17 +297,18 @@ enum Round {
 }
 
 impl<'c, 'a> Ims<'c, 'a> {
-    // TRLC-LINKS: REQ-TC-895
-    /// The times by the exact model within `ms` milliseconds: every node placed with every
-    /// edge kept, or `false` (the note says why: no solver, a timeout, or no schedule at
-    /// this II within the windows).
-    pub fn exact(&mut self, ms: u64) -> bool {
-        let start = std::time::Instant::now();
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-898
+    /// The times by the exact model within `left` SAT conflicts (what the solves spend is
+    /// taken off): every node placed with every edge kept, or `false` (the note says why:
+    /// the effort is spent, or no schedule at this II within the windows). The effort, not
+    /// the time taken, decides the result; when the wall-clock safety cap stops a solve,
+    /// [`Ims::capped`] is set and the note says so.
+    pub fn exact(&mut self, left: &mut u64) -> bool {
         let Some(mut m) = self.exact.take().or_else(|| self.model()) else {
             self.note = "exact: a node has no row in its window".into();
             return false;
         };
-        let ok = self.rounds(&mut m, (start, ms));
+        let ok = self.rounds(&mut m, left);
         self.exact = Some(m);
         ok
     }
@@ -316,12 +324,11 @@ impl<'c, 'a> Ims<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-895
-    /// Solve and refine until the times stand, there are none, or the time is spent.
-    fn rounds(&mut self, m: &mut Model, (start, ms): (std::time::Instant, u64)) -> bool {
+    /// Solve and refine until the times stand, there are none, or the effort is spent.
+    fn rounds(&mut self, m: &mut Model, left: &mut u64) -> bool {
         for round in 0..ROUNDS {
-            let left = ms.saturating_sub(start.elapsed().as_millis() as u64);
-            if left == 0 {
-                self.note = format!("exact: timeout after {round} rounds");
+            if *left == 0 {
+                self.note = format!("exact: the effort is spent after {round} rounds");
                 return false;
             }
             if let Round::Done(ok) = self.round(m, left) {
@@ -335,15 +342,23 @@ impl<'c, 'a> Ims<'c, 'a> {
     // TRLC-LINKS: REQ-TC-895, REQ-TC-896
     /// One round: solve, replay, and refine the model by the refused placement or the
     /// crowded rows.
-    fn round(&mut self, m: &mut Model, left: u64) -> Round {
-        let model = match m.solve(left) {
+    fn round(&mut self, m: &mut Model, left: &mut u64) -> Round {
+        let model = match m.solve(left, self.rows.p.cap()) {
             Sat::Model(v) => v,
             Sat::Unsat => {
                 self.note = "exact: no schedule at this II within the windows".into();
                 return Round::Done(false);
             }
             Sat::Unknown => {
-                self.note = "exact: the SAT solver ran out of time".into();
+                self.note = "exact: the SAT solver spent its effort".into();
+                return Round::Done(false);
+            }
+            Sat::Capped => {
+                self.capped = true;
+                self.note = format!(
+                    "exact: a SAT solve hit the wall-clock safety cap ({} ms)",
+                    self.rows.p.cap()
+                );
                 return Round::Done(false);
             }
         };

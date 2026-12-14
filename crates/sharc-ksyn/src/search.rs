@@ -51,6 +51,14 @@ pub struct Budget {
     /// each II before the seeded searches below its result and the serial schedule when
     /// nothing else stands, 2 the core and the serial schedule alone.
     pub core: u8,
+    /// With the core: the exact times phase's effort per run in SAT conflicts (REQ-TC-895;
+    /// 0, the default: off). An effort, never a time, so the result does not depend on the
+    /// machine's speed or load.
+    pub exact: u64,
+    /// The wall-clock safety cap of each SAT solve in milliseconds (`None`: the default,
+    /// [`crate::rows::CAP_MS`]); a search it stops fails (`Decline::capped`), it never
+    /// gives another result. Not part of the cache key.
+    pub cap_ms: Option<u64>,
 }
 
 /// The bus accesses one spill adds (its store and its reload).
@@ -74,6 +82,8 @@ impl Default for Budget {
             pressure: PRESSURE_SHARE,
             remat: true,
             core: 0,
+            exact: 0,
+            cap_ms: None,
         }
     }
 }
@@ -591,12 +601,18 @@ pub struct Decline {
     pub iis: (i32, i32),
     /// Per II tried, the commonest reasons attempts missed and how often.
     pub misses: Vec<(i32, String, u32)>,
+    /// The wall-clock safety cap stopped the core (its note): the search failed, whatever
+    /// else it found.
+    pub capped: Option<String>,
 }
 
 impl std::fmt::Display for Decline {
     // TRLC-LINKS: REQ-TC-840
     /// The bound, then for the lowest and the highest II tried the main reason.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(note) = &self.capped {
+            return write!(f, "stopped by the safety cap: {note}");
+        }
         if self.iis.1 < self.iis.0 {
             return write!(f, "no II tried: {}", self.bounds);
         }
@@ -635,13 +651,27 @@ pub fn search_why(cx: &Ctx, b: Budget) -> Result<Found, Decline> {
         .then(|| crate::core::serial_length(cx))
         .flatten()
         .map_or(top, |len| top.min(len));
-    let made = (core > 0).then(|| core_iis(cx, &b, (lb, cap))).flatten();
+    let capped = |c: crate::core::Capped| Decline {
+        capped: Some(c.0),
+        ..no_core(&bounds, (lb, top))
+    };
+    let made = match core {
+        0 => None,
+        _ => core_iis(cx, &b, (lb, cap)).map_err(capped)?,
+    };
     let top = made.as_ref().map_or(top, |f| f.sched.ii - 1);
-    let last = |b: &Budget| made.or_else(|| serial(cx, b));
+    let last = |b: &Budget| match made {
+        Some(f) => Ok(Some(f)),
+        None => serial(cx, b),
+    };
     if core == 2 || top < lb {
-        return last(&b).ok_or_else(|| no_core(&bounds, (lb, top)));
+        let got = last(&b).map_err(capped)?;
+        return got.ok_or_else(|| no_core(&bounds, (lb, top)));
     }
-    seeded(cx, &b, (lb, top)).or_else(|d| last(&b).ok_or(d))
+    match seeded(cx, &b, (lb, top)) {
+        Ok(f) => Ok(f),
+        Err(d) => last(&b).map_err(capped)?.ok_or(d),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-782, REQ-TC-840, REQ-TC-847
@@ -678,23 +708,38 @@ fn seeded(cx: &Ctx, b: &Budget, (lb, top): (i32, i32)) -> Result<Found, Decline>
     }
 }
 
-// TRLC-LINKS: REQ-TC-878
-/// The constructive core's schedule at the first II of `lb..=hi` where it has one.
-fn core_iis(cx: &Ctx, b: &Budget, (lb, hi): (i32, i32)) -> Option<Found> {
+// TRLC-LINKS: REQ-TC-878, REQ-TC-898
+/// The constructive core's schedule at the first II of `lb..=hi` where it has one; `Err`
+/// when the safety cap stopped it.
+fn core_iis(
+    cx: &Ctx,
+    b: &Budget,
+    (lb, hi): (i32, i32),
+) -> Result<Option<Found>, crate::core::Capped> {
     let start = crate::core::Start {
-        params: crate::core::params(b.stages),
+        params: crate::rows::Params {
+            cap_ms: b.cap_ms,
+            ..crate::core::params(b.stages, b.exact)
+        },
         log: b.log,
     };
-    let hit = (lb..=hi).find_map(|ii| crate::core::at_ii(cx, ii, &start))?;
-    Some(core_found(cx, hit, "core"))
+    for ii in lb..=hi {
+        if let Some(hit) = crate::core::at_ii(cx, ii, &start)? {
+            return Ok(Some(core_found(cx, hit, "core")));
+        }
+    }
+    Ok(None)
 }
 
 // TRLC-LINKS: REQ-TC-872, REQ-TC-878
-/// The serial schedule (the last resort of a search with the core).
-fn serial(cx: &Ctx, b: &Budget) -> Option<Found> {
-    let on = b.robust && b.core > 0;
-    let hit = on.then(|| crate::core::serial(cx, b.log)).flatten()?;
-    Some(core_found(cx, hit, "serial"))
+/// The serial schedule (the last resort of a search with the core); `Err` when the safety
+/// cap stopped it.
+fn serial(cx: &Ctx, b: &Budget) -> Result<Option<Found>, crate::core::Capped> {
+    if !(b.robust && b.core > 0) {
+        return Ok(None);
+    }
+    let hit = crate::core::serial(cx, b.log)?;
+    Ok(hit.map(|h| core_found(cx, h, "serial")))
 }
 
 // TRLC-LINKS: REQ-TC-878
@@ -721,6 +766,7 @@ fn no_core(bounds: &crate::bound::Bounds, iis: (i32, i32)) -> Decline {
         bounds: bounds.text(),
         iis,
         misses: vec![(iis.0, "core: no schedule".into(), 1)],
+        capped: None,
     }
 }
 
@@ -756,6 +802,7 @@ fn search_iis(cx: &Ctx, b: Budget, (lb, hi): (i32, i32)) -> (Result<Found, Decli
             .into_iter()
             .map(|((ii, why), n)| (ii, why, n))
             .collect(),
+        capped: None,
     });
     (found, tried)
 }

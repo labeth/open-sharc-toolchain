@@ -111,7 +111,9 @@ fn kept_words_stored_before_the_call_have_a_serial_schedule() {
     let d = ksd::parse(&kept_stored(14)).expect("parses");
     for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
         let cx = Ctx::new(&d, Model::new(cpu));
-        let hit = core::serial(&cx, false).unwrap_or_else(|| panic!("{cpu:?}: no serial schedule"));
+        let hit = core::serial(&cx, false)
+            .expect("no cap")
+            .unwrap_or_else(|| panic!("{cpu:?}: no serial schedule"));
         assert!(
             !hit.params.refresh.is_empty(),
             "{cpu:?}: no value loaded again"
@@ -147,7 +149,7 @@ fn core_schedules_run_at_their_ii() {
         let d = ksd::parse(t).map_err(|e| format!("{e:?}"))?;
         let cx = Ctx::new(&d, Model::new(cpu));
         let lb = search::ii_bound(&cx);
-        let p = core::params(3);
+        let p = core::params(3, 0);
         let Some((ii, s)) = (lb..lb + 12).find_map(|ii| Some((ii, core::build(&cx, ii, &p).ok()?)))
         else {
             return Ok(());
@@ -265,7 +267,7 @@ fn exact_times_validate() {
     for (text, cpu, ii) in cases {
         let d = ksd::parse(text).expect("parses");
         let cx = Ctx::new(&d, Model::new(cpu));
-        let s = core::build_exact(&cx, &core::params(3), (ii, 60_000))
+        let s = core::build_exact(&cx, ii, &core::params(3, 200_000))
             .unwrap_or_else(|m| panic!("{} {cpu:?} II {ii}: {m:?}", d.name));
         let k = emit(&cx, &s).expect("emits");
         let steady = sharc_ksyn::timing::steady(&cx, &k);
@@ -283,12 +285,96 @@ fn exact_colouring() {
     let row = |bits: u64| vec![bits];
     let ring = [row(0b0011), row(0b0110), row(0b1100), row(0b1001)];
     let two = [0b11u16; 4];
-    let got = assign(&[0, 1, 2, 3], &ring, &two).expect("a ring of four takes two registers");
+    let got = assign(&[0, 1, 2, 3], &ring, &two, 600_000)
+        .expect("no cap")
+        .expect("a ring of four takes two registers");
     for (k, &(_, r)) in got.iter().enumerate() {
         let next = got[(k + 1) % 4].1;
         assert_ne!(r, next, "neighbours share a register");
         assert!(two[k] >> r & 1 != 0);
     }
     let clique = [row(0b111), row(0b111), row(0b111)];
-    assert_eq!(assign(&[0, 1, 2], &clique, &[0b11; 3]), None);
+    assert_eq!(assign(&[0, 1, 2], &clique, &[0b11; 3], 600_000), Ok(None));
+}
+
+/// The kernel text of the core's schedule at `ii` with the exact times phase at effort
+/// `exact` and the wall-clock safety cap `cap_ms` (`Ok(None)`: no schedule at `ii`).
+fn exact_kernel(
+    d: &sharc_ksyn::desc::Desc,
+    cpu: Cpu,
+    ii: i32,
+    (exact, cap_ms): (u64, Option<u64>),
+) -> Result<Option<String>, core::Capped> {
+    let cx = Ctx::new(d, Model::new(cpu));
+    let params = sharc_ksyn::rows::Params {
+        cap_ms,
+        ..core::params(3, exact)
+    };
+    let start = core::Start { params, log: false };
+    let Some(hit) = core::at_ii(&cx, ii, &start)? else {
+        return Ok(None);
+    };
+    let rd = spill::apply_rounds(d, &hit.spills);
+    let rcx = Ctx::rewritten(&rd, d, Model::new(cpu));
+    let k = emit(&rcx, &hit.sched).expect("emits");
+    Ok(Some(format!("{}\n{}", hit.params.text(), k.asm)))
+}
+
+// TRLC-LINKS: REQ-TC-898
+/// The exact phases decide by effort (SAT conflicts), never by time: the same description
+/// and effort give the same kernel with the machine idle or loaded and whatever the safety
+/// cap, and so does an effort too small to finish; a cap that stops a solve fails the
+/// search (an error naming the cap), with no kernel and no fallback to the serial schedule.
+#[test]
+fn exact_kernels_do_not_depend_on_load_or_time() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cases = [
+        (common::SELECT, Cpu::Adsp2146x, 9),
+        (common::PASS, Cpu::Adsp2156x, 9),
+    ];
+    for (text, cpu, ii) in cases {
+        let d = ksd::parse(text).expect("parses");
+        for exact in [200_000, 3] {
+            let idle = exact_kernel(&d, cpu, ii, (exact, None)).expect("no cap");
+            if exact > 3 {
+                assert!(idle.is_some(), "{} {cpu:?}: no kernel at II {ii}", d.name);
+            }
+            let stop = AtomicBool::new(false);
+            let loaded = std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| {
+                        let mut x = 1u64;
+                        while !stop.load(Ordering::Relaxed) {
+                            x = std::hint::black_box(x.wrapping_mul(6364136223846793005) + 1);
+                        }
+                    });
+                }
+                let got = exact_kernel(&d, cpu, ii, (exact, Some(3_600_000)));
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            assert_eq!(
+                loaded.expect("no cap"),
+                idle,
+                "{} {cpu:?} effort {exact}",
+                d.name
+            );
+            if let Ok(tight) = exact_kernel(&d, cpu, ii, (exact, Some(1))) {
+                assert_eq!(tight, idle, "{} {cpu:?}: a cap changed the kernel", d.name);
+            }
+        }
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let capped = search::Budget {
+            ii_span: 4,
+            stages: 3,
+            core: 2,
+            exact: 200_000,
+            cap_ms: Some(0),
+            ..Default::default()
+        };
+        match search::search_why(&cx, capped) {
+            Ok(f) => panic!("{} {cpu:?}: a capped search gave II {}", d.name, f.sched.ii),
+            Err(why) => assert!(why.capped.is_some(), "{} {cpu:?}: {why}", d.name),
+        }
+    }
 }

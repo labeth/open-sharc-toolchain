@@ -23,7 +23,9 @@ const COUNT: u32 = 7;
 /// The serial schedule's kernel of `d` (the wide forms first) and the description it runs.
 fn serial_kernel(d: &Desc, cpu: Cpu) -> (Kernel, Desc) {
     let cx = Ctx::new(d, Model::new(cpu));
-    let hit = core::serial(&cx, false).expect("a serial schedule");
+    let hit = core::serial(&cx, false)
+        .expect("no cap")
+        .expect("a serial schedule");
     let rd = spill::apply_rounds(d, &hit.spills);
     let rcx = Ctx::rewritten(&rd, d, Model::new(cpu));
     let k = emit(&rcx, &hit.sched).expect("emits");

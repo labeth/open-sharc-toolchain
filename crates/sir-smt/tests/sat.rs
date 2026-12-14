@@ -3,7 +3,13 @@
 //! with the z3 SAT leg on small formulas, and it is incremental (clauses added between
 //! solves, assumptions).
 
-use sir_smt::sat::{Sat, Solver};
+use sir_smt::sat::{Effort, Sat, Solver};
+
+/// A budget no formula here reaches.
+const ANY: Effort = Effort {
+    conflicts: 1 << 30,
+    cap_ms: 600_000,
+};
 use sir_smt::solver;
 
 /// A deterministic random 3-CNF over `n` variables with `m` clauses.
@@ -56,7 +62,7 @@ fn satisfies(cnf: &[Vec<i32>], model: &[bool]) -> bool {
 fn solve(cnf: &[Vec<i32>]) -> Sat {
     let mut s = Solver::new();
     cnf.iter().for_each(|c| s.add_clause(c));
-    s.solve(&[], 10_000)
+    s.solve(&[], ANY)
 }
 
 fn dimacs(cnf: &[Vec<i32>], n: i32) -> String {
@@ -103,13 +109,50 @@ fn agrees_with_the_z3_leg() {
 fn incremental() {
     let mut s = Solver::new();
     s.add_clause(&[1, 2]);
-    assert!(matches!(s.solve(&[], 1000), Sat::Model(_)));
-    assert_eq!(s.solve(&[-1, -2], 1000), Sat::Unsat);
+    assert!(matches!(s.solve(&[], ANY), Sat::Model(_)));
+    assert_eq!(s.solve(&[-1, -2], ANY), Sat::Unsat);
     s.add_clause(&[-1]);
-    match s.solve(&[], 1000) {
+    match s.solve(&[], ANY) {
         Sat::Model(m) => assert!(!m[1] && m[2]),
         other => panic!("{other:?}"),
     }
     s.add_clause(&[-2]);
-    assert_eq!(s.solve(&[], 1000), Sat::Unsat);
+    assert_eq!(s.solve(&[], ANY), Sat::Unsat);
+}
+
+// TRLC-LINKS: REQ-TC-898
+/// The effort budget is deterministic: a hard formula stopped by its conflict budget stops
+/// the same way each time (the same answer, the same conflicts spent), and a run with a
+/// larger budget spends more; the wall-clock cap answers `Capped`, never `Unknown`, and
+/// the solver still answers after it.
+#[test]
+fn effort_is_deterministic_and_the_cap_is_loud() {
+    let cnf = pigeons(9);
+    let run = |conflicts: u64| {
+        let mut s = Solver::new();
+        cnf.iter().for_each(|c| s.add_clause(c));
+        let effort = Effort {
+            conflicts,
+            cap_ms: 600_000,
+        };
+        let got = s.solve(&[], effort);
+        (got, s.spent())
+    };
+    let (a, b) = (run(500), run(500));
+    assert_eq!(a, b);
+    assert_eq!(a.0, Sat::Unknown);
+    assert!(a.1 > 0 && a.1 <= 501, "spent {}", a.1);
+    assert!(run(2000).1 > a.1);
+    let mut s = Solver::new();
+    cnf.iter().for_each(|c| s.add_clause(c));
+    let capped = Effort {
+        conflicts: 1 << 30,
+        cap_ms: 0,
+    };
+    assert_eq!(s.solve(&[], capped), Sat::Capped);
+    let after = Effort {
+        conflicts: 100,
+        cap_ms: 600_000,
+    };
+    assert_eq!(s.solve(&[], after), Sat::Unknown);
 }

@@ -736,9 +736,10 @@ compute (`tests/wide.rs`). What does not hold yet:
   two or three rows; the forced row past it breaks one successor's edge (cheaper than the blockers), that
   successor is forced later, and the cascade drives the chains into their latest starts, where a few
   multiplies evict each other until the budget is spent: at every II from 60 to 100.
-- Exact times (REQ-TC-895, REQ-TC-896; prototype, `KSYN_EXACT=<ms>`): the times of one II as a SAT problem.
-  Each node's start is order-encoded over its window, cut to a deadline of the latest earliest start plus one
-  II; an option per time and bus that fits an empty table; each edge one clause per time; per row modulo II
+- Exact times (REQ-TC-895, REQ-TC-896; prototype, `KSYN_EXACT=<conflicts>`, `SIR_CLOCK_EXACT` in the compiler): the
+  times of one II as a SAT problem. Each node's start is order-encoded over its window, cut to a deadline of the
+  latest earliest start plus one II;
+  an option per time and bus that fits an empty table; each edge one clause per time; per row modulo II
   the template's claims with the table's conflict rules (one multiply, ALU op, move, call, conditional copy,
   gather and access per bus; the pairs of claims that exclude each other; packed pairs by the pairing rules),
   PM accesses within each fetch conflict set's ways, and the stall rules. The workspace's SAT solver (`z3
@@ -755,6 +756,20 @@ compute (`tests/wide.rs`). What does not hold yet:
   (select 9 where iterative scheduling gave 18); the tracking kernel's description reaches a pipelined kernel
   that the evaluator times at its II: II 64 on the 2146x and II 72 on the 2156x (the bound is 60; lower IIs are
   not tried yet).
+- Determinism (2026-12-14). A compiler's output must not depend on the machine's speed or load, so the exact phases
+  have effort budgets, not time budgets: the exact times phase gets `Params::exact` SAT conflicts per run of the
+  core (one repair round), shared by the run's solves (refinements and the register headroom steps) and counted as
+  the clauses the solver learns; the exact colouring gets a fixed number of conflicts per colouring. CaDiCaL is
+  deterministic for the same clauses and limits, iterative scheduling counts placements and the seeded search
+  counts attempts, so the same description, CPU and settings give the same kernel. The effort is part of the
+  search's cache key and of the core's cache record (`eN`). A wall-clock cap per solve (`Params::cap_ms`, default
+  30 minutes) remains only as a safety net: a solve it stops answers `Capped`, the run fails with `Miss::Capped`,
+  the search with a decline that names the cap (no serial schedule or other strategy stands in), the engine writes
+  an error on standard error and the compilation fails (sharc-cc: an error, never today's code for the loop; the
+  `sharc-ksyn` command: exit status 2); it never chooses between results (REQ-TC-898). Tests: `tests/core.rs
+  exact_kernels_do_not_depend_on_load_or_time` (the same kernel idle, with four busy threads, with a
+  one-millisecond cap unless that stops it, and with an effort too small to finish; a search whose cap stops it
+  fails) and sir-smt `tests/sat.rs effort_is_deterministic_and_the_cap_is_loud`.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

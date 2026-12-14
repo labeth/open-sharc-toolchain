@@ -27,7 +27,7 @@ pub struct Record {
 /// The cache key of searching `cx` with budget `b`.
 pub fn key(cx: &Ctx, b: &Budget) -> u64 {
     let text = format!(
-        "{}\n{:?}\nsharc-ksyn {}\n{} {} {} {} {} {} {:?}",
+        "{}\n{:?}\nsharc-ksyn {}\n{} {} {} {} {} {} {:?}{}",
         crate::ksd::print(cx.d),
         cx.m.cpu,
         env!("CARGO_PKG_VERSION"),
@@ -37,7 +37,12 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
         b.stages,
         b.climb,
         b.min_ii,
-        b.fix
+        b.fix,
+        // the exact phase's effort decides its result: part of the key when on
+        match b.exact {
+            0 => String::new(),
+            n => format!(" exact {n}"),
+        }
     );
     fnv(text.as_bytes())
 }

@@ -34,6 +34,8 @@ pub enum Why {
     /// These loaded values live too long: each is loaded again for its later readers (the
     /// statements listed keep the first load, REQ-TC-892).
     Again(Vec<(usize, Vec<usize>)>),
+    /// The exact colouring hit the wall-clock safety cap: no result may stand on it.
+    Capped(String),
 }
 
 /// A row with more values live than registers: the computed values waiting there, longest
@@ -315,7 +317,7 @@ impl Color<'_, '_, '_> {
             }
         }
         self.reg = pins;
-        if self.exact(&cells) {
+        if self.exact(&cells)? {
             return Ok(());
         }
         Err(self.why(&cells, miss))
@@ -323,16 +325,18 @@ impl Color<'_, '_, '_> {
 
     // TRLC-LINKS: REQ-TC-897
     /// The exact colouring of the units without a register ([`crate::colorsat`]); `false`
-    /// and no change when there is none.
-    fn exact(&mut self, cells: &[Vec<u64>]) -> bool {
+    /// and no change when there is none; [`Why::Capped`] when the safety cap stopped it.
+    fn exact(&mut self, cells: &[Vec<u64>]) -> Result<bool, Why> {
         let units: Vec<usize> = (0..self.inst.len())
             .filter(|&u| self.inst[u].unit == u && self.reg[u].is_none())
             .collect();
-        let Some(regs) = crate::colorsat::assign(&units, cells, &self.mask) else {
-            return false;
+        let cap = self.s.rows.p.cap();
+        let got = crate::colorsat::assign(&units, cells, &self.mask, cap).map_err(Why::Capped)?;
+        let Some(regs) = got else {
+            return Ok(false);
         };
         regs.into_iter().for_each(|(u, r)| self.reg[u] = Some(r));
-        true
+        Ok(true)
     }
 
     // TRLC-LINKS: REQ-TC-876

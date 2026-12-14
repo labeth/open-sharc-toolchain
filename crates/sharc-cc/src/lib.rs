@@ -2837,6 +2837,13 @@ pub fn optimize_sir(m: &mut Module, hk: &hooks::Active) -> Result<(), String> {
     } else {
         sir::opt::optimize(m);
     }
+    // A kernel search stopped by the engine's safety cap fails the compilation (REQ-TC-898).
+    if let Some(note) = clockk::take_capped() {
+        return Err(format!(
+            "error: the kernel engine's wall-clock safety cap stopped a kernel search ({note}); \
+             lower SIR_CLOCK_EXACT"
+        ));
+    }
     // The exact iterations of loops bound to kernels (REQ-TC-834; off by default).
     clockk::finish(m);
     // `static` functions no call or address refers to any more (the headers' inline helpers).

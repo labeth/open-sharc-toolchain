@@ -7449,3 +7449,28 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_colouring.
+- id: REQ-TC-898
+  title: Deterministic effort budgets in the kernel engine's search
+  text: When the kernel engine schedules a kernel description, the toolchain shall bound each search phase that could
+    otherwise run without end by an effort counted in the phase's own steps (SAT conflicts for the exact times phase,
+    per run of the constructive core, and for the exact colouring; placements and attempts for the heuristics), so
+    that the same description, target and settings give the same kernel whatever the machine's speed or load, with a
+    wall-clock safety cap that, when it stops a phase first, makes the compilation fail with an error diagnostic,
+    never with a different kernel or a fallback.
+  status: approved
+  notes: |-
+    Approved under AI decides on 2026-12-14. Rationale: a compiler's output must not depend on machine speed or load; wall-clock search budgets made kernels machine-dependent. Options considered: keep wall-clock budgets (rejected: non-reproducible builds), fixed effort counts with a silent fallback on timeout (rejected: still machine-dependent), effort counts plus a loud failing cap (chosen).
+    AI approved: Claude Opus 5.5 2026-12-14
+    Drafted by agent ksyn16 on 2026-12-14 under ADR-TC-KSYN (proposed) and ADR-TC-KSYN-SAT (proposed); docs/design/ksyn.md
+    section 5.5 (Determinism). Replaces the time budgets of REQ-TC-895 and REQ-TC-897, under which the kernel of the
+    tracking description depended on the machine's load (the exact times phase shared one wall-clock budget across
+    the core's repair rounds). The effort is part of the search cache key.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_kernels_do_not_depend_on_load_or_time; crates/sir-smt/tests/sat.rs
+    effort_is_deterministic_and_the_cap_is_loud.

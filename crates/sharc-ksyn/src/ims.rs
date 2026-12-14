@@ -53,6 +53,9 @@ pub struct Ims<'c, 'a> {
     pub note: String,
     /// The exact model of this II once built (kept for refinement, REQ-TC-896).
     exact: Option<exact::Model>,
+    /// A solve of the exact model hit the wall-clock safety cap: the run must fail loudly
+    /// rather than give a result that depends on the machine.
+    pub capped: bool,
 }
 
 /// Its name only: the state is large and holds references to shared data.
@@ -158,6 +161,7 @@ impl<'c, 'a> Ims<'c, 'a> {
             loads: Vec::new(),
             note: String::new(),
             exact: None,
+            capped: false,
         };
         let guard = (0..n).find(|&o| s.rows.cx.unit(o) == Unit::Call);
         s.anchor = anchor.filter(|_| guard.is_some());

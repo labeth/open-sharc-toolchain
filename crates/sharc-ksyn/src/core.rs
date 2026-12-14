@@ -31,6 +31,33 @@ pub enum Miss {
     Address(String),
     /// The emitter refused it, or the evaluator timed the loop above the II.
     Judge(String),
+    /// A SAT solve hit the wall-clock safety cap: the run fails loudly, no other result
+    /// stands in for it (the note).
+    Capped(String),
+}
+
+/// The note of a run stopped by the wall-clock safety cap; the search fails with it
+/// (written to standard error as well) rather than give a result that depends on the
+/// machine's speed or load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capped(pub String);
+
+impl Capped {
+    // TRLC-LINKS: REQ-TC-898
+    /// The cap's note, also written to standard error.
+    fn loud(note: String) -> Capped {
+        eprintln!(
+            "sharc-ksyn: error: {note}; the search stops (no result may depend on the machine)"
+        );
+        Capped(note)
+    }
+}
+
+impl std::fmt::Display for Capped {
+    // TRLC-LINKS: REQ-TC-898
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// Repairs tried at one II.
@@ -57,6 +84,7 @@ pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
     for (anchor, backward) in tries {
         match times(Rows::new(cx, p, ii), (anchor, backward)).map(|s| color(&s)) {
             Ok(Ok(sched)) => return Ok(sched),
+            Ok(Err(Why::Capped(note))) => return Err(Miss::Capped(note)),
             Ok(Err(why)) => first = first.or(Some(Miss::Registers(why))),
             Err(note) => notes.push_str(&format!("; {anchor:?}: {note}")),
         }
@@ -64,41 +92,48 @@ pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
     Err(first.unwrap_or(Miss::Times(notes)))
 }
 
-// TRLC-LINKS: REQ-TC-895
-/// The exact times first when `KSYN_EXACT` gives them a time budget in milliseconds (a
-/// prototype switch): their run unless it found no times (logged).
+// TRLC-LINKS: REQ-TC-895, REQ-TC-898
+/// The exact times first when the settings give them an effort ([`Params::exact`], SAT
+/// conflicts): their run unless it found no times (logged).
 fn exact_first(cx: &Ctx, ii: i32, p: &Params) -> Option<Result<Schedule, Miss>> {
-    let ms = std::env::var("KSYN_EXACT").ok()?.parse::<u64>().ok()?;
-    if p.serial {
+    if p.serial || p.exact == 0 {
         return None;
     }
-    let t0 = std::time::Instant::now();
-    let got = build_exact(cx, p, (ii, ms));
+    let got = build_exact(cx, ii, p);
     if let Err(Miss::Times(note)) = &got {
-        eprintln!("exact {ii}: {note} ({} ms)", t0.elapsed().as_millis());
+        eprintln!("exact {ii}: {note}");
         return None;
     }
     Some(got)
 }
 
-// TRLC-LINKS: REQ-TC-895, REQ-TC-896
-/// One run with the exact times (the SAT model of [`crate::ims`], within `ms`
-/// milliseconds), loads and registers, without the judges.
-pub fn build_exact(cx: &Ctx, p: &Params, (ii, ms): (i32, u64)) -> Result<Schedule, Miss> {
+// TRLC-LINKS: REQ-TC-895, REQ-TC-896, REQ-TC-898
+/// One run with the exact times (the SAT model of [`crate::ims`] within the run's effort
+/// [`Params::exact`], shared by its solves), loads and registers, without the judges.
+pub fn build_exact(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
     let Some(mut s) = Ims::new(Rows::new(cx, p, ii), None) else {
         return Err(Miss::Times("a recurrence leaves a node no time".into()));
     };
-    let (mut last, t0) = (None, std::time::Instant::now());
+    let (mut last, mut left) = (None, p.exact);
     for _ in 0..HEADROOM {
-        let left = ms.saturating_sub(t0.elapsed().as_millis() as u64);
-        if !s.exact(left) {
-            return Err(last.unwrap_or(Miss::Times(s.note)));
+        if !s.exact(&mut left) {
+            if s.capped {
+                return Err(Miss::Capped(s.note));
+            }
+            let note = format!(
+                "{} ({} of {} conflicts spent)",
+                s.note,
+                p.exact - left,
+                p.exact
+            );
+            return Err(last.unwrap_or(Miss::Times(note)));
         }
         // the solved times as they are: the register bounds hold for them, a sink or hoist
         // after them would lengthen lives past those bounds
         s.split_loads();
         match color(&s) {
             Err(why @ (Why::Again(_) | Why::Full(_))) => last = Some(Miss::Registers(why)),
+            Err(Why::Capped(note)) => return Err(Miss::Capped(note)),
             got => return got.map_err(Miss::Registers),
         }
         s.tighten();
@@ -170,11 +205,18 @@ fn judged(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-878
+// TRLC-LINKS: REQ-TC-878, REQ-TC-898
 /// The schedule the settings `p` give at `ii` (a cache record's replay; `cx` with the
-/// record's spills applied).
+/// record's spills applied); none, loudly, when the safety cap stopped it.
 pub fn replay(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
-    judged(cx, ii, p).ok()
+    match judged(cx, ii, p) {
+        Ok(s) => Some(s),
+        Err(Miss::Capped(note)) => {
+            Capped::loud(note);
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 /// Where the core starts at each II: the settings, and whether each miss is printed.
@@ -297,10 +339,11 @@ fn spillable(d: &Desc, v: usize) -> bool {
         .any(|s| crate::spill::renamable(d, s, v))
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-877
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898
 /// The core at `ii` from `start`: run, judge, repair and run again until a
-/// schedule stands or no repair is left.
-pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Option<Hit> {
+/// schedule stands or no repair is left. Each run (repair round) has its own effort; `Err`
+/// when the wall-clock safety cap stopped a run.
+pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<Option<Hit>, Capped> {
     let mut fix = Fix {
         p: start.params.clone(),
         rounds: Vec::new(),
@@ -311,25 +354,28 @@ pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Option<Hit> {
         let t0 = std::time::Instant::now();
         let c = if fix.rounds.is_empty() { cx } else { &rcx };
         let miss = match judged(c, ii, &fix.p) {
-            Ok(sched) => return Some(fix.hit(sched)),
+            Ok(sched) => return Ok(Some(fix.hit(sched))),
+            Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
             Err(m) => m,
         };
         if start.log {
             eprintln!("core {ii}: {miss:?} ({} ms)", t0.elapsed().as_millis());
         }
         if !fix.repair(&d, &miss) {
-            return None;
+            return Ok(None);
         }
     }
-    None
+    Ok(None)
 }
 
 // TRLC-LINKS: REQ-TC-874
-/// The settings the core starts from with `stages` iterations in flight.
-pub fn params(stages: i32) -> Params {
+/// The settings the core starts from with `stages` iterations in flight and the exact times
+/// phase's effort `exact` per run (SAT conflicts; 0 off).
+pub fn params(stages: i32, exact: u64) -> Params {
     Params {
         gap: GAP,
         stages: stages.max(1),
+        exact,
         ..Params::default()
     }
 }
@@ -366,12 +412,13 @@ fn length(cx: &Ctx, p: &Params) -> Option<i32> {
         .then(|| s.rows.t.iter().flatten().map(|t| t + 1).max().unwrap_or(1))
 }
 
-// TRLC-LINKS: REQ-TC-872
+// TRLC-LINKS: REQ-TC-872, REQ-TC-898
 /// The serial schedule: the guarantee's schedule. Each round takes the serial length of
 /// the description with the rewrites so far and tries the IIs from it up (the loop-carried
 /// latencies and the call's place before the loop end need a few instructions more); a
-/// miss that is not of the times is repaired and the next round follows.
-pub fn serial(cx: &Ctx, log: bool) -> Option<Hit> {
+/// miss that is not of the times is repaired and the next round follows. `Err` when the
+/// wall-clock safety cap stopped a run.
+pub fn serial(cx: &Ctx, log: bool) -> Result<Option<Hit>, Capped> {
     let mut fix = Fix {
         p: serial_params(),
         rounds: Vec::new(),
@@ -380,19 +427,22 @@ pub fn serial(cx: &Ctx, log: bool) -> Option<Hit> {
         let d = fix.rewritten(cx);
         let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
         let c = if fix.rounds.is_empty() { cx } else { &rcx };
-        let len = length(c, &fix.p)?;
+        let Some(len) = length(c, &fix.p) else {
+            return Ok(None);
+        };
         let miss = match serial_at(c, len, &fix.p) {
-            Ok(sched) => return Some(fix.hit(sched)),
+            Ok(sched) => return Ok(Some(fix.hit(sched))),
+            Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
             Err(m) => m,
         };
         if log {
             eprintln!("serial {len}: {miss:?}");
         }
         if !fix.repair(&d, &miss) {
-            return None;
+            return Ok(None);
         }
     }
-    None
+    Ok(None)
 }
 
 // TRLC-LINKS: REQ-TC-872
