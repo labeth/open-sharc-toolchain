@@ -7861,7 +7861,7 @@ requirements:
   text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
     shall continue a run of the exact times phase whose effort is spent with the solved times that keep every
     dependence and break the fewest register bounds.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn18 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. On the
     record form of the tracking kernel (trk_force_r, II bound 72) the times at II 80 are found within a few thousand
@@ -7872,6 +7872,9 @@ requirements:
     threw them away), the last times solved (rejected: later solves are not better in general), the times breaking
     the fewest bounds that keep every edge (chosen; given once per model until a solve finds others). Deterministic:
     the effort is conflicts (REQ-TC-898).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): keeps a spent exact run useful instead of
+    ending with no times; tested with the mechanism disabled; conflict-count budgets keep it deterministic (REQ-TC-898);
+    off unless the exact times phase is on; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7887,7 +7890,7 @@ requirements:
     shall mend the best exact times that break register bounds in neighbourhoods, each solve fixing by assumptions in
     the same incremental solver the nodes the neighbourhood's broken bounds do not involve at their best times, with
     a fixed share of the run's conflicts per solve.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn18 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. The whole
     model with every crowded row bounded (trk_force_r record form at II 80: 420k variables, 1.2M clauses) did not
@@ -7902,6 +7905,10 @@ requirements:
     description builds a new model: its nodes change). Options considered: whole solves only (rejected: no
     progress), eager bounds on every row (ksyn17: slower), rebuilding a small model per neighbourhood (rejected:
     loses the learned clauses), assumptions in the one incremental model (chosen). Deterministic: conflicts only.
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): local repair with assumptions in one
+    incremental solver; it took trk_force_r_rec at II 80 from about 300 broken register bounds to a coloured schedule;
+    tested with the mechanism disabled; off unless the exact times phase is on; -O2, -O2 -ffast-math and -Os listings
+    unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
