@@ -1126,8 +1126,8 @@ type Code = (Vec<Inst>, Term);
 ///
 /// The kernel's instance is a block of the frame, or with [`Cx::place`] the words there
 /// in the program's instance: then only the table words that are not `resident` are
-/// stored on every call, the resident ones when the dirty word is set (and it is cleared),
-/// and the fallback loop sets the dirty word (it may change what they are computed from).
+/// stored on every call, the resident ones when the dirty word is zero (it is set to one),
+/// and the fallback loop clears it (it may change what they are computed from).
 fn rewrite(
     f: &mut Function,
     cx: &Cx,
@@ -1164,15 +1164,15 @@ fn rewrite(
         let a = word_at(&mut b, cx.inst, d);
         let v = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
         let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-        b.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Ne), vec![v, zero])
+        b.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Eq), vec![v, zero])
     });
     let first = std::mem::take(&mut b.insts);
     let refill = match dirty {
         Some(d) => {
             cx.fill(&mut b, (k, &once), true)?;
             let a = word_at(&mut b, cx.inst, d);
-            let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-            b.store(a, zero);
+            let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
+            b.store(a, one);
             Some(std::mem::take(&mut b.insts))
         }
         None => None,
@@ -1202,8 +1202,8 @@ fn rewrite(
     let fallback = match dirty {
         Some(d) => {
             let a = word_at(&mut b, cx.inst, d);
-            let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
-            b.store(a, one);
+            let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+            b.store(a, zero);
             Some(std::mem::take(&mut b.insts))
         }
         None => None,

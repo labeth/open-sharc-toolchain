@@ -13,17 +13,18 @@
 //!   k = instance + base                    (no block of the call)
 //!   a table word is *resident* when it is a constant, or computed only from instance words
 //!   that change in `init` functions and in the bound loop alone: it is stored when the
-//!   kernel's dirty word says so (after an `init` function or the fallback loop ran) and
-//!   again by the exact iteration when the iteration changes it; every other table word is
-//!   stored on every call, as before.
+//!   kernel's dirty word says so (zero: before the first call, after an `init` function or
+//!   the fallback loop ran; the bound block then sets it to one) and again by the exact
+//!   iteration when the iteration changes it; every other table word is stored on every
+//!   call, as before.
 //! ```
 //!
 //! [`survey`] reads the module once, before its functions are optimised: for each function
-//! with the fact, the words it stores or passes out. A module where a function without
-//! `init` calls one with it gets no resident kernel (inlining would move an `init` body out
-//! of the functions that mark the kernels dirty). The marks themselves (a store of 1 to the
-//! dirty word of every resident kernel before every return of every `init` function with
-//! the fact) are added with the kernels ([`mark_inits`]).
+//! with the fact, the words it stores or passes out. `init` functions with the fact are
+//! not inlined, so their stores stay in the functions that mark the kernels dirty. The
+//! marks themselves (a store of 0 to the dirty word of every resident kernel before every
+//! return of every `init` function with the fact) are added with the kernels
+//! ([`mark_inits`]). Zero is dirty so that an instance whose words start zero is.
 
 use super::expr::{Dag, Id, Node};
 use super::lift::Lifted;
@@ -428,7 +429,7 @@ pub fn mark_inits(m: &mut Module, dirty: &[u32]) {
                 let off = f.new_value(Type::I32);
                 let a = f.new_value(f.ty(p));
                 let insts = [
-                    konst(one, 1),
+                    konst(one, 0),
                     konst(off, i64::from(*d)),
                     Inst {
                         result: Some(a),
