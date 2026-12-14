@@ -6695,13 +6695,16 @@ requirements:
   text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest
     estimated cost among the allocation without modify-register rotation, the allocations with it under each rotation
     window of a fixed set, the per-call cost of the callee-saved registers each one adds included.
-  status: proposed
+  status: approved
   notes: |-
     Drafted by agent bench2 on 2026-12-14 under REQ-TC-096. The rotation window is how long ago a modify register's last
     value must have died for the register to be given to the next delay-line tap. It was crate::dagdist's search window;
     when that grew from 8 to 16 instructions, -Os chorus and faust_schroeder took one more callee-saved DAG1 M register
     (a save and a restore per call, no stall less in the loop), while a window of 8 cost -O2 faust_schroeder 21 cycles.
     sharc-cc regalloc::ROTATE_WINDOWS ([16, 8]), lib.rs FnCompiler::rotated_variant (the widest kept on a tie).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): a general cost-checked choice that keeps
+    the window-16 gains under -O2 and removes the -Os callee-saved register rise; all budget rows measured, no kernel's
+    cycles rise, only -Os chorus and faust_schroeder change (-32 cycles each).
   realizes:
   - CAP-TC-COMPILE
   category: performance
