@@ -110,6 +110,18 @@ impl Parser<'_> {
             return InitSyn::Expr(self.assignment_expr());
         }
         let loc = self.loc();
+        let syn = if self.enter("initializer") {
+            self.brace_list(loc)
+        } else {
+            InitSyn::List(Vec::new(), loc)
+        };
+        self.depth -= 1;
+        syn
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The entries of a brace-enclosed initializer list at `loc`, from its `{`.
+    fn brace_list(&mut self, loc: Loc) -> InitSyn {
         self.bump();
         let mut entries = Vec::new();
         while !self.is("}") && !self.at_eof() {

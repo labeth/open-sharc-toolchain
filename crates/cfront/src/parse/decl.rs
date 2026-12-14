@@ -581,7 +581,7 @@ impl Parser<'_> {
         if has_body {
             self.bump();
             self.defining.push(id);
-            self.record_body(id);
+            self.nested_record_body(id);
             self.defining.pop();
             let mut a = Vec::new();
             self.attributes(&mut a);
@@ -684,6 +684,15 @@ impl Parser<'_> {
             loc,
         });
         id
+    }
+
+    // TRLC-LINKS: REQ-TC-921
+    /// [`Self::record_body`] one nesting level deeper (REQ-TC-921).
+    fn nested_record_body(&mut self, id: RecordId) {
+        if self.enter("struct or union") {
+            self.record_body(id);
+        }
+        self.depth -= 1;
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -849,13 +858,16 @@ impl Parser<'_> {
     fn plain_member(&mut self, lay: &mut Layout, m: Member) {
         let size = match (&m.ty.kind, self.size_of(&m.ty)) {
             (_, Some(s)) => s,
-            (TypeKind::Array(_, None), _) => {
+            (TypeKind::Array(el, None), _) if self.is_complete(el) => {
                 lay.flexible = true;
                 0
             }
             _ => {
+                // Not a member: one of the record's own type (it is incomplete in its body)
+                // would make the record contain itself, and walking it would not end (the
+                // fuzzer's crash-4f3230c4).
                 self.error(m.loc, "field has incomplete type");
-                0
+                return;
             }
         };
         let off = lay.place_field(size);
@@ -884,11 +896,32 @@ impl Parser<'_> {
             let l = self.tu.records[id as usize].loc;
             self.warn(l, "struct or union has no named members");
         }
+        self.note_record_nest(id, &lay.fields);
         let r = &mut self.tu.records[id as usize];
         r.fields = lay.fields;
         r.size = size;
         r.complete = true;
         r.flexible = lay.flexible;
+    }
+
+    // TRLC-LINKS: REQ-TC-921
+    /// Records how deep record `id` with `fields` nests (see [`Self::type_depth`]); beyond
+    /// the bound the error of [`Self::too_deep`] (REQ-TC-921).
+    fn note_record_nest(&mut self, id: RecordId, fields: &[Field]) {
+        let nest = 1 + fields
+            .iter()
+            .map(|f| self.type_depth(&f.ty))
+            .max()
+            .unwrap_or(0);
+        let i = id as usize;
+        if nest > super::MAX_DERIVATIONS {
+            let l = self.tu.records[i].loc;
+            self.too_deep(l, "type derived too deeply");
+        }
+        if self.record_nest.len() <= i {
+            self.record_nest.resize(i + 1, 0);
+        }
+        self.record_nest[i] = nest;
     }
 
     // ---------------------------------------------------------------
@@ -1038,10 +1071,8 @@ impl Parser<'_> {
 
     // TRLC-LINKS: REQ-TC-051
     pub(super) fn declarator(&mut self, base: Type, mode: DeclMode) -> Declarator {
-        self.depth += 1;
-        if self.depth > super::MAX_DEPTH {
+        if !self.enter("declarator") {
             let l = self.loc();
-            self.error(l, "declarator nested too deeply");
             self.depth -= 1;
             return Declarator {
                 name: None,
@@ -1053,6 +1084,11 @@ impl Parser<'_> {
             };
         }
         let d = self.declarator_inner(base, mode);
+        if self.type_depth(&d.ty) > super::MAX_DERIVATIONS {
+            // Typedefs derive from each other without nesting; the later passes recurse
+            // through the type (REQ-TC-921).
+            self.too_deep(d.loc, "type derived too deeply");
+        }
         self.depth -= 1;
         d
     }
@@ -1237,14 +1273,14 @@ impl Parser<'_> {
         &mut self,
         ty: Type,
     ) -> (Type, Option<Vec<ParamInfo>>, Option<Vec<(String, Loc)>>) {
-        if (self.is("[") || self.is("(")) && self.depth > super::MAX_DEPTH {
-            let l = self.loc();
-            self.error(l, "declarator nested too deeply");
-            self.skip_to_semi();
-            return (ty, None, None);
+        if !(self.is("[") || self.is("(")) {
+            return self.type_suffix_inner(ty);
         }
-        self.depth += 1;
-        let r = self.type_suffix_inner(ty);
+        let r = if self.enter("declarator") {
+            self.type_suffix_inner(ty)
+        } else {
+            (ty, None, None)
+        };
         self.depth -= 1;
         r
     }

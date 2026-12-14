@@ -41,6 +41,18 @@
 //! `__STDC_NO_ATOMICS__`/`_COMPLEX__`/`_THREADS__`/`_VLA__`. `__DATE__` and
 //! `__TIME__` are fixed (`"Jan  1 1970"`, `"00:00:00"`) for deterministic
 //! builds. Built-in headers: see [`headers::BUILTIN_HEADERS`].
+//!
+//! # Bounds
+//!
+//! Far above the translation limits of C17 5.2.4.1 (63 nested parenthesised expressions,
+//! blocks, structure definitions and `#if` levels; 12 declarators on a type): 256 levels of
+//! expression, declarator, statement, initializer and struct or union nesting (one parenthesis
+//! takes two), 4096 binary, comma and postfix operators in the chains being parsed at once,
+//! 1024 derivations of one type plus the member nesting of the struct or union it derives from
+//! (REQ-TC-921), 256 levels of nesting in an `#if` expression (REQ-TC-922), and macro expansion
+//! of 128 Ki tokens plus 16 per source token, counting every level, with 256 levels of macro calls
+//! nested in arguments (REQ-TC-923). Beyond a bound the unit is rejected with one error at the
+//! place.
 
 pub mod ast;
 pub mod builtins;
@@ -139,6 +151,10 @@ pub fn parse(src: &str, file: &str, opts: &Options) -> Result<ast::TranslationUn
 fn parse_impl(src: &str, file: &str, opts: &Options) -> Result<ast::TranslationUnit, Vec<Diag>> {
     let mut p = pp::Preprocessor::new(opts);
     let toks = p.run(src, file);
+    if p.fatal {
+        // An expansion bound was exceeded (REQ-TC-923): its one error is the result.
+        return Err(p.diags.list);
+    }
     let files = std::mem::take(&mut p.files);
     let mut diags = std::mem::take(&mut p.diags);
     let ctoks = parse::token::convert(&toks, &files, &mut diags);

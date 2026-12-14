@@ -31,7 +31,14 @@ struct P<'a> {
     i: usize,
     err: Option<(Loc, String)>,
     end: Loc,
+    /// Parentheses, unary operators and `?:` being evaluated (REQ-TC-922).
+    depth: usize,
 }
+
+/// The deepest nesting of parentheses, unary operators and `?:` in an `#if` expression
+/// (REQ-TC-922): far above the 63 levels of parenthesised expression C17 5.2.4.1 requires,
+/// and the evaluator recurses once per level.
+pub(super) const MAX_DEPTH: usize = 256;
 
 // TRLC-LINKS: REQ-TC-051
 /// Evaluates a fully macro-expanded `#if` line (identifiers already
@@ -45,6 +52,7 @@ pub fn eval(toks: &[Token], end: Loc) -> Result<bool, (Loc, String)> {
         i: 0,
         err: None,
         end,
+        depth: 0,
     };
     let v = p.cond(true);
     if p.err.is_none() && p.i < toks.len() {
@@ -94,7 +102,7 @@ impl P<'_> {
             self.i += 1;
             let a = self.comma(ev && c.truthy());
             self.expect(":");
-            let b = self.cond(ev && !c.truthy());
+            let b = self.nested(|p| p.cond(ev && !c.truthy()));
             let u = a.u || b.u;
             let r = if c.truthy() { a } else { b };
             return V { v: r.v, u };
@@ -271,8 +279,31 @@ impl P<'_> {
         V { v, u }
     }
 
+    // TRLC-LINKS: REQ-TC-922
+    /// Evaluates with `f` one nesting level deeper: beyond [`MAX_DEPTH`] (or after an error)
+    /// a zero without evaluating, so the recursion is bounded and ends early.
+    fn nested(&mut self, f: impl FnOnce(&mut Self) -> V) -> V {
+        if self.err.is_some() {
+            return V::s(0);
+        }
+        if self.depth >= MAX_DEPTH {
+            let l = self.loc();
+            return self.fail_zero(l, "#if expression nested too deeply".into());
+        }
+        self.depth += 1;
+        let v = f(self);
+        self.depth -= 1;
+        v
+    }
+
     // TRLC-LINKS: REQ-TC-051
     fn unary(&mut self, ev: bool) -> V {
+        self.nested(|p| p.unary_operand(ev))
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The operand of [`Self::unary`].
+    fn unary_operand(&mut self, ev: bool) -> V {
         let Some(t) = self.t.get(self.i).cloned() else {
             let l = self.end;
             return self.fail_zero(l, "expected value in preprocessor expression".into());

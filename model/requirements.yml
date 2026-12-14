@@ -7699,3 +7699,90 @@ requirements:
   verificationCriteria: crates/sharc-as/src/tests.rs macro_expansion_is_bounded, equ_evaluation_is_bounded and
     preprocessor_expansion_is_bounded; crates/sharc-as/tests/data/fuzz/timeout-recursive-macro under the asm fuzz
     target.
+- id: REQ-TC-921
+  title: Bounded C nesting
+  text: If the nesting of a C translation unit exceeds its bound, then the toolchain shall reject the translation
+    unit with one report of the file, line and reason.
+  status: proposed
+  notes: |-
+    Drafted by agent fuzz2 on 2026-12-14 from a stack overflow of the cfront fuzz target (CI run 49228250549) and a
+    review of every recursive path of cfront. Bounds (crates/cfront/src/parse): 256 levels of expressions,
+    declarators, statements, initializers and struct or union definitions (MAX_DEPTH; one parenthesis takes two, so
+    the 63 levels of C17 5.2.4.1 fit), including the right operands of ?: and the operands of sizeof, _Alignof, ++
+    and --, which were not counted; 4096 operators of the binary, comma and postfix chains being parsed at once
+    (MAX_CHAIN; postfix chains were not counted and the bound was per chain); 1024 derivations of one type plus
+    the member nesting of the struct or union it derives from (MAX_DERIVATIONS), which typedefs and tags reach
+    without nesting. The bounds keep the expression tree and the types shallow for the passes that walk them
+    recursively (lowering, folding, drop). Beyond a bound the error is reported once and the rest of the unit is
+    not parsed.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/fuzz_regressions.rs nesting_beyond_the_bound_is_one_error,
+    chains_beyond_the_bound_are_one_error, derived_types_beyond_the_bound_are_one_error and
+    translation_limits_are_accepted.
+- id: REQ-TC-922
+  title: 'Bounded #if expression nesting'
+  text: 'If the nesting of an #if expression of a C translation unit exceeds its bound, then the toolchain shall
+    reject the translation unit with one report of the file, line and reason.'
+  status: proposed
+  notes: |-
+    Drafted by agent fuzz2 on 2026-12-14 with REQ-TC-921: the #if evaluator (crates/cfront/src/pp/expr.rs) recursed
+    once per parenthesis, unary operator and ?: without a bound, and the preprocessor also runs on the caller's
+    stack (cfront::preprocess). Bound: 256 levels (MAX_DEPTH).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/fuzz_regressions.rs if_expression_nesting_is_one_error and
+    translation_limits_are_accepted.
+- id: REQ-TC-923
+  title: Bounded C macro expansion
+  text: If the macro expansion of a C translation unit exceeds its bound, then the toolchain shall reject the
+    translation unit with one report of the file, line and reason.
+  status: proposed
+  notes: |-
+    Drafted by agent fuzz2 on 2026-12-14: cfront's preprocessor had the blowup REQ-TC-920 bounds in sharc-as. A
+    #define that uses another twice doubles per level, a function-like macro that uses its argument twice
+    doubles per nested call, and macro calls nested in arguments are pre-expanded recursively. Bounds
+    (crates/cfront/src/pp/mod.rs): tokens produced by substitution and collected as arguments, at every level,
+    count against 128 Ki plus 16 per source token (PP_MAX_WORK, PP_WORK_PER_TOKEN; the repository's programs need
+    under 6000); 256 levels of macro calls nested in arguments (PP_MAX_NESTING). Beyond a bound the error is
+    reported once, preprocessing stops and the unit is not parsed. Hide-set unions no longer copy the set per
+    name, so the work up to the bound stays fast.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/fuzz_regressions.rs macro_expansion_is_bounded and
+    translation_limits_are_accepted.
+- id: REQ-TC-924
+  title: No member of incomplete type
+  text: If a struct member has an incomplete type, then the toolchain shall reject the translation unit with a report
+    of the member's file and line.
+  status: proposed
+  notes: |-
+    Drafted by agent fuzz2 on 2026-12-14 from the cfront fuzz target's crash-4f3230c4 (CI run 49228250549): a
+    member of the struct's own type, incomplete inside its body, was reported but kept, so the completed struct
+    contained itself and initialising it recursed without end. Such a member is now reported and left out of the
+    struct (crates/cfront/src/parse/decl.rs plain_member), and a flexible array member needs a complete element
+    type, so no struct or union contains itself.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/fuzz_regressions.rs crash_4f3230c4 and
+    incomplete_members_are_not_members; crates/cfront/tests/corpus/err/init_empty_aggregate.c.

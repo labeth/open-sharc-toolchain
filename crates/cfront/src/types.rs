@@ -393,6 +393,23 @@ pub struct Type {
 }
 
 impl Type {
+    // TRLC-LINKS: REQ-TC-921
+    /// The number of pointer, array and function derivations from the type's base type (the
+    /// return types of functions followed; REQ-TC-921), and that base type.
+    pub fn derivations(&self) -> (usize, &Type) {
+        let mut n = 0;
+        let mut t = self;
+        loop {
+            t = match &t.kind {
+                TypeKind::Pointer(p) => p,
+                TypeKind::Array(e, _) => e,
+                TypeKind::Function(f) => &f.ret,
+                _ => return (n, t),
+            };
+            n += 1;
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-051
     /// Unqualified type of a kind.
     pub fn new(kind: TypeKind) -> Type {

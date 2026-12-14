@@ -59,6 +59,14 @@ impl HideSet {
     }
     // TRLC-LINKS: REQ-TC-051
     fn union(&self, o: &HideSet) -> HideSet {
+        // The same set as adding `o`'s names one by one, without a copy per name: expansion
+        // unions every token it produces (REQ-TC-923).
+        match (&self.0, &o.0) {
+            (_, None) => return self.clone(),
+            (None, _) => return o.clone(),
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => return self.clone(),
+            _ => {}
+        }
         let mut r = self.clone();
         if let Some(v) = &o.0 {
             for n in v.iter() {
@@ -221,9 +229,31 @@ pub struct Preprocessor<'o> {
     once: BTreeSet<String>,
     /// `#if` evaluation mode: `defined` is an operator.
     in_if: bool,
+    /// Tokens macro expansion has produced or collected as arguments so far, at every level
+    /// of a nested expansion (REQ-TC-923).
+    work: usize,
+    /// Source tokens lexed so far (all files).
+    seen: usize,
+    /// Argument pre-expansions in progress (REQ-TC-923).
+    nesting: usize,
+    /// An expansion bound was exceeded: that one error is reported, nothing more is
+    /// preprocessed and the unit is not parsed (REQ-TC-923).
+    pub fatal: bool,
 }
 
 const MAX_INCLUDE_DEPTH: usize = 200;
+
+/// The tokens macro expansion may produce, and collect as arguments, in one translation
+/// unit, counting every level of a nested expansion: this many plus [`PP_WORK_PER_TOKEN`] per
+/// source token (REQ-TC-923). Macros that use another macro more than once double with every
+/// level, so without a bound a few `#define`s take unbounded time and memory. The programs of
+/// the repository need under 6000.
+const PP_MAX_WORK: usize = 1 << 17;
+const PP_WORK_PER_TOKEN: usize = 16;
+
+/// The deepest nesting of macro invocations in macro arguments (REQ-TC-923): each level
+/// pre-expands its arguments recursively.
+const PP_MAX_NESTING: usize = 256;
 
 impl<'o> Preprocessor<'o> {
     // TRLC-LINKS: REQ-TC-051
@@ -239,6 +269,10 @@ impl<'o> Preprocessor<'o> {
             streams: vec![Vec::new()],
             once: BTreeSet::new(),
             in_if: false,
+            work: 0,
+            seen: 0,
+            nesting: 0,
+            fatal: false,
         };
         let cmdline = p.files.intern("<command line>");
         let pre = command_line_source(opts);
@@ -281,15 +315,50 @@ impl<'o> Preprocessor<'o> {
 
     // TRLC-LINKS: REQ-TC-051
     fn error(&mut self, loc: Loc, m: impl Into<String>) {
-        self.diags.emit(&self.files, (Level::Error, loc), m);
+        if !self.fatal {
+            self.diags.emit(&self.files, (Level::Error, loc), m);
+        }
     }
     // TRLC-LINKS: REQ-TC-051
     fn warn(&mut self, loc: Loc, m: impl Into<String>) {
-        self.diags.emit(&self.files, (Level::Warning, loc), m);
+        if !self.fatal {
+            self.diags.emit(&self.files, (Level::Warning, loc), m);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-923
+    /// An expansion bound exceeded at `loc` (REQ-TC-923): one error `msg`, and preprocessing
+    /// stops.
+    fn stop(&mut self, loc: Loc, msg: &str) {
+        self.error(loc, msg);
+        self.fatal = true;
+    }
+
+    // TRLC-LINKS: REQ-TC-923
+    /// Counts `n` tokens of expansion at `loc` against [`PP_MAX_WORK`] (`false` beyond it).
+    fn spend(&mut self, n: usize, loc: Loc) -> bool {
+        let over = n > self.room();
+        self.work = self.work.saturating_add(n);
+        if over {
+            self.stop(
+                loc,
+                "macro expansion too large (macros that use each other repeatedly)",
+            );
+        }
+        !self.fatal
+    }
+
+    // TRLC-LINKS: REQ-TC-923
+    /// The tokens of expansion still allowed by [`PP_MAX_WORK`].
+    fn room(&self) -> usize {
+        PP_MAX_WORK
+            .saturating_add(self.seen.saturating_mul(PP_WORK_PER_TOKEN))
+            .saturating_sub(self.work)
     }
 
     // TRLC-LINKS: REQ-TC-051
     fn push_file(&mut self, toks: Vec<Token>, id: FileId, (dir, once_key): Origin) {
+        self.seen = self.seen.saturating_add(toks.len());
         self.stack.push(FileState {
             toks,
             pos: 0,
@@ -673,6 +742,9 @@ impl<'o> Preprocessor<'o> {
         self.in_if = true;
         let exp = self.expand_isolated(toks);
         self.in_if = false;
+        if self.fatal {
+            return false;
+        }
         let toks: Vec<Token> = exp
             .into_iter()
             .filter(|t| t.kind != TokenKind::Placemarker)
@@ -1038,6 +1110,9 @@ impl<'o> Preprocessor<'o> {
     /// Next fully macro-expanded token of the current stream.
     fn next_expanded(&mut self) -> Option<Token> {
         loop {
+            if self.fatal {
+                return None;
+            }
             let t = self.next_tok()?;
             if t.kind != TokenKind::Ident {
                 return Some(t);
@@ -1051,12 +1126,21 @@ impl<'o> Preprocessor<'o> {
     // TRLC-LINKS: REQ-TC-051
     /// Fully expands a token list in isolation (no file reads).
     fn expand_isolated(&mut self, toks: Vec<Token>) -> Vec<Token> {
+        if self.nesting >= PP_MAX_NESTING {
+            if let Some(t) = toks.first() {
+                let l = t.loc;
+                self.stop(l, "macro invocations nested too deeply in macro arguments");
+            }
+            return Vec::new();
+        }
+        self.nesting += 1;
         self.streams.push(toks.into_iter().rev().collect());
         let mut out = Vec::new();
         while let Some(t) = self.next_expanded() {
             out.push(t);
         }
         self.streams.pop();
+        self.nesting -= 1;
         out
     }
 
@@ -1080,8 +1164,7 @@ impl<'o> Preprocessor<'o> {
         if !m.function_like {
             let hs = t.hide.with(&m.name);
             let body = self.substitute(&m, &[], &t);
-            let out = self.finish_expansion(body, &hs, &t);
-            self.push_all(out);
+            self.push_expansion(body, &hs, &t);
             return None;
         }
         // Function-like: requires a following '('.
@@ -1095,9 +1178,18 @@ impl<'o> Preprocessor<'o> {
         let (args, rparen) = self.collect_args(&m, &t)?;
         let hs = t.hide.intersect(&rparen.hide).with(&m.name);
         let body = self.substitute(&m, &args, &t);
-        let out = self.finish_expansion(body, &hs, &t);
-        self.push_all(out);
+        self.push_expansion(body, &hs, &t);
         None
+    }
+
+    // TRLC-LINKS: REQ-TC-923
+    /// Pushes the expansion `body` of invocation `inv` back onto the stream for rescanning,
+    /// unless it exceeds the expansion bound (REQ-TC-923).
+    fn push_expansion(&mut self, body: Vec<Token>, hs: &HideSet, inv: &Token) {
+        if self.spend(body.len(), inv.loc) {
+            let out = self.finish_expansion(body, hs, inv);
+            self.push_all(out);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -1224,6 +1316,9 @@ impl<'o> Preprocessor<'o> {
                 // A pragma inside macro arguments is kept as-is (rare).
                 continue;
             }
+            if !self.spend(1, inv.loc) {
+                return None;
+            }
             let t = arg_token(t);
             match (depth, arg_separator(m, &args, &t)) {
                 (0, Some(true)) => return Some((args, t)),
@@ -1294,8 +1389,13 @@ impl<'o> Preprocessor<'o> {
             expanded: BTreeMap::new(),
         };
         let mut i = 0;
+        let room = self.room();
         while i < m.body.len() {
             i += self.subst_step(&mut s, i);
+            if s.out.len() > room {
+                // Beyond the bound already: the caller's `spend` reports it.
+                break;
+            }
         }
         s.out.retain(|t| t.kind != TokenKind::Placemarker);
         s.out

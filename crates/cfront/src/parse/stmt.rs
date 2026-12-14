@@ -104,14 +104,10 @@ impl Parser<'_> {
     pub(super) fn statement(&mut self) -> Stmt {
         self.take_pragmas();
         let pragmas = std::mem::take(&mut self.pending_pragmas);
-        self.depth += 1;
-        let mut s = if self.depth > super::MAX_DEPTH {
-            let l = self.loc();
-            self.error(l, "statement nested too deeply");
-            self.skip_to_semi();
-            st(StmtKind::Null, l)
-        } else {
+        let mut s = if self.enter("statement") {
             self.statement_inner()
+        } else {
+            st(StmtKind::Null, self.loc())
         };
         self.depth -= 1;
         s.pragmas = pragmas;

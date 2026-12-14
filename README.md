@@ -184,6 +184,8 @@ same front end on its own, plus the Faust differential test. See `docs/faust.md`
 ```
 
 - **cfront** reads C11 with 32-bit `char` (the SHARC has no smaller unit), like the vendor's model.
+  Nesting, operator chains, derived types and macro expansion are bounded far above C's
+  translation limits; beyond a bound the unit is rejected with one error (`crates/cfront/src/lib.rs`).
 - **faust-sir** is the Faust compiler with a sir backend (`tools/faust-sir`): Faust programs
   enter here, skipping C.
 - **sir** is the compiler's intermediate representation: a typed SSA form with DSP operations

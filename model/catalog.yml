@@ -115,6 +115,22 @@ catalog:
     definition: The preprocessor macros, assembler macros, .rept blocks or .equ definitions of an assembly source
       expand beyond the bound of sharc-as on expanded statements, characters or .equ evaluations
       (docs/assembler.md, Macros).
+  - id: EVT-C-NESTING-BOUND
+    name: the nesting of a C translation unit exceeds its bound
+    definition: The expressions, declarators, statements, initializers, struct or union definitions, operator chains
+      or derived types of a C translation unit nest beyond the bound of cfront (REQ-TC-921).
+  - id: EVT-C-IF-NESTING-BOUND
+    name: 'the nesting of an #if expression of a C translation unit exceeds its bound'
+    definition: 'The parentheses, unary operators and conditional operators of an #if or #elif expression nest beyond
+      the bound of cfront''s preprocessor (REQ-TC-922).'
+  - id: EVT-C-EXPANSION-BOUND
+    name: the macro expansion of a C translation unit exceeds its bound
+    definition: The macros of a C translation unit expand beyond the bound of cfront's preprocessor on expanded
+      tokens or on macro calls nested in macro arguments (REQ-TC-923).
+  - id: EVT-C-INCOMPLETE-MEMBER
+    name: a struct member has an incomplete type
+    definition: A member declared in a struct or union definition has an incomplete type, the type of the struct or
+      union being defined included.
   - id: EVT-OBJ-MALFORMED
     name: an object file is malformed
     definition: An object file read by a tool is truncated or does not follow docs/object-format.md.

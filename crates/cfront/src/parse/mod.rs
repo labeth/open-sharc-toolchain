@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use crate::ast::*;
 use crate::diag::{Diags, FileTable, Level, Loc};
-use crate::types::{RecordId, Type};
+use crate::types::{RecordId, Type, TypeKind};
 use token::{CTok, Tk};
 
 pub(crate) use consteval::ConstVal;
@@ -70,6 +70,14 @@ pub(crate) struct Parser<'f> {
     pub(super) defining: Vec<RecordId>,
     compound_count: u32,
     depth: u32,
+    /// Operators of the binary, comma and postfix chains being parsed, at every level: each
+    /// one deepens the expression tree (REQ-TC-921).
+    chain: u32,
+    /// By record: its members' deepest [`Parser::type_depth`] plus one, once complete.
+    record_nest: Vec<usize>,
+    /// Nesting or a chain exceeded its bound: that one error is reported, the rest of the
+    /// translation unit is skipped and no further diagnostic is reported (REQ-TC-921).
+    fatal: bool,
     /// File-scope objects in tentative-definition state (no initializer yet).
     tentative: Vec<SymbolId>,
     in_globals: std::collections::BTreeSet<SymbolId>,
@@ -80,7 +88,17 @@ pub(crate) struct Parser<'f> {
     tentative_set: std::collections::BTreeSet<SymbolId>,
 }
 
+/// The deepest nesting of expressions, declarators, statements, initializers and struct or
+/// union definitions (REQ-TC-921): one parenthesis takes two levels, so the 63 nested
+/// parenthesised expressions C17 5.2.4.1 requires fit, and the recursive passes stay well
+/// within their stack.
 const MAX_DEPTH: u32 = 256;
+
+/// The most pointer, array and function derivations of one type, plus the member nesting of
+/// the struct or union it derives from (REQ-TC-921): far above the 12 declarators and 15
+/// levels of nested structure C17 5.2.4.1 requires. Typedefs and tags add levels without
+/// nesting in the source.
+const MAX_DERIVATIONS: usize = 1024;
 
 // TRLC-LINKS: REQ-TC-051
 /// The tokens without the pragmas that are not between declarations or statements (`_Pragma`
@@ -140,6 +158,9 @@ impl<'f> Parser<'f> {
             defining: Vec::new(),
             compound_count: 0,
             depth: 0,
+            chain: 0,
+            record_nest: Vec::new(),
+            fatal: false,
             tentative: Vec::new(),
             in_globals: Default::default(),
             overflow: Default::default(),
@@ -154,11 +175,47 @@ impl<'f> Parser<'f> {
 
     // TRLC-LINKS: REQ-TC-051
     fn error(&mut self, loc: Loc, m: impl Into<String>) {
-        self.diags.emit(self.files, (Level::Error, loc), m);
+        if !self.fatal {
+            self.diags.emit(self.files, (Level::Error, loc), m);
+        }
     }
     // TRLC-LINKS: REQ-TC-051
     fn warn(&mut self, loc: Loc, m: impl Into<String>) {
-        self.diags.emit(self.files, (Level::Warning, loc), m);
+        if !self.fatal {
+            self.diags.emit(self.files, (Level::Warning, loc), m);
+        }
+    }
+    // TRLC-LINKS: REQ-TC-921
+    /// Nesting or a chain beyond its bound at `loc` (REQ-TC-921): one error `msg`, then the
+    /// rest of the translation unit is skipped, so the levels being parsed unwind at the end
+    /// of input without further diagnostics.
+    fn too_deep(&mut self, loc: Loc, msg: &str) {
+        self.error(loc, msg);
+        self.fatal = true;
+        self.pos = self.toks.len() - 1;
+    }
+    // TRLC-LINKS: REQ-TC-921
+    /// The derivations of `ty` plus the member nesting of a struct or union it derives from:
+    /// how deep the later passes may recurse through it (REQ-TC-921).
+    fn type_depth(&self, ty: &Type) -> usize {
+        let (n, base) = ty.derivations();
+        match base.kind {
+            TypeKind::Record(id) => n + self.record_nest.get(id as usize).copied().unwrap_or(0),
+            _ => n,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-921
+    /// One more nesting level (`false`, with the error of [`Self::too_deep`], beyond
+    /// [`MAX_DEPTH`]). The caller leaves the level with `self.depth -= 1` either way.
+    fn enter(&mut self, what: &str) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            let l = self.loc();
+            self.too_deep(l, &format!("{what} nested too deeply"));
+            return false;
+        }
+        !self.fatal
     }
     // TRLC-LINKS: REQ-TC-051
     /// Emits queued overflow warnings.
@@ -475,13 +532,13 @@ impl<'f> Parser<'f> {
             }
             let mut ty = s.ty.clone();
             let loc = s.loc;
-            if let crate::types::TypeKind::Array(e, None) = &ty.kind {
+            if let TypeKind::Array(e, None) = &ty.kind {
                 self.warn(
                     loc,
                     format!("array '{}' assumed to have one element", s.name),
                 );
                 ty = Type {
-                    kind: crate::types::TypeKind::Array(e.clone(), Some(1)),
+                    kind: TypeKind::Array(e.clone(), Some(1)),
                     quals: ty.quals,
                 };
             }

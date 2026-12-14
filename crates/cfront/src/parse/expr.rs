@@ -14,8 +14,9 @@ use crate::diag::Loc;
 use crate::literal::{Encoding, FixedSuffix, FloatSuffix};
 use crate::types::*;
 
-/// Longest chain of binary operators / comma operands in one expression
-/// (bounds the depth of the expression tree).
+/// Most operators of the binary, comma and postfix chains being parsed at once, at every
+/// nesting level: with the nesting bound it bounds the depth of the expression tree, which the
+/// later passes walk recursively (REQ-TC-921).
 const MAX_CHAIN: u32 = 4096;
 
 // TRLC-LINKS: REQ-TC-051
@@ -527,14 +528,19 @@ impl Parser<'_> {
     // TRLC-LINKS: REQ-TC-051
     /// expression (6.5.17).
     pub(super) fn expression(&mut self) -> Expr {
+        let mark = self.chain;
+        let e = self.comma_chain();
+        self.chain = mark;
+        e
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The operands of [`Self::expression`].
+    fn comma_chain(&mut self) -> Expr {
         let mut e = self.assignment_expr();
-        let mut n = 0;
         while self.is(",") {
             let loc = self.loc();
-            n += 1;
-            if n > MAX_CHAIN {
-                self.error(loc, "expression too long");
-                self.skip_to_semi();
+            if !self.lengthen(loc) {
                 return self.error_expr(loc);
             }
             self.bump();
@@ -572,17 +578,32 @@ impl Parser<'_> {
     // TRLC-LINKS: REQ-TC-051
     /// assignment-expression (6.5.16).
     pub(super) fn assignment_expr(&mut self) -> Expr {
-        self.depth += 1;
-        if self.depth > super::MAX_DEPTH {
-            let l = self.loc();
-            self.error(l, "expression nested too deeply");
-            self.depth -= 1;
-            self.bump();
-            return self.error_expr(l);
-        }
-        let e = self.assignment_inner();
+        self.deeper(Self::assignment_inner)
+    }
+
+    // TRLC-LINKS: REQ-TC-921
+    /// Parses with `f` one nesting level deeper; beyond the bound (REQ-TC-921) an error
+    /// expression (see [`Parser::enter`]).
+    fn deeper(&mut self, f: fn(&mut Self) -> Expr) -> Expr {
+        let e = if self.enter("expression") {
+            f(self)
+        } else {
+            self.error_expr(self.loc())
+        };
         self.depth -= 1;
         e
+    }
+
+    // TRLC-LINKS: REQ-TC-921
+    /// One more operator of a binary, comma or postfix chain at `loc`: each deepens the
+    /// expression tree, so all chains being parsed together are bounded (REQ-TC-921). `false`
+    /// beyond the bound (see [`Parser::too_deep`]); the caller restores `self.chain`.
+    fn lengthen(&mut self, loc: Loc) -> bool {
+        self.chain += 1;
+        if self.chain > MAX_CHAIN {
+            self.too_deep(loc, "expression too long");
+        }
+        !self.fatal
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -686,7 +707,7 @@ impl Parser<'_> {
         // GNU `a ?: b` is not supported (c is evaluated once semantics).
         let a = self.expression();
         self.expect(":");
-        let b = self.conditional_expr();
+        let b = self.deeper(Self::conditional_expr);
         let a = self.rvalue_or_void(a);
         let b = self.rvalue_or_void(b);
         let (a, b, t) = self.cond_types(a, b, loc);
@@ -769,20 +790,24 @@ impl Parser<'_> {
 
     // TRLC-LINKS: REQ-TC-051
     fn binary_expr(&mut self, min: u8) -> Expr {
+        let mark = self.chain;
+        let e = self.binary_chain(min);
+        self.chain = mark;
+        e
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The operands of [`Self::binary_expr`].
+    fn binary_chain(&mut self, min: u8) -> Expr {
         let mut l = self.cast_expr();
-        let mut n = 0;
         while let Some((op, p)) = self.binop_info() {
             if p <= min {
                 break;
             }
-            n += 1;
-            if n > MAX_CHAIN {
-                let loc = self.loc();
-                self.error(loc, "expression too long");
-                self.skip_to_semi();
+            let loc = self.loc();
+            if !self.lengthen(loc) {
                 return self.error_expr(loc);
             }
-            let loc = self.loc();
             self.bump();
             let r = self.binary_expr(p);
             l = self.make_binary(op, (l, r), loc);
@@ -1021,17 +1046,7 @@ impl Parser<'_> {
     // TRLC-LINKS: REQ-TC-051
     /// cast-expression (6.5.4), including compound literals.
     fn cast_expr(&mut self) -> Expr {
-        self.depth += 1;
-        if self.depth > super::MAX_DEPTH {
-            let l = self.loc();
-            self.error(l, "expression nested too deeply");
-            self.depth -= 1;
-            self.skip_to_semi();
-            return self.error_expr(l);
-        }
-        let e = self.cast_expr_inner();
-        self.depth -= 1;
-        e
+        self.deeper(Self::cast_expr_inner)
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -1210,7 +1225,7 @@ impl Parser<'_> {
     fn alignof_expr(&mut self, loc: Loc) -> Expr {
         self.bump();
         if !(self.is("(") && self.peek_type_name_at(1)) {
-            let _ = self.unary_expr();
+            let _ = self.deeper(Self::unary_expr);
             return int_const(1, Type::size_t(), loc);
         }
         self.bump();
@@ -1228,7 +1243,7 @@ impl Parser<'_> {
         match p {
             "++" | "--" => {
                 self.bump();
-                let e = self.unary_expr();
+                let e = self.deeper(Self::unary_expr);
                 let op = if p == "++" {
                     IncDec::PreInc
                 } else {
@@ -1356,7 +1371,7 @@ impl Parser<'_> {
         let ty = if self.is("(") && self.peek_type_name_at(1) {
             self.sizeof_type_name(loc)
         } else {
-            let e = self.unary_expr();
+            let e = self.deeper(Self::unary_expr);
             if is_bitfield(&e) {
                 self.error(loc, "'sizeof' applied to a bit-field");
             }
@@ -1397,23 +1412,40 @@ impl Parser<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    fn postfix_rest(&mut self, mut e: Expr) -> Expr {
-        loop {
+    fn postfix_rest(&mut self, e: Expr) -> Expr {
+        let mark = self.chain;
+        let e = self.postfix_chain(e);
+        self.chain = mark;
+        e
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The postfix operators of [`Self::postfix_rest`].
+    fn postfix_chain(&mut self, mut e: Expr) -> Expr {
+        while ["[", "(", ".", "->", "++", "--"].iter().any(|p| self.is(p)) {
             let loc = self.loc();
-            if self.eat("[") {
-                e = self.subscript(e, loc);
-            } else if self.eat("(") {
-                e = self.call(e, loc);
-            } else if self.is(".") || self.is("->") {
-                let Some(m) = self.member_access(e, loc) else {
-                    return self.error_expr(loc);
-                };
-                e = m;
-            } else if self.is("++") || self.is("--") {
-                e = self.postfix_incdec(e, loc);
-            } else {
-                return e;
+            if !self.lengthen(loc) {
+                return self.error_expr(loc);
             }
+            match self.postfix_op(e, loc) {
+                Some(next) => e = next,
+                None => return self.error_expr(loc),
+            }
+        }
+        e
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The postfix operator at `loc` applied to `e` (`None` when a member name is missing).
+    fn postfix_op(&mut self, e: Expr, loc: Loc) -> Option<Expr> {
+        if self.eat("[") {
+            Some(self.subscript(e, loc))
+        } else if self.eat("(") {
+            Some(self.call(e, loc))
+        } else if self.is("++") || self.is("--") {
+            Some(self.postfix_incdec(e, loc))
+        } else {
+            self.member_access(e, loc)
         }
     }
 
