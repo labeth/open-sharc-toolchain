@@ -49,6 +49,16 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
             } else {
                 ""
             }
+            + if b.choose && b.exact > 0 {
+                " choose"
+            } else {
+                ""
+            }
+            + if b.levels && b.chains && b.exact > 0 {
+                " levels"
+            } else {
+                ""
+            }
     );
     fnv(text.as_bytes())
 }

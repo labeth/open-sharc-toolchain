@@ -27,6 +27,9 @@ pub struct Spill {
     /// A loaded value loaded again from its own object, nothing stored (REQ-TC-892): the
     /// uses read before a write of the object may read the second load.
     pub again: bool,
+    /// A second load offered to the exact times that they did not take (REQ-TC-909): its
+    /// value keeps its index, nothing is loaded and no use is renamed.
+    pub skip: bool,
 }
 
 /// The name of the engine's scratch region (another name when the description has it).
@@ -55,6 +58,7 @@ pub fn every(d: &Desc) -> Vec<Spill> {
             direct: Vec::new(),
             remat: false,
             again: false,
+            skip: false,
         })
         .collect()
 }
@@ -220,9 +224,10 @@ pub fn apply_rounds(d: &Desc, rounds: &[Vec<Spill>]) -> Desc {
     rounds.iter().fold(d.clone(), |d, r| apply(&d, r))
 }
 
-// TRLC-LINKS: REQ-TC-843
+// TRLC-LINKS: REQ-TC-843, REQ-TC-909
 /// The rounds as text: rounds separated by `/`, spills by `,`, a spill `VAL` or
-/// `VAL:S.S..` (the statements that keep reading the value).
+/// `VAL:S.S..` (the statements that keep reading the value); a second load `lVAL..`, one
+/// offered and not taken `oVAL..`.
 pub fn text(rounds: &[Vec<Spill>]) -> String {
     let spill = |s: &Spill| {
         let mut t = s.val.to_string();
@@ -230,7 +235,7 @@ pub fn text(rounds: &[Vec<Spill>]) -> String {
             return format!("m{t}");
         }
         if s.again {
-            t = format!("l{t}");
+            t = format!("{}{t}", if s.skip { 'o' } else { 'l' });
         }
         if !s.direct.is_empty() {
             let d: Vec<String> = s.direct.iter().map(usize::to_string).collect();
@@ -242,7 +247,7 @@ pub fn text(rounds: &[Vec<Spill>]) -> String {
     rounds.iter().map(round).collect::<Vec<_>>().join("/")
 }
 
-// TRLC-LINKS: REQ-TC-843
+// TRLC-LINKS: REQ-TC-843, REQ-TC-909
 /// The rounds of [`text`].
 pub fn parse(t: &str) -> Option<Vec<Vec<Spill>>> {
     let spill = |s: &str| -> Option<Spill> {
@@ -252,9 +257,11 @@ pub fn parse(t: &str) -> Option<Vec<Vec<Spill>>> {
                 direct: Vec::new(),
                 remat: true,
                 again: false,
+                skip: false,
             });
         }
-        let (again, s) = s.strip_prefix('l').map_or((false, s), |r| (true, r));
+        let skip = s.starts_with('o');
+        let (again, s) = s.strip_prefix(['l', 'o']).map_or((false, s), |r| (true, r));
         let (v, d) = s.split_once(':').unwrap_or((s, ""));
         let direct = d
             .split('.')
@@ -266,6 +273,7 @@ pub fn parse(t: &str) -> Option<Vec<Vec<Spill>>> {
             direct,
             remat: false,
             again,
+            skip,
         })
     };
     t.split('/')

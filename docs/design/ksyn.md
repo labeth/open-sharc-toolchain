@@ -904,6 +904,48 @@ compute (`tests/wide.rs`). What does not hold yet:
   Next: chains per access level (the k-th access of each object, one chain per level along a fixed object order,
   the descents along it counted in the SAT problem), so that state words share instructions too; and loads again
   as a choice inside the SAT problem rather than a rewrite per repair.
+- Second loads as choices of the exact times (2026-12-14, REQ-TC-909, draft; `KSYN_CHOOSE=1`,
+  `SIR_CLOCK_CHOOSE=1`, `ims/exact/choose.rs`, `reload::realize`). A second load the colouring asks for no longer
+  rewrites the description for good: it is *offered*. The run's description holds it, but the exact times may
+  leave it out (a skip variable per offer; skipped, its node has no option, its edges are let go, its value has no
+  life, and its readers' edges and reads count for the first load). So every solution before the offer is still
+  one, and the solver picks the second loads together with the times. The description the times realize (the
+  offers left out dropped, every value keeping its index) is coloured and judged. A cache record marks the offers
+  left out (`oV` in the spill text) and replays from its times; the carried times (REQ-TC-906) hold the offers
+  the run before left out. A miss offers every loaded value that may be cut at the fullest row (not only as many
+  as the table has spare slots). So the core keeps converging, a miss that names only offered values makes the
+  file's bounds keep one more register free (at most 3 more), then takes those second loads for good; a miss
+  that names only values kept apart makes each role group's bounds keep one more register free (at most 3)
+  instead of ending the core. The keep-apart as a choice too was built and measured, and removed: the register
+  bounds are looser than the colouring, so the times declined keep-aparts the colouring needed (II 53 and 62
+  instead of 52 and 60 on the 2156x); naming every value bound to the group at the missing row made the times
+  fail likewise. Test: `tests/core.rs register_repairs_are_choices_of_the_times` (a record of state words, each
+  read in two passes; at II 24 on the 2146x the core gives up without the choices, and emits, runs steady and
+  validates with them; the cache record replays). Measured on eight such crowded descriptions (2000 conflicts per
+  run, carried times, first II found from the bound): 2146x 30/24/24/30 instead of 32/25/25/32 on four of them,
+  the others equal (two find none within 10 of the bound either way); 2156x equal. Time per search about equal.
+- Level chains (2026-12-14, REQ-TC-910, draft; `KSYN_LEVELS=1`, `SIR_CLOCK_LEVELS=1`, with the chains; `laid::Run`,
+  `ims/exact/chains.rs`, `addr/steps.rs`). An object of a record or scratch block on a bus the description fixes,
+  accessed two or more times, each access a plain one or a broadcast load (at most one), whose load is not offered
+  again, is a *level* object. Its accesses are classed (broadcast, plain) and numbered per class; the block puts
+  its level objects after the main ones in a fixed order (those with a broadcast load first, then by first
+  access). Per class and level `k` a *run* is a stretch of objects next to each other in that order that have a
+  `k`-th access. One index register walks a run with one step, circular over the run's words, when the accesses'
+  rows run in that order round the loop. Such a chain's circular range starts inside its block, so its base is
+  set from the instance (`I = R; MODIFY(I, off + base); B = I`), not copied from the block's first chain. The
+  exact times count per run one register per descent of the rows (row variables "at row q or earlier" per access;
+  the last access back to the first counted too) and one more when there are two or more; the addressing then
+  splits the run at its descents into chains each circular over its own words. The broadcast runs of a DAG are at
+  most one (the broadcast index register). Level accesses have no form to choose; a broadcast load of another
+  object of a block whose broadcast register walks a run rides it by offset, alone. So a state word (loaded and
+  stored) needs no register of its own: the loads of the words walk one chain, the stores another. Test:
+  `tests/core.rs level_chains_walk_state_words` (the crowded record of REQ-TC-909, 2146x, II 25, with the chains
+  and the second-load choices: emits, runs at the II, validates, replays; without the level chains the core gives
+  up at that II). Measured on the crowded descriptions with the chains (2000 conflicts per run): 2146x 25/25/37
+  instead of 32/32/38 on three of four, equal on the fourth; 2156x equal; the search took 1-3 s instead of 2-16 s
+  on six of the eight, about equal on one and 58 s instead of 37 s on one. Left for later: the order of the level objects chosen in the SAT problem (the order variables grow with
+  the square of the objects), and a second load of a level object as another level (an offered load now takes its
+  object off the levels).
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{descriptions, failures, random, scattered, scattered_in};
+use common::{crowded, descriptions, failures, random, scattered, scattered_in};
 use sharc_isa::target::Cpu;
 use sharc_ksyn::{core, emit::emit, ksd, model::Model, prep::Ctx, search, spill, validate};
 
@@ -201,6 +201,7 @@ fn second_loads(d: &sharc_ksyn::desc::Desc) -> Vec<spill::Spill> {
             direct: vec![r[0]],
             remat: false,
             again: true,
+            skip: false,
         })
     });
     plan.filter(|s| sharc_ksyn::reload::moved(d, s).is_some())
@@ -719,4 +720,85 @@ fn state_and_table(seed: u64) -> String {
     }
     d += &format!("store OUT@0 {last}\n");
     d
+}
+
+// TRLC-LINKS: REQ-TC-909
+/// The register repairs as choices of the exact times: on a description whose record words
+/// are each read early and again late (2146x, II 24, effort 2000 per run, carried times) the
+/// core that offers second loads to the times reaches a kernel that emits,
+/// runs at the II and validates, its cache record (the offers the times left out marked)
+/// replays to the same schedule, and the core whose repairs rewrite the description gives up
+/// at that II. Mutation: without the choices the core gives up.
+#[test]
+fn register_repairs_are_choices_of_the_times() {
+    let d = ksd::parse(&crowded(3)).expect("parses");
+    let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+    let ii = 24;
+    let core_at = |choose: bool| {
+        let start = core::Start {
+            params: sharc_ksyn::rows::Params {
+                warm: true,
+                choose,
+                ..core::params(3, 2000)
+            },
+            log: false,
+        };
+        core::at_ii(&cx, ii, &start).expect("no cap")
+    };
+    assert!(core_at(false).is_none(), "the rewriting core finds II {ii}");
+    let hit = core_at(true).unwrap_or_else(|| panic!("no schedule at II {ii}"));
+    let rd = spill::apply_rounds(&d, &hit.spills);
+    let rcx = Ctx::rewritten(&rd, &d, Model::new(Cpu::Adsp2146x));
+    let k = emit(&rcx, &hit.sched).expect("emits");
+    assert_eq!(sharc_ksyn::timing::steady(&rcx, &k), Ok(i64::from(ii)));
+    validate::validate(&rcx, &hit.sched, &k).expect("validates");
+    let text = spill::text(&hit.spills);
+    let rounds = spill::parse(&text).expect("the rounds parse");
+    assert_eq!(spill::apply_rounds(&d, &rounds).stmts, rd.stmts);
+    let p = sharc_ksyn::rows::Params::parse(&hit.params.text()).expect("the record parses");
+    let again = core::replay(&rcx, ii, &p).expect("the record replays");
+    assert_eq!(format!("{again:?}"), format!("{:?}", hit.sched));
+}
+
+// TRLC-LINKS: REQ-TC-910
+/// Level chains: on a record of state words (each loaded, read in two passes and stored),
+/// with chain-step counting and second loads as choices, the core finds a schedule at II 25
+/// on the 2146x whose kernel emits, runs at the II and validates, its cache record replays to
+/// the same schedule, and the record's words have level runs; without the level chains every
+/// state word is hot and the core gives up at that II. Mutation: without the level chains the
+/// core gives up.
+#[test]
+fn level_chains_walk_state_words() {
+    let d = ksd::parse(&crowded(3)).expect("parses");
+    let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+    let ii = 25;
+    let core_at = |levels: bool| {
+        let start = core::Start {
+            params: sharc_ksyn::rows::Params {
+                warm: true,
+                choose: true,
+                chains: true,
+                levels,
+                ..core::params(3, 2000)
+            },
+            log: false,
+        };
+        core::at_ii(&cx, ii, &start).expect("no cap")
+    };
+    assert!(
+        core_at(false).is_none(),
+        "the core without levels finds II {ii}"
+    );
+    let hit = core_at(true).unwrap_or_else(|| panic!("no schedule at II {ii}"));
+    let rd = spill::apply_rounds(&d, &hit.spills);
+    let rcx = Ctx::rewritten(&rd, &d, Model::new(Cpu::Adsp2146x));
+    let k = emit(&rcx, &hit.sched).expect("emits");
+    assert_eq!(sharc_ksyn::timing::steady(&rcx, &k), Ok(i64::from(ii)));
+    validate::validate(&rcx, &hit.sched, &k).expect("validates");
+    let laid = sharc_ksyn::laid::Laid::with_levels(&rcx, (&hit.sched.hot, true));
+    assert!(!laid.runs.is_empty(), "no level runs");
+    let p = sharc_ksyn::rows::Params::parse(&hit.params.text()).expect("the record parses");
+    assert!(p.levels, "the record keeps the level chains");
+    let again = core::replay(&rcx, ii, &p).expect("the record replays");
+    assert_eq!(format!("{again:?}"), format!("{:?}", hit.sched));
 }

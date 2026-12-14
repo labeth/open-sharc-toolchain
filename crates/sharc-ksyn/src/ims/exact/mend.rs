@@ -124,7 +124,7 @@ impl Ims<'_, '_> {
         None
     }
 
-    // TRLC-LINKS: REQ-TC-905
+    // TRLC-LINKS: REQ-TC-905, REQ-TC-909
     /// One neighbourhood solve around the best times `base` (in the table): a band of
     /// [`BAND`] of the bounds they break; those bounds and every bound they keep hold, the
     /// others are let go; the nodes of the values live in the band's rows are free, the
@@ -145,10 +145,12 @@ impl Ims<'_, '_> {
         let start = hood.band % bands * BAND;
         let keys = &over[start..(start + BAND).min(over.len())];
         hood.free.extend(self.crowding(m, keys));
-        let fixed: Vec<Opt> = (base.iter())
+        let mut fixed: Vec<Opt> = (base.iter())
             .filter(|x| !hood.free.contains(&x.node))
             .copied()
             .collect();
+        let nodes: Vec<usize> = base.iter().map(|x| x.node).collect();
+        fixed.extend(self.skips_held(m, (&nodes, &hood.free)));
         let held = (m.bounded.iter())
             .filter(|(k, _)| keys.contains(k) || !over.contains(k))
             .map(|(_, &a)| a);
@@ -195,7 +197,7 @@ impl Ims<'_, '_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-905
+    // TRLC-LINKS: REQ-TC-905, REQ-TC-909
     /// The nodes the bounds `keys` involve in the placed times: the writer and the readers
     /// of each value of the bound's group (or of any, for the file) live in its row.
     fn crowding(&self, m: &Model, keys: &[(u16, usize)]) -> BTreeSet<usize> {
@@ -206,6 +208,7 @@ impl Ims<'_, '_> {
             if keys.iter().any(hit) {
                 out.insert(l.node);
                 out.extend(l.reads.iter().map(|r| r.0));
+                out.extend(l.cond.iter().flat_map(|c| [c.0, c.2]));
             }
         }
         out

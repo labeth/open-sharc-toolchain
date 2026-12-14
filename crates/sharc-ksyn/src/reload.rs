@@ -3,7 +3,8 @@
 //! Loading a value again (docs/design/ksyn.md 5.5, REQ-TC-892): a loaded value whose
 //! readers are far apart is loaded a second time from its own object, before the first of
 //! the later readers; nothing is stored. The uses after a write of the object keep the
-//! first load.
+//! first load. Under the choice of the exact times (REQ-TC-909) a second load is offered and
+//! the times take it or not ([`realize`]).
 
 use crate::desc::{Desc, Stmt};
 use crate::spill::{renamable, rename, Spill};
@@ -18,30 +19,81 @@ struct Again {
     reads: Vec<usize>,
 }
 
-// TRLC-LINKS: REQ-TC-892
+// TRLC-LINKS: REQ-TC-892, REQ-TC-909
 /// Description `d` with the second loads of `plan` (each [`Spill::again`]; its `direct`
-/// statements keep the first load). A plan entry that would move no read is left out.
+/// statements keep the first load). A plan entry that would move no read is left out; one
+/// not taken ([`Spill::skip`]) keeps its value's index and loads nothing.
 pub fn apply(d: &Desc, plan: &[Spill]) -> Desc {
     let mut out = d.clone();
     let mut done: Vec<Again> = Vec::new();
+    for (s, new) in placed(d, plan) {
+        let k = out.vals.len();
+        out.vals.push(format!("{}~l{k}", d.vals[s.val]));
+        debug_assert_eq!(k, new.new);
+        if !s.skip {
+            done.push(new);
+        }
+    }
+    out.stmts = stmts(d, &done);
+    out
+}
+
+// TRLC-LINKS: REQ-TC-892, REQ-TC-909
+/// The second loads of `plan` that [`apply`] places on `d` (the first per value that moves a
+/// read), each with its entry; their new values follow `d`'s in this order.
+fn placed<'p>(d: &Desc, plan: &'p [Spill]) -> Vec<(&'p Spill, Again)> {
+    let mut out: Vec<(&Spill, Again)> = Vec::new();
     for s in plan.iter().filter(|s| s.again) {
-        if done.iter().any(|a| a.val == s.val) {
+        if out.iter().any(|a| a.1.val == s.val) {
             continue;
         }
         let Some((obj, bcast, reads)) = moved(d, s) else {
             continue;
         };
-        let k = out.vals.len();
-        out.vals.push(format!("{}~l{k}", d.vals[s.val]));
-        done.push(Again {
-            val: s.val,
-            obj,
-            bcast,
-            new: k,
-            reads,
-        });
+        let new = d.vals.len() + out.len();
+        out.push((
+            s,
+            Again {
+                val: s.val,
+                obj,
+                bcast,
+                new,
+                reads,
+            },
+        ));
     }
-    out.stmts = stmts(d, &done);
+    out
+}
+
+// TRLC-LINKS: REQ-TC-909
+/// For each entry of `plan`, the value its second load makes on `d` with [`apply`] (`None`:
+/// left out), paired with the value loaded first.
+pub fn offered(d: &Desc, plan: &[Spill]) -> Vec<Option<(usize, usize)>> {
+    let placed = placed(d, plan);
+    let of = |s: &Spill| {
+        let hit = placed.iter().find(|p| std::ptr::eq(p.0, s))?;
+        Some((hit.1.new, hit.1.val))
+    };
+    plan.iter().map(of).collect()
+}
+
+// TRLC-LINKS: REQ-TC-909
+/// The description `cand` (second loads `pairs`, each a new value and the value loaded
+/// first) without the second loads of the new values `skipped`: their load statements go and
+/// their readers read the first load again; every value keeps its index. On a description
+/// [`apply`] made from `d` with every entry taken, this is [`apply`] of `d` with the entries
+/// of `skipped` marked [`Spill::skip`].
+pub fn realize(cand: &Desc, pairs: &[(usize, usize)], skipped: &[usize]) -> Desc {
+    let mut out = cand.clone();
+    let back: Vec<(usize, usize)> = (pairs.iter())
+        .filter(|p| skipped.contains(&p.0))
+        .copied()
+        .collect();
+    let gone = |s: &Stmt| matches!(s, Stmt::Load { dst, .. } if back.iter().any(|p| p.0 == *dst));
+    out.stmts = (cand.stmts.iter())
+        .filter(|s| !gone(s))
+        .map(|s| back.iter().fold(s.clone(), |s, &(n, v)| rename(&s, n, v)))
+        .collect();
     out
 }
 

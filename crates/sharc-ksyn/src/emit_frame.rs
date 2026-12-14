@@ -257,7 +257,7 @@ impl Em<'_> {
         out
     }
 
-    // TRLC-LINKS: REQ-TC-882
+    // TRLC-LINKS: REQ-TC-882, REQ-TC-910
     /// Word `w` of block `b` on `bus` as an operand for straight-line code with every chain
     /// set: through a chain over the block on that bus whose word is known (`at`: chain to
     /// the word it points at), else through instance registers loaded from the frame into
@@ -276,7 +276,7 @@ impl Em<'_> {
             }
             let p = at(self, c)?;
             let p = match ch.len {
-                Some(n) if n > 0 => p.rem_euclid(n),
+                Some(n) if n > 0 => ch.base + (p - ch.base).rem_euclid(n),
                 _ => p,
             };
             Some(format!(
@@ -390,11 +390,12 @@ impl Em<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-882
+    // TRLC-LINKS: REQ-TC-882, REQ-TC-910
     /// The setup steps of chain `c` over block `b` (`ring`: a still chain over a ring).
     fn chain_waves(&mut self, c: &crate::addr::Chain, (b, ring): (usize, bool), w: &mut Waves) {
         let i = c.ireg;
         match self.based.iter().find(|x| x.0 == b) {
+            _ if c.base != 0 && !ring => self.ranged_waves((i, b, c.base), w),
             Some(&(_, f)) if ring => w[3].push(format!("I{i} = B{f}")),
             Some(&(_, f)) => w[3].push(format!("B{i} = B{f}")),
             None => self.first_waves((i, b, ring), w),
@@ -402,16 +403,27 @@ impl Em<'_> {
         if !ring {
             w[4].push(format!("L{i} = {}", c.len.unwrap_or(0)));
         }
-        if c.start != 0 {
-            w[5].push(format!("MODIFY(I{i}, {})", c.start));
+        if c.start != c.base {
+            w[5].push(format!("MODIFY(I{i}, {})", c.start - c.base));
         }
     }
 
+    // TRLC-LINKS: REQ-TC-910
+    /// The base steps of chain `i` circular over a part of block `b` from word `base` on: its
+    /// own base, from the instance or the frame's bottom (the block's other chains copy the
+    /// block's start, not this one).
+    fn ranged_waves(&mut self, (i, b, base): (u8, usize, i64), w: &mut Waves) {
+        let (src, off) = self.block_src(b);
+        w[0].push(format!("I{i} = {src}"));
+        w[1].push(format!("MODIFY(I{i}, {})", off + base));
+        w[2].push(format!("B{i} = I{i}"));
+    }
+
     // TRLC-LINKS: REQ-TC-881, REQ-TC-882
-    /// The base steps of the first chain `i` over block `b`: from the instance, or the
-    /// frame's bottom for a frame block.
-    fn first_waves(&mut self, (i, b, ring): (u8, usize, bool), w: &mut Waves) {
-        let (src, off) = match self.frame_block(b) {
+    /// Where block `b` starts at the entry: a register and the offset from it (the instance's
+    /// part, or the frame's bottom for a frame block).
+    fn block_src(&self, b: usize) -> (String, i64) {
+        match self.frame_block(b) {
             Some(lo) => {
                 let off = i64::from(self.frame_words()) - i64::from(lo);
                 ("I7".to_string(), off)
@@ -420,7 +432,14 @@ impl Em<'_> {
                 let (r, off) = self.inst_base(b);
                 (format!("R{r}"), i64::from(off))
             }
-        };
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-881, REQ-TC-882
+    /// The base steps of the first chain `i` over block `b`: from the instance, or the
+    /// frame's bottom for a frame block.
+    fn first_waves(&mut self, (i, b, ring): (u8, usize, bool), w: &mut Waves) {
+        let (src, off) = self.block_src(b);
         w[0].push(format!("I{i} = {src}"));
         if off != 0 {
             w[1].push(format!("MODIFY(I{i}, {off})"));

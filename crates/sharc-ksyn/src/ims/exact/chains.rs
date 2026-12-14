@@ -47,13 +47,14 @@ impl Ims<'_, '_> {
         if !self.rows.p.chains {
             return;
         }
-        let laid = Laid::new(self.rows.cx);
+        let hot: Vec<usize> = self.rows.p.hot.iter().copied().collect();
+        let laid = Laid::with_levels(self.rows.cx, (&hot, self.rows.p.levels));
         for bus in [Bus::Dm, Bus::Pm] {
             self.dag_clauses(m, &laid, bus);
         }
     }
 
-    // TRLC-LINKS: REQ-TC-908
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-910
     /// The count of `bus`'s DAG.
     fn dag_clauses(&self, m: &mut Model, laid: &Laid, bus: Bus) {
         let cx = self.rows.cx;
@@ -85,6 +86,9 @@ impl Ims<'_, '_> {
         for (&r, &v) in &dag.win {
             counted.extend(std::iter::repeat_n(v, laid.windows(r).max(1)));
         }
+        let (plain, bcast) = self.level_clauses(m, laid, bus);
+        counted.extend(plain);
+        m.cnf.at_most(&bcast, 1);
         let bplaces: Vec<i32> = dag.bplace.values().copied().collect();
         m.cnf.at_most(&bplaces, 1);
         let bwords: Vec<i32> = dag.bword.values().copied().collect();
@@ -93,7 +97,7 @@ impl Ims<'_, '_> {
         m.cnf.at_most(&counted, pool);
     }
 
-    // TRLC-LINKS: REQ-TC-908
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-910
     /// The registers option `x` (an access on the DAG's bus) needs, into `dag`.
     fn count_option(&self, m: &mut Model, laid: &Laid, (x, dag): (&Opt, &mut Dag)) {
         let cx = self.rows.cx;
@@ -113,9 +117,11 @@ impl Ims<'_, '_> {
         let laid_here = laid_region(cx, r);
         if bcast {
             implied(m, x, (&mut dag.bplace, r));
-            if laid_here && x.form == Some(Access::Shared) {
-                implied(m, x, (&mut dag.bword, obj));
-            }
+        }
+        if laid.level[obj] {
+            // on its level run, counted by the run's descents (REQ-TC-910)
+        } else if bcast {
+            bcast_option(m, (laid, x, dag), (obj, r, laid_here));
         } else if !laid_here {
             if x.form.is_none() {
                 implied(m, x, (&mut dag.formless, x.node));
@@ -130,6 +136,76 @@ impl Ims<'_, '_> {
         } else {
             hot_option(m, x, (dag, (obj, r), lane_word(kind)));
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-910
+    /// The registers of the level runs on `bus`'s DAG: of the plain runs (for the DAG's
+    /// chain registers) and of the broadcast ones (for its broadcast index register).
+    fn level_clauses(&self, m: &mut Model, laid: &Laid, bus: Bus) -> (Vec<i32>, Vec<i32>) {
+        let (mut plain, mut bcast) = (Vec::new(), Vec::new());
+        let here = laid
+            .runs
+            .iter()
+            .filter(|u| self.rows.region_bus[u.region] == Some(bus));
+        for run in here {
+            let lits = self.run_count(m, &run.ops);
+            match run.bcast {
+                true => bcast.extend(lits),
+                false => plain.extend(lits),
+            }
+        }
+        (plain, bcast)
+    }
+
+    // TRLC-LINKS: REQ-TC-910
+    /// The registers of the run over the accesses `ops` (in block order): one per descent
+    /// round the loop (an access in an earlier row than the one before it in block order, the
+    /// last back to the first), and one more when there are two or more (a run that is not one
+    /// chain splits into chains at its descents and at its ends); one for a run of one.
+    fn run_count(&self, m: &mut Model, ops: &[usize]) -> Vec<i32> {
+        let n = ops.len();
+        if n == 1 {
+            let one = m.cnf.var();
+            m.cnf.clauses.push(vec![one]);
+            return vec![one];
+        }
+        let rows: Vec<Vec<i32>> = ops.iter().map(|&o| self.row_vars(m, o)).collect();
+        let mut d: Vec<i32> = Vec::new();
+        for j in 0..n {
+            let (a, b) = (&rows[j], &rows[(j + 1) % n]);
+            let dj = m.cnf.var();
+            let clauses = (a.iter().zip(b)).map(|(&ra, &rb)| vec![-rb, ra, dj]);
+            m.cnf.clauses.extend(clauses.collect::<Vec<_>>());
+            d.push(dj);
+        }
+        let more = m.cnf.var();
+        let pairs = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j)));
+        let clauses: Vec<Vec<i32>> = pairs.map(|(i, j)| vec![-d[i], -d[j], more]).collect();
+        m.cnf.clauses.extend(clauses);
+        d.push(more);
+        d
+    }
+
+    // TRLC-LINKS: REQ-TC-910
+    /// Variables "node `o` is in row `q` modulo II or an earlier one", for each row: they
+    /// rise once, and each option of the node holds them from its row on.
+    fn row_vars(&self, m: &mut Model, o: usize) -> Vec<i32> {
+        let ii = self.rows.ii as usize;
+        let rho: Vec<i32> = (0..ii).map(|_| m.cnf.var()).collect();
+        m.cnf.clauses.push(vec![rho[ii - 1]]);
+        let ladder = rho.windows(2).map(|w| vec![-w[0], w[1]]);
+        m.cnf.clauses.extend(ladder.collect::<Vec<_>>());
+        let at: Vec<(i32, usize)> = (m.opts.iter())
+            .filter(|x| x.node == o)
+            .map(|x| (x.var, x.t.rem_euclid(ii as i32) as usize))
+            .collect();
+        for (x, r) in at {
+            m.cnf.clauses.push(vec![-x, rho[r]]);
+            if r > 0 {
+                m.cnf.clauses.push(vec![-x, -rho[r - 1]]);
+            }
+        }
+        rho
     }
 
     // TRLC-LINKS: REQ-TC-908
@@ -181,5 +257,23 @@ fn lane_word(k: &Kind) -> i64 {
     match k {
         Kind::Store { lane: Some(l), .. } => i64::from(*l),
         _ => 0,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-908, REQ-TC-910
+/// The registers broadcast load option `x` of object `obj` (region `r`, laid out or not)
+/// needs beyond its place's broadcast register: when the register walks a level run of the
+/// region the load rides it by offset, so it goes alone; else a shared access of a laid-out
+/// region holds the register at its word.
+fn bcast_option(
+    m: &mut Model,
+    (laid, x, dag): (&Laid, &Opt, &mut Dag),
+    (obj, r, laid_here): (usize, usize, bool),
+) {
+    let walked = laid.runs.iter().any(|u| u.bcast && u.region == r);
+    if walked && x.form.is_some_and(|f| f != Access::Bare) {
+        m.cnf.clauses.push(vec![-x.var]);
+    } else if !walked && laid_here && x.form == Some(Access::Shared) {
+        implied(m, x, (&mut dag.bword, obj));
     }
 }

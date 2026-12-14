@@ -36,8 +36,9 @@ impl Builder<'_> {
                 .copied()
                 .collect();
             self.main_chain(place, &accs)?;
+            self.level_chains(place, &accs);
             let (exact, riders): (Vec<Acc>, Vec<Acc>) = (accs.into_iter())
-                .filter(|a| !self.is_main(a))
+                .filter(|a| !self.is_main(a) && !self.is_level(a))
                 .partition(|a| a.reach == Reach::No);
             self.exact_chains(place, &exact);
             self.riders(place, riders);
@@ -49,6 +50,53 @@ impl Builder<'_> {
     /// Whether access `a` is of a main object.
     fn is_main(&self, a: &Acc) -> bool {
         self.laid.as_ref().is_some_and(|l| l.main[a.obj])
+    }
+
+    // TRLC-LINKS: REQ-TC-910
+    /// Whether access `a` walks a level chain.
+    fn is_level(&self, a: &Acc) -> bool {
+        self.laid.as_ref().is_some_and(|l| l.level[a.obj])
+    }
+
+    // TRLC-LINKS: REQ-TC-910
+    /// The chains of the level runs of `place` among `accs`: a run whose accesses run in its
+    /// block order round the loop (one descent) is one chain circular over its words; else
+    /// one chain per stretch of the block order whose accesses run in order.
+    fn level_chains(&mut self, place: Place, accs: &[Acc]) {
+        let Some(laid) = self.laid.clone() else {
+            return;
+        };
+        for run in &laid.runs {
+            let mut members: Vec<Acc> = Vec::new();
+            for &op in &run.ops {
+                members.extend(accs.iter().filter(|a| a.op == op));
+            }
+            if members.len() != run.ops.len() {
+                continue;
+            }
+            for stretch in stretches(&members, laid.w) {
+                self.level_chain(place, (&stretch, run.bcast), laid.w);
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-910
+    /// One chain over the level accesses `members` (in block order, next to each other),
+    /// circular over their words, broadcast or not.
+    fn level_chain(&mut self, place: Place, (members, bcast): (&[Acc], bool), w: i64) {
+        let mut parts: Vec<&Acc> = members.iter().collect();
+        parts.sort_by_key(|a| (a.q, a.part));
+        let ireg = self.take_i(bcast, place);
+        self.chains.push(Chain {
+            ireg,
+            place,
+            bus: self.bus,
+            parts: parts.iter().map(|a| a.part).collect(),
+            start: members[0].off,
+            adv: 0,
+            len: Some(members.len() as i64 * w),
+            base: members[0].off,
+        });
     }
 
     // TRLC-LINKS: REQ-TC-908
@@ -73,6 +121,7 @@ impl Builder<'_> {
             adv: 0,
             len: Some(parts.len() as i64 * w),
             parts,
+            base: 0,
         });
         Ok(())
     }
@@ -101,6 +150,7 @@ impl Builder<'_> {
                 adv: 0,
                 len: self.shape(place).1,
                 parts,
+                base: 0,
             });
         }
     }
@@ -132,6 +182,7 @@ impl Builder<'_> {
                         start,
                         adv: 0,
                         len: self.shape(place).1,
+                        base: 0,
                     });
                     self.chains.len() - 1
                 }
@@ -139,6 +190,30 @@ impl Builder<'_> {
             self.offs.push((a.part, c));
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-910
+/// The stretches of a level run's accesses `members` (in block order, `w` words apart): the
+/// whole run when its accesses run in block order round the loop (one descent of their body
+/// positions, the last back to the first, counted), else the stretches between the descents.
+fn stretches(members: &[Acc], w: i64) -> Vec<Vec<Acc>> {
+    let n = members.len();
+    let down = |j: usize| members[(j + 1) % n].q < members[j].q;
+    let descents = (0..n).filter(|&j| down(j)).count();
+    if descents <= 1 {
+        return vec![members.to_vec()];
+    }
+    let mut out: Vec<Vec<Acc>> = vec![Vec::new()];
+    for (j, a) in members.iter().enumerate() {
+        let apart = j > 0 && (down(j - 1) || a.off != members[j - 1].off + w);
+        if apart {
+            out.push(Vec::new());
+        }
+        if let Some(s) = out.last_mut() {
+            s.push(*a);
+        }
+    }
+    out
 }
 
 // TRLC-LINKS: REQ-TC-908

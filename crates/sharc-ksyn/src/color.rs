@@ -513,7 +513,7 @@ impl Color<'_, '_, '_> {
         if most == 0 {
             return out;
         }
-        let most = most.min(self.spare_slots());
+        let most = self.most_again(loaded.len(), most);
         for u in loaded {
             let val = self.inst[u].val;
             let Some(direct) = self.split_of(u) else {
@@ -524,6 +524,7 @@ impl Color<'_, '_, '_> {
                 direct: direct.clone(),
                 remat: false,
                 again: true,
+                skip: false,
             };
             let fresh = !out.iter().any(|x| x.0 == val);
             if fresh && crate::reload::moved(d, &s).is_some() {
@@ -534,6 +535,17 @@ impl Color<'_, '_, '_> {
             }
         }
         out
+    }
+
+    // TRLC-LINKS: REQ-TC-892, REQ-TC-909
+    /// How many of `loaded` values a miss names for a second load, `most` asked for: offered
+    /// to the exact times (REQ-TC-909) a second load takes a bus slot only when the times take
+    /// it, so every one that may be cut; else no more than the table's spare slots.
+    fn most_again(&self, loaded: usize, most: usize) -> usize {
+        match self.s.rows.p.choose {
+            true => loaded,
+            false => most.min(self.spare_slots()),
+        }
     }
 
     // TRLC-LINKS: REQ-TC-892
@@ -683,7 +695,7 @@ impl Color<'_, '_, '_> {
         ]
     }
 
-    // TRLC-LINKS: REQ-TC-876
+    // TRLC-LINKS: REQ-TC-876, REQ-TC-909
     /// The schedule: every node's parts and every load, in time order, and the instances.
     fn schedule(&self) -> Schedule {
         let r = &self.s.rows;
@@ -726,6 +738,8 @@ impl Color<'_, '_, '_> {
             robust: true,
             wide: true,
             chains: r.p.chains,
+            hot: r.p.hot.iter().copied().collect(),
+            levels: r.p.chains && r.p.levels,
         }
     }
 

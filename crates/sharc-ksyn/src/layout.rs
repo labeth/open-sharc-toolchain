@@ -88,9 +88,11 @@ pub fn layout(cx: &Ctx, s: &Schedule) -> Layout {
     let mut b = Builder {
         d,
         acc: accesses(cx, s),
-        chained: s
-            .chains
-            .then(|| (crate::laid::Laid::new(cx), centres(cx, s))),
+        chained: s.chains.then(|| {
+            let laid = crate::laid::Laid::with_levels(cx, (&s.hot, s.levels));
+            let c = centres(cx, s, &laid);
+            (laid, c)
+        }),
         l: Layout {
             blocks: Vec::new(),
             place: vec![[None, None]; d.objs.len()],
@@ -120,12 +122,12 @@ struct Builder<'d> {
 /// Per (region, bus) the object of a broadcast load that shares its instruction.
 type Centres = Vec<((usize, Bus), usize)>;
 
-// TRLC-LINKS: REQ-TC-908
+// TRLC-LINKS: REQ-TC-908, REQ-TC-910
 /// The objects of the broadcast loads of places the engine lays out that share their
 /// instruction with another access (the first per region and bus): the broadcast index
 /// register points at its word, so the layout puts it where that register reaches the
 /// block's hot words.
-fn centres(cx: &Ctx, s: &Schedule) -> Centres {
+fn centres(cx: &Ctx, s: &Schedule, laid: &crate::laid::Laid) -> Centres {
     let mut out: Centres = Vec::new();
     for (k, p) in s.parts.iter().enumerate() {
         let PartKind::Mem(bus) = p.kind else {
@@ -142,7 +144,8 @@ fn centres(cx: &Ctx, s: &Schedule) -> Centres {
         let r = cx.d.objs[obj].region;
         let q = body_pos(p.t, s.ii, s.rotation);
         let shared = !crate::addr::alone(s, (k, q));
-        if shared && crate::laid::laid(cx, r) && !out.iter().any(|x| x.0 == (r, bus)) {
+        let hot = crate::laid::laid(cx, r) && !laid.level[obj];
+        if shared && hot && !out.iter().any(|x| x.0 == (r, bus)) {
             out.push(((r, bus), obj));
         }
     }
@@ -235,17 +238,21 @@ impl Builder<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-908
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-910
     /// The accessed objects `objs` of region `r` on `bus` (in body order of first access) in
-    /// block order: with chain-step addressing the main objects first, then the hot ones
-    /// ([`crate::laid`]); else as they are.
+    /// block order: with chain-step addressing the main objects first, then those on level
+    /// chains in their order (REQ-TC-910), then the hot ones ([`crate::laid`]); else as they
+    /// are.
     fn chain_order(&self, objs: Vec<usize>, (r, bus): (usize, Bus)) -> Vec<usize> {
         let Some((laid, centres)) = &self.chained else {
             return objs;
         };
         let (main, hot): (Vec<usize>, Vec<usize>) = objs.into_iter().partition(|&o| laid.main[o]);
+        let hot: Vec<usize> = hot.into_iter().filter(|&o| !laid.level[o]).collect();
         let centre = centres.iter().find(|x| x.0 == (r, bus)).map(|x| x.1);
+        let level = laid.order[r].iter().copied();
         main.into_iter()
+            .chain(level)
             .chain(crate::laid::hot_order(hot, centre, laid.w))
             .collect()
     }

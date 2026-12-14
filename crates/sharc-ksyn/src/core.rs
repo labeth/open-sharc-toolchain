@@ -66,6 +66,11 @@ const REPAIRS: usize = 40;
 const HEADROOM: usize = 6;
 /// Readers this far apart share a load at first.
 const GAP: i32 = 6;
+/// Registers of each role group the exact times' bounds may keep free (REQ-TC-909).
+const GHEAD: u8 = 3;
+/// Registers of the file the exact times' bounds may keep free beyond the first, for the
+/// second loads offered (REQ-TC-909).
+const FHEAD: u8 = 3;
 
 // TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891
 /// One run: times, loads, registers, without the judges. The times are tried with the
@@ -103,7 +108,7 @@ fn build_from(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
     Err(first.unwrap_or(Miss::Times(notes)))
 }
 
-// TRLC-LINKS: REQ-TC-895, REQ-TC-898
+// TRLC-LINKS: REQ-TC-895, REQ-TC-898, REQ-TC-909
 /// The exact times first when the settings give them an effort ([`Params::exact`], SAT
 /// conflicts): their run unless it found no times (logged).
 fn exact_first(cx: &Ctx, ii: i32, (p, carry): Run) -> Option<Result<Schedule, Miss>> {
@@ -113,6 +118,10 @@ fn exact_first(cx: &Ctx, ii: i32, (p, carry): Run) -> Option<Result<Schedule, Mi
     let got = build_exact_from(cx, ii, (p, carry));
     if let Err(Miss::Times(note)) = &got {
         eprintln!("exact {ii}: {note}");
+        if p.choose {
+            // the times that follow are iterative: they take every offered second load
+            *carry = None;
+        }
         return None;
     }
     Some(got)
@@ -125,7 +134,7 @@ pub fn build_exact(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
     build_exact_from(cx, ii, (p, &mut None))
 }
 
-// TRLC-LINKS: REQ-TC-895, REQ-TC-906
+// TRLC-LINKS: REQ-TC-895, REQ-TC-906, REQ-TC-909
 /// [`build_exact`] from the times `carry` holds (with [`Params::warm`]); `carry` then holds
 /// this run's times.
 fn build_exact_from(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
@@ -134,7 +143,7 @@ fn build_exact_from(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss
     };
     let warm = carry.take().filter(|_| p.warm);
     let got = exact_runs(&mut s, p, warm.as_ref());
-    if p.warm {
+    if p.warm || p.choose {
         *carry = s.carry();
     }
     got
@@ -154,7 +163,7 @@ fn unsolved(s: &Ims, (spent, effort): (u64, u64), last: Option<Miss>) -> Miss {
     last.unwrap_or(Miss::Times(note))
 }
 
-// TRLC-LINKS: REQ-TC-895, REQ-TC-896, REQ-TC-898, REQ-TC-906
+// TRLC-LINKS: REQ-TC-895, REQ-TC-896, REQ-TC-898, REQ-TC-906, REQ-TC-909
 /// The exact times of `s` (from `warm` when given), coloured, with a register more kept
 /// free after each miss for want of room.
 fn exact_runs(s: &mut Ims, p: &Params, warm: Option<&Carry>) -> Result<Schedule, Miss> {
@@ -169,15 +178,48 @@ fn exact_runs(s: &mut Ims, p: &Params, warm: Option<&Carry>) -> Result<Schedule,
         }
         // the solved times as they are: the register bounds hold for them, a sink or hoist
         // after them would lengthen lives past those bounds
-        s.split_loads();
-        match color(s) {
-            Err(why @ (Why::Again(_) | Why::Full(_))) => last = Some(Miss::Registers(why)),
-            Err(Why::Capped(note)) => return Err(Miss::Capped(note)),
-            got => return got.map_err(Miss::Registers),
+        let got = if p.optional.is_empty() {
+            s.split_loads();
+            color(s).map_err(Miss::Registers)
+        } else {
+            realized(s, p)
+        };
+        match got {
+            Err(Miss::Registers(why @ (Why::Again(_) | Why::Full(_)))) => {
+                last = Some(Miss::Registers(why));
+            }
+            Err(Miss::Registers(Why::Capped(note))) => return Err(Miss::Capped(note)),
+            got => return got,
         }
         s.tighten();
     }
     Err(last.unwrap_or_else(|| Miss::Times(s.note.clone())))
+}
+
+// TRLC-LINKS: REQ-TC-909
+/// The registers of the exact times `s` of a description with offered second loads
+/// (settings `p`): the description they realize (the second loads they left out dropped),
+/// its ops placed where `s` has them, coloured.
+fn realized(s: &Ims, p: &Params) -> Result<Schedule, Miss> {
+    let skipped = s.skipped();
+    let cx = s.rows.cx;
+    let real = crate::reload::realize(cx.d, &p.optional, &skipped);
+    let rcx = Ctx::rewritten(&real, cx.orig, cx.m);
+    let rp = Params {
+        optional: Vec::new(),
+        ..p.clone()
+    };
+    let times = s.realized_times();
+    let placed = Ims::new(Rows::new(&rcx, &rp, s.rows.ii), None)
+        .filter(|r| r.rows.cx.g.ops.len() == times.len());
+    let Some(mut r) = placed else {
+        return Err(Miss::Judge("the realized description has other ops".into()));
+    };
+    if !r.place_held(&times) {
+        return Err(Miss::Judge("the realized times do not hold".into()));
+    }
+    r.split_loads();
+    color(&r).map_err(Miss::Registers)
 }
 
 // TRLC-LINKS: REQ-TC-875
@@ -218,11 +260,20 @@ fn times<'c, 'a>(
     Ok(s)
 }
 
-// TRLC-LINKS: REQ-TC-877, REQ-TC-783
+// TRLC-LINKS: REQ-TC-877, REQ-TC-783, REQ-TC-909
 /// One run with the judges: the schedule emits, the evaluator times its loop at the II and
 /// the kernel validates against the description.
 fn judged(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
     let s = build_from(cx, ii, (p, carry))?;
+    let skipped = carry.as_ref().map_or(&[][..], Carry::skipped);
+    let (real, rcx);
+    let cx = if skipped.is_empty() {
+        cx
+    } else {
+        real = crate::reload::realize(cx.d, &p.optional, skipped);
+        rcx = Ctx::rewritten(&real, cx.orig, cx.m);
+        &rcx
+    };
     let k = crate::emit::emit(cx, &s).map_err(|e| {
         if e.starts_with("out of index") || e.starts_with("out of modify") {
             Miss::Address(e)
@@ -244,11 +295,11 @@ fn judged(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-878, REQ-TC-898
+// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909
 /// The schedule the settings `p` give at `ii` (a cache record's replay; `cx` with the
 /// record's spills applied); none, loudly, when the safety cap stopped it.
 pub fn replay(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
-    if p.warm {
+    if p.warm || p.choose && !p.times.is_empty() {
         // its times came from the runs before it: the record holds them (REQ-TC-906)
         return placed(cx, ii, p);
     }
@@ -296,6 +347,11 @@ impl std::fmt::Debug for Start {
 struct Fix {
     p: Params,
     rounds: Vec<Vec<Spill>>,
+    /// The second loads offered to the exact times (REQ-TC-909), on the description of the
+    /// rounds.
+    offers: Vec<Spill>,
+    /// The values whose offered second load a later miss named again: taken for good.
+    forced: std::collections::BTreeSet<usize>,
 }
 
 impl Fix {
@@ -305,22 +361,61 @@ impl Fix {
         crate::spill::apply_rounds(cx.d, &self.rounds)
     }
 
-    // TRLC-LINKS: REQ-TC-877
-    /// The schedule found with these settings.
-    fn hit(self, sched: Schedule) -> Hit {
-        Hit {
-            sched,
-            params: self.p,
-            spills: self.rounds,
+    // TRLC-LINKS: REQ-TC-909
+    /// The description of a run: `base` (the rewrites so far) with every offered second load;
+    /// the settings name those the times may leave out ([`Params::optional`]: not the forced
+    /// ones) and their objects ([`Params::hot`]).
+    fn candidate(&mut self, base: &Desc) -> Desc {
+        let pairs = crate::reload::offered(base, &self.offers)
+            .into_iter()
+            .flatten();
+        self.p.optional = pairs.filter(|p| !self.forced.contains(&p.1)).collect();
+        let objs = self.offers.iter().filter_map(|o| loaded_obj(base, o.val));
+        self.p.hot.extend(objs);
+        match self.offers.is_empty() {
+            true => base.clone(),
+            false => crate::reload::apply(base, &self.offers),
         }
     }
 
-    // TRLC-LINKS: REQ-TC-877, REQ-TC-892
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-909
+    /// The schedule found with these settings on `base`, the offered second loads of the
+    /// values `skipped` left out.
+    fn hit(mut self, sched: Schedule, (base, skipped): (&Desc, &[usize])) -> Hit {
+        let pairs = crate::reload::offered(base, &self.offers);
+        let mut spills = self.rounds;
+        let marked = (self.offers.into_iter().zip(pairs)).map(|(o, p)| Spill {
+            skip: p.is_some_and(|p| skipped.contains(&p.0)),
+            ..o
+        });
+        let marked: Vec<Spill> = marked.collect();
+        if !marked.is_empty() {
+            spills.push(marked);
+        }
+        self.p.optional.clear();
+        Hit {
+            sched,
+            params: self.p,
+            spills,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-892, REQ-TC-909
     /// The repair of `miss` on the rewritten description `d`: values kept out of packed
     /// instructions, loaded values loaded again, a spill of the first waiting values a
     /// reload can serve (else loads shared less), accesses alone; `false` when none is
-    /// left.
-    fn repair(&mut self, d: &Desc, miss: &Miss) -> bool {
+    /// left. With the choices on ([`Params::choose`]) a second load or a keep-apart is
+    /// offered to the exact times instead (`run`: the run's description and the second loads
+    /// its times left out).
+    fn repair(&mut self, d: &Desc, (run, miss): (Option<(&Desc, &[usize])>, &Miss)) -> bool {
+        match miss {
+            Miss::Registers(Why::Apart(vals)) if self.p.choose => return self.keep_apart(vals),
+            Miss::Registers(Why::Again(vals)) if self.p.choose => {
+                let (cand, skipped) = run.unwrap_or((d, &[]));
+                return self.offer(d, (cand, skipped), vals);
+            }
+            _ => {}
+        }
         match miss {
             Miss::Registers(Why::Apart(vals)) => {
                 let before = self.p.apart.len();
@@ -334,6 +429,138 @@ impl Fix {
             Miss::Registers(Why::Full(full)) => self.spill(d, full),
             Miss::Address(e) => self.fewer_pairs(crate::addr::Shortfall::parse(e)),
             _ => false,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-909
+    /// Whether no repair rewrote the description or offered a second load yet.
+    fn untouched(&self) -> bool {
+        self.rounds.is_empty() && self.offers.is_empty()
+    }
+
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-906, REQ-TC-909
+    /// The hit of a run on `base` (with the offers) whose times `carry` holds: a warm run's
+    /// times came from the runs before it, and a run with offers realizes the ones its times
+    /// took, so the record keeps the times.
+    fn found(mut self, sched: Schedule, (base, carry): (&Desc, &Option<Carry>)) -> Hit {
+        self.p.times = carry.as_ref().map_or_else(Vec::new, Carry::times);
+        let skipped = carry.as_ref().map_or(&[][..], Carry::skipped);
+        self.hit(sched, (base, skipped))
+    }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// The log note of the offers: how many second loads are offered and how many the run's
+    /// times left out (empty without the choices).
+    fn offered(&self, carry: &Option<Carry>) -> String {
+        if !self.p.choose {
+            return String::new();
+        }
+        let out = carry.as_ref().map_or(0, |c| c.skipped().len());
+        format!(
+            " ({} second loads offered, {out} left out)",
+            self.offers.len()
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-909
+    /// The repair of `miss` of a run on `cand` (the rewritten description `base` with the
+    /// offers; `carry`: the run's times) and the offers moved onto a new rewrite; `false` when
+    /// no repair is left.
+    fn repaired(
+        &mut self,
+        cx: &Ctx,
+        (base, cand): (&Desc, &Desc),
+        (carry, miss): (&Option<Carry>, &Miss),
+    ) -> bool {
+        let skipped = carry
+            .as_ref()
+            .map_or_else(Vec::new, |c| c.skipped().to_vec());
+        let rounds = self.rounds.len();
+        if !self.repair(base, (Some((cand, &skipped)), miss)) {
+            return false;
+        }
+        if self.rounds.len() > rounds && !self.offers.is_empty() {
+            let new = self.rewritten(cx);
+            self.remap(base, &new);
+        }
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// Offer second loads for the loaded values `vals` (each with the statements that keep
+    /// the first load, of the description `cand` realized without the second loads
+    /// `skipped`) on the rewritten description `base`; when each is offered already, the
+    /// file's bounds keep one more register free (at most [`FHEAD`]), so the times take the
+    /// second loads they choose, then the named ones are taken for good; `false` when each is
+    /// forced already or is a second load itself.
+    fn offer(
+        &mut self,
+        base: &Desc,
+        (cand, skipped): (&Desc, &[usize]),
+        vals: &[(usize, Vec<usize>)],
+    ) -> bool {
+        let real = crate::reload::realize(cand, &self.p.optional, skipped);
+        let inserted: Vec<usize> = (real.stmts.iter())
+            .map(|s| {
+                usize::from(
+                    matches!(s, crate::desc::Stmt::Load { dst, .. } if *dst >= base.vals.len()),
+                )
+            })
+            .scan(0, |n, x| {
+                *n += x;
+                Some(*n - x)
+            })
+            .collect();
+        let before = self.offers.len();
+        let mut named = Vec::new();
+        for (val, direct) in vals.iter().filter(|v| v.0 < base.vals.len()) {
+            if self.offers.iter().any(|o| o.val == *val) {
+                named.push(*val);
+                continue;
+            }
+            let direct = direct.iter().map(|&j| j - inserted[j]).collect();
+            self.offers.push(again(&(*val, direct)));
+        }
+        if self.offers.len() > before {
+            return true;
+        }
+        if self.p.fhead < FHEAD {
+            self.p.fhead += 1;
+            return true;
+        }
+        let forced = self.forced.len();
+        self.forced.extend(named);
+        self.forced.len() > forced
+    }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// Values that miss their role groups: kept apart; when each is kept apart already, each
+    /// role group's bounds in the exact times keep one more register free (at most
+    /// [`GHEAD`]); `false` when none is left.
+    fn keep_apart(&mut self, vals: &[usize]) -> bool {
+        let p = &mut self.p;
+        let new: Vec<usize> = vals
+            .iter()
+            .filter(|v| !p.apart.contains(v))
+            .copied()
+            .collect();
+        if !new.is_empty() {
+            p.apart.extend(new);
+            return true;
+        }
+        let room = p.ghead < GHEAD;
+        p.ghead += u8::from(room);
+        room
+    }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// The offers (on description `old`) on `new`, a rewrite of it that only adds
+    /// statements: the statements that keep each first load follow their new indices.
+    fn remap(&mut self, old: &Desc, new: &Desc) {
+        let map = crate::ims::align(&old.stmts, &new.stmts);
+        let at = |j: usize| map.iter().position(|&m| m == Some(j));
+        for o in &mut self.offers {
+            o.direct = o.direct.iter().filter_map(|&j| at(j)).collect();
         }
     }
 
@@ -389,6 +616,7 @@ impl Fix {
                 val,
                 direct: Vec::new(),
                 again: false,
+                skip: false,
                 remat: false,
             })
             .collect();
@@ -402,6 +630,15 @@ impl Fix {
     }
 }
 
+// TRLC-LINKS: REQ-TC-909
+/// The object value `v` is loaded from in `d` (by a load that is not of a scratch word).
+fn loaded_obj(d: &Desc, v: usize) -> Option<usize> {
+    d.stmts.iter().find_map(|s| match *s {
+        crate::desc::Stmt::Load { dst, obj, .. } if dst == v => Some(obj),
+        _ => None,
+    })
+}
+
 // TRLC-LINKS: REQ-TC-892
 /// The second load of a loaded value, its `direct` statements keeping the first.
 fn again((val, direct): &(usize, Vec<usize>)) -> Spill {
@@ -410,6 +647,7 @@ fn again((val, direct): &(usize, Vec<usize>)) -> Spill {
         direct: direct.clone(),
         remat: false,
         again: true,
+        skip: false,
     }
 }
 
@@ -425,7 +663,7 @@ fn spillable(d: &Desc, v: usize) -> bool {
         .any(|s| crate::spill::renamable(d, s, v))
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909
 /// The core at `ii` from `start`: run, judge, repair and run again until a
 /// schedule stands or no repair is left. Each run (repair round) has its own effort; `Err`
 /// when the wall-clock safety cap stopped a run.
@@ -433,26 +671,29 @@ pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<Option<Hit>, Capped> {
     let mut fix = Fix {
         p: start.params.clone(),
         rounds: Vec::new(),
+        offers: Vec::new(),
+        forced: Default::default(),
     };
     let mut carry = None;
     for _ in 0..REPAIRS {
-        let d = fix.rewritten(cx);
+        let base = fix.rewritten(cx);
+        let d = fix.candidate(&base);
         let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
         let t0 = std::time::Instant::now();
-        let c = if fix.rounds.is_empty() { cx } else { &rcx };
+        let c = if fix.untouched() { cx } else { &rcx };
         let miss = match judged(c, ii, (&fix.p, &mut carry)) {
-            Ok(sched) => {
-                // a warm run's times came from the runs before it: the record keeps them
-                fix.p.times = carry.as_ref().map_or_else(Vec::new, Carry::times);
-                return Ok(Some(fix.hit(sched)));
-            }
+            Ok(sched) => return Ok(Some(fix.found(sched, (&base, &carry)))),
             Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
             Err(m) => m,
         };
         if start.log {
-            eprintln!("core {ii}: {miss:?} ({} ms)", t0.elapsed().as_millis());
+            eprintln!(
+                "core {ii}: {miss:?}{} ({} ms)",
+                fix.offered(&carry),
+                t0.elapsed().as_millis()
+            );
         }
-        if !fix.repair(&d, &miss) {
+        if !fix.repaired(cx, (&base, &d), (&carry, &miss)) {
             return Ok(None);
         }
     }
@@ -513,6 +754,8 @@ pub fn serial(cx: &Ctx, log: bool) -> Result<Option<Hit>, Capped> {
     let mut fix = Fix {
         p: serial_params(),
         rounds: Vec::new(),
+        offers: Vec::new(),
+        forced: Default::default(),
     };
     for _ in 0..4 * REPAIRS {
         let d = fix.rewritten(cx);
@@ -522,14 +765,14 @@ pub fn serial(cx: &Ctx, log: bool) -> Result<Option<Hit>, Capped> {
             return Ok(None);
         };
         let miss = match serial_at(c, len, &fix.p) {
-            Ok(sched) => return Ok(Some(fix.hit(sched))),
+            Ok(sched) => return Ok(Some(fix.hit(sched, (&d, &[])))),
             Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
             Err(m) => m,
         };
         if log {
             eprintln!("serial {len}: {miss:?}");
         }
-        if !fix.repair(&d, &miss) {
+        if !fix.repair(&d, (None, &miss)) {
             return Ok(None);
         }
     }

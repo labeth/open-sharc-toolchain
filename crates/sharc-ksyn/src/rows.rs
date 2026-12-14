@@ -64,6 +64,27 @@ pub struct Params {
     /// for a cache record of a run with [`Params::warm`]: its replay places them again
     /// instead of searching (REQ-TC-906). Empty otherwise.
     pub times: Vec<Option<At>>,
+    /// Second loads and keep-aparts as choices of the exact times (REQ-TC-909): a register
+    /// repair offers a second load or a keep-apart, the solver takes it or not with the
+    /// times, instead of a description rewrite per repair. Off by default.
+    pub choose: bool,
+    /// With [`Params::choose`]: the second loads offered in the description of this run,
+    /// each its new value and the value loaded first; a node of such a load may stay out of
+    /// the table. Not a setting of the result: no cache text.
+    pub optional: Vec<(usize, usize)>,
+    /// Registers of each role group the exact times' register bounds keep free (a value kept
+    /// apart that still misses its group raises it).
+    pub ghead: u8,
+    /// Registers of the file the exact times' register bounds keep free beyond the first (a
+    /// miss that names second loads the times left out raises it).
+    pub fhead: u8,
+    /// Objects whose loads were offered again: they count as accessed more than once in the
+    /// chain-step classification ([`crate::laid`]) whether the load was taken or not.
+    pub hot: BTreeSet<usize>,
+    /// With chain-step counting: level chains (REQ-TC-910, [`crate::laid::Run`]) for the
+    /// objects of records and scratch blocks accessed more than once, so a state word loaded
+    /// and stored may share its instructions. Off by default.
+    pub levels: bool,
 }
 
 /// The default wall-clock safety cap of one SAT solve: far above what the effort budgets
@@ -96,11 +117,11 @@ impl Params {
         self.cap_ms.unwrap_or(CAP_MS)
     }
 
-    // TRLC-LINKS: REQ-TC-878
+    // TRLC-LINKS: REQ-TC-878, REQ-TC-909, REQ-TC-910
     /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart, the
     /// values loaded again (`rV`), the exact phase's effort (`eN`, when on), the pairs
     /// limit (`pN`), carried times (`w`, REQ-TC-906) and chain-step counting (`c`,
-    /// REQ-TC-908).
+    /// REQ-TC-908), and the choice settings ([`Params::choose`], REQ-TC-909).
     pub fn text(&self) -> String {
         let apart: String = self.apart.iter().map(|v| format!(",{v}")).collect();
         let again: String = self.refresh.iter().map(|v| format!(",r{v}")).collect();
@@ -110,12 +131,17 @@ impl Params {
         };
         let pairs = self.pairs.map_or(String::new(), |n| format!(",p{n}"));
         let warm = if self.warm { ",w" } else { "" };
-        let chains = if self.chains { ",c" } else { "" };
+        let chains = match (self.chains, self.levels) {
+            (true, true) => ",c,v",
+            (true, false) => ",c",
+            _ => "",
+        };
         let times = match self.times.is_empty() {
             true => String::new(),
             false => format!(",x{}", times_text(&self.times)),
         };
-        let apart = apart + &again + &exact + &pairs + warm + chains + &times;
+        let choose = self.choose_text();
+        let apart = apart + &again + &exact + &pairs + warm + chains + &choose + &times;
         let serial = u8::from(self.serial);
         format!(
             "{},{},{serial},{}{apart}",
@@ -123,7 +149,7 @@ impl Params {
         )
     }
 
-    // TRLC-LINKS: REQ-TC-878
+    // TRLC-LINKS: REQ-TC-878, REQ-TC-910
     /// The settings of a cache field ([`Params::text`]).
     pub fn parse(t: &str) -> Option<Params> {
         let f: Vec<&str> = t.split(',').collect();
@@ -137,7 +163,7 @@ impl Params {
             apart: f
                 .iter()
                 .skip(4)
-                .filter(|x| !x.starts_with(['r', 'e', 'p', 'w', 'x', 'c']))
+                .filter(|x| !x.starts_with(['r', 'e', 'p', 'w', 'x', 'c', 'o', 'g', 'h', 'f', 'v']))
                 .map(pair)
                 .collect::<Option<_>>()?,
             refresh: f
@@ -157,12 +183,51 @@ impl Params {
             },
             warm: f.iter().skip(4).any(|x| *x == "w"),
             chains: f.iter().skip(4).any(|x| *x == "c"),
+            levels: f.iter().skip(4).any(|x| *x == "v"),
             times: match f.iter().skip(4).find_map(|x| x.strip_prefix('x')) {
                 Some(t) => times_parse(t)?,
                 None => Vec::new(),
             },
+            choose: f.iter().skip(4).any(|x| *x == "o"),
+            optional: Vec::new(),
+            ghead: match f.iter().skip(4).find_map(|x| x.strip_prefix('g')) {
+                Some(n) => n.parse().ok()?,
+                None => 0,
+            },
+            hot: prefixed(&f, 'h')?,
+            fhead: match f.iter().skip(4).find_map(|x| x.strip_prefix('f')) {
+                Some(n) => n.parse().ok()?,
+                None => 0,
+            },
         })
     }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// The cache text of the choice settings: `o` when on, the role groups' and the file's
+    /// headroom (`gN`, `fN`) and the objects kept hot (`hO`).
+    fn choose_text(&self) -> String {
+        let mut t = String::from(if self.choose { ",o" } else { "" });
+        if self.ghead > 0 {
+            t += &format!(",g{}", self.ghead);
+        }
+        if self.fhead > 0 {
+            t += &format!(",f{}", self.fhead);
+        }
+        t + &self
+            .hot
+            .iter()
+            .map(|v| format!(",h{v}"))
+            .collect::<String>()
+    }
+}
+
+// TRLC-LINKS: REQ-TC-909
+/// The numbers of the fields of `f` after the fourth that start with `c`.
+fn prefixed(f: &[&str], c: char) -> Option<BTreeSet<usize>> {
+    (f.iter().skip(4))
+        .filter_map(|x| x.strip_prefix(c))
+        .map(|x| x.parse::<usize>().ok())
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-906
@@ -245,6 +310,9 @@ pub struct Rows<'c, 'a> {
     /// The form of each access [`Params::pairs`] limits (the exact times choose it per
     /// placement, [`Rows::set_form`]).
     form: Vec<Access>,
+    /// Per op: an access on a level chain (REQ-TC-910), which walks its chain whatever its
+    /// instruction holds, so it has no form to choose.
+    level: Vec<bool>,
 }
 
 /// Its name only: the state is large and holds references to shared data.
@@ -382,7 +450,7 @@ fn region_buses(cx: &Ctx, ii: i32) -> Vec<Option<Bus>> {
 }
 
 impl<'c, 'a> Rows<'c, 'a> {
-    // TRLC-LINKS: REQ-TC-873
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-910
     pub fn new(cx: &'c Ctx<'a>, p: &'c Params, ii: i32) -> Self {
         let n = cx.g.ops.len();
         let mut r = Rows {
@@ -395,7 +463,16 @@ impl<'c, 'a> Rows<'c, 'a> {
             region_bus: region_buses(cx, ii),
             flag: flag_of(cx),
             form: vec![Access::Shared; n],
+            level: vec![false; n],
         };
+        if p.chains && p.levels {
+            let hot: Vec<usize> = p.hot.iter().copied().collect();
+            let laid = crate::laid::Laid::with_levels(cx, (&hot, true));
+            laid.runs
+                .iter()
+                .flat_map(|x| &x.ops)
+                .for_each(|&o| r.level[o] = true);
+        }
         r.form = r.forms_by_order();
         r
     }
@@ -421,7 +498,7 @@ impl<'c, 'a> Rows<'c, 'a> {
             .collect()
     }
 
-    // TRLC-LINKS: REQ-TC-890, REQ-TC-899, REQ-TC-908
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899, REQ-TC-908, REQ-TC-910
     /// Whether the form of plain access `o` is chosen (with `alone` 0): of a place at
     /// producer-given offsets under a limit ([`Params::pairs`]), of any place with chain-step
     /// counting ([`Params::chains`]).
@@ -434,7 +511,8 @@ impl<'c, 'a> Rows<'c, 'a> {
                     | Kind::Store { junk_y: true, .. }
             );
         let limited = (self.p.pairs.is_some() && self.offset(o)) || self.p.chains;
-        self.p.alone == 0 && plain && limited
+        let formed = plain && !self.level[o];
+        self.p.alone == 0 && formed && limited
     }
 
     // TRLC-LINKS: REQ-TC-890, REQ-TC-899

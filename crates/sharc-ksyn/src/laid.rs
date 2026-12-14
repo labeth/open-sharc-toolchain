@@ -28,36 +28,80 @@ pub const WINDOW: i64 = 64;
 pub struct Laid {
     /// Per object: a main object (see the module text).
     pub main: Vec<bool>,
-    /// Per region: its hot objects (accessed, not main).
+    /// Per region: its hot objects (accessed, not main, not on level chains).
     pub hot: Vec<usize>,
     /// The words of one object (a lane pair, or one word in SISD).
     pub w: i64,
+    /// Per object: on level chains (REQ-TC-910, see [`Run`]).
+    pub level: Vec<bool>,
+    /// Per region: its level objects in block order (after the main objects).
+    pub order: Vec<Vec<usize>>,
+    /// The level chains' runs.
+    pub runs: Vec<Run>,
+}
+
+/// One run of a level chain (REQ-TC-910): the `k`-th access (from 0) of the broadcast class
+/// (`bcast`) or the plain class of each of `objs`, objects next to each other in the block
+/// order of their region; `ops[j]` is the access of `objs[j]`. One index register walks a run
+/// in block order with one step, circular over its words, when its accesses run in that order
+/// round the loop (one descent); each further descent takes a register more.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub region: usize,
+    pub bcast: bool,
+    pub k: usize,
+    pub objs: Vec<usize>,
+    pub ops: Vec<usize>,
 }
 
 impl Laid {
-    // TRLC-LINKS: REQ-TC-908
-    /// The classification of the objects of `cx`'s loop.
-    pub fn new(cx: &Ctx) -> Laid {
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-909
+    /// The classification of the objects of `cx`'s loop, the objects `hot` (whose loads were
+    /// offered again) never main.
+    pub fn new(cx: &Ctx, hot: &[usize]) -> Laid {
+        Laid::with_levels(cx, (hot, false))
+    }
+
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-909, REQ-TC-910
+    /// [`Laid::new`], with level chains (`levels`) for the objects of a record or scratch
+    /// block on a bus the description fixes that are accessed more than once, each access a
+    /// plain one or a broadcast load (at most one), none offered again (`hot`).
+    pub fn with_levels(cx: &Ctx, (hot, levels): (&[usize], bool)) -> Laid {
         let d = cx.d;
-        let mut ops: Vec<Vec<usize>> = vec![Vec::new(); d.objs.len()];
-        for o in 0..cx.g.ops.len() {
-            if let Some(obj) = obj_of(cx, o) {
-                ops[obj].push(o);
-            }
-        }
+        let ops = accesses(cx);
         let main: Vec<bool> = (0..d.objs.len())
-            .map(|obj| laid(cx, d.objs[obj].region) && once_plain(cx, &ops[obj]))
+            .map(|obj| {
+                laid(cx, d.objs[obj].region) && once_plain(cx, &ops[obj]) && !hot.contains(&obj)
+            })
+            .collect();
+        let free = |obj: usize| levels && !main[obj] && !hot.contains(&obj);
+        let level: Vec<bool> = (0..d.objs.len())
+            .map(|obj| free(obj) && on_levels(cx, &ops[obj]))
             .collect();
         let mut hot = vec![0; d.regions.len()];
-        for obj in (0..d.objs.len()).filter(|&o| !main[o] && !ops[o].is_empty()) {
+        for obj in (0..d.objs.len()).filter(|&o| !main[o] && !level[o] && !ops[o].is_empty()) {
             let r = d.objs[obj].region;
             hot[r] += usize::from(laid(cx, r));
         }
+        let order = level_order(cx, (&ops, &level));
+        let runs = order
+            .iter()
+            .flat_map(|objs| runs_of(cx, (objs, &ops)))
+            .collect();
         Laid {
             main,
             hot,
             w: i64::from(d.lanes.max(1)),
+            level,
+            order,
+            runs,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-910
+    /// The run op `o` (an access of a level object) is on.
+    pub fn run_of(&self, o: usize) -> Option<usize> {
+        self.runs.iter().position(|r| r.ops.contains(&o))
     }
 
     // TRLC-LINKS: REQ-TC-908
@@ -67,6 +111,127 @@ impl Laid {
         let words = self.hot[r] as i64 * self.w;
         words.div_euclid(WINDOW) as usize + usize::from(words.rem_euclid(WINDOW) != 0)
     }
+}
+
+// TRLC-LINKS: REQ-TC-908
+/// Per object its access ops.
+fn accesses(cx: &Ctx) -> Vec<Vec<usize>> {
+    let mut ops: Vec<Vec<usize>> = vec![Vec::new(); cx.d.objs.len()];
+    for o in 0..cx.g.ops.len() {
+        if let Some(obj) = obj_of(cx, o) {
+            ops[obj].push(o);
+        }
+    }
+    ops
+}
+
+// TRLC-LINKS: REQ-TC-910
+/// Whether the accesses `ops` of an object may walk level chains: two or more, of a record
+/// or scratch block whose bus the description fixes, each a plain access or a broadcast load
+/// (at most one).
+fn on_levels(cx: &Ctx, ops: &[usize]) -> bool {
+    use crate::desc::Bus as DBus;
+    let Some(&first) = ops.first() else {
+        return false;
+    };
+    let Some(obj) = obj_of(cx, first) else {
+        return false;
+    };
+    let r = &cx.d.regions[cx.d.objs[obj].region];
+    let block = matches!(r.kind, RegionKind::Record | RegionKind::Scratch);
+    let fixed = matches!(r.bus, DBus::Dm | DBus::Pm);
+    let kind = |o: &usize| (cx.unit(*o) == Unit::Mem).then(|| &cx.g.ops[*o].kind);
+    let each = ops
+        .iter()
+        .all(|o| kind(o).is_some_and(|k| chainable(k) || bcast(k)));
+    let bcasts = ops.iter().filter(|o| bcast(&cx.g.ops[**o].kind)).count();
+    let place = block && fixed;
+    let shape = ops.len() >= 2 && bcasts <= 1;
+    place && shape && each
+}
+
+// TRLC-LINKS: REQ-TC-910
+/// Whether `k` is a broadcast load through the broadcast index register.
+fn bcast(k: &Kind) -> bool {
+    matches!(
+        k,
+        Kind::Load {
+            bcast: true,
+            via: false,
+            ..
+        }
+    )
+}
+
+// TRLC-LINKS: REQ-TC-910
+/// Per region its level objects (`level`, accesses `ops`) in block order: those with a
+/// broadcast load first, each group in the order of its first access.
+fn level_order(cx: &Ctx, (ops, level): (&[Vec<usize>], &[bool])) -> Vec<Vec<usize>> {
+    let d = cx.d;
+    let mut out = vec![Vec::new(); d.regions.len()];
+    let has_bcast = |obj: usize| ops[obj].iter().any(|o| bcast(&cx.g.ops[*o].kind));
+    let mut objs: Vec<usize> = (0..d.objs.len()).filter(|&o| level[o]).collect();
+    objs.sort_by_key(|&o| (!has_bcast(o), ops[o].first().copied()));
+    for o in objs {
+        out[d.objs[o].region].push(o);
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-910
+/// The runs over the level objects `objs` of one region in block order (accesses `ops`):
+/// per class (broadcast or plain) and level `k`, the objects with a `k`-th access of the
+/// class, split where one without lies between.
+fn runs_of(cx: &Ctx, (objs, ops): (&[usize], &[Vec<usize>])) -> Vec<Run> {
+    let class_ops = |obj: usize, b: bool| -> Vec<usize> {
+        let of = |o: &&usize| bcast(&cx.g.ops[**o].kind) == b;
+        ops[obj].iter().filter(of).copied().collect()
+    };
+    let mut out = Vec::new();
+    for b in [true, false] {
+        let most = objs
+            .iter()
+            .map(|&o| class_ops(o, b).len())
+            .max()
+            .unwrap_or(0);
+        for k in 0..most {
+            let level: Vec<Option<usize>> = objs
+                .iter()
+                .map(|&o| class_ops(o, b).get(k).copied())
+                .collect();
+            out.extend(split_runs(cx, objs, (&level, b, k)));
+        }
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-910
+/// The runs of level `k` of class `b` over `objs` (in block order), `level[j]` the access of
+/// `objs[j]` there if it has one: split where an object has none.
+fn split_runs(
+    cx: &Ctx,
+    objs: &[usize],
+    (level, b, k): (&[Option<usize>], bool, usize),
+) -> Vec<Run> {
+    let mut out = Vec::new();
+    let mut cur: Option<Run> = None;
+    for (&obj, at) in objs.iter().zip(level) {
+        let Some(&op) = at.as_ref() else {
+            out.extend(cur.take());
+            continue;
+        };
+        let run = cur.get_or_insert_with(|| Run {
+            region: cx.d.objs[obj].region,
+            bcast: b,
+            k,
+            objs: Vec::new(),
+            ops: Vec::new(),
+        });
+        run.objs.push(obj);
+        run.ops.push(op);
+    }
+    out.extend(cur.take());
+    out
 }
 
 // TRLC-LINKS: REQ-TC-908

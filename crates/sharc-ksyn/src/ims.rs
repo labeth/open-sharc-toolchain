@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 mod exact;
 
+pub(crate) use exact::align;
 pub use exact::Carry;
 
 use crate::ir::{read_early, Edge, Kind, Unit};

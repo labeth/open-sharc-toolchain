@@ -27,7 +27,10 @@
 //! search starts at when above the bound (0), `SIR_CLOCK_WARM=1` starts each run of the core after a
 //! repair from the exact times of the run before it (REQ-TC-906), `SIR_CLOCK_CHAINS=1` counts the
 //! index registers by the chains' steps in the exact times and lays out and addresses by them
-//! (REQ-TC-908), `SIR_CLOCK_CACHE=FILE` keeps its
+//! (REQ-TC-908), `SIR_CLOCK_CHOOSE=1` makes the core's register repairs choices of the exact
+//! times (second loads offered, values kept apart or not, REQ-TC-909), `SIR_CLOCK_LEVELS=1` with
+//! the chains walks the objects accessed more than once on level chains (REQ-TC-910),
+//! `SIR_CLOCK_CACHE=FILE` keeps its
 //! search cache, `SIR_CLOCK_GAIN=0` takes a kernel
 //! whatever today's estimate is.
 
@@ -141,6 +144,8 @@ fn budget() -> search::Budget {
         exact: u64::from(setting("SIR_CLOCK_EXACT", 0)),
         warm: setting("SIR_CLOCK_WARM", 0) != 0,
         chains: setting("SIR_CLOCK_CHAINS", 0) != 0,
+        choose: setting("SIR_CLOCK_CHOOSE", 0) != 0,
+        levels: setting("SIR_CLOCK_LEVELS", 0) != 0,
         min_ii: setting("SIR_CLOCK_MIN_II", 0) as i32,
         spill: (
             setting("SIR_CLOCK_SPILLS", 0) as usize,

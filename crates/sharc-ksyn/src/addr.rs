@@ -62,6 +62,9 @@ pub struct Chain {
     pub adv: i64,
     /// Circular length: the block's words (blocks), `None` for streams.
     pub len: Option<i64>,
+    /// The word of its block the circular range starts at (0: the block's start; a level
+    /// chain of chain-step addressing walks a part of its block, REQ-TC-910).
+    pub base: i64,
 }
 
 /// The addressing of a kernel.
@@ -85,8 +88,9 @@ pub struct Addressing {
 struct Acc {
     part: usize,
     q: i32,
-    /// The object accessed.
+    /// The object accessed, and the access's op.
     obj: usize,
+    op: usize,
     /// The access's stage (pass `b` runs it for iteration `b - sigma`).
     sigma: i64,
     off: i64,
@@ -224,6 +228,7 @@ fn access(
         part: k,
         q,
         obj,
+        op: p.op,
         sigma: stage_of(p.t, s.ii, s.rotation),
         off: off + cond_word(kind, cond),
         place,
@@ -466,6 +471,8 @@ pub fn addressing(cx: &Ctx, s: &Schedule, l: &Layout) -> Result<Addressing, Stri
             robust: s.robust,
             wide: false,
             chains: false,
+            hot: &s.hot,
+            levels: s.levels,
         };
         a = bus_tries((cx, s, l), shape, &a)?;
     }
@@ -485,6 +492,10 @@ struct Shape<'g> {
     wide: bool,
     /// [`Builder::laid`].
     chains: bool,
+    /// The objects the classification keeps hot (`Schedule::hot`).
+    hot: &'g [usize],
+    /// Level chains (`Schedule::levels`).
+    levels: bool,
 }
 
 // TRLC-LINKS: REQ-TC-781, REQ-TC-786, REQ-TC-890
@@ -559,7 +570,7 @@ fn bus_addressing(
         offs: Vec::new(),
         robust: shape.robust,
         wide: shape.wide,
-        laid: shape.chains.then(|| crate::laid::Laid::new(cx)),
+        laid: (shape.chains).then(|| crate::laid::Laid::with_levels(cx, (shape.hot, shape.levels))),
         short: (0, 0),
     };
     if !shape.gathers.is_empty() {
@@ -717,6 +728,7 @@ impl Builder<'_> {
             start,
             adv: 0,
             len,
+            base: 0,
         });
         Some(self.chains.len() - 1)
     }
@@ -941,6 +953,7 @@ impl Builder<'_> {
             start: 0,
             adv,
             len,
+            base: 0,
         });
         Ok(())
     }
@@ -975,6 +988,7 @@ impl Builder<'_> {
                         start,
                         adv: 0,
                         len: None,
+                        base: 0,
                     });
                     ireg
                 }
@@ -1017,7 +1031,7 @@ impl Builder<'_> {
         (pass - a.sigma) * self.chains[c].adv + a.off
     }
 
-    // TRLC-LINKS: REQ-TC-841
+    // TRLC-LINKS: REQ-TC-841, REQ-TC-910
     /// Chain `c`'s start: where the steady body points it at its first reader in the
     /// prologue (an access of its own or one riding on it, least stage, then body order),
     /// within a block's length.
@@ -1031,7 +1045,10 @@ impl Builder<'_> {
             .map(|p| self.acc(p))
             .min_by_key(|a| (a.sigma, a.q, a.part));
         let at = first.map_or(0, |a| self.view(c, a.sigma, a.q));
-        self.chains[c].len.map_or(at, |n| at.rem_euclid(n.max(1)))
+        let base = self.chains[c].base;
+        self.chains[c]
+            .len
+            .map_or(at, |n| base + (at - base).rem_euclid(n.max(1)))
     }
 
     // TRLC-LINKS: REQ-TC-781

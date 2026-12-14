@@ -188,6 +188,11 @@ pub struct Schedule {
     pub wide: bool,
     /// Laid out and addressed by chain steps (REQ-TC-908, [`crate::laid`]).
     pub chains: bool,
+    /// Objects that count as accessed more than once in the chain-step classification
+    /// (their loads were offered again, REQ-TC-909).
+    pub hot: Vec<usize>,
+    /// Laid out and addressed with level chains (REQ-TC-910, [`crate::laid::Run`]).
+    pub levels: bool,
 }
 
 /// The state of one attempt.
@@ -386,6 +391,8 @@ impl<'c, 'a> Attempt<'c, 'a> {
             robust: self.k.robust,
             wide: false,
             chains: false,
+            hot: Vec::new(),
+            levels: false,
         };
         dump(self.cx, &s);
     }
@@ -688,6 +695,8 @@ impl<'c, 'a> Attempt<'c, 'a> {
             robust: self.k.robust,
             wide: false,
             chains: false,
+            hot: Vec::new(),
+            levels: false,
         }
     }
 }

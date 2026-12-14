@@ -65,6 +65,12 @@ pub struct Budget {
     /// With the exact times: chain-step counting (REQ-TC-908,
     /// [`crate::rows::Params::chains`]; default off).
     pub chains: bool,
+    /// With the exact times: second loads and keep-aparts as choices of the times
+    /// (REQ-TC-909, [`crate::rows::Params::choose`]; default off).
+    pub choose: bool,
+    /// With chain-step counting: level chains (REQ-TC-910, [`crate::rows::Params::levels`];
+    /// default off).
+    pub levels: bool,
 }
 
 /// The bus accesses one spill adds (its store and its reload).
@@ -92,6 +98,8 @@ impl Default for Budget {
             cap_ms: None,
             warm: false,
             chains: false,
+            choose: false,
+            levels: false,
         }
     }
 }
@@ -312,6 +320,7 @@ impl Search<'_, '_> {
             .take(most)
             .map(|(&val, t)| Spill {
                 again: false,
+                skip: false,
                 remat: false,
                 val,
                 direct: t
@@ -716,7 +725,7 @@ fn seeded(cx: &Ctx, b: &Budget, (lb, top): (i32, i32)) -> Result<Found, Decline>
     }
 }
 
-// TRLC-LINKS: REQ-TC-878, REQ-TC-898
+// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909, REQ-TC-910
 /// The constructive core's schedule at the first II of `lb..=hi` where it has one; `Err`
 /// when the safety cap stopped it.
 fn core_iis(
@@ -725,12 +734,7 @@ fn core_iis(
     (lb, hi): (i32, i32),
 ) -> Result<Option<Found>, crate::core::Capped> {
     let start = crate::core::Start {
-        params: crate::rows::Params {
-            cap_ms: b.cap_ms,
-            warm: b.warm && b.exact > 0,
-            chains: b.chains && b.exact > 0,
-            ..crate::core::params(b.stages, b.exact)
-        },
+        params: core_params(b),
         log: b.log,
     };
     for ii in lb..=hi {
@@ -739,6 +743,20 @@ fn core_iis(
         }
     }
     Ok(None)
+}
+
+// TRLC-LINKS: REQ-TC-898, REQ-TC-906, REQ-TC-908, REQ-TC-909, REQ-TC-910
+/// The core's settings of budget `b`: the settings of the exact times only with them.
+fn core_params(b: &Budget) -> crate::rows::Params {
+    let exact = b.exact > 0;
+    crate::rows::Params {
+        cap_ms: b.cap_ms,
+        warm: b.warm && exact,
+        chains: b.chains && exact,
+        choose: b.choose && exact,
+        levels: b.levels && b.chains && exact,
+        ..crate::core::params(b.stages, b.exact)
+    }
 }
 
 // TRLC-LINKS: REQ-TC-872, REQ-TC-878
@@ -914,6 +932,7 @@ impl Rounds<'_, '_> {
                 val,
                 direct: Vec::new(),
                 again: false,
+                skip: false,
                 remat: true,
             };
             plan.push(remat);
@@ -924,6 +943,7 @@ impl Rounds<'_, '_> {
                     val,
                     direct: direct.filter(|&u| cx.precedes(u, g)).collect(),
                     again: false,
+                    skip: false,
                     remat: false,
                 });
             }

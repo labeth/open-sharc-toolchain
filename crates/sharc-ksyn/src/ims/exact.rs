@@ -22,9 +22,11 @@ use sharc_isa::machine::Hazard;
 use sir_smt::sat::{Effort, Sat, Solver};
 
 mod chains;
+mod choose;
 mod mend;
 mod warm;
 
+pub(crate) use warm::align;
 pub use warm::Carry;
 
 /// Rounds of solve and replay before the model gives up.
@@ -206,10 +208,17 @@ type Row = [Vec<(i32, usize)>; KINDS.len()];
 /// A value's life: the registers it prefers (a role group, or [`FILE`]), its producer node
 /// and the offset of the write, its reads (node and the offset of the read).
 struct Life {
+    val: usize,
     group: u16,
     node: usize,
     off: i32,
     reads: Vec<(usize, i32)>,
+    /// The skip variable of its producer when that is an offered second load (REQ-TC-909):
+    /// a skipped load's value has no life.
+    opt: Option<i32>,
+    /// Reads of an offered second load's value that this life serves when that load is
+    /// skipped: (node, offset of the read, the load's node, its skip variable).
+    cond: Vec<(usize, i32, usize, i32)>,
 }
 
 /// The model of one II.
@@ -239,6 +248,10 @@ pub(super) struct Model {
     best: Option<(usize, Vec<Opt>)>,
     /// The best times were given as the fallback and no solve found others since.
     served: bool,
+    /// The choices of REQ-TC-909: per offered second load's node its skip variable; and the
+    /// registers each role group's bound keeps free.
+    skip: BTreeMap<usize, i32>,
+    ghead: usize,
 }
 
 impl Model {
@@ -278,7 +291,7 @@ impl Model {
         [self.by(o, t).not(), self.by(o, t - 1)]
     }
 
-    // TRLC-LINKS: REQ-TC-896
+    // TRLC-LINKS: REQ-TC-896, REQ-TC-909
     /// The registers a bound on `group` counts on: the group's less the pins; the file's
     /// less the pins and one (circular lives at the file's size do not always colour).
     fn cap(&self, group: u16) -> usize {
@@ -286,17 +299,23 @@ impl Model {
         if group == FILE {
             free.saturating_sub(self.head)
         } else {
-            free
+            free.saturating_sub(self.ghead)
         }
     }
 
-    // TRLC-LINKS: REQ-TC-895
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-909
     /// The times life `k` may be live at: from just after the earliest write to the latest
     /// read, at most one II.
     fn span(&self, k: usize, ii: i32) -> std::ops::RangeInclusive<i32> {
         let l = &self.lives[k];
         let first = self.lo[l.node] + l.off + 1;
-        let ends = l.reads.iter().map(|&(u, c)| self.hi[u] + c);
+        let cond = l.cond.iter().map(|&(u, c, _, _)| (u, c));
+        let ends = l
+            .reads
+            .iter()
+            .copied()
+            .chain(cond)
+            .map(|(u, c)| self.hi[u] + c);
         let last = ends
             .max()
             .unwrap_or(first)
@@ -304,7 +323,7 @@ impl Model {
         first..=last
     }
 
-    // TRLC-LINKS: REQ-TC-896
+    // TRLC-LINKS: REQ-TC-896, REQ-TC-909
     /// The variable that holds when life `k` is live at `tau` (made with its clauses on
     /// first use): written before `tau` and some read at `tau` or later.
     fn live_var(&mut self, k: usize, tau: i32) -> i32 {
@@ -314,9 +333,20 @@ impl Model {
         let l = self.cnf.var();
         self.live.insert((k, tau), l);
         let born = self.by(self.lives[k].node, tau - self.lives[k].off - 1);
+        let skipped = self.lives[k].opt.map_or(Lit::False, Lit::Var);
         for i in 0..self.lives[k].reads.len() {
             let (u, c) = self.lives[k].reads[i];
-            let clause = [born.not(), self.by(u, tau - c - 1), Lit::Var(l)];
+            let clause = [born.not(), self.by(u, tau - c - 1), skipped, Lit::Var(l)];
+            self.cnf.add(&clause);
+        }
+        for i in 0..self.lives[k].cond.len() {
+            let (u, c, _, s) = self.lives[k].cond[i];
+            let clause = [
+                born.not(),
+                self.by(u, tau - c - 1),
+                Lit::Var(-s),
+                Lit::Var(l),
+            ];
             self.cnf.add(&clause);
         }
         l
@@ -512,7 +542,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         reads(a, b) || reads(b, a)
     }
 
-    // TRLC-LINKS: REQ-TC-895
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-909
     /// The CNF of this II: options, order variables, edges, rows, PM sets and stall rules;
     /// `None` when a node has no option.
     fn model(&self) -> Option<Model> {
@@ -531,9 +561,11 @@ impl<'c, 'a> Ims<'c, 'a> {
             bounded: BTreeMap::new(),
             live: BTreeMap::new(),
             pinned: r.cx.pinned,
-            head: 1,
+            head: 1 + usize::from(r.p.fhead),
             best: None,
             served: false,
+            skip: BTreeMap::new(),
+            ghead: usize::from(r.p.ghead),
         };
         let empty = Rows::new(r.cx, r.p, r.ii);
         for o in (0..n).filter(|&o| r.is_node(o)) {
@@ -542,6 +574,7 @@ impl<'c, 'a> Ims<'c, 'a> {
                 return None;
             }
         }
+        self.choices(&mut m);
         self.order_clauses(&mut m);
         self.edge_clauses(&mut m);
         self.row_clauses(&mut m);
@@ -549,6 +582,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         self.fresh_clauses(&mut m);
         self.pair_clauses(&mut m);
         self.chain_clauses(&mut m);
+        self.choice_clauses(&mut m);
         Some(m)
     }
 
@@ -685,32 +719,31 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-895
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-909
     /// Each node starts once: the order variables rise once, an option holds exactly at its
-    /// time, a time taken has one of its options.
+    /// time, a time taken has one of its options (or the node is a skipped second load).
     fn order_clauses(&self, m: &mut Model) {
         let mut at: BTreeMap<(usize, i32), Vec<i32>> = BTreeMap::new();
         for x in &m.opts {
             at.entry((x.node, x.t)).or_default().push(x.var);
         }
         for o in (0..m.y.len()).filter(|&o| self.rows.is_node(o)) {
+            let skip = m.skip.get(&o).copied();
             for t in m.lo[o]..=m.hi[o] {
                 let xs = at.get(&(o, t)).map_or(&[][..], |v| &v[..]);
-                start_clauses(m, (o, t), xs);
+                start_clauses(m, (o, t, skip), xs);
             }
         }
     }
 
-    // TRLC-LINKS: REQ-TC-895
-    /// Every edge: the head starts no earlier than the tail plus the edge's weight.
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-909
+    /// Every edge: the head starts no earlier than the tail plus the edge's weight, unless
+    /// an end is an offered second load that is skipped.
     fn edge_clauses(&self, m: &mut Model) {
-        let ii = self.rows.ii;
         for e in self.edges.iter().filter(|e| e.from != e.to) {
-            let w = e.lat - e.dist as i32 * ii;
-            for t in m.lo[e.to]..=m.hi[e.to] {
-                let c = [m.by(e.to, t).not(), m.by(e.from, t - w)];
-                m.cnf.add(&c);
-            }
+            let unless =
+                [e.from, e.to].map(|o| m.skip.get(&o).map_or(Lit::False, |&s| Lit::Var(s)));
+            edge_if(m, (e, self.rows.ii), &unless);
         }
     }
 
@@ -845,10 +878,13 @@ impl<'c, 'a> Ims<'c, 'a> {
             let group = self.group_of(v);
             let reads = g.uses[v].iter().map(read).collect();
             Some(Life {
+                val: v,
                 group,
                 node,
                 off,
                 reads,
+                opt: None,
+                cond: Vec::new(),
             })
         };
         (0..g.prod.len()).filter_map(life).collect()
@@ -886,7 +922,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         over
     }
 
-    // TRLC-LINKS: REQ-TC-896
+    // TRLC-LINKS: REQ-TC-896, REQ-TC-909
     /// The bounds the placed times break: rows (modulo II) where more values are live than
     /// registers, in the file or in the role group the values prefer, as `color` counts
     /// lives (a value written at `w` and last read at `e` holds the rows `w+1..=e`).
@@ -904,12 +940,21 @@ impl<'c, 'a> Ims<'c, 'a> {
         count.iter().filter(over).map(|x| *x.0).collect()
     }
 
-    // TRLC-LINKS: REQ-TC-896
-    /// The rows (modulo II) life `l` holds in the placed times.
+    // TRLC-LINKS: REQ-TC-896, REQ-TC-909
+    /// The rows (modulo II) life `l` holds in the placed times (none for the value of an
+    /// offered second load that is skipped; the reads it would serve count for the first).
     fn held(&self, l: &Life) -> Vec<usize> {
         let (t, ii) = (&self.rows.t, self.rows.ii);
-        let w = t[l.node].unwrap_or(0) + l.off;
-        let reads = l.reads.iter().map(|&(u, c)| t[u].unwrap_or(0) + c);
+        let at = match (t[l.node], l.opt) {
+            (Some(at), _) => at,
+            (None, Some(_)) => return Vec::new(),
+            (None, None) => 0,
+        };
+        let w = at + l.off;
+        let cond = (l.cond.iter())
+            .filter(|x| t[x.2].is_none())
+            .map(|&(u, c, _, _)| (u, c));
+        let reads = (l.reads.iter().copied().chain(cond)).map(|(u, c)| t[u].unwrap_or(0) + c);
         let e = reads.max().unwrap_or(w).min(w + ii);
         (w + 1..=e).map(|tau| tau.rem_euclid(ii) as usize).collect()
     }
@@ -927,7 +972,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-896
+    // TRLC-LINKS: REQ-TC-896, REQ-TC-909
     /// The live variables of the lives of `group` (or all) at the times of row `q`.
     fn live_lits(&self, m: &mut Model, (group, q): (u16, usize)) -> Vec<i32> {
         let ii = self.rows.ii;
@@ -958,10 +1003,11 @@ fn apart(
         .collect()
 }
 
-// TRLC-LINKS: REQ-TC-895
+// TRLC-LINKS: REQ-TC-895, REQ-TC-909
 /// Node `o` starts at `t` exactly when one of its options `xs` there holds: the order
-/// variables rise at most once, an option holds only at its time, at most one holds.
-fn start_clauses(m: &mut Model, (o, t): (usize, i32), xs: &[i32]) {
+/// variables rise at most once, an option holds only at its time, at most one holds. An
+/// offered second load (`skip`, its skip variable) that is skipped has a time and no option.
+fn start_clauses(m: &mut Model, (o, t, skip): (usize, i32, Option<i32>), xs: &[i32]) {
     let (now, prev) = (m.by(o, t), m.by(o, t - 1));
     m.cnf.add(&[prev.not(), now]);
     for &x in xs {
@@ -970,6 +1016,19 @@ fn start_clauses(m: &mut Model, (o, t): (usize, i32), xs: &[i32]) {
     }
     let mut c = vec![now.not(), prev];
     c.extend(xs.iter().map(|&x| Lit::Var(x)));
+    c.extend(skip.map(Lit::Var));
     m.cnf.add(&c);
     m.cnf.at_most(xs, 1);
+}
+
+// TRLC-LINKS: REQ-TC-895, REQ-TC-909
+/// Edge `e` at `ii` as one clause per time of its head, each with the literals `unless`
+/// (the edge holds unless one of them does).
+fn edge_if(m: &mut Model, (e, ii): (&crate::ir::Edge, i32), unless: &[Lit]) {
+    let w = e.lat - e.dist as i32 * ii;
+    for t in m.lo[e.to]..=m.hi[e.to] {
+        let mut c = vec![m.by(e.to, t).not(), m.by(e.from, t - w)];
+        c.extend_from_slice(unless);
+        m.cnf.add(&c);
+    }
 }

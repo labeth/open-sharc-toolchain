@@ -434,6 +434,38 @@ pub fn scattered_in(seed: u64, pairs: u64) -> String {
     g.d
 }
 
+/// A description whose record words are each read early and again late: 9 to 14 words, a
+/// first pass multiplies each by a constant into a sum, a second pass multiplies it by another
+/// constant into the sum and stores the result back, so every loaded word lives across the
+/// loop unless it is loaded again.
+#[allow(dead_code)]
+pub fn crowded(seed: u64) -> String {
+    let mut r = Rng::new(seed);
+    let n = 9 + r.next_u64() % 6;
+    let mut d = format!(
+        "kernel cr{seed}\nlanes 2\nregion R record bus=dm\nregion C table bus=any\n\
+         region IN stream step=1 bus=dm\nregion OUT stream step=1 bus=dm\n"
+    );
+    (0..n).for_each(|k| d += &format!("obj R.r{k}\n"));
+    (0..2 * n).for_each(|k| d += &format!("obj C.c{k} x=0.5f y=0.5f\n"));
+    d += "u = load IN@0\n";
+    let mut acc = "u".to_string();
+    for k in 0..n {
+        d += &format!("s{k} = load R.r{k}\nc{k} = load C.c{k}\n");
+        d += &format!("p{k} = fmul s{k} c{k}\na{k} = fadd {acc} p{k}\n");
+        acc = format!("a{k}");
+    }
+    for k in 0..n {
+        let op = ["fadd", "fsub", "fmax"][(r.next_u64() % 3) as usize];
+        d += &format!("e{k} = load C.c{}\n", n + k);
+        d += &format!("q{k} = fmul s{k} e{k}\nb{k} = {op} {acc} q{k}\n");
+        acc = format!("b{k}");
+        d += &format!("store R.r{k} b{k}\n");
+    }
+    d += &format!("store OUT@0 {acc}\n");
+    d
+}
+
 /// A random description being written: its text, its values and which are used.
 struct Gen {
     r: Rng,

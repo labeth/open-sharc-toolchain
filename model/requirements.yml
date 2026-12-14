@@ -8023,3 +8023,78 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs chain_steps_count_the_index_registers (mutation without the
     count leaves the addressing short).
+- id: REQ-TC-909
+  title: Second loads as choices of the exact times
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall offer each second load of the constructive core's register repairs to the exact times as a choice taken
+    together with the times, if the choices are asked for.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn21 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
+    each register repair rewrote the description for good (a second load took a bus slot whether the times needed
+    it or not), so the repairs did not converge: on trk's record descriptions the times failed after 6 to 12 second
+    loads. Now a second load is offered: the run's description holds it, but it is an optional node (a skip
+    variable; skipped, its node has no option, its edges are let go, its value has no life, and its readers' edges
+    and reads count for the first load), so every solution before the offer is still one and the solver picks the
+    second loads with the times. The description the times realize (the offers left out dropped, every value
+    keeping its index) is coloured and judged; a cache record marks the offers left out (spill text `oV`) and
+    replays from its times. The carried times (REQ-TC-906) hold the offers the run before left out. When a miss
+    names only values whose second load is offered, the file's bounds keep a register more free (at most 3 more),
+    then the named second loads are taken for good; when a miss names only values kept apart already, each role
+    group's bounds keep a register more free (at most 3) instead of the core giving up. Setting KSYN_CHOOSE=1 /
+    SIR_CLOCK_CHOOSE=1 (Budget::choose, Params::choose, part of the cache key); off by default. Options considered:
+    the keep-apart as a choice too (built and measured: a variable per value, kept apart it counts in the file's
+    bounds only and no packed instruction reads it; on eight crowded test kernels it was worse than keeping apart
+    for good, II 53 and 62 instead of 52 and 60 on the 2156x, because the register bounds are looser than the
+    colouring, so the times declined keep-aparts the colouring needed; removed); naming every value bound to the
+    group at the missing row (tried: the times then failed on the crowded kernels); a second load per reader as a
+    choice (rejected for now: one choice per value and cut keeps the model's nodes the description's statements);
+    every loaded value offered up front (rejected: doubles the load nodes of the first run, whose effort already
+    dominates; offers follow the colouring's misses instead, each naming every loaded value that may be cut at the
+    fullest row); the outer repair loop with more effort (rejected: does not converge, each rewrite is for good).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs register_repairs_are_choices_of_the_times (mutation without
+    the choices the core gives up at the II).
+- id: REQ-TC-910
+  title: Level chains over the objects accessed more than once
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall walk the objects of records and scratch blocks accessed more than once on one index register per access
+    level and class along a fixed object order, with the registers counted by the descents of the accesses' rows in
+    the exact times, if chain-step counting and the level chains are asked for.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn21 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
+    under the chain-step count (REQ-TC-908) an object accessed more than once is hot, so its shared access takes an
+    index register of its own and state words (loaded and stored) go alone among the accesses; trk's record words
+    are such state words, and its record loads are broadcast loads. Now an object of a record or scratch block on a
+    bus the description fixes, accessed two or more times, each access a plain one or a broadcast load (at most
+    one), and whose load is not offered again (REQ-TC-909), is a level object. Its accesses are classed (broadcast,
+    plain) and numbered per class (the k-th); the level objects of a block follow the main objects in a fixed order
+    (those with a broadcast load first, then by first access), and per class and level a run is the stretch of
+    objects next to each other in that order with a k-th access. One index register walks a run with one step,
+    circular over the run's words (a chain whose circular range starts inside the block: its base is set from the
+    instance, not copied), when the accesses' rows run in that order round the loop; the exact times count per run
+    one register per descent of the rows (the last access back to the first counted too) and one more when there
+    are two or more (the addressing then splits the run into chains at its descents), with the broadcast runs of a
+    DAG at most one (the broadcast index register). Level accesses have no form to choose (each walks its chain
+    whatever its instruction holds), and a non-level broadcast load of the same block may only ride alone. Setting
+    KSYN_LEVELS=1 / SIR_CLOCK_LEVELS=1 with the chains (Budget::levels, Params::levels, part of the cache key); off
+    by default. Options considered: one chain per object (rejected: a register per state word); level objects in a
+    separate block (rejected: several places assume one block per region); the run count exact (an extra register
+    only for a second descent; kept conservative: the bound may count one more than needed); the order chosen in
+    the SAT problem (rejected for now: the order variables grow with the square of the objects).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs level_chains_walk_state_words (mutation without the level
+    chains the core does not reach the II).

@@ -34,6 +34,8 @@ pub struct Carry {
     stmts: Vec<Stmt>,
     times: Vec<Option<At>>,
     bounded: Vec<(u16, usize)>,
+    /// The values of the offered second loads the times left out (REQ-TC-909).
+    skipped: Vec<usize>,
 }
 
 // TRLC-LINKS: REQ-TC-906
@@ -64,7 +66,7 @@ fn identity(s: &Stmt) -> (Vec<usize>, String) {
 // TRLC-LINKS: REQ-TC-906
 /// For each statement of `new`, the statement of `old` it is, in order (a rewrite only
 /// inserts statements; one that matches nothing is new).
-fn align(old: &[Stmt], new: &[Stmt]) -> Vec<Option<usize>> {
+pub(crate) fn align(old: &[Stmt], new: &[Stmt]) -> Vec<Option<usize>> {
     let mut i = 0;
     let mut at = |s: &Stmt| {
         let hit = old.get(i).is_some_and(|o| same(o, s));
@@ -75,11 +77,29 @@ fn align(old: &[Stmt], new: &[Stmt]) -> Vec<Option<usize>> {
 }
 
 impl Carry {
-    // TRLC-LINKS: REQ-TC-906
-    /// Where each op of the run was (a cache record's [`crate::rows::Params::times`]).
+    // TRLC-LINKS: REQ-TC-906, REQ-TC-909
+    /// Where each op of the run was (a cache record's [`crate::rows::Params::times`]), in the
+    /// description the run's choices realize (the second loads it left out dropped).
     pub fn times(&self) -> Vec<Option<At>> {
-        self.times.clone()
+        drop_skipped(&self.stmts, &self.times, &self.skipped)
     }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// The values of the offered second loads the run's times left out.
+    pub fn skipped(&self) -> &[usize] {
+        &self.skipped
+    }
+}
+
+// TRLC-LINKS: REQ-TC-909
+/// The entries of `times` (per statement of `stmts`) without those of the second loads of
+/// the values `skipped`.
+fn drop_skipped(stmts: &[Stmt], times: &[Option<At>], skipped: &[usize]) -> Vec<Option<At>> {
+    let kept = |s: &Stmt| !matches!(s, Stmt::Load { dst, .. } if skipped.contains(dst));
+    (stmts.iter().zip(times))
+        .filter(|x| kept(x.0))
+        .map(|x| *x.1)
+        .collect()
 }
 
 impl Ims<'_, '_> {
@@ -103,7 +123,7 @@ impl Ims<'_, '_> {
             && self.replay(&chosen).is_ok()
     }
 
-    // TRLC-LINKS: REQ-TC-906
+    // TRLC-LINKS: REQ-TC-906, REQ-TC-909
     /// The times of this run's exact model, for the run after a repair; `None` when the
     /// exact phase did not run.
     pub fn carry(&self) -> Option<Carry> {
@@ -114,7 +134,24 @@ impl Ims<'_, '_> {
             stmts: r.cx.d.stmts.clone(),
             times: (0..r.cx.g.ops.len()).map(node).collect(),
             bounded: m.bounded.keys().copied().collect(),
+            skipped: self.skipped(),
         })
+    }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// Where each op is placed in the description the choices realize (the second loads the
+    /// times left out dropped).
+    pub fn realized_times(&self) -> Vec<Option<At>> {
+        let r = &self.rows;
+        let node = |o: usize| r.is_node(o).then(|| r.placed(o)).flatten();
+        let times: Vec<Option<At>> = (0..r.cx.g.ops.len()).map(node).collect();
+        drop_skipped(&r.cx.d.stmts, &times, &self.skipped())
+    }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// [`Ims::place`] with every edge holding.
+    pub fn place_held(&mut self, times: &[Option<At>]) -> bool {
+        self.place(times) && self.edges_hold()
     }
 
     // TRLC-LINKS: REQ-TC-906
@@ -217,7 +254,7 @@ impl Ims<'_, '_> {
         Some(true)
     }
 
-    // TRLC-LINKS: REQ-TC-906
+    // TRLC-LINKS: REQ-TC-906, REQ-TC-909
     /// The options of model `m` at the carried places of the nodes the two descriptions
     /// share.
     fn hints(&self, m: &Model, warm: &Carry) -> Vec<Opt> {
@@ -233,6 +270,15 @@ impl Ims<'_, '_> {
             .iter()
             .enumerate()
             .filter(|(o, _)| self.rows.is_node(*o));
-        nodes.filter_map(carried).collect()
+        let mut out: Vec<Opt> = nodes.filter_map(carried).collect();
+        // an offered second load the run before left out stays out
+        let was_out = |o: &usize| {
+            let old = map.get(*o).copied().flatten();
+            old.is_some_and(|i| warm.times.get(i).is_some_and(Option::is_none))
+        };
+        let placed: Vec<usize> = (0..map.len()).filter(|o| !was_out(o)).collect();
+        let free = (0..map.len()).filter(|o| map[*o].is_none()).collect();
+        out.extend(self.skips_held(m, (&placed, &free)));
+        out
     }
 }

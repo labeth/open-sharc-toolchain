@@ -107,6 +107,7 @@ fn remat_all(d: &sharc_ksyn::desc::Desc) -> Vec<spill::Spill> {
             val,
             direct: Vec::new(),
             again: false,
+            skip: false,
             remat: true,
         })
         .collect()
