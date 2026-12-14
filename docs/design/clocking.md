@@ -893,18 +893,19 @@ methods (`gen::reserve_sir`; `noalias` grows by N).
 **The survey** (`sir::clock::resident`). Before the module is optimised, the compiler reads every function
 that states the fact (its stack slots promoted to values, as a front end's code keeps the pointer in one):
 the words each function stores and the words whose addresses it passes out. `init` functions are left out:
-they set the dirty word of every resident kernel at each return (`mark_inits`) and are not inlined. When the
+they mark every resident kernel dirty at each return (`mark_inits`) and are not inlined. When the
 facts disagree, or a function passes the object to code that does not state the fact, there is no survey or
 that function may write any word.
 
 **Resident table words.** For a bound loop with room in the reserve the kernel's instance and one dirty word
 are placed in it, and the exact iteration finds the instance at the instance pointer plus that place (the
 shim passes no instance pointer). A table word is *resident* when it is a constant, or computed only from
-instance words below the reserve that no other function, no code of the loop's function outside the loop
-and no shadow copy writes (the bound block sets the shadows after the call). The bound block stores the words that are not resident on every call, then, when the dirty
-word is set, the resident ones, and clears it. The fallback loop sets the dirty word, since it changes words
-the resident ones are computed from. The block never leaves the instance, so two instances each keep their
-own (per-instance state, nothing static).
+instance words below the reserve that no other function, no code of the loop's function outside the loop and
+no shadow copy writes (the bound block sets the shadows after the call). The bound block stores the words
+that are not resident on every call, then, when the dirty word is zero, the resident ones, and sets it to
+one. The init functions and the fallback loop store zero: they change words the resident ones are computed
+from. Zero is dirty so that an instance whose words start zero gets its table. The block never leaves the
+instance, so two instances each keep their own (per-instance state, nothing static).
 
 **trk** (frozen levels, exit guard, `--reserve 256`; cycles a sample adsp-2146x / adsp-2156x, one run each;
 compute is the bound function, kernel the kernel and the routine):
@@ -933,12 +934,11 @@ it reads, stores of the 188 words it writes, and the coefficient words it comput
 
 **Not built, with the reason.**
 
-- *Engine-owned paired records.* The exact iteration is the backend's whole-iteration code: it loads every
-  word it reads and stores every word it writes, one at a time (4.15, about 290 cycles of pure loads and 95
-  of plain stores a fire). A record moves those words to the engine's layout but does not pair the
+- *Records for the routine's loads and stores.* The exact iteration is the backend's whole-iteration code: it
+  loads every word it reads and stores every word it writes, one at a time (4.15, about 290 cycles of pure
+  loads and 95 of plain stores a fire). Moving those words into the engine's layout does not pair the
   backend's loads and stores; that needs long-word or SIMD stores in the backend's code of the exact
-  iteration, and records are then a layout choice the engine already makes for its hot path. The cut that
-  records were meant for, the table filled once per instance, is the resident block above.
+  iteration. Records do help the hot path's layout (4.17).
 - *Broadcast single-word table entries* (36 of trk's 64 objects have the same word in both lanes). The engine
   gives every object a lane pair (`obj_words = lanes`) and broadcasts only through I1/I9; one word per such
   object needs a per-object width in the engine's layout, its setup words and broadcast chains, a change to
@@ -947,6 +947,45 @@ it reads, stores of the 188 words it writes, and the coefficient words it comput
 - *The stores through DAG2.* Each store to the kernel's instance in the exact iteration is `PM(n, I8)` and
   costs 2 cycles (204 cycles a fire before this change); the backend's choice of the instance pointer's
   register is the backend's open point and not changed here.
+
+### 4.17 The hot words as a record of the kernel's instance (REQ-TC-900, 2026-12-14)
+
+The kernel reads and writes the instance words of the hot path at the front end's offsets (region `INST`,
+`stream step=0 bus=dm`): trk's 24 objects spread over words 11..220. Each needs an index register of its own or
+an offset a compute instruction cannot encode, with five DM index registers; the engine (REQ-TC-899) reports
+trk's call-guard description 16 to 19 registers short and falls back to a serial kernel.
+
+With `SIR_CLOCK_RECORD=1` (`sir::clock::Guard::record`) and the kernel's instance in the reserve (4.16) the
+description declares those words as a record, `region REC record bus=dm` with one object `REC.w<k>` per
+instance object; the engine orders a record by first access, so the accesses share pointer chains with unit
+steps and short offsets. The bound block copies the words into the kernel's instance before every call and back
+after it (before the shadows); the exact iteration reads and writes them there (`bind::redirect`), so a fire
+during a call sees the kernel's words; the routine passes the program's instance as the kernel's less its
+place. The object of a single word is a lane pair whose lane y word nothing reads, so its one-lane store (two
+instructions) becomes a pair store (one). A description in which a word would belong to two objects keeps the
+instance. The form is general: it uses no fact of trk, and pairs any two words of a lane pair.
+
+**Measured on the engine** (REQ-TC-899; the call-guard descriptions of trk, `trk_force_r` with forced
+levels and `frz_call` with frozen ones, and their record form as `kdesc::as_record` writes it; same bounds on
+both CPUs):
+
+| description | II bound, instance | II bound, record | instructions with no other access |
+|---|---:|---:|---:|
+| `trk_force_r` | 79 (buses) | 72 (compute; buses 69) | 26 -> 6 |
+| `frz_call` | 112 (buses) | 100 (buses; compute 98) | 34 -> 10 |
+
+The pair stores of single words take the one-lane stores' second instructions out of the bus bound. With the
+instance, the engine's exact phase reported `trk_force_r` 16 index registers short at II 90 and the kernel
+fell back to the serial schedule (II 288); with the record no addressing shortfall is reported at II 72..81,
+where the exact phase spends its effort (`SIR_CLOCK_EXACT=300000`) without a schedule within the run. The
+record form is checked bit-exact in the simulator on both CPUs (call and exit guard, two instances, an init
+between calls, a fallback call with an event); trk's cycles with the record wait for a schedule from the
+engine.
+
+**Open.** The record stays on the DM bus: an engine-chosen PM part needs per-instance memory in another
+memory block (a DM and a PM access to one block in one cycle stall), and the program's instance is one DM
+object. A front end could give a second reserve in program memory per instance; the description would then
+say `bus=any`.
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
@@ -977,6 +1016,8 @@ it reads, stores of the 188 words it writes, and the coefficient words it comput
 - REQ-TC-868: a claim that chooses between two sound forms is a question: a no is recorded and not reported.
 - REQ-TC-869: with a reserve the kernel's instance is in the program's instance, its resident table words
   stored once per initialisation (4.16).
+- REQ-TC-900: the hot path's instance words as a record of the kernel's instance, copied in and out per call
+  (4.17).
 
 ## 6. Gates (S2)
 

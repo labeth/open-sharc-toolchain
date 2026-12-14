@@ -6545,8 +6545,9 @@ requirements:
   text: Where the kernel hook is enabled and the instance states a reserve, when the compiler binds a clocked loop to a
     kernel, the toolchain shall place the kernel's instance and a dirty word in the reserve, store on every call only the
     table words that are not computed from constants and from instance words that only the initialisation functions
-    stating the reserve and the bound loop write, store the other table words when the dirty word is set and then clear
-    it, and set the dirty word at every return of those initialisation functions and before the fallback loop.
+    stating the reserve and the bound loop write, store the other table words when the dirty word is zero and then set
+    it to one, and store zero to the dirty word at every return of those initialisation functions and before the
+    fallback loop.
   status: proposed
   notes: |-
     Drafted by agent clock11 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.16. The reserve
@@ -6570,18 +6571,19 @@ requirements:
     crates/sharc-faust gen tests a_reserve_is_stated_on_every_method.
 - id: REQ-TC-900
   title: The hot words of a bound kernel as a record of the kernel's instance
-  text: Where the kernel hook is enabled, record words are asked for and the kernel's instance is in the reserve of the
-    instance, when the compiler binds a clocked loop to a kernel, the toolchain shall describe the instance words the
-    hot path reads and writes as a record whose order the kernel synthesis engine chooses, copy those words into the
-    kernel's instance before every call of the kernel and back into the instance after it, and have the exact
+  text: Where the kernel hook is enabled and record words are asked for, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall, for a kernel whose instance is in the reserve of the instance, describe the instance
+    words the hot path reads and writes as a record whose order the kernel synthesis engine chooses, copy those words
+    into the kernel's instance before every call of the kernel and back into the instance after it, and have the exact
     iteration read and write them in the kernel's instance.
   status: proposed
   notes: |-
     Drafted by agent clock11 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.17. A general layout
     rule of the producer: the instance words of the hot path sit at the front end's offsets, spread over the instance,
     and the engine needs an index register or a long immediate for each; as a record (region REC, bus=dm) the engine
-    orders them by access, so they share pointer chains. A description whose words do not make one object each keeps
-    the instance. sir::clock::kdesc (Options::record, record_of, as_record), sir::clock::bind (copy, redirect),
+    orders them by access, so they share pointer chains. The object of a single word is a lane pair whose lane y word
+    nothing reads, so its one-lane store becomes a pair store. A description whose words do not make one object each
+    keeps the instance. sir::clock::kdesc (Options::record, record_of, as_record), sir::clock::bind (copy, redirect),
     sharc-cc clockk (record_words; the routine passes the instance pointer as the kernel's less its place). Off by
     default (SIR_CLOCK_RECORD=1, sir::clock::Guard::record).
   realizes:
