@@ -9,7 +9,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -31,6 +32,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 5
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -45,6 +50,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 5
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -59,6 +68,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 5
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -110,7 +123,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -132,6 +146,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 15
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -146,6 +164,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 15
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -181,7 +203,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -203,6 +226,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 12
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -218,6 +245,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 12
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -232,6 +263,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 12
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -277,7 +312,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -300,6 +336,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 13
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -314,6 +354,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 13
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -328,6 +372,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 13
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -373,7 +421,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -396,6 +445,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 7
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -410,6 +463,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 7
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -424,6 +481,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 7
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -438,6 +499,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 7
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -495,7 +560,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -517,6 +583,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 20
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -531,6 +601,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 20
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -545,6 +619,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 20
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -602,7 +680,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -624,6 +703,10 @@
             "exitCode": 0,
             "traceMin": 9,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -638,6 +721,10 @@
             "exitCode": 0,
             "traceMin": 9,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -653,6 +740,10 @@
             "exitCode": 0,
             "traceMin": 9,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -668,6 +759,10 @@
             "exitCode": 0,
             "traceMin": 9,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -683,6 +778,10 @@
             "exitCode": 0,
             "traceMin": 9,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -697,6 +796,10 @@
             "exitCode": 0,
             "traceMin": 9,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -760,7 +863,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -782,6 +886,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -797,6 +905,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -811,6 +923,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -825,6 +941,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -882,7 +1002,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -905,6 +1026,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 18
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -920,6 +1045,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 18
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -934,6 +1063,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 18
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -948,6 +1081,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 18
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -993,7 +1130,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -1016,6 +1154,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 4
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1030,6 +1172,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 4
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1044,6 +1190,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 4
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -1083,7 +1233,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -1105,6 +1256,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 20
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1119,6 +1274,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 20
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1134,6 +1293,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 20
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -1167,7 +1330,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -1189,6 +1353,10 @@
             "exitCode": 0,
             "traceMin": 3,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1203,6 +1371,10 @@
             "exitCode": 0,
             "traceMin": 3,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1217,6 +1389,10 @@
             "exitCode": 0,
             "traceMin": 3,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1231,6 +1407,10 @@
             "exitCode": 0,
             "traceMin": 3,
             "traceMax": 6
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -1270,7 +1450,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -1292,6 +1473,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 18
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1306,6 +1491,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 18
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1320,6 +1509,10 @@
             "exitCode": 0,
             "traceMin": 2,
             "traceMax": 18
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -1349,11 +1542,12 @@
       "machine": "SM-TC-IMM-REUSE",
       "module": "sm_tc_imm_reuse",
       "qntFile": "generated/quint/sm_tc_imm_reuse.qnt",
-      "qntSha256": "3ea9c5aa008712e00b73110822d4e3d1acb606577983d14b3ef6e4ad5e32f658",
+      "qntSha256": "417a229a1abe1080d5c967b78d1916c9d0ae3278c38ffcec1efae119d28ad180",
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -1375,6 +1569,10 @@
             "exitCode": 0,
             "traceMin": 21,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1389,6 +1587,10 @@
             "exitCode": 0,
             "traceMin": 21,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],
@@ -1410,7 +1612,8 @@
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
-        "run"
+        "run",
+        "verify"
       ],
       "bounds": {
         "maxSteps": 20,
@@ -1432,6 +1635,10 @@
             "exitCode": 0,
             "traceMin": 3,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         },
         {
@@ -1446,6 +1653,10 @@
             "exitCode": 0,
             "traceMin": 3,
             "traceMax": 21
+          },
+          "verify": {
+            "status": "pass",
+            "exitCode": 0
           }
         }
       ],

@@ -11,10 +11,10 @@
       "kind": "formal",
       "machine": "SM-TC-AS-RELAX",
       "invariant": "INV-AS-RELAX-GROW-AFTER-16",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_as_relax.qnt",
       "qntSha256": "2a73475de41ca5c6f2b145ae946db09555451c4ba8e87256a7e14ec0aaf032ac",
-      "notes": "INV-AS-RELAX-GROW-AFTER-16 of SM-TC-AS-RELAX holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-AS-RELAX-GROW-AFTER-16 of SM-TC-AS-RELAX holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-010",
@@ -23,10 +23,10 @@
       "kind": "formal",
       "machine": "SM-TC-AS-RELAX",
       "invariant": "INV-AS-RELAX-TERMINATES",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_as_relax.qnt",
       "qntSha256": "2a73475de41ca5c6f2b145ae946db09555451c4ba8e87256a7e14ec0aaf032ac",
-      "notes": "INV-AS-RELAX-TERMINATES of SM-TC-AS-RELAX holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-AS-RELAX-TERMINATES of SM-TC-AS-RELAX holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-011",
@@ -35,10 +35,10 @@
       "kind": "formal",
       "machine": "SM-TC-AS-ASSEMBLE",
       "invariant": "INV-AS-ERROR-MEANS-NO-OBJECT",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_as_assemble.qnt",
       "qntSha256": "493f5fc8344b7a34b02495f033ab516557045829bf4324f79e2cb933aa2370c6",
-      "notes": "INV-AS-ERROR-MEANS-NO-OBJECT of SM-TC-AS-ASSEMBLE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-AS-ERROR-MEANS-NO-OBJECT of SM-TC-AS-ASSEMBLE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-011",
@@ -47,10 +47,10 @@
       "kind": "formal",
       "machine": "SM-TC-AS-ASSEMBLE",
       "invariant": "INV-AS-NO-OBJECT-ON-ERROR",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_as_assemble.qnt",
       "qntSha256": "493f5fc8344b7a34b02495f033ab516557045829bf4324f79e2cb933aa2370c6",
-      "notes": "INV-AS-NO-OBJECT-ON-ERROR of SM-TC-AS-ASSEMBLE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-AS-NO-OBJECT-ON-ERROR of SM-TC-AS-ASSEMBLE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-012",
@@ -59,10 +59,10 @@
       "kind": "formal",
       "machine": "SM-TC-AS-ASSEMBLE",
       "invariant": "INV-AS-OBJECT-ONLY-AT-END",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_as_assemble.qnt",
       "qntSha256": "493f5fc8344b7a34b02495f033ab516557045829bf4324f79e2cb933aa2370c6",
-      "notes": "INV-AS-OBJECT-ONLY-AT-END of SM-TC-AS-ASSEMBLE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-AS-OBJECT-ONLY-AT-END of SM-TC-AS-ASSEMBLE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-030",
@@ -71,10 +71,10 @@
       "kind": "formal",
       "machine": "SM-TC-LDR-WALK",
       "invariant": "INV-LDR-NOTHING-AFTER-FINAL",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_ldr_walk.qnt",
       "qntSha256": "22c977c132e0822bd1e4b5e8c1f9b4fedfca420c9c93177ed4229bb9f1c539d3",
-      "notes": "INV-LDR-NOTHING-AFTER-FINAL of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-LDR-NOTHING-AFTER-FINAL of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-032",
@@ -83,10 +83,10 @@
       "kind": "formal",
       "machine": "SM-TC-LDR-WALK",
       "invariant": "INV-LDR-BROKEN-STREAM-REPORTED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_ldr_walk.qnt",
       "qntSha256": "22c977c132e0822bd1e4b5e8c1f9b4fedfca420c9c93177ed4229bb9f1c539d3",
-      "notes": "INV-LDR-BROKEN-STREAM-REPORTED of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-LDR-BROKEN-STREAM-REPORTED of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-032",
@@ -95,10 +95,10 @@
       "kind": "formal",
       "machine": "SM-TC-LDR-WALK",
       "invariant": "INV-LDR-NOTHING-AFTER-FINAL",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_ldr_walk.qnt",
       "qntSha256": "22c977c132e0822bd1e4b5e8c1f9b4fedfca420c9c93177ed4229bb9f1c539d3",
-      "notes": "INV-LDR-NOTHING-AFTER-FINAL of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-LDR-NOTHING-AFTER-FINAL of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-032",
@@ -107,10 +107,10 @@
       "kind": "formal",
       "machine": "SM-TC-LDR-WALK",
       "invariant": "INV-LDR-PROBLEMS-PER-BLOCK",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_ldr_walk.qnt",
       "qntSha256": "22c977c132e0822bd1e4b5e8c1f9b4fedfca420c9c93177ed4229bb9f1c539d3",
-      "notes": "INV-LDR-PROBLEMS-PER-BLOCK of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-LDR-PROBLEMS-PER-BLOCK of SM-TC-LDR-WALK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-100",
@@ -119,10 +119,10 @@
       "kind": "formal",
       "machine": "SM-TC-TV-VALIDATE",
       "invariant": "INV-TV-ATTEMPTS-BOUNDED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_tv_validate.qnt",
       "qntSha256": "9bddc7351cba6449c4ad977b0c8f40afd3e36d1b728203f82721029f2e3230f5",
-      "notes": "INV-TV-ATTEMPTS-BOUNDED of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-TV-ATTEMPTS-BOUNDED of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-100",
@@ -131,10 +131,10 @@
       "kind": "formal",
       "machine": "SM-TC-TV-VALIDATE",
       "invariant": "INV-TV-PROOF-NEEDS-BOTH-SOLVERS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_tv_validate.qnt",
       "qntSha256": "9bddc7351cba6449c4ad977b0c8f40afd3e36d1b728203f82721029f2e3230f5",
-      "notes": "INV-TV-PROOF-NEEDS-BOTH-SOLVERS of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-TV-PROOF-NEEDS-BOTH-SOLVERS of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-101",
@@ -143,10 +143,10 @@
       "kind": "formal",
       "machine": "SM-TC-TV-VALIDATE",
       "invariant": "INV-TV-COUNTEREXAMPLE-FAILS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_tv_validate.qnt",
       "qntSha256": "9bddc7351cba6449c4ad977b0c8f40afd3e36d1b728203f82721029f2e3230f5",
-      "notes": "INV-TV-COUNTEREXAMPLE-FAILS of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-TV-COUNTEREXAMPLE-FAILS of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-101",
@@ -155,10 +155,10 @@
       "kind": "formal",
       "machine": "SM-TC-TV-VALIDATE",
       "invariant": "INV-TV-FAIL-ONLY-ON-CONFIRMED-DIFFERENCE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_tv_validate.qnt",
       "qntSha256": "9bddc7351cba6449c4ad977b0c8f40afd3e36d1b728203f82721029f2e3230f5",
-      "notes": "INV-TV-FAIL-ONLY-ON-CONFIRMED-DIFFERENCE of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-TV-FAIL-ONLY-ON-CONFIRMED-DIFFERENCE of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-102",
@@ -167,10 +167,10 @@
       "kind": "formal",
       "machine": "SM-TC-SMT-LEGS",
       "invariant": "INV-SMT-UNSAT-NEEDS-EVERY-LEG",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_smt_legs.qnt",
       "qntSha256": "5caf7c7d56650b404cedc9dbfc45368411571b554026680cc6ecd360e8a718c6",
-      "notes": "INV-SMT-UNSAT-NEEDS-EVERY-LEG of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SMT-UNSAT-NEEDS-EVERY-LEG of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-102",
@@ -179,10 +179,10 @@
       "kind": "formal",
       "machine": "SM-TC-TV-VALIDATE",
       "invariant": "INV-TV-PROOF-NEEDS-BOTH-SOLVERS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_tv_validate.qnt",
       "qntSha256": "9bddc7351cba6449c4ad977b0c8f40afd3e36d1b728203f82721029f2e3230f5",
-      "notes": "INV-TV-PROOF-NEEDS-BOTH-SOLVERS of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-TV-PROOF-NEEDS-BOTH-SOLVERS of SM-TC-TV-VALIDATE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-110",
@@ -191,10 +191,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-CALL",
       "invariant": "INV-WCET-BOUND-ONLY-AT-END",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_call.qnt",
       "qntSha256": "9b32a0079d3dcb209fa32df07a09a408a98633c7c2b1581d28fa673cbac5ab2a",
-      "notes": "INV-WCET-BOUND-ONLY-AT-END of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCET-BOUND-ONLY-AT-END of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-110",
@@ -203,10 +203,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-CALL",
       "invariant": "INV-WCET-NEVER-GUESSED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_call.qnt",
       "qntSha256": "9b32a0079d3dcb209fa32df07a09a408a98633c7c2b1581d28fa673cbac5ab2a",
-      "notes": "INV-WCET-NEVER-GUESSED of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCET-NEVER-GUESSED of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-111",
@@ -215,10 +215,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-CALL",
       "invariant": "INV-WCET-NEVER-GUESSED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_call.qnt",
       "qntSha256": "9b32a0079d3dcb209fa32df07a09a408a98633c7c2b1581d28fa673cbac5ab2a",
-      "notes": "INV-WCET-NEVER-GUESSED of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCET-NEVER-GUESSED of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-111",
@@ -227,10 +227,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-CALL",
       "invariant": "INV-WCET-UNBOUNDED-HAS-REASON",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_call.qnt",
       "qntSha256": "9b32a0079d3dcb209fa32df07a09a408a98633c7c2b1581d28fa673cbac5ab2a",
-      "notes": "INV-WCET-UNBOUNDED-HAS-REASON of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCET-UNBOUNDED-HAS-REASON of SM-TC-WCET-CALL holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-120",
@@ -239,10 +239,10 @@
       "kind": "formal",
       "machine": "SM-TC-BOUNDS-RUN",
       "invariant": "INV-BOUNDS-PASSES-BOUNDED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
       "qntSha256": "5104b2ceda6f80f5e7201a3096f9e32a5266a53ac2071bc9777af5107b9ce04e",
-      "notes": "INV-BOUNDS-PASSES-BOUNDED of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-BOUNDS-PASSES-BOUNDED of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-122",
@@ -251,10 +251,10 @@
       "kind": "formal",
       "machine": "SM-TC-BOUNDS-RUN",
       "invariant": "INV-BOUNDS-FAILED-HAS-CAUSE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
       "qntSha256": "5104b2ceda6f80f5e7201a3096f9e32a5266a53ac2071bc9777af5107b9ce04e",
-      "notes": "INV-BOUNDS-FAILED-HAS-CAUSE of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-BOUNDS-FAILED-HAS-CAUSE of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-122",
@@ -263,10 +263,10 @@
       "kind": "formal",
       "machine": "SM-TC-BOUNDS-RUN",
       "invariant": "INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
       "qntSha256": "5104b2ceda6f80f5e7201a3096f9e32a5266a53ac2071bc9777af5107b9ce04e",
-      "notes": "INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-145",
@@ -275,10 +275,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-DEMOTE-AFTER-PROMOTE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-DEMOTE-AFTER-PROMOTE of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-DEMOTE-AFTER-PROMOTE of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-200",
@@ -287,10 +287,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-CLEANUP-BEFORE-LOOPS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-CLEANUP-BEFORE-LOOPS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-CLEANUP-BEFORE-LOOPS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-200",
@@ -299,10 +299,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-CLEANUP-ROUNDS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-CLEANUP-ROUNDS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-CLEANUP-ROUNDS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-200",
@@ -311,10 +311,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-DEMOTE-AFTER-PROMOTE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-DEMOTE-AFTER-PROMOTE of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-DEMOTE-AFTER-PROMOTE of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-200",
@@ -323,10 +323,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-INLINE-FIRST",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-INLINE-FIRST of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-INLINE-FIRST of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-200",
@@ -335,10 +335,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-MEMORY-ROUNDS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-MEMORY-ROUNDS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-MEMORY-ROUNDS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-203",
@@ -347,10 +347,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-FAILURE-NOT-LOST",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-FAILURE-NOT-LOST of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-FAILURE-NOT-LOST of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-205",
@@ -359,10 +359,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-INLINE-FIRST",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-INLINE-FIRST of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-INLINE-FIRST of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-212",
@@ -371,10 +371,10 @@
       "kind": "formal",
       "machine": "SM-TC-SIR-PIPELINE",
       "invariant": "INV-SIROPT-MEMORY-ROUNDS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_sir_pipeline.qnt",
       "qntSha256": "e893a78d2a2a977509538d2b4c31cb41795e97db0826974ab608e55cd2a1b6ca",
-      "notes": "INV-SIROPT-MEMORY-ROUNDS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SIROPT-MEMORY-ROUNDS of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-218",
@@ -383,10 +383,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-FUNCTION",
       "invariant": "INV-CCF-PIPELINE-PAYS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_function.qnt",
       "qntSha256": "e1cd526bafc8a753176ffb5f6f6d148f74cc2491f2d47a0ca35af15fb6eccc56",
-      "notes": "INV-CCF-PIPELINE-PAYS of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCF-PIPELINE-PAYS of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-220",
@@ -395,10 +395,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-FUNCTION",
       "invariant": "INV-CCF-CHOICE-AFTER-TRIAL",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_function.qnt",
       "qntSha256": "e1cd526bafc8a753176ffb5f6f6d148f74cc2491f2d47a0ca35af15fb6eccc56",
-      "notes": "INV-CCF-CHOICE-AFTER-TRIAL of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCF-CHOICE-AFTER-TRIAL of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-222",
@@ -407,10 +407,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-FUNCTION",
       "invariant": "INV-CCF-DONE-IS-CHECKED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_function.qnt",
       "qntSha256": "e1cd526bafc8a753176ffb5f6f6d148f74cc2491f2d47a0ca35af15fb6eccc56",
-      "notes": "INV-CCF-DONE-IS-CHECKED of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCF-DONE-IS-CHECKED of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-226",
@@ -419,10 +419,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-DRIVER",
       "invariant": "INV-CCD-DONE-HAS-OUTPUT",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_driver.qnt",
       "qntSha256": "753d757d24a061ca67073e25e51632c336ffbd1a7422e26adfbe4b401790199f",
-      "notes": "INV-CCD-DONE-HAS-OUTPUT of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCD-DONE-HAS-OUTPUT of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-226",
@@ -431,10 +431,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-DRIVER",
       "invariant": "INV-CCD-EXE-AFTER-LINK",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_driver.qnt",
       "qntSha256": "753d757d24a061ca67073e25e51632c336ffbd1a7422e26adfbe4b401790199f",
-      "notes": "INV-CCD-EXE-AFTER-LINK of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCD-EXE-AFTER-LINK of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-227",
@@ -443,10 +443,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-DRIVER",
       "invariant": "INV-CCD-EXE-AFTER-LINK",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_driver.qnt",
       "qntSha256": "753d757d24a061ca67073e25e51632c336ffbd1a7422e26adfbe4b401790199f",
-      "notes": "INV-CCD-EXE-AFTER-LINK of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCD-EXE-AFTER-LINK of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-227",
@@ -455,10 +455,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-DRIVER",
       "invariant": "INV-CCD-FAILED-STATE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_driver.qnt",
       "qntSha256": "753d757d24a061ca67073e25e51632c336ffbd1a7422e26adfbe4b401790199f",
-      "notes": "INV-CCD-FAILED-STATE of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCD-FAILED-STATE of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-227",
@@ -467,10 +467,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-DRIVER",
       "invariant": "INV-CCD-NO-EXE-ON-FAILURE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_driver.qnt",
       "qntSha256": "753d757d24a061ca67073e25e51632c336ffbd1a7422e26adfbe4b401790199f",
-      "notes": "INV-CCD-NO-EXE-ON-FAILURE of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCD-NO-EXE-ON-FAILURE of SM-TC-CC-DRIVER holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-229",
@@ -479,10 +479,10 @@
       "kind": "formal",
       "machine": "SM-TC-SMT-LEGS",
       "invariant": "INV-SMT-ANSWERS-BOUNDED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_smt_legs.qnt",
       "qntSha256": "5caf7c7d56650b404cedc9dbfc45368411571b554026680cc6ecd360e8a718c6",
-      "notes": "INV-SMT-ANSWERS-BOUNDED of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SMT-ANSWERS-BOUNDED of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-229",
@@ -491,10 +491,10 @@
       "kind": "formal",
       "machine": "SM-TC-SMT-LEGS",
       "invariant": "INV-SMT-SAT-DECIDES",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_smt_legs.qnt",
       "qntSha256": "5caf7c7d56650b404cedc9dbfc45368411571b554026680cc6ecd360e8a718c6",
-      "notes": "INV-SMT-SAT-DECIDES of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SMT-SAT-DECIDES of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-229",
@@ -503,10 +503,10 @@
       "kind": "formal",
       "machine": "SM-TC-SMT-LEGS",
       "invariant": "INV-SMT-UNSAT-NEEDS-EVERY-LEG",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_smt_legs.qnt",
       "qntSha256": "5caf7c7d56650b404cedc9dbfc45368411571b554026680cc6ecd360e8a718c6",
-      "notes": "INV-SMT-UNSAT-NEEDS-EVERY-LEG of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SMT-UNSAT-NEEDS-EVERY-LEG of SM-TC-SMT-LEGS holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-230",
@@ -515,10 +515,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-FIXPOINT",
       "invariant": "INV-WCETFP-CONVERGED-CLEAN",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_fixpoint.qnt",
       "qntSha256": "65618496e09520157683deeb71c9da01a4536b4b9180557cb865c704b4186745",
-      "notes": "INV-WCETFP-CONVERGED-CLEAN of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCETFP-CONVERGED-CLEAN of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-230",
@@ -527,10 +527,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-FIXPOINT",
       "invariant": "INV-WCETFP-WIDEN-AFTER-THREE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_fixpoint.qnt",
       "qntSha256": "65618496e09520157683deeb71c9da01a4536b4b9180557cb865c704b4186745",
-      "notes": "INV-WCETFP-WIDEN-AFTER-THREE of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCETFP-WIDEN-AFTER-THREE of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-231",
@@ -539,10 +539,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-FIXPOINT",
       "invariant": "INV-WCETFP-CONVERGED-CLEAN",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_fixpoint.qnt",
       "qntSha256": "65618496e09520157683deeb71c9da01a4536b4b9180557cb865c704b4186745",
-      "notes": "INV-WCETFP-CONVERGED-CLEAN of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCETFP-CONVERGED-CLEAN of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-231",
@@ -551,10 +551,10 @@
       "kind": "formal",
       "machine": "SM-TC-WCET-FIXPOINT",
       "invariant": "INV-WCETFP-DIVERGED-HAS-ISSUE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_wcet_fixpoint.qnt",
       "qntSha256": "65618496e09520157683deeb71c9da01a4536b4b9180557cb865c704b4186745",
-      "notes": "INV-WCETFP-DIVERGED-HAS-ISSUE of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-WCETFP-DIVERGED-HAS-ISSUE of SM-TC-WCET-FIXPOINT holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-232",
@@ -563,10 +563,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-FUNCTION",
       "invariant": "INV-CCF-CHOICE-AFTER-TRIAL",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_function.qnt",
       "qntSha256": "e1cd526bafc8a753176ffb5f6f6d148f74cc2491f2d47a0ca35af15fb6eccc56",
-      "notes": "INV-CCF-CHOICE-AFTER-TRIAL of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCF-CHOICE-AFTER-TRIAL of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-232",
@@ -575,10 +575,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-FUNCTION",
       "invariant": "INV-CCF-DONE-IS-CHECKED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_function.qnt",
       "qntSha256": "e1cd526bafc8a753176ffb5f6f6d148f74cc2491f2d47a0ca35af15fb6eccc56",
-      "notes": "INV-CCF-DONE-IS-CHECKED of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCF-DONE-IS-CHECKED of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-232",
@@ -587,10 +587,10 @@
       "kind": "formal",
       "machine": "SM-TC-CC-FUNCTION",
       "invariant": "INV-CCF-FINISH-ONE-VARIANT",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_cc_function.qnt",
       "qntSha256": "e1cd526bafc8a753176ffb5f6f6d148f74cc2491f2d47a0ca35af15fb6eccc56",
-      "notes": "INV-CCF-FINISH-ONE-VARIANT of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-CCF-FINISH-ONE-VARIANT of SM-TC-CC-FUNCTION holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-303",
@@ -599,10 +599,10 @@
       "kind": "formal",
       "machine": "SM-TC-EVCHAIN-RUN",
       "invariant": "INV-EVC-COPY-ONLY-WITHOUT-EVENTS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_evchain_run.qnt",
       "qntSha256": "669d533093ec99f3ec57ca95ff0ef96022782bcb139fd90d9fe9702eb9ed5a95",
-      "notes": "INV-EVC-COPY-ONLY-WITHOUT-EVENTS of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-EVC-COPY-ONLY-WITHOUT-EVENTS of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-303",
@@ -611,10 +611,10 @@
       "kind": "formal",
       "machine": "SM-TC-EVCHAIN-RUN",
       "invariant": "INV-EVC-EVENT-TESTS-EVERY-GUARD",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_evchain_run.qnt",
       "qntSha256": "669d533093ec99f3ec57ca95ff0ef96022782bcb139fd90d9fe9702eb9ed5a95",
-      "notes": "INV-EVC-EVENT-TESTS-EVERY-GUARD of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-EVC-EVENT-TESTS-EVERY-GUARD of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-303",
@@ -623,10 +623,10 @@
       "kind": "formal",
       "machine": "SM-TC-EVCHAIN-RUN",
       "invariant": "INV-EVC-ONE-TEST-ON-COMMON-PATH",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_evchain_run.qnt",
       "qntSha256": "669d533093ec99f3ec57ca95ff0ef96022782bcb139fd90d9fe9702eb9ed5a95",
-      "notes": "INV-EVC-ONE-TEST-ON-COMMON-PATH of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-EVC-ONE-TEST-ON-COMMON-PATH of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-303",
@@ -635,10 +635,10 @@
       "kind": "formal",
       "machine": "SM-TC-EVCHAIN-RUN",
       "invariant": "INV-EVC-RUN-LENGTH",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_evchain_run.qnt",
       "qntSha256": "669d533093ec99f3ec57ca95ff0ef96022782bcb139fd90d9fe9702eb9ed5a95",
-      "notes": "INV-EVC-RUN-LENGTH of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-EVC-RUN-LENGTH of SM-TC-EVCHAIN-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-314",
@@ -647,10 +647,10 @@
       "kind": "formal",
       "machine": "SM-TC-IMM-REUSE",
       "invariant": "INV-IMM-DROPPED-HELD",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_imm_reuse.qnt",
-      "qntSha256": "3ea9c5aa008712e00b73110822d4e3d1acb606577983d14b3ef6e4ad5e32f658",
-      "notes": "INV-IMM-DROPPED-HELD of SM-TC-IMM-REUSE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "qntSha256": "417a229a1abe1080d5c967b78d1916c9d0ae3278c38ffcec1efae119d28ad180",
+      "notes": "INV-IMM-DROPPED-HELD of SM-TC-IMM-REUSE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-314",
@@ -659,10 +659,10 @@
       "kind": "formal",
       "machine": "SM-TC-IMM-REUSE",
       "invariant": "INV-IMM-KNOWN-HOLDS",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_imm_reuse.qnt",
-      "qntSha256": "3ea9c5aa008712e00b73110822d4e3d1acb606577983d14b3ef6e4ad5e32f658",
-      "notes": "INV-IMM-KNOWN-HOLDS of SM-TC-IMM-REUSE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "qntSha256": "417a229a1abe1080d5c967b78d1916c9d0ae3278c38ffcec1efae119d28ad180",
+      "notes": "INV-IMM-KNOWN-HOLDS of SM-TC-IMM-REUSE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-331",
@@ -671,10 +671,10 @@
       "kind": "formal",
       "machine": "SM-TC-SLOTFILL-RUN",
       "invariant": "INV-SF-NEW-ORDER-MOVES",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_slotfill_run.qnt",
       "qntSha256": "6f0bb9411f70739849cf3f99c02e70da92f561d35cf118840bc0c9de973d79d2",
-      "notes": "INV-SF-NEW-ORDER-MOVES of SM-TC-SLOTFILL-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SF-NEW-ORDER-MOVES of SM-TC-SLOTFILL-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-331",
@@ -683,10 +683,10 @@
       "kind": "formal",
       "machine": "SM-TC-SLOTFILL-RUN",
       "invariant": "INV-SF-OLD-ORDER-UNCHANGED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_slotfill_run.qnt",
       "qntSha256": "6f0bb9411f70739849cf3f99c02e70da92f561d35cf118840bc0c9de973d79d2",
-      "notes": "INV-SF-OLD-ORDER-UNCHANGED of SM-TC-SLOTFILL-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SF-OLD-ORDER-UNCHANGED of SM-TC-SLOTFILL-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-333",
@@ -695,10 +695,10 @@
       "kind": "formal",
       "machine": "SM-TC-SLOTFILL-RUN",
       "invariant": "INV-SF-RENAMED-ARE-MOVED",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_slotfill_run.qnt",
       "qntSha256": "6f0bb9411f70739849cf3f99c02e70da92f561d35cf118840bc0c9de973d79d2",
-      "notes": "INV-SF-RENAMED-ARE-MOVED of SM-TC-SLOTFILL-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-SF-RENAMED-ARE-MOVED of SM-TC-SLOTFILL-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-362",
@@ -707,10 +707,10 @@
       "kind": "formal",
       "machine": "SM-TC-RING-GUARD-CHECK",
       "invariant": "INV-RGC-STOP-ONLY-ON-DIFFER",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_ring_guard_check.qnt",
       "qntSha256": "453d77b502653dcdd047b5a6cd713985840e616d7e4726784a8180c48baff374",
-      "notes": "INV-RGC-STOP-ONLY-ON-DIFFER of SM-TC-RING-GUARD-CHECK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-RGC-STOP-ONLY-ON-DIFFER of SM-TC-RING-GUARD-CHECK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
       "requirement": "REQ-TC-362",
@@ -719,10 +719,10 @@
       "kind": "formal",
       "machine": "SM-TC-RING-GUARD-CHECK",
       "invariant": "INV-RGC-STOPPED-STATE",
-      "mode": "run",
+      "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_ring_guard_check.qnt",
       "qntSha256": "453d77b502653dcdd047b5a6cd713985840e616d7e4726784a8180c48baff374",
-      "notes": "INV-RGC-STOPPED-STATE of SM-TC-RING-GUARD-CHECK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint 0.33.1"
+      "notes": "INV-RGC-STOPPED-STATE of SM-TC-RING-GUARD-CHECK holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     }
   ]
 }
