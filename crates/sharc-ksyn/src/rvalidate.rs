@@ -341,6 +341,7 @@ impl Check<'_> {
             return Err(format!("the exit is {got:?}, the description's {want:?}"));
         }
         self.same_values(&mut sem, (&d, &st), want)?;
+        self.restored_kept(&mut sem, (env, &st))?;
         if b == 0 && want != Out::Return {
             self.inst_set(&st)?;
         }
@@ -384,14 +385,17 @@ impl Check<'_> {
     // TRLC-LINKS: REQ-TC-785, REQ-TC-885
     /// After the entry (block `b`): saved registers in their slots, the registers and the
     /// pins it writes anything, but a caller-saved index register the routine saves only for a run-time call holds
-    /// its value at the call where no call can have run before `b`.
+    /// its value at the call where no call can have run before `b`, and everywhere when it is a
+    /// pointer the routine loads again after each call (checked at every exit,
+    /// [`Check::restored_kept`]).
     fn after_entry(&self, sem: &mut Sem, env: &Env, (st, b): (&mut St, usize)) -> R<()> {
         let after_call = self.after_call()[b];
         for (k, name) in self.out.facts.slots.iter().enumerate() {
             st.mem.insert(self.slot(k), self.at_call(sem, env, name));
             let n = name[1..].parse::<u8>().unwrap_or(0);
             let by_call = name.starts_with('I') && self.out.facts.call_saved >> n & 1 != 0;
-            if after_call || !by_call {
+            let restored = by_call && self.out.facts.restored >> n & 1 != 0;
+            if (after_call && !restored) || !by_call {
                 set_reg(st, name, sem.t.leaf(format!("dirty {name}")))?;
             }
         }
@@ -531,6 +535,20 @@ impl Check<'_> {
         }
         if ret && st.simd != (self.cx.d.lanes == 2) {
             return Err("the return leaves the SIMD mode changed".into());
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-885
+    /// The pointers the routine loads again after its run-time calls hold their values at
+    /// the call at every block's exit (what [`Check::after_entry`] assumes at the start).
+    fn restored_kept(&self, sem: &mut Sem, (env, st): (&Env, &St)) -> R<()> {
+        let restored = self.out.facts.restored;
+        for i in (0..16u8).filter(|i| restored >> i & 1 != 0) {
+            let name = format!("I{i}");
+            if st.i[usize::from(i)] != self.at_call(sem, env, &name) {
+                return Err(format!("{name}, loaded again after the calls, is not kept"));
+            }
         }
         Ok(())
     }

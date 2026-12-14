@@ -48,6 +48,9 @@ pub struct Facts {
     /// Index registers saved only because a run-time call may write them (the routine's
     /// own words do not).
     pub call_saved: u16,
+    /// Of those, the kernel's pointers the routine reads: loaded again from their slots
+    /// after each run-time call, so they hold their values at the call in every block.
+    pub restored: u16,
     /// Pins the routine writes (set again at the return).
     pub pins_set: u16,
 }
@@ -266,6 +269,8 @@ struct Text<'a> {
     saved_i: Vec<u8>,
     /// Saved index registers only a run-time call writes.
     call_saved: u16,
+    /// Of those, the pointers the routine reads ([`Facts::restored`]).
+    restored: u16,
     /// The DAG2 register DAG1 registers are saved through (a register is not stored
     /// through its own DAG; I7 is DAG1).
     ptr: Option<u8>,
@@ -310,6 +315,7 @@ impl<'a> Text<'a> {
             .filter(|i| written_i >> i & 1 != 0 && keep_i >> i & 1 != 0)
             .collect();
         let ptr = save_ptr(k, &mut saved_i);
+        let pointers = k.pointers.iter().fold(0u16, |m, p| m | 1 << p.ireg);
         Text {
             cx,
             k,
@@ -319,6 +325,7 @@ impl<'a> Text<'a> {
             saved,
             saved_i,
             call_saved: by_call & keep_i,
+            restored: by_call & keep_i & pointers,
             ptr,
             written,
             lines: Vec::new(),
@@ -354,6 +361,7 @@ impl<'a> Text<'a> {
             block_at: self.block_at.clone(),
             slots: self.save_slots(),
             call_saved: self.call_saved,
+            restored: self.restored,
             pins_set: self.cx.pinned & self.written,
             ..Facts::default()
         };
@@ -394,6 +402,10 @@ impl<'a> Text<'a> {
                     self.lines
                         .extend(t.split('\n').map(|x| format!("    {x};")));
                 }
+                if t.contains("__sharc_fdiv") {
+                    let back = self.restore_pointers();
+                    self.lines.extend(back);
+                }
             }
         }
     }
@@ -416,7 +428,8 @@ impl<'a> Text<'a> {
     /// The saves (`save`) or the restores of [`Text::save_slots`], per call below the stack
     /// pointer (no static word, REQ-TC-882): `MODIFY(I7, -n)` first, slot `k` at
     /// `DM(1 + k, I7)`, DAG1 registers through the DAG2 pointer set to I7 (saved before and
-    /// restored after them when the routine keeps it).
+    /// restored after them when the routine keeps it); a pointer loaded again after each
+    /// run-time call ([`Facts::restored`]) is not restored at the return.
     fn save_code(&self, save: bool) -> Vec<String> {
         let slots = self.save_slots();
         if slots.is_empty() {
@@ -432,7 +445,14 @@ impl<'a> Text<'a> {
             true => format!("    {} = {r};", mem(k, r)),
             false => format!("    {r} = {};", mem(k, r)),
         };
-        let (d1, rest): (Vec<_>, Vec<_>) = slots.iter().enumerate().partition(|x| dag1(x.1));
+        // a pointer loaded again after each run-time call holds its value at the return
+        let again = |r: &str| {
+            let n = r.strip_prefix('I').and_then(|n| n.parse::<u8>().ok());
+            n.is_some_and(|n| self.restored >> n & 1 != 0)
+        };
+        let (d1, rest): (Vec<_>, Vec<_>) = (slots.iter().enumerate())
+            .filter(|x| save || !again(x.1))
+            .partition(|x| dag1(x.1));
         let set_ptr = self.ptr.map(|p| format!("    I{p} = I7;"));
         let mut out = Vec::new();
         if save {
@@ -445,6 +465,28 @@ impl<'a> Text<'a> {
             out.extend(d1.iter().map(|(k, r)| move_(*k, r)));
             out.extend(rest.iter().map(|(k, r)| move_(*k, r)));
             out.push(format!("    MODIFY(I7, {n});"));
+        }
+        out
+    }
+
+    // TRLC-LINKS: REQ-TC-885, REQ-TC-886
+    /// After a run-time call: the kernel's pointers the call may have written
+    /// ([`Facts::restored`]) loaded again from their slots, a DAG2 register through I7, a
+    /// DAG1 register through R2 (the call wrote it; PGR 9-13).
+    fn restore_pointers(&self) -> Vec<String> {
+        let slots = self.save_slots();
+        let mut out = Vec::new();
+        for i in (0..16u8).filter(|i| self.restored >> i & 1 != 0) {
+            let Some(k) = slots.iter().position(|s| *s == format!("I{i}")) else {
+                continue;
+            };
+            let mem = format!("DM({}, I7)", 1 + k);
+            if i >= 8 {
+                out.push(format!("    I{i} = {mem};"));
+            } else {
+                out.push(format!("    R2 = {mem};"));
+                out.push(format!("    I{i} = R2;"));
+            }
         }
         out
     }

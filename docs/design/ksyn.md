@@ -239,9 +239,13 @@ registers it writes (`Kernel::saves`). The routine is the kernel's callee and ke
 Every other R and I register is its own; it writes no M, L or B register. It picks registers it need not save
 first (data: `ralloc` costs; index: caller-saved I4, I12, I13 and those the frame saves), else saves the one it
 writes. A run-time call may write the caller-saved I4, I12, I13 and R0-R2, R4, R8, R12, so with a division the
-routine keeps no value of its own there across the call and saves those of them it keeps. The validation
+routine keeps no value of its own there across the call and saves those of them it keeps. A kernel pointer
+the routine reads (a ring's or a stream's) that is one of them is loaded again from its slot right after each
+call, a DAG1 register through R2, which the call wrote (so a block after a division reads the pointer, not what
+the call left; trk1_rt on the 2146x, ring pointer I13), and is not restored at the return. The validation
 checks it from both sides: the routine's (`rvalidate`) at every block end (a kept register not saved is
-unchanged) and at the return (all of them back); the kernel's (`validate`) makes every data and index register
+unchanged, a pointer loaded again after the calls holds its value at the call, which every block's start
+assumes) and at the return (all of them back); the kernel's (`validate`) makes every data and index register
 outside the set unknown at a fired call, so a fired course that needs one fails, and its return checks the
 caller's callee-saved registers. Mutation tests: a routine without the restore of a register it saves
 (tests/routine.rs), a kernel that claims a save it does not make (tests/validate.rs). Simulator

@@ -130,7 +130,12 @@ fn unsaved_kept_register_fails() {
             ki >> r.facts.ring_i & 1 == 0 || r.facts.slots.contains(&ring),
             "{cpu:?}: {ring} is kept and not saved"
         );
-        for name in &r.facts.slots {
+        // the pointers loaded again after the division: pointers_come_back_after_the_division
+        let again = |n: &str| {
+            let i = n.strip_prefix('I').and_then(|i| i.parse::<u8>().ok());
+            i.is_some_and(|i| r.facts.restored >> i & 1 != 0)
+        };
+        for name in r.facts.slots.iter().filter(|n| !again(n)) {
             let lines = without_restore(&r.asm, name);
             let bad = RoutineOut {
                 asm: lines,
@@ -220,5 +225,40 @@ fn unwrapped_circular_read_fails() {
         };
         let e = rvalidate::validate(&cx, &k, &bad).expect_err("refused");
         assert!(e.contains("description's"), "{cpu:?}: {e}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-885
+/// A kernel pointer in a caller-saved index register (RARE: the circular stream's I4) that
+/// the routine reads is loaded again from its slot after the run-time division, so a block
+/// after the call reads the pointer, not what the call left (trk1_rt on the 2146x: the ring
+/// pointer I13 read after a division). Mutation: without those loads the validation refuses
+/// the routine. Both CPUs.
+#[test]
+fn pointers_come_back_after_the_division() {
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let (cx, k, r) = compiled(RARE, cpu);
+        assert!(r.facts.restored != 0, "{cpu:?}: no pointer loaded again");
+        let lines: Vec<&str> = r.asm.lines().collect();
+        let call = lines
+            .iter()
+            .position(|l| l.contains("__sharc_fdiv (DB)"))
+            .expect("a division");
+        let mut bad: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        for l in bad.iter_mut().skip(call + 3) {
+            let t = l.trim();
+            let reload = t.starts_with('I') && t.contains("I7)") || t.starts_with("R2 = DM(");
+            let moved = t.starts_with('I') && t.ends_with("= R2;");
+            if !(reload || moved) {
+                break;
+            }
+            *l = "    NOP;".into();
+        }
+        let bad = RoutineOut {
+            asm: bad.join("\n"),
+            ..r.clone()
+        };
+        let e = rvalidate::validate(&cx, &k, &bad).expect_err("refused");
+        assert!(e.contains("loaded again after the calls"), "{cpu:?}: {e}");
     }
 }
