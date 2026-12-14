@@ -8,8 +8,9 @@
 //!
 //! No kernel (the loop then stays as it is) when the engine refuses the description, finds
 //! no schedule, its emitter or validator fails, the kernel is no exit kernel without live
-//! registers, its instance needs program memory, or its iteration is not shorter than the
-//! estimate of today's code.
+//! registers, its instance needs program memory the program's instance has no room for (a
+//! front end's reserve there, docs/design/clocking.md 4.18), or its iteration is not
+//! shorter than the estimate of today's code.
 //!
 //! The kernel's state is per call and per instance (docs/design/ksyn.md 5.6): its frame,
 //! and an instance block the bound function makes in its own frame for each call
@@ -202,38 +203,46 @@ fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
 }
 
 /// A validated kernel, its II, the description's values, and the words of its record.
-type Synth = (Kernel, i32, Vec<String>, BTreeMap<String, u32>);
+type Synth = (Kernel, i32, Vec<String>, BTreeMap<String, (u32, bool)>);
 
-// TRLC-LINKS: REQ-TC-900
-/// The DM word of the kernel's instance of each object of region `REC` (lane x's word; lane
-/// y's follows it), by object name.
-fn record_words(k: &Kernel, d: &sharc_ksyn::desc::Desc) -> Result<BTreeMap<String, u32>, String> {
+// TRLC-LINKS: REQ-TC-900, REQ-TC-930
+/// The word of the kernel's instance of each object of region `REC` (lane x's word; lane
+/// y's follows it) and whether it is in the instance's part in program memory, by object
+/// name.
+fn record_words(
+    k: &Kernel,
+    d: &sharc_ksyn::desc::Desc,
+) -> Result<BTreeMap<String, (u32, bool)>, String> {
     let Some(r) = d.regions.iter().position(|r| r.name == "REC") else {
         return Ok(BTreeMap::new());
     };
     let objs = d.objs.iter().enumerate().filter(|(_, o)| o.region == r);
     let word = |(o, obj): (usize, &sharc_ksyn::desc::Obj)| {
-        let at = k.layout.place.get(o).and_then(|p| p[0]);
-        let at = at.and_then(|(b, w)| Some(k.inst.blocks.get(b).copied()?? + w));
+        let place = k.layout.place.get(o).copied().unwrap_or_default();
+        let at = |(b, w): (usize, u32)| Some(k.inst.blocks.get(b).copied()?? + w);
+        let at = match place {
+            [Some(p), None] => at(p).map(|w| (w, false)),
+            [None, Some(p)] => at(p).map(|w| (w, true)),
+            _ => None,
+        };
         let at = at.ok_or_else(|| format!("record object {} is not in the instance", obj.name))?;
         Ok((obj.name.clone(), at))
     };
     objs.map(word).collect()
 }
 
-// TRLC-LINKS: REQ-TC-834, REQ-TC-861
-/// The table words of kernel `k` (words of its instance's DM part) with their references.
+// TRLC-LINKS: REQ-TC-834, REQ-TC-861, REQ-TC-930
+/// The table words of kernel `k` (words of its instance's DM part or of its part in
+/// program memory) with their references.
 fn tables(k: &Kernel) -> Result<Vec<TableWord>, String> {
     let word = |w: &sharc_ksyn::emit::TableWord| {
         let value = match &w.value {
             Some(t) => Some(Ref::parse(t).ok_or_else(|| format!("table reference {t}"))?),
             None => None,
         };
-        if w.bus != sharc_ksyn::mrt::Bus::Dm {
-            return Err("a table word in program memory".to_string());
-        }
         Ok(TableWord {
             word: w.word,
+            pm: w.bus == sharc_ksyn::mrt::Bus::Pm,
             value,
             int: w.int,
         })
@@ -241,19 +250,29 @@ fn tables(k: &Kernel) -> Result<Vec<TableWord>, String> {
     k.setup.iter().map(word).collect()
 }
 
-/// The table region as `sir::clock` declares it, and with its words in data memory.
-const TABLES: [&str; 2] = ["region TAB table bus=any\n", "region TAB table bus=dm\n"];
+/// The regions `sir::clock` may let the engine put in program memory, and the same with
+/// their words in data memory.
+const DM_ONLY: [(&str, &str); 4] = [
+    ("region TAB table bus=any\n", "region TAB table bus=dm\n"),
+    ("region TAB table bus=pm\n", "region TAB table bus=dm\n"),
+    ("region REC record bus=any\n", "region REC record bus=dm\n"),
+    ("region REC record bus=pm\n", "region REC record bus=dm\n"),
+];
 
-// TRLC-LINKS: REQ-TC-861
-/// The validated kernel of description `text` whose instance is data memory alone (the
-/// instance is a block of the caller's frame): when the engine puts table words into
-/// program memory, the kernel of the description with its tables in data memory.
-fn synth_dm(text: &str, cpu: Cpu) -> Result<Synth, String> {
+// TRLC-LINKS: REQ-TC-861, REQ-TC-930
+/// The validated kernel of description `text` whose instance has a part in program
+/// memory only where `fits` its words (the instance is in the program's reserve with a
+/// part there, docs/design/clocking.md 4.18): when the engine puts more words into
+/// program memory, the kernel of the description with them in data memory.
+fn synth_parts(text: &str, cpu: Cpu, fits: impl Fn(&Kernel) -> bool) -> Result<Synth, String> {
     let found = synth(text, cpu)?;
-    if found.0.inst.pm == 0 {
+    if found.0.inst.pm == 0 || fits(&found.0) {
         return Ok(found);
     }
-    let found = synth(&text.replacen(TABLES[0], TABLES[1], 1), cpu)?;
+    let dm = DM_ONLY
+        .iter()
+        .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1));
+    let found = synth(&dm, cpu)?;
     match found.0.inst.pm {
         0 => Ok(found),
         _ => Err("the kernel's instance needs program memory".into()),
@@ -267,7 +286,14 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     let text = &r.desc.ksd;
     let name = text.lines().next().and_then(|l| l.strip_prefix("kernel "));
     let name = name.ok_or("a description without a name")?;
-    let (k, ii, vals, rec) = synth_dm(text, cpu)?;
+    // The kernel's instance and its dirty word in the reserve of the program's instance,
+    // its part in program memory (if it has one) in the reserve's part there.
+    let in_dm = |k: &Kernel| {
+        r.reserve
+            .is_some_and(|(_, w)| u64::from(k.inst.dm) < u64::from(w))
+    };
+    let in_pm = |k: &Kernel| r.reserve_pm.is_some_and(|w| k.inst.pm <= w);
+    let (k, ii, vals, rec) = synth_parts(text, cpu, |k| in_dm(k) && in_pm(k))?;
     if k.exit == r.desc.after || (k.exit && k.live != 0) {
         return Err("the kernel's guard is not the one asked for".into());
     }
@@ -277,16 +303,13 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
             r.today
         ));
     }
-    // The kernel's instance and its dirty word in the reserve of the program's instance.
-    let resident = r
-        .reserve
-        .is_some_and(|(_, w)| u64::from(k.inst.dm) < u64::from(w));
+    let resident = in_dm(&k);
     let record = r
         .desc
         .record
         .iter()
         .map(|(x, _)| rec.get(&format!("w{x}")).copied());
-    let record: Vec<u32> = record
+    let record: Vec<(u32, bool)> = record
         .collect::<Option<_>>()
         .ok_or("a record object the kernel does not place")?;
     if !record.is_empty() && !resident {
@@ -297,6 +320,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
         kernel: format!("_{name}"),
         inst_words: k.inst.dm,
         tables: tables(&k)?,
+        pm_words: k.inst.pm,
         // One more than the passes an iteration spans, and one for a peeled last iteration.
         min_count: k.min_count(),
         resident,

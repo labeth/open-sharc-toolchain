@@ -124,6 +124,44 @@ pub struct Options {
     /// copies them in and out ([`KernelDesc::record`]). A description whose words do not
     /// make one object each keeps the instance.
     pub record: bool,
+    /// The buses the engine may put the record and the tables on.
+    pub buses: Buses,
+}
+
+/// The buses a description lets the engine put the words of the kernel's instance on
+/// (its record's and its tables'): a PM access goes to the instance's part in program
+/// memory, which only a front end's reserve there gives (docs/design/clocking.md 4.18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Buses {
+    /// The record on DM; the tables on either bus (the maker takes a kernel whose table
+    /// words are in program memory only where the instance may have a part there).
+    #[default]
+    Dm,
+    /// The record and the tables on either bus, as the engine chooses.
+    Either,
+    /// The record and the tables on PM (a setting for tests and measurements).
+    Pm,
+}
+
+impl Buses {
+    // TRLC-LINKS: REQ-TC-931
+    /// The bus of the record region (`bus=...` of the description).
+    fn record(self) -> &'static str {
+        match self {
+            Buses::Dm => "dm",
+            Buses::Either => "any",
+            Buses::Pm => "pm",
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-931
+    /// The bus of the table region.
+    fn table(self) -> &'static str {
+        match self {
+            Buses::Pm => "pm",
+            _ => "any",
+        }
+    }
 }
 
 /// The description of one loop.
@@ -639,8 +677,9 @@ impl Build<'_> {
             .map(|(n, x, y, i)| format!("obj TAB.{n} x={} y={}{}\n", x.text(), y.text(), int(*i)));
         let (streams, objs): (String, String) = (streams.collect(), objs.collect());
         format!(
-            "kernel {}\nlanes 2\nregion INST stream step=0 bus=dm\n{streams}region TAB table bus=any\n{objs}",
-            self.opt.name
+            "kernel {}\nlanes 2\nregion INST stream step=0 bus=dm\n{streams}region TAB table bus={}\n{objs}",
+            self.opt.name,
+            self.opt.buses.table()
         )
     }
 
@@ -655,7 +694,7 @@ impl Build<'_> {
             false => Vec::new(),
         };
         if !record.is_empty() {
-            t = as_record(&t, &record);
+            t = as_record(&t, &record, self.opt.buses.record());
         }
         let streams = self.streams.into_iter();
         let streams = streams.map(|(base, written, _)| Pointer::Stream { base, written });
@@ -711,15 +750,15 @@ fn record_of(objs: &[(String, Vec<Place>)]) -> Option<Vec<(i64, Option<i64>)>> {
     )
 }
 
-// TRLC-LINKS: REQ-TC-900
+// TRLC-LINKS: REQ-TC-900, REQ-TC-931
 /// Description `t` with the instance region replaced by the record of `objs`: region
-/// `REC` after `lanes`, one object per entry, `INST@k` named `REC.wk`. The object of a
+/// `REC` on `bus` after `lanes`, one object per entry, `INST@k` named `REC.wk`. The object of a
 /// single word is a lane pair whose lane y word nothing reads, so its one-lane store
 /// becomes a pair store (one instruction where a one-lane store takes two; a single unit
 /// holds the same value in both lanes).
-fn as_record(t: &str, objs: &[(i64, Option<i64>)]) -> String {
+fn as_record(t: &str, objs: &[(i64, Option<i64>)], bus: &str) -> String {
     let decl = objs.iter().map(|(x, _)| format!("obj REC.w{x}\n"));
-    let region = format!("region REC record bus=dm\n{}", decl.collect::<String>());
+    let region = format!("region REC record bus={bus}\n{}", decl.collect::<String>());
     let t = t.replacen("region INST stream step=0 bus=dm\n", "", 1);
     let single: BTreeSet<i64> = objs.iter().filter(|o| o.1.is_none()).map(|o| o.0).collect();
     let pair_store = |line: &str| {
@@ -848,7 +887,7 @@ mod tests {
         assert_eq!(record_of(&[obj(4, &[4, 5]), obj(4, &[4])]), None);
     }
 
-    // TRLC-LINKS: REQ-TC-900
+    // TRLC-LINKS: REQ-TC-900, REQ-TC-931
     /// The record form of a description: region `REC` with its objects after `lanes`, the
     /// instance's objects renamed, no instance region, a single word stored as a pair.
     #[test]
@@ -858,6 +897,8 @@ mod tests {
                  a = load INST@4\nstore INST@9 a lane=x\n";
         let want = "kernel k\nlanes 2\nregion REC record bus=dm\nobj REC.w4\nobj REC.w9\n\
                     region S0 stream step=1 bus=dm\na = load REC.w4\nstore REC.w9 a\n";
-        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)]), want);
+        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)], "dm"), want);
+        let any = want.replace("record bus=dm", "record bus=any");
+        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)], "any"), any);
     }
 }

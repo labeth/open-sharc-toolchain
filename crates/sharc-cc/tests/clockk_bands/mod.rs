@@ -394,21 +394,44 @@ bb0(%0: i32, %1: ptr.pm, %2: ptr.pm, %3: f32, %4: f32, %5: f32):
 /// words from call to call: it has to see the new coefficients and the modes the one
 /// sample changed.
 pub fn resident_module() -> sir::Module {
+    resident_module_with(0)
+}
+
+/// Words of the part in program memory of [`pm_module`]'s instances.
+pub const RESERVE_PM: usize = 64;
+
+// TRLC-LINKS: REQ-TC-930
+/// [`resident_module`] whose reserve has a part of [`RESERVE_PM`] words in program memory
+/// (`pm AT WORDS`, docs/design/clocking.md 4.18): each instance has one word more after its
+/// reserve, which `h` sets to the address of the instance's own block in program memory
+/// (`dp`, `d2p`) before any other call.
+pub fn pm_module() -> sir::Module {
+    resident_module_with(RESERVE_PM)
+}
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-930
+/// [`resident_module`], with a part of `pm` words in program memory when `pm > 0`.
+fn resident_module_with(pm: usize) -> sir::Module {
     let words = 5 * BANDS;
-    let all = words + RESERVE;
-    let zeros = ", 0x0".repeat(RESERVE);
+    let at = words + RESERVE;
+    let all = at + usize::from(pm > 0);
+    let zeros = ", 0x0".repeat(all - words);
     let mut t = text("pm", true).replacen(
         &format!("func @f(ptr.dm noalias {words},"),
         &format!("func @f(ptr.dm noalias {all},"),
         1,
     );
+    let part = match pm {
+        0 => String::new(),
+        n => format!(" pm {at} {n}"),
+    };
     t = t.replacen(
         ") export range",
-        &format!(") export reserve %0 {words} {RESERVE} range"),
+        &format!(") export reserve %0 {words} {RESERVE}{part} range"),
         1,
     );
-    let at = t.find("global @d: dm ").expect("the instance");
-    let end = at + t[at..].find("]\n").expect("its words");
+    let pos = t.find("global @d: dm ").expect("the instance");
+    let end = pos + t[pos..].find("]\n").expect("its words");
     t = format!("{}{zeros}{}", &t[..end], &t[end..]);
     t = t.replacen(
         &format!("global @d: dm {words} "),
@@ -423,11 +446,22 @@ pub fn resident_module() -> sir::Module {
         "global @d2: dm {all} = [{}]\nglobal @y2: dm {BLOCK}\n",
         hex(st)
     );
-    let driver = RESIDENT
+    let mut driver = RESIDENT
         .replace("ALL", &all.to_string())
         .replace("WORDS", &words.to_string())
-        .replace("RESERVE", &RESERVE.to_string());
-    sir::parse_module(&(t + &second + &driver)).unwrap_or_else(|e| panic!("{e}"))
+        .replace("RESERVE", &format!("{RESERVE}{part}"));
+    let mut parts = String::new();
+    if pm > 0 {
+        parts = format!("global @dp: pm {pm}\nglobal @d2p: pm {pm}\n");
+        let link = format!(
+            "  %7: ptr.dm = addr @d2\n\
+             \x20 %90: i32 = const {at}\n  %91: ptr.pm = addr @dp\n  %92: ptr.dm = ptradd %6, %90\n\
+             \x20 store %92, %91\n  %93: ptr.pm = addr @d2p\n  %94: ptr.dm = ptradd %7, %90\n\
+             \x20 store %94, %93\n"
+        );
+        driver = driver.replacen("  %7: ptr.dm = addr @d2\n", &link, 1);
+    }
+    sir::parse_module(&(t + &second + &parts + &driver)).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The coefficient `i` sets in the runs of [`resident_module`].
@@ -452,8 +486,14 @@ const RESIDENT_WORDS: [(&str, usize); 4] = [
 // TRLC-LINKS: REQ-TC-869
 /// The words of [`RESIDENT_WORDS`] after `h(n, ..)` in the interpreter.
 pub fn resident_want(n: usize) -> Vec<u32> {
-    let m = resident_module();
-    let mut it = sir::Interp::new(&m);
+    resident_want_of(&resident_module(), n)
+}
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-930
+/// The words of [`RESIDENT_WORDS`] after `h(n, ..)` of `m` ([`resident_module`] or
+/// [`pm_module`]) in the interpreter.
+pub fn resident_want_of(m: &sir::Module, n: usize) -> Vec<u32> {
+    let mut it = sir::Interp::new(m);
     let x = it.addr_of("x").unwrap();
     it.call("h", &resident_args(n, x)).unwrap();
     let read = |(g, n): &(&str, usize)| it.read_global(g, *n as u32).unwrap();

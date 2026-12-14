@@ -27,7 +27,7 @@
 //! Facts (crate::facts): `noalias N` after a pointer parameter; `private`, `ring LEN GUARD`,
 //! `init_const` and `prec T` after a global; `init`, `ring OBJ OFF LEN GUARD`,
 //! `ronly OBJ OFF WORDS`, `range OBJ OFF WORDS LO HI`, `lanes OBJ WIDTH [OFF ..]`, `prec T`
-//! and `reserve %k OFF WORDS` after a function's other attributes (OBJ is `%k`, a
+//! and `reserve %k OFF WORDS [pm AT WORDS]` after a function's other attributes (OBJ is `%k`, a
 //! parameter, or `@g`); `cbr.pN` gives a
 //! branch probability in thousandths.
 //!
@@ -204,6 +204,9 @@ fn func_facts_str(a: &FuncAttrs) -> String {
     }
     if let Some(r) = a.reserve {
         let _ = write!(s, " reserve %{} {} {}", r.param, r.off, r.words);
+        if let Some(p) = r.pm {
+            let _ = write!(s, " pm {} {}", p.at, p.words);
+        }
     }
     s
 }
@@ -909,7 +912,20 @@ impl P {
                     return self.err("reserve: the object is a parameter");
                 };
                 let (off, words) = (self.count()?, self.count()?);
-                attrs.reserve = Some(Reserve { param, off, words });
+                let pm = match self.peek() {
+                    Some(Tok::Word(w)) if w == "pm" => {
+                        self.pos += 1;
+                        let (at, words) = (self.count()?, self.count()?);
+                        Some(PmReserve { at, words })
+                    }
+                    _ => None,
+                };
+                attrs.reserve = Some(Reserve {
+                    param,
+                    off,
+                    words,
+                    pm,
+                });
             }
             _ => return Ok(false),
         }

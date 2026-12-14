@@ -64,6 +64,7 @@ fn the_reserve_fact_round_trips() {
         param: 0,
         off: 8,
         words: 4,
+        pm: None,
     };
     assert_eq!(f.attrs.reserve, Some(want));
     let text = m.to_string();
@@ -105,5 +106,31 @@ fn what_the_survey_cannot_follow() {
     let s = survey_of(&sir::parse_module(&leak).unwrap());
     assert!(s.by_fn["ui"].all);
     let other = MODULE.replacen("reserve %0 8 4", "reserve %0 8 3", 1);
+    assert_eq!(survey_of(&sir::parse_module(&other).unwrap()).reserve, None);
+}
+
+// TRLC-LINKS: REQ-TC-930
+/// The part in program memory: `reserve %k OFF WORDS pm AT WORDS` reads and prints, the
+/// survey keeps it while no function with the fact writes word `AT` (an `init` function's
+/// store counts), and drops it when one does, when the facts differ, or when `AT` is a word
+/// of the reserve.
+#[test]
+fn the_part_in_program_memory() {
+    let pm = MODULE.replace("reserve %0 8 4", "reserve %0 8 4 pm 6 32");
+    let m = sir::parse_module(&pm).unwrap();
+    let r = m.func("compute").unwrap().attrs.reserve.unwrap();
+    assert_eq!(r.pm, Some(sir::PmReserve { at: 6, words: 32 }));
+    let text = m.to_string();
+    assert!(text.contains("export reserve %0 8 4 pm 6 32 {"), "{text}");
+    assert_eq!(sir::parse_module(&text).unwrap(), m);
+    assert_eq!(survey_of(&m).pm, Some((6, 32)));
+    // `compute` stores word 5, `init` words 0 and 1, `set` word 4, `ui` passes out 2.
+    for at in [5, 0, 4, 2] {
+        let w = pm.replace("pm 6 32", &format!("pm {at} 32"));
+        assert_eq!(survey_of(&sir::parse_module(&w).unwrap()).pm, None, "{at}");
+    }
+    let inside = pm.replace("pm 6 32", "pm 9 32");
+    assert_eq!(survey_of(&sir::parse_module(&inside).unwrap()).pm, None);
+    let other = pm.replacen("pm 6 32", "pm 6 16", 1);
     assert_eq!(survey_of(&sir::parse_module(&other).unwrap()).reserve, None);
 }

@@ -626,6 +626,30 @@ pub struct Reserve {
     pub param: u32,
     pub off: u32,
     pub words: u32,
+    /// `pm AT WORDS` after the fact ([`PmReserve`]): the object's part in program memory.
+    pub pm: Option<PmReserve>,
+}
+
+/// `pm AT WORDS` of a [`Reserve`] (docs/design/clocking.md 4.18): word `AT` of the object
+/// (not one of the reserve's) holds the address of `WORDS` words of program memory that are
+/// the compiler's for this object alone:
+///
+/// - the program's environment writes word `AT` before the first call of a function that
+///   states the fact on the object, and nothing writes it after that (the functions that
+///   state the fact never store it, nor pass out its address);
+/// - the program as written neither reads nor writes the words it points to, and no other
+///   object's word `AT` points into them.
+///
+/// A hint as the reserve is (the clocking pass drops the part when it sees a store to word
+/// `AT` in a function that states the fact, crate::clock::resident).
+///
+/// So a front end gives each instance a second reserve in a memory block other than the
+/// instance's, which the kernel synthesis engine's PM bus may use (a DM and a PM access to
+/// one block in one cycle stall).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmReserve {
+    pub at: u32,
+    pub words: u32,
 }
 
 /// The object a function fact is about: a `noalias` pointer parameter's object (`%k`) or a

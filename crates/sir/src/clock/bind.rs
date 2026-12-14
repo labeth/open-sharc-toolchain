@@ -47,8 +47,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// One word of a kernel's table: where it is and what it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableWord {
-    /// The word's offset in the kernel's instance (its DM part).
+    /// The word's offset in its part of the kernel's instance: the DM part, or with `pm`
+    /// the part in program memory ([`Bound::pm_words`]).
     pub word: u32,
+    pub pm: bool,
     /// `None`: the word is zero.
     pub value: Option<Ref>,
     /// The word holds integer bits.
@@ -75,6 +77,9 @@ pub struct Request<'a> {
     /// it and its dirty word may take (a front end's reserve, docs/design/clocking.md
     /// 4.16); `None`: the kernel's instance is a block of the call.
     pub reserve: Option<(u32, u32)>,
+    /// The words of the reserve's part in program memory the kernel's instance may have a
+    /// part in (docs/design/clocking.md 4.18); `None`: its instance is data memory alone.
+    pub reserve_pm: Option<u32>,
 }
 
 /// A kernel for a [`Request`].
@@ -83,11 +88,14 @@ pub struct Bound {
     /// The kernel function's symbol: its instance, the pointers in the description's
     /// order, then the count.
     pub kernel: String,
-    /// The words of the kernel's instance (DM; a kernel whose instance has a PM part is
-    /// none a loop is bound to) and the table words among them. Every other word is
-    /// state the kernel wants zero before its first call.
+    /// The words of the kernel's instance (DM part) and the table words among them (of
+    /// either part). Every other word is state the kernel wants zero before its first
+    /// call; with a part in program memory, word 0 of the DM part holds its address.
     pub inst_words: u32,
     pub tables: Vec<TableWord>,
+    /// The words of its part in program memory: 0 without one, else only for an instance
+    /// in the reserve ([`Request::reserve_pm`]).
+    pub pm_words: u32,
     /// The fewest iterations the kernel may be called for.
     pub min_count: u32,
     /// The kernel's instance is in the reserve of the program's instance
@@ -95,8 +103,9 @@ pub struct Bound {
     /// finds it at its place.
     pub resident: bool,
     /// The word of the kernel's instance of each object of the description's record
-    /// ([`KernelDesc::record`], lane x; lane y's follows it).
-    pub record: Vec<u32>,
+    /// ([`KernelDesc::record`], lane x; lane y's follows it): in its DM part, or with `pm`
+    /// in its part in program memory.
+    pub record: Vec<(u32, bool)>,
     /// File-scope assembly: the kernel, its blocks and the guard's routine.
     pub asm: String,
 }
@@ -165,8 +174,11 @@ struct Cx<'a> {
     /// The kernel reads the program's instance (it has no record).
     reads_inst: bool,
     /// The record's words: the instance word and its word in the kernel's instance
-    /// ([`Bound::record`]).
-    record: Vec<(i64, u32)>,
+    /// ([`Bound::record`]), with whether that is in its part in program memory.
+    record: Vec<(i64, u32, bool)>,
+    /// The kernel's instance has a part in program memory: the word of the program's
+    /// instance that points to the reserve's part there, and the part's place in it.
+    pm: Option<(u32, u32)>,
 }
 
 /// How the loop counts: `for (ind = start; ind < bound; ind++)`.
@@ -330,6 +342,7 @@ impl<'a> Cx<'a> {
             place: None,
             reads_inst: d.pointers.contains(&Pointer::Instance),
             record: Vec::new(),
+            pm: None,
         })
     }
 
@@ -400,22 +413,56 @@ impl<'a> Cx<'a> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-833, REQ-TC-869
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-930
     /// The stores of the table words (`all`), or of those the exact iteration may change
-    /// ([`Cx::moves`]), in the kernel's instance at `k`. Every value first, then the
-    /// stores: no load of the loop's instance follows a store to the kernel's (the two are
-    /// not known to be apart where the stores are read).
-    fn fill(&self, b: &mut Builder, (k, tables): (Value, &[TableWord]), all: bool) -> R<()> {
+    /// ([`Cx::moves`]), in the kernel's instance at `k` (its part in program memory at
+    /// `k.1`). Every value first, then the stores: no load of the loop's instance follows
+    /// a store to the kernel's (the two are not known to be apart where the stores are
+    /// read).
+    fn fill(&self, b: &mut Builder, (k, tables): (Kernel, &[TableWord]), all: bool) -> R<()> {
         let mut coefs: BTreeMap<u32, Value> = BTreeMap::new();
         let moves = |t: &&TableWord| self.moves(t);
         let tables: Vec<&TableWord> = tables.iter().filter(|t| all || moves(t)).collect();
         let held = tables.iter().map(|t| self.held(b, t, &mut coefs));
         let held: Vec<Value> = held.collect::<R<_>>()?;
         for (t, v) in tables.iter().zip(held) {
-            let a = word_at(b, k, t.word);
+            let a = part_word(b, k, (t.word, t.pm))?;
             b.store(a, v);
         }
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-930
+    /// The kernel's instance at `k` (DM part) with its part in program memory, if it has
+    /// one: the reserve's part as word `at` of the program's instance points to it, plus
+    /// the kernel's place there.
+    fn kernel(&self, b: &mut Builder, k: Value) -> Kernel {
+        let pm = self.pm.map(|(at, base)| {
+            let a = word_at(b, self.inst, at);
+            let part = b.push((Opcode::Load, Type::Ptr(Space::Pm)), Imm::None, vec![a]);
+            (part, base)
+        });
+        (k, pm)
+    }
+}
+
+/// The kernel's instance: its DM part, and the reserve's part in program memory with the
+/// place of the kernel's part in it.
+type Kernel = (Value, Option<(Value, u32)>);
+
+// TRLC-LINKS: REQ-TC-930
+/// The address of word `w` of the kernel's instance `k`, in its part in program memory
+/// when `pm`.
+fn part_word(b: &mut Builder, k: Kernel, (w, pm): (u32, bool)) -> R<Value> {
+    match (pm, k.1) {
+        (false, _) => Ok(word_at(b, k.0, w)),
+        (true, Some((p, base))) => {
+            let off = i64::from(base) + i64::from(w);
+            let off = b.push((Opcode::Const, Type::I32), Imm::Int(off), vec![]);
+            let ty = Type::Ptr(Space::Pm);
+            Ok(b.push((Opcode::PtrAdd, ty), Imm::None, vec![p, off]))
+        }
+        (true, None) => Err("a word of a part in program memory the instance has not".into()),
     }
 }
 
@@ -438,8 +485,10 @@ struct Exact<'a> {
     c: Function,
     /// The pointer to the outside values handed over (a parameter).
     env: Value,
-    /// The pointer to the kernel's instance (a parameter).
+    /// The pointer to the kernel's instance (a parameter), and to its part in program
+    /// memory (loaded where the table words are stored again).
     kernel: Value,
+    kernel_pm: Option<Value>,
     /// Outside values handed over, by word.
     handed: Vec<Value>,
     done: BTreeSet<Value>,
@@ -860,6 +909,7 @@ fn exact(
         c,
         env: at,
         kernel,
+        kernel_pm: None,
         handed: Vec::new(),
         done: BTreeSet::new(),
         entry: Vec::new(),
@@ -885,8 +935,10 @@ fn exact(
         x.rest(&mut back)?;
     }
     let mut b = Builder::outside(&mut x.c, cx.lf, cx.plan);
-    cx.fill(&mut b, (kernel, tables), false)?;
+    let k = cx.kernel(&mut b, kernel);
+    cx.fill(&mut b, (k, tables), false)?;
     let insts = std::mem::take(&mut b.insts);
+    x.kernel_pm = k.1.map(|p| p.0);
     (x.c.block_mut(after).insts, x.c.block_mut(after).term) = (insts, Term::Ret(None));
     for v in x.needed(after)? {
         x.define(v)?;
@@ -947,7 +999,7 @@ fn touched(c: &Function, cx: &Cx, own: &[Value]) -> Touched {
 /// parameters are the instance, the stream pointers, the kernel's instance, with `env`
 /// the pointer to those values, and the pointer to the frame if the frame has words.
 fn signed(x: Exact, (f, cx): (&Function, &Cx), (name, env): (&str, bool)) -> R<Routine> {
-    let (at, frame, kernel) = (x.env, x.frame, x.kernel);
+    let (at, frame, kernel, kernel_pm) = (x.env, x.frame, x.kernel, x.kernel_pm);
     let (mut c, handed, entry) = (x.c, x.handed, x.entry);
     if !env && !handed.is_empty() {
         return Err("an outside value the table words bring in".into());
@@ -971,7 +1023,11 @@ fn signed(x: Exact, (f, cx): (&Function, &Cx), (name, env): (&str, bool)) -> R<R
     c.name = name.to_string();
     c.attrs = exact_attrs(f, cx.inst);
     crate::opt::remove_unreachable(&mut c);
-    let touched = touched(&c, cx, &[at, frame.ptr, kernel]);
+    let own: Vec<Value> = [at, frame.ptr, kernel]
+        .into_iter()
+        .chain(kernel_pm)
+        .collect();
+    let touched = touched(&c, cx, &own);
     Ok(Routine {
         func: c,
         handed,
@@ -1144,6 +1200,13 @@ fn rewrite(
             b.push((Opcode::Stack, Type::Ptr(Space::Dm)), words, vec![])
         }
     };
+    let kk = cx.kernel(&mut b, k);
+    if kk.1.is_some() {
+        // Word 0 of the DM part: the address of the part in program memory.
+        let part = part_word(&mut b, kk, (0, true))?;
+        let a = word_at(&mut b, k, 0);
+        b.store(a, part);
+    }
     let (once, each): (Vec<_>, Vec<_>) = bound
         .tables
         .iter()
@@ -1151,14 +1214,18 @@ fn rewrite(
         .partition(|(_, r)| cx.place.is_some() && **r);
     let each: Vec<TableWord> = each.into_iter().map(|t| t.0.clone()).collect();
     let once: Vec<TableWord> = once.into_iter().map(|t| t.0.clone()).collect();
-    cx.fill(&mut b, (k, &each), true)?;
-    let table: BTreeSet<u32> = bound.tables.iter().map(|t| t.word).collect();
-    for w in (0..bound.inst_words).filter(|w| !table.contains(w)) {
+    cx.fill(&mut b, (kk, &each), true)?;
+    let table: BTreeSet<(u32, bool)> = bound.tables.iter().map(|t| (t.word, t.pm)).collect();
+    let dm = (0..bound.inst_words).filter(|w| *w > 0 || kk.1.is_none());
+    let state = dm
+        .map(|w| (w, false))
+        .chain((0..bound.pm_words).map(|w| (w, true)));
+    for w in state.filter(|w| !table.contains(w)) {
         let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-        let a = word_at(&mut b, k, w);
+        let a = part_word(&mut b, kk, w)?;
         b.store(a, zero);
     }
-    copy(&mut b, cx, k, true);
+    copy(&mut b, cx, kk, true)?;
     let dirty = cx.place.map(|base| base + bound.inst_words);
     let test = dirty.map(|d| {
         let a = word_at(&mut b, cx.inst, d);
@@ -1169,7 +1236,7 @@ fn rewrite(
     let first = std::mem::take(&mut b.insts);
     let refill = match dirty {
         Some(d) => {
-            cx.fill(&mut b, (k, &once), true)?;
+            cx.fill(&mut b, (kk, &once), true)?;
             let a = word_at(&mut b, cx.inst, d);
             let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
             b.store(a, one);
@@ -1196,7 +1263,7 @@ fn rewrite(
         imm: Imm::Sym(bound.kernel.clone(), 0),
         args,
     });
-    copy(&mut b, cx, k, false);
+    copy(&mut b, cx, kk, false)?;
     shadows(&mut b, cx);
     let call = std::mem::take(&mut b.insts);
     let fallback = match dirty {
@@ -1241,18 +1308,19 @@ fn rewrite(
     Ok(tys)
 }
 
-// TRLC-LINKS: REQ-TC-900
+// TRLC-LINKS: REQ-TC-900, REQ-TC-930
 /// The record's words of `cx` copied into the kernel's instance at `k` (`into`), or back
 /// into the program's instance.
-fn copy(b: &mut Builder, cx: &Cx, k: Value, into: bool) {
-    for (w, at) in &cx.record {
+fn copy(b: &mut Builder, cx: &Cx, k: Kernel, into: bool) -> R<()> {
+    for (w, at, pm) in &cx.record {
         let key: Key = (Root::Val(cx.inst), *w);
         let ty = cx.lf.word_ty[&key];
-        let (home, own) = (b.address(&key), word_at(b, k, *at));
+        let (home, own) = (b.address(&key), part_word(b, k, (*at, *pm))?);
         let (from, to) = if into { (home, own) } else { (own, home) };
         let v = b.push((Opcode::Load, ty), Imm::None, vec![from]);
         b.store(to, v);
     }
+    Ok(())
 }
 
 // TRLC-LINKS: REQ-TC-900
@@ -1260,7 +1328,7 @@ fn copy(b: &mut Builder, cx: &Cx, k: Value, into: bool) {
 /// the kernel's instance (at `base` in the program's instance, parameter 0) instead of
 /// the program's: during a call they are the kernel's words.
 fn redirect(c: &mut Function, cx: &Cx, base: u32) -> R<()> {
-    let at: BTreeMap<i64, u32> = cx.record.iter().copied().collect();
+    let at: BTreeMap<i64, (u32, bool)> = cx.record.iter().map(|r| (r.0, (r.1, r.2))).collect();
     let facts = AddrFacts::new(c);
     let p0 = c.params()[0];
     for b in 0..c.blocks.len() {
@@ -1277,7 +1345,8 @@ fn redirect(c: &mut Function, cx: &Cx, base: u32) -> R<()> {
                 out.push(i);
                 continue;
             };
-            let own: Vec<Option<&u32>> = (w..w + words as i64).map(|k| at.get(&k)).collect();
+            let own: Vec<Option<&(u32, bool)>> =
+                (w..w + words as i64).map(|k| at.get(&k)).collect();
             if own.iter().all(Option::is_none) {
                 out.push(i);
                 continue;
@@ -1286,10 +1355,10 @@ fn redirect(c: &mut Function, cx: &Cx, base: u32) -> R<()> {
             let apart = own
                 .iter()
                 .enumerate()
-                .any(|(n, o)| o.copied() != first.map(|f| f + n as u32));
-            if first.is_none() || apart {
+                .any(|(n, o)| o.copied() != first.map(|f| (f.0 + n as u32, f.1)));
+            let Some((first, pm)) = first.filter(|_| !apart) else {
                 return Err("an access of the record's words that is not one of them".into());
-            }
+            };
             let num = |c: &mut Function, n: i64| -> (Value, Inst) {
                 let r = c.new_value(Type::I32);
                 (
@@ -1297,16 +1366,37 @@ fn redirect(c: &mut Function, cx: &Cx, base: u32) -> R<()> {
                     inst((r, Type::I32), Opcode::Const, (Imm::Int(n), vec![])),
                 )
             };
-            let (off, ci) = num(c, i64::from(base) + i64::from(first.unwrap_or(0)));
-            let a = c.new_value(Type::Ptr(Space::Dm));
-            let add = inst(
-                (a, Type::Ptr(Space::Dm)),
-                Opcode::PtrAdd,
-                (Imm::None, vec![p0, off]),
-            );
+            let add = |c: &mut Function, (p, ty): (Value, Type), off: Value| -> (Value, Inst) {
+                let a = c.new_value(ty);
+                (a, inst((a, ty), Opcode::PtrAdd, (Imm::None, vec![p, off])))
+            };
             let mut i = i;
-            i.args[0] = a;
-            out.extend([ci, add, i]);
+            match (pm, cx.pm) {
+                (false, _) => {
+                    let (off, ci) = num(c, i64::from(base) + i64::from(first));
+                    let (a, ai) = add(c, (p0, Type::Ptr(Space::Dm)), off);
+                    i.args[0] = a;
+                    out.extend([ci, ai, i]);
+                }
+                (true, Some((word, part))) => {
+                    // The reserve's part in program memory, as word `word` points to it.
+                    let (off, ci) = num(c, i64::from(word));
+                    let (a, ai) = add(c, (p0, Type::Ptr(Space::Dm)), off);
+                    let ptr = c.new_value(Type::Ptr(Space::Pm));
+                    let load = inst(
+                        (ptr, Type::Ptr(Space::Pm)),
+                        Opcode::Load,
+                        (Imm::None, vec![a]),
+                    );
+                    let (off2, ci2) = num(c, i64::from(part) + i64::from(first));
+                    let (b2, bi) = add(c, (ptr, Type::Ptr(Space::Pm)), off2);
+                    i.args[0] = b2;
+                    out.extend([ci, ai, load, ci2, bi, i]);
+                }
+                (true, None) => {
+                    return Err("a record word in a part in program memory that is not".into())
+                }
+            }
         }
         c.blocks[b].insts = out;
     }
@@ -1345,6 +1435,7 @@ fn env_word(pointers: usize) -> u32 {
 fn every_coef(cx: &Cx) -> Vec<TableWord> {
     let word = |(ix, (_, ty)): (usize, (&table::Coef, Type))| TableWord {
         word: ix as u32,
+        pm: false,
         value: Some(Ref::Coef(ix as u32)),
         int: ty != Type::F32,
     };
@@ -1440,6 +1531,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     // whether it reads outside values that have to be handed over.
     let probe = exact((f, &cx), (name, true, form), &every_coef(&cx))?;
     let env = !probe.handed.is_empty();
+    let pm_room = super::resident::pm_room(f);
     let req = Request {
         desc: job.desc,
         routine: &names.routine,
@@ -1447,6 +1539,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         today: today(f, lf),
         env: env.then(|| env_word(job.desc.pointers.len())),
         reserve: super::resident::room(f),
+        reserve_pm: pm_room.map(|r| r.words),
     };
     let bound = make(&req)?;
     let mut dirty = Vec::new();
@@ -1459,6 +1552,18 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         }
         cx.place = Some(base);
         dirty.push(base + bound.inst_words);
+        if bound.pm_words > 0 {
+            let room = pm_room.ok_or("no part in program memory")?;
+            let part = super::resident::take_pm(bound.pm_words);
+            let part = part.filter(|p| *p == room.base);
+            let part = part.ok_or("the kernel's part in program memory is not where it said")?;
+            cx.pm = Some((room.at, part));
+            let note = format!(
+                "the kernel's instance has words {part}..{} of the part in program memory",
+                part + bound.pm_words
+            );
+            super::trace(f, lf.l.header, &note);
+        }
         let lp = super::resident::Loop {
             f,
             lf,
@@ -1486,8 +1591,12 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
             &format!("stored on every call: {}", each.join(" ")),
         );
     }
+    if bound.pm_words > 0 && cx.pm.is_none() {
+        return Err("a part in program memory for an instance that is not resident".into());
+    }
     let words = job.desc.record.iter().zip(&bound.record);
-    let words = words.flat_map(|((x, y), at)| [Some((*x, *at)), y.map(|y| (y, at + 1))]);
+    let words =
+        words.flat_map(|((x, y), (at, pm))| [Some((*x, *at, *pm)), y.map(|y| (y, at + 1, *pm))]);
     cx.record = words.flatten().collect();
     let mut cold = exact((&*f, &cx), (name, env, form), &bound.tables)?;
     if let (Some(base), false) = (cx.place, cx.record.is_empty()) {

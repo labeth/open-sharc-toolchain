@@ -25,6 +25,12 @@
 //! marks themselves (a store of 0 to the dirty word of every resident kernel before every
 //! return of every `init` function with the fact) are added with the kernels
 //! ([`mark_inits`]). Zero is dirty so that an instance whose words start zero is.
+//!
+//! With `pm AT WORDS` ([`crate::ir::PmReserve`], docs/design/clocking.md 4.18) the kernel's
+//! instance may have a part in program memory: it takes words of the block word `AT`
+//! points to, and word 0 of its part in the reserve holds that part's address (the
+//! engine's instance, REQ-TC-882). The survey drops the part when a function with the
+//! fact stores word `AT` or passes out its address.
 
 use super::expr::{Dag, Id, Node};
 use super::lift::Lifted;
@@ -61,12 +67,17 @@ impl Writes {
 pub struct Survey {
     /// The module's reserve (`off`, `words`); `None`: no reserve, or none a kernel may use.
     pub reserve: Option<(u32, u32)>,
+    /// Its part in program memory (`at`, `words`, [`crate::ir::PmReserve`]); `None`: none,
+    /// or one a kernel may not use (a function with the fact writes word `at`).
+    pub pm: Option<(u32, u32)>,
     /// The words each function without `init` stores or passes out, by name.
     pub by_fn: BTreeMap<String, Writes>,
     /// The words an `init` function passes out.
     pub escaped: Writes,
-    /// The reserve's words taken by kernels so far.
+    /// The reserve's words taken by kernels so far, and those of its part in program
+    /// memory.
     pub taken: u32,
+    pub taken_pm: u32,
 }
 
 thread_local! {
@@ -89,6 +100,9 @@ pub fn survey(m: &mut Module) {
     SURVEY.with(|x| *x.borrow_mut() = s);
 }
 
+/// A reserve fact as the survey compares them: `off`, `words`, its part in program memory.
+type Fact = (u32, u32, Option<(u32, u32)>);
+
 // TRLC-LINKS: REQ-TC-869
 /// The survey of module `m`, read with its stack slots as values (a front end's
 /// unoptimised code keeps the instance pointer in one).
@@ -96,14 +110,16 @@ pub fn survey_of(m: &Module) -> Survey {
     let mut m = m.clone();
     m.funcs.iter_mut().for_each(crate::opt::mem2reg);
     let m = &m;
-    let facts: BTreeSet<(u32, u32)> = m
+    let facts: BTreeSet<Fact> = m
         .funcs
         .iter()
-        .filter_map(|f| f.attrs.reserve.map(|r| (r.off, r.words)))
+        .filter_map(|f| f.attrs.reserve)
+        .map(|r| (r.off, r.words, r.pm.map(|p| (p.at, p.words))))
         .collect();
-    let [reserve] = facts.into_iter().collect::<Vec<_>>()[..] else {
+    let [(off, words, pm)] = facts.into_iter().collect::<Vec<_>>()[..] else {
         return Survey::default();
     };
+    let reserve = (off, words);
     let with: BTreeMap<&str, u32> = m
         .funcs
         .iter()
@@ -111,12 +127,24 @@ pub fn survey_of(m: &Module) -> Survey {
         .collect();
     let mut s = Survey {
         reserve: Some(reserve),
+        pm: pm.filter(|(at, n)| *n > 0 && !(off..off + words).contains(at)),
         ..Survey::default()
     };
     for f in m.funcs.iter().filter(|f| f.attrs.reserve.is_some()) {
         let Some(w) = writes_of(f, &with) else {
             return Survey::default();
         };
+        // The word that points to the part in program memory: no function with the fact
+        // stores it or passes out its address, `init` functions included. The fact says so
+        // (as it says that the program never writes the reserve's words); a store the
+        // survey sees at that word contradicts it. A store at a word it cannot tell (an
+        // array's element) is the fact's to rule out.
+        let stores = writes_as(f, &with, false).unwrap_or_default();
+        if s.pm
+            .is_some_and(|(at, _)| stores.words.contains(&i64::from(at)))
+        {
+            s.pm = None;
+        }
         match f.attrs.init {
             true => s.escaped.add(&w),
             false => {
@@ -135,6 +163,12 @@ pub fn survey_of(m: &Module) -> Survey {
 /// function is read on its own. Passing out the object's pointer itself is any word.
 /// `None`: the fact is on a parameter that is no pointer.
 fn writes_of(f: &Function, with: &BTreeMap<&str, u32>) -> Option<Writes> {
+    writes_as(f, with, f.attrs.init)
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// [`writes_of`] with the stores of an `init` function left out (`init`) or counted.
+fn writes_as(f: &Function, with: &BTreeMap<&str, u32>, init: bool) -> Option<Writes> {
     let r = f.attrs.reserve?;
     let p = *f.params().get(r.param as usize)?;
     if !matches!(f.ty(p), Type::Ptr(_)) {
@@ -154,7 +188,7 @@ fn writes_of(f: &Function, with: &BTreeMap<&str, u32>) -> Option<Writes> {
         for (n, a) in used.collect::<Vec<_>>() {
             match (i.op, n) {
                 (Opcode::Load, 0) | (Opcode::PtrAdd, 0) => {}
-                (Opcode::Store, 0) if !f.attrs.init => match word(*a) {
+                (Opcode::Store, 0) if !init => match word(*a) {
                     Some(at) => _ = w.words.insert(at),
                     None => w.all = true,
                 },
@@ -246,6 +280,53 @@ pub(super) fn take(words: u32) -> Option<u32> {
         (at + words <= all).then(|| {
             s.taken += words;
             off + at
+        })
+    })
+}
+
+// TRLC-LINKS: REQ-TC-930
+/// The first free word of the reserve's part in program memory (its offset in that part)
+/// and the words left from it, which the program-memory part of a kernel's instance may
+/// take, with the word of the object that points to the part; `None` when there is no
+/// such part a kernel may use, or none of it is left (or no room in the reserve itself).
+pub(super) fn pm_room(f: &Function) -> Option<PmRoom> {
+    room(f)?;
+    let r = f.attrs.reserve?;
+    SURVEY.with(|s| {
+        let s = s.borrow();
+        let (at, words) =
+            s.pm.filter(|p| r.pm.is_some_and(|q| (q.at, q.words) == *p))?;
+        let noalias = f.attrs.noalias.iter().find(|n| n.0 == r.param);
+        let covered = noalias.is_some_and(|n| n.1 > at);
+        (covered && s.taken_pm < words).then_some(PmRoom {
+            at,
+            base: s.taken_pm,
+            words: words - s.taken_pm,
+        })
+    })
+}
+
+/// Room in the reserve's part in program memory ([`pm_room`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmRoom {
+    /// The word of the program's instance that holds the part's address.
+    pub at: u32,
+    /// The first free word of the part, and the words left from it.
+    pub base: u32,
+    pub words: u32,
+}
+
+// TRLC-LINKS: REQ-TC-930
+/// Takes `words` words of the reserve's part in program memory; the offset of the first
+/// one in that part.
+pub(super) fn take_pm(words: u32) -> Option<u32> {
+    SURVEY.with(|s| {
+        let mut s = s.borrow_mut();
+        let (_, all) = s.pm?;
+        let at = s.taken_pm;
+        (at + words <= all).then(|| {
+            s.taken_pm += words;
+            at
         })
     })
 }

@@ -11,6 +11,7 @@ mod clockk_bands;
 mod simrun;
 use clockk_bands::{cross_module, want_of, wide_got, wide_module, wide_want};
 use clockk_bands::{got, module, pair_got, pair_module, pair_want, want, BANDS, BLOCK, EVENTS};
+use clockk_bands::{pm_module, resident_want_of};
 use clockk_bands::{resident_got, resident_module, resident_want, RESERVE};
 use sharc_isa::target::Cpu;
 use sir::interp::Val;
@@ -49,6 +50,10 @@ enum Build {
     /// engine lays out in the kernel's instance (where that is in the program's reserve).
     Record,
     ExitRecord,
+    /// As `Record` and `ExitRecord`, with the record and the tables on the PM bus: in the
+    /// kernel's part in program memory where the program's reserve has one.
+    RecordPm,
+    ExitRecordPm,
 }
 
 /// Every build.
@@ -80,10 +85,17 @@ fn asm_of(mut m: sir::Module, b: Build, cpu: Cpu) -> String {
     if b != Build::Loop {
         let how = sir::clock::Guard {
             fire: matches!(b, Build::Fired | Build::ExitFired),
-            exit: matches!(b, Build::Exit | Build::ExitFired | Build::ExitRecord),
+            exit: matches!(
+                b,
+                Build::Exit | Build::ExitFired | Build::ExitRecord | Build::ExitRecordPm
+            ),
             force: Some(b == Build::Forced),
             freeze: Some(false),
-            record: Some(matches!(b, Build::Record | Build::ExitRecord)),
+            record: Some(matches!(
+                b,
+                Build::Record | Build::ExitRecord | Build::RecordPm | Build::ExitRecordPm
+            )),
+            pm: Some(matches!(b, Build::RecordPm | Build::ExitRecordPm)),
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
         assert_eq!(bound, 1, "the loop is bound\n{m}");
@@ -235,6 +247,71 @@ fn resident_instances_match_the_interpreter_on(cpu: Cpu) {
     for n in [1, 2, 3, BLOCK / 2 - 1] {
         let w = resident_want(n);
         eprintln!("resident n {n:2}: hash {:08x}", hash(&w));
+        for (b, l) in &builds {
+            assert_eq!(resident_got(l, n), w, "{b:?}: n = {n}");
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-930, REQ-TC-931
+/// The kernel's instance with a part in program memory (docs/design/clocking.md 4.18): the
+/// resident program whose reserve has a part in program memory, each instance's own block
+/// there, run as [`resident_instances_match_the_interpreter`] runs it. The record builds
+/// let the engine choose the bus of the record and the tables; the PM builds put both on
+/// the PM bus, so the kernel's instance has a part in program memory: the bound function
+/// reads its address from the instance, the bound block fills its table words and copies
+/// the record there, and the exact iteration reads and writes the record there.
+#[test]
+fn pm_parts_match_the_interpreter() {
+    CPUS.into_iter().for_each(pm_parts_match_the_interpreter_on);
+}
+
+// TRLC-LINKS: REQ-TC-930, REQ-TC-931
+/// [`pm_parts_match_the_interpreter`] on `cpu`.
+fn pm_parts_match_the_interpreter_on(cpu: Cpu) {
+    let all = [Build::Loop, Build::Kernel, Build::Exit, Build::ExitFired];
+    let records = [
+        Build::Record,
+        Build::ExitRecord,
+        Build::RecordPm,
+        Build::ExitRecordPm,
+    ];
+    let builds: Vec<_> = all
+        .into_iter()
+        .chain(records)
+        .map(|b| (b, linked_of(pm_module(), (b, cpu), "h")))
+        .collect();
+    // With the PM builds the bound function loads the address of the part in program
+    // memory (and stores it in word 0 of the kernel's instance).
+    for exit in [false, true] {
+        let mut m = pm_module();
+        let how = sir::clock::Guard {
+            exit,
+            force: Some(false),
+            freeze: Some(false),
+            record: Some(true),
+            pm: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(sharc_cc::clockk::bind_module(&mut m, cpu, how), 1);
+        let f = m.func("f").unwrap();
+        let mut insts = f.blocks.iter().flat_map(|b| &b.insts);
+        let pm = sir::Type::Ptr(sir::Space::Pm);
+        let part = insts.any(|i| i.op == sir::Opcode::Load && i.ty == Some(pm));
+        assert!(
+            part,
+            "the kernel's instance has a part in program memory\n{m}"
+        );
+    }
+    let m = pm_module();
+    for n in [1, 2, 3, BLOCK / 2 - 1] {
+        let w = resident_want_of(&m, n);
+        assert_eq!(
+            w,
+            resident_want(n),
+            "the part in program memory is not the program's"
+        );
+        eprintln!("pm part n {n:2}: hash {:08x}", hash(&w));
         for (b, l) in &builds {
             assert_eq!(resident_got(l, n), w, "{b:?}: n = {n}");
         }

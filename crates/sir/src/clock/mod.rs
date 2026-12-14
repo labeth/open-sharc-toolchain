@@ -35,9 +35,9 @@ mod table;
 
 pub use bind::{Added, Bound, Maker, Request, TableWord};
 pub use fold::{obligation as fold_obligation, Fold};
-pub use kdesc::{KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
+pub use kdesc::{Buses, KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
 pub use lanes::LaneReport;
-pub use resident::{mark_inits, survey, survey_of, Survey, Writes};
+pub use resident::{mark_inits, survey, survey_of, PmRoom, Survey, Writes};
 pub use residual::ResidualReport;
 pub use table::{set_asker, set_prover, Prover};
 
@@ -117,6 +117,25 @@ pub struct Guard {
     /// out in the kernel's instance (clocking.md 4.17; only where that instance is in the
     /// reserve of the program's), whatever the environment says (`SIR_CLOCK_RECORD=1`).
     pub record: Option<bool>,
+    /// `Some(true)`: the record and the tables of a kernel whose instance may have a part
+    /// in program memory (clocking.md 4.18) are put on the PM bus, not on the bus the
+    /// engine chooses (a setting for tests and measurements; `SIR_CLOCK_PM=1`).
+    pub pm: Option<bool>,
+}
+
+// TRLC-LINKS: REQ-TC-931
+/// The buses the description of a loop in `f` lets the engine use for the kernel's
+/// instance: either bus where the instance may have a part in program memory (a front
+/// end's reserve there, clocking.md 4.18), else DM for the record.
+fn buses(f: &Function, how: &Guard) -> Buses {
+    let pm = how
+        .pm
+        .unwrap_or_else(|| std::env::var("SIR_CLOCK_PM").is_ok_and(|v| v == "1"));
+    match (resident::pm_room(f).is_some(), pm) {
+        (false, _) => Buses::Dm,
+        (true, false) => Buses::Either,
+        (true, true) => Buses::Pm,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-900
@@ -167,6 +186,7 @@ fn bind_planned(
         old: (!how.exit).then(Vec::new),
         rest: None,
         record: record_form(f, &how),
+        buses: buses(f, &how),
     };
     let params = f.blocks[lf.l.header].params.clone();
     let job = |desc| bind::Job {
@@ -398,6 +418,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         force: None,
         freeze: None,
         record: None,
+        pm: None,
     };
     let mut make = |r: &Request| maker(r);
     match bind_planned(f, (lf, plan), (how, &mut make)) {
@@ -428,6 +449,7 @@ fn dump_ksd(f: &Function, header: usize, plan: &plan::Plan) {
         old: (!std::env::var("SIR_CLOCK_GUARD").is_ok_and(|v| v == "exit")).then(Vec::new),
         rest: None,
         record: std::env::var("SIR_CLOCK_RECORD").is_ok_and(|v| v == "1"),
+        buses: buses(f, &Guard::default()),
     };
     match kdesc::describe(plan, &f.blocks[header].params, &opt) {
         Ok(d) => {
