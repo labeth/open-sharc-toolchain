@@ -6601,6 +6601,86 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs resident_instances_match_the_interpreter (builds Record and
     ExitRecord, both CPUs); sir::clock::kdesc tests record_objects_hold_each_word_once,
     the_record_form_replaces_the_instance_region.
+- id: REQ-TC-930
+  title: A part of a bound kernel's instance in a front end's reserve in program memory
+  text: Where the kernel hook is enabled and the instance states a reserve with a part in program memory, when the
+    compiler binds a clocked loop to a kernel, the toolchain shall, for a kernel whose instance has a part in program
+    memory, place that part in the reserve's part in program memory, store its address in word 0 of the kernel's
+    instance before every call of the kernel, store its table words and zero its other words as for the kernel's
+    instance in the reserve, and have the exact iteration reach it through the word of the instance that holds the
+    address of the reserve's part.
+  status: proposed
+  notes: |-
+    Drafted by agent clock12 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.18. The fact
+    `reserve %k OFF WORDS pm AT N` (sir::ir::PmReserve): word AT holds the address of N words of program memory that
+    are the compiler's for that object alone, written by the environment before the first call and by nothing after
+    it; the survey drops the part when a function stating the fact stores word AT or passes out its address. A pointer
+    word rather than a fixed relation between the blocks, so an instance may be anywhere. sharc-faust --reserve-pm N
+    adds the word, reservePmNAME and NAME_RESERVE_PM (the bench harness links a block of its instance's own). Off by
+    default (SIR_CLOCK_KERNEL=1 and a reserve fact with a part in program memory). sir::clock::resident (pm_room,
+    take_pm), sir::clock::bind (Bound::pm_words, TableWord::pm, Cx::kernel, part_word, copy, redirect), sharc-cc
+    clockk (synth_parts, record_words, tables).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  - FU-TC-BENCH
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs pm_parts_match_the_interpreter (two instances with their
+    own block in program memory, an initialisation between calls, a fallback call; record and tables forced to PM,
+    call and exit guard; both CPUs); crates/sir/tests/clock_resident.rs the_part_in_program_memory; crates/sharc-faust
+    gen tests a_reserve_is_stated_on_every_method, a_part_in_program_memory_is_linked_before_init.
+- id: REQ-TC-931
+  title: The bus of a bound kernel's record and tables chosen by the engine
+  text: Where the kernel hook is enabled and the instance states a reserve with a part in program memory, when the
+    compiler describes a clocked sample loop as a kernel, the toolchain shall describe the record and the table of the
+    kernel's instance on either data bus, and copy each record word the engine places in program memory into the
+    kernel's part in program memory before every call of the kernel and back after it.
+  status: proposed
+  notes: |-
+    Drafted by agent clock12 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.18. Uses what
+    sharc-ksyn supports today: a record region on either bus takes one bus for all its objects, a table chooses per
+    access (bound.rs BusLoad, rows.rs region_buses). With every access free the bus bound of trk's call-guard
+    descriptions is the same (the PM conflict cache, REQ-TC-894, holds 32 PM accesses an iteration and the tables'
+    loads already fill them), so a per-object bus choice is not added. sir::clock::kdesc (Buses), sir::clock (buses,
+    Guard::pm, SIR_CLOCK_PM=1 puts both on PM for tests and measurements).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs pm_parts_match_the_interpreter (builds Record and
+    ExitRecord with the engine's choice, RecordPm and ExitRecordPm on PM; both CPUs); sir::clock::kdesc test
+    the_record_form_replaces_the_instance_region.
+- id: REQ-TC-932
+  title: Broadcast loads of a region on either bus
+  text: When the kernel engine reads a kernel description, the toolchain shall count each region on either data bus that
+    is no table among the regions that contend for the broadcast register of each bus, and load the broadcast words of a
+    region fixed on that bus that does not get the register through a scratch DAG register and a register transfer.
+  status: proposed
+  notes: |-
+    Drafted by agent clock12 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/clocking.md 4.18, extends
+    REQ-TC-842. A record on either bus takes one bus for all its accesses, chosen while scheduling; before, only regions
+    fixed on a bus contended, so trk's record on either bus and its input stream (fixed on DM) both kept I1 when the
+    record went to DM, and the constructive core found no schedule (frz description, "core: no schedule"). With the
+    record contending the stream's one broadcast load goes through a register transfer, as with the record on DM.
+    sharc-ksyn ir::broadcast_via.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs second_broadcast_region_reaches_both_lanes; crates/sharc-ksyn
+    tests/core.rs (seeded random descriptions with a record on either bus); crates/sharc-cc/tests/clockk_sim.rs
+    pm_parts_match_the_interpreter.
 - id: REQ-TC-787
   title: Integer multiply, minimum and maximum in kernels
   text: When the kernel engine emits a kernel, the toolchain shall emit each integer multiply, minimum or maximum of the

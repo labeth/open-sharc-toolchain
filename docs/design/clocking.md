@@ -985,7 +985,78 @@ engine.
 **Open.** The record stays on the DM bus: an engine-chosen PM part needs per-instance memory in another
 memory block (a DM and a PM access to one block in one cycle stall), and the program's instance is one DM
 object. A front end could give a second reserve in program memory per instance; the description would then
-say `bus=any`.
+say `bus=any`. Built in 4.18.
+
+### 4.18 A part of the kernel's instance in program memory (REQ-TC-930, REQ-TC-931, 2026-12-14)
+
+The engine's PM bus reaches memory in another block than the instance's (DAG2, `.pmdata`); a kernel whose
+record or table words it puts there has an instance with a part in program memory (REQ-TC-882: word 0 of the
+DM part holds that part's address). Until now the bound loop took no such kernel (`synth_dm` described the
+tables again on DM, the record was `bus=dm`), because the program's instance is one DM object and the
+kernel's instance has to be per instance, never static.
+
+**The front end gives a second reserve.** `reserve %k OFF WORDS pm AT N` (sir text, `sir::PmReserve`):
+word `AT` of the object, not one of the reserve's, holds the address of N words of program memory that are
+the compiler's for this object alone. The environment writes word `AT` before the first call of a function
+that states the fact on the object; nothing writes it after that. The design is a pointer word, not a fixed
+relation between the two blocks (the part at the instance's address plus a constant): a pointer works for an
+instance wherever the environment places it (static, in an array, in a block it allocates), needs nothing of
+the linker and costs one load per call. sharc-faust `--reserve-pm N` (with `--reserve`): the DSP struct
+gets one word more after the reserve; `NAME_h.c` gets `NAME_RESERVE_PM` and `reservePmNAME(&dsp, block)`,
+which the environment calls before `init` with a block of its own per instance (`float __pm block[..]`,
+placed by sharc-ld in `.pmdata` as any PM object); the bench harness does that. So the linker places the
+part per instance as the program declares it; nothing about it is static in the compiler's code.
+
+**The survey** (`sir::clock::resident`) keeps the part while the facts agree, `AT` is outside the reserve
+and no function that states the fact stores word `AT` or passes out its address where the survey can see the
+word (an `init` function's stores count here). As for the reserve's own words, the fact is the front end's
+word for the rest: a store at a word the survey cannot tell (Faust's `instanceClear` clears its arrays in
+loops) is the fact's to rule out. `pm_room` and `take_pm` hand out the part's words as `room` and `take` do
+the reserve's.
+
+**Binding.** With a part, the description puts the record and the table on either bus (`region REC record
+bus=any`, `region TAB table bus=any`; `kdesc::Buses`), so the engine chooses: a record one bus for all its
+objects, a table per access (what `crates/sharc-ksyn` supports today, docs/design/ksyn.md). The maker takes a
+kernel whose PM part fits the part's room and whose DM part fits the reserve; else it describes both on DM
+again, as before. The bound block loads the part's address from word `AT`, adds the kernel's place in it and
+stores that in word 0 of the kernel's instance, then stores the table words, zeroes the state words and copies
+the record words of each part. The exact iteration finds the part the same way, for the table words it
+stores again and the record words it reads and writes (`bind::redirect`). `SIR_CLOCK_PM=1`
+(`sir::clock::Guard::pm`) puts the record and the table on PM (for tests and measurements).
+
+**Checked** in the simulator on both CPUs (`clockk_sim.rs` `pm_parts_match_the_interpreter`): the resident
+program of 4.16 with a part of 64 words per instance in program memory, the record and table on either bus and
+forced to PM, call and exit guard: the same words as the interpreter.
+
+**Measured on the engine** (bounds of `sharc-ksyn`; the descriptions of 4.17 with the record on either bus):
+
+| description | II bound, record on DM (4.17) | record on either bus | constructive core (serial layer), either bus |
+|---|---:|---:|---:|
+| `trk_force_r` | 72 (compute; buses 69) | 72 (compute; buses 69) | 268 |
+| `frz_call` | 100 (buses; compute 98) | 100 (buses; compute 98) | 371 |
+
+The bounds do not fall. The limit is the PM bus itself: a PM data access meets the instruction fetch of a
+later instruction, and the conflict cache holds 32 of them per iteration (REQ-TC-894); each one more stalls
+a cycle. The tables' loads (47 and 67 of them) already fill those 32 on PM, so the record on PM takes PM
+slots the tables had: of 95 (122) accesses 32 can be on PM, so 63 (90) on DM, plus 6 (10) instructions
+with no other access. For the same reason a choice of bus per record object (the engine has one per
+region, and per access for tables) would not lower these bounds. The part pays for a kernel whose tables
+have fewer PM accesses than the cache holds.
+
+**Broadcast register (REQ-TC-932).** A first measurement gave 68 and 99 on either bus, and the
+constructive core found no schedule for them (trk in the simulator: "core: no schedule" from 98 up). The
+engine gave each bus's one broadcast index register (I1 on DM, I9 on PM) to the region with most
+broadcast loads among the regions *fixed* on that bus; the record on either bus did not contend, so the
+input stream kept I1 and the record, once placed on DM, had its broadcast loads on I1 too. Now a region
+on either bus that is no table contends on both buses: the record (10 and 13 broadcast loads) keeps the
+register, the stream's one broadcast load goes through a register transfer as with the record on DM, and
+the bounds and core results above follow. `sharc-ksyn` `ir::broadcast_via`.
+
+**Open.** trk's schedule at II near 72 / 100 (the engine's search, as in 4.17); the PM conflict cache is
+the bus limit of these descriptions, so a lower bus bound needs fewer accesses (record words kept in
+registers across iterations) rather than another bus. A record on either bus that the schedule puts on
+PM, beside a fixed region on PM with more broadcast loads, would still share I9; the descriptions here
+have none.
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
@@ -1018,6 +1089,12 @@ say `bus=any`.
   stored once per initialisation (4.16).
 - REQ-TC-900: the hot path's instance words as a record of the kernel's instance, copied in and out per call
   (4.17).
+- REQ-TC-930: a front end's reserve in program memory per instance (`reserve .. pm AT N`, sharc-faust
+  `--reserve-pm`) holds the part of the kernel's instance in program memory (4.18).
+- REQ-TC-931: with such a reserve the record and the tables are described on either bus, so the engine
+  chooses (4.18).
+- REQ-TC-932: a record on either bus contends for each bus's broadcast register with the regions fixed on
+  that bus (4.18).
 
 ## 6. Gates (S2)
 

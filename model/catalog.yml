@@ -399,6 +399,10 @@ catalog:
     name: the instance states a reserve
     definition: The instance parameter of the function of a clocked loop states `reserve %k OFF WORDS` (a front end's
       words for the compiler, with who writes the others; sharc-faust --reserve N).
+  - id: FEAT-CLOCK-RESERVE-PM
+    name: the instance states a reserve with a part in program memory
+    definition: The reserve of the instance parameter of the function of a clocked loop has a part in program memory,
+      `reserve %k OFF WORDS pm AT N` (word AT holds the address of N words per instance; sharc-faust --reserve-pm N).
   - id: FEAT-CLOCK-RECORD
     name: record words are asked for
     definition: sharc-cc runs with SIR_CLOCK_RECORD=1 (or sir::clock::Guard::record), which describes the instance words
