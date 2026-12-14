@@ -577,24 +577,14 @@ func @_buildUserInterfacek(ptr.dm, ptr.dm) export {\n\
 func @_computek(ptr.dm noalias 9, i32, ptr.dm noalias 1) export ronly %0 0 2 {\n\
 func @_classInitk(i32) export init {\n";
         let r = reserve_sir(sir, "k", reserved(9, 16, 0)).unwrap();
-        let lines: Vec<&str> = r.lines().collect();
-        assert_eq!(
-            lines[1],
-            "func @_instanceClearer(ptr.dm noalias 9) export init {"
-        );
-        assert_eq!(
-            lines[2],
-            "func @_instanceCleark(ptr.dm noalias 25) export init reserve %0 9 16 {"
-        );
-        assert_eq!(
-            lines[3],
-            "func @_buildUserInterfacek(ptr.dm, ptr.dm) export reserve %0 9 16 {"
-        );
-        assert_eq!(
-            lines[4],
-            "func @_computek(ptr.dm noalias 25, i32, ptr.dm noalias 1) export ronly %0 0 2 reserve %0 9 16 {"
-        );
-        assert_eq!(lines[5], "func @_classInitk(i32) export init {");
+        let want = [
+            "func @_instanceClearer(ptr.dm noalias 9) export init {",
+            "func @_instanceCleark(ptr.dm noalias 25) export init reserve %0 9 16 {",
+            "func @_buildUserInterfacek(ptr.dm, ptr.dm) export reserve %0 9 16 {",
+            "func @_computek(ptr.dm noalias 25, i32, ptr.dm noalias 1) export ronly %0 0 2 reserve %0 9 16 {",
+            "func @_classInitk(i32) export init {",
+        ];
+        assert_eq!(r.lines().skip(1).collect::<Vec<_>>(), want);
         assert!(reserve_sir(
             "func @_computek(ptr.dm noalias 9)\n",
             "k",
