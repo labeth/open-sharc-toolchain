@@ -110,6 +110,11 @@ catalog:
   - id: EVT-ASM-ERROR
     name: a source line is invalid
     definition: A source line has no valid encoding or syntax.
+  - id: EVT-ASM-EXPANSION-BOUND
+    name: the expansion of an assembly source exceeds its bound
+    definition: The preprocessor macros, assembler macros, .rept blocks or .equ definitions of an assembly source
+      expand beyond the bound of sharc-as on expanded statements, characters or .equ evaluations
+      (docs/assembler.md, Macros).
   - id: EVT-OBJ-MALFORMED
     name: an object file is malformed
     definition: An object file read by a tool is truncated or does not follow docs/object-format.md.

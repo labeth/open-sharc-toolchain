@@ -441,6 +441,7 @@ publications:
   - REQ-TC-898
   - REQ-TC-899
   - REQ-TC-900
+  - REQ-TC-920
 inferenceHints:
   exclude:
   - target/**

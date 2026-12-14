@@ -389,6 +389,7 @@ impl Assembler {
         self.line_info(&mut b.obj);
         drop_unused_locals(&mut b.obj);
         self.errors.extend(b.errors);
+        self.equ_limit_error();
         if self.errors.is_empty() {
             Some(b.obj)
         } else {

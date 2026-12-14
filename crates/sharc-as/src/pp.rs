@@ -5,6 +5,7 @@
 
 use crate::expr::{eval, Env, Val};
 use crate::lex::{is_ident_char, is_ident_start, tokenize};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -43,6 +44,25 @@ pub struct Pp<'a> {
     pub out: Vec<Line>,
     pub errors: Vec<String>,
     depth: usize,
+    /// Characters macro expansion has produced so far, at every level (REQ-TC-920).
+    work: Cell<usize>,
+    /// The expansion bound was exceeded and reported.
+    over: bool,
+    /// Characters of source lines seen so far.
+    seen: usize,
+}
+
+/// The characters macro expansion may produce in one run, counting every level of a nested
+/// expansion: this many plus [`PP_WORK_PER_CHAR`] per source character (REQ-TC-920). Macros
+/// that use another macro more than once double with every level, so without a bound a few
+/// `#define`s take unbounded time and memory.
+const PP_MAX_WORK: usize = 16 << 20;
+const PP_WORK_PER_CHAR: usize = 16;
+
+// TRLC-LINKS: REQ-TC-920
+/// The error of an expansion beyond the bound.
+fn too_much() -> String {
+    "macro expansion too large (macros that use each other repeatedly)".into()
 }
 
 /// A character scanner over one line, with the text it produces.
@@ -284,6 +304,9 @@ impl<'a> Pp<'a> {
             out: Vec::new(),
             errors: Vec::new(),
             depth: 0,
+            work: Cell::new(0),
+            over: false,
+            seen: 0,
         }
     }
 
@@ -313,6 +336,9 @@ impl<'a> Pp<'a> {
     ) -> Result<String, String> {
         if depth > 64 {
             return Err("macro expansion too deep".into());
+        }
+        if depth > 0 {
+            self.spend(s.len())?;
         }
         let mut x = Scan::new(s);
         while let Some(ch) = x.peek() {
@@ -356,8 +382,27 @@ impl<'a> Pp<'a> {
         active.push(name);
         let e = self.expand_depth(&body, depth + 1, active);
         active.pop();
-        x.out.push_str(&e?);
+        let e = e?;
+        self.spend(e.len())?;
+        x.out.push_str(&e);
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-920
+    /// Counts `n` characters of expansion against [`PP_MAX_WORK`].
+    fn spend(&self, n: usize) -> Result<(), String> {
+        let w = self.work.get().saturating_add(n);
+        self.work.set(w);
+        if w > self.max_work() {
+            return Err(too_much());
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-920
+    /// The expansion bound so far.
+    fn max_work(&self) -> usize {
+        PP_MAX_WORK.saturating_add(self.seen.saturating_mul(PP_WORK_PER_CHAR))
     }
 
     // TRLC-LINKS: REQ-TC-010
@@ -384,7 +429,14 @@ impl<'a> Pp<'a> {
             .iter()
             .map(|a| self.expand_depth(a.trim(), depth + 1, active))
             .collect::<Result<_, _>>()?;
-        Ok(Some(substitute(&m.body, params, &args)))
+        let room = self.max_work().saturating_sub(self.work.get());
+        match substitute_within(&m.body, (params, &args), room) {
+            Some(b) => Ok(Some(b)),
+            None => {
+                self.work.set(usize::MAX);
+                Err(too_much())
+            }
+        }
     }
 
     // TRLC-LINKS: REQ-TC-010
@@ -480,13 +532,20 @@ impl<'a> Pp<'a> {
         if !f.active() || self.dot_include(tr, &f.path, at) {
             return;
         }
+        if self.over {
+            return;
+        }
+        self.seen = self.seen.saturating_add(s.len());
         match self.expand(&s) {
             Ok(t) => self.out.push(Line {
                 file: f.file.clone(),
                 line: at.line,
                 text: t,
             }),
-            Err(e) => self.errors.push(at.err(e)),
+            Err(e) => {
+                self.over = self.work.get() > self.max_work();
+                self.errors.push(at.err(e));
+            }
         }
     }
 
@@ -702,24 +761,45 @@ fn stringise(x: &mut Scan, arg_of: &dyn Fn(&str) -> Option<String>) -> bool {
 /// Replace parameter names (whole identifiers) in a function-like macro body, with `#param`
 /// (stringising) and `a ## b` (token pasting), C11 6.10.3.2-6.10.3.3.
 pub fn substitute(body: &str, params: &[String], args: &[String]) -> String {
+    substitute_within(body, (params, args), usize::MAX).unwrap_or_default()
+}
+
+// TRLC-LINKS: REQ-TC-010, REQ-TC-920
+/// [`substitute`], or None once the result would be longer than `max`.
+fn substitute_within(
+    body: &str,
+    (params, args): (&[String], &[String]),
+    max: usize,
+) -> Option<String> {
     let mut x = Scan::new(body);
     let arg_of = |w: &str| params.iter().position(|p| p == w).map(|k| args[k].clone());
     while let Some(ch) = x.peek() {
-        let pasting = ch == '#' && x.at(x.i + 1) == Some('#');
-        if pasting {
-            paste(&mut x);
-        } else if ch == '#' && stringise(&mut x, &arg_of) {
-            continue;
-        } else if is_ident_start(ch) {
-            let w = x.take_ident();
-            let v = arg_of(&w).unwrap_or(w);
-            x.out.push_str(&v);
-        } else {
-            x.out.push(ch);
-            x.i += 1;
+        substitute_at(&mut x, ch, &arg_of);
+        if x.out.len() > max {
+            return None;
         }
     }
-    x.out
+    Some(x.out)
+}
+
+// TRLC-LINKS: REQ-TC-010
+/// One step of [`substitute`] at character `ch`: a paste, a stringised or substituted
+/// parameter, an identifier or a character.
+fn substitute_at(x: &mut Scan, ch: char, arg_of: &dyn Fn(&str) -> Option<String>) {
+    if ch == '#' && x.at(x.i + 1) == Some('#') {
+        return paste(x);
+    }
+    if ch == '#' && stringise(x, arg_of) {
+        return;
+    }
+    if is_ident_start(ch) {
+        let w = x.take_ident();
+        let v = arg_of(&w).unwrap_or(w);
+        x.out.push_str(&v);
+    } else {
+        x.out.push(ch);
+        x.i += 1;
+    }
 }
 
 #[cfg(test)]

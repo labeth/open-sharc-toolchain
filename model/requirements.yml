@@ -7559,3 +7559,28 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_times_keep_the_pairs_limit.
+- id: REQ-TC-920
+  title: Bounded assembler expansion
+  text: If the expansion of an assembly source exceeds its bound, then the toolchain shall reject the source with no
+    object file and one report of the file, line and reason.
+  status: approved
+  notes: |-
+    Drafted by agent fuzz1 on 2026-12-14 from a timeout of the asm fuzz target: a macro that called itself several
+    times expanded exponentially up to the nesting limit, and #define, nested .rept, doubling macro arguments and
+    .equ chains that use a symbol twice grew the same way. Bounds (crates/sharc-as): expanded statements, bytes and
+    statement length of .macro/.rept (asm.rs EXPAND_MAX_*), characters of #define expansion (pp.rs PP_MAX_WORK plus
+    PP_WORK_PER_CHAR per source character), and .equ evaluations per expression (asm.rs EQU_MAX_EVALS; values found
+    without a recursive definition are memoised, so valid sources do not approach it).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): bounds only reject pathological sources;
+    objects of valid sources and compiler output unchanged (golden_2146x, the tracked .s files on both CPUs).
+  realizes:
+  - CAP-TC-ASSEMBLE
+  category: functional
+  appliesTo:
+  - FU-TC-AS
+  - SM-TC-AS-ASSEMBLE
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-as/src/tests.rs macro_expansion_is_bounded, equ_evaluation_is_bounded and
+    preprocessor_expansion_is_bounded; crates/sharc-as/tests/data/fuzz/timeout-recursive-macro under the asm fuzz
+    target.

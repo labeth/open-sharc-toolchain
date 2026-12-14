@@ -290,3 +290,10 @@ are ignored. `sharc-as -g` records the assembly source line of every instruction
 
 `.macro name a, b` ... `.endm`, parameters referenced as `\a`; invoked as `name x, y` (no `;`
 needed). `.rept n` ... `.endr`.
+
+Expansion is bounded (REQ-TC-920, proposed), because nesting multiplies it: `.macro` calls and
+`.rept` repetitions together may produce 262144 statements, 16 MiB of statement text and no
+statement over 64 KiB; `#define` expansion may produce 16 MiB plus 16 characters per source
+character, counting every level; one `.equ` expression may evaluate 65536 `.equ` definitions
+(values are memoised, so only recursive definitions come near it). Beyond a bound the source
+is rejected with one error.

@@ -362,6 +362,86 @@ fn macros_and_rept() {
     );
 }
 
+// TRLC-LINKS: REQ-TC-920
+/// Lines that define `count` macros or `.equ`s, each using the next one twice.
+fn doubling(count: usize, line: impl Fn(usize) -> String) -> String {
+    (0..count).map(line).collect()
+}
+
+// TRLC-LINKS: REQ-TC-920
+#[test]
+fn macro_expansion_is_bounded() {
+    // A macro calling itself twice: one diagnostic instead of 2^32 expansions (a fuzz timeout).
+    let e = asm_err(".section .text\n.macro m;\nm; m;\n.endm\nm;\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("too deep"), "{e:?}");
+    let large = |src: &str| {
+        let e = asm_err(src);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("expansion too large"), "{e:?}");
+    };
+    // 25 macros, each calling the next twice (2^25 statements).
+    large(&format!(
+        ".section .text\n{}.macro m25\nnop;\n.endm\nm0;\n",
+        doubling(25, |i| format!(
+            ".macro m{i}\nm{}; m{};\n.endm\n",
+            i + 1,
+            i + 1
+        ))
+    ));
+    // Nested .rept (10^10 repetitions of nothing).
+    large(".section .text\n.rept 100000\n.rept 100000\n.endr\n.endr\n");
+    // An argument that doubles with every level (a 2^30-character statement).
+    large(&format!(
+        ".section .text\n{}.macro a30 x;\nr0 = \\x;\n.endm\na0 1;\n",
+        doubling(30, |i| format!(
+            ".macro a{i} x;\na{} \\x+\\x;\n.endm\n",
+            i + 1
+        ))
+    ));
+}
+
+// TRLC-LINKS: REQ-TC-920
+#[test]
+fn equ_evaluation_is_bounded() {
+    // Each value is found once per expression however often it is used: 2^40 uses here.
+    let chain = doubling(40, |i| format!(".equ e{i}, e{} | e{};\n", i + 1, i + 1));
+    let o = asm(&format!(".section .text\n{chain}.equ e40, 1;\nr0 = e0;\n"));
+    assert_eq!(
+        decode(sec(&o, ".text").data[0], Space::Isa)
+            .unwrap()
+            .to_string(),
+        "R0 = 0x1"
+    );
+    // Recursive definitions are never memoised: bounded, reported once.
+    let e = asm_err(&format!(
+        ".section .text\n{chain}.equ e40, e0;\n{}",
+        "r0 = e0;\n".repeat(100)
+    ));
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("recursive definitions"), "{e:?}");
+}
+
+// TRLC-LINKS: REQ-TC-920
+#[test]
+fn preprocessor_expansion_is_bounded() {
+    // #define d0 d1 d1 ... d40: 2^40 words, one diagnostic.
+    let defs = doubling(40, |i| format!("#define d{i} d{} d{}\n", i + 1, i + 1));
+    let e = asm_err(&format!(
+        "{defs}.section .text\n{}",
+        "r0 = d0;\n".repeat(100)
+    ));
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("macro expansion too large"), "{e:?}");
+    // Function-like: f(x) uses x twice.
+    let defs = doubling(40, |i| format!("#define f{i}(x) f{}(x x)\n", i + 1));
+    let e = asm_err(&format!(
+        "{defs}#define f40(x) x\n.section .text\nr0 = f0(1);\n"
+    ));
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("macro expansion too large"), "{e:?}");
+}
+
 struct Mem(HashMap<PathBuf, String>);
 impl pp::Fs for Mem {
     // TRLC-LINKS: REQ-TC-010

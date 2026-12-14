@@ -15,7 +15,7 @@ use crate::expr::{eval, Env, Val};
 use crate::lex::{split_commas, tokenize, Tok};
 use crate::pp::Line;
 use sharc_obj::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -103,13 +103,50 @@ pub struct Assembler {
     /// Open `.abi_exempt` ranges: (where, rule code, start label, section).
     abi_open: Vec<(Loc, u32, String, usize)>,
     abi_count: usize,
+    /// What `.macro`/`.rept` expansion has produced so far (REQ-TC-920).
+    expanded: Expanded,
+    /// The `.equ` whose evaluation exceeded [`EQU_MAX_EVALS`] (REQ-TC-920); from then on no
+    /// `.equ` is evaluated.
+    equ_over: RefCell<Option<Loc>>,
+    equ_reported: bool,
+}
+
+/// The statements and bytes of statement text that `.macro` calls and `.rept` repetitions
+/// may produce in one assembly, all expansions together (REQ-TC-920). Nesting multiplies
+/// (a macro calling itself twice doubles with every level, nested `.rept` counts multiply), so
+/// without a bound a few lines of source take unbounded time; the statement bound is about
+/// the number of words of on-chip memory, more than a program that fits can need.
+const EXPAND_MAX_STMTS: usize = 1 << 18;
+const EXPAND_MAX_BYTES: usize = 16 << 20;
+/// The longest statement an expansion may produce (macro arguments can double it per level).
+const EXPAND_MAX_STMT_BYTES: usize = 64 << 10;
+
+/// The running total of expansion against [`EXPAND_MAX_STMTS`] and [`EXPAND_MAX_BYTES`].
+#[derive(Default)]
+struct Expanded {
+    stmts: usize,
+    bytes: usize,
+    /// The bound was reached (reported once; nothing more is expanded).
+    over: bool,
 }
 
 struct Ev<'a> {
     a: &'a Assembler,
     here: Option<(usize, u32)>,
     busy: RefCell<HashSet<String>>,
+    /// `.equ` values found without meeting a recursive definition (REQ-TC-920): the same
+    /// for every later lookup at `here`, so a symbol used many times is evaluated once.
+    memo: RefCell<HashMap<String, Option<Val>>>,
+    /// Lookups that met a symbol being evaluated (a recursive definition).
+    cycles: Cell<usize>,
+    /// `.equ` evaluations so far, against [`EQU_MAX_EVALS`].
+    evals: Cell<usize>,
 }
+
+/// The `.equ` evaluations one expression may take (REQ-TC-920). Values are memoised, so this
+/// bounds only expressions over recursive definitions, whose evaluation is otherwise
+/// exponential in their number.
+const EQU_MAX_EVALS: usize = 1 << 16;
 
 impl Env for Ev<'_> {
     // TRLC-LINKS: REQ-TC-010
@@ -119,12 +156,29 @@ impl Env for Ev<'_> {
                 sec: *sec,
                 off: *off as i64,
             }),
-            Def::Equ(t, _) => {
+            Def::Equ(t, l) => {
+                if let Some(v) = self.memo.borrow().get(name) {
+                    return v.clone();
+                }
+                if self.a.equ_over.borrow().is_some() {
+                    return None;
+                }
                 if !self.busy.borrow_mut().insert(name.to_string()) {
+                    self.cycles.set(self.cycles.get() + 1);
                     return None; // recursive definition
                 }
+                self.evals.set(self.evals.get() + 1);
+                if self.evals.get() > EQU_MAX_EVALS {
+                    *self.a.equ_over.borrow_mut() = Some(l.clone());
+                    self.busy.borrow_mut().remove(name);
+                    return None;
+                }
+                let cycles = self.cycles.get();
                 let v = eval(t, self, true).ok();
                 self.busy.borrow_mut().remove(name);
+                if self.cycles.get() == cycles {
+                    self.memo.borrow_mut().insert(name.to_string(), v.clone());
+                }
                 v
             }
         }
@@ -463,6 +517,9 @@ impl Assembler {
             label_items: HashMap::new(),
             abi_open: Vec::new(),
             abi_count: 0,
+            expanded: Expanded::default(),
+            equ_over: RefCell::new(None),
+            equ_reported: false,
             long_items: HashSet::new(),
             loop_check: true,
             strict_dag: false,
@@ -485,6 +542,26 @@ impl Assembler {
             a: self,
             here,
             busy: RefCell::new(HashSet::new()),
+            memo: RefCell::new(HashMap::new()),
+            cycles: Cell::new(0),
+            evals: Cell::new(0),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-920
+    /// The error of an `.equ` evaluation that exceeded [`EQU_MAX_EVALS`], once.
+    pub(crate) fn equ_limit_error(&mut self) {
+        if self.equ_reported {
+            return;
+        }
+        if let Some(l) = self.equ_over.get_mut().clone() {
+            self.equ_reported = true;
+            self.err(
+                &l,
+                format!(
+                    "evaluating .equ takes more than {EQU_MAX_EVALS} steps (recursive definitions)"
+                ),
+            );
         }
     }
 
@@ -578,17 +655,51 @@ impl Assembler {
         for (l, ..) in std::mem::take(&mut self.abi_open) {
             self.err(&l, ".abi_exempt without .abi_exempt_end");
         }
+        self.equ_limit_error();
     }
 
-    // TRLC-LINKS: REQ-TC-010, REQ-TC-011
+    // TRLC-LINKS: REQ-TC-010, REQ-TC-011, REQ-TC-920
     fn too_deep(&mut self, stmts: &[(Loc, String)], depth: usize) -> bool {
         if depth <= 32 {
             return false;
         }
-        if let Some((l, _)) = stmts.first() {
-            self.err(l, "macro expansion too deep");
+        if !self.expanded.over {
+            if let Some((l, _)) = stmts.first() {
+                self.err(l, "macro expansion too deep");
+            }
         }
+        // REQ-TC-920: nothing more is expanded, so a recursive macro is reported once.
+        self.expanded.over = true;
         true
+    }
+
+    // TRLC-LINKS: REQ-TC-920
+    /// Counts the statements of one expansion (a macro call or one `.rept` repetition; an
+    /// empty one counts as one) against the bound; false once it is exceeded, reported once.
+    fn charge(&mut self, at: &Loc, stmts: &[(Loc, String)]) -> bool {
+        let e = &mut self.expanded;
+        if e.over {
+            return false;
+        }
+        e.stmts = e.stmts.saturating_add(stmts.len().max(1));
+        e.bytes = e
+            .bytes
+            .saturating_add(stmts.iter().map(|(_, s)| s.len()).sum());
+        let long = stmts.iter().any(|(_, s)| s.len() > EXPAND_MAX_STMT_BYTES);
+        if e.stmts <= EXPAND_MAX_STMTS && e.bytes <= EXPAND_MAX_BYTES && !long {
+            return true;
+        }
+        e.over = true;
+        self.err(
+            at,
+            format!(
+                "macro and .rept expansion too large (over {EXPAND_MAX_STMTS} statements, {} MiB, \
+                 or {} KiB in one statement)",
+                EXPAND_MAX_BYTES >> 20,
+                EXPAND_MAX_STMT_BYTES >> 10
+            ),
+        );
+        false
     }
 
     // TRLC-LINKS: REQ-TC-010
@@ -679,6 +790,9 @@ impl Assembler {
         };
         let body = cur.block(".rept", ".endr");
         for _ in 0..n {
+            if !self.charge(&st.l, &body) {
+                return;
+            }
             self.run_stmts(body.clone(), macros, depth + 1);
         }
     }
@@ -705,6 +819,9 @@ impl Assembler {
                 format!("macro {name} takes {} arguments", params.len()),
             );
         }
+        if self.expanded.over {
+            return;
+        }
         let mut a = args;
         a.resize(params.len(), String::new());
         let pnames: Vec<String> = params.iter().map(|p| format!("\\{p}")).collect();
@@ -718,7 +835,9 @@ impl Assembler {
                 (l, expand_macro_line(t, &pnames, &a))
             })
             .collect();
-        self.run_stmts(exp, macros, depth + 1);
+        if self.charge(&st.l, &exp) {
+            self.run_stmts(exp, macros, depth + 1);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-010
