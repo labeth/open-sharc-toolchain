@@ -7803,7 +7803,7 @@ requirements:
     accesses of a place that does not move between iterations that are alone among the accesses beside compute once
     per window of 64 consecutive words that holds them, each window's accesses being addressed by offsets from one
     index register at a fixed word.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn17 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. A type-4
     access reaches -32..31 words from its index register, so the near accesses of one window share one register; the
@@ -7812,6 +7812,9 @@ requirements:
     over-counts), fixed 64-word blocks (rejected: a cover by aligned blocks can need more windows than the least
     cover), windows starting at any accessed word chosen by the solver, with the addressing building the least cover
     (chosen).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): counting near accesses per 64-word window
+    matches the type-4 reach (-32..31); off unless the exact times phase and an index-register limit are on; -O2, -O2
+    -ffast-math and -Os listings unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7827,7 +7830,7 @@ requirements:
     calls no routine but the description's own, as one store conditional on the bit test flag with no compute in its
     instruction and an offset address without update, the flag being set in the first processing element and clear
     in the second at the loop's entry and at the return of the description's routine.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn17 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. A lane store
     took two instructions (the lane to a scratch DAG register, then its one-word store) and a scratch DAG register; IF
@@ -7841,6 +7844,9 @@ requirements:
     register per store), a pinned data register pair written to ASTAT after each call (rejected for now: a register
     of the file and an ASTAT write per iteration), a call stub that sets the flag again (left for later), the flag set
     at the entry and by the description's routine (chosen).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): a one-instruction lane store under BTF,
+    off by default (KSYN_TF=1), checked bit-exact in the simulator on both CPUs with a mutation test for BTF at the
+    routine return; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
