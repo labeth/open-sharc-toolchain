@@ -186,6 +186,8 @@ pub struct Schedule {
     pub robust: bool,
     /// Addressed with the wide forms first (the constructive core, REQ-TC-890).
     pub wide: bool,
+    /// Laid out and addressed by chain steps (REQ-TC-908, [`crate::laid`]).
+    pub chains: bool,
 }
 
 /// The state of one attempt.
@@ -383,6 +385,7 @@ impl<'c, 'a> Attempt<'c, 'a> {
             region_bus: Vec::new(),
             robust: self.k.robust,
             wide: false,
+            chains: false,
         };
         dump(self.cx, &s);
     }
@@ -684,6 +687,7 @@ impl<'c, 'a> Attempt<'c, 'a> {
             region_bus: self.region_bus,
             robust: self.k.robust,
             wide: false,
+            chains: false,
         }
     }
 }

@@ -653,3 +653,70 @@ fn windows_of(near: &[i64]) -> u32 {
     }
     windows
 }
+
+// TRLC-LINKS: REQ-TC-908
+/// Chain-step counting: over descriptions of a record of state words (each loaded and
+/// stored) and a table of constants, the exact times with the index registers counted by
+/// the chains' steps leave the addressing enough registers (the kernel emits and validates
+/// at the II the times were found on), where the exact times without the count leave the
+/// addressing short on some of them.
+#[test]
+fn chain_steps_count_the_index_registers() {
+    let mut short = 0;
+    for seed in 2..=3 {
+        let d = ksd::parse(&state_and_table(seed)).expect("parses");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let lb = search::ii_bound(&cx);
+        let first = |chains: bool| {
+            let p = sharc_ksyn::rows::Params {
+                chains,
+                ..core::params(3, 50_000)
+            };
+            (lb..lb + 24).find_map(|ii| Some((ii, core::build_exact(&cx, ii, &p).ok()?)))
+        };
+        let (ii, s) = first(true).unwrap_or_else(|| panic!("{}: no exact times", d.name));
+        let k = emit(&cx, &s).unwrap_or_else(|e| panic!("{} II {ii}: {e}", d.name));
+        validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{}: {e}", d.name));
+        if let Some((_, s)) = first(false) {
+            short += usize::from(emit(&cx, &s).is_err_and(|e| e.starts_with("out of")));
+        }
+    }
+    assert!(
+        short > 0,
+        "no description leaves the addressing short without the count"
+    );
+}
+
+// TRLC-LINKS: REQ-TC-908
+/// A description over a record of 8 to 13 state words (each loaded, then stored with a new
+/// value) and a table of 20 to 39 constants read once each, with an input and an output
+/// stream: the record's words are hot (two accesses), the table's main.
+fn state_and_table(seed: u64) -> String {
+    let mut r = sharc_ksyn::rng::Rng::new(seed);
+    let n = 8 + r.next_u64() % 6;
+    let m = 2 * n + 4 + r.next_u64() % 10;
+    let mut d = format!(
+        "kernel st{seed}\nlanes 2\nregion R record bus=dm\nregion C table bus=any\n\
+         region IN stream step=1 bus=dm\nregion OUT stream step=1 bus=dm\n"
+    );
+    (0..n).for_each(|k| d += &format!("obj R.r{k}\n"));
+    (0..m).for_each(|k| d += &format!("obj C.c{k} x=0.5f y=0.5f\n"));
+    d += "u = load IN@0\n";
+    let mut last = "u".to_string();
+    for k in 0..n {
+        d += &format!("s{k} = load R.r{k}\n");
+        d += &format!("a{k} = load C.c{}\nb{k} = load C.c{}\n", 2 * k, 2 * k + 1);
+        let op = ["fadd", "fsub", "fmax"][(r.next_u64() % 3) as usize];
+        d += &format!("p{k} = fmul a{k} s{k}\nq{k} = fmul b{k} {last}\nv{k} = {op} p{k} q{k}\n");
+        last = format!("v{k}");
+    }
+    for k in (2 * n)..m {
+        d += &format!("e{k} = load C.c{k}\nf{k} = fadd e{k} {last}\n");
+        last = format!("f{k}");
+    }
+    for k in 0..n {
+        d += &format!("store R.r{k} v{k}\n");
+    }
+    d += &format!("store OUT@0 {last}\n");
+    d
+}

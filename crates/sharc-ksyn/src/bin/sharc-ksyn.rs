@@ -108,6 +108,7 @@ fn budget(attempts: u32) -> search::Budget {
         core: env("KSYN_CORE", 0) as u8,
         exact: env("KSYN_EXACT", 0).max(0) as u64,
         warm: env("KSYN_WARM", 0) != 0,
+        chains: env("KSYN_CHAINS", 0) != 0,
         cap_ms: None,
         spill: (
             env("KSYN_SPILL_ROUNDS", search::SPILL_ROUNDS as i64) as usize,

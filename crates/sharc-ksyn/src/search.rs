@@ -62,6 +62,9 @@ pub struct Budget {
     /// With the exact times: a run of the core after a repair starts from the times of the
     /// run before it (REQ-TC-906, [`crate::rows::Params::warm`]; default off).
     pub warm: bool,
+    /// With the exact times: chain-step counting (REQ-TC-908,
+    /// [`crate::rows::Params::chains`]; default off).
+    pub chains: bool,
 }
 
 /// The bus accesses one spill adds (its store and its reload).
@@ -88,6 +91,7 @@ impl Default for Budget {
             exact: 0,
             cap_ms: None,
             warm: false,
+            chains: false,
         }
     }
 }
@@ -724,6 +728,7 @@ fn core_iis(
         params: crate::rows::Params {
             cap_ms: b.cap_ms,
             warm: b.warm && b.exact > 0,
+            chains: b.chains && b.exact > 0,
             ..crate::core::params(b.stages, b.exact)
         },
         log: b.log,

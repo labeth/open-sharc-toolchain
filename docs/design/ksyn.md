@@ -868,6 +868,31 @@ compute (`tests/wide.rs`). What does not hold yet:
   (places at producer-given offsets only) does not remove. Counting the record's and the tables' chains in the
   exact times is the next step: one register per shared access is too coarse there (a post-modify chain serves
   several), so the count has to follow the chains' steps.
+- Index registers counted by the chains' steps (2026-12-14, REQ-TC-908, draft; `KSYN_CHAINS=1`,
+  `SIR_CLOCK_CHAINS=1`, `laid`, `ims/exact/chains.rs`, `addr/steps.rs`). The places the engine lays out (tables,
+  records, scratch blocks) get their words after the times, so the layout can follow the chains. An object accessed
+  once in the loop by a plain access (a load or a store of a data register in both lanes, no broadcast) is a *main*
+  object; a block's main objects take its first words in the body order of their accesses, and one index register
+  walks them with one step (the object's words, one modify register per DAG), circular over their words, whatever
+  the form of each access. Every other accessed object is *hot* and goes after them: an access of it that shares
+  its instruction (or cannot ride by offset: a lane store, a load through a scratch register) takes an index
+  register at its word, post-modified by 0; the others ride by offset (`-32..=31` beside compute, any alone) from
+  a register within reach or from one set at a window of 64 words; a broadcast load takes the broadcast index
+  register, which one place per DAG may hold and which points at one word (the layout puts that object where the
+  register reaches every hot word). With the setting every plain access has a form in the exact times (shared,
+  near, bare), the places at producer-given offsets included, and per DAG an at-most bound runs over the main
+  chains, the words, the windows (as many as the hot words need) and the producer-offset places' count of
+  REQ-TC-899/901 (plus a register per access without a form), within the DAG's chain registers less the gathered
+  regions; the main chain's variable holds only when an access of a main object is on the bus, so a bare access of
+  a hot object may count on it. The addressing builds exactly that construction first (`addr::steps`) and the
+  others after it; loads of such places are not split for far readers (the count has one access per load
+  statement). Test: `tests/core.rs chain_steps_count_the_index_registers` (records of state words and a table of
+  constants: with the count the kernel emits and validates at the II the times were found on; without it the
+  addressing is short on both descriptions; with the count disabled the test fails). The cost: a hot
+  object's shared access takes a register of its own, so state words (loaded and stored) mostly go alone among
+  the accesses; on the test descriptions the II rises 4-6 over the times without the count (which do not emit).
+  Next: chains per access level (the k-th access of each object, one chain per level along a fixed object order,
+  the descents along it counted in the SAT problem), so that state words share instructions too.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

@@ -7980,3 +7980,42 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs register_bounds_do_not_refute_the_times.
+- id: REQ-TC-908
+  title: Index registers counted by the chains' steps in the exact times
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall bound the index registers of each data address generator by the chains that lay out and address the places
+    whose words the engine lays out, as the chosen times and access forms build them, if chain-step counting is asked
+    for.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn20 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
+    the exact times counted no index or modify register for the tables, records and scratch blocks, so times that
+    held every register bound left the emitter's addressing short (trk's call-guard record description at II 114: 2
+    index registers short on DM; the greedy chains' steps used up the modify registers and every further step took a
+    new index register). The construction counted (crate::laid): an object accessed once by a plain access is a
+    main object; the layout gives a block's main objects its first words in the body order of their accesses, so one
+    index register walks them all with one step (the object's words), circular over their words, whatever each
+    access's form; every other accessed object is hot (after the main ones): an access of it that shares its
+    instruction, or cannot ride by offset, takes an index register at its word (post-modify by 0), the others ride by
+    offset (-32..31 beside compute, any alone) from one within reach or from a window of 64 words; a broadcast load
+    takes the broadcast index register (one place per generator, at one word). Every plain access gets a form in the
+    SAT problem (shared, near, bare) and per generator an at-most bound runs over the main chains, the words, the
+    windows and the producer-offset places' counts (REQ-TC-899, REQ-TC-901). Loads of such places are not split for
+    far readers (the count has one access per load statement). Setting KSYN_CHAINS=1 / SIR_CLOCK_CHAINS=1
+    (Budget::chains, Params::chains, part of the cache key); off by default. Options considered: one register per
+    shared access as for the producer-offset places (rejected: one chain serves many accesses, the count loses
+    every pair); the emitter's builder as a lazy judge with a cut per miss (rejected: a cut forbids one
+    configuration, each miss costs a run); the chains' modify values encoded exactly (rejected: the order of the
+    accesses along a chain is a permutation); chains per access level (the k-th access of each object, one chain
+    per level, in a fixed object order with the descents counted; left for later: state words loaded and stored
+    could then share instructions); a static main and hot classification with the layout following the times
+    (chosen: exact for the emitter's construction, a few cardinality bounds).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs chain_steps_count_the_index_registers (mutation without the
+    count leaves the addressing short).

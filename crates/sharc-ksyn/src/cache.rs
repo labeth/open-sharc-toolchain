@@ -44,6 +44,11 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
             n => format!(" exact {n}"),
         } + if cx.m.tf { " tf" } else { "" }
             + if b.warm && b.exact > 0 { " warm" } else { "" }
+            + if b.chains && b.exact > 0 {
+                " chains"
+            } else {
+                ""
+            }
     );
     fnv(text.as_bytes())
 }

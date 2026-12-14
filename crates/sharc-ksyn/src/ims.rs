@@ -854,6 +854,9 @@ impl<'c, 'a> Ims<'c, 'a> {
     /// A further load for the read at `rt` after the load `cur`, where the read is further
     /// than the gap after the one before; `None`: the read stays with `cur`.
     fn split_at(&mut self, cur: &LoadAt, rt: i32) -> Option<(i32, Bus)> {
+        if self.laid_load(cur.op) {
+            return None;
+        }
         let end = cur.uses.last().map_or(cur.t, |&x| self.read_time(x));
         let far = rt - end > self.rows.p.gap;
         far.then(|| self.again(cur.op, (end, rt))).flatten()
@@ -879,6 +882,14 @@ impl<'c, 'a> Ims<'c, 'a> {
         let claims = self.rows.access(l, t, bus);
         self.rows.hold(l, claims);
         Some((t, bus))
+    }
+
+    // TRLC-LINKS: REQ-TC-908
+    /// Whether load `l` is of a place the engine lays out under chain-step counting, whose
+    /// count has one access per load statement (no further load instructions).
+    fn laid_load(&self, l: usize) -> bool {
+        let r = &self.rows;
+        r.p.chains && crate::rows::region_of(r.cx, l).is_some_and(|g| crate::laid::laid(r.cx, g))
     }
 
     // TRLC-LINKS: REQ-TC-879

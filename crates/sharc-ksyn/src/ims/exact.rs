@@ -21,6 +21,7 @@ use crate::rows::{Access, Claim, Rows};
 use sharc_isa::machine::Hazard;
 use sir_smt::sat::{Effort, Sat, Solver};
 
+mod chains;
 mod mend;
 mod warm;
 
@@ -547,6 +548,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         self.fixed_clauses(&mut m);
         self.fresh_clauses(&mut m);
         self.pair_clauses(&mut m);
+        self.chain_clauses(&mut m);
         Some(m)
     }
 
@@ -594,10 +596,27 @@ impl<'c, 'a> Ims<'c, 'a> {
         let Some(k) = self.rows.p.pairs else {
             return;
         };
-        let windows = self.near_windows(m);
+        let counted = self.offset_counted(m, None);
+        m.cnf.at_most(&counted, k as usize);
+    }
+
+    // TRLC-LINKS: REQ-TC-899, REQ-TC-901, REQ-TC-908
+    /// The variables that count the index registers of the accesses of places at
+    /// producer-given offsets ([`Ims::pair_clauses`]; on `bus` when given, broadcast loads
+    /// aside: they take the broadcast index register).
+    fn offset_counted(&self, m: &mut Model, bus: Option<Bus>) -> Vec<i32> {
+        let windows = self.near_windows(m, bus);
         let mut counted: Vec<i32> = windows.values().flatten().map(|x| x.1).collect();
         let opts = m.opts.clone();
-        for x in opts.iter().filter(|x| x.form.is_some_and(Access::counted)) {
+        let on = |x: &&Opt| {
+            let general = !matches!(
+                self.rows.cx.g.ops[x.node].kind,
+                Kind::Load { bcast: true, .. }
+            );
+            bus.is_none_or(|b| x.bus == b && general)
+        };
+        let counts = |x: &&Opt| x.form.is_some_and(Access::counted) && self.rows.offset(x.node);
+        for x in opts.iter().filter(counts).filter(on) {
             match self.still(x) {
                 Some((key, w)) if x.form == Some(Access::Near) => {
                     let cover = windows[&key]
@@ -610,7 +629,7 @@ impl<'c, 'a> Ims<'c, 'a> {
                 _ => counted.push(x.var),
             }
         }
-        m.cnf.at_most(&counted, k as usize);
+        counted
     }
 
     // TRLC-LINKS: REQ-TC-901
@@ -624,9 +643,14 @@ impl<'c, 'a> Ims<'c, 'a> {
     // TRLC-LINKS: REQ-TC-901
     /// The windows of the near accesses of places that do not move: per region and bus,
     /// each word such an access may take starts one, with a fresh variable, in word order.
-    fn near_windows(&self, m: &mut Model) -> BTreeMap<(usize, Bus), Vec<(i64, i32)>> {
+    fn near_windows(
+        &self,
+        m: &mut Model,
+        bus: Option<Bus>,
+    ) -> BTreeMap<(usize, Bus), Vec<(i64, i32)>> {
         let mut words: BTreeMap<(usize, Bus), BTreeSet<i64>> = BTreeMap::new();
-        let near = m.opts.iter().filter(|x| x.form == Some(Access::Near));
+        let near = (m.opts.iter())
+            .filter(|x| x.form == Some(Access::Near) && bus.is_none_or(|b| x.bus == b));
         for (key, w) in near.filter_map(|x| self.still(x)) {
             words.entry(key).or_default().insert(w);
         }

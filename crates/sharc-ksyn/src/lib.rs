@@ -26,6 +26,7 @@ mod emit_ptr;
 pub mod ims;
 pub mod ir;
 pub mod ksd;
+pub mod laid;
 pub mod layout;
 pub mod model;
 pub mod mrt;

@@ -30,6 +30,8 @@
 //! first reader in the prologue (its first access or an access riding on it), so a chain
 //! whose accesses run in order through the prologue needs no extra move.
 
+mod steps;
+
 use crate::desc::RegionKind;
 use crate::ir::Kind;
 use crate::layout::{body_pos, stage_of, Layout};
@@ -83,6 +85,8 @@ pub struct Addressing {
 struct Acc {
     part: usize,
     q: i32,
+    /// The object accessed.
+    obj: usize,
     /// The access's stage (pass `b` runs it for iteration `b - sigma`).
     sigma: i64,
     off: i64,
@@ -178,6 +182,12 @@ fn i_pool(bus: Bus, bcast: bool) -> Vec<u8> {
     }
 }
 
+// TRLC-LINKS: REQ-TC-908
+/// The index registers a DAG gives chains of accesses that do not broadcast.
+pub fn chain_pool(bus: Bus) -> usize {
+    i_pool(bus, false).len()
+}
+
 // TRLC-LINKS: REQ-TC-781
 /// The memory accesses of the loop on `bus`, in body order.
 fn accesses(cx: &Ctx, (s, l): (&Schedule, &Layout), bus: Bus) -> Result<Vec<Acc>, String> {
@@ -213,6 +223,7 @@ fn access(
     Ok(Some(Acc {
         part: k,
         q,
+        obj,
         sigma: stage_of(p.t, s.ii, s.rotation),
         off: off + cond_word(kind, cond),
         place,
@@ -351,7 +362,7 @@ fn data_reg(k: &Kind) -> bool {
 
 // TRLC-LINKS: REQ-TC-781, REQ-TC-786
 /// Whether part `k` at body position `q` is the only access, move or call of its instruction.
-fn alone(s: &Schedule, (k, q): (usize, i32)) -> bool {
+pub(crate) fn alone(s: &Schedule, (k, q): (usize, i32)) -> bool {
     !s.parts.iter().enumerate().any(|(j, p)| {
         j != k
             && body_pos(p.t, s.ii, s.rotation) == q
@@ -424,6 +435,8 @@ struct Builder<'a> {
     /// [`crate::sched::Knobs::robust`]: solo accesses latest first, starting chains of
     /// their own when out of range.
     robust: bool,
+    /// Chain-step addressing of the places the engine lays out (REQ-TC-908).
+    laid: Option<crate::laid::Laid>,
     /// The wide addressing (REQ-TC-890): every access with a [`Reach`] rides by offset,
     /// on a still chain where its place does not move.
     wide: bool,
@@ -452,6 +465,7 @@ pub fn addressing(cx: &Ctx, s: &Schedule, l: &Layout) -> Result<Addressing, Stri
             gathers: &gathers,
             robust: s.robust,
             wide: false,
+            chains: false,
         };
         a = bus_tries((cx, s, l), shape, &a)?;
     }
@@ -469,12 +483,15 @@ struct Shape<'g> {
     robust: bool,
     /// [`Builder::wide`].
     wide: bool,
+    /// [`Builder::laid`].
+    chains: bool,
 }
 
 // TRLC-LINKS: REQ-TC-781, REQ-TC-786, REQ-TC-890
 /// The addressing of one bus added to `a` by the first try that succeeds: offsets where
 /// in range, then every access chained, then (robust rules) the wide forms; a schedule of
-/// the constructive core tries the wide forms first.
+/// the constructive core tries the wide forms first, with chain-step addressing
+/// (REQ-TC-908) the chain-step construction before them.
 fn bus_tries(
     (cx, s, l): (&Ctx, &Schedule, &Layout),
     shape: Shape,
@@ -493,9 +510,15 @@ fn bus_tries(
             .collect(),
         ..shape.clone()
     };
+    let steps = s.chains.then(|| Shape {
+        chains: true,
+        ..wide.clone()
+    });
     let first = s.wide.then(|| wide.clone());
     let last = (s.robust && !s.wide).then_some(wide);
-    let tries = first.into_iter().chain([shape, chained]).chain(last);
+    let tries = (steps.into_iter().chain(first))
+        .chain([shape, chained])
+        .chain(last);
     let mut miss = String::new();
     for t in tries {
         let mut with = a.clone();
@@ -536,6 +559,7 @@ fn bus_addressing(
         offs: Vec::new(),
         robust: shape.robust,
         wide: shape.wide,
+        laid: shape.chains.then(|| crate::laid::Laid::new(cx)),
         short: (0, 0),
     };
     if !shape.gathers.is_empty() {
@@ -588,7 +612,13 @@ impl Builder<'_> {
     /// The step from access `a` to access `b` of the same body (`next`: of the next body),
     /// as the modify value nearest a loaded one.
     fn step(&self, a: &Acc, b: &Acc, next: bool) -> i64 {
-        let (adv, len) = self.shape(a.place);
+        self.step_in(self.shape(a.place), (a, b, next))
+    }
+
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-908
+    /// [`Builder::step`] on a chain that moves `adv` words per iteration, circular over
+    /// `len` words.
+    fn step_in(&self, (adv, len): (i64, Option<i64>), (a, b, next): (&Acc, &Acc, bool)) -> i64 {
         let jb = i64::from(next);
         let raw = (jb - b.sigma + a.sigma) * adv + b.off - a.off;
         match len {
@@ -612,8 +642,10 @@ impl Builder<'_> {
     /// ones by offset where in range.
     fn build(&mut self) -> Result<(), String> {
         let wide = self.wide;
+        self.laid_chains()?;
+        let rest = self.accs.iter().filter(|a| !self.laid_place(a.place));
         let (mut solo, chained): (Vec<Acc>, Vec<Acc>) =
-            (self.accs.iter()).partition(|a| if wide { a.reach != Reach::No } else { a.solo });
+            rest.partition(|a| if wide { a.reach != Reach::No } else { a.solo });
         chained.iter().try_for_each(|a| self.chain_up(a))?;
         if self.robust {
             solo.sort_by_key(|a| std::cmp::Reverse((a.q, a.part)));
@@ -960,10 +992,10 @@ impl Builder<'_> {
             return Ok(());
         }
         let accs: Vec<Acc> = self.chains[c].parts.iter().map(|p| *self.acc(*p)).collect();
-        let ireg = self.chains[c].ireg;
+        let (ireg, adv, len) = (self.chains[c].ireg, self.chains[c].adv, self.chains[c].len);
         for (k, a) in accs.iter().enumerate() {
             let (b, next) = accs.get(k + 1).map_or((&accs[0], true), |b| (b, false));
-            let st = self.step(a, b, next);
+            let st = self.step_in((adv, len), (a, b, next));
             if self.by_imm(a, st) && !self.mods.has(st) {
                 out.post[a.part] = Some((ireg, st));
                 continue;

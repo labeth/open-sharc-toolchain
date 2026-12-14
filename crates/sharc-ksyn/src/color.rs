@@ -725,6 +725,7 @@ impl Color<'_, '_, '_> {
             region_bus: self.region_bus(),
             robust: true,
             wide: true,
+            chains: r.p.chains,
         }
     }
 

@@ -55,6 +55,11 @@ pub struct Params {
     /// A run after a repair starts from the exact times of the run before it (REQ-TC-906,
     /// `ims::Carry`) and spends a share of the effort when they seed it. Off by default.
     pub warm: bool,
+    /// Chain-step counting (REQ-TC-908, `crate::laid`): every plain access gets a form in the
+    /// exact times, the places the engine lays out included, and the index registers of each
+    /// DAG are counted by the chains the addressing then builds; the layout and the
+    /// addressing follow the same construction. Off by default.
+    pub chains: bool,
     /// Where each op of the schedule these settings gave is placed (time, bus, access form),
     /// for a cache record of a run with [`Params::warm`]: its replay places them again
     /// instead of searching (REQ-TC-906). Empty otherwise.
@@ -94,7 +99,8 @@ impl Params {
     // TRLC-LINKS: REQ-TC-878
     /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart, the
     /// values loaded again (`rV`), the exact phase's effort (`eN`, when on), the pairs
-    /// limit (`pN`) and carried times (`w`, REQ-TC-906).
+    /// limit (`pN`), carried times (`w`, REQ-TC-906) and chain-step counting (`c`,
+    /// REQ-TC-908).
     pub fn text(&self) -> String {
         let apart: String = self.apart.iter().map(|v| format!(",{v}")).collect();
         let again: String = self.refresh.iter().map(|v| format!(",r{v}")).collect();
@@ -104,11 +110,12 @@ impl Params {
         };
         let pairs = self.pairs.map_or(String::new(), |n| format!(",p{n}"));
         let warm = if self.warm { ",w" } else { "" };
+        let chains = if self.chains { ",c" } else { "" };
         let times = match self.times.is_empty() {
             true => String::new(),
             false => format!(",x{}", times_text(&self.times)),
         };
-        let apart = apart + &again + &exact + &pairs + warm + &times;
+        let apart = apart + &again + &exact + &pairs + warm + chains + &times;
         let serial = u8::from(self.serial);
         format!(
             "{},{},{serial},{}{apart}",
@@ -130,7 +137,7 @@ impl Params {
             apart: f
                 .iter()
                 .skip(4)
-                .filter(|x| !x.starts_with(['r', 'e', 'p', 'w', 'x']))
+                .filter(|x| !x.starts_with(['r', 'e', 'p', 'w', 'x', 'c']))
                 .map(pair)
                 .collect::<Option<_>>()?,
             refresh: f
@@ -149,6 +156,7 @@ impl Params {
                 None => None,
             },
             warm: f.iter().skip(4).any(|x| *x == "w"),
+            chains: f.iter().skip(4).any(|x| *x == "c"),
             times: match f.iter().skip(4).find_map(|x| x.strip_prefix('x')) {
                 Some(t) => times_parse(t)?,
                 None => Vec::new(),
@@ -403,7 +411,7 @@ impl<'c, 'a> Rows<'c, 'a> {
         let mut seen = 0u32;
         (0..n)
             .map(|o| {
-                let limited = self.may_pair(o);
+                let limited = self.may_pair(o) && self.offset(o);
                 seen += u32::from(limited);
                 match limited && seen > k {
                     true => Access::Bare,
@@ -413,9 +421,10 @@ impl<'c, 'a> Rows<'c, 'a> {
             .collect()
     }
 
-    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
-    /// Whether the form of plain access `o` of a place at producer-given offsets is limited
-    /// by [`Params::pairs`] (with `alone` 0 and a limit).
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899, REQ-TC-908
+    /// Whether the form of plain access `o` is chosen (with `alone` 0): of a place at
+    /// producer-given offsets under a limit ([`Params::pairs`]), of any place with chain-step
+    /// counting ([`Params::chains`]).
     pub(crate) fn may_pair(&self, o: usize) -> bool {
         let plain = self.cx.unit(o) == Unit::Mem
             && !matches!(
@@ -424,8 +433,8 @@ impl<'c, 'a> Rows<'c, 'a> {
                     | Kind::Store { swap: true, .. }
                     | Kind::Store { junk_y: true, .. }
             );
-        let pairs_limited = self.p.alone == 0 && self.p.pairs.is_some();
-        pairs_limited && plain && self.offset(o)
+        let limited = (self.p.pairs.is_some() && self.offset(o)) || self.p.chains;
+        self.p.alone == 0 && plain && limited
     }
 
     // TRLC-LINKS: REQ-TC-890, REQ-TC-899
@@ -526,7 +535,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873
     /// Whether access `o` is of a place at producer-given offsets (not a table, record or
     /// scratch, whose words the engine lays out).
-    fn offset(&self, o: usize) -> bool {
+    pub(crate) fn offset(&self, o: usize) -> bool {
         region_of(self.cx, o).is_some_and(|r| {
             !matches!(
                 self.cx.d.regions[r].kind,
