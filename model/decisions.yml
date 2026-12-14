@@ -2409,8 +2409,20 @@ decisions:
     own until its queries get cheaper.'
 - id: ADR-TC-BUDGET-ROWS
   title: A budget row is one measurement of named code
-  status: proposed
+  status: accepted
   date: '2026-12-14'
+  acceptedBy:
+    actor: Claude Opus 5.5
+    role: ai-decides
+    date: '2026-12-14'
+    statement: 'ADR-TC-BUDGET-ROWS is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-14. Rationale: a
+      field-by-field minimum produced rows no build measured and hid every stack rise of the -ffast-math and -Os sets
+      until the weekly job first ran; a row tied to the hash of its code cannot mix builds and is checked exactly.
+      Options considered: (a) keep per-field minima and review rows by hand (rejected: the mixing was not visible in
+      review); (b) record whole rows but no code hash (rejected: a hand edit or partial lowering still passes); (c)
+      a code hash per row, exact on equal code, margins otherwise (chosen). Cost accepted: a simulator timing change
+      on unchanged code fails the affected kernels until the budgets are re-recorded.'
+    independence: same-model
   context: 'budgets.toml (ADR-TC-PERF-BENCH) was lowered field by field, each entry taking the lower of its accepted
     and measured cycles and, separately, stack accesses. The rows of the -ffast-math and -Os sets then paired the
     cycles of new code with the stack accesses of older code (lstm_cell: 166228 cycles with 3979 stack accesses,
