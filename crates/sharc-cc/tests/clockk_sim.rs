@@ -215,7 +215,13 @@ fn resident_instances_match_the_interpreter_on(cpu: Cpu) {
         .collect();
     // The kernel's instance is no block of the call: `f` makes no stack block.
     let stack = |mut m: sir::Module| {
-        sharc_cc::clockk::bind_module(&mut m, cpu, sir::clock::Guard::default());
+        let how = sir::clock::Guard {
+            force: Some(false),
+            freeze: Some(false),
+            ..Default::default()
+        };
+        let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
+        assert_eq!(bound, 1, "the loop is bound\n{m}");
         let f = m.func("f").unwrap();
         let insts = f.blocks.iter().flat_map(|b| &b.insts);
         insts.filter(|i| i.op == sir::Opcode::Stack).count()
