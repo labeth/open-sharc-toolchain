@@ -908,7 +908,9 @@ compute (`tests/wide.rs`). What does not hold yet:
   `SIR_CLOCK_CHOOSE=1`, `ims/exact/choose.rs`, `reload::realize`). A second load the colouring asks for no longer
   rewrites the description for good: it is *offered*. The run's description holds it, but the exact times may
   leave it out (a skip variable per offer; skipped, its node has no option, its edges are let go, its value has no
-  life, and its readers' edges and reads count for the first load). So every solution before the offer is still
+  life, its readers' edges and reads count for the first load, and a multiply and an ALU op that may pack reading
+  the second load's value may not share a row when they may not pack reading the first load's: on trk's call
+  guard the realized table refused an ALU op otherwise). So every solution before the offer is still
   one, and the solver picks the second loads together with the times. The description the times realize (the
   offers left out dropped, every value keeping its index) is coloured and judged. A cache record marks the offers
   left out (`oV` in the spill text) and replays from its times; the carried times (REQ-TC-906) hold the offers

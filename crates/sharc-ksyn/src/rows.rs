@@ -747,17 +747,20 @@ impl<'c, 'a> Rows<'c, 'a> {
         let (Some(m), Some(a)) = (m, a) else {
             return true;
         };
+        self.pair_ok_as((m, a), &|v| v)
+    }
+
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-909
+    /// [`Rows::pair_ok`] of multiply `m` and ALU op `a` with each operand value `v` read as
+    /// `read(v)` (a skipped second load's readers read the first load, REQ-TC-909).
+    pub(crate) fn pair_ok_as(&self, (m, a): (usize, usize), read: &dyn Fn(usize) -> usize) -> bool {
         let g = &self.cx.g;
-        let mut vals: Vec<usize> = g.ops[m]
-            .srcs
-            .iter()
-            .chain(&g.ops[a].srcs)
-            .copied()
-            .collect();
+        let srcs = g.ops[m].srcs.iter().chain(&g.ops[a].srcs);
+        let mut vals: Vec<usize> = srcs.map(|&v| read(v)).collect();
         let n = vals.len();
         vals.sort_unstable();
         vals.dedup();
-        let roles = self.orient(m).is_some() && self.orient(a).is_some();
+        let roles = self.orient_as(m, read).is_some() && self.orient_as(a, read).is_some();
         roles && vals.len() == n && !vals.iter().any(|v| self.p.apart.contains(v))
     }
 
@@ -766,11 +769,17 @@ impl<'c, 'a> Rows<'c, 'a> {
     /// value prefers (`Some(true)`: a commutative op's operands exchanged); `None`: no way,
     /// the op is never packed.
     pub(crate) fn orient(&self, o: usize) -> Option<bool> {
+        self.orient_as(o, &|v| v)
+    }
+
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-909
+    /// [`Rows::orient`] with each operand value `v` read as `read(v)`.
+    fn orient_as(&self, o: usize, read: &dyn Fn(usize) -> usize) -> Option<bool> {
         let roles = self.cx.roles[o].as_ref()?;
         let srcs = &self.cx.g.ops[o].srcs;
         let fits = |swap: bool| {
             roles.iter().enumerate().all(|(k, role)| {
-                let v = srcs[if swap && roles.len() == 2 { 1 - k } else { k }];
+                let v = read(srcs[if swap && roles.len() == 2 { 1 - k } else { k }]);
                 self.cx.pref[v] == 0 || self.cx.pref[v] == self.cx.m.group(*role)
             })
         };

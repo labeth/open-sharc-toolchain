@@ -789,9 +789,19 @@ impl<'c, 'a> Ims<'c, 'a> {
     // TRLC-LINKS: REQ-TC-895
     /// Whether multiply node `mul` and ALU node `alu` may share an instruction.
     fn pairs(&self, mul: usize, alu: usize) -> bool {
+        self.pairs_as((mul, alu), &|v| v)
+    }
+
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-909
+    /// [`Ims::pairs`] with each operand value `v` read as `read(v)`.
+    pub(super) fn pairs_as(
+        &self,
+        (mul, alu): (usize, usize),
+        read: &dyn Fn(usize) -> usize,
+    ) -> bool {
         let r = &self.rows;
         let op = r.flag.filter(|f| f.1 == alu).map_or(alu, |f| f.0);
-        r.cx.unit(alu) != Unit::Sel && r.pair_ok(Some(mul), Some(op))
+        r.cx.unit(alu) != Unit::Sel && r.pair_ok_as((mul, op), read)
     }
 
     // TRLC-LINKS: REQ-TC-895

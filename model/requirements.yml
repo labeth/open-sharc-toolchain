@@ -8034,9 +8034,10 @@ requirements:
     each register repair rewrote the description for good (a second load took a bus slot whether the times needed
     it or not), so the repairs did not converge: on trk's record descriptions the times failed after 6 to 12 second
     loads. Now a second load is offered: the run's description holds it, but it is an optional node (a skip
-    variable; skipped, its node has no option, its edges are let go, its value has no life, and its readers' edges
-    and reads count for the first load), so every solution before the offer is still one and the solver picks the
-    second loads with the times. The description the times realize (the offers left out dropped, every value
+    variable; skipped, its node has no option, its edges are let go, its value has no life, its readers' edges and
+    reads count for the first load, and a multiply and an ALU op that may pack reading the second load's value may
+    not share a row when they may not pack reading the first load's), so every solution before the offer is still
+    one and the solver picks the second loads with the times. The description the times realize (the offers left out dropped, every value
     keeping its index) is coloured and judged; a cache record marks the offers left out (spill text `oV`) and
     replays from its times. The carried times (REQ-TC-906) hold the offers the run before left out. When a miss
     names only values whose second load is offered, the file's bounds keep a register more free (at most 3 more),

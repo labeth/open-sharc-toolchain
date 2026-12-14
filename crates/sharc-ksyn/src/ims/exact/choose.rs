@@ -55,7 +55,9 @@ impl Ims<'_, '_> {
 
     // TRLC-LINKS: REQ-TC-909
     /// The clauses of the choices: an option of an offered second load holds only when it
-    /// is taken; when it is skipped its edges hold for the first load.
+    /// is taken; when it is skipped its edges hold for the first load, and a multiply and an
+    /// ALU op that may pack reading the second load's value may not when they read the first
+    /// load's.
     pub(super) fn choice_clauses(&self, m: &mut Model) {
         if m.skip.is_empty() {
             return;
@@ -67,6 +69,35 @@ impl Ims<'_, '_> {
         for (n, s) in m.skip.clone() {
             self.skipped_edges(m, (n, s));
         }
+        self.skipped_pairs(m);
+    }
+
+    // TRLC-LINKS: REQ-TC-909
+    /// A multiply and an ALU op that may share a row and pack, but not when a skipped second
+    /// load's value is read as its first load's: not both there when that load is skipped.
+    fn skipped_pairs(&self, m: &mut Model) {
+        let r = &self.rows;
+        let g = &r.cx.g;
+        let offers: Vec<(usize, usize, i32)> = (r.p.optional.iter())
+            .filter_map(|&(new, first)| {
+                let n = r.node_of(g.prod[new]?).0;
+                Some((new, first, *m.skip.get(&n)?))
+            })
+            .collect();
+        let rows = self.row_table(m);
+        let pairs = rows.iter().flat_map(|row| {
+            let muls = row[0].iter();
+            muls.flat_map(|x| row[1].iter().filter(|y| y.1 != x.1).map(move |y| (*x, *y)))
+        });
+        let mut out: Vec<Vec<i32>> = Vec::new();
+        for ((x, a), (y, b)) in pairs.filter(|p| self.pairs(p.0 .1, p.1 .1)) {
+            let broken = offers.iter().filter(|&&(new, first, _)| {
+                let read = |v: usize| if v == new { first } else { v };
+                !self.pairs_as((a, b), &read)
+            });
+            out.extend(broken.map(|o| vec![-x, -y, -o.2]));
+        }
+        m.cnf.clauses.extend(out);
     }
 
     // TRLC-LINKS: REQ-TC-909
