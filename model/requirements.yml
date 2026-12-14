@@ -6548,7 +6548,7 @@ requirements:
     stating the reserve and the bound loop write, store the other table words when the dirty word is zero and then set
     it to one, and store zero to the dirty word at every return of those initialisation functions and before the
     fallback loop.
-  status: proposed
+  status: approved
   notes: |-
     Drafted by agent clock11 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.16. The reserve
     fact (sir::ir::Reserve) says that the module's functions stating it are the only code that writes the object's other
@@ -6557,6 +6557,8 @@ requirements:
     exact iteration finds the kernel's instance at the instance pointer plus its place), sharc-cc clockk (Request::reserve,
     the shim passes no instance pointer). The exact iteration stores again only the table words it may change: coefficient
     words and the instance words the loop stores. Off by default (SIR_CLOCK_KERNEL=1 and a reserve fact).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): an off-by-default mechanism with named
+    simulator tests on both CPUs; listings of -O2, -O2 -ffast-math and -Os unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -6576,7 +6578,7 @@ requirements:
     words the hot path reads and writes as a record whose order the kernel synthesis engine chooses, copy those words
     into the kernel's instance before every call of the kernel and back into the instance after it, and have the exact
     iteration read and write them in the kernel's instance.
-  status: proposed
+  status: approved
   notes: |-
     Drafted by agent clock11 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.17. A general layout
     rule of the producer: the instance words of the hot path sit at the front end's offsets, spread over the instance,
@@ -6586,6 +6588,8 @@ requirements:
     keeps the instance. sir::clock::kdesc (Options::record, record_of, as_record), sir::clock::bind (copy, redirect),
     sharc-cc clockk (record_words; the routine passes the instance pointer as the kernel's less its place). Off by
     default (SIR_CLOCK_RECORD=1, sir::clock::Guard::record).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): an off-by-default mechanism with named
+    simulator tests on both CPUs; listings of -O2, -O2 -ffast-math and -Os unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
