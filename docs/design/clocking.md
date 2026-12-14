@@ -1128,6 +1128,32 @@ keeps, so a kept word a test loads is kept from that load.
   envelope level and the three shares, 11 compute slots with their fold steps): the cost of freezing instead of
   forcing.
 
+### 4.20 Counter deadlines (REQ-TC-935, 2026-12-14)
+
+Designed and implemented by Gemini 4 Neon under the clocking agent's direction; reviewed, measured and integrated by
+the agent. With `SIR_CLOCK_DEADLINE=1` (`sir::clock::Guard::deadline`; off by default; `sir::clock::deadline`), a
+guessed ordered float compare one of whose sides is `float(n)` of an `i32` counter whose hot next value is `n + 1`
+and whose other side `P` changes at edges only gets no flip test. At each edge the planner computes, per such
+compare, the number `J` of hot iterations in `[0, 2^24]` over which the compare keeps its guess: from
+`T = trunc(P)`, `J = max(0, min(T - 1 - c, u))` while the compare stays false as the counter rises, and `u` (or 0)
+once it is past (`u = min(2^24, 2^24 - c)` keeps `c + j` exact in `f32`); a NaN `P`, a `P` or counter beyond
+`2^24`, or the compare's mode being off give 0, `u` or `2^24` as the obligation allows. All stepping counters
+advance together, so one carried word per counter `K = c + 1 + min J` covers every such compare, and the hot path
+leaves when `K - next <= 0` (32-bit wrapping cancels `c`). The kernel description joins `dl = isub K n` to the lane
+fold with an `imin` before the swap.
+
+Nothing is trusted: each of the eight shapes (`<`, `<=`, `>`, `>=`, counter on either side) has one obligation over
+all `(c, P, guess, on, j)`: `0 <= J <= 2^24` and `1 <= j <= J && on ==> (float(c + j) CMP P) == guess`. For it the
+SMT obligations encode `conv i32 -> f32` (round to nearest even) and `conv f32 -> i32` (SHARC truncation, overflow
+and NaN as all ones) bit-exactly instead of as uninterpreted functions; no existing obligation uses `conv`, so the
+ledger's encoding version stays. The fold's deadline step has two integer obligations of its own. A compare whose
+obligation is not discharged keeps its flip test.
+
+trk: the three counter flip tests (`t - s*float(n)`, a multiply, a `floatby` and a subtract each, plus their fold
+steps) become one `isub` and one `imin`: frozen descriptions 92 -> 85 on both CPUs (compute 63 / 77 / 6 / 2;
+buses 78, 79 with `keep`). Not built: lazy counters (drop the counters' own per-sample update and bring them up to
+date at a fire and at the end; about 82), which needs the kernel's trip count, its fire code and the shim.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
@@ -1167,6 +1193,7 @@ keeps, so a kept word a test loads is kept from that load.
   that bus (4.18).
 - REQ-TC-933: values of the hot path that change at edges only are carried words (4.19, `SIR_CLOCK_HOIST=1`).
 - REQ-TC-934: a frozen latch whose other arm changes at edges only is a carried word (4.19).
+- REQ-TC-935: the compares of stepping counters with edge values as one deadline test (4.20, `SIR_CLOCK_DEADLINE=1`).
 - REQ-TC-936: a word a call guard keeps that a test loads is loaded once (4.19).
 
 ## 6. Gates (S2)

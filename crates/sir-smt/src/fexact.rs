@@ -139,3 +139,91 @@ pub fn fmul32(c: &mut Ctx, x: T, y: T) -> T {
     let all = c.bv(NAN, 32);
     c.ite(nan, all, r)
 }
+
+// TRLC-LINKS: REQ-TC-935
+/// One stage of a 32-bit normaliser: shifts `v` left by `k` when its top `k` bits are
+/// zero, returning the shifted value and a 1-bit flag for whether the shift took place.
+fn norm_step(c: &mut Ctx, v: T, k: u32) -> (T, T) {
+    let top = c.extract(31, 32 - k, v);
+    let zk = c.bv(0, k);
+    let z = c.eq(top, zk);
+    let lo = c.extract(31 - k, 0, v);
+    let shifted = c.concat(lo, zk);
+    (c.ite(z, shifted, v), c.b2bv(z, 1))
+}
+
+// TRLC-LINKS: REQ-TC-935
+/// Normalises non-zero 32-bit unsigned magnitude `mag` so bit 31 is 1, returning the
+/// shifted value and the 5-bit leading-zero count.
+fn normalise(c: &mut Ctx, mag: T) -> (T, T) {
+    let (v, b4) = norm_step(c, mag, 16);
+    let (v, b3) = norm_step(c, v, 8);
+    let (v, b2) = norm_step(c, v, 4);
+    let (v, b1) = norm_step(c, v, 2);
+    let (v, b0) = norm_step(c, v, 1);
+    let hi = c.concat(b4, b3);
+    let mid = c.concat(b2, b1);
+    let hm = c.concat(hi, mid);
+    (v, c.concat(hm, b0))
+}
+
+// TRLC-LINKS: REQ-TC-935
+/// Bit-exact `conv i32 -> f32` (`interp::int_to_float`, ABI round-to-nearest-even) on a
+/// 32-bit signed integer.
+pub fn i32_to_f32(c: &mut Ctx, x: T) -> T {
+    let z32 = c.bv(0, 32);
+    let zero = c.eq(x, z32);
+    let neg = c.bit(x, 31);
+    let nx = c.neg(x);
+    let mag = c.ite(neg, nx, x);
+    let (v, lz) = normalise(c, mag);
+    let e158 = c.bv(158, 8);
+    let lz8 = c.zext(lz, 3);
+    let exp = c.sub(e158, lz8);
+    let frac = c.extract(30, 8, v);
+    let lsb = c.bit(v, 8);
+    let guard = c.bit(v, 7);
+    let tail = c.extract(6, 0, v);
+    let z7 = c.bv(0, 7);
+    let sticky = c.ne(tail, z7);
+    let tie = c.or2(sticky, lsb);
+    let up = c.and2(guard, tie);
+    let body = c.concat(exp, frac);
+    let one31 = c.bv(1, 31);
+    let inc = c.add(body, one31);
+    let body = c.ite(up, inc, body);
+    let res = signed(c, neg, body);
+    c.ite(zero, z32, res)
+}
+
+// TRLC-LINKS: REQ-TC-935
+/// Bit-exact `conv f32 -> i32` (`interp::float_to_int`, SHARC `TRUNC` without saturation:
+/// toward zero, overflow and NaN as `0xFFFF_FFFF`) on a 32-bit float word.
+pub fn f32_to_i32(c: &mut Ctx, x: T) -> T {
+    let neg = c.bit(x, 31);
+    let e = c.extract(30, 23, x);
+    let f = c.extract(22, 0, x);
+    let one1 = c.bv(1, 1);
+    let z8 = c.bv(0, 8);
+    let sig24 = c.concat(one1, f);
+    let sig = c.concat(sig24, z8);
+    let e158 = c.bv(158, 8);
+    let sh8 = c.sub(e158, e);
+    let sh = c.zext(sh8, 24);
+    let mag = c.lshr(sig, sh);
+    let nmag = c.neg(mag);
+    let val = c.ite(neg, nmag, mag);
+    let e127 = c.bv(127, 8);
+    let small = c.ult(e, e127);
+    let z32 = c.bv(0, 32);
+    let val = c.ite(small, z32, val);
+    let over = c.uge(e, e158);
+    let all1 = c.bv(0xFFFF_FFFF, 32);
+    let val = c.ite(over, all1, val);
+    let z23 = c.bv(0, 23);
+    let f0 = c.eq(f, z23);
+    let is158 = c.eq(e, e158);
+    let min_i32 = c.and(&[neg, is158, f0]);
+    let minv = c.bv(0x8000_0000, 32);
+    c.ite(min_i32, minv, val)
+}

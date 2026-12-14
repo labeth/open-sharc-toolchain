@@ -25,21 +25,46 @@ fn inst_term(c: &mut Ctx, (f, i): (&Function, &Inst), args: &[T]) -> Option<T> {
     if !sem::is_pure(i.op) {
         return None;
     }
-    let exact = rt == Type::F32 && args.len() == 2;
-    match i.op {
-        Opcode::Add if exact => Some(fexact::fadd32(c, args[0], args[1])),
-        Opcode::Sub if exact => Some(fexact::fsub32(c, args[0], args[1])),
-        Opcode::Mul if exact => Some(fexact::fmul32(c, args[0], args[1])),
-        _ => {
-            let tys: Vec<Type> = i.args.iter().map(|a| f.ty(*a)).collect();
-            let p = sem::PureApp {
-                inst: i,
-                args,
-                tys: &tys,
-                rt,
-            };
-            Some(sem::pure(c, p))
-        }
+    if let Some(t) = exact_term(c, (f, i), args) {
+        return Some(t);
+    }
+    {
+        let tys: Vec<Type> = i.args.iter().map(|a| f.ty(*a)).collect();
+        let p = sem::PureApp {
+            inst: i,
+            args,
+            tys: &tys,
+            rt,
+        };
+        Some(sem::pure(c, p))
+    }
+}
+
+// TRLC-LINKS: REQ-TC-795, REQ-TC-935
+/// The bit-exact term of instruction `i` on `args` when it is a float add, subtract or
+/// multiply or a conversion between `i32` and `f32`; `None` for any other.
+fn exact_term(c: &mut Ctx, (f, i): (&Function, &Inst), args: &[T]) -> Option<T> {
+    let rt = i.ty?;
+    match (i.op, args) {
+        (Opcode::Conv, [x]) => conv_term(c, (f.ty(i.args[0]), rt), *x),
+        (_, [x, y]) if rt == Type::F32 => match i.op {
+            Opcode::Add => Some(fexact::fadd32(c, *x, *y)),
+            Opcode::Sub => Some(fexact::fsub32(c, *x, *y)),
+            Opcode::Mul => Some(fexact::fmul32(c, *x, *y)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-935
+/// The bit-exact term of a conversion of `x` from `from` to `to` between `i32` and `f32`;
+/// `None` for any other conversion.
+fn conv_term(c: &mut Ctx, (from, to): (Type, Type), x: T) -> Option<T> {
+    match (from, to) {
+        (Type::I32, Type::F32) => Some(fexact::i32_to_f32(c, x)),
+        (Type::F32, Type::I32) => Some(fexact::f32_to_i32(c, x)),
+        _ => None,
     }
 }
 

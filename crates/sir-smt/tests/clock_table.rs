@@ -919,3 +919,141 @@ fn a_kept_word_is_loaded_once() {
     assert_eq!(loads(false), 2, "without hoisting the word is loaded again");
     assert_eq!(loads(true), 1, "the kept word is the test's load");
 }
+
+/// [`LEVELS`] with an `i32` counter (word 6, reset on the rising zero crossing `%27`), a
+/// held `f32` threshold (word 7, updated to the envelope on `%27`), and a frozen latch
+/// (word 8) gated by `on && float(counter) < threshold` added to the output.
+fn counter_module() -> sir::Module {
+    let counter = "  %70: i32 = const 6
+  %71: ptr.dm = ptradd %0, %70
+  %72: i32 = load %71
+  %73: i32 = add %72, %10
+  %74: i32 = conv %27
+  %75: i32 = sub %10, %74
+  %76: i32 = mul %75, %73
+  store %71, %76
+  %77: i32 = const 7
+  %78: ptr.dm = ptradd %0, %77
+  %79: f32 = load %78
+  %80: f32 = select %27, %15, %79
+  store %78, %80
+  %81: f32 = conv %76
+  %82: i1 = cmp.lt %81, %80
+  %83: i1 = and %21, %82
+  %84: i32 = const 8
+  %85: ptr.dm = ptradd %0, %84
+  %86: f32 = load %85
+  %87: f32 = select %83, %8, %86
+  store %85, %87
+  %88: f32 = add %58, %87
+  %59: ptr.dm = ptradd %3, %5
+  store %59, %88
+";
+    let t = LEVELS
+        .replace("global @d: dm 6", "global @d: dm 9")
+        .replace("ptr.dm noalias 6", "ptr.dm noalias 9")
+        .replace("  %59: ptr.dm = ptradd %3, %5\n  store %59, %58\n", counter);
+    sir::parse_module(&t).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Checks `c_on` and `c_off` of [`counter_module`] against original `m` across [`cases`]
+/// and boundary counter/threshold initial states (NaN, infinities, negative, `±2^24`, wrap).
+fn check_counter_runs(m: &sir::Module, c_off: &sir::Module, c_on: &sir::Module) {
+    let init = [0u32, 5.5f32.to_bits(), 0];
+    for (input, modes) in cases() {
+        let orig = run_levels(m, input, (modes, &init));
+        assert_eq!(
+            orig,
+            run_levels(c_off, input, (modes, &init)),
+            "off {input:?} {modes:?}"
+        );
+        assert_eq!(
+            orig,
+            run_levels(c_on, input, (modes, &init)),
+            "on {input:?} {modes:?}"
+        );
+    }
+    let edges = [
+        [0u32, 0x7FC0_0000, 0],                   // NaN threshold
+        [0u32, 0x7F80_0000, 0],                   // +inf threshold
+        [0u32, 0xFF80_0000, 0],                   // -inf threshold
+        [(-5i32) as u32, (-2.5f32).to_bits(), 0], // negative counter and fractional threshold
+        [0u32, 0x8000_0000, 0],                   // -0.0 threshold
+        [0x00FF_FFFE, 0x4B80_0000, 0],            // near +2^24 boundary
+        [0x7FFF_FFFE, 5.0f32.to_bits(), 0],       // near i32::MAX wrap boundary
+        [0x8000_0000, 5.0f32.to_bits(), 0],       // i32::MIN counter
+    ];
+    for extra in edges {
+        for modes in [(0, 0), (1, 0), (1, 1)] {
+            let input = (7919, 0.3, false);
+            let orig = run_levels(m, input, (modes, &extra));
+            assert_eq!(
+                orig,
+                run_levels(c_on, input, (modes, &extra)),
+                "{extra:?} {modes:?}"
+            );
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-935
+/// With counter deadlines enabled (`SIR_CLOCK_DEADLINE=1`), the counter compare inside a
+/// frozen level in [`counter_module`] drops its float flip test (`floatby`) and adds the
+/// integer `isub`/`imin` deadline step to the fold; with the switch off, the `floatby`
+/// flip test stays and no deadline step is emitted. Both clocked forms match the original
+/// loop in the interpreter for all [`cases`] (including NaN and infinite inputs) and
+/// boundary counter/threshold initial states.
+#[test]
+fn counter_deadlines_replace_flip_tests() {
+    sir::clock::set_prover(prover);
+    let m = counter_module();
+    sir::verify_module(&m).unwrap();
+    let how = |deadline: bool| sir::clock::Guard {
+        force: Some(true),
+        freeze: Some(true),
+        deadline: Some(deadline),
+        ..Default::default()
+    };
+    let opt = sir::clock::KernelOptions {
+        name: "f_hot".into(),
+        routine: "_f_cold".into(),
+        fire: false,
+        old: None,
+        rest: None,
+        record: false,
+        buses: sir::clock::Buses::Dm,
+    };
+    let desc = |deadline: bool| {
+        let mut ds = sir::clock::kernel_descs_as(m.func("f").unwrap(), &opt, how(deadline));
+        assert_eq!(ds.len(), 1, "one clocked loop");
+        ds.remove(0).expect("a description")
+    };
+    let (off, on) = (desc(false), desc(true));
+    deadline_replaces_floatby(&off.ksd, &on.ksd);
+    let parsed = sharc_ksyn::ksd::parse(&on.ksd);
+    assert!(parsed.is_ok(), "{:?}\n{}", parsed.err(), on.ksd);
+    let clock = |deadline: bool| {
+        let mut c = m.clone();
+        let cf = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
+        assert!(
+            sir::clock::clock_loops_as(cf, how(deadline)),
+            "the loop qualifies"
+        );
+        sir::verify_module(&c).unwrap_or_else(|e| panic!("{e:?}\n{c}"));
+        c
+    };
+    check_counter_runs(&m, &clock(false), &clock(true));
+}
+
+/// The description without counter deadlines (`off`) converts the counter and has no
+/// deadline step; the one with them (`on`) has the deadline step and no conversion.
+fn deadline_replaces_floatby(off: &str, on: &str) {
+    assert!(off.contains("floatby "), "switch off keeps floatby:\n{off}");
+    assert!(
+        !off.contains("dl = isub "),
+        "switch off has no deadline:\n{off}"
+    );
+    assert!(!on.contains("floatby "), "deadline drops floatby:\n{on}");
+    assert!(on.contains("dl = isub "), "deadline adds isub:\n{on}");
+    assert!(on.contains("md = imin "), "deadline adds imin:\n{on}");
+}

@@ -264,7 +264,7 @@ pub(crate) fn quiet<S: Sink>(s: &mut S, ds: &[S::V]) -> S::V {
 }
 
 /// Builds values as nodes of the equations.
-struct Eqs<'a>(&'a mut Dag);
+pub(super) struct Eqs<'a>(pub &'a mut Dag);
 
 impl Sink for Eqs<'_> {
     type V = Id;

@@ -58,6 +58,10 @@ pub(crate) struct Plan {
     pub assumed: usize,
     /// Values that change at edges only are carried words ([`super::hoist`]).
     pub hoisted: bool,
+    /// Counter deadlines ([`super::deadline`]): `(hot next of counter k, Word node K_k)`
+    /// where `K_k = (c_k + 1) + J*` and the guard fires when `K_k - next_k <= 0`.
+    /// Empty when deadlines are off or no counter compare qualifies.
+    pub deadline: Vec<(Id, Id)>,
 }
 
 pub(super) struct Planner<'a, 'b> {
@@ -86,8 +90,14 @@ impl Plan {
     }
 }
 
-/// The tests, the rows that stay and the exact row of every row ([`Planner::guard`]).
-type Guarded = (Vec<KTest>, Vec<Vec<Test>>, BTreeMap<BTreeSet<Test>, Conj>);
+/// The tests, the rows that stay, the exact row of each row and any counter deadlines
+/// ([`Planner::guard`]).
+type Guarded = (
+    Vec<KTest>,
+    Vec<Vec<Test>>,
+    BTreeMap<BTreeSet<Test>, Conj>,
+    Vec<(Id, Id)>,
+);
 
 /// Most rounds of [`plan`] that turn levels into frozen values.
 const ROUNDS: usize = 6;
@@ -116,7 +126,7 @@ pub(crate) fn plan(rates: &mut Rates, header: &BTreeSet<Value>) -> Option<Plan> 
     Some(first)
 }
 
-// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867, REQ-TC-933
+// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867, REQ-TC-933, REQ-TC-935
 /// One round of [`plan`]: the rows of `levels` are not assumed false. The plan, and the
 /// rows it forces; `None` when no assumption could be made or a level could not be
 /// frozen.
@@ -148,7 +158,7 @@ fn plan_with(
         .iter()
         .map(|o| (p.hot(o.addr), p.hot(o.val)))
         .collect();
-    let (tests, rows, of) = p.guard(&stores)?;
+    let (tests, rows, of, deadline) = p.guard(&stores)?;
     p.hoist(&mut stores, &mut outs);
     let words = p.fz.words(&p.dag);
     let test_vals = super::table::test_nodes(&mut p.dag, &tests, words.len() as u32);
@@ -165,6 +175,7 @@ fn plan_with(
         shadows,
         assumed,
         hoisted: super::hoist::hoisting(),
+        deadline,
     };
     Some((plan, forced))
 }
@@ -264,13 +275,14 @@ fn all_compares() -> bool {
 }
 
 impl Planner<'_, '_> {
-    // TRLC-LINKS: REQ-TC-796, REQ-TC-867
+    // TRLC-LINKS: REQ-TC-796, REQ-TC-867, REQ-TC-935
     /// The guard of the planned hot values (`stores`: the words the hot path stores): the
-    /// difference tests with the flip tests of the frozen values, the rows that stay, and
-    /// the exact row of every row. `None` when a level could not be frozen.
+    /// difference tests with the flip tests of the frozen values, the rows that stay, the
+    /// exact row of every row and any counter deadlines. `None` when a level could not be
+    /// frozen.
     fn guard(&mut self, stores: &BTreeMap<Key, Id>) -> Option<Guarded> {
         let (rows, of) = self.tests();
-        let Some(flips) = self.flips() else {
+        let Some((flips, deadline)) = self.flips(stores) else {
             note("a level is not frozen (its integer, a guess or the proof of a flip test)");
             return None;
         };
@@ -288,7 +300,7 @@ impl Planner<'_, '_> {
             note("the join of the tests with the flip tests is not proved");
             return None;
         }
-        Some((tests, rows, of))
+        Some((tests, rows, of, deadline))
     }
 
     // TRLC-LINKS: REQ-TC-867, REQ-TC-934

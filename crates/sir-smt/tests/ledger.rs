@@ -209,3 +209,22 @@ fn a_no_is_recorded_and_not_asked_again() {
     assert_eq!(locked.decide(&func(OFTEN), &mut no), Verdict::Missing);
     assert!(!Verdict::Refused.discharged());
 }
+
+// TRLC-LINKS: REQ-TC-935, REQ-TC-797
+/// The eight counter-deadline obligations and the integer deadline fold obligations are in
+/// the build's ledgers. (In update mode this test proves and records them.)
+#[test]
+fn deadlines_are_recorded() {
+    for f in [
+        sir::clock::fold_deadline_obligation(),
+        sir::clock::fold_deadline_only_obligation(),
+    ] {
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "fold deadline: {v:?}");
+    }
+    for kind in sir::clock::DEADLINE_KINDS {
+        let f = sir::clock::deadline_obligation(kind);
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "deadline {kind:?}: {v:?}");
+    }
+}

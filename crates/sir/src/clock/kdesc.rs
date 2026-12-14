@@ -474,11 +474,38 @@ impl Build<'_> {
         Ok(self.define(name, rhs))
     }
 
-    // TRLC-LINKS: REQ-TC-830, REQ-TC-831, REQ-TC-865
-    /// The guard's word `g`: the fold of the test registers, the same in both lanes.
-    /// Every load a test needs is made here, so this stands before the stores also when
-    /// the guard's call stands after them: a test reads its words as the iteration found
-    /// them.
+    // TRLC-LINKS: REQ-TC-935
+    /// The counter register and carried deadline words `(reg, K_x, K_y)` for
+    /// `plan.deadline`, or `Ok(None)` when there is no deadline. Picks any stepping
+    /// counter that forms a valid lane pair (both lanes in `plan.deadline`) or a
+    /// single-lane counter.
+    fn deadline_reg(&mut self) -> R<Option<(String, Ref, Ref)>> {
+        if self.plan.deadline.is_empty() {
+            return Ok(None);
+        }
+        let by_next: BTreeMap<Id, Id> = self.plan.deadline.iter().copied().collect();
+        for &(next, word) in &self.plan.deadline {
+            if let Some(&(nx, ny)) = self.mate.get(&next) {
+                let (Some(&wx), Some(&wy)) = (by_next.get(&nx), by_next.get(&ny)) else {
+                    continue;
+                };
+                let (Some(kx), Some(ky)) = (self.fixed(wx), self.fixed(wy)) else {
+                    continue;
+                };
+                return Ok(Some((self.value(nx, ny)?, kx, ky)));
+            }
+            if let Some(k) = self.fixed(word) {
+                return Ok(Some((self.value(next, next)?, k.clone(), k)));
+            }
+        }
+        Err("no counter register for the deadline".into())
+    }
+
+    // TRLC-LINKS: REQ-TC-830, REQ-TC-831, REQ-TC-865, REQ-TC-935
+    /// The guard's word `g`: the fold of the test registers (with the integer deadline
+    /// step when present), the same in both lanes. Every load a test needs is made here,
+    /// so this stands before the stores also when the guard's call stands after them: a
+    /// test reads its words as the iteration found them.
     fn fold(&mut self, fold: &Fold) -> R<()> {
         let tests = &self.plan.test_vals;
         let mut m: Option<String> = None;
@@ -495,7 +522,7 @@ impl Build<'_> {
                 Some(m) => self.define(format!("m{k}"), format!("fmin {m} {r}")),
             });
         }
-        let m = m.ok_or("no difference test")?;
+        let m = self.deadline_step(m)?.ok_or("no difference test")?;
         if self.opt.fire {
             // Forced: the word minus itself is zero in both lanes, so `le` always holds.
             self.define("g".into(), format!("isub {m} {m}"));
@@ -504,6 +531,21 @@ impl Build<'_> {
             self.define("g".into(), format!("imin {m} ms"));
         }
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-935
+    /// The fold's minimum `m` joined with the counter deadline test `K - n`, when the
+    /// plan has one.
+    fn deadline_step(&mut self, m: Option<String>) -> R<Option<String>> {
+        let Some((cnt, kx, ky)) = self.deadline_reg()? else {
+            return Ok(m);
+        };
+        let kd = self.table(kx, ky, true);
+        let d = self.define("dl".into(), format!("isub {kd} {cnt}"));
+        Ok(Some(match m {
+            Some(m) => self.define("md".into(), format!("imin {m} {d}")),
+            None => d,
+        }))
     }
 
     // TRLC-LINKS: REQ-TC-831, REQ-TC-839

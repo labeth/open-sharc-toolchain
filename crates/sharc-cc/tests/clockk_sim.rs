@@ -57,6 +57,8 @@ enum Build {
     /// As `Record`, with the values that change at edges only computed there and the
     /// words the call guard keeps taken from the tests' loads (REQ-TC-933, REQ-TC-936).
     RecordHoist,
+    /// As `RecordHoist`, with the counters' flip tests as one deadline test (REQ-TC-935).
+    RecordDeadline,
 }
 
 /// Every build.
@@ -101,9 +103,11 @@ fn asm_of(mut m: sir::Module, b: Build, cpu: Cpu) -> String {
                     | Build::RecordPm
                     | Build::ExitRecordPm
                     | Build::RecordHoist
+                    | Build::RecordDeadline
             )),
             pm: Some(matches!(b, Build::RecordPm | Build::ExitRecordPm)),
-            hoist: Some(b == Build::RecordHoist),
+            hoist: Some(matches!(b, Build::RecordHoist | Build::RecordDeadline)),
+            deadline: Some(b == Build::RecordDeadline),
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
         assert_eq!(bound, 1, "the loop is bound\n{m}");
@@ -212,14 +216,14 @@ fn two_instances_take_turns_on(cpu: Cpu) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-869, REQ-TC-900, REQ-TC-933, REQ-TC-936
+// TRLC-LINKS: REQ-TC-869, REQ-TC-900, REQ-TC-933, REQ-TC-935, REQ-TC-936
 /// The kernel's instance in the reserve of the program's instance: two instances in turn,
 /// an `init` function between calls of one of them (new coefficients, which the kernel
 /// keeps as table words) and a call of one sample that takes the loop (with the event at
 /// that sample for `n = 2`, a mode change the kernel's table words depend on). The
 /// assembly makes no block of the call for the kernel's instance. The record builds keep
 /// the hot words in the kernel's instance during a call (REQ-TC-900); one of them hoists
-/// (REQ-TC-933, REQ-TC-936).
+/// (REQ-TC-933, REQ-TC-936), one also tests a counter deadline (REQ-TC-935).
 #[test]
 fn resident_instances_match_the_interpreter() {
     CPUS.into_iter()
@@ -229,7 +233,12 @@ fn resident_instances_match_the_interpreter() {
 // TRLC-LINKS: REQ-TC-869
 /// [`resident_instances_match_the_interpreter`] on `cpu`.
 fn resident_instances_match_the_interpreter_on(cpu: Cpu) {
-    let records = [Build::Record, Build::ExitRecord, Build::RecordHoist];
+    let records = [
+        Build::Record,
+        Build::ExitRecord,
+        Build::RecordHoist,
+        Build::RecordDeadline,
+    ];
     let builds = BUILDS.into_iter().chain(records);
     let builds: Vec<_> = builds
         .map(|b| (b, linked_of(resident_module(), (b, cpu), "h")))

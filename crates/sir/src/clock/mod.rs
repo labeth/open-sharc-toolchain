@@ -18,6 +18,7 @@
 //! the kernel's guard fire on every iteration.
 
 mod bind;
+mod deadline;
 mod dnf;
 mod emit;
 mod expr;
@@ -35,7 +36,13 @@ mod split;
 mod table;
 
 pub use bind::{Added, Bound, Maker, Request, TableWord};
-pub use fold::{obligation as fold_obligation, Fold};
+pub use deadline::{
+    obligation as deadline_obligation, CmpKind as DeadlineCmp, ALL_KINDS as DEADLINE_KINDS,
+};
+pub use fold::{
+    deadline_obligation as fold_deadline_obligation,
+    deadline_only_obligation as fold_deadline_only_obligation, obligation as fold_obligation, Fold,
+};
 pub use kdesc::{Buses, KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
 pub use lanes::LaneReport;
 pub use resident::{mark_inits, survey, survey_of, PmRoom, Survey, Writes};
@@ -126,6 +133,10 @@ pub struct Guard {
     /// latches are carried words (clocking.md 4.19), whatever the environment says
     /// (`SIR_CLOCK_HOIST=1`).
     pub hoist: Option<bool>,
+    /// `Some`: whether qualifying counter flip tests become one integer deadline test
+    /// (clocking.md section 4 item 1), whatever the environment says
+    /// (`SIR_CLOCK_DEADLINE=1`).
+    pub deadline: Option<bool>,
 }
 
 // TRLC-LINKS: REQ-TC-931
@@ -259,9 +270,10 @@ pub fn clock_loops_as(f: &mut Function, how: Guard) -> bool {
     under(&how, || clock_loops(f))
 }
 
-// TRLC-LINKS: REQ-TC-860, REQ-TC-867, REQ-TC-933
-/// Runs `f` with the plans of this thread forcing, freezing and hoisting as `how` says
-/// where it says it (its `Some` fields), else as the environment says.
+// TRLC-LINKS: REQ-TC-860, REQ-TC-867, REQ-TC-933, REQ-TC-935
+/// Runs `f` with the plans of this thread forcing, freezing, hoisting and using counter
+/// deadlines as `how` says where it says it (its `Some` fields), else as the environment
+/// says.
 fn under<T>(how: &Guard, f: impl FnOnce() -> T) -> T {
     let forced = || match how.force {
         Some(on) => plan::with_force(on, f),
@@ -271,9 +283,13 @@ fn under<T>(how: &Guard, f: impl FnOnce() -> T) -> T {
         Some(on) => freeze::with_freeze(on, forced),
         None => forced(),
     };
-    match how.hoist {
+    let hoisted = || match how.hoist {
         Some(on) => hoist::with_hoist(on, frozen),
         None => frozen(),
+    };
+    match how.deadline {
+        Some(on) => deadline::with_deadline(on, hoisted),
+        None => hoisted(),
     }
 }
 
@@ -421,7 +437,7 @@ fn clock_loop(f: &mut Function, l: &crate::loopcopy::Loop) -> bool {
     done
 }
 
-// TRLC-LINKS: REQ-TC-834
+// TRLC-LINKS: REQ-TC-834, REQ-TC-935
 /// The pipeline's binding of a planned loop (`SIR_CLOCK_KERNEL=1`): with the registered
 /// maker; what it adds waits for [`take_added`]. Without a kernel the loop stays as it is.
 fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) -> bool {
@@ -438,6 +454,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         record: None,
         pm: None,
         hoist: None,
+        deadline: None,
     };
     let mut make = |r: &Request| maker(r);
     match bind_planned(f, (lf, plan), (how, &mut make)) {

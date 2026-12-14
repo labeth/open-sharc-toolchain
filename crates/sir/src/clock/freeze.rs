@@ -68,14 +68,17 @@ pub(crate) fn with_freeze<T>(on: bool, f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// The flip tests and counter deadline pairs returned by [`Planner::flips`].
+pub(super) type Flips = (Vec<KTest>, Vec<(Id, Id)>);
+
 /// A float compare with a guess.
 #[derive(Clone, Copy, Debug)]
-struct Atom {
-    guess: Id,
+pub(super) struct Atom {
+    pub(super) guess: Id,
     /// The side that is greater when the compare holds and the other one: the hot node,
     /// and the node at an edge of a side that only changes there.
-    p: (Id, Option<Id>),
-    q: (Id, Option<Id>),
+    pub(super) p: (Id, Option<Id>),
+    pub(super) q: (Id, Option<Id>),
 }
 
 /// What one round of planning froze.
@@ -490,20 +493,73 @@ impl Planner<'_, '_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-867
+    // TRLC-LINKS: REQ-TC-935
+    /// Tries to cover guessed compare `cmp` (relevant under `on`) with a counter deadline
+    /// instead of a flip test: returns the edge node `J_i` when it qualifies and its
+    /// obligation is discharged, else `None` (it keeps its flip test).
+    fn try_deadline(
+        &mut self,
+        (cmp, a): (Id, &Atom),
+        on: &ModeDnf,
+        counters: &BTreeMap<Id, Id>,
+    ) -> Option<Id> {
+        let (c_prev, p_edge, kind) = super::deadline::qualify(&self.dag, (cmp, a), counters)?;
+        let ob = super::deadline::obligation(kind);
+        if !table::proved(&ob) {
+            super::deadline::unproved(&ob);
+            return None;
+        }
+        Some(super::deadline::edge_steps(
+            &mut self.dag,
+            (c_prev, p_edge, a.guess, on),
+            kind,
+        ))
+    }
+
+    // TRLC-LINKS: REQ-TC-935
+    /// Carried deadline words `(step, Word(K_k))` for every stepping counter in `counters`,
+    /// where `K_k = (c_k + 1) + min_i J_i` is computed at each edge.
+    fn deadline_words(&mut self, counters: &BTreeMap<Id, Id>, js: &[Id]) -> Vec<(Id, Id)> {
+        let mut j_star = js[0];
+        for &j in &js[1..] {
+            j_star = self
+                .dag
+                .plain((Opcode::Min, Type::I32), Imm::None, vec![j_star, j]);
+        }
+        let mut out = Vec::with_capacity(counters.len());
+        for &step in counters.keys() {
+            let k_edge = self
+                .dag
+                .plain((Opcode::Add, Type::I32), Imm::None, vec![step, j_star]);
+            let word = self.word_of(k_edge);
+            out.push((step, word));
+        }
+        out
+    }
+
+    // TRLC-LINKS: REQ-TC-867, REQ-TC-935
     /// The proved flip tests of the guessed compares that a frozen integer depends on and
-    /// that have a varying side. `None` when a level could not be frozen, or a test is not
-    /// proved: nothing may then be frozen.
-    pub(super) fn flips(&mut self) -> Option<Vec<KTest>> {
+    /// that have a varying side, together with the counter deadline pairs `(step, Word)`
+    /// for qualifying counter compares when deadlines are enabled. `None` when a level
+    /// could not be frozen, or a test is not proved: nothing may then be frozen.
+    pub(super) fn flips(&mut self, stores: &BTreeMap<Key, Id>) -> Option<Flips> {
         if self.fz.failed {
             return None;
         }
         let on = self.relevance()?;
-        let mut out = Vec::new();
+        let counters = match super::deadline::enabled() {
+            true => super::deadline::stepping_counters(&self.dag, stores),
+            false => BTreeMap::new(),
+        };
+        let (mut out, mut js) = (Vec::new(), Vec::new());
         for (cmp, a) in self.fz.atoms.clone() {
             let Some(on) = on.get(&a.guess).filter(|d| !d.is_empty()) else {
                 continue;
             };
+            if let Some(j) = self.try_deadline((cmp, &a), on, &counters) {
+                js.push(j);
+                continue;
+            }
             let g = self.guessed(cmp, &a, on);
             let Some(t) = table::flip(&g) else { continue };
             let ob = table::flip_obligation(&self.dag, &g, &t);
@@ -513,6 +569,10 @@ impl Planner<'_, '_> {
             }
             out.push(t);
         }
-        Some(out)
+        let deadline = match js.is_empty() {
+            true => Vec::new(),
+            false => self.deadline_words(&counters, &js),
+        };
+        Some((out, deadline))
     }
 }

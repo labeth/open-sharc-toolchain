@@ -169,3 +169,84 @@ bb0(%0: ptr.dm):
         Answer::Unknown(_)
     ));
 }
+
+/// Checks one conversion encoding on `word` against `sir::interp::eval_pure`.
+fn check_conv(enc: fn(&mut Ctx, T) -> T, (from, to): (sir::Type, sir::Type), word: u32) {
+    let i = sir::Inst {
+        result: None,
+        ty: Some(to),
+        op: sir::Opcode::Conv,
+        flags: sir::Flags::default(),
+        imm: sir::Imm::None,
+        args: Vec::new(),
+    };
+    let want = sir::interp::eval_pure(&i, (&[sir::Val::W(word)], &[from]), to).w();
+    let mut c = Ctx::new();
+    let x = c.bv(u128::from(word), 32);
+    let r = enc(&mut c, x);
+    let got = c.konst(r).expect("exact conversion folds on a constant") as u32;
+    assert_eq!(got, want, "{from}->{to} on {word:#010x}");
+}
+
+/// `i32` words at the edges of `conv i32 -> f32`: signs, limits, `2^24` and its rounding.
+const I32_EDGES: [u32; 14] = [
+    0,
+    1,
+    u32::MAX,
+    0x8000_0000,
+    0x7FFF_FFFF,
+    0x7FFF_FF80,
+    0x0100_0000,
+    0x0100_0001,
+    0x0100_0002,
+    0x0100_0003,
+    0x00FF_FFFF,
+    0xFF00_0000,
+    0xFEFF_FFFF,
+    0xFEFF_FFFD,
+];
+
+/// `f32` words at the edges of `conv f32 -> i32`: zeros, below one, `2^24`, `2^31`, infinities and NaN.
+const F32_EDGES: [u32; 21] = [
+    0x0000_0000,
+    0x8000_0000,
+    0x0000_0001,
+    0x8000_0001,
+    0x3F7F_FFFF,
+    0xBF7F_FFFF,
+    0x3F80_0000,
+    0xBF80_0000,
+    0x3FC0_0000,
+    0xBFC0_0000,
+    0x4B7F_FFFF,
+    0x4B80_0000,
+    0xCB80_0000,
+    0x4EFF_FFFF,
+    0x4F00_0000,
+    0xCF00_0000,
+    0xCF00_0001,
+    0x7F80_0000,
+    0xFF80_0000,
+    0x7FC0_0000,
+    0xFFFF_FFFF,
+];
+
+// TRLC-LINKS: REQ-TC-935
+/// Bit-exact `i32 -> f32` and `f32 -> i32` encodings match `sir::interp` on boundary
+/// values (zero, powers of two, `±2^24 ± k`, `±2^31`, NaN, infinities, denormals) and
+/// random patterns.
+#[test]
+fn conv_encodings_agree_with_the_reference() {
+    use sir::Type::{F32, I32};
+    for w in I32_EDGES {
+        check_conv(fexact::i32_to_f32, (I32, F32), w);
+    }
+    for w in F32_EDGES {
+        check_conv(fexact::f32_to_i32, (F32, I32), w);
+    }
+    let mut rng = Rng(0xC0DE_5EED_1234_5678);
+    for _ in 0..20_000 {
+        check_conv(fexact::i32_to_f32, (I32, F32), rng.next());
+        check_conv(fexact::f32_to_i32, (F32, I32), rng.word());
+    }
+}

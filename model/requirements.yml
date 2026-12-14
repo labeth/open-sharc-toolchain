@@ -6744,6 +6744,40 @@ requirements:
   verificationCriteria: crates/sir-smt/tests/clock_table.rs frozen_latches_are_carried_words (no load of the latch's
     word, one select fewer, the word still stored; results the original's in the interpreter); trk in the simulator,
     clocked with frozen levels and hoisting, on both CPUs (bench and held tone, output hashes today's).
+- id: REQ-TC-935
+  title: Counter compares of a clocked loop as one deadline test
+  text: Where freezing of levels is enabled and counter deadlines are enabled, when the compiler plans the lanes of a
+    clocked sample loop, the toolchain shall, for each guessed ordered compare of the float value of an integer counter
+    that steps by one each hot iteration against a value that changes at edges only, whose deadline obligation is
+    discharged, replace its flip test by a carried deadline word computed at the edges as the counter plus one plus the
+    least number of hot iterations over which every such compare keeps its guess, and leave the hot path when a
+    counter reaches its deadline word.
+  status: draft
+  notes: |-
+    Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.20. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. All stepping counters move together, so
+    one integer test K - next covers every qualifying compare; 32-bit wrapping cancels the counter. The number of
+    quiet iterations J is computed from T = trunc(P) (no second conversion), clamped to [0, 2^24] so that c + j stays
+    exact in f32; NaN or out-of-range values give 0 (the guard fires at once). Eight shape obligations (four ordered
+    conditions, counter on either side) quantify over (c, P, guess, mode, j) and are in the proof ledger; the sir-smt
+    obligations now encode conv i32 <-> f32 bit-exactly (SHARC truncation; round to nearest even). An unproved
+    compare keeps its flip test. trk (frozen descriptions, with REQ-TC-933/934/936): 92 -> 85 on both CPUs.
+    Options considered: one deadline per counter (more words and tests); lazy counters, which also drop the counters'
+    own per-sample update (about 82; needs the kernel's trip count and fire code and the shim, not built). Off by
+    default: SIR_CLOCK_DEADLINE=1 or sir::clock::Guard::deadline. sir::clock::deadline, freeze.rs (flips,
+    try_deadline, deadline_words), fold.rs, emit.rs (deadline_test), kdesc.rs (deadline step of the fold).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs counter_deadlines_replace_flip_tests (the description has
+    no floatby and a deadline step; the clocked loop's results are the original's in the interpreter, the counter
+    near its limits among the cases); crates/sir-smt/tests/fexact.rs conv_encodings_agree_with_the_reference;
+    crates/sir-smt/tests/ledger.rs deadlines_are_recorded; trk in the simulator, clocked with frozen levels,
+    hoisting and deadlines, on both CPUs (bench, held tone and every sample firing, output hashes today's).
 - id: REQ-TC-936
   title: A word a call guard keeps loaded once
   text: Where hoisting of edge values is enabled, when the compiler describes a clocked sample loop as a kernel, the

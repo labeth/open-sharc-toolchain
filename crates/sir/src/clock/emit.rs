@@ -81,7 +81,7 @@ fn speculable(plan: &Plan, roots: &[Id]) -> bool {
     })
 }
 
-// TRLC-LINKS: REQ-TC-793
+// TRLC-LINKS: REQ-TC-793, REQ-TC-935
 /// The nodes the hot and fast blocks need.
 fn hot_roots(plan: &Plan) -> Vec<Id> {
     let mut roots: Vec<Id> = plan.stores.values().chain(&plan.carried).copied().collect();
@@ -91,6 +91,10 @@ fn hot_roots(plan: &Plan) -> Vec<Id> {
         Test::Mode(n, _) | Test::Cmp(n) => *n,
     }));
     roots.extend(&plan.test_vals);
+    if let Some(&(next, bound)) = plan.deadline.first() {
+        roots.push(next);
+        roots.push(bound);
+    }
     roots
 }
 
@@ -326,8 +330,9 @@ impl<'a> Builder<'a> {
         self.val.insert(n, v);
     }
 
-    // TRLC-LINKS: REQ-TC-792
-    /// The guard: some row's tests all hold.
+    // TRLC-LINKS: REQ-TC-792, REQ-TC-935
+    /// The guard: some row's tests all hold, a difference test fires, or the counter
+    /// deadline fires.
     fn guard(&mut self) -> Value {
         let plan = self.plan;
         let mut any: Option<Value> = None;
@@ -337,6 +342,8 @@ impl<'a> Builder<'a> {
         }
         let fires = self.difference_tests();
         any = self.join(Opcode::Or, (any, fires));
+        let due = self.deadline_test();
+        any = self.join(Opcode::Or, (any, due));
         any.unwrap_or_else(|| self.push((Opcode::Const, Type::I1), Imm::Int(0), vec![]))
     }
 
@@ -407,6 +414,21 @@ impl<'a> Builder<'a> {
             quiet = self.push((Opcode::Cmp, Type::I1), gt, vec![ds[0], inf]);
         }
         Some(self.push((Opcode::Not, Type::I1), Imm::None, vec![quiet]))
+    }
+
+    // TRLC-LINKS: REQ-TC-935
+    /// Whether the counter deadline fires: `K - next <= 0` (signed `i32`) for one
+    /// stepping counter. With `SIR_CLOCK_FIRE=1` and no difference tests, fires on every
+    /// iteration (`d <= d`).
+    fn deadline_test(&mut self) -> Option<Value> {
+        let &(next, bound) = self.plan.deadline.first()?;
+        let (k, n) = (self.val[&bound], self.val[&next]);
+        let d = self.push((Opcode::Sub, Type::I32), Imm::None, vec![k, n]);
+        if always_fire() && self.plan.test_vals.is_empty() {
+            return Some(self.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Le), vec![d, d]));
+        }
+        let zero = self.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        Some(self.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Le), vec![d, zero]))
     }
 
     // TRLC-LINKS: REQ-TC-792

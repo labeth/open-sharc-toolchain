@@ -148,10 +148,70 @@ pub fn obligation(f: &Fold, n: usize) -> Option<Function> {
     Some(ob.finish(bad))
 }
 
-// TRLC-LINKS: REQ-TC-830
-/// The fold of `plan` under `lanes` when its obligation is discharged.
+// TRLC-LINKS: REQ-TC-935
+/// The obligation of folding an integer deadline difference `(dx, dy)` into the two lane
+/// words `(wx, wy)` before the lane join: for any `i32` words,
+/// `imin(imin(wx, dx), imin(wy, dy)) > 0` implies `imin(wx, wy) > 0 && dx > 0 && dy > 0`.
+pub fn deadline_obligation() -> Function {
+    let dag = super::expr::Dag::default();
+    let mut ob = Ob::new(&dag);
+    let (wx, wy, dx, dy) = (
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+    );
+    let ux = ob.push((Opcode::Min, Type::I32), Imm::None, vec![wx, dx]);
+    let uy = ob.push((Opcode::Min, Type::I32), Imm::None, vec![wy, dy]);
+    let g = ob.push((Opcode::Min, Type::I32), Imm::None, vec![ux, uy]);
+    let base = ob.push((Opcode::Min, Type::I32), Imm::None, vec![wx, wy]);
+    let zero = ob.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+    let gt = |ob: &mut Ob, v: Value| {
+        ob.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Gt), vec![v, zero])
+    };
+    let (quiet, bq, xq, yq) = (
+        gt(&mut ob, g),
+        gt(&mut ob, base),
+        gt(&mut ob, dx),
+        gt(&mut ob, dy),
+    );
+    let xy = ob.push((Opcode::And, Type::I1), Imm::None, vec![xq, yq]);
+    let all = ob.push((Opcode::And, Type::I1), Imm::None, vec![bq, xy]);
+    let some = ob.push((Opcode::Not, Type::I1), Imm::None, vec![all]);
+    let bad = ob.push((Opcode::And, Type::I1), Imm::None, vec![quiet, some]);
+    ob.finish(bad)
+}
+
+// TRLC-LINKS: REQ-TC-935
+/// The obligation of a guard with only an integer deadline `(dx, dy)` and no float
+/// difference tests: `imin(dx, dy) > 0` implies `dx > 0 && dy > 0`.
+pub fn deadline_only_obligation() -> Function {
+    let dag = super::expr::Dag::default();
+    let mut ob = Ob::new(&dag);
+    let (dx, dy) = (ob.param(Type::I32), ob.param(Type::I32));
+    let g = ob.push((Opcode::Min, Type::I32), Imm::None, vec![dx, dy]);
+    let zero = ob.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+    let gt = |ob: &mut Ob, v: Value| {
+        ob.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Gt), vec![v, zero])
+    };
+    let (quiet, xq, yq) = (gt(&mut ob, g), gt(&mut ob, dx), gt(&mut ob, dy));
+    let all = ob.push((Opcode::And, Type::I1), Imm::None, vec![xq, yq]);
+    let some = ob.push((Opcode::Not, Type::I1), Imm::None, vec![all]);
+    let bad = ob.push((Opcode::And, Type::I1), Imm::None, vec![quiet, some]);
+    ob.finish(bad)
+}
+
+// TRLC-LINKS: REQ-TC-830, REQ-TC-935
+/// The fold of `plan` under `lanes` when its obligation (and the integer deadline fold
+/// step when `plan.deadline` is non-empty) is discharged.
 pub(crate) fn proved(plan: &Plan, lanes: &Lanes) -> Option<Fold> {
+    if plan.test_vals.is_empty() {
+        let ok = !plan.deadline.is_empty() && table::proved(&deadline_only_obligation());
+        return ok.then(Fold::default);
+    }
     let f = fold(plan, lanes)?;
     let ob = obligation(&f, plan.test_vals.len())?;
-    table::proved(&ob).then_some(f)
+    let ok =
+        table::proved(&ob) && (plan.deadline.is_empty() || table::proved(&deadline_obligation()));
+    ok.then_some(f)
 }
