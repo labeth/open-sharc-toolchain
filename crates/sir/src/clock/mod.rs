@@ -15,13 +15,18 @@
 //! With `SIR_CLOCK_KERNEL=1` as well and a kernel maker registered ([`set_kernel_maker`]),
 //! a clocked loop is bound to a synthesised kernel instead ([`bind`], section 4.7 of the
 //! design); a loop the maker gives no kernel for stays as it is. `SIR_CLOCK_FIRE=1` makes
-//! the kernel's guard fire on every iteration.
+//! the kernel's guard fire on every iteration. `SIR_CLOCK_FAST_FIRE=1` (off by default)
+//! cuts the cost of a guard fire by building an equation-driven exact iteration with
+//! shadow elimination, per-component guarded groups, mode-product short-circuiting, a
+//! store-as-you-go table refill with sentinel-gated flip-test skipping, and a minimal
+//! guard shim.
 
 mod bind;
 mod deadline;
 mod dnf;
 mod emit;
 mod expr;
+mod fire;
 mod fold;
 mod freeze;
 mod hoist;
@@ -137,6 +142,16 @@ pub struct Guard {
     /// (clocking.md section 4 item 1), whatever the environment says
     /// (`SIR_CLOCK_DEADLINE=1`).
     pub deadline: Option<bool>,
+    /// `Some`: whether the fast-fire exact iteration, table refill and guard shim are
+    /// used, whatever the environment says (`SIR_CLOCK_FAST_FIRE=1`, off by default).
+    pub fast_fire: Option<bool>,
+}
+
+// TRLC-LINKS: REQ-TC-951
+/// Whether the fast-fire mechanism is enabled ([`Guard::fast_fire`], `SIR_CLOCK_FAST_FIRE=1`).
+fn fast_fire_on(how: &Guard) -> bool {
+    how.fast_fire
+        .unwrap_or_else(|| std::env::var("SIR_CLOCK_FAST_FIRE").is_ok_and(|v| v == "1"))
 }
 
 // TRLC-LINKS: REQ-TC-931
@@ -197,11 +212,13 @@ fn bind_planned(
         buses: buses(f, &how),
     };
     let params = f.blocks[lf.l.header].params.clone();
+    let fast_fire = fast_fire_on(&how);
     let job = |desc| bind::Job {
         lf,
         plan,
         desc,
         names: &names,
+        fast_fire,
     };
     let first = kdesc::describe(plan, &params, &opt)?;
     let desc = match how.exit {
@@ -455,6 +472,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         pm: None,
         hoist: None,
         deadline: None,
+        fast_fire: None,
     };
     let mut make = |r: &Request| maker(r);
     match bind_planned(f, (lf, plan), (how, &mut make)) {

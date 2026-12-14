@@ -13,6 +13,7 @@ pub mod bundle;
 pub mod carried;
 pub mod circ;
 pub mod clockk;
+mod clockk_shim;
 pub mod cpool;
 pub mod cstream;
 pub mod dagdist;

@@ -80,6 +80,8 @@ pub struct Request<'a> {
     /// The words of the reserve's part in program memory the kernel's instance may have a
     /// part in (docs/design/clocking.md 4.18); `None`: its instance is data memory alone.
     pub reserve_pm: Option<u32>,
+    /// Whether the fast-fire mechanism (`SIR_CLOCK_FAST_FIRE=1`) is enabled for this loop.
+    pub fast_fire: bool,
 }
 
 /// A kernel for a [`Request`].
@@ -153,24 +155,24 @@ impl Added {
 /// A kernel maker: the kernel of a description, or why there is none.
 pub type Maker<'m> = dyn FnMut(&Request) -> Result<Bound, String> + 'm;
 
-type R<T> = Result<T, String>;
+pub(super) type R<T> = Result<T, String>;
 
 /// The argument words the C ABI passes in registers (docs/abi.md); later ones are words of
 /// the caller's frame.
 const ARG_REGS: usize = 3;
 
 /// The loop as binding reads it.
-struct Cx<'a> {
-    lf: &'a Lifted,
-    plan: &'a Plan,
+pub(super) struct Cx<'a> {
+    pub(super) lf: &'a Lifted,
+    pub(super) plan: &'a Plan,
     /// The instance pointer (the root of every word).
-    inst: Value,
-    count: Count,
+    pub(super) inst: Value,
+    pub(super) count: Count,
     /// Stream base pointers in the kernel's order, and whether the kernel writes them.
-    streams: Vec<(Value, bool)>,
+    pub(super) streams: Vec<(Value, bool)>,
     /// Where the kernel's instance is in the program's instance, if it is there
     /// ([`Bound::resident`]); its dirty word follows it.
-    place: Option<u32>,
+    pub(super) place: Option<u32>,
     /// The kernel reads the program's instance (it has no record).
     reads_inst: bool,
     /// The record's words: the instance word and its word in the kernel's instance
@@ -178,13 +180,13 @@ struct Cx<'a> {
     record: Vec<(i64, u32, bool)>,
     /// The kernel's instance has a part in program memory: the word of the program's
     /// instance that points to the reserve's part there, and the part's place in it.
-    pm: Option<(u32, u32)>,
+    pub(super) pm: Option<(u32, u32)>,
 }
 
 /// How the loop counts: `for (ind = start; ind < bound; ind++)`.
 #[derive(Clone, Copy)]
-struct Count {
-    ind: Value,
+pub(super) struct Count {
+    pub(super) ind: Value,
     /// The first value: a constant that is not negative.
     start: Value,
     from: i64,
@@ -192,16 +194,16 @@ struct Count {
 }
 
 /// The definitions of a function's values, and the blocks of one loop of it.
-struct Scope<'a> {
-    f: &'a Function,
-    body: &'a BTreeSet<usize>,
-    defs: BTreeMap<Value, (usize, usize)>,
+pub(super) struct Scope<'a> {
+    pub(super) f: &'a Function,
+    pub(super) body: &'a BTreeSet<usize>,
+    pub(super) defs: BTreeMap<Value, (usize, usize)>,
 }
 
 impl Scope<'_> {
     // TRLC-LINKS: REQ-TC-833
     /// The instruction that defines `v`.
-    fn def(&self, v: Value) -> Option<&Inst> {
+    pub(super) fn def(&self, v: Value) -> Option<&Inst> {
         self.defs.get(&v).map(|(b, k)| &self.f.blocks[*b].insts[*k])
     }
 
@@ -260,7 +262,7 @@ impl Scope<'_> {
 
 // TRLC-LINKS: REQ-TC-833
 /// The instruction that defines each value of `f`, by block.
-fn defs(f: &Function) -> BTreeMap<Value, (usize, usize)> {
+pub(super) fn defs(f: &Function) -> BTreeMap<Value, (usize, usize)> {
     let blocks = f.blocks.iter().enumerate();
     let all = blocks.flat_map(|(b, blk)| {
         let insts = blk.insts.iter().enumerate();
@@ -270,11 +272,15 @@ fn defs(f: &Function) -> BTreeMap<Value, (usize, usize)> {
 }
 
 /// An operation and the type of its result.
-type Head = (Opcode, Type);
+pub(super) type Head = (Opcode, Type);
 
 // TRLC-LINKS: REQ-TC-833
 /// Appends an instruction with a result to block `b` of `f`.
-fn push((f, b): (&mut Function, usize), (op, ty): Head, (imm, args): (Imm, Vec<Value>)) -> Value {
+pub(super) fn push(
+    (f, b): (&mut Function, usize),
+    (op, ty): Head,
+    (imm, args): (Imm, Vec<Value>),
+) -> Value {
     let r = f.new_value(ty);
     f.blocks[b].insts.push(Inst {
         result: Some(r),
@@ -289,7 +295,7 @@ fn push((f, b): (&mut Function, usize), (op, ty): Head, (imm, args): (Imm, Vec<V
 
 // TRLC-LINKS: REQ-TC-833
 /// The instruction `op` with result `r` of type `ty`.
-fn inst((r, ty): (Value, Type), op: Opcode, (imm, args): (Imm, Vec<Value>)) -> Inst {
+pub(super) fn inst((r, ty): (Value, Type), op: Opcode, (imm, args): (Imm, Vec<Value>)) -> Inst {
     Inst {
         result: Some(r),
         ty: Some(ty),
@@ -348,14 +354,14 @@ impl<'a> Cx<'a> {
 
     // TRLC-LINKS: REQ-TC-833
     /// Whether `v` is a stream base pointer.
-    fn base(&self, v: Value) -> bool {
+    pub(super) fn base(&self, v: Value) -> bool {
         self.streams.iter().any(|s| s.0 == v)
     }
 
     // TRLC-LINKS: REQ-TC-833
     /// Whether `v` is the induction value or a stream base pointer: values the exact
     /// iteration may only read as `base + induction`.
-    fn special(&self, v: Value) -> bool {
+    pub(super) fn special(&self, v: Value) -> bool {
         v == self.count.ind || self.base(v)
     }
 
@@ -405,7 +411,7 @@ impl<'a> Cx<'a> {
     // TRLC-LINKS: REQ-TC-833, REQ-TC-869
     /// Whether the exact iteration may change table word `t`: a coefficient word, or an
     /// instance word the loop's body stores (a word it never stores keeps its value).
-    fn moves(&self, t: &TableWord) -> bool {
+    pub(super) fn moves(&self, t: &TableWord) -> bool {
         match t.value {
             Some(Ref::Coef(_)) => true,
             Some(Ref::Word(w)) => self.lf.next.contains_key(&(Root::Val(self.inst), w)),
@@ -448,7 +454,7 @@ impl<'a> Cx<'a> {
 
 /// The kernel's instance: its DM part, and the reserve's part in program memory with the
 /// place of the kernel's part in it.
-type Kernel = (Value, Option<(Value, u32)>);
+pub(super) type Kernel = (Value, Option<(Value, u32)>);
 
 // TRLC-LINKS: REQ-TC-930
 /// The address of word `w` of the kernel's instance `k`, in its part in program memory
@@ -478,25 +484,25 @@ fn word_at(b: &mut Builder, k: Value, w: u32) -> Value {
 }
 
 /// The exact iteration under construction: a copy of the function whose loop blocks stay.
-struct Exact<'a> {
-    cx: &'a Cx<'a>,
+pub(super) struct Exact<'a> {
+    pub(super) cx: &'a Cx<'a>,
     /// The function the loop is in (definitions outside the loop are read from it).
-    scope: Scope<'a>,
-    c: Function,
+    pub(super) scope: Scope<'a>,
+    pub(super) c: Function,
     /// The pointer to the outside values handed over (a parameter).
-    env: Value,
+    pub(super) env: Value,
     /// The pointer to the kernel's instance (a parameter), and to its part in program
     /// memory (loaded where the table words are stored again).
-    kernel: Value,
-    kernel_pm: Option<Value>,
+    pub(super) kernel: Value,
+    pub(super) kernel_pm: Option<Value>,
     /// Outside values handed over, by word.
-    handed: Vec<Value>,
-    done: BTreeSet<Value>,
-    entry: Vec<Inst>,
+    pub(super) handed: Vec<Value>,
+    pub(super) done: BTreeSet<Value>,
+    pub(super) entry: Vec<Inst>,
     /// The rest of an iteration after the hot one ([`Form::Rest`]): where its values come
     /// from, and the frame of the words kept as the iteration found them.
-    subs: BTreeMap<Value, Sub>,
-    frame: Frame,
+    pub(super) subs: BTreeMap<Value, Sub>,
+    pub(super) frame: Frame,
 }
 
 /// What the hot iteration left in memory, for the rest of the exact iteration.
@@ -589,7 +595,7 @@ pub(super) enum Form<'a> {
 
 /// Where the rest of an iteration reads a value the hot iteration left.
 #[derive(Clone, Copy)]
-enum Sub {
+pub(super) enum Sub {
     /// The instance word at this offset holds it.
     Word(i64),
     /// The frame holds it: the instance word at this offset as the iteration found it.
@@ -598,9 +604,9 @@ enum Sub {
 
 /// The words of the frame: the pointer to it (a parameter), the index of each word, and
 /// whether new words get the next index.
-struct Frame {
-    ptr: Value,
-    at: BTreeMap<i64, u32>,
+pub(super) struct Frame {
+    pub(super) ptr: Value,
+    pub(super) at: BTreeMap<i64, u32>,
     open: bool,
 }
 
@@ -608,7 +614,7 @@ impl Frame {
     // TRLC-LINKS: REQ-TC-839
     /// The frame of an exact iteration of `form` in function `c` (its pointer a new value):
     /// the kept words [`Form::Rest`] names, or none and open for new ones.
-    fn new(c: &mut Function, form: Form) -> Frame {
+    pub(super) fn new(c: &mut Function, form: Form) -> Frame {
         Frame {
             ptr: c.new_value(Type::Ptr(Space::Dm)),
             at: match form {
@@ -622,18 +628,18 @@ impl Frame {
 
 // TRLC-LINKS: REQ-TC-833
 /// Whether instruction `i` computes its result from its operands alone.
-fn pure(i: &Inst) -> bool {
+pub(super) fn pure(i: &Inst) -> bool {
     let fixed = matches!(i.op, Opcode::Load | Opcode::Stack);
     !fixed && !i.op.has_side_effects() && i.result.is_some()
 }
 
-const STRAY: &str = "an induction value or stream pointer outside a stream address";
+pub(super) const STRAY: &str = "an induction value or stream pointer outside a stream address";
 
 impl Exact<'_> {
     // TRLC-LINKS: REQ-TC-869
     /// The kernel's instance is a part of the program's: the entry sets the kernel pointer
     /// to word `base` of the instance.
-    fn placed(&mut self, base: u32) {
+    pub(super) fn placed(&mut self, base: u32) {
         let off = self.c.new_value(Type::I32);
         self.entry.push(inst(
             (off, Type::I32),
@@ -684,7 +690,7 @@ impl Exact<'_> {
     /// Defines outside value `v` in the entry block: a parameter (the instance, a stream
     /// pointer, the kernel's instance), zero for the induction value, the computation
     /// again, or a word at the environment pointer.
-    fn define(&mut self, v: Value) -> R<()> {
+    pub(super) fn define(&mut self, v: Value) -> R<()> {
         let param = v == self.cx.inst || v == self.kernel || self.cx.base(v);
         if !self.done.insert(v) || param {
             return Ok(());
@@ -764,7 +770,7 @@ impl Exact<'_> {
     /// did with the exact value are removed; `back` gets the stores that put the words
     /// the hot iteration stored with another value back as the iteration found them
     /// (they run after every load of the entry block).
-    fn rest(&mut self, back: &mut Vec<Inst>) -> R<()> {
+    pub(super) fn rest(&mut self, back: &mut Vec<Inst>) -> R<()> {
         let (lf, plan) = (self.cx.lf, self.cx.plan);
         let left = Left::new(self.scope.f, (lf, plan));
         let same = |k: &Key| left.same(k);
@@ -822,7 +828,7 @@ impl Exact<'_> {
     /// Makes the copy run one iteration: the header enters the body without its test,
     /// every edge back to the header or out of the loop goes to block `after`, and the
     /// blocks outside the loop are emptied.
-    fn one_iteration(&mut self, after: Block) {
+    pub(super) fn one_iteration(&mut self, after: Block) {
         let l = &self.cx.lf.l;
         let header = Block(l.header as u32);
         let leaves = |t: &Target| t.block == header || !l.body.contains(&(t.block.0 as usize));
@@ -864,7 +870,11 @@ impl Exact<'_> {
     /// The values the one iteration computes or reads (from `work` on), and those of them
     /// from outside the kept blocks. An induction value or a stream base may only be read
     /// as `base + induction`.
-    fn live(&self, kept: &[usize], mut work: Vec<Value>) -> R<(BTreeSet<Value>, BTreeSet<Value>)> {
+    pub(super) fn live(
+        &self,
+        kept: &[usize],
+        mut work: Vec<Value>,
+    ) -> R<(BTreeSet<Value>, BTreeSet<Value>)> {
         let cx = self.cx;
         let own = defs(&self.c);
         let stream =
@@ -968,11 +978,11 @@ fn exact(
 /// The function a guard's routine calls, the outside values its caller hands over (by
 /// word of the environment), the instance words kept for it (by word of the frame) and
 /// what it reads and writes of the loop's memory.
-struct Routine {
-    func: Function,
-    handed: Vec<Value>,
-    old: BTreeMap<i64, u32>,
-    touched: Touched,
+pub(super) struct Routine {
+    pub(super) func: Function,
+    pub(super) handed: Vec<Value>,
+    pub(super) old: BTreeMap<i64, u32>,
+    pub(super) touched: Touched,
 }
 
 // TRLC-LINKS: REQ-TC-862
@@ -980,7 +990,7 @@ struct Routine {
 /// loop's memory: instance words and the streams' words of its iteration. `own`: the
 /// pointers to memory of the call (outside values, frame, the kernel's instance). An
 /// access anywhere else, or a call, may be to any of it.
-fn touched(c: &Function, cx: &Cx, own: &[Value]) -> Touched {
+pub(super) fn touched(c: &Function, cx: &Cx, own: &[Value]) -> Touched {
     let facts = AddrFacts::new(c);
     let defs = defs(c);
     let stream = |v: Value| {
@@ -1057,7 +1067,7 @@ fn signed(x: Exact, (f, cx): (&Function, &Cx), (name, env): (&str, bool)) -> R<R
 // TRLC-LINKS: REQ-TC-833
 /// The attributes of the exact iteration's function: those of `f` about the instance
 /// (now parameter 0) and about globals; exported, because assembly calls it.
-fn exact_attrs(f: &Function, inst: Value) -> FuncAttrs {
+pub(super) fn exact_attrs(f: &Function, inst: Value) -> FuncAttrs {
     let at = f.params().iter().position(|p| *p == inst).unwrap_or(0) as u32;
     let mut a = f.attrs.clone();
     a.export = true;
@@ -1603,6 +1613,7 @@ pub(super) struct Job<'a> {
     pub plan: &'a Plan,
     pub desc: &'a KernelDesc,
     pub names: &'a Names,
+    pub fast_fire: bool,
 }
 
 // TRLC-LINKS: REQ-TC-839, REQ-TC-862
@@ -1612,7 +1623,7 @@ pub(super) struct Job<'a> {
 pub(super) fn rest_of(f: &Function, job: &Job) -> R<(Vec<i64>, Touched)> {
     let cx = Cx::new(f, (job.lf, job.plan), job.desc)?;
     let shape = (job.names.exact.as_str(), true, Form::Rest(None));
-    let probe = exact((f, &cx), shape, &every_coef(&cx))?;
+    let probe = exact_for((f, &cx), shape, (&every_coef(&cx), job.fast_fire))?;
     Ok((probe.old.into_keys().collect(), probe.touched))
 }
 
@@ -1705,7 +1716,8 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     };
     // Without a kernel yet: whether the routine's function can be built at all, and
     // whether it reads outside values that have to be handed over.
-    let probe = exact((f, &cx), (name, true, form), &every_coef(&cx))?;
+    let fast = job.fast_fire;
+    let probe = exact_for((f, &cx), (name, true, form), (&every_coef(&cx), fast))?;
     let env = !probe.handed.is_empty();
     let pm_room = super::resident::pm_room(f);
     let req = Request {
@@ -1716,6 +1728,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         env: env.then(|| env_word(job.desc.pointers.len())),
         reserve: super::resident::room(f),
         reserve_pm: pm_room.map(|r| r.words),
+        fast_fire: job.fast_fire,
     };
     let bound = make(&req)?;
     let (dirty, resident) = match bound.resident {
@@ -1727,7 +1740,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     let words =
         words.flat_map(|((x, y), (at, pm))| [Some((*x, *at, *pm)), y.map(|y| (y, at + 1, *pm))]);
     cx.record = words.flatten().collect();
-    let mut cold = exact((&*f, &cx), (name, env, form), &bound.tables)?;
+    let mut cold = exact_for((&*f, &cx), (name, env, form), (&bound.tables, fast))?;
     if let (Some(base), false) = (cx.place, cx.record.is_empty()) {
         redirect(&mut cold.func, &cx, base)?;
         let note = format!(
@@ -1740,4 +1753,22 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     let mut added = added(bound, (cold.func, params));
     added.dirty = dirty;
     Ok(added)
+}
+
+// ---------------------------------------------------------------------------
+// Fast-fire exact iteration and demand-driven table refill (SIR_CLOCK_FAST_FIRE)
+// ---------------------------------------------------------------------------
+
+// TRLC-LINKS: REQ-TC-951
+/// Builds the routine's exact-iteration function: the existing path when `fast` is false,
+/// or the fast-fire path ([`super::fire::exact_fast`]) when `fast` is true.
+fn exact_for(
+    (f, cx): (&Function, &Cx),
+    (name, env, form): (&str, bool, Form),
+    (tables, fast): (&[TableWord], bool),
+) -> R<Routine> {
+    if !fast {
+        return exact((f, cx), (name, env, form), tables);
+    }
+    super::fire::exact_fast((f, cx), (name, env, form), tables)
 }

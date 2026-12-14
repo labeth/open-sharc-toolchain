@@ -6813,6 +6813,153 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sir-smt/tests/clock_table.rs a_kept_word_is_loaded_once.
+- id: REQ-TC-951
+  title: The fast fire path of a bound clocked loop, off by default
+  text: Where the kernel hook is enabled and the fast fire path is enabled, when the compiler builds the routine of a
+    kernel's guard, the toolchain shall build the exact iteration and the guard shim by the fast fire path (REQ-TC-952
+    to REQ-TC-956).
+  status: draft
+  notes: |-
+    Drafted by agent fire1 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.21. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. Setting SIR_CLOCK_FAST_FIRE=1 or
+    sir::clock::Guard::fast_fire (Request::fast_fire for the kernel maker). A fire of trk (frozen levels, exit guard)
+    cost a shim of 68 / 84 cycles and an exact function of 1087 / 1129 cycles on adsp-2146x / adsp-2156x, 50 cycles
+    a sample of the bench's 433. sir::clock::fire (exact_fast), sir::clock::bind (exact_for), sharc-cc clockk
+    (make), clockk_shim.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs fast_fire_matches_the_interpreter (the output with the
+    path not asked for is the output without the setting); trk in the simulator on both CPUs with the path on
+    (bench and held tone, output hashes today's); -O2, -O2 -ffast-math and -Os listings unchanged.
+- id: REQ-TC-952
+  title: The exact iteration of an exit guard from the loop's equations
+  text: Where the fast fire path is enabled, when the compiler builds the routine of a kernel's guard, the toolchain
+    shall, for a kernel with an exit guard, compute the iteration from the loop's lifted equations, omitting the
+    stores of shadow words, evaluating each group of held words that share a guard only when that guard holds, and
+    ordering the stores so that every word is read as the iteration found it before it is stored.
+  status: draft
+  notes: |-
+    Drafted by agent fire1 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.21. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. The copy of the loop's blocks that the
+    backend compiled before stored all 188 written words (shadow copies included), ran each band's event block
+    behind its own branch and recomputed event values twice; the equations are hash-consed, so a select nested under
+    the same condition is specialised to its arm and duplicates merge. Groups are staged by their reads; values
+    are emitted next to their stores and a word's earlier value is saved only where a later store would overwrite
+    it, which keeps the backend's register pressure low (a first version that kept values live across stages spilled
+    90 frame words and saved nothing). An integer division or remainder in the equations keeps the copy (REQ-TC-955).
+    Float operations keep their order and operands; the shadow words are set from their homes after the call as
+    before. Options considered: the copy of the blocks with dead shadow stores removed only (smaller gain, kept for
+    call guards); lowering through sharc-ksyn's routine backend (rejected: SISD, no multifunction or SIMD packing,
+    no spilling; the exact function's packing alone is worth about 200 cycles a fire). sir::clock::fire (whole,
+    plan, sched, emit, graph).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs fast_fire_matches_the_interpreter (exit guard, resident,
+    record and program-memory forms, both CPUs) and fast_fire_cuts_shadow_guarded_and_frozen_fire_cost (no shadow
+    store in the exact function, fewer simulator steps per run and with every sample firing, the interpreter's
+    words); trk in the simulator on both CPUs.
+- id: REQ-TC-953
+  title: Or chains of gated terms short-circuited in the exact iteration
+  text: Where the fast fire path is enabled, when the compiler builds the routine of a kernel's guard, the toolchain
+    shall, in the exact iteration and its table refill, evaluate an integer or of terms each of which is zero when one
+    of its cheap integer factors is zero by testing those factors first and computing the other parts of a term only
+    when its factors are not zero.
+  status: draft
+  notes: |-
+    Drafted by agent fire1 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.21. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. Faust's mode products (mode * compare, a
+    select of a value or zero, and their wrappers conv, not and compare with zero) or-ed over the bands: on most
+    fires no band is in its mode and one branch skips every term. Exact for 32-bit integers: a zero factor makes
+    the product, the and and the select zero; float values are never or-ed. sir::clock::fire::short.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs fast_fire_cuts_shadow_guarded_and_frozen_fire_cost (an
+    or of two gated band terms); trk in the simulator on both CPUs.
+- id: REQ-TC-954
+  title: The table words stored again only as they change
+  text: Where the fast fire path is enabled, when the compiler builds the routine of a kernel's guard, the toolchain
+    shall store each table word the iteration may change once and as it is computed, and, for a group of single-case
+    coefficient words with one mode condition and a word whose value when the condition holds is never its value when
+    it does not, skip the group's stores when the condition does not hold and that word already holds that value.
+  status: draft
+  notes: |-
+    Drafted by agent fire1 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.21. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. The refill (Cx::fill) was 356 cycles of a
+    trk fire: every value first, then 63 stores, 21 spills and nine words stored twice. The skip rests on every
+    fill writing all words of a group for the same mode state (the bound block's setup and resident fill, and each
+    fire), so the sentinel word's bits tell the group's; the bits are compared as integers. Shadow words are read at
+    their homes. sir::clock::fire::fill.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs fast_fire_cuts_shadow_guarded_and_frozen_fire_cost
+    (frozen flip tests, every sample firing and a normal run, the interpreter's words) and
+    fast_fire_matches_the_interpreter; trk in the simulator on both CPUs.
+- id: REQ-TC-955
+  title: The rest of a call guard's iteration without shadow stores
+  text: Where the fast fire path is enabled, when the compiler builds the routine of a kernel's guard, the toolchain
+    shall, in a routine built from a copy of the loop's blocks, remove the stores of shadow words that the function
+    does not read afterwards, keep a shadow word it reads after storing it in a slot of its own frame, and store the
+    table words as REQ-TC-954 states.
+  status: draft
+  notes: |-
+    Drafted by agent fire1 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.21. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. The form of a call guard's rest
+    (Form::Rest) and of an exit guard whose equations divide integers. A load counts as after the store only when a
+    store reaches it on every path (forward must-define). sir::clock::fire::rest.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs fast_fire_matches_the_interpreter (call guard with record
+    and program-memory part, both CPUs).
+- id: REQ-TC-956
+  title: A guard shim that saves what the kernel holds
+  text: Where the fast fire path is enabled, when the compiler builds the routine of a kernel's guard, the toolchain
+    shall, in the shim from the guard to the exact iteration, save and restore only the caller-saved index and modify
+    registers the kernel's chains, pointers and loaded modify registers use (with an exit guard; with a call guard
+    those its text names), set the length registers of circular chains of constant length again from their constants,
+    and move index registers of the first address generator through a free register of the second.
+  status: draft
+  notes: |-
+    Drafted by agent fire1 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.21. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. The shim saved I4, I12, I13, M4, M12 and
+    every circular B, I, L register through R0 (two instructions each): 68 / 84 cycles a trk fire. Nothing is
+    static: the words are on the stack. Room is left for further arguments of the exact iteration (an elapsed
+    iteration count and a committed flag, for lazy counters). sharc-cc clockk_shim (shim_fast).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs fast_fire_matches_the_interpreter (the shim is shorter, the
+    interpreter's words with exit and call guards and live and kept registers, both CPUs) and
+    fast_fire_cuts_shadow_guarded_and_frozen_fire_cost.
 - id: REQ-TC-950
   title: The rotation window of modify-register rotation chosen per function
   text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest

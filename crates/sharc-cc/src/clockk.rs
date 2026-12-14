@@ -32,7 +32,8 @@
 //! the chains walks the objects accessed more than once on level chains (REQ-TC-910),
 //! `SIR_CLOCK_CACHE=FILE` keeps its
 //! search cache, `SIR_CLOCK_GAIN=0` takes a kernel
-//! whatever today's estimate is.
+//! whatever today's estimate is, `SIR_CLOCK_FAST_FIRE=1` (off by default) cuts the cost
+//! of a guard fire with a lean shim and an equation-driven exact iteration and refill.
 
 use sharc_isa::target::Cpu;
 use sharc_ksyn::emit::Kernel;
@@ -338,7 +339,10 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     if !record.is_empty() && !resident {
         return Err("a record whose kernel's instance is not in the program's".into());
     }
-    let shim = shim(&k, (r, resident), &vals)?;
+    let shim = match r.fast_fire {
+        true => crate::clockk_shim::shim_fast(&k, (r, resident), &vals)?,
+        false => shim(&k, (r, resident), &vals)?,
+    };
     Ok(Bound {
         kernel: format!("_{name}"),
         inst_words: k.inst.dm,
@@ -354,15 +358,15 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
 
 /// The DAG registers a C function may change (docs/abi.md, Registers): the kernel keeps
 /// its chains in any of them, so the shim saves them all.
-const CALLER_SAVED_DAG: [&str; 5] = ["I4", "I12", "I13", "M4", "M12"];
+pub(crate) const CALLER_SAVED_DAG: [&str; 5] = ["I4", "I12", "I13", "M4", "M12"];
 
 /// The argument registers of the C ABI (docs/abi.md).
-const ARG_REGS: [&str; 3] = ["R4", "R8", "R12"];
+pub(crate) const ARG_REGS: [&str; 3] = ["R4", "R8", "R12"];
 
 // TRLC-LINKS: REQ-TC-836
 /// The MODE1 bits the kernel sets for its loop (SIMD, broadcast loads), as its text names
 /// them; `None` for a kernel that sets none.
-fn mode_bits(asm: &str) -> Option<&str> {
+pub(crate) fn mode_bits(asm: &str) -> Option<&str> {
     let set = asm
         .lines()
         .find_map(|l| l.trim().strip_prefix("BIT SET MODE1 "))?;
@@ -470,7 +474,7 @@ fn shim(k: &Kernel, (r, resident): (&Request, bool), vals: &[String]) -> Result<
 // TRLC-LINKS: REQ-TC-839
 /// The data registers of the values the guard of kernel `k` keeps for the routine, in
 /// the order of the description's list.
-fn kept(k: &Kernel, r: &Request, vals: &[String]) -> Result<Vec<u8>, String> {
+pub(crate) fn kept(k: &Kernel, r: &Request, vals: &[String]) -> Result<Vec<u8>, String> {
     let reg = |name: &String| {
         let held = k.keep.iter().find(|(v, _)| vals.get(*v) == Some(name));
         held.map(|(_, reg)| *reg)
@@ -481,9 +485,9 @@ fn kept(k: &Kernel, r: &Request, vals: &[String]) -> Result<Vec<u8>, String> {
 
 /// An argument of the exact iteration: a register of the kernel or a word of its frame,
 /// plus a constant.
-struct Argument {
-    from: String,
-    plus: i64,
+pub(crate) struct Argument {
+    pub(crate) from: String,
+    pub(crate) plus: i64,
 }
 
 impl Argument {
@@ -506,7 +510,10 @@ impl Argument {
 /// instance pointer, a word of the kernel's frame (not for a `resident` instance, which the
 /// exact iteration finds in the program's instance); the last one, if the request has
 /// outside values, their address among the kernel's stack arguments.
-fn arguments(k: &Kernel, (r, resident): (&Request, bool)) -> Result<Vec<Argument>, String> {
+pub(crate) fn arguments(
+    k: &Kernel,
+    (r, resident): (&Request, bool),
+) -> Result<Vec<Argument>, String> {
     let pointer = |j: usize| {
         let p = k.pointers.iter().find(|p| p.region == j);
         let p = p.ok_or("a pointer the kernel's contract does not give")?;
