@@ -1225,7 +1225,10 @@ fn rewrite(
             run
         }
     };
-    put(f, go, (call, Term::Br(to(header, vec![cx.count.bound]))));
+    // The call follows what the block has (the fill, when there is no dirty word).
+    let mut insts = std::mem::take(&mut f.block_mut(go).insts);
+    insts.extend(call);
+    put(f, go, (insts, Term::Br(to(header, vec![cx.count.bound]))));
     let slow = match fallback {
         Some(insts) => {
             let slow = f.add_block();
