@@ -57,6 +57,9 @@ pub struct Request {
     pub cwd: Option<PathBuf>,
     /// Environment variables for Faust (the backend's switches, `FAUST_SIR_EVENTS=0`).
     pub env: Vec<(String, String)>,
+    /// Words appended to the DSP struct of the SIR path for the compiler (`--reserve N`,
+    /// [`reserve_sir`]); 0: none.
+    pub reserve: u64,
 }
 
 // TRLC-LINKS: REQ-TC-055
@@ -260,7 +263,10 @@ pub fn header(req: &Request, notes: &[Pair]) -> String {
             req.dsp,
             req.out,
             if req.bench { " --bench" } else { "" }
-        ),
+        ) + &match req.reserve {
+            0 => String::new(),
+            n => format!(" --reserve {n}"),
+        },
         " * Faust's C output of that source; licences of the Faust library code in it (docs/third-party.md):"
             .to_string(),
     ];
@@ -360,15 +366,70 @@ pub fn sir_files(req: &Request, sir: &str, notes: &[Pair]) -> Result<SirFiles, E
         return err("no faust-sir class line in the SIR output");
     };
     let head = header(req, notes);
-    let mut decls = head.clone() + text::prelude() + &sir_decls(&req.name, class.words);
+    let words = class.words + req.reserve;
+    let mut decls = head.clone() + text::prelude() + &sir_decls(&req.name, words);
     if req.bench {
         decls += &bench_harness(&req.name, class.inputs, class.outputs);
     }
+    let sir = match req.reserve {
+        0 => sir.to_string(),
+        k => reserve_sir(sir, &req.name, (class.words, k))?,
+    };
     Ok(SirFiles {
-        sir: sir_comment(&head) + sir,
+        sir: sir_comment(&head) + &sir,
         decls,
         class,
     })
+}
+
+/// The methods of a DSP whose first parameter is the DSP struct (Faust's C interface).
+const DSP_METHODS: [&str; 10] = [
+    "getSampleRate",
+    "getNumInputs",
+    "getNumOutputs",
+    "instanceResetUserInterface",
+    "instanceClear",
+    "instanceConstants",
+    "instanceInit",
+    "init",
+    "buildUserInterface",
+    "compute",
+];
+
+// TRLC-LINKS: REQ-TC-869
+/// The SIR module `sir` of DSP `name` with `k` words after the `words` words of its struct
+/// for the compiler (docs/design/clocking.md 4.16): every method that takes the struct
+/// states `reserve %0 WORDS K` and its `noalias` covers them. Faust's methods are the only
+/// code that writes the struct (the host writes the controls through the addresses
+/// `buildUserInterface` passes out), which is what the fact says. An error when a method
+/// line is not of the form the backend writes.
+pub fn reserve_sir(sir: &str, name: &str, (words, k): (u64, u64)) -> Result<String, Error> {
+    let heads: Vec<String> = DSP_METHODS
+        .iter()
+        .map(|m| format!("func @_{m}{name}(ptr.dm"))
+        .collect();
+    let (old, new) = (
+        format!("ptr.dm noalias {words}"),
+        format!("ptr.dm noalias {}", words + k),
+    );
+    let mut out = String::new();
+    for line in sir.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        if !heads.iter().any(|h| body.starts_with(h.as_str())) {
+            out += line;
+            continue;
+        }
+        let Some(head) = body.strip_suffix(" {") else {
+            return err(format!("a method line without its body: {body}"));
+        };
+        let at = head.find('(').unwrap_or(0) + 1;
+        let head = match head[at..].starts_with(&old) {
+            true => format!("{}{new}{}", &head[..at], &head[at + old.len()..]),
+            false => head.to_string(),
+        };
+        out += &format!("{head} reserve %0 {words} {k} {{\n");
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -423,6 +484,37 @@ int getNumOutputsk(k* RESTRICT dsp) {\n\treturn 2;\n}\n\
             None,
         ];
         assert_eq!(lines.map(member), want);
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    #[test]
+    fn a_reserve_is_stated_on_every_method() {
+        let sir = "; faust-sir class k words 9 inputs 1 outputs 1\n\
+func @_instanceClearer(ptr.dm noalias 9) export init {\n\
+func @_instanceCleark(ptr.dm noalias 9) export init {\n\
+func @_buildUserInterfacek(ptr.dm, ptr.dm) export {\n\
+func @_computek(ptr.dm noalias 9, i32, ptr.dm noalias 1) export ronly %0 0 2 {\n\
+func @_classInitk(i32) export init {\n";
+        let r = reserve_sir(sir, "k", (9, 16)).unwrap();
+        let lines: Vec<&str> = r.lines().collect();
+        assert_eq!(
+            lines[1],
+            "func @_instanceClearer(ptr.dm noalias 9) export init {"
+        );
+        assert_eq!(
+            lines[2],
+            "func @_instanceCleark(ptr.dm noalias 25) export init reserve %0 9 16 {"
+        );
+        assert_eq!(
+            lines[3],
+            "func @_buildUserInterfacek(ptr.dm, ptr.dm) export reserve %0 9 16 {"
+        );
+        assert_eq!(
+            lines[4],
+            "func @_computek(ptr.dm noalias 25, i32, ptr.dm noalias 1) export ronly %0 0 2 reserve %0 9 16 {"
+        );
+        assert_eq!(lines[5], "func @_classInitk(i32) export init {");
+        assert!(reserve_sir("func @_computek(ptr.dm noalias 9)\n", "k", (9, 1)).is_err());
     }
 
     // TRLC-LINKS: REQ-TC-055

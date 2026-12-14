@@ -22,8 +22,8 @@ use sharc_faust::{difftest, find_tool, ratio};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
-const USAGE: &str = "usage: sharc-faust NAME DSP -o OUT.c [--bench] [--sir] [--scalars-first]
-                   [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-S]]
+const USAGE: &str = "usage: sharc-faust NAME DSP -o OUT.c [--bench] [--sir [--reserve N]]
+                   [--scalars-first] [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-S]]
        sharc-faust difftest DSP... --work DIR [--sets O2,Os,fast] [--via c|sir|both] ...
        sharc-faust compile-ratio TIMES... [--factor 3] [--plus 2] [--top N]";
 
@@ -55,6 +55,11 @@ const VALUE_OPTS: &[ValueOpt] = &[
     ("--faust", |c, v| c.faust = Some(v)),
     ("--faust-sir", |c, v| c.faust_sir = Some(v)),
     ("--sharc-cc", |c, v| c.sharc_cc = Some(v)),
+    ("--reserve", |c, v| {
+        c.req.reserve = v
+            .parse()
+            .unwrap_or_else(|_| fail(format!("--reserve {v}: not a number")))
+    }),
 ];
 
 /// An option without a value and the setting it makes.
