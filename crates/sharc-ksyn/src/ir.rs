@@ -250,11 +250,13 @@ pub fn lower(d: &Desc, m: &Model) -> Graph {
     g
 }
 
-// TRLC-LINKS: REQ-TC-842
+// TRLC-LINKS: REQ-TC-842, REQ-TC-932
 /// Broadcast loads of regions the description fixes on one bus share that bus's one
 /// broadcast index register (I1 on DM, I9 on PM): the region with the most broadcast loads
 /// keeps it (the first on a tie), the others' broadcast loads go through a scratch DAG
-/// register ([`Kind::Load`] `via`).
+/// register ([`Kind::Load`] `via`). A region on either bus that is no table takes one bus
+/// for all its accesses, which the schedule chooses: it is a contender on both buses, so a
+/// fixed region whose bus it may take keeps the register only with more broadcast loads.
 fn broadcast_via(d: &Desc, ops: &mut [Op]) {
     use crate::desc::Bus;
     let region = |k: &Kind| match *k {
@@ -267,11 +269,12 @@ fn broadcast_via(d: &Desc, ops: &mut [Op]) {
     ops.iter()
         .filter_map(|o| region(&o.kind))
         .for_each(|r| n[r] += 1);
+    let either = |r: usize| d.regions[r].bus == Bus::Any && d.regions[r].kind != RegionKind::Table;
     let keeps: Vec<usize> = [Bus::Dm, Bus::Pm]
         .into_iter()
         .filter_map(|bus| {
             (0..n.len())
-                .filter(|&r| n[r] > 0 && d.regions[r].bus == bus)
+                .filter(|&r| n[r] > 0 && (d.regions[r].bus == bus || either(r)))
                 .max_by_key(|&r| (n[r], usize::MAX - r))
         })
         .collect();
