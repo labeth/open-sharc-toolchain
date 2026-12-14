@@ -891,8 +891,19 @@ compute (`tests/wide.rs`). What does not hold yet:
   addressing is short on both descriptions; with the count disabled the test fails). The cost: a hot
   object's shared access takes a register of its own, so state words (loaded and stored) mostly go alone among
   the accesses; on the test descriptions the II rises 4-6 over the times without the count (which do not emit).
+  Measured (frozen levels, 300k conflicts per run, carried times): on trk's call-guard record description (2146x,
+  II 114) no run of the core misses on addressing any more (before: 2 index registers short on DM at the first
+  run); the misses are register repairs (8 packed pairs kept apart, 11 second loads), after which the times fail
+  at 114, as without the count at 105. The first run takes 740 s (97 s without the count: every access has three
+  forms), a carried repair run 150-220 s. On trk_force_r_rec (2146x) at II 80 and 88 likewise: register repairs
+  only, then the times fail (serial schedule 268). On the 2156x (II 120) the first run takes 1330 s, then 12
+  second loads and the times fail. At II 124 (2146x) the core stops after 6 packed pairs kept apart and 2 second
+  loads, when a miss names a value already kept apart (value 39) and the repair has nothing left to add. So no
+  record-form schedule stands yet; the blocker is that the register repairs do not converge: each second load
+  takes a bus slot and, under the count, makes its word hot.
   Next: chains per access level (the k-th access of each object, one chain per level along a fixed object order,
-  the descents along it counted in the SAT problem), so that state words share instructions too.
+  the descents along it counted in the SAT problem), so that state words share instructions too; and loads again
+  as a choice inside the SAT problem rather than a rewrite per repair.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 
