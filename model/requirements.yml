@@ -8028,7 +8028,7 @@ requirements:
   text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
     shall offer each second load of the constructive core's register repairs to the exact times as a choice taken
     together with the times, if the choices are asked for.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn21 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
     each register repair rewrote the description for good (a second load took a bus slot whether the times needed
@@ -8053,6 +8053,10 @@ requirements:
     every loaded value offered up front (rejected: doubles the load nodes of the first run, whose effort already
     dominates; offers follow the colouring's misses instead, each naming every loaded value that may be cut at the
     fullest row); the outer repair loop with more effort (rejected: does not converge, each rewrite is for good).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): second loads become choices of the
+    exact times instead of one description rewrite per repair, so an offer no longer costs a bus slot for good; first
+    II lower or equal on every crowded test kernel (lower on four 2146x seeds); tested with the mechanism disabled; off
+    by default and part of the cache key; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -8068,7 +8072,7 @@ requirements:
     shall walk the plain loads and the stores of the objects of records and scratch blocks accessed more than once on
     one index register per access class and level along a fixed object order, with the registers counted by the descents of the
     accesses' rows in the exact times, if chain-step counting and the level chains are asked for.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn21 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
     under the chain-step count (REQ-TC-908) an object accessed more than once is hot, so its shared access takes an
@@ -8097,6 +8101,11 @@ requirements:
     separate block (rejected: several places assume one block per region); the run count exact (an extra register
     only for a second descent; kept conservative: the bound may count one more than needed); the order chosen in
     the SAT problem (rejected for now: the order variables grow with the square of the objects).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): level chains let state words that are
+    loaded and stored share index registers by level; first II lower or equal on the crowded test kernels and searches
+    mostly faster; tested with the mechanism disabled; off by default and part of the cache key; on trk the fixed order
+    is still too strict (ksyn.md 5.5), which a later requirement addresses; -O2, -O2 -ffast-math and -Os listings
+    unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
