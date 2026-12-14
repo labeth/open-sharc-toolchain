@@ -580,12 +580,14 @@ pub fn rel_diff(want: &[u32], got: &[u32]) -> f64 {
 }
 
 /// A checked measurement.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Measured {
     /// Simulator cycles of `bench_run()`.
     pub cycles: u64,
     /// Executed instructions of `bench_run()` that access the stack.
     pub stack: u64,
+    /// The programs measured (sim::program_id).
+    pub code: u64,
 }
 
 /// Measures `k` with `set`, checking every oracle that applies: the interpreter (unoptimised
@@ -608,6 +610,7 @@ pub fn check(k: &Kernel, set: Set) -> Result<Measured, String> {
     Ok(Measured {
         cycles: run.cycles,
         stack: run.stack,
+        code: run.code,
     })
 }
 

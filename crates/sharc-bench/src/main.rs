@@ -259,7 +259,7 @@ fn status(a: &Args, (src, name): (&str, &str), r: &sim::Run) -> Result<String, S
     };
     let budgets = load_budgets()?;
     Ok(match budgets.get(a.set, k.file) {
-        Some(acc) => match budget::judge(acc, r.cycles, r.stack) {
+        Some(acc) => match budget::judge(acc, r.measured()) {
             Ok(n) => n.unwrap_or_else(|| "within budget".into()),
             Err(e) => format!("OVER BUDGET: {}", e),
         },
@@ -400,7 +400,7 @@ fn verdict(
 ) -> (String, bool) {
     match budgets.get(set, file) {
         None => ("NO BUDGET".to_string(), true),
-        Some(acc) => match budget::judge(acc, m.cycles, m.stack) {
+        Some(acc) => match budget::judge(acc, *m) {
             Ok(n) => (n.unwrap_or_else(|| "ok".into()), false),
             Err(e) => (format!("OVER BUDGET: {}", e), true),
         },
@@ -489,6 +489,7 @@ fn update() -> Result<(), String> {
                     budget::Accepted {
                         cycles: m.cycles,
                         stack: m.stack,
+                        code: m.code,
                     },
                 );
             }

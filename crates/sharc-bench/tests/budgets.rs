@@ -65,19 +65,28 @@ fn edited_perf_md_row_detected() {
     assert_ne!(budget::current_table(&edited), Some(table.as_str()));
 }
 
-/// A budget lowered by hand below the measurement fails; the accepted value passes.
+/// A budget lowered by hand below the measurement fails; the accepted value passes. Its row
+/// is one measurement of the code measured now (`--update-budgets`): lowering one field of
+/// it fails on that code even within the margin.
 // TRLC-LINKS: REQ-TC-071
 #[test]
 fn lowered_budget_fails() {
     let k = kernel("chorus.c").unwrap();
     let m = check(k, Set::O2).unwrap();
     let acc = budgets().get(Set::O2, k.file).unwrap();
-    assert_eq!(budget::judge(acc, m.cycles, m.stack), Ok(None));
+    assert_eq!(budget::judge(acc, m), Ok(None));
     let lowered = Accepted {
         cycles: m.cycles * 100 / 110,
-        stack: acc.stack,
+        ..acc
     };
-    assert!(budget::judge(lowered, m.cycles, m.stack).is_err());
+    assert!(budget::judge(lowered, m).is_err());
+    let one_field = Accepted {
+        stack: m.stack.saturating_sub(1),
+        ..acc
+    };
+    if acc.code == m.code {
+        assert!(budget::judge(one_field, m).is_err());
+    }
 }
 
 /// A miscompile injected into the compiled code (every float addition of the chorus

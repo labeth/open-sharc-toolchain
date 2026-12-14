@@ -41,8 +41,22 @@ pub struct Run {
     pub out: Vec<u32>,
     pub cycles: u64,
     pub stack: u64,
+    /// The identity of the two programs measured ([`program_id`]).
+    pub code: u64,
     /// The most expensive instructions (by cycles), in address order, when asked for.
     pub hot: Vec<Hot>,
+}
+
+impl Run {
+    // TRLC-LINKS: REQ-TC-071
+    /// The cycles, stack accesses and program identity, as a budget judges them.
+    pub fn measured(&self) -> crate::Measured {
+        crate::Measured {
+            cycles: self.cycles,
+            stack: self.stack,
+            code: self.code,
+        }
+    }
 }
 
 /// An edit of the compiler's assembly output for one source (by file name), applied before
@@ -144,6 +158,32 @@ fn text_words(exe: &Object) -> BTreeMap<u32, u64> {
             .map(move |(k, w)| (sec.addr + k as u32, *w))
     })
     .collect()
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// A 64-bit FNV-1a hash of the loaded contents of `exes` (every allocated section with
+/// contents: its address, width and words), in order: equal for the same programs, so a
+/// budget row can name the code it was measured on (crate::budget).
+pub fn program_id(exes: &[&Object]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |x: u64| {
+        for b in x.to_le_bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for exe in exes {
+        let loaded = exe
+            .sections
+            .iter()
+            .filter(|s| s.flags.alloc && !s.flags.nobits);
+        for sec in loaded {
+            eat(u64::from(sec.addr));
+            eat(u64::from(sec.width == Width::W48));
+            eat(sec.data.len() as u64);
+            sec.data.iter().for_each(|w| eat(*w));
+        }
+    }
+    h
 }
 
 // TRLC-LINKS: REQ-TC-071
@@ -337,6 +377,7 @@ fn measure((exe0, exe1): (&Object, &Object), words: u32, hot: usize) -> Result<R
         out,
         cycles: r1.cycles - r0.cycles,
         stack: st1.saturating_sub(st0),
+        code: program_id(&[exe0, exe1]),
         hot,
     })
 }

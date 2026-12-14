@@ -2,19 +2,25 @@
 //! Cycle budgets (`budgets.toml`) and the generated table in docs/perf.md.
 //!
 //! `budgets.toml` holds the last accepted measurement per flag set and kernel: cycles and
-//! executed stack accesses of `bench_run()`. The simulator is deterministic, so a measurement
-//! repeats exactly; a kernel fails when it exceeds the accepted value by more than
+//! executed stack accesses of `bench_run()`, and the identity of the programs they were
+//! measured on (`code`, crate::sim::program_id). The simulator is deterministic, so a
+//! measurement repeats exactly; a kernel fails when it exceeds the accepted value by more than
 //! [`MARGIN_PCT`] percent (the margin of sharc-cc's code-size budgets). A measurement more than
 //! [`IMPROVED_PCT`] percent below the accepted value is reported, not failed (a ratchet: run
-//! `sharc-bench --update-budgets` to accept it). The file is a small TOML subset written and
-//! read here:
+//! `sharc-bench --update-budgets` to accept it).
+//!
+//! A row is one measurement: its cycles and stack accesses come from the same run of the same
+//! code, as `--update-budgets` writes them. A row whose fields were taken from different
+//! builds (each field lowered on its own) pairs numbers no build produced and hides a rise of
+//! the other one; when the measured code is the row's code but the numbers differ, the row
+//! fails ([`judge`]). The file is a small TOML subset written and read here:
 //!
 //! ```toml
 //! [O2]
-//! "fir128.c" = { cycles = 12345, stack = 15 }
+//! "fir128.c" = { cycles = 12345, stack = 15, code = "0123456789abcdef" }
 //! ```
 
-use crate::{Kernel, Set};
+use crate::{Kernel, Measured, Set};
 use std::collections::BTreeMap;
 
 /// Allowed growth over the accepted measurement, in percent.
@@ -31,6 +37,8 @@ pub const END: &str = "<!-- bench:end -->";
 pub struct Accepted {
     pub cycles: u64,
     pub stack: u64,
+    /// The programs measured (crate::sim::program_id).
+    pub code: u64,
 }
 
 /// Accepted measurements by (set, kernel file).
@@ -46,7 +54,20 @@ pub fn limit(accepted: u64) -> u64 {
 /// Checks a measurement against its accepted value: `Err` above budget, `Ok(Some(note))` for
 /// an improvement to accept, `Ok(None)` otherwise.
 // TRLC-LINKS: REQ-TC-071
-pub fn judge(a: Accepted, cycles: u64, stack: u64) -> Result<Option<String>, String> {
+pub fn judge(a: Accepted, m: Measured) -> Result<Option<String>, String> {
+    let Measured {
+        cycles,
+        stack,
+        code,
+    } = m;
+    if code == a.code && (cycles, stack) != (a.cycles, a.stack) {
+        return Err(format!(
+            "the accepted row (cycles {}, stack accesses {}) is not this code's measurement \
+             (cycles {}, stack accesses {}): a row is one measurement, written by \
+             `sharc-bench --update-budgets`, never lowered field by field",
+            a.cycles, a.stack, cycles, stack
+        ));
+    }
     let mut over = Vec::new();
     if cycles > limit(a.cycles) {
         over.push(format!(
@@ -85,27 +106,41 @@ fn pct(x: u64, base: u64) -> f64 {
 }
 
 // TRLC-LINKS: REQ-TC-071
-/// An inline table `{ cycles = N, stack = N }`.
+/// An inline table `{ cycles = N, stack = N, code = "HEX" }`.
 fn accepted(val: &str) -> Result<Accepted, &'static str> {
     let inner = val
         .trim()
         .strip_prefix('{')
         .and_then(|v| v.strip_suffix('}'))
         .ok_or("value must be an inline table")?;
-    let (mut cycles, mut stack) = (None, None);
+    let (mut cycles, mut stack, mut code) = (None, None, None);
     for field in inner.split(',') {
-        let (k, v) = field.split_once('=').ok_or("expected field = number")?;
-        let v: u64 = v.trim().parse().map_err(|_| "not a number")?;
+        let (k, v) = field.split_once('=').ok_or("expected field = value")?;
+        let v = v.trim();
+        let num = || v.parse::<u64>().map_err(|_| "not a number");
         match k.trim() {
-            "cycles" => cycles = Some(v),
-            "stack" => stack = Some(v),
+            "cycles" => cycles = Some(num()?),
+            "stack" => stack = Some(num()?),
+            "code" => code = Some(code_id(v)?),
             _ => return Err("unknown field"),
         }
     }
     Ok(Accepted {
         cycles: cycles.ok_or("no cycles")?,
         stack: stack.ok_or("no stack")?,
+        code: code.ok_or("no code (the programs the row was measured on)")?,
     })
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// A quoted program identity, 16 hexadecimal digits.
+fn code_id(v: &str) -> Result<u64, &'static str> {
+    let hex = v
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .filter(|x| x.len() == 16)
+        .ok_or("code must be 16 hexadecimal digits in quotes")?;
+    u64::from_str_radix(hex, 16).map_err(|_| "code must be 16 hexadecimal digits in quotes")
 }
 
 impl Budgets {
@@ -171,6 +206,7 @@ impl Budgets {
         let mut s = String::from(
             "# Accepted cycles and stack accesses of bench_run() per flag set and kernel\n\
              # (crates/sharc-bench/README.md). A kernel fails above the accepted value + 5 %.\n\
+             # Each row is one measurement of the programs `code` names; never edit a field.\n\
              # Written by `cargo run -p sharc-bench --release -- --update-budgets`.\n",
         );
         for set in Set::ALL {
@@ -181,8 +217,8 @@ impl Budgets {
                 .filter_map(|f| self.get(set, f).map(|a| (f, a)));
             for (f, a) in entries {
                 s.push_str(&format!(
-                    "\"{}\" = {{ cycles = {}, stack = {} }}\n",
-                    f, a.cycles, a.stack
+                    "\"{}\" = {{ cycles = {}, stack = {}, code = \"{:016x}\" }}\n",
+                    f, a.cycles, a.stack, a.code
                 ));
             }
         }
@@ -271,9 +307,9 @@ mod tests {
         let a = Accepted {
             cycles: 1000,
             stack: 10,
+            code: 7,
         };
         let cases = [
-            (1000, 10, Ok(false)),
             (1050, 10, Ok(false)),
             (1051, 10, Err(())),
             (1000, 11, Ok(false)),
@@ -282,9 +318,39 @@ mod tests {
             (971, 10, Ok(false)),
         ];
         for (cycles, stack, want) in cases {
-            let got = judge(a, cycles, stack).map(|n| n.is_some()).map_err(|_| ());
+            let m = Measured {
+                cycles,
+                stack,
+                code: 8,
+            };
+            let got = judge(a, m).map(|n| n.is_some()).map_err(|_| ());
             assert_eq!(got, want, "{cycles} {stack}");
         }
+        let same = |cycles, stack| Measured {
+            cycles,
+            stack,
+            code: 7,
+        };
+        assert_eq!(judge(a, same(1000, 10)), Ok(None));
+    }
+
+    // TRLC-LINKS: REQ-TC-071
+    /// A row whose fields do not come from one measurement of its code fails on that code,
+    /// even within the margin: the cycles of one build with the stack accesses of another.
+    #[test]
+    fn mixed_row_rejected() {
+        let mixed = Accepted {
+            cycles: 166_228,
+            stack: 3979,
+            code: 7,
+        };
+        let m = Measured {
+            cycles: 166_228,
+            stack: 4100,
+            code: 7,
+        };
+        assert!(judge(mixed, m).is_err());
+        assert_eq!(judge(mixed, Measured { code: 8, ..m }), Ok(None));
     }
 
     // TRLC-LINKS: REQ-TC-071
@@ -296,6 +362,7 @@ mod tests {
             Accepted {
                 cycles: 12,
                 stack: 3,
+                code: 0x0123_4567_89ab_cdef,
             },
         );
         b.0.insert(
@@ -303,12 +370,17 @@ mod tests {
             Accepted {
                 cycles: 20,
                 stack: 0,
+                code: 1,
             },
         );
         assert_eq!(Budgets::parse(&b.format(&[])).unwrap(), b);
         assert!(Budgets::parse("\"x.c\" = { cycles = 1, stack = 1 }").is_err());
         assert!(Budgets::parse("[O3]").is_err());
         assert!(Budgets::parse("[O2]\n\"x.c\" = { cycles = 1 }").is_err());
+        assert!(Budgets::parse("[O2]\n\"x.c\" = { cycles = 1, stack = 1 }").is_err());
+        assert!(
+            Budgets::parse("[O2]\n\"x.c\" = { cycles = 1, stack = 1, code = \"12\" }").is_err()
+        );
     }
 
     // TRLC-LINKS: REQ-TC-071

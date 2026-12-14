@@ -69,7 +69,7 @@ catalog:
     definition: A sir module holding a function before a pass and its .after.sir companion holding it after the pass, written when validation finds a counterexample.
   - id: TERM-BUDGETS
     name: cycle budgets
-    definition: The accepted simulated cycles and stack accesses per kernel and flag set in crates/sharc-bench/budgets.toml.
+    definition: The accepted simulated cycles and stack accesses per kernel and flag set in crates/sharc-bench/budgets.toml, each row one measurement of the programs its code names.
   - id: TERM-LISTING
     name: listing
     definition: Text that sharc-objdump, sharc-nm, sharc-size or sharc-addr2line prints about an object or executable.

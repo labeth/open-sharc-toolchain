@@ -78,7 +78,7 @@ fn verdict(b: &Budgets, (set, k): (Set, &Kernel), m: &Measured) -> (String, Opti
         );
         return (String::new(), Some(fail));
     };
-    match budget::judge(a, m.cycles, m.stack) {
+    match budget::judge(a, *m) {
         Ok(n) => (n.unwrap_or_default(), None),
         Err(e) => {
             let fail = format!("{} {}: {}", set.name(), k.file, e);

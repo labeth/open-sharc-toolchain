@@ -62,8 +62,12 @@ underflow boundary has shown up. If a future kernel differs only there, mark the
 ## Budgets
 
 `budgets.toml` holds the accepted cycles and executed stack accesses per flag set (`O2`,
-`fast`, `Os`) and kernel.
+`fast`, `Os`) and kernel, with `code`, the identity of the programs they were measured on.
 
+- A row is **one measurement**: its cycles and stack accesses come from the same run. Never
+  lower one field by hand or take each field's minimum over builds: such a row pairs
+  numbers no build produced, and the field kept low hides the other's rise. When the
+  measured code is the row's code but the numbers differ, the run **fails**.
 - A run **fails** above the accepted value + 5 %.
 - A run more than 3 % below the accepted value is **reported** as an improvement.
 - To accept a change that moves cycles, run

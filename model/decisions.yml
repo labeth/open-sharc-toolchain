@@ -2407,3 +2407,25 @@ decisions:
     One test (the slot-filling validation, 26 minutes of cvc5 queries running into the per-query timeout) sets the
     length of a run; the per-test budget is 25 minutes, about three times the next longest, and that test has its
     own until its queries get cheaper.'
+- id: ADR-TC-BUDGET-ROWS
+  title: A budget row is one measurement of named code
+  status: proposed
+  date: '2026-12-14'
+  context: 'budgets.toml (ADR-TC-PERF-BENCH) was lowered field by field, each entry taking the lower of its accepted
+    and measured cycles and, separately, stack accesses. The rows of the -ffast-math and -Os sets then paired the
+    cycles of new code with the stack accesses of older code (lstm_cell: 166228 cycles with 3979 stack accesses,
+    which no build produced; the code with 166228 cycles has 6795). The weekly job that judges those sets hid every
+    stack rise this way until it first ran. Nothing in a row said which code it was measured on, so nothing could
+    tell a coherent row from a mixed one.'
+  decision: 'Every row of budgets.toml carries code, a 64-bit hash of the two programs measured (sharc-bench
+    sim::program_id: the loaded sections of the init-only and the run program). --update-budgets, the only writer,
+    takes cycles, stack accesses and code from one run. A run whose code equals the row''s code must reproduce the
+    row exactly (the simulator is deterministic), or the kernel fails as a mixed or hand-edited row; other code is
+    judged against the margins as before. A row without code does not parse.'
+  consequences:
+  - A row can only be lowered by re-measuring it whole; a field-by-field minimum fails on the next run of the same
+    code.
+  - A change of the simulator's timing that moves a kernel without changing its code fails that kernel until the
+    budgets are re-recorded, so budgets always state what the current model measures.
+  - The program identity covers the run-time library and the bench harness too; any change to them changes the code
+    of every kernel (the margins still judge it).
