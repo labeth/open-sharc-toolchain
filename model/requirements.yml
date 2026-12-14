@@ -7856,3 +7856,57 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/wide.rs conditional_lane_stores_compute_the_searched_words (simulator,
     both CPUs), crates/sharc-ksyn/tests/routine.rs routine_sets_btf_back_for_conditional_lane_stores.
+- id: REQ-TC-903
+  title: Best exact times kept when the exact effort is spent
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall continue a run of the exact times phase whose effort is spent with the solved times that keep every
+    dependence and break the fewest register bounds.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn18 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. On the
+    record form of the tracking kernel (trk_force_r, II bound 72) the times at II 80 are found within a few thousand
+    conflicts, but the lazy register-row bounds (about 300 crowded rows) spent the rest of the run's effort and the
+    run ended with no times at all, so no register repair could follow. Register bounds are a sufficient condition,
+    not the colouring itself: times breaking some still often colour, and otherwise the colouring's miss names the
+    repair. Options considered: end the run with no times (the old behaviour, rejected: the effort found times and
+    threw them away), the last times solved (rejected: later solves are not better in general), the times breaking
+    the fewest bounds that keep every edge (chosen; given once per model until a solve finds others). Deterministic:
+    the effort is conflicts (REQ-TC-898).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs spent_exact_effort_keeps_the_best_times (mutation without the
+    fallback ends with no times).
+- id: REQ-TC-905
+  title: Exact times mended in neighbourhoods
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall mend the best exact times that break register bounds in neighbourhoods, each solve fixing by assumptions in
+    the same incremental solver the nodes the neighbourhood's broken bounds do not involve at their best times, with
+    a fixed share of the run's conflicts per solve.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn18 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. The whole
+    model with every crowded row bounded (trk_force_r record form at II 80: 420k variables, 1.2M clauses) did not
+    solve within 300k conflicts. A neighbourhood is a band of four of the bounds the best times break: those bounds
+    and every bound the times keep hold (each bound has its own activation literal, assumed by every whole solve),
+    the other broken bounds are let go for the solve, and the nodes of the values live in the band's rows are free;
+    a refuted neighbourhood frees the fixed nodes its refutation used (CaDiCaL failed assumptions); better times
+    (fewer bounds broken, every edge kept) become the best. Each solve takes 1/256 of the run's effort, four times
+    more after every band missed; a whole solve once bounds broke takes at most 1/8 of what is left. On trk_force_r
+    at II 80 the broken bounds went from 300 to 12-25 within the run, where a whole solve made no progress. The
+    solver and its learned clauses stay across the solves of a model (a register repair that rewrites the
+    description builds a new model: its nodes change). Options considered: whole solves only (rejected: no
+    progress), eager bounds on every row (ksyn17: slower), rebuilding a small model per neighbourhood (rejected:
+    loses the learned clauses), assumptions in the one incremental model (chosen). Deterministic: conflicts only.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_times_mended_in_neighbourhoods.

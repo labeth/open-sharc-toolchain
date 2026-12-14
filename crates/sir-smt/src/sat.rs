@@ -126,6 +126,13 @@ impl Solver {
         self.learned
     }
 
+    // TRLC-LINKS: REQ-TC-905
+    /// Whether assumption `lit` of the last solve, which answered [`Sat::Unsat`], is among
+    /// those the refutation used (a caller frees what they fixed).
+    pub fn failed(&self, lit: i32) -> bool {
+        self.s.failed(lit)
+    }
+
     // TRLC-LINKS: REQ-TC-895, REQ-TC-898
     /// The values of the variables after a satisfiable solve.
     fn model(&self) -> Vec<bool> {

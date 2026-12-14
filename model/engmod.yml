@@ -452,6 +452,8 @@ publications:
   - REQ-TC-950
   - REQ-TC-901
   - REQ-TC-902
+  - REQ-TC-903
+  - REQ-TC-905
 inferenceHints:
   exclude:
   - target/**

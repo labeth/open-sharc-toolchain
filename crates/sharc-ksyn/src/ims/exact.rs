@@ -21,10 +21,15 @@ use crate::rows::{Access, Claim, Rows};
 use sharc_isa::machine::Hazard;
 use sir_smt::sat::{Effort, Sat, Solver};
 
+mod mend;
+
 /// Rounds of solve and replay before the model gives up.
 const ROUNDS: usize = 200;
 /// Rows on either side of a refused placement whose nodes join its clause.
 const NEAR: i32 = 4;
+/// Once times broke register bounds, a solve of the whole model takes at most one in this
+/// many of the conflicts left (the rest mends the best times, REQ-TC-905).
+const WHOLE: u64 = 8;
 /// All registers (a bound on the whole file rather than a role group).
 const FILE: u16 = u16::MAX;
 
@@ -77,27 +82,40 @@ impl Cnf {
     // TRLC-LINKS: REQ-TC-895
     /// At most `k` of `lits`.
     fn at_most(&mut self, lits: &[i32], k: usize) {
+        self.at_most_if(lits, k, &[]);
+    }
+
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-905
+    /// At most `k` of `lits` where the literals `unless` are all false (each clause that
+    /// limits the count holds them too; a solve assumes them false to hold the bound).
+    fn at_most_if(&mut self, lits: &[i32], k: usize, unless: &[i32]) {
         match (lits.len(), k) {
             (n, _) if n <= k => {}
-            (_, 0) => self.clauses.extend(lits.iter().map(|&l| vec![-l])),
-            (n, 1) if n <= 6 => self.pairwise(lits),
-            _ => self.counter(lits, k),
+            (_, 0) => {
+                let units = lits.iter().map(|&l| [&[-l][..], unless].concat());
+                self.clauses.extend(units);
+            }
+            (n, 1) if n <= 6 => self.pairwise(lits, unless),
+            _ => self.counter(lits, (k, unless)),
         }
     }
 
     // TRLC-LINKS: REQ-TC-895
-    /// At most one of `lits`, pair by pair.
-    fn pairwise(&mut self, lits: &[i32]) {
+    /// At most one of `lits`, pair by pair (each clause with `unless`).
+    fn pairwise(&mut self, lits: &[i32], unless: &[i32]) {
         for (a, &x) in lits.iter().enumerate() {
-            let pairs = lits[a + 1..].iter().map(|&y| vec![-x, -y]);
+            let pairs = lits[a + 1..]
+                .iter()
+                .map(|&y| [&[-x, -y][..], unless].concat());
             self.clauses.extend(pairs);
         }
     }
 
     // TRLC-LINKS: REQ-TC-895
     /// At most `k` of `lits` by a sequential counter (Sinz 2005): `s[j]` after literal `i`
-    /// holds when at least `j + 1` of the literals up to `i` are true.
-    fn counter(&mut self, lits: &[i32], k: usize) {
+    /// holds when at least `j + 1` of the literals up to `i` are true; the clauses that
+    /// forbid a count past `k` hold `unless`.
+    fn counter(&mut self, lits: &[i32], (k, unless): (usize, &[i32])) {
         let mut prev: Vec<i32> = (0..k).map(|_| self.var()).collect();
         self.clauses.push(vec![-lits[0], prev[0]]);
         for &l in &lits[1..] {
@@ -109,7 +127,8 @@ impl Cnf {
             for (a, b) in prev.iter().zip(&cur[1..]) {
                 self.clauses.push(vec![-l, -a, *b]);
             }
-            self.clauses.push(vec![-l, -prev[k - 1]]);
+            self.clauses
+                .push([&[-l, -prev[k - 1]][..], unless].concat());
             prev = cur;
         }
     }
@@ -202,30 +221,37 @@ pub(super) struct Model {
     lo: Vec<i32>,
     hi: Vec<i32>,
     lives: Vec<Life>,
-    /// The register bounds held so far: (role group or [`FILE`], row modulo II).
-    bounded: BTreeSet<(u16, usize)>,
+    /// The register bounds held so far, (role group or [`FILE`], row modulo II), each with
+    /// the variable whose falsity it holds under (every whole solve assumes them all).
+    bounded: BTreeMap<(u16, usize), i32>,
     /// The live variable of each (life, time).
     live: BTreeMap<(usize, i32), i32>,
     pinned: u16,
     /// Registers of the file the bounds leave free (circular lives do not always colour
     /// at the file's size).
     head: usize,
+    /// The best times solved so far that keep every edge but break register bounds: how
+    /// many bounds they break and the chosen options (REQ-TC-903).
+    best: Option<(usize, Vec<Opt>)>,
+    /// The best times were given as the fallback and no solve found others since.
+    served: bool,
 }
 
 impl Model {
     // TRLC-LINKS: REQ-TC-895, REQ-TC-898
-    /// Solve with the clauses added since the last solve within `left` conflicts (less what
-    /// the solve spent) and the safety cap `cap_ms`.
-    fn solve(&mut self, left: &mut u64, cap_ms: u64) -> Sat {
+    /// Solve with the clauses added since the last solve under the assumptions `assume`
+    /// within `most` of the `left` conflicts (`left` less what the solve spent) and the
+    /// safety cap `cap_ms`.
+    fn solve(&mut self, left: &mut u64, (assume, most): (&[i32], u64), cap_ms: u64) -> Sat {
         for c in &self.cnf.clauses[self.sent..] {
             self.sat.add_clause(c);
         }
         self.sent = self.cnf.clauses.len();
         let effort = Effort {
-            conflicts: *left,
+            conflicts: most.min(*left),
             cap_ms,
         };
-        let got = self.sat.solve(&[], effort);
+        let got = self.sat.solve(assume, effort);
         *left = left.saturating_sub(self.sat.spent());
         got
     }
@@ -324,7 +350,11 @@ impl<'c, 'a> Ims<'c, 'a> {
     pub fn tighten(&mut self) {
         if let Some(m) = self.exact.as_mut() {
             m.head += 1;
-            m.bounded.retain(|k| k.0 != FILE);
+            m.bounded.retain(|k, _| k.0 != FILE);
+            // the best times stay the start of the mending, any times solved replace them
+            if let Some(b) = m.best.as_mut() {
+                b.0 = usize::MAX;
+            }
         }
     }
 
@@ -334,7 +364,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         for round in 0..ROUNDS {
             if *left == 0 {
                 self.note = format!("exact: the effort is spent after {round} rounds");
-                return false;
+                return self.fall_back(m);
             }
             if let Round::Done(ok) = self.round(m, left) {
                 return ok;
@@ -344,11 +374,20 @@ impl<'c, 'a> Ims<'c, 'a> {
         false
     }
 
-    // TRLC-LINKS: REQ-TC-895, REQ-TC-896
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-896, REQ-TC-905
     /// One round: solve, replay, and refine the model by the refused placement or the
-    /// crowded rows.
+    /// crowded rows. Once some times broke register bounds, a solve takes at most a
+    /// [`WHOLE`]th of the effort left: the rest mends the best times ([`Ims::mend`]) when it
+    /// is spent.
     fn round(&mut self, m: &mut Model, left: &mut u64) -> Round {
-        let model = match m.solve(left, self.rows.p.cap()) {
+        let most = if m.best.is_some() {
+            *left / WHOLE
+        } else {
+            *left
+        };
+        let all: Vec<i32> = m.bounded.values().copied().collect();
+        let got = m.solve(left, (&all, most), self.rows.p.cap());
+        let model = match got {
             Sat::Model(v) => v,
             Sat::Unsat => {
                 self.note = "exact: no schedule at this II within the windows".into();
@@ -356,16 +395,9 @@ impl<'c, 'a> Ims<'c, 'a> {
             }
             Sat::Unknown => {
                 self.note = "exact: the SAT solver spent its effort".into();
-                return Round::Done(false);
+                return Round::Done(self.mend(m, left));
             }
-            Sat::Capped => {
-                self.capped = true;
-                self.note = format!(
-                    "exact: a SAT solve hit the wall-clock safety cap ({} ms)",
-                    self.rows.p.cap()
-                );
-                return Round::Done(false);
-            }
+            Sat::Capped => return Round::Done(self.cap_hit()),
         };
         let chosen: Vec<Opt> = m
             .opts
@@ -379,11 +411,41 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
         let over = self.crowded(m);
         if !over.is_empty() {
+            self.keep_best(m, (over.len(), &chosen));
             self.live_rows(m, &over);
             return Round::Again;
         }
         self.note = "a loop-carried edge is broken".into();
         Round::Done(self.edges_hold())
+    }
+
+    // TRLC-LINKS: REQ-TC-903
+    /// Keep the replayed times `chosen`, which break `over` register bounds, as the best
+    /// so far when they keep every edge and break fewer bounds than the best.
+    fn keep_best(&self, m: &mut Model, (over, chosen): (usize, &[Opt])) {
+        let better = m.best.as_ref().is_none_or(|b| over < b.0);
+        if better && self.edges_hold() {
+            m.best = Some((over, chosen.to_vec()));
+            m.served = false;
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-903
+    /// When the effort is spent: the best times solved so far (every edge kept, the fewest
+    /// register bounds broken) stand in the table, for the registers' repairs
+    /// ([`crate::core`]); `false` when no solve gave such times or no solve found others
+    /// since they were last given. The note says so.
+    fn fall_back(&mut self, m: &mut Model) -> bool {
+        let Some(chosen) = m.best.as_ref().map(|b| b.1.clone()).filter(|_| !m.served) else {
+            return false;
+        };
+        m.served = true;
+        if self.replay(&chosen).is_err() || !self.edges_hold() {
+            return false;
+        }
+        let over = self.over_keys(m).len();
+        self.note = format!("exact: the effort is spent; times with {over} register bounds broken");
+        true
     }
 
     // TRLC-LINKS: REQ-TC-895
@@ -449,10 +511,12 @@ impl<'c, 'a> Ims<'c, 'a> {
             lo,
             hi,
             lives: self.lives(),
-            bounded: BTreeSet::new(),
+            bounded: BTreeMap::new(),
             live: BTreeMap::new(),
             pinned: r.cx.pinned,
             head: 1,
+            best: None,
+            served: false,
         };
         let empty = Rows::new(r.cx, r.p, r.ii);
         for o in (0..n).filter(|&o| r.is_node(o)) {
@@ -778,11 +842,18 @@ impl<'c, 'a> Ims<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-896
-    /// The bounds the placed times break and the model does not hold yet: rows (modulo II)
-    /// where more values are live than registers, in the file or in the role group the
-    /// values prefer, as `color` counts lives (a value written at `w` and last read at `e`
-    /// holds the rows `w+1..=e`).
+    /// The bounds the placed times break and the model does not hold yet.
     fn crowded(&self, m: &Model) -> Vec<(u16, usize)> {
+        let mut over = self.over_keys(m);
+        over.retain(|key| !m.bounded.contains_key(key));
+        over
+    }
+
+    // TRLC-LINKS: REQ-TC-896
+    /// The bounds the placed times break: rows (modulo II) where more values are live than
+    /// registers, in the file or in the role group the values prefer, as `color` counts
+    /// lives (a value written at `w` and last read at `e` holds the rows `w+1..=e`).
+    fn over_keys(&self, m: &Model) -> Vec<(u16, usize)> {
         let mut count: BTreeMap<(u16, usize), usize> = BTreeMap::new();
         let keys = m.lives.iter().flat_map(|l| {
             let rows = self.held(l).into_iter();
@@ -792,8 +863,7 @@ impl<'c, 'a> Ims<'c, 'a> {
             })
         });
         keys.for_each(|k| *count.entry(k).or_default() += 1);
-        let over =
-            |(key, n): &(&(u16, usize), &usize)| **n > m.cap(key.0) && !m.bounded.contains(key);
+        let over = |(key, n): &(&(u16, usize), &usize)| **n > m.cap(key.0);
         count.iter().filter(over).map(|x| *x.0).collect()
     }
 
@@ -814,8 +884,9 @@ impl<'c, 'a> Ims<'c, 'a> {
         for &(group, q) in keys {
             let lits = self.live_lits(m, (group, q));
             let cap = m.cap(group);
-            m.cnf.at_most(&lits, cap);
-            m.bounded.insert((group, q));
+            let off = m.cnf.var();
+            m.cnf.at_most_if(&lits, cap, &[off]);
+            m.bounded.insert((group, q), -off);
         }
     }
 

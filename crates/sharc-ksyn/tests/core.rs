@@ -276,6 +276,40 @@ fn exact_times_validate() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-903
+/// When the exact times phase spends its effort on the register bounds, the best times it
+/// solved (every edge kept, the fewest bounds broken) go on to the registers: on a random
+/// description at an effort too small for the bounds, the run gives a schedule that emits,
+/// runs at the II and validates. Mutation: without the fallback the run ends with no
+/// times.
+#[test]
+fn spent_exact_effort_keeps_the_best_times() {
+    let d = ksd::parse(&random(12)).expect("parses");
+    let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+    let ii = 14;
+    let s = core::build_exact(&cx, ii, &core::params(3, 500))
+        .unwrap_or_else(|m| panic!("II {ii}: {m:?}"));
+    let k = emit(&cx, &s).expect("emits");
+    assert_eq!(sharc_ksyn::timing::steady(&cx, &k), Ok(i64::from(ii)));
+    validate::validate(&cx, &s, &k).expect("validates");
+}
+
+// TRLC-LINKS: REQ-TC-905
+/// When a whole solve of the exact model with its register bounds spends its share of the
+/// effort, the best times are mended in neighbourhoods until the bounds hold: on a record
+/// of scattered words (SHARC+, II 60, effort 2000) the run's times colour (every value
+/// has a register; the addressing is the core's next judge). Mutation: without the mending the best
+/// times go to the registers as they are and the run ends with a register miss.
+#[test]
+fn exact_times_mended_in_neighbourhoods() {
+    let d = ksd::parse(&scattered(6)).expect("parses");
+    let cx = Ctx::new(&d, Model::new(Cpu::Adsp2156x));
+    let ii = 60;
+    if let Err(m) = core::build_exact(&cx, ii, &core::params(3, 2000)) {
+        panic!("II {ii}: {m:?}");
+    }
+}
+
 // TRLC-LINKS: REQ-TC-897
 /// The exact colouring: a ring of four lives each meeting its two neighbours colours with
 /// two registers (alternating); three lives meeting each other do not.

@@ -822,6 +822,24 @@ compute (`tests/wide.rs`). What does not hold yet:
   routine is refused). Not yet: a store whose place moves (a type-3 `DM(Mb, Ii)` with a modify register would reach
   it), a residual call (a call stub that sets BTF again), and the graph's edge to the store still counts the transfer's
   early read (one cycle of latency more than the form needs).
+- Best exact times when the effort is spent (2026-12-14, REQ-TC-903, draft). The exact times phase keeps the best
+  times it solved that keep every edge but break register-row bounds (the fewest broken). When the run's effort is
+  spent, those times stand in the table instead of no times, and the colouring judges them: register bounds are a
+  sufficient condition, so such times often colour, and otherwise the colouring's miss names the repair. The times
+  are given once per model until a solve finds others (a run whose effort is spent does not judge the same times
+  again at every headroom step). Test: `tests/core.rs spent_exact_effort_keeps_the_best_times`.
+- Mending the exact times in neighbourhoods (2026-12-14, REQ-TC-905, draft; `ims/exact/mend.rs`). Once times broke
+  register bounds, a solve of the whole model takes at most 1/8 of the effort left; when it is spent, the rest
+  mends the best times. Every register bound has its own activation literal, assumed by every whole solve. A
+  neighbourhood is a band of four of the bounds the best times break: those bounds and every bound the best times
+  keep are assumed, the other broken bounds are let go, the nodes of the values live in the band's rows are free and
+  every other node is fixed at its best time by assuming its option. A solve takes 1/256 of the run's effort (four
+  times more after every band missed in a row); a refutation frees the fixed nodes among its failed assumptions,
+  better times (fewer bounds broken over all) become the best and the band stays, new crowded rows get bounds. The
+  same solver serves every solve of a model, so its learned clauses stay; a repair that rewrites the description
+  builds a new model (its nodes change). On the record form of trk_force_r at II 80 (2146x): the whole solve with
+  about 300 bounded rows made no progress in 300k conflicts; mending took the broken bounds to 12-25 within 300k
+  and to 1 within 1M, and the colouring then held. Test: `tests/core.rs exact_times_mended_in_neighbourhoods`.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 
