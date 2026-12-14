@@ -792,6 +792,16 @@ compute (`tests/wide.rs`). What does not hold yet:
   such access bare) always emits; a miss after it goes on to `alone` 2 and 3 as before. Iterative scheduling,
   without a choice, lets the first accesses in statement order count. Test: `tests/core.rs
   exact_times_keep_the_pairs_limit`.
+- Index registers per window (2026-12-14, REQ-TC-901, draft). A near access (alone among the accesses, compute
+  beside it) reaches `-32..=31` words from its index register, so the near accesses of a place that does not move
+  between iterations (a fixed region, a stream of step 0) need one register per 64 words, not one each. The exact
+  times count them so: per place and bus, a variable per window starting at an accessed word, each near option
+  implies one of the windows that hold its word, and the at-most bound runs over the shared options, the near
+  options of moving places and the windows. The addressing matches it: a still chain for a type-4 access points into
+  the window of the least cover of its place's type-4 words (from the lowest word up, each window starting at the
+  lowest word left), placed so every word of the window is in reach, so it needs no more still registers than the
+  solver counted. Test: `tests/core.rs near_accesses_count_per_window` (records of 32 words at limit 1: kernels with
+  more near accesses than the limit, within one window; they emit and validate).
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{descriptions, failures, random, scattered};
+use common::{descriptions, failures, random, scattered, scattered_in};
 use sharc_isa::target::Cpu;
 use sharc_ksyn::{core, emit::emit, ksd, model::Model, prep::Ctx, search, spill, validate};
 
@@ -436,4 +436,91 @@ fn exact_times_keep_the_pairs_limit() {
             validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{}: {e}", d.name));
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-901
+/// The exact times count the accesses of a still record that are alone among the accesses
+/// beside compute (`-32..=31` from an index register) per window of 64 words, not per
+/// access: over records of 32 words with the limit 1, the shared accesses and the fewest
+/// windows that hold the near ones stay within the limit, some kernel has more near
+/// accesses than the limit (one per access would refuse it), and every kernel emits (the
+/// addressing covers the near words with as many still index registers) and validates.
+#[test]
+fn near_accesses_count_per_window() {
+    use sharc_ksyn::ir::Kind;
+    use sharc_ksyn::sched::PartKind;
+    let mut most = 0;
+    for seed in 1..=4 {
+        let text = scattered_in(seed, 16);
+        let d = ksd::parse(&text).expect("parses");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let word = |op: usize| match cx.g.ops[op].kind {
+            Kind::Load { obj, .. }
+            | Kind::Store {
+                obj, lane: None, ..
+            } if cx.d.objs[obj].region == 0 => Some(i64::from(cx.d.objs[obj].at.unwrap_or(0))),
+            _ => None,
+        };
+        let limit = 1;
+        let p = sharc_ksyn::rows::Params {
+            pairs: Some(limit),
+            ..core::params(3, 50_000)
+        };
+        let lb = search::ii_bound(&cx);
+        let Some((ii, s)) =
+            (lb..lb + 32).find_map(|ii| Some((ii, core::build_exact(&cx, ii, &p).ok()?)))
+        else {
+            panic!("{}: no exact times", d.name);
+        };
+        let row = |t: i32| t.rem_euclid(ii);
+        // the record's accesses whose form the limit counts (no lane store), placed once
+        // (a load placed again for far readers has no form of its own)
+        let once = |op: usize| {
+            let mem =
+                |q: &&sharc_ksyn::sched::Part| q.op == op && matches!(q.kind, PartKind::Mem(_));
+            s.parts.iter().filter(mem).count() == 1
+        };
+        let busy = |q: &sharc_ksyn::sched::Part| {
+            matches!(q.kind, PartKind::Mem(_) | PartKind::Move | PartKind::Call)
+        };
+        let comp = |q: &sharc_ksyn::sched::Part| {
+            matches!(q.kind, PartKind::Mul | PartKind::Alu | PartKind::Cond)
+        };
+        let (mut shared, mut near) = (0, Vec::new());
+        for q in s
+            .parts
+            .iter()
+            .filter(|q| matches!(q.kind, PartKind::Mem(_)))
+        {
+            let Some(w) = word(q.op).filter(|_| once(q.op)) else {
+                continue;
+            };
+            let beside = |f: &dyn Fn(&sharc_ksyn::sched::Part) -> bool| {
+                (s.parts.iter()).any(|r| f(r) && row(r.t) == row(q.t) && (r.op, r.t) != (q.op, q.t))
+            };
+            if beside(&busy) {
+                shared += 1;
+            } else if beside(&comp) {
+                near.push(w);
+            }
+        }
+        near.sort_unstable();
+        let (mut windows, mut end) = (0, i64::MIN);
+        for &w in &near {
+            if w > end {
+                windows += 1;
+                end = w + 63;
+            }
+        }
+        assert!(
+            shared + windows <= limit,
+            "{} II {ii}: {shared} shared, {windows} windows of {} near",
+            d.name,
+            near.len()
+        );
+        most = most.max(near.len());
+        let k = emit(&cx, &s).unwrap_or_else(|e| panic!("{}: {e}", d.name));
+        validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{}: {e}", d.name));
+    }
+    assert!(most > 1, "no kernel with more near accesses than the limit");
 }

@@ -451,6 +451,26 @@ impl<'c, 'a> Rows<'c, 'a> {
         })
     }
 
+    // TRLC-LINKS: REQ-TC-901
+    /// The word plain access `o` reads or writes when its place does not move between
+    /// iterations (a fixed region, a stream of step 0): its producer-given offset; `None`
+    /// for any other place, whose near accesses ride moving chains.
+    pub(crate) fn still_word(&self, o: usize) -> Option<i64> {
+        let obj = match self.cx.g.ops[o].kind {
+            Kind::Load { obj, .. } | Kind::Store { obj, .. } => obj,
+            _ => return None,
+        };
+        let still = matches!(
+            self.cx.d.regions[self.cx.d.objs[obj].region].kind,
+            RegionKind::Fixed
+                | RegionKind::Stream {
+                    step: 0,
+                    circ: false
+                }
+        );
+        still.then(|| i64::from(self.cx.d.objs[obj].at.unwrap_or(0)))
+    }
+
     // TRLC-LINKS: REQ-TC-890
     /// The claims that keep an access at `t` alone in its instruction: no other access or
     /// move, and (settings `alone` 3) no compute.

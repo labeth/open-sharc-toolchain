@@ -7796,3 +7796,27 @@ requirements:
   - test
   verificationCriteria: crates/cfront/tests/fuzz_regressions.rs crash_4f3230c4 and
     incomplete_members_are_not_members; crates/cfront/tests/corpus/err/init_empty_aggregate.c.
+- id: REQ-TC-901
+  title: Index registers counted per window of offsets in the exact times phase
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall count, against the limit on the index registers of the accesses of places at producer-given offsets, the
+    accesses of a place that does not move between iterations that are alone among the accesses beside compute once
+    per window of 64 consecutive words that holds them, each window's accesses being addressed by offsets from one
+    index register at a fixed word.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn17 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. A type-4
+    access reaches -32..31 words from its index register, so the near accesses of one window share one register; the
+    limit of REQ-TC-899 counted each of them as one register, which spent the limit on accesses that need none of
+    their own and sent others alone without compute. Options considered: per-access count (REQ-TC-899, rejected:
+    over-counts), fixed 64-word blocks (rejected: a cover by aligned blocks can need more windows than the least
+    cover), windows starting at any accessed word chosen by the solver, with the addressing building the least cover
+    (chosen).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs near_accesses_count_per_window.

@@ -617,16 +617,50 @@ impl Builder<'_> {
         let ireg = self.free_i(a.bcast)?;
         self.used_i.push(ireg);
         let (_, len) = self.shape(a.place);
+        let start = self.window_at(a);
         self.chains.push(Chain {
             ireg,
             place: a.place,
             bus: self.bus,
             parts: Vec::new(),
-            start: a.off,
+            start,
             adv: 0,
             len,
         });
         Some(self.chains.len() - 1)
+    }
+
+    // TRLC-LINKS: REQ-TC-901
+    /// Where a still chain for access `a` points: for a type-4 access (`-32..=31`), into the
+    /// window of 64 words that holds its word in the least cover of its place's type-4
+    /// words (the windows from the lowest word up, each starting at the lowest word left),
+    /// placed so that every word of the window is in reach; else at its own word. The exact
+    /// times count one index register per such window (`ims::exact`).
+    fn window_at(&self, a: &Acc) -> i64 {
+        if a.reach != Reach::Imm6 {
+            return a.off;
+        }
+        let mut words: Vec<i64> = (self.accs.iter())
+            .filter(|x| x.place == a.place && x.bcast == a.bcast && x.reach == Reach::Imm6)
+            .map(|x| x.off)
+            .collect();
+        words.sort_unstable();
+        words.dedup();
+        let (lo, hi) = (*OFFSETS.start(), *OFFSETS.end());
+        let mut k = 0;
+        while k < words.len() {
+            let first = words[k];
+            let inside = words[k..]
+                .iter()
+                .take_while(|&&w| w - first <= hi - lo)
+                .count();
+            let last = words[k + inside - 1];
+            if (first..=last).contains(&a.off) {
+                return (first - lo).min(last - hi).max(first);
+            }
+            k += inside;
+        }
+        a.off
     }
 
     // TRLC-LINKS: REQ-TC-781, REQ-TC-840

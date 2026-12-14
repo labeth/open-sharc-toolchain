@@ -143,6 +143,8 @@ const KINDS: [Claim; 11] = [
     Claim::NoComp,
 ];
 const SINGLE: usize = 8;
+/// The words one still index register reaches by a type-4 offset (`-32..=31`).
+const WINDOW: i64 = 64;
 const PM: usize = 4;
 
 // TRLC-LINKS: REQ-TC-895
@@ -503,21 +505,58 @@ impl<'c, 'a> Ims<'c, 'a> {
         m.opts.len() > before
     }
 
-    // TRLC-LINKS: REQ-TC-890, REQ-TC-895, REQ-TC-899
-    /// At most [`crate::rows::Params::pairs`] accesses of places at producer-given offsets
-    /// take a form that needs an index register of its own (the others go bare and ride
-    /// any chain of their place at any offset).
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-895, REQ-TC-899, REQ-TC-901
+    /// At most [`crate::rows::Params::pairs`] index registers for the accesses of places at
+    /// producer-given offsets that take a form needing one (the others go bare and ride any
+    /// chain of their place at any offset): one per shared access, one per near access of
+    /// a place that moves, and one per window of 64 words (offsets `-32..=31` from one still
+    /// index register) holding a near access of a place that does not move
+    /// ([`crate::rows::Rows::still_word`]); the addressing covers those words with as many
+    /// windows (`crate::addr`).
     fn pair_clauses(&self, m: &mut Model) {
         let Some(k) = self.rows.p.pairs else {
             return;
         };
-        let shared: Vec<i32> = m
-            .opts
-            .iter()
-            .filter(|x| x.form.is_some_and(Access::counted))
-            .map(|x| x.var)
-            .collect();
-        m.cnf.at_most(&shared, k as usize);
+        let mut counted = Vec::new();
+        // (region, bus) -> the windows' first words and their variables
+        let mut windows: BTreeMap<(usize, Bus), Vec<(i64, i32)>> = BTreeMap::new();
+        let still = |x: &Opt| {
+            let w = self.rows.still_word(x.node)?;
+            let r = crate::rows::region_of(self.rows.cx, x.node)?;
+            Some(((r, x.bus), w))
+        };
+        for x in m.opts.iter().filter(|x| x.form == Some(Access::Near)) {
+            if let Some((key, w)) = still(x) {
+                let ws = windows.entry(key).or_default();
+                if !ws.iter().any(|&(s, _)| s == w) {
+                    ws.push((w, 0));
+                }
+            }
+        }
+        for ws in windows.values_mut() {
+            ws.sort_unstable();
+            for x in ws.iter_mut() {
+                x.1 = m.cnf.var();
+            }
+            counted.extend(ws.iter().map(|x| x.1));
+        }
+        let opts = m.opts.clone();
+        for x in opts.iter().filter(|x| x.form.is_some_and(Access::counted)) {
+            match (x.form, still(x)) {
+                (Some(Access::Near), Some((key, w)))
+                    if std::env::var_os("KSYN_X_PERACC").is_none() =>
+                {
+                    let cover = windows[&key]
+                        .iter()
+                        .filter(|&&(s, _)| (s..s + WINDOW).contains(&w))
+                        .map(|&(_, v)| Lit::Var(v));
+                    let clause: Vec<Lit> = [Lit::Var(-x.var)].into_iter().chain(cover).collect();
+                    m.cnf.add(&clause);
+                }
+                _ => counted.push(x.var),
+            }
+        }
+        m.cnf.at_most(&counted, k as usize);
     }
 
     // TRLC-LINKS: REQ-TC-895
