@@ -7986,7 +7986,7 @@ requirements:
     shall bound the index registers of each data address generator by the chains that lay out and address the places
     whose words the engine lays out, as the chosen times and access forms build them, if chain-step counting is asked
     for.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn20 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
     the exact times counted no index or modify register for the tables, records and scratch blocks, so times that
@@ -8010,6 +8010,10 @@ requirements:
     per level, in a fixed object order with the descents counted; left for later: state words loaded and stored
     could then share instructions); a static main and hot classification with the layout following the times
     (chosen: exact for the emitter's construction, a few cardinality bounds).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): the exact times now count the index
+    registers the emitter needs, by the steps of the post-modify chains, so solved times no longer fail at addressing
+    (trk's record descriptions: no addressing miss on either CPU); tested with the count disabled; off by default and
+    part of the cache key; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: functional
