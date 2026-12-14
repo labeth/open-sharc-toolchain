@@ -192,10 +192,14 @@ fn unproved(ob: &Function) {
 }
 
 impl Planner<'_, '_> {
-    // TRLC-LINKS: REQ-TC-867
+    // TRLC-LINKS: REQ-TC-867, REQ-TC-933
     /// Whether the hot path leaves word `k` as it is: the body never stores it, or its
-    /// next value is assumed to be the word.
+    /// next value is assumed to be the word (once the hot path is planned: it is not among
+    /// the words the hot path stores).
     fn unstored(&self, k: &Key) -> bool {
+        if let Some(stored) = &self.stored {
+            return !stored.contains(k);
+        }
         match self.rates.lf.next.get(k) {
             None => true,
             Some(n) => {
@@ -205,11 +209,11 @@ impl Planner<'_, '_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-867
+    // TRLC-LINKS: REQ-TC-867, REQ-TC-933
     /// Hot node `h` as it is computed at an edge, if it only changes there: constants,
     /// values from before the loop, words the hot path does not store, frozen values (by
     /// their edge nodes) and operations of those that neither trap nor read other memory.
-    fn as_edge(&mut self, h: Id) -> Option<Id> {
+    pub(super) fn as_edge(&mut self, h: Id) -> Option<Id> {
         match self.dag.node(h).clone() {
             Node::Leaf(v) => (!self.header.contains(&v)).then_some(h),
             Node::Prev(k) => self.unstored(&k).then_some(h),
@@ -250,6 +254,16 @@ impl Planner<'_, '_> {
         self.fz.edges.push(e);
         self.fz.edge_of.insert(w, e);
         w
+    }
+
+    // TRLC-LINKS: REQ-TC-933
+    /// The carried word that is edge node `e` at every edge: the one there is, else a new
+    /// one.
+    pub(super) fn word_of(&mut self, e: Id) -> Id {
+        match self.fz.edges.iter().position(|x| *x == e) {
+            Some(at) => self.dag.word(at as u32, self.dag.ty(e)),
+            None => self.word(e),
+        }
     }
 
     // TRLC-LINKS: REQ-TC-867
@@ -336,12 +350,12 @@ impl Planner<'_, '_> {
         at.map(|a| if a == args { n } else { self.dag.op(i, a) })
     }
 
-    // TRLC-LINKS: REQ-TC-867
+    // TRLC-LINKS: REQ-TC-867, REQ-TC-934
     /// The hot value of the select or integer-to-float conversion `i` on exact operands
     /// `args` with its integer frozen: a float select whose arms only change at edges is
     /// one carried word; another select chooses by a carried integer word; a conversion is
     /// the carried converted word. `None` when the integer cannot be frozen.
-    pub(super) fn frozen(&mut self, i: &Inst, args: &[Id]) -> Option<Id> {
+    pub(super) fn frozen(&mut self, n: Id, i: &Inst, args: &[Id]) -> Option<Id> {
         let ty = i.ty?;
         let int = |dag: &Dag, n: Id| dag.ty(n) != Type::F32;
         match i.op {
@@ -360,6 +374,9 @@ impl Planner<'_, '_> {
                     let e = self.dag.op(i, vec![e, ae, be]);
                     return Some(self.word(e));
                 }
+                if let Some(w) = self.latch(n, e, (i, args)) {
+                    return Some(w);
+                }
                 let e = match self.dag.ty(e) {
                     Type::I1 => self
                         .dag
@@ -374,6 +391,31 @@ impl Planner<'_, '_> {
             }
             _ => None,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-934
+    /// The hot value of select `i` (node `n`) with frozen integer `e` when it is a frozen
+    /// latch ([`super::hoist`]): `n` is the next value of a word, one arm is that word as
+    /// the iteration finds it and the other changes at edges only. Between two edges the
+    /// select is idempotent, so its value from the second hot iteration on is its first
+    /// one: the carried word of the select on the word as it is at the edge.
+    fn latch(&mut self, n: Id, e: Id, (i, args): (&Inst, &[Id])) -> Option<Id> {
+        if !super::hoist::hoisting() {
+            return None;
+        }
+        let next = &self.rates.lf.next;
+        let own = |x: Id| matches!(self.dag.node(x), Node::Prev(k) if next.get(k) == Some(&n));
+        let arm = match (own(args[1]), own(args[2])) {
+            (false, true) => 1,
+            (true, false) => 2,
+            _ => return None,
+        };
+        let h = self.hot(args[arm]);
+        let at = self.as_edge(h)?;
+        let mut ops = args.to_vec();
+        (ops[0], ops[arm]) = (e, at);
+        let edge = self.dag.op(i, ops);
+        Some(self.word_of(edge))
     }
 
     // TRLC-LINKS: REQ-TC-867

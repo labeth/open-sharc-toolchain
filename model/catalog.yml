@@ -423,6 +423,10 @@ catalog:
     name: record words are asked for
     definition: sharc-cc runs with SIR_CLOCK_RECORD=1 (or sir::clock::Guard::record), which describes the instance words
       of a clocked loop's hot path as a record of the kernel's instance.
+  - id: FEAT-CLOCK-HOIST
+    name: hoisting of edge values is enabled
+    definition: sharc-cc runs with SIR_CLOCK_HOIST=1 (or sir::clock::Guard::hoist), which computes the parts of a clocked
+      loop's hot values that change at edges only as carried words (crates/sir/src/clock/hoist.rs).
   - id: FEAT-CLOCK-PROVER
     name: a prover of guard obligations is registered
     definition: The compiler has registered a prover of the clocking pass's guard obligations (sir::clock::set_prover).

@@ -676,7 +676,7 @@ fn only_levels_are_forced() {
 fn run_levels(
     m: &sir::Module,
     (seed, gain, wild): (u32, f32, bool),
-    modes: (u32, u32),
+    (modes, more): ((u32, u32), &[u32]),
 ) -> Vec<u32> {
     let mut it = sir::Interp::new(m);
     let addr = |it: &sir::Interp, n: &str| it.addr_of(n).unwrap();
@@ -693,14 +693,17 @@ fn run_levels(
         };
         it.mem(Space::Dm).write(x + k, bits);
     }
-    for (k, w) in [0, modes.0, 0, 0, modes.1, 0].iter().enumerate() {
-        it.mem(Space::Dm).write(d + k as u32, *w);
+    let words = [0, modes.0, 0, 0, modes.1, 0]
+        .into_iter()
+        .chain(more.iter().copied());
+    for (k, w) in words.enumerate() {
+        it.mem(Space::Dm).write(d + k as u32, w);
     }
     for _ in 0..2 {
         let args = [Val::W(d), Val::i32(32), Val::W(x), Val::W(y)];
         it.call("f", &args).unwrap();
     }
-    let mut out = it.read_global("d", 6).unwrap();
+    let mut out = it.read_global("d", 6 + more.len() as u32).unwrap();
     out.extend(it.read_global("y", 64).unwrap());
     out
 }
@@ -737,7 +740,10 @@ fn levels_are_frozen() {
     assert!(sir::clock::clock_loops_as(cf, how), "the loop qualifies");
     sir::verify_module(&c).unwrap_or_else(|e| panic!("{e:?}\n{c}"));
     for (input, modes) in cases() {
-        let (a, b) = (run_levels(&m, input, modes), run_levels(&c, input, modes));
+        let (a, b) = (
+            run_levels(&m, input, (modes, &[])),
+            run_levels(&c, input, (modes, &[])),
+        );
         assert_eq!(a, b, "{input:?} modes {modes:?}");
     }
 }
@@ -778,4 +784,138 @@ fn a_test_loads_before_the_stores() {
     assert_eq!(late.count(), 0, "loads after a store:\n{t}");
     let guard = *at("guard call ").first().expect("a call guard");
     assert!(guard > first_store, "the call stands after the stores: {t}");
+}
+
+/// [`LEVELS`] with a frozen latch whose other arm changes at edges only: word 6 takes word 7
+/// (which the loop never stores) under the level condition of word 2's latch, and the
+/// output adds `min(4.0, max(word 8, word 6))`, an operation of words that change at edges
+/// only (word 8 is never stored either).
+fn latch_module() -> sir::Module {
+    let latch = "  %70: i32 = const 6
+  %71: ptr.dm = ptradd %0, %70
+  %72: f32 = load %71
+  %73: i32 = const 7
+  %74: ptr.dm = ptradd %0, %73
+  %75: f32 = load %74
+  %76: f32 = select %38, %75, %72
+  store %71, %76
+  %77: i32 = const 8
+  %78: ptr.dm = ptradd %0, %77
+  %79: f32 = load %78
+  %80: f32 = max %79, %76
+  %81: f32 = const 1082130432
+  %82: f32 = min %81, %80
+  %83: f32 = add %58, %82
+  %59: ptr.dm = ptradd %3, %5
+  store %59, %83
+";
+    let t = LEVELS
+        .replace("global @d: dm 6", "global @d: dm 9")
+        .replace("ptr.dm noalias 6", "ptr.dm noalias 9")
+        .replace("  %59: ptr.dm = ptradd %3, %5\n  store %59, %58\n", latch);
+    sir::parse_module(&t).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The words 6, 7 and 8 of [`latch_module`] before the first call: the latch, its arm and
+/// the floor of the output's clamp.
+const LATCH_WORDS: [u32; 3] = [0x3F00_0000, 0x3F40_0000, 0x3E80_0000];
+
+// TRLC-LINKS: REQ-TC-933, REQ-TC-934
+/// With hoisting (docs/design/clocking.md 4.19) the frozen latch of [`latch_module`] is a
+/// carried word and the output's clamp of edge values another: the kernel description does
+/// not load word 6 and has a select and two operations fewer, and the clocked loop
+/// gives the original's results from every mode, for inputs from silence to events on every
+/// sample (NaN, infinite and zero samples among them). Without hoisting both are computed
+/// on every iteration.
+#[test]
+fn frozen_latches_are_carried_words() {
+    sir::clock::set_prover(prover);
+    let m = latch_module();
+    sir::verify_module(&m).unwrap();
+    let how = |hoist: bool| sir::clock::Guard {
+        force: Some(true),
+        freeze: Some(true),
+        hoist: Some(hoist),
+        ..Default::default()
+    };
+    let opt = sir::clock::KernelOptions {
+        name: "f_hot".into(),
+        routine: "_f_cold".into(),
+        fire: false,
+        old: None,
+        rest: None,
+        record: false,
+        buses: sir::clock::Buses::Dm,
+    };
+    let desc = |hoist: bool| {
+        let f = m.func("f").unwrap();
+        let mut ds = sir::clock::kernel_descs_as(f, &opt, how(hoist));
+        assert_eq!(ds.len(), 1, "one clocked loop");
+        ds.remove(0).expect("a description")
+    };
+    let (plain, hoisted) = (desc(false), desc(true));
+    let count = |d: &sir::clock::KernelDesc, what: &str| d.ksd.matches(what).count();
+    assert_eq!(count(&plain, "load INST@6"), 1, "{}", plain.ksd);
+    assert_eq!(count(&hoisted, "load INST@6"), 0, "{}", hoisted.ksd);
+    assert_eq!(
+        count(&hoisted, "store INST@6"),
+        1,
+        "the latch is stored: {}",
+        hoisted.ksd
+    );
+    let sel = |d: &sir::clock::KernelDesc| count(d, "sel.");
+    assert_eq!(sel(&hoisted) + 1, sel(&plain), "{}", hoisted.ksd);
+    assert!(
+        hoisted.ops + 3 <= plain.ops,
+        "{} {}",
+        hoisted.ops,
+        plain.ops
+    );
+    let mut c = m.clone();
+    let cf = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
+    assert!(
+        sir::clock::clock_loops_as(cf, how(true)),
+        "the loop qualifies"
+    );
+    sir::verify_module(&c).unwrap_or_else(|e| panic!("{e:?}\n{c}"));
+    for (input, modes) in cases() {
+        let a = run_levels(&m, input, (modes, &LATCH_WORDS));
+        let b = run_levels(&c, input, (modes, &LATCH_WORDS));
+        assert_eq!(a, b, "{input:?} modes {modes:?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-936
+/// A call guard keeps the words its routine needs as the iteration found them. In
+/// [`latch_module`] the crossing's test loads word 3 (the sample before), which the routine
+/// needs too: with hoisting the guard keeps the test's load of it, without it the
+/// description loads the word a second time.
+#[test]
+fn a_kept_word_is_loaded_once() {
+    sir::clock::set_prover(prover);
+    let m = latch_module();
+    let f = m.func("f").unwrap();
+    let opt = sir::clock::KernelOptions {
+        name: "f_hot".into(),
+        routine: "_f_cold".into(),
+        fire: false,
+        old: Some(vec![3]),
+        rest: None,
+        record: false,
+        buses: sir::clock::Buses::Dm,
+    };
+    let loads = |hoist: bool| {
+        let how = sir::clock::Guard {
+            force: Some(true),
+            freeze: Some(true),
+            hoist: Some(hoist),
+            ..Default::default()
+        };
+        let mut ds = sir::clock::kernel_descs_as(f, &opt, how);
+        let d = ds.remove(0).expect("a description");
+        assert!(d.ksd.contains(" keep "), "{}", d.ksd);
+        d.ksd.matches("= load INST@3").count()
+    };
+    assert_eq!(loads(false), 2, "without hoisting the word is loaded again");
+    assert_eq!(loads(true), 1, "the kept word is the test's load");
 }

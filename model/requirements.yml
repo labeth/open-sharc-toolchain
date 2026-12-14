@@ -6690,6 +6690,80 @@ requirements:
   verificationCriteria: crates/sharc-ksyn/tests/semantics.rs second_broadcast_region_reaches_both_lanes; crates/sharc-ksyn
     tests/core.rs (seeded random descriptions with a record on either bus); crates/sharc-cc/tests/clockk_sim.rs
     pm_parts_match_the_interpreter.
+- id: REQ-TC-933
+  title: Values of a clocked loop's hot path that change at edges only computed at the edges
+  text: Where hoisting of edge values is enabled, when the compiler plans the lanes of a clocked sample loop, the
+    toolchain shall compute each largest part of a stored or output hot value that is built only from constants,
+    values defined before the loop, instance words the hot path does not store and carried words as a carried word
+    at the edges of the loop, and read that word in the hot path instead of computing the part.
+  status: draft
+  notes: |-
+    Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.19. Between two
+    edges (before the loop, after every exact iteration) such a part has one value, so computing it once there gives
+    the same bits; no operation changes. trk: the output's clamp min(fConst1, max(fConst2, fRec0)), 2 ALU operations
+    a sample (forced call-guard description 75 -> 73). Options considered: folding only constants (the description
+    did that already); folding in the kernel description (it cannot add carried words, the binding computes them);
+    the planner, where frozen values are carried words already (chosen). Off by default: SIR_CLOCK_HOIST=1 or
+    sir::clock::Guard::hoist. sir::clock::hoist (hoisting, with_hoist, Planner::hoist), freeze.rs (as_edge, word_of,
+    unstored once the stores are planned), plan.rs (Plan::hoisted).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs frozen_latches_are_carried_words (the description has two
+    operations fewer; the clocked loop's results are the original's in the interpreter for every mode and input,
+    NaN, infinite and zero samples among them); trk in the simulator, clocked with frozen levels and hoisting, on
+    both CPUs (bench and held tone, output hashes today's).
+- id: REQ-TC-934
+  title: A frozen latch with an arm that changes at edges only as a carried word
+  text: Where freezing of levels is enabled and hoisting of edge values is enabled, when the compiler plans the lanes
+    of a clocked sample loop, the toolchain shall, for a word whose next value is a select whose condition is frozen,
+    one of whose arms is that word and whose other arm changes at edges only, make the select's hot value the
+    carried word of that select computed at the edges on the word as it is there, and keep storing the word on every
+    hot iteration.
+  status: draft
+  notes: |-
+    Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.19. With the
+    condition and the other arm fixed between edges the select is idempotent, so its value from the first hot
+    iteration on is the select on the word at the edge. The store stays: after an exact iteration the word holds the
+    exact value and a loop that ends there must leave it; dropping the store needs a flag from the kernel's fire and
+    exit code that a hot iteration ran since the edge (considered, not built: it changes sharc-ksyn's emitted entry
+    and exit and the shim). trk: fRec0 and the word after it, each a broadcast record load, a copy and an isel a
+    sample; frozen descriptions 98 / 98 / 100 -> 92 / 92 / 92 with REQ-TC-933 and REQ-TC-936. Off by default
+    (SIR_CLOCK_HOIST=1). sir::clock::freeze (Planner::latch).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs frozen_latches_are_carried_words (no load of the latch's
+    word, one select fewer, the word still stored; results the original's in the interpreter); trk in the simulator,
+    clocked with frozen levels and hoisting, on both CPUs (bench and held tone, output hashes today's).
+- id: REQ-TC-936
+  title: A word a call guard keeps loaded once
+  text: Where hoisting of edge values is enabled, when the compiler describes a clocked sample loop as a kernel, the
+    toolchain shall, for a kernel with a call guard, keep a word the guard's routine needs as the iteration found it
+    in the register of a load the guard's tests make of that word, if there is one, instead of loading it again.
+  status: draft
+  notes: |-
+    Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.19. kdesc made
+    the kept loads before the tests' loads and did not record them, so a word both need was loaded twice (trk: words
+    83, 155, 212; call guard with keep 100 -> 97 on the bus bound). The tests' loads are now made first (both stand
+    before every store). Under the hoisting switch so that existing descriptions do not change. sir::clock::kdesc
+    describe.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs a_kept_word_is_loaded_once.
 - id: REQ-TC-950
   title: The rotation window of modify-register rotation chosen per function
   text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest

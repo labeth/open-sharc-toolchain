@@ -817,7 +817,7 @@ fn induction(plan: &Plan, params: &[Value]) -> R<Value> {
         .ok_or_else(|| "the carried value is no induction".into())
 }
 
-// TRLC-LINKS: REQ-TC-831
+// TRLC-LINKS: REQ-TC-831, REQ-TC-936
 /// The kernel description of the hot path of `plan` (its loop header has parameters
 /// `params`), or why there is none.
 pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<KernelDesc> {
@@ -850,8 +850,15 @@ pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<Kernel
     let is_store = |s: &String| s.starts_with("store ");
     let (stores, values) = std::mem::take(&mut b.stmts).into_iter().partition(is_store);
     b.stmts = values;
-    b.keep()?;
-    b.fold(&fold)?;
+    if plan.hoisted {
+        // The tests' loads first: a word the routine needs that a test loads is kept
+        // from that load, not loaded again.
+        b.fold(&fold)?;
+        b.keep()?;
+    } else {
+        b.keep()?;
+        b.fold(&fold)?;
+    }
     let call = b.call();
     if opt.old.is_some() {
         b.stmts.extend::<Vec<String>>(stores);

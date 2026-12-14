@@ -56,6 +56,8 @@ pub(crate) struct Plan {
     pub shadows: Vec<(Key, Key)>,
     /// Words (held, counters) whose assumption was made.
     pub assumed: usize,
+    /// Values that change at edges only are carried words ([`super::hoist`]).
+    pub hoisted: bool,
 }
 
 pub(super) struct Planner<'a, 'b> {
@@ -70,6 +72,8 @@ pub(super) struct Planner<'a, 'b> {
     pub(super) header: &'b BTreeSet<Value>,
     /// The frozen values ([`super::freeze`]).
     pub(super) fz: super::freeze::Frozen,
+    /// Once the hot path is planned: the words it stores ([`super::hoist`]).
+    pub(super) stored: Option<BTreeSet<Key>>,
 }
 
 impl Plan {
@@ -112,7 +116,7 @@ pub(crate) fn plan(rates: &mut Rates, header: &BTreeSet<Value>) -> Option<Plan> 
     Some(first)
 }
 
-// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867
+// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867, REQ-TC-933
 /// One round of [`plan`]: the rows of `levels` are not assumed false. The plan, and the
 /// rows it forces; `None` when no assumption could be made or a level could not be
 /// frozen.
@@ -130,20 +134,22 @@ fn plan_with(
         memo: BTreeMap::new(),
         header,
         fz: super::freeze::Frozen::new(levels),
+        stored: None,
     };
     let assumed = p.assume_words();
     if assumed == 0 {
         return None;
     }
     let lf = p.rates.lf;
-    let (stores, shadows) = p.words();
+    let (mut stores, shadows) = p.words();
     let carried = lf.carried.iter().map(|n| p.hot(*n)).collect();
-    let outs = lf
+    let mut outs: Vec<(Id, Id)> = lf
         .outs
         .iter()
         .map(|o| (p.hot(o.addr), p.hot(o.val)))
         .collect();
     let (tests, rows, of) = p.guard(&stores)?;
+    p.hoist(&mut stores, &mut outs);
     let words = p.fz.words(&p.dag);
     let test_vals = super::table::test_nodes(&mut p.dag, &tests, words.len() as u32);
     let forced = forced_rows(&tests, &of);
@@ -158,6 +164,7 @@ fn plan_with(
         outs,
         shadows,
         assumed,
+        hoisted: super::hoist::hoisting(),
     };
     Some((plan, forced))
 }
@@ -284,15 +291,15 @@ impl Planner<'_, '_> {
         Some((tests, rows, of))
     }
 
-    // TRLC-LINKS: REQ-TC-867
+    // TRLC-LINKS: REQ-TC-867, REQ-TC-934
     /// The hot value of the select or conversion `i` on `args` when an assumption about it
     /// was not made since `denied` because its row is a level: the frozen value. A level
     /// that cannot be frozen fails the round.
-    fn level(&mut self, denied: usize, (i, args): (&Inst, &[Id])) -> Option<Id> {
+    fn level(&mut self, n: Id, denied: usize, (i, args): (&Inst, &[Id])) -> Option<Id> {
         if self.fz.denied == denied {
             return None;
         }
-        let h = self.frozen(i, args);
+        let h = self.frozen(n, i, args);
         self.fz.failed |= h.is_none();
         h
     }
@@ -446,7 +453,7 @@ impl Planner<'_, '_> {
         if let Some(z) = self.zero_converted(&i, &args) {
             return z;
         }
-        if let Some(h) = self.level(denied, (&i, &args)) {
+        if let Some(h) = self.level(n, denied, (&i, &args)) {
             return h;
         }
         let hot: Vec<Id> = args.iter().map(|a| self.hot(*a)).collect();

@@ -23,6 +23,7 @@ mod emit;
 mod expr;
 mod fold;
 mod freeze;
+mod hoist;
 mod kdesc;
 mod lanes;
 mod lift;
@@ -121,6 +122,10 @@ pub struct Guard {
     /// in program memory (clocking.md 4.18) are put on the PM bus, not on the bus the
     /// engine chooses (a setting for tests and measurements; `SIR_CLOCK_PM=1`).
     pub pm: Option<bool>,
+    /// `Some`: whether values that change at edges only are computed there and frozen
+    /// latches are carried words (clocking.md 4.19), whatever the environment says
+    /// (`SIR_CLOCK_HOIST=1`).
+    pub hoist: Option<bool>,
 }
 
 // TRLC-LINKS: REQ-TC-931
@@ -149,7 +154,7 @@ fn record_form(f: &Function, how: &Guard) -> bool {
 
 type Bind<'a, 'm> = (Guard, &'a mut Maker<'m>);
 
-// TRLC-LINKS: REQ-TC-833
+// TRLC-LINKS: REQ-TC-833, REQ-TC-933
 /// One loop of [`bind_kernels`].
 fn bind_loop(f: &mut Function, l: &crate::loopcopy::Loop, how: Bind) -> Result<Added, String> {
     let lf = lift::lift(f, l).ok_or("the body does not lift")?;
@@ -157,15 +162,7 @@ fn bind_loop(f: &mut Function, l: &crate::loopcopy::Loop, how: Bind) -> Result<A
     let head = &f.blocks[l.header];
     let defs = head.insts.iter().filter_map(|i| i.result);
     let carried = head.params.iter().copied().chain(defs).collect();
-    let mut planned = || plan::plan(&mut rates, &carried);
-    let forced = || match how.0.force {
-        Some(on) => plan::with_force(on, planned),
-        None => planned(),
-    };
-    let plan = match how.0.freeze {
-        Some(on) => freeze::with_freeze(on, forced),
-        None => forced(),
-    };
+    let plan = under(&how.0, || plan::plan(&mut rates, &carried));
     let plan = plan.filter(|p| p.assumed >= ASSUMED_MIN);
     let plan = plan.ok_or("nothing to assume")?;
     bind_planned(f, (&lf, &plan), how)
@@ -255,17 +252,28 @@ pub fn clock_loops(f: &mut Function) -> bool {
     changed
 }
 
-// TRLC-LINKS: REQ-TC-793, REQ-TC-867
+// TRLC-LINKS: REQ-TC-793, REQ-TC-867, REQ-TC-933
 /// [`clock_loops`] with the rows forced and the levels frozen as `how` says (its other
 /// fields are for bound kernels), whatever the environment says.
 pub fn clock_loops_as(f: &mut Function, how: Guard) -> bool {
-    let forced = |f: &mut Function| match how.force {
-        Some(on) => plan::with_force(on, || clock_loops(f)),
-        None => clock_loops(f),
+    under(&how, || clock_loops(f))
+}
+
+// TRLC-LINKS: REQ-TC-860, REQ-TC-867, REQ-TC-933
+/// Runs `f` with the plans of this thread forcing, freezing and hoisting as `how` says
+/// where it says it (its `Some` fields), else as the environment says.
+fn under<T>(how: &Guard, f: impl FnOnce() -> T) -> T {
+    let forced = || match how.force {
+        Some(on) => plan::with_force(on, f),
+        None => f(),
     };
-    match how.freeze {
-        Some(on) => freeze::with_freeze(on, || forced(f)),
-        None => forced(f),
+    let frozen = || match how.freeze {
+        Some(on) => freeze::with_freeze(on, forced),
+        None => forced(),
+    };
+    match how.hoist {
+        Some(on) => hoist::with_hoist(on, frozen),
+        None => frozen(),
     }
 }
 
@@ -287,6 +295,16 @@ pub fn kernel_descs(f: &Function, opt: &KernelOptions) -> Vec<Result<KernelDesc,
         .iter()
         .map(|(params, p)| kdesc::describe(p, params, opt));
     descs.collect()
+}
+
+// TRLC-LINKS: REQ-TC-831, REQ-TC-933
+/// [`kernel_descs`] with the plans forced, frozen and hoisted as `how` says.
+pub fn kernel_descs_as(
+    f: &Function,
+    opt: &KernelOptions,
+    how: Guard,
+) -> Vec<Result<KernelDesc, String>> {
+    under(&how, || kernel_descs(f, opt))
 }
 
 // TRLC-LINKS: REQ-TC-839
@@ -419,6 +437,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         freeze: None,
         record: None,
         pm: None,
+        hoist: None,
     };
     let mut make = |r: &Request| maker(r);
     match bind_planned(f, (lf, plan), (how, &mut make)) {

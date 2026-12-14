@@ -1058,6 +1058,76 @@ registers across iterations) rather than another bus. A record on either bus tha
 PM, beside a fixed region on PM with more broadcast loads, would still share I9; the descriptions here
 have none.
 
+### 4.19 Where the frozen descriptions' floor comes from, and values computed at the edges (REQ-TC-933, REQ-TC-934, REQ-TC-936, 2026-12-14)
+
+The engine's bound (`sharc-ksyn`, "ii bound" line, the same on both CPUs) of trk's call-guard and exit-guard
+descriptions with frozen levels (4.14, record form 4.17) is 98 / 100, against 75 with the levels forced and 72 for
+the hand-written `trk_force_r_rec`. Compute bounds them: the bound is the multifunction ALU operations plus the
+single-field operations plus the instructions alone (`66 mul, 88 ALU, 6 single, 4 alone` = 98); the buses give 97
+(52 record accesses on DM, 67 table loads of which 32 may be on PM, 10 instructions without an access), 100 with the
+call guard's `keep`.
+
+**Accounting** (frozen exit description against the hand-written one, 22 ALU operations more):
+
+| what | ALU | produced by |
+|---|---:|---|
+| a second compare in each band's crossing row: `max(a*z - b*e, z' - K)` instead of `a*z - b*e + K` | 3 | the row's two compares (4.9: a row keeps every compare); also in the forced description (69 = 66 + 3) |
+| the envelope level's flip test `s*E - t` | 1 | `table::flip`, one side changes at edges only |
+| three share-of-envelope flip tests `s*p - s*q + off` | 6 | `table::flip`, both sides vary; the offset makes a test quiet while it does not matter |
+| three counter flip tests `t - s*float(n)` | 3 (+3 `floatby`) | `table::flip` on a compare of a counter |
+| the fold over 10 tests per lane instead of 4 | 6 | `kdesc::fold` |
+
+And outside the ALU count: the two frozen latches of the output (`fRec0`, word 51; and word 52), each a broadcast
+record load, a `copy` and an `isel` (`freeze::frozen`, "any other select"), and the output's clamp
+`min(fConst1, max(fConst2, fRec0))`, two ALU operations on values that change at edges only (in the forced
+description too: `fmax T35 T36`). The call guard's description loaded words 83, 155 and 212 twice: once for the
+words its routine needs (`keep`) and once for the tests (`kdesc::describe` made the kept loads first and did not
+record them).
+
+**Values that change at edges only** (`SIR_CLOCK_HOIST=1`, `sir::clock::Guard::hoist`; off by default;
+`sir::clock::hoist`). A stored or output value whose largest parts are built from constants, values from before the
+loop, words the hot path does not store and carried words has one value between two edges: such a part becomes a
+carried word, computed where the frozen words are (before the loop and after every exact iteration) and read as one
+table word. No operation changes and no new compare appears, so the values are the same bits.
+
+**Frozen latches.** With the same switch, a select whose condition is frozen, one of whose arms is the word that the
+select is the next value of and whose other arm changes at edges only is the carried word `select(W, a, x)` with `x`
+the word as it is at the edge (`freeze::latch`). Between two edges `W` and `a` hold, so the select is idempotent: the
+first hot iteration gives `select(W, a, x)` and every later one gives that value again. The word is still stored
+every iteration: after an exact iteration it holds the exact value, which may differ from the carried one, and a
+loop that ends right after an edge must leave that value (dropping the store needs a flag that says whether a hot
+iteration ran since the edge, which the kernel's fire and exit code would have to provide; not built). The latch's
+load, `copy` and select go, and an operation of it that changes at edges only (trk's clamp) becomes a carried word
+too.
+
+**One load for a kept word.** With hoisting the description makes the tests' loads before the words the call guard
+keeps, so a kept word a test loads is kept from that load.
+
+**Bounds** (`sharc-ksyn` "ii bound", identical on adsp-2146x and adsp-2156x):
+
+| description | before | `SIR_CLOCK_HOIST=1` |
+|---|---:|---:|
+| frozen, exit guard | 98 (compute; buses 97) | 92 (compute 66 / 86 / 4 / 2; buses 86) |
+| frozen, call guard | 98 (compute; buses 97) | 92 (compute; buses 86) |
+| frozen, call guard with `keep` | 100 (buses; compute 98) | 92 (compute; buses 87) |
+| forced, call guard | 75 (compute; buses 69) | 73 (compute 55 / 67 / 4 / 2; buses 67) |
+
+**Rejected or open** (bounds measured on hand-edited descriptions):
+
+- *Counter deadlines.* The three counter flip tests as one integer test of a carried deadline word (`K - n`, joined
+  by an integer minimum after the lane fold) would take the frozen bound to about 85; dropping the counters'
+  per-sample updates as well (the kernel runs to the earliest deadline and the counters are brought up to date at a
+  fire and at the end) to about 82. The first is a change of the plan, the fold and the SIR guard; the second needs
+  the kernel's trip count and fire code, the shim and the exact iteration to know how many iterations ran.
+- *Plain loads of single record words* (both lane words written): the bound falls by at most 1 (the input stream
+  gets the broadcast register back); it may matter for the engine's addressing, not for the bound.
+- *Pairing singleton tests or the non-adjacent pair of envelope words 24 / 214:* SHARC has no lane merge without
+  memory; with the merges the bound rises (by 6 to 10).
+- *Factoring the flip test as `s * (p - q)`:* saves multiplies only, which do not bound these descriptions.
+- What stays above the forced description after all of the above is the four float flip tests of the levels (the
+  envelope level and the three shares, 11 compute slots with their fold steps): the cost of freezing instead of
+  forcing.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
@@ -1095,6 +1165,9 @@ have none.
   chooses (4.18).
 - REQ-TC-932: a record on either bus contends for each bus's broadcast register with the regions fixed on
   that bus (4.18).
+- REQ-TC-933: values of the hot path that change at edges only are carried words (4.19, `SIR_CLOCK_HOIST=1`).
+- REQ-TC-934: a frozen latch whose other arm changes at edges only is a carried word (4.19).
+- REQ-TC-936: a word a call guard keeps that a test loads is loaded once (4.19).
 
 ## 6. Gates (S2)
 
