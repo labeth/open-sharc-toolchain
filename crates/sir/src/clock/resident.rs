@@ -223,6 +223,7 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     /// The word of `p` that address `a` is, if known.
+    // TRLC-LINKS: REQ-TC-869
     fn word(&self, a: Value) -> Option<i64> {
         match self.facts.key_of(a) {
             (Root::Val(v), at) if v == self.p => Some(at),
@@ -259,6 +260,7 @@ impl Scan<'_> {
     }
 
     /// A store at address `a`: none in an `init` function that the survey leaves out.
+    // TRLC-LINKS: REQ-TC-869
     fn store(&self, a: Value) -> Use {
         match self.init {
             true => Use::Read,
@@ -268,6 +270,7 @@ impl Scan<'_> {
 
     /// `a` as argument `n` of call `i`: the object itself passed to a function with the
     /// fact as its own is no use the survey counts.
+    // TRLC-LINKS: REQ-TC-869
     fn call(&self, i: &Inst, n: usize, a: Value) -> Use {
         match self.own(i, n) && a == self.p {
             true => Use::Read,
@@ -277,6 +280,7 @@ impl Scan<'_> {
 
     /// Whether call `i` passes its argument `n` to a function with the fact, as the object
     /// of that function's reserve.
+    // TRLC-LINKS: REQ-TC-869
     fn own(&self, i: &Inst, n: usize) -> bool {
         let Imm::Sym(c, _) = &i.imm else {
             return false;

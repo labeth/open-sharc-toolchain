@@ -1413,6 +1413,7 @@ fn reach_word(
 }
 
 /// A new constant `n` of `c` and its instruction.
+// TRLC-LINKS: REQ-TC-900
 fn num_inst(c: &mut Function, n: i64) -> (Value, Inst) {
     let r = c.new_value(Type::I32);
     (
@@ -1422,6 +1423,7 @@ fn num_inst(c: &mut Function, n: i64) -> (Value, Inst) {
 }
 
 /// A new address `p` + `off` of type `ty` in `c` and its instruction.
+// TRLC-LINKS: REQ-TC-900
 fn add_inst(c: &mut Function, (p, ty): (Value, Type), off: Value) -> (Value, Inst) {
     let a = c.new_value(ty);
     (a, inst((a, ty), Opcode::PtrAdd, (Imm::None, vec![p, off])))
