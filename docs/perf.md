@@ -107,6 +107,26 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 637 | 22.0 per sample | 558 | 5 637 | 13 047 |
 <!-- bench:end -->
 
+### Rises against the old field-by-field rows (2026-12-14)
+
+When the rows became single measurements (ADR-TC-BUDGET-ROWS), five rows showed small rises
+against the old file. Each old row was a real measurement, of code from before the public
+import; the builds in between were measured on the same simulator to find where each moved:
+
+| row | old row | now | where it moved | verdict |
+|---|---|---|---|---|
+| `-O2`/fast `biquad_cascade.c` | 1 602 cycles, 44 stack | 1 590, 46 | multiplier/ALU partner order and the least-recently-freed register order | trade: -12 cycles for 2 reloads |
+| `-O2`/fast `conv_cmac.c` | 17 782, 44 | 17 266, 46 | the least-recently-freed order decided on the finished code (17 656, 46), later passes | trade: -516 cycles |
+| `-O2`/fast `faust_eqchain.c` | 22 987, 5 045 | 22 147, 5 054 | the modify-register rotation change (22 979, 5 054), later passes | trade: -840 cycles |
+| `-O2` `eq_setup.c` | 87 075, 6 541 | 86 635, 6 547 | rotation (86 881, 6 475), then the least-recently-freed order (86 769, 6 547) | trade: -440 cycles |
+| `-O2` `shaper_os2.c` | 65 756, 2 983 | 65 769, 2 999 | 66 281 / 2 999 with rotation, 65 740 / 2 719 after the register-order work, 65 769 / 2 999 when the DAG stall model counted B and L writes and dead immediates went | estimate tie |
+
+shaper_os2's last step comes from more exact estimates, not from a worse mechanism: with the
+model change reverted, the old allocation (65 740, 2 719) returns. The allocation choices of
+`_ws_process` are within a few estimate units of each other (least-recently-freed order 2 756
+against 2 752; multiplier/ALU pairs tied), and a reload in the oversampling loop decides 29 cycles
+(0.04 %). The estimate cannot tell these apart better until it models the PM-bus conflicts of that loop.
+
 ### Combined compiler after the 2026-12-03 integration
 
 agent/perf-bench2, agent/simd, agent/loops, agent/libm and agent/model-up merged into main;
