@@ -604,6 +604,22 @@ struct Frame {
     open: bool,
 }
 
+impl Frame {
+    // TRLC-LINKS: REQ-TC-839
+    /// The frame of an exact iteration of `form` in function `c` (its pointer a new value):
+    /// the kept words [`Form::Rest`] names, or none and open for new ones.
+    fn new(c: &mut Function, form: Form) -> Frame {
+        Frame {
+            ptr: c.new_value(Type::Ptr(Space::Dm)),
+            at: match form {
+                Form::Rest(Some(at)) => at.clone(),
+                _ => BTreeMap::new(),
+            },
+            open: matches!(form, Form::Rest(None)),
+        }
+    }
+}
+
 // TRLC-LINKS: REQ-TC-833
 /// Whether instruction `i` computes its result from its operands alone.
 fn pure(i: &Inst) -> bool {
@@ -614,6 +630,24 @@ fn pure(i: &Inst) -> bool {
 const STRAY: &str = "an induction value or stream pointer outside a stream address";
 
 impl Exact<'_> {
+    // TRLC-LINKS: REQ-TC-869
+    /// The kernel's instance is a part of the program's: the entry sets the kernel pointer
+    /// to word `base` of the instance.
+    fn placed(&mut self, base: u32) {
+        let off = self.c.new_value(Type::I32);
+        self.entry.push(inst(
+            (off, Type::I32),
+            Opcode::Const,
+            (Imm::Int(i64::from(base)), vec![]),
+        ));
+        let at = (Imm::None, vec![self.cx.inst, off]);
+        self.entry.push(inst(
+            (self.kernel, Type::Ptr(Space::Dm)),
+            Opcode::PtrAdd,
+            at,
+        ));
+    }
+
     // TRLC-LINKS: REQ-TC-833
     /// Whether outside value `v` can be computed again from constants and the instance
     /// pointer (a stream base cannot: the function gets the pointer of its iteration).
@@ -895,14 +929,7 @@ fn exact(
     let mut c = f.clone();
     let at = c.new_value(Type::Ptr(Space::Dm));
     let kernel = c.new_value(Type::Ptr(Space::Dm));
-    let frame = Frame {
-        ptr: c.new_value(Type::Ptr(Space::Dm)),
-        at: match form {
-            Form::Rest(Some(at)) => at.clone(),
-            _ => BTreeMap::new(),
-        },
-        open: matches!(form, Form::Rest(None)),
-    };
+    let frame = Frame::new(&mut c, form);
     let mut x = Exact {
         cx,
         scope,
@@ -917,16 +944,7 @@ fn exact(
         frame,
     };
     if let Some(base) = cx.place {
-        // The kernel's instance is a part of the program's.
-        let off = x.c.new_value(Type::I32);
-        x.entry.push(inst(
-            (off, Type::I32),
-            Opcode::Const,
-            (Imm::Int(i64::from(base)), vec![]),
-        ));
-        let at = (Imm::None, vec![cx.inst, off]);
-        x.entry
-            .push(inst((kernel, Type::Ptr(Space::Dm)), Opcode::PtrAdd, at));
+        x.placed(base);
     }
     let after = x.c.add_block();
     x.one_iteration(after);
@@ -1193,88 +1211,13 @@ fn rewrite(
     let e = entry(f, cx);
     let ok = runs(f, cx, (&e, bound.min_count))?;
     let mut b = Builder::outside(f, cx.lf, cx.plan);
-    let k = match cx.place {
-        Some(base) => word_at(&mut b, cx.inst, base),
-        None => {
-            let words = Imm::Int(i64::from(bound.inst_words.max(1)));
-            b.push((Opcode::Stack, Type::Ptr(Space::Dm)), words, vec![])
-        }
-    };
-    let kk = cx.kernel(&mut b, k);
-    if kk.1.is_some() {
-        // Word 0 of the DM part: the address of the part in program memory.
-        let part = part_word(&mut b, kk, (0, true))?;
-        let a = word_at(&mut b, k, 0);
-        b.store(a, part);
-    }
-    let (once, each): (Vec<_>, Vec<_>) = bound
-        .tables
-        .iter()
-        .zip(resident)
-        .partition(|(_, r)| cx.place.is_some() && **r);
-    let each: Vec<TableWord> = each.into_iter().map(|t| t.0.clone()).collect();
-    let once: Vec<TableWord> = once.into_iter().map(|t| t.0.clone()).collect();
-    cx.fill(&mut b, (kk, &each), true)?;
-    let table: BTreeSet<(u32, bool)> = bound.tables.iter().map(|t| (t.word, t.pm)).collect();
-    let dm = (0..bound.inst_words).filter(|w| *w > 0 || kk.1.is_none());
-    let state = dm
-        .map(|w| (w, false))
-        .chain((0..bound.pm_words).map(|w| (w, true)));
-    for w in state.filter(|w| !table.contains(w)) {
-        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-        let a = part_word(&mut b, kk, w)?;
-        b.store(a, zero);
-    }
-    copy(&mut b, cx, kk, true)?;
-    let dirty = cx.place.map(|base| base + bound.inst_words);
-    let test = dirty.map(|d| {
-        let a = word_at(&mut b, cx.inst, d);
-        let v = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
-        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-        b.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Eq), vec![v, zero])
-    });
+    let site = Site::new(&mut b, cx, (bound, resident))?;
+    let test = site.setup(&mut b)?;
     let first = std::mem::take(&mut b.insts);
-    let refill = match dirty {
-        Some(d) => {
-            cx.fill(&mut b, (kk, &once), true)?;
-            let a = word_at(&mut b, cx.inst, d);
-            let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
-            b.store(a, one);
-            Some(std::mem::take(&mut b.insts))
-        }
-        None => None,
-    };
-    let ptrs = e.ptrs.iter().map(|p| p.0);
-    let inst = cx.reads_inst.then_some(cx.inst);
-    let mut args: Vec<Value> = [Some(k), inst].into_iter().flatten().chain(ptrs).collect();
-    args.push(e.left);
-    // Unused argument words up to the first stack word: every outside value is in the
-    // caller's frame, none in a register the kernel would have to keep.
-    while !env.is_empty() && args.len() < ARG_REGS {
-        args.push(b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]));
-    }
-    args.extend(env);
-    let tys: Vec<Type> = args.iter().map(|a| b.f.ty(*a)).collect();
-    b.insts.push(Inst {
-        result: None,
-        ty: None,
-        op: Opcode::Call,
-        flags: Flags::default(),
-        imm: Imm::Sym(bound.kernel.clone(), 0),
-        args,
-    });
-    copy(&mut b, cx, kk, false)?;
-    shadows(&mut b, cx);
+    let refill = site.refill(&mut b)?;
+    let tys = site.call(&mut b, (&e, env))?;
     let call = std::mem::take(&mut b.insts);
-    let fallback = match dirty {
-        Some(d) => {
-            let a = word_at(&mut b, cx.inst, d);
-            let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-            b.store(a, zero);
-            Some(std::mem::take(&mut b.insts))
-        }
-        None => None,
-    };
+    let fallback = site.clear(&mut b);
     let to = |block: Block, args: Vec<Value>| Target { block, args };
     let header = Block(l.header as u32);
     let start = to(header, vec![cx.count.start]);
@@ -1308,10 +1251,144 @@ fn rewrite(
     Ok(tys)
 }
 
+/// Where and how the rewritten loop calls its kernel ([`rewrite`]).
+struct Site<'a> {
+    cx: &'a Cx<'a>,
+    bound: &'a Bound,
+    /// The kernel's instance.
+    k: Kernel,
+    /// The dirty word, with [`Cx::place`].
+    dirty: Option<u32>,
+    /// The table words stored on every call.
+    each: Vec<TableWord>,
+    /// The resident table words, stored when the dirty word says so.
+    once: Vec<TableWord>,
+}
+
+impl<'a> Site<'a> {
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-930
+    /// The kernel's instance of `bound` (built with `b`, word 0 of its DM part pointing to
+    /// its part in program memory if it has one) and its table words, `resident` ones
+    /// apart with [`Cx::place`].
+    fn new(b: &mut Builder, cx: &'a Cx<'a>, (bound, resident): (&'a Bound, &[bool])) -> R<Self> {
+        let k = match cx.place {
+            Some(base) => word_at(b, cx.inst, base),
+            None => {
+                let words = Imm::Int(i64::from(bound.inst_words.max(1)));
+                b.push((Opcode::Stack, Type::Ptr(Space::Dm)), words, vec![])
+            }
+        };
+        let kk = cx.kernel(b, k);
+        if kk.1.is_some() {
+            // Word 0 of the DM part: the address of the part in program memory.
+            let part = part_word(b, kk, (0, true))?;
+            let a = word_at(b, k, 0);
+            b.store(a, part);
+        }
+        let (once, each): (Vec<_>, Vec<_>) = bound
+            .tables
+            .iter()
+            .zip(resident)
+            .partition(|(_, r)| cx.place.is_some() && **r);
+        Ok(Site {
+            cx,
+            bound,
+            k: kk,
+            dirty: cx.place.map(|base| base + bound.inst_words),
+            each: each.into_iter().map(|t| t.0.clone()).collect(),
+            once: once.into_iter().map(|t| t.0.clone()).collect(),
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-900, REQ-TC-930
+    /// Fills the instance before the call: the table words stored on every call, the other
+    /// words of both parts zero, the record's words; the test whether the dirty word is
+    /// zero, if any.
+    fn setup(&self, b: &mut Builder) -> R<Option<Value>> {
+        let (cx, kk, bound) = (self.cx, self.k, self.bound);
+        cx.fill(b, (kk, &self.each), true)?;
+        let table: BTreeSet<(u32, bool)> = bound.tables.iter().map(|t| (t.word, t.pm)).collect();
+        let dm = (0..bound.inst_words).filter(|w| *w > 0 || kk.1.is_none());
+        let state = dm
+            .map(|w| (w, false))
+            .chain((0..bound.pm_words).map(|w| (w, true)));
+        for w in state.filter(|w| !table.contains(w)) {
+            let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+            let a = part_word(b, kk, w)?;
+            b.store(a, zero);
+        }
+        copy(b, cx, (kk, true))?;
+        Ok(self.dirty.map(|d| {
+            let a = word_at(b, cx.inst, d);
+            let v = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
+            let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+            b.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Eq), vec![v, zero])
+        }))
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// With a dirty word: the code that stores the resident table words and sets the dirty
+    /// word to one.
+    fn refill(&self, b: &mut Builder) -> R<Option<Vec<Inst>>> {
+        let Some(d) = self.dirty else {
+            return Ok(None);
+        };
+        self.cx.fill(b, (self.k, &self.once), true)?;
+        let a = word_at(b, self.cx.inst, d);
+        let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
+        b.store(a, one);
+        Ok(Some(std::mem::take(&mut b.insts)))
+    }
+
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-837, REQ-TC-900
+    /// The kernel's call with the pointers and count of entry `e` and the outside values
+    /// `env`, the record's words copied back and the shadow words fixed; the types of the
+    /// call's arguments.
+    fn call(&self, b: &mut Builder, (e, env): (&Entry, &[Value])) -> R<Vec<Type>> {
+        let cx = self.cx;
+        let ptrs = e.ptrs.iter().map(|p| p.0);
+        let inst = cx.reads_inst.then_some(cx.inst);
+        let mut args: Vec<Value> = [Some(self.k.0), inst]
+            .into_iter()
+            .flatten()
+            .chain(ptrs)
+            .collect();
+        args.push(e.left);
+        // Unused argument words up to the first stack word: every outside value is in the
+        // caller's frame, none in a register the kernel would have to keep.
+        while !env.is_empty() && args.len() < ARG_REGS {
+            args.push(b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]));
+        }
+        args.extend(env);
+        let tys: Vec<Type> = args.iter().map(|a| b.f.ty(*a)).collect();
+        b.insts.push(Inst {
+            result: None,
+            ty: None,
+            op: Opcode::Call,
+            flags: Flags::default(),
+            imm: Imm::Sym(self.bound.kernel.clone(), 0),
+            args,
+        });
+        copy(b, cx, (self.k, false))?;
+        shadows(b, cx);
+        Ok(tys)
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// With a dirty word: the code of the fallback loop's entry that clears it.
+    fn clear(&self, b: &mut Builder) -> Option<Vec<Inst>> {
+        let d = self.dirty?;
+        let a = word_at(b, self.cx.inst, d);
+        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        b.store(a, zero);
+        Some(std::mem::take(&mut b.insts))
+    }
+}
+
 // TRLC-LINKS: REQ-TC-900, REQ-TC-930
 /// The record's words of `cx` copied into the kernel's instance at `k` (`into`), or back
 /// into the program's instance.
-fn copy(b: &mut Builder, cx: &Cx, k: Kernel, into: bool) -> R<()> {
+fn copy(b: &mut Builder, cx: &Cx, (k, into): (Kernel, bool)) -> R<()> {
     for (w, at, pm) in &cx.record {
         let key: Key = (Root::Val(cx.inst), *w);
         let ty = cx.lf.word_ty[&key];
@@ -1566,6 +1643,52 @@ fn place_pm(
     Ok(Some((room.at, part)))
 }
 
+// TRLC-LINKS: REQ-TC-869
+/// Places the instance of kernel `bound` of `job` in the reserve (`reserve`: where the
+/// request said it would be) and sets [`Cx::place`]; its dirty words and which of its
+/// table words are resident.
+fn reside(
+    f: &Function,
+    cx: &mut Cx,
+    (job, bound, reserve): (&Job, &Bound, Option<(u32, u32)>),
+) -> R<(Vec<u32>, Vec<bool>)> {
+    let lf = job.lf;
+    let base = super::resident::take(bound.inst_words + 1);
+    let base = base.ok_or("the kernel's instance does not fit the reserve")?;
+    if reserve.is_some_and(|r| r.0 != base) {
+        return Err("the kernel's instance is not where the reserve said".into());
+    }
+    cx.place = Some(base);
+    let dirty = vec![base + bound.inst_words];
+    let lp = super::resident::Loop {
+        f,
+        lf,
+        plan: job.plan,
+        inst: cx.inst,
+        facts: AddrFacts::new(f),
+    };
+    let below = f.attrs.reserve.map_or(0, |r| i64::from(r.off));
+    let foreign = lp.foreign();
+    let stays = |t: &TableWord| lp.resident(t.value.as_ref(), (&foreign, below));
+    let resident: Vec<bool> = bound.tables.iter().map(stays).collect();
+    let n = resident.iter().filter(|r| **r).count();
+    let note = format!(
+        "the kernel's instance is words {base}.. of the instance, {n} of {} table words resident",
+        bound.tables.len()
+    );
+    super::trace(f, lf.l.header, &note);
+    let each = bound.tables.iter().zip(&resident).filter(|t| !*t.1);
+    let each: Vec<String> = each
+        .filter_map(|t| t.0.value.as_ref().map(Ref::text))
+        .collect();
+    super::trace(
+        f,
+        lf.l.header,
+        &format!("stored on every call: {}", each.join(" ")),
+    );
+    Ok((dirty, resident))
+}
+
 // TRLC-LINKS: REQ-TC-833, REQ-TC-834, REQ-TC-839
 /// Binds the loop of `job` in `f` to the kernel `make` gives for its description; what the
 /// module gets, or why the loop stays as it is (`f` is then unchanged).
@@ -1595,43 +1718,10 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         reserve_pm: pm_room.map(|r| r.words),
     };
     let bound = make(&req)?;
-    let mut dirty = Vec::new();
-    let mut resident = vec![false; bound.tables.len()];
-    if bound.resident {
-        let base = super::resident::take(bound.inst_words + 1);
-        let base = base.ok_or("the kernel's instance does not fit the reserve")?;
-        if req.reserve.is_some_and(|r| r.0 != base) {
-            return Err("the kernel's instance is not where the reserve said".into());
-        }
-        cx.place = Some(base);
-        dirty.push(base + bound.inst_words);
-        let lp = super::resident::Loop {
-            f,
-            lf,
-            plan: job.plan,
-            inst: cx.inst,
-            facts: AddrFacts::new(f),
-        };
-        let below = f.attrs.reserve.map_or(0, |r| i64::from(r.off));
-        let foreign = lp.foreign();
-        let stays = |t: &TableWord| lp.resident(t.value.as_ref(), (&foreign, below));
-        resident = bound.tables.iter().map(stays).collect();
-        let n = resident.iter().filter(|r| **r).count();
-        let note = format!(
-            "the kernel's instance is words {base}.. of the instance, {n} of {} table words resident",
-            bound.tables.len()
-        );
-        super::trace(f, lf.l.header, &note);
-        let each = bound.tables.iter().zip(&resident).filter(|t| !*t.1);
-        let each: Vec<String> = each
-            .filter_map(|t| t.0.value.as_ref().map(Ref::text))
-            .collect();
-        super::trace(
-            f,
-            lf.l.header,
-            &format!("stored on every call: {}", each.join(" ")),
-        );
-    }
+    let (dirty, resident) = match bound.resident {
+        true => reside(f, &mut cx, (job, &bound, req.reserve))?,
+        false => (Vec::new(), vec![false; bound.tables.len()]),
+    };
     cx.pm = place_pm((f, lf), pm_room, (bound.pm_words, bound.resident))?;
     let words = job.desc.record.iter().zip(&bound.record);
     let words =

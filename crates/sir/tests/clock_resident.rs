@@ -90,10 +90,9 @@ fn the_survey_counts_who_writes_what() {
         all: false,
     };
     assert_eq!(s.escaped, words(&[]));
-    assert_eq!(s.by_fn["ui"], words(&[2]));
-    assert_eq!(s.by_fn["get"], words(&[]));
-    assert_eq!(s.by_fn["set"], words(&[4]));
-    assert_eq!(s.by_fn["compute"], words(&[5]));
+    let by_fn = ["ui", "get", "set", "compute"].map(|f| s.by_fn[f].clone());
+    let want = [words(&[2]), words(&[]), words(&[4]), words(&[5])];
+    assert_eq!(by_fn, want);
     assert!(!s.by_fn.contains_key("init"));
 }
 

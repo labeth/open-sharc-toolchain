@@ -735,12 +735,9 @@ fn record_of(objs: &[(String, Vec<Place>)]) -> Option<Vec<(i64, Option<i64>)>> {
         }
     }
     let mut owner: BTreeMap<i64, i64> = BTreeMap::new();
-    for (x, w) in &found {
-        if w.iter()
-            .any(|k| owner.insert(*k, *x).is_some_and(|o| o != *x))
-        {
-            return None;
-        }
+    let mut claim = |x: i64, k: i64| owner.insert(k, x).is_some_and(|o| o != x);
+    if found.iter().any(|(x, w)| w.iter().any(|k| claim(*x, *k))) {
+        return None;
     }
     Some(
         found

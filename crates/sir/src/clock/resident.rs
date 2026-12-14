@@ -60,6 +60,15 @@ impl Writes {
     fn has(&self, w: i64) -> bool {
         self.all || self.words.contains(&w)
     }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// Adds word `at`, or (`None`) any word.
+    fn note(&mut self, at: Option<i64>) {
+        match at {
+            Some(at) => _ = self.words.insert(at),
+            None => self.all = true,
+        }
+    }
 }
 
 /// What the module does to the words of the objects with a reserve.
@@ -295,26 +304,39 @@ fn based_on(f: &Function, p: Value) -> BTreeSet<Value> {
     let mut out = BTreeSet::from([p]);
     let mut grew = true;
     while grew {
-        grew = false;
-        for i in f.blocks.iter().flat_map(|b| &b.insts) {
-            let derived =
-                matches!(i.ty, Some(Type::Ptr(_))) && i.args.iter().any(|a| out.contains(a));
-            if let (true, Some(r)) = (derived, i.result) {
-                grew |= out.insert(r);
-            }
-        }
-        for b in &f.blocks {
-            for t in b.term.targets() {
-                let params = &f.blocks[t.block.0 as usize].params;
-                for (a, q) in t.args.iter().zip(params) {
-                    if out.contains(a) {
-                        grew |= out.insert(*q);
-                    }
-                }
-            }
-        }
+        let derived = derive(f, &mut out);
+        let passed = pass(f, &mut out);
+        grew = derived || passed;
     }
     out
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Adds to `out` the pointer results of `f`'s instructions over values in it; whether it
+/// grew.
+fn derive(f: &Function, out: &mut BTreeSet<Value>) -> bool {
+    let mut grew = false;
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        let derived = matches!(i.ty, Some(Type::Ptr(_))) && i.args.iter().any(|a| out.contains(a));
+        if let (true, Some(r)) = (derived, i.result) {
+            grew |= out.insert(r);
+        }
+    }
+    grew
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Adds to `out` the block parameters of `f` that a branch passes a value in it to;
+/// whether it grew.
+fn pass(f: &Function, out: &mut BTreeSet<Value>) -> bool {
+    let mut grew = false;
+    for t in f.blocks.iter().flat_map(|b| b.term.targets()) {
+        let params = &f.blocks[t.block.0 as usize].params;
+        for (a, q) in t.args.iter().zip(params) {
+            grew |= out.contains(a) && out.insert(*q);
+        }
+    }
+    grew
 }
 
 // TRLC-LINKS: REQ-TC-869
@@ -420,16 +442,22 @@ impl Loop<'_> {
         let outside = (0..self.f.blocks.len()).filter(|b| !self.lf.l.body.contains(b));
         for i in outside.flat_map(|b| &self.f.blocks[b].insts) {
             match i.op {
-                Opcode::Store if based.contains(&i.args[0]) => match self.facts.key_of(i.args[0]) {
-                    (Root::Val(v), at) if v == self.inst => _ = w.words.insert(at),
-                    _ => w.all = true,
-                },
+                Opcode::Store if based.contains(&i.args[0]) => w.note(self.word(i.args[0])),
                 Opcode::Call | Opcode::CallInd => w.all |= i.args.iter().any(|a| based.contains(a)),
                 _ => {}
             }
         }
         w.words.extend(self.plan.shadows.iter().map(|(s, _)| s.1));
         w
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// The instance word address `a` is of; `None` when it is not a known word.
+    fn word(&self, a: Value) -> Option<i64> {
+        match self.facts.key_of(a) {
+            (Root::Val(v), at) if v == self.inst => Some(at),
+            _ => None,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-869
@@ -500,18 +528,30 @@ impl Loop<'_> {
         };
         match i.op {
             Opcode::Const => true,
-            Opcode::Load => match self.facts.key_of(i.args[0]) {
-                (Root::Val(p), at) if p == self.inst => {
-                    src.before.insert(at);
-                    true
-                }
-                _ => false,
-            },
-            Opcode::Stack | Opcode::Call | Opcode::CallInd => false,
-            op if op.has_side_effects() || i.result.is_none() => false,
+            Opcode::Load => self.read_before(i.args[0], src),
+            _ if opaque(i) => false,
             _ => i.args.iter().all(|a| self.leaf(*a, src)),
         }
     }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// Whether address `a` is of an instance word, which a load before the loop reads
+    /// (added to `src.before`).
+    fn read_before(&self, a: Value, src: &mut Sources) -> bool {
+        let Some(at) = self.word(a) else {
+            return false;
+        };
+        src.before.insert(at);
+        true
+    }
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Whether instruction `i` (neither a constant nor a load) gives a value [`Loop::leaf`]
+/// does not follow: a stack slot, a call, or one with side effects or without a result.
+fn opaque(i: &Inst) -> bool {
+    let call_or_slot = matches!(i.op, Opcode::Stack | Opcode::Call | Opcode::CallInd);
+    call_or_slot || i.op.has_side_effects() || i.result.is_none()
 }
 
 /// The instance words a table word is computed from: words as the loop finds them, and
@@ -561,41 +601,52 @@ pub fn mark_inits(m: &mut Module, dirty: &[u32]) {
         let Some(r) = f.attrs.reserve else {
             continue;
         };
-        let Some(p) = f.params().get(r.param as usize).copied() else {
-            continue;
-        };
-        for b in 0..f.blocks.len() {
-            if !matches!(f.blocks[b].term, Term::Ret(_)) {
-                continue;
-            }
-            for d in dirty {
-                let one = f.new_value(Type::I32);
-                let off = f.new_value(Type::I32);
-                let a = f.new_value(f.ty(p));
-                let insts = [
-                    konst(one, 0),
-                    konst(off, i64::from(*d)),
-                    Inst {
-                        result: Some(a),
-                        ty: Some(f.ty(p)),
-                        op: Opcode::PtrAdd,
-                        flags: Flags::default(),
-                        imm: Imm::None,
-                        args: vec![p, off],
-                    },
-                    Inst {
-                        result: None,
-                        ty: None,
-                        op: Opcode::Store,
-                        flags: Flags::default(),
-                        imm: Imm::None,
-                        args: vec![a, one],
-                    },
-                ];
-                f.blocks[b].insts.extend(insts);
-            }
+        if let Some(p) = f.params().get(r.param as usize).copied() {
+            mark_returns(f, p, dirty);
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Stores zero to the dirty words `dirty` (offsets in object `p`) at every return of `f`.
+fn mark_returns(f: &mut Function, p: Value, dirty: &[u32]) {
+    for b in 0..f.blocks.len() {
+        if !matches!(f.blocks[b].term, Term::Ret(_)) {
+            continue;
+        }
+        for d in dirty {
+            let insts = zero_store(f, p, *d);
+            f.blocks[b].insts.extend(insts);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// The instructions of `f` that store zero to word `d` of object `p`.
+fn zero_store(f: &mut Function, p: Value, d: u32) -> [Inst; 4] {
+    let one = f.new_value(Type::I32);
+    let off = f.new_value(Type::I32);
+    let a = f.new_value(f.ty(p));
+    [
+        konst(one, 0),
+        konst(off, i64::from(d)),
+        Inst {
+            result: Some(a),
+            ty: Some(f.ty(p)),
+            op: Opcode::PtrAdd,
+            flags: Flags::default(),
+            imm: Imm::None,
+            args: vec![p, off],
+        },
+        Inst {
+            result: None,
+            ty: None,
+            op: Opcode::Store,
+            flags: Flags::default(),
+            imm: Imm::None,
+            args: vec![a, one],
+        },
+    ]
 }
 
 // TRLC-LINKS: REQ-TC-869
