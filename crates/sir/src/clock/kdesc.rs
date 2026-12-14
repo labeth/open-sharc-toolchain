@@ -713,13 +713,24 @@ fn record_of(objs: &[(String, Vec<Place>)]) -> Option<Vec<(i64, Option<i64>)>> {
 
 // TRLC-LINKS: REQ-TC-900
 /// Description `t` with the instance region replaced by the record of `objs`: region
-/// `REC` after `lanes`, one object per entry, `INST@k` named `REC.wk`.
+/// `REC` after `lanes`, one object per entry, `INST@k` named `REC.wk`. The object of a
+/// single word is a lane pair whose lane y word nothing reads, so its one-lane store
+/// becomes a pair store (one instruction where a one-lane store takes two; a single unit
+/// holds the same value in both lanes).
 fn as_record(t: &str, objs: &[(i64, Option<i64>)]) -> String {
     let decl = objs.iter().map(|(x, _)| format!("obj REC.w{x}\n"));
     let region = format!("region REC record bus=dm\n{}", decl.collect::<String>());
     let t = t.replacen("region INST stream step=0 bus=dm\n", "", 1);
+    let single: BTreeSet<i64> = objs.iter().filter(|o| o.1.is_none()).map(|o| o.0).collect();
+    let pair_store = |line: &str| {
+        let rest = line.strip_prefix("store INST@")?;
+        let at: i64 = rest.split(' ').next()?.parse().ok()?;
+        let line = line.strip_suffix(" lane=x")?;
+        single.contains(&at).then(|| line.to_string())
+    };
     let mut out = String::new();
     for line in t.lines() {
+        let line = pair_store(line).unwrap_or_else(|| line.to_string());
         out += &line.replace("INST@", "REC.w");
         out.push('\n');
         if line.starts_with("lanes ") {
@@ -839,14 +850,14 @@ mod tests {
 
     // TRLC-LINKS: REQ-TC-900
     /// The record form of a description: region `REC` with its objects after `lanes`, the
-    /// instance's objects renamed, no instance region.
+    /// instance's objects renamed, no instance region, a single word stored as a pair.
     #[test]
     fn the_record_form_replaces_the_instance_region() {
         let t =
             "kernel k\nlanes 2\nregion INST stream step=0 bus=dm\nregion S0 stream step=1 bus=dm\n\
                  a = load INST@4\nstore INST@9 a lane=x\n";
         let want = "kernel k\nlanes 2\nregion REC record bus=dm\nobj REC.w4\nobj REC.w9\n\
-                    region S0 stream step=1 bus=dm\na = load REC.w4\nstore REC.w9 a lane=x\n";
+                    region S0 stream step=1 bus=dm\na = load REC.w4\nstore REC.w9 a\n";
         assert_eq!(as_record(t, &[(4, Some(5)), (9, None)]), want);
     }
 }
