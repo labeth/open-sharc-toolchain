@@ -72,6 +72,8 @@ pub(crate) fn early(r: &Rows, u: usize, pos: usize) -> i32 {
     let k = &r.cx.g.ops[u].kind;
     match k {
         Kind::Gather { .. } if pos == 0 => crate::ir::gather_lead(&r.cx.m, k),
+        // a conditional lane store reads its value in its own instruction (REQ-TC-902)
+        _ if r.cx.tf_lane(u) => 0,
         _ => read_early(k, pos),
     }
 }

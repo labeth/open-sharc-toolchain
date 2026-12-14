@@ -494,7 +494,8 @@ impl<'a> Text<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-785
-    /// Restore the saved registers, set written pins again, return to SIMD.
+    /// Restore the saved registers, set written pins again (and BTF for a kernel that
+    /// stores lanes on it), return to SIMD.
     fn ret(&mut self) {
         let restore = self.save_code(false);
         self.lines.extend(restore);
@@ -502,6 +503,12 @@ impl<'a> Text<'a> {
             if self.written >> p.reg & 1 != 0 {
                 self.lines.push(format!("    R{} = {};", p.reg, p.init));
             }
+        }
+        if self.k.tf {
+            // BTF back to the kernel's conditional lane stores (REQ-TC-902), in SISD
+            let btf = crate::emit_frame::BTF;
+            self.lines.push(format!("    BIT SET ASTATx 0x{btf:X};"));
+            self.lines.push(format!("    BIT CLR ASTATy 0x{btf:X};"));
         }
         if self.simd() {
             self.lines.push("    RTS (DB);".into());

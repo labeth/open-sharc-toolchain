@@ -268,6 +268,10 @@ impl Mx {
         if let Some(keeps) = self.ctl.keeps {
             self.forget(w, (k, keeps));
         }
+        self.btf = match self.ctl.btf_back {
+            true => [Some(true), Some(false)],
+            false => [None; 2],
+        };
     }
 
     // TRLC-LINKS: REQ-TC-820, REQ-TC-885

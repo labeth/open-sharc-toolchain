@@ -636,6 +636,7 @@ impl Color<'_, '_, '_> {
                 self.writing(self.part((o, t), PartKind::Move, &[])),
             ],
             Unit::Gather => self.gather_parts(o, t),
+            _ if r.cx.tf_lane(o) => vec![self.part((o, t), bus(t), &all)],
             _ if matches!(k, Kind::Store { lane: Some(_), .. }) => vec![
                 self.part((o, t - 1), PartKind::Move, &all),
                 self.part((o, t), bus(t), &[]),

@@ -22,7 +22,8 @@
 //! `SIR_CLOCK_SPILLS` its spill rounds (0), `SIR_CLOCK_CORE` its constructive core (0 off,
 //! 1 before the searches, 2 alone: the serial schedule when nothing better stands),
 //! `SIR_CLOCK_EXACT` the effort of its exact times phase in SAT conflicts per run (0 off; an
-//! effort, so the kernel never depends on the machine), `SIR_CLOCK_MIN_II` the II its
+//! effort, so the kernel never depends on the machine), `SIR_CLOCK_TF=1` lane stores as one
+//! conditional store on BTF where the engine may (REQ-TC-902), `SIR_CLOCK_MIN_II` the II its
 //! search starts at when above the bound (0), `SIR_CLOCK_CACHE=FILE` keeps its search cache, `SIR_CLOCK_GAIN=0` takes a kernel
 //! whatever today's estimate is.
 
@@ -189,12 +190,13 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
 /// description's values, or why there is none.
 fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
     let desc = ksd::parse(text).map_err(|e| format!("description: {e}"))?;
-    let cx = Ctx::new(&desc, Model::new(cpu));
+    let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF", 0) != 0);
+    let cx = Ctx::new(&desc, model);
     let (sched, spills) = schedule(&cx, budget())?;
     // The description the engine scheduled (with its spills); the kernel is validated
     // against the one it was given.
     let rd = sharc_ksyn::spill::apply_rounds(&desc, &spills);
-    let rcx = Ctx::rewritten(&rd, &desc, Model::new(cpu));
+    let rcx = Ctx::rewritten(&rd, &desc, model);
     let cx = if spills.is_empty() { &cx } else { &rcx };
     let k = sharc_ksyn::emit::emit(cx, &sched)?;
     sharc_ksyn::validate::validate(cx, &sched, &k).map_err(|e| format!("validate: {e}"))?;

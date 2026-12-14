@@ -7820,3 +7820,33 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs near_accesses_count_per_window.
+- id: REQ-TC-902
+  title: Lane stores conditional on the bit test flag
+  text: Where conditional lane stores are enabled, when the kernel engine schedules a kernel description, the
+    toolchain shall emit each lane store to a place that does not move between iterations, in a kernel whose guard
+    calls no routine but the description's own, as one store conditional on the bit test flag with no compute in its
+    instruction and an offset address without update, the flag being set in the first processing element and clear
+    in the second at the loop's entry and at the return of the description's routine.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn17 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. A lane store
+    took two instructions (the lane to a scratch DAG register, then its one-word store) and a scratch DAG register; IF
+    TF DM(imm, Ii) = R (lane x) or IF NOT TF (lane y) stores one word of the SIMD pair in one instruction (PGR 4-103:
+    a conditional data move runs in each PE on its own condition). Constraints from the shared machine model and the
+    assembler: the condition applies to the compute too (no compute beside it); a conditional post-modify stalls the
+    next use of its index register (2 on the ADSP-2146x, 5 on SHARC+), so the address is an offset without update;
+    type 15 has no condition, so the offset is type 4 (-32..31) from a still index register; a condition right after
+    an ASTAT write sees the old flags. ASTAT is caller-saved (docs/abi.md), so a guard calling another routine
+    keeps the two-instruction form. Options considered: the two-instruction form only (rejected: two rows and a DAG
+    register per store), a pinned data register pair written to ASTAT after each call (rejected for now: a register
+    of the file and an ASTAT write per iteration), a call stub that sets the flag again (left for later), the flag set
+    at the entry and by the description's routine (chosen).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/wide.rs conditional_lane_stores_compute_the_searched_words (simulator,
+    both CPUs), crates/sharc-ksyn/tests/routine.rs routine_sets_btf_back_for_conditional_lane_stores.

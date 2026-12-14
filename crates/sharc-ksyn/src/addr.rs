@@ -95,6 +95,10 @@ struct Acc {
     /// The access may post-modify by an immediate (type 4: a data register, no other
     /// access in its instruction).
     pimm: bool,
+    /// A conditional store ([`crate::sched::Schedule::tf_store`]): by a type-4 offset
+    /// only, on a chain of its place in reach or a still one (a conditional post-modify
+    /// stalls the next use of its register, a type-15 offset has no condition).
+    cond: bool,
 }
 
 /// The `(imm, Ii)` offsets an access may take, by its instruction's encodings.
@@ -196,16 +200,28 @@ fn accesses(cx: &Ctx, (s, l): (&Schedule, &Layout), bus: Bus) -> Result<Vec<Acc>
         let (place, off) = place_of(cx, l, (obj, bus))?;
         let q = body_pos(p.t, s.ii, s.rotation);
         let fixed = fixed_place(cx, l, place);
+        // a conditional lane store: its pair's first word by a type-4 offset (REQ-TC-902)
+        let cond = s.tf_store(cx, k);
         out.push(Acc {
             part: k,
             q,
             sigma: stage_of(p.t, s.ii, s.rotation),
-            off: off + lane_word(&cx.g.ops[p.op].kind),
+            off: off
+                + if cond {
+                    0
+                } else {
+                    lane_word(&cx.g.ops[p.op].kind)
+                },
             place,
             bcast,
-            solo: plain_access(cx, p.op) && fixed && alone(s, (k, q)),
-            reach: if fixed { reach(cx, s, k) } else { Reach::No },
+            solo: cond || plain_access(cx, p.op) && fixed && alone(s, (k, q)),
+            reach: match (cond, fixed) {
+                (true, _) => Reach::Imm6,
+                (false, true) => reach(cx, s, k),
+                (false, false) => Reach::No,
+            },
             pimm: data_reg(&cx.g.ops[p.op].kind) && alone(s, (k, q)),
+            cond,
         });
     }
     out.sort_by_key(|a| (a.q, a.part));
@@ -441,7 +457,7 @@ fn bus_tries(
         accs: shape
             .accs
             .iter()
-            .map(|x| Acc { solo: false, ..*x })
+            .map(|x| Acc { solo: x.cond, ..*x })
             .collect(),
         ..shape.clone()
     };
@@ -589,9 +605,13 @@ impl Builder<'_> {
             .copied()
             .find(|c| self.admits(a, self.offset(a, *c)));
         let in_range = in_range.or_else(|| self.still(a));
-        let ride = in_range.or(group.first().copied().filter(|_| !self.may_own(a)));
-        match ride {
+        let fallback = group
+            .first()
+            .copied()
+            .filter(|_| !self.may_own(a) && !a.cond);
+        match in_range.or(fallback) {
             Some(c) => self.offs.push((a.part, c)),
+            None if a.cond => return Err("a conditional store without a still chain".into()),
             None => self.new_chain(a)?,
         }
         Ok(())
@@ -611,11 +631,18 @@ impl Builder<'_> {
     /// Wide addressing: a still chain at access `a`'s word, for a place that does not move
     /// between iterations, while an index register is left.
     fn still(&mut self, a: &Acc) -> Option<usize> {
-        if !self.wide || self.shape(a.place).0 != 0 {
+        if !(self.wide || a.cond) || self.shape(a.place).0 != 0 {
             return None;
         }
-        let ireg = self.free_i(a.bcast)?;
-        self.used_i.push(ireg);
+        // a conditional store has no other form: past the registers it counts as short
+        let ireg = match self.free_i(a.bcast) {
+            Some(r) => {
+                self.used_i.push(r);
+                r
+            }
+            None if a.cond => self.take_i(a.bcast, a.place),
+            None => return None,
+        };
         let (_, len) = self.shape(a.place);
         let start = self.window_at(a);
         self.chains.push(Chain {

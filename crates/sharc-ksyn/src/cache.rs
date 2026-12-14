@@ -42,7 +42,7 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
         match b.exact {
             0 => String::new(),
             n => format!(" exact {n}"),
-        }
+        } + if cx.m.tf { " tf" } else { "" }
     );
     fnv(text.as_bytes())
 }

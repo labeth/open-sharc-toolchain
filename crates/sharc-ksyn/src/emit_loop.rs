@@ -192,6 +192,11 @@ impl Em<'_> {
         match (&self.cx.g.ops[self.s.parts[p].op].kind, k) {
             (Kind::Gather { .. }, k) => self.gather_text(p, k),
             (Kind::Load { via: true, .. }, k) => self.via_text(p, k),
+            (&Kind::Store { lane: Some(l), .. }, PartKind::Mem(bus))
+                if self.s.tf_store(self.cx, p) =>
+            {
+                self.tf_text(p, l, bus)
+            }
             (&Kind::Store { lane: Some(l), .. }, k) => self.lane_text(p, l, k),
             (_, PartKind::Mem(bus)) => self.access_text(p, bus, patch),
             _ => "NOP".to_string(),
@@ -242,6 +247,19 @@ impl Em<'_> {
         self.push(format!("BIT SET {peyen}"));
         self.push("NOP");
         String::new()
+    }
+
+    // TRLC-LINKS: REQ-TC-902
+    /// The text of a conditional lane store's part: `IF TF` (lane x) or `IF NOT TF` (lane y)
+    /// before the pair store of its value at the pair's first word (BTF is set in PEx only,
+    /// so only that lane's PE stores; PEy's word is the next), by an offset without update.
+    fn tf_text(&mut self, p: usize, lane: u8, bus: Bus) -> String {
+        let cc = if lane == 0 { "TF" } else { "NOT TF" };
+        let mem = self.mem(p, bus);
+        format!(
+            "IF {cc} {}",
+            text::store(&mem, self.s.parts[p].srcs[0], false)
+        )
     }
 
     // TRLC-LINKS: REQ-TC-821

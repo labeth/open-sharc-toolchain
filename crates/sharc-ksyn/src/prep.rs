@@ -3,7 +3,7 @@
 //! What every attempt shares: the graph, edge lists, heights, multifunction roles and the
 //! preferred register groups of values.
 
-use crate::desc::{Desc, Opc};
+use crate::desc::{Desc, Opc, RegionKind};
 use crate::ir::{self, Graph, Kind, Unit};
 use crate::model::{Model, Role};
 use sharc_isa::compute::{MfAlu, MfMul, MULALU_OPS};
@@ -348,6 +348,29 @@ impl<'a> Ctx<'a> {
     /// The unit of op `o`.
     pub fn unit(&self, o: usize) -> Unit {
         ir::unit(&self.g.ops[o].kind)
+    }
+
+    // TRLC-LINKS: REQ-TC-902
+    /// Whether lane store `o` goes as one conditional store (`IF TF DM(imm, Ii) = R` for
+    /// lane x, `IF NOT TF` for lane y: BTF is set in PEx only, so one PE stores; no compute
+    /// beside it, whose condition it would share; a type-4 offset, no post-modify, whose
+    /// conditional update stalls the next use of the register): with the setting
+    /// ([`crate::model::Model::tf`]), on a place that does not move (a still index register
+    /// reaches it), in a kernel that calls no routine but its own (a routine of the
+    /// description sets BTF again at its return; another callee may change it).
+    pub fn tf_lane(&self, o: usize) -> bool {
+        let Kind::Store {
+            lane: Some(_), obj, ..
+        } = self.g.ops[o].kind
+        else {
+            return false;
+        };
+        let still = match self.d.regions[self.d.objs[obj].region].kind {
+            RegionKind::Ring { .. } => false,
+            RegionKind::Stream { step, circ } => step == 0 && !circ,
+            _ => true,
+        };
+        self.m.tf && still && !self.d.calls_out()
     }
 }
 

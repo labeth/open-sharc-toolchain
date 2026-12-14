@@ -80,6 +80,9 @@ pub struct Kernel {
     pub pointers: Vec<Pointer>,
     /// The guard is an exit (docs/design/ksyn.md 3.6): nothing is live across its call.
     pub exit: bool,
+    /// The kernel stores lanes conditionally on BTF (REQ-TC-902): its routine sets BTF again
+    /// (PEx set, PEy clear) at its return.
+    pub tf: bool,
     /// Prologue (and epilogue) passes: the stages an iteration spans, less one.
     pub spread: u32,
     /// The call's frame (REQ-TC-880): its words below the frame pointer, word `j` at
@@ -346,6 +349,7 @@ pub fn emit(cx: &Ctx, s: &Schedule) -> Result<Kernel, String> {
         inst: e.inst.clone(),
         pointers: e.pointers(),
         exit: cx.d.exit_guard(),
+        tf: e.tf_used(),
         spread: (e.stages.1 - e.stages.0) as u32,
         frame: e.frame_words(),
         frame_ctx: e.frame_save,
@@ -429,12 +433,21 @@ impl<'a> Em<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-821
-    /// The store parts (not the transfers) of lane stores.
+    /// The store parts (not the transfers) of lane stores through a scratch register (not
+    /// the conditional ones, [`crate::sched::Schedule::tf_store`]).
     pub(crate) fn lane_parts(&self) -> Vec<usize> {
         self.store_parts(|k| matches!(k, Kind::Store { lane: Some(_), .. }))
             .into_iter()
             .filter(|&p| self.s.parts[p].kind != PartKind::Move)
+            .filter(|&p| !self.s.tf_store(self.cx, p))
             .collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-902
+    /// Whether the kernel stores lanes conditionally on BTF (set in PEx only at the entry
+    /// and by its routine's return).
+    pub(crate) fn tf_used(&self) -> bool {
+        (0..self.s.parts.len()).any(|p| self.s.tf_store(self.cx, p))
     }
 
     // TRLC-LINKS: REQ-TC-781

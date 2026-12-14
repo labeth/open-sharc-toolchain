@@ -363,6 +363,7 @@ impl Check<'_> {
             circ: (env.circ.iter())
                 .map(|(&i, &bl)| (usize::from(i), bl))
                 .collect(),
+            btf: [None; 2],
         };
         for (&i, &at) in &env.ireg {
             st.i[usize::from(i)] = V::C(at);
@@ -535,6 +536,9 @@ impl Check<'_> {
         }
         if ret && st.simd != (self.cx.d.lanes == 2) {
             return Err("the return leaves the SIMD mode changed".into());
+        }
+        if ret && self.k.tf && st.btf != [Some(true), Some(false)] {
+            return Err("the return does not set BTF in PEx alone".into());
         }
         Ok(())
     }

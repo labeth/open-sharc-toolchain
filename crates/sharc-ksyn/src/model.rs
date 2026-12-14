@@ -27,6 +27,9 @@ pub struct Model {
     m: &'static dyn Machine,
     /// Registers allowed in each role (bit r = register r), from the encoder's rule.
     groups: [u16; 4],
+    /// Lane stores as one conditional store each (`IF TF DM(..) = R`, BTF set in PEx only,
+    /// REQ-TC-902) where [`crate::prep::Ctx::tf_lane`] allows; off by default.
+    pub tf: bool,
 }
 
 // TRLC-LINKS: REQ-TC-781
@@ -60,7 +63,14 @@ impl Model {
             cpu,
             m: cpu.machine(),
             groups,
+            tf: false,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-902
+    /// The model with conditional lane stores on (`tf`) or off.
+    pub fn with_tf(self, tf: bool) -> Model {
+        Model { tf, ..self }
     }
     // TRLC-LINKS: REQ-TC-783
     /// The shared timing model.

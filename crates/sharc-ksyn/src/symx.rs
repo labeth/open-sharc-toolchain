@@ -114,6 +114,8 @@ pub struct Mx {
     pub mode1: u32,
     pub lcntr: u32,
     pub flags: [Option<V>; 2],
+    /// Each PE's ASTAT bit test flag (BTF, the condition TF) when known (REQ-TC-902).
+    pub btf: [Option<bool>; 2],
     pub mem: Mem,
     /// The guard branches run (conditional branches on a computed value).
     pub calls: Vec<Obs>,
@@ -136,6 +138,9 @@ pub struct Ctl {
     pub keeps: Option<[u16; 2]>,
     /// The last instructions of a loop a call out of the code may not be (0: any).
     pub call_tail: usize,
+    /// The routine sets BTF again (PEx set, PEy clear) at its return (the description's own
+    /// routine, `rvalidate`); otherwise a call leaves it unknown (REQ-TC-902).
+    pub btf_back: bool,
     /// The executed instructions.
     pub trace: Vec<crate::timing::Step>,
     pub(crate) flow: crate::symx_flow::Flow,
@@ -179,7 +184,11 @@ impl Mx {
             return self.branch(insn);
         }
         if !insn.cond.is_true() {
-            self.cond_copy(w, insn)?;
+            if matches!(insn.cond.if_name(), "TF" | "NOT TF") {
+                self.tf_store(insn)?;
+            } else {
+                self.cond_copy(w, insn)?;
+            }
             return Ok(crate::symx_flow::Go::Seq);
         }
         let mut out = self.compute(w, &insn.op)?;
@@ -211,6 +220,58 @@ impl Mx {
             let f = self.flags[lane].ok_or("a conditional copy without flags")?;
             let r = self.r[lane];
             self.r[lane][d] = w.terms.cond(cc, f, (r[s], r[d]));
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-902
+    /// `IF TF DM(..) = R` (or `IF NOT TF`) alone: in each PE whose BTF says so, its word of
+    /// the pair (PEx at the address, PEy at the next); an address without update (a
+    /// conditional post-modify is refused: it stalls the next use of its register). Any
+    /// other instruction on TF is refused, and so is one where a PE's BTF is unknown.
+    fn tf_store(&mut self, insn: &Insn) -> R<()> {
+        let mut mvs = insn.mv.iter().flatten();
+        let (Some(mv), None, Op::None, Kind::Plain) = (mvs.next(), mvs.next(), insn.op, insn.kind)
+        else {
+            return Err("a conditional instruction on TF other than a store".into());
+        };
+        let MoveReg::Reg(u) = mv.reg else {
+            return Err("a conditional store of an immediate".into());
+        };
+        if !mv.write || !u.is_dreg() {
+            return Err("a conditional move on TF other than a data register store".into());
+        }
+        let (a, upd) = self.address(mv.addr)?;
+        if upd.is_some() {
+            return Err("a conditional store that post-modifies".into());
+        }
+        let want = insn.cond.if_name() == "TF";
+        for lane in 0..self.lanes() {
+            let tf = self.btf[lane].ok_or("a store on TF where BTF is unknown")?;
+            if tf == want {
+                let v = self.read(u, lane)?;
+                self.mem.words.insert(a + lane as u32, v);
+            }
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-902
+    /// `BIT SET` / `BIT CLR` of BTF in ASTATx or ASTATy: that PE's flag, and in SIMD the
+    /// other's (the complement register).
+    fn astat_bits(&mut self, op: sharc_isa::insn::BitOp, sreg: Ureg, data: u32) -> R<()> {
+        if data != crate::emit_frame::BTF {
+            return Err(format!("an ASTAT bit operation on 0x{data:X}"));
+        }
+        let v = match op {
+            sharc_isa::insn::BitOp::Set => true,
+            sharc_isa::insn::BitOp::Clr => false,
+            _ => return Err("an ASTAT bit operation other than SET or CLR".into()),
+        };
+        let pe = usize::from(sreg == Ureg::ASTATY);
+        self.btf[pe] = Some(v);
+        if self.simd() {
+            self.btf[1 - pe] = Some(v);
         }
         Ok(())
     }
@@ -468,6 +529,9 @@ impl Mx {
                 out.push(W::U(Ureg::i(id), 0, V::C(self.wrap(is, i, d)?)));
             }
             Kind::Bit { op, sreg, data } if sreg == Ureg::MODE1 => self.mode_bits(op, data)?,
+            Kind::Bit { op, sreg, data } if matches!(sreg, Ureg::ASTATX | Ureg::ASTATY) => {
+                self.astat_bits(op, sreg, data)?
+            }
             k => return Err(format!("{k:?}")),
         }
         Ok(())

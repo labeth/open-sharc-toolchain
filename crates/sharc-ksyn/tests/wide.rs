@@ -22,12 +22,18 @@ const COUNT: u32 = 7;
 // TRLC-LINKS: REQ-TC-890
 /// The serial schedule's kernel of `d` (the wide forms first) and the description it runs.
 fn serial_kernel(d: &Desc, cpu: Cpu) -> (Kernel, Desc) {
-    let cx = Ctx::new(d, Model::new(cpu));
+    serial_kernel_on(d, Model::new(cpu))
+}
+
+// TRLC-LINKS: REQ-TC-890, REQ-TC-902
+/// [`serial_kernel`] on model `m`.
+fn serial_kernel_on(d: &Desc, m: Model) -> (Kernel, Desc) {
+    let cx = Ctx::new(d, m);
     let hit = core::serial(&cx, false)
         .expect("no cap")
         .expect("a serial schedule");
     let rd = spill::apply_rounds(d, &hit.spills);
-    let rcx = Ctx::rewritten(&rd, d, Model::new(cpu));
+    let rcx = Ctx::rewritten(&rd, d, m);
     let k = emit(&rcx, &hit.sched).expect("emits");
     validate::validate(&rcx, &hit.sched, &k).expect("validates");
     (k, rd)
@@ -124,4 +130,24 @@ fn wide_addressing_computes_the_searched_words() {
     }
     assert!(far, "no offset beyond the type-4 range");
     assert!(post, "no post-modify by an immediate");
+}
+
+// TRLC-LINKS: REQ-TC-902
+/// Conditional lane stores on the simulator: the serial schedule's kernels with lane
+/// stores as `IF TF DM(imm, Ii) = R` (BTF set in PEx alone at the entry) leave the words the
+/// searched kernels (a transfer to a scratch register and its one-word store) leave, on
+/// both CPUs.
+#[test]
+fn conditional_lane_stores_compute_the_searched_words() {
+    let mut tf = 0;
+    for seed in 1..=6 {
+        let d = ksd::parse(&scattered_in(seed, 31)).expect("parses");
+        for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+            let (wk, wd) = serial_kernel_on(&d, Model::new(cpu).with_tf(true));
+            let sk = searched_kernel(&d, cpu);
+            tf += wk.asm.matches("IF TF ").count();
+            assert_eq!(run(&wk, &wd, cpu), run(&sk, &d, cpu), "{} {cpu:?}", d.name);
+        }
+    }
+    assert!(tf > 0, "no conditional lane store");
 }

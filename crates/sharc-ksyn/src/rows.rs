@@ -520,7 +520,8 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873
     /// The claims of an access node `o` at `t` on `bus`: a broadcast through a register
     /// (the load, then the move), a gather (the index move, the gather register held to
-    /// the load), a lane store (the move, then the store), a plain access.
+    /// the load), a lane store (the move, then the store; or one conditional store alone
+    /// without compute, [`Ctx::tf_lane`]), a plain access.
     fn mem_template(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
         let k = &self.cx.g.ops[o].kind;
         let mut c = match self.cx.unit(o) {
@@ -534,6 +535,9 @@ impl<'c, 'a> Rows<'c, 'a> {
                     (t, Claim::Solo),
                 ];
                 return ends.into_iter().chain(held).collect();
+            }
+            _ if self.cx.tf_lane(o) => {
+                return vec![(t, Claim::Bus(bus)), (t, Claim::Solo), (t, Claim::NoComp)];
             }
             _ if matches!(k, Kind::Store { lane: Some(_), .. }) => {
                 vec![(t - 1, Claim::Mv), (t, Claim::Bus(bus))]
@@ -676,6 +680,7 @@ impl<'c, 'a> Rows<'c, 'a> {
             Unit::Sel | Unit::Via => 1,
             Unit::Call => self.flag.map_or(0, |f| f.2),
             Unit::Gather => gather_lead(&self.cx.m, k),
+            Unit::Mem if self.cx.tf_lane(o) => 0,
             Unit::Mem if matches!(k, Kind::Store { lane: Some(_), .. }) => 1,
             _ => 0,
         }

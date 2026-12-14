@@ -28,6 +28,8 @@ pub struct St {
     pub simd: bool,
     /// Index registers with a circular buffer: (B, L) (REQ-TC-887).
     pub circ: BTreeMap<usize, (u32, u32)>,
+    /// Each PE's BTF where the routine set it (REQ-TC-902).
+    pub btf: [Option<bool>; 2],
 }
 
 /// Where a run leaves its block.
@@ -254,6 +256,8 @@ impl<'a> Ex<'a> {
         }
         st.alu = None;
         st.sz = None;
+        // ASTAT is the callee's (docs/abi.md)
+        st.btf = [None; 2];
     }
 
     // TRLC-LINKS: REQ-TC-785
@@ -542,6 +546,21 @@ fn flag_of(st: &St, cc: &str) -> Option<Flag> {
 
 // TRLC-LINKS: REQ-TC-785
 fn mode(st: &mut St, rest: &str) -> R<()> {
+    let upper = rest.to_ascii_uppercase();
+    for (reg, pe) in [(" ASTATX ", 0), (" ASTATY ", 1)] {
+        if let Some((op, bits)) = upper.split_once(reg) {
+            if number(bits)? != crate::emit_frame::BTF || !matches!(op, "SET" | "CLR") {
+                return Err(format!(
+                    "an ASTAT bit operation other than on BTF: BIT {rest}"
+                ));
+            }
+            st.btf[pe] = Some(op == "SET");
+            if st.simd {
+                st.btf[1 - pe] = Some(op == "SET");
+            }
+            return Ok(());
+        }
+    }
     let (op, bits) = match rest.split_once(" MODE1 ") {
         Some(x) => x,
         None => return Err(format!("BIT {rest}")),

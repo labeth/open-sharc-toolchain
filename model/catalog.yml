@@ -435,3 +435,7 @@ catalog:
   - id: FEAT-KSYN-EXACT
     name: the exact times phase is enabled
     definition: sharc-ksyn runs with KSYN_EXACT set to a time budget in milliseconds for its SAT-based phases.
+  - id: FEAT-KSYN-TF
+    name: conditional lane stores are enabled
+    definition: sharc-ksyn runs with KSYN_TF=1 (sharc-cc with SIR_CLOCK_TF=1), which lets the constructive core
+      store one lane of a value as one store conditional on the bit test flag.

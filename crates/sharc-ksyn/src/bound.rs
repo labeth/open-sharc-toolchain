@@ -75,6 +75,8 @@ fn compute(cx: &Ctx) -> Limit {
                 lone += 1;
                 solo += 1;
             }
+            // a conditional lane store: no compute beside it (REQ-TC-902)
+            _ if cx.tf_lane(o) => solo += 1,
             _ => {}
         }
     }
@@ -134,12 +136,13 @@ fn buses(cx: &Ctx) -> Limit {
 // TRLC-LINKS: REQ-TC-840
 /// Loads and stores per region, and the instructions that take both memory slots (gathers,
 /// guards, selects' copies, register transfers; a lane store two: its transfer to the
-/// scratch DAG register and its one-word store).
+/// scratch DAG register and its one-word store; a conditional lane store one).
 fn accesses(cx: &Ctx) -> (Vec<i32>, i32) {
     let mut per_region = vec![0i32; cx.d.regions.len()];
     let mut alone = 0;
     for (o, op) in cx.g.ops.iter().enumerate() {
         match op.kind {
+            Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => alone += 1,
             Kind::Store { lane: Some(_), .. } | Kind::Load { via: true, .. } => alone += 2,
             Kind::Load { obj, .. } | Kind::Store { obj, .. } => {
                 per_region[cx.d.objs[obj].region] += 1
@@ -255,23 +258,26 @@ fn path(cx: &Ctx, stages: i32) -> Limit {
 // TRLC-LINKS: REQ-TC-820, REQ-TC-840
 /// An exit guard's tail: every store of the iteration follows the guard (docs/design/ksyn.md
 /// 3.6), so the latency up to the guard, its instruction and the stores' instructions (two
-/// per instruction, a lane store two instructions) fit within the stages.
+/// per instruction, a lane store two instructions, a conditional one one) fit within the
+/// stages.
 fn exit_tail(cx: &Ctx, stages: i32) -> Option<Limit> {
     if !cx.d.exit_guard() {
         return None;
     }
     let g = cx.g.ops.iter().position(|o| o.kind == Kind::Guard)?;
     let depth = depths(cx);
-    let (mut plain, mut lane) = (0, 0);
-    for op in &cx.g.ops {
+    let (mut plain, mut lane, mut tf) = (0, 0, 0);
+    for (o, op) in cx.g.ops.iter().enumerate() {
         match op.kind {
             Kind::Store { obj, .. } if cx.d.scratch(obj) => {}
+            Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => tf += 1,
             Kind::Store { lane: Some(_), .. } => lane += 1,
             Kind::Store { .. } => plain += 1,
             _ => {}
         }
     }
-    let tail = depth[g] + 1 + 2 * lane + (plain + 1) / 2;
+    let tail = depth[g] + 1 + 2 * lane + tf + (plain + 1) / 2;
+    let lane = lane + tf;
     let st = stages.max(1);
     Some(Limit {
         ii: (tail + st - 1) / st,

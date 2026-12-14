@@ -367,10 +367,12 @@ impl Call<'_> {
             mode1: MODE1,
             lcntr: 0,
             flags: [None; 2],
+            btf: [None; 2],
             mem,
             calls: Vec::new(),
             ctl: crate::symx::Ctl {
                 base: self.ln.base,
+                btf_back: self.cx.d.routine.is_some(),
                 ..Default::default()
             },
         }

@@ -262,3 +262,50 @@ fn pointers_come_back_after_the_division() {
         assert!(e.contains("loaded again after the calls"), "{cpu:?}: {e}");
     }
 }
+
+// TRLC-LINKS: REQ-TC-902
+/// A kernel that stores a lane on BTF (`IF NOT TF`, RARE with a lane-y record store, the
+/// serial schedule with the setting on) gets a routine that sets BTF again (PEx set, PEy
+/// clear) at its return, after the division that may change ASTAT; the kernel and the
+/// routine validate. Mutation: without those bit operations the routine is refused. Both
+/// CPUs.
+#[test]
+fn routine_sets_btf_back_for_conditional_lane_stores() {
+    let text = RARE
+        .replacen("obj S.s\n", "obj S.s\nobj S.q\n", 1)
+        .replacen(
+            "guard call _rare",
+            "store S.q t lane=y\nguard call _rare",
+            1,
+        );
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let d = Box::leak(Box::new(ksd::parse(&text).expect("parses")));
+        let cx = Ctx::new(d, Model::new(cpu).with_tf(true));
+        let hit = sharc_ksyn::core::serial(&cx, true)
+            .expect("no cap")
+            .expect("a serial schedule");
+        assert!(hit.spills.is_empty(), "{cpu:?}: spills");
+        let k = emit(&cx, &hit.sched).expect("emits");
+        sharc_ksyn::validate::validate(&cx, &hit.sched, &k).expect("the kernel validates");
+        assert!(
+            k.tf && k.asm.contains("IF NOT TF"),
+            "{cpu:?}: no conditional lane store"
+        );
+        let r = remit::compile(&cx, &k)
+            .expect("compiles")
+            .expect("a routine");
+        rvalidate::validate(&cx, &k, &r).unwrap_or_else(|e| panic!("{cpu:?}: {e}"));
+        let bad: Vec<String> = (r.asm.lines())
+            .map(|l| match l.contains("ASTAT") {
+                true => "    NOP;".to_string(),
+                false => l.to_string(),
+            })
+            .collect();
+        let bad = RoutineOut {
+            asm: bad.join("\n"),
+            ..r.clone()
+        };
+        let e = rvalidate::validate(&cx, &k, &bad).expect_err("refused");
+        assert!(e.contains("BTF"), "{cpu:?}: {e}");
+    }
+}

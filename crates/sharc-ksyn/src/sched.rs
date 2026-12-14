@@ -122,6 +122,16 @@ pub struct VInst {
 }
 
 impl Schedule {
+    // TRLC-LINKS: REQ-TC-902
+    /// Whether part `p` is a conditional lane store ([`Ctx::tf_lane`]): the lane store's
+    /// one part, without the transfer to a scratch register that the other form has.
+    pub fn tf_store(&self, cx: &Ctx, p: usize) -> bool {
+        let op = self.parts[p].op;
+        cx.tf_lane(op)
+            && matches!(self.parts[p].kind, PartKind::Mem(_))
+            && !(self.parts.iter()).any(|q| q.op == op && q.kind == PartKind::Move)
+    }
+
     // TRLC-LINKS: REQ-TC-781
     /// Instructions from the first to the last occupied one.
     pub fn length(&self) -> i32 {

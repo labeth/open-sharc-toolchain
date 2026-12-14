@@ -462,6 +462,14 @@ impl Desc {
             .any(|s| matches!(s, Stmt::Guard { exit: true, .. }))
     }
 
+    // TRLC-LINKS: REQ-TC-902
+    /// Whether the guard calls a routine the description does not give (a residual call's
+    /// callee, which may change any status the ABI lets it).
+    pub fn calls_out(&self) -> bool {
+        let call = (self.stmts.iter()).any(|s| matches!(s, Stmt::Guard { exit: false, .. }));
+        call && self.routine.is_none()
+    }
+
     // TRLC-LINKS: REQ-TC-858
     /// The residual guard call (`reads` given, docs/design/ksyn.md 3.7): its statement and
     /// the objects its routine reads and writes (scratch aside; `writes` absent: all).

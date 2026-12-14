@@ -27,6 +27,8 @@ const SAVED_U: [&str; 19] = [
 ];
 /// MODE1 bits: PEYEN (SIMD), BDCST9, BDCST1 (PGR A-3).
 pub(crate) const PEYEN: u32 = 0x20_0000;
+/// ASTAT's bit test flag (PGR A-2), the condition TF.
+pub const BTF: u32 = 0x4_0000;
 const BDCST9: u32 = 0x40_0000;
 const BDCST1: u32 = 0x80_0000;
 
@@ -49,6 +51,7 @@ impl Em<'_> {
         self.start_pointers();
         self.loop_count();
         self.exit_label("enter");
+        self.set_btf();
         self.set_mode(true);
         self.pins();
         self.emit_loop();
@@ -559,6 +562,16 @@ impl Em<'_> {
         self.push(format!("R1 = {less}"));
         self.push("R0 = R0 - R1");
         self.push(format!("{} = R0", self.ctx_word(CTX_LOOPS)));
+    }
+
+    // TRLC-LINKS: REQ-TC-902
+    /// Before SIMD: BTF set in PEx and clear in PEy, for the conditional lane stores (in
+    /// SISD a bit operation on ASTATx or ASTATy changes that register alone).
+    fn set_btf(&mut self) {
+        if self.tf_used() {
+            self.push(format!("BIT SET ASTATx 0x{BTF:X}"));
+            self.push(format!("BIT CLR ASTATy 0x{BTF:X}"));
+        }
     }
 
     // TRLC-LINKS: REQ-TC-781

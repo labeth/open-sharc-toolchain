@@ -802,6 +802,26 @@ compute (`tests/wide.rs`). What does not hold yet:
   lowest word left), placed so every word of the window is in reach, so it needs no more still registers than the
   solver counted. Test: `tests/core.rs near_accesses_count_per_window` (records of 32 words at limit 1: kernels with
   more near accesses than the limit, within one window; they emit and validate).
+- Conditional lane stores (2026-12-14, REQ-TC-902, draft; `KSYN_TF=1`, `SIR_CLOCK_TF=1`). A lane store was two
+  instructions (the lane to a scratch DAG register, its one-word store) and a scratch DAG register. With the setting,
+  a lane store to a place that does not move between iterations is one instruction: `IF TF DM(imm, Ii) = Rv` (lane x)
+  or `IF NOT TF ..` (lane y), addressed at its pair's first word. BTF is set in PEx and clear in PEy (`BIT SET ASTATx`,
+  `BIT CLR ASTATy` in SISD at the loop's entry, after `enter`), so in SIMD one PE stores its word of the pair (PEx at
+  the address, PEy at the next; PGR 4-103). From the shared machine model and the assembler: the condition applies to
+  the compute too, so the row has no compute (`Claim::NoComp`); a conditional post-modify stalls the next use of its
+  index register (2 cycles on the 2146x, 5 on SHARC+), so the address is a type-4 offset without update from a chain
+  in reach or a still index register (type 15 has no condition); a condition right after an ASTAT write sees the old
+  flags (the entry's writes are far from the loop). ASTAT is caller-saved, so a kernel whose guard calls a routine the
+  description does not give keeps the two-instruction form; the description's own routine sets BTF again before its
+  return (`rvalidate` checks it; the kernel's validation takes BTF as set after such a call and unknown after any
+  other). The rows, the bounds (one instruction without compute, one alone on the buses), the registers (the value is
+  read in the store's own instruction) and the addressing follow the form; the kernel's validation runs the
+  conditional store per PE on BTF and refuses one where BTF is unknown or that post-modifies. Tests: `tests/wide.rs
+  conditional_lane_stores_compute_the_searched_words` (simulator, both CPUs: the same words as the searched kernels),
+  `tests/routine.rs routine_sets_btf_back_for_conditional_lane_stores` (mutation: without the bit operations the
+  routine is refused). Not yet: a store whose place moves (a type-3 `DM(Mb, Ii)` with a modify register would reach
+  it), a residual call (a call stub that sets BTF again), and the graph's edge to the store still counts the transfer's
+  early read (one cycle of latency more than the form needs).
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 
