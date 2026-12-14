@@ -7703,7 +7703,7 @@ requirements:
   title: Bounded C nesting
   text: If the nesting of a C translation unit exceeds its bound, then the toolchain shall reject the translation
     unit with one report of the file, line and reason.
-  status: proposed
+  status: approved
   notes: |-
     Drafted by agent fuzz2 on 2026-12-14 from a stack overflow of the cfront fuzz target (CI run 49228250549) and a
     review of every recursive path of cfront. Bounds (crates/cfront/src/parse): 256 levels of expressions,
@@ -7715,6 +7715,9 @@ requirements:
     without nesting. The bounds keep the expression tree and the types shallow for the passes that walk them
     recursively (lowering, folding, drop). Beyond a bound the error is reported once and the rest of the unit is
     not parsed.
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): nesting bounds far above the C17
+    translation limits that stop stack overflows found by the cfront fuzz target; output of valid programs unchanged
+    (golden_2146x).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7729,11 +7732,13 @@ requirements:
   title: 'Bounded #if expression nesting'
   text: 'If the nesting of an #if expression of a C translation unit exceeds its bound, then the toolchain shall
     reject the translation unit with one report of the file, line and reason.'
-  status: proposed
+  status: approved
   notes: |-
     Drafted by agent fuzz2 on 2026-12-14 with REQ-TC-921: the #if evaluator (crates/cfront/src/pp/expr.rs) recursed
     once per parenthesis, unary operator and ?: without a bound, and the preprocessor also runs on the caller's
     stack (cfront::preprocess). Bound: 256 levels (MAX_DEPTH).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): #if nesting bounded as the parser is;
+    output of valid programs unchanged (golden_2146x).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7747,7 +7752,7 @@ requirements:
   title: Bounded C macro expansion
   text: If the macro expansion of a C translation unit exceeds its bound, then the toolchain shall reject the
     translation unit with one report of the file, line and reason.
-  status: proposed
+  status: approved
   notes: |-
     Drafted by agent fuzz2 on 2026-12-14: cfront's preprocessor had the blowup REQ-TC-920 bounds in sharc-as. A
     #define that uses another twice doubles per level, a function-like macro that uses its argument twice
@@ -7757,6 +7762,8 @@ requirements:
     under 6000); 256 levels of macro calls nested in arguments (PP_MAX_NESTING). Beyond a bound the error is
     reported once, preprocessing stops and the unit is not parsed. Hide-set unions no longer copy the set per
     name, so the work up to the bound stays fast.
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): bounds the exponential macro expansion
+    found by probing, as REQ-TC-920 does for the assembler; output of valid programs unchanged (golden_2146x).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7770,13 +7777,16 @@ requirements:
   title: No member of incomplete type
   text: If a struct member has an incomplete type, then the toolchain shall reject the translation unit with a report
     of the member's file and line.
-  status: proposed
+  status: approved
   notes: |-
     Drafted by agent fuzz2 on 2026-12-14 from the cfront fuzz target's crash-4f3230c4 (CI run 49228250549): a
     member of the struct's own type, incomplete inside its body, was reported but kept, so the completed struct
     contained itself and initialising it recursed without end. Such a member is now reported and left out of the
     struct (crates/cfront/src/parse/decl.rs plain_member), and a flexible array member needs a complete element
     type, so no struct or union contains itself.
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): C17 6.7.2.1p3 (a member shall not have
+    incomplete type); keeping such a member made a struct contain itself; output of valid programs unchanged
+    (golden_2146x).
   realizes:
   - CAP-TC-COMPILE
   category: functional
