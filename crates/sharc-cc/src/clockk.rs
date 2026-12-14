@@ -282,6 +282,24 @@ fn synth_parts(text: &str, cpu: Cpu, fits: impl Fn(&Kernel) -> bool) -> Result<S
 }
 
 // TRLC-LINKS: REQ-TC-834
+/// Whether kernel `k` (iteration `ii`) is the one request `r` asks for: its guard and,
+/// with `gain`, an iteration shorter than the estimate of today's code.
+fn accept(k: &Kernel, ii: i32, (r, gain): (&Request, bool)) -> Result<(), String> {
+    let wrong_exit = k.exit == r.desc.after;
+    let live_at_exit = k.exit && k.live != 0;
+    if wrong_exit || live_at_exit {
+        return Err("the kernel's guard is not the one asked for".into());
+    }
+    if gain && ii as usize >= r.today {
+        return Err(format!(
+            "no gain: II {ii} against {} instructions today",
+            r.today
+        ));
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-834
 /// The kernel for request `r` on `cpu`, with the routine of its guard; `gain`: only a
 /// kernel whose iteration is shorter than the estimate of today's code.
 pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
@@ -296,15 +314,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     };
     let in_pm = |k: &Kernel| r.reserve_pm.is_some_and(|w| k.inst.pm <= w);
     let (k, ii, vals, rec) = synth_parts(text, cpu, |k| in_dm(k) && in_pm(k))?;
-    if k.exit == r.desc.after || (k.exit && k.live != 0) {
-        return Err("the kernel's guard is not the one asked for".into());
-    }
-    if gain && ii as usize >= r.today {
-        return Err(format!(
-            "no gain: II {ii} against {} instructions today",
-            r.today
-        ));
-    }
+    accept(&k, ii, (r, gain))?;
     let resident = in_dm(&k);
     let record = r
         .desc
