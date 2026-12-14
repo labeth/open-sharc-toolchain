@@ -22,7 +22,7 @@ use sharc_faust::{difftest, find_tool, ratio};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
-const USAGE: &str = "usage: sharc-faust NAME DSP -o OUT.c [--bench] [--sir [--reserve N]]
+const USAGE: &str = "usage: sharc-faust NAME DSP -o OUT.c [--bench] [--sir [--reserve N [--reserve-pm N]]]
                    [--scalars-first] [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-S]]
        sharc-faust difftest DSP... --work DIR [--sets O2,Os,fast] [--via c|sir|both] ...
        sharc-faust compile-ratio TIMES... [--factor 3] [--plus 2] [--top N]";
@@ -59,6 +59,11 @@ const VALUE_OPTS: &[ValueOpt] = &[
         c.req.reserve = v
             .parse()
             .unwrap_or_else(|_| fail(format!("--reserve {v}: not a number")))
+    }),
+    ("--reserve-pm", |c, v| {
+        c.req.reserve_pm = v
+            .parse()
+            .unwrap_or_else(|_| fail(format!("--reserve-pm {v}: not a number")))
     }),
 ];
 

@@ -60,6 +60,10 @@ pub struct Request {
     /// Words appended to the DSP struct of the SIR path for the compiler (`--reserve N`,
     /// [`reserve_sir`]); 0: none.
     pub reserve: u64,
+    /// Words of the reserve's part in program memory (`--reserve-pm N`, with a reserve):
+    /// the struct gets one more word, which holds the address of each instance's own block
+    /// of N words in program memory (docs/design/clocking.md 4.18); 0: none.
+    pub reserve_pm: u64,
 }
 
 // TRLC-LINKS: REQ-TC-055
@@ -266,6 +270,9 @@ pub fn header(req: &Request, notes: &[Pair]) -> String {
         ) + &match req.reserve {
             0 => String::new(),
             n => format!(" --reserve {n}"),
+        } + &match req.reserve_pm {
+            0 => String::new(),
+            n => format!(" --reserve-pm {n}"),
         },
         " * Faust's C output of that source; licences of the Faust library code in it (docs/third-party.md):"
             .to_string(),
@@ -366,20 +373,62 @@ pub fn sir_files(req: &Request, sir: &str, notes: &[Pair]) -> Result<SirFiles, E
         return err("no faust-sir class line in the SIR output");
     };
     let head = header(req, notes);
-    let words = class.words + req.reserve;
+    if req.reserve_pm > 0 && req.reserve == 0 {
+        return err("--reserve-pm needs --reserve");
+    }
+    let at = class.words + req.reserve;
+    let words = at + u64::from(req.reserve_pm > 0);
     let mut decls = head.clone() + text::prelude() + &sir_decls(&req.name, words);
+    if req.reserve_pm > 0 {
+        decls += &pm_link(&req.name, (at, req.reserve_pm));
+    }
     if req.bench {
-        decls += &bench_harness(&req.name, class.inputs, class.outputs);
+        let harness = bench_harness(&req.name, class.inputs, class.outputs);
+        decls += &match req.reserve_pm {
+            0 => harness,
+            _ => pm_harness(&harness, &req.name),
+        };
     }
     let sir = match req.reserve {
         0 => sir.to_string(),
-        k => reserve_sir(sir, &req.name, (class.words, k))?,
+        k => reserve_sir(sir, &req.name, (class.words, k), req.reserve_pm)?,
     };
     Ok(SirFiles {
         sir: sir_comment(&head) + &sir,
         decls,
         class,
     })
+}
+
+// TRLC-LINKS: REQ-TC-930
+/// The declarations of the part in program memory of DSP `name` (`--reserve-pm`): its size
+/// `NAME_RESERVE_PM` and `reservePmNAME(dsp, part)`, which stores the address of the
+/// instance's block `part` in word `at` of the struct. The environment calls it before any
+/// other function of the instance; nothing else writes that word.
+pub fn pm_link(name: &str, (at, words): (u64, u64)) -> String {
+    format!(
+        "/* The instance's part in program memory (sharc-faust --reserve-pm, docs/faust.md):\n\
+         \x20  word {at} of the struct holds its address; link each instance to its own\n\
+         \x20  block before any other call. */\n\
+         #define {name}_RESERVE_PM {words}\n\
+         static void reservePm{name}({name}* dsp, float __pm *part)\n\
+         {{\n    *(float __pm **)&dsp->w[{at}] = part;\n}}\n"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-930
+/// The bench harness `h` of DSP `name` with the instance's block in program memory,
+/// linked before `init`.
+pub fn pm_harness(h: &str, name: &str) -> String {
+    let block = format!("static float __pm bench_dsp_pm[{name}_RESERVE_PM];\n");
+    let init = format!("    init{name}(&bench_dsp, 48000);\n");
+    let link = format!("    reservePm{name}(&bench_dsp, bench_dsp_pm);\n{init}");
+    h.replacen(
+        "void bench_init(void)",
+        &format!("{block}void bench_init(void)"),
+        1,
+    )
+    .replacen(&init, &link, 1)
 }
 
 /// The methods of a DSP whose first parameter is the DSP struct (Faust's C interface).
@@ -401,17 +450,29 @@ const DSP_METHODS: [&str; 10] = [
 /// for the compiler (docs/design/clocking.md 4.16): every method that takes the struct
 /// states `reserve %0 WORDS K` and its `noalias` covers them. Faust's methods are the only
 /// code that writes the struct (the host writes the controls through the addresses
-/// `buildUserInterface` passes out), which is what the fact says. An error when a method
-/// line is not of the form the backend writes.
-pub fn reserve_sir(sir: &str, name: &str, (words, k): (u64, u64)) -> Result<String, Error> {
+/// `buildUserInterface` passes out), which is what the fact says. With `pm` words of a part
+/// in program memory (`--reserve-pm`) the fact is `reserve %0 WORDS K pm AT PM` with `AT`
+/// the word after the reserve, which the environment sets ([`pm_link`]) and `noalias`
+/// covers too. An error when a method line is not of the form the backend writes.
+pub fn reserve_sir(
+    sir: &str,
+    name: &str,
+    (words, k): (u64, u64),
+    pm: u64,
+) -> Result<String, Error> {
     let heads: Vec<String> = DSP_METHODS
         .iter()
         .map(|m| format!("func @_{m}{name}(ptr.dm"))
         .collect();
+    let all = words + k + u64::from(pm > 0);
     let (old, new) = (
         format!("ptr.dm noalias {words}"),
-        format!("ptr.dm noalias {}", words + k),
+        format!("ptr.dm noalias {all}"),
     );
+    let part = match pm {
+        0 => String::new(),
+        n => format!(" pm {} {n}", words + k),
+    };
     let mut out = String::new();
     for line in sir.split_inclusive('\n') {
         let body = line.trim_end_matches('\n');
@@ -427,7 +488,7 @@ pub fn reserve_sir(sir: &str, name: &str, (words, k): (u64, u64)) -> Result<Stri
             true => format!("{}{new}{}", &head[..at], &head[at + old.len()..]),
             false => head.to_string(),
         };
-        out += &format!("{head} reserve %0 {words} {k} {{\n");
+        out += &format!("{head} reserve %0 {words} {k}{part} {{\n");
     }
     Ok(out)
 }
@@ -495,7 +556,7 @@ func @_instanceCleark(ptr.dm noalias 9) export init {\n\
 func @_buildUserInterfacek(ptr.dm, ptr.dm) export {\n\
 func @_computek(ptr.dm noalias 9, i32, ptr.dm noalias 1) export ronly %0 0 2 {\n\
 func @_classInitk(i32) export init {\n";
-        let r = reserve_sir(sir, "k", (9, 16)).unwrap();
+        let r = reserve_sir(sir, "k", (9, 16), 0).unwrap();
         let lines: Vec<&str> = r.lines().collect();
         assert_eq!(
             lines[1],
@@ -514,7 +575,31 @@ func @_classInitk(i32) export init {\n";
             "func @_computek(ptr.dm noalias 25, i32, ptr.dm noalias 1) export ronly %0 0 2 reserve %0 9 16 {"
         );
         assert_eq!(lines[5], "func @_classInitk(i32) export init {");
-        assert!(reserve_sir("func @_computek(ptr.dm noalias 9)\n", "k", (9, 1)).is_err());
+        assert!(reserve_sir("func @_computek(ptr.dm noalias 9)\n", "k", (9, 1), 0).is_err());
+        let p = reserve_sir(sir, "k", (9, 16), 64).unwrap();
+        assert_eq!(
+            p.lines().nth(4).unwrap(),
+            "func @_computek(ptr.dm noalias 26, i32, ptr.dm noalias 1) export ronly %0 0 2 reserve %0 9 16 pm 25 64 {"
+        );
+    }
+
+    // TRLC-LINKS: REQ-TC-930
+    /// `--reserve-pm`: the link function stores the block's address in the word after the
+    /// reserve, and the bench harness links its instance's block before `init`.
+    #[test]
+    fn a_part_in_program_memory_is_linked_before_init() {
+        let link = pm_link("k", (25, 64));
+        assert!(link.contains("#define k_RESERVE_PM 64\n"), "{link}");
+        assert!(
+            link.contains("*(float __pm **)&dsp->w[25] = part;"),
+            "{link}"
+        );
+        let h = pm_harness(&bench_harness("k", 1, 1), "k");
+        let (link, init) = (
+            h.find("reservePmk(&bench_dsp").unwrap(),
+            h.find("initk(&bench_dsp").unwrap(),
+        );
+        assert!(link < init && h.contains("static float __pm bench_dsp_pm[k_RESERVE_PM];"));
     }
 
     // TRLC-LINKS: REQ-TC-055

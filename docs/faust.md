@@ -47,7 +47,7 @@ For each `NAME.dsp` input sharc-build
 ## The generator (`sharc-faust`)
 
 ```text
-sharc-faust NAME file.dsp -o NAME.c [--bench] [--sir] [--scalars-first]
+sharc-faust NAME file.dsp -o NAME.c [--bench] [--sir [--reserve N [--reserve-pm N]]] [--scalars-first]
         [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc target/release/sharc-cc [--exact] [-S]]
 ```
 
@@ -69,6 +69,13 @@ writes the committed test and benchmark sources:
 - `--sir` also writes `NAME.sir` (the SIR backend's module, the header as `;` comments) and
   `NAME_h.c` (the prelude, the module's declarations and with `--bench` the harness);
   `sharc-bench NAME.c --sim NAME_h.c,NAME.sir` runs it against the x86 build of `NAME.c`.
+- `--reserve N` (with `--sir`) appends N words to the DSP struct for the compiler and states
+  the `reserve` fact on the methods (docs/design/clocking.md 4.16). `--reserve-pm N` gives
+  each instance a second reserve of N words in program memory, a memory block other than the
+  struct's (clocking.md 4.18): the struct gets one more word, which holds the block's address;
+  `reservePmNAME(&dsp, block)` (in `NAME_h.c`, with the size `NAME_RESERVE_PM`) sets it and
+  must run before any other call of the instance, with a block of each instance's own
+  (`float __pm block[NAME_RESERVE_PM]`). The `--bench` harness does that for its instance.
 - `--sharc-cc` also compiles the result with `-O2 -ffast-math`, or with `-O2` alone when
   `--exact` is given. **Fast math is the default for Faust code** (since 2026-12-04): all 282
   runnable programs of the differential test below stay within its tolerance under it (135
