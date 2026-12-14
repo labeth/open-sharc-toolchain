@@ -62,7 +62,7 @@ struct Form {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct AllocKey {
     text: String,
-    settings: (bool, bool, bool),
+    settings: (bool, Option<usize>, bool),
     shome: bool,
     reserved: Option<Reg>,
     pairing: bool,

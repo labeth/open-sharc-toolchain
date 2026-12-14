@@ -87,7 +87,7 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | WaveNet 1x1, two channels per pass in C, paired weights in PM | `wn1x1_pair.c` | 11 725 | 1.4 per MAC | 19 | 11 725 | 13 561 |
 | WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 806 | 1.4 per MAC | 32 | 11 806 | 22 815 |
 | FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 264 | 2.2 per tap | 21 | 42 861 | 72 397 |
-| chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 274 | 32.3 per sample | 231 | 8 274 | 10 281 |
+| chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 274 | 32.3 per sample | 231 | 8 274 | 10 249 |
 | waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 769 | 256.9 per sample | 2 999 | 40 588 | 91 827 |
 | waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 122 096 | 476.9 per sample | 6 575 | 73 398 | 171 203 |
 | NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 146 668 | 572.9 per sample | 11 789 | 100 207 | 283 934 |
@@ -101,7 +101,7 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 121 090 | 236.5 per voice-sample | 15 423 | 121 090 | 129 497 |
 | 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 803 | 93.4 per voice-sample | 1 747 | 47 803 | 108 333 |
 | EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 86 635 | 1353.7 per section set-up | 6 547 | 59 013 | 104 920 |
-| Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 31 908 |
+| Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 31 876 |
 | Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 147 | 86.5 per sample | 5 054 | 22 147 | 29 591 |
 | Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 70 085 | 273.8 per sample | 7 116 | 68 348 | 85 917 |
 | Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 637 | 22.0 per sample | 558 | 5 637 | 13 047 |

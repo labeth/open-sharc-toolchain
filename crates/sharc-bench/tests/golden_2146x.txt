@@ -36,14 +36,14 @@ kernel/O2/wn1x1_io.c	c3145ccd0e4c6680
 kernel/O2/wn1x1_pair.c	111945f782992cd0
 kernel/Os/biquad_cascade.c	010341f08a6f01cc
 kernel/Os/bq_block.c	e37f3b699a0531e3
-kernel/Os/chorus.c	46fa78fda99a4915
+kernel/Os/chorus.c	90aa6faaf6da070f
 kernel/Os/comp_db.c	0c1ad73be3ffa10a
 kernel/Os/comp_db_fast.c	e6de310f73e06368
 kernel/Os/conv_cmac.c	4d0fd87bb611d093
 kernel/Os/eq_setup.c	24fdc6aef42878ef
 kernel/Os/faust_comp.c	251d5bffec450906
 kernel/Os/faust_eqchain.c	e175d7577b1498a4
-kernel/Os/faust_schroeder.c	74346f4d3ed269fd
+kernel/Os/faust_schroeder.c	cbb112b43b9f7027
 kernel/Os/faust_string.c	7e0162dc9ebc5bfc
 kernel/Os/fdn8.c	7222a14aa03be8ca
 kernel/Os/fir128.c	813e5f8fc4907f0b

@@ -190,8 +190,18 @@ struct Allocated {
     used: std::collections::BTreeSet<mir::Reg>,
     /// Allocated with pointers steered (regalloc::with_steering).
     steered: bool,
-    /// Allocated with modify registers rotated (regalloc::with_m_rotation).
-    rotated: bool,
+    /// Allocated with modify registers rotated, and the rotation window
+    /// (regalloc::with_m_rotation).
+    rotated: Option<usize>,
+}
+
+impl Allocated {
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-175
+    /// The allocator settings of the variant, for a choice's place ([`replay_ctx`]).
+    fn variant_bits(&self) -> u64 {
+        let rot = self.rotated.map_or(0, |w| (w as u64) << 1 | 1);
+        rot << 1 | u64::from(self.steered)
+    }
 }
 
 impl<'a> FnCompiler<'a> {
@@ -707,7 +717,7 @@ impl<'a> FnCompiler<'a> {
             mf,
             used,
             steered: false,
-            rotated: false,
+            rotated: None,
         };
         self.probe_lru(f, &first)?;
         self.later_variants(f, first)
@@ -791,7 +801,7 @@ impl<'a> FnCompiler<'a> {
         if knob.as_deref() == Some("0") || cur.base.opt_size || !mfpair::has_candidates(&cur.base) {
             return Ok(vec![cur]);
         }
-        let ctx = replay_ctx(&cur.base) ^ (u64::from(cur.steered) << 1 | u64::from(cur.rotated));
+        let ctx = replay_ctx(&cur.base) ^ cur.variant_bits();
         if replayed("mf", ctx) == Some(false) {
             return Ok(vec![cur]);
         }
@@ -877,32 +887,18 @@ impl<'a> FnCompiler<'a> {
         })
     }
 
-    // TRLC-LINKS: REQ-TC-096
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-950
     /// `cur`, or the allocation of its code with modify registers rotated
     /// (regalloc::with_m_rotation) when that is estimated faster ([`best_size`], which
     /// prices DAG write-use stalls, plus the saves of the callee-saved registers it adds),
-    /// for code with allocatable M registers.
+    /// for code with allocatable M registers. Each window of regalloc::ROTATE_WINDOWS is
+    /// tried and the cheapest estimate kept (the widest on a tie): a wider window can take
+    /// one more callee-saved register without a stall less in the loop.
     fn rotated_variant(&self, f: &sir::Function, cur: Allocated) -> Result<Allocated, Unsupported> {
-        let virtual_m = cur
-            .base
-            .vclass
-            .iter()
-            .any(|c| matches!(c, mir::Class::M1 | mir::Class::M2));
         let ctx = replay_ctx(&cur.base) ^ u64::from(cur.steered);
         if replayed("rot", ctx) == Some(false) {
             return Ok(cur);
         }
-        let alt = if virtual_m {
-            regalloc::with_m_rotation(true, || {
-                regalloc::with_steering(cur.steered, || {
-                    trial_ok(pipeline_and_allocate(&cur.base, &f.attrs))
-                })
-            })?
-        } else {
-            let mut mf = cur.mf.clone();
-            let mut used = cur.used.clone();
-            regalloc::rotate_fixed_m(&mut mf, &mut used).then_some((mf, used))
-        };
         // A callee-saved register the rotation adds costs its save and restore per call
         // (a DAG1 one through R2, frame::save_restore_cost).
         let saves = |used: &std::collections::BTreeSet<mir::Reg>| -> u64 {
@@ -911,25 +907,69 @@ impl<'a> FnCompiler<'a> {
                 .map(|r| frame::save_restore_cost(*r))
                 .sum()
         };
-        let taken = |(mf, used): &(MFunc, std::collections::BTreeSet<mir::Reg>)| {
-            let c = (best_size(mf) + saves(used), best_size(&cur.mf));
-            Choice {
-                kind: "rot",
-                name: &f.name,
-                cost: c,
-                est: c.0 < c.1,
-                ctx: Some(ctx),
+        let mut best: Option<(u64, usize, (MFunc, std::collections::BTreeSet<mir::Reg>))> = None;
+        for window in regalloc::ROTATE_WINDOWS {
+            let Some(a) = self.rotated_with(f, &cur, window)? else {
+                continue;
+            };
+            let c = best_size(&a.0) + saves(&a.1);
+            if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
+                eprintln!("rotation window {window} {}: {c}", f.name);
             }
-            .taken()
+            if best.as_ref().is_none_or(|b| c < b.0) {
+                best = Some((c, window, a));
+            }
+        }
+        let Some((cost, window, (mf, used))) = best else {
+            return Ok(cur);
         };
-        Ok(match alt {
-            Some(a) if taken(&a) => Allocated {
-                mf: a.0,
-                used: a.1,
-                rotated: true,
+        let c = (cost, best_size(&cur.mf));
+        let taken = Choice {
+            kind: "rot",
+            name: &f.name,
+            cost: c,
+            est: c.0 < c.1,
+            ctx: Some(ctx),
+        }
+        .taken();
+        Ok(if taken {
+            Allocated {
+                mf,
+                used,
+                rotated: Some(window),
                 ..cur
-            },
-            _ => cur,
+            }
+        } else {
+            cur
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-950
+    /// The allocation of `cur`'s code with modify registers rotated within `window`
+    /// (regalloc::with_m_rotation): allocated again for code with virtual M registers, else
+    /// `cur`'s hard-wired delay-line taps rotated (regalloc::rotate_fixed_m); `None` when
+    /// there is nothing to rotate.
+    fn rotated_with(
+        &self,
+        f: &sir::Function,
+        cur: &Allocated,
+        window: usize,
+    ) -> Result<Option<(MFunc, std::collections::BTreeSet<mir::Reg>)>, Unsupported> {
+        let virtual_m = cur
+            .base
+            .vclass
+            .iter()
+            .any(|c| matches!(c, mir::Class::M1 | mir::Class::M2));
+        regalloc::with_m_rotation(Some(window), || {
+            if virtual_m {
+                regalloc::with_steering(cur.steered, || {
+                    trial_ok(pipeline_and_allocate(&cur.base, &f.attrs))
+                })
+            } else {
+                let mut mf = cur.mf.clone();
+                let mut used = cur.used.clone();
+                Ok(regalloc::rotate_fixed_m(&mut mf, &mut used).then_some((mf, used)))
+            }
         })
     }
 
@@ -994,7 +1034,7 @@ impl<'a> FnCompiler<'a> {
         if !virtual_m {
             return Ok(vec![cur]);
         }
-        let ctx = replay_ctx(&cur.base) ^ (u64::from(cur.steered) << 1 | u64::from(cur.rotated));
+        let ctx = replay_ctx(&cur.base) ^ cur.variant_bits();
         if replayed("fixm", ctx) == Some(false) {
             return Ok(vec![cur]);
         }
@@ -1041,7 +1081,7 @@ impl<'a> FnCompiler<'a> {
             mf,
             used,
             steered: false,
-            rotated: false,
+            rotated: None,
         }))
     }
 

@@ -6,7 +6,7 @@
 
 use super::cfg::{calls_across, cfg, merged, natural_loops, overlaps, segments, segs_overlap, Cfg};
 use super::coalesce::coalesce;
-use super::flex::{flexible_pointers, lru_data, rotate_m, steering, ROTATE_WINDOW};
+use super::flex::{flexible_pointers, lru_data, rotate_m, rotate_window, steering};
 use super::index::{self, Assign, PrefStarts, SegIndex};
 use super::shome;
 use super::simd::SimdInfo;
@@ -1103,10 +1103,11 @@ impl<'a> RoundView<'a> {
 
     // TRLC-LINKS: REQ-TC-096
     fn recently_used_m(&self, assign: &Assign, r: Reg, s: usize) -> bool {
+        let window = rotate_window();
         self.data
             .intervals
             .iter()
-            .any(|&(w, _, ew)| assign.get(&w) == Some(&r) && ew < s && ew + 2 * ROTATE_WINDOW >= s)
+            .any(|&(w, _, ew)| assign.get(&w) == Some(&r) && ew < s && ew + 2 * window >= s)
     }
 
     // TRLC-LINKS: REQ-TC-053

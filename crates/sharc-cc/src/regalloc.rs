@@ -34,7 +34,7 @@ pub(crate) use flex::m_rotation_enabled;
 pub(crate) use flex::settings;
 pub use flex::{
     expand_mr_copies, flip_spaces, rotate_fixed_m, steer_differs, with_lru_data, with_m_rotation,
-    with_steering,
+    with_steering, ROTATE_WINDOWS,
 };
 pub use scan::{allocate, circ_spilled, CIRC_SPILLED};
 pub(crate) use shome::tracking_homes;
@@ -265,6 +265,41 @@ mod tests {
         );
     }
 
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-950
+    /// Three hard-wired `M12` taps, the third ten instructions after the first's access: a
+    /// rotation window of 8 gives it `M12` again, the window of 16 a third register.
+    #[test]
+    fn the_rotation_window_decides_reuse() {
+        let (r0, r1, i8_, m12) = (Reg::R(0), Reg::R(1), Reg::I(8), Reg::M(12));
+        let tap = || {
+            vec![
+                MI::Mov(None, m12, r0),
+                MI::Ld(r1, true, Addr::PreM(i8_, m12)),
+            ]
+        };
+        let mut insts = [tap(), tap()].concat();
+        insts.extend(std::iter::repeat_n(MI::Nop, 8));
+        insts.extend([tap(), vec![MI::Ret]].concat());
+        let third = |window: usize| -> Reg {
+            let mut mf = MFunc {
+                name: "f".into(),
+                insts: insts.clone(),
+                ..Default::default()
+            };
+            let mut used = BTreeSet::new();
+            assert!(with_m_rotation(Some(window), || rotate_fixed_m(
+                &mut mf, &mut used
+            )));
+            match mf.insts[12] {
+                MI::Mov(None, m, _) => m,
+                ref mi => panic!("{mi:?}"),
+            }
+        };
+        assert_eq!(ROTATE_WINDOWS, [crate::dagdist::WINDOW, 8]);
+        assert_eq!(third(8), m12);
+        assert_ne!(third(16), m12);
+    }
+
     // TRLC-LINKS: REQ-TC-096
     /// Two taps `Mv = R; DM(Mv, I2)` one after the other: allocated plainly both take M4;
     /// with M rotation the second gets another M register.
@@ -296,7 +331,7 @@ mod tests {
         allocate(&mut plain).unwrap();
         assert_eq!(ms(&plain), vec![Reg::M(4), Reg::M(4)]);
         let mut rotated = func();
-        with_m_rotation(true, || allocate(&mut rotated)).unwrap();
+        with_m_rotation(Some(crate::dagdist::WINDOW), || allocate(&mut rotated)).unwrap();
         let got = ms(&rotated);
         assert_eq!(got[0], Reg::M(4));
         assert!(matches!(got[1], Reg::M(n) if n != 4), "{got:?}");

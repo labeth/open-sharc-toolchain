@@ -6690,6 +6690,29 @@ requirements:
   verificationCriteria: crates/sharc-ksyn/tests/semantics.rs second_broadcast_region_reaches_both_lanes; crates/sharc-ksyn
     tests/core.rs (seeded random descriptions with a record on either bus); crates/sharc-cc/tests/clockk_sim.rs
     pm_parts_match_the_interpreter.
+- id: REQ-TC-950
+  title: The rotation window of modify-register rotation chosen per function
+  text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest
+    estimated cost among the allocation without modify-register rotation, the allocations with it under each rotation
+    window of a fixed set, the per-call cost of the callee-saved registers each one adds included.
+  status: proposed
+  notes: |-
+    Drafted by agent bench2 on 2026-12-14 under REQ-TC-096. The rotation window is how long ago a modify register's last
+    value must have died for the register to be given to the next delay-line tap. It was crate::dagdist's search window;
+    when that grew from 8 to 16 instructions, -Os chorus and faust_schroeder took one more callee-saved DAG1 M register
+    (a save and a restore per call, no stall less in the loop), while a window of 8 cost -O2 faust_schroeder 21 cycles.
+    sharc-cc regalloc::ROTATE_WINDOWS ([16, 8]), lib.rs FnCompiler::rotated_variant (the widest kept on a tie).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-REGALLOC
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc regalloc test the_rotation_window_decides_reuse; sharc-bench budgets (no kernel's
+    cycles rise in any set; -Os chorus and faust_schroeder at their window-8 cycles, -O2 faust_schroeder at its
+    window-16 cycles).
 - id: REQ-TC-787
   title: Integer multiply, minimum and maximum in kernels
   text: When the kernel engine emits a kernel, the toolchain shall emit each integer multiply, minimum or maximum of the

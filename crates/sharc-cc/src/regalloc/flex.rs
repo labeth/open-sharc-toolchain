@@ -232,25 +232,31 @@ fn tap_step(mf: &MFunc, k: usize, open: Option<(usize, Reg)>) -> Option<Option<(
 
 thread_local! {
     static STEER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static ROTATE_M: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ROTATE_M: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Free data registers in least-recently-freed order ([`with_lru_data`]).
     static LRU_DATA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Instructions after the end of a modify register's value within which [`with_m_rotation`]
-/// avoids giving the register to the next value (crate::dagdist's window).
-pub(super) const ROTATE_WINDOW: usize = crate::dagdist::WINDOW;
+// TRLC-LINKS: REQ-TC-096, REQ-TC-950
+/// The rotation windows crate::lib tries ([`with_m_rotation`]), widest first: crate::dagdist's
+/// search window, and 8. How far back a modify register's last value must have died for the
+/// register to be given again: a wider window spreads the taps over more registers (one more
+/// callee-saved one costs a save and a restore per call), a narrower one reuses a register
+/// sooner (its write may then wait on the access before). Neither is better for every
+/// function; crate::lib keeps the one estimated cheaper.
+pub const ROTATE_WINDOWS: [usize; 2] = [crate::dagdist::WINDOW, 8];
 
-// TRLC-LINKS: REQ-TC-096
-/// Runs `f` with modify registers rotated (`true`; default `false`): a virtual M register
-/// gets a free one whose last value did not die within the last [`ROTATE_WINDOW`]
-/// instructions, when there is one. Two delay-line taps `M = R; DM(M, Ib)` then use two M
-/// registers, so the second tap's `M = R` need not wait for the first tap's access and
-/// crate::dagdist can move it away from its use (PGR 6-21: a DAG register written by the
-/// instruction before stalls two cycles); the callee-saved one costs a save. crate::lib
-/// allocates a function both ways and keeps the cheaper ([`crate::weighted_size`]).
-pub fn with_m_rotation<T>(on: bool, f: impl FnOnce() -> T) -> T {
-    let old = ROTATE_M.with(|c| c.replace(on));
+// TRLC-LINKS: REQ-TC-096, REQ-TC-950
+/// Runs `f` with modify registers rotated (`Some(window)`; default `None`): a virtual M
+/// register gets a free one whose last value did not die within the last `window`
+/// instructions, when there is one ([`ROTATE_WINDOWS`]). Two delay-line taps
+/// `M = R; DM(M, Ib)` then use two M registers, so the second tap's `M = R` need not wait for
+/// the first tap's access and crate::dagdist can move it away from its use (PGR 6-21: a DAG
+/// register written by the instruction before stalls two cycles); the callee-saved one costs
+/// a save. crate::lib allocates a function without and with each window and keeps the
+/// cheapest ([`crate::weighted_size`]).
+pub fn with_m_rotation<T>(window: Option<usize>, f: impl FnOnce() -> T) -> T {
+    let old = ROTATE_M.with(|c| c.replace(window));
     let r = f();
     ROTATE_M.with(|c| c.set(old));
     r
@@ -259,14 +265,22 @@ pub fn with_m_rotation<T>(on: bool, f: impl FnOnce() -> T) -> T {
 // TRLC-LINKS: REQ-TC-096, REQ-TC-470
 /// Whether modify-register rotation ([`with_m_rotation`]) is enabled.
 pub(crate) fn m_rotation_enabled() -> bool {
-    ROTATE_M.with(std::cell::Cell::get)
+    ROTATE_M.with(std::cell::Cell::get).is_some()
+}
+
+// TRLC-LINKS: REQ-TC-096, REQ-TC-950
+/// The rotation window in effect ([`with_m_rotation`]; crate::dagdist's window when off).
+pub(super) fn rotate_window() -> usize {
+    ROTATE_M
+        .with(std::cell::Cell::get)
+        .unwrap_or(crate::dagdist::WINDOW)
 }
 
 // TRLC-LINKS: REQ-TC-096, REQ-TC-470
 /// The allocator settings in effect: [`with_steering`], [`with_m_rotation`],
 /// [`with_lru_data`] (an allocation depends on these and on the function; crate::slptrial
 /// reuses trial allocations by them).
-pub(crate) fn settings() -> (bool, bool, bool) {
+pub(crate) fn settings() -> (bool, Option<usize>, bool) {
     (
         STEER.with(std::cell::Cell::get),
         ROTATE_M.with(std::cell::Cell::get),
@@ -297,7 +311,7 @@ pub(super) fn lru_data(class: Class) -> bool {
 // TRLC-LINKS: REQ-TC-096
 /// Whether [`with_m_rotation`] is on for registers of `class`.
 pub(super) fn rotate_m(class: Class) -> bool {
-    matches!(class, Class::M1 | Class::M2) && ROTATE_M.with(std::cell::Cell::get)
+    matches!(class, Class::M1 | Class::M2) && m_rotation_enabled()
 }
 
 // TRLC-LINKS: REQ-TC-096
@@ -442,7 +456,8 @@ pub fn flip_spaces(mf: &mut MFunc) {
 /// Rotates private single-use `M12` DAG2 delay-line tap pairs (produced by
 /// [`retarget_dag2_taps`]) across unused allocatable DAG2 modify registers
 /// (`[M12, M8, M9, M11]`) so nearby taps do not serialize on `M12` and `dagdist` can hoist
-/// writes away from their addressing uses. Records any newly used register in `used`.
+/// writes away from their addressing uses, within the rotation window in effect
+/// ([`with_m_rotation`]). Records any newly used register in `used`.
 pub fn rotate_fixed_m(mf: &mut MFunc, used: &mut BTreeSet<Reg>) -> bool {
     let blocked = mf.fast_interrupt
         || mf
@@ -492,7 +507,8 @@ fn rotate_dag_m(mf: &mut MFunc, used: &mut BTreeSet<Reg>, (base, all): (Reg, &[R
 
 // TRLC-LINKS: REQ-TC-096
 fn pick_rotated_slot(last_use: &[Option<usize>], def_k: usize) -> usize {
-    let cool = |lu: Option<usize>| lu.is_some_and(|u| u + ROTATE_WINDOW < def_k);
+    let window = rotate_window();
+    let cool = |lu: Option<usize>| lu.is_some_and(|u| u + window < def_k);
     if let Some(i) = last_use.iter().position(|&lu| cool(lu)) {
         return i;
     }
