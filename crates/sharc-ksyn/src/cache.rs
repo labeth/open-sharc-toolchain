@@ -43,6 +43,7 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
             0 => String::new(),
             n => format!(" exact {n}"),
         } + if cx.m.tf { " tf" } else { "" }
+            + if b.warm && b.exact > 0 { " warm" } else { "" }
     );
     fnv(text.as_bytes())
 }

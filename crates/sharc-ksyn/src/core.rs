@@ -6,7 +6,7 @@
 
 use crate::color::{color, Full, Why};
 use crate::desc::Desc;
-use crate::ims::Ims;
+use crate::ims::{Carry, Ims};
 use crate::prep::Ctx;
 use crate::rows::{Params, Rows};
 use crate::sched::Schedule;
@@ -73,9 +73,16 @@ const GAP: i32 = 6;
 /// each with the backward pass first, then by iterative scheduling alone. The first
 /// registers miss is the one repaired.
 pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
+    build_from(cx, ii, (p, &mut None))
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891, REQ-TC-906
+/// [`build`] with the exact times of the run before a repair (`carry`, with
+/// [`Params::warm`]), replaced by this run's.
+fn build_from(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
     let mut notes = String::new();
     let mut first: Option<Miss> = None;
-    if let Some(got) = exact_first(cx, ii, p) {
+    if let Some(got) = exact_first(cx, ii, (p, carry)) {
         return got;
     }
     let tries = anchors(cx, ii, p)
@@ -83,7 +90,11 @@ pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
         .flat_map(|a| [(a, true), (a, false)]);
     for (anchor, backward) in tries {
         match times(Rows::new(cx, p, ii), (anchor, backward)).map(|s| color(&s)) {
-            Ok(Ok(sched)) => return Ok(sched),
+            Ok(Ok(sched)) => {
+                // iterative times: nothing carried stands for them
+                *carry = None;
+                return Ok(sched);
+            }
             Ok(Err(Why::Capped(note))) => return Err(Miss::Capped(note)),
             Ok(Err(why)) => first = first.or(Some(Miss::Registers(why))),
             Err(note) => notes.push_str(&format!("; {anchor:?}: {note}")),
@@ -95,11 +106,11 @@ pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
 // TRLC-LINKS: REQ-TC-895, REQ-TC-898
 /// The exact times first when the settings give them an effort ([`Params::exact`], SAT
 /// conflicts): their run unless it found no times (logged).
-fn exact_first(cx: &Ctx, ii: i32, p: &Params) -> Option<Result<Schedule, Miss>> {
+fn exact_first(cx: &Ctx, ii: i32, (p, carry): Run) -> Option<Result<Schedule, Miss>> {
     if p.serial || p.exact == 0 {
         return None;
     }
-    let got = build_exact(cx, ii, p);
+    let got = build_exact_from(cx, ii, (p, carry));
     if let Err(Miss::Times(note)) = &got {
         eprintln!("exact {ii}: {note}");
         return None;
@@ -111,37 +122,62 @@ fn exact_first(cx: &Ctx, ii: i32, p: &Params) -> Option<Result<Schedule, Miss>> 
 /// One run with the exact times (the SAT model of [`crate::ims`] within the run's effort
 /// [`Params::exact`], shared by its solves), loads and registers, without the judges.
 pub fn build_exact(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
+    build_exact_from(cx, ii, (p, &mut None))
+}
+
+// TRLC-LINKS: REQ-TC-895, REQ-TC-906
+/// [`build_exact`] from the times `carry` holds (with [`Params::warm`]); `carry` then holds
+/// this run's times.
+fn build_exact_from(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
     let Some(mut s) = Ims::new(Rows::new(cx, p, ii), None) else {
         return Err(Miss::Times("a recurrence leaves a node no time".into()));
     };
+    let warm = carry.take().filter(|_| p.warm);
+    let got = exact_runs(&mut s, p, warm.as_ref());
+    if p.warm {
+        *carry = s.carry();
+    }
+    got
+}
+
+/// The settings of a run and the exact times carried into it and out of it (REQ-TC-906).
+type Run<'r> = (&'r Params, &'r mut Option<Carry>);
+
+// TRLC-LINKS: REQ-TC-895, REQ-TC-898
+/// The miss of an exact run that found no times, `spent` of its `effort` conflicts spent:
+/// the safety cap's, else the last register miss, else the times' note.
+fn unsolved(s: &Ims, (spent, effort): (u64, u64), last: Option<Miss>) -> Miss {
+    if s.capped {
+        return Miss::Capped(s.note.clone());
+    }
+    let note = format!("{} ({spent} of {effort} conflicts spent)", s.note);
+    last.unwrap_or(Miss::Times(note))
+}
+
+// TRLC-LINKS: REQ-TC-895, REQ-TC-896, REQ-TC-898, REQ-TC-906
+/// The exact times of `s` (from `warm` when given), coloured, with a register more kept
+/// free after each miss for want of room.
+fn exact_runs(s: &mut Ims, p: &Params, warm: Option<&Carry>) -> Result<Schedule, Miss> {
     let (mut last, mut left) = (None, p.exact);
     for _ in 0..HEADROOM {
-        if !s.exact(&mut left) {
+        let solved = match warm {
+            Some(w) => s.exact_from(&mut left, w),
+            None => s.exact(&mut left),
+        };
+        if !solved {
             return Err(unsolved(s, (p.exact - left, p.exact), last));
         }
         // the solved times as they are: the register bounds hold for them, a sink or hoist
         // after them would lengthen lives past those bounds
         s.split_loads();
-        match color(&s) {
+        match color(s) {
             Err(why @ (Why::Again(_) | Why::Full(_))) => last = Some(Miss::Registers(why)),
             Err(Why::Capped(note)) => return Err(Miss::Capped(note)),
             got => return got.map_err(Miss::Registers),
         }
         s.tighten();
     }
-    Err(last.unwrap_or(Miss::Times(s.note)))
-}
-
-// TRLC-LINKS: REQ-TC-895, REQ-TC-898
-/// The miss of an exact run whose times found no answer after `spent` of `total`
-/// conflicts: the safety cap's note when the cap stopped it, else the run's `last` miss,
-/// else the scheduler's note.
-fn unsolved(s: Ims<'_, '_>, (spent, total): (u64, u64), last: Option<Miss>) -> Miss {
-    if s.capped {
-        return Miss::Capped(s.note);
-    }
-    let note = format!("{} ({spent} of {total} conflicts spent)", s.note);
-    last.unwrap_or(Miss::Times(note))
+    Err(last.unwrap_or_else(|| Miss::Times(s.note.clone())))
 }
 
 // TRLC-LINKS: REQ-TC-875
@@ -185,8 +221,8 @@ fn times<'c, 'a>(
 // TRLC-LINKS: REQ-TC-877, REQ-TC-783
 /// One run with the judges: the schedule emits, the evaluator times its loop at the II and
 /// the kernel validates against the description.
-fn judged(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
-    let s = build(cx, ii, p)?;
+fn judged(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
+    let s = build_from(cx, ii, (p, carry))?;
     let k = crate::emit::emit(cx, &s).map_err(|e| {
         if e.starts_with("out of index") || e.starts_with("out of modify") {
             Miss::Address(e)
@@ -212,7 +248,11 @@ fn judged(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
 /// The schedule the settings `p` give at `ii` (a cache record's replay; `cx` with the
 /// record's spills applied); none, loudly, when the safety cap stopped it.
 pub fn replay(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
-    match judged(cx, ii, p) {
+    if p.warm {
+        // its times came from the runs before it: the record holds them (REQ-TC-906)
+        return placed(cx, ii, p);
+    }
+    match judged(cx, ii, (p, &mut None)) {
         Ok(s) => Some(s),
         Err(Miss::Capped(note)) => {
             Capped::loud(note);
@@ -220,6 +260,22 @@ pub fn replay(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
         }
         Err(_) => None,
     }
+}
+
+// TRLC-LINKS: REQ-TC-906
+/// The schedule of a cache record of a run with carried times: its times placed again,
+/// coloured and judged as the run judged them; none when they do not stand.
+fn placed(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
+    let mut s = Ims::new(Rows::new(cx, p, ii), None)?;
+    if p.times.len() != cx.g.ops.len() || !s.place(&p.times) {
+        return None;
+    }
+    s.split_loads();
+    let sched = color(&s).ok()?;
+    let k = crate::emit::emit(cx, &sched).ok()?;
+    let steady = crate::timing::steady(cx, &k).ok() == Some(i64::from(ii));
+    let valid = steady && crate::validate::validate(cx, &sched, &k).is_ok();
+    valid.then_some(sched)
 }
 
 /// Where the core starts at each II: the settings, and whether each miss is printed.
@@ -378,13 +434,18 @@ pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<Option<Hit>, Capped> {
         p: start.params.clone(),
         rounds: Vec::new(),
     };
+    let mut carry = None;
     for _ in 0..REPAIRS {
         let d = fix.rewritten(cx);
         let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
         let t0 = std::time::Instant::now();
         let c = if fix.rounds.is_empty() { cx } else { &rcx };
-        let miss = match judged(c, ii, &fix.p) {
-            Ok(sched) => return Ok(Some(fix.hit(sched))),
+        let miss = match judged(c, ii, (&fix.p, &mut carry)) {
+            Ok(sched) => {
+                // a warm run's times came from the runs before it: the record keeps them
+                fix.p.times = carry.as_ref().map_or_else(Vec::new, Carry::times);
+                return Ok(Some(fix.hit(sched)));
+            }
             Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
             Err(m) => m,
         };
@@ -481,7 +542,7 @@ pub fn serial(cx: &Ctx, log: bool) -> Result<Option<Hit>, Capped> {
 fn serial_at(c: &Ctx, len: i32, p: &Params) -> Result<Schedule, Miss> {
     let mut miss = Miss::Times(String::new());
     for ii in len..=len + SERIAL_PAD {
-        miss = match judged(c, ii, p) {
+        miss = match judged(c, ii, (p, &mut None)) {
             Ok(sched) => return Ok(sched),
             Err(m) => m,
         };

@@ -59,6 +59,9 @@ pub struct Budget {
     /// [`crate::rows::CAP_MS`]); a search it stops fails (`Decline::capped`), it never
     /// gives another result. Not part of the cache key.
     pub cap_ms: Option<u64>,
+    /// With the exact times: a run of the core after a repair starts from the times of the
+    /// run before it (REQ-TC-906, [`crate::rows::Params::warm`]; default off).
+    pub warm: bool,
 }
 
 /// The bus accesses one spill adds (its store and its reload).
@@ -84,6 +87,7 @@ impl Default for Budget {
             core: 0,
             exact: 0,
             cap_ms: None,
+            warm: false,
         }
     }
 }
@@ -719,6 +723,7 @@ fn core_iis(
     let start = crate::core::Start {
         params: crate::rows::Params {
             cap_ms: b.cap_ms,
+            warm: b.warm && b.exact > 0,
             ..crate::core::params(b.stages, b.exact)
         },
         log: b.log,

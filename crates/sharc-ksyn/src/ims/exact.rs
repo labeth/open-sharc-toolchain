@@ -22,6 +22,9 @@ use sharc_isa::machine::Hazard;
 use sir_smt::sat::{Effort, Sat, Solver};
 
 mod mend;
+mod warm;
+
+pub use warm::Carry;
 
 /// Rounds of solve and replay before the model gives up.
 const ROUNDS: usize = 200;
@@ -378,7 +381,9 @@ impl<'c, 'a> Ims<'c, 'a> {
     /// One round: solve, replay, and refine the model by the refused placement or the
     /// crowded rows. Once some times broke register bounds, a solve takes at most a
     /// [`WHOLE`]th of the effort left: the rest mends the best times ([`Ims::mend`]) when it
-    /// is spent.
+    /// is spent, or when the register bounds refute the times (REQ-TC-907: the bounds are
+    /// sufficient for registers, not necessary for times, so the best times go on to the
+    /// registers' repairs rather than "no schedule at this II").
     fn round(&mut self, m: &mut Model, left: &mut u64) -> Round {
         let most = if m.best.is_some() {
             *left / WHOLE
@@ -389,10 +394,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         let got = m.solve(left, (&all, most), self.rows.p.cap());
         let model = match got {
             Sat::Model(v) => v,
-            Sat::Unsat => {
-                self.note = "exact: no schedule at this II within the windows".into();
-                return Round::Done(false);
-            }
+            Sat::Unsat => return Round::Done(self.refuted(m, left, &all)),
             Sat::Unknown => {
                 self.note = "exact: the SAT solver spent its effort".into();
                 return Round::Done(self.mend(m, left));
@@ -417,6 +419,20 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
         self.note = "a loop-carried edge is broken".into();
         Round::Done(self.edges_hold())
+    }
+
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-907
+    /// A whole solve under the register bounds `bounds` answered unsatisfiable: when the
+    /// refutation used a bound, times exist and none hold every bound, so the best times are
+    /// mended and go on to the registers' repairs (spill, load again); else there are no
+    /// times at this II within the windows.
+    fn refuted(&mut self, m: &mut Model, left: &mut u64, bounds: &[i32]) -> bool {
+        if bounds.iter().any(|&a| m.sat.failed(a)) {
+            self.note = "exact: no times within the register bounds".into();
+            return self.mend(m, left);
+        }
+        self.note = "exact: no schedule at this II within the windows".into();
+        false
     }
 
     // TRLC-LINKS: REQ-TC-903

@@ -13,6 +13,10 @@ use crate::mrt::{Bus, Mrt};
 use crate::prep::Ctx;
 use sharc_isa::machine::Hazard;
 
+/// Where a node is placed: its time, the bus of its access and the form of an access
+/// [`Params::pairs`] limits.
+pub type At = (i32, Bus, Option<Access>);
+
 /// The settings of one core run; repairs change them (REQ-TC-877).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Params {
@@ -48,6 +52,13 @@ pub struct Params {
     /// it stops fails ([`crate::core::Capped`]) and the search with it. Not a setting of
     /// the result: no cache text.
     pub cap_ms: Option<u64>,
+    /// A run after a repair starts from the exact times of the run before it (REQ-TC-906,
+    /// `ims::Carry`) and spends a share of the effort when they seed it. Off by default.
+    pub warm: bool,
+    /// Where each op of the schedule these settings gave is placed (time, bus, access form),
+    /// for a cache record of a run with [`Params::warm`]: its replay places them again
+    /// instead of searching (REQ-TC-906). Empty otherwise.
+    pub times: Vec<Option<At>>,
 }
 
 /// The default wall-clock safety cap of one SAT solve: far above what the effort budgets
@@ -82,7 +93,8 @@ impl Params {
 
     // TRLC-LINKS: REQ-TC-878
     /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart, the
-    /// values loaded again (`rV`) and the exact phase's effort (`eN`, when on).
+    /// values loaded again (`rV`), the exact phase's effort (`eN`, when on), the pairs
+    /// limit (`pN`) and carried times (`w`, REQ-TC-906).
     pub fn text(&self) -> String {
         let apart: String = self.apart.iter().map(|v| format!(",{v}")).collect();
         let again: String = self.refresh.iter().map(|v| format!(",r{v}")).collect();
@@ -91,7 +103,12 @@ impl Params {
             n => format!(",e{n}"),
         };
         let pairs = self.pairs.map_or(String::new(), |n| format!(",p{n}"));
-        let apart = apart + &again + &exact + &pairs;
+        let warm = if self.warm { ",w" } else { "" };
+        let times = match self.times.is_empty() {
+            true => String::new(),
+            false => format!(",x{}", times_text(&self.times)),
+        };
+        let apart = apart + &again + &exact + &pairs + warm + &times;
         let serial = u8::from(self.serial);
         format!(
             "{},{},{serial},{}{apart}",
@@ -113,7 +130,7 @@ impl Params {
             apart: f
                 .iter()
                 .skip(4)
-                .filter(|x| !x.starts_with(['r', 'e', 'p']))
+                .filter(|x| !x.starts_with(['r', 'e', 'p', 'w', 'x']))
                 .map(pair)
                 .collect::<Option<_>>()?,
             refresh: f
@@ -131,8 +148,62 @@ impl Params {
                 Some(n) => Some(n.parse().ok()?),
                 None => None,
             },
+            warm: f.iter().skip(4).any(|x| *x == "w"),
+            times: match f.iter().skip(4).find_map(|x| x.strip_prefix('x')) {
+                Some(t) => times_parse(t)?,
+                None => Vec::new(),
+            },
         })
     }
+}
+
+// TRLC-LINKS: REQ-TC-906
+/// [`Params::times`] as cache text: per op `_` (not placed) or the time, `d`/`p` for the
+/// bus and `-`/`s`/`n`/`b` for the access form, separated by `.`.
+fn times_text(times: &[Option<At>]) -> String {
+    let one = |x: &Option<At>| match x {
+        None => "_".to_string(),
+        Some((t, b, f)) => {
+            let b = if *b == Bus::Pm { 'p' } else { 'd' };
+            let f = match f {
+                None => '-',
+                Some(Access::Shared) => 's',
+                Some(Access::Near) => 'n',
+                Some(Access::Bare) => 'b',
+            };
+            format!("{t}{b}{f}")
+        }
+    };
+    times.iter().map(one).collect::<Vec<_>>().join(".")
+}
+
+// TRLC-LINKS: REQ-TC-906
+/// The times of [`times_text`].
+fn times_parse(t: &str) -> Option<Vec<Option<At>>> {
+    t.split('.').map(at_parse).collect()
+}
+
+// TRLC-LINKS: REQ-TC-906
+/// One entry of [`times_text`]: `Some(None)` for `_`, `None` when it does not parse.
+fn at_parse(x: &str) -> Option<Option<At>> {
+    if x == "_" {
+        return Some(None);
+    }
+    let mut c = x.chars().rev();
+    let (f, b) = (c.next()?, c.next()?);
+    let t: String = c.rev().collect();
+    let bus = [('d', Bus::Dm), ('p', Bus::Pm)]
+        .into_iter()
+        .find(|k| k.0 == b)?
+        .1;
+    let forms = [
+        ('-', None),
+        ('s', Some(Access::Shared)),
+        ('n', Some(Access::Near)),
+        ('b', Some(Access::Bare)),
+    ];
+    let form = forms.into_iter().find(|k| k.0 == f)?.1;
+    Some(Some((t.parse().ok()?, bus, form)))
 }
 
 /// What a node holds in one row.
@@ -363,6 +434,19 @@ impl<'c, 'a> Rows<'c, 'a> {
         if self.may_pair(o) {
             self.form[o] = form;
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-906
+    /// Where placed node `o` is: its time, the bus of its access (DM for a node without
+    /// one) and the form of an access [`Rows::may_pair`] limits.
+    pub(crate) fn placed(&self, o: usize) -> Option<At> {
+        let t = self.t[o]?;
+        let bus = self.claims[o].iter().find_map(|c| match c.1 {
+            Claim::Bus(b) => Some(b),
+            _ => None,
+        });
+        let form = self.may_pair(o).then(|| self.form[o]);
+        Some((t, bus.unwrap_or(Bus::Dm), form))
     }
 
     // TRLC-LINKS: REQ-TC-890, REQ-TC-899

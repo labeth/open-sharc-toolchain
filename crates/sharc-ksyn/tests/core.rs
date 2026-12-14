@@ -310,6 +310,56 @@ fn exact_times_mended_in_neighbourhoods() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-907
+/// When the register bounds refute the exact times, the run goes on with its best times:
+/// a random description on SHARC+ at II 20 (effort 2000) gets a kernel that emits, runs at
+/// its II and validates. Mutation: answering "no schedule at this II" there ends the run
+/// with a times miss.
+#[test]
+fn register_bounds_do_not_refute_the_times() {
+    let d = ksd::parse(&random(29)).expect("parses");
+    let cx = Ctx::new(&d, Model::new(Cpu::Adsp2156x));
+    let ii = 20;
+    let s = core::build_exact(&cx, ii, &core::params(3, 2000))
+        .unwrap_or_else(|m| panic!("II {ii}: {m:?}"));
+    let k = emit(&cx, &s).expect("emits");
+    assert_eq!(sharc_ksyn::timing::steady(&cx, &k), Ok(i64::from(ii)));
+    validate::validate(&cx, &s, &k).expect("validates");
+}
+
+// TRLC-LINKS: REQ-TC-906
+/// A run after a repair starts from the exact times of the run before it: on a record of
+/// scattered words (SHARC+, II 26, effort 2000 per run) the core's repairs reach a kernel
+/// that validates, and its cache record replays from the times it holds to the same
+/// schedule. Mutation: without the carried times every run starts cold and the core gives
+/// up at this II.
+#[test]
+fn repairs_carry_the_exact_times() {
+    let d = ksd::parse(&scattered(3)).expect("parses");
+    let cx = Ctx::new(&d, Model::new(Cpu::Adsp2156x));
+    let ii = 26;
+    let start = core::Start {
+        params: sharc_ksyn::rows::Params {
+            warm: true,
+            ..core::params(3, 2000)
+        },
+        log: false,
+    };
+    let hit = core::at_ii(&cx, ii, &start)
+        .expect("no cap")
+        .unwrap_or_else(|| panic!("no schedule at II {ii}"));
+    let rd = spill::apply_rounds(&d, &hit.spills);
+    let rcx = Ctx::rewritten(&rd, &d, Model::new(Cpu::Adsp2156x));
+    let k = emit(&rcx, &hit.sched).expect("emits");
+    assert_eq!(sharc_ksyn::timing::steady(&rcx, &k), Ok(i64::from(ii)));
+    validate::validate(&rcx, &hit.sched, &k).expect("validates");
+    // a cache record replays from the times it holds, to the same schedule
+    let text = hit.params.text();
+    let p = sharc_ksyn::rows::Params::parse(&text).expect("the record parses");
+    let again = core::replay(&rcx, ii, &p).expect("the record replays");
+    assert_eq!(format!("{again:?}"), format!("{:?}", hit.sched));
+}
+
 // TRLC-LINKS: REQ-TC-897
 /// The exact colouring: a ring of four lives each meeting its two neighbours colours with
 /// two registers (alternating); three lives meeting each other do not.

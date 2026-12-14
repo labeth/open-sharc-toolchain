@@ -840,6 +840,25 @@ compute (`tests/wide.rs`). What does not hold yet:
   builds a new model (its nodes change). On the record form of trk_force_r at II 80 (2146x): the whole solve with
   about 300 bounded rows made no progress in 300k conflicts; mending took the broken bounds to 12-25 within 300k
   and to 1 within 1M, and the colouring then held. Test: `tests/core.rs exact_times_mended_in_neighbourhoods`.
+- Register bounds that refute the times (2026-12-14, REQ-TC-907, draft). A whole solve assumes every register bound;
+  when it answers unsatisfiable and the refutation used those assumptions (the solver's failed assumptions), there
+  are times at this II, only none that hold every bound. The bounds are sufficient for the colouring, not
+  necessary for the times, so the run mends its best times and falls back to them (REQ-TC-903, REQ-TC-905) and the
+  registers' repairs follow, instead of "no schedule at this II within the windows". On the frozen, exit-guard
+  record description of trk (the real compile's, II bound 98) that answer came at every II from 105 to 140, and the
+  core fell back to iterative scheduling there; the iterative times fit the exact model without the bounds.
+- Exact times carried across a repair (2026-12-14, REQ-TC-906, draft; `KSYN_WARM=1`, `SIR_CLOCK_WARM=1`,
+  `ims/exact/warm.rs`). A repair used to rebuild the exact model and spend the run's whole effort again, usually to
+  move one value. With the setting each run keeps where its nodes were (time, bus, access form) and the register
+  bounds its model held; the run after the repair aligns the two descriptions' statements (a repair only inserts
+  statements; values and objects keep their indices), fixes the shared nodes at those options by assumptions
+  (freeing the nodes a refutation used, at most 16 solves of 1/64 of the effort each), takes the times as its best
+  and holds the carried bounds, and then spends at most 1/8 of its effort. Without times from the carry the run
+  has its whole effort. A cache record of such a run does not replay alone (the search runs again). Options
+  considered: activation literals per changed edge, and a second load as a choice inside the one SAT model (an
+  optional load node per loaded value and a choice per reader): both keep the learned clauses, but a second load
+  or a spill adds nodes and the model's nodes are the description's statements, so either is a larger change of
+  the model and of the colouring's input; left for later.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

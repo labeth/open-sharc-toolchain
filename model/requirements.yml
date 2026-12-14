@@ -7917,3 +7917,59 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_times_mended_in_neighbourhoods.
+- id: REQ-TC-906
+  title: Exact times carried across a core repair
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall start a run of the constructive core that follows a repair from the exact times of the run before it at
+    the statements both descriptions share, within a fixed share of the run's conflicts when those times seed it, if
+    carried times are asked for.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn19 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
+    each repair of the core (a second load, a spill, values kept apart, a pairs limit) rebuilt the exact model and
+    spent the run's whole effort again (about 5 minutes for 300k conflicts on the record form of trk), usually to
+    move one value; the mending of REQ-TC-905 was lost at every repair. Now the run keeps where each node was and
+    the register bounds held; the next run aligns the statements of the two descriptions (a repair only inserts
+    statements, values and objects keep their indices), fixes the shared nodes at their carried options by
+    assumptions, frees the nodes a refutation used, and takes the times as its best (REQ-TC-903), holding the
+    carried bounds; it then spends at most 1/8 of its effort. Setting KSYN_WARM=1 / SIR_CLOCK_WARM=1 (Budget::warm,
+    Params::warm, part of the cache key); off by default. A cache record of a carried run does not replay alone (its
+    times came from the runs before it): the search runs instead. Options considered: activation literals per
+    changed edge in one model (rejected for now: a second load or a spill adds nodes, and the model's nodes are the
+    description's statements); a second load as a choice inside the SAT model (optional load nodes with reader
+    choices: the general form, left for later, a larger change of the model and of the colouring's input); warm
+    times and bounds carried into a new model (chosen: works for every repair kind, the description stays the
+    judge's input). Deterministic: conflicts only (REQ-TC-898).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs repairs_carry_the_exact_times.
+- id: REQ-TC-907
+  title: Register bounds that refute the exact times
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
+    shall continue a run whose register bounds refute the exact times at an II with the best times solved, not
+    report that the II has no schedule.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn19 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
+    the register bounds are a sufficient condition for colouring, not a property of the times; a refutation that
+    needs them says that no times at this II hold every bound, not that there are no times. The exact phase reported
+    "no schedule at this II within the windows" and the core fell back to iterative scheduling: on the frozen
+    exit-guard record description of trk (bound 98) at every II from 105 to 140 (checked: the iterative times fit the
+    exact model without the bounds), so the real compile climbed to II 129 without a kernel. Now the refuted bounds
+    send the best times (REQ-TC-903) to mending (REQ-TC-905) and to the registers' repairs. Options considered:
+    report no schedule (the old behaviour, rejected: wrong), drop the bounds and solve again (rejected: the times
+    found first are the best already), mend and fall back to the best times (chosen). Detected by the solver's failed
+    assumptions; deterministic.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs register_bounds_do_not_refute_the_times.

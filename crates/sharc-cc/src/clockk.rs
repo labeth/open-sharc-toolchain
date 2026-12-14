@@ -24,7 +24,9 @@
 //! `SIR_CLOCK_EXACT` the effort of its exact times phase in SAT conflicts per run (0 off; an
 //! effort, so the kernel never depends on the machine), `SIR_CLOCK_TF=1` lane stores as one
 //! conditional store on BTF where the engine may (REQ-TC-902), `SIR_CLOCK_MIN_II` the II its
-//! search starts at when above the bound (0), `SIR_CLOCK_CACHE=FILE` keeps its search cache, `SIR_CLOCK_GAIN=0` takes a kernel
+//! search starts at when above the bound (0), `SIR_CLOCK_WARM=1` starts each run of the core after a
+//! repair from the exact times of the run before it (REQ-TC-906), `SIR_CLOCK_CACHE=FILE` keeps its
+//! search cache, `SIR_CLOCK_GAIN=0` takes a kernel
 //! whatever today's estimate is.
 
 use sharc_isa::target::Cpu;
@@ -135,6 +137,7 @@ fn budget() -> search::Budget {
         stages: setting("SIR_CLOCK_STAGES", 3) as i32,
         core: setting("SIR_CLOCK_CORE", 0) as u8,
         exact: u64::from(setting("SIR_CLOCK_EXACT", 0)),
+        warm: setting("SIR_CLOCK_WARM", 0) != 0,
         min_ii: setting("SIR_CLOCK_MIN_II", 0) as i32,
         spill: (
             setting("SIR_CLOCK_SPILLS", 0) as usize,

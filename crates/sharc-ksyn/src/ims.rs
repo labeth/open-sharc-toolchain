@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 
 mod exact;
 
+pub use exact::Carry;
+
 use crate::ir::{read_early, Edge, Kind, Unit};
 use crate::mrt::Bus;
 use crate::rows::Rows;
