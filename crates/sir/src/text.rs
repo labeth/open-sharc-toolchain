@@ -202,13 +202,19 @@ fn func_facts_str(a: &FuncAttrs) -> String {
     if let Some(t) = a.prec {
         let _ = write!(s, " prec {}", t);
     }
-    if let Some(r) = a.reserve {
-        let _ = write!(s, " reserve %{} {} {}", r.param, r.off, r.words);
-        if let Some(p) = r.pm {
-            let _ = write!(s, " pm {} {}", p.at, p.words);
-        }
+    if let Some(r) = &a.reserve {
+        s.push_str(&reserve_str(r));
     }
     s
+}
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-930
+/// A `reserve` fact in the text form (` reserve %0 15 96 pm 111 64`).
+fn reserve_str(r: &Reserve) -> String {
+    let pm =
+        r.pm.map(|p| format!(" pm {} {}", p.at, p.words))
+            .unwrap_or_default();
+    format!(" reserve %{} {} {}{pm}", r.param, r.off, r.words)
 }
 
 // TRLC-LINKS: REQ-TC-150, REQ-TC-153
@@ -907,29 +913,32 @@ impl P {
             "range" => attrs.regions.push(self.range_region()?),
             "lanes" => attrs.lanes.push(self.lanes()?),
             "prec" => attrs.prec = Some(self.ty()?),
-            "reserve" => {
-                let ObjRef::Param(param) = self.obj()? else {
-                    return self.err("reserve: the object is a parameter");
-                };
-                let (off, words) = (self.count()?, self.count()?);
-                let pm = match self.peek() {
-                    Some(Tok::Word(w)) if w == "pm" => {
-                        self.pos += 1;
-                        let (at, words) = (self.count()?, self.count()?);
-                        Some(PmReserve { at, words })
-                    }
-                    _ => None,
-                };
-                attrs.reserve = Some(Reserve {
-                    param,
-                    off,
-                    words,
-                    pm,
-                });
-            }
+            "reserve" => attrs.reserve = Some(self.reserve()?),
             _ => return Ok(false),
         }
         Ok(true)
+    }
+    // TRLC-LINKS: REQ-TC-869, REQ-TC-930
+    /// `reserve %k OFF WORDS [pm AT WORDS]` after its keyword.
+    fn reserve(&mut self) -> Result<Reserve, ParseError> {
+        let ObjRef::Param(param) = self.obj()? else {
+            return self.err("reserve: the object is a parameter");
+        };
+        let (off, words) = (self.count()?, self.count()?);
+        let pm = match self.peek() {
+            Some(Tok::Word(w)) if w == "pm" => {
+                self.pos += 1;
+                let (at, words) = (self.count()?, self.count()?);
+                Some(PmReserve { at, words })
+            }
+            _ => None,
+        };
+        Ok(Reserve {
+            param,
+            off,
+            words,
+            pm,
+        })
     }
     // TRLC-LINKS: REQ-TC-410
     /// `range OBJ OFF WORDS LO HI` after its keyword (LO and HI signed 32-bit integers).

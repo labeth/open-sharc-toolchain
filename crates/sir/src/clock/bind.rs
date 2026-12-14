@@ -1334,73 +1334,97 @@ fn redirect(c: &mut Function, cx: &Cx, base: u32) -> R<()> {
     for b in 0..c.blocks.len() {
         let insts = std::mem::take(&mut c.blocks[b].insts);
         let mut out = Vec::with_capacity(insts.len());
-        for i in insts {
-            let words = match i.op {
-                Opcode::Load => i.ty.map_or(1, |t| t.words()),
-                Opcode::Store => c.ty(i.args[1]).words(),
-                _ => 0,
-            };
-            let key = (words > 0).then(|| facts.key_of(i.args[0]));
-            let Some((_, w)) = key.filter(|k| k.0 == Root::Val(p0)) else {
+        for mut i in insts {
+            let Some(word) = record_word((c, &facts), &at, &i)? else {
                 out.push(i);
                 continue;
             };
-            let own: Vec<Option<&(u32, bool)>> =
-                (w..w + words as i64).map(|k| at.get(&k)).collect();
-            if own.iter().all(Option::is_none) {
-                out.push(i);
-                continue;
-            }
-            let first = own[0].copied();
-            let apart = own
-                .iter()
-                .enumerate()
-                .any(|(n, o)| o.copied() != first.map(|f| (f.0 + n as u32, f.1)));
-            let Some((first, pm)) = first.filter(|_| !apart) else {
-                return Err("an access of the record's words that is not one of them".into());
-            };
-            let num = |c: &mut Function, n: i64| -> (Value, Inst) {
-                let r = c.new_value(Type::I32);
-                (
-                    r,
-                    inst((r, Type::I32), Opcode::Const, (Imm::Int(n), vec![])),
-                )
-            };
-            let add = |c: &mut Function, (p, ty): (Value, Type), off: Value| -> (Value, Inst) {
-                let a = c.new_value(ty);
-                (a, inst((a, ty), Opcode::PtrAdd, (Imm::None, vec![p, off])))
-            };
-            let mut i = i;
-            match (pm, cx.pm) {
-                (false, _) => {
-                    let (off, ci) = num(c, i64::from(base) + i64::from(first));
-                    let (a, ai) = add(c, (p0, Type::Ptr(Space::Dm)), off);
-                    i.args[0] = a;
-                    out.extend([ci, ai, i]);
-                }
-                (true, Some((word, part))) => {
-                    // The reserve's part in program memory, as word `word` points to it.
-                    let (off, ci) = num(c, i64::from(word));
-                    let (a, ai) = add(c, (p0, Type::Ptr(Space::Dm)), off);
-                    let ptr = c.new_value(Type::Ptr(Space::Pm));
-                    let load = inst(
-                        (ptr, Type::Ptr(Space::Pm)),
-                        Opcode::Load,
-                        (Imm::None, vec![a]),
-                    );
-                    let (off2, ci2) = num(c, i64::from(part) + i64::from(first));
-                    let (b2, bi) = add(c, (ptr, Type::Ptr(Space::Pm)), off2);
-                    i.args[0] = b2;
-                    out.extend([ci, ai, load, ci2, bi, i]);
-                }
-                (true, None) => {
-                    return Err("a record word in a part in program memory that is not".into())
-                }
-            }
+            let (a, reach) = reach_word(c, (cx, base, p0), word)?;
+            i.args[0] = a;
+            out.extend(reach);
+            out.push(i);
         }
         c.blocks[b].insts = out;
     }
     Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-900, REQ-TC-931
+/// The record word (its word in the kernel's part, and whether that part is in program
+/// memory) that load or store `i` of `c` accesses, or `None` for an access of none.
+fn record_word(
+    (c, facts): (&Function, &AddrFacts),
+    at: &BTreeMap<i64, (u32, bool)>,
+    i: &Inst,
+) -> R<Option<(u32, bool)>> {
+    let words = match i.op {
+        Opcode::Load => i.ty.map_or(1, |t| t.words()),
+        Opcode::Store => c.ty(i.args[1]).words(),
+        _ => 0,
+    };
+    let key = (words > 0).then(|| facts.key_of(i.args[0]));
+    let Some((_, w)) = key.filter(|k| k.0 == Root::Val(c.params()[0])) else {
+        return Ok(None);
+    };
+    let own: Vec<Option<&(u32, bool)>> = (w..w + words as i64).map(|k| at.get(&k)).collect();
+    if own.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let first = own[0].copied();
+    let apart = own
+        .iter()
+        .enumerate()
+        .any(|(n, o)| o.copied() != first.map(|f| (f.0 + n as u32, f.1)));
+    match first.filter(|_| !apart) {
+        Some(f) => Ok(Some(f)),
+        None => Err("an access of the record's words that is not one of them".into()),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-900, REQ-TC-931
+/// The address of record word `(first, pm)` of the kernel's instance (at `base` in the
+/// program's instance `p0`, its part in program memory as `cx.pm` says) and the
+/// instructions that compute it.
+fn reach_word(
+    c: &mut Function,
+    (cx, base, p0): (&Cx, u32, Value),
+    (first, pm): (u32, bool),
+) -> R<(Value, Vec<Inst>)> {
+    let dm = Type::Ptr(Space::Dm);
+    match (pm, cx.pm) {
+        (false, _) => {
+            let (off, ci) = num_inst(c, i64::from(base) + i64::from(first));
+            let (a, ai) = add_inst(c, (p0, dm), off);
+            Ok((a, vec![ci, ai]))
+        }
+        (true, Some((word, part))) => {
+            // The reserve's part in program memory, as word `word` points to it.
+            let pmt = Type::Ptr(Space::Pm);
+            let (off, ci) = num_inst(c, i64::from(word));
+            let (a, ai) = add_inst(c, (p0, dm), off);
+            let ptr = c.new_value(pmt);
+            let load = inst((ptr, pmt), Opcode::Load, (Imm::None, vec![a]));
+            let (off2, ci2) = num_inst(c, i64::from(part) + i64::from(first));
+            let (b2, bi) = add_inst(c, (ptr, pmt), off2);
+            Ok((b2, vec![ci, ai, load, ci2, bi]))
+        }
+        (true, None) => Err("a record word in a part in program memory that is not".into()),
+    }
+}
+
+/// A new constant `n` of `c` and its instruction.
+fn num_inst(c: &mut Function, n: i64) -> (Value, Inst) {
+    let r = c.new_value(Type::I32);
+    (
+        r,
+        inst((r, Type::I32), Opcode::Const, (Imm::Int(n), vec![])),
+    )
+}
+
+/// A new address `p` + `off` of type `ty` in `c` and its instruction.
+fn add_inst(c: &mut Function, (p, ty): (Value, Type), off: Value) -> (Value, Inst) {
+    let a = c.new_value(ty);
+    (a, inst((a, ty), Opcode::PtrAdd, (Imm::None, vec![p, off])))
 }
 
 // TRLC-LINKS: REQ-TC-833
@@ -1513,6 +1537,33 @@ pub(super) fn rest_of(f: &Function, job: &Job) -> R<(Vec<i64>, Touched)> {
     Ok((probe.old.into_keys().collect(), probe.touched))
 }
 
+// TRLC-LINKS: REQ-TC-930
+/// The place of the kernel's part in program memory, `words` of the instance's part
+/// `room` (its word in the instance and its first word): `None` without one. Only a
+/// `resident` kernel's instance has one.
+fn place_pm(
+    (f, lf): (&Function, &Lifted),
+    room: Option<super::resident::PmRoom>,
+    (words, resident): (u32, bool),
+) -> R<Option<(u32, u32)>> {
+    match (words, resident) {
+        (0, _) => return Ok(None),
+        (_, false) => {
+            return Err("a part in program memory for an instance that is not resident".into())
+        }
+        _ => {}
+    }
+    let room = room.ok_or("no part in program memory")?;
+    let part = super::resident::take_pm(words).filter(|p| *p == room.base);
+    let part = part.ok_or("the kernel's part in program memory is not where it said")?;
+    let note = format!(
+        "the kernel's instance has words {part}..{} of the part in program memory",
+        part + words
+    );
+    super::trace(f, lf.l.header, &note);
+    Ok(Some((room.at, part)))
+}
+
 // TRLC-LINKS: REQ-TC-833, REQ-TC-834, REQ-TC-839
 /// Binds the loop of `job` in `f` to the kernel `make` gives for its description; what the
 /// module gets, or why the loop stays as it is (`f` is then unchanged).
@@ -1552,18 +1603,6 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         }
         cx.place = Some(base);
         dirty.push(base + bound.inst_words);
-        if bound.pm_words > 0 {
-            let room = pm_room.ok_or("no part in program memory")?;
-            let part = super::resident::take_pm(bound.pm_words);
-            let part = part.filter(|p| *p == room.base);
-            let part = part.ok_or("the kernel's part in program memory is not where it said")?;
-            cx.pm = Some((room.at, part));
-            let note = format!(
-                "the kernel's instance has words {part}..{} of the part in program memory",
-                part + bound.pm_words
-            );
-            super::trace(f, lf.l.header, &note);
-        }
         let lp = super::resident::Loop {
             f,
             lf,
@@ -1591,9 +1630,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
             &format!("stored on every call: {}", each.join(" ")),
         );
     }
-    if bound.pm_words > 0 && cx.pm.is_none() {
-        return Err("a part in program memory for an instance that is not resident".into());
-    }
+    cx.pm = place_pm((f, lf), pm_room, (bound.pm_words, bound.resident))?;
     let words = job.desc.record.iter().zip(&bound.record);
     let words =
         words.flat_map(|((x, y), (at, pm))| [Some((*x, *at, *pm)), y.map(|y| (y, at + 1, *pm))]);

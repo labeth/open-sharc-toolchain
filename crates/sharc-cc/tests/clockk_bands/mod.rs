@@ -446,22 +446,31 @@ fn resident_module_with(pm: usize) -> sir::Module {
         "global @d2: dm {all} = [{}]\nglobal @y2: dm {BLOCK}\n",
         hex(st)
     );
-    let mut driver = RESIDENT
+    let driver = RESIDENT
         .replace("ALL", &all.to_string())
         .replace("WORDS", &words.to_string())
         .replace("RESERVE", &format!("{RESERVE}{part}"));
-    let mut parts = String::new();
-    if pm > 0 {
-        parts = format!("global @dp: pm {pm}\nglobal @d2p: pm {pm}\n");
-        let link = format!(
-            "  %7: ptr.dm = addr @d2\n\
-             \x20 %90: i32 = const {at}\n  %91: ptr.pm = addr @dp\n  %92: ptr.dm = ptradd %6, %90\n\
-             \x20 store %92, %91\n  %93: ptr.pm = addr @d2p\n  %94: ptr.dm = ptradd %7, %90\n\
-             \x20 store %94, %93\n"
-        );
-        driver = driver.replacen("  %7: ptr.dm = addr @d2\n", &link, 1);
-    }
+    let (parts, driver) = pm_parts(driver, (at, pm));
     sir::parse_module(&(t + &second + &parts + &driver)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+// TRLC-LINKS: REQ-TC-930
+/// The blocks in program memory of [`pm_module`]'s two instances (`pm` words each, none
+/// when 0) and `driver` with `h` storing their addresses in word `at` of the instances.
+fn pm_parts(driver: String, (at, pm): (usize, usize)) -> (String, String) {
+    if pm == 0 {
+        return (String::new(), driver);
+    }
+    let link = format!(
+        "  %7: ptr.dm = addr @d2\n\
+         \x20 %90: i32 = const {at}\n  %91: ptr.pm = addr @dp\n  %92: ptr.dm = ptradd %6, %90\n\
+         \x20 store %92, %91\n  %93: ptr.pm = addr @d2p\n  %94: ptr.dm = ptradd %7, %90\n\
+         \x20 store %94, %93\n"
+    );
+    (
+        format!("global @dp: pm {pm}\nglobal @d2p: pm {pm}\n"),
+        driver.replacen("  %7: ptr.dm = addr @d2\n", &link, 1),
+    )
 }
 
 /// The coefficient `i` sets in the runs of [`resident_module`].

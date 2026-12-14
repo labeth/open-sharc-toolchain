@@ -391,7 +391,14 @@ pub fn sir_files(req: &Request, sir: &str, notes: &[Pair]) -> Result<SirFiles, E
     }
     let sir = match req.reserve {
         0 => sir.to_string(),
-        k => reserve_sir(sir, &req.name, (class.words, k), req.reserve_pm)?,
+        k => {
+            let r = Reserved {
+                words: class.words,
+                k,
+                pm: req.reserve_pm,
+            };
+            reserve_sir(sir, &req.name, r)?
+        }
     };
     Ok(SirFiles {
         sir: sir_comment(&head) + &sir,
@@ -445,6 +452,19 @@ const DSP_METHODS: [&str; 10] = [
     "compute",
 ];
 
+// TRLC-LINKS: REQ-TC-869, REQ-TC-930
+/// The words of the DSP struct for [`reserve_sir`]: Faust's, the reserve after them, and
+/// those of the part in program memory (0: none).
+#[derive(Clone, Copy, Debug)]
+pub struct Reserved {
+    /// The struct's words as Faust writes it.
+    pub words: u64,
+    /// The words of the reserve after them (`--reserve`).
+    pub k: u64,
+    /// The words of the part in program memory (`--reserve-pm`).
+    pub pm: u64,
+}
+
 // TRLC-LINKS: REQ-TC-869
 /// The SIR module `sir` of DSP `name` with `k` words after the `words` words of its struct
 /// for the compiler (docs/design/clocking.md 4.16): every method that takes the struct
@@ -454,12 +474,8 @@ const DSP_METHODS: [&str; 10] = [
 /// in program memory (`--reserve-pm`) the fact is `reserve %0 WORDS K pm AT PM` with `AT`
 /// the word after the reserve, which the environment sets ([`pm_link`]) and `noalias`
 /// covers too. An error when a method line is not of the form the backend writes.
-pub fn reserve_sir(
-    sir: &str,
-    name: &str,
-    (words, k): (u64, u64),
-    pm: u64,
-) -> Result<String, Error> {
+pub fn reserve_sir(sir: &str, name: &str, r: Reserved) -> Result<String, Error> {
+    let Reserved { words, k, pm } = r;
     let heads: Vec<String> = DSP_METHODS
         .iter()
         .map(|m| format!("func @_{m}{name}(ptr.dm"))
@@ -547,6 +563,10 @@ int getNumOutputsk(k* RESTRICT dsp) {\n\treturn 2;\n}\n\
         assert_eq!(lines.map(member), want);
     }
 
+    fn reserved(words: u64, k: u64, pm: u64) -> Reserved {
+        Reserved { words, k, pm }
+    }
+
     // TRLC-LINKS: REQ-TC-869
     #[test]
     fn a_reserve_is_stated_on_every_method() {
@@ -556,7 +576,7 @@ func @_instanceCleark(ptr.dm noalias 9) export init {\n\
 func @_buildUserInterfacek(ptr.dm, ptr.dm) export {\n\
 func @_computek(ptr.dm noalias 9, i32, ptr.dm noalias 1) export ronly %0 0 2 {\n\
 func @_classInitk(i32) export init {\n";
-        let r = reserve_sir(sir, "k", (9, 16), 0).unwrap();
+        let r = reserve_sir(sir, "k", reserved(9, 16, 0)).unwrap();
         let lines: Vec<&str> = r.lines().collect();
         assert_eq!(
             lines[1],
@@ -575,8 +595,13 @@ func @_classInitk(i32) export init {\n";
             "func @_computek(ptr.dm noalias 25, i32, ptr.dm noalias 1) export ronly %0 0 2 reserve %0 9 16 {"
         );
         assert_eq!(lines[5], "func @_classInitk(i32) export init {");
-        assert!(reserve_sir("func @_computek(ptr.dm noalias 9)\n", "k", (9, 1), 0).is_err());
-        let p = reserve_sir(sir, "k", (9, 16), 64).unwrap();
+        assert!(reserve_sir(
+            "func @_computek(ptr.dm noalias 9)\n",
+            "k",
+            reserved(9, 1, 0)
+        )
+        .is_err());
+        let p = reserve_sir(sir, "k", reserved(9, 16, 64)).unwrap();
         assert_eq!(
             p.lines().nth(4).unwrap(),
             "func @_computek(ptr.dm noalias 26, i32, ptr.dm noalias 1) export ronly %0 0 2 reserve %0 9 16 pm 25 64 {"

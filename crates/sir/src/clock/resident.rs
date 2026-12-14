@@ -174,48 +174,24 @@ fn writes_as(f: &Function, with: &BTreeMap<&str, u32>, init: bool) -> Option<Wri
     if !matches!(f.ty(p), Type::Ptr(_)) {
         return None;
     }
-    let facts = AddrFacts::new(f);
-    let based = based_on(f, p);
-    let word = |a: Value| match facts.key_of(a) {
-        (Root::Val(v), at) if v == p => Some(at),
-        _ => None,
+    let scan = Scan {
+        f,
+        p,
+        facts: AddrFacts::new(f),
+        with,
+        init,
     };
-    // The address of one word passed out, or (`None`) of any.
-    let out = |a: Value| word(a).filter(|_| a != p);
+    let based = based_on(f, p);
     let mut w = Writes::default();
-    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+    let uses = f.blocks.iter().flat_map(|b| &b.insts).flat_map(|i| {
         let used = i.args.iter().enumerate().filter(|(_, a)| based.contains(a));
-        for (n, a) in used.collect::<Vec<_>>() {
-            match (i.op, n) {
-                (Opcode::Load, 0) | (Opcode::PtrAdd, 0) => {}
-                (Opcode::Store, 0) if !init => match word(*a) {
-                    Some(at) => _ = w.words.insert(at),
-                    None => w.all = true,
-                },
-                (Opcode::Store, 0) => {}
-                (Opcode::Call, _) => {
-                    let callee = match &i.imm {
-                        Imm::Sym(s, _) => Some(s.as_str()),
-                        _ => None,
-                    };
-                    let own = callee
-                        .and_then(|c| with.get(c))
-                        .is_some_and(|k| *k as usize == n);
-                    match (own && *a == p, out(*a)) {
-                        (true, _) => {}
-                        (false, Some(at)) => _ = w.words.insert(at),
-                        (false, None) => w.all = true,
-                    }
-                }
-                (Opcode::Cmp | Opcode::PtrDiff, _) => {}
-                // Pointer arithmetic: its uses are read as those of `based` values.
-                _ if i.result.is_some_and(|v| matches!(f.ty(v), Type::Ptr(_))) => {}
-                // Passed out: stored as a value, passed to a call, converted.
-                _ => match out(*a) {
-                    Some(at) => _ = w.words.insert(at),
-                    None => w.all = true,
-                },
-            }
+        used.map(move |(n, &a)| (i, n, a))
+    });
+    for (i, n, a) in uses {
+        match scan.use_of(i, n, a) {
+            Use::Read => {}
+            Use::Word(at) => _ = w.words.insert(at),
+            Use::Any => w.all = true,
         }
     }
     let returned = f.blocks.iter().filter_map(|b| match b.term {
@@ -224,6 +200,89 @@ fn writes_as(f: &Function, with: &BTreeMap<&str, u32>, init: bool) -> Option<Wri
     });
     w.all |= returned.into_iter().any(|v| based.contains(&v));
     Some(w)
+}
+
+/// What a use of a value based on the reserve's object does to its words.
+enum Use {
+    /// Nothing the survey counts (a load, an address computed, a comparison).
+    Read,
+    /// Writes or passes out the word at this offset.
+    Word(i64),
+    /// Writes or passes out a word it cannot tell.
+    Any,
+}
+
+/// The uses of the object `p` of function `f` with the reserve fact: [`writes_as`].
+struct Scan<'a> {
+    f: &'a Function,
+    p: Value,
+    facts: AddrFacts,
+    with: &'a BTreeMap<&'a str, u32>,
+    init: bool,
+}
+
+impl Scan<'_> {
+    /// The word of `p` that address `a` is, if known.
+    fn word(&self, a: Value) -> Option<i64> {
+        match self.facts.key_of(a) {
+            (Root::Val(v), at) if v == self.p => Some(at),
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-869, REQ-TC-930
+    /// The address `a` passed out: of one word, or of any (`p` itself).
+    fn out(&self, a: Value) -> Use {
+        match self.word(a).filter(|_| a != self.p) {
+            Some(at) => Use::Word(at),
+            None => Use::Any,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-869, REQ-TC-930
+    /// Use `n` of instruction `i`, the value `a` based on `p`.
+    fn use_of(&self, i: &Inst, n: usize, a: Value) -> Use {
+        match (i.op, n) {
+            (Opcode::Load | Opcode::PtrAdd, 0) | (Opcode::Cmp | Opcode::PtrDiff, _) => Use::Read,
+            (Opcode::Store, 0) => self.store(a),
+            (Opcode::Call, _) => self.call(i, n, a),
+            // Pointer arithmetic: its uses are read as those of `based` values.
+            _ if i
+                .result
+                .is_some_and(|v| matches!(self.f.ty(v), Type::Ptr(_))) =>
+            {
+                Use::Read
+            }
+            // Passed out: stored as a value, passed to a call, converted.
+            _ => self.out(a),
+        }
+    }
+
+    /// A store at address `a`: none in an `init` function that the survey leaves out.
+    fn store(&self, a: Value) -> Use {
+        match self.init {
+            true => Use::Read,
+            false => self.word(a).map_or(Use::Any, Use::Word),
+        }
+    }
+
+    /// `a` as argument `n` of call `i`: the object itself passed to a function with the
+    /// fact as its own is no use the survey counts.
+    fn call(&self, i: &Inst, n: usize, a: Value) -> Use {
+        match self.own(i, n) && a == self.p {
+            true => Use::Read,
+            false => self.out(a),
+        }
+    }
+
+    /// Whether call `i` passes its argument `n` to a function with the fact, as the object
+    /// of that function's reserve.
+    fn own(&self, i: &Inst, n: usize) -> bool {
+        let Imm::Sym(c, _) = &i.imm else {
+            return false;
+        };
+        self.with.get(c.as_str()).is_some_and(|k| *k as usize == n)
+    }
 }
 
 // TRLC-LINKS: REQ-TC-869
