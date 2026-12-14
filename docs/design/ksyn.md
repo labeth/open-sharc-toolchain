@@ -858,7 +858,16 @@ compute (`tests/wide.rs`). What does not hold yet:
   considered: activation literals per changed edge, and a second load as a choice inside the one SAT model (an
   optional load node per loaded value and a choice per reader): both keep the learned clauses, but a second load
   or a spill adds nodes and the model's nodes are the description's statements, so either is a larger change of
-  the model and of the colouring's input; left for later.
+  the model and of the colouring's input; left for later. Measured on the record descriptions of trk the real
+  compile builds (frozen levels, 2146x, 300k conflicts per run): a repair run takes 21-36 s instead of 60-90 s
+  (exit guard, II 105) and 33-40 s instead of 208 s (call guard, II 105); the seeding solves spend 0-1000
+  conflicts. The register repairs alone do not converge at II 105 on either guard: each second load takes a bus
+  slot, and after 6-9 of them the times fail. At II 114 (call guard) the first run's times hold every register
+  bound and colour; the emitter's addressing is then 2 index registers short for the streams and 1 for the record
+  and table (the record's post-modify chains need more modify values than the DAG has), which the pairs repair
+  (places at producer-given offsets only) does not remove. Counting the record's and the tables' chains in the
+  exact times is the next step: one register per shared access is too coarse there (a post-modify chain serves
+  several), so the count has to follow the chains' steps.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 
