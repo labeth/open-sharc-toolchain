@@ -30,7 +30,10 @@ fn func(text: &str) -> sir::Function {
 
 /// A fresh file name under the test's temporary directory.
 fn scratch(name: &str) -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    // an archived test run (the CI shards) has no target directory of its own
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
     let _ = std::fs::remove_file(&p);
     p
 }
