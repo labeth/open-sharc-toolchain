@@ -331,7 +331,15 @@ impl Color<'_, '_, '_> {
             .filter(|&u| self.inst[u].unit == u && self.reg[u].is_none())
             .collect();
         let cap = self.s.rows.p.cap();
-        let got = crate::colorsat::assign(&units, cells, &self.mask, cap).map_err(Why::Capped)?;
+        let got = crate::colorsat::assign(
+            &units,
+            crate::colorsat::Lives {
+                cells,
+                mask: &self.mask,
+            },
+            cap,
+        )
+        .map_err(Why::Capped)?;
         let Some(regs) = got else {
             return Ok(false);
         };

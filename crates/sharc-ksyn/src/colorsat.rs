@@ -12,17 +12,26 @@ use sir_smt::sat::{Effort, Sat, Solver};
 /// The effort of one colouring in SAT conflicts.
 pub const EFFORT: u64 = 1_000_000;
 
+/// The lives of the units, indexed by unit.
+#[derive(Clone, Copy, Debug)]
+pub struct Lives<'a> {
+    /// The rows of each unit's life, a bit per row modulo II.
+    pub cells: &'a [Vec<u64>],
+    /// The registers each unit may take, a bit per register.
+    pub mask: &'a [u16],
+}
+
 // TRLC-LINKS: REQ-TC-897, REQ-TC-898
-/// A register for each of `units` within its `mask`, no two units whose `cells` (a bit per
-/// row modulo II) meet sharing one; `Ok(None)` when there is none or the effort is spent;
+/// A register for each of `units` within its `lives.mask`, no two units whose
+/// `lives.cells` meet sharing one; `Ok(None)` when there is none or the effort is spent;
 /// `Err` (the note) when the solve hit the wall-clock safety cap `cap_ms`, whose answer
 /// the caller must not use.
 pub fn assign(
     units: &[usize],
-    cells: &[Vec<u64>],
-    mask: &[u16],
+    lives: Lives<'_>,
     cap_ms: u64,
 ) -> Result<Option<Vec<(usize, u8)>>, String> {
+    let Lives { cells, mask } = lives;
     let var = |k: usize, r: u8| (k * 16 + r as usize + 1) as i32;
     let regs = |u: usize| (0..16u8).filter(move |r| mask[u] >> r & 1 != 0);
     let mut s = Solver::new();

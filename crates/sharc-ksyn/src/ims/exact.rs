@@ -536,7 +536,6 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-895, REQ-TC-899
     /// The options of node `o`: each time of its window and bus where it fits an `empty`
-    /// table; `false` when there is none.
     /// table; `false` when there is none. An access whose form [`Rows::may_pair`] limits
     /// has an option per form at each.
     fn options(&self, empty: &Rows, m: &mut Model, o: usize) -> bool {
@@ -546,24 +545,22 @@ impl<'c, 'a> Ims<'c, 'a> {
         } else {
             &[None]
         };
-        for t in m.lo[o]..=m.hi[o] {
-            for bus in self.bus_choices(o, t) {
-                for &form in ways {
-                    let fits = match form {
-                        Some(f) => empty.plan_as(o, t, bus, f).is_some(),
-                        None => empty.plan_on(o, t, bus).is_some(),
-                    };
-                    if fits {
-                        let var = m.cnf.var();
-                        m.opts.push(Opt {
-                            node: o,
-                            t,
-                            bus,
-                            var,
-                            form,
-                        });
-                    }
-                }
+        let fits = |t: i32, bus: Bus, form: Option<Access>| match form {
+            Some(f) => empty.plan_as(o, (t, bus), f).is_some(),
+            None => empty.plan_on(o, t, bus).is_some(),
+        };
+        let times = m.lo[o]..=m.hi[o];
+        let slots = times.flat_map(|t| self.bus_choices(o, t).into_iter().map(move |bus| (t, bus)));
+        for (t, bus) in slots {
+            for &form in ways.iter().filter(|&&form| fits(t, bus, form)) {
+                let var = m.cnf.var();
+                m.opts.push(Opt {
+                    node: o,
+                    t,
+                    bus,
+                    var,
+                    form,
+                });
             }
         }
         m.opts.len() > before
@@ -686,7 +683,7 @@ impl<'c, 'a> Ims<'c, 'a> {
             .collect();
         for x in &m.opts {
             let claims = match x.form {
-                Some(f) => self.rows.template_as(x.node, x.t, x.bus, f),
+                Some(f) => self.rows.template_as(x.node, (x.t, x.bus), f),
                 None => self.rows.template(x.node, x.t, x.bus),
             };
             for (u, c) in claims {

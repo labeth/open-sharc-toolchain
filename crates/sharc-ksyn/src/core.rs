@@ -117,16 +117,7 @@ pub fn build_exact(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
     let (mut last, mut left) = (None, p.exact);
     for _ in 0..HEADROOM {
         if !s.exact(&mut left) {
-            if s.capped {
-                return Err(Miss::Capped(s.note));
-            }
-            let note = format!(
-                "{} ({} of {} conflicts spent)",
-                s.note,
-                p.exact - left,
-                p.exact
-            );
-            return Err(last.unwrap_or(Miss::Times(note)));
+            return Err(unsolved(s, (p.exact - left, p.exact), last));
         }
         // the solved times as they are: the register bounds hold for them, a sink or hoist
         // after them would lengthen lives past those bounds
@@ -139,6 +130,18 @@ pub fn build_exact(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
         s.tighten();
     }
     Err(last.unwrap_or(Miss::Times(s.note)))
+}
+
+// TRLC-LINKS: REQ-TC-895, REQ-TC-898
+/// The miss of an exact run whose times found no answer after `spent` of `total`
+/// conflicts: the safety cap's note when the cap stopped it, else the run's `last` miss,
+/// else the scheduler's note.
+fn unsolved(s: Ims<'_, '_>, (spent, total): (u64, u64), last: Option<Miss>) -> Miss {
+    if s.capped {
+        return Miss::Capped(s.note);
+    }
+    let note = format!("{} ({spent} of {total} conflicts spent)", s.note);
+    last.unwrap_or(Miss::Times(note))
 }
 
 // TRLC-LINKS: REQ-TC-875

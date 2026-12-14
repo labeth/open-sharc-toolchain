@@ -353,7 +353,8 @@ impl<'c, 'a> Rows<'c, 'a> {
                     | Kind::Store { swap: true, .. }
                     | Kind::Store { junk_y: true, .. }
             );
-        self.p.alone == 0 && self.p.pairs.is_some() && plain && self.offset(o)
+        let pairs_limited = self.p.alone == 0 && self.p.pairs.is_some();
+        pairs_limited && plain && self.offset(o)
     }
 
     // TRLC-LINKS: REQ-TC-890, REQ-TC-899
@@ -365,13 +366,12 @@ impl<'c, 'a> Rows<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-890, REQ-TC-899
-    /// The claims of [`Rows::template`] with access `o` in `form` when [`Rows::may_pair`]
-    /// limits it.
+    /// The claims of [`Rows::template`] (at `t` on `bus`) with access `o` in `form` when
+    /// [`Rows::may_pair`] limits it.
     pub(crate) fn template_as(
         &self,
         o: usize,
-        t: i32,
-        bus: Bus,
+        (t, bus): (i32, Bus),
         form: Access,
     ) -> Vec<(i32, Claim)> {
         if !self.may_pair(o) {
@@ -387,18 +387,18 @@ impl<'c, 'a> Rows<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-890, REQ-TC-899
-    /// [`Rows::plan_on`] with access `o` in `form` ([`Rows::template_as`]).
+    /// [`Rows::plan_on`] (at `t` on `bus`) with access `o` in `form`
+    /// ([`Rows::template_as`]).
     pub(crate) fn plan_as(
         &self,
         o: usize,
-        t: i32,
-        bus: Bus,
+        (t, bus): (i32, Bus),
         form: Access,
     ) -> Option<Vec<(i32, Claim)>> {
         if t < self.lead(o) || !self.hazards_ok(o, t) {
             return None;
         }
-        let c = self.template_as(o, t, bus, form);
+        let c = self.template_as(o, (t, bus), form);
         c.iter().all(|&x| self.free(o, x)).then_some(c)
     }
 
@@ -495,7 +495,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     /// The claims of a plain access of `o` on `bus` at `t`.
     pub(crate) fn access(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
         if self.may_pair(o) {
-            return self.template_as(o, t, bus, self.form[o]);
+            return self.template_as(o, (t, bus), self.form[o]);
         }
         let mut c = vec![(t, Claim::Bus(bus))];
         if self.alone(o) {

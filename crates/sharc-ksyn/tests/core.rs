@@ -315,20 +315,37 @@ fn exact_times_mended_in_neighbourhoods() {
 /// two registers (alternating); three lives meeting each other do not.
 #[test]
 fn exact_colouring() {
-    use sharc_ksyn::colorsat::assign;
+    use sharc_ksyn::colorsat::{assign, Lives};
     let row = |bits: u64| vec![bits];
     let ring = [row(0b0011), row(0b0110), row(0b1100), row(0b1001)];
     let two = [0b11u16; 4];
-    let got = assign(&[0, 1, 2, 3], &ring, &two, 600_000)
-        .expect("no cap")
-        .expect("a ring of four takes two registers");
+    let got = assign(
+        &[0, 1, 2, 3],
+        Lives {
+            cells: &ring,
+            mask: &two,
+        },
+        600_000,
+    )
+    .expect("no cap")
+    .expect("a ring of four takes two registers");
     for (k, &(_, r)) in got.iter().enumerate() {
         let next = got[(k + 1) % 4].1;
         assert_ne!(r, next, "neighbours share a register");
         assert!(two[k] >> r & 1 != 0);
     }
     let clique = [row(0b111), row(0b111), row(0b111)];
-    assert_eq!(assign(&[0, 1, 2], &clique, &[0b11; 3], 600_000), Ok(None));
+    assert_eq!(
+        assign(
+            &[0, 1, 2],
+            Lives {
+                cells: &clique,
+                mask: &[0b11; 3],
+            },
+            600_000,
+        ),
+        Ok(None)
+    );
 }
 
 /// The kernel text of the core's schedule at `ii` with the exact times phase at effort
@@ -336,8 +353,7 @@ fn exact_colouring() {
 fn exact_kernel(
     d: &sharc_ksyn::desc::Desc,
     cpu: Cpu,
-    ii: i32,
-    (exact, cap_ms): (u64, Option<u64>),
+    (ii, exact, cap_ms): (i32, u64, Option<u64>),
 ) -> Result<Option<String>, core::Capped> {
     let cx = Ctx::new(d, Model::new(cpu));
     let params = sharc_ksyn::rows::Params {
@@ -361,7 +377,6 @@ fn exact_kernel(
 /// search (an error naming the cap), with no kernel and no fallback to the serial schedule.
 #[test]
 fn exact_kernels_do_not_depend_on_load_or_time() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let cases = [
         (common::SELECT, Cpu::Adsp2146x, 9),
         (common::PASS, Cpu::Adsp2156x, 9),
@@ -369,47 +384,65 @@ fn exact_kernels_do_not_depend_on_load_or_time() {
     for (text, cpu, ii) in cases {
         let d = ksd::parse(text).expect("parses");
         for exact in [200_000, 3] {
-            let idle = exact_kernel(&d, cpu, ii, (exact, None)).expect("no cap");
-            if exact > 3 {
-                assert!(idle.is_some(), "{} {cpu:?}: no kernel at II {ii}", d.name);
-            }
-            let stop = AtomicBool::new(false);
-            let loaded = std::thread::scope(|s| {
-                for _ in 0..4 {
-                    s.spawn(|| {
-                        let mut x = 1u64;
-                        while !stop.load(Ordering::Relaxed) {
-                            x = std::hint::black_box(x.wrapping_mul(6364136223846793005) + 1);
-                        }
-                    });
+            same_kernel_loaded_and_capped(&d, cpu, (ii, exact));
+        }
+        a_capped_search_fails(&d, cpu);
+    }
+}
+
+/// `f`'s answer with four threads spinning beside it (a loaded machine).
+fn under_load<T>(f: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let mut x = 1u64;
+                while !stop.load(Ordering::Relaxed) {
+                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005) + 1);
                 }
-                let got = exact_kernel(&d, cpu, ii, (exact, Some(3_600_000)));
-                stop.store(true, Ordering::Relaxed);
-                got
             });
-            assert_eq!(
-                loaded.expect("no cap"),
-                idle,
-                "{} {cpu:?} effort {exact}",
-                d.name
-            );
-            if let Ok(tight) = exact_kernel(&d, cpu, ii, (exact, Some(1))) {
-                assert_eq!(tight, idle, "{} {cpu:?}: a cap changed the kernel", d.name);
-            }
         }
-        let cx = Ctx::new(&d, Model::new(cpu));
-        let capped = search::Budget {
-            ii_span: 4,
-            stages: 3,
-            core: 2,
-            exact: 200_000,
-            cap_ms: Some(0),
-            ..Default::default()
-        };
-        match search::search_why(&cx, capped) {
-            Ok(f) => panic!("{} {cpu:?}: a capped search gave II {}", d.name, f.sched.ii),
-            Err(why) => assert!(why.capped.is_some(), "{} {cpu:?}: {why}", d.name),
-        }
+        let got = f();
+        stop.store(true, Ordering::Relaxed);
+        got
+    })
+}
+
+/// The kernel of `d` at `ii` with the exact phases at effort `exact` is the same on an idle
+/// machine, on a loaded one with a generous cap, and with a cap of 1 ms whenever that cap
+/// does not stop a solve; at a large effort there is a kernel.
+fn same_kernel_loaded_and_capped(d: &sharc_ksyn::desc::Desc, cpu: Cpu, (ii, exact): (i32, u64)) {
+    let idle = exact_kernel(d, cpu, (ii, exact, None)).expect("no cap");
+    if exact > 3 {
+        assert!(idle.is_some(), "{} {cpu:?}: no kernel at II {ii}", d.name);
+    }
+    let loaded = under_load(|| exact_kernel(d, cpu, (ii, exact, Some(3_600_000))));
+    assert_eq!(
+        loaded.expect("no cap"),
+        idle,
+        "{} {cpu:?} effort {exact}",
+        d.name
+    );
+    if let Ok(tight) = exact_kernel(d, cpu, (ii, exact, Some(1))) {
+        assert_eq!(tight, idle, "{} {cpu:?}: a cap changed the kernel", d.name);
+    }
+}
+
+/// A search of `d` whose safety cap stops a solve fails, naming the cap.
+fn a_capped_search_fails(d: &sharc_ksyn::desc::Desc, cpu: Cpu) {
+    let cx = Ctx::new(d, Model::new(cpu));
+    let capped = search::Budget {
+        ii_span: 4,
+        stages: 3,
+        core: 2,
+        exact: 200_000,
+        cap_ms: Some(0),
+        ..Default::default()
+    };
+    match search::search_why(&cx, capped) {
+        Ok(f) => panic!("{} {cpu:?}: a capped search gave II {}", d.name, f.sched.ii),
+        Err(why) => assert!(why.capped.is_some(), "{} {cpu:?}: {why}", d.name),
     }
 }
 
@@ -421,55 +454,59 @@ fn exact_kernels_do_not_depend_on_load_or_time() {
 /// validates however scattered the words are.
 #[test]
 fn exact_times_keep_the_pairs_limit() {
-    use sharc_ksyn::ir::Kind;
-    use sharc_ksyn::sched::PartKind;
     for seed in [1] {
-        let text = scattered(seed);
-        let d = ksd::parse(&text).expect("parses");
-        let cpu = Cpu::Adsp2146x;
-        let cx = Ctx::new(&d, Model::new(cpu));
-        let record = |op: usize| match cx.g.ops[op].kind {
-            Kind::Load { obj, .. } | Kind::Store { obj, .. } => cx.d.objs[obj].region == 0,
-            _ => false,
-        };
+        let d = ksd::parse(&scattered(seed)).expect("parses");
         for limit in [0, 2] {
-            let p = sharc_ksyn::rows::Params {
-                pairs: Some(limit),
-                ..core::params(3, 50_000)
-            };
-            let lb = search::ii_bound(&cx);
-            let Some((ii, s)) =
-                (lb..lb + 24).find_map(|ii| Some((ii, core::build_exact(&cx, ii, &p).ok()?)))
-            else {
-                panic!("{} limit {limit}: no exact times", d.name);
-            };
-            let row = |t: i32| t.rem_euclid(ii);
-            let busy = |q: &sharc_ksyn::sched::Part| {
-                matches!(q.kind, PartKind::Mem(_) | PartKind::Move | PartKind::Call)
-            };
-            let shared = s
-                .parts
-                .iter()
-                .filter(|q| matches!(q.kind, PartKind::Mem(_)) && record(q.op))
-                .filter(|q| {
-                    s.parts
-                        .iter()
-                        .any(|r| busy(r) && row(r.t) == row(q.t) && (r.op, r.t) != (q.op, q.t))
-                })
-                .count();
-            assert!(
-                shared <= limit as usize,
-                "{} limit {limit} II {ii}: {shared} shared",
-                d.name
-            );
-            if limit > 0 {
-                // the other places' chains and scratch registers may leave fewer free
-                continue;
-            }
-            let k = emit(&cx, &s).unwrap_or_else(|e| panic!("{} limit {limit}: {e}", d.name));
-            validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{}: {e}", d.name));
+            exact_times_within(&d, limit);
         }
     }
+}
+
+/// The exact times of `d` with the pairs limit `limit`: no more record accesses than the
+/// limit share an instruction, and with limit 0 the kernel emits and validates.
+fn exact_times_within(d: &sharc_ksyn::desc::Desc, limit: u32) {
+    use sharc_ksyn::ir::Kind;
+    use sharc_ksyn::sched::PartKind;
+    let cx = Ctx::new(d, Model::new(Cpu::Adsp2146x));
+    let record = |op: usize| match cx.g.ops[op].kind {
+        Kind::Load { obj, .. } | Kind::Store { obj, .. } => cx.d.objs[obj].region == 0,
+        _ => false,
+    };
+    let p = sharc_ksyn::rows::Params {
+        pairs: Some(limit),
+        ..core::params(3, 50_000)
+    };
+    let lb = search::ii_bound(&cx);
+    let Some((ii, s)) =
+        (lb..lb + 24).find_map(|ii| Some((ii, core::build_exact(&cx, ii, &p).ok()?)))
+    else {
+        panic!("{} limit {limit}: no exact times", d.name);
+    };
+    let row = |t: i32| t.rem_euclid(ii);
+    let busy = |q: &sharc_ksyn::sched::Part| {
+        matches!(q.kind, PartKind::Mem(_) | PartKind::Move | PartKind::Call)
+    };
+    let shared = s
+        .parts
+        .iter()
+        .filter(|q| matches!(q.kind, PartKind::Mem(_)) && record(q.op))
+        .filter(|q| {
+            s.parts
+                .iter()
+                .any(|r| busy(r) && row(r.t) == row(q.t) && (r.op, r.t) != (q.op, q.t))
+        })
+        .count();
+    assert!(
+        shared <= limit as usize,
+        "{} limit {limit} II {ii}: {shared} shared",
+        d.name
+    );
+    if limit > 0 {
+        // the other places' chains and scratch registers may leave fewer free
+        return;
+    }
+    let k = emit(&cx, &s).unwrap_or_else(|e| panic!("{} limit {limit}: {e}", d.name));
+    validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{}: {e}", d.name));
 }
 
 // TRLC-LINKS: REQ-TC-901
