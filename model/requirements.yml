@@ -8064,9 +8064,9 @@ requirements:
 - id: REQ-TC-910
   title: Level chains over the objects accessed more than once
   text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain
-    shall walk the objects of records and scratch blocks accessed more than once on one index register per access
-    level and class along a fixed object order, with the registers counted by the descents of the accesses' rows in
-    the exact times, if chain-step counting and the level chains are asked for.
+    shall walk the plain loads and the stores of the objects of records and scratch blocks accessed more than once on
+    one index register per access class and level along a fixed object order, with the registers counted by the descents of the
+    accesses' rows in the exact times, if chain-step counting and the level chains are asked for.
   status: draft
   notes: |-
     Drafted by agent ksyn21 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. Rationale:
@@ -8074,16 +8074,23 @@ requirements:
     index register of its own and state words (loaded and stored) go alone among the accesses; trk's record words
     are such state words, and its record loads are broadcast loads. Now an object of a record or scratch block on a
     bus the description fixes, accessed two or more times, each access a plain one or a broadcast load (at most
-    one), and whose load is not offered again (REQ-TC-909), is a level object. Its accesses are classed (broadcast,
-    plain) and numbered per class (the k-th); the level objects of a block follow the main objects in a fixed order
-    (those with a broadcast load first, then by first access), and per class and level a run is the stretch of
-    objects next to each other in that order with a k-th access. One index register walks a run with one step,
+    one), and whose load is not offered again (REQ-TC-909), is a level object. Its plain loads and its stores are
+    numbered apart (the k-th of the class); the level objects of a block follow the main objects in a fixed order
+    (by first access), and per class and level a run is the stretch of objects next to each other in that order
+    with a k-th access of the class. A broadcast
+    load of a level object rides the broadcast index register as a hot object's does (so trk's record words, each
+    a broadcast load and a store, have their stores on a run). One index register walks a run with one step,
     circular over the run's words (a chain whose circular range starts inside the block: its base is set from the
     instance, not copied), when the accesses' rows run in that order round the loop; the exact times count per run
     one register per descent of the rows (the last access back to the first counted too) and one more when there
-    are two or more (the addressing then splits the run into chains at its descents), with the broadcast runs of a
-    DAG at most one (the broadcast index register). Level accesses have no form to choose (each walks its chain
-    whatever its instruction holds), and a non-level broadcast load of the same block may only ride alone. Setting
+    are two or more (the addressing then splits the run into chains at its descents). Level accesses have no form to
+    choose (each walks its chain whatever its instruction holds). Broadcast runs (the broadcast loads on a run of
+    their own, walked by the broadcast index register) were built and dropped: one register per DAG allows one
+    descent only, so the broadcast loads had to keep the fixed order in their rows, and trk's call-guard
+    description had no times at II 114 within the windows (4660 conflicts); runs over the plain accesses of both
+    kinds (a store of one word beside the load of the next) likewise. The descents still make trk's call guard
+    infeasible within the windows at II 114 (3000-5000 conflicts), so level accesses that may leave their run are
+    the next step. Setting
     KSYN_LEVELS=1 / SIR_CLOCK_LEVELS=1 with the chains (Budget::levels, Params::levels, part of the cache key); off
     by default. Options considered: one chain per object (rejected: a register per state word); level objects in a
     separate block (rejected: several places assume one block per region); the run count exact (an extra register

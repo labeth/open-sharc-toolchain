@@ -149,9 +149,34 @@ impl Ims<'_, '_> {
     }
 
     // TRLC-LINKS: REQ-TC-909
-    /// [`Ims::place`] with every edge holding.
-    pub fn place_held(&mut self, times: &[Option<At>]) -> bool {
-        self.place(times) && self.edges_hold()
+    /// [`Ims::place`] with every edge holding; `Err` names the op the table refuses or the
+    /// edge broken.
+    pub fn place_held(&mut self, times: &[Option<At>]) -> Result<(), String> {
+        if !self.place(times) {
+            let at = |o: usize| times.get(o).copied().flatten().map(|x| x.0);
+            let refused =
+                (0..times.len()).find(|&o| self.rows.is_node(o) && self.rows.t[o].is_none());
+            return Err(match refused {
+                Some(o) => format!(
+                    "op {o} ({:?}) refused at {:?}",
+                    self.rows.cx.g.ops[o].kind,
+                    at(o)
+                ),
+                None => "the table refuses the times".into(),
+            });
+        }
+        let (t, ii) = (&self.rows.t, self.rows.ii);
+        let broken = self.edges.iter().find(|e| match (t[e.from], t[e.to]) {
+            (Some(a), Some(b)) => b + (e.dist as i32) * ii < a + e.lat,
+            _ => false,
+        });
+        match broken {
+            Some(e) => Err(format!(
+                "edge {e:?} broken at {:?} -> {:?}",
+                t[e.from], t[e.to]
+            )),
+            None => Ok(()),
+        }
     }
 
     // TRLC-LINKS: REQ-TC-906

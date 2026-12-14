@@ -86,9 +86,7 @@ impl Ims<'_, '_> {
         for (&r, &v) in &dag.win {
             counted.extend(std::iter::repeat_n(v, laid.windows(r).max(1)));
         }
-        let (plain, bcast) = self.level_clauses(m, laid, bus);
-        counted.extend(plain);
-        m.cnf.at_most(&bcast, 1);
+        counted.extend(self.level_clauses(m, laid, bus));
         let bplaces: Vec<i32> = dag.bplace.values().copied().collect();
         m.cnf.at_most(&bplaces, 1);
         let bwords: Vec<i32> = dag.bword.values().copied().collect();
@@ -117,44 +115,29 @@ impl Ims<'_, '_> {
         let laid_here = laid_region(cx, r);
         if bcast {
             implied(m, x, (&mut dag.bplace, r));
-        }
-        if laid.level[obj] {
-            // on its level run, counted by the run's descents (REQ-TC-910)
-        } else if bcast {
-            bcast_option(m, (laid, x, dag), (obj, r, laid_here));
+            if laid_here && x.form == Some(Access::Shared) {
+                implied(m, x, (&mut dag.bword, obj));
+            }
         } else if !laid_here {
             if x.form.is_none() {
                 implied(m, x, (&mut dag.formless, x.node));
             }
-        } else if laid.main[obj] {
-            let e = dag
-                .main
-                .entry(r)
-                .or_insert_with(|| (m.cnf.var(), Vec::new()));
-            e.1.push(x.var);
-            m.cnf.add(&[Lit::Var(-x.var), Lit::Var(e.0)]);
         } else {
-            hot_option(m, x, (dag, (obj, r), lane_word(kind)));
+            laid_option(m, (laid, x, dag), (obj, r, lane_word(kind)));
         }
     }
 
     // TRLC-LINKS: REQ-TC-910
-    /// The registers of the level runs on `bus`'s DAG: of the plain runs (for the DAG's
-    /// chain registers) and of the broadcast ones (for its broadcast index register).
-    fn level_clauses(&self, m: &mut Model, laid: &Laid, bus: Bus) -> (Vec<i32>, Vec<i32>) {
-        let (mut plain, mut bcast) = (Vec::new(), Vec::new());
+    /// The registers of the level runs on `bus`'s DAG.
+    fn level_clauses(&self, m: &mut Model, laid: &Laid, bus: Bus) -> Vec<i32> {
         let here = laid
             .runs
             .iter()
             .filter(|u| self.rows.region_bus[u.region] == Some(bus));
-        for run in here {
-            let lits = self.run_count(m, &run.ops);
-            match run.bcast {
-                true => bcast.extend(lits),
-                false => plain.extend(lits),
-            }
-        }
-        (plain, bcast)
+        let runs: Vec<&[usize]> = here.map(|u| &u.ops[..]).collect();
+        runs.into_iter()
+            .flat_map(|ops| self.run_count(m, ops))
+            .collect()
     }
 
     // TRLC-LINKS: REQ-TC-910
@@ -225,6 +208,29 @@ impl Ims<'_, '_> {
     }
 }
 
+// TRLC-LINKS: REQ-TC-908, REQ-TC-910
+/// The registers option `x` of a plain access of object `obj` of laid-out region `r` (at
+/// word `at` of it) needs: none of its own on a level run (the run's descents count it), the
+/// region's main chain for a main object, else as a hot object's access.
+fn laid_option(
+    m: &mut Model,
+    (laid, x, dag): (&Laid, &Opt, &mut Dag),
+    (obj, r, at): (usize, usize, i64),
+) {
+    if laid.run_of(x.node).is_some() {
+        return;
+    }
+    if !laid.main[obj] {
+        return hot_option(m, x, (dag, (obj, r), at));
+    }
+    let e = dag
+        .main
+        .entry(r)
+        .or_insert_with(|| (m.cnf.var(), Vec::new()));
+    e.1.push(x.var);
+    m.cnf.add(&[Lit::Var(-x.var), Lit::Var(e.0)]);
+}
+
 // TRLC-LINKS: REQ-TC-908
 /// The registers option `x` of an access of hot object `obj` of region `r` (at word `at` of
 /// it) needs:
@@ -257,23 +263,5 @@ fn lane_word(k: &Kind) -> i64 {
     match k {
         Kind::Store { lane: Some(l), .. } => i64::from(*l),
         _ => 0,
-    }
-}
-
-// TRLC-LINKS: REQ-TC-908, REQ-TC-910
-/// The registers broadcast load option `x` of object `obj` (region `r`, laid out or not)
-/// needs beyond its place's broadcast register: when the register walks a level run of the
-/// region the load rides it by offset, so it goes alone; else a shared access of a laid-out
-/// region holds the register at its word.
-fn bcast_option(
-    m: &mut Model,
-    (laid, x, dag): (&Laid, &Opt, &mut Dag),
-    (obj, r, laid_here): (usize, usize, bool),
-) {
-    let walked = laid.runs.iter().any(|u| u.bcast && u.region == r);
-    if walked && x.form.is_some_and(|f| f != Access::Bare) {
-        m.cnf.clauses.push(vec![-x.var]);
-    } else if !walked && laid_here && x.form == Some(Access::Shared) {
-        implied(m, x, (&mut dag.bword, obj));
     }
 }

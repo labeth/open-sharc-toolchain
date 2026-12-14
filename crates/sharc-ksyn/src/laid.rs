@@ -40,15 +40,16 @@ pub struct Laid {
     pub runs: Vec<Run>,
 }
 
-/// One run of a level chain (REQ-TC-910): the `k`-th access (from 0) of the broadcast class
-/// (`bcast`) or the plain class of each of `objs`, objects next to each other in the block
-/// order of their region; `ops[j]` is the access of `objs[j]`. One index register walks a run
-/// in block order with one step, circular over its words, when its accesses run in that order
-/// round the loop (one descent); each further descent takes a register more.
+/// One run of a level chain (REQ-TC-910): the `k`-th plain load or the `k`-th store (from 0,
+/// `store`) of each of `objs`, objects next to each other in the block order of their region;
+/// `ops[j]` is the access of `objs[j]`. One index register walks a run in block order with one step, circular over its
+/// words, when its accesses run in that order round the loop (one descent); each further
+/// descent takes a register more. A broadcast load of a level object is on no run: it rides
+/// the broadcast index register as a hot object's does.
 #[derive(Clone, Debug)]
 pub struct Run {
     pub region: usize,
-    pub bcast: bool,
+    pub store: bool,
     pub k: usize,
     pub objs: Vec<usize>,
     pub ops: Vec<usize>,
@@ -164,14 +165,13 @@ fn bcast(k: &Kind) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-910
-/// Per region its level objects (`level`, accesses `ops`) in block order: those with a
-/// broadcast load first, each group in the order of its first access.
+/// Per region its level objects (`level`, accesses `ops`) in block order: in the order of
+/// their first access.
 fn level_order(cx: &Ctx, (ops, level): (&[Vec<usize>], &[bool])) -> Vec<Vec<usize>> {
     let d = cx.d;
     let mut out = vec![Vec::new(); d.regions.len()];
-    let has_bcast = |obj: usize| ops[obj].iter().any(|o| bcast(&cx.g.ops[*o].kind));
     let mut objs: Vec<usize> = (0..d.objs.len()).filter(|&o| level[o]).collect();
-    objs.sort_by_key(|&o| (!has_bcast(o), ops[o].first().copied()));
+    objs.sort_by_key(|&o| ops[o].first().copied());
     for o in objs {
         out[d.objs[o].region].push(o);
     }
@@ -180,38 +180,39 @@ fn level_order(cx: &Ctx, (ops, level): (&[Vec<usize>], &[bool])) -> Vec<Vec<usiz
 
 // TRLC-LINKS: REQ-TC-910
 /// The runs over the level objects `objs` of one region in block order (accesses `ops`):
-/// per class (broadcast or plain) and level `k`, the objects with a `k`-th access of the
+/// per class (plain loads, stores) and level `k`, the objects with a `k`-th access of the
 /// class, split where one without lies between.
 fn runs_of(cx: &Ctx, (objs, ops): (&[usize], &[Vec<usize>])) -> Vec<Run> {
-    let class_ops = |obj: usize, b: bool| -> Vec<usize> {
-        let of = |o: &&usize| bcast(&cx.g.ops[**o].kind) == b;
+    let class = |obj: usize, store: bool| -> Vec<usize> {
+        let kind = |o: usize| &cx.g.ops[o].kind;
+        let of = |o: &&usize| !bcast(kind(**o)) && matches!(kind(**o), Kind::Store { .. }) == store;
         ops[obj].iter().filter(of).copied().collect()
     };
     let mut out = Vec::new();
-    for b in [true, false] {
+    for store in [false, true] {
         let most = objs
             .iter()
-            .map(|&o| class_ops(o, b).len())
+            .map(|&o| class(o, store).len())
             .max()
             .unwrap_or(0);
         for k in 0..most {
             let level: Vec<Option<usize>> = objs
                 .iter()
-                .map(|&o| class_ops(o, b).get(k).copied())
+                .map(|&o| class(o, store).get(k).copied())
                 .collect();
-            out.extend(split_runs(cx, objs, (&level, b, k)));
+            out.extend(split_runs(cx, objs, (&level, store, k)));
         }
     }
     out
 }
 
 // TRLC-LINKS: REQ-TC-910
-/// The runs of level `k` of class `b` over `objs` (in block order), `level[j]` the access of
-/// `objs[j]` there if it has one: split where an object has none.
+/// The runs of level `k` of the class `store` over `objs` (in block order), `level[j]` the
+/// access of `objs[j]` there if it has one: split where an object has none.
 fn split_runs(
     cx: &Ctx,
     objs: &[usize],
-    (level, b, k): (&[Option<usize>], bool, usize),
+    (level, store, k): (&[Option<usize>], bool, usize),
 ) -> Vec<Run> {
     let mut out = Vec::new();
     let mut cur: Option<Run> = None;
@@ -222,7 +223,7 @@ fn split_runs(
         };
         let run = cur.get_or_insert_with(|| Run {
             region: cx.d.objs[obj].region,
-            bcast: b,
+            store,
             k,
             objs: Vec::new(),
             ops: Vec::new(),

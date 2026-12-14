@@ -55,7 +55,7 @@ impl Builder<'_> {
     // TRLC-LINKS: REQ-TC-910
     /// Whether access `a` walks a level chain.
     fn is_level(&self, a: &Acc) -> bool {
-        self.laid.as_ref().is_some_and(|l| l.level[a.obj])
+        self.laid.as_ref().is_some_and(|l| l.run_of(a.op).is_some())
     }
 
     // TRLC-LINKS: REQ-TC-910
@@ -75,18 +75,18 @@ impl Builder<'_> {
                 continue;
             }
             for stretch in stretches(&members, laid.w) {
-                self.level_chain(place, (&stretch, run.bcast), laid.w);
+                self.level_chain(place, &stretch, laid.w);
             }
         }
     }
 
     // TRLC-LINKS: REQ-TC-910
     /// One chain over the level accesses `members` (in block order, next to each other),
-    /// circular over their words, broadcast or not.
-    fn level_chain(&mut self, place: Place, (members, bcast): (&[Acc], bool), w: i64) {
+    /// circular over their words.
+    fn level_chain(&mut self, place: Place, members: &[Acc], w: i64) {
         let mut parts: Vec<&Acc> = members.iter().collect();
         parts.sort_by_key(|a| (a.q, a.part));
-        let ireg = self.take_i(bcast, place);
+        let ireg = self.take_i(false, place);
         self.chains.push(Chain {
             ireg,
             place,

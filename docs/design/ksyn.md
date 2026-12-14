@@ -927,23 +927,29 @@ compute (`tests/wide.rs`). What does not hold yet:
 - Level chains (2026-12-14, REQ-TC-910, draft; `KSYN_LEVELS=1`, `SIR_CLOCK_LEVELS=1`, with the chains; `laid::Run`,
   `ims/exact/chains.rs`, `addr/steps.rs`). An object of a record or scratch block on a bus the description fixes,
   accessed two or more times, each access a plain one or a broadcast load (at most one), whose load is not offered
-  again, is a *level* object. Its accesses are classed (broadcast, plain) and numbered per class; the block puts
-  its level objects after the main ones in a fixed order (those with a broadcast load first, then by first
-  access). Per class and level `k` a *run* is a stretch of objects next to each other in that order that have a
-  `k`-th access. One index register walks a run with one step, circular over the run's words, when the accesses'
+  again, is a *level* object. Its plain loads and its stores are numbered apart; the block puts its level objects
+  after the main ones in a fixed order (by first access). Per class (plain loads, stores) and level `k` a *run* is
+  a stretch of objects next to each other in that order that have a `k`-th access of the class. A broadcast load of a level object is on no run: it rides the
+  broadcast index register as a hot object's does (trk's record words are each a broadcast load and a store; the
+  stores walk a run). One index register walks a run with one step, circular over the run's words, when the accesses'
   rows run in that order round the loop. Such a chain's circular range starts inside its block, so its base is
   set from the instance (`I = R; MODIFY(I, off + base); B = I`), not copied from the block's first chain. The
   exact times count per run one register per descent of the rows (row variables "at row q or earlier" per access;
   the last access back to the first counted too) and one more when there are two or more; the addressing then
-  splits the run at its descents into chains each circular over its own words. The broadcast runs of a DAG are at
-  most one (the broadcast index register). Level accesses have no form to choose; a broadcast load of another
-  object of a block whose broadcast register walks a run rides it by offset, alone. So a state word (loaded and
-  stored) needs no register of its own: the loads of the words walk one chain, the stores another. Test:
+  splits the run at its descents into chains each circular over its own words. Level accesses have no form to
+  choose. So a state word (loaded and stored) needs no register of its own: the loads of the words walk one
+  chain, the stores another. Broadcast runs (walked by the broadcast index register) were built and dropped: one
+  register per DAG allows one descent only, so the broadcast loads had to keep the fixed order in their rows, and
+  trk's call-guard description had no times at II 114 within the windows. Test:
   `tests/core.rs level_chains_walk_state_words` (the crowded record of REQ-TC-909, 2146x, II 25, with the chains
   and the second-load choices: emits, runs at the II, validates, replays; without the level chains the core gives
   up at that II). Measured on the crowded descriptions with the chains (2000 conflicts per run): 2146x 25/25/37
-  instead of 32/32/38 on three of four, equal on the fourth; 2156x equal; the search took 1-3 s instead of 2-16 s
-  on six of the eight, about equal on one and 58 s instead of 37 s on one. Left for later: the order of the level objects chosen in the SAT problem (the order variables grow with
+  instead of 32/32/38 on three of four, equal on the fourth; 2156x equal; the search took 1-4 s instead of 3-21 s
+  on six of the eight, about equal on one and 66 s instead of 40 s on one. On trk's call-guard description (2146x,
+  II 114) the exact times find no times within the windows (3000-5000 conflicts): each run takes a register per
+  descent, so the plain loads and the stores have to keep the fixed order in their rows nearly everywhere, and the
+  windows do not allow it. Next: a level access that may leave its run (ride as a hot object's access does), or
+  the order taken from the seed times. Left for later: the order of the level objects chosen in the SAT problem (the order variables grow with
   the square of the objects), and a second load of a level object as another level (an offered load now takes its
   object off the levels).
 

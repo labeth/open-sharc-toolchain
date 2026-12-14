@@ -215,8 +215,10 @@ fn realized(s: &Ims, p: &Params) -> Result<Schedule, Miss> {
     let Some(mut r) = placed else {
         return Err(Miss::Judge("the realized description has other ops".into()));
     };
-    if !r.place_held(&times) {
-        return Err(Miss::Judge("the realized times do not hold".into()));
+    if let Err(why) = r.place_held(&times) {
+        return Err(Miss::Judge(format!(
+            "the realized times do not hold: {why}"
+        )));
     }
     r.split_loads();
     color(&r).map_err(Miss::Registers)
