@@ -393,10 +393,7 @@ impl Check<'_> {
         let after_call = self.after_call()[b];
         for (k, name) in self.out.facts.slots.iter().enumerate() {
             st.mem.insert(self.slot(k), self.at_call(sem, env, name));
-            let n = name[1..].parse::<u8>().unwrap_or(0);
-            let by_call = name.starts_with('I') && self.out.facts.call_saved >> n & 1 != 0;
-            let restored = by_call && self.out.facts.restored >> n & 1 != 0;
-            if (after_call && !restored) || !by_call {
+            if self.entry_dirties(name, after_call) {
                 set_reg(st, name, sem.t.leaf(format!("dirty {name}")))?;
             }
         }
@@ -405,6 +402,19 @@ impl Check<'_> {
             st.r[r] = sem.t.leaf(format!("dirty R{r}"));
         }
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-785, REQ-TC-885
+    /// Whether saved register `name` may hold anything after the entry: all but a
+    /// caller-saved index register the routine saves only for a run-time call, which holds
+    /// its value where no call can have run (`after_call` false) or when the routine loads
+    /// it again after each call.
+    fn entry_dirties(&self, name: &str, after_call: bool) -> bool {
+        let f = &self.out.facts;
+        let n = name[1..].parse::<u8>().unwrap_or(0);
+        let by_call = name.starts_with('I') && f.call_saved >> n & 1 != 0;
+        let restored = by_call && f.restored >> n & 1 != 0;
+        (after_call && !restored) || !by_call
     }
 
     // TRLC-LINKS: REQ-TC-885
@@ -534,10 +544,20 @@ impl Check<'_> {
         if st.i[7] != V::C(self.stack(ret)) {
             return Err("I7 is not kept".into());
         }
-        if ret && st.simd != (self.cx.d.lanes == 2) {
+        if ret {
+            self.return_modes(st)?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-785, REQ-TC-902
+    /// At the return: SIMD as at the call, and with lane stores conditional on BTF, BTF set
+    /// in PEx alone.
+    fn return_modes(&self, st: &St) -> R<()> {
+        if st.simd != (self.cx.d.lanes == 2) {
             return Err("the return leaves the SIMD mode changed".into());
         }
-        if ret && self.k.tf && st.btf != [Some(true), Some(false)] {
+        if self.k.tf && st.btf != [Some(true), Some(false)] {
             return Err("the return does not set BTF in PEx alone".into());
         }
         Ok(())

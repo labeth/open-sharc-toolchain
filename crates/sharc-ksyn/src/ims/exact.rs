@@ -517,35 +517,12 @@ impl<'c, 'a> Ims<'c, 'a> {
         let Some(k) = self.rows.p.pairs else {
             return;
         };
-        let mut counted = Vec::new();
-        // (region, bus) -> the windows' first words and their variables
-        let mut windows: BTreeMap<(usize, Bus), Vec<(i64, i32)>> = BTreeMap::new();
-        let still = |x: &Opt| {
-            let w = self.rows.still_word(x.node)?;
-            let r = crate::rows::region_of(self.rows.cx, x.node)?;
-            Some(((r, x.bus), w))
-        };
-        for x in m.opts.iter().filter(|x| x.form == Some(Access::Near)) {
-            if let Some((key, w)) = still(x) {
-                let ws = windows.entry(key).or_default();
-                if !ws.iter().any(|&(s, _)| s == w) {
-                    ws.push((w, 0));
-                }
-            }
-        }
-        for ws in windows.values_mut() {
-            ws.sort_unstable();
-            for x in ws.iter_mut() {
-                x.1 = m.cnf.var();
-            }
-            counted.extend(ws.iter().map(|x| x.1));
-        }
+        let windows = self.near_windows(m);
+        let mut counted: Vec<i32> = windows.values().flatten().map(|x| x.1).collect();
         let opts = m.opts.clone();
         for x in opts.iter().filter(|x| x.form.is_some_and(Access::counted)) {
-            match (x.form, still(x)) {
-                (Some(Access::Near), Some((key, w)))
-                    if std::env::var_os("KSYN_X_PERACC").is_none() =>
-                {
+            match self.still(x) {
+                Some((key, w)) if x.form == Some(Access::Near) => {
                     let cover = windows[&key]
                         .iter()
                         .filter(|&&(s, _)| (s..s + WINDOW).contains(&w))
@@ -557,6 +534,29 @@ impl<'c, 'a> Ims<'c, 'a> {
             }
         }
         m.cnf.at_most(&counted, k as usize);
+    }
+
+    // TRLC-LINKS: REQ-TC-901
+    /// The region, bus and word of option `x`'s access when its place does not move.
+    fn still(&self, x: &Opt) -> Option<((usize, Bus), i64)> {
+        let w = self.rows.still_word(x.node)?;
+        let r = crate::rows::region_of(self.rows.cx, x.node)?;
+        Some(((r, x.bus), w))
+    }
+
+    // TRLC-LINKS: REQ-TC-901
+    /// The windows of the near accesses of places that do not move: per region and bus,
+    /// each word such an access may take starts one, with a fresh variable, in word order.
+    fn near_windows(&self, m: &mut Model) -> BTreeMap<(usize, Bus), Vec<(i64, i32)>> {
+        let mut words: BTreeMap<(usize, Bus), BTreeSet<i64>> = BTreeMap::new();
+        let near = m.opts.iter().filter(|x| x.form == Some(Access::Near));
+        for (key, w) in near.filter_map(|x| self.still(x)) {
+            words.entry(key).or_default().insert(w);
+        }
+        words
+            .into_iter()
+            .map(|(key, ws)| (key, ws.into_iter().map(|w| (w, m.cnf.var())).collect()))
+            .collect()
     }
 
     // TRLC-LINKS: REQ-TC-895

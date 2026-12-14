@@ -447,20 +447,11 @@ fn exact_times_keep_the_pairs_limit() {
 /// addressing covers the near words with as many still index registers) and validates.
 #[test]
 fn near_accesses_count_per_window() {
-    use sharc_ksyn::ir::Kind;
-    use sharc_ksyn::sched::PartKind;
     let mut most = 0;
     for seed in 1..=4 {
         let text = scattered_in(seed, 16);
         let d = ksd::parse(&text).expect("parses");
         let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
-        let word = |op: usize| match cx.g.ops[op].kind {
-            Kind::Load { obj, .. }
-            | Kind::Store {
-                obj, lane: None, ..
-            } if cx.d.objs[obj].region == 0 => Some(i64::from(cx.d.objs[obj].at.unwrap_or(0))),
-            _ => None,
-        };
         let limit = 1;
         let p = sharc_ksyn::rows::Params {
             pairs: Some(limit),
@@ -472,46 +463,9 @@ fn near_accesses_count_per_window() {
         else {
             panic!("{}: no exact times", d.name);
         };
-        let row = |t: i32| t.rem_euclid(ii);
-        // the record's accesses whose form the limit counts (no lane store), placed once
-        // (a load placed again for far readers has no form of its own)
-        let once = |op: usize| {
-            let mem =
-                |q: &&sharc_ksyn::sched::Part| q.op == op && matches!(q.kind, PartKind::Mem(_));
-            s.parts.iter().filter(mem).count() == 1
-        };
-        let busy = |q: &sharc_ksyn::sched::Part| {
-            matches!(q.kind, PartKind::Mem(_) | PartKind::Move | PartKind::Call)
-        };
-        let comp = |q: &sharc_ksyn::sched::Part| {
-            matches!(q.kind, PartKind::Mul | PartKind::Alu | PartKind::Cond)
-        };
-        let (mut shared, mut near) = (0, Vec::new());
-        for q in s
-            .parts
-            .iter()
-            .filter(|q| matches!(q.kind, PartKind::Mem(_)))
-        {
-            let Some(w) = word(q.op).filter(|_| once(q.op)) else {
-                continue;
-            };
-            let beside = |f: &dyn Fn(&sharc_ksyn::sched::Part) -> bool| {
-                (s.parts.iter()).any(|r| f(r) && row(r.t) == row(q.t) && (r.op, r.t) != (q.op, q.t))
-            };
-            if beside(&busy) {
-                shared += 1;
-            } else if beside(&comp) {
-                near.push(w);
-            }
-        }
+        let (shared, mut near) = record_forms(&cx, &s, ii);
         near.sort_unstable();
-        let (mut windows, mut end) = (0, i64::MIN);
-        for &w in &near {
-            if w > end {
-                windows += 1;
-                end = w + 63;
-            }
-        }
+        let windows = windows_of(&near);
         assert!(
             shared + windows <= limit,
             "{} II {ii}: {shared} shared, {windows} windows of {} near",
@@ -523,4 +477,58 @@ fn near_accesses_count_per_window() {
         validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{}: {e}", d.name));
     }
     assert!(most > 1, "no kernel with more near accesses than the limit");
+}
+
+// TRLC-LINKS: REQ-TC-901
+/// The word in the record (region 0) op `op` accesses, for a load or a store of both lanes.
+fn record_word(cx: &Ctx, op: usize) -> Option<i64> {
+    use sharc_ksyn::ir::Kind;
+    match cx.g.ops[op].kind {
+        Kind::Load { obj, .. }
+        | Kind::Store {
+            obj, lane: None, ..
+        } if cx.d.objs[obj].region == 0 => Some(i64::from(cx.d.objs[obj].at.unwrap_or(0))),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-901
+/// The record's accesses whose form the limit counts (no lane store), placed once (a load
+/// placed again for far readers has no form of its own) in schedule `s` at `ii`: how many
+/// share their row with another access, and the words of those beside compute alone.
+fn record_forms(cx: &Ctx, s: &sharc_ksyn::sched::Schedule, ii: i32) -> (u32, Vec<i64>) {
+    use sharc_ksyn::sched::{Part, PartKind};
+    let row = |t: i32| t.rem_euclid(ii);
+    let mem = |q: &Part| matches!(q.kind, PartKind::Mem(_));
+    let once = |op: usize| s.parts.iter().filter(|q| q.op == op && mem(q)).count() == 1;
+    let busy = |q: &Part| matches!(q.kind, PartKind::Mem(_) | PartKind::Move | PartKind::Call);
+    let comp = |q: &Part| matches!(q.kind, PartKind::Mul | PartKind::Alu | PartKind::Cond);
+    let (mut shared, mut near) = (0, Vec::new());
+    for q in s.parts.iter().filter(|q| mem(q)) {
+        let Some(w) = record_word(cx, q.op).filter(|_| once(q.op)) else {
+            continue;
+        };
+        let beside = |f: &dyn Fn(&Part) -> bool| {
+            (s.parts.iter()).any(|r| f(r) && row(r.t) == row(q.t) && (r.op, r.t) != (q.op, q.t))
+        };
+        if beside(&busy) {
+            shared += 1;
+        } else if beside(&comp) {
+            near.push(w);
+        }
+    }
+    (shared, near)
+}
+
+// TRLC-LINKS: REQ-TC-901
+/// The fewest windows of 64 words that hold the sorted words `near`.
+fn windows_of(near: &[i64]) -> u32 {
+    let (mut windows, mut end) = (0, i64::MIN);
+    for &w in near {
+        if w > end {
+            windows += 1;
+            end = w + 63;
+        }
+    }
+    windows
 }

@@ -62,30 +62,31 @@ impl Bounds {
 /// its copy a whole instruction; a guard counts two (its empty instruction, and the
 /// compute-free one before it on SHARC+, counted on both CPUs as the search always has).
 fn compute(cx: &Ctx) -> Limit {
-    let n = cx.g.ops.len();
-    let (mut mf_mul, mut mf_alu, mut lone, mut solo) = (0, 0, 0, 0);
-    for o in 0..n {
-        let pairs = cx.roles[o].is_some();
-        match (cx.unit(o), pairs) {
-            (Unit::Mul, true) => mf_mul += 1,
-            (Unit::Alu, true) => mf_alu += 1,
-            (Unit::Mul | Unit::Alu, false) => lone += 1,
-            (Unit::Call, _) => solo += 2,
-            (Unit::Sel, _) => {
-                lone += 1;
-                solo += 1;
-            }
-            // a conditional lane store: no compute beside it (REQ-TC-902)
-            _ if cx.tf_lane(o) => solo += 1,
-            _ => {}
-        }
-    }
+    let [mf_mul, mf_alu, lone, solo] = (0..cx.g.ops.len())
+        .map(|o| compute_of(cx, o))
+        .fold([0; 4], |a, b| std::array::from_fn(|i| a[i] + b[i]));
     Limit {
         ii: lone + solo + i32::max(mf_mul, mf_alu),
         why: format!(
             "compute: {mf_mul} multifunction multiplies, {mf_alu} multifunction ALU ops, \
              {lone} single-field ops, {solo} instructions alone"
         ),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-781, REQ-TC-840
+/// What op `o` adds to [`compute`]'s counts: multifunction multiplies, multifunction ALU
+/// ops, single-field ops and instructions alone.
+fn compute_of(cx: &Ctx, o: usize) -> [i32; 4] {
+    match (cx.unit(o), cx.roles[o].is_some()) {
+        (Unit::Mul, true) => [1, 0, 0, 0],
+        (Unit::Alu, true) => [0, 1, 0, 0],
+        (Unit::Mul | Unit::Alu, false) => [0, 0, 1, 0],
+        (Unit::Call, _) => [0, 0, 0, 2],
+        (Unit::Sel, _) => [0, 0, 1, 1],
+        // a conditional lane store: no compute beside it (REQ-TC-902)
+        _ if cx.tf_lane(o) => [0, 0, 0, 1],
+        _ => [0; 4],
     }
 }
 

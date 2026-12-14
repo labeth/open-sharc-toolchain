@@ -547,19 +547,11 @@ fn flag_of(st: &St, cc: &str) -> Option<Flag> {
 // TRLC-LINKS: REQ-TC-785
 fn mode(st: &mut St, rest: &str) -> R<()> {
     let upper = rest.to_ascii_uppercase();
-    for (reg, pe) in [(" ASTATX ", 0), (" ASTATY ", 1)] {
-        if let Some((op, bits)) = upper.split_once(reg) {
-            if number(bits)? != crate::emit_frame::BTF || !matches!(op, "SET" | "CLR") {
-                return Err(format!(
-                    "an ASTAT bit operation other than on BTF: BIT {rest}"
-                ));
-            }
-            st.btf[pe] = Some(op == "SET");
-            if st.simd {
-                st.btf[1 - pe] = Some(op == "SET");
-            }
-            return Ok(());
-        }
+    let astat = [(" ASTATX ", 0), (" ASTATY ", 1)]
+        .into_iter()
+        .find_map(|(reg, pe)| upper.split_once(reg).map(|(op, bits)| (op, bits, pe)));
+    if let Some(bit) = astat {
+        return btf_bit(st, bit, rest);
     }
     let (op, bits) = match rest.split_once(" MODE1 ") {
         Some(x) => x,
@@ -569,6 +561,21 @@ fn mode(st: &mut St, rest: &str) -> R<()> {
         return Err(format!("a mode change other than PEYEN: BIT {rest}"));
     }
     st.simd = op == "SET";
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-785, REQ-TC-902
+/// A set or clear `op` of `bits` in PE `pe`'s ASTAT: only BTF, on both PEs in SIMD.
+fn btf_bit(st: &mut St, (op, bits, pe): (&str, &str, usize), rest: &str) -> R<()> {
+    if number(bits)? != crate::emit_frame::BTF || !matches!(op, "SET" | "CLR") {
+        return Err(format!(
+            "an ASTAT bit operation other than on BTF: BIT {rest}"
+        ));
+    }
+    st.btf[pe] = Some(op == "SET");
+    if st.simd {
+        st.btf[1 - pe] = Some(op == "SET");
+    }
     Ok(())
 }
 

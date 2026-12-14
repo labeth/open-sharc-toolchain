@@ -239,28 +239,39 @@ fn pointers_come_back_after_the_division() {
     for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
         let (cx, k, r) = compiled(RARE, cpu);
         assert!(r.facts.restored != 0, "{cpu:?}: no pointer loaded again");
-        let lines: Vec<&str> = r.asm.lines().collect();
-        let call = lines
-            .iter()
-            .position(|l| l.contains("__sharc_fdiv (DB)"))
-            .expect("a division");
-        let mut bad: Vec<String> = lines.iter().map(ToString::to_string).collect();
-        for l in bad.iter_mut().skip(call + 3) {
-            let t = l.trim();
-            let reload = t.starts_with('I') && t.contains("I7)") || t.starts_with("R2 = DM(");
-            let moved = t.starts_with('I') && t.ends_with("= R2;");
-            if !(reload || moved) {
-                break;
-            }
-            *l = "    NOP;".into();
-        }
         let bad = RoutineOut {
-            asm: bad.join("\n"),
+            asm: without_reloads(&r.asm),
             ..r.clone()
         };
         let e = rvalidate::validate(&cx, &k, &bad).expect_err("refused");
         assert!(e.contains("loaded again after the calls"), "{cpu:?}: {e}");
     }
+}
+
+// TRLC-LINKS: REQ-TC-885
+/// Routine `asm` with the pointer loads after the division's delay slots made `NOP`s: the
+/// words that load an index register from the stack, or load `R2` and move it to one.
+fn without_reloads(asm: &str) -> String {
+    let lines: Vec<&str> = asm.lines().collect();
+    let call = lines
+        .iter()
+        .position(|l| l.contains("__sharc_fdiv (DB)"))
+        .expect("a division");
+    let mut bad: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    for l in bad.iter_mut().skip(call + 3) {
+        if !is_reload(l.trim()) {
+            break;
+        }
+        *l = "    NOP;".into();
+    }
+    bad.join("\n")
+}
+
+// TRLC-LINKS: REQ-TC-885
+/// Whether word `t` loads a pointer again: from the stack, or by `R2`.
+fn is_reload(t: &str) -> bool {
+    let load = t.starts_with('I') && t.contains("I7)") || t.starts_with("R2 = DM(");
+    load || t.starts_with('I') && t.ends_with("= R2;")
 }
 
 // TRLC-LINKS: REQ-TC-902

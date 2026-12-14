@@ -183,49 +183,81 @@ fn i_pool(bus: Bus, bcast: bool) -> Vec<u8> {
 fn accesses(cx: &Ctx, (s, l): (&Schedule, &Layout), bus: Bus) -> Result<Vec<Acc>, String> {
     let mut out = Vec::new();
     for (k, p) in s.parts.iter().enumerate() {
-        if p.kind != PartKind::Mem(bus) {
-            continue;
+        if p.kind == PartKind::Mem(bus) {
+            out.extend(access(cx, (s, l), (k, bus))?);
         }
-        let (Kind::Load { obj, .. } | Kind::Store { obj, .. }) = cx.g.ops[p.op].kind else {
-            continue;
-        };
-        let bcast = matches!(
-            cx.g.ops[p.op].kind,
-            Kind::Load {
-                bcast: true,
-                via: false,
-                ..
-            }
-        );
-        let (place, off) = place_of(cx, l, (obj, bus))?;
-        let q = body_pos(p.t, s.ii, s.rotation);
-        let fixed = fixed_place(cx, l, place);
-        // a conditional lane store: its pair's first word by a type-4 offset (REQ-TC-902)
-        let cond = s.tf_store(cx, k);
-        out.push(Acc {
-            part: k,
-            q,
-            sigma: stage_of(p.t, s.ii, s.rotation),
-            off: off
-                + if cond {
-                    0
-                } else {
-                    lane_word(&cx.g.ops[p.op].kind)
-                },
-            place,
-            bcast,
-            solo: cond || plain_access(cx, p.op) && fixed && alone(s, (k, q)),
-            reach: match (cond, fixed) {
-                (true, _) => Reach::Imm6,
-                (false, true) => reach(cx, s, k),
-                (false, false) => Reach::No,
-            },
-            pimm: data_reg(&cx.g.ops[p.op].kind) && alone(s, (k, q)),
-            cond,
-        });
     }
     out.sort_by_key(|a| (a.q, a.part));
     Ok(out)
+}
+
+// TRLC-LINKS: REQ-TC-781, REQ-TC-902
+/// The access of part `k` on `bus`, if its op is a load or a store.
+fn access(
+    cx: &Ctx,
+    (s, l): (&Schedule, &Layout),
+    (k, bus): (usize, Bus),
+) -> Result<Option<Acc>, String> {
+    let p = &s.parts[k];
+    let kind = &cx.g.ops[p.op].kind;
+    let (Kind::Load { obj, .. } | Kind::Store { obj, .. }) = *kind else {
+        return Ok(None);
+    };
+    let (place, off) = place_of(cx, l, (obj, bus))?;
+    let q = body_pos(p.t, s.ii, s.rotation);
+    let fixed = fixed_place(cx, l, place);
+    // a conditional lane store: its pair's first word by a type-4 offset (REQ-TC-902)
+    let cond = s.tf_store(cx, k);
+    let by_itself = alone(s, (k, q));
+    let plain_solo = fixed && by_itself && plain_access(cx, p.op);
+    Ok(Some(Acc {
+        part: k,
+        q,
+        sigma: stage_of(p.t, s.ii, s.rotation),
+        off: off + cond_word(kind, cond),
+        place,
+        bcast: broadcast(kind),
+        solo: cond || plain_solo,
+        reach: access_reach(cx, s, (k, cond, fixed)),
+        pimm: data_reg(kind) && by_itself,
+        cond,
+    }))
+}
+
+// TRLC-LINKS: REQ-TC-781, REQ-TC-902
+/// The word an access of kind `k` adds to its place's word: a conditional lane store
+/// addresses its pair's first word, other accesses their lane's.
+fn cond_word(k: &Kind, cond: bool) -> i64 {
+    if cond {
+        0
+    } else {
+        lane_word(k)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-781
+/// Whether an access of kind `k` is a broadcast load by the broadcast index register (not
+/// through a scratch DAG register).
+fn broadcast(k: &Kind) -> bool {
+    matches!(
+        k,
+        Kind::Load {
+            bcast: true,
+            via: false,
+            ..
+        }
+    )
+}
+
+// TRLC-LINKS: REQ-TC-781, REQ-TC-902
+/// The immediate reach of access `k`: a conditional lane store's type-4 offset, a fixed
+/// place's free fields, else none.
+fn access_reach(cx: &Ctx, s: &Schedule, (k, cond, fixed): (usize, bool, bool)) -> Reach {
+    match (cond, fixed) {
+        (true, _) => Reach::Imm6,
+        (false, true) => reach(cx, s, k),
+        (false, false) => Reach::No,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-781
