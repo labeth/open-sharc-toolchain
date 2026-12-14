@@ -59,29 +59,51 @@ pub fn with_early<T>(on: bool, f: impl FnOnce() -> T) -> T {
 
 // TRLC-LINKS: REQ-TC-096
 /// Reorders the run `insts[k..k + n]` in place when that removes stall cycles (`early`:
-/// the better of the plain and the [`schedule_with`] order).
+/// the better of the plain and the [`schedule_with`] order). The instructions just before
+/// the run on its fall-through path ([`fall_through_before`]) count too: their DAG register
+/// writes stall the run's first operations (a call's return reloads I6 and I7,
+/// crate::dag_stall).
 fn reorder(mf: &mut MFunc, (k, n): (usize, usize), early: bool) {
     if n < 3 {
         return;
     }
+    let before = fall_through_before(&mf.insts[..k]);
     let run: Vec<MI> = mf.insts[k..k + n].to_vec();
-    if stalls(run.iter()) == 0 {
+    let cost = |v: &[MI]| stalls(before.iter().chain(v));
+    if cost(&run) == stalls(before.iter()) {
         return;
     }
     // The plain schedule, or the one moving DAG register writes up, whichever stalls less
     // (the plain one on a tie).
-    let mut orders = vec![schedule(&run)];
+    let mut orders = vec![schedule_after(&before, &run, false)];
     if early {
-        orders.push(schedule_with(&run, true));
+        orders.push(schedule_after(&before, &run, true));
     }
     let best = orders
         .into_iter()
         .map(|o| o.iter().map(|x| run[*x].clone()).collect::<Vec<MI>>())
-        .min_by_key(|v| stalls(v.iter()))
+        .min_by_key(|v| cost(v))
         .unwrap_or_default();
-    if stalls(best.iter()) < stalls(run.iter()) {
+    if cost(&best) < cost(&run) {
         mf.insts.splice(k..k + n, best);
     }
+}
+
+// TRLC-LINKS: REQ-TC-096, REQ-TC-095
+/// The last [`crate::dag_window`] instructions of `prev` that emit code, in order, as far
+/// back as the last label: a label is reached from elsewhere too (after a jump or a return
+/// the instructions above it do not run before it), so nothing before it counts.
+fn fall_through_before(prev: &[MI]) -> Vec<MI> {
+    let mut out: Vec<MI> = prev
+        .iter()
+        .rev()
+        .take_while(|m| !matches!(m, MI::Label(_)))
+        .filter(|m| !crate::is_marker(m))
+        .take(crate::dag_window())
+        .cloned()
+        .collect();
+    out.reverse();
+    out
 }
 
 // TRLC-LINKS: REQ-TC-096, REQ-TC-095
@@ -120,12 +142,20 @@ fn dag_write(mi: &MI) -> bool {
 /// modify register and would not stall goes before the program-order one (its use is then
 /// further away: two delay-line taps `M0 = R` of the second before the first tap's access).
 pub fn schedule_with(ops: &[MI], early: bool) -> Vec<usize> {
+    schedule_after(&[], ops, early)
+}
+
+// TRLC-LINKS: REQ-TC-096, REQ-TC-095
+/// [`schedule_with`] for operations that follow the instructions `before` (in order, the
+/// last right before them), whose DAG register writes stall the first ones placed.
+fn schedule_after(before: &[MI], ops: &[MI], early: bool) -> Vec<usize> {
     let n = ops.len();
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (f, t) in deps(ops) {
         preds[t].push(f);
     }
     let mut st = Placing {
+        before,
         ops,
         preds,
         placed: vec![false; n],
@@ -143,6 +173,8 @@ pub fn schedule_with(ops: &[MI], early: bool) -> Vec<usize> {
 
 /// The state of [`schedule_with`]: operations, their predecessors, what is placed, in order.
 struct Placing<'a> {
+    /// The instructions before the operations ([`schedule_after`]).
+    before: &'a [MI],
     ops: &'a [MI],
     preds: Vec<Vec<usize>>,
     placed: Vec<bool>,
@@ -159,11 +191,11 @@ impl Placing<'_> {
     // TRLC-LINKS: REQ-TC-096, REQ-TC-095
     /// Stall cycles of operation `k` placed next.
     fn stall_of(&self, k: usize) -> u64 {
-        let last = |d: usize| {
-            self.order
-                .len()
+        let last = |d: usize| match self.order.len().checked_sub(d) {
+            Some(j) => Some(&self.ops[self.order[j]]),
+            None => (self.before.len() + self.order.len())
                 .checked_sub(d)
-                .map(|j| &self.ops[self.order[j]])
+                .map(|j| &self.before[j]),
         };
         (1..=crate::dag_window())
             .map(|d| last(d).map_or(0, |p| crate::dag_stall_at(p, &self.ops[k], d)))
@@ -299,6 +331,43 @@ fn deps(ops: &[MI]) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
     use crate::mir::{Addr, Comp, Op2, Reg};
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-096
+    /// After a call's linkage (the callee's RFRAME reloads I6 and I7) a frame load moves
+    /// behind two independent operations instead of stalling right after the return (the
+    /// computation that reads it writes the ALU flags, so it keeps its place after it).
+    #[test]
+    fn frame_access_moves_away_from_a_call_return() {
+        let (r0, r1, r9, r10) = (Reg::R(0), Reg::R(1), Reg::R(9), Reg::R(10));
+        let push = |r| MI::St(r, false, Addr::Post(Reg::I(7), Reg::M(7)));
+        let slot = MI::Ld(r1, false, Addr::Off(Reg::I(6), -16));
+        let run_ops = vec![
+            slot.clone(),
+            MI::Comp(None, Comp::Op2(Op2::FAdd, r0, r0, r1)),
+            MI::Li(r9, crate::mir::Imm::Num(1)),
+            MI::Mov(None, r10, r9),
+        ];
+        let mut insts = vec![
+            MI::Call("f".into()),
+            push(Reg::R(2)),
+            push(Reg::Sys(crate::mir::Sys::Pc)),
+        ];
+        insts.extend(run_ops.clone());
+        let mut mf = MFunc {
+            insts,
+            ..Default::default()
+        };
+        run(&mut mf);
+        assert_eq!(
+            mf.insts[3..],
+            [
+                run_ops[2].clone(),
+                run_ops[3].clone(),
+                run_ops[0].clone(),
+                run_ops[1].clone()
+            ]
+        );
+    }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-096
     /// `M4 = R0; DM(M4, I0)` followed by independent work: two independent operations move

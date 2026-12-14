@@ -903,12 +903,13 @@ impl<'a> FnCompiler<'a> {
             let mut used = cur.used.clone();
             regalloc::rotate_fixed_m(&mut mf, &mut used).then_some((mf, used))
         };
-        // A callee-saved register the rotation adds costs a save and a restore per call.
+        // A callee-saved register the rotation adds costs its save and restore per call
+        // (a DAG1 one through R2, frame::save_restore_cost).
         let saves = |used: &std::collections::BTreeSet<mir::Reg>| -> u64 {
-            2 * used
-                .difference(&cur.used)
+            used.difference(&cur.used)
                 .filter(|r| !regalloc::caller_saved(**r))
-                .count() as u64
+                .map(|r| frame::save_restore_cost(*r))
+                .sum()
         };
         let taken = |(mf, used): &(MFunc, std::collections::BTreeSet<mir::Reg>)| {
             let c = (best_size(mf) + saves(used), best_size(&cur.mf));
@@ -2093,6 +2094,9 @@ fn dag_hit(m: &mir::MI, x: &mir::MI) -> bool {
 /// `pipe::dag_loads`, crate::sched).
 fn dag_loads(p: &mir::MI) -> Vec<mir::Reg> {
     use mir::{Addr, MI};
+    if call_linkage_end(p) {
+        return vec![mir::Reg::I(6), mir::Reg::I(7)];
+    }
     let update = match p {
         MI::Ld(_, _, a) | MI::St(_, _, a) | MI::LdC(_, _, a) | MI::StC(_, _, a) => match a {
             Addr::Post(i, _) | Addr::PostImm(i, _) => Some(*i),
@@ -2117,6 +2121,20 @@ fn dag_loads(p: &mir::MI) -> Vec<mir::Reg> {
         .filter(|r| matches!(r, mir::Reg::I(_) | mir::Reg::M(_)))
         .filter(|r| Some(*r) != update || Some(*r) == loaded)
         .collect()
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-095
+/// Whether `p` is the last instruction of a call's linkage, the return address push
+/// `DM(I7, M7) = PC` in its second delay slot (docs/abi.md). The instruction after it runs
+/// right after the callee's return, whose last delay slot is `RFRAME` (I7 = I6, I6 =
+/// DM(0, I6)): for DAG stalls it stands for that RFRAME, which loads I6 and I7 one
+/// instruction before (an access through either there stalls, as the simulator counts it).
+fn call_linkage_end(p: &mir::MI) -> bool {
+    use mir::{Addr, Reg, Sys, MI};
+    matches!(
+        p,
+        MI::St(Reg::Sys(Sys::Pc), false, Addr::Post(Reg::I(7), Reg::M(7)))
+    )
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-095
@@ -3095,6 +3113,26 @@ mod tests {
         let second = dag_stall(&set, &[None, Some(&read)]);
         assert_eq!(dag_stall(&set, &[Some(&read), Some(&read)]), first + second);
         assert!(second > 0);
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-547
+    /// The instruction after a call's linkage runs right after the callee's RFRAME, which
+    /// loads I6 and I7: a frame access there or one later stalls (svf_voices -Os: one cycle
+    /// per call), an access through another register does not.
+    #[test]
+    fn call_return_reloads_frame_pointers() {
+        let link = MI::St(
+            Reg::Sys(mir::Sys::Pc),
+            false,
+            Addr::Post(Reg::I(7), Reg::M(7)),
+        );
+        let slot = MI::Ld(Reg::R(1), false, Addr::Off(Reg::I(6), -16));
+        let other = MI::Ld(Reg::R(0), false, Addr::Off(Reg::I(0), 0));
+        assert!(dag_stall(&link, &[None, Some(&slot)]) > 0);
+        assert!(dag_stall(&link, &[Some(&slot), None]) > 0);
+        assert_eq!(dag_stall(&link, &[Some(&other), Some(&other)]), 0);
+        let push = MI::St(Reg::R(2), false, Addr::Post(Reg::I(7), Reg::M(7)));
+        assert!(dag_stall(&link, &[Some(&push), None]) > 0);
     }
 
     // TRLC-LINKS: REQ-TC-466

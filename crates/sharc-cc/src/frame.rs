@@ -876,6 +876,22 @@ impl SaveArea {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
+/// The instructions a callee-saved register costs per call: its save in the prologue and its
+/// restore in the epilogue ([`SaveArea::save`], [`restore_code`]). A DAG1 register goes
+/// through R2 both ways (a move and a store, a load and a move, unless the restore may
+/// load it directly), any other one is stored and loaded directly.
+pub(crate) fn save_restore_cost(r: Reg) -> u64 {
+    if crate::dagsplit::dag(r) != Some(0) {
+        return 2;
+    }
+    if crate::dagsplit::strict_loads() {
+        4
+    } else {
+        3
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-456
 /// The loads of the epilogue: the accumulator parts and DAG1 registers through R2 (in
 /// reverse save order), before R2 itself is restored, then the direct ones.
 fn restore_code(restore: &[Restore], st: i32) -> Vec<MI> {
@@ -1413,6 +1429,18 @@ fn leaves_return_alone(mi: &MI) -> bool {
 mod tests {
     use super::*;
     use sharc_isa::target::Cpu;
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-456
+    /// A DAG1 register goes through R2 both ways (four instructions by default), any other
+    /// one is stored and loaded directly (two).
+    #[test]
+    fn save_restore_costs() {
+        assert_eq!(save_restore_cost(Reg::R(3)), 2);
+        assert_eq!(save_restore_cost(Reg::M(9)), 2);
+        assert_eq!(save_restore_cost(Reg::I(9)), 2);
+        assert_eq!(save_restore_cost(Reg::M(1)), 4);
+        assert_eq!(save_restore_cost(Reg::I(3)), 4);
+    }
 
     // TRLC-LINKS: REQ-TC-171
     fn ld(r: Reg, off: i32) -> MI {
