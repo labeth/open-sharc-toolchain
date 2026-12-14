@@ -460,6 +460,32 @@ fn pad_external_mode1(mf: &mut MFunc) {
     mf.insts = out;
 }
 
+// TRLC-LINKS: REQ-TC-052, REQ-TC-697
+/// Replaces each empty SIMD region, a `SimdOn` with its `SimdOff` right after it, by the
+/// start's copies alone ([`MI::ToS`]): the copies run in SISD mode before the MODE1 write
+/// (PGR 2-6), and the region runs nothing, so its two MODE1 writes and their two NOPs
+/// (PGR 3-41) do nothing. S-register homes (crate::regalloc shome, shloop) make such
+/// regions for the copies they move out of loops and to the writes of a value.
+pub fn drop_empty_simd(mf: &mut MFunc) {
+    let old = std::mem::take(&mut mf.insts);
+    let mut out = Vec::with_capacity(old.len());
+    let mut it = old.into_iter().peekable();
+    while let Some(mi) = it.next() {
+        let empty =
+            matches!((&mi, it.peek()), (MI::SimdOn(_, on), Some(MI::SimdOff(off))) if on == off);
+        if !empty {
+            out.push(mi);
+            continue;
+        }
+        it.next();
+        match mi {
+            MI::SimdOn(copies, _) if !copies.is_empty() => out.push(MI::ToS(copies)),
+            _ => {}
+        }
+    }
+    mf.insts = out;
+}
+
 // TRLC-LINKS: REQ-TC-033, REQ-TC-162
 /// Resolves `LoopEnd` pseudos: makes sure none of the last three instructions of a DO body
 /// is a branch (PGR 4-55; NOPs are inserted; bodies of one to three instructions are
@@ -942,5 +968,35 @@ pub fn merge_rnd40(mf: &mut MFunc) {
             }
             None => k += 1,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-697
+    /// An empty SIMD region leaves its copies (none: nothing); a region with an instruction,
+    /// or whose end clears other MODE1 bits, stays.
+    #[test]
+    fn empty_simd_regions_keep_only_their_copies() {
+        let (r0, r2) = (Reg::R(0), Reg::R(2));
+        let run = |insts: Vec<MI>| {
+            let mut mf = MFunc {
+                name: "f".into(),
+                insts,
+                ..Default::default()
+            };
+            drop_empty_simd(&mut mf);
+            mf.insts
+        };
+        let copy = vec![(r2, r0)];
+        let empty = run(vec![MI::SimdOn(copy.clone(), 0), MI::SimdOff(0), MI::Ret]);
+        assert_eq!(empty, vec![MI::ToS(copy.clone()), MI::Ret]);
+        assert_eq!(run(vec![MI::SimdOn(Vec::new(), 0), MI::SimdOff(0)]), vec![]);
+        let full = vec![MI::SimdOn(copy.clone(), 0), MI::Nop, MI::SimdOff(0)];
+        assert_eq!(run(full.clone()), full);
+        let other = vec![MI::SimdOn(copy, 0), MI::SimdOff(crate::mir::BDCST1)];
+        assert_eq!(run(other.clone()), other);
     }
 }

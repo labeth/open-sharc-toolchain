@@ -441,6 +441,10 @@ pub enum MI {
     SimdOn(Vec<(Reg, Reg)>, u32),
     /// End of a SIMD region: `BIT CLR MODE1 PEYEN | extra; NOP;` (the same `extra` bits).
     SimdOff(u32),
+    /// The copies of a SIMD start whose region is empty, without the region: `Sd = Rs` for each
+    /// `(d, s)` in SISD mode (type 5 ureg transfers, PGR 2-6), as [`SimdOn`]'s copies run
+    /// before its MODE1 write ([`crate::peep::drop_empty_simd`]).
+    ToS(Vec<(Reg, Reg)>),
     /// `dst = Sn` with `Sn` the PEy complement of `src` (type 5 ureg transfer in SISD mode,
     /// PGR 2-6 table 2-3): reads a reduction's PEy partial sum after a SIMD region.
     FromS(Reg, Reg),
@@ -906,16 +910,21 @@ fn multi_asm(v: &[MI], func: &str) -> String {
 /// The start of a SIMD region as assembly: the PEy copies, then the MODE1 write and its NOP.
 // TRLC-LINKS: REQ-TC-053
 fn simd_on_asm(rs: &[(Reg, Reg)], extra: u32) -> String {
-    let mut v: Vec<String> = rs
-        .iter()
+    let mut v = s_copies_asm(rs);
+    v.push(format!("BIT SET MODE1 0x{:X}", PEYEN | extra));
+    v.push("NOP".into());
+    v.join(";\n    ")
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-697
+/// The `Sd = Rs` copies of a SIMD start ([`MI::SimdOn`], [`MI::ToS`]).
+fn s_copies_asm(rs: &[(Reg, Reg)]) -> Vec<String> {
+    rs.iter()
         .map(|r| match r {
             (Reg::R(d), Reg::R(n)) => format!("S{} = R{}", d, n),
             (d, o) => format!("<simd copy {} {}>", reg_name(*d), reg_name(*o)),
         })
-        .collect();
-    v.push(format!("BIT SET MODE1 0x{:X}", PEYEN | extra));
-    v.push("NOP".into());
-    v.join(";\n    ")
+        .collect()
 }
 
 pub fn label(func: &str, n: u32) -> String {
@@ -1095,6 +1104,7 @@ impl MI {
             MI::Asm(a) => a.text(),
             MI::Use(_) | MI::Def(_) => String::new(),
             MI::SimdOn(rs, extra) => simd_on_asm(rs, *extra),
+            MI::ToS(rs) => s_copies_asm(rs).join(";\n    "),
             MI::SimdOff(extra) => format!("BIT CLR MODE1 0x{:X};\n    NOP", PEYEN | extra),
             MI::FromS(..) | MI::Swap(..) => self.s_transfer_asm(),
             _ => self.pseudo_asm(),
@@ -1248,7 +1258,7 @@ impl MI {
                 d.extend([*x, *t]);
                 u.push(*s);
             }
-            MI::SimdOn(v, _) => {
+            MI::SimdOn(v, _) | MI::ToS(v) => {
                 for (a, b) in v {
                     u.extend([*a, *b]);
                 }
@@ -1375,7 +1385,7 @@ impl MI {
     // TRLC-LINKS: REQ-TC-052, REQ-TC-053
     fn map_lane_regs(&mut self, f: &mut dyn FnMut(Reg, bool) -> Reg) {
         match self {
-            MI::SimdOn(v, _) => {
+            MI::SimdOn(v, _) | MI::ToS(v) => {
                 for (a, b) in v {
                     *a = f(*a, false);
                     *b = f(*b, false);

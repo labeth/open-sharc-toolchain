@@ -1525,15 +1525,21 @@ impl<'a> Sim<'a> {
     /// SIMD entry: the S copies of `rs`, then MODE1 PEYEN (and `extra`) at once.
     // TRLC-LINKS: REQ-TC-052
     fn simd_on(&mut self, rs: &[(Reg, Reg)], extra: u32) {
+        self.s_copies(rs);
+        let v = self.reg_read(Reg::Sys(Sys::Mode1)) | crate::mir::PEYEN | extra;
+        self.reg_write(Reg::Sys(Sys::Mode1), v);
+        // The expansion's NOP covers the effect latency.
+        self.mode_now();
+    }
+
+    /// `Sd = Rs` for each `(d, s)` of `rs` ([`MI::SimdOn`], [`MI::ToS`]).
+    // TRLC-LINKS: REQ-TC-052
+    fn s_copies(&mut self, rs: &[(Reg, Reg)]) {
         for r in rs {
             if let (Reg::R(d), Reg::R(n)) = r {
                 self.s[*d as usize] = self.r[*n as usize];
             }
         }
-        let v = self.reg_read(Reg::Sys(Sys::Mode1)) | crate::mir::PEYEN | extra;
-        self.reg_write(Reg::Sys(Sys::Mode1), v);
-        // The expansion's NOP covers the effect latency.
-        self.mode_now();
     }
 
     /// SIMD entry and the transfers between the processing elements ([`Self::exec_sisd`]).
@@ -1541,6 +1547,7 @@ impl<'a> Sim<'a> {
     fn exec_lanes(&mut self, mi: &MI) -> Result<(), Stop> {
         match mi {
             MI::SimdOn(rs, extra) => self.simd_on(rs, *extra),
+            MI::ToS(rs) => self.s_copies(rs),
             MI::FromS(Reg::R(d), Reg::R(n)) => {
                 self.r[*d as usize] = self.s[*n as usize];
             }

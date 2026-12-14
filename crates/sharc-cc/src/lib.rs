@@ -1707,6 +1707,8 @@ fn finish_passes_fresh(
         .map_err(Unsupported)?;
     let early = early_dagdist_pays(&mf);
     dagdist::with_early(early, || dag_and_pack(hk, &mut mf))?;
+    hk.mir_stage("drop_empty_simd", &mut mf, peep::drop_empty_simd)
+        .map_err(Unsupported)?;
     hk.mir_stage("fill_delay_slots", &mut mf, peep::fill_delay_slots)
         .map_err(Unsupported)?;
     hk.mir_stage("fill_from_target", &mut mf, branch::fill_from_target)
