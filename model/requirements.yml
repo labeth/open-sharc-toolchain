@@ -6540,6 +6540,61 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sir-smt/tests/ledger.rs (a_no_is_recorded_and_not_asked_again).
+- id: REQ-TC-869
+  title: A bound kernel's instance in the program's instance
+  text: Where the kernel hook is enabled and the instance states a reserve, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall place the kernel's instance and a dirty word in the reserve, store on every call only the
+    table words that are not computed from constants and from instance words that only the initialisation functions
+    stating the reserve and the bound loop write, store the other table words when the dirty word is set and then clear
+    it, and set the dirty word at every return of those initialisation functions and before the fallback loop.
+  status: proposed
+  notes: |-
+    Drafted by agent clock11 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.16. The reserve
+    fact (sir::ir::Reserve) says that the module's functions stating it are the only code that writes the object's other
+    words, and the environment only through one-word addresses they pass out (Faust's controls); sharc-faust --reserve N
+    states it on every method. sir::clock::resident (survey, Loop::resident, mark_inits), sir::clock::bind (rewrite, the
+    exact iteration finds the kernel's instance at the instance pointer plus its place), sharc-cc clockk (Request::reserve,
+    the shim passes no instance pointer). The exact iteration stores again only the table words it may change: coefficient
+    words and the instance words the loop stores. Off by default (SIR_CLOCK_KERNEL=1 and a reserve fact).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  - FU-TC-BENCH
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs resident_instances_match_the_interpreter (two instances, an
+    initialisation between their calls, a fallback call with an event; both CPUs); crates/sir/tests/clock_resident.rs;
+    crates/sharc-faust gen tests a_reserve_is_stated_on_every_method.
+- id: REQ-TC-900
+  title: The hot words of a bound kernel as a record of the kernel's instance
+  text: Where the kernel hook is enabled, record words are asked for and the kernel's instance is in the reserve of the
+    instance, when the compiler binds a clocked loop to a kernel, the toolchain shall describe the instance words the
+    hot path reads and writes as a record whose order the kernel synthesis engine chooses, copy those words into the
+    kernel's instance before every call of the kernel and back into the instance after it, and have the exact
+    iteration read and write them in the kernel's instance.
+  status: proposed
+  notes: |-
+    Drafted by agent clock11 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.17. A general layout
+    rule of the producer: the instance words of the hot path sit at the front end's offsets, spread over the instance,
+    and the engine needs an index register or a long immediate for each; as a record (region REC, bus=dm) the engine
+    orders them by access, so they share pointer chains. A description whose words do not make one object each keeps
+    the instance. sir::clock::kdesc (Options::record, record_of, as_record), sir::clock::bind (copy, redirect),
+    sharc-cc clockk (record_words; the routine passes the instance pointer as the kernel's less its place). Off by
+    default (SIR_CLOCK_RECORD=1, sir::clock::Guard::record).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs resident_instances_match_the_interpreter (builds Record and
+    ExitRecord, both CPUs); sir::clock::kdesc tests record_objects_hold_each_word_once,
+    the_record_form_replaces_the_instance_region.
 - id: REQ-TC-787
   title: Integer multiply, minimum and maximum in kernels
   text: When the kernel engine emits a kernel, the toolchain shall emit each integer multiply, minimum or maximum of the

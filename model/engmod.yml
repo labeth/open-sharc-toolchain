@@ -409,6 +409,7 @@ publications:
   - REQ-TC-866
   - REQ-TC-867
   - REQ-TC-868
+  - REQ-TC-869
   - REQ-TC-870
   - REQ-TC-871
   - REQ-TC-872
@@ -439,6 +440,7 @@ publications:
   - REQ-TC-897
   - REQ-TC-898
   - REQ-TC-899
+  - REQ-TC-900
 inferenceHints:
   exclude:
   - target/**

@@ -871,6 +871,83 @@ that would lower the cost of a fire, in order of size:
    instance in the instance-resident block (4.13), which removes most loads, stores and table stores of a fire;
 3. a pipelined kernel instead of the serial one, for the hot iteration.
 
+### 4.16 The kernel's instance in the program's instance (REQ-TC-869, 2026-12-14)
+
+The bound loop filled every table word of the kernel's instance on every call, in a block of the call's frame,
+and the exact iteration stored every table word again after each fire (4.15: 584 cycles of 1298). Two
+general changes cut that work.
+
+**Store again only what may change.** After a fire the exact iteration stores again only the table words whose
+sources it may have changed: coefficient words (computed from carried words) and instance words that the
+loop body stores (`Cx::moves`). An instance word the loop never stores (trk: 28 of the 64 objects, the
+parameters of the bands) holds from the fill before the call. This needs no fact and is on whenever the
+kernel hook is.
+
+**The reserve fact.** A front end that owns the instance states `reserve %k OFF WORDS` on every function it
+writes for the instance (sir text, `sir::Reserve`): words `OFF..OFF+WORDS` of the object at parameter `k` are
+the compiler's, the functions that state the fact are the only code that writes the object's other words,
+and the environment writes a word of it only through an address one of those functions passes out (Faust's
+controls). `sharc-faust --sir --reserve N` appends N words to the DSP struct and states the fact on its ten
+methods (`gen::reserve_sir`; `noalias` grows by N).
+
+**The survey** (`sir::clock::resident`). Before the module is optimised, the compiler reads every function
+that states the fact (its stack slots promoted to values, as a front end's code keeps the pointer in one):
+the words each function stores and the words whose addresses it passes out. `init` functions are left out:
+they set the dirty word of every resident kernel at each return (`mark_inits`) and are not inlined. When the
+facts disagree, or a function passes the object to code that does not state the fact, there is no survey or
+that function may write any word.
+
+**Resident table words.** For a bound loop with room in the reserve the kernel's instance and one dirty word
+are placed in it, and the exact iteration finds the instance at the instance pointer plus that place (the
+shim passes no instance pointer). A table word is *resident* when it is a constant, or computed only from
+instance words below the reserve that no other function, no code of the loop's function outside the loop
+and no shadow copy writes (the bound block sets the shadows after the call). The bound block stores the words that are not resident on every call, then, when the dirty
+word is set, the resident ones, and clears it. The fallback loop sets the dirty word, since it changes words
+the resident ones are computed from. The block never leaves the instance, so two instances each keep their
+own (per-instance state, nothing static).
+
+**trk** (frozen levels, exit guard, `--reserve 256`; cycles a sample adsp-2146x / adsp-2156x, one run each;
+compute is the bound function, kernel the kernel and the routine):
+
+| run | before (4.14) | store again only what may change | and the resident block (`--reserve 256`) |
+|---|---:|---:|---:|
+| bench (256) | 455.1 / 521.2 | 448.1 / - | 435.5 / 507.9 |
+| held tone (4096) | 446.6 / 512.8 | | 427.3 / 498.4 |
+| long (32768) | 451.1 / 516.7 | | 431.0 / 502.0 |
+| bench, always firing | 1656.6 / 1604.2 | 1492.7 / - | 1432.1 / 1510.2 |
+
+Every hash is today's (5e6318e4, 008d70a0, 33cb0aaf). The fire rates are those of 4.14.
+
+The bound block now stores 98 of 128 table words once per initialisation; the 30 words it still stores on each
+call are coefficient words of the bands' levels, computed from the hot-stored counters and envelopes (their
+shadows hold what the last fire left). The breakdown of a fire:
+
+| part (adsp-2146x, bench) | before | after |
+|---|---:|---:|
+| the bound function, per call (fill, call, shadows) | 766.8 | 438.1 |
+| the shim, per fire | 71 | 68 |
+| the exact function, per fire | 1297.8 | 1087.3 |
+
+The exact function's remaining cost is the backend's code of the whole iteration (4.15): loads of every word
+it reads, stores of the 188 words it writes, and the coefficient words it computes and stores again.
+
+**Not built, with the reason.**
+
+- *Engine-owned paired records.* The exact iteration is the backend's whole-iteration code: it loads every
+  word it reads and stores every word it writes, one at a time (4.15, about 290 cycles of pure loads and 95
+  of plain stores a fire). A record moves those words to the engine's layout but does not pair the
+  backend's loads and stores; that needs long-word or SIMD stores in the backend's code of the exact
+  iteration, and records are then a layout choice the engine already makes for its hot path. The cut that
+  records were meant for, the table filled once per instance, is the resident block above.
+- *Broadcast single-word table entries* (36 of trk's 64 objects have the same word in both lanes). The engine
+  gives every object a lane pair (`obj_words = lanes`) and broadcasts only through I1/I9; one word per such
+  object needs a per-object width in the engine's layout, its setup words and broadcast chains, a change to
+  the hot schedule's address registers. With resident words it saves the stores of the moving ones, about
+  13 stores a fire; it stays open until the routine's other costs are down.
+- *The stores through DAG2.* Each store to the kernel's instance in the exact iteration is `PM(n, I8)` and
+  costs 2 cycles (204 cycles a fire before this change); the backend's choice of the instance pointer's
+  register is the backend's open point and not changed here.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
@@ -898,6 +975,8 @@ that would lower the cost of a fire, in order of size:
 - REQ-TC-867: levels are frozen: the integer of a level condition is carried, computed at the edges from
   guessed compares, with a proved flip test per compare.
 - REQ-TC-868: a claim that chooses between two sound forms is a question: a no is recorded and not reported.
+- REQ-TC-869: with a reserve the kernel's instance is in the program's instance, its resident table words
+  stored once per initialisation (4.16).
 
 ## 6. Gates (S2)
 
