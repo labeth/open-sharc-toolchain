@@ -1154,6 +1154,70 @@ steps) become one `isub` and one `imin`: frozen descriptions 92 -> 85 on both CP
 buses 78, 79 with `keep`). Not built: lazy counters (drop the counters' own per-sample update and bring them up to
 date at a fire and at the end; about 82), which needs the kernel's trip count, its fire code and the shim.
 
+### 4.21 What a fire costs, and the fast fire path (REQ-TC-951..956, 2026-12-14)
+
+Designed and implemented by Gemini 4 Neon under the fire agent's direction; measured, reviewed and integrated by
+the agent. trk with frozen levels and the exit guard (4.14, `--reserve 256`), per entry of the routine on the bench
+(256 samples, 11 fires, 4.3 %) and the held tone (4096 samples, 150 fires, 3.7 %); simulator profile per
+instruction:
+
+| part a fire (adsp-2146x / adsp-2156x) | bench | held tone |
+|---|---:|---:|
+| the shim | 68 / 84 | 68 / 84 |
+| the exact function | 1087 / 1129 | 1084 / 1103 |
+| fires a sample (cycles a sample of the 433.4 / 507.8 bench) | 49.6 / 52.1 | 42.2 / 43.5 |
+
+The hot kernel itself (the serial schedule) is 370.1 / 441.7 cycles a sample, so a fire is a ninth of the bench.
+Of the exact function's 1087 cycles (adsp-2146x): 266 of pure loads, 173 of pure stores, 119 of branches (42
+taken, the event blocks of the bands), about 514 of compute, and 356 of them the refill of the table words
+(`Cx::fill`: every value first, then 63 stores, 21 spills, nine words stored twice). The copy of the loop's blocks
+also stores every shadow word (115 cycles), runs each band's event block behind its own test and computes the
+event values twice. The PM-bus stores of 4.16 are gone since the instance is resident. The shim pushed five
+caller-saved DAG registers and the circular B, I, L registers through R0, two instructions each.
+
+**The fast fire path** (`SIR_CLOCK_FAST_FIRE=1`, `sir::clock::Guard::fast_fire`; off by default;
+`sir::clock::fire`, `sharc-cc` `clockk_shim`):
+
+- *The exact iteration from the equations* (REQ-TC-952, exit guard): the iteration is computed from the lifted,
+  hash-consed equations instead of a copy of the blocks. Shadow words are not stored (the bound block sets them
+  from their homes after the call, as before); a select nested under the condition of an enclosing select is
+  specialised to its arm, so duplicated event values merge; held words that share a guard form a group computed
+  only when the guard holds (a word guarded by a product with a group's guard as a factor joins that group), groups
+  are staged by what they read, and a stage with several groups tests the or of their guards once. Values are
+  emitted next to their stores, and a word's earlier value is kept only where a later store overwrites it: the
+  first version kept values across stages and the backend spilled 90 frame words, which ate every saving (1087 ->
+  1086). Float operations keep their order and operands. Integer division or remainder keeps the copy.
+- *Short-circuited ors of gated terms* (REQ-TC-953): an integer or whose terms are zero when a cheap integer factor
+  is (mode products, a select of a value or zero) tests the factors first; on most fires no band is in its mode.
+- *The refill as it is computed* (REQ-TC-954): each table word the iteration may change is stored once, as it is
+  computed; a group of single-case coefficient words with one mode condition is skipped when the condition does
+  not hold and a word of the group whose two values differ in every bit pattern already holds its off value (every
+  fill writes a whole group for one mode state, so that word tells the group's).
+- *The rest of a call guard* (REQ-TC-955) keeps the copy of the blocks without the shadow stores it does not read
+  again.
+- *The shim* (REQ-TC-956) saves only the caller-saved DAG registers the kernel's chains, pointers and loaded modify
+  registers use, sets constant circular lengths again from their constants, and moves DAG1 registers through a free
+  DAG2 register in one instruction each.
+
+Not chosen: lowering the routine through the engine's routine backend (`rgen`, `ralloc`, `remit`; ksyn.md 3.4).
+It emits SISD code, one operation an instruction, without multifunction or SIMD packing and without spilling; the
+backend's code of the exact function packs 62 compute-and-memory, 40 dual-compute and 112 SIMD instructions a
+fire, so the routine backend would be slower on the body whatever it saves at the call. Branch-free selects for the
+event blocks would run every band's division on every fire.
+
+**trk** (cycles a sample adsp-2146x / adsp-2156x, one run each; every hash today's: 5e6318e4, 008d70a0):
+
+| run | before | fast fire | a fire before | a fire with fast fire |
+|---|---:|---:|---:|---:|
+| bench (256) | 433.4 / 507.8 | 411.8 / 485.4 | 1155 / 1213 | 651 / 692 |
+| held tone (4096) | 425.4 / 498.3 | 414.0 / 487.6 | 1152 / 1187 | 839 / 893 |
+
+(a fire: shim and exact function.) The hot kernel is unchanged, so the factory WCET (the always-fire cost, 4.15)
+does not rise; with the setting off every listing is today's. The next costs of a fire are the iteration's own
+loads and stores (the exact function still loads every word it reads and stores every word it writes), and the
+held tone's more frequent mode work (more bands armed on a fire). The interface to the exact iteration has room for
+further arguments after the frame pointer (an elapsed iteration count and a committed flag for lazy counters, 4.20).
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
@@ -1195,6 +1259,12 @@ date at a fire and at the end; about 82), which needs the kernel's trip count, i
 - REQ-TC-934: a frozen latch whose other arm changes at edges only is a carried word (4.19).
 - REQ-TC-935: the compares of stepping counters with edge values as one deadline test (4.20, `SIR_CLOCK_DEADLINE=1`).
 - REQ-TC-936: a word a call guard keeps that a test loads is loaded once (4.19).
+- REQ-TC-951: the fast fire path builds a bound kernel's routine (4.21, `SIR_CLOCK_FAST_FIRE=1`).
+- REQ-TC-952: an exit guard's exact iteration from the equations: no shadow stores, guarded groups, stores in order.
+- REQ-TC-953: ors of gated integer terms test the cheap factors first (4.21).
+- REQ-TC-954: table words stored again as they are computed, mode-off groups skipped by a sentinel word (4.21).
+- REQ-TC-955: the rest of a call guard without the shadow stores it does not read again (4.21).
+- REQ-TC-956: a guard shim that saves only the DAG registers the kernel holds (4.21).
 
 ## 6. Gates (S2)
 
