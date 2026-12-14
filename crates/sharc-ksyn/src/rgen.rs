@@ -87,13 +87,12 @@ impl<'a> Gen<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-785
-    /// Lower every block (the entry's kept values first).
+    /// Lower every block (the entry's kept values first, then the instance registers: a
+    /// DAG1 instance register is loaded through a data register, which must not be one the
+    /// kernel keeps a value in before that value is read).
     pub fn lower(&mut self) -> R<()> {
         for (b, blk) in self.r.blocks.iter().enumerate() {
             self.out.push(flow(LFlow::Label(b)));
-            if b == 0 {
-                self.load_inst();
-            }
             self.ring_len = None;
             let (keeps, rest): (Vec<&RStmt>, Vec<&RStmt>) = blk
                 .stmts
@@ -105,7 +104,13 @@ impl<'a> Gen<'a> {
                     blk.name
                 ));
             }
-            for s in keeps.into_iter().chain(rest) {
+            for s in keeps {
+                self.stmt(s)?;
+            }
+            if b == 0 {
+                self.load_inst();
+            }
+            for s in rest {
                 self.stmt(s)?;
             }
             self.exit(b, blk.exit);

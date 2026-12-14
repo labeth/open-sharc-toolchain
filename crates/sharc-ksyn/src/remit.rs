@@ -316,6 +316,8 @@ impl<'a> Text<'a> {
             .collect();
         let ptr = save_ptr(k, &mut saved_i);
         let pointers = k.pointers.iter().fold(0u16, |m, p| m | 1 << p.ireg);
+        // the save pointer is the routine's own from the entry on (saved, restored)
+        let by_call = by_call & !ptr.map_or(0, |p| 1u16 << p);
         Text {
             cx,
             k,
@@ -561,7 +563,12 @@ fn save_ptr(k: &Kernel, saved_i: &mut Vec<u8>) -> Option<u8> {
         return None;
     }
     let keep = keeps(k)[1];
-    let pool = [12u8, 13, 15, 14, 11, 10, 9, 8];
+    // never a pointer the routine reads (the entry sets the save pointer to I7)
+    let read = |i: &u8| k.pointers.iter().any(|p| p.ireg == *i);
+    let pool: Vec<u8> = [12u8, 13, 15, 14, 11, 10, 9, 8]
+        .into_iter()
+        .filter(|i| !read(i))
+        .collect();
     if let Some(p) = pool.iter().copied().find(|i| keep >> i & 1 == 0) {
         return Some(p);
     }

@@ -242,7 +242,10 @@ writes. A run-time call may write the caller-saved I4, I12, I13 and R0-R2, R4, R
 routine keeps no value of its own there across the call and saves those of them it keeps. A kernel pointer
 the routine reads (a ring's or a stream's) that is one of them is loaded again from its slot right after each
 call, a DAG1 register through R2, which the call wrote (so a block after a division reads the pointer, not what
-the call left; trk1_rt on the 2146x, ring pointer I13), and is not restored at the return. The validation
+the call left; trk1_rt on the 2146x, ring pointer I13), and is not restored at the return. The DAG2 register the
+entry saves DAG1 registers through (set to I7) is never a pointer the routine reads, and the entry reads the kept
+values before it loads the instance registers (a DAG1 one goes through a data register, which may be one the kernel
+keeps a value in). The validation
 checks it from both sides: the routine's (`rvalidate`) at every block end (a kept register not saved is
 unchanged, a pointer loaded again after the calls holds its value at the call, which every block's start
 assumes) and at the return (all of them back); the kernel's (`validate`) makes every data and index register
