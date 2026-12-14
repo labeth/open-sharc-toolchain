@@ -16,8 +16,8 @@ use sharc_isa::machine::Hazard;
 /// The settings of one core run; repairs change them (REQ-TC-877).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Params {
-    /// Accesses alone in their instruction: 0 none, 1 those of places at producer-given
-    /// offsets, 2 all, 3 all and without compute beside them (each may then ride by any
+    /// Accesses alone in their instruction: 0 none (but see [`Params::pairs`]), 1 those of
+    /// places at producer-given offsets, 2 all, 3 all and without compute beside them (each may then ride by any
     /// offset, REQ-TC-890).
     pub alone: u8,
     /// Values no packed instruction (a multiply with an ALU op) may read.
@@ -32,6 +32,15 @@ pub struct Params {
     pub refresh: BTreeSet<usize>,
     /// Iterations in flight at most.
     pub stages: i32,
+    /// With `alone` 0: at most this many accesses of places at producer-given offsets need
+    /// an index register of their own (one that shares its instruction with another access
+    /// and so rides a post-modify chain, or one alone beside compute, which reaches only
+    /// `-32..=31` words); the rest go bare (nothing else in the instruction: a 32-bit offset
+    /// from any chain of the place). So the addressing never runs out of index registers
+    /// when the limit is within the free ones. `None`: no limit. The exact times phase
+    /// chooses which access takes which form ([`Access`]); iterative scheduling lets the
+    /// first in statement order share. Set by the repair of an addressing miss.
+    pub pairs: Option<u32>,
     /// The exact times phase's effort per run in SAT conflicts, shared by the solves of the
     /// run (0: the phase is off). Deterministic: the times never depend on machine speed.
     pub exact: u64,
@@ -44,6 +53,25 @@ pub struct Params {
 /// The default wall-clock safety cap of one SAT solve: far above what the effort budgets
 /// take on any machine, so it never decides a result.
 pub const CAP_MS: u64 = 30 * 60 * 1000;
+
+/// The form of an access of a place at producer-given offsets ([`Params::pairs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    /// Beside other accesses (a post-modify chain).
+    Shared,
+    /// Alone among the accesses, compute beside it (`-32..=31` from a chain).
+    Near,
+    /// Nothing else in its instruction (any offset from any chain of its place).
+    Bare,
+}
+
+impl Access {
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// Whether the form needs an index register of its own (within [`Params::pairs`]).
+    pub fn counted(self) -> bool {
+        self != Access::Bare
+    }
+}
 
 impl Params {
     // TRLC-LINKS: REQ-TC-898
@@ -62,7 +90,8 @@ impl Params {
             0 => String::new(),
             n => format!(",e{n}"),
         };
-        let apart = apart + &again + &exact;
+        let pairs = self.pairs.map_or(String::new(), |n| format!(",p{n}"));
+        let apart = apart + &again + &exact + &pairs;
         let serial = u8::from(self.serial);
         format!(
             "{},{},{serial},{}{apart}",
@@ -84,7 +113,7 @@ impl Params {
             apart: f
                 .iter()
                 .skip(4)
-                .filter(|x| !x.starts_with(['r', 'e']))
+                .filter(|x| !x.starts_with(['r', 'e', 'p']))
                 .map(pair)
                 .collect::<Option<_>>()?,
             refresh: f
@@ -98,6 +127,10 @@ impl Params {
                 None => 0,
             },
             cap_ms: None,
+            pairs: match f.iter().skip(4).find_map(|x| x.strip_prefix('p')) {
+                Some(n) => Some(n.parse().ok()?),
+                None => None,
+            },
         })
     }
 }
@@ -130,6 +163,9 @@ pub struct Rows<'c, 'a> {
     pub region_bus: Vec<Option<Bus>>,
     /// The guard's flag op, the guard, and the instructions between them.
     pub flag: Option<(usize, usize, i32)>,
+    /// The form of each access [`Params::pairs`] limits (the exact times choose it per
+    /// placement, [`Rows::set_form`]).
+    form: Vec<Access>,
 }
 
 /// Its name only: the state is large and holds references to shared data.
@@ -270,7 +306,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873
     pub fn new(cx: &'c Ctx<'a>, p: &'c Params, ii: i32) -> Self {
         let n = cx.g.ops.len();
-        Rows {
+        let mut r = Rows {
             cx,
             p,
             ii,
@@ -279,7 +315,91 @@ impl<'c, 'a> Rows<'c, 'a> {
             claims: vec![Vec::new(); n],
             region_bus: region_buses(cx, ii),
             flag: flag_of(cx),
+            form: vec![Access::Shared; n],
+        };
+        r.form = r.forms_by_order();
+        r
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// The forms [`Params::pairs`] gives when the order decides: the accesses of places at
+    /// producer-given offsets after the first `pairs` in statement order go bare.
+    fn forms_by_order(&self) -> Vec<Access> {
+        let n = self.cx.g.ops.len();
+        let Some(k) = self.p.pairs else {
+            return vec![Access::Shared; n];
+        };
+        let mut seen = 0u32;
+        (0..n)
+            .map(|o| {
+                let limited = self.may_pair(o);
+                seen += u32::from(limited);
+                match limited && seen > k {
+                    true => Access::Bare,
+                    false => Access::Shared,
+                }
+            })
+            .collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// Whether the form of plain access `o` of a place at producer-given offsets is limited
+    /// by [`Params::pairs`] (with `alone` 0 and a limit).
+    pub(crate) fn may_pair(&self, o: usize) -> bool {
+        let plain = self.cx.unit(o) == Unit::Mem
+            && !matches!(
+                self.cx.g.ops[o].kind,
+                Kind::Store { lane: Some(_), .. }
+                    | Kind::Store { swap: true, .. }
+                    | Kind::Store { junk_y: true, .. }
+            );
+        self.p.alone == 0 && self.p.pairs.is_some() && plain && self.offset(o)
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// The form of access `o` at its next placement ([`Rows::may_pair`] accesses only).
+    pub(crate) fn set_form(&mut self, o: usize, form: Access) {
+        if self.may_pair(o) {
+            self.form[o] = form;
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// The claims of [`Rows::template`] with access `o` in `form` when [`Rows::may_pair`]
+    /// limits it.
+    pub(crate) fn template_as(
+        &self,
+        o: usize,
+        t: i32,
+        bus: Bus,
+        form: Access,
+    ) -> Vec<(i32, Claim)> {
+        if !self.may_pair(o) {
+            return self.template(o, t, bus);
+        }
+        let mut c = vec![(t, Claim::Bus(bus))];
+        match form {
+            Access::Shared => {}
+            Access::Near => c.push((t, Claim::Solo)),
+            Access::Bare => c.extend([(t, Claim::Solo), (t, Claim::NoComp)]),
+        }
+        c
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// [`Rows::plan_on`] with access `o` in `form` ([`Rows::template_as`]).
+    pub(crate) fn plan_as(
+        &self,
+        o: usize,
+        t: i32,
+        bus: Bus,
+        form: Access,
+    ) -> Option<Vec<(i32, Claim)>> {
+        if t < self.lead(o) || !self.hazards_ok(o, t) {
+            return None;
+        }
+        let c = self.template_as(o, t, bus, form);
+        c.iter().all(|&x| self.free(o, x)).then_some(c)
     }
 
     // TRLC-LINKS: REQ-TC-873
@@ -306,22 +426,29 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873
     /// Whether access `o` goes alone in its instruction.
     fn alone(&self, o: usize) -> bool {
-        let offset = region_of(self.cx, o).is_some_and(|r| {
-            !matches!(
-                self.cx.d.regions[r].kind,
-                RegionKind::Table | RegionKind::Record | RegionKind::Scratch
-            )
-        });
+        let offset = self.offset(o);
         let solo = matches!(
             self.cx.g.ops[o].kind,
             Kind::Store { swap: true, .. } | Kind::Store { junk_y: true, .. }
         );
         let by_setting = match self.p.alone {
-            0 => false,
+            0 => self.form[o] != Access::Shared,
             1 => offset,
             _ => true,
         };
         solo || by_setting
+    }
+
+    // TRLC-LINKS: REQ-TC-873
+    /// Whether access `o` is of a place at producer-given offsets (not a table, record or
+    /// scratch, whose words the engine lays out).
+    fn offset(&self, o: usize) -> bool {
+        region_of(self.cx, o).is_some_and(|r| {
+            !matches!(
+                self.cx.d.regions[r].kind,
+                RegionKind::Table | RegionKind::Record | RegionKind::Scratch
+            )
+        })
     }
 
     // TRLC-LINKS: REQ-TC-890
@@ -347,6 +474,9 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873
     /// The claims of a plain access of `o` on `bus` at `t`.
     pub(crate) fn access(&self, o: usize, t: i32, bus: Bus) -> Vec<(i32, Claim)> {
+        if self.may_pair(o) {
+            return self.template_as(o, t, bus, self.form[o]);
+        }
         let mut c = vec![(t, Claim::Bus(bus))];
         if self.alone(o) {
             c.extend(self.solo(t));

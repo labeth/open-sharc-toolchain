@@ -770,6 +770,21 @@ compute (`tests/wide.rs`). What does not hold yet:
   exact_kernels_do_not_depend_on_load_or_time` (the same kernel idle, with four busy threads, with a
   one-millisecond cap unless that stops it, and with an effort too small to finish; a search whose cap stops it
   fails) and sir-smt `tests/sat.rs effort_is_deterministic_and_the_cap_is_loud`.
+- Addressing capacity in the exact times (2026-12-14, REQ-TC-899). An addressing miss used to send every access of
+  a place at producer-given offsets alone at once (`Params::alone` 1), which raised the bus bound; on the
+  instruction-record description (trk_force_r: 24 words between word 11 and word 220, five general DM index
+  registers, two of them for the streams) the exact times then found no schedule. Now the emitter's addressing goes
+  on past its first miss with counted registers and reports the miss as a `Shortfall` (`addr`): the index registers
+  the places at producer-given offsets held, and how many more those places and the others would have needed. The
+  repair sets `Params::pairs` to the registers those places held less what the others were short, and at each
+  further miss lowers it by the registers short (by one when a miss has no count, such as a modify register or a
+  scratch register). With a limit the exact times give each such access one option per form (`rows::Access`):
+  sharing its instruction (a post-modify chain), alone among the accesses beside compute (`-32..=31` from a chain),
+  or bare (nothing else in the instruction: a 32-bit offset from any chain of its place), with a cardinality bound
+  of the limit over the first two, so the solver chooses which accesses keep compute or a partner. Limit 0 (every
+  such access bare) always emits; a miss after it goes on to `alone` 2 and 3 as before. Iterative scheduling,
+  without a choice, lets the first accesses in statement order count. Test: `tests/core.rs
+  exact_times_keep_the_pairs_limit`.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

@@ -311,11 +311,62 @@ fn alone(s: &Schedule, (k, q): (usize, i32)) -> bool {
     })
 }
 
+/// What an addressing miss of one bus counted: the index registers the places at
+/// producer-given offsets held, and how many more registers the accesses of those places
+/// and of the other places would have needed (the builder goes on past the first miss).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shortfall {
+    pub held: u32,
+    pub offsets: u32,
+    pub others: u32,
+}
+
+impl Shortfall {
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// The miss as the emitter reports it (an "out of index registers" error).
+    fn text(&self, bus: Bus) -> String {
+        format!(
+            "out of index registers on {bus:?}: {} short for places at producer-given offsets, \
+             {} for others; {} held by places at producer-given offsets",
+            self.offsets, self.others, self.held
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// The counts of an emitter error written by [`Shortfall::text`]; `None` for any other.
+    pub fn parse(e: &str) -> Option<Shortfall> {
+        let rest = e.strip_prefix("out of index registers on ")?;
+        let nums: Vec<u32> = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        let [offsets, others, held] = nums[..] else {
+            return None;
+        };
+        Some(Shortfall {
+            held,
+            offsets,
+            others,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// Registers short in all.
+    pub fn short(&self) -> u32 {
+        self.offsets + self.others
+    }
+}
+
+/// Index register numbers the builder gives chains past a miss (counted, never emitted).
+const VIRTUAL: u8 = 100;
+
 /// The chain builder of one DAG.
 struct Builder<'a> {
     cx: &'a Ctx<'a>,
     l: &'a Layout,
     bus: Bus,
+    /// Registers short so far ([`Shortfall`]: places at producer-given offsets, others).
+    short: (u32, u32),
     mods: Mods,
     chains: Vec<Chain>,
     used_i: Vec<u8>,
@@ -402,10 +453,21 @@ fn bus_tries(
         let mut with = a.clone();
         match bus_addressing((cx, l), t, &mut with) {
             Ok(()) => return Ok(with),
-            Err(e) => miss = e,
+            Err(e) => miss = fewer_short(miss, e),
         }
     }
     Err(miss)
+}
+
+// TRLC-LINKS: REQ-TC-890, REQ-TC-899
+/// Of two tries' misses, the one with the fewest index registers short (a register count
+/// before any other miss); else the later.
+fn fewer_short(a: String, b: String) -> String {
+    match (Shortfall::parse(&a), Shortfall::parse(&b)) {
+        (Some(x), Some(y)) if x.short() <= y.short() => a,
+        (Some(_), None) => a,
+        _ => b,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-781, REQ-TC-786, REQ-TC-890
@@ -426,12 +488,16 @@ fn bus_addressing(
         offs: Vec::new(),
         robust: shape.robust,
         wide: shape.wide,
+        short: (0, 0),
     };
     if !shape.gathers.is_empty() {
         b.mods.free.retain(|&m| m != GATHER_M);
     }
     b.build()?;
     b.gather_chains(shape.gathers, out)?;
+    if b.short != (0, 0) {
+        return Err(b.shortfall().text(b.bus));
+    }
     b.finish(out)
 }
 
@@ -689,10 +755,58 @@ impl Builder<'_> {
             .find(|r| !self.used_i.contains(r))
     }
 
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// Whether `place` is at producer-given offsets (not a table, record or scratch block,
+    /// whose words the engine lays out).
+    fn producer_offsets(&self, place: Place) -> bool {
+        let region = match place {
+            Place::Stream(r) => r,
+            Place::Block(b) => self.l.blocks[b].region,
+        };
+        !matches!(
+            self.cx.d.regions[region].kind,
+            RegionKind::Table | RegionKind::Record | RegionKind::Scratch
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// A free index register for a chain of `place`; past the last one a counted register
+    /// that is never emitted ([`Shortfall`]), so the miss reports all that is short.
+    fn take_i(&mut self, bcast: bool, place: Place) -> u8 {
+        if let Some(r) = self.free_i(bcast) {
+            self.used_i.push(r);
+            return r;
+        }
+        if self.producer_offsets(place) {
+            self.short.0 += 1;
+        } else {
+            self.short.1 += 1;
+        }
+        let n = (self.short.0 + self.short.1).min(100) as u8;
+        match bcast {
+            true => i_pool(self.bus, true)[0],
+            false => VIRTUAL + n,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-899
+    /// The registers short, and those the places at producer-given offsets hold.
+    fn shortfall(&self) -> Shortfall {
+        let held = self
+            .chains
+            .iter()
+            .filter(|c| c.ireg < VIRTUAL && !c.ireg_bcast() && self.producer_offsets(c.place))
+            .count() as u32;
+        Shortfall {
+            held,
+            offsets: self.short.0,
+            others: self.short.1,
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-781
     fn new_chain(&mut self, a: &Acc) -> Result<(), String> {
-        let ireg = self.free_i(a.bcast).ok_or("out of index registers")?;
-        self.used_i.push(ireg);
+        let ireg = self.take_i(a.bcast, a.place);
         let (adv, len) = self.shape(a.place);
         self.chains.push(Chain {
             ireg,
@@ -727,8 +841,7 @@ impl Builder<'_> {
             let ireg = match have {
                 Some(c) => c.ireg,
                 None => {
-                    let ireg = self.free_i(false).ok_or("out of index registers")?;
-                    self.used_i.push(ireg);
+                    let ireg = self.take_i(false, place);
                     self.chains.push(Chain {
                         ireg,
                         place,

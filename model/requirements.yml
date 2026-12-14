@@ -7474,3 +7474,27 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_kernels_do_not_depend_on_load_or_time; crates/sir-smt/tests/sat.rs
     effort_is_deterministic_and_the_cap_is_loud.
+- id: REQ-TC-899
+  title: Addressing capacity in the exact times phase
+  text: Where the exact times phase is enabled, when the kernel engine schedules a kernel description, the toolchain shall,
+    after an addressing miss, let the satisfiability problem choose for each access of a place at
+    producer-given offsets one of three forms (sharing its instruction with another access, alone among the accesses
+    beside compute, or alone in an instruction without compute), with at most the limit of accesses in the first two
+    forms, which need an index register of their own, the limit being the index registers the emitter found free for
+    those accesses, reduced by each further addressing miss's shortfall.
+  status: approved
+  notes: |-
+    Approved under AI decides on 2026-12-14. Rationale: an addressing miss must narrow the schedule only as far as the machine's index registers require; sending every access alone raised the bus bound and lost schedules (trk_force_r). Options considered: all accesses alone on a miss (rejected: loses schedules), a fixed descending limit (rejected: not derived from the machine), a solver-chosen set bounded by the free index registers the emitter reports (chosen).
+    AI approved: Claude Opus 5.5 2026-12-14
+    Drafted by agent ksyn16 on 2026-12-14 under ADR-TC-KSYN (proposed); docs/design/ksyn.md section 5.5. The repair
+    of an addressing miss sent every such access alone at once (Params::alone), which raised the bus bound and on the
+    instruction-record description (trk_force_r, 24 words between word 11 and word 220, five data-memory index
+    registers) left the exact times without a schedule; with the limit the solver chooses which accesses share.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/core.rs exact_times_keep_the_pairs_limit.

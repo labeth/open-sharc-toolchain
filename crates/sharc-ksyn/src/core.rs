@@ -273,12 +273,39 @@ impl Fix {
                 true
             }
             Miss::Registers(Why::Full(full)) => self.spill(d, full),
-            Miss::Address(_) if self.p.alone < 3 => {
-                self.p.alone += 1;
-                true
-            }
+            Miss::Address(e) => self.fewer_pairs(crate::addr::Shortfall::parse(e)),
             _ => false,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-890, REQ-TC-899
+    /// The repair of an addressing miss, by what the emitter counted (`short`): at the first,
+    /// the accesses of places at producer-given offsets that need an index register of
+    /// their own are limited to the registers those places held less what the other
+    /// places were short ([`Params::pairs`]); at each further miss the limit goes down by
+    /// the registers short (one when the miss gives no count); at limit 0 (every such
+    /// access bare) every access goes alone, then without compute beside it; `false` when
+    /// none is left.
+    fn fewer_pairs(&mut self, short: Option<crate::addr::Shortfall>) -> bool {
+        if self.p.alone == 0 {
+            let next = match (self.p.pairs, short) {
+                (None, Some(s)) => s.held.saturating_sub(s.others),
+                (None, None) => 0,
+                (Some(0), _) => {
+                    self.p.pairs = None;
+                    self.p.alone = 2;
+                    return true;
+                }
+                (Some(k), s) => k.saturating_sub(s.map_or(1, |s| s.short().max(1))),
+            };
+            self.p.pairs = Some(next);
+            return true;
+        }
+        if self.p.alone < 3 {
+            self.p.alone += 1;
+            return true;
+        }
+        false
     }
 
     // TRLC-LINKS: REQ-TC-877, REQ-TC-872

@@ -378,3 +378,62 @@ fn exact_kernels_do_not_depend_on_load_or_time() {
         }
     }
 }
+
+// TRLC-LINKS: REQ-TC-899
+/// The exact times keep the accesses of a still record that need an index register of their
+/// own within the pairs limit (the others go bare and ride any chain of the record): over
+/// records of many scattered words, with limits 0 and 2, no more accesses than the limit
+/// share an instruction, and with limit 0 (every record access bare) the kernel emits and
+/// validates however scattered the words are.
+#[test]
+fn exact_times_keep_the_pairs_limit() {
+    use sharc_ksyn::ir::Kind;
+    use sharc_ksyn::sched::PartKind;
+    for seed in [1] {
+        let text = scattered(seed);
+        let d = ksd::parse(&text).expect("parses");
+        let cpu = Cpu::Adsp2146x;
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let record = |op: usize| match cx.g.ops[op].kind {
+            Kind::Load { obj, .. } | Kind::Store { obj, .. } => cx.d.objs[obj].region == 0,
+            _ => false,
+        };
+        for limit in [0, 2] {
+            let p = sharc_ksyn::rows::Params {
+                pairs: Some(limit),
+                ..core::params(3, 50_000)
+            };
+            let lb = search::ii_bound(&cx);
+            let Some((ii, s)) =
+                (lb..lb + 24).find_map(|ii| Some((ii, core::build_exact(&cx, ii, &p).ok()?)))
+            else {
+                panic!("{} limit {limit}: no exact times", d.name);
+            };
+            let row = |t: i32| t.rem_euclid(ii);
+            let busy = |q: &sharc_ksyn::sched::Part| {
+                matches!(q.kind, PartKind::Mem(_) | PartKind::Move | PartKind::Call)
+            };
+            let shared = s
+                .parts
+                .iter()
+                .filter(|q| matches!(q.kind, PartKind::Mem(_)) && record(q.op))
+                .filter(|q| {
+                    s.parts
+                        .iter()
+                        .any(|r| busy(r) && row(r.t) == row(q.t) && (r.op, r.t) != (q.op, q.t))
+                })
+                .count();
+            assert!(
+                shared <= limit as usize,
+                "{} limit {limit} II {ii}: {shared} shared",
+                d.name
+            );
+            if limit > 0 {
+                // the other places' chains and scratch registers may leave fewer free
+                continue;
+            }
+            let k = emit(&cx, &s).unwrap_or_else(|e| panic!("{} limit {limit}: {e}", d.name));
+            validate::validate(&cx, &s, &k).unwrap_or_else(|e| panic!("{}: {e}", d.name));
+        }
+    }
+}

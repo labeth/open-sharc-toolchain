@@ -17,7 +17,7 @@ use super::Ims;
 use crate::desc::Opc;
 use crate::ir::{fixed_operand, Kind, Unit};
 use crate::mrt::Bus;
-use crate::rows::{Claim, Rows};
+use crate::rows::{Access, Claim, Rows};
 use sharc_isa::machine::Hazard;
 use sir_smt::sat::{Effort, Sat, Solver};
 
@@ -122,6 +122,9 @@ struct Opt {
     t: i32,
     bus: Bus,
     var: i32,
+    /// The form of an access whose form [`Params::pairs`](crate::rows::Params::pairs)
+    /// limits (`Rows::may_pair`) in this option.
+    form: Option<Access>,
 }
 
 /// The claim kinds the model keeps apart in a row; the first [`SINGLE`] are held by one
@@ -391,9 +394,12 @@ impl<'c, 'a> Ims<'c, 'a> {
         self.loads.clear();
         let mut order = chosen.to_vec();
         order.sort_by_key(|x| (x.t, x.node));
-        let refused = order
-            .iter()
-            .position(|x| !self.rows.put_on(x.node, x.t, x.bus));
+        let refused = order.iter().position(|x| {
+            if let Some(f) = x.form {
+                self.rows.set_form(x.node, f);
+            }
+            !self.rows.put_on(x.node, x.t, x.bus)
+        });
         match refused {
             Some(k) => Err(self.nogood(&order[..k], &order[k])),
             None => Ok(()),
@@ -458,30 +464,60 @@ impl<'c, 'a> Ims<'c, 'a> {
         self.row_clauses(&mut m);
         self.fixed_clauses(&mut m);
         self.fresh_clauses(&mut m);
+        self.pair_clauses(&mut m);
         Some(m)
     }
 
-    // TRLC-LINKS: REQ-TC-895
+    // TRLC-LINKS: REQ-TC-895, REQ-TC-899
     /// The options of node `o`: each time of its window and bus where it fits an `empty`
     /// table; `false` when there is none.
+    /// table; `false` when there is none. An access whose form [`Rows::may_pair`] limits
+    /// has an option per form at each.
     fn options(&self, empty: &Rows, m: &mut Model, o: usize) -> bool {
         let before = m.opts.len();
+        let ways: &[Option<Access>] = if empty.may_pair(o) {
+            &[Some(Access::Shared), Some(Access::Near), Some(Access::Bare)]
+        } else {
+            &[None]
+        };
         for t in m.lo[o]..=m.hi[o] {
-            let fits = self
-                .bus_choices(o, t)
-                .into_iter()
-                .filter(|&b| empty.plan_on(o, t, b).is_some());
-            for bus in fits.collect::<Vec<_>>() {
-                let var = m.cnf.var();
-                m.opts.push(Opt {
-                    node: o,
-                    t,
-                    bus,
-                    var,
-                });
+            for bus in self.bus_choices(o, t) {
+                for &form in ways {
+                    let fits = match form {
+                        Some(f) => empty.plan_as(o, t, bus, f).is_some(),
+                        None => empty.plan_on(o, t, bus).is_some(),
+                    };
+                    if fits {
+                        let var = m.cnf.var();
+                        m.opts.push(Opt {
+                            node: o,
+                            t,
+                            bus,
+                            var,
+                            form,
+                        });
+                    }
+                }
             }
         }
         m.opts.len() > before
+    }
+
+    // TRLC-LINKS: REQ-TC-890, REQ-TC-895, REQ-TC-899
+    /// At most [`crate::rows::Params::pairs`] accesses of places at producer-given offsets
+    /// take a form that needs an index register of its own (the others go bare and ride
+    /// any chain of their place at any offset).
+    fn pair_clauses(&self, m: &mut Model) {
+        let Some(k) = self.rows.p.pairs else {
+            return;
+        };
+        let shared: Vec<i32> = m
+            .opts
+            .iter()
+            .filter(|x| x.form.is_some_and(Access::counted))
+            .map(|x| x.var)
+            .collect();
+        m.cnf.at_most(&shared, k as usize);
     }
 
     // TRLC-LINKS: REQ-TC-895
@@ -546,7 +582,11 @@ impl<'c, 'a> Ims<'c, 'a> {
             .map(|_| std::array::from_fn(|_| Vec::new()))
             .collect();
         for x in &m.opts {
-            for (u, c) in self.rows.template(x.node, x.t, x.bus) {
+            let claims = match x.form {
+                Some(f) => self.rows.template_as(x.node, x.t, x.bus, f),
+                None => self.rows.template(x.node, x.t, x.bus),
+            };
+            for (u, c) in claims {
                 rows[u.rem_euclid(ii) as usize][kind(c)].push((x.var, x.node));
             }
         }
