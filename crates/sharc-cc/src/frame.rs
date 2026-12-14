@@ -1435,11 +1435,16 @@ mod tests {
     /// one is stored and loaded directly (two).
     #[test]
     fn save_restore_costs() {
-        assert_eq!(save_restore_cost(Reg::R(3)), 2);
-        assert_eq!(save_restore_cost(Reg::M(9)), 2);
-        assert_eq!(save_restore_cost(Reg::I(9)), 2);
-        assert_eq!(save_restore_cost(Reg::M(1)), 4);
-        assert_eq!(save_restore_cost(Reg::I(3)), 4);
+        let costs = [
+            (Reg::R(3), 2),
+            (Reg::M(9), 2),
+            (Reg::I(9), 2),
+            (Reg::M(1), 4),
+            (Reg::I(3), 4),
+        ];
+        for (r, cost) in costs {
+            assert_eq!(save_restore_cost(r), cost, "{r:?}");
+        }
     }
 
     // TRLC-LINKS: REQ-TC-171

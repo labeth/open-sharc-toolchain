@@ -374,13 +374,23 @@ mod tests {
             },
         );
         assert_eq!(Budgets::parse(&b.format(&[])).unwrap(), b);
-        assert!(Budgets::parse("\"x.c\" = { cycles = 1, stack = 1 }").is_err());
-        assert!(Budgets::parse("[O3]").is_err());
-        assert!(Budgets::parse("[O2]\n\"x.c\" = { cycles = 1 }").is_err());
-        assert!(Budgets::parse("[O2]\n\"x.c\" = { cycles = 1, stack = 1 }").is_err());
-        assert!(
-            Budgets::parse("[O2]\n\"x.c\" = { cycles = 1, stack = 1, code = \"12\" }").is_err()
-        );
+    }
+
+    // TRLC-LINKS: REQ-TC-071
+    /// A row outside a set, an unknown set, a row without stack accesses or without the code
+    /// it was measured on, and a code that is not 16 hex digits are refused.
+    #[test]
+    fn malformed_rows_are_refused() {
+        let bad = [
+            "\"x.c\" = { cycles = 1, stack = 1 }",
+            "[O3]",
+            "[O2]\n\"x.c\" = { cycles = 1 }",
+            "[O2]\n\"x.c\" = { cycles = 1, stack = 1 }",
+            "[O2]\n\"x.c\" = { cycles = 1, stack = 1, code = \"12\" }",
+        ];
+        for text in bad {
+            assert!(Budgets::parse(text).is_err(), "{text}");
+        }
     }
 
     // TRLC-LINKS: REQ-TC-071
