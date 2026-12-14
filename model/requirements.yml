@@ -6696,7 +6696,7 @@ requirements:
     toolchain shall compute each largest part of a stored or output hot value that is built only from constants,
     values defined before the loop, instance words the hot path does not store and carried words as a carried word
     at the edges of the loop, and read that word in the hot path instead of computing the part.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.19. Between two
     edges (before the loop, after every exact iteration) such a part has one value, so computing it once there gives
@@ -6706,6 +6706,10 @@ requirements:
     the planner, where frozen values are carried words already (chosen). Off by default: SIR_CLOCK_HOIST=1 or
     sir::clock::Guard::hoist. sir::clock::hoist (hoisting, with_hoist, Planner::hoist), freeze.rs (as_edge, word_of,
     unstored once the stores are planned), plan.rs (Plan::hoisted).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): values that change at edges only leave
+    the hot path; trk frozen descriptions' ii bound 98/100 to 92; off by default; tested against the mechanism
+    disabled; trk outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings unchanged
+    (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -6724,7 +6728,7 @@ requirements:
     one of whose arms is that word and whose other arm changes at edges only, make the select's hot value the
     carried word of that select computed at the edges on the word as it is there, and keep storing the word on every
     hot iteration.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.19. With the
     condition and the other arm fixed between edges the select is idempotent, so its value from the first hot
@@ -6734,6 +6738,10 @@ requirements:
     and exit and the shim). trk: fRec0 and the word after it, each a broadcast record load, a copy and an isel a
     sample; frozen descriptions 98 / 98 / 100 -> 92 / 92 / 92 with REQ-TC-933 and REQ-TC-936. Off by default
     (SIR_CLOCK_HOIST=1). sir::clock::freeze (Planner::latch).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): a frozen latch with an edge-only arm
+    needs no per-sample load, copy and select; part of the 98/100 to 92 cut; off by default; tested against the
+    mechanism disabled; trk outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings
+    unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -6752,7 +6760,7 @@ requirements:
     discharged, replace its flip test by a carried deadline word computed at the edges as the counter plus one plus the
     least number of hot iterations over which every such compare keeps its guess, and leave the hot path when a
     counter reaches its deadline word.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.20. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. All stepping counters move together, so
@@ -6766,6 +6774,10 @@ requirements:
     own per-sample update (about 82; needs the kernel's trip count and fire code and the shim, not built). Off by
     default: SIR_CLOCK_DEADLINE=1 or sir::clock::Guard::deadline. sir::clock::deadline, freeze.rs (flips,
     try_deadline, deadline_words), fold.rs, emit.rs (deadline_test), kdesc.rs (deadline step of the fold).
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): one deadline test replaces the counter
+    compares (design by Gemini 4 Neon, reviewed); trk frozen ii bound 92 to 85; off by default; tested against the
+    mechanism disabled; trk outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings
+    unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -6783,13 +6795,16 @@ requirements:
   text: Where hoisting of edge values is enabled, when the compiler describes a clocked sample loop as a kernel, the
     toolchain shall, for a kernel with a call guard, keep a word the guard's routine needs as the iteration found it
     in the register of a load the guard's tests make of that word, if there is one, instead of loading it again.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock13 on 2026-12-14 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.19. kdesc made
     the kept loads before the tests' loads and did not record them, so a word both need was loaded twice (trk: words
     83, 155, 212; call guard with keep 100 -> 97 on the bus bound). The tests' loads are now made first (both stand
     before every store). Under the hoisting switch so that existing descriptions do not change. sir::clock::kdesc
     describe.
+    AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): a word the call guard keeps is loaded
+    once, not twice; removes duplicate record loads; off by default; tested against the mechanism disabled; trk
+    outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
   realizes:
   - CAP-TC-COMPILE
   category: performance
