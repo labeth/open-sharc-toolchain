@@ -451,6 +451,10 @@ catalog:
   - id: FEAT-KSYN-EXACT
     name: the exact times phase is enabled
     definition: sharc-ksyn runs with KSYN_EXACT set to a time budget in milliseconds for its SAT-based phases.
+  - id: FEAT-KSYN-SWING
+    name: the swing times are enabled
+    definition: sharc-ksyn runs with KSYN_SWING=1, which gives the constructive core its times from cone-local orders
+      with register and addressing repair instead of the exact times phase or iterative scheduling.
   - id: FEAT-KSYN-TF
     name: conditional lane stores are enabled
     definition: sharc-ksyn runs with KSYN_TF=1 (sharc-cc with SIR_CLOCK_TF=1), which lets the constructive core

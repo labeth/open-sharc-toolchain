@@ -8391,3 +8391,114 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/core.rs level_chains_walk_state_words (mutation without the level
     chains the core does not reach the II).
+- id: REQ-TC-911
+  title: Swing times for the constructive core
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    take the times of the constructive core from cone-local orders placed in the reservation table with guard
+    anchors and bounded eviction, the placement whose register pressure scores lowest, recorded so that a cache
+    record replays them.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn22 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon, reviewed by the agent. Rationale: the exact times (REQ-TC-895) have
+    no lifetime objective; on trk's record descriptions their first model breaks 100+ register-row bounds and takes
+    11-16 minutes, and iterative scheduling finds no times within 12 of the bound. A portfolio of orders (load-
+    grouped, backward, split-aware, SMS swing) times 0.5-4 s per II. Setting KSYN_SWING=1 (Budget::swing,
+    Params::swing, cache text ",s", cache key " swing"); off by default; the SIR_CLOCK_SWING twin in sharc-cc is not
+    wired yet. Options considered: see ADR-TC-KSYN-SWING.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs params_and_cache_key_swing_flag, default_path_unchanged_without_swing,
+    swing_cache_replay_via_params_times, cone_order_keeps_multichannel_under_16_regs,
+    swing_deterministic_both_cpus (each fails with its mechanism disabled).
+- id: REQ-TC-912
+  title: Packed pairs with one consistent role assignment and balanced orientation under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    pack a multiply with an ALU op only when every packed pair of the table keeps one role group per value, with
+    the commutative packed ops oriented to spread the values over the four multifunction role groups.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn22 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon, reviewed by the agent. Rationale: the static role vote per value
+    (Ctx::pref) leaves 13-14 values read by both packed multiplies and packed ALU ops unpackable on one side and
+    skews the role groups (R4-7 and R12-15 crowded); the dynamic check recovers packs the vote refused and the
+    balanced orientation cut the rows over a group's capacity by 37-92% on trk at no cycle cost. The colouring takes
+    the orientation through Rows::orient unchanged; a cache replay computes it again from the placed table.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs balanced_orient_resolves_muly_skew,
+    dynamic_pair_ok_recovers_shared_value_floor (each fails with its mechanism disabled).
+- id: REQ-TC-913
+  title: Register repair of the swing times before colouring
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    move or unpack placed ops to lower the rows whose live values exceed the register file or a role group,
+    counted as the colouring counts them, before colouring, keeping the placed times across the core's repair
+    rounds.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn22 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon, reviewed by the agent. Rationale: on trk the repair took the excess
+    of the first placement from 314 to 14 register-rows (II 91) and to 0 at II 97 (realk_call_comb_bcak, 2146x). Not
+    yet verified by a test of its own: the small witnesses tried passed without the repair or missed with it, so the
+    test was removed; covered by the measurements of ADR-TC-KSYN-SWING only.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: None yet (a small description the core colours only with the repair is still to be found;
+    the witness tried was removed); the trk measurements of docs/design/ksyn.md section 5.5.
+- id: REQ-TC-914
+  title: Addressing check of the swing times before colouring
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    with chain-step counting build the layout and addressing of the placed times before colouring and, while an
+    index register is short, move a table access off a record's row, change an access's form or take an object off
+    a level run.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn22 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon, reviewed by the agent. Rationale: with the setting the chain-step
+    layout and addressing (REQ-TC-908, REQ-TC-910) apply to the swing times too; before the check the first coloured
+    trk schedules missed by 1-2 DM index registers. The check uses the addressing itself, not a second model. A
+    record within one 64-word window rides one still index register when its accesses are alone among the accesses.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs pm_off_rec_keeps_record_on_one_window_reg,
+    swing_chains_and_levels_cache_key_and_params, swing_chains_addressing_emits_validates_and_replays (each fails
+    with its mechanism disabled).
+- id: REQ-TC-916
+  title: Second loads of the swing times within the free bus slots
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    take at most as many second loads as the buses have free slots for, a table load on the program memory bus
+    while the conflict cache has room.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn22 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon, reviewed by the agent. Rationale: on trk_force_r_rec every second
+    load asked for raised the bus bound past the II (69 + 18 > 82); the budget keeps the times findable.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs bus_budgeted_second_loads_keep_tight_bus_schedulable (fails with the budget
+    disabled).

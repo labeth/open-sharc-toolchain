@@ -2353,6 +2353,52 @@ decisions:
     consequence "no C library or bindings" of ADR-TC-017 now holds for the proof legs only.
   - New tool-only dependencies cadical, cc and their build helpers (docs/third-party.md); cargo deny clean; never
     in the MIT run-time parts.
+- id: ADR-TC-KSYN-SWING
+  title: Swing times with register-aware repair for the kernel engine's large kernels (native Rust, no solver)
+  status: proposed
+  date: '2026-12-15'
+  context: 'Under ADR-TC-KSYN the constructive core takes its times from a feasibility-only CNF model (REQ-TC-895,
+    CaDiCaL, ADR-TC-KSYN-SAT) with lazy cardinality counters per register row and no lifetime objective, then
+    repairs the description (second loads, keep-aparts, headroom) between runs. On the tracking kernel''s record
+    descriptions (223-288 nodes) the first model breaks 100+ register-row bounds and takes 11-16 minutes; the
+    repairs do not converge (ksyn.md 5.5, REQ-TC-906..910), and iterative scheduling finds no times within 12 of the
+    bound (realk_call_comb_bcak, 2146x: serial schedule II 300 after 125 s). Measured on the five trk descriptions
+    (both CPUs, II = bound + 2): windows of 75-168 rows (median 85-131), 23.5k-47.6k 0/1 placement variables
+    (49.5k-102k with chain counts), 17k-36k liveness variables and an estimated 320k-655k cardinality-counter
+    variables; stage shifts at fixed rows (Eichenberger-Davidson) have no freedom on guarded loops (0 free nodes of
+    223-287: the guard''s edges fix every stage); a min-live order fits four of the five in 7-12 registers where
+    breadth-first times keep 35-54 live; and the values read by both packed multiplies and packed ALU ops (13-14)
+    raise the compute floor the bound reports (82 -> 84 on the hand-edited descriptions, 85 -> 88 on the real one)
+    unless a copy separates their role groups. Options: (A) swing modulo scheduling (cone-local order, bidirectional
+    placement next to placed neighbours) with an exact register evaluator and local repair; (B1) a time-indexed MILP
+    with a lifetime objective through HiGHS (MIT, C++ with CMake); (B2) CP-SAT through OR-Tools (Apache-2.0, a large
+    C++ tree with protobuf/abseil); (B3) a pure-Rust MILP (microlp is LP only; good_lp has no competitive pure-Rust
+    MILP backend); (C) the status quo with more effort; (A+C) swing times with a small SAT neighbourhood solve.'
+  decision: 'Option A, native Rust, no new dependency, behind KSYN_SWING=1 (off by default; part of the cache key):
+    src/ims/swing (order, wave, orient, eval, repair, addr_fix, stage). The times are placed in the existing
+    reservation table (Rows) by a portfolio of cone-local orders (load-grouped, backward, split-aware, SMS swing)
+    with guard anchors and bounded eviction, scored by an evaluator that reproduces the colouring''s live ranges and
+    role groups after the load split; packed pairs are checked for a consistent role assignment over the whole table
+    and oriented to balance the four multifunction groups (REQ-TC-911, REQ-TC-912); the times are repaired locally
+    (unpacking, partner swaps, row moves) before colouring and kept across the core''s repair rounds (REQ-TC-913);
+    the index registers the addressing will build (chain steps, REQ-TC-908) are counted on the placed times and
+    repaired before colouring (REQ-TC-914); second loads are taken only while bus slots remain (REQ-TC-916). The
+    colouring, emitter, addressing, validation and cache replay (Params::times) are reused unchanged; the exact
+    phase stays for small kernels and as the default path. Rationale: per II the swing times take 0.5-4 s where the
+    exact model takes minutes, every constraint stays the machine model''s own (hazards, conflict cache, quiet rows)
+    rather than a linearisation of it, and B1/B2 bring a large C++ build for a model of 50k-100k binaries whose
+    hazard and orientation families need big-M encodings; B3 cannot solve models of this size; C did not converge.
+    A+C is left open for local deadlocks.'
+  consequences:
+  - 'Measured on trk (2146x / 2156x, II against the bound, time to the first validated schedule from the bound up):
+    the forced-call and record descriptions emit and validate at 91 / 102 (bound 72, 1.5-4.3 min), 95 / 105 (75)
+    and 91 / 109 (73, the clocking pass''s forced call), the hand-edited call description at 116 (82, 5.4 min) on the
+    2146x; the call and exit descriptions (bound 82-100) find none yet and fall back to the serial schedule. Far
+    from the floor, so not yet a gain over the hand asm.'
+  - 'The next mechanisms are named by the measurements: R=R copies for the values read by both packed multiplies and
+    packed ALU ops (the compute floor), second loads instead of scratch spills for a file miss whose loads may be cut,
+    and a role-group wrap conflict at exactly 16 live that the repair does not yet break.'
+  - No change to any listing with the setting off (192 listings compared, -O2, -O2 -ffast-math, -Os, both CPUs).
 - id: ADR-TC-CLOCK
   title: Clocked sample bodies (lifted equations, superset guard, exact cold path)
   status: proposed

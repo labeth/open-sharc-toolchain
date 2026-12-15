@@ -954,6 +954,46 @@ compute (`tests/wide.rs`). What does not hold yet:
   the order taken from the seed times. Left for later: the order of the level objects chosen in the SAT problem (the order variables grow with
   the square of the objects), and a second load of a level object as another level (an offered load now takes its
   object off the levels).
+- Swing times (2026-12-15, REQ-TC-911..914, REQ-TC-916, draft; ADR-TC-KSYN-SWING; `KSYN_SWING=1`, with
+  `KSYN_CHAINS=1` for the chain-step addressing; `ims/swing`). Designed and built with Gemini 4 Neon. The exact
+  times have no lifetime objective, and on trk's record descriptions their first model breaks 100+ register-row
+  bounds in 11-16 minutes; iterative scheduling finds no times within 12 of the bound there (realk_call_comb_bcak,
+  2146x: serial II 300 after 125 s). Measured on the five trk descriptions at the bound + 2: 23.5k-47.6k 0/1
+  placement variables (49.5k-102k with the chain count) and 17k-36k liveness variables, so a time-indexed MILP or
+  CP model is no smaller; stage shifts at fixed rows have no freedom on a guarded loop (the guard's edges fix
+  every stage: 0 free nodes of 223-287); a min-live order fits four of the five in 7-12 registers where the
+  breadth-first times keep 35-54 live. With the setting the core takes its times from `ims::swing` instead:
+  - order and placement (REQ-TC-911): a portfolio of cone-local orders (load-grouped, backward, split-aware, SMS
+    swing), each placed backward row by row next to its placed neighbours with the guard anchored as before, table
+    accesses on PM first and off the record's rows, then bounded eviction; the placement with the lowest register
+    score is taken, and its times are the cache record's (`Params::times`), so a replay places them again;
+  - packing (REQ-TC-912): a multiply and an ALU op pack when every packed pair of the table keeps one role group
+    per value (a two-colouring over the packed operands, not the static vote of `Ctx::pref`), and the commutative
+    packed ops are oriented so the values spread over the four role groups; `Rows::orient` gives that orientation
+    to the colouring;
+  - registers (REQ-TC-913): an evaluator that splits the loads as `Ims::split_loads` will and counts the live
+    values per row and role group as the colouring does; unpacking, partner swaps and row moves lower the rows
+    over capacity before the colouring runs, and the placed times are kept across the core's repair rounds (only
+    the new or displaced ops move);
+  - addressing (REQ-TC-914): the layout and addressing of the placed times are built before colouring and, while
+    an index register is short, a table access moves off a record's row, an access changes form, or an object
+    leaves a level run; an addressing miss lowers the pairs limit without making every access alone;
+  - second loads (REQ-TC-916): taken only while the buses have free slots (a table load on PM while the conflict
+    cache has room), else the value is kept apart or the load-sharing gap shortened.
+  Measured with `KSYN_SWING=1 KSYN_CHAINS=1 KSYN_CORE=2 KSYN_SPAN=40`, from the bound up, II (bound; time to the
+  first validated schedule) on the 2146x / 2156x: trk_force_r_rec 91 (72; 91 s) / 102 (259 s); real_force_call 95
+  (75; 85 s) / 105 (358 s); the clocking pass's forced call (fin2 real_force_call) 91 (73; 87 s) / 109 (326 s);
+  realk_call_comb_bcak 116 (82; 323 s) / none to 122 (serial 384). The call and exit descriptions (real_exit_comb_bca,
+  realk_call, and the clocking pass's real_call, real_exit and realk_call, bound 85) have no swing schedule within
+  the span or 10 minutes and fall back to serial (309-384). Below a schedule the times exist from about 91 on
+  realk_call_comb_bcak and colour from 97; the misses are a role-group wrap conflict at exactly 16 live values and
+  the addressing. On the real call-guard description a file miss whose loads may be cut is spilled to a scratch
+  block, which takes another index register. The bound is optimistic: 13-14 values are read by both packed
+  multiplies and packed ALU ops, so the packs a consistent role assignment allows give a compute floor of 84 (bcak)
+  and 88 (fin2 realk_call). Next: `R = R` copies (a copy on a row without memory access gives such a value a second
+  register in the other group), second loads instead of spills for a file miss with cuttable loads, and breaking the
+  wrap conflict at 16 live.
+  With the setting off nothing changes (192 listings compared).
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 
