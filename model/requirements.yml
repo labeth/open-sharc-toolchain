@@ -8722,7 +8722,7 @@ requirements:
     match the multiplies and ALU ops it packs within their cones while keeping scheduling slack, and place the
     matched pairs, their operands' loads and their results' stores in cone order with the live values per row in
     the choice of the row.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
     designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: the
@@ -8731,6 +8731,7 @@ requirements:
     the intra-iteration DAG bound. Cone-local matching and lifetime-aware placement took the first raw schedule to
     26-28 live (trk_force_r_rec II 77, the lazy-counter call II 84, fin2 real_call II 89, 2146x) and gave the
     lazy-counter call its first swing schedule.
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times only (off by default), 192 listings identical; lazy/real_call 2146x none -> 95, 2156x none -> 117.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -8746,7 +8747,7 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
     lower the live values of the placed times by moves and swaps that keep every packed pair and every compute row,
     and repair the addressing with moves ranked by the register excess they add.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
     designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: near
@@ -8755,6 +8756,7 @@ requirements:
     became 30/16). Same-unit and whole-pair swaps, same-bus memory swaps and coupled load/store moves keep the
     packing; the addressing moves pass a graduated register gate and the repairs after them roll back unless the
     addressing still holds and the score improves.
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times only (off by default), 192 listings identical; lazy/real_call 2146x none -> 95, 2156x none -> 117.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -8771,12 +8773,13 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
     shift packed pairs and stage-locked chains by whole stages at fixed rows, and move loads toward their first
     reader, where that lowers the register excess.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
     designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: the
     stage descent of REQ-TC-911 moves single nodes, and a packed pair has none of that freedom; loads placed in
     bursts waited 28-49 cycles before their first reader (452-486 register-cycles per iteration on trk's records).
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times only (off by default), 192 listings identical; lazy/real_call 2146x none -> 95, 2156x none -> 117.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -8792,7 +8795,7 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
     skip without a scheduling round an initiation interval below the compute floor of the consistently packable
     pairs, and stop an initiation interval whose register repair rounds make no progress.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
     designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: the
@@ -8800,6 +8803,7 @@ requirements:
     II at 83-84), so within 10 minutes it never reached the first II that validates. The pair floor is a bound;
     the stop on stalled rounds is a heuristic. Measured from the bound: the lazy-counter call 95 in 2 m 12 s,
     trk_force_r_rec 88 in 2 m 55 s, fin2 real_call 103 in 2 m 46 s (2146x), each the same II as a start at it.
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times only (off by default), 192 listings identical; lazy/real_call 2146x none -> 95, 2156x none -> 117. The pair floor of REQ-TC-973 does not count later second loads, so it may skip a feasible II (optimality, not correctness: every kernel is still validated); to be closed.
   realizes:
   - CAP-TC-COMPILE
   category: functional
