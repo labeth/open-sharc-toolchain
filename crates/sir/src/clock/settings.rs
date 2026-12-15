@@ -29,6 +29,7 @@ pub struct Setting {
     pub what: &'static str,
 }
 
+// TRLC-LINKS: REQ-TC-943
 /// Shorthand for the table.
 const fn s(name: &'static str, default: &'static str, what: &'static str) -> Setting {
     Setting {

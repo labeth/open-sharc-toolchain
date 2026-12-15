@@ -2,8 +2,9 @@
 
 Status: design for ADR-TC-CLOCK (proposed), stage S2 of the round-2 structural plan
 (rules X1-X4 of its design F). Owner of the code: `crates/sir/src/clock/`
-(unit FU-TC-SIR-OPT). Written before the code and kept current with it. Off by default (`SIR_CLOCK=1` turns it on)
-until the owner approves the requirements below.
+(unit FU-TC-SIR-OPT). Written before the code and kept current with it. On by default since 2026-12-15 (section
+4.23, ADR-TC-CLOCK-DEFAULT, proposed): every setting and its default is in `sir::clock::settings`; `sharc-cc
+-fwcet-safe` (firmware and factory builds) and `-Os` keep every loop as it was.
 
 ## 1. Purpose
 
@@ -411,7 +412,7 @@ What a kernel with a skew pair needs, none of it built:
 
 ### 4.7 Binding a loop to its kernel: the hook and the exact iteration (REQ-TC-833..836)
 
-`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1`: instead of the guarded SIR form of section 1, a clocked loop is bound to a
+`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` (both on by default since 2026-12-15, 4.23): instead of the guarded SIR form of section 1, a clocked loop is bound to a
 kernel of its description (4.5). `sir::clock::bind` rewrites the function, `sharc_cc::clockk` asks the engine and
 writes the guard's routine. A loop without a kernel stays as it is (today's code, not the guarded form).
 
@@ -563,7 +564,7 @@ computes; it reads 38 hot values back from memory and needs 5 words as the itera
 
 ### 4.9 Rows of an active mode are forced, not tested (REQ-TC-860)
 
-Switch: `SIR_CLOCK_FORCE=1` (off by default; `sir::clock::Guard::force` for a caller). The best hand kernel
+Switch: `SIR_CLOCK_FORCE=1` (on by default since 2026-12-15, 4.23; `sir::clock::Guard::force` for a caller). The best hand kernel
 has one difference test per lane where the clock pass had five: its level conditions (which hold for many
 samples in a row while a voice is live) are no hot tests at all. A word in the spare lane of the fold makes
 the guard fire on every sample of the live mode, and the routine evaluates the conditions exactly.
@@ -742,7 +743,7 @@ state in engine-owned paired records instead of lane stores to the instance (the
 
 ### 4.14 Frozen values: levels without a force (REQ-TC-867)
 
-Switch: `SIR_CLOCK_FREEZE=1` with `SIR_CLOCK_FORCE=1` (off by default; `sir::clock::Guard::freeze` for a
+Switch: `SIR_CLOCK_FREEZE=1` with `SIR_CLOCK_FORCE=1` (on by default since 2026-12-15, 4.23; `sir::clock::Guard::freeze` for a
 caller). This is the frozen select of section 4 item 1, built in `sir::clock::freeze` on the mode-table form.
 
 **Which conditions.** Planning runs in rounds (`plan::plan`). The first round is the plan of 4.9; the rows its
@@ -1084,7 +1085,7 @@ description too: `fmax T35 T36`). The call guard's description loaded words 83, 
 words its routine needs (`keep`) and once for the tests (`kdesc::describe` made the kept loads first and did not
 record them).
 
-**Values that change at edges only** (`SIR_CLOCK_HOIST=1`, `sir::clock::Guard::hoist`; off by default;
+**Values that change at edges only** (`SIR_CLOCK_HOIST=1`, `sir::clock::Guard::hoist`; on by default since 2026-12-15, 4.23;
 `sir::clock::hoist`). A stored or output value whose largest parts are built from constants, values from before the
 loop, words the hot path does not store and carried words has one value between two edges: such a part becomes a
 carried word, computed where the frozen words are (before the loop and after every exact iteration) and read as one
@@ -1131,7 +1132,7 @@ keeps, so a kept word a test loads is kept from that load.
 ### 4.20 Counter deadlines (REQ-TC-935, 2026-12-14)
 
 Designed and implemented by Gemini 4 Neon under the clocking agent's direction; reviewed, measured and integrated by
-the agent. With `SIR_CLOCK_DEADLINE=1` (`sir::clock::Guard::deadline`; off by default; `sir::clock::deadline`), a
+the agent. With `SIR_CLOCK_DEADLINE=1` (`sir::clock::Guard::deadline`; on by default since 2026-12-15, 4.23; `sir::clock::deadline`), a
 guessed ordered float compare one of whose sides is `float(n)` of an `i32` counter whose hot next value is `n + 1`
 and whose other side `P` changes at edges only gets no flip test. At each edge the planner computes, per such
 compare, the number `J` of hot iterations in `[0, 2^24]` over which the compare keeps its guess: from
@@ -1175,7 +1176,7 @@ also stores every shadow word (115 cycles), runs each band's event block behind 
 event values twice. The PM-bus stores of 4.16 are gone since the instance is resident. The shim pushed five
 caller-saved DAG registers and the circular B, I, L registers through R0, two instructions each.
 
-**The fast fire path** (`SIR_CLOCK_FAST_FIRE=1`, `sir::clock::Guard::fast_fire`; off by default;
+**The fast fire path** (`SIR_CLOCK_FAST_FIRE=1`, `sir::clock::Guard::fast_fire`; on by default since 2026-12-15, 4.23;
 `sir::clock::fire`, `sharc-cc` `clockk_shim`):
 
 - *The exact iteration from the equations* (REQ-TC-952, exit guard): the iteration is computed from the lifted,
@@ -1225,7 +1226,7 @@ the agent. This is the lazy form of section 2.3 (X4) and the step left open at t
 (4.20) trk's frozen descriptions still load, increment and store three counters every sample, test `K - n` and store
 the frozen latch's carried value (4.19); their only use in the hot path is the deadline test and their own stores.
 
-**The mechanism** (`SIR_CLOCK_LAZY=1`, `sir::clock::Guard::lazy`; off by default; `sir::clock::lazy`):
+**The mechanism** (`SIR_CLOCK_LAZY=1`, `sir::clock::Guard::lazy`; on by default since 2026-12-15, 4.23; `sir::clock::lazy`):
 
 - *A budget instead of a deadline test.* The planner carries `D = min J` (the least number of hot iterations over
   which every counter compare keeps its guess, 4.20) as an integer table word, computed at the edges. The hot body
@@ -1428,9 +1429,101 @@ by one: 158 cycles a fire of branches.
 Open: the hot iteration recomputed by the exit guard (313 cycles) is now half of a bench fire and wants the call
 guard's rest form or the kernel's own values; on the held tone, the per-band branches want branch-free selects.
 
+### 4.24 On by default, and the WCET-safe option (REQ-TC-943..948, 2026-12-15)
+
+The owner approved the design: the pipeline of 4.7-4.22 is on by default for normal builds, and a compiler option
+keeps today's loops for factory and firmware builds, whose timing budget is the worst case (a fire on every sample,
+4.15).
+
+**The settings in one table** (REQ-TC-943). `sir::clock::settings::SETTINGS` (crates/sir/src/clock/settings.rs) lists
+every `SIR_CLOCK*` setting with its default and what it does; `sir::clock` and `sharc_cc::clockk` read each one
+through `settings::value`, `on`, `not_off` or `number`, and no default is written anywhere else. A variable of the
+environment overrides its default; `=0` turns a stage off. The engine's budget stays an effort (attempts, stages,
+spill rounds, the core), never a time, so a kernel does not depend on the machine. Diagnostics and files
+(`SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_CACHE`) are not in the table.
+
+| setting | before | default now | what |
+|---|---|---|---|
+| `SIR_CLOCK` | off | on | the pass in the pipeline |
+| `SIR_CLOCK_KERNEL` | off | on | clocked loops bound to kernels (4.7); without a kernel the loop stays as it is |
+| `SIR_CLOCK_GUARD` | call | `exit` | the exit guard (4.7) |
+| `SIR_CLOCK_FORCE` | off | on | rows of an active mode forced (4.9; the freeze needs it) |
+| `SIR_CLOCK_FREEZE` | off | on | frozen levels (4.14) |
+| `SIR_CLOCK_HOIST` | off | on | edge values computed at the edges (4.19) |
+| `SIR_CLOCK_DEADLINE` | off | on | counter deadlines (4.20) |
+| `SIR_CLOCK_LAZY` | off | on | lazy counters and latches (4.22) |
+| `SIR_CLOCK_FAST_FIRE` | off | on | the fast fire path (4.21) |
+| `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
+| `SIR_CLOCK_SWING` | off | on | the core's times from the swing scheduler |
+| `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
+| `SIR_CLOCK_GAIN` | on | on | a kernel only when its II is below the estimate of the loop's code |
+| `SIR_CLOCK_RECORD`, `_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
+| `SIR_CLOCK_TABLE`, `_ATTEMPTS`, `_STAGES`, `_SPILLS`, `_MIN_II` | on, 40, 3, 0, 0 | the same | unchanged |
+
+This is the configuration trk was measured with in 4.22 (`SIR_CLOCK_FORCE=1` is in its scripts: frozen levels are
+told from edges by the force), with the engine's swing times and chain-step addressing, and with the gain check on.
+
+**Where it runs** (REQ-TC-944, REQ-TC-945). `sir::opt`'s clock step calls `sir::clock::pipeline`: nothing for a
+function whose attributes say `wcet_safe` or `opt_size` (`FuncAttrs::clock`), whatever the settings say; else each
+qualifying loop is bound to its kernel, or, with `SIR_CLOCK_KERNEL=0`, rewritten into the guarded form of section 1
+(a measuring aid; slower than the plain loop). `sir::clock::clock_loops` keeps the guarded form for its callers. The
+`sir` crate alone registers no kernel maker, so there every loop stays as it is. `-Os` never clocks: a kernel, its
+shim and its exact iteration grow the code, like the other transformations `-Os` turns off. A whole-program build
+binds kernels as a single-file build does (`sharc_cc::wp` runs through `clockk::with`). The module's survey for the
+kernels' instances (4.16: the reserve's init functions made `noinline`) runs only when a function of the module may
+be clocked (`sir::clock::wanted`, REQ-TC-948); without that rule a WCET-safe build of a Faust program with a reserve
+differed from today's in its init functions.
+
+**The option** (REQ-TC-946, REQ-TC-947). `sharc-cc -fwcet-safe` makes every function `wcet_safe` (`FuncAttrs`,
+text form `wcet_safe`; through `cfront::Options` for C and `sharc_cc::sirin` for `.sir`), so no loop is clocked and
+the output is the output of the build without the pass (`SIR_CLOCK=0`), which is today's. `-fno-wcet-safe` undoes
+it. The option wins over the environment: a developer's `SIR_CLOCK=1` does not make a firmware build clocked. The
+name follows the driver: `-f` for a code-generation choice with its `-fno-` form, beside `-fwcet-info`; it names
+the property a firmware build needs rather than the mechanism (`-fno-clock`), so a later transformation whose worst
+case is above the plain code's joins it without a change to firmware builds; `-m` options are for the target
+(`-mcpu`, `-mno-f1-loops`). `sharc-build -fwcet-safe` passes it to every compile (C and Faust modules),
+`sharc-faust --sharc-cc BIN -fwcet-safe` to its compile, `SHARC_BENCH_WCET_SAFE=1` to sharc-bench's.
+`sharc-cc --help` lists it.
+
+**Tests.** `crates/sharc-cc/tests/clock_default.rs`: with no setting in the environment the band program's loop is
+bound and computes the interpreter's words in the simulator; with `-fwcet-safe` and with `-Os` its listing is the
+listing with `SIR_CLOCK=0`; `-fno-wcet-safe` gives the default's (both CPUs). The tests of one stage (sir
+`tests/clock.rs`, sir-smt `tests/clock_table.rs`, sharc-cc `tests/clockk_sim.rs`) start from `Guard::plain()` (the
+pass's first form, whatever the defaults) through `sir::clock::with_guard`; where they checked that an unset stage
+equals the stage off they now check that it equals the setting's value.
+
+**Listings.** @@IDENT@@
+
+**trk** (frozen-level inputs, `--reserve 256`; cycles a sample adsp-2146x / adsp-2156x, sharc-bench `--fast`,
+one run each; every hash today's: 5e6318e4 bench, 008d70a0 held tone):
+
+| build | bench | held tone | every sample fires | compile (cold) |
+|---|---|---|---|---|
+| main (before the change) | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | 24 s |
+| default (kernel bound, II 292 / 364) | 355.1 / 430.4 (11 of 256 fire) | 363.8 / 439.2 (150 of 4096 fire) | 1087.6 / 1196.6 | 513-536 s / 240 s |
+| `-fwcet-safe` | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | 24 s |
+
+The `-fwcet-safe` listings are byte for byte main's on both CPUs, also with `SIR_CLOCK=1` in the environment. The
+kernels are the engine's serial schedules (II 292 on the 2146x, 364 on the 2156x): the swing times found no shorter
+one on this main, so the default build is the 4.22 build without the record. A warm compile (`SIR_CLOCK_CACHE`
+replaying the search) takes 27 s and gives the same listing. The cold compile times were taken with another agent's
+build on the machine (two runs on the 2146x: 513 s and 536 s).
+
+**What stands in the way of the default.** The gain check passed trk's kernel, and trk's bench got slower by 163 / 225 cycles a sample: the
+check compares the kernel's II with the count of the loop's sir instructions before the backend (about 590 for trk),
+not with the cycles of today's code (about 190), so it does not protect a loop whose plain code is good. Only the held
+tone is faster (by 154 / 60 cycles). Three things stand in the way: (1) the gain estimate should be the cycles of the
+plain loop (its listing's iteration, or the backend's estimate), so a default build is never slower than today's on
+an input like trk's bench; (2) the cold compile of a program with a qualifying loop takes 4 to 9 minutes instead of
+24 s, which a default build cannot ask of a user (the effort budget, or a cheaper first attempt, would have to come
+down); (3) the kernel's every-sample-fires cost (1088 / 1197) is 5.7 / 5.8 times the plain loop's, which is why
+firmware and factory builds must give `-fwcet-safe`. The option and the settings table do not depend on (1) and (2)
+and hold whatever the defaults become.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
-- ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
+- ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.23).
+- ADR-TC-CLOCK-DEFAULT: the pipeline on by default, `-fwcet-safe` for firmware and factory builds (4.23).
 - REQ-TC-790: lifting a qualifying loop body to equations and declining otherwise.
 - REQ-TC-791: rate classification and the exact change condition (X1).
 - REQ-TC-792: superset guard rows by weakening only, with a per-instance obligation (X2).
@@ -1487,6 +1580,12 @@ guard's rest form or the kernel's own values; on the held tone, the per-band bra
 - REQ-TC-987: a fire of a skewed kernel runs the exact iteration and then A(k + 1) (4.23).
 - REQ-TC-988: the split of a skewed iteration checked before binding (4.23).
 - REQ-TC-989: the resident table kept across the loop's own last iterations by a snapshot of the words it reads (4.23).
+- REQ-TC-943: every setting of the pipeline and its default in one table; efforts, never times (4.24).
+- REQ-TC-944: clocked loops bound to kernels by default, the measured configuration, the gain check on (4.24).
+- REQ-TC-945: no clocked loop in a WCET-safe or size-optimised function, whatever the settings say (4.24).
+- REQ-TC-946: the compiler option `-fwcet-safe` (and `-fno-wcet-safe`): today's code (4.24).
+- REQ-TC-947: `-fwcet-safe` through sharc-build and sharc-faust (4.24).
+- REQ-TC-948: the module's survey for clocking only when one of its functions may be clocked (4.24).
 
 ## 6. Gates (S2)
 
@@ -1496,9 +1595,17 @@ guard's rest form or the kernel's own values; on the held tone, the per-band bra
 | held tone | below today's compiler on the same simulator |
 | default | guard on by default only if held-tone trk <= today |
 
-## 7. Status (2026-12-13)
+Default (2026-12-15, section 4.23): on by default with the measured configuration. The held-tone gate holds (363.8 /
+439.2 against 517.9 / 499.6); the bench gate does not (355.1 / 430.4 against 192.0 / 205.9, and the 92 / 100 target
+is open), and the gain check did not keep trk's kernel out (4.23, what stands in the way). Firmware and factory builds
+give `-fwcet-safe`: their listings are today's.
 
-`sir::clock` is in the pipeline after the first `canon_loops` of the function stage, behind `SIR_CLOCK=1`.
+## 7. Status (2026-12-15)
+
+`sir::clock` is in the pipeline after the first `canon_loops` of the function stage, on by default since 2026-12-15
+(section 4.23): every setting and its default is in `sir::clock::settings`, `SIR_CLOCK=0` turns the pass off, and a
+function compiled with `-fwcet-safe` or `-Os` is never clocked. The entries below from before 2026-12-15 describe
+the pass when it was behind `SIR_CLOCK=1` and each stage was off by default.
 
 - Faust trk: lifted (188 stored words: 100 held, 5 counters, 48 shadows, 35 tick), 105 assumptions, 31 rows. Hot
   block: 80 mul, 71 add/sub, 7 max, 6 abs, 11 float compares, 90 loads; fast block: 39 stores. This is the

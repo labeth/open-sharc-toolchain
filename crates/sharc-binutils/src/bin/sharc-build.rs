@@ -171,7 +171,7 @@ const SLOTS: &[Slot] = &[
 ];
 
 impl Cli {
-    // TRLC-LINKS: REQ-TC-030
+    // TRLC-LINKS: REQ-TC-030, REQ-TC-947
     /// The options without a value (false: `a` is none of them).
     fn flag(&mut self, a: &str) -> bool {
         match a {

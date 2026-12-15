@@ -49,6 +49,14 @@ struct Cli {
     asm: bool,
 }
 
+impl Cli {
+    // TRLC-LINKS: REQ-TC-055, REQ-TC-947
+    /// Whether an option asks for the compile, which needs `--sharc-cc`.
+    fn compiles(&self) -> bool {
+        self.exact || self.wcet_safe || self.asm
+    }
+}
+
 /// An option with a value and the setting it fills.
 type ValueOpt = (&'static str, fn(&mut Cli, String));
 
@@ -127,7 +135,7 @@ fn parse(args: Vec<String>) -> Cli {
     if cli.req.out.is_empty() {
         fail(format!("no -o OUT.c\n{USAGE}"));
     }
-    if (cli.exact || cli.wcet_safe || cli.asm) && cli.sharc_cc.is_none() {
+    if cli.compiles() && cli.sharc_cc.is_none() {
         fail("--exact, -fwcet-safe and -S need --sharc-cc");
     }
     (cli.req.name, cli.req.dsp) = (name, dsp);
@@ -149,7 +157,7 @@ fn beside(out: &str, suffix: &str) -> PathBuf {
     ))
 }
 
-// TRLC-LINKS: REQ-TC-055
+// TRLC-LINKS: REQ-TC-055, REQ-TC-947
 /// Compiles OUT.c with sharc-cc -O2 [-ffast-math] [-fwcet-safe] to OUT.o or OUT.s.
 fn compile(cli: &Cli, cc: &str) {
     let mut c = Command::new(cc);

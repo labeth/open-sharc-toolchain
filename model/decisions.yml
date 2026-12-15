@@ -2421,6 +2421,32 @@ decisions:
     kernel producer exists.'
   - Flip guards for held tones, lazy counters and the mode-table form of the guard (X3, X4) are later steps of the
     same pass and need per-instance private storage (open contract point of the design).
+- id: ADR-TC-CLOCK-DEFAULT
+  title: The clocking pipeline on by default; -fwcet-safe keeps today's loops for firmware and factory builds
+  status: proposed
+  date: '2026-12-15'
+  context: 'Clocked loops bound to kernels (ADR-TC-CLOCK, docs/design/clocking.md 4.7-4.22) lower the average cost
+    of event-driven sample loops but raise their worst case: a fire on every sample runs the hot iteration and the
+    exact one (trk about 1090 / 1200 cycles a sample against about 190 / 203 for today''s loop, 4.15). The pipeline
+    was switched only by environment variables, each stage off by default, with the defaults written where each
+    variable was read. The owner approved the design: the pipeline on by default for normal builds, and an explicit
+    compiler option that keeps today''s loops for factory and firmware builds, whose timing budget is the worst
+    case. Options for the option: -fno-clock (the mechanism), -mwcet (a target option), -fwcet-safe (the property).'
+  decision: 'Every SIR_CLOCK* setting and its default in one table (sir::clock::settings); the defaults are the
+    configuration trk was measured with (exit guard, forced and frozen levels, hoisting, counter deadlines, lazy
+    counters, the fast fire path, the engine''s core alone with swing times and chain-step addressing), the gain
+    check on; an environment variable overrides its default. A function whose attributes say wcet_safe or opt_size
+    is never clocked, whatever the settings say. sharc-cc -fwcet-safe (and -fno-wcet-safe) makes every function
+    wcet_safe: its output is the output without the pass. -f because it is a code-generation choice with a -fno-
+    form, beside -fwcet-info; named for the property, so a later transformation whose worst case is above the
+    plain code''s can join it without a change to firmware builds. sharc-build and sharc-faust pass it on.
+    REQ-TC-943..948.'
+  consequences:
+  - 'trk (sharc-bench, cycles a sample adsp-2146x / adsp-2156x, hashes today''s): main 192.0 / 205.9, held tone 517.9 / 499.6; the default binds the engine''s serial kernel (II 292 / 364, the gain check passes it): bench 355.1 / 430.4, held tone 363.8 / 439.2, every sample firing 1087.6 / 1196.6; cold compile 240-536 s against 24 s (docs/design/clocking.md 4.23).'
+  - 'Firmware and factory builds must give -fwcet-safe (sharc-build -fwcet-safe); trk''s listing with it is the
+    listing of the compiler before the change on both CPUs.'
+  - 'The gain check compares the II with the count of the loop''s sir instructions, not the cycles of its plain code, so it lets through a kernel that is slower than today''s loop (trk''s bench); the default should land on main only with a kernel that beats the plain loop, or a gain check in cycles, and a cold compile a user can wait for. The defaults are one table (sir::clock::settings), so that change is one line each.'
+  - 'The tests of one stage start from sir::clock::Guard::plain(), so they do not move with the defaults.'
 - id: ADR-TC-CI-SHARDS
   title: The tests built once with an optimised, fully checked profile and run in parallel shards
   status: proposed

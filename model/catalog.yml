@@ -350,6 +350,24 @@ catalog:
   - id: EVT-CLOCK
     name: the compiler clocks a sample loop
     definition: The clocking pass (crates/sir/src/clock, SIR_CLOCK=1) lifts, classifies and guards a sample loop.
+  - id: EVT-CLOCK-SETTING
+    name: the compiler reads a setting of the clocking pipeline
+    definition: sir::clock or sharc_cc::clockk reads a SIR_CLOCK* setting (sir::clock::settings, its environment variable
+      or its default).
+  - id: EVT-CLOCK-MAY
+    name: the compiler optimises a function that may be clocked
+    definition: sir::opt's clock step (sir::clock::pipeline) runs on a function whose attributes say neither wcet_safe nor
+      opt_size (sir::FuncAttrs::clock), with the pass on (SIR_CLOCK, on by default).
+  - id: EVT-CLOCK-MAY-NOT
+    name: the compiler optimises a function kept from clocking
+    definition: sir::opt's clock step runs on a function whose attributes say wcet_safe (sharc-cc -fwcet-safe) or opt_size
+      (-Os).
+  - id: EVT-CC-WCET-SAFE
+    name: the compiler is given -fwcet-safe
+    definition: sharc-cc's command line has -fwcet-safe, not followed by -fno-wcet-safe.
+  - id: EVT-BUILD-WCET-SAFE
+    name: a build command is given -fwcet-safe
+    definition: sharc-build or sharc-faust (with --sharc-cc) is given -fwcet-safe.
   - id: EVT-CLOCK-PLAN
     name: the compiler plans the lanes of a clocked sample loop
     definition: The clocking pass groups the hot values of a clocked sample loop into lane classes and lane pairs.

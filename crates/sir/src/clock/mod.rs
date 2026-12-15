@@ -92,7 +92,7 @@ pub fn enabled_for(f: &Function) -> bool {
     enabled() && f.attrs.clock()
 }
 
-// TRLC-LINKS: REQ-TC-945
+// TRLC-LINKS: REQ-TC-945, REQ-TC-948
 /// Whether the pipeline may clock a loop of module `m` ([`enabled_for`] one of its
 /// functions): only then does a driver prepare the module for it ([`survey`]).
 pub fn wanted(m: &Module) -> bool {

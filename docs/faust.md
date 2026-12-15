@@ -41,6 +41,7 @@ For each `NAME.dsp` input sharc-build
 | `--faust PATH` | Faust for `--faust-via c`; else `$FAUST`, `target/faust-sir/bin/faust`, `faust` on PATH |
 | `--faust-header DIR` | where `NAME.h` goes; else the `--keep` directory, else the directory of `-o` |
 | `--exact` | the module without `-ffast-math` (fast math is the default for Faust code, below) |
+| `-fwcet-safe` | every compiler run keeps the worst case of every loop: no clocked loop (docs/design/clocking.md 4.23); for firmware and factory builds |
 
 `NAME` is the file's stem with every other character than a letter, digit or `_` made `_`.
 
@@ -48,7 +49,7 @@ For each `NAME.dsp` input sharc-build
 
 ```text
 sharc-faust NAME file.dsp -o NAME.c [--bench] [--sir [--reserve N [--reserve-pm N]]] [--scalars-first]
-        [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc target/release/sharc-cc [--exact] [-S]]
+        [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc target/release/sharc-cc [--exact] [-fwcet-safe] [-S]]
 ```
 
 writes the committed test and benchmark sources:
@@ -77,7 +78,7 @@ writes the committed test and benchmark sources:
   must run before any other call of the instance, with a block of each instance's own
   (`float __pm block[NAME_RESERVE_PM]`). The `--bench` harness does that for its instance.
 - `--sharc-cc` also compiles the result with `-O2 -ffast-math`, or with `-O2` alone when
-  `--exact` is given. **Fast math is the default for Faust code** (since 2026-12-04): all 282
+  `--exact` is given, and with `-fwcet-safe` when that is given (no clocked loop). **Fast math is the default for Faust code** (since 2026-12-04): all 282
   runnable programs of the differential test below stay within its tolerance under it (135
   of them bit-exact), and it makes `fminf`/`fmaxf` one MIN/MAX instruction each (no NaN
   argument assumed) and division a reciprocal and two Newton steps (at most 4 ulp,

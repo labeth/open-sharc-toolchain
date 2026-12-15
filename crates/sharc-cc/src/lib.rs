@@ -2850,7 +2850,7 @@ pub fn optimize_with(m: &mut Module, o: &driver::Opts, hk: &hooks::Active) -> Re
 /// The `sir` passes of [`optimize_with`] (observed), without the module-level hooks after
 /// them (crate::wp runs those once its imported functions are removed again); functions
 /// nothing refers to any more are removed at the end.
-// TRLC-LINKS: REQ-TC-521
+// TRLC-LINKS: REQ-TC-521, REQ-TC-948
 pub fn optimize_sir(m: &mut Module, hk: &hooks::Active) -> Result<(), String> {
     if sir::clock::wanted(m) {
         sir::clock::set_prover(clock_obligation);
