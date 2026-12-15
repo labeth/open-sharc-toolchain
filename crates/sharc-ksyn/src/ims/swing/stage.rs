@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-KSYN
-//! Cheap Eichenberger–Davidson stage scheduling for fixed modulo rows `q_i = t_i mod II`
-//! (REQ-TC-911): exits in O(E) when no node can shift stages relative to the anchor (e.g.
-//! guarded loops), and runs bounded coordinate descent to cut `MaxLive` on unguarded loops.
+//! Cheap Eichenberger–Davidson stage scheduling and coupled-group stage shifting for fixed
+//! modulo rows `q_i = t_i mod II` (REQ-TC-911, REQ-TC-972): exits in O(E) when no node can
+//! shift stages relative to the anchor, and runs bounded coordinate + pair/chain-group stage
+//! descent minimizing `(over_cap_excess, max_file_live, sum_live)` while preserving exact
+//! `(Mul, Alu)` packing and bus slots.
 
+use std::collections::{BTreeSet, VecDeque};
+
+use super::repair::partner_of;
 use crate::ims::{early, Ims};
 use crate::ir::Unit;
 use crate::rows::At;
 
 /// Maximum coordinate-descent passes over free stage assignments.
-const STAGE_PASSES: usize = 4;
+const STAGE_PASSES: usize = 6;
+/// Maximum tightly-coupled nodes shifted together in one atomic stage-group move.
+const MAX_STAGE_GROUP: usize = 8;
+
+/// Stage-pressure score minimized by [`optimize_stages`]: `(over_cap_excess, max_file, sum_live)`.
+type StageScore = (usize, usize, i64);
 
 /// Difference constraints `s[to] - s[from] >= weight` for fixed modulo rows `q`.
 struct StageGraph {
@@ -144,23 +154,26 @@ fn has_stage_freedom(s: &Ims, sg: &StageGraph) -> bool {
     sg.nodes.iter().any(|&o| hi[o] > lo[o])
 }
 
-// TRLC-LINKS: REQ-TC-911
-/// Coordinate descent over node stages minimizing `(max_file_live, sum_live)`.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-972
+/// Coordinate descent over single-node and tightly-coupled group stages minimizing
+/// `(over_cap_excess, max_file_live, sum_live)`.
 fn optimize_stages(s: &Ims, sg: &StageGraph, mut st: Vec<i32>) -> Vec<i32> {
     let mut best_sc = stage_live_score(s, sg, &st);
     for _ in 0..STAGE_PASSES {
-        if !optimize_stage_pass((s, sg), (&mut st, &mut best_sc)) {
+        let mut improved = optimize_stage_pass((s, sg), (&mut st, &mut best_sc));
+        improved |= optimize_group_pass((s, sg), (&mut st, &mut best_sc));
+        if !improved {
             break;
         }
     }
     st
 }
 
-// TRLC-LINKS: REQ-TC-911
+// TRLC-LINKS: REQ-TC-911, REQ-TC-972
 /// One coordinate-descent pass over all placed nodes; returns `true` on any strict gain.
 fn optimize_stage_pass(
     (s, sg): (&Ims, &StageGraph),
-    (st, best_sc): (&mut [i32], &mut (usize, i64)),
+    (st, best_sc): (&mut [i32], &mut StageScore),
 ) -> bool {
     let mut improved = false;
     for &o in &sg.nodes {
@@ -171,12 +184,12 @@ fn optimize_stage_pass(
     improved
 }
 
-// TRLC-LINKS: REQ-TC-911
+// TRLC-LINKS: REQ-TC-911, REQ-TC-972
 /// Try every legal stage for node `o` given its neighbours' current stages; keep any strict gain.
 fn try_shift_node(
     (s, sg): (&Ims, &StageGraph),
     o: usize,
-    (st, best_sc): (&mut [i32], &mut (usize, i64)),
+    (st, best_sc): (&mut [i32], &mut StageScore),
 ) -> bool {
     let (lo, hi) = node_stage_window(sg, o, st);
     if lo >= hi {
@@ -199,6 +212,132 @@ fn try_shift_node(
     best != old
 }
 
+// TRLC-LINKS: REQ-TC-972
+/// Atomic pair and tight-chain stage shifting: shifts small stage-locked groups (packed
+/// `(Mul, Alu)` pairs or tight `s[v] - s[u] == c` chains up to [`MAX_STAGE_GROUP`]) together
+/// by `-1` or `+1` stage when individual nodes have zero single-node freedom.
+fn optimize_group_pass(
+    (s, sg): (&Ims, &StageGraph),
+    (st, best_sc): (&mut [i32], &mut StageScore),
+) -> bool {
+    let mut improved = false;
+    for &o in &sg.nodes {
+        if s.rows.cx.unit(o) != Unit::Call && try_shift_group_both((s, sg), o, (st, best_sc)) {
+            improved = true;
+        }
+    }
+    improved
+}
+
+// TRLC-LINKS: REQ-TC-972
+/// Try shifting the minimal stage-locked group seeded at `o` by `-1` then `+1` stage.
+fn try_shift_group_both(
+    (s, sg): (&Ims, &StageGraph),
+    o: usize,
+    (st, best_sc): (&mut [i32], &mut StageScore),
+) -> bool {
+    try_shift_group((s, sg), (o, -1), (st, best_sc))
+        || try_shift_group((s, sg), (o, 1), (st, best_sc))
+}
+
+// TRLC-LINKS: REQ-TC-972
+/// Collect the minimal closure of nodes forced to shift with `seed` by `delta` (`±1`) and
+/// commit the shift if legal and strictly improving `best_sc`.
+fn try_shift_group(
+    (s, sg): (&Ims, &StageGraph),
+    (seed, delta): (usize, i32),
+    (st, best_sc): (&mut [i32], &mut StageScore),
+) -> bool {
+    let Some(group) = collect_stage_closure((s, sg), (seed, delta), st) else {
+        return false;
+    };
+    if group.len() < 2 {
+        return false;
+    }
+    for &u in &group {
+        st[u] += delta;
+    }
+    let sc = stage_live_score(s, sg, st);
+    if sc < *best_sc {
+        *best_sc = sc;
+        return true;
+    }
+    for &u in &group {
+        st[u] -= delta;
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-972
+/// Minimal closure of nodes that must move with `seed` by `delta` (packed partner + tight
+/// stage-diff edges) within `[s_lo, s_hi]` and `<= MAX_STAGE_GROUP`.
+fn collect_stage_closure(
+    (s, sg): (&Ims, &StageGraph),
+    (seed, delta): (usize, i32),
+    st: &[i32],
+) -> Option<Vec<usize>> {
+    let mut seen = BTreeSet::from([seed]);
+    let mut q = VecDeque::from([seed]);
+    while let Some(u) = q.pop_front() {
+        if !node_stage_shift_ok((s, sg), (u, st[u] + delta)) {
+            return None;
+        }
+        enqueue_partner(s, u, (&mut seen, &mut q));
+        push_tight_stage_neighbors((sg, st), (u, delta), (&mut seen, &mut q));
+        if seen.len() > MAX_STAGE_GROUP {
+            return None;
+        }
+    }
+    Some(seen.into_iter().collect())
+}
+
+// TRLC-LINKS: REQ-TC-972
+/// Whether non-guard node `u` stays within `[s_lo[u], s_hi[u]]` at stage `next`.
+fn node_stage_shift_ok((s, sg): (&Ims, &StageGraph), (u, next): (usize, i32)) -> bool {
+    next >= sg.s_lo[u] && next <= sg.s_hi[u] && s.rows.cx.unit(u) != Unit::Call
+}
+
+// TRLC-LINKS: REQ-TC-972
+/// Enqueue `u`'s packed MF partner into the stage-closure queue if present and unseen.
+fn enqueue_partner(s: &Ims, u: usize, (seen, q): (&mut BTreeSet<usize>, &mut VecDeque<usize>)) {
+    if let Some(p) = partner_of(&s.rows, u).filter(|p| seen.insert(*p)) {
+        q.push_back(p);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-972
+/// Enqueue neighbors whose stage difference constraint `s[v] - s[u] >= c` would break if `u`
+/// shifts by `delta` alone.
+fn push_tight_stage_neighbors(
+    (sg, st): (&StageGraph, &[i32]),
+    (node, delta): (usize, i32),
+    (seen, q): (&mut BTreeSet<usize>, &mut VecDeque<usize>),
+) {
+    for &edge in &sg.diffs {
+        if let Some(nb) =
+            forced_stage_neighbor(st, edge, (node, delta)).filter(|nb| seen.insert(*nb))
+        {
+            q.push_back(nb);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-972
+/// Neighbor forced to move with `node` by `delta` along stage-difference edge `(u, v, c)`.
+fn forced_stage_neighbor(
+    st: &[i32],
+    (u, v, c): (usize, usize, i32),
+    (node, delta): (usize, i32),
+) -> Option<usize> {
+    if delta > 0 && u == node {
+        return (st[v] < st[u] + delta + c).then_some(v);
+    }
+    if delta < 0 && v == node {
+        return (st[v] + delta < st[u] + c).then_some(u);
+    }
+    None
+}
+
 // TRLC-LINKS: REQ-TC-911
 /// Current legal stage range `[lo, hi]` of node `o` given neighbours' stages `st`.
 fn node_stage_window(sg: &StageGraph, o: usize, st: &[i32]) -> (i32, i32) {
@@ -214,11 +353,12 @@ fn node_stage_window(sg: &StageGraph, o: usize, st: &[i32]) -> (i32, i32) {
     (lo, hi)
 }
 
-// TRLC-LINKS: REQ-TC-911
-/// Evaluate `(max_file_live, sum_live)` for candidate stage vector `st`.
-fn stage_live_score(s: &Ims, sg: &StageGraph, st: &[i32]) -> (usize, i64) {
+// TRLC-LINKS: REQ-TC-911, REQ-TC-972
+/// Evaluate `(over_cap_excess, max_file_live, sum_live)` for candidate stage vector `st`.
+fn stage_live_score(s: &Ims, sg: &StageGraph, st: &[i32]) -> StageScore {
     let r = &s.rows;
     let ii = r.ii;
+    let cap = (16 - r.cx.pinned.count_ones()) as usize;
     let mut file = vec![0usize; ii as usize];
     let mut sum = 0i64;
     let at = |o: usize| {
@@ -238,7 +378,9 @@ fn stage_live_score(s: &Ims, sg: &StageGraph, st: &[i32]) -> (usize, i64) {
             (w + 1..=e.min(w + ii)).for_each(|tau| file[tau.rem_euclid(ii) as usize] += 1);
         }
     }
-    (file.into_iter().max().unwrap_or(0), sum)
+    let over: usize = file.iter().map(|&c| c.saturating_sub(cap)).sum();
+    let max_f = file.into_iter().max().unwrap_or(0);
+    (over, max_f, sum)
 }
 
 // TRLC-LINKS: REQ-TC-911
