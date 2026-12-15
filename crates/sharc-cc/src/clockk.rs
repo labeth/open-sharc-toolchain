@@ -245,12 +245,29 @@ fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
     let desc = ksd::parse(text).map_err(|e| format!("description: {e}"))?;
     let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF") != 0);
     let cx = Ctx::new(&desc, model);
-    let (sched, spills) = schedule(&cx, budget())?;
+    let mut b = budget();
+    // Under the diagnosis the engine logs each II's first miss to standard error.
+    b.log |= crate::clockk_diag::on();
+    let file = crate::clockk_diag::request(text, cpu, &cx, &b);
+    let at = std::time::Instant::now();
+    let found = synth_of(&desc, &cx, b);
+    if let Some(file) = file {
+        let how = found.as_ref().map(|s| format!("II {}", s.1));
+        crate::clockk_diag::log(&format!("{file}: {how:?} in {:.1?}", at.elapsed()));
+    }
+    found
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// [`synth`] of the parsed description `desc` in context `cx` with budget `b`.
+fn synth_of(desc: &sharc_ksyn::desc::Desc, cx: &Ctx, b: search::Budget) -> Result<Synth, String> {
+    let model = cx.m;
+    let (sched, spills) = schedule(cx, b)?;
     // The description the engine scheduled (with its spills); the kernel is validated
     // against the one it was given.
-    let rd = sharc_ksyn::spill::apply_rounds(&desc, &spills);
-    let rcx = Ctx::rewritten(&rd, &desc, model);
-    let cx = if spills.is_empty() { &cx } else { &rcx };
+    let rd = sharc_ksyn::spill::apply_rounds(desc, &spills);
+    let rcx = Ctx::rewritten(&rd, desc, model);
+    let cx = if spills.is_empty() { cx } else { &rcx };
     let k = sharc_ksyn::emit::emit(cx, &sched)?;
     sharc_ksyn::validate::validate(cx, &sched, &k).map_err(|e| format!("validate: {e}"))?;
     let record = record_words(&k, cx.d)?;
@@ -314,20 +331,31 @@ const DM_ONLY: [(&str, &str); 4] = [
     ("region REC record bus=pm\n", "region REC record bus=dm\n"),
 ];
 
-// TRLC-LINKS: REQ-TC-861, REQ-TC-930
+// TRLC-LINKS: REQ-TC-861, REQ-TC-930, REQ-TC-976
 /// The validated kernel of description `text` whose instance has a part in program
 /// memory only where `fits` its words (the instance is in the program's reserve with a
 /// part there, docs/design/clocking.md 4.18): when the engine puts more words into
-/// program memory, the kernel of the description with them in data memory.
-fn synth_parts(text: &str, cpu: Cpu, fits: impl Fn(&Kernel) -> bool) -> Result<Synth, String> {
-    let found = synth(text, cpu)?;
-    if found.0.inst.pm == 0 || fits(&found.0) {
-        return Ok(found);
+/// program memory, the kernel of the description with them in data memory. Without a
+/// part at all (`pm` false) the description goes to the engine with them in data memory
+/// at once: a kernel with words in program memory could not be taken, so its search
+/// would be spent for nothing.
+fn synth_parts(
+    text: &str,
+    (cpu, pm): (Cpu, bool),
+    fits: impl Fn(&Kernel) -> bool,
+) -> Result<Synth, String> {
+    let dm = || {
+        DM_ONLY
+            .iter()
+            .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1))
+    };
+    if pm {
+        let found = synth(text, cpu)?;
+        if found.0.inst.pm == 0 || fits(&found.0) {
+            return Ok(found);
+        }
     }
-    let dm = DM_ONLY
-        .iter()
-        .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1));
-    let found = synth(&dm, cpu)?;
+    let found = synth(&dm(), cpu)?;
     match found.0.inst.pm {
         0 => Ok(found),
         _ => Err("the kernel's instance needs program memory".into()),
@@ -367,8 +395,12 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
             .is_some_and(|(_, w)| u64::from(k.inst.dm) < u64::from(w))
     };
     let in_pm = |k: &Kernel| r.reserve_pm.is_some_and(|w| k.inst.pm <= w);
-    let (k, ii, vals, rec) = synth_parts(text, cpu, |k| in_dm(k) && in_pm(k))?;
-    accept(&k, ii, (r, gain))?;
+    let (k, ii, vals, rec) = synth_parts(text, (cpu, r.reserve_pm.is_some()), |k| {
+        in_dm(k) && in_pm(k)
+    })?;
+    let taken = accept(&k, ii, (r, gain));
+    crate::clockk_diag::log(&format!("{name}: II {ii} taken {taken:?}"));
+    taken?;
     let resident = in_dm(&k);
     let record = r
         .desc

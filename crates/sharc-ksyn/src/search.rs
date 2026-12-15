@@ -263,6 +263,10 @@ struct Tally {
 /// Spill rounds tried at one II after the description (or the last rounds) missed
 /// ([`Budget::spill`]).
 pub const SPILL_ROUNDS: usize = 3;
+/// The version of the search's policy in the cache key ([`crate::cache::key`], REQ-TC-975):
+/// raised whenever a change to the search can give another schedule for the same
+/// description and budget, so records of the older search are searched again.
+pub const SEARCH_POLICY: u32 = 1;
 /// Values spilled per round at most ([`Budget::spill`]).
 pub const SPILLS_PER_ROUND: usize = 4;
 

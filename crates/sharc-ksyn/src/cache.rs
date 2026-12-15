@@ -27,7 +27,7 @@ pub struct Record {
 /// The cache key of searching `cx` with budget `b`.
 pub fn key(cx: &Ctx, b: &Budget) -> u64 {
     let text = format!(
-        "{}\n{:?}\nsharc-ksyn {}\n{} {} {} {} {} {} {:?}{}",
+        "{}\n{:?}\nsharc-ksyn {}\n{} {} {} {} {} {} {:?}{}{}",
         crate::ksd::print(cx.d),
         cx.m.cpu,
         env!("CARGO_PKG_VERSION"),
@@ -39,8 +39,27 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
         b.min_ii,
         b.fix,
         key_flags(cx, b),
+        key_policy(b),
     );
     fnv(text.as_bytes())
+}
+
+// TRLC-LINKS: REQ-TC-975
+/// The search's mode and policy in the key: the constructive core's mode, the spill rounds,
+/// the robust rules, the pressure share, rematerialisation and [`search::SEARCH_POLICY`], so a
+/// record made under another mode or an older search (a serial schedule, say) is never
+/// replayed for a search that could do better.
+fn key_policy(b: &Budget) -> String {
+    format!(
+        " core {} spill {}x{} robust {} pressure {} remat {} policy {}",
+        b.core,
+        b.spill.0,
+        b.spill.1,
+        b.robust,
+        b.pressure,
+        b.remat,
+        search::SEARCH_POLICY
+    )
 }
 
 // TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-914

@@ -82,6 +82,47 @@ fn cache_replays_the_search() {
     assert_ne!(key, cache::key(&cx, &budget(6)));
 }
 
+// TRLC-LINKS: REQ-TC-975
+/// The cache key tells the core's mode and the spill rounds apart: a record of the serial
+/// schedule (core 2) or of a search without spills is never replayed for another mode.
+#[test]
+fn cache_key_has_the_core_mode_and_spills() {
+    use sharc_ksyn::cache;
+    let d = ksd::parse(SMALL).expect("parses");
+    let cx = Ctx::new(&d, Model::new(Cpu::Adsp2156x));
+    let b = budget(5);
+    let key = cache::key(&cx, &b);
+    for other in [
+        search::Budget {
+            core: 2,
+            ..b.clone()
+        },
+        search::Budget {
+            core: 1,
+            ..b.clone()
+        },
+        search::Budget {
+            spill: (3, b.spill.1),
+            ..b.clone()
+        },
+        search::Budget {
+            spill: (b.spill.0, b.spill.1 + 1),
+            ..b.clone()
+        },
+        search::Budget {
+            robust: !b.robust,
+            ..b.clone()
+        },
+        search::Budget {
+            remat: !b.remat,
+            ..b.clone()
+        },
+    ] {
+        assert_ne!(key, cache::key(&cx, &other), "{other:?}");
+    }
+    assert_eq!(key, cache::key(&cx, &b.clone()));
+}
+
 /// Six loads and six stores of a stream the description puts on the DM bus, two of a table.
 const DM_BOUND: &str = "
 kernel dmb
