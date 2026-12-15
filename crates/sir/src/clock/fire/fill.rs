@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Demand-driven, store-as-you-go table refill with sentinel-guarded flip-test bypass
-//! (REQ-TC-954).
+//! (docs/design/clocking.md section 4.21, REQ-TC-954).
 
 use super::super::bind::{Cx, Kernel, TableWord, R};
 use super::super::expr::{Dag, Id, Key};

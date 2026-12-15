@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Fast-fire exact iteration and demand-driven table refill (`SIR_CLOCK_FAST_FIRE=1`,
-//! REQ-TC-951..955).
+//! REQ-TC-951..955; docs/design/clocking.md section 4.21).
 //!
 //! When enabled, replaces the default cloned-CFG exact iteration and [`super::bind::Cx::fill`]
 //! with an equation-driven staged exact function (for exit guards, [`Form::Whole`]) or a

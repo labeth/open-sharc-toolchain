@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Outside-value definition and hash-consed DAG emission for fast-fire routines
-//! (REQ-TC-952).
+//! (docs/design/clocking.md section 4.21, REQ-TC-952).
 
 use super::super::bind::{inst, pure, Cx, Scope, R, STRAY};
 use super::super::expr::{Dag, Id, Key, Node};

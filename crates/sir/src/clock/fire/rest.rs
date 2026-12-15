@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Shadow-promoted cloned-CFG fast-fire routine for [`Form::Rest`] and integer-div
-//! fallbacks (REQ-TC-955).
+//! fallbacks (docs/design/clocking.md section 4.21, REQ-TC-955).
 
 use super::super::bind::{
     defs, exact_attrs, inst, touched, Cx, Exact, Form, Frame, Routine, Scope, TableWord, R,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Mode-product and zero-gated `Select` `Or`-chain short-circuiting with two-tier
-//! branching (REQ-TC-953).
+//! branching (docs/design/clocking.md section 4.21, REQ-TC-953).
 
 use super::super::bind::R;
 use super::super::expr::{Dag, Id, Key, Node};

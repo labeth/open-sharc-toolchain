@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Release-stage WAR scheduling, lazy `Prev` save selection, and intra-stage / intra-group
-//! WAR/RAW SCC item ordering (REQ-TC-952).
+//! WAR/RAW SCC item ordering (docs/design/clocking.md section 4.21, REQ-TC-952).
 
 use super::super::expr::{Dag, Id, Key, Node};
 use super::graph::scc_topo_order;

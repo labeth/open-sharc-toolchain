@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Strongly connected component condensation and priority-ordered topological sort for
-//! intra-stage WAR/RAW scheduling (REQ-TC-952).
+//! intra-stage WAR/RAW scheduling (docs/design/clocking.md section 4.21, REQ-TC-952).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
-//! Equation-driven fast-fire exact iteration for [`Form::Whole`] (REQ-TC-952..954).
+//! Equation-driven fast-fire exact iteration for [`Form::Whole`] (docs/design/clocking.md
+//! section 4.21, REQ-TC-952..954).
 
 use super::super::bind::{defs, exact_attrs, inst, touched, Cx, Routine, Scope, TableWord, R};
 use super::super::expr::{Dag, Id, Key};

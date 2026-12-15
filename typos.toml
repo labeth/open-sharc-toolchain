@@ -16,6 +16,8 @@ extend-exclude = [
 ]
 
 [default.extend-words]
+# kernel description names in measurements (realk_call_comb_bcak)
+bcak = "bcak"
 # product, formats and DSP terms
 nam = "nam"
 formant = "formant"

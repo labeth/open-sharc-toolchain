@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Guard condition normalization, select specialization, component group partitioning,
-//! topological staging, and downstream guarded-select promotion (REQ-TC-952).
+//! topological staging, and downstream guarded-select promotion (docs/design/clocking.md
+//! section 4.21, REQ-TC-952).
 
 use super::super::expr::{Dag, Id, Key, Node};
 use super::walk_until;
