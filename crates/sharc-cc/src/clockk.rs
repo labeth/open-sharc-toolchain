@@ -248,7 +248,7 @@ fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
     let mut b = budget();
     // Under the diagnosis the engine logs each II's first miss to standard error.
     b.log |= crate::clockk_diag::on();
-    let file = crate::clockk_diag::request(text, cpu, &cx, &b);
+    let file = crate::clockk_diag::request(text, (cpu, &cx, &b));
     let at = std::time::Instant::now();
     let found = synth_of(&desc, &cx, b);
     if let Some(file) = file {

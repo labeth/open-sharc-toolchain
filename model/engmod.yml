@@ -506,6 +506,9 @@ publications:
   - REQ-TC-987
   - REQ-TC-988
   - REQ-TC-989
+  - REQ-TC-974
+  - REQ-TC-975
+  - REQ-TC-976
 inferenceHints:
   exclude:
   - target/**

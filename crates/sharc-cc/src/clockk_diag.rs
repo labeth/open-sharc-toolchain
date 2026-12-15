@@ -48,7 +48,7 @@ pub(crate) fn log(line: &str) {
 // TRLC-LINKS: REQ-TC-974
 /// Writes description `text` as the engine gets it for `cpu` with budget `b` (key of `cx`),
 /// and logs the request; the file's name, to log the outcome under.
-pub(crate) fn request(text: &str, cpu: Cpu, cx: &Ctx, b: &Budget) -> Option<String> {
+pub(crate) fn request(text: &str, (cpu, cx, b): (Cpu, &Ctx, &Budget)) -> Option<String> {
     let d = dir()?;
     let _ = std::fs::create_dir_all(&d);
     let name = text.lines().next().and_then(|l| l.strip_prefix("kernel "));

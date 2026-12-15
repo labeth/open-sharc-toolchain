@@ -574,7 +574,11 @@ the spilled gather kernels found it.
 the engine version and the budget (the machine model is versioned with the engine). The record is the II and the
 knobs of the attempt that made the schedule, one text line per key in the cache file (`--cache FILE`); with a hit
 the engine replays that one attempt (G1 kernel: 0.58 s searched, 0.03 s replayed, the same text). A record that
-does not parse or no longer replays is ignored and the search runs and stores again.
+does not parse or no longer replays is ignored and the search runs and stores again. The budget in the key includes the
+constructive core's mode, the spill rounds, the robust, pressure and rematerialisation settings and
+`search::SEARCH_POLICY`, a version raised whenever a change to the search can give another schedule for the same
+description and budget (REQ-TC-975, 2026-12-15): before that a record of the serial schedule could be replayed for
+a search that would now do better.
 
 
 ### 5.3 Register pressure in placement (REQ-TC-844..846)
