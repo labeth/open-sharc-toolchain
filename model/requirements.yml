@@ -8558,6 +8558,10 @@ requirements:
     Params::swing, cache text ",s", cache key " swing"); off by default; the SIR_CLOCK_SWING twin in sharc-cc is not
     wired yet. Options considered: see ADR-TC-KSYN-SWING.
     AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times off by default (KSYN_SWING), 192 listings identical; emits validated kernels on the forced trk descriptions; far from the bound, kept for further work.
+    Extended by agent ksyn23 on 2026-12-15 (designed and implemented with Gemini 4 Neon): pair units, the multiplies
+    and ALU ops the packing bound pairs placed as one item; times found from trk_force_r_rec II 77 and the
+    lazy-counter call II 84 (bound 80), verified by tests/swing.rs pair_units_pack_tight_compute_floor (fails
+    without the pair units).
   realizes:
   - CAP-TC-COMPILE
   category: functional
