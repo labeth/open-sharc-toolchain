@@ -331,35 +331,54 @@ const DM_ONLY: [(&str, &str); 4] = [
     ("region REC record bus=pm\n", "region REC record bus=dm\n"),
 ];
 
-// TRLC-LINKS: REQ-TC-861, REQ-TC-930, REQ-TC-976
+// TRLC-LINKS: REQ-TC-861, REQ-TC-930, REQ-TC-976, REQ-TC-979
 /// The validated kernel of description `text` whose instance has a part in program
 /// memory only where `fits` its words (the instance is in the program's reserve with a
 /// part there, docs/design/clocking.md 4.18): when the engine puts more words into
-/// program memory, the kernel of the description with them in data memory. Without a
-/// part at all (`pm` false) the description goes to the engine with them in data memory
-/// at once: a kernel with words in program memory could not be taken, so its search
-/// would be spent for nothing.
+/// program memory, or finds nothing better than the serial schedule with them, the
+/// kernel of the description with them in data memory (the one with the shorter
+/// iteration of the two). Without a part at all (`pm` false) the description goes to the
+/// engine with them in data memory at once: a kernel with words in program memory could
+/// not be taken, so its search would be spent for nothing.
 fn synth_parts(
     text: &str,
     (cpu, pm): (Cpu, bool),
     fits: impl Fn(&Kernel) -> bool,
 ) -> Result<Synth, String> {
-    let dm = || {
-        DM_ONLY
-            .iter()
-            .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1))
-    };
+    let dm = DM_ONLY
+        .iter()
+        .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1));
+    let mut kept = None;
     if pm {
         let found = synth(text, cpu)?;
         if found.0.inst.pm == 0 || fits(&found.0) {
-            return Ok(found);
+            if dm == text || !serial(text, cpu, found.1) {
+                return Ok(found);
+            }
+            kept = Some(found);
         }
     }
-    let found = synth(&dm(), cpu)?;
-    match found.0.inst.pm {
-        0 => Ok(found),
+    let found = synth(&dm, cpu).and_then(|f| match f.0.inst.pm {
+        0 => Ok(f),
         _ => Err("the kernel's instance needs program memory".into()),
+    });
+    match (kept, found) {
+        (Some(k), Ok(f)) => Ok(if f.1 < k.1 { f } else { k }),
+        (Some(k), Err(_)) => Ok(k),
+        (None, found) => found,
     }
+}
+
+// TRLC-LINKS: REQ-TC-979
+/// Whether a kernel of description `text` with iteration `ii` is no better than the
+/// engine's serial schedule of it.
+fn serial(text: &str, cpu: Cpu, ii: i32) -> bool {
+    let Ok(desc) = ksd::parse(text) else {
+        return false;
+    };
+    let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF", 0) != 0);
+    let cx = Ctx::new(&desc, model);
+    sharc_ksyn::core::serial_length(&cx).is_some_and(|len| ii >= len)
 }
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-942

@@ -9397,3 +9397,23 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/validate.rs exit_guard_stays_out_of_the_loop_tail.
+- id: REQ-TC-979
+  title: The data-memory form when the program-memory form is serial
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall also ask the kernel engine for the
+    description with the record and tables in data memory where the kernel of the description that lets them use
+    program memory is no better than the engine's serial schedule, and take the kernel with the shorter iteration.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.23. On the
+    adsp-2156x trk's call description with the table on either bus has no swing schedule up to II 120 (serial
+    375-380), while the same description with every access on DM schedules (II 116 with the swing addressing of
+    REQ-TC-977). The second search runs only when the first ends serial. sharc-cc clockk::synth_parts, serial.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - inspection
+  verificationCriteria: trk compile on the adsp-2156x with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.23) shows the
+    second request and the kernel taken.
