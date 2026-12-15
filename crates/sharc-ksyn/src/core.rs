@@ -840,37 +840,143 @@ fn spillable(d: &Desc, v: usize) -> bool {
         .any(|s| crate::spill::renamable(d, s, v))
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909, REQ-TC-973
 /// The core at `ii` from `start`: run, judge, repair and run again until a
 /// schedule stands or no repair is left. Each run (repair round) has its own effort; `Err`
-/// when the wall-clock safety cap stopped a run.
+/// when the wall-clock safety cap stopped a run. Under `Params::swing`, applies the sound
+/// pre-round lower-bound prune (exact consistent-pair compute floor / bounds / register-cycle
+/// floor) and a heuristic early stop on stalled `file_excess > 0` rounds.
 pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<Option<Hit>, Capped> {
-    let mut fix = Fix {
-        p: start.params.clone(),
-        rounds: Vec::new(),
-        offers: Vec::new(),
-        forced: Default::default(),
+    run_at_ii(cx, ii, start).map(|(hit, _)| hit)
+}
+
+/// Mutable repair state threaded across rounds of [`run_at_ii`].
+struct AtIiState {
+    fix: Fix,
+    carry: Option<Carry>,
+    gate: crate::ims::swing::prune::SwingGate,
+    ran: usize,
+}
+
+/// Outcome of one repair round inside [`run_at_ii`].
+enum RoundStep {
+    Hit(Box<(Schedule, Desc)>),
+    Stop,
+    Next,
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909, REQ-TC-973
+/// Execute [`at_ii`] and also return the number of scheduling rounds (`judged` calls) actually
+/// run (`0` when the pre-round sound lower-bound prune skipped `ii`).
+pub(crate) fn run_at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<(Option<Hit>, usize), Capped> {
+    let mut st = AtIiState {
+        fix: Fix {
+            p: start.params.clone(),
+            rounds: Vec::new(),
+            offers: Vec::new(),
+            forced: Default::default(),
+        },
+        carry: None,
+        gate: crate::ims::swing::prune::SwingGate::new(),
+        ran: 0,
     };
-    let mut carry = None;
     for round in 0..REPAIRS {
-        let base = fix.rewritten(cx);
-        let d = fix.candidate(&base);
-        let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
-        let t0 = std::time::Instant::now();
-        let c = if fix.untouched() { cx } else { &rcx };
-        let miss = match judged(c, (ii, start.log), (&fix.p, &mut carry)) {
-            Ok(sched) => return Ok(Some(fix.found(sched, (&base, &carry)))),
-            Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
-            Err(m) => m,
-        };
-        if start.log {
-            log_core_round((ii, round, t0.elapsed().as_millis()), (&fix, &carry, &miss));
-        }
-        if !fix.repaired((cx, ii), (&base, &d), (&carry, &miss)) {
-            return Ok(None);
+        match run_at_ii_round(cx, (ii, round, start.log), &mut st)? {
+            RoundStep::Hit(hit) => {
+                let (sched, base) = *hit;
+                return Ok((Some(st.fix.found(sched, (&base, &st.carry))), st.ran));
+            }
+            RoundStep::Stop => return Ok((None, st.ran)),
+            RoundStep::Next => {}
         }
     }
-    Ok(None)
+    Ok((None, st.ran))
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909, REQ-TC-973
+/// Execute one repair round of [`run_at_ii`]: rewrite, pre-round prune check, judge, and repair.
+fn run_at_ii_round(
+    cx: &Ctx,
+    (ii, round, log): (i32, usize, bool),
+    st: &mut AtIiState,
+) -> Result<RoundStep, Capped> {
+    let base = st.fix.rewritten(cx);
+    let d = st.fix.candidate(&base);
+    let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
+    let c = if st.fix.untouched() { cx } else { &rcx };
+    if swing_pruned(c, (ii, round, log), &st.fix.p) {
+        return Ok(RoundStep::Stop);
+    }
+    st.ran += 1;
+    let t0 = std::time::Instant::now();
+    let miss = match judged(c, (ii, log), (&st.fix.p, &mut st.carry)) {
+        Ok(sched) => return Ok(RoundStep::Hit(Box::new((sched, base)))),
+        Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
+        Err(m) => m,
+    };
+    let ms = t0.elapsed().as_millis();
+    Ok(finish_round_miss(
+        (cx, c, &base, &d),
+        (ii, round, ms, log),
+        (st, &miss),
+    ))
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-973
+/// Log a round miss, check the swing heuristic stall gate, and apply the next repair step.
+fn finish_round_miss(
+    (cx, c, base, d): (&Ctx, &Ctx, &Desc, &Desc),
+    (ii, round, ms, log): (i32, usize, u128, bool),
+    (st, miss): (&mut AtIiState, &Miss),
+) -> RoundStep {
+    if log {
+        log_core_round((ii, round, ms), (&st.fix, &st.carry, miss));
+    }
+    if swing_stalled(&mut st.gate, (c, d, ii), (&st.fix.p, &st.carry, miss, log)) {
+        return RoundStep::Stop;
+    }
+    if !st.fix.repaired((cx, ii), (base, d), (&st.carry, miss)) {
+        return RoundStep::Stop;
+    }
+    RoundStep::Next
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Pre-round sound feasibility check under `Params::swing`; logs and returns `true` to prune.
+fn swing_pruned(cx: &Ctx, (ii, round, log): (i32, usize, bool), p: &Params) -> bool {
+    if !p.swing || p.serial {
+        return false;
+    }
+    let Some(why) = crate::ims::swing::prune::infeasible_reason(cx, ii, p) else {
+        return false;
+    };
+    if log {
+        eprintln!("swing {ii} r{round}: prune ({why})");
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Heuristic early stop under `Params::swing` when register rounds stall on `file_excess > 0`
+/// (not a sound lower bound; skipped whenever `file_excess == 0`).
+fn swing_stalled(
+    gate: &mut crate::ims::swing::prune::SwingGate,
+    (cx, d, ii): (&Ctx, &Desc, i32),
+    (p, carry, miss, log): (&Params, &Option<Carry>, &Miss, bool),
+) -> bool {
+    if !p.swing || p.serial || !matches!(miss, Miss::Registers(_)) {
+        return false;
+    }
+    let Some(ex) = crate::ims::swing::prune::carry_file_excess(cx, (ii, p), carry) else {
+        return false;
+    };
+    let Some(why) = gate.check((cx, d, ii), ex) else {
+        return false;
+    };
+    if log {
+        eprintln!("swing {ii}: early-stop ({why})");
+    }
+    true
 }
 
 // TRLC-LINKS: REQ-TC-911

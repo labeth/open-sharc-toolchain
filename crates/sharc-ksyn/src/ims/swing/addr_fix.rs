@@ -118,10 +118,11 @@ fn finish_ok(s: &mut Ims, (moves, start): (usize, EvalScore), log: bool) -> Resu
         try_compute_only_post_repair(s);
         try_locked_post_repair(s);
     }
+    check(s)?;
     if log && moves > 0 {
         eprintln!("swing {}: addr-fix {moves} moves -> ok", s.rows.ii);
     }
-    check(s)
+    Ok(())
 }
 
 // TRLC-LINKS: REQ-TC-914, REQ-TC-918
@@ -149,7 +150,7 @@ fn try_compute_only_post_repair(s: &mut Ims) {
     }
     let saved = snapshot_all(&s.rows);
     super::pack_repair::compact_compute_only(s);
-    if repair_rank(s) >= base {
+    if check(s).is_err() || repair_rank(s) >= base {
         restore_all(s, saved);
     }
 }
@@ -362,7 +363,7 @@ fn repair_one_step(s: &mut Ims, sched: &Schedule, err: &str) -> bool {
         short: Shortfall::parse(err),
         base_score: eval::evaluate(s).score,
     };
-    (0..=4u8).any(|tier| try_repairs(s, &ac, tier))
+    (0..=5u8).any(|tier| try_repairs(s, &ac, tier))
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -452,15 +453,17 @@ fn swap_hot_dm_with_main_pm(s: &mut Ims, hot_op: usize, (ac, tier): (&AddrCtx, u
     let Some(laid) = &ac.laid else {
         return false;
     };
-    let h_sets = hot_pm_sets(&s.rows, s.window(hot_op), ac.laid.as_ref());
+    let h_win = s.window(hot_op);
+    let h_sets = hot_pm_sets(&s.rows, h_win, ac.laid.as_ref());
     let mut mains: Vec<usize> = (0..s.rows.cx.g.ops.len())
         .filter(|&o| is_main_pm_flex_tab(&s.rows, laid, o))
         .collect();
     mains.sort_by_key(|&o| {
+        let in_win = s.rows.t[o].is_some_and(|t| t >= h_win.0 && t <= h_win.1);
         let hit = s.rows.t[o].is_some_and(|t| h_sets.contains(&s.rows.mrt.pm_set(t)));
-        (!hit, o)
+        (!in_win, !hit, o)
     });
-    for m_op in mains.into_iter().take(6) {
+    for m_op in mains.into_iter().take(24) {
         if try_bus_swap_pair(s, (hot_op, m_op), (ac, tier)) {
             return true;
         }
@@ -668,7 +671,103 @@ fn relocate_partner_mem(s: &mut Ims, m: usize, (ac, tier): (&AddrCtx, u8)) -> bo
     if try_place_targets(s, m, (&targets, (ac.base_score, tier))) {
         return true;
     }
+    if bus == Bus::Pm && relocate_pm_via_set_demote(s, req, (ac, tier)) {
+        return true;
+    }
     s.rows.restore(m, old, claims);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971
+/// When PM conflict sets block nearby non-hot PM rows for already-taken `req.op`, demote one
+/// movable `main` `TAB_pm` op in that PM set onto `Bus::Dm` (at 0 extra DM index regs) so
+/// `req.op` can move a short distance off the hot DM row instead of jumping `>= 16` cycles.
+fn relocate_pm_via_set_demote(s: &mut Ims, req: PartnerReq, (ac, tier): (&AddrCtx, u8)) -> bool {
+    let Some(laid) = ac.laid.as_ref() else {
+        return false;
+    };
+    let (lo, hi) = req.win;
+    let cands: Vec<i32> = wave::nearest_rows(req.old, lo, hi)
+        .into_iter()
+        .filter(|&t| pm_set_blocked_non_hot(&s.rows, laid, (req.op, t)))
+        .take(12)
+        .collect();
+    for t in cands {
+        if try_demote_for_pm_row(s, (req.op, t), (ac, laid, tier)) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971
+/// Whether non-hot row `t` has a free PM slot that only fails `plan_on` due to PM set capacity.
+fn pm_set_blocked_non_hot(r: &Rows, laid: &Laid, (op, t): (usize, i32)) -> bool {
+    let sl = r.mrt.at(t);
+    if !sl.takes_mem() || sl.pm.is_some() {
+        return false;
+    }
+    !row_has_hot(r, Some(laid), t) && r.plan_on(op, t, Bus::Pm).is_none()
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971
+/// Demote one `main` `TAB_pm` op in `pm_set(t)` to `Bus::Dm` and place taken `op` at `(t, Pm)`.
+fn try_demote_for_pm_row(
+    s: &mut Ims,
+    (op, t): (usize, i32),
+    (ac, laid, tier): (&AddrCtx, &Laid, u8),
+) -> bool {
+    let set = s.rows.mrt.pm_set(t);
+    let victims: Vec<usize> = (0..s.rows.cx.g.ops.len())
+        .filter(|&v| v != op && demotable_in_pm_set(&s.rows, (ac, laid), (v, set)))
+        .take(6)
+        .collect();
+    for v in victims {
+        if do_set_demote_move(s, (op, t, v), (ac, laid, tier)) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971
+/// Whether `v` is a movable `main` `TAB_pm` op in PM set `set` whose region already has DM `main`.
+fn demotable_in_pm_set(r: &Rows, (ac, laid): (&AddrCtx, &Laid), (v, set): (usize, usize)) -> bool {
+    if !is_main_pm_flex_tab(r, laid, v) || !region_has_dm_main(r, laid, (ac.sched, v)) {
+        return false;
+    }
+    r.t[v].is_some_and(|vt| r.mrt.pm_set(vt) == set)
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971
+/// Atomically move `v` from `PM` to a nearby non-hot `DM` row (preferring in-place) and place `op`
+/// at `(t, Pm)`, restoring `v` and taking `op` on failure.
+fn do_set_demote_move(
+    s: &mut Ims,
+    (op, t, v): (usize, i32, usize),
+    (ac, laid, tier): (&AddrCtx, &Laid, u8),
+) -> bool {
+    let Some((vt, vclaims)) = s.rows.snapshot(v) else {
+        return false;
+    };
+    let (vlo, vhi) = s.window(v);
+    s.rows.take(v);
+    let dm_rows: Vec<i32> = wave::nearest_rows(vt, vlo, vhi)
+        .into_iter()
+        .filter(|&d| {
+            !row_has_hot(&s.rows, Some(laid), d) && s.rows.plan_on(v, d, Bus::Dm).is_some()
+        })
+        .take(4)
+        .collect();
+    for vd in dm_rows {
+        let ok = s.rows.put_on(v, vd, Bus::Dm) && s.rows.put_on(op, t, Bus::Pm) && s.edges_hold();
+        if ok && accept_addr_move(s, ac.base_score, tier) {
+            return true;
+        }
+        s.rows.take(op);
+        s.rows.take(v);
+    }
+    s.rows.restore(v, vt, vclaims);
     false
 }
 
@@ -1181,9 +1280,9 @@ fn try_place_form_rows(
 // TRLC-LINKS: REQ-TC-914, REQ-TC-971
 /// Evaluate whether `s` after an addressing move satisfies graduated pressure `tier`:
 /// 0 = preserve zero-excess fit / `+0`, 1 = zero extra file overflow + `<= +4` total,
-/// 2 = `<= +12`, 3 = `<= +28`, 4 = unconditional fallback.
+/// 2 = `<= +4` total, 3 = `<= +12`, 4 = `<= +28`, 5 = unconditional fallback.
 fn accept_addr_move(s: &mut Ims, base: EvalScore, tier: u8) -> bool {
-    if tier >= 4 {
+    if tier >= 5 {
         return true;
     }
     orient::refresh_hints(s);
@@ -1191,14 +1290,14 @@ fn accept_addr_move(s: &mut Ims, base: EvalScore, tier: u8) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-914, REQ-TC-971
-/// Check graduated pressure bound for `tier` (`0..=3`) comparing `sc` against `base`.
+/// Check graduated pressure bound for `tier` (`0..=4`) comparing `sc` against `base`.
 fn tier_accept(base: EvalScore, sc: EvalScore, tier: u8) -> bool {
     if tier == 0 {
         return tier0_accept(base, sc);
     }
     let cap = match tier {
-        1 => 4,
-        2 => 12,
+        1 | 2 => 4,
+        3 => 12,
         _ => 28,
     };
     let file_ok = tier > 1 || sc.2 <= base.2;
@@ -1670,6 +1769,43 @@ mod tests {
             Some(8),
             "must skip overflowing row 5 and pick row 8"
         );
+        assert_validates(&cx, &mut s);
+    }
+
+    // TRLC-LINKS: REQ-TC-914, REQ-TC-971
+    /// When all 32 PM cache slots are full and a hot `TAB_pm` op sharing a hot `REC` row has a
+    /// narrow window (`< 16` cycles, no same-PM-set row and cannot demote itself to DM),
+    /// `relocate_pm_via_set_demote` demotes another `main` `TAB_pm` op in an adjacent PM set to
+    /// `TAB_dm` so the hot op moves off the `REC` row on `PM` within its narrow window.
+    #[test]
+    fn relocate_pm_via_set_demote_unblocks_hot_pm_in_narrow_window() {
+        let d = crate::ksd::parse(&full_pm_ksd()).expect("parse");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let p = Params {
+            gap: 6,
+            stages: 3,
+            swing: true,
+            chains: true,
+            ..Params::default()
+        };
+        let mut s = super::super::build(&cx, (48, &p), (None, false)).expect("swing build");
+        let (m, t_rec) = inject_full_pm_collision(&mut s);
+        let m_obj = laid::obj_of(&cx, m).expect("tab obj");
+        s.est[m] = t_rec - 7;
+        s.lst[m] = t_rec + 7;
+        let sched = pre_color_schedule(&s);
+        let ac = AddrCtx {
+            sched: &sched,
+            laid: Some(Laid::with_levels(&cx, (&[m_obj], false))),
+            bus: Bus::Dm,
+            short: None,
+            base_score: eval::evaluate(&s).score,
+        };
+        assert!(relocate_partner_mem(&mut s, m, (&ac, 5)));
+        let moved_t = s.rows.t[m].expect("placed");
+        assert_eq!(s.rows.bus_at(m, moved_t), Some(Bus::Pm));
+        assert!((moved_t - t_rec).abs() <= 7 && moved_t != t_rec);
+        assert!(s.rows.mrt.at(t_rec).pm.is_none());
         assert_validates(&cx, &mut s);
     }
 }

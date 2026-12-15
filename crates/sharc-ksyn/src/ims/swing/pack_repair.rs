@@ -733,7 +733,8 @@ fn try_exact_mem_swap(
         let Some(t2) = s.rows.t[m2] else {
             continue;
         };
-        let moves = [(m1, t2, b1), (m2, t1, b1)];
+        let b2 = s.rows.bus_at(m2, t2);
+        let moves = [(m1, t2, b1), (m2, t1, b2)];
         if commit_exact_moves(s, (&moves, false), (rep, hints, budget)) {
             return true;
         }
@@ -741,8 +742,9 @@ fn try_exact_mem_swap(
     false
 }
 
-// TRLC-LINKS: REQ-TC-971
-/// Whether same-bus memory swap `(m1, m2)` respects windows, bus, precedence, and chain cleanliness.
+// TRLC-LINKS: REQ-TC-971, REQ-TC-914
+/// Whether memory swap `(m1, m2)` (same bus, or cross-bus between two solo memory rows)
+/// respects windows, precedence, and chain cleanliness.
 fn mem_swap_legal(
     s: &Ims,
     (m1, t1, b1, lo1, hi1): (usize, i32, Option<Bus>, i32, i32),
@@ -754,8 +756,39 @@ fn mem_swap_legal(
     let Some(t2) = s.rows.t[m2] else {
         return false;
     };
-    let ok = in_range(t2, (lo1, hi1)) && in_range(t1, s.window(m2)) && s.rows.bus_at(m2, t2) == b1;
-    ok && mem_swap_clean(&s.rows, (m1, t1), (m2, t2))
+    if !in_range(t2, (lo1, hi1)) || !in_range(t1, s.window(m2)) {
+        return false;
+    }
+    mem_swap_buses_ok(&s.rows, (m1, t1, b1), (m2, t2))
+}
+
+// TRLC-LINKS: REQ-TC-971, REQ-TC-914
+/// Check bus/cleanliness legality for memory swap `(m1, t1)` <-> `(m2, t2)`.
+fn mem_swap_buses_ok(r: &Rows, (m1, t1, b1): PlacedMem, (m2, t2): (usize, i32)) -> bool {
+    if r.bus_at(m2, t2) == b1 {
+        return mem_swap_clean(r, (m1, t1), (m2, t2));
+    }
+    cross_bus_solo_ok(r, (m1, t1), (m2, t2))
+}
+
+// TRLC-LINKS: REQ-TC-971, REQ-TC-914
+/// Allow cross-bus memory swap only between distinct solo memory rows when at least one op is `Near`.
+fn cross_bus_solo_ok(r: &Rows, (m1, t1): (usize, i32), (m2, t2): (usize, i32)) -> bool {
+    if t1.rem_euclid(r.ii) == t2.rem_euclid(r.ii) {
+        return false;
+    }
+    let near = crate::rows::Access::Near;
+    if r.form_of(m1) < near && r.form_of(m2) < near {
+        return false;
+    }
+    row_has_single_mem(r, t1) && row_has_single_mem(r, t2)
+}
+
+// TRLC-LINKS: REQ-TC-971, REQ-TC-914
+/// Whether modulo row `t` currently holds exactly one memory op (safe for solo cross-bus swap).
+fn row_has_single_mem(r: &Rows, t: i32) -> bool {
+    let sl = r.mrt.at(t);
+    sl.dm.is_some() ^ sl.pm.is_some()
 }
 
 // TRLC-LINKS: REQ-TC-971, REQ-TC-914
@@ -1935,8 +1968,8 @@ fn swap_same_bus_mem(s: &mut Ims, fl: &mut FastLive) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-971
-/// Attempt swapping two same-bus memory ops `(m1, m2)` if windows fit and `FastLive` improves.
+// TRLC-LINKS: REQ-TC-971, REQ-TC-914
+/// Attempt swapping two same-bus or solo cross-bus memory ops `(m1, m2)` if `FastLive` improves.
 fn try_swap_mem_pair(
     s: &mut Ims,
     ((m1, t1, b1), (m2, lo1, hi1)): (PlacedMem, (usize, i32, i32)),
@@ -1948,8 +1981,9 @@ fn try_swap_mem_pair(
     let Some(t2) = s.rows.t[m2] else {
         return;
     };
+    let b2 = s.rows.bus_at(m2, t2);
     if fl.improves(s, &[(m1, t2), (m2, t1)]) {
-        let _ = try_commit_moves(s, &[(m1, t2, b1), (m2, t1, b1)], fl);
+        let _ = try_commit_moves(s, &[(m1, t2, b1), (m2, t1, b2)], fl);
     }
 }
 

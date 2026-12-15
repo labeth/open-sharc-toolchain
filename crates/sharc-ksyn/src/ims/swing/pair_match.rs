@@ -59,14 +59,14 @@ const SCARCE_DEG: usize = 4;
 /// Maximum BFS depth for cone-local augmenting paths.
 const AUGMENT_MAX_DEPTH: usize = 8;
 /// Maximum candidate free-ALU path commits tested per augmenting BFS.
-const AUGMENT_TRY_CAP: usize = 160;
+const AUGMENT_TRY_CAP: usize = 24;
 
 /// Weight of local slack loss relative to cone-rank distance in partner scoring.
 const LOSS_WEIGHT: usize = 4;
 /// Soft threshold on single-pair local slack loss before preferring a depth-aligned partner.
 const SOFT_LOSS_CAP: i32 = 2;
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970, REQ-TC-973
 /// Pre-match compatible `(Mul, Alu)` pair units under `opt_pref` minimizing cone-rank
 /// distance and local slack loss: when `high_slack` is true starts with height-aligned
 /// min-degree matching (`mode 2`) for maximum scheduling freedom, else tries cone-local
@@ -82,13 +82,12 @@ pub(super) fn match_units(
     }
     let slack = super::orient::pack_slack(s.rows.cx, s.rows.ii, opt_pref).max(0) as usize;
     let needed = target.saturating_sub(slack).max(1);
-    let goal = if high_slack { target } else { needed };
     let modes: &[u8] = if high_slack { &[2, 1, 0] } else { &[0, 1, 2] };
-    let best = pick_best_mode(s, (&muls, &alus, cone_rank), (modes, target, goal));
+    let best = pick_best_mode(s, (&muls, &alus, cone_rank), (modes, target, needed));
     if best.len() >= needed {
         return best;
     }
-    let fallback = run_match_strategy(s, (&muls, &alus, cone_rank), (3, target));
+    let fallback = run_match_strategy(s, (&muls, &alus, cone_rank), (3, target, needed));
     if fallback.len() > best.len() {
         fallback
     } else {
@@ -96,7 +95,7 @@ pub(super) fn match_units(
     }
 }
 
-// TRLC-LINKS: REQ-TC-970
+// TRLC-LINKS: REQ-TC-970, REQ-TC-973
 /// Run candidate matching `modes` in order (each matching up to `cap`), stopping at `goal`.
 fn pick_best_mode(
     s: &Ims,
@@ -105,7 +104,7 @@ fn pick_best_mode(
 ) -> Vec<PairUnit> {
     let mut best = Vec::new();
     for &mode in modes {
-        let cand = run_match_strategy(s, ops, (mode, cap));
+        let cand = run_match_strategy(s, ops, (mode, cap, goal));
         if cand.len() > best.len() {
             best = cand;
         }
@@ -116,21 +115,21 @@ fn pick_best_mode(
     best
 }
 
-// TRLC-LINKS: REQ-TC-970
-/// Run one full matching pipeline up to `cap` pairs (`mode 0`: cone-local + high slack;
-/// `mode 1`: min-degree cone-local; `mode 2`: min-degree depth-aligned).
+// TRLC-LINKS: REQ-TC-970, REQ-TC-973
+/// Run one full matching pipeline up to `cap` greedy pairs and `aug_cap` augmented pairs
+/// (`mode 0`: cone-local + high slack; `mode 1`: min-degree cone-local; `mode 2`: depth-aligned).
 fn run_match_strategy(
     s: &Ims,
     (muls, alus, cone_rank): (&[usize], &[usize], &[usize]),
-    (mode, cap): (u8, usize),
+    (mode, cap, aug_cap): (u8, usize, usize),
 ) -> Vec<PairUnit> {
     let mut st = MatchState::new(s);
     run_same_stage_passes(s, ((muls, alus, cone_rank), (mode, cap)), &mut st);
-    if st.pairs.len() < cap {
-        augment_same_stage(s, (muls, alus, cone_rank, cap), &mut st);
+    if st.pairs.len() < aug_cap {
+        augment_same_stage(s, (muls, alus, cone_rank, aug_cap), &mut st);
     }
-    if st.pairs.len() < cap && s.rows.p.stages >= 2 {
-        match_cross_stage(s, (muls, alus, cone_rank, cap), &mut st);
+    if st.pairs.len() < aug_cap && s.rows.p.stages >= 2 {
+        match_cross_stage(s, (muls, alus, cone_rank, aug_cap), &mut st);
     }
     st.pairs
 }
@@ -995,7 +994,10 @@ fn slack_crushed(
     })
 }
 
-// TRLC-LINKS: REQ-TC-911
+/// SPFA queue, membership flag, and per-node visit count.
+type SpfaState = (VecDeque<usize>, Vec<bool>, Vec<usize>);
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973
 /// Forward SPFA propagating `est` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
 fn spfa_est(
     (s, b): (&Ims, &MatchBounds),
@@ -1005,29 +1007,50 @@ fn spfa_est(
     let mut sp = init_spfa(est.len(), (extra.0, extra.1));
     while let Some(u) = sp.0.pop_front() {
         sp.1[u] = false;
-        let arcs = out_arcs((s, b), u, extra);
-        relax_est_arcs((est[u], &arcs), (est, lst), &mut sp)?;
+        relax_est_node((s, b), (u, extra), (est, lst, &mut sp))?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911
-/// Relax outgoing arcs of one node during forward SPFA.
-fn relax_est_arcs(
-    (eu, arcs): (i32, &[(usize, i32)]),
-    (est, lst): (&mut [i32], &[i32]),
-    sp: &mut (VecDeque<usize>, Vec<bool>, Vec<usize>),
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+/// Relax all outgoing static, paired, and `extra` arcs of node `u` without allocation.
+fn relax_est_node(
+    (s, b): (&Ims, &MatchBounds),
+    (u, (m, a, off)): (usize, (usize, usize, i32)),
+    (est, lst, sp): (&mut [i32], &[i32], &mut SpfaState),
 ) -> Option<()> {
-    for &(v, w) in arcs {
-        if eu + w > est[v] {
-            est[v] = eu + w;
-            push_spfa(v, est[v] <= lst[v], (&mut sp.0, &mut sp.1, &mut sp.2))?;
-        }
+    let (eu, ii) = (est[u], s.rows.ii);
+    for &ei in &s.outs[u] {
+        let e = s.edges[ei];
+        let w = edge_lat_eff(s, ei) - e.dist as i32 * ii;
+        relax_est_one(eu, (e.to, w), (est, lst, sp))?;
+    }
+    for &arc in &b.pair_out[u] {
+        relax_est_one(eu, arc, (est, lst, sp))?;
+    }
+    if u == m {
+        relax_est_one(eu, (a, off), (est, lst, sp))?;
+    } else if u == a {
+        relax_est_one(eu, (m, -off), (est, lst, sp))?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+/// Relax a single outgoing arc `(v, w)` from `eu` during forward SPFA.
+fn relax_est_one(
+    eu: i32,
+    (v, w): (usize, i32),
+    (est, lst, sp): (&mut [i32], &[i32], &mut SpfaState),
+) -> Option<()> {
+    if eu + w > est[v] {
+        est[v] = eu + w;
+        push_spfa(v, est[v] <= lst[v], (&mut sp.0, &mut sp.1, &mut sp.2))?;
+    }
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973
 /// Backward SPFA propagating `lst` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
 fn spfa_lst(
     (s, b): (&Ims, &MatchBounds),
@@ -1037,24 +1060,45 @@ fn spfa_lst(
     let mut sp = init_spfa(lst.len(), (extra.0, extra.1));
     while let Some(v) = sp.0.pop_front() {
         sp.1[v] = false;
-        let arcs = in_arcs((s, b), v, extra);
-        relax_lst_arcs((lst[v], &arcs), (est, lst), &mut sp)?;
+        relax_lst_node((s, b), (v, extra), (est, lst, &mut sp))?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911
-/// Relax incoming arcs of one node during backward SPFA.
-fn relax_lst_arcs(
-    (lv, arcs): (i32, &[(usize, i32)]),
-    (est, lst): (&[i32], &mut [i32]),
-    sp: &mut (VecDeque<usize>, Vec<bool>, Vec<usize>),
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+/// Relax all incoming static, paired, and `extra` arcs of node `v` without allocation.
+fn relax_lst_node(
+    (s, b): (&Ims, &MatchBounds),
+    (v, (m, a, off)): (usize, (usize, usize, i32)),
+    (est, lst, sp): (&[i32], &mut [i32], &mut SpfaState),
 ) -> Option<()> {
-    for &(u, w) in arcs {
-        if lv - w < lst[u] {
-            lst[u] = lv - w;
-            push_spfa(u, est[u] <= lst[u], (&mut sp.0, &mut sp.1, &mut sp.2))?;
-        }
+    let (lv, ii) = (lst[v], s.rows.ii);
+    for &ei in &s.ins[v] {
+        let e = s.edges[ei];
+        let w = edge_lat_eff(s, ei) - e.dist as i32 * ii;
+        relax_lst_one(lv, (e.from, w), (est, lst, sp))?;
+    }
+    for &arc in &b.pair_in[v] {
+        relax_lst_one(lv, arc, (est, lst, sp))?;
+    }
+    if v == a {
+        relax_lst_one(lv, (m, off), (est, lst, sp))?;
+    } else if v == m {
+        relax_lst_one(lv, (a, -off), (est, lst, sp))?;
+    }
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+/// Relax a single incoming arc `(u, w)` into `lv` during backward SPFA.
+fn relax_lst_one(
+    lv: i32,
+    (u, w): (usize, i32),
+    (est, lst, sp): (&[i32], &mut [i32], &mut SpfaState),
+) -> Option<()> {
+    if lv - w < lst[u] {
+        lst[u] = lv - w;
+        push_spfa(u, est[u] <= lst[u], (&mut sp.0, &mut sp.1, &mut sp.2))?;
     }
     Some(())
 }
@@ -1150,54 +1194,6 @@ fn relax_fresh_pass(s: &Ims, b: &mut MatchBounds) -> bool {
         }
     }
     changed
-}
-
-// TRLC-LINKS: REQ-TC-911, REQ-TC-970
-/// Outgoing weighted arcs `(to, lat - dist * II)` of `u` including pair edges and `extra`.
-fn out_arcs(
-    (s, b): (&Ims, &MatchBounds),
-    u: usize,
-    (m, a, off): (usize, usize, i32),
-) -> Vec<(usize, i32)> {
-    let ii = s.rows.ii;
-    let mut out: Vec<(usize, i32)> = s.outs[u]
-        .iter()
-        .map(|&ei| {
-            let e = s.edges[ei];
-            (e.to, edge_lat_eff(s, ei) - e.dist as i32 * ii)
-        })
-        .collect();
-    out.extend_from_slice(&b.pair_out[u]);
-    if u == m {
-        out.push((a, off));
-    } else if u == a {
-        out.push((m, -off));
-    }
-    out
-}
-
-// TRLC-LINKS: REQ-TC-911, REQ-TC-970
-/// Incoming weighted arcs `(from, lat - dist * II)` of `v` including pair edges and `extra`.
-fn in_arcs(
-    (s, b): (&Ims, &MatchBounds),
-    v: usize,
-    (m, a, off): (usize, usize, i32),
-) -> Vec<(usize, i32)> {
-    let ii = s.rows.ii;
-    let mut inc: Vec<(usize, i32)> = s.ins[v]
-        .iter()
-        .map(|&ei| {
-            let e = s.edges[ei];
-            (e.from, edge_lat_eff(s, ei) - e.dist as i32 * ii)
-        })
-        .collect();
-    inc.extend_from_slice(&b.pair_in[v]);
-    if v == a {
-        inc.push((m, off));
-    } else if v == m {
-        inc.push((a, -off));
-    }
-    inc
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-970

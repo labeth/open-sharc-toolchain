@@ -14,6 +14,7 @@ pub(crate) mod pack_repair;
 mod pair;
 mod pair_live;
 mod pair_match;
+pub(crate) mod prune;
 pub(crate) mod reload_fix;
 pub(crate) mod repair;
 mod stage;
@@ -71,7 +72,7 @@ pub(crate) fn build<'c, 'a>(
 ) -> Result<Ims<'c, 'a>, String> {
     let tgt = (cx, ii, p);
     let patched = try_carry(tgt, carry, log);
-    if carry_good_enough(&patched) {
+    if carry_good_enough(&patched, p.apart.is_empty()) {
         return Ok(patched.expect("checked").0);
     }
     let skip_fallback = patched.is_some();
@@ -81,17 +82,17 @@ pub(crate) fn build<'c, 'a>(
     }
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-971
-/// Whether a carried patch is already colourable or close enough to capacity (with no new
-/// `apart` constraints) that rebuilding from scratch cannot beat incremental reload repair.
-fn carry_good_enough(patched: &Option<(Ims<'_, '_>, EvalScore)>) -> bool {
+// TRLC-LINKS: REQ-TC-913, REQ-TC-971, REQ-TC-973
+/// Whether a carried patch is already colourable, close enough to capacity (`<= 40`), or a
+/// conflict-free incremental reload patch (`apart_empty`, skipping redundant fresh rebuilds).
+fn carry_good_enough(patched: &Option<(Ims<'_, '_>, EvalScore)>, apart_empty: bool) -> bool {
     let Some((ps, sc)) = patched.as_ref() else {
         return false;
     };
     if eval::fits_color_bounds(*sc) && color_fix::is_colorable(ps) {
         return true;
     }
-    sc.0 == 0 && sc.1 <= CARRY_FAST_EXCESS
+    sc.0 == 0 && (sc.1 <= CARRY_FAST_EXCESS || apart_empty)
 }
 
 // TRLC-LINKS: REQ-TC-913
@@ -168,16 +169,18 @@ fn build_fresh<'c, 'a>(
     Ok(pick_repaired(top, ii, log))
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913, REQ-TC-973
 /// Run the deterministic cone-wave and composite pair-unit portfolio (stopping early on
-/// zero overflow); prioritizes pre-matched pair units when compute packing slack is tight.
+/// zero overflow); prioritizes pre-matched pair units when compute packing slack is tight and
+/// skips redundant cone-wave sweeps when the tightest cone-wave candidate cannot place.
 fn run_portfolio<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref, slack_pref): (&[Option<i32>], &[u16], &[u16]),
     (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
 ) {
     let slack = orient::pack_slack(tgt.0, tgt.1, opt_pref);
-    if run_primary_portfolio(tgt, (anchors, opt_pref, slack), (top, notes)) {
+    let (done, cone_ok) = run_primary_portfolio(tgt, (anchors, opt_pref, slack), (top, notes));
+    if done || !cone_ok {
         return;
     }
     if slack_pref != opt_pref {
@@ -185,39 +188,100 @@ fn run_portfolio<'c, 'a>(
     }
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// Run pair-unit and cone-wave candidates in tight-slack or cone-first order.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-973
+/// Run pair-unit and cone-wave candidates in tight-slack or cone-first order; returns
+/// `(zero_overflow_done, cone_wave_placed_any)`.
 fn run_primary_portfolio<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref, slack): (&[Option<i32>], &[u16], i32),
     (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
-) -> bool {
+) -> (bool, bool) {
     if slack <= TIGHT_PACK_SLACK {
-        let done = run_pair_candidates(tgt, (anchors, opt_pref), (top, notes));
-        if done || (slack < 5 && !top.is_empty()) {
-            return done;
-        }
-        return run_cone_candidates(tgt, (anchors, opt_pref), (top, notes));
+        return run_tight_primary(tgt, (anchors, opt_pref, slack), (top, notes));
     }
-    run_cone_candidates(tgt, (anchors, opt_pref), (top, notes))
-        || (top.is_empty() && run_pair_candidates(tgt, (anchors, opt_pref), (top, notes)))
+    run_loose_primary(tgt, (anchors, opt_pref), (top, notes))
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// Run the standard cone-wave candidate list; `true` on early zero-overflow exit.
-fn run_cone_candidates<'c, 'a>(
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-973
+/// Tight-slack primary portfolio: pair units first, then cone-wave only if the first cone-wave
+/// probe succeeds (avoiding 24+ failing `wave::run` eviction exhaustions).
+fn run_tight_primary<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    (anchors, opt_pref, slack): (&[Option<i32>], &[u16], i32),
+    (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
+) -> (bool, bool) {
+    let done = run_pair_candidates(tgt, (anchors, opt_pref), (top, notes));
+    if done || (slack < 5 && !top.is_empty()) {
+        return (done, false);
+    }
+    run_cone_candidates_probed(tgt, (anchors, opt_pref, slack <= 2), (top, notes))
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-973
+/// Loose-slack primary portfolio: run all cone-wave candidates first, falling back to pair units
+/// only if no cone-wave candidate placed.
+fn run_loose_primary<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref): (&[Option<i32>], &[u16]),
     (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
-) -> bool {
-    for &(kind, margin, use_opt) in &CANDIDATES {
+) -> (bool, bool) {
+    let (done, placed) = run_cone_slice(tgt, (anchors, opt_pref), (&CANDIDATES, top, notes));
+    if done {
+        return (true, placed);
+    }
+    let pdone = top.is_empty() && run_pair_candidates(tgt, (anchors, opt_pref), (top, notes));
+    (pdone, placed)
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-973
+/// Probe `CANDIDATES[0]` first; when it fails to place (and either `top` is already non-empty or
+/// `probe_only` is set at ultra-tight slack), skip the remaining 7 cone-wave candidates.
+fn run_cone_candidates_probed<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    (anchors, opt_pref, probe_only): (&[Option<i32>], &[u16], bool),
+    (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
+) -> (bool, bool) {
+    let probe_a = if probe_only {
+        &anchors[..anchors.len().min(1)]
+    } else {
+        anchors
+    };
+    let (done, ok0) = run_cone_slice(tgt, (probe_a, opt_pref), (&CANDIDATES[..1], top, notes));
+    if done {
+        return (true, ok0);
+    }
+    let stop_on_miss = probe_only || !top.is_empty();
+    if !ok0 && stop_on_miss {
+        return (false, false);
+    }
+    let (done2, ok1) = run_cone_slice(tgt, (anchors, opt_pref), (&CANDIDATES[1..], top, notes));
+    (done2, ok0 || ok1)
+}
+
+/// Candidate slice and mutable `(top, notes)` accumulators for cone-wave sweeps.
+type ConeBatch<'b, 'c, 'a> = (
+    &'b [(OrderKind, i32, bool)],
+    &'b mut Vec<(Ims<'c, 'a>, EvalScore)>,
+    &'b mut (String, String),
+);
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+/// Run a slice of cone-wave candidates; returns `(zero_overflow_done, placed_any)`.
+fn run_cone_slice<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    (anchors, opt_pref): (&[Option<i32>], &[u16]),
+    (cands, top, notes): ConeBatch<'_, 'c, 'a>,
+) -> (bool, bool) {
+    let mut placed = false;
+    for &(kind, margin, use_opt) in cands {
         let pref = use_opt.then_some(opt_pref);
         let res = try_candidate(tgt, anchors, (kind, margin, pref));
+        placed |= res.is_ok();
         if accept_candidate(res, top, notes) {
-            return true;
+            return (true, placed);
         }
     }
-    false
+    (false, placed)
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
@@ -236,15 +300,17 @@ fn run_pair_candidates<'c, 'a>(
     false
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
-/// Try one composite pair-unit `(kind, mode, high_slack, opt_pref)` across `anchors`.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970, REQ-TC-973
+/// Try one composite pair-unit `(kind, mode, high_slack, opt_pref)` across `anchors`, trying
+/// the unanchored (`None`) guard first for forward waves so tight IIs do not burn seconds
+/// exhausting anchored stages before reaching `None`.
 fn try_pair_candidate<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     anchors: &[Option<i32>],
     (kind, mode, high_slack, opt_pref): (OrderKind, pair::PlaceMode, bool, &[u16]),
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let mut note = String::from("swing: pair-unit placement failed");
-    for &anchor in anchors {
+    for anchor in pair_anchor_order(anchors, mode) {
         let Some(mut s) = make_ims(tgt, anchor, Some(opt_pref)) else {
             continue;
         };
@@ -255,6 +321,21 @@ fn try_pair_candidate<'c, 'a>(
         note = format!("pair anchor {anchor:?}: {}", wave::diagnose_fail(&s));
     }
     Err(note)
+}
+
+// TRLC-LINKS: REQ-TC-970, REQ-TC-973
+/// Anchor try order for `mode`: unanchored `None` first for forward modes (`FwdCone`, `LstWave`);
+/// anchored first (skipping 1-stage anchor on multi-stage `BwdCone`) for backward mode.
+fn pair_anchor_order(anchors: &[Option<i32>], mode: pair::PlaceMode) -> Vec<Option<i32>> {
+    if anchors.len() <= 1 {
+        return anchors.to_vec();
+    }
+    if mode == pair::PlaceMode::BwdCone {
+        return vec![anchors[0], None];
+    }
+    let mut out = vec![None];
+    out.extend(anchors.iter().copied().filter(Option::is_some));
+    out
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -285,13 +366,17 @@ fn log_first_fail(ii: i32, first: &str, log: bool) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913
-/// Run bounded eviction fallbacks when every cone-wave candidate failed to place.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913, REQ-TC-973
+/// Run bounded eviction fallbacks when every cone-wave candidate failed to place; skipped at
+/// ultra-tight slack (`<= 2`) where composite pair units already failed to pack.
 fn run_fallbacks<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref, slack_pref): (&[Option<i32>], &[u16], &[u16]),
     (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
 ) {
+    if orient::pack_slack(tgt.0, tgt.1, opt_pref) <= 2 {
+        return;
+    }
     let mut prefs: Vec<Option<&[u16]>> = vec![Some(opt_pref)];
     if slack_pref != opt_pref {
         prefs.push(Some(slack_pref));

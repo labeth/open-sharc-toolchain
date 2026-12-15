@@ -817,3 +817,56 @@ fn pair_units_pack_tight_compute_floor() {
     let sched = core::build(&cx, ii, &p).expect("pair units pack guarded II=41 kernel");
     judge(&cx, &sched, ii);
 }
+
+// TRLC-LINKS: REQ-TC-973
+/// Shared-value kernel (`Bounds::of == 12`, consistent-pair floor `14` on 2146x / `13` on 2156x):
+/// 4 values read by both `fmul` and `fadd` cap half-consistent MF pairs at 8 (out of 10).
+fn shared_pair_floor_ksd() -> String {
+    String::from(
+        "kernel shared_pair_floor\nlanes 1\n\
+         region A stream step=1 bus=pm\nregion B stream step=1 bus=dm\n\
+         pin c0 r0 1.0\npin c1 r1 1.0\npin c2 r2 1.0\npin c3 r3 1.0\n\
+         x0 = load A@0\nx1 = load A@1\nx2 = load A@2\nx3 = load A@3\n\
+         y0 = load B@0\ny1 = load B@1\ny2 = load B@2\ny3 = load B@3\n\
+         m0 = fmul x0 c0\na0 = fadd x0 c1\n\
+         m1 = fmul x1 c0\na1 = fadd x1 c1\n\
+         m2 = fmul x2 c0\na2 = fadd x2 c1\n\
+         m3 = fmul x3 c0\na3 = fadd x3 c1\n\
+         m4 = fmul y0 c2\na4 = fadd y0 c3\n\
+         m5 = fmul y1 c2\na5 = fadd y1 c3\n\
+         m6 = fmul y2 c2\na6 = fadd y2 c3\n\
+         m7 = fmul y3 c2\na7 = fadd y3 c3\n\
+         m8 = fmul m0 m1\na8 = fadd a0 a1\n\
+         m9 = fmul m2 m3\na9 = fadd a2 a3\n\
+         s0 = fadd m4 a4\ns1 = fadd m5 a5\n\
+         g = fsub s0 s1\n\
+         guard call _rare if le on g keep m6,a6,m7,a7,m8,a8,m9,a9\n",
+    )
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Sweeping from the bound under `KSYN_SWING` finds and validates the exact same first II as
+/// starting directly at that II on both CPUs (never skipping a validatable II).
+#[test]
+fn swing_prune_from_bound_matches_direct_start_both_cpus() {
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let (d, m) = ctx_of(&shared_pair_floor_ksd(), cpu);
+        let cx = Ctx::new(&d, m);
+        let b_bound = Budget {
+            core: 2,
+            stages: 3,
+            ii_span: 6,
+            swing: true,
+            ..Budget::default()
+        };
+        let from_bound = search::search(&cx, b_bound.clone()).expect("from-bound validates");
+        let b_direct = Budget {
+            min_ii: from_bound.sched.ii,
+            ii_span: 0,
+            ..b_bound
+        };
+        let direct = search::search(&cx, b_direct).expect("direct start validates");
+        assert_eq!(from_bound.sched.ii, direct.sched.ii);
+        judge(&cx, &from_bound.sched, from_bound.sched.ii);
+    }
+}

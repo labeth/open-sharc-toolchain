@@ -438,35 +438,52 @@ pub(super) fn ops_share_unit(r: &Rows, a: usize, b: usize) -> bool {
         .any(|&va| sb.iter().any(|&vb| r.val_units[va] == r.val_units[vb]))
 }
 
-// TRLC-LINKS: REQ-TC-912
-/// Whether commutative binary op `o` alone fits `r.base_mask` with distinct units.
-fn comm_fits_base(r: &Rows, o: usize, roles: &[crate::model::Role]) -> bool {
-    let srcs = &r.cx.g.ops[o].srcs;
-    let (u0, u1) = (r.val_units[srcs[0]], r.val_units[srcs[1]]);
+// TRLC-LINKS: REQ-TC-912, REQ-TC-973
+/// Whether commutative binary op `o` alone fits `base_mask` with distinct units.
+fn comm_fits_tables(
+    cx: &Ctx,
+    (o, roles): (usize, &[crate::model::Role]),
+    (units, base_mask): (&[usize], &[u16]),
+) -> bool {
+    let srcs = &cx.g.ops[o].srcs;
+    let (u0, u1) = (units[srcs[0]], units[srcs[1]]);
     if u0 == u1 {
         return false;
     }
-    let (m0, m1) = (r.base_mask[u0], r.base_mask[u1]);
-    let (g0, g1) = (r.cx.m.group(roles[0]), r.cx.m.group(roles[1]));
+    let (m0, m1) = (base_mask[u0], base_mask[u1]);
+    let (g0, g1) = (cx.m.group(roles[0]), cx.m.group(roles[1]));
     let ok0 = (m0 & g0 != 0) && (m1 & g1 != 0);
     let ok1 = (m0 & g1 != 0) && (m1 & g0 != 0);
     ok0 || ok1
 }
 
-// TRLC-LINKS: REQ-TC-912
-/// Whether op `o` alone fits `r.base_mask` (respecting pins and `Select`-coalesced units).
-fn op_fits_base(r: &Rows, o: usize) -> bool {
-    let Some(roles) = r.cx.roles[o].as_ref() else {
+// TRLC-LINKS: REQ-TC-912, REQ-TC-973
+/// Whether op `o` alone fits `(units, base_mask)` with distinct operand units (respecting pins).
+pub(super) fn op_fits_base_tables(
+    cx: &Ctx,
+    o: usize,
+    (units, base_mask): (&[usize], &[u16]),
+) -> bool {
+    let Some(roles) = cx.roles[o].as_ref() else {
         return false;
     };
-    if is_comm_pair(r.cx, o) {
-        return comm_fits_base(r, o, roles);
+    if is_comm_pair(cx, o) {
+        return comm_fits_tables(cx, (o, roles), (units, base_mask));
     }
-    let srcs = &r.cx.g.ops[o].srcs;
+    let srcs = &cx.g.ops[o].srcs;
+    if srcs.len() == 2 && units[srcs[0]] == units[srcs[1]] {
+        return false;
+    }
     roles
         .iter()
         .enumerate()
-        .all(|(k, role)| r.base_mask[r.val_units[srcs[k]]] & r.cx.m.group(*role) != 0)
+        .all(|(k, role)| base_mask[units[srcs[k]]] & cx.m.group(*role) != 0)
+}
+
+// TRLC-LINKS: REQ-TC-912
+/// Whether op `o` alone fits `r.base_mask` (respecting pins and `Select`-coalesced units).
+fn op_fits_base(r: &Rows, o: usize) -> bool {
+    op_fits_base_tables(r.cx, o, (&r.val_units, &r.base_mask))
 }
 
 // TRLC-LINKS: REQ-TC-912
