@@ -25,7 +25,61 @@ use super::fold::Fold;
 use super::lanes::Lanes;
 use super::plan::Plan;
 use crate::ir::*;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+
+thread_local! {
+    static SKEW_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Whether skew pairs across iterations are enabled: thread-local test override, else
+/// `SIR_CLOCK_SKEW=1` (off by default).
+pub(crate) fn skew_on() -> bool {
+    SKEW_OVERRIDE.with(|c| {
+        c.get()
+            .unwrap_or_else(|| std::env::var("SIR_CLOCK_SKEW").is_ok_and(|v| v == "1"))
+    })
+}
+
+/// One state word of a leading unit stored in lane y of its skew partner's record object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AheadWord {
+    /// Home word in the program's instance.
+    pub home: Key,
+    /// Record object name without `REC.` (lane x holds partner's home word; lane y,
+    /// `slot + 1`, holds this word's ahead value for iteration `k + 1`).
+    pub obj: String,
+    /// Next-value node of `home` in `plan.dag`.
+    pub next: Id,
+}
+
+/// One private record object (`REC.mN` or `REC.fN`) handing an ahead value from A to C.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkewObj {
+    /// Record object name without `REC.` (e.g. `"m0"` or `"f0"`).
+    pub obj: String,
+    /// Crossing node of A stored in lane x (`slot + 0`, iteration `k` when entering `k`).
+    pub x_node: Id,
+    /// Optional read-only stream `(stream_index, sample_type)` whose sample at `k + 1` is
+    /// stored in lane y (`slot + 1`) for pre-merged pair loads (`tail = 2`).
+    pub y_stream: Option<(usize, Type)>,
+}
+
+/// Skew-pair metadata attached to a [`KernelDesc`] for [`super::split`] and
+/// [`super::bind`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkewDesc {
+    /// Leading units' state words paired into lane y of their partners' record objects.
+    pub ahead_words: Vec<AheadWord>,
+    /// Private record objects carrying crossing values (and optional next-sample lane y).
+    pub objs: Vec<SkewObj>,
+    /// Home `Prev(ka)` nodes of ahead words read directly by C (kept in `Split::frame`).
+    pub kept_home_reads: Vec<Id>,
+    /// Tail iterations left for the loop after the kernel call (`1`, or `2` when any
+    /// [`SkewObj`] pre-loads a next-next sample via `S@1`).
+    pub tail: u32,
+}
 
 /// What a lane of a table entry holds; the caller of the engine fills the word.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -187,6 +241,63 @@ pub struct KernelDesc {
     /// Whether the guard tracks `elapsed` (with or without `budget`): the kernel returns
     /// elapsed hot iterations in R0 and passes elapsed to the guard routine (REQ-TC-939).
     pub has_elapsed: bool,
+    /// Skew metadata when lane pairs run across iterations (`SIR_CLOCK_SKEW=1`).
+    pub(crate) skew: Option<SkewDesc>,
+}
+
+impl KernelDesc {
+    // TRLC-LINKS: REQ-TC-832
+    /// Runs `f` with skew pairs forced on or off on the current thread (test override for
+    /// `SIR_CLOCK_SKEW`).
+    pub fn with_skew<T>(on: bool, f: impl FnOnce() -> T) -> T {
+        struct Reset(Option<bool>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SKEW_OVERRIDE.with(|c| c.set(self.0));
+            }
+        }
+        let prev = SKEW_OVERRIDE.with(|c| c.replace(Some(on)));
+        let _reset = Reset(prev);
+        f()
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Whether this description uses skew pairs across iterations.
+    pub fn is_skewed(&self) -> bool {
+        self.skew.is_some()
+    }
+}
+
+/// Matched state word map for skew pairs: key -> `(own_prev, mate_key, mate_prev, ahead_next)`.
+type SkewWordMap = BTreeMap<Key, (Id, Key, Id, Id)>;
+
+/// Skew-pair state while building a skewed description.
+struct SkewBuild {
+    partner_ops: BTreeSet<Id>,
+    ahead_words: SkewWordMap,
+    partner_words: SkewWordMap,
+    /// Crossing node of A -> private REC object name without `REC.`.
+    crossing_obj: BTreeMap<Id, String>,
+    /// Mixed `(crossing_x, ro_stream_load_y)` -> private REC object name `"mN"`.
+    mix_obj: BTreeMap<(Id, Id), String>,
+    /// Private REC objects to declare (`REC.mN`, `REC.fN`) in deterministic order.
+    objs: Vec<SkewObj>,
+    /// Stream load node already present in lane y of a loaded `REC.mN` register.
+    stream_in_mix: BTreeMap<Id, String>,
+    /// Pair load `(S[k], S[k+1])` cache when both lanes of a skew pair read the same stream.
+    stream_pair_reg: BTreeMap<Id, String>,
+    /// `value_ahead` memo: ahead node -> register holding `n(k + 1)` in lane y.
+    ahead_reg: BTreeMap<Id, String>,
+    /// Home `Prev(ka)` nodes of ahead words read directly by C.
+    kept_home_reads: BTreeSet<Id>,
+    /// First loaded register per table entry index (for reusing a float constant in `fsel`).
+    table_reg: BTreeMap<usize, String>,
+    /// Cached `(T_lx, T_ref)` registers for `fsel.ne` lane extraction / merging.
+    sel_masks: Option<(String, String)>,
+    /// True while evaluating operands of a skew pair's own operation.
+    in_skew_pair: bool,
+    /// Tail iterations left for the loop (`1`, or `2` with `S@1` pre-merged objects).
+    tail: u32,
 }
 
 type R<T> = Result<T, String>;
@@ -215,6 +326,8 @@ struct Build<'a> {
     objs: Vec<(String, Vec<Place>)>,
     /// Budget table object name (`TAB.tN`) when the plan carries a segment budget.
     budget_obj: Option<String>,
+    /// Active skew-pair build state (`None` when skew is inactive).
+    skew: Option<SkewBuild>,
 }
 
 // TRLC-LINKS: REQ-TC-831
@@ -306,7 +419,11 @@ impl Build<'_> {
     fn table(&mut self, x: Ref, y: Ref, int: bool) -> String {
         let (at, name) = self.ensure_table(x, y, int);
         self.loads += 1;
-        self.define(format!("T{at}_{}", self.loads), format!("load TAB.{name}"))
+        let reg = self.define(format!("T{at}_{}", self.loads), format!("load TAB.{name}"));
+        if let Some(sk) = &mut self.skew {
+            sk.table_reg.entry(at).or_insert_with(|| reg.clone());
+        }
+        reg
     }
 
     // TRLC-LINKS: REQ-TC-831
@@ -354,20 +471,320 @@ impl Build<'_> {
     // TRLC-LINKS: REQ-TC-831
     /// The register that holds node `a` in lane x and node `b` in lane y.
     fn value(&mut self, a: Id, b: Id) -> R<String> {
+        if a == b
+            && self.skew.as_ref().is_some_and(|s| s.in_skew_pair)
+            && stream_load_addr(self.dag, a).is_some()
+        {
+            return self.skew_stream_pair(a);
+        }
         if let Some(r) = self.reg.get(&(a, b)) {
             return Ok(r.clone());
         }
         let r = match (self.fixed(a), self.fixed(b)) {
             (Some(x), Some(y)) => self.table(x, y, self.dag.ty(a) != Type::F32),
-            (None, None) => self.computed(a, b)?,
-            _ => {
-                return Err(format!(
-                    "nodes {a} and {b}: a constant beside a computed value"
-                ))
-            }
+            (fa, fb) => match self.skew_value(a, b)? {
+                Some(r) => r,
+                None if fa.is_none() && fb.is_none() => self.computed(a, b)?,
+                None => {
+                    return Err(format!(
+                        "nodes {a} and {b}: a constant beside a computed value"
+                    ))
+                }
+            },
         };
         self.reg.insert((a, b), r.clone());
         Ok(r)
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Pair load `(S[k], S[k + 1])` when both lanes of a skew pair read the same stream.
+    fn skew_stream_pair(&mut self, n: Id) -> R<String> {
+        if let Some(r) = self
+            .skew
+            .as_ref()
+            .and_then(|s| s.stream_pair_reg.get(&n))
+            .cloned()
+        {
+            return Ok(r);
+        }
+        let addr = stream_load_addr(self.dag, n).ok_or("expected stream load")?;
+        let s = self.stream(addr, false)?;
+        self.loads += 1;
+        let r = self.define(format!("sp{n}_{}", self.loads), format!("load S{s}@0"));
+        if let Some(sk) = &mut self.skew {
+            sk.stream_pair_reg.insert(n, r.clone());
+        }
+        Ok(r)
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Cached `(T_lx, T_ref)` registers for `fsel.ne`: lane x compares unequal (`diff !=
+    /// ref`), lane y compares equal (`ref == ref`). Reuses an already-loaded identical-lane
+    /// finite float constant when one exists.
+    fn sel_mask_regs(&mut self) -> (String, String) {
+        if let Some(pair) = self.skew.as_ref().and_then(|s| s.sel_masks.clone()) {
+            return pair;
+        }
+        let existing = self.skew.as_ref().and_then(|sk| {
+            self.tables
+                .iter()
+                .enumerate()
+                .find_map(|(at, (_, x, y, int))| {
+                    if *int || x != y {
+                        return None;
+                    }
+                    let Ref::Bits(bits) = *x else {
+                        return None;
+                    };
+                    if f32::from_bits(bits).is_nan() {
+                        return None;
+                    }
+                    sk.table_reg.get(&at).map(|r| (bits, r.clone()))
+                })
+        });
+        let (ref_bits, tref) = match existing {
+            Some(found) => found,
+            None => (0, self.table(Ref::Bits(0), Ref::Bits(0), false)),
+        };
+        let one = 1.0f32.to_bits();
+        let two = 2.0f32.to_bits();
+        let diff = if ref_bits == one { two } else { one };
+        let tlx = self.table(Ref::Bits(diff), Ref::Bits(ref_bits), false);
+        let pair = (tlx, tref);
+        if let Some(sk) = &mut self.skew {
+            sk.sel_masks = Some(pair.clone());
+        }
+        pair
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Skew-specific resolution of `(a, b)`: crossing broadcasts, pre-merged `REC.mN` pair
+    /// loads, ahead home reads, skew-pair word loads, partner lane-x broadcast via `fsel.ne`,
+    /// and general mixed operands inside a skew pair. Returns `Ok(None)` when standard
+    /// resolution applies.
+    fn skew_value(&mut self, a: Id, b: Id) -> R<Option<String>> {
+        let Some(sk) = self.skew.as_ref() else {
+            return Ok(None);
+        };
+        if a == b {
+            if let Some(obj) = sk.crossing_obj.get(&a).cloned() {
+                self.loads += 1;
+                let name = format!("{obj}_{}", self.loads);
+                return Ok(Some(self.define(name, format!("load REC.{obj} bcast"))));
+            }
+            if let Node::Prev(k) = self.dag.node(a) {
+                if sk.ahead_words.contains_key(k) {
+                    let off = k.1;
+                    self.skew
+                        .as_mut()
+                        .expect("skew active")
+                        .kept_home_reads
+                        .insert(a);
+                    return self.words(off, off).map(Some);
+                }
+                if sk.partner_words.contains_key(k) {
+                    return self.words(k.1, k.1).map(Some);
+                }
+            }
+            if sk.partner_ops.contains(&a) {
+                let (_, na) = self.mate[&a];
+                let prev = self.set_in_skew_pair(false);
+                let r = self.value(a, na)?;
+                let (tlx, tref) = self.sel_mask_regs();
+                let sw = self.define(format!("sx{a}"), format!("swap {r}"));
+                self.ops += 1;
+                let out = self.define(format!("lx{a}"), format!("fsel.ne {tlx} {tref} {r} {sw}"));
+                self.set_in_skew_pair(prev);
+                return Ok(Some(out));
+            }
+            return Ok(None);
+        }
+        if let Some(obj) = sk.mix_obj.get(&(a, b)).cloned() {
+            self.loads += 1;
+            let name = format!("{obj}_{}", self.loads);
+            let r = self.define(name, format!("load REC.{obj}"));
+            self.skew
+                .as_mut()
+                .expect("skew active")
+                .stream_in_mix
+                .entry(b)
+                .or_insert_with(|| r.clone());
+            return Ok(Some(r));
+        }
+        if self.mate.get(&a).copied() == Some((a, b)) {
+            if let Node::Prev(kb) = self.dag.node(a) {
+                if sk.partner_words.contains_key(kb) {
+                    let off = kb.1;
+                    self.loads += 1;
+                    let name = format!("w{off}_{}", self.loads);
+                    self.objs
+                        .push((format!("INST@{off}"), vec![Place::Word(off)]));
+                    return Ok(Some(self.define(name, format!("load INST@{off}"))));
+                }
+            }
+            return Ok(None);
+        }
+        if self.mate.get(&a).copied() == Some((b, a)) {
+            return Ok(None);
+        }
+        if sk.in_skew_pair {
+            let prev = self.set_in_skew_pair(false);
+            let rx = self.value(a, a)?;
+            let ry = self.value_ahead(b)?;
+            let (tlx, tref) = self.sel_mask_regs();
+            let ryc = self.define(format!("mc{a}_{b}"), format!("copy {ry}"));
+            self.ops += 1;
+            let out = self.define(
+                format!("mx{a}_{b}"),
+                format!("fsel.ne {tlx} {tref} {rx} {ryc}"),
+            );
+            self.set_in_skew_pair(prev);
+            return Ok(Some(out));
+        }
+        Ok(None)
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    fn set_in_skew_pair(&mut self, v: bool) -> bool {
+        match &mut self.skew {
+            Some(sk) => std::mem::replace(&mut sk.in_skew_pair, v),
+            None => false,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Register holding ahead node `n` for iteration `k + 1` in lane y (lane x is ignored).
+    fn value_ahead(&mut self, n: Id) -> R<String> {
+        if let Some(r) = self
+            .skew
+            .as_ref()
+            .and_then(|s| s.ahead_reg.get(&n))
+            .cloned()
+        {
+            return Ok(r);
+        }
+        let r = if let Some(f) = self.fixed(n) {
+            self.table(f.clone(), f, self.dag.ty(n) != Type::F32)
+        } else if let Some(&(x, y)) = self.mate.get(&n) {
+            if y != n {
+                return Err(format!("ahead node {n} is not lane y of its skew pair"));
+            }
+            self.value(x, y)?
+        } else if let Some(addr) = stream_load_addr(self.dag, n) {
+            if let Some(r) = self
+                .skew
+                .as_ref()
+                .and_then(|s| s.stream_in_mix.get(&n))
+                .cloned()
+            {
+                r
+            } else {
+                let s = self.stream(addr, false)?;
+                self.loads += 1;
+                self.define(format!("a{n}_{}", self.loads), format!("load S{s}@1 bcast"))
+            }
+        } else {
+            self.ahead_op(n)?
+        };
+        if let Some(sk) = &mut self.skew {
+            sk.ahead_reg.insert(n, r.clone());
+        }
+        Ok(r)
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Evaluates a non-core ahead closure operation `n` in lane y for iteration `k + 1`.
+    fn ahead_op(&mut self, n: Id) -> R<String> {
+        let Node::Op(i, kids) = self.dag.node(n).clone() else {
+            return Err(format!("ahead node {n} cannot be computed"));
+        };
+        let name = format!("a{n}");
+        match i.op {
+            Opcode::Select => self.ahead_select(name, &kids),
+            Opcode::Conv => {
+                if self.dag.ty(n) != Type::F32 || self.dag.ty(kids[0]) != Type::I32 {
+                    return Err("an ahead conversion without a kernel form".into());
+                }
+                let r = self.value_ahead(kids[0])?;
+                let zero = self.table(Ref::Int(0), Ref::Int(0), true);
+                self.ops += 1;
+                Ok(self.define(name, format!("floatby {r} {zero}")))
+            }
+            op => {
+                let Some(word) = keyword(op, self.dag.ty(n)) else {
+                    return Err(format!("ahead operation {} has no kernel form", op.name()));
+                };
+                let mut rhs = word.to_string();
+                for k in &kids {
+                    rhs = format!("{rhs} {}", self.value_ahead(*k)?);
+                }
+                self.ops += 1;
+                Ok(self.define(name, rhs))
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    fn ahead_select(&mut self, name: String, kids: &[Id]) -> R<String> {
+        let Some(la) = self.dag.args_of(kids[0], Opcode::Cmp).map(|k| k.to_vec()) else {
+            return Err("an ahead select whose condition is no compare".into());
+        };
+        let cond = match self.dag.as_op(kids[0]).map(|(i, _)| i.imm.clone()) {
+            Some(Imm::Cond(c)) => c,
+            _ => return Err("an ahead select without a compare condition".into()),
+        };
+        let word = match (self.dag.ty(la[0]), cond) {
+            (Type::F32, _) => "fsel",
+            (Type::I32, _) | (Type::U32, Cond::Eq | Cond::Ne) => "isel",
+            _ => return Err("an ahead select on a compare without a kernel form".into()),
+        };
+        let l = self.value_ahead(la[0])?;
+        let r = self.value_ahead(la[1])?;
+        let then = self.value_ahead(kids[1])?;
+        let other = self.value_ahead(kids[2])?;
+        let other = self.define(format!("{name}e"), format!("copy {other}"));
+        self.ops += 1;
+        Ok(self.define(
+            name,
+            format!("{word}.{} {l} {r} {then} {other}", cond.name()),
+        ))
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Evaluates every crossing node of A for iteration `k + 1` (in lane y) before the guard.
+    fn skew_ahead_values(&mut self) -> R<Vec<(String, String, Option<usize>)>> {
+        let objs: Vec<SkewObj> = match &self.skew {
+            Some(sk) => sk.objs.clone(),
+            None => return Ok(Vec::new()),
+        };
+        let mut out = Vec::with_capacity(objs.len());
+        for so in objs {
+            let x_reg = self.value_ahead(so.x_node)?;
+            out.push((so.obj, x_reg, so.y_stream.map(|(s, _)| s)));
+        }
+        Ok(out)
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Emits post-guard next-next stream pair loads (`load S@1`) and private crossing stores
+    /// (`store REC.mN x_reg swap`, plus `store REC.mN s_reg lane=y` for pre-merged objects).
+    fn skew_post_stores(&mut self, priv_regs: &[(String, String, Option<usize>)]) {
+        let mut stream_regs: BTreeMap<usize, String> = BTreeMap::new();
+        for &(_, _, y_stream) in priv_regs {
+            if let Some(s) = y_stream {
+                stream_regs.entry(s).or_insert_with(|| {
+                    self.loads += 1;
+                    self.define(format!("s{s}_{}", self.loads), format!("load S{s}@1"))
+                });
+            }
+        }
+        for (obj, x_reg, y_stream) in priv_regs {
+            self.stmts.push(format!("store REC.{obj} {x_reg} swap"));
+            if let Some(s) = y_stream {
+                let s_reg = &stream_regs[s];
+                self.stmts.push(format!("store REC.{obj} {s_reg} lane=y"));
+            }
+        }
     }
 
     // TRLC-LINKS: REQ-TC-831
@@ -399,12 +816,26 @@ impl Build<'_> {
             _ => return Err(format!("nodes {a} and {b} are not one operation")),
         };
         let name = format!("n{a}");
-        match i.op {
+        let skew_pair = a != b
+            && self
+                .skew
+                .as_ref()
+                .is_some_and(|s| s.partner_ops.contains(&a));
+        let prev = if skew_pair {
+            self.set_in_skew_pair(true)
+        } else {
+            false
+        };
+        let res = match i.op {
             Opcode::Load => self.sample(name, a == b, ka[0]),
             Opcode::Select => self.select(name, (&ka, &kb)),
             Opcode::Conv => self.float(name, a, (ka[0], kb[0])),
             op => self.plain(name, (op, self.dag.ty(a)), (&ka, &kb)),
+        };
+        if skew_pair {
+            self.set_in_skew_pair(prev);
         }
+        res
     }
 
     // TRLC-LINKS: REQ-TC-831
@@ -747,10 +1178,26 @@ impl Build<'_> {
         Some((x == w).then(|| ky.clone()))
     }
 
-    // TRLC-LINKS: REQ-TC-831
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-832
     /// The store of word `k` with next value `next`: a pair store with its lane y word, a
-    /// one-lane store of a single word, nothing for a lane y word.
+    /// one-lane store of a single word, nothing for a lane y word. With skew, an ahead core
+    /// word stores its loaded lane y value home via `swap`, and a partner word pair-stores
+    /// `(partner_next(k), ahead_next(k + 1))`.
     fn store(&mut self, k: &Key, next: Id) -> R<Option<String>> {
+        if let Some(sk) = &self.skew {
+            if let Some(&(na, _, nb, _)) = sk.ahead_words.get(k) {
+                let prev_r = self.value(nb, na)?;
+                self.objs
+                    .push((format!("INST@{}", k.1), vec![Place::Word(k.1)]));
+                return Ok(Some(format!("store INST@{} {prev_r} swap", k.1)));
+            }
+            if let Some(&(_, _, _, next_a)) = sk.partner_words.get(k) {
+                let val_r = self.value(next, next_a)?;
+                self.objs
+                    .push((format!("INST@{}", k.1), vec![Place::Word(k.1)]));
+                return Ok(Some(format!("store INST@{} {val_r}", k.1)));
+            }
+        }
         let line = match self.lane_word(k) {
             Some(None) => return Ok(None),
             Some(Some(ky)) if ky.1 != k.1 + 1 => {
@@ -817,9 +1264,9 @@ impl Build<'_> {
         )
     }
 
-    // TRLC-LINKS: REQ-TC-831, REQ-TC-939
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-939
     /// The description text and what the caller resolves.
-    fn finish(self) -> KernelDesc {
+    fn finish(self) -> R<KernelDesc> {
         let mut t = self.declarations();
         t += &self.stmts.join("\n");
         t.push('\n');
@@ -827,14 +1274,35 @@ impl Build<'_> {
             true => record_of(&self.objs).unwrap_or_default(),
             false => Vec::new(),
         };
+        let skew = self.skew.map(|sk| SkewDesc {
+            ahead_words: sk
+                .ahead_words
+                .into_iter()
+                .map(|(home, (_, kb, _, next))| AheadWord {
+                    home,
+                    obj: format!("w{}", kb.1),
+                    next,
+                })
+                .collect(),
+            objs: sk.objs,
+            kept_home_reads: sk.kept_home_reads.into_iter().collect(),
+            tail: sk.tail,
+        });
+        if skew.is_some() && record.is_empty() {
+            return Err("skew requires a record layout".into());
+        }
+        let extra: Vec<String> = skew
+            .as_ref()
+            .map(|s| s.objs.iter().map(|o| o.obj.clone()).collect())
+            .unwrap_or_default();
         if !record.is_empty() {
-            t = as_record(&t, &record, self.opt.buses.record());
+            t = as_record(&t, &record, &extra, self.opt.buses.record());
         }
         let streams = self.streams.into_iter();
         let streams = streams.map(|(base, written, _)| Pointer::Stream { base, written });
         let inst = record.is_empty().then_some(Pointer::Instance);
         let has_elapsed = self.plan.has_lazy();
-        KernelDesc {
+        Ok(KernelDesc {
             ksd: t,
             pointers: inst.into_iter().chain(streams).collect(),
             table: self.tables.into_iter().map(|t| (t.0, t.1, t.2)).collect(),
@@ -844,7 +1312,8 @@ impl Build<'_> {
             old: self.old,
             record,
             has_elapsed,
-        }
+            skew,
+        })
     }
 }
 
@@ -884,13 +1353,16 @@ fn record_of(objs: &[(String, Vec<Place>)]) -> Option<Vec<(i64, Option<i64>)>> {
 }
 
 // TRLC-LINKS: REQ-TC-900, REQ-TC-931
-/// Description `t` with the instance region replaced by the record of `objs`: region
-/// `REC` on `bus` after `lanes`, one object per entry, `INST@k` named `REC.wk`. The object of a
-/// single word is a lane pair whose lane y word nothing reads, so its one-lane store
-/// becomes a pair store (one instruction where a one-lane store takes two; a single unit
-/// holds the same value in both lanes).
-fn as_record(t: &str, objs: &[(i64, Option<i64>)], bus: &str) -> String {
-    let decl = objs.iter().map(|(x, _)| format!("obj REC.w{x}\n"));
+/// Description `t` with the instance region replaced by the record of `objs` and any `extra`
+/// private record objects: region `REC` on `bus` after `lanes`, one object per entry,
+/// `INST@k` named `REC.wk`. The object of a single word is a lane pair whose lane y word
+/// nothing reads, so its one-lane store becomes a pair store (one instruction where a
+/// one-lane store takes two; a single unit holds the same value in both lanes).
+fn as_record(t: &str, objs: &[(i64, Option<i64>)], extra: &[String], bus: &str) -> String {
+    let decl = objs
+        .iter()
+        .map(|(x, _)| format!("obj REC.w{x}\n"))
+        .chain(extra.iter().map(|name| format!("obj REC.{name}\n")));
     let region = format!("region REC record bus={bus}\n{}", decl.collect::<String>());
     let t = t.replacen("region INST stream step=0 bus=dm\n", "", 1);
     let single: BTreeSet<i64> = objs.iter().filter(|o| o.1.is_none()).map(|o| o.0).collect();
@@ -920,21 +1392,357 @@ fn rewritten(t: &(String, Ref, Ref, bool)) -> bool {
     moves(&t.1) || moves(&t.2)
 }
 
-// TRLC-LINKS: REQ-TC-831
+// TRLC-LINKS: REQ-TC-831, REQ-TC-832
 /// The nodes of the paired units of `lanes` (operations and own words) with their lanes.
-fn mates(lanes: &Lanes, dag: &Dag, core_of: &BTreeMap<Key, usize>) -> BTreeMap<Id, (Id, Id)> {
+/// When `skew` is true, skew pairs `(a, b)` with `a` in `lanes.ahead` are oriented with
+/// partner `b` in lane x and leader `a` in lane y.
+fn mates(
+    lanes: &Lanes,
+    dag: &Dag,
+    core_of: &BTreeMap<Key, usize>,
+    skew: bool,
+) -> BTreeMap<Id, (Id, Id)> {
     let own = |n: Id, u: usize| match dag.node(n) {
         Node::Prev(k) => core_of.get(k) == Some(&u),
         _ => lanes.units[u].ops.contains(&n),
     };
     let pairs = lanes.pairs.iter().filter_map(|(x, y)| Some((*x, (*y)?)));
     let nodes = pairs.flat_map(|(x, y)| {
+        let flip = skew && lanes.ahead.contains(&x);
         let all = lanes.lane_nodes((x, y)).into_iter();
         all.filter(move |(_, a, b)| own(*a, x) && own(*b, y))
+            .map(move |(_, a, b)| if flip { (b, a) } else { (a, b) })
     });
     nodes
-        .flat_map(|(_, a, b)| [(a, (a, b)), (b, (a, b))])
+        .flat_map(|(a, b)| [(a, (a, b)), (b, (a, b))])
         .collect()
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Address child of a stream `Load` node, if `n` is one.
+fn stream_load_addr(dag: &Dag, n: Id) -> Option<Id> {
+    dag.args_of(n, Opcode::Load).map(|k| k[0])
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// `(base, space)` when `addr` is `PtrAdd(Leaf(base), Leaf(ind))` with `base != ind`.
+fn stream_info(dag: &Dag, ind: Value, addr: Id) -> Option<(Value, Space)> {
+    let leaf = |n: Id| match dag.node(n) {
+        Node::Leaf(v) => Some(*v),
+        _ => None,
+    };
+    let kids = dag.args_of(addr, Opcode::PtrAdd)?;
+    let (base, idx) = (leaf(kids[0])?, leaf(kids[1])?);
+    if idx != ind || base == ind {
+        return None;
+    }
+    match dag.ty(addr) {
+        Type::Ptr(space) => Some((base, space)),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Matches every state word of each skew pair `(a, b)` one-to-one with `Node::Prev` and
+/// `plan.stores` entries, populating `(ahead_words, partner_words)`.
+fn match_skew_words(
+    plan: &Plan,
+    lanes: &Lanes,
+    core_of: &BTreeMap<Key, usize>,
+    skew_pairs: &[(usize, usize)],
+) -> R<(SkewWordMap, SkewWordMap)> {
+    let dag = &plan.dag;
+    let mut ahead_words = BTreeMap::new();
+    let mut partner_words = BTreeMap::new();
+    for &(a, b) in skew_pairs {
+        let a_keys: BTreeSet<Key> = core_of
+            .iter()
+            .filter(|(_, c)| **c == a)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let b_keys: BTreeSet<Key> = core_of
+            .iter()
+            .filter(|(_, c)| **c == b)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut matched_a = 0usize;
+        for (_, na, nb) in lanes.lane_nodes((a, b)) {
+            if let (Node::Prev(ka), Node::Prev(kb)) = (dag.node(na), dag.node(nb)) {
+                if core_of.get(ka) == Some(&a) && core_of.get(kb) == Some(&b) {
+                    let next_a = *plan.stores.get(ka).ok_or("ahead word not stored")?;
+                    if !plan.stores.contains_key(kb) {
+                        return Err("partner word not stored".into());
+                    }
+                    ahead_words.insert(ka.clone(), (na, kb.clone(), nb, next_a));
+                    partner_words.insert(kb.clone(), (nb, ka.clone(), na, next_a));
+                    matched_a += 1;
+                }
+            }
+        }
+        if matched_a == 0 || matched_a != a_keys.len() || matched_a != b_keys.len() {
+            return Err("skew pair words did not match one-to-one".into());
+        }
+    }
+    Ok((ahead_words, partner_words))
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Checks that `ahead_ops` are pure over ahead state, fixed values and read-only streams,
+/// and never carry tests, outputs, deadlines, budgets or carried values.
+fn check_ahead_ops(
+    plan: &Plan,
+    ind: Value,
+    (ahead_ops, partner_ops, ahead_words): (&BTreeSet<Id>, &BTreeSet<Id>, &SkewWordMap),
+    written_streams: &BTreeSet<Value>,
+) -> R<()> {
+    let dag = &plan.dag;
+    let forbidden_ahead = plan
+        .test_vals
+        .iter()
+        .copied()
+        .chain(plan.outs.iter().flat_map(|(a, v)| [*a, *v]))
+        .chain(plan.deadline.iter().flat_map(|(n, w)| [*n, *w]))
+        .chain(plan.budget)
+        .chain(plan.carried.iter().copied())
+        .any(|n| ahead_ops.contains(&n));
+    let deadline_partner = plan.deadline.iter().any(|(n, _)| partner_ops.contains(n));
+    if forbidden_ahead || deadline_partner {
+        return Err("skew unit carries a test, output, deadline or carried value".into());
+    }
+    let roots: Vec<Id> = ahead_ops.iter().copied().collect();
+    for n in dag.cone(&roots) {
+        match dag.node(n) {
+            Node::Word(_) => return Err("ahead unit reads a coefficient word".into()),
+            Node::Prev(k) if plan.is_hot_stored(k) && !ahead_words.contains_key(k) => {
+                return Err("ahead unit reads a non-ahead hot-stored word".into());
+            }
+            Node::Op(i, kids) if i.op == Opcode::Load => {
+                let Some((base, _)) = stream_info(dag, ind, kids[0]) else {
+                    return Err("ahead unit reads a non-stream load".into());
+                };
+                if written_streams.contains(&base) {
+                    return Err("ahead unit reads a written stream".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    for &op in ahead_ops {
+        if dag
+            .kids(op)
+            .iter()
+            .any(|k| *dag.node(*k) == Node::Leaf(ind))
+        {
+            return Err("ahead op reads induction directly".into());
+        }
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Crossing nodes of `ahead_ops` read by any non-ahead unit, store, output, test or deadline.
+fn crossing_nodes(
+    plan: &Plan,
+    lanes: &Lanes,
+    ahead_units: &BTreeSet<usize>,
+    ahead_ops: &BTreeSet<Id>,
+    ahead_words: &SkewWordMap,
+) -> BTreeSet<Id> {
+    let dag = &plan.dag;
+    let mut crossing = BTreeSet::new();
+    for (u, unit) in lanes.units.iter().enumerate() {
+        if ahead_units.contains(&u) {
+            continue;
+        }
+        for &op in &unit.ops {
+            for &k in dag.kids(op) {
+                if ahead_ops.contains(&k) {
+                    crossing.insert(k);
+                }
+            }
+        }
+    }
+    for (k, &next) in &plan.stores {
+        if !ahead_words.contains_key(k) && ahead_ops.contains(&next) {
+            crossing.insert(next);
+        }
+    }
+    let c_roots = plan
+        .outs
+        .iter()
+        .map(|(_, v)| *v)
+        .chain(plan.test_vals.iter().copied())
+        .chain(plan.deadline.iter().map(|(n, _)| *n));
+    for r in c_roots {
+        if ahead_ops.contains(&r) {
+            crossing.insert(r);
+        }
+    }
+    crossing
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Allocates `REC.mN` (for `(crossing, read-only stream)` mixed operands of skew pairs) and
+/// `REC.fN` (for remaining crossing nodes) on `b`, returning `SkewBuild`.
+fn prepare_skew(b: &mut Build, lanes: &Lanes, core_of: &BTreeMap<Key, usize>) -> R<SkewBuild> {
+    let plan = b.plan;
+    let dag = b.dag;
+    let ahead_units = lanes.ahead_closure(plan, core_of);
+    let skew_pairs: Vec<(usize, usize)> = lanes
+        .pairs
+        .iter()
+        .filter_map(|&(a, y)| lanes.ahead.contains(&a).then_some((a, y?)))
+        .collect();
+    if skew_pairs.is_empty() {
+        return Err("no skew pairs".into());
+    }
+    let ahead_ops: BTreeSet<Id> = ahead_units
+        .iter()
+        .flat_map(|&u| lanes.units[u].ops.iter().copied())
+        .collect();
+    let partner_ops: BTreeSet<Id> = skew_pairs
+        .iter()
+        .flat_map(|&(_, p)| lanes.units[p].ops.iter().copied())
+        .collect();
+    let written_streams: BTreeSet<Value> = plan
+        .outs
+        .iter()
+        .filter_map(|(addr, _)| stream_info(dag, b.ind, *addr).map(|(base, _)| base))
+        .collect();
+    let (ahead_words, partner_words) = match_skew_words(plan, lanes, core_of, &skew_pairs)?;
+    check_ahead_ops(
+        plan,
+        b.ind,
+        (&ahead_ops, &partner_ops, &ahead_words),
+        &written_streams,
+    )?;
+    let crossing = crossing_nodes(plan, lanes, &ahead_units, &ahead_ops, &ahead_words);
+    let mut crossing_obj: BTreeMap<Id, String> = BTreeMap::new();
+    let mut mix_obj: BTreeMap<(Id, Id), String> = BTreeMap::new();
+    let mut objs: Vec<SkewObj> = Vec::new();
+    let mut mix_n = 0usize;
+    for &(a, p) in &skew_pairs {
+        for (_, na, nb) in lanes.lane_nodes((a, p)) {
+            if !ahead_ops.contains(&na) || !partner_ops.contains(&nb) {
+                continue;
+            }
+            for (&kx, &ky) in dag.kids(nb).iter().zip(dag.kids(na)) {
+                if kx == ky || !crossing.contains(&kx) || crossing_obj.contains_key(&kx) {
+                    continue;
+                }
+                let Some(addr) = stream_load_addr(dag, ky) else {
+                    continue;
+                };
+                if stream_info(dag, b.ind, addr)
+                    .is_some_and(|(base, _)| !written_streams.contains(&base))
+                {
+                    let s = b.stream(addr, false)?;
+                    let obj = format!("m{mix_n}");
+                    mix_n += 1;
+                    crossing_obj.insert(kx, obj.clone());
+                    mix_obj.insert((kx, ky), obj.clone());
+                    objs.push(SkewObj {
+                        obj,
+                        x_node: kx,
+                        y_stream: Some((s, dag.ty(ky))),
+                    });
+                }
+            }
+        }
+    }
+    let mut frame_n = 0usize;
+    for &n in &crossing {
+        if let std::collections::btree_map::Entry::Vacant(e) = crossing_obj.entry(n) {
+            let obj = format!("f{frame_n}");
+            frame_n += 1;
+            e.insert(obj.clone());
+            objs.push(SkewObj {
+                obj,
+                x_node: n,
+                y_stream: None,
+            });
+        }
+    }
+    let tail = if objs.iter().any(|o| o.y_stream.is_some()) {
+        2
+    } else {
+        1
+    };
+    Ok(SkewBuild {
+        partner_ops,
+        ahead_words,
+        partner_words,
+        crossing_obj,
+        mix_obj,
+        objs,
+        stream_in_mix: BTreeMap::new(),
+        stream_pair_reg: BTreeMap::new(),
+        ahead_reg: BTreeMap::new(),
+        kept_home_reads: BTreeSet::new(),
+        table_reg: BTreeMap::new(),
+        sel_masks: None,
+        in_skew_pair: false,
+        tail,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-936, REQ-TC-939
+/// Runs [`Build`] for `lanes` (with optional skew state) and returns the finished
+/// [`KernelDesc`].
+fn build_desc(
+    (plan, opt, ind): (&Plan, &Options, Value),
+    (lanes, core_of, fold): (&Lanes, &BTreeMap<Key, usize>, &Fold),
+    skew: bool,
+) -> R<KernelDesc> {
+    let mut b = Build {
+        plan,
+        dag: &plan.dag,
+        opt,
+        mate: mates(lanes, &plan.dag, core_of, skew),
+        ind,
+        reg: BTreeMap::new(),
+        tables: Vec::new(),
+        streams: Vec::new(),
+        stmts: Vec::new(),
+        loads: 0,
+        ops: 0,
+        kept: Vec::new(),
+        old: BTreeMap::new(),
+        objs: Vec::new(),
+        budget_obj: None,
+        skew: None,
+    };
+    if skew {
+        b.skew = Some(prepare_skew(&mut b, lanes, core_of)?);
+    }
+    // Every value first, then the stores: a load never follows a store. An exit guard
+    // stands before the stores, a call guard after them.
+    b.stores()?;
+    b.outs()?;
+    let priv_regs = b.skew_ahead_values()?;
+    let is_store = |s: &String| s.starts_with("store ");
+    let (stores, values) = std::mem::take(&mut b.stmts).into_iter().partition(is_store);
+    b.stmts = values;
+    if plan.hoisted {
+        // The tests' loads first: a word the routine needs that a test loads is kept
+        // from that load, not loaded again.
+        b.fold(fold)?;
+        b.keep()?;
+    } else {
+        b.keep()?;
+        b.fold(fold)?;
+    }
+    b.lazy_tables()?;
+    let call = b.call();
+    if opt.old.is_some() {
+        b.stmts.extend::<Vec<String>>(stores);
+        b.stmts.push(call);
+    } else {
+        b.stmts.push(call);
+        b.stmts.extend::<Vec<String>>(stores);
+        b.skew_post_stores(&priv_regs);
+    }
+    b.finish()
 }
 
 // TRLC-LINKS: REQ-TC-831
@@ -953,59 +1761,26 @@ fn induction(plan: &Plan, params: &[Value]) -> R<Value> {
         .ok_or_else(|| "the carried value is no induction".into())
 }
 
-// TRLC-LINKS: REQ-TC-831, REQ-TC-936, REQ-TC-939
+// TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-936, REQ-TC-939
 /// The kernel description of the hot path of `plan` (its loop header has parameters
 /// `params`), or why there is none.
 pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<KernelDesc> {
     if !plan.rows.is_empty() {
         return Err("guard rows without a difference test".into());
     }
+    let ind = induction(plan, params)?;
     let (lanes, core_of) = super::lanes::lanes(plan);
-    let lanes = lanes.settled((&plan.dag, &core_of));
-    let fold = super::fold::proved(plan, &lanes).ok_or("no proved fold")?;
-    let mut b = Build {
-        plan,
-        dag: &plan.dag,
-        opt,
-        mate: mates(&lanes, &plan.dag, &core_of),
-        ind: induction(plan, params)?,
-        reg: BTreeMap::new(),
-        tables: Vec::new(),
-        streams: Vec::new(),
-        stmts: Vec::new(),
-        loads: 0,
-        ops: 0,
-        kept: Vec::new(),
-        old: BTreeMap::new(),
-        objs: Vec::new(),
-        budget_obj: None,
-    };
-    // Every value first, then the stores: a load never follows a store. An exit guard
-    // stands before the stores, a call guard after them.
-    b.stores()?;
-    b.outs()?;
-    let is_store = |s: &String| s.starts_with("store ");
-    let (stores, values) = std::mem::take(&mut b.stmts).into_iter().partition(is_store);
-    b.stmts = values;
-    if plan.hoisted {
-        // The tests' loads first: a word the routine needs that a test loads is kept
-        // from that load, not loaded again.
-        b.fold(&fold)?;
-        b.keep()?;
-    } else {
-        b.keep()?;
-        b.fold(&fold)?;
+    let settled = lanes.settled((&plan.dag, &core_of));
+    let fold = super::fold::proved(plan, &settled).ok_or("no proved fold")?;
+    if skew_on() && opt.old.is_none() && opt.record {
+        let skewed = settled.clone().skewed((&plan.dag, &core_of));
+        if !skewed.ahead.is_empty() {
+            if let Ok(desc) = build_desc((plan, opt, ind), (&skewed, &core_of, &fold), true) {
+                return Ok(desc);
+            }
+        }
     }
-    b.lazy_tables()?;
-    let call = b.call();
-    if opt.old.is_some() {
-        b.stmts.extend::<Vec<String>>(stores);
-        b.stmts.push(call);
-    } else {
-        b.stmts.push(call);
-        b.stmts.extend::<Vec<String>>(stores);
-    }
-    Ok(b.finish())
+    build_desc((plan, opt, ind), (&settled, &core_of, &fold), false)
 }
 
 #[cfg(test)]
@@ -1039,8 +1814,43 @@ mod tests {
                  a = load INST@4\nstore INST@9 a lane=x\n";
         let want = "kernel k\nlanes 2\nregion REC record bus=dm\nobj REC.w4\nobj REC.w9\n\
                     region S0 stream step=1 bus=dm\na = load REC.w4\nstore REC.w9 a\n";
-        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)], "dm"), want);
+        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)], &[], "dm"), want);
         let any = want.replace("record bus=dm", "record bus=any");
-        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)], "any"), any);
+        assert_eq!(as_record(t, &[(4, Some(5)), (9, None)], &[], "any"), any);
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Thread-local override toggles skew cleanly and restores the previous state.
+    #[test]
+    fn with_skew_overrides_and_restores() {
+        let before = skew_on();
+        KernelDesc::with_skew(true, || {
+            assert!(skew_on());
+            KernelDesc::with_skew(false, || assert!(!skew_on()));
+            assert!(skew_on());
+        });
+        assert_eq!(skew_on(), before);
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-900
+    /// Extra skew record objects are declared in `REC` and `swap` / `lane=y` stores stay
+    /// untouched when rewriting `INST@` to `REC.w`.
+    #[test]
+    fn as_record_declares_extra_skew_objects_and_keeps_swap() {
+        let t = "kernel k\nlanes 2\nregion INST stream step=0 bus=dm\n\
+                 region S0 stream step=1 bus=dm\n\
+                 a = load INST@198\nstore INST@11 a swap\nstore INST@198 a\n\
+                 store REC.m0 a swap\nstore REC.m0 a lane=y\n";
+        let got = as_record(t, &[(11, None), (198, None)], &["m0".into()], "dm");
+        assert!(
+            got.contains("obj REC.w11\nobj REC.w198\nobj REC.m0\n"),
+            "{got}"
+        );
+        assert!(got.contains("store REC.w11 a swap\n"), "{got}");
+        assert!(got.contains("store REC.w198 a\n"), "{got}");
+        assert!(
+            got.contains("store REC.m0 a swap\nstore REC.m0 a lane=y\n"),
+            "{got}"
+        );
     }
 }

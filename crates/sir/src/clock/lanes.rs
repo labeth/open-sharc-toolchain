@@ -783,6 +783,105 @@ impl Lanes {
     }
 
     // TRLC-LINKS: REQ-TC-832
+    /// All units that run one iteration ahead when skew is active: every leading core in
+    /// `self.ahead`, extended to a fixed point with single non-core units (carrying no test,
+    /// output, deadline or coefficient word) whose operands lie solely in the ahead set,
+    /// streams and fixed values, and which feed a skew partner or shrink the crossing cut.
+    pub(crate) fn ahead_closure(
+        &self,
+        plan: &Plan,
+        core_of: &BTreeMap<Key, usize>,
+    ) -> BTreeSet<usize> {
+        let mut ahead = self.ahead.clone();
+        if ahead.is_empty() {
+            return ahead;
+        }
+        let eqs = self.eqs((&plan.dag, core_of));
+        let forbidden = non_ahead_roots(plan);
+        let partner_inputs = self.skew_partner_inputs(&plan.dag);
+        let singles: Vec<usize> = self
+            .pairs
+            .iter()
+            .filter(|(u, y)| y.is_none() && !matches!(self.units[*u].kind, Kind::Core(..)))
+            .map(|(u, _)| *u)
+            .collect();
+        loop {
+            let mut grew = false;
+            for &u in &singles {
+                if ahead.contains(&u) {
+                    continue;
+                }
+                if self.can_join_ahead(plan, &eqs, (&ahead, &forbidden, &partner_inputs), u) {
+                    ahead.insert(u);
+                    grew = true;
+                }
+            }
+            if !grew {
+                return ahead;
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Cone of operand nodes feeding every skew pair's partner unit (lane y in `self.pairs`).
+    fn skew_partner_inputs(&self, dag: &Dag) -> BTreeSet<Id> {
+        let roots: Vec<Id> = self
+            .pairs
+            .iter()
+            .filter(|(a, _)| self.ahead.contains(a))
+            .filter_map(|(_, b)| *b)
+            .flat_map(|b| self.units[b].ops.iter().flat_map(|n| dag.kids(*n)))
+            .copied()
+            .collect();
+        dag.cone(&roots).into_iter().collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Whether single non-core unit `u` may join the ahead set `ahead`: pure over `ahead`,
+    /// streams and fixed values, touching no `forbidden` root or coefficient word, reading
+    /// at least one ahead value, and feeding a skew partner (or shrinking the crossing cut).
+    fn can_join_ahead(
+        &self,
+        plan: &Plan,
+        eqs: &Eqs,
+        (ahead, forbidden, partner_inputs): (&BTreeSet<usize>, &BTreeSet<Id>, &BTreeSet<Id>),
+        u: usize,
+    ) -> bool {
+        let dag = eqs.dag;
+        let ops = &self.units[u].ops;
+        if ops.is_empty() || ops.iter().any(|n| forbidden.contains(n)) {
+            return false;
+        }
+        if dag
+            .cone(ops)
+            .iter()
+            .any(|n| matches!(dag.node(*n), Node::Word(_)))
+        {
+            return false;
+        }
+        let mut reads_ahead = false;
+        for &n in ops {
+            for &k in dag.kids(n) {
+                match dag.node(k) {
+                    Node::Op(..) if eqs.unit_of.get(&k) == Some(&u) => {}
+                    Node::Op(..) if eqs.unit_of.get(&k).is_some_and(|v| ahead.contains(v)) => {
+                        reads_ahead = true;
+                    }
+                    Node::Op(..) if !unit_op(dag, k) => {}
+                    Node::Prev(key) => match eqs.core_of.get(key) {
+                        Some(c) if ahead.contains(c) => reads_ahead = true,
+                        None if !plan.is_hot_stored(key) => {}
+                        _ => return false,
+                    },
+                    Node::Leaf(_) => {}
+                    _ => return false,
+                }
+            }
+        }
+        reads_ahead && ops.iter().any(|n| partner_inputs.contains(n))
+    }
+
+    // TRLC-LINKS: REQ-TC-832
     /// The statements a kernel of these lanes computes on the ALU: one per operation of a
     /// lane x unit that is no multiplication.
     pub(crate) fn alu(&self, dag: &Dag) -> usize {
@@ -805,6 +904,20 @@ impl Lanes {
         self.pairs.extend(free.into_iter().map(|x| (x, None)));
         self.pairs.sort_unstable();
     }
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Hot roots that must stay in iteration k (C): outputs, tests, deadlines, budgets and
+/// carried values.
+fn non_ahead_roots(plan: &Plan) -> BTreeSet<Id> {
+    plan.test_vals
+        .iter()
+        .copied()
+        .chain(plan.outs.iter().flat_map(|(a, v)| [*a, *v]))
+        .chain(plan.deadline.iter().flat_map(|(n, w)| [*n, *w]))
+        .chain(plan.budget)
+        .chain(plan.carried.iter().copied())
+        .collect()
 }
 
 /// The lane plan of a loop in numbers (for traces, tests and the producer's decision).

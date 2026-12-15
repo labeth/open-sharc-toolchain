@@ -357,6 +357,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
         min_count: k.min_count(),
         resident,
         record,
+        rec_places: rec,
         elapsed_word: k.elapsed_inst(),
         asm: format!("{}{shim}", k.asm),
     })

@@ -108,6 +108,9 @@ pub struct Bound {
     /// ([`KernelDesc::record`], lane x; lane y's follows it): in its DM part, or with `pm`
     /// in its part in program memory.
     pub record: Vec<(u32, bool)>,
+    /// All record objects placed by the engine, by object name without `REC.` (e.g. `"w198"`,
+    /// `"m0"`): word offset in the kernel's instance and whether in its part in program memory.
+    pub rec_places: BTreeMap<String, (u32, bool)>,
     /// The word of the kernel's instance (DM part) holding the elapsed hot-iteration count
     /// passed to the exact iteration (`None` when the description does not track elapsed).
     pub elapsed_word: Option<u32>,
@@ -187,6 +190,10 @@ pub(super) struct Cx<'a> {
     /// The DM word of the kernel's instance holding `elapsed` (`None` when not tracked;
     /// placeholder `Some(0)` during pre-synthesis probe).
     pub(super) elapsed_word: Option<u32>,
+    /// Skew-pair metadata when the kernel runs leading units one iteration ahead.
+    skew: Option<&'a super::kdesc::SkewDesc>,
+    /// All record objects placed by the engine, by object name without `REC.`.
+    rec_places: BTreeMap<String, (u32, bool)>,
 }
 
 /// How the loop counts: `for (ind = start; ind < bound; ind++)`.
@@ -325,7 +332,7 @@ fn instance(f: &Function, lf: &Lifted) -> R<Value> {
 impl<'a> Cx<'a> {
     // TRLC-LINKS: REQ-TC-833, REQ-TC-942
     /// The loop of `lf` in `f` as binding needs it, or why it does not bind.
-    fn new(f: &Function, (lf, plan): (&'a Lifted, &'a Plan), d: &KernelDesc) -> R<Cx<'a>> {
+    fn new(f: &Function, (lf, plan): (&'a Lifted, &'a Plan), d: &'a KernelDesc) -> R<Cx<'a>> {
         let l = &lf.l;
         let scope = Scope {
             f,
@@ -356,6 +363,8 @@ impl<'a> Cx<'a> {
             record: Vec::new(),
             pm: None,
             elapsed_word: plan.has_lazy().then_some(0),
+            skew: d.skew.as_ref(),
+            rec_places: BTreeMap::new(),
         })
     }
 
@@ -978,6 +987,7 @@ fn exact(
     for v in x.needed(after)? {
         x.define(v)?;
     }
+    emit_ahead_in_exact(&mut x, after, k)?;
     x.entry.extend(back);
     signed(x, (f, cx), (name, env, tables))
 }
@@ -1435,7 +1445,8 @@ fn rewrite(
 ) -> R<Vec<Type>> {
     let l = &cx.lf.l;
     let e = entry(f, cx);
-    let ok = runs(f, cx, (&e, bound.min_count))?;
+    let tail_n = cx.skew.map_or(0, |s| s.tail);
+    let ok = runs(f, cx, (&e, bound.min_count + tail_n))?;
     let mut b = Builder::outside(f, cx.lf, cx.plan);
     let site = Site::new(&mut b, cx, (bound, resident))?;
     let test = site.setup(&mut b)?;
@@ -1448,6 +1459,7 @@ fn rewrite(
         .flatten();
     let call = std::mem::take(&mut b.insts);
     shadows(&mut b, cx);
+    let end_ind = skew_tail(&mut b, &site, tail_n);
     let tail = std::mem::take(&mut b.insts);
     let fallback = site.clear(&mut b);
     let to = |block: Block, args: Vec<Value>| Target { block, args };
@@ -1458,7 +1470,7 @@ fn rewrite(
     // The call follows what the block has (the fill, when there is no dirty word).
     let mut insts = std::mem::take(&mut f.block_mut(go).insts);
     insts.extend(call);
-    let end = to(header, vec![cx.count.bound]);
+    let end = to(header, vec![end_ind]);
     wire_commit(f, (go, insts, tail), (commit, end));
     let slow = match fallback {
         Some(insts) => {
@@ -1567,14 +1579,26 @@ impl<'a> Site<'a> {
     /// `elapsed` return value when the plan tracks elapsed / budget.
     fn call(&self, b: &mut Builder, (e, env): (&Entry, &[Value])) -> R<(Vec<Type>, Option<Value>)> {
         let cx = self.cx;
-        let ptrs = e.ptrs.iter().map(|p| p.0);
+        let ptrs: Vec<Value> = e.ptrs.iter().map(|p| p.0).collect();
+        let count = match cx.skew {
+            Some(sk) => {
+                emit_ahead(b, cx, self.k, (&ptrs, 0))?;
+                let sub = b.push(
+                    (Opcode::Const, Type::I32),
+                    Imm::Int(i64::from(sk.tail)),
+                    vec![],
+                );
+                b.push((Opcode::Sub, Type::I32), Imm::None, vec![e.left, sub])
+            }
+            None => e.left,
+        };
         let inst = cx.reads_inst.then_some(cx.inst);
         let mut args: Vec<Value> = [Some(self.k.0), inst]
             .into_iter()
             .flatten()
             .chain(ptrs)
             .collect();
-        args.push(e.left);
+        args.push(count);
         // Unused argument words up to the first stack word: every outside value is in the
         // caller's frame, none in a register the kernel would have to keep.
         while !env.is_empty() && args.len() < ARG_REGS {
@@ -1988,6 +2012,7 @@ fn configure_bound(
     let words =
         words.flat_map(|((x, y), (at, pm))| [Some((*x, *at, *pm)), y.map(|y| (y, at + 1, *pm))]);
     cx.record = words.flatten().collect();
+    cx.rec_places = bound.rec_places.clone();
     Ok((dirty, resident))
 }
 
@@ -1997,9 +2022,7 @@ fn configure_bound(
 pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     let (lf, names) = (job.lf, job.names);
     let mut cx = Cx::new(f, (lf, job.plan), job.desc)?;
-    if !super::split::Split::default().holds(lf) {
-        return Err("the split of the iteration is not exact".into());
-    }
+    skew_split_holds(lf, job.desc.skew.as_ref())?;
     let name = names.exact.as_str();
     let form = match job.desc.after {
         true => Form::Rest(Some(&job.desc.old)),
@@ -2007,7 +2030,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     };
     // Without a kernel yet: whether the routine's function can be built at all, and
     // whether it reads outside values that have to be handed over.
-    let fast = job.fast_fire;
+    let fast = job.fast_fire && job.desc.skew.is_none();
     let probe = exact_for((f, &cx), (name, true, form), (&every_coef(&cx), fast))?;
     let env = !probe.handed.is_empty();
     let pm_room = super::resident::pm_room(f);
@@ -2019,7 +2042,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         env: env.then(|| env_word(job.desc.pointers.len())),
         reserve: super::resident::room(f),
         reserve_pm: pm_room.map(|r| r.words),
-        fast_fire: job.fast_fire,
+        fast_fire: fast,
     };
     let bound = make(&req)?;
     let (dirty, resident) = configure_bound((f, job), &mut cx, (&bound, req.reserve, pm_room))?;
@@ -2055,4 +2078,156 @@ fn exact_for(
         return exact((f, cx), (name, env, form), tables);
     }
     super::fire::exact_fast((f, cx), (name, env, form), tables)
+}
+
+// ---------------------------------------------------------------------------
+// Skew-pair split proof, A(0) / A(k + 1) emission, and tail hand-off
+// ---------------------------------------------------------------------------
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Checks that the iteration split (empty when unskewed, [`super::split::Split::for_skew`]
+/// when skewed) holds on `lf`.
+fn skew_split_holds(lf: &Lifted, skew: Option<&super::kdesc::SkewDesc>) -> R<()> {
+    let split = match skew {
+        Some(sk) => super::split::Split::for_skew(lf, sk)
+            .ok_or("the skewed equations do not match the exact iteration")?,
+        None => super::split::Split::default(),
+    };
+    if !split.holds(lf) {
+        return Err("the split of the iteration is not exact".into());
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Emits A(`stream_off`) into `b`: evaluates the ahead cone on current home words and
+/// `stream_ptrs[s] + stream_off`, loads any next-next stream sample at `stream_off + 1`,
+/// and stores ahead words (`slot + 1`) and crossing/mixed objects into kernel instance `k`.
+fn emit_ahead(
+    b: &mut Builder,
+    cx: &Cx,
+    k: Kernel,
+    (stream_ptrs, stream_off): (&[Value], i64),
+) -> R<()> {
+    let Some(skew) = cx.skew else {
+        return Ok(());
+    };
+    let mut roots: Vec<Id> = skew.ahead_words.iter().map(|w| w.next).collect();
+    roots.extend(skew.objs.iter().map(|o| o.x_node));
+    let mut val: BTreeMap<Id, Value> = BTreeMap::new();
+    for n in cx.plan.dag.cone(&roots) {
+        let ty = cx.plan.dag.ty(n);
+        let v = match cx.plan.dag.node(n).clone() {
+            Node::Leaf(v) if v == cx.count.ind => {
+                b.push((Opcode::Const, Type::I32), Imm::Int(stream_off), vec![])
+            }
+            Node::Leaf(v) => match cx.streams.iter().position(|s| s.0 == v) {
+                Some(idx) => stream_ptrs[idx],
+                None => v,
+            },
+            Node::Prev(key) => {
+                let a = b.address(&key);
+                b.push((Opcode::Load, ty), Imm::None, vec![a])
+            }
+            Node::Op(i, kids) => {
+                let r = b.f.new_value(ty);
+                let args = kids.iter().map(|c| val[c]).collect();
+                b.insts.push(Inst {
+                    result: Some(r),
+                    ty: Some(ty),
+                    args,
+                    ..i
+                });
+                r
+            }
+            Node::Word(_) => return Err("ahead unit reads a carried coefficient word".into()),
+        };
+        val.insert(n, v);
+    }
+    let mut next_samples: BTreeMap<usize, Value> = BTreeMap::new();
+    for so in &skew.objs {
+        if let Some((s, ty)) = so.y_stream {
+            next_samples.entry(s).or_insert_with(|| {
+                let base = stream_ptrs[s];
+                let off = b.push((Opcode::Const, Type::I32), Imm::Int(stream_off + 1), vec![]);
+                let ptr = b.push((Opcode::PtrAdd, b.f.ty(base)), Imm::None, vec![base, off]);
+                b.push((Opcode::Load, ty), Imm::None, vec![ptr])
+            });
+        }
+    }
+    for aw in &skew.ahead_words {
+        let &(slot, pm) = cx
+            .rec_places
+            .get(&aw.obj)
+            .ok_or_else(|| format!("missing record object {}", aw.obj))?;
+        let dst = part_word(b, k, (slot + 1, pm))?;
+        b.store(dst, val[&aw.next]);
+    }
+    for so in &skew.objs {
+        let &(slot, pm) = cx
+            .rec_places
+            .get(&so.obj)
+            .ok_or_else(|| format!("missing record object {}", so.obj))?;
+        let dst_x = part_word(b, k, (slot, pm))?;
+        b.store(dst_x, val[&so.x_node]);
+        if let Some((s, _)) = so.y_stream {
+            let dst_y = part_word(b, k, (slot + 1, pm))?;
+            b.store(dst_y, next_samples[&s]);
+        }
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Defines any outside values read by A in `x` (so probes compute `handed` accurately), and
+/// after synthesis appends `A(k + 1)` to `after` in the exact-iteration function.
+fn emit_ahead_in_exact(x: &mut Exact, after: Block, k: Kernel) -> R<()> {
+    let Some(skew) = x.cx.skew else {
+        return Ok(());
+    };
+    let mut roots: Vec<Id> = skew.ahead_words.iter().map(|w| w.next).collect();
+    roots.extend(skew.objs.iter().map(|o| o.x_node));
+    for n in x.cx.plan.dag.cone(&roots) {
+        if let Node::Leaf(v) = *x.cx.plan.dag.node(n) {
+            if v != x.cx.count.ind && v != x.cx.inst && !x.cx.base(v) {
+                x.define(v)?;
+            }
+        }
+    }
+    if x.cx.rec_places.is_empty() {
+        return Ok(());
+    }
+    let stream_ptrs: Vec<Value> = x.cx.streams.iter().map(|s| s.0).collect();
+    let insts = {
+        let mut b = Builder::outside(&mut x.c, x.cx.lf, x.cx.plan);
+        emit_ahead(&mut b, x.cx, k, (&stream_ptrs, 1))?;
+        b.insts
+    };
+    x.c.block_mut(after).insts.extend(insts);
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Post-call hand-off to the loop header: returns `bound` when `tail == 0`, else clears
+/// the resident dirty word (if any) before the loop runs its own last `tail` iterations
+/// and returns `bound - tail`.
+fn skew_tail(b: &mut Builder, site: &Site, tail: u32) -> Value {
+    if tail == 0 {
+        return site.cx.count.bound;
+    }
+    if let Some(d) = site.dirty {
+        let a = word_at(b, site.cx.inst, d);
+        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        b.store(a, zero);
+    }
+    let sub = b.push(
+        (Opcode::Const, Type::I32),
+        Imm::Int(i64::from(tail)),
+        vec![],
+    );
+    b.push(
+        (Opcode::Sub, Type::I32),
+        Imm::None,
+        vec![site.cx.count.bound, sub],
+    )
 }
