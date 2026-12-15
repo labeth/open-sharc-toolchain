@@ -1045,6 +1045,40 @@ compute (`tests/wide.rs`). What does not hold yet:
   breaking of the register permutations inside a role group (faster solves, lost fin2 real_call II 109); placing
   the stores after the exit guard forward from the anchor (no change); a pack-first row placement (no II found
   lower, slower per II).
+- Swing times, third round (2026-12-15, REQ-TC-970..973, draft; REQ-TC-914 extended; designed and built with Gemini 4
+  Neon under agent ksyn24's direction). Measured first: in the packed times of the pair units 88% of the
+  register-cycles were excess over the intra-iteration DAG bound (3.5-3.9 live per row against 29-31 in the
+  schedule). Matching by height joined two cones in each pair (mean cone-rank distance 40-44), so side-branch state
+  updates ran 40-68 cycles after their trunk readers and every record load and fork value stayed live across the
+  loop; leaf ops went in at the earliest time and loads in bursts, 28-49 cycles before their first reader.
+  - cone-local pair units (REQ-TC-970, `ims/swing/pair_match`, `pair`, `pair_live`): scarce ops matched first, then by
+    cone rank with the nearest partner, slack kept (zero-slack pair chains pinned ops on the 2156x's two-cycle
+    latencies), only as many pairs as the II needs; the units are placed in cone order (forward, backward or
+    least-slack) with an incremental cyclic live count in the row choice, leaf ops next to their consumer, loads
+    late against their first reader.
+  - compaction without empty rows (REQ-TC-971, `ims/swing/pack_repair`): same-unit and whole-pair swaps, same-bus
+    memory swaps, coupled moves of a load or store with its compute op, short-chain pulls and pushes; near the file,
+    exact-score polishing and coupled unpacks.
+  - pressure-aware addressing (REQ-TC-971, REQ-TC-914): the addressing moves pass a graduated register gate (+0, +4
+    with no new file overflow, +12, +28, then any); the repairs after them roll back unless the addressing holds
+    and the score improves (they re-ran the addressing loop unchecked: trk_force_r_rec 2156x II 90, 18/16 live
+    became 30/16); with all 32 PM conflict-cache slots taken, a main table access of the target set moves to DM so a
+    table load can leave a hot record row without a 16-cycle jump.
+  - stage shifts of packed pairs and stage-locked chains, and load-wait tightening (REQ-TC-972).
+  - sweep pruning (REQ-TC-973, `ims/swing/prune`): an II below the compute floor of the consistently packable pairs
+    (exhaustive over up to 16 shared register units, second loads in the description counted) is skipped without a
+    round, and an II whose register rounds stall is stopped (a heuristic). Known gap: the floor does not count the
+    second loads a later round could add, so it is not yet a bound of the whole search.
+  The first raw schedule at the pair-unit IIs drops from 42-44 to 26-28 live. Measured by Neon with
+  `KSYN_SWING=1 KSYN_CHAINS=1 KSYN_CORE=2`, II (bound; time from the bound to the first validated schedule), each
+  the same II as a start at it: 2146x the lazy-counter call 95 (80; 2 m 12 s), was none; trk_force_r_rec 88 (72;
+  2 m 55 s), was 89 after 323 s; fin2 real_call 103 (85; 2 m 46 s), was none within 10 minutes (109 when started
+  near it); 2156x the lazy-counter call 117 (80; about 6 minutes), trk_force_r_rec 103 (72; about 7 minutes), both
+  were none within 10 minutes; fin2 real_call 2156x none to 128. The exit descriptions still have none: the values
+  stored after the guard are computed before it (sinking and rematerialising them, REQ-TC-919, is deferred), as are
+  `R = R` copies (REQ-TC-915). Still 13-18 above the bound on the 2146x: the near-file rounds end in role-group and
+  wrap misses at 16-17 live, and the addressing of the tighter times.
+  With the setting off nothing changes (192 listings compared).
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

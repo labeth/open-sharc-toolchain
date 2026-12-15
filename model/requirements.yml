@@ -8716,3 +8716,98 @@ requirements:
   verificationCriteria: crates/sharc-ksyn/tests/swing.rs colorsat_diagnose_identifies_pure_wrap,
     colorsat_diagnose_identifies_hall_blockage, color_fix_breaks_hall_blockage_below_file_cap (the last fails with
     the repair disabled).
+- id: REQ-TC-970
+  title: Cone-local pair units placed by lifetime under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    match the multiplies and ALU ops it packs within their cones while keeping scheduling slack, and place the
+    matched pairs, their operands' loads and their results' stores in cone order with the live values per row in
+    the choice of the row.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: the
+    pair units of REQ-TC-911 matched by height, so a pair joined two cones and side-branch state updates ran 40-68
+    cycles after their trunk readers; the times held 42-44 live values against 16 registers, 88% of it excess over
+    the intra-iteration DAG bound. Cone-local matching and lifetime-aware placement took the first raw schedule to
+    26-28 live (trk_force_r_rec II 77, the lazy-counter call II 84, fin2 real_call II 89, 2146x) and gave the
+    lazy-counter call its first swing schedule.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/ims/swing/pair.rs unit test
+    cone_local_pair_placement_keeps_multichannel_under_cap (fails with the height-ordered matching and the
+    least-slack wave).
+- id: REQ-TC-971
+  title: Register compaction without empty rows and pressure-aware addressing repair under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    lower the live values of the placed times by moves and swaps that keep every packed pair and every compute row,
+    and repair the addressing with moves ranked by the register excess they add.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: near
+    the packing floor there is no empty compute row to move an op into, so the register repair of REQ-TC-913 had no
+    move; and the addressing repair (REQ-TC-914) undid the register fit (trk_force_r_rec 2156x II 90: 18/16 live
+    became 30/16). Same-unit and whole-pair swaps, same-bus memory swaps and coupled load/store moves keep the
+    packing; the addressing moves pass a graduated register gate and the repairs after them roll back unless the
+    addressing still holds and the score improves.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/ims/swing/pack_repair.rs unit test
+    compact_reduces_zero_empty_row_packed_overflow; crates/sharc-ksyn/src/ims/swing/addr_fix.rs unit tests
+    addr_fix_rejects_file_overflow_move_and_preserves_colorability,
+    relocate_pm_via_set_demote_unblocks_hot_pm_in_narrow_window (each fails with its mechanism disabled).
+- id: REQ-TC-972
+  title: Stage shifts of packed groups and tight load waits under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    shift packed pairs and stage-locked chains by whole stages at fixed rows, and move loads toward their first
+    reader, where that lowers the register excess.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: the
+    stage descent of REQ-TC-911 moves single nodes, and a packed pair has none of that freedom; loads placed in
+    bursts waited 28-49 cycles before their first reader (452-486 register-cycles per iteration on trk's records).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/ims/swing/pair_live.rs unit test
+    tighten_load_waits_clears_stretched_load_overflow (fails with the tightening disabled); the group stage shifts
+    have no witness of their own yet.
+- id: REQ-TC-973
+  title: Sweep pruning under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    skip without a scheduling round an initiation interval below the compute floor of the consistently packable
+    pairs, and stop an initiation interval whose register repair rounds make no progress.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn24 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: the
+    sweep from the bound spent minutes per interval below any schedule (the lazy-counter call: about 3 minutes per
+    II at 83-84), so within 10 minutes it never reached the first II that validates. The pair floor is a bound;
+    the stop on stalled rounds is a heuristic. Measured from the bound: the lazy-counter call 95 in 2 m 12 s,
+    trk_force_r_rec 88 in 2 m 55 s, fin2 real_call 103 in 2 m 46 s (2146x), each the same II as a start at it.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/ims/swing/prune.rs unit tests
+    exact_packing_floor_skips_infeasible_ii_with_zero_rounds, exact_packing_floor_tracks_second_loads,
+    swing_gate_stops_stale_file_excess, swing_gate_preserves_zero_excess_and_apart_convergence;
+    crates/sharc-ksyn/tests/swing.rs swing_prune_from_bound_matches_direct_start_both_cpus.
