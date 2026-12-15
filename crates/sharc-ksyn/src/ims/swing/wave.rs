@@ -371,7 +371,11 @@ fn has_partner(r: &Rows, o: usize, t: i32) -> bool {
 // TRLC-LINKS: REQ-TC-912
 /// If `o` is a packable MF compute op and row `t` has no partner yet, find the closest row in
 /// `t + 1..=hi` holding a compatible partner so empty rows stay open for unpackable ops.
-fn pack_partner_row(s: &Ims, (o, t, hi): (usize, i32, i32), opt_pref: Option<&[u16]>) -> Option<i32> {
+fn pack_partner_row(
+    s: &Ims,
+    (o, t, hi): (usize, i32, i32),
+    opt_pref: Option<&[u16]>,
+) -> Option<i32> {
     let r = &s.rows;
     if !is_packable(r, o, opt_pref) || has_partner(r, o, t) {
         return None;
@@ -659,7 +663,9 @@ fn empty_mem_split_slot(
 // TRLC-LINKS: REQ-TC-913
 /// Whether access claims of load `l` at `(t, bus)` fit in `mrt`.
 pub(super) fn access_fits_mrt((mrt, r): (&Mrt, &Rows), l: usize, (t, bus): (i32, Bus)) -> bool {
-    r.access(l, t, bus).iter().all(|&(u, c)| claim_free_mrt(mrt, u, c))
+    r.access(l, t, bus)
+        .iter()
+        .all(|&(u, c)| claim_free_mrt(mrt, u, c))
 }
 
 // TRLC-LINKS: REQ-TC-913
@@ -784,10 +790,16 @@ fn row_compute_state(r: &Rows, (op, is_mul): (usize, bool), t: i32) -> (bool, bo
     let sl = r.mrt.at(t);
     if is_mul {
         let open = sl.mul.is_none();
-        (open, open && sl.alu.is_some() && !r.pair_ok(Some(op), sl.alu))
+        (
+            open,
+            open && sl.alu.is_some() && !r.pair_ok(Some(op), sl.alu),
+        )
     } else {
         let open = sl.alu.is_none();
-        (open, open && sl.mul.is_some() && !r.pair_ok(sl.mul, Some(op)))
+        (
+            open,
+            open && sl.mul.is_some() && !r.pair_ok(sl.mul, Some(op)),
+        )
     }
 }
 
@@ -795,7 +807,10 @@ fn row_compute_state(r: &Rows, (op, is_mul): (usize, bool), t: i32) -> (bool, bo
 /// Distinguish `bus_full` vs `hazard_or_quiet` for a memory op.
 fn bus_fail_reason(r: &Rows, op: usize, (lo, hi): (i32, i32)) -> &'static str {
     let buses = r.buses(op);
-    let any_bus = (lo..=hi.min(lo + r.ii - 1))
-        .any(|t| buses.iter().any(|&b| r.mrt.bus_free(t, b)));
-    if any_bus { "hazard_or_quiet" } else { "bus_full" }
+    let any_bus = (lo..=hi.min(lo + r.ii - 1)).any(|t| buses.iter().any(|&b| r.mrt.bus_free(t, b)));
+    if any_bus {
+        "hazard_or_quiet"
+    } else {
+        "bus_full"
+    }
 }

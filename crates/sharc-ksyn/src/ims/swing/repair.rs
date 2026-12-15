@@ -30,6 +30,9 @@ const SWAP_TRY_CAP: usize = 24;
 /// Saved `(node, time, claims)` entry for lossless rollback.
 type Snap = (usize, i32, Vec<(i32, Claim)>);
 
+/// Candidate pair move `(op_a, op_b, prefer_later)`.
+type PairMove = (usize, usize, bool);
+
 /// Mutable best-state tracker across local repair moves.
 struct RepairState {
     report: EvalReport,
@@ -242,7 +245,10 @@ fn try_solo_swap_unplaced(s: &mut Ims, o: usize, t1: i32) {
 /// Execute one tentative swap between unplaced compute node `o` (from `t1`) and placed solo `o2`.
 fn swap_unplaced_with_op(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool {
     let (lo2, hi2) = s.window(o2);
-    let Some((t2, c2)) = (t1 >= lo2 && t1 <= hi2).then(|| s.rows.snapshot(o2)).flatten() else {
+    let Some((t2, c2)) = (t1 >= lo2 && t1 <= hi2)
+        .then(|| s.rows.snapshot(o2))
+        .flatten()
+    else {
         return false;
     };
     s.rows.take(o2);
@@ -450,8 +456,7 @@ fn unpack_one_recorded(
     let Some(partner) = partner_of(&s.rows, o) else {
         return true;
     };
-    move_solo_recorded(s, partner, (snaps, touched))
-        || move_solo_recorded(s, o, (snaps, touched))
+    move_solo_recorded(s, partner, (snaps, touched)) || move_solo_recorded(s, o, (snaps, touched))
 }
 
 // TRLC-LINKS: REQ-TC-913
@@ -496,7 +501,11 @@ fn hot_group_vals(rep: &EvalReport) -> Vec<usize> {
         collect_group_row_vals(rep, (g, q), (&mut seen, &mut picks));
     }
     picks.sort_by_key(|&(life, val)| (std::cmp::Reverse(life), val));
-    picks.into_iter().take(UNIT_TRY_CAP).map(|(_, v)| v).collect()
+    picks
+        .into_iter()
+        .take(UNIT_TRY_CAP)
+        .map(|(_, v)| v)
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-913
@@ -658,7 +667,11 @@ fn try_single_moves(s: &mut Ims, st: &mut RepairState) {
 
 // TRLC-LINKS: REQ-TC-913
 /// Try pushing `prod_op` later and pulling `last_reader` earlier for one hot unit.
-fn try_single_unit(s: &mut Ims, (prod_op, last_reader): (Option<usize>, Option<usize>), st: &mut RepairState) {
+fn try_single_unit(
+    s: &mut Ims,
+    (prod_op, last_reader): (Option<usize>, Option<usize>),
+    st: &mut RepairState,
+) {
     if let Some(p) = prod_op {
         try_shift_single(s, (p, true), st);
     }
@@ -733,7 +746,11 @@ fn try_shift_single(s: &mut Ims, (o, later): (usize, bool), st: &mut RepairState
 // TRLC-LINKS: REQ-TC-913
 /// Candidate rows in `[lo, hi]` strictly after (`later = true`, furthest first) or strictly
 /// before (`later = false`, earliest first) `old`, preferring `REC`/`TAB`-clean rows first.
-fn directional_rows(r: &Rows, (o, old, later): (usize, i32, bool), (lo, hi): (i32, i32)) -> Vec<i32> {
+fn directional_rows(
+    r: &Rows,
+    (o, old, later): (usize, i32, bool),
+    (lo, hi): (i32, i32),
+) -> Vec<i32> {
     let mut rows: Vec<i32> = if later {
         (old + 1..=hi).rev().collect()
     } else {
@@ -786,7 +803,7 @@ fn try_pair_moves(s: &mut Ims, st: &mut RepairState) {
 
 // TRLC-LINKS: REQ-TC-913
 /// Build `(op_a, op_b, prefer_later)` pairs from units crossing hot rows.
-fn hot_pair_targets(s: &Ims, rep: &EvalReport) -> Vec<(usize, usize, bool)> {
+fn hot_pair_targets(s: &Ims, rep: &EvalReport) -> Vec<PairMove> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for q in pick_hot_rows(rep).into_iter().take(3) {
@@ -803,7 +820,7 @@ fn hot_pair_targets(s: &Ims, rep: &EvalReport) -> Vec<(usize, usize, bool)> {
 fn collect_unit_pairs(
     s: &Ims,
     u: &UnitInfo,
-    (seen, out): (&mut BTreeSet<(usize, usize, bool)>, &mut Vec<(usize, usize, bool)>),
+    (seen, out): (&mut BTreeSet<PairMove>, &mut Vec<PairMove>),
 ) {
     collect_short_span_pair(s, u, (seen, out));
     let succ_pair = u
@@ -827,7 +844,7 @@ fn collect_unit_pairs(
 fn collect_short_span_pair(
     s: &Ims,
     u: &UnitInfo,
-    (seen, out): (&mut BTreeSet<(usize, usize, bool)>, &mut Vec<(usize, usize, bool)>),
+    (seen, out): (&mut BTreeSet<PairMove>, &mut Vec<PairMove>),
 ) {
     let (Some(p), Some(r)) = (u.prod_op, u.last_reader) else {
         return;
@@ -841,11 +858,7 @@ fn collect_short_span_pair(
 
 // TRLC-LINKS: REQ-TC-913
 /// Deduplicate and push `(a, b, later)` into `out`.
-fn push_pair(
-    seen: &mut BTreeSet<(usize, usize, bool)>,
-    out: &mut Vec<(usize, usize, bool)>,
-    item: (usize, usize, bool),
-) {
+fn push_pair(seen: &mut BTreeSet<PairMove>, out: &mut Vec<PairMove>, item: PairMove) {
     if seen.insert(item) {
         out.push(item);
     }
@@ -884,7 +897,11 @@ fn try_shift_pair(s: &mut Ims, (a, b, later): (usize, usize, bool), st: &mut Rep
     let (Some((ta, ca)), Some((tb, cb))) = (s.rows.snapshot(a), s.rows.snapshot(b)) else {
         return false;
     };
-    let deltas: [i32; 4] = if later { [1, 2, 3, 4] } else { [-1, -2, -3, -4] };
+    let deltas: [i32; 4] = if later {
+        [1, 2, 3, 4]
+    } else {
+        [-1, -2, -3, -4]
+    };
     s.rows.take(a);
     s.rows.take(b);
     for d in deltas {

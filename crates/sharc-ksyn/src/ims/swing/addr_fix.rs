@@ -707,7 +707,12 @@ fn try_bare_upgrades(s: &mut Ims, ac: &AddrCtx, tier: u8) -> bool {
 fn bare_candidates(r: &Rows, ac: &AddrCtx, offsets_only: bool) -> Vec<usize> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for p in ac.sched.parts.iter().filter(|p| p.kind == PartKind::Mem(ac.bus)) {
+    for p in ac
+        .sched
+        .parts
+        .iter()
+        .filter(|p| p.kind == PartKind::Mem(ac.bus))
+    {
         if can_upgrade_bare(r, ac, (p.op, offsets_only)) && seen.insert(p.op) {
             out.push(p.op);
         }
@@ -851,7 +856,10 @@ fn try_kick_one(s: &mut Ims, op: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
         return false;
     };
     let (lo, hi) = s.window(op);
-    for t in wave::nearest_rows(old, lo, hi).into_iter().take(DEST_ROW_CAP) {
+    for t in wave::nearest_rows(old, lo, hi)
+        .into_iter()
+        .take(DEST_ROW_CAP)
+    {
         let Some(victim) = kickable_partner(&s.rows, ac, (op, t)) else {
             continue;
         };

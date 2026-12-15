@@ -24,6 +24,20 @@ const PIN_W: i32 = -1_000_000;
 /// `(conflicts, file_excess + grp_excess, file_excess, at_file_cap, max_file, max_grp, sum_live)`.
 pub(crate) type EvalScore = (usize, usize, usize, usize, usize, usize, i64);
 
+/// One simulated load part `(load_op, t, bus, uses)`, where `uses` are the `(op, pos)` reads it serves.
+pub(super) type SimLoad = (usize, i32, Bus, Vec<(usize, usize)>);
+
+/// Exact file and MF-group overflow tally over `0..ii` (from `State::tally_pressure`).
+struct Pressure {
+    score: EvalScore,
+    file_excess: usize,
+    grp_excess: usize,
+    grp_peaks: [usize; 4],
+    hot_file_rows: Vec<usize>,
+    tight_file_rows: Vec<usize>,
+    hot_grp_rows: Vec<(usize, usize)>,
+}
+
 /// One register-allocated unit's live interval and role binding in [`EvalReport`].
 pub(crate) struct UnitInfo {
     pub(crate) val: usize,
@@ -324,8 +338,15 @@ impl State<'_, '_, '_> {
         let units = self.build_unit_infos(&cells);
         let file_cap = (16 - cx.pinned.count_ones()) as usize;
         let grp_caps = ROLES.map(|r| (cx.m.group(r) & !cx.pinned).count_ones() as usize);
-        let (score, file_excess, grp_excess, grp_peaks, (hot_file_rows, tight_file_rows), hot_grp_rows) =
-            self.tally_pressure(&units, (file_cap, grp_caps), sum_live);
+        let Pressure {
+            score,
+            file_excess,
+            grp_excess,
+            grp_peaks,
+            hot_file_rows,
+            tight_file_rows,
+            hot_grp_rows,
+        } = self.tally_pressure(&units, (file_cap, grp_caps), sum_live);
         EvalReport {
             score,
             file_excess,
@@ -389,7 +410,7 @@ impl State<'_, '_, '_> {
         units: &[UnitInfo],
         (fcap, gcap): (usize, [usize; 4]),
         sum_live: i64,
-    ) -> (EvalScore, usize, usize, [usize; 4], (Vec<usize>, Vec<usize>), Vec<(usize, usize)>) {
+    ) -> Pressure {
         let ii = self.s.rows.ii as usize;
         let mut file = vec![0usize; ii];
         let mut grp: [Vec<usize>; 4] = std::array::from_fn(|_| vec![0usize; ii]);
@@ -400,15 +421,31 @@ impl State<'_, '_, '_> {
         let (g_ex, grp_peaks, hot_g) = summarize_groups(&grp, &gcap);
         let max_g = grp_peaks.into_iter().max().unwrap_or(0);
         let at_cap = tight_f.len() + hot_f.len();
-        let score = (self.conflicts, f_ex + g_ex, f_ex, at_cap, max_f, max_g, sum_live);
-        (score, f_ex, g_ex, grp_peaks, (hot_f, tight_f), hot_g)
+        let score = (
+            self.conflicts,
+            f_ex + g_ex,
+            f_ex,
+            at_cap,
+            max_f,
+            max_g,
+            sum_live,
+        );
+        Pressure {
+            score,
+            file_excess: f_ex,
+            grp_excess: g_ex,
+            grp_peaks,
+            hot_file_rows: hot_f,
+            tight_file_rows: tight_f,
+            hot_grp_rows: hot_g,
+        }
     }
 }
 
 /// Mutable accumulator while simulating `Ims::split_load` for one load op.
 struct SimLoadAcc<'a> {
     mrt: &'a mut Mrt,
-    out: &'a mut Vec<(usize, i32, Bus, Vec<(usize, usize)>)>,
+    out: &'a mut Vec<SimLoad>,
     cur_t: i32,
     cur_bus: Bus,
     cur_uses: Vec<(usize, usize)>,
@@ -417,7 +454,7 @@ struct SimLoadAcc<'a> {
 // TRLC-LINKS: REQ-TC-913, REQ-TC-914
 /// Exact read-only simulation of `Ims::split_loads` on a cloned `Mrt`: returns
 /// `(load_op, t, bus, uses)` matching `Ims::split_loads` bit-for-bit.
-pub(super) fn simulate_loads(s: &Ims) -> Vec<(usize, i32, Bus, Vec<(usize, usize)>)> {
+pub(super) fn simulate_loads(s: &Ims) -> Vec<SimLoad> {
     let r = &s.rows;
     let mut mrt = r.mrt.clone();
     let mut out = Vec::new();
@@ -429,11 +466,7 @@ pub(super) fn simulate_loads(s: &Ims) -> Vec<(usize, i32, Bus, Vec<(usize, usize
 
 // TRLC-LINKS: REQ-TC-913, REQ-TC-914
 /// Simulate `Ims::split_load` for one load node `l`, updating `mrt` with any split claims.
-fn sim_one_load(
-    s: &Ims,
-    l: usize,
-    (mrt, out): (&mut Mrt, &mut Vec<(usize, i32, Bus, Vec<(usize, usize)>)>),
-) {
+fn sim_one_load(s: &Ims, l: usize, (mrt, out): (&mut Mrt, &mut Vec<SimLoad>)) {
     let r = &s.rows;
     let Some(t0) = r.t[l] else {
         return;
@@ -470,7 +503,8 @@ fn sim_read_step(
     let keep_clean = acc.cur_uses.is_empty();
     if let Some((nt, nb)) = try_sim_split((&s.rows, acc.mrt), (l, end, rt, ord_hi), keep_clean) {
         if !keep_clean {
-            acc.out.push((l, acc.cur_t, acc.cur_bus, std::mem::take(&mut acc.cur_uses)));
+            acc.out
+                .push((l, acc.cur_t, acc.cur_bus, std::mem::take(&mut acc.cur_uses)));
         }
         (acc.cur_t, acc.cur_bus) = (nt, nb);
     }
@@ -554,11 +588,7 @@ fn op_profile(
 
 // TRLC-LINKS: REQ-TC-913
 /// Add unit `u`'s cyclic row occupancy into `file` and (when bound) its role group `grp`.
-fn add_unit_counts(
-    u: &UnitInfo,
-    ii: usize,
-    (file, grp): (&mut [usize], &mut [Vec<usize>; 4]),
-) {
+fn add_unit_counts(u: &UnitInfo, ii: usize, (file, grp): (&mut [usize], &mut [Vec<usize>; 4])) {
     for q in (0..ii).filter(|&q| has_row(&u.cells, q)) {
         file[q] += 1;
         if let Some(g) = u.bound_group {

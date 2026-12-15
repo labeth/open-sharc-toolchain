@@ -236,7 +236,10 @@ fn swing_cache_replay_via_params_times() {
         .expect("no cap")
         .expect("swing hit");
     assert!(hit.params.swing);
-    assert!(!hit.params.times.is_empty(), "swing must populate Params::times");
+    assert!(
+        !hit.params.times.is_empty(),
+        "swing must populate Params::times"
+    );
     let encoded = hit.params.text();
     let parsed = Params::parse(&encoded).expect("parse swing params");
     assert_eq!(parsed, hit.params);
@@ -351,13 +354,24 @@ fn pm_off_rec_keeps_record_on_one_window_reg() {
     };
     let sched = core::build(&cx, ii, &p).expect("swing schedules REC+TAB");
     let kind_of = |op: usize| match cx.g.ops[op].kind {
-        Kind::Load { obj, .. } | Kind::Store { obj, .. } => Some(d.regions[d.objs[obj].region].kind),
+        Kind::Load { obj, .. } | Kind::Store { obj, .. } => {
+            Some(d.regions[d.objs[obj].region].kind)
+        }
         _ => None,
     };
     let mut tab_count = 0;
-    for pt in sched.parts.iter().filter(|pt| kind_of(pt.op) == Some(RegionKind::Table)) {
+    for pt in sched
+        .parts
+        .iter()
+        .filter(|pt| kind_of(pt.op) == Some(RegionKind::Table))
+    {
         tab_count += 1;
-        assert_eq!(pt.kind, PartKind::Mem(Bus::Pm), "TAB op {} should take PM", pt.op);
+        assert_eq!(
+            pt.kind,
+            PartKind::Mem(Bus::Pm),
+            "TAB op {} should take PM",
+            pt.op
+        );
         let row = pt.t.rem_euclid(ii);
         let peers: Vec<(usize, i32, PartKind)> = sched
             .parts
@@ -456,13 +470,20 @@ fn bus_budgeted_second_loads_keep_tight_bus_schedulable() {
     let hit = core::at_ii(&cx, ii, &start)
         .expect("no cap")
         .expect("bus-budgeted swing core hit");
-    assert!(!hit.spills.is_empty(), "witness must exercise Why::Again reload rounds");
+    assert!(
+        !hit.spills.is_empty(),
+        "witness must exercise Why::Again reload rounds"
+    );
     for sp in hit.spills.iter().flatten() {
         let is_tab = d.stmts.iter().any(|st| {
             matches!(*st, sharc_ksyn::desc::Stmt::Load { dst, obj, .. }
                 if dst == sp.val && d.regions[d.objs[obj].region].kind == RegionKind::Table)
         });
-        assert!(is_tab, "with free_dm == 0, swing_again must skip DM reloads (got val {})", sp.val);
+        assert!(
+            is_tab,
+            "with free_dm == 0, swing_again must skip DM reloads (got val {})",
+            sp.val
+        );
     }
     let rd = spill::apply_rounds(&d, &hit.spills);
     let rcx = Ctx::rewritten(&rd, &d, m);

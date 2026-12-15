@@ -105,10 +105,21 @@ fn build_fresh<'c, 'a>(
     let opt_pref = orient::opt_mul_alu_pref(cx, &p.apart);
     let slack_pref = orient::slack_mul_alu_pref(cx, ii, &p.apart);
     let mut top: Vec<(Ims<'c, 'a>, EvalScore)> = Vec::new();
-    let mut notes = (String::new(), String::from("swing: recurrence leaves a node no time"));
-    run_portfolio(tgt, (&anchors, &opt_pref, &slack_pref), (&mut top, &mut notes));
+    let mut notes = (
+        String::new(),
+        String::from("swing: recurrence leaves a node no time"),
+    );
+    run_portfolio(
+        tgt,
+        (&anchors, &opt_pref, &slack_pref),
+        (&mut top, &mut notes),
+    );
     if top.is_empty() {
-        run_fallbacks(tgt, (&anchors, &opt_pref, &slack_pref), (&mut top, &mut notes));
+        run_fallbacks(
+            tgt,
+            (&anchors, &opt_pref, &slack_pref),
+            (&mut top, &mut notes),
+        );
     }
     if top.is_empty() {
         log_first_fail(ii, &notes.0, log);
@@ -256,7 +267,10 @@ fn try_evict_anchor<'c, 'a>(
         if wave::run_evict_only(&mut s, backward) {
             return Ok(finalize_candidate(s));
         }
-        note = Some(format!("fallback anchor {anchor:?} bw={backward}: {}", wave::diagnose_fail(&s)));
+        note = Some(format!(
+            "fallback anchor {anchor:?} bw={backward}: {}",
+            wave::diagnose_fail(&s)
+        ));
     }
     Err(note)
 }
@@ -310,10 +324,7 @@ fn accept_candidate<'c, 'a>(
 // TRLC-LINKS: REQ-TC-913
 /// Keep up to `TOP_REPAIR` lowest-scoring candidates in ascending [`EvalScore`] order.
 fn insert_top<'c, 'a>(top: &mut Vec<(Ims<'c, 'a>, EvalScore)>, cand: (Ims<'c, 'a>, EvalScore)) {
-    let pos = top
-        .iter()
-        .position(|b| cand.1 < b.1)
-        .unwrap_or(top.len());
+    let pos = top.iter().position(|b| cand.1 < b.1).unwrap_or(top.len());
     top.insert(pos, cand);
     top.truncate(TOP_REPAIR);
 }

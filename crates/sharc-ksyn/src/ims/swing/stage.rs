@@ -32,7 +32,12 @@ pub(crate) fn shift(s: &mut Ims) {
     if !has_stage_freedom(s, &sg) {
         return;
     }
-    let orig_s: Vec<i32> = s.rows.t.iter().map(|t| t.map_or(0, |x| x.div_euclid(s.rows.ii))).collect();
+    let orig_s: Vec<i32> = s
+        .rows
+        .t
+        .iter()
+        .map(|t| t.map_or(0, |x| x.div_euclid(s.rows.ii)))
+        .collect();
     let best_s = optimize_stages(s, &sg, orig_s.clone());
     if best_s != orig_s {
         apply_stages(s, &sg, &best_s);
@@ -47,8 +52,15 @@ fn build_stage_graph(s: &Ims, stages: i32) -> StageGraph {
     let nodes: Vec<usize> = (0..n)
         .filter(|&o| s.rows.is_node(o) && s.rows.t[o].is_some())
         .collect();
-    let q: Vec<i32> = s.rows.t.iter().map(|t| t.map_or(0, |x| x.rem_euclid(ii))).collect();
-    let mut s_lo: Vec<i32> = (0..n).map(|o| min_stage(s.rows.lead(o), q[o], ii)).collect();
+    let q: Vec<i32> = s
+        .rows
+        .t
+        .iter()
+        .map(|t| t.map_or(0, |x| x.rem_euclid(ii)))
+        .collect();
+    let mut s_lo: Vec<i32> = (0..n)
+        .map(|o| min_stage(s.rows.lead(o), q[o], ii))
+        .collect();
     let mut s_hi = vec![stages - 1; n];
     let diffs = stage_diffs(s, &q);
     tighten_bounds(&diffs, (&mut s_lo, &mut s_hi), n);

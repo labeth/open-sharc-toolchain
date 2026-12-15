@@ -35,7 +35,9 @@ fn val_units(cx: &Ctx) -> Vec<usize> {
     for o in (0..cx.g.ops.len()).filter(|&o| cx.unit(o) == Unit::Sel) {
         union_select(cx, o, &mut parent);
     }
-    (0..parent.len()).map(|v| find_root(&mut parent, v)).collect()
+    (0..parent.len())
+        .map(|v| find_root(&mut parent, v))
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -151,7 +153,11 @@ fn is_comm_pair(cx: &Ctx, o: usize) -> bool {
 // TRLC-LINKS: REQ-TC-912
 /// Apply fixed (non-commutative or unary) role masks and coarse half-masks for commutative
 /// ops; returns `None` on an empty register mask, else the commutative ops to resolve.
-fn apply_fixed(cx: &Ctx, ops: &[usize], (units, mask): (&[usize], &mut [u16])) -> Option<Vec<usize>> {
+fn apply_fixed(
+    cx: &Ctx,
+    ops: &[usize],
+    (units, mask): (&[usize], &mut [u16]),
+) -> Option<Vec<usize>> {
     let mut comm = Vec::with_capacity(ops.len());
     for &o in ops {
         let roles = cx.roles[o].as_ref()?;
@@ -168,7 +174,11 @@ fn apply_fixed(cx: &Ctx, ops: &[usize], (units, mask): (&[usize], &mut [u16])) -
 
 // TRLC-LINKS: REQ-TC-912
 /// Intersect both operands of op `o` with the 8-register `half` mask; `None` if either empties.
-fn narrow_half(cx: &Ctx, (o, half): (usize, u16), (units, mask): (&[usize], &mut [u16])) -> Option<()> {
+fn narrow_half(
+    cx: &Ctx,
+    (o, half): (usize, u16),
+    (units, mask): (&[usize], &mut [u16]),
+) -> Option<()> {
     for &v in &cx.g.ops[o].srcs {
         let u = units[v];
         mask[u] &= half;
@@ -243,7 +253,11 @@ fn build_comm_graph(
 
 // TRLC-LINKS: REQ-TC-912
 /// Flood-fill 2-coloring from `start` (already colored); returns `false` on any conflict.
-fn flood_color(fg: &FlatGraph, (color, vis): (&mut [Option<u8>], &mut [bool]), start: usize) -> bool {
+fn flood_color(
+    fg: &FlatGraph,
+    (color, vis): (&mut [Option<u8>], &mut [bool]),
+    start: usize,
+) -> bool {
     let mut stack = vec![start];
     vis[start] = true;
     while let Some(u) = stack.pop() {
@@ -255,12 +269,15 @@ fn flood_color(fg: &FlatGraph, (color, vis): (&mut [Option<u8>], &mut [bool]), s
     true
 }
 
+/// Per-unit flood state: assigned color and visited flag.
+type Coloring<'a> = (&'a mut [Option<u8>], &'a mut [bool]);
+
 // TRLC-LINKS: REQ-TC-912
 /// Traverse all incident edges of `u` in `fg`, enforcing opposite color `want`.
 fn flood_neighbors(
     fg: &FlatGraph,
     (u, want): (usize, u8),
-    ((color, vis), stack): ((&mut [Option<u8>], &mut [bool]), &mut Vec<usize>),
+    ((color, vis), stack): (Coloring<'_>, &mut Vec<usize>),
 ) -> bool {
     let mut e = fg.head[u];
     while e != usize::MAX {
@@ -276,7 +293,7 @@ fn flood_neighbors(
 /// Check or assign color `want` on neighbor `w` and schedule expansion if unvisited.
 fn visit_neighbor(
     (w, want): (usize, u8),
-    (color, vis): (&mut [Option<u8>], &mut [bool]),
+    (color, vis): Coloring<'_>,
     stack: &mut Vec<usize>,
 ) -> bool {
     match color[w] {
@@ -348,13 +365,16 @@ fn distinct_and_allowed(r: &Rows, (m, a): (usize, usize)) -> bool {
         return false;
     }
     let mut vals = [0usize; 4];
-    let mut n = 0usize;
-    for &v in r.cx.g.ops[m].srcs.iter().chain(&r.cx.g.ops[a].srcs) {
+    for (n, &v) in r.cx.g.ops[m]
+        .srcs
+        .iter()
+        .chain(&r.cx.g.ops[a].srcs)
+        .enumerate()
+    {
         if r.apart_unit[r.val_units[v]] || vals[..n].contains(&v) {
             return false;
         }
         vals[n] = v;
-        n += 1;
     }
     true
 }
@@ -471,7 +491,9 @@ pub(crate) fn fits_pref(cx: &Ctx, o: usize, pref: &[u16]) -> bool {
 /// (simultaneously maximizing slack on both halves) and break ties by total `pack_M + pack_A`.
 pub(crate) fn opt_mul_alu_pref(cx: &Ctx, apart: &BTreeSet<usize>) -> Vec<u16> {
     let (muls, alus, used_m, used_a) = mf_op_sets(cx, apart);
-    let shared: Vec<usize> = (0..cx.g.prod.len()).filter(|&v| used_m[v] && used_a[v]).collect();
+    let shared: Vec<usize> = (0..cx.g.prod.len())
+        .filter(|&v| used_m[v] && used_a[v])
+        .collect();
     let chosen = pick_shared_mask(cx, (&muls, &alus), (&shared, usize::MAX));
     build_half_pref(cx, (&used_m, &used_a), (&shared, chosen))
 }
@@ -482,7 +504,9 @@ pub(crate) fn opt_mul_alu_pref(cx: &Ctx, apart: &BTreeSet<usize>) -> Vec<u16> {
 pub(crate) fn slack_mul_alu_pref(cx: &Ctx, ii: i32, apart: &BTreeSet<usize>) -> Vec<u16> {
     let (muls, alus, used_m, used_a) = mf_op_sets(cx, apart);
     let target = needed_pairs(cx, ii, (muls.len(), alus.len()));
-    let shared: Vec<usize> = (0..cx.g.prod.len()).filter(|&v| used_m[v] && used_a[v]).collect();
+    let shared: Vec<usize> = (0..cx.g.prod.len())
+        .filter(|&v| used_m[v] && used_a[v])
+        .collect();
     let chosen = pick_shared_mask(cx, (&muls, &alus), (&shared, target));
     build_half_pref(cx, (&used_m, &used_a), (&shared, chosen))
 }
@@ -500,15 +524,13 @@ fn needed_pairs(cx: &Ctx, ii: i32, (n_mul, n_alu): (usize, usize)) -> usize {
             _ => 0,
         };
     }
-    rows.saturating_sub(ii.max(0) as usize).min(n_mul.min(n_alu))
+    rows.saturating_sub(ii.max(0) as usize)
+        .min(n_mul.min(n_alu))
 }
 
 // TRLC-LINKS: REQ-TC-912
 /// Collect packable MF multiply ops, MF ALU ops (excluding `apart` units), and usage flags.
-fn mf_op_sets(
-    cx: &Ctx,
-    apart: &BTreeSet<usize>,
-) -> (Vec<usize>, Vec<usize>, Vec<bool>, Vec<bool>) {
+fn mf_op_sets(cx: &Ctx, apart: &BTreeSet<usize>) -> (Vec<usize>, Vec<usize>, Vec<bool>, Vec<bool>) {
     let g = &cx.g;
     let units = val_units(cx);
     let blocked = apart_units(&units, apart);
@@ -523,12 +545,17 @@ fn mf_op_sets(
     (muls, alus, used_m, used_a)
 }
 
+/// Packable `(muls, alus)` op lists being collected.
+type MulAluOps<'a> = (&'a mut Vec<usize>, &'a mut Vec<usize>);
+/// Per-value `(used_m, used_a)` operand flags being collected.
+type MulAluUsed<'a> = (&'a mut [bool], &'a mut [bool]);
+
 // TRLC-LINKS: REQ-TC-912
 /// Classify one packable MF op `o` into Mul or Alu sets and mark its operand usage flags.
 fn record_mf_op(
     cx: &Ctx,
     o: usize,
-    ((muls, alus), (used_m, used_a)): ((&mut Vec<usize>, &mut Vec<usize>), (&mut [bool], &mut [bool])),
+    ((muls, alus), (used_m, used_a)): (MulAluOps<'_>, MulAluUsed<'_>),
 ) {
     match cx.unit(o) {
         Unit::Mul => {
@@ -564,9 +591,8 @@ fn exact_shared_mask(
     (muls, alus): (&[usize], &[usize]),
     (shared, cap): (&[usize], usize),
 ) -> Vec<bool> {
-    let bits = |ops: &[usize]| -> Vec<u32> {
-        ops.iter().map(|&o| shared_bits(cx, o, shared)).collect()
-    };
+    let bits =
+        |ops: &[usize]| -> Vec<u32> { ops.iter().map(|&o| shared_bits(cx, o, shared)).collect() };
     let (mb, ab) = (bits(muls), bits(alus));
     let mut best = ((0usize, 0usize, 0usize), 0u32);
     for mask in 0..(1u32 << shared.len()) {
@@ -599,9 +625,19 @@ fn greedy_shared_mask(cx: &Ctx, (muls, alus): (&[usize], &[usize]), shared: &[us
     shared
         .iter()
         .map(|&v| {
-            let mc = muls.iter().filter(|&&o| cx.g.ops[o].srcs.contains(&v)).count();
-            let ac = alus.iter().filter(|&&o| cx.g.ops[o].srcs.contains(&v)).count();
-            if prefer_mul { ac > mc + 1 } else { ac >= mc }
+            let mc = muls
+                .iter()
+                .filter(|&&o| cx.g.ops[o].srcs.contains(&v))
+                .count();
+            let ac = alus
+                .iter()
+                .filter(|&&o| cx.g.ops[o].srcs.contains(&v))
+                .count();
+            if prefer_mul {
+                ac > mc + 1
+            } else {
+                ac >= mc
+            }
         })
         .collect()
 }
@@ -624,7 +660,10 @@ fn build_half_pref(
 
 // TRLC-LINKS: REQ-TC-912
 /// Initial coarse half masks for values read exclusively by MF multiplies or MF ALU ops.
-fn init_unshared_pref((used_m, used_a): (&[bool], &[bool]), (mul_m, alu_m): (u16, u16)) -> Vec<u16> {
+fn init_unshared_pref(
+    (used_m, used_a): (&[bool], &[bool]),
+    (mul_m, alu_m): (u16, u16),
+) -> Vec<u16> {
     used_m
         .iter()
         .zip(used_a)
@@ -665,18 +704,20 @@ fn live_unit_rows(s: &Ims, units: &[usize]) -> Vec<Vec<usize>> {
     } else {
         collect_actual_lives(s, units, &mut by_u);
     }
-    by_u.into_iter().map(|set| set.into_iter().collect()).collect()
+    by_u.into_iter()
+        .map(|set| set.into_iter().collect())
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-912
 /// Accumulate live intervals for all placed non-load producers into `by_u`.
 fn collect_nonload_lives(r: &Rows, units: &[usize], by_u: &mut [BTreeSet<usize>]) {
-    for v in 0..r.cx.g.prod.len() {
+    for (v, &unit) in units.iter().enumerate().take(r.cx.g.prod.len()) {
         let Some((_, w)) = prod_write_time(r, v).filter(|&(p, _)| !r.is_load(p)) else {
             continue;
         };
         if let Some(&e) = sorted_read_times(r, v).last() {
-            record_span((r.ii, units[v]), (w, e), by_u);
+            record_span((r.ii, unit), (w, e), by_u);
         }
     }
 }
@@ -764,15 +805,23 @@ fn group_caps(cx: &Ctx) -> [usize; 4] {
     ROLES.map(|r| (cx.m.group(r) & !cx.pinned).count_ones() as usize)
 }
 
+/// Bipartite opposite-role graph over value units: `(fixed_g, half_of, adj)`.
+type Bipartite = (Vec<Option<usize>>, Vec<Option<usize>>, Vec<Vec<usize>>);
+/// Borrowed [`Bipartite`] being built.
+type BipartiteMut<'a> = (
+    &'a mut [Option<usize>],
+    &'a mut [Option<usize>],
+    &'a mut [Vec<usize>],
+);
+/// Borrowed read-only [`Bipartite`].
+type BipartiteRef<'a> = (&'a [Option<usize>], &'a [Option<usize>], &'a [Vec<usize>]);
+
 // TRLC-LINKS: REQ-TC-912
 /// Build the bipartite opposite-role graph over `Select`-coalesced value units of `ops`.
-fn build_bipartite(
-    cx: &Ctx,
-    ops: &[usize],
-    units: &[usize],
-) -> (Vec<Option<usize>>, Vec<Option<usize>>, Vec<Vec<usize>>) {
+fn build_bipartite(cx: &Ctx, ops: &[usize], units: &[usize]) -> Bipartite {
     let nv = units.len();
-    let (mut fixed_g, mut half_of, mut adj) = (vec![None; nv], vec![None; nv], vec![Vec::new(); nv]);
+    let (mut fixed_g, mut half_of, mut adj) =
+        (vec![None; nv], vec![None; nv], vec![Vec::new(); nv]);
     let gmasks = ROLES.map(|r| cx.m.group(r));
     for pin in &cx.d.pins {
         if let Some(gi) = gmasks.iter().position(|&m| (m >> pin.reg) & 1 != 0) {
@@ -780,7 +829,11 @@ fn build_bipartite(
         }
     }
     for &o in ops {
-        add_op_bipartite(cx, (o, units, &gmasks), (&mut fixed_g, &mut half_of, &mut adj));
+        add_op_bipartite(
+            cx,
+            (o, units, &gmasks),
+            (&mut fixed_g, &mut half_of, &mut adj),
+        );
     }
     (fixed_g, half_of, adj)
 }
@@ -790,7 +843,7 @@ fn build_bipartite(
 fn add_op_bipartite(
     cx: &Ctx,
     (o, units, gmasks): (usize, &[usize], &[u16; 4]),
-    (fixed_g, half_of, adj): (&mut [Option<usize>], &mut [Option<usize>], &mut [Vec<usize>]),
+    (fixed_g, half_of, adj): BipartiteMut<'_>,
 ) {
     let Some(roles) = cx.roles[o].as_ref() else {
         return;
@@ -838,9 +891,7 @@ fn add_fixed_bipartite(
 
 // TRLC-LINKS: REQ-TC-912
 /// Partition the bipartite graph into locked units (assigned directly) and free components.
-fn split_components(
-    (fixed_g, half_of, adj): (&[Option<usize>], &[Option<usize>], &[Vec<usize>]),
-) -> (Vec<Option<usize>>, Vec<Comp>) {
+fn split_components((fixed_g, half_of, adj): BipartiteRef<'_>) -> (Vec<Option<usize>>, Vec<Comp>) {
     let nv = half_of.len();
     let (mut vis, mut assign, mut free) = (vec![false; nv], vec![None; nv], Vec::new());
     for v in 0..nv {
@@ -859,8 +910,16 @@ fn split_components(
 
 // TRLC-LINKS: REQ-TC-912
 /// Assign fixed polarity `p0` of a locked component in half `h` into `assign`.
-fn assign_locked_side((h, p0): (usize, usize), side: &[Vec<usize>; 2], assign: &mut [Option<usize>]) {
-    let (g0, g1) = if p0 == 0 { (2 * h, 2 * h + 1) } else { (2 * h + 1, 2 * h) };
+fn assign_locked_side(
+    (h, p0): (usize, usize),
+    side: &[Vec<usize>; 2],
+    assign: &mut [Option<usize>],
+) {
+    let (g0, g1) = if p0 == 0 {
+        (2 * h, 2 * h + 1)
+    } else {
+        (2 * h + 1, 2 * h)
+    };
     side[0].iter().for_each(|&u| assign[u] = Some(g0));
     side[1].iter().for_each(|&u| assign[u] = Some(g1));
 }
@@ -888,7 +947,11 @@ fn trace_component(
 
 // TRLC-LINKS: REQ-TC-912
 /// Push unvisited neighbors in `nbs` onto DFS `stack` with polarity `next_p`.
-fn push_unvisited(nbs: &[usize], next_p: usize, (vis, stack): (&mut [bool], &mut Vec<(usize, usize)>)) {
+fn push_unvisited(
+    nbs: &[usize],
+    next_p: usize,
+    (vis, stack): (&mut [bool], &mut Vec<(usize, usize)>),
+) {
     for &w in nbs {
         if !vis[w] {
             vis[w] = true;
@@ -900,12 +963,20 @@ fn push_unvisited(nbs: &[usize], next_p: usize, (vis, stack): (&mut [bool], &mut
 // TRLC-LINKS: REQ-TC-912
 /// Total live-row weight of component `c` (heaviest components assigned first).
 fn comp_weight(c: &Comp, unit_rows: &[Vec<usize>]) -> usize {
-    c.side[0].iter().chain(&c.side[1]).map(|&u| unit_rows[u].len()).sum()
+    c.side[0]
+        .iter()
+        .chain(&c.side[1])
+        .map(|&u| unit_rows[u].len())
+        .sum()
 }
 
 // TRLC-LINKS: REQ-TC-912
 /// Initial per-row group loads from locked components.
-fn seed_group_load(assign: &[Option<usize>], unit_rows: &[Vec<usize>], ii: usize) -> [Vec<usize>; 4] {
+fn seed_group_load(
+    assign: &[Option<usize>],
+    unit_rows: &[Vec<usize>],
+    ii: usize,
+) -> [Vec<usize>; 4] {
     let mut grp: [Vec<usize>; 4] = std::array::from_fn(|_| vec![0usize; ii]);
     for (u, g) in assign.iter().enumerate() {
         if let Some(gi) = *g {
@@ -1037,7 +1108,11 @@ fn try_flip_comp(
 /// Write free component polarity choices into the per-unit group table `assign`.
 fn apply_free_assign(free: &[Comp], pol: &[usize], assign: &mut [Option<usize>]) {
     for (c, &p) in free.iter().zip(pol) {
-        let (g0, g1) = if p == 0 { (2 * c.half, 2 * c.half + 1) } else { (2 * c.half + 1, 2 * c.half) };
+        let (g0, g1) = if p == 0 {
+            (2 * c.half, 2 * c.half + 1)
+        } else {
+            (2 * c.half + 1, 2 * c.half)
+        };
         c.side[0].iter().for_each(|&u| assign[u] = Some(g0));
         c.side[1].iter().for_each(|&u| assign[u] = Some(g1));
     }

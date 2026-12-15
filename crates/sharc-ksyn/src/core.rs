@@ -151,7 +151,10 @@ fn swing_first(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Result<Sche
 fn log_pre_color(s: &Ims, ii: i32, log: bool) {
     if log {
         let rep = crate::ims::swing::eval::evaluate(s);
-        eprintln!("swing {ii}: pre-color {}", crate::ims::swing::eval::summary_line(&rep));
+        eprintln!(
+            "swing {ii}: pre-color {}",
+            crate::ims::swing::eval::summary_line(&rep)
+        );
     }
 }
 
@@ -934,7 +937,10 @@ pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<Option<Hit>, Capped> {
 
 // TRLC-LINKS: REQ-TC-911
 /// Log one core repair round under `KSYN_CLIMBLOG` (keeping non-swing log shape unchanged).
-fn log_core_round((ii, round, ms): (i32, usize, u128), (fix, carry, miss): (&Fix, &Option<Carry>, &Miss)) {
+fn log_core_round(
+    (ii, round, ms): (i32, usize, u128),
+    (fix, carry, miss): (&Fix, &Option<Carry>, &Miss),
+) {
     if fix.p.swing {
         eprintln!(
             "core {ii} r{round}: {miss:?} (apart={}, rewrites={}, hot={}, pairs={:?}) ({ms} ms)",

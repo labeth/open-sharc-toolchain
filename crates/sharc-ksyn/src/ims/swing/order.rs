@@ -160,7 +160,14 @@ fn fwd_key(
     let net = opens_self + opens_ld - kills;
     let is_store = matches!(cx.g.ops[o].kind, Kind::Store { .. });
     let is_guard = cx.unit(o) == Unit::Call;
-    (is_guard, flag == Some(o), !is_store && net > 0, net, -touches, o)
+    (
+        is_guard,
+        flag == Some(o),
+        !is_store && net > 0,
+        net,
+        -touches,
+        o,
+    )
 }
 
 // TRLC-LINKS: REQ-TC-911
@@ -242,7 +249,10 @@ fn minlive_bwd(cx: &Ctx, flag: Option<usize>) -> Vec<usize> {
         .filter(|&o| !is_plain_load(cx, o) && rem_out[o] == 0)
         .collect();
     let mut rev = Vec::with_capacity(n);
-    while let Some(&best) = ready.iter().min_by_key(|&&o| bwd_key(cx, (o, flag), &needed)) {
+    while let Some(&best) = ready
+        .iter()
+        .min_by_key(|&&o| bwd_key(cx, (o, flag), &needed))
+    {
         ready.remove(&best);
         done[best] = true;
         rev.push(best);
@@ -255,7 +265,11 @@ fn minlive_bwd(cx: &Ctx, flag: Option<usize>) -> Vec<usize> {
 
 // TRLC-LINKS: REQ-TC-911
 /// Priority key for backward min-live DFS: guard/flag first, then smallest backward net delta.
-fn bwd_key(cx: &Ctx, (o, flag): (usize, Option<usize>), needed: &[bool]) -> (bool, bool, i32, usize) {
+fn bwd_key(
+    cx: &Ctx,
+    (o, flag): (usize, Option<usize>),
+    needed: &[bool],
+) -> (bool, bool, i32, usize) {
     let mut opens = 0i32;
     let mut seen = BTreeSet::new();
     for &v in &cx.g.ops[o].srcs {
