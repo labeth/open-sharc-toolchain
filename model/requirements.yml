@@ -6973,7 +6973,7 @@ requirements:
     counters by a carried budget word, the least number of hot iterations over which every qualifying compare keeps its
     guess, computed at the edges, and take out of the hot path the update of each stepping counter and the store of
     each frozen latch whose old value no other hot value reads, when the obligations of REQ-TC-938 are discharged.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. Setting SIR_CLOCK_LAZY=1 or
@@ -6983,6 +6983,7 @@ requirements:
     descriptions): ii bound 85 -> 80 on both CPUs (three counters' loads, adds and stores, the latch's store and the
     deadline's isub and imin leave the hot body). Options considered: keep one counter as the iteration index and
     derive the others from it (no engine change; estimated about 83, since the deadline test stays in the loop).
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): lazy counters off by default (SIR_CLOCK_LAZY), listings identical when off; every change proved by SMT obligations; trk bound 85 -> 80, factory WCET lower.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7000,7 +7001,7 @@ requirements:
     arithmetic is discharged, use a budget word only when the obligations of its minimum and of its decrement across
     calls are discharged, and make a frozen latch lazy only when the obligation that its select is idempotent and that
     its commit gives the latch's value after a hot iteration and the old value otherwise, bit for bit, is discharged.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. Nine obligations in the proof ledger
@@ -7008,6 +7009,7 @@ requirements:
     either arm order (f32 compared through its bits, so NaN and signed zero are exact). Nothing is trusted: a word
     whose obligation is not discharged keeps its per-sample update. sir::clock::lazy (counter_step_obligation,
     budget_min_obligation, budget_sub_obligation, latch_obligation).
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): lazy counters off by default (SIR_CLOCK_LAZY), listings identical when off; every change proved by SMT obligations; trk bound 85 -> 80, factory WCET lower.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7023,7 +7025,7 @@ requirements:
     clause naming an integer table word or an elapsed clause, and refuse it with a reason when the budget word is not an
     integer table word, is not among the words the guard writes, or the guard has an inline routine or a store with a
     last-iteration patch.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. A tracked call guard leaves the loop on a
@@ -7031,6 +7033,7 @@ requirements:
     not load (the budget, a lazy latch's carried value) go to a DM block of their own, so the table's circular length
     stays. A description without either clause is read, scheduled and emitted as before. sharc-ksyn desc.rs (Track),
     ksd.rs, check.rs, ir.rs, layout.rs; sir::clock::kdesc (the budget clause).
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): lazy counters off by default (SIR_CLOCK_LAZY), listings identical when off; every change proved by SMT obligations; trk bound 85 -> 80, factory WCET lower.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7046,7 +7049,7 @@ requirements:
     hot iterations from each entry and re-entry, run the routine for the following iteration when iterations are left
     and the budget is spent, keep in a word of the kernel's instance the number of hot iterations since the entry or the
     last fire at each call of the routine and zero otherwise, and return the hot iterations of the last segment.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. The entry (dispatch) loads the budget,
@@ -7055,6 +7058,7 @@ requirements:
     of an always firing guard stores nothing. The steady state and the hardware loop are unchanged; trk's always-fire
     path costs 287 -> 281 (adsp-2146x) and 360 -> 352 (adsp-2156x) cycles an iteration. sharc-ksyn emit.rs
     (TrackState), emit_frame.rs (dispatch_entry), emit_exit.rs (fire codes, next, forced), emit_loop.rs.
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): lazy counters off by default (SIR_CLOCK_LAZY), listings identical when off; every change proved by SMT obligations; trk bound 85 -> 80, factory WCET lower.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7069,7 +7073,7 @@ requirements:
     run the kernel against the description with budgets from zero to beyond the count, forced and guard fires in every
     site and in sequence, and refills of the budget by the routine, comparing the memory, the pointers, the elapsed
     word at every call of the routine and at the return, and the returned count.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. The description's meaning with a budget is
@@ -7077,6 +7081,7 @@ requirements:
     Mutations refused on both CPUs (nine): a wrong budget clamp, a forced fire skipped (budget zero, end of a
     segment), elapsed off by one, the zero of the elapsed word broken at entry or after a fire, the count beyond the
     segment dropped, the forced fire's count off by one, a wrong returned count. sharc-ksyn symref.rs, validate.rs (budget_courses), symx.rs (PASS).
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): lazy counters off by default (SIR_CLOCK_LAZY), listings identical when off; every change proved by SMT obligations; trk bound 85 -> 80, factory WCET lower.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7091,7 +7096,7 @@ requirements:
   text: Where lazy counters are enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall bring each lazy counter forward by the elapsed count and set each lazy latch to
     its carried value when the elapsed count is above zero, in the exact iteration before it reads them and after the
     kernel's call, and decrement a budget word that stays in the instance by the elapsed count after the call.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. The exact iteration reads the elapsed word
@@ -7100,6 +7105,7 @@ requirements:
     is set before its first read, or on the else arm of the one group that overwrites it. A fallback run of the loop
     marks the resident table dirty, so the budget is computed again. sir::clock::bind (commit, rewrite), fire/whole.rs,
     fire/emit.rs, fire/rest.rs, emit.rs (the loop without a kernel).
+    AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): lazy counters off by default (SIR_CLOCK_LAZY), listings identical when off; every change proved by SMT obligations; trk bound 85 -> 80, factory WCET lower.
   realizes:
   - CAP-TC-COMPILE
   category: functional
