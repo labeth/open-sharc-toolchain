@@ -1218,6 +1218,76 @@ loads and stores (the exact function still loads every word it reads and stores 
 held tone's more frequent mode work (more bands armed on a fire). The interface to the exact iteration has room for
 further arguments after the frame pointer (an elapsed iteration count and a committed flag for lazy counters, 4.20).
 
+### 4.22 Lazy counters (REQ-TC-937..942, 2026-12-15)
+
+Designed and implemented by Gemini 4 Neon under the clocking agent's direction; measured, reviewed and integrated by
+the agent. This is the lazy form of section 2.3 (X4) and the step left open at the end of 4.20. With counter deadlines
+(4.20) trk's frozen descriptions still load, increment and store three counters every sample, test `K - n` and store
+the frozen latch's carried value (4.19); their only use in the hot path is the deadline test and their own stores.
+
+**The mechanism** (`SIR_CLOCK_LAZY=1`, `sir::clock::Guard::lazy`; off by default; `sir::clock::lazy`):
+
+- *A budget instead of a deadline test.* The planner carries `D = min J` (the least number of hot iterations over
+  which every counter compare keeps its guess, 4.20) as an integer table word, computed at the edges. The hot body
+  has no deadline test; the kernel runs at most `D` hot iterations from an entry or re-entry and then runs the
+  exact iteration for the next one (a **forced fire**), which is always correct.
+- *Lazy counters.* A stepping `i32` counter whose old and next values no other hot value reads (rule over the lifted
+  equations, not names) loses its load, add and store in the hot path.
+- *Lazy latches.* A frozen latch whose old value no other hot value reads loses its per-sample store.
+- *Elapsed.* The kernel keeps in a word of its instance the hot iterations since the entry or the last fire; it is
+  zero at entry and after every fire, so the fire code of an always firing guard stores nothing. The exact
+  iteration reads it through its kernel pointer (no new argument; the shims are unchanged), brings each lazy counter
+  forward (`c + elapsed`, fused into the iteration's own `+ 1` when the iteration stores the counter on every path)
+  and sets each lazy latch to its carried value when `elapsed > 0` (before its first read, or on the else arm of the
+  one group that overwrites it). The kernel returns the last segment's count in R0; the bound block commits the
+  same way after the call and decrements a resident budget word (a fallback run of the loop marks the resident
+  table dirty, so the budget is computed again).
+
+**The kernel description** (ksyn.md 3.6): `guard exit|call SYM if ... writes ... budget TAB.OBJ` (or `elapsed`
+alone). The entry (`dispatch`) loads the budget, runs `seg = min(left, max(D, 0))` iterations through the usual
+`one` / `fewM` / loop entries and keeps `left - seg`; each fire code adds it back to the iterations left; at a
+segment's natural end with iterations left the forced fire runs the routine and re-enters. A tracked call guard
+leaves the loop on a fire as an exit guard does. Table words the loop never loads (the budget, the latch's carried
+value) go to a DM block of their own, so the table's circular length is unchanged. A description without the
+clause is read, scheduled and emitted as before.
+
+**Nothing trusted.** Obligations in the ledger (REQ-TC-938): `counter_step` (`c + 0 = c`, `(c + e) + 1 = c + (e + 1)`
+wrapping, so `e` steps of `+1` are one add), `budget_min` (the min of horizons in `[0, 2^24]` stays in range and
+below each), `budget_sub` (`D - e` after a call keeps every later hot step inside the proved horizon), and `latch`
+for f32, i32 and u32 with either arm order (idempotent select; the commit is the latch after a hot iteration and the
+old word otherwise, bit for bit). A word whose obligation is not discharged keeps its update. The engine's validator
+runs budgeted kernels against the description's meaning with a budget (`symref`): budgets 0, the count, one less,
+refills by the routine, forced and guard fires from every site, the elapsed word at every call and at the return and
+the returned count; nine mutations of the entry and fire code are refused on both CPUs (REQ-TC-941).
+
+**trk** (frozen levels, hoist, deadlines, fast fire, exit guard; `sharc-ksyn` "ii bound", identical on both CPUs):
+
+| description | deadlines (4.20) | lazy |
+|---|---:|---:|
+| frozen, exit guard | 85 (compute 63 / 77 / 6 / 2; buses 78) | 80 (compute 63 / 77 / 1 / 2; buses 68) |
+| frozen, call guard | 85 | 80 |
+
+The engine's serial schedule (`SIR_CLOCK_CORE=2`, the kernel the bench runs): 308 -> 284 (adsp-2146x), 380 -> 355
+(adsp-2156x) cycles an iteration; its always-fire path 287 -> 281 and 360 -> 352.
+
+Simulator, cycles a sample adsp-2146x / adsp-2156x, one run each; every hash today's (5e6318e4, 008d70a0):
+
+| run | before | lazy |
+|---|---:|---:|
+| bench (256, 11 fires) | 377.9 / 453.9 | 355.1 / 430.4 |
+| held tone (4096, 150 fires) | 387.1 / 463.1 | 363.8 / 439.2 |
+| every sample fires (`SIR_CLOCK_FIRE=1`, the factory WCET) | 1099.0 / 1202.2 | 1087.6 / 1196.6 |
+
+A fire costs about what it did (exact function 826 -> 824 cycles on the adsp-2146x bench, shim 39 -> 39). The first
+version passed `elapsed` as a stack argument and committed in a block of its own at the exact function's entry: the
+always firing run rose (1099.0 -> 1103.0, 1202.2 -> 1224.9; on adsp-2156x the entry block held the nine callee-saved
+saves without compute to pair with, and took a branch), so the word moved into the kernel's instance and the commit
+into the iteration.
+
+Not chosen: keeping one counter as the iteration index and deriving the others from it (no engine change, but the
+deadline test stays in the loop; estimated 83). Open: what stays above the forced description (75) is the four
+float flip tests of the levels (4.19).
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
@@ -1265,6 +1335,13 @@ further arguments after the frame pointer (an elapsed iteration count and a comm
 - REQ-TC-954: table words stored again as they are computed, mode-off groups skipped by a sentinel word (4.21).
 - REQ-TC-955: the rest of a call guard without the shadow stores it does not read again (4.21).
 - REQ-TC-956: a guard shim that saves only the DAG registers the kernel holds (4.21).
+- REQ-TC-937: lazy counters and lazy latches of a bound loop, a carried budget instead of the deadline test (4.22,
+  `SIR_CLOCK_LAZY=1`).
+- REQ-TC-938: the obligations of lazy counters, budgets and lazy latches (4.22).
+- REQ-TC-939: a budget or elapsed clause on a kernel description's guard (4.22, ksyn.md 3.6).
+- REQ-TC-940: a kernel's segments bounded by its budget, forced fires and the elapsed word (4.22).
+- REQ-TC-941: validation of budgeted kernels with forced fires (4.22).
+- REQ-TC-942: the commit of lazy words at a fire and after the kernel's call (4.22).
 
 ## 6. Gates (S2)
 

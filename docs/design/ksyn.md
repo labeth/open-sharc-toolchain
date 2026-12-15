@@ -326,6 +326,16 @@ iterations: the evaluator gives the simulator's cycles for every executed instru
 Not done: a delayed exit branch or fire code without the extra jumps (cheaper events); exit guards with
 last-iteration patches.
 
+**Budgets and elapsed counts (REQ-TC-939..941).** `guard ... budget TAB.OBJ` (an `int` table word among the
+guard's writes) or `guard ... elapsed`: the loop runs at most the budget's iterations from each entry and re-entry
+(`dispatch`: `seg = min(left, max(D, 0))`, the rest kept in the frame and added back by each fire code); when the
+budget is spent with iterations left, the routine runs for the next iteration (a forced fire) and the kernel enters
+again with the budget the routine stored. A word of the kernel's instance holds the iterations since the entry or the
+last fire at each call of the routine and is zero otherwise; the kernel returns the last segment's count in R0. A
+tracked `guard call` leaves the loop on a fire as an exit guard does. Table words the loop never loads go to a DM
+block of their own. The validator adds courses with budgets 0, the count and one less, refills, and forced and guard
+fires from every site, and checks the elapsed word and the returned count (docs/design/clocking.md 4.22).
+
 ### 3.7 Residual guard calls (REQ-TC-858, REQ-TC-859)
 
 `guard call SYM if COND on v [keep ...] [writes OBJ,...] reads OBJ,...` is a residual call, the shape of a
