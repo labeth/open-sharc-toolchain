@@ -558,17 +558,11 @@ fn unshare_flex_tabs(s: &mut Ims) {
         .filter(|&o| s.rows.is_node(o) && is_flex_table(&s.rows, o))
         .collect();
     for o in tabs {
-        let Some(old) = s.rows.t[o]
-            .filter(|&t| s.rows.mrt.at(t).dm.is_some() || s.rows.bus_at(o, t) != Some(Bus::Pm))
-        else {
-            continue;
-        };
-        let (lo, hi) = s.window(o);
-        let rows: Vec<i32> = nearest_rows(old, lo, hi)
-            .into_iter()
-            .filter(|&t| s.rows.mrt.at(t).dm.is_none() && s.rows.plan_on(o, t, Bus::Pm).is_some())
-            .collect();
-        s.rows.move_first(o, rows);
+        let needs = s.rows.t[o]
+            .is_some_and(|t| s.rows.mrt.at(t).dm.is_some() || s.rows.bus_at(o, t) != Some(Bus::Pm));
+        if needs {
+            move_to_clean_bus_row(s, o, Bus::Pm);
+        }
     }
 }
 
@@ -580,17 +574,43 @@ fn unshare_dm_off_pm(s: &mut Ims) {
         .filter(|&o| s.rows.is_node(o) && s.rows.cx.unit(o) == Unit::Mem)
         .collect();
     for o in dms {
-        let Some(old) = s.rows.t[o]
-            .filter(|&t| s.rows.bus_at(o, t) == Some(Bus::Dm) && s.rows.mrt.at(t).pm.is_some())
-        else {
-            continue;
-        };
-        let (lo, hi) = s.window(o);
-        let rows: Vec<i32> = nearest_rows(old, lo, hi)
-            .into_iter()
-            .filter(|&t| s.rows.mrt.at(t).pm.is_none() && s.rows.plan_on(o, t, Bus::Dm).is_some())
-            .collect();
-        s.rows.move_first(o, rows);
+        let needs = s.rows.t[o]
+            .is_some_and(|t| s.rows.bus_at(o, t) == Some(Bus::Dm) && s.rows.mrt.at(t).pm.is_some());
+        if needs {
+            move_to_clean_bus_row(s, o, Bus::Dm);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Take memory op `o` before querying `plan_on` (so full PM sets see `o`'s freed slot and
+/// in-place DM->PM flips work), then place `o` on the nearest opposite-bus-free row on `bus`.
+fn move_to_clean_bus_row(s: &mut Ims, o: usize, bus: Bus) {
+    let Some((old, claims)) = s.rows.snapshot(o) else {
+        return;
+    };
+    let (lo, hi) = s.window(o);
+    s.rows.take(o);
+    let rows: Vec<i32> = nearest_rows(old, lo, hi)
+        .into_iter()
+        .filter(|&t| other_bus_free(&s.rows, t, bus) && s.rows.plan_on(o, t, bus).is_some())
+        .collect();
+    for t in rows {
+        if s.rows.put_on(o, t, bus) && s.edges_hold() {
+            return;
+        }
+        s.rows.take(o);
+    }
+    s.rows.restore(o, old, claims);
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Whether the bus opposite `bus` is unoccupied on modulo row `t`.
+fn other_bus_free(r: &Rows, t: i32, bus: Bus) -> bool {
+    let sl = r.mrt.at(t);
+    match bus {
+        Bus::Pm => sl.dm.is_none(),
+        Bus::Dm => sl.pm.is_none(),
     }
 }
 

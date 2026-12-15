@@ -71,10 +71,6 @@ const GHEAD: u8 = 3;
 /// Registers of the file the exact times' bounds may keep free beyond the first, for the
 /// second loads offered (REQ-TC-909).
 const FHEAD: u8 = 3;
-/// Free DM bus slots kept in reserve when budgeting second loads under `Params::swing`.
-const SWING_BUS_MARGIN: i32 = 2;
-/// Maximum second loads committed in a single `Params::swing` repair round.
-const SWING_AGAIN_BATCH: usize = 2;
 /// Maximum values added to `Params::apart` in a single `Params::swing` repair round.
 const SWING_APART_BATCH: usize = 2;
 
@@ -553,43 +549,58 @@ impl Fix {
         true
     }
 
-    // TRLC-LINKS: REQ-TC-914, REQ-TC-916
-    /// Repair step under `Params::swing`: budgets `Why::Again` second loads by actual free DM/PM
-    /// slots, adds `apart` values surgically, and repairs `Miss::Address` via level-run drops or
-    /// `pairs` reduction without jumping to `alone = 2`.
+    // TRLC-LINKS: REQ-TC-914, REQ-TC-916, REQ-TC-917
+    /// Repair step under `Params::swing`: budgets `Why::Again` and `Why::Full` second loads by
+    /// free DM/PM slots and zero extra index registers before falling back to scratch spills,
+    /// adds `apart` values surgically, and repairs `Miss::Address` without jumping to `alone = 2`.
     fn swing_repair(
         &mut self,
         (cx, ii): (&Ctx, i32),
         d: &Desc,
         (carry, miss): (&Option<Carry>, &Miss),
     ) -> bool {
+        let rcx;
+        let c = if self.rounds.is_empty() {
+            cx
+        } else {
+            rcx = Ctx::rewritten(d, cx.orig, cx.m);
+            &rcx
+        };
         match miss {
-            Miss::Registers(Why::Again(vals)) => self.swing_again((cx, ii), d, vals),
+            Miss::Registers(Why::Again(vals)) => self.swing_again((c, ii), d, (carry, vals)),
+            Miss::Registers(Why::Full(full)) => self.swing_full((c, ii), d, (carry, full)),
             Miss::Registers(Why::Apart(vals)) => self.swing_apart(vals),
-            Miss::Address(e) => self.swing_address((cx, ii), d, (carry, e)),
+            Miss::Address(e) => self.swing_address((c, ii), (carry, e)),
             _ => self.repair(d, (None, miss)),
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-917
+    /// Repair a `Why::Full` miss under `Params::swing`: first cut over-live loaded values
+    /// (in `full.loads` or spanning critical rows) with zero-index-register second loads on free
+    /// bus slots; only fall back to a scratch spill when no such load exists.
+    fn swing_full(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        d: &Desc,
+        (carry, full): (&Option<Carry>, &Full),
+    ) -> bool {
+        let pick =
+            crate::ims::swing::reload_fix::pick_full_reloads((cx, ii, &self.p), (d, carry), full);
+        if !pick.is_empty() {
+            self.rounds.push(pick);
+            return true;
+        }
+        self.spill(d, full)
     }
 
     // TRLC-LINKS: REQ-TC-914
     /// Repair an addressing miss under `Params::swing`: when `levels` is active, first drop
     /// offending record/scratch objects from split level runs into `Params::hot`; else lower
     /// `Params::pairs` as usual but stop at `Some(0)` without jumping to `alone = 2`.
-    fn swing_address(
-        &mut self,
-        (cx, ii): (&Ctx, i32),
-        d: &Desc,
-        (carry, e): (&Option<Carry>, &str),
-    ) -> bool {
+    fn swing_address(&mut self, (cx, ii): (&Ctx, i32), (carry, e): (&Option<Carry>, &str)) -> bool {
         if self.p.chains && self.p.levels {
-            let rcx;
-            let c = if self.rounds.is_empty() {
-                cx
-            } else {
-                rcx = Ctx::rewritten(d, cx.orig, cx.m);
-                &rcx
-            };
-            let drops = crate::ims::swing::addr_fix::level_drops((c, ii, &self.p), carry, e);
+            let drops = crate::ims::swing::addr_fix::level_drops((cx, ii, &self.p), carry, e);
             if !drops.is_empty() {
                 self.p.hot.extend(drops);
                 return true;
@@ -614,25 +625,17 @@ impl Fix {
         true
     }
 
-    // TRLC-LINKS: REQ-TC-916
-    /// Commit up to `SWING_AGAIN_BATCH` second loads that fit remaining DM/PM bus budgets;
-    /// when buses are full, fall back to unbinding up to `SWING_APART_BATCH` values via `apart`.
+    // TRLC-LINKS: REQ-TC-916, REQ-TC-917
+    /// Commit budgeted second loads (preferring zero-index-register reloads); when none
+    /// qualifies, fall back to unbinding up to `SWING_APART_BATCH` values via `apart`.
     fn swing_again(
         &mut self,
         (cx, ii): (&Ctx, i32),
         d: &Desc,
-        vals: &[(usize, Vec<usize>)],
+        (carry, vals): (&Option<Carry>, &[(usize, Vec<usize>)]),
     ) -> bool {
-        let (mut free_dm, mut free_pm) = swing_bus_slack(cx, d, ii);
-        let mut pick = Vec::new();
-        for entry in vals {
-            if pick.len() >= SWING_AGAIN_BATCH {
-                break;
-            }
-            if take_budgeted_reload(d, entry, (&mut free_dm, &mut free_pm)) {
-                pick.push(again(entry));
-            }
-        }
+        let pick =
+            crate::ims::swing::reload_fix::pick_again_reloads((cx, ii, &self.p), (d, carry), vals);
         if !pick.is_empty() {
             self.rounds.push(pick);
             return true;
@@ -811,71 +814,6 @@ fn loaded_obj(d: &Desc, v: usize) -> Option<usize> {
         crate::desc::Stmt::Load { dst, obj, .. } if dst == v => Some(obj),
         _ => None,
     })
-}
-
-// TRLC-LINKS: REQ-TC-916
-/// Remaining `(free_dm, free_pm)` bus slots of `d` at `ii` under PM cache and DM safety bounds.
-fn swing_bus_slack(cx: &Ctx, d: &Desc, ii: i32) -> (i32, i32) {
-    let (mut dm, mut pm, mut tab) = (0i32, 0i32, 0i32);
-    for st in &d.stmts {
-        let Some(obj) = stmt_access_obj(st) else {
-            continue;
-        };
-        let rg = &d.regions[d.objs[obj].region];
-        match rg.bus {
-            crate::desc::Bus::Dm => dm += 1,
-            crate::desc::Bus::Pm => pm += 1,
-            crate::desc::Bus::Any if rg.kind == crate::desc::RegionKind::Table => tab += 1,
-            crate::desc::Bus::Any => dm += 1,
-        }
-    }
-    let pm_cap = ((cx.m.pm().sets * cx.m.pm().ways) as i32).min(ii);
-    let tab_pm = tab.min((pm_cap - pm).max(0));
-    let free_pm = (pm_cap - pm - tab_pm).max(0);
-    let free_dm = (ii - SWING_BUS_MARGIN - dm - (tab - tab_pm)).max(0);
-    (free_dm, free_pm)
-}
-
-// TRLC-LINKS: REQ-TC-916
-/// Object accessed by a memory statement in `d` (`None` for non-memory statements).
-fn stmt_access_obj(st: &crate::desc::Stmt) -> Option<usize> {
-    use crate::desc::Stmt;
-    match *st {
-        Stmt::Load { obj, .. }
-        | Stmt::Store { obj, .. }
-        | Stmt::Gather { obj, .. }
-        | Stmt::Scatter { obj, .. } => Some(obj),
-        _ => None,
-    }
-}
-
-// TRLC-LINKS: REQ-TC-916
-/// Claim one bus slot from `(free_dm, free_pm)` for a valid second load `entry`, preferring
-/// PM for flexible `Table` reloads and falling back to DM when the PM conflict cache is full.
-fn take_budgeted_reload(
-    d: &Desc,
-    entry: &(usize, Vec<usize>),
-    (free_dm, free_pm): (&mut i32, &mut i32),
-) -> bool {
-    let Some(obj) = loaded_obj(d, entry.0) else {
-        return false;
-    };
-    if crate::reload::moved(d, &again(entry)).is_none() {
-        return false;
-    }
-    let rg = &d.regions[d.objs[obj].region];
-    let slot = match rg.bus {
-        crate::desc::Bus::Pm => free_pm,
-        crate::desc::Bus::Any if rg.kind == crate::desc::RegionKind::Table && *free_pm > 0 => {
-            free_pm
-        }
-        _ => free_dm,
-    };
-    if *slot <= 0 {
-        return false;
-    }
-    *slot -= 1;
-    true
 }
 
 // TRLC-LINKS: REQ-TC-892

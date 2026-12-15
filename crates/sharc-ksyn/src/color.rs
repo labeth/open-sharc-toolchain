@@ -305,7 +305,7 @@ impl Color<'_, '_, '_> {
         let cells = self.cells();
         let over = self.crowded(&cells);
         if !over.is_empty() {
-            return Err(self.unbind(&over));
+            return Err(self.unbind(&cells, &over));
         }
         let pins = self.reg.clone();
         let mut miss = 0;
@@ -414,7 +414,7 @@ impl Color<'_, '_, '_> {
         live(row) < room && self.mask[u] != !self.s.rows.cx.pinned
     }
 
-    // TRLC-LINKS: REQ-TC-877
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-918
     /// Why unit `u` found no register: its role groups when registers are left in every row
     /// it holds, else the values waiting in its fullest row.
     fn why(&self, cells: &[Vec<u64>], u: usize) -> Why {
@@ -422,6 +422,9 @@ impl Color<'_, '_, '_> {
         let has = |c: &[u64], q: usize| c[q / 64] >> (q % 64) & 1 != 0;
         let live = |q: usize| cells.iter().filter(|c| has(c, q)).count();
         let room = (16 - self.s.rows.cx.pinned.count_ones()) as usize;
+        if let Some(w) = self.why_swing(cells, room) {
+            return w;
+        }
         let row = (0..ii)
             .filter(|&q| has(&cells[u], q))
             .max_by_key(|&q| live(q))
@@ -453,6 +456,97 @@ impl Color<'_, '_, '_> {
         loads.sort_unstable();
         loads.dedup();
         Why::Full(Full { vals, over, loads })
+    }
+
+    // TRLC-LINKS: REQ-TC-918
+    /// Under `Params::swing`, when register file pressure fits (`max_live <= room`) yet exact
+    /// colouring failed, diagnose the UNSAT core to distinguish circular-arc wraps from
+    /// role-group/Hall obstructions instead of guessing from a greedy miss.
+    fn why_swing(&self, cells: &[Vec<u64>], room: usize) -> Option<Why> {
+        if !self.s.rows.p.swing {
+            return None;
+        }
+        let ii = self.s.rows.ii as usize;
+        let has = |c: &[u64], q: usize| c[q / 64] >> (q % 64) & 1 != 0;
+        let max_live = (0..ii)
+            .map(|q| cells.iter().filter(|c| has(c, q)).count())
+            .max()
+            .unwrap_or(0);
+        if max_live > room {
+            return None;
+        }
+        let units: Vec<usize> = (0..self.inst.len())
+            .filter(|&k| self.inst[k].unit == k && self.reg[k].is_none())
+            .collect();
+        let lives = crate::colorsat::Lives {
+            cells,
+            mask: &self.mask,
+        };
+        let cfg = (
+            !self.s.rows.cx.pinned,
+            crate::colorsat::CORE_EFFORT,
+            self.s.rows.p.cap(),
+        );
+        match crate::colorsat::diagnose(&units, lives, cfg) {
+            Err(note) => Some(Why::Capped(note)),
+            Ok(crate::colorsat::Diag::Unsat(core)) => self.why_from_core(&core),
+            Ok(crate::colorsat::Diag::Sat(_) | crate::colorsat::Diag::Unknown) => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-918
+    /// Translate an exact UNSAT core into the minimal `Again` / `Apart` / `Full` miss.
+    fn why_from_core(&self, core: &crate::colorsat::Core) -> Option<Why> {
+        if !core.pure_wrap && !core.narrowed.is_empty() {
+            let again = self.agains(&core.narrowed, 1);
+            if !again.is_empty() {
+                return Some(Why::Again(again));
+            }
+            if let Some(val) = self.pick_apart_from_core(&core.narrowed) {
+                return Some(Why::Apart(vec![val]));
+            }
+        }
+        let again = self.agains(&core.units, 1);
+        if !again.is_empty() {
+            return Some(Why::Again(again));
+        }
+        Some(Why::Full(self.full_from_units(&core.units)))
+    }
+
+    // TRLC-LINKS: REQ-TC-918
+    /// Longest-lived unit in `narrowed` not already listed in `Params::apart`.
+    fn pick_apart_from_core(&self, narrowed: &[usize]) -> Option<usize> {
+        narrowed
+            .iter()
+            .copied()
+            .filter(|&k| !self.s.rows.p.apart.contains(&self.inst[k].val))
+            .max_by_key(|&k| {
+                (
+                    self.inst[k].e - self.inst[k].w,
+                    std::cmp::Reverse(self.inst[k].val),
+                )
+            })
+            .map(|k| self.inst[k].val)
+    }
+
+    // TRLC-LINKS: REQ-TC-918
+    /// Build a `Why::Full` payload restricted to the exact UNSAT core units.
+    fn full_from_units(&self, units: &[usize]) -> Full {
+        let mut at: Vec<&Inst> = units.iter().map(|&k| &self.inst[k]).collect();
+        at.sort_by_key(|x| (std::cmp::Reverse(x.e - x.w), x.val));
+        let vals = at.iter().filter(|x| x.computed).map(|x| x.val).collect();
+        let mut loads: Vec<usize> = at
+            .iter()
+            .filter(|x| !x.computed && x.w > PIN_W && x.e - x.w > 2)
+            .map(|x| x.val)
+            .collect();
+        loads.sort_unstable();
+        loads.dedup();
+        Full {
+            vals,
+            over: 1,
+            loads,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-877
@@ -496,18 +590,44 @@ impl Color<'_, '_, '_> {
         out
     }
 
-    // TRLC-LINKS: REQ-TC-877, REQ-TC-892
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-892, REQ-TC-917
     /// Why the units `over` crowd their groups: the loaded ones that may be loaded again
-    /// for their later readers, else the values to keep out of packed instructions.
-    fn unbind(&self, over: &[usize]) -> Why {
+    /// for their later readers, else (under `Params::swing` when the file itself overflows)
+    /// loaded values on over-full file rows, else the values to keep out of packed instructions.
+    fn unbind(&self, cells: &[Vec<u64>], over: &[usize]) -> Why {
         let again = self.agains(over, over.len());
         if !again.is_empty() {
+            return Why::Again(again);
+        }
+        if let Some(again) = self.swing_file_agains(cells) {
             return Why::Again(again);
         }
         let mut vals: Vec<usize> = over.iter().map(|&u| self.inst[u].val).collect();
         vals.sort_unstable();
         vals.dedup();
         Why::Apart(vals)
+    }
+
+    // TRLC-LINKS: REQ-TC-917
+    /// Under `Params::swing`, when the register file itself overflows (`max_live > room`), return
+    /// splittable loaded values from the fullest row before emitting `Why::Apart` on computed values.
+    fn swing_file_agains(&self, cells: &[Vec<u64>]) -> Option<Vec<(usize, Vec<usize>)>> {
+        if !self.s.rows.p.swing {
+            return None;
+        }
+        let ii = self.s.rows.ii as usize;
+        let has = |c: &[u64], q: usize| c[q / 64] >> (q % 64) & 1 != 0;
+        let live = |q: usize| cells.iter().filter(|c| has(c, q)).count();
+        let room = (16 - self.s.rows.cx.pinned.count_ones()) as usize;
+        let row = (0..ii).max_by_key(|&q| live(q))?;
+        if live(row) <= room {
+            return None;
+        }
+        let loaded: Vec<usize> = (0..self.inst.len())
+            .filter(|&k| self.inst[k].unit == k && has(&cells[k], row))
+            .collect();
+        let again = self.agains(&loaded, loaded.len());
+        (!again.is_empty()).then_some(again)
     }
 
     // TRLC-LINKS: REQ-TC-892
@@ -549,14 +669,15 @@ impl Color<'_, '_, '_> {
         out
     }
 
-    // TRLC-LINKS: REQ-TC-892, REQ-TC-909
-    /// How many of `loaded` values a miss names for a second load, `most` asked for: offered
-    /// to the exact times (REQ-TC-909) a second load takes a bus slot only when the times take
-    /// it, so every one that may be cut; else no more than the table's spare slots.
+    // TRLC-LINKS: REQ-TC-892, REQ-TC-909, REQ-TC-917
+    /// How many of `loaded` values a miss names for a second load, `most` asked for: under
+    /// `choose` or `swing`, return every cuttable load so downstream budgeting can pick
+    /// zero-index-register reloads; else no more than the table's spare slots.
     fn most_again(&self, loaded: usize, most: usize) -> usize {
-        match self.s.rows.p.choose {
-            true => loaded,
-            false => most.min(self.spare_slots()),
+        if self.s.rows.p.choose || self.s.rows.p.swing {
+            loaded
+        } else {
+            most.min(self.spare_slots())
         }
     }
 

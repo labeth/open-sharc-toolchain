@@ -24,11 +24,11 @@ const PIN_W: i32 = -1_000_000;
 /// `(conflicts, file_excess + grp_excess, file_excess, at_file_cap, max_file, max_grp, sum_live)`.
 pub(crate) type EvalScore = (usize, usize, usize, usize, usize, usize, i64);
 
-/// One simulated load part `(load_op, t, bus, uses)`, where `uses` are the `(op, pos)` reads it serves.
+/// Simulated split-load chunk `(load_op, time, bus, uses)` matching `Ims::split_loads`.
 pub(super) type SimLoad = (usize, i32, Bus, Vec<(usize, usize)>);
 
-/// Exact file and MF-group overflow tally over `0..ii` (from `State::tally_pressure`).
-struct Pressure {
+/// Summary tally returned by [`State::tally_pressure`].
+struct PressureTally {
     score: EvalScore,
     file_excess: usize,
     grp_excess: usize,
@@ -46,12 +46,15 @@ pub(crate) struct UnitInfo {
     pub(crate) prod_op: Option<usize>,
     pub(crate) last_reader: Option<usize>,
     pub(crate) bound_group: Option<usize>,
+    pub(crate) mask: u16,
     pub(crate) cells: Vec<u64>,
     pub(crate) life: u32,
 }
 
 /// Complete exact liveness & MF-group report mirroring `crate::color`.
 pub(crate) struct EvalReport {
+    pub(crate) ii: i32,
+    pub(crate) full_mask: u16,
     pub(crate) score: EvalScore,
     pub(crate) file_excess: usize,
     pub(crate) grp_excess: usize,
@@ -338,25 +341,19 @@ impl State<'_, '_, '_> {
         let units = self.build_unit_infos(&cells);
         let file_cap = (16 - cx.pinned.count_ones()) as usize;
         let grp_caps = ROLES.map(|r| (cx.m.group(r) & !cx.pinned).count_ones() as usize);
-        let Pressure {
-            score,
-            file_excess,
-            grp_excess,
-            grp_peaks,
-            hot_file_rows,
-            tight_file_rows,
-            hot_grp_rows,
-        } = self.tally_pressure(&units, (file_cap, grp_caps), sum_live);
+        let t = self.tally_pressure(&units, (file_cap, grp_caps), sum_live);
         EvalReport {
-            score,
-            file_excess,
-            grp_excess,
+            ii: self.s.rows.ii,
+            full_mask: !cx.pinned,
+            score: t.score,
+            file_excess: t.file_excess,
+            grp_excess: t.grp_excess,
             file_cap,
             grp_caps,
-            grp_peaks,
-            hot_file_rows,
-            tight_file_rows,
-            hot_grp_rows,
+            grp_peaks: t.grp_peaks,
+            hot_file_rows: t.hot_file_rows,
+            tight_file_rows: t.tight_file_rows,
+            hot_grp_rows: t.hot_grp_rows,
             units,
         }
     }
@@ -396,6 +393,7 @@ impl State<'_, '_, '_> {
                     prod_op: x.prod_op,
                     last_reader: x.last_reader,
                     bound_group,
+                    mask: self.mask[u],
                     cells: cells[u].clone(),
                     life,
                 }
@@ -410,34 +408,34 @@ impl State<'_, '_, '_> {
         units: &[UnitInfo],
         (fcap, gcap): (usize, [usize; 4]),
         sum_live: i64,
-    ) -> Pressure {
+    ) -> PressureTally {
         let ii = self.s.rows.ii as usize;
         let mut file = vec![0usize; ii];
         let mut grp: [Vec<usize>; 4] = std::array::from_fn(|_| vec![0usize; ii]);
         for u in units {
             add_unit_counts(u, ii, (&mut file, &mut grp));
         }
-        let (f_ex, max_f, hot_f, tight_f) = summarize_rows(&file, fcap);
-        let (g_ex, grp_peaks, hot_g) = summarize_groups(&grp, &gcap);
+        let (file_excess, max_f, hot_file_rows, tight_file_rows) = summarize_rows(&file, fcap);
+        let (grp_excess, grp_peaks, hot_grp_rows) = summarize_groups(&grp, &gcap);
         let max_g = grp_peaks.into_iter().max().unwrap_or(0);
-        let at_cap = tight_f.len() + hot_f.len();
+        let at_cap = tight_file_rows.len() + hot_file_rows.len();
         let score = (
             self.conflicts,
-            f_ex + g_ex,
-            f_ex,
+            file_excess + grp_excess,
+            file_excess,
             at_cap,
             max_f,
             max_g,
             sum_live,
         );
-        Pressure {
+        PressureTally {
             score,
-            file_excess: f_ex,
-            grp_excess: g_ex,
+            file_excess,
+            grp_excess,
             grp_peaks,
-            hot_file_rows: hot_f,
-            tight_file_rows: tight_f,
-            hot_grp_rows: hot_g,
+            hot_file_rows,
+            tight_file_rows,
+            hot_grp_rows,
         }
     }
 }

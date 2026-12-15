@@ -608,3 +608,153 @@ fn swing_chains_addressing_emits_validates_and_replays() {
         assert_eq!(asm1, judge(at, &rep, found.sched.ii));
     }
 }
+
+// TRLC-LINKS: REQ-TC-913
+/// Synthetic kernel where 3 live values `v0..v2` are read in the non-commutative `AluY`
+/// (`R12-15`) role of `fsub(z0, v_k)` paired beneath `c_k` with `fmul(x0, y_k)`, while `r12`
+/// and `r13` are pinned (`AluY` cap = 2): every raw wave (forward or backward) packs all 3
+/// `(fmul, fsub)` pairs (`grp[AluY] = 3 > 2`), while the `copy` spine guarantees compute-free
+/// rows inside each `(m_k, s_k)` window so `repair::repair` unpacks one pair.
+fn repair_aluy_overflow_ksd() -> String {
+    let mut t = String::from(
+        "kernel rep_aluy\nlanes 1\nregion A stream step=1 bus=any\n\
+         region B stream step=1 bus=any\nregion OUT stream step=1 bus=dm\n\
+         pin p0 r12 1.0\npin p1 r13 2.0\n\
+         x0 = load A@3\nz0 = load B@3\n",
+    );
+    for k in 0..3 {
+        t += &format!("y{k} = load A@{k}\nv{k} = load B@{k}\n");
+    }
+    t += "d0 = iadd v0 v1\nd1 = iadd d0 v2\nd2 = iadd d1 x0\nd = iadd d2 z0\n\
+          e0 = copy d\ne1 = copy e0\ne2 = copy e1\ne3 = copy e2\ne4 = copy e3\n";
+    for k in 0..3 {
+        t += &format!("m{k} = fmul x0 y{k}\ns{k} = fsub z0 v{k}\nc{k} = fadd m{k} s{k}\n");
+    }
+    t += "u0 = fadd e4 c0\nu1 = fadd u0 c1\nu2 = fadd u1 c2\n\
+          h0 = iadd u2 v0\nh1 = iadd h0 v1\nh2 = iadd h1 v2\n\
+          store OUT@0 h2\n";
+    t
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Local register repair (`repair::repair`) resolves non-commutative `AluY` role-group
+/// overflow by unpacking a packed `(fmul, fsub)` pair in one `core::build` call.
+#[test]
+fn register_repair_unpacks_aluy_group_overflow() {
+    let (d, m) = ctx_of(&repair_aluy_overflow_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii + 2;
+    let p = Params {
+        gap: 6,
+        stages: 3,
+        swing: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, ii, &p).expect("repair::repair unpacks AluY overflow");
+    judge(&cx, &sched, ii);
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// [`sharc_ksyn::colorsat::diagnose`] marks a 5-arc circular wrap on 2 registers as `pure_wrap`.
+#[test]
+fn colorsat_diagnose_identifies_pure_wrap() {
+    use sharc_ksyn::colorsat::{diagnose, Diag, Lives, CORE_EFFORT};
+    let cells: Vec<Vec<u64>> = (0..5usize)
+        .map(|i| vec![(1u64 << i) | (1u64 << ((i + 1) % 5))])
+        .collect();
+    let mask = vec![0b0011u16; 5];
+    let units: Vec<usize> = (0..5).collect();
+    let got = diagnose(
+        &units,
+        Lives {
+            cells: &cells,
+            mask: &mask,
+        },
+        (0b0011, CORE_EFFORT, 5_000),
+    )
+    .expect("wrap diagnose");
+    match got {
+        Diag::Unsat(core) => {
+            assert!(core.pure_wrap, "5-cycle on 2 regs must be pure_wrap");
+            assert!(core.narrowed.is_empty());
+            assert_eq!(core.units.len(), 5);
+        }
+        other => panic!("expected Unsat wrap core, got {other:?}"),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// [`sharc_ksyn::colorsat::diagnose`] marks a Hall list-colouring blockage below file cap
+/// as non-wrap (`pure_wrap = false`) and names the exact narrowed core units.
+#[test]
+fn colorsat_diagnose_identifies_hall_blockage() {
+    use sharc_ksyn::colorsat::{diagnose, Diag, Lives, CORE_EFFORT};
+    let cells = vec![vec![0b11], vec![0b01], vec![0b01], vec![0b10], vec![0b10]];
+    let mask = vec![0b1111u16, 0b0011, 0b0011, 0b1100, 0b1100];
+    let units: Vec<usize> = (0..5).collect();
+    let got = diagnose(
+        &units,
+        Lives {
+            cells: &cells,
+            mask: &mask,
+        },
+        (0b1111, CORE_EFFORT, 5_000),
+    )
+    .expect("hall diagnose");
+    match got {
+        Diag::Unsat(core) => {
+            assert!(!core.pure_wrap, "Hall blockage must not be pure_wrap");
+            assert!(!core.narrowed.is_empty());
+            assert!(core.units.contains(&0));
+        }
+        other => panic!("expected Unsat Hall core, got {other:?}"),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Synthetic kernel with 8 pinned registers (`file_cap = 8`, `grp_caps = [2, 2, 2, 2]`) where
+/// unbound computed value `u` spans a disjoint early `(MulX, MulY)` stage (`2/2 + 2/2`) and a
+/// late `(AluX, AluY)` stage (`2/2 + 2/2`): max live `< 8` (`has_headroom = true`, zero file
+/// or group overflow), yet `u` has no legal register until `color_fix` breaks the UNSAT core.
+fn hall_blockage_ksd() -> String {
+    String::from(
+        "kernel hall_blk\nlanes 1\n\
+         region A stream step=1 bus=any\n\
+         region B stream step=1 bus=any\n\
+         region OUT stream step=1 bus=dm\n\
+         pin p0 r0 1.0\npin p1 r1 2.0\npin p2 r4 3.0\npin p3 r5 4.0\n\
+         pin p4 r8 5.0\npin p5 r9 6.0\npin p6 r12 7.0\npin p7 r13 8.0\n\
+         lu = load A@4\nu = iadd lu p0\nu0 = copy u\n\
+         la0 = load A@0\nla1 = load A@1\nlb0 = load B@0\nlb1 = load B@1\n\
+         a0 = iadd la0 u0\na1 = iadd la1 u0\nb0 = iadd lb0 u0\nb1 = iadd lb1 u0\n\
+         ea0 = fadd p4 p6\nm0 = fmul a0 b0\nk0 = fadd m0 ea0\n\
+         ea1 = fadd p5 p7\nm1 = fmul a1 b1\nk1 = fadd m1 ea1\n\
+         f0 = iadd k0 k1\nf1 = iadd f0 a0\nf2 = iadd f1 a1\nf3 = iadd f2 b0\nf4 = iadd f3 b1\n\
+         sp0 = copy f4\nsp1 = copy sp0\nsp2 = copy sp1\nsp3 = copy sp2\nsp4 = copy sp3\n\
+         lc0 = load A@2\nlc1 = load A@3\nld0 = load B@2\nld1 = load B@3\n\
+         c0 = iadd lc0 sp4\nc1 = iadd lc1 sp4\nd0 = iadd ld0 sp4\nd1 = iadd ld1 sp4\n\
+         ma0 = fmul p0 p2\ns0 = fadd c0 d0\nj0 = fadd s0 ma0\n\
+         ma1 = fmul p1 p3\ns1 = fadd c1 d1\nj1 = fadd s1 ma1\n\
+         h0 = iadd j0 j1\nh1 = iadd h0 c0\nh2 = iadd h1 c1\nh3 = iadd h2 d0\nh4 = iadd h3 d1\n\
+         out = iadd h4 u\n\
+         store OUT@0 out\n",
+    )
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// UNSAT-core colouring repair (`color_fix::resolve`) resolves a Hall list-colouring blockage
+/// even when peak register pressure is strictly below `file_cap` (`has_headroom = true`).
+#[test]
+fn color_fix_breaks_hall_blockage_below_file_cap() {
+    let (d, m) = ctx_of(&hall_blockage_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 2).top().ii + 12;
+    let p = Params {
+        gap: 60,
+        stages: 2,
+        swing: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, ii, &p).expect("color_fix breaks Hall blockage");
+    judge(&cx, &sched, ii);
+}

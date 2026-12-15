@@ -808,6 +808,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
         if self.rows.p.swing {
             swing::orient::refresh_hints(self);
+            let _ = swing::orient::refine_hints_sat(self);
         }
     }
 

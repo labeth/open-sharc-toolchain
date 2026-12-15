@@ -6,9 +6,11 @@
 //! register/group evaluator matching `crate::color`, and repairs over-capacity rows locally.
 
 pub(crate) mod addr_fix;
+pub(crate) mod color_fix;
 pub(crate) mod eval;
 mod order;
 pub(crate) mod orient;
+pub(crate) mod reload_fix;
 pub(crate) mod repair;
 mod stage;
 pub(crate) mod wave;
@@ -51,8 +53,8 @@ pub(crate) fn build<'c, 'a>(
 ) -> Result<Ims<'c, 'a>, String> {
     let tgt = (cx, ii, p);
     let patched = try_carry(tgt, carry, log);
-    if let Some((_, sc)) = patched.as_ref() {
-        if eval::has_headroom(*sc) {
+    if let Some((ps, sc)) = patched.as_ref() {
+        if eval::fits_color_bounds(*sc) && color_fix::is_colorable(ps) {
             return Ok(patched.expect("checked").0);
         }
     }
@@ -81,15 +83,22 @@ fn try_carry<'c, 'a>(
     Some((s, sc))
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Pick the lower-scoring schedule between an optional patched carry and a fresh schedule.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-918
+/// Pick the better schedule between an optional patched carry and a fresh schedule,
+/// preferring a proven-colourable schedule over an uncolourable one.
 fn best_of<'c, 'a>(
     patched: Option<(Ims<'c, 'a>, EvalScore)>,
     fresh: (Ims<'c, 'a>, EvalScore),
 ) -> Ims<'c, 'a> {
-    match patched {
-        Some((ps, psc)) if psc <= fresh.1 => ps,
-        _ => fresh.0,
+    let Some((ps, psc)) = patched else {
+        return fresh.0;
+    };
+    let pok = eval::fits_color_bounds(psc) && color_fix::is_colorable(&ps);
+    let fok = eval::fits_color_bounds(fresh.1) && color_fix::is_colorable(&fresh.0);
+    if (!pok, psc) <= (!fok, fresh.1) {
+        ps
+    } else {
+        fresh.0
     }
 }
 
@@ -195,15 +204,15 @@ fn run_fallbacks<'c, 'a>(
     }
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Repair top candidates when the best raw schedule still overflows registers or MF groups.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-918
+/// Repair top candidates when the best raw schedule overflows bounds or fails exact colouring.
 fn pick_repaired<'c, 'a>(
     top: Vec<(Ims<'c, 'a>, EvalScore)>,
     ii: i32,
     log: bool,
 ) -> (Ims<'c, 'a>, EvalScore) {
     let raw_sc = top[0].1;
-    if eval::has_headroom(raw_sc) {
+    if eval::fits_color_bounds(raw_sc) && color_fix::is_colorable(&top[0].0) {
         return top.into_iter().next().expect("non-empty top");
     }
     let (s, sc) = repair_candidates(top);
@@ -213,21 +222,22 @@ fn pick_repaired<'c, 'a>(
     (s, sc)
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Run local register repair on each candidate in `top`, stopping early on headroom.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-918
+/// Run local register & UNSAT-core repair on each candidate in `top`, stopping on colourability.
 fn repair_candidates<'c, 'a>(top: Vec<(Ims<'c, 'a>, EvalScore)>) -> (Ims<'c, 'a>, EvalScore) {
-    let mut best: Option<(Ims<'c, 'a>, EvalScore)> = None;
+    let mut best: Option<(Ims<'c, 'a>, EvalScore, bool)> = None;
     for (mut s, _) in top {
         let sc = repair::repair(&mut s);
-        let done = eval::has_headroom(sc);
-        if best.as_ref().is_none_or(|b| sc < b.1) {
-            best = Some((s, sc));
+        let ok = eval::fits_color_bounds(sc) && color_fix::is_colorable(&s);
+        if best.as_ref().is_none_or(|b| (!ok, sc) < (!b.2, b.1)) {
+            best = Some((s, sc, ok));
         }
-        if done {
+        if ok {
             break;
         }
     }
-    best.expect("non-empty top")
+    let (s, sc, _) = best.expect("non-empty top");
+    (s, sc)
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913
@@ -307,7 +317,8 @@ fn accept_candidate<'c, 'a>(
 ) -> bool {
     match res {
         Ok((s, sc)) => {
-            let done = eval::fits_color_bounds(sc);
+            let done =
+                eval::fits_color_bounds(sc) && color_fix::greedy_colorable(&eval::evaluate(&s));
             insert_top(top, (s, sc));
             done
         }

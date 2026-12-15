@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use super::eval::{self, EvalScore};
-use super::{orient, repair, wave};
+use super::{color_fix, orient, repair, wave};
 use crate::addr::{self, Shortfall};
 use crate::desc::Opc;
 use crate::ims::{Carry, Ims};
@@ -38,14 +38,32 @@ struct AddrCtx<'a> {
     base_score: EvalScore,
 }
 
-/// Snapshot `(op, old_row, claims)` used when testing and reverting a move.
-type MemSnap<'a> = (usize, i32, &'a [(i32, Claim)]);
 /// Register acceptance gate `(base_score, strictness_tier)`.
 type ScoreGate = (EvalScore, u8);
 /// Window `(op, cur_row, lo, hi)` for one op in a 2-op bus swap.
 type SwapWindow = (usize, i32, i32, i32);
-/// Form-changing move `(dest_row, bus, new_form, old_form)`.
-type FormMove = (i32, Bus, Access, Access);
+
+/// Ranked candidate destination for partner relocation, ordered nearest row first so
+/// addressing moves preserve register lifetimes before trading off bus pairing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct DestCand {
+    dist: i32,
+    earlier: bool,
+    tier: u8,
+    changed: bool,
+    row: i32,
+    bus: Bus,
+}
+
+/// Query parameters for relocating a taken memory op off a hot or shared row.
+#[derive(Clone, Copy)]
+struct PartnerReq {
+    op: usize,
+    old: i32,
+    orig_bus: Bus,
+    target_bus: Bus,
+    win: (i32, i32),
+}
 
 // TRLC-LINKS: REQ-TC-914
 /// Check `s` with the exact `layout` + `addr::addressing` builder and repair addressing
@@ -84,11 +102,11 @@ fn run_addr_loop(s: &mut Ims) -> Result<usize, (usize, String)> {
     check(s).map(|()| moves).map_err(|e| (moves, e))
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Re-polish registers if addressing moves increased register excess (keeping newly locked
-/// `Near`/`Bare` forms intact), refresh MF hints, and log under `KSYN_CLIMBLOG`.
+// TRLC-LINKS: REQ-TC-914, REQ-TC-918
+/// Re-polish registers if addressing moves increased register excess or broke exact colouring
+/// (keeping newly locked `Near`/`Bare` forms intact), refresh MF hints, and log.
 fn finish_ok(s: &mut Ims, (moves, start): (usize, EvalScore), log: bool) -> Result<(), String> {
-    if moves > 0 && eval::evaluate(s).score > start {
+    if moves > 0 && needs_post_repair(s, start) {
         lock_all_alone_hot(s);
         repair::repair(s);
         if check(s).is_err() {
@@ -100,6 +118,13 @@ fn finish_ok(s: &mut Ims, (moves, start): (usize, EvalScore), log: bool) -> Resu
         eprintln!("swing {}: addr-fix {moves} moves -> ok", s.rows.ii);
     }
     check(s)
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-918
+/// Whether post-addressing schedule `s` regressed register pressure or broke exact colouring.
+fn needs_post_repair(s: &Ims, start: EvalScore) -> bool {
+    let sc = eval::evaluate(s).score;
+    sc > start || (eval::fits_color_bounds(sc) && !color_fix::is_colorable(s))
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -251,7 +276,7 @@ fn schedule_region_bus(r: &Rows) -> Vec<Option<Bus>> {
 
 // TRLC-LINKS: REQ-TC-914
 /// Execute one pre-colouring addressing repair step on `s` across 3 register-strictness tiers
-/// (0 = preserve fit/headroom, 1 = allow +6 excess, 2 = unconditional so addressing never stalls).
+/// (0 = preserve zero-excess fit, 1 = allow +6 excess, 2 = unconditional so addressing never stalls).
 fn repair_one_step(s: &mut Ims, sched: &Schedule, err: &str) -> bool {
     let bus = failing_bus(err);
     let ac = AddrCtx {
@@ -332,9 +357,39 @@ fn move_tab_direct_pm(s: &mut Ims, op: usize, (ac, tier): (&AddrCtx, u8)) -> boo
     let Some((old, claims)) = s.rows.snapshot(op) else {
         return false;
     };
-    let rows = partner_dest_rows(s, (op, old, Bus::Pm), ac);
-    for t in rows {
-        if try_move_mem(s, (op, old, &claims), (t, Bus::Pm, (ac.base_score, tier))) {
+    let req = PartnerReq {
+        op,
+        old,
+        orig_bus: Bus::Dm,
+        target_bus: Bus::Pm,
+        win: s.window(op),
+    };
+    s.rows.take(op);
+    let targets = partner_dest_targets(&s.rows, req, (ac, false));
+    if try_place_targets(s, op, (&targets, (ac.base_score, tier))) {
+        return true;
+    }
+    s.rows.restore(op, old, claims);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Swap bus assignments between hot `DM` `Table` op `hot_op` and a `main` `PM` `Table` op,
+/// preferring `main` ops whose PM conflict set matches a non-hot row in `hot_op`'s window.
+fn swap_hot_dm_with_main_pm(s: &mut Ims, hot_op: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
+    let Some(laid) = &ac.laid else {
+        return false;
+    };
+    let h_sets = hot_pm_sets(&s.rows, s.window(hot_op), ac.laid.as_ref());
+    let mut mains: Vec<usize> = (0..s.rows.cx.g.ops.len())
+        .filter(|&o| is_main_pm_flex_tab(&s.rows, laid, o))
+        .collect();
+    mains.sort_by_key(|&o| {
+        let hit = s.rows.t[o].is_some_and(|t| h_sets.contains(&s.rows.mrt.pm_set(t)));
+        (!hit, o)
+    });
+    for m_op in mains.into_iter().take(6) {
+        if try_bus_swap_pair(s, (hot_op, m_op), (ac, tier)) {
             return true;
         }
     }
@@ -342,22 +397,12 @@ fn move_tab_direct_pm(s: &mut Ims, op: usize, (ac, tier): (&AddrCtx, u8)) -> boo
 }
 
 // TRLC-LINKS: REQ-TC-914
-/// Swap bus assignments between hot `DM` `Table` op `hot_op` and a `main` `PM` `Table` op,
-/// keeping total PM cache usage unchanged while eliminating a hot `TAB_dm` index register.
-fn swap_hot_dm_with_main_pm(s: &mut Ims, hot_op: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
-    let Some(laid) = &ac.laid else {
-        return false;
-    };
-    let mains: Vec<usize> = (0..s.rows.cx.g.ops.len())
-        .filter(|&o| is_main_pm_flex_tab(&s.rows, laid, o))
-        .take(12)
-        .collect();
-    for m_op in mains {
-        if try_bus_swap_pair(s, (hot_op, m_op), (ac, tier)) {
-            return true;
-        }
-    }
-    false
+/// PM conflict sets appearing at non-hot rows inside window `(lo, hi)`.
+fn hot_pm_sets(r: &Rows, (lo, hi): (i32, i32), laid: Option<&Laid>) -> BTreeSet<usize> {
+    (lo..=hi)
+        .filter(|&t| !row_has_hot(r, laid, t))
+        .map(|t| r.mrt.pm_set(t))
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -409,7 +454,7 @@ fn place_bus_swap(
     let m_rows: Vec<i32> = wave::nearest_rows(mt, mlo, mhi)
         .into_iter()
         .filter(|&t| s.rows.plan_on(m_op, t, Bus::Dm).is_some())
-        .take(4)
+        .take(3)
         .collect();
     for md in m_rows {
         if !s.rows.put_on(m_op, md, Bus::Dm) {
@@ -434,7 +479,7 @@ fn try_place_hot_pm(
         .into_iter()
         .filter(|&t| !row_has_hot(&s.rows, ac.laid.as_ref(), t))
         .filter(|&t| s.rows.plan_on(hot_op, t, Bus::Pm).is_some())
-        .take(6)
+        .take(4)
         .collect();
     for hd in h_rows {
         if s.rows.put_on(hot_op, hd, Bus::Pm)
@@ -528,7 +573,9 @@ fn move_row_blocker(s: &mut Ims, (op, q): (usize, i32), (ac, tier): (&AddrCtx, u
 }
 
 // TRLC-LINKS: REQ-TC-914
-/// Relocate blocking memory op `m` off a hot row onto a `main`-paired or memory-free row.
+/// Relocate blocking memory op `m` off a hot row onto a `main`-paired or memory-free row
+/// (taking `m` before checking `plan_on` so full PM cache sets see `m`'s freed slot, and
+/// allowing a `main` `TAB_pm` op to demote to `TAB_dm` when `TAB` already has a DM main chain).
 fn relocate_partner_mem(s: &mut Ims, m: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
     if !repair::movable_node(&s.rows, m) {
         return false;
@@ -537,28 +584,107 @@ fn relocate_partner_mem(s: &mut Ims, m: usize, (ac, tier): (&AddrCtx, u8)) -> bo
         return false;
     };
     let bus = s.rows.bus_at(m, old).unwrap_or(Bus::Pm);
-    let rows = partner_dest_rows(s, (m, old, bus), ac);
-    for t in rows {
-        if try_move_mem(s, (m, old, &claims), (t, bus, (ac.base_score, tier))) {
-            return true;
-        }
+    let req = PartnerReq {
+        op: m,
+        old,
+        orig_bus: bus,
+        target_bus: bus,
+        win: s.window(m),
+    };
+    s.rows.take(m);
+    let targets = partner_dest_targets(&s.rows, req, (ac, true));
+    if try_place_targets(s, m, (&targets, (ac.base_score, tier))) {
+        return true;
     }
+    s.rows.restore(m, old, claims);
     false
 }
 
 // TRLC-LINKS: REQ-TC-914
-/// Candidate rows for relocating partner memory op `m`, avoiding hot rows and prioritizing
-/// `main`-paired rows (zero extra index regs under `chains`) then `mem_free` rows.
-fn partner_dest_rows(s: &Ims, (m, old, bus): (usize, i32, Bus), ac: &AddrCtx) -> Vec<i32> {
-    let r = &s.rows;
-    let (lo, hi) = s.window(m);
+/// Candidate `(row, bus)` destinations for an already-taken memory op `req.op`, avoiding hot
+/// rows and prioritizing `main`-paired rows then `mem_free` rows (including `TAB_pm -> TAB_dm`
+/// demotion when `allow_demote` is set and `TAB` already has a DM `main` chain).
+fn partner_dest_targets(
+    r: &Rows,
+    req: PartnerReq,
+    (ac, allow_demote): (&AddrCtx, bool),
+) -> Vec<(i32, Bus)> {
     let laid = ac.laid.as_ref();
-    let mut rows: Vec<(u8, i32, i32)> = (lo..=hi)
-        .filter(|&t| t != old && !row_has_hot(r, laid, t) && r.plan_on(m, t, bus).is_some())
-        .map(|t| (partner_row_tier(r, t, bus), (t - old).abs(), t))
-        .collect();
-    rows.sort_unstable();
-    rows.into_iter().take(DEST_ROW_CAP).map(|x| x.2).collect()
+    let mut entries: Vec<DestCand> = Vec::new();
+    collect_bus_dests(r, (req, req.target_bus, laid), &mut entries);
+    if allow_demote && can_demote_tab_to_dm(r, ac, (req.op, req.orig_bus)) {
+        collect_bus_dests(r, (req, Bus::Dm, laid), &mut entries);
+    }
+    entries.sort_unstable();
+    entries
+        .into_iter()
+        .take(DEST_ROW_CAP)
+        .map(|e| (e.row, e.bus))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Collect ranked non-hot candidate placements for taken op `req.op` on `bus`.
+fn collect_bus_dests(
+    r: &Rows,
+    (req, bus, laid): (PartnerReq, Bus, Option<&Laid>),
+    out: &mut Vec<DestCand>,
+) {
+    let (lo, hi) = req.win;
+    let changed = bus != req.orig_bus;
+    for t in lo..=hi {
+        if !changed && t == req.old {
+            continue;
+        }
+        if !row_has_hot(r, laid, t) && r.plan_on(req.op, t, bus).is_some() {
+            out.push(DestCand {
+                dist: (t - req.old).abs(),
+                earlier: t < req.old,
+                tier: partner_row_tier(r, t, bus),
+                changed,
+                row: t,
+                bus,
+            });
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Whether `op` (currently on `orig_bus`) is a `main` flexible `Table` op on `PM` that may
+/// demote onto `DM` at 0 extra DM index registers (or to relieve a PM index-register shortfall).
+fn can_demote_tab_to_dm(r: &Rows, ac: &AddrCtx, (op, orig_bus): (usize, Bus)) -> bool {
+    if orig_bus != Bus::Pm || !r.p.chains {
+        return false;
+    }
+    if !wave::is_flex_table(r, op) {
+        return false;
+    }
+    let Some(laid) = ac.laid.as_ref() else {
+        return false;
+    };
+    let is_main = laid::obj_of(r.cx, op).is_some_and(|obj| laid.main[obj]);
+    is_main && (ac.bus == Bus::Pm || region_has_dm_main(r, laid, (ac.sched, op)))
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Whether `op`'s region already has at least one `main`-chain access on `Bus::Dm` in `sched`.
+fn region_has_dm_main(r: &Rows, laid: &Laid, (sched, op): (&Schedule, usize)) -> bool {
+    let Some(rg) = region_of(r.cx, op) else {
+        return false;
+    };
+    sched
+        .parts
+        .iter()
+        .any(|p| is_dm_main_in_region(r, laid, (p, rg)))
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Whether schedule part `p` is a `Bus::Dm` `main`-chain access belonging to region `rg`.
+fn is_dm_main_in_region(r: &Rows, laid: &Laid, (p, rg): (&Part, usize)) -> bool {
+    if p.kind != PartKind::Mem(Bus::Dm) || region_of(r.cx, p.op) != Some(rg) {
+        return false;
+    }
+    laid::obj_of(r.cx, p.op).is_some_and(|obj| laid.main[obj])
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -603,22 +729,32 @@ fn relocate_non_mem(s: &mut Ims, m: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
         return false;
     };
     let (lo, hi) = s.window(m);
+    s.rows.take(m);
     let cand: Vec<i32> = wave::nearest_rows(old, lo, hi)
         .into_iter()
-        .filter(|&t| !row_has_hot(&s.rows, ac.laid.as_ref(), t) && s.rows.fits(m, t))
+        .filter(|&t| t != old && !row_has_hot(&s.rows, ac.laid.as_ref(), t) && s.rows.fits(m, t))
         .take(DEST_ROW_CAP)
         .collect();
-    for t in cand {
-        if try_move_plain(s, (m, old, &claims), (t, (ac.base_score, tier))) {
-            return true;
-        }
+    if try_place_plain_rows(s, m, (&cand, (ac.base_score, tier))) {
+        return true;
     }
+    s.rows.restore(m, old, claims);
     false
 }
 
 // TRLC-LINKS: REQ-TC-914
 /// Move offending hot/offset op `op` to an `alone`-compatible row in its window and lock `Near`.
 fn move_op_to_near(s: &mut Ims, op: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
+    relocate_with_form(s, (op, Access::Near), (ac, tier))
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Take `op`, find rows in its window accepting `form`, and place on the first legal row.
+fn relocate_with_form(
+    s: &mut Ims,
+    (op, form): (usize, Access),
+    (ac, tier): (&AddrCtx, u8),
+) -> bool {
     if !repair::movable_node(&s.rows, op) {
         return false;
     }
@@ -626,25 +762,26 @@ fn move_op_to_near(s: &mut Ims, op: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
         return false;
     };
     let bus = s.rows.bus_at(op, old).unwrap_or(ac.bus);
-    let cand = solo_dest_rows(s, (op, old, bus), Access::Near);
     let old_form = s.rows.form_of(op);
-    for t in cand {
-        if try_move_with_form(
-            s,
-            (op, old, &claims),
-            ((t, bus, Access::Near, old_form), (ac.base_score, tier)),
-        ) {
-            return true;
-        }
+    let win = s.window(op);
+    s.rows.take(op);
+    let cand = solo_dest_rows(&s.rows, (op, old, bus), (win, form));
+    s.rows.set_form(op, form);
+    if try_place_form_rows(s, (op, bus), (&cand, (ac.base_score, tier))) {
+        return true;
     }
+    s.rows.set_form(op, old_form);
+    s.rows.restore(op, old, claims);
     false
 }
 
 // TRLC-LINKS: REQ-TC-914
-/// Rows in `op`'s window that accept `op` on `bus` in `form` (`Near` or `Bare`).
-fn solo_dest_rows(s: &Ims, (op, old, bus): (usize, i32, Bus), form: Access) -> Vec<i32> {
-    let r = &s.rows;
-    let (lo, hi) = s.window(op);
+/// Rows in `win` accepting already-taken `op` on `bus` in `form` (`Near` or `Bare`).
+fn solo_dest_rows(
+    r: &Rows,
+    (op, old, bus): (usize, i32, Bus),
+    ((lo, hi), form): ((i32, i32), Access),
+) -> Vec<i32> {
     wave::nearest_rows(old, lo, hi)
         .into_iter()
         .filter(|&t| row_accepts_form(r, (op, t, bus), form))
@@ -740,26 +877,9 @@ fn wide_laid_hot(r: &Rows, laid_opt: Option<&Laid>, op: usize) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-914
-/// Move `op` onto a bare row and lock `Access::Bare`.
+/// Move `op` onto a bare row (or upgrade in place if already bare) and lock `Access::Bare`.
 fn try_upgrade_one_bare(s: &mut Ims, op: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
-    if !repair::movable_node(&s.rows, op) {
-        return false;
-    }
-    let Some((old, claims)) = s.rows.snapshot(op) else {
-        return false;
-    };
-    let bus = s.rows.bus_at(op, old).unwrap_or(ac.bus);
-    let old_form = s.rows.form_of(op);
-    for t in solo_dest_rows(s, (op, old, bus), Access::Bare) {
-        if try_move_with_form(
-            s,
-            (op, old, &claims),
-            ((t, bus, Access::Bare, old_form), (ac.base_score, tier)),
-        ) {
-            return true;
-        }
-    }
-    false
+    relocate_with_form(s, (op, Access::Bare), (ac, tier))
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -819,17 +939,18 @@ fn try_shift_run_op(
     let bus = s.rows.bus_at(op, old).unwrap_or(ac.bus);
     let qs = run_positions(&s.rows, run);
     let (lo, hi) = s.window(op);
-    let cand: Vec<i32> = wave::nearest_rows(old, lo, hi)
+    s.rows.take(op);
+    let targets: Vec<(i32, Bus)> = wave::nearest_rows(old, lo, hi)
         .into_iter()
         .filter(|&t| lowers_descents(&qs, (idx, t.rem_euclid(s.rows.ii), base_desc)))
         .filter(|&t| s.rows.plan_on(op, t, bus).is_some())
         .take(DEST_ROW_CAP)
+        .map(|t| (t, bus))
         .collect();
-    for t in cand {
-        if try_move_mem(s, (op, old, &claims), (t, bus, (ac.base_score, tier))) {
-            return true;
-        }
+    if try_place_targets(s, op, (&targets, (ac.base_score, tier))) {
+        return true;
     }
+    s.rows.restore(op, old, claims);
     false
 }
 
@@ -856,10 +977,7 @@ fn try_kick_one(s: &mut Ims, op: usize, (ac, tier): (&AddrCtx, u8)) -> bool {
         return false;
     };
     let (lo, hi) = s.window(op);
-    for t in wave::nearest_rows(old, lo, hi)
-        .into_iter()
-        .take(DEST_ROW_CAP)
-    {
+    for t in wave::nearest_rows(old, lo, hi).into_iter().take(10) {
         let Some(victim) = kickable_partner(&s.rows, ac, (op, t)) else {
             continue;
         };
@@ -890,7 +1008,8 @@ fn partner_is_kickable(r: &Rows, ac: &AddrCtx, (op, other): (usize, usize)) -> b
 }
 
 // TRLC-LINKS: REQ-TC-914
-/// Atomically relocate `victim` off `t`, place `op` at `t` with `Access::Near`, and verify.
+/// Atomically relocate `victim` off `t` (allowing same-bus PM-set moves and `TAB_pm -> TAB_dm`
+/// demotion), place `op` at `t` with `Access::Near`, and verify edges and registers.
 fn do_kick_swap(
     s: &mut Ims,
     (op, old, claims, t): (usize, i32, &[(i32, Claim)], i32),
@@ -900,81 +1019,96 @@ fn do_kick_swap(
         return false;
     };
     let vbus = s.rows.bus_at(victim, vt).unwrap_or(Bus::Pm);
-    let dests = partner_dest_rows(s, (victim, vt, vbus), ac);
+    let vreq = PartnerReq {
+        op: victim,
+        old: vt,
+        orig_bus: vbus,
+        target_bus: vbus,
+        win: s.window(victim),
+    };
     let old_form = s.rows.form_of(op);
-    for vd in dests.into_iter().take(6) {
-        if vd.rem_euclid(s.rows.ii) == t.rem_euclid(s.rows.ii) {
-            continue;
-        }
-        s.rows.take(victim);
-        s.rows.take(op);
-        s.rows.set_form(op, Access::Near);
-        let ok = s.rows.put_on(victim, vd, vbus) && s.rows.put_on(op, t, ac.bus) && s.edges_hold();
-        if ok && accept_addr_move(s, ac.base_score, tier) {
-            return true;
-        }
-        s.rows.take(victim);
-        s.rows.take(op);
-        s.rows.set_form(op, old_form);
-        s.rows.restore(victim, vt, vclaims.clone());
-        s.rows.restore(op, old, claims.to_vec());
-    }
-    false
-}
-
-// TRLC-LINKS: REQ-TC-914
-/// Move memory node `o` to `(t, bus)`, keeping if edges hold and register constraint passes.
-fn try_move_mem(
-    s: &mut Ims,
-    (o, old, claims): MemSnap,
-    (t, bus, (base, tier)): (i32, Bus, ScoreGate),
-) -> bool {
-    s.rows.take(o);
-    if s.rows.put_on(o, t, bus) && s.edges_hold() && accept_addr_move(s, base, tier) {
-        return true;
-    }
-    s.rows.take(o);
-    s.rows.restore(o, old, claims.to_vec());
-    false
-}
-
-// TRLC-LINKS: REQ-TC-914
-/// Move non-memory node `o` to `t`, keeping if edges hold and register constraint passes.
-fn try_move_plain(
-    s: &mut Ims,
-    (o, old, claims): MemSnap,
-    (t, (base, tier)): (i32, ScoreGate),
-) -> bool {
-    s.rows.take(o);
-    if s.rows.put(o, t) && s.edges_hold() && accept_addr_move(s, base, tier) {
-        return true;
-    }
-    s.rows.take(o);
-    s.rows.restore(o, old, claims.to_vec());
-    false
-}
-
-// TRLC-LINKS: REQ-TC-914
-/// Move `op` to `(t, bus)` with upgraded access `form`, reverting cleanly on reject.
-fn try_move_with_form(
-    s: &mut Ims,
-    (op, old, claims): MemSnap,
-    ((t, bus, form, old_form), (base, tier)): (FormMove, ScoreGate),
-) -> bool {
+    s.rows.take(victim);
     s.rows.take(op);
-    s.rows.set_form(op, form);
-    if s.rows.put_on(op, t, bus) && s.edges_hold() && accept_addr_move(s, base, tier) {
+    let dests = partner_dest_targets(&s.rows, vreq, (ac, true));
+    s.rows.set_form(op, Access::Near);
+    if try_kick_dests(s, (op, t, victim), (&dests, ac, tier)) {
         return true;
     }
-    s.rows.take(op);
     s.rows.set_form(op, old_form);
+    s.rows.restore(victim, vt, vclaims);
     s.rows.restore(op, old, claims.to_vec());
     false
 }
 
 // TRLC-LINKS: REQ-TC-914
+/// Try each `(vd, v_bus)` destination for taken `victim` while placing taken `op` at `t`.
+fn try_kick_dests(
+    s: &mut Ims,
+    (op, t, victim): (usize, i32, usize),
+    (dests, ac, tier): (&[(i32, Bus)], &AddrCtx, u8),
+) -> bool {
+    let q = t.rem_euclid(s.rows.ii);
+    for &(vd, v_bus) in dests.iter().take(4) {
+        if vd.rem_euclid(s.rows.ii) == q {
+            continue;
+        }
+        let ok = s.rows.put_on(victim, vd, v_bus) && s.rows.put_on(op, t, ac.bus) && s.edges_hold();
+        if ok && accept_addr_move(s, ac.base_score, tier) {
+            return true;
+        }
+        s.rows.take(victim);
+        s.rows.take(op);
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Place already-taken memory node `op` at the first `(t, bus)` in `targets` passing edges and gate.
+fn try_place_targets(
+    s: &mut Ims,
+    op: usize,
+    (targets, (base, tier)): (&[(i32, Bus)], ScoreGate),
+) -> bool {
+    for &(t, bus) in targets {
+        if s.rows.put_on(op, t, bus) && s.edges_hold() && accept_addr_move(s, base, tier) {
+            return true;
+        }
+        s.rows.take(op);
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Place already-taken non-memory node `op` at the first row in `cand` passing edges and gate.
+fn try_place_plain_rows(s: &mut Ims, op: usize, (cand, (base, tier)): (&[i32], ScoreGate)) -> bool {
+    for &t in cand {
+        if s.rows.put(op, t) && s.edges_hold() && accept_addr_move(s, base, tier) {
+            return true;
+        }
+        s.rows.take(op);
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Place already-taken `op` (with its target `Access` form set) on `bus` at the first legal row.
+fn try_place_form_rows(
+    s: &mut Ims,
+    (op, bus): (usize, Bus),
+    (cand, (base, tier)): (&[i32], ScoreGate),
+) -> bool {
+    for &t in cand {
+        if s.rows.put_on(op, t, bus) && s.edges_hold() && accept_addr_move(s, base, tier) {
+            return true;
+        }
+        s.rows.take(op);
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914
 /// Evaluate whether `s` after an addressing move satisfies strictness `tier`:
-/// 0 = preserve fit & headroom, 1 = allow <= +6 excess, 2 = unconditional (fatal addr fix).
+/// 0 = preserve zero-excess fit, 1 = allow <= +6 excess, 2 = unconditional (fatal addr fix).
 fn accept_addr_move(s: &mut Ims, base: EvalScore, tier: u8) -> bool {
     if tier >= 2 {
         return true;
@@ -985,7 +1119,7 @@ fn accept_addr_move(s: &mut Ims, base: EvalScore, tier: u8) -> bool {
         return sc.0 <= base.0 && sc.1 <= base.1 + 6;
     }
     if eval::fits_color_bounds(base) {
-        eval::fits_color_bounds(sc) && sc.3 <= base.3
+        eval::fits_color_bounds(sc)
     } else {
         sc.0 <= base.0 && sc.1 <= base.1
     }
@@ -1181,4 +1315,174 @@ fn lowers_descents(qs: &[i32], (idx, new_q, base_desc): (usize, i32, usize)) -> 
     let mut trial = qs.to_vec();
     trial[idx] = new_q;
     count_descents(&trial) < base_desc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Model;
+    use sharc_isa::target::Cpu;
+
+    // TRLC-LINKS: REQ-TC-914
+    /// Kernel using all 5 DM index regs (`S0..S2` + `REC` window + `TAB_dm` main chain) and
+    /// 36 `TAB` objects (> 32 PM cache slots) so every PM conflict set saturates at 2/2.
+    fn full_pm_ksd() -> String {
+        let mut t = String::from(
+            "kernel full_pm\nlanes 2\nregion REC record bus=dm\nregion TAB table bus=any\n\
+             region S0 stream step=1 bus=dm\nregion S1 stream step=1 bus=dm\n\
+             region S2 stream step=1 bus=dm\n",
+        );
+        for i in 0..4 {
+            t += &format!("obj REC.r{i}\n");
+        }
+        for i in 0..36 {
+            t += &format!("obj TAB.c{i} x=1.0 y=1.0\n");
+        }
+        t += "s0 = load S0@0\ns1 = load S1@0\n";
+        for i in 0..4 {
+            t += &format!("v{i} = load REC.r{i}\nk{i} = load TAB.c{i}\n");
+            t += &format!("m{i} = fmul v{i} k{i}\na{i} = fadd m{i} s0\n");
+        }
+        t += "w0 = fadd s1 a3\nz0 = fadd s0 a2\n";
+        for i in 4..20 {
+            let j = i - 3;
+            t += &format!("k{i} = load TAB.c{i}\nw{j} = fadd w{} k{i}\n", j - 1);
+        }
+        for i in 20..36 {
+            let j = i - 19;
+            t += &format!("k{i} = load TAB.c{i}\nz{j} = fadd z{} k{i}\n", j - 1);
+        }
+        t += "fin = fadd w16 z16\n";
+        for i in (0..4).rev() {
+            t += &format!("b{i} = fadd a{i} fin\nstore REC.r{i} b{i}\n");
+        }
+        t += "store S2@0 fin\n";
+        t
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// Inject two `main` `TAB_pm` ops onto two distinct hot `REC` objects in their matching PM
+    /// sets (keeping `pm_count == 32`, 2/2 in all 16 sets) so two `Reach::No` objects cannot
+    /// share offset 0 of the single `REC` window; returns the first `(tab_op, rec_row)`.
+    fn inject_full_pm_collision(s: &mut Ims) -> (usize, i32) {
+        let sched = pre_color_schedule(s);
+        let laid = Laid::with_levels(s.rows.cx, (&sched.hot, sched.levels));
+        let mut used_objs = BTreeSet::new();
+        let mut first = None;
+        for _ in 0..2 {
+            let (m, t_rec, obj) =
+                find_collision_pair(s, &laid, &used_objs).expect("collision pair at pm_count=32");
+            used_objs.insert(obj);
+            s.rows.take(m);
+            assert!(s.rows.put_on(m, t_rec, Bus::Pm) && s.edges_hold());
+            first = first.or(Some((m, t_rec)));
+        }
+        assert_eq!(s.rows.mrt.pm_count(), 32);
+        first.expect("first pair")
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// Find a `main` `TAB_pm` op and a hot `REC` row (for an unused `REC` object) in the same PM set.
+    fn find_collision_pair(
+        s: &Ims,
+        laid: &Laid,
+        used_objs: &BTreeSet<usize>,
+    ) -> Option<(usize, i32, usize)> {
+        let n = s.rows.cx.g.ops.len();
+        let recs: Vec<(i32, usize)> = (0..n)
+            .filter(|&o| needs_solo(&s.rows, Some(laid), o))
+            .filter_map(|o| Some((s.rows.t[o]?, laid::obj_of(s.rows.cx, o)?)))
+            .filter(|&(t, obj)| !used_objs.contains(&obj) && s.rows.mrt.at(t).pm.is_none())
+            .collect();
+        for m in (0..n).filter(|&o| is_main_pm_flex_tab(&s.rows, laid, o)) {
+            let Some((t, obj)) = matching_rec_row(s, m, &recs) else {
+                continue;
+            };
+            return Some((m, t, obj));
+        }
+        None
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// First `(rec_row, rec_obj)` in `recs` sharing `m`'s PM set and lying inside `m`'s window.
+    fn matching_rec_row(s: &Ims, m: usize, recs: &[(i32, usize)]) -> Option<(i32, usize)> {
+        let old = s.rows.t[m]?;
+        let set = s.rows.mrt.pm_set(old);
+        let (lo, hi) = s.window(m);
+        recs.iter()
+            .copied()
+            .find(|&(t, _)| t >= lo && t <= hi && s.rows.mrt.pm_set(t) == set)
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// Verify `s` passes addressing, colours, emits, and passes the full validator.
+    fn assert_validates(cx: &Ctx, s: &mut Ims) {
+        assert!(check(s).is_ok(), "addressing must succeed after relocation");
+        s.split_loads();
+        let sched = crate::color::color(s).expect("colouring after addr_fix");
+        let k = crate::emit::emit(cx, &sched).expect("emit after addr_fix");
+        crate::validate::validate(cx, &sched, &k).expect("validate after addr_fix");
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// With all 32 PM cache slots full (2/2 in all 16 sets), `relocate_partner_mem` must take
+    /// `m` before querying `plan_on` so it moves `m` off a hot `REC` row cleanly.
+    #[test]
+    fn relocate_partner_mem_handles_full_pm_sets() {
+        let d = crate::ksd::parse(&full_pm_ksd()).expect("parse");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let p = Params {
+            gap: 6,
+            stages: 3,
+            swing: true,
+            chains: true,
+            ..Params::default()
+        };
+        let mut s = super::super::build(&cx, (48, &p), (None, false)).expect("swing build");
+        let (m, t_rec) = inject_full_pm_collision(&mut s);
+        let sched = pre_color_schedule(&s);
+        let ac = AddrCtx {
+            sched: &sched,
+            laid: Some(Laid::with_levels(&cx, (&sched.hot, sched.levels))),
+            bus: Bus::Dm,
+            short: None,
+            base_score: eval::evaluate(&s).score,
+        };
+        assert!(relocate_partner_mem(&mut s, m, (&ac, 0)));
+        assert!(s.rows.mrt.at(t_rec).pm.is_none());
+        assert_validates(&cx, &mut s);
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// When all 32 PM cache slots are full and no other row in `m`'s narrow window shares `m`'s
+    /// PM conflict set, `relocate_partner_mem` demotes `main` `TAB_pm` to `TAB_dm` (0 extra DM regs).
+    #[test]
+    fn relocate_partner_mem_demotes_main_tab_pm_to_dm() {
+        let d = crate::ksd::parse(&full_pm_ksd()).expect("parse");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let p = Params {
+            gap: 6,
+            stages: 3,
+            swing: true,
+            chains: true,
+            ..Params::default()
+        };
+        let mut s = super::super::build(&cx, (48, &p), (None, false)).expect("swing build");
+        let (m, t_rec) = inject_full_pm_collision(&mut s);
+        s.est[m] = t_rec - 7;
+        s.lst[m] = t_rec + 7;
+        let sched = pre_color_schedule(&s);
+        let ac = AddrCtx {
+            sched: &sched,
+            laid: Some(Laid::with_levels(&cx, (&sched.hot, sched.levels))),
+            bus: Bus::Dm,
+            short: None,
+            base_score: eval::evaluate(&s).score,
+        };
+        assert!(relocate_partner_mem(&mut s, m, (&ac, 0)));
+        let moved_t = s.rows.t[m].expect("placed");
+        assert_eq!(s.rows.bus_at(m, moved_t), Some(Bus::Dm));
+        assert!(s.rows.mrt.at(t_rec).pm.is_none());
+        assert_validates(&cx, &mut s);
+    }
 }

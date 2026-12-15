@@ -7,7 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use super::eval;
+use super::color_fix::{self, ColorStatus};
+use super::eval::{self, EvalReport};
+use crate::colorsat::Core;
 use crate::ims::{early, Ims};
 use crate::ir::Unit;
 use crate::model::ROLES;
@@ -20,11 +22,53 @@ use sharc_isa::machine::Hazard;
 const EXACT_SHARED_MAX: usize = 16;
 /// Local polarity-flip polishing passes over free bipartite components.
 const POLISH_PASSES: usize = 4;
+/// Deterministic passes of SAT-core-guided free-component flips (REQ-TC-918).
+const SAT_FLIP_PASSES: usize = 2;
+
+/// Mutable state passed through bipartite flood-fill coloring.
+type FloodState<'a> = ((&'a mut [Option<u8>], &'a mut [bool]), &'a mut Vec<usize>);
+
+/// Mutable MF-op partition buffers `(muls, alus)` and operand usage flags `(used_m, used_a)`.
+type MfCollect<'a> = (
+    (&'a mut Vec<usize>, &'a mut Vec<usize>),
+    (&'a mut [bool], &'a mut [bool]),
+);
+
+/// Bipartite opposite-role graph `(fixed_group, half_of, adjacency)` over coalesced units.
+type BipartiteGraph = (Vec<Option<usize>>, Vec<Option<usize>>, Vec<Vec<usize>>);
+/// Mutable slices into a [`BipartiteGraph`].
+type BipartiteMut<'a> = (
+    &'a mut [Option<usize>],
+    &'a mut [Option<usize>],
+    &'a mut [Vec<usize>],
+);
+/// Read-only slices into a [`BipartiteGraph`].
+type BipartiteRef<'a> = (&'a [Option<usize>], &'a [Option<usize>], &'a [Vec<usize>]);
 
 /// A free bipartite component of value units within one half (`0`: Mul, `1`: Alu).
 struct Comp {
     half: usize,
     side: [Vec<usize>; 2],
+}
+
+/// Complete balanced orientation state reusable for SAT-guided free-component flips (REQ-TC-918).
+struct OrientState {
+    ops: Vec<usize>,
+    units: Vec<usize>,
+    unit_rows: Vec<Vec<usize>>,
+    free: Vec<Comp>,
+    assign: Vec<Option<usize>>,
+    grp: [Vec<usize>; 4],
+    pol: Vec<usize>,
+    caps: [usize; 4],
+}
+
+/// Result of testing one free-component polarity flip against exact list colouring (REQ-TC-918).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlipOutcome {
+    Solved,
+    Improved,
+    Reject,
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -64,10 +108,14 @@ fn find_root(parent: &mut [usize], mut x: usize) -> usize {
 /// Initial register mask per unit: `!cx.pinned`, narrowed to `1 << reg` for pinned values.
 fn base_masks(cx: &Ctx, units: &[usize]) -> Vec<u16> {
     let mut mask = vec![!cx.pinned; units.len()];
+    let mut pinned = vec![false; units.len()];
     for pin in &cx.d.pins {
-        if let Some(&u) = units.get(pin.val) {
-            mask[u] &= 1u16 << pin.reg;
-        }
+        let Some(&u) = units.get(pin.val) else {
+            continue;
+        };
+        let bit = 1u16 << pin.reg;
+        mask[u] = if pinned[u] { mask[u] & bit } else { bit };
+        pinned[u] = true;
     }
     mask
 }
@@ -269,15 +317,12 @@ fn flood_color(
     true
 }
 
-/// Per-unit flood state: assigned color and visited flag.
-type Coloring<'a> = (&'a mut [Option<u8>], &'a mut [bool]);
-
 // TRLC-LINKS: REQ-TC-912
 /// Traverse all incident edges of `u` in `fg`, enforcing opposite color `want`.
 fn flood_neighbors(
     fg: &FlatGraph,
     (u, want): (usize, u8),
-    ((color, vis), stack): (Coloring<'_>, &mut Vec<usize>),
+    ((color, vis), stack): FloodState<'_>,
 ) -> bool {
     let mut e = fg.head[u];
     while e != usize::MAX {
@@ -293,7 +338,7 @@ fn flood_neighbors(
 /// Check or assign color `want` on neighbor `w` and schedule expansion if unvisited.
 fn visit_neighbor(
     (w, want): (usize, u8),
-    (color, vis): Coloring<'_>,
+    (color, vis): (&mut [Option<u8>], &mut [bool]),
     stack: &mut Vec<usize>,
 ) -> bool {
     match color[w] {
@@ -545,18 +590,9 @@ fn mf_op_sets(cx: &Ctx, apart: &BTreeSet<usize>) -> (Vec<usize>, Vec<usize>, Vec
     (muls, alus, used_m, used_a)
 }
 
-/// Packable `(muls, alus)` op lists being collected.
-type MulAluOps<'a> = (&'a mut Vec<usize>, &'a mut Vec<usize>);
-/// Per-value `(used_m, used_a)` operand flags being collected.
-type MulAluUsed<'a> = (&'a mut [bool], &'a mut [bool]);
-
 // TRLC-LINKS: REQ-TC-912
 /// Classify one packable MF op `o` into Mul or Alu sets and mark its operand usage flags.
-fn record_mf_op(
-    cx: &Ctx,
-    o: usize,
-    ((muls, alus), (used_m, used_a)): (MulAluOps<'_>, MulAluUsed<'_>),
-) {
+fn record_mf_op(cx: &Ctx, o: usize, ((muls, alus), (used_m, used_a)): MfCollect<'_>) {
     match cx.unit(o) {
         Unit::Mul => {
             muls.push(o);
@@ -686,13 +722,179 @@ pub(crate) fn refresh_hints(s: &mut Ims) {
 // TRLC-LINKS: REQ-TC-912
 /// Balanced orientations for all packed ops in `s`.
 fn compute_balanced(s: &Ims) -> Vec<Option<bool>> {
+    let st = build_orient_state(s);
+    derive_hints(s.rows.cx, &st.ops, (&st.units, &st.assign))
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// When `s` fits register bounds yet exact list colouring fails from role narrowing
+/// (`!core.pure_wrap`), deterministically flip free commutative MF components touching
+/// `core.narrowed` (without introducing group overflow) until colourable; restores baseline
+/// balanced hints if no flip achieves colourability.
+pub(crate) fn refine_hints_sat(s: &mut Ims) -> bool {
+    let base_hints = s.rows.orient_hints();
+    let rep = eval::evaluate(s);
+    if !eval::fits_color_bounds(rep.score) {
+        return false;
+    }
+    let ColorStatus::Unsat(core) = color_fix::check_report(&rep, s.rows.p.cap()) else {
+        return false;
+    };
+    if core.pure_wrap || core.narrowed.is_empty() {
+        return false;
+    }
+    if search_sat_flips(s, &rep, &core) {
+        return true;
+    }
+    s.rows.set_orient_hints(base_hints);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Run bounded polarity-flip passes over free components touching `init_core.narrowed`.
+fn search_sat_flips(s: &mut Ims, init_rep: &EvalReport, init_core: &Core) -> bool {
+    let mut st = build_orient_state(s);
+    if st.free.is_empty() {
+        return false;
+    }
+    let mut rank = sat_core_rank(init_core);
+    let mut hot = narrowed_val_units(s, init_rep, init_core);
+    for _ in 0..SAT_FLIP_PASSES {
+        match sat_flip_pass(s, &mut st, (&mut rank, &mut hot)) {
+            FlipOutcome::Solved => return true,
+            FlipOutcome::Improved => {}
+            FlipOutcome::Reject => break,
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// One sweep over free components intersecting `hot`; returns on first `Solved` or after pass.
+fn sat_flip_pass(
+    s: &mut Ims,
+    st: &mut OrientState,
+    (rank, hot): (&mut (bool, usize, usize), &mut BTreeSet<usize>),
+) -> FlipOutcome {
+    let mut improved = false;
+    for i in 0..st.free.len() {
+        if !comp_touches(&st.free[i], hot) {
+            continue;
+        }
+        match try_sat_flip_comp(s, st, (i, rank, hot)) {
+            FlipOutcome::Solved => return FlipOutcome::Solved,
+            FlipOutcome::Improved => improved = true,
+            FlipOutcome::Reject => {}
+        }
+    }
+    if improved {
+        FlipOutcome::Improved
+    } else {
+        FlipOutcome::Reject
+    }
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Tentatively flip free component `i`, checking group bounds and exact SAT colourability.
+fn try_sat_flip_comp(
+    s: &mut Ims,
+    st: &mut OrientState,
+    (i, rank, hot): (usize, &mut (bool, usize, usize), &mut BTreeSet<usize>),
+) -> FlipOutcome {
+    let prev = st.pol[i];
+    let next = prev ^ 1;
+    adjust_comp(&mut st.grp, (&st.free[i], &st.unit_rows), (prev, false));
+    adjust_comp(&mut st.grp, (&st.free[i], &st.unit_rows), (next, true));
+    if half_cost(&st.grp, &st.caps, st.free[i].half).0 == 0 {
+        st.pol[i] = next;
+        apply_state_hints(s, st);
+        let got = eval_sat_flip(s, (rank, hot));
+        if got != FlipOutcome::Reject {
+            return got;
+        }
+        st.pol[i] = prev;
+    }
+    adjust_comp(&mut st.grp, (&st.free[i], &st.unit_rows), (next, false));
+    adjust_comp(&mut st.grp, (&st.free[i], &st.unit_rows), (prev, true));
+    FlipOutcome::Reject
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Evaluate `s` after a tentative free-component flip and update `(rank, hot)` on progress.
+fn eval_sat_flip(
+    s: &Ims,
+    (rank, hot): (&mut (bool, usize, usize), &mut BTreeSet<usize>),
+) -> FlipOutcome {
+    let rep = eval::evaluate(s);
+    if !eval::fits_color_bounds(rep.score) {
+        return FlipOutcome::Reject;
+    }
+    match color_fix::check_report(&rep, s.rows.p.cap()) {
+        ColorStatus::Colorable => FlipOutcome::Solved,
+        ColorStatus::Unsat(nc) if sat_core_rank(&nc) < *rank => {
+            *rank = sat_core_rank(&nc);
+            *hot = narrowed_val_units(s, &rep, &nc);
+            FlipOutcome::Improved
+        }
+        ColorStatus::Unsat(_) | ColorStatus::Unknown => FlipOutcome::Reject,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Apply current `st.pol` into `st.assign` and install derived hints into `s.rows`.
+fn apply_state_hints(s: &mut Ims, st: &mut OrientState) {
+    apply_free_assign(&st.free, &st.pol, &mut st.assign);
+    let hints = derive_hints(s.rows.cx, &st.ops, (&st.units, &st.assign));
+    s.rows.set_orient_hints(hints);
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Compact UNSAT-core rank used during free-component orientation refinement.
+fn sat_core_rank(core: &Core) -> (bool, usize, usize) {
+    (core.pure_wrap, core.narrowed.len(), core.units.len())
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Canonical `val_units` IDs for every unit listed in `core.narrowed`.
+fn narrowed_val_units(s: &Ims, rep: &EvalReport, core: &Core) -> BTreeSet<usize> {
+    core.narrowed
+        .iter()
+        .map(|&idx| s.rows.val_units[rep.units[idx].val])
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// Whether either side of free component `c` contains a unit in `hot`.
+fn comp_touches(c: &Comp, hot: &BTreeSet<usize>) -> bool {
+    c.side[0].iter().chain(&c.side[1]).any(|u| hot.contains(u))
+}
+
+// TRLC-LINKS: REQ-TC-912, REQ-TC-918
+/// Build balanced free/locked MF group assignment state for all packed ops in `s`.
+fn build_orient_state(s: &Ims) -> OrientState {
     let cx = s.rows.cx;
     let ii = s.rows.ii as usize;
     let units = val_units(cx);
     let unit_rows = live_unit_rows(s, &units);
     let ops = packed_ops(&s.rows.mrt, None);
-    let assign = solve_group_assignment((cx, ii), &ops, (&units, &unit_rows));
-    derive_hints(cx, &ops, (&units, &assign))
+    let (fixed_g, half_of, adj) = build_bipartite(cx, &ops, &units);
+    let (mut assign, mut free) = split_components((&fixed_g, &half_of, &adj));
+    free.sort_by_key(|c| std::cmp::Reverse(comp_weight(c, &unit_rows)));
+    let caps = group_caps(cx);
+    let mut grp = seed_group_load(&assign, &unit_rows, ii);
+    let mut pol = greedy_assign(&free, &unit_rows, (&mut grp, &caps));
+    polish_polarity((&free, &unit_rows), (&mut grp, &mut pol), &caps);
+    apply_free_assign(&free, &pol, &mut assign);
+    OrientState {
+        ops,
+        units,
+        unit_rows,
+        free,
+        assign,
+        grp,
+        pol,
+        caps,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -712,12 +914,12 @@ fn live_unit_rows(s: &Ims, units: &[usize]) -> Vec<Vec<usize>> {
 // TRLC-LINKS: REQ-TC-912
 /// Accumulate live intervals for all placed non-load producers into `by_u`.
 fn collect_nonload_lives(r: &Rows, units: &[usize], by_u: &mut [BTreeSet<usize>]) {
-    for (v, &unit) in units.iter().enumerate().take(r.cx.g.prod.len()) {
+    for (v, &u) in units.iter().enumerate().take(r.cx.g.prod.len()) {
         let Some((_, w)) = prod_write_time(r, v).filter(|&(p, _)| !r.is_load(p)) else {
             continue;
         };
         if let Some(&e) = sorted_read_times(r, v).last() {
-            record_span((r.ii, unit), (w, e), by_u);
+            record_span((r.ii, u), (w, e), by_u);
         }
     }
 }
@@ -781,44 +983,14 @@ fn record_span((ii, u): (i32, usize), (w, e): (i32, i32), by_u: &mut [BTreeSet<u
 }
 
 // TRLC-LINKS: REQ-TC-912
-/// Assign each packed-op value unit to one of the 4 MF role groups (`0..4`), keeping fixed
-/// constraints and balancing free commutative components across `R0-3`/`R4-7` and `R8-11`/`R12-15`.
-fn solve_group_assignment(
-    (cx, ii): (&Ctx, usize),
-    ops: &[usize],
-    (units, unit_rows): (&[usize], &[Vec<usize>]),
-) -> Vec<Option<usize>> {
-    let (fixed_g, half_of, adj) = build_bipartite(cx, ops, units);
-    let (mut assign, mut free) = split_components((&fixed_g, &half_of, &adj));
-    free.sort_by_key(|c| std::cmp::Reverse(comp_weight(c, unit_rows)));
-    let caps = group_caps(cx);
-    let mut grp = seed_group_load(&assign, unit_rows, ii);
-    let mut pol = greedy_assign(&free, unit_rows, (&mut grp, &caps));
-    polish_polarity((&free, unit_rows), (&mut grp, &mut pol), &caps);
-    apply_free_assign(&free, &pol, &mut assign);
-    assign
-}
-
-// TRLC-LINKS: REQ-TC-912
 /// Group register capacities `[R0-3, R4-7, R8-11, R12-15]` minus pinned registers.
 fn group_caps(cx: &Ctx) -> [usize; 4] {
     ROLES.map(|r| (cx.m.group(r) & !cx.pinned).count_ones() as usize)
 }
 
-/// Bipartite opposite-role graph over value units: `(fixed_g, half_of, adj)`.
-type Bipartite = (Vec<Option<usize>>, Vec<Option<usize>>, Vec<Vec<usize>>);
-/// Borrowed [`Bipartite`] being built.
-type BipartiteMut<'a> = (
-    &'a mut [Option<usize>],
-    &'a mut [Option<usize>],
-    &'a mut [Vec<usize>],
-);
-/// Borrowed read-only [`Bipartite`].
-type BipartiteRef<'a> = (&'a [Option<usize>], &'a [Option<usize>], &'a [Vec<usize>]);
-
 // TRLC-LINKS: REQ-TC-912
 /// Build the bipartite opposite-role graph over `Select`-coalesced value units of `ops`.
-fn build_bipartite(cx: &Ctx, ops: &[usize], units: &[usize]) -> Bipartite {
+fn build_bipartite(cx: &Ctx, ops: &[usize], units: &[usize]) -> BipartiteGraph {
     let nv = units.len();
     let (mut fixed_g, mut half_of, mut adj) =
         (vec![None; nv], vec![None; nv], vec![Vec::new(); nv]);
