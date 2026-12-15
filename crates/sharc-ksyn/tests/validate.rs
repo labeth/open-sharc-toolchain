@@ -350,6 +350,42 @@ fn exit_guard_contract() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-978
+/// An exit guard's branch (a CALL to the fire code of a counted loop, or a JUMP) is never
+/// among the last instructions of the loop the assembler refuses a call or a branch in
+/// (`Model::call_tail`: three on the adsp-2146x, five on SHARC+), and the kernel validates.
+#[test]
+fn exit_guard_stays_out_of_the_loop_tail() {
+    for text in [common::EXIT, common::EXIT1] {
+        let d = ksd::parse(text).expect("parses");
+        for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+            let cx = Ctx::new(&d, Model::new(cpu));
+            let (s, k) = kernel(&cx);
+            validate::validate(&cx, &s, &k).expect("validates");
+            let end = format!(".L_{}_end:", d.name);
+            let lines: Vec<&str> = k.asm.lines().collect();
+            let at = lines
+                .iter()
+                .position(|l| l.starts_with(&end))
+                .expect("loop end");
+            let insn = |l: &&&str| {
+                let t = l.trim();
+                let t = t.split_once(": ").map_or(t, |(_, i)| i);
+                !t.is_empty() && !t.ends_with(':') && !t.starts_with(".")
+            };
+            let tail: Vec<&str> = lines[..=at].iter().rev().filter(insn).copied().collect();
+            let n = cx.m.call_tail() as usize;
+            for l in tail.iter().take(n) {
+                assert!(
+                    !l.contains("CALL") && !l.contains("JUMP"),
+                    "{} {cpu:?}: {l} among the last {n}",
+                    d.name
+                );
+            }
+        }
+    }
+}
+
 // TRLC-LINKS: REQ-TC-820, REQ-TC-784
 /// Exit kernels with a changed fire or re-entry instruction are refused: a chain not moved
 /// to the next iteration, a wrong count of iterations left, the loop or the call left on the

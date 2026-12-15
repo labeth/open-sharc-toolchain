@@ -161,6 +161,10 @@ impl Mx {
             }
             Go::Branch { to, .. } if to >= len => return Err("a jump out of the code".into()),
             Go::Branch { to, call, la, db } => {
+                if call {
+                    // A local call (an exit guard's fire code) is no more allowed there.
+                    self.tail_call_ok()?;
+                }
                 self.enter(to, (call, la, db))?;
                 None
             }
@@ -243,8 +247,9 @@ impl Mx {
             .unwrap_or(false))
     }
 
-    // TRLC-LINKS: REQ-TC-859
-    /// A call out of the code is not among the last `ctl.call_tail` instructions of a loop.
+    // TRLC-LINKS: REQ-TC-859, REQ-TC-978
+    /// A call (out of the code, or to the kernel's own fire code) is not among the last
+    /// `ctl.call_tail` instructions of a loop.
     fn tail_call_ok(&self) -> R<()> {
         let n = self.ctl.call_tail;
         if n > 0 && self.ctl.flow.in_tail(n) {

@@ -9375,3 +9375,25 @@ requirements:
   verificationMethods:
   - inspection
   verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.23) shows one request, on DM.
+- id: REQ-TC-978
+  title: An exit guard's branch out of the loop tail
+  text: When the kernel engine schedules a kernel description, the toolchain shall keep the guard of an exit or tracked
+    guard out of the last instructions of the kernel's loop in which the assembler refuses a call or a branch in
+    compiler output.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-KSYN (proposed); docs/design/ksyn.md 5.5. Found on trk's call
+    kernel with a budget (a tracked call guard) on the adsp-2156x: its serial schedule put the guard, `IF LE CALL` of
+    the fire code, as the loop's last instruction, which the engine allowed because the fire code leaves the loop and
+    never returns with RTS; sharc-as rejects any CALL among the last five instructions of a SHARC+ loop in compiler
+    output (P3, PRM 4-41), and any branch among the last three on both processors (PGR 4-55), so the build failed.
+    The placement (place_mem, rows) now keeps every guard out of `Model::call_tail`, and the validator refuses a
+    local call there too (symx_flow). search::SEARCH_POLICY 2.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs exit_guard_stays_out_of_the_loop_tail.
