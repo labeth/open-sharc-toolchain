@@ -69,7 +69,7 @@ impl Sink for Builder<'_> {
 /// values and then runs the original body): the cost of a guard that fires on every sample,
 /// for the worst-case rule of firmware builds. A measuring aid; the results do not change.
 fn always_fire() -> bool {
-    std::env::var("SIR_CLOCK_FIRE").is_ok_and(|v| v == "1")
+    super::settings::on("SIR_CLOCK_FIRE")
 }
 
 // TRLC-LINKS: REQ-TC-793

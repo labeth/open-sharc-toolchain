@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! The kernel hook in the pipeline (`sharc_cc::clockk`, REQ-TC-834): with
-//! `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` the optimiser binds a clocked loop to its kernel and
-//! optimises the exact iteration it adds, and the program computes in the simulator what
-//! the original computes in the interpreter, with the input block in program memory and
-//! in data memory. One test: the switches are environment variables of the process.
+//! The kernel hook in the pipeline (`sharc_cc::clockk`, REQ-TC-834): the optimiser binds a
+//! clocked loop to its kernel (the pass and the kernel are on by default; `SIR_CLOCK=1
+//! SIR_CLOCK_KERNEL=1` say so whatever the defaults are, `SIR_CLOCK_GAIN=0` takes the
+//! kernel whatever today's estimate is) and optimises the exact iteration it adds, and the
+//! program computes in the simulator what the original computes in the interpreter, with
+//! the input block in program memory and in data memory. One test: the switches are
+//! environment variables of the process.
 
 mod clockk_bands;
 mod simrun;

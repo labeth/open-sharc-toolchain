@@ -1,5 +1,6 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
 //! Command-line driver: compile (`-S`, `-c`), assemble and link with `libsharc-rt`.
+//! `sharc-cc --help` prints [`USAGE`]:
 //!
 //! ```text
 //! sharc-cc -S x.c [-o x.s]           C or .sir to assembly
@@ -9,12 +10,33 @@
 //! options: -mcpu=adsp-2146x (default) | adsp-2156x,
 //!          -I dir, -D name[=value], -Os | -O2, -fno-unroll-loops, -fno-version-loops,
 //!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -fdouble64, -ffast-math,
-//!          -flong-double=40,
+//!          -flong-double=40, -fwcet-safe,
 //!          --emit-sir,
 //!          -nostdlib, -lm (libm even with -nostdlib), -T memfile,
 //!          -Map file, -e entry,
 //!          --whole-program, --units FILE (crate::wp), -fipa-ra (crate::ipra)
 //! ```
+
+/// What `sharc-cc --help` prints.
+pub const USAGE: &str = "\
+usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
+       sharc-cc -c x.c [-o x.o]           ... and assemble (sharc-as)
+       sharc-cc a.c b.o c.s -o prog.elf   compile and assemble as needed, link with crt0 and
+                                          libsharc-rt on the default memory map
+  -mcpu=adsp-2146x (default) | adsp-2156x
+  -I dir, -D name[=value], -T memfile, -Map file, -e entry, -nostdlib, -lm, -g
+  -O2 (default: speed) | -Os (size)
+  -fno-unroll-loops, -fno-version-loops, -fno-inline-functions, -fno-simd,
+  -fno-modulo-sched              one code-growing transformation off each
+  -ffast-math, -fdouble64, -flong-double=40
+  -fwcet-safe                    keep the worst case of every loop: no clocked loop and no
+                                 kernel (clocked loops are on by default at -O2; their
+                                 every-sample-fires cost is above the plain loop's). For
+                                 factory and firmware builds. -fno-wcet-safe undoes it.
+  -fwcet-info                    also the constant loop counts in .wcet.loops
+  -fcircbuf, -fno-wrapped-rings, -fno-index-spans, -fipa-ra, -fno-ipa-ra
+  --emit-sir, --whole-program, --units FILE
+";
 
 use std::path::Path;
 
@@ -97,6 +119,12 @@ pub struct Opts {
     pub no_wrapped_rings: bool,
     /// `-fwcet-info`: also the loop bounds the compiler found itself in `.wcet.loops`.
     pub wcet_info: bool,
+    /// `-fwcet-safe`: no transformation that lowers the average cost but raises the worst
+    /// case above the plain pipeline's code: no loop is clocked, none bound to a kernel
+    /// (sir `FuncAttrs::wcet_safe`, docs/design/clocking.md 4.23). For factory and firmware
+    /// builds, whose timing budget is the worst case; `-fno-wcet-safe` undoes it. Off by
+    /// default; it wins over the `SIR_CLOCK*` settings.
+    pub wcet_safe: bool,
     /// `-fsearch-seed=N`: another, equally valid choice at the backend's heuristic ties
     /// (crate::seed); 0 (the default) is the normal output.
     pub search_seed: u64,
@@ -170,6 +198,9 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
         o.no_pipeline = true
     }),
     (&["-fwcet-info"], |o, _| o.wcet_info = true),
+    (&["-fwcet-safe", "-fno-wcet-safe"], |o, a| {
+        o.wcet_safe = a == "-fwcet-safe"
+    }),
     (&["-fcircbuf"], |o, _| o.circbuf = true),
     (&["-fwrapped-rings", "-fno-wrapped-rings"], |o, a| {
         o.no_wrapped_rings = a.starts_with("-fno-")
@@ -693,6 +724,10 @@ fn input_objects(inputs: &[String], o: &Opts) -> Result<Vec<(String, sharc_obj::
 // ENGMODEL-LINKS: IF-TC-CLI, FLOW-TC-BUILD, STATE-CCD-DONE, TR-CCD-ARGS, TR-CCD-ARGS-FAILED, TR-CCD-EMIT-SIR, TR-CCD-EMIT-ASM, TR-CCD-EMIT-OBJECT, TR-CCD-LINKED, EVT-SM-CCD-ARGS-PARSED, EVT-SM-CCD-STOP, EVT-SM-CCD-LINKED
 // TRLC-LINKS: REQ-TC-226, REQ-TC-227
 pub fn run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return Ok(());
+    }
     let o = parse_args(args)?;
     if o.whole_program {
         return run_whole_program(args, &o);

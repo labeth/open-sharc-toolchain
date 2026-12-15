@@ -1,7 +1,7 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-BINUTILS
 //! `sharc-build -o OUT.ldr [-T mem] [-I dir] [-D name[=v]] [-g] [--ext-init FILE] [-e entry]
 //!  [--nostdlib [-lm]] [--keep DIR] [--strict-dag] [--faust-sir PATH | --faust-via c [--faust
-//!  PATH]] [--faust-header DIR] [--exact] inputs...`
+//!  PATH]] [--faust-header DIR] [--exact] [-fwcet-safe] inputs...`
 //!
 //! One command from sources to an SPI-slave boot stream: `.s`/`.asm` are assembled with
 //! sharc-as, `.c` compiled with the `sharc-cc` binary (`$SHARC_CC`, next to this program, or on
@@ -16,6 +16,10 @@
 //! type, `initNAME`, `computeNAME`, ...) into `--faust-header DIR`, else the `--keep` directory,
 //! else OUT's directory, and compiles C with `-I` that directory, so `#include "NAME.h"` finds
 //! it. The module is compiled with `-O2 -ffast-math`, with `--exact` without fast math.
+//!
+//! `-fwcet-safe` goes to every `sharc-cc` run (the C inputs and the Faust modules): no
+//! clocked loop, every loop keeps the worst case of the plain pipeline (docs/design/clocking.md
+//! 4.23). Firmware and factory builds whose timing budget is the worst case use it.
 //!
 //! `-lm` with `--nostdlib`: the link still goes through `sharc-cc` (`-nostdlib -lm`), which
 //! adds only the libm members the program calls (no crt0, no rt.c).
@@ -103,10 +107,12 @@ fn link_direct(
 const USAGE: &str =
     "usage: sharc-build -o OUT.ldr [-T mem] [-I dir] [-D n[=v]] [-g] [--ext-init FILE] [-e entry]
          [--nostdlib [-lm]] [--keep DIR] [--strict-dag]
-         [--faust-sir PATH | --faust-via c [--faust PATH]] [--faust-header DIR] [--exact] inputs...
+         [--faust-sir PATH | --faust-via c [--faust PATH]] [--faust-header DIR] [--exact]
+         [-fwcet-safe] inputs...
 inputs: .c, .s/.asm, .o/.elf, and Faust programs NAME.dsp (C code includes \"NAME.h\";
 --faust-header DIR, else the --keep directory, else OUT's directory; -O2 -ffast-math,
---exact without fast math; docs/faust.md)";
+--exact without fast math; docs/faust.md)
+-fwcet-safe: sharc-cc keeps the worst case of every loop (no clocked loop; firmware builds)";
 
 /// The command line.
 #[derive(Default)]
@@ -177,6 +183,7 @@ impl Cli {
                 self.opts.debug = true;
                 self.cflags.push(a.to_string());
             }
+            "-fwcet-safe" => self.cflags.push(a.to_string()),
             _ => return false,
         }
         true

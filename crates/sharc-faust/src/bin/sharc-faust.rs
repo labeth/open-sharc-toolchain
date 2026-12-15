@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! sharc-faust NAME DSP -o OUT.c [--bench] [--sir] [--scalars-first] [--faust FAUST]
-//!             [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-S]]
+//!             [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-fwcet-safe] [-S]]
 //! sharc-faust difftest DSP... --work DIR [...]
 //! sharc-faust compile-ratio TIMES... [...]
 //! ```
@@ -13,7 +13,8 @@
 //! (`--bench`). `--sir` also writes OUT.sir (the SIR backend's module) and OUT_h.c (the prelude,
 //! the module's declarations and the harness); `sharc-bench OUT.c --sim OUT_h.c,OUT.sir` runs it
 //! against the x86 build of OUT.c. `--sharc-cc` compiles OUT.c (`-O2 -ffast-math`, `--exact`
-//! without fast math) to OUT.o, or with `-S` to OUT.s. Faust is `--faust`, `$FAUST`,
+//! without fast math, `-fwcet-safe` passed on: no clocked loop) to OUT.o, or with `-S` to
+//! OUT.s. Faust is `--faust`, `$FAUST`,
 //! `target/faust-sir/bin/faust` or `faust` on PATH; the SIR backend `--faust-sir`,
 //! `$FAUST_SIR`, `target/faust-sir/bin/faust-sir` or `faust-sir` on PATH.
 
@@ -22,8 +23,10 @@ use sharc_faust::{difftest, find_tool, ratio};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
-const USAGE: &str = "usage: sharc-faust NAME DSP -o OUT.c [--bench] [--sir [--reserve N [--reserve-pm N]]]
-                   [--scalars-first] [--faust FAUST] [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-S]]
+const USAGE: &str =
+    "usage: sharc-faust NAME DSP -o OUT.c [--bench] [--sir [--reserve N [--reserve-pm N]]]
+                   [--scalars-first] [--faust FAUST] [--faust-sir FAUST_SIR]
+                   [--sharc-cc BIN [--exact] [-fwcet-safe] [-S]]
        sharc-faust difftest DSP... --work DIR [--sets O2,Os,fast] [--via c|sir|both] ...
        sharc-faust compile-ratio TIMES... [--factor 3] [--plus 2] [--top N]";
 
@@ -42,6 +45,7 @@ struct Cli {
     faust_sir: Option<String>,
     sharc_cc: Option<String>,
     exact: bool,
+    wcet_safe: bool,
     asm: bool,
 }
 
@@ -76,6 +80,7 @@ const FLAGS: &[Flag] = &[
     ("--scalars-first", |c| c.req.scalars_first = true),
     ("--sir", |c| c.sir = true),
     ("--exact", |c| c.exact = true),
+    ("-fwcet-safe", |c| c.wcet_safe = true),
     ("-S", |c| c.asm = true),
 ];
 
@@ -122,8 +127,8 @@ fn parse(args: Vec<String>) -> Cli {
     if cli.req.out.is_empty() {
         fail(format!("no -o OUT.c\n{USAGE}"));
     }
-    if (cli.exact || cli.asm) && cli.sharc_cc.is_none() {
-        fail("--exact and -S need --sharc-cc");
+    if (cli.exact || cli.wcet_safe || cli.asm) && cli.sharc_cc.is_none() {
+        fail("--exact, -fwcet-safe and -S need --sharc-cc");
     }
     (cli.req.name, cli.req.dsp) = (name, dsp);
     cli
@@ -145,12 +150,15 @@ fn beside(out: &str, suffix: &str) -> PathBuf {
 }
 
 // TRLC-LINKS: REQ-TC-055
-/// Compiles OUT.c with sharc-cc -O2 [-ffast-math] to OUT.o or OUT.s.
+/// Compiles OUT.c with sharc-cc -O2 [-ffast-math] [-fwcet-safe] to OUT.o or OUT.s.
 fn compile(cli: &Cli, cc: &str) {
     let mut c = Command::new(cc);
     c.arg(if cli.asm { "-S" } else { "-c" }).arg("-O2");
     if !cli.exact {
         c.arg("-ffast-math");
+    }
+    if cli.wcet_safe {
+        c.arg("-fwcet-safe");
     }
     let dst = beside(&cli.req.out, if cli.asm { ".s" } else { ".o" });
     c.arg(&cli.req.out).arg("-o").arg(dst);

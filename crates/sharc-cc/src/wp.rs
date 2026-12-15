@@ -419,8 +419,11 @@ pub fn to_sir(units: &[Unit]) -> Result<Vec<Module>, String> {
         sir::verify_module(&m)
             .map_err(|e| format!("{}: internal error with imported functions: {}", u.input, e))?;
         let hk = hooks::Active::for_opts(&u.opts);
-        sir::laneinterleave::with_wide_simd(!u.opts.cpu.has_dp(), || {
-            crate::optimize_sir(&mut m, &hk)
+        // Clocked loops get kernels for the unit's target, as in a single-file build.
+        crate::clockk::with(u.opts.cpu, || {
+            sir::laneinterleave::with_wide_simd(!u.opts.cpu.has_dp(), || {
+                crate::optimize_sir(&mut m, &hk)
+            })
         })
         .map_err(|e| format!("{}: {}", u.input, e))?;
         drop_imports(&mut m, imp);

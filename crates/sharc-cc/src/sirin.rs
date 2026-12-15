@@ -102,6 +102,7 @@ fn set_attrs(a: &mut FuncAttrs, o: &Opts) {
     a.no_inline |= o.no_inline;
     a.no_simd |= o.no_simd;
     a.no_pipeline |= o.no_pipeline;
+    a.wcet_safe |= o.wcet_safe;
     a.circbuf |= o.circbuf && !a.opt_size;
 }
 

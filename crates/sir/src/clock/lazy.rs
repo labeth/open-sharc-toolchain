@@ -33,9 +33,9 @@ thread_local! {
 
 // TRLC-LINKS: REQ-TC-937
 /// Whether lazy counters, lazy latches and segment budgets are enabled: what [`with_lazy`]
-/// set, else `SIR_CLOCK_LAZY=1`.
+/// set, else the setting `SIR_CLOCK_LAZY`.
 pub(super) fn enabled() -> bool {
-    let env = || std::env::var("SIR_CLOCK_LAZY").is_ok_and(|v| v == "1");
+    let env = || super::settings::on("SIR_CLOCK_LAZY");
     LAZY.with(|c| c.get()).unwrap_or_else(env)
 }
 

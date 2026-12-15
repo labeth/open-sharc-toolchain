@@ -288,9 +288,9 @@ thread_local! {
 
 // TRLC-LINKS: REQ-TC-860
 /// Whether rows of an active mode are forced instead of tested ([`super::table`]):
-/// what [`with_force`] set, else `SIR_CLOCK_FORCE=1`.
+/// what [`with_force`] set, else the setting `SIR_CLOCK_FORCE`.
 pub(super) fn forcing() -> bool {
-    let env = || std::env::var("SIR_CLOCK_FORCE").is_ok_and(|v| v == "1");
+    let env = || super::settings::on("SIR_CLOCK_FORCE");
     FORCE.with(|c| c.get()).unwrap_or_else(env)
 }
 
@@ -317,7 +317,7 @@ fn table_form(
     (rows, later, flips): (Vec<Vec<Test>>, &BTreeMap<Id, Id>, Vec<KTest>),
     (stores, carried, written): (&BTreeMap<Key, Id>, &BTreeSet<Value>, &BTreeSet<Key>),
 ) -> (Vec<KTest>, Vec<Vec<Test>>) {
-    if std::env::var("SIR_CLOCK_TABLE").is_ok_and(|v| v == "0") {
+    if !super::settings::not_off("SIR_CLOCK_TABLE") {
         return (Vec::new(), rows);
     }
     let stable = |n: Id| matches!(dag.node(n), Node::Prev(k) if !stores.contains_key(k));
@@ -343,7 +343,7 @@ fn table_form(
 /// Whether a row keeps every positive float compare of its conjunction that reads no
 /// counter (`SIR_CLOCK_ROWS=1` keeps one: a cheaper guard that fires more often).
 fn all_compares() -> bool {
-    !std::env::var("SIR_CLOCK_ROWS").is_ok_and(|v| v == "1")
+    !super::settings::on("SIR_CLOCK_ROWS")
 }
 
 impl Planner<'_, '_> {

@@ -9,6 +9,12 @@
 use sir::{Space, Val};
 use std::cell::{Cell, RefCell};
 
+/// `f` with the pass in its first form ([`sir::clock::Guard::plain`]), whatever the
+/// settings' defaults are: these tests are about the stages they turn on themselves.
+fn plain<T>(f: impl FnOnce() -> T) -> T {
+    sir::clock::with_guard(sir::clock::Guard::plain(), f)
+}
+
 thread_local! {
     /// The test on this thread compiles locked against the committed ledger alone, whatever
     /// the environment says.
@@ -149,7 +155,7 @@ fn modules_of(text: &str) -> (sir::Module, sir::Module) {
     let m = sir::parse_module(text).unwrap();
     let mut c = m.clone();
     let f = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
-    assert!(sir::clock::clock_loops(f), "the loop qualifies");
+    assert!(plain(|| sir::clock::clock_loops(f)), "the loop qualifies");
     sir::verify_module(&c).unwrap();
     (m, c)
 }
@@ -425,7 +431,7 @@ fn tests_ride_their_lanes() {
     let m = sir::parse_module(&bands(3)).unwrap();
     sir::verify_module(&m).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
-    let reports = sir::clock::lane_reports(f);
+    let reports = plain(|| sir::clock::lane_reports(f));
     let [r] = reports.as_slice() else {
         panic!("one clocked loop: {reports:?}");
     };
@@ -485,7 +491,7 @@ fn description() -> sir::clock::KernelDesc {
         record: false,
         buses: sir::clock::Buses::Dm,
     };
-    let mut ds = sir::clock::kernel_descs(f, &opt);
+    let mut ds = plain(|| sir::clock::kernel_descs(f, &opt));
     assert_eq!(ds.len(), 1, "one clocked loop");
     ds.remove(0).expect("a description")
 }
@@ -658,7 +664,7 @@ fn only_levels_are_forced() {
     sir::verify_module(&m).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
     ASKED.with_borrow_mut(|a| a.clear());
-    let reports = sir::clock::forced_reports(f);
+    let reports = plain(|| sir::clock::forced_reports(f));
     let [(tests, forced)] = reports.as_slice() else {
         panic!("one clocked loop: {reports:?}");
     };
@@ -719,7 +725,7 @@ fn levels_are_frozen() {
     sir::clock::set_prover(prover);
     let m = sir::parse_module(LEVELS).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
-    let reports = sir::clock::frozen_reports(f);
+    let reports = plain(|| sir::clock::frozen_reports(f));
     let [(tests, forced, words)] = reports.as_slice() else {
         panic!("one clocked loop: {reports:?}");
     };
@@ -734,7 +740,7 @@ fn levels_are_frozen() {
         freeze: Some(true),
         record: None,
         pm: None,
-        ..Default::default()
+        ..sir::clock::Guard::plain()
     };
     let cf = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
     assert!(sir::clock::clock_loops_as(cf, how), "the loop qualifies");
@@ -767,7 +773,7 @@ fn a_test_loads_before_the_stores() {
         record: false,
         buses: sir::clock::Buses::Dm,
     };
-    let mut ds = sir::clock::kernel_descs(f, &opt);
+    let mut ds = plain(|| sir::clock::kernel_descs(f, &opt));
     assert_eq!(ds.len(), 1, "one clocked loop");
     let d = ds.remove(0).expect("a description");
     let t = &d.ksd;
@@ -836,7 +842,7 @@ fn frozen_latches_are_carried_words() {
         force: Some(true),
         freeze: Some(true),
         hoist: Some(hoist),
-        ..Default::default()
+        ..sir::clock::Guard::plain()
     };
     let opt = sir::clock::KernelOptions {
         name: "f_hot".into(),
@@ -909,7 +915,7 @@ fn a_kept_word_is_loaded_once() {
             force: Some(true),
             freeze: Some(true),
             hoist: Some(hoist),
-            ..Default::default()
+            ..sir::clock::Guard::plain()
         };
         let mut ds = sir::clock::kernel_descs_as(f, &opt, how);
         let d = ds.remove(0).expect("a description");
@@ -1012,7 +1018,7 @@ fn counter_deadlines_replace_flip_tests() {
         force: Some(true),
         freeze: Some(true),
         deadline: Some(deadline),
-        ..Default::default()
+        ..sir::clock::Guard::plain()
     };
     let opt = sir::clock::KernelOptions {
         name: "f_hot".into(),
@@ -1067,7 +1073,7 @@ fn lazy_guard(lazy: Option<bool>) -> sir::clock::Guard {
         hoist: Some(true),
         deadline: Some(true),
         lazy,
-        ..Default::default()
+        ..sir::clock::Guard::plain()
     }
 }
 
@@ -1139,11 +1145,11 @@ fn check_lazy_latch(opt: &sir::clock::KernelOptions) {
 }
 
 // TRLC-LINKS: REQ-TC-937, REQ-TC-938, REQ-TC-939
-/// With `SIR_CLOCK_LAZY=1`, [`counter_module`] drops the counter's hot load/add/store
+/// With lazy counters on, [`counter_module`] drops the counter's hot load/add/store
 /// (`INST@6`), drops the frozen latch's hot store (`INST@8`), and moves the counter
 /// deadline out of the fold into a `budget TAB.tN` clause on `guard`; the clocked loop
-/// matches the original bit-for-bit across all [`cases`] and boundary states, and leaving
-/// `lazy` off produces identical descriptions to `lazy: None`.
+/// matches the original bit-for-bit across all [`cases`] and boundary states, and `lazy:
+/// None` produces the descriptions of the setting's value (`SIR_CLOCK_LAZY`, on by default).
 #[test]
 fn lazy_counters_and_latches_match_original() {
     sir::clock::set_prover(prover);
@@ -1156,7 +1162,14 @@ fn lazy_counters_and_latches_match_original() {
         ds.remove(0).expect("a description")
     };
     let (d_none, d_off, d_on) = (desc(None), desc(Some(false)), desc(Some(true)));
-    assert_eq!(d_none.ksd, d_off.ksd, "lazy off is identical to default");
+    let d_setting = match sir::clock::settings::on("SIR_CLOCK_LAZY") {
+        true => &d_on,
+        false => &d_off,
+    };
+    assert_eq!(
+        d_none.ksd, d_setting.ksd,
+        "None is the setting's value (on by default)"
+    );
     assert!(!d_off.has_elapsed && d_on.has_elapsed);
     assert_ksd_shape(
         &d_off.ksd,

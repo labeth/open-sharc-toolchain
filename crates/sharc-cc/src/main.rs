@@ -4,6 +4,8 @@
 //! ```text
 //! sharc-cc [-S] [-o out.s] [--emit-sir] [-I dir] [-D name[=v]] input
 //! ```
+//!
+//! Every option: `sharc-cc --help` (`sharc_cc::driver::USAGE`).
 
 use std::process::ExitCode;
 

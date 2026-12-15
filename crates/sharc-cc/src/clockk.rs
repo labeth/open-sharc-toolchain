@@ -17,31 +17,30 @@
 //! (`sir::clock::bind`); the routine gets that block's address from the kernel's frame.
 //! Nothing here is static (REQ-TC-861).
 //!
-//! Off by default: `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1`. `SIR_CLOCK_ATTEMPTS` sets the engine's
-//! attempts per II (default 40), `SIR_CLOCK_STAGES` the stages an iteration may span (3),
-//! `SIR_CLOCK_SPILLS` its spill rounds (0), `SIR_CLOCK_CORE` its constructive core (0 off,
-//! 1 before the searches, 2 alone: the serial schedule when nothing better stands),
+//! On by default (docs/design/clocking.md 4.23); `sharc-cc -fwcet-safe` or `-Os` keeps every
+//! loop as it is. Every setting and its default is in `sir::clock::settings` (one table;
+//! a variable of the environment overrides its default, `=0` turns a stage off). The
+//! engine's: `SIR_CLOCK_ATTEMPTS` its attempts per II (default 40), `SIR_CLOCK_STAGES` the
+//! stages an iteration may span (3), `SIR_CLOCK_SPILLS` its spill rounds (0),
+//! `SIR_CLOCK_CORE` its constructive core (0 off, 1 before the searches, 2 alone, the
+//! default: the core and the serial schedule when nothing better stands),
 //! `SIR_CLOCK_EXACT` the effort of its exact times phase in SAT conflicts per run (0 off; an
 //! effort, so the kernel never depends on the machine), `SIR_CLOCK_TF=1` lane stores as one
 //! conditional store on BTF where the engine may (REQ-TC-902), `SIR_CLOCK_MIN_II` the II its
-//! search starts at when above the bound (0), `SIR_CLOCK_WARM=1` starts each run of the core after a
-//! repair from the exact times of the run before it (REQ-TC-906), `SIR_CLOCK_CHAINS=1` counts the
-//! index registers by the chains' steps in the exact times and lays out and addresses by them
+//! search starts at when above the bound (0), `SIR_CLOCK_WARM=1` starts each run of the core
+//! after a repair from the exact times of the run before it (REQ-TC-906), `SIR_CLOCK_CHAINS`
+//! (on) counts the index registers by the chains' steps and lays out and addresses by them
 //! (REQ-TC-908), `SIR_CLOCK_CHOOSE=1` makes the core's register repairs choices of the exact
-//! times (second loads offered, values kept apart or not, REQ-TC-909), `SIR_CLOCK_LEVELS=1` with
-//! the chains walks the objects accessed more than once on level chains (REQ-TC-910),
-//! `SIR_CLOCK_SWING=1` takes the core's times from the swing scheduler (REQ-TC-911),
-//! `SIR_CLOCK_CACHE=FILE` keeps its
-//! search cache, `SIR_CLOCK_GAIN=0` takes a kernel
-//! whatever today's estimate is, `SIR_CLOCK_FAST_FIRE=1` (off by default) cuts the cost
-//! of a guard fire with a lean shim and an equation-driven exact iteration and refill,
-//! `SIR_CLOCK_LAZY=1` (off by default) moves counter deadlines out of the hot body into a
-//! carried segment budget and commits lazy counters and lazy latches from `elapsed`.
+//! times (second loads offered, values kept apart or not, REQ-TC-909), `SIR_CLOCK_LEVELS=1`
+//! with the chains walks the objects accessed more than once on level chains (REQ-TC-910),
+//! `SIR_CLOCK_SWING` (on) takes the core's times from the swing scheduler (REQ-TC-911),
+//! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's estimate is (the gain check is on).
+//! `SIR_CLOCK_CACHE=FILE` keeps the engine's search cache (a file, not a setting).
 
 use sharc_isa::target::Cpu;
 use sharc_ksyn::emit::Kernel;
 use sharc_ksyn::{ksd, model::Model, prep::Ctx, search};
-use sir::clock::{Bound, Pointer, Ref, Request, TableWord};
+use sir::clock::{settings, Bound, Pointer, Ref, Request, TableWord};
 use sir::Module;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +77,7 @@ pub fn with<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
 /// The pipeline's maker: [`make`] for the target in effect.
 fn for_target(r: &Request) -> Result<Bound, String> {
     let cpu = CPU.with(|c| c.get()).unwrap_or_else(crate::target::cpu);
-    let gain = !std::env::var("SIR_CLOCK_GAIN").is_ok_and(|v| v == "0");
+    let gain = settings::not_off("SIR_CLOCK_GAIN");
     make(r, cpu, gain)
 }
 
@@ -128,32 +127,32 @@ pub fn descriptions(m: &Module, how: sir::clock::Guard) -> Vec<String> {
     seen
 }
 
-// TRLC-LINKS: REQ-TC-834
-/// A numeric setting from the environment, else `d`.
-fn setting(name: &str, d: u32) -> u32 {
-    let v = std::env::var(name).ok();
-    v.and_then(|v| v.parse().ok()).unwrap_or(d)
+// TRLC-LINKS: REQ-TC-834, REQ-TC-943
+/// A numeric setting (`sir::clock::settings`: the environment, else its default).
+fn setting(name: &str) -> u32 {
+    settings::number(name)
 }
 
-// TRLC-LINKS: REQ-TC-834
-/// The engine's search budget: attempts per II, the stages an iteration may span
-/// (REQ-TC-841) and the spill rounds (REQ-TC-843) from the environment.
+// TRLC-LINKS: REQ-TC-834, REQ-TC-943
+/// The engine's search budget from the settings: attempts per II, the stages an iteration
+/// may span (REQ-TC-841), the spill rounds (REQ-TC-843), the constructive core and its
+/// times. Efforts only, so a kernel never depends on the machine.
 fn budget() -> search::Budget {
     search::Budget {
-        attempts: setting("SIR_CLOCK_ATTEMPTS", 40),
+        attempts: setting("SIR_CLOCK_ATTEMPTS"),
         ii_span: 40,
         seed: 1,
-        stages: setting("SIR_CLOCK_STAGES", 3) as i32,
-        core: setting("SIR_CLOCK_CORE", 0) as u8,
-        exact: u64::from(setting("SIR_CLOCK_EXACT", 0)),
-        warm: setting("SIR_CLOCK_WARM", 0) != 0,
-        chains: setting("SIR_CLOCK_CHAINS", 0) != 0,
-        choose: setting("SIR_CLOCK_CHOOSE", 0) != 0,
-        levels: setting("SIR_CLOCK_LEVELS", 0) != 0,
-        swing: setting("SIR_CLOCK_SWING", 0) != 0,
-        min_ii: setting("SIR_CLOCK_MIN_II", 0) as i32,
+        stages: setting("SIR_CLOCK_STAGES") as i32,
+        core: setting("SIR_CLOCK_CORE") as u8,
+        exact: u64::from(setting("SIR_CLOCK_EXACT")),
+        warm: setting("SIR_CLOCK_WARM") != 0,
+        chains: setting("SIR_CLOCK_CHAINS") != 0,
+        choose: setting("SIR_CLOCK_CHOOSE") != 0,
+        levels: setting("SIR_CLOCK_LEVELS") != 0,
+        swing: setting("SIR_CLOCK_SWING") != 0,
+        min_ii: setting("SIR_CLOCK_MIN_II") as i32,
         spill: (
-            setting("SIR_CLOCK_SPILLS", 0) as usize,
+            setting("SIR_CLOCK_SPILLS") as usize,
             search::SPILLS_PER_ROUND,
         ),
         ..search::Budget::default()
@@ -206,7 +205,7 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
 /// description's values, or why there is none.
 fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
     let desc = ksd::parse(text).map_err(|e| format!("description: {e}"))?;
-    let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF", 0) != 0);
+    let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF") != 0);
     let cx = Ctx::new(&desc, model);
     let (sched, spills) = schedule(&cx, budget())?;
     // The description the engine scheduled (with its spills); the kernel is validated

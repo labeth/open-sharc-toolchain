@@ -42,9 +42,9 @@ thread_local! {
 
 // TRLC-LINKS: REQ-TC-935
 /// Whether qualifying counter flip tests become an integer deadline: what
-/// [`with_deadline`] set, else `SIR_CLOCK_DEADLINE=1`.
+/// [`with_deadline`] set, else the setting `SIR_CLOCK_DEADLINE`.
 pub(super) fn enabled() -> bool {
-    let env = || std::env::var("SIR_CLOCK_DEADLINE").is_ok_and(|v| v == "1");
+    let env = || super::settings::on("SIR_CLOCK_DEADLINE");
     DEADLINE.with(|c| c.get()).unwrap_or_else(env)
 }
 

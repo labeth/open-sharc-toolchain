@@ -5,6 +5,12 @@
 
 use sir::{Space, Val};
 
+/// `f` with the pass in its first form ([`sir::clock::Guard::plain`]), whatever the
+/// settings' defaults are: these tests are about the stages they turn on themselves.
+fn plain<T>(f: impl FnOnce() -> T) -> T {
+    sir::clock::with_guard(sir::clock::Guard::plain(), f)
+}
+
 /// A sample loop over an instance of 8 words: a one-pole filter `y` (word 1, coefficient
 /// word 0), a 0/1 mode word `armed` (word 4), a threshold (word 2), an event `armed && y >
 /// thr` that disarms, latches `y + (float)(n' + 1)` into word 3 (a conditional store) and
@@ -79,7 +85,7 @@ fn modules() -> (sir::Module, sir::Module) {
     let m = sir::parse_module(LOOP).unwrap();
     let mut c = m.clone();
     let f = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
-    assert!(sir::clock::clock_loops(f), "the loop qualifies");
+    assert!(plain(|| sir::clock::clock_loops(f)), "the loop qualifies");
     sir::verify_module(&c).unwrap();
     (m, c)
 }
@@ -164,7 +170,7 @@ fn loop_with_call_declines() {
     let mut m = sir::parse_module(&src).unwrap();
     let before = m.clone();
     let f = m.funcs.iter_mut().find(|f| f.name == "f").unwrap();
-    assert!(!sir::clock::clock_loops(f));
+    assert!(!plain(|| sir::clock::clock_loops(f)));
     assert_eq!(m, before);
 }
 
@@ -297,7 +303,7 @@ fn bands_pair_into_lanes() {
     let m = sir::parse_module(&bands_loop(4)).unwrap();
     sir::verify_module(&m).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
-    let reports = sir::clock::lane_reports(f);
+    let reports = plain(|| sir::clock::lane_reports(f));
     let [r] = reports.as_slice() else {
         panic!("one clocked loop: {reports:?}");
     };
@@ -349,7 +355,7 @@ fn a_cascade_pairs_across_iterations() {
     let m = sir::parse_module(&cascade_loop()).unwrap();
     sir::verify_module(&m).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
-    let reports = sir::clock::lane_reports(f);
+    let reports = plain(|| sir::clock::lane_reports(f));
     let [r] = reports.as_slice() else {
         panic!("one clocked loop: {reports:?}");
     };
@@ -358,7 +364,9 @@ fn a_cascade_pairs_across_iterations() {
     // Without the series connection there is nothing to skew.
     let m = sir::parse_module(&bands_loop(3)).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
-    let r = sir::clock::lane_reports(f).pop().expect("a clocked loop");
+    let r = plain(|| sir::clock::lane_reports(f))
+        .pop()
+        .expect("a clocked loop");
     assert!(r.skew.is_empty() && r.skew_alu == r.alu, "{r:?}");
 }
 
@@ -368,7 +376,9 @@ fn a_cascade_pairs_across_iterations() {
 fn odd_band_stays_alone() {
     let m = sir::parse_module(&bands_loop(3)).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
-    let r = sir::clock::lane_reports(f).pop().expect("a clocked loop");
+    let r = plain(|| sir::clock::lane_reports(f))
+        .pop()
+        .expect("a clocked loop");
     assert_eq!(r.pairs, 2, "{r:?}");
     assert!(r.lone_ops >= 2 + 3, "{r:?}");
     assert_eq!(r.neighbours, vec![(0, 4), (1, 5)], "{r:?}");
@@ -381,7 +391,7 @@ fn rest_after_the_hot_iteration() {
     for text in [bands_loop(3), cascade_loop()] {
         let m = sir::parse_module(&text).unwrap();
         let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
-        let r = sir::clock::residual_reports(f)
+        let r = plain(|| sir::clock::residual_reports(f))
             .pop()
             .expect("a clocked loop");
         eprintln!("{r:?}");

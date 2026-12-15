@@ -99,6 +99,8 @@ pub struct Options {
     pub no_index_spans: bool,
     /// `-fno-wrapped-rings`: wrapped ring positions stay as written (sir `wrapped_rings`).
     pub no_wrapped_rings: bool,
+    /// `-fwcet-safe`: every function keeps its worst case (sir `FuncAttrs::wcet_safe`).
+    pub wcet_safe: bool,
     /// Replace trigraphs in phase 1 (off by default).
     pub trigraphs: bool,
 }
@@ -170,6 +172,7 @@ fn parse_impl(src: &str, file: &str, opts: &Options) -> Result<ast::TranslationU
         circbuf: opts.circbuf,
         no_index_spans: opts.no_index_spans,
         no_wrapped_rings: opts.no_wrapped_rings,
+        wcet_safe: opts.wcet_safe,
     };
     let mut parser = parse::Parser::new(ctoks, &files, (target, diags));
     parser.translation_unit();

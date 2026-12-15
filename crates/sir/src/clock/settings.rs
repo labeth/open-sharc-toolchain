@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
+//! The settings of the clocking pipeline and their defaults, in one table
+//! (docs/design/clocking.md 4.23, REQ-TC-943).
+//!
+//! Every setting is an environment variable of the compiler's process; one that is not set
+//! has the default of [`SETTINGS`]. The defaults are the configuration trk was measured
+//! with (clocking.md 4.22): the pass on, bound to the kernel engine's serial schedule with
+//! swing times and chain-step addressing, the exit guard, levels forced and frozen, edge
+//! values hoisted, counter deadlines, lazy counters and the fast fire path. A variable
+//! set to `0` turns its stage off. The engine's budgets are efforts (attempts, stages,
+//! spill rounds), never times, so a kernel does not depend on the machine.
+//!
+//! A function whose attributes say `wcet_safe` (`sharc-cc -fwcet-safe`) or `opt_size`
+//! (`-Os`) is never clocked, whatever the settings say ([`super::enabled_for`],
+//! REQ-TC-945).
+//!
+//! Diagnostics and files are not settings of the code and are not in the table:
+//! `SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_CACHE`.
+
+/// One setting: its variable, its default and what it does.
+#[derive(Clone, Copy, Debug)]
+pub struct Setting {
+    /// The environment variable.
+    pub name: &'static str,
+    /// The value when the variable is not set.
+    pub default: &'static str,
+    /// What the setting does (with the section of docs/design/clocking.md, or of ksyn.md).
+    pub what: &'static str,
+}
+
+/// Shorthand for the table.
+const fn s(name: &'static str, default: &'static str, what: &'static str) -> Setting {
+    Setting {
+        name,
+        default,
+        what,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-943
+/// Every setting of the clocking pipeline with its default: the pass and its stages
+/// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it.
+pub const SETTINGS: &[Setting] = &[
+    s("SIR_CLOCK", "1", "the clocking pass in the pipeline (2)"),
+    s(
+        "SIR_CLOCK_KERNEL",
+        "1",
+        "clocked loops bound to kernels (4.7)",
+    ),
+    s(
+        "SIR_CLOCK_GUARD",
+        "exit",
+        "exit: the guard leaves before the hot stores (4.7); else a call after them (4.8)",
+    ),
+    s(
+        "SIR_CLOCK_FORCE",
+        "1",
+        "rows of an active mode forced (4.9)",
+    ),
+    s(
+        "SIR_CLOCK_FREEZE",
+        "1",
+        "levels frozen, with the force (4.14)",
+    ),
+    s(
+        "SIR_CLOCK_HOIST",
+        "1",
+        "values that change at edges only computed there (4.19)",
+    ),
+    s(
+        "SIR_CLOCK_DEADLINE",
+        "1",
+        "counter compares as one deadline test (4.20)",
+    ),
+    s(
+        "SIR_CLOCK_LAZY",
+        "1",
+        "lazy counters and latches, a carried budget (4.22)",
+    ),
+    s("SIR_CLOCK_FAST_FIRE", "1", "the fast fire path (4.21)"),
+    s(
+        "SIR_CLOCK_RECORD",
+        "0",
+        "the hot path's instance words as a record (4.17)",
+    ),
+    s(
+        "SIR_CLOCK_PM",
+        "0",
+        "record and tables on the PM bus (4.18; a measuring aid)",
+    ),
+    s(
+        "SIR_CLOCK_TABLE",
+        "1",
+        "0: exact rows, no difference tests (2.4)",
+    ),
+    s("SIR_CLOCK_ROWS", "0", "1: one compare a row (2.4)"),
+    s(
+        "SIR_CLOCK_FIRE",
+        "0",
+        "1: the guard fires on every sample (the factory WCET, 4.15)",
+    ),
+    s(
+        "SIR_CLOCK_GAIN",
+        "1",
+        "0: a kernel whatever today's estimate is",
+    ),
+    s("SIR_CLOCK_ATTEMPTS", "40", "the engine's attempts a II"),
+    s("SIR_CLOCK_STAGES", "3", "the stages an iteration may span"),
+    s("SIR_CLOCK_SPILLS", "0", "the engine's spill rounds"),
+    s(
+        "SIR_CLOCK_CORE",
+        "2",
+        "the constructive core: 0 off, 1 before the searches, 2 alone (ksyn.md 5.5)",
+    ),
+    s(
+        "SIR_CLOCK_EXACT",
+        "0",
+        "the exact times' effort in SAT conflicts (0 off)",
+    ),
+    s(
+        "SIR_CLOCK_TF",
+        "0",
+        "lane stores as one conditional store on BTF",
+    ),
+    s(
+        "SIR_CLOCK_MIN_II",
+        "0",
+        "the II the search starts at when above the bound",
+    ),
+    s(
+        "SIR_CLOCK_WARM",
+        "0",
+        "the core's runs warm-started from the exact times",
+    ),
+    s(
+        "SIR_CLOCK_CHAINS",
+        "1",
+        "index registers counted, laid out and addressed by the chains' steps",
+    ),
+    s(
+        "SIR_CLOCK_CHOOSE",
+        "0",
+        "the core's register repairs as choices of the exact times",
+    ),
+    s("SIR_CLOCK_LEVELS", "0", "with the chains: level chains"),
+    s(
+        "SIR_CLOCK_SWING",
+        "1",
+        "the core's times from the swing scheduler (ksyn.md 5.5)",
+    ),
+];
+
+// TRLC-LINKS: REQ-TC-943
+/// The value of setting `name`: its environment variable, else its default.
+///
+/// # Panics
+///
+/// When `name` is not in [`SETTINGS`] (a programming error: every setting has a default).
+pub fn value(name: &str) -> String {
+    let Some(d) = SETTINGS.iter().find(|x| x.name == name) else {
+        panic!("{name} is not a clocking setting");
+    };
+    std::env::var(name).unwrap_or_else(|_| d.default.to_string())
+}
+
+// TRLC-LINKS: REQ-TC-943
+/// Whether switch `name` is on: its value is `1`.
+pub fn on(name: &str) -> bool {
+    value(name) == "1"
+}
+
+// TRLC-LINKS: REQ-TC-943
+/// Whether switch `name` is not off: its value is not `0` (a switch that is on unless
+/// turned off).
+pub fn not_off(name: &str) -> bool {
+    value(name) != "0"
+}
+
+// TRLC-LINKS: REQ-TC-943
+/// Number `name`: its value, else its default when the value is not a number.
+pub fn number(name: &str) -> u32 {
+    let d = SETTINGS.iter().find(|x| x.name == name);
+    let default = d.and_then(|d| d.default.parse().ok()).unwrap_or(0);
+    value(name).parse().unwrap_or(default)
+}

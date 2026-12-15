@@ -416,6 +416,7 @@ fn set_fn_attrs(attrs: &mut sir::FuncAttrs, fsym: &Symbol, t: &Target) {
     attrs.circbuf = t.circbuf && !attrs.opt_size;
     attrs.no_index_spans = t.no_index_spans;
     attrs.no_wrapped_rings = t.no_wrapped_rings;
+    attrs.wcet_safe = t.wcet_safe;
     // `__attribute__((noinline))` (GCC spelling; `__noinline__` too): calls stay calls.
     attrs.noinline = fsym
         .attrs

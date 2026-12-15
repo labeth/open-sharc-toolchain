@@ -9,20 +9,23 @@
 //! every-sample values and the guard; when the guard is false the hot values are stored,
 //! otherwise the original body runs. Outputs and state are bit-identical.
 //!
-//! `SIR_CLOCK=1` turns the pass on in the pipeline (off by default until the owner approves
-//! REQ-TC-790..793); `SIR_CLOCK_TRACE=1` reports what each loop was classified as.
-//!
-//! With `SIR_CLOCK_KERNEL=1` as well and a kernel maker registered ([`set_kernel_maker`]),
-//! a clocked loop is bound to a synthesised kernel instead ([`bind`], section 4.7 of the
-//! design); a loop the maker gives no kernel for stays as it is. `SIR_CLOCK_FIRE=1` makes
-//! the kernel's guard fire on every iteration. `SIR_CLOCK_FAST_FIRE=1` (off by default)
-//! cuts the cost of a guard fire by building an equation-driven exact iteration with
-//! shadow elimination, per-component guarded groups, mode-product short-circuiting, a
-//! store-as-you-go table refill with sentinel-gated flip-test skipping, and a minimal
-//! guard shim. `SIR_CLOCK_LAZY=1` (off by default) moves counter deadlines out of the
-//! hot body into a carried segment budget, drops hot load/add/store of lazy counters
-//! and per-sample stores of lazy latches, and commits them from `elapsed` at fires and
-//! call exit.
+//! The pass is on in the pipeline by default ([`pipeline`]; every setting and its default
+//! is in [`settings`], docs/design/clocking.md 4.23): a qualifying loop is bound to a
+//! synthesised kernel when a kernel maker is registered ([`set_kernel_maker`], `sharc-cc`
+//! registers one) and the maker gives one ([`bind`], section 4.7 of the design); every
+//! other loop stays as it is. A function that is `wcet_safe` (`sharc-cc -fwcet-safe`) or
+//! optimised for size is never clocked ([`enabled_for`]). `SIR_CLOCK=0` turns the pass
+//! off; `SIR_CLOCK_KERNEL=0` gives the guarded body of [`clock_loops`] instead of a
+//! kernel (slower than the plain loop on today's backend, a measuring aid).
+//! `SIR_CLOCK_TRACE=1` reports what each loop was classified as. `SIR_CLOCK_FIRE=1` makes
+//! the kernel's guard fire on every iteration (the factory WCET). The fast fire path
+//! (`SIR_CLOCK_FAST_FIRE`) cuts the cost of a guard fire by building an equation-driven
+//! exact iteration with shadow elimination, per-component guarded groups,
+//! mode-product short-circuiting, a store-as-you-go table refill with sentinel-gated
+//! flip-test skipping, and a minimal guard shim. Lazy counters (`SIR_CLOCK_LAZY`) move
+//! counter deadlines out of the hot body into a carried segment budget, drop hot
+//! load/add/store of lazy counters and per-sample stores of lazy latches, and commit them
+//! from `elapsed` at fires and call exit.
 
 mod bind;
 mod deadline;
@@ -41,6 +44,7 @@ mod plan;
 mod rates;
 mod resident;
 mod residual;
+pub mod settings;
 mod split;
 mod table;
 
@@ -74,17 +78,32 @@ use rates::{Rate, Rates};
 /// Fewest assumptions (held words, counters) that make the rewrite worth its guard.
 const ASSUMED_MIN: usize = 2;
 
-// TRLC-LINKS: REQ-TC-793
-/// Whether the pipeline runs the pass (`SIR_CLOCK=1`).
+// TRLC-LINKS: REQ-TC-793, REQ-TC-943
+/// Whether the pipeline runs the pass (`SIR_CLOCK`, on by default).
 pub fn enabled() -> bool {
-    std::env::var("SIR_CLOCK").is_ok_and(|v| v == "1")
+    settings::on("SIR_CLOCK")
 }
 
-// TRLC-LINKS: REQ-TC-834
-/// Whether the pipeline binds clocked loops to kernels (`SIR_CLOCK_KERNEL=1`, with
-/// `SIR_CLOCK=1`).
+// TRLC-LINKS: REQ-TC-945
+/// Whether the pipeline clocks the loops of `f`: the pass is on and `f` may be clocked
+/// ([`FuncAttrs::clock`]: neither `wcet_safe` nor optimised for size, whatever the
+/// settings say).
+pub fn enabled_for(f: &Function) -> bool {
+    enabled() && f.attrs.clock()
+}
+
+// TRLC-LINKS: REQ-TC-945
+/// Whether the pipeline may clock a loop of module `m` ([`enabled_for`] one of its
+/// functions): only then does a driver prepare the module for it ([`survey`]).
+pub fn wanted(m: &Module) -> bool {
+    m.funcs.iter().any(enabled_for)
+}
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-943
+/// Whether the pipeline binds clocked loops to kernels (`SIR_CLOCK_KERNEL`, on by default,
+/// with `SIR_CLOCK`).
 pub fn kernel_enabled() -> bool {
-    enabled() && std::env::var("SIR_CLOCK_KERNEL").is_ok_and(|v| v == "1")
+    enabled() && settings::on("SIR_CLOCK_KERNEL")
 }
 
 /// A kernel maker the pipeline can call.
@@ -134,45 +153,65 @@ pub struct Guard {
     /// (clocking.md 4.7); else a call after them, whose routine runs the rest (4.8).
     pub exit: bool,
     /// `Some`: whether the rows of an active mode are forced instead of tested (4.9),
-    /// whatever the environment says (`SIR_CLOCK_FORCE=1`).
+    /// whatever the settings say (`SIR_CLOCK_FORCE`).
     pub force: Option<bool>,
     /// `Some`: whether the levels among those rows are frozen instead of forced (4.14),
-    /// whatever the environment says (`SIR_CLOCK_FREEZE=1`).
+    /// whatever the settings say (`SIR_CLOCK_FREEZE`).
     pub freeze: Option<bool>,
     /// `Some`: whether the instance words of the hot path are a record the engine lays
     /// out in the kernel's instance (clocking.md 4.17; only where that instance is in the
-    /// reserve of the program's), whatever the environment says (`SIR_CLOCK_RECORD=1`).
+    /// reserve of the program's), whatever the settings say (`SIR_CLOCK_RECORD`).
     pub record: Option<bool>,
     /// `Some(true)`: the record and the tables of a kernel whose instance may have a part
     /// in program memory (clocking.md 4.18) are put on the PM bus, not on the bus the
     /// engine chooses (a setting for tests and measurements; `SIR_CLOCK_PM=1`).
     pub pm: Option<bool>,
     /// `Some`: whether values that change at edges only are computed there and frozen
-    /// latches are carried words (clocking.md 4.19), whatever the environment says
-    /// (`SIR_CLOCK_HOIST=1`).
+    /// latches are carried words (clocking.md 4.19), whatever the settings say
+    /// (`SIR_CLOCK_HOIST`).
     pub hoist: Option<bool>,
     /// `Some`: whether qualifying counter flip tests become one integer deadline test
-    /// (clocking.md section 4 item 1), whatever the environment says
-    /// (`SIR_CLOCK_DEADLINE=1`).
+    /// (clocking.md 4.20), whatever the settings say (`SIR_CLOCK_DEADLINE`).
     pub deadline: Option<bool>,
     /// `Some`: whether the fast-fire exact iteration, table refill and guard shim are
-    /// used, whatever the environment says (`SIR_CLOCK_FAST_FIRE=1`, off by default).
+    /// used, whatever the settings say (`SIR_CLOCK_FAST_FIRE`).
     pub fast_fire: Option<bool>,
     /// `Some`: whether sliced fast-fire (static guarded table refill, incremental epoch
     /// segment budget, no-event bypass, and per-lane level slicing) is used together with
     /// `fast_fire`, whatever the environment says (`SIR_CLOCK_SLICE=1`, off by default).
     pub slice: Option<bool>,
     /// `Some`: whether lazy counters, lazy latches and carried segment budgets are used
-    /// (clocking.md sections 4.19-4.20), whatever the environment says (`SIR_CLOCK_LAZY=1`,
-    /// off by default).
+    /// (clocking.md 4.22), whatever the settings say (`SIR_CLOCK_LAZY`).
     pub lazy: Option<bool>,
 }
 
+impl Guard {
+    // TRLC-LINKS: REQ-TC-943
+    /// The pass's first form, whatever the settings say: a call guard that does not always
+    /// fire, no rows forced, no levels frozen, no record, no hoisting, no deadlines, no
+    /// lazy words, the copy of the blocks as the exact iteration (tests of one stage start
+    /// from it, so they do not depend on the defaults of [`settings`]).
+    pub const fn plain() -> Guard {
+        Guard {
+            fire: false,
+            exit: false,
+            force: Some(false),
+            freeze: Some(false),
+            record: Some(false),
+            pm: Some(false),
+            hoist: Some(false),
+            deadline: Some(false),
+            fast_fire: Some(false),
+            lazy: Some(false),
+        }
+    }
+}
+
 // TRLC-LINKS: REQ-TC-951
-/// Whether the fast-fire mechanism is enabled ([`Guard::fast_fire`], `SIR_CLOCK_FAST_FIRE=1`).
+/// Whether the fast-fire mechanism is enabled ([`Guard::fast_fire`], `SIR_CLOCK_FAST_FIRE`).
 fn fast_fire_on(how: &Guard) -> bool {
     how.fast_fire
-        .unwrap_or_else(|| std::env::var("SIR_CLOCK_FAST_FIRE").is_ok_and(|v| v == "1"))
+        .unwrap_or_else(|| settings::on("SIR_CLOCK_FAST_FIRE"))
 }
 
 // TRLC-LINKS: REQ-TC-957
@@ -187,9 +226,7 @@ fn slice_on(how: &Guard) -> bool {
 /// instance: either bus where the instance may have a part in program memory (a front
 /// end's reserve there, clocking.md 4.18), else DM for the record.
 fn buses(f: &Function, how: &Guard) -> Buses {
-    let pm = how
-        .pm
-        .unwrap_or_else(|| std::env::var("SIR_CLOCK_PM").is_ok_and(|v| v == "1"));
+    let pm = how.pm.unwrap_or_else(|| settings::on("SIR_CLOCK_PM"));
     match (resident::pm_room(f).is_some(), pm) {
         (false, _) => Buses::Dm,
         (true, false) => Buses::Either,
@@ -202,7 +239,7 @@ fn buses(f: &Function, how: &Guard) -> Buses {
 fn record_form(f: &Function, how: &Guard) -> bool {
     let asked = how
         .record
-        .unwrap_or_else(|| std::env::var("SIR_CLOCK_RECORD").is_ok_and(|v| v == "1"));
+        .unwrap_or_else(|| settings::on("SIR_CLOCK_RECORD"));
     asked && resident::room(f).is_some()
 }
 
@@ -305,14 +342,31 @@ pub fn join_obligation(n: usize) -> Function {
 pub fn clock_loops(f: &mut Function) -> bool {
     let mut changed = false;
     for l in innermost_loops(f) {
-        changed |= clock_loop(f, &l);
+        changed |= clock_loop(f, &l, false);
+    }
+    changed
+}
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-943, REQ-TC-945
+/// The pass as the pipeline runs it: nothing unless [`enabled_for`] `f`; else every
+/// qualifying innermost loop bound to its kernel ([`kernel_enabled`]; a loop without one
+/// stays as it is), or with `SIR_CLOCK_KERNEL=0` rewritten into its guarded form
+/// ([`clock_loops`]). Whether anything changed.
+pub fn pipeline(f: &mut Function) -> bool {
+    if !enabled_for(f) {
+        return false;
+    }
+    let bind = kernel_enabled();
+    let mut changed = false;
+    for l in innermost_loops(f) {
+        changed |= clock_loop(f, &l, bind);
     }
     changed
 }
 
 // TRLC-LINKS: REQ-TC-793, REQ-TC-867, REQ-TC-933
 /// [`clock_loops`] with the rows forced and the levels frozen as `how` says (its other
-/// fields are for bound kernels), whatever the environment says.
+/// fields are for bound kernels), whatever the settings say.
 pub fn clock_loops_as(f: &mut Function, how: Guard) -> bool {
     under(&how, || clock_loops(f))
 }
@@ -320,7 +374,14 @@ pub fn clock_loops_as(f: &mut Function, how: Guard) -> bool {
 // TRLC-LINKS: REQ-TC-860, REQ-TC-867, REQ-TC-933, REQ-TC-935, REQ-TC-937
 /// Runs `f` with the plans of this thread forcing, freezing, hoisting, using counter
 /// deadlines and using lazy counters/latches as `how` says where it says it (its `Some`
-/// fields), else as the environment says.
+/// fields), else as the settings say ([`settings`]). For the reports and descriptions
+/// without a guard of their own ([`lane_reports`], [`residual_reports`], ...).
+pub fn with_guard<T>(how: Guard, f: impl FnOnce() -> T) -> T {
+    under(&how, f)
+}
+
+// TRLC-LINKS: REQ-TC-860, REQ-TC-867, REQ-TC-933, REQ-TC-935, REQ-TC-937
+/// [`with_guard`] by reference.
 fn under<T>(how: &Guard, f: impl FnOnce() -> T) -> T {
     let forced = || match how.force {
         Some(on) => plan::with_force(on, f),
@@ -437,8 +498,9 @@ fn plans(f: &Function) -> Vec<(Vec<Value>, plan::Plan)> {
 }
 
 // TRLC-LINKS: REQ-TC-790, REQ-TC-793
-/// One loop: lift, classify, plan, emit.
-fn clock_loop(f: &mut Function, l: &crate::loopcopy::Loop) -> bool {
+/// One loop: lift, classify, plan, then bind it to a kernel (`bind`) or emit its guarded
+/// form.
+fn clock_loop(f: &mut Function, l: &crate::loopcopy::Loop, bind: bool) -> bool {
     let Some(lf) = lift::lift(f, l) else {
         trace(f, l.header, "declined: the body does not lift");
         return false;
@@ -467,7 +529,7 @@ fn clock_loop(f: &mut Function, l: &crate::loopcopy::Loop) -> bool {
         eprint!("{}", lanes::dump(&plan));
     }
     dump_ksd(f, l.header, &plan);
-    if kernel_enabled() {
+    if bind {
         return bind_in_pipeline(f, (&lf, &plan));
     }
     let done = emit::emit(f, &lf, &plan);
@@ -489,17 +551,16 @@ fn clock_loop(f: &mut Function, l: &crate::loopcopy::Loop) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-935, REQ-TC-937
-/// The pipeline's binding of a planned loop (`SIR_CLOCK_KERNEL=1`): with the registered
+/// The pipeline's binding of a planned loop ([`kernel_enabled`]): with the registered
 /// maker; what it adds waits for [`take_added`]. Without a kernel the loop stays as it is.
 fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) -> bool {
     let Some(maker) = MAKER.get() else {
         trace(f, lf.l.header, "no kernel: no kernel maker");
         return false;
     };
-    let set = |name: &str, v: &str| std::env::var(name).is_ok_and(|x| x == v);
     let how = Guard {
-        fire: set("SIR_CLOCK_FIRE", "1"),
-        exit: set("SIR_CLOCK_GUARD", "exit"),
+        fire: settings::on("SIR_CLOCK_FIRE"),
+        exit: settings::value("SIR_CLOCK_GUARD") == "exit",
         force: None,
         freeze: None,
         record: None,
@@ -536,9 +597,9 @@ fn dump_ksd(f: &Function, header: usize, plan: &plan::Plan) {
         name: format!("{name}_hot"),
         fire: false,
         // The call form without the kept words (those need the routine's function).
-        old: (!std::env::var("SIR_CLOCK_GUARD").is_ok_and(|v| v == "exit")).then(Vec::new),
+        old: (settings::value("SIR_CLOCK_GUARD") != "exit").then(Vec::new),
         rest: None,
-        record: std::env::var("SIR_CLOCK_RECORD").is_ok_and(|v| v == "1"),
+        record: settings::on("SIR_CLOCK_RECORD"),
         buses: buses(f, &Guard::default()),
     };
     match kdesc::describe(plan, &f.blocks[header].params, &opt) {

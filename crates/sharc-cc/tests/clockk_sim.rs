@@ -108,9 +108,9 @@ fn asm_of(mut m: sir::Module, b: Build, cpu: Cpu) -> String {
             pm: Some(matches!(b, Build::RecordPm | Build::ExitRecordPm)),
             hoist: Some(matches!(b, Build::RecordHoist | Build::RecordDeadline)),
             deadline: Some(b == Build::RecordDeadline),
-            fast_fire: None,
-            slice: None,
-            lazy: None,
+            fast_fire: Some(false),
+            slice: Some(false),
+            lazy: Some(false),
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
         assert_eq!(bound, 1, "the loop is bound\n{m}");
@@ -251,7 +251,7 @@ fn resident_instances_match_the_interpreter_on(cpu: Cpu) {
         let how = sir::clock::Guard {
             force: Some(false),
             freeze: Some(false),
-            ..Default::default()
+            ..sir::clock::Guard::plain()
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
         assert_eq!(bound, 1, "the loop is bound\n{m}");
@@ -312,7 +312,7 @@ fn pm_parts_match_the_interpreter_on(cpu: Cpu) {
             freeze: Some(false),
             record: Some(true),
             pm: Some(true),
-            ..Default::default()
+            ..sir::clock::Guard::plain()
         };
         assert_eq!(sharc_cc::clockk::bind_module(&mut m, cpu, how), 1);
         let f = m.func("f").unwrap();
@@ -350,7 +350,7 @@ fn the_guard_lists_what_the_routine_touches() {
     let guard = |exit: bool| {
         let how = sir::clock::Guard {
             exit,
-            ..Default::default()
+            ..sir::clock::Guard::plain()
         };
         let descs = sharc_cc::clockk::descriptions(&pair_module(), how);
         assert_eq!(descs.len(), 1, "one clocked loop");
@@ -481,34 +481,36 @@ fn ff_guard(
         hoist: Some(false),
         deadline: Some(false),
         fast_fire,
-        slice: None,
-        lazy: None,
+        slice: Some(false),
+        lazy: Some(false),
     }
 }
 
 // TRLC-LINKS: REQ-TC-951, REQ-TC-952, REQ-TC-954, REQ-TC-956
-/// Verifies off-by-default identity, lean shim shrinkage, and exit-guard non-resident
-/// bit-exactness on `cpu`.
+/// Verifies that `None` follows the setting (`SIR_CLOCK_FAST_FIRE`, on by default), lean
+/// shim shrinkage, and exit-guard non-resident bit-exactness on `cpu`.
 fn check_fast_fire_exit_and_shim(cpu: Cpu) {
-    let asm_default = asm_with_guard(
+    let asm_off = asm_with_guard(
         module("pm"),
-        ff_guard((true, true), (false, false), None),
+        ff_guard((true, true), (false, false), Some(false)),
         cpu,
     );
-    if cpu == Cpu::Adsp2146x {
-        let asm_off = asm_with_guard(
-            module("pm"),
-            ff_guard((true, true), (false, false), Some(false)),
-            cpu,
-        );
-        assert_eq!(asm_default, asm_off, "default output changed when off");
-    }
     let asm_on = asm_with_guard(
         module("pm"),
         ff_guard((true, true), (false, false), Some(true)),
         cpu,
     );
-    let shim_off = func_insts(&asm_default, "_ckf_1_cold");
+    if cpu == Cpu::Adsp2146x {
+        let asm_default = asm_with_guard(
+            module("pm"),
+            ff_guard((true, true), (false, false), None),
+            cpu,
+        );
+        let setting = sir::clock::settings::on("SIR_CLOCK_FAST_FIRE");
+        let want = if setting { &asm_on } else { &asm_off };
+        assert_eq!(&asm_default, want, "None is the setting's value");
+    }
+    let shim_off = func_insts(&asm_off, "_ckf_1_cold");
     let shim_on = func_insts(&asm_on, "_ckf_1_cold");
     assert!(
         !shim_on.is_empty() && shim_on.len() < shim_off.len(),
@@ -1127,8 +1129,8 @@ fn build_fast_fire_bench(cpu: Cpu, fast_fire: bool, fire: bool) -> (sir::Module,
         hoist: Some(false),
         deadline: Some(false),
         fast_fire: Some(fast_fire),
-        slice: None,
-        lazy: None,
+        slice: Some(false),
+        lazy: Some(false),
     };
     let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
     assert_eq!(bound, 1, "fast-fire bench loop must bind\n{m}");
@@ -1437,7 +1439,7 @@ fn run_lazy_sim((cpu, tag): (Cpu, &str), asm: &str, want: &[u32]) {
 
 // TRLC-LINKS: REQ-TC-937, REQ-TC-938, REQ-TC-939, REQ-TC-940, REQ-TC-941, REQ-TC-942
 /// End-to-end SHARC simulator test for lazy counters, lazy latches and forced fires on both
-/// CPUs: checks off-by-default bit-identity, verifies the `.ksd` drops counters, deadline
+/// CPUs: checks that `None` is the setting's value, verifies the `.ksd` drops counters, deadline
 /// ops and latch stores while declaring `budget TAB.`, and confirms bit-exact output and
 /// final state across exit, call, fast-fire, and resident-record builds (with consecutive
 /// calls, `D > 0` and `D == 0` forced fires, and normal guard fires before budget expiry).
@@ -1464,21 +1466,23 @@ fn lazy_counters_and_forced_fires_on(cpu: Cpu) {
         slice: None,
         lazy,
     };
-    // Verify off-by-default bit-identity on descriptions and on a bound non-lazy module.
+    // `None` follows the setting (`SIR_CLOCK_LAZY`, on by default): the same descriptions
+    // and code as the setting's value given.
+    let default = Some(sir::clock::settings::on("SIR_CLOCK_LAZY"));
     assert_eq!(
         sharc_cc::clockk::descriptions(&base, guard((true, false, false), None)),
-        sharc_cc::clockk::descriptions(&base, guard((true, false, false), Some(false))),
-        "{cpu:?}: exit ksd with lazy=None must match lazy=false"
+        sharc_cc::clockk::descriptions(&base, guard((true, false, false), default)),
+        "{cpu:?}: exit ksd with lazy=None must match the setting"
     );
     let mut off_guard = guard((false, true, false), None);
     off_guard.force = Some(false);
     off_guard.freeze = Some(false);
     let asm_none = asm_with_guard(resident_module(), off_guard, cpu);
-    off_guard.lazy = Some(false);
+    off_guard.lazy = default;
     let asm_off = asm_with_guard(resident_module(), off_guard, cpu);
     assert_eq!(
         asm_none, asm_off,
-        "{cpu:?}: lazy=None must match lazy=false"
+        "{cpu:?}: lazy=None must match the setting"
     );
 
     let descs = sharc_cc::clockk::descriptions(&base, guard((true, false, false), Some(true)));

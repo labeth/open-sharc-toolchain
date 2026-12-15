@@ -51,6 +51,8 @@ pub struct Target {
     pub no_index_spans: bool,
     /// `-fno-wrapped-rings` (sir `wrapped_rings` off without `-fcircbuf`).
     pub no_wrapped_rings: bool,
+    /// `-fwcet-safe` (sir `FuncAttrs::wcet_safe`: no clocked loops).
+    pub wcet_safe: bool,
 }
 
 impl Target {

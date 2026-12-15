@@ -338,10 +338,11 @@ impl Steps<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-793
-    /// Clocked sample bodies (`SIR_CLOCK=1`, crate::clock) and the cleanup after them.
+    // TRLC-LINKS: REQ-TC-793, REQ-TC-945
+    /// Clocked sample bodies (crate::clock, on by default; never in a `wcet_safe` or
+    /// size-optimised function) and the cleanup after them.
     fn clock(&mut self, f: &mut Function) {
-        if crate::clock::enabled() && self.run(f, "clock_loops", crate::clock::clock_loops) {
+        if self.run(f, "clock_loops", crate::clock::pipeline) {
             self.run(f, "remove_dead_params", remove_dead_params);
             self.run(f, "dce", dce);
         }

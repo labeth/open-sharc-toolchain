@@ -52,9 +52,10 @@ thread_local! {
 
 // TRLC-LINKS: REQ-TC-867
 /// Whether level conditions are frozen: rows are forced ([`super::plan::forcing`]: that is
-/// where levels are told from edges) and [`with_freeze`] said so, else `SIR_CLOCK_FREEZE=1`.
+/// where levels are told from edges) and [`with_freeze`] said so, else the setting
+/// `SIR_CLOCK_FREEZE`.
 pub(super) fn freezing() -> bool {
-    let env = || std::env::var("SIR_CLOCK_FREEZE").is_ok_and(|v| v == "1");
+    let env = || super::settings::on("SIR_CLOCK_FREEZE");
     super::plan::forcing() && FREEZE.with(|c| c.get()).unwrap_or_else(env)
 }
 

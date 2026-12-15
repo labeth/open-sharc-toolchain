@@ -349,6 +349,7 @@ fn attrs_str(a: &FuncAttrs) -> String {
         (a.no_index_spans, "no_index_spans"),
         (a.no_wrapped_rings, "no_wrapped_rings"),
         (a.no_pipeline, "no_pipeline"),
+        (a.wcet_safe, "wcet_safe"),
         (a.noinline, "noinline"),
         (a.init, "init"),
     ] {
@@ -1100,6 +1101,7 @@ const FUNC_ATTRS: &[(&str, fn(&mut FuncAttrs))] = &[
     ("no_index_spans", |a| a.no_index_spans = true),
     ("no_wrapped_rings", |a| a.no_wrapped_rings = true),
     ("no_pipeline", |a| a.no_pipeline = true),
+    ("wcet_safe", |a| a.wcet_safe = true),
     ("noinline", |a| a.noinline = true),
     ("init", |a| a.init = true),
 ];

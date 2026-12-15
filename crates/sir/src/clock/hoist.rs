@@ -31,9 +31,9 @@ thread_local! {
 
 // TRLC-LINKS: REQ-TC-933
 /// Whether values that change at edges only are computed there: what [`with_hoist`] set,
-/// else `SIR_CLOCK_HOIST=1`.
+/// else the setting `SIR_CLOCK_HOIST`.
 pub(super) fn hoisting() -> bool {
-    let env = || std::env::var("SIR_CLOCK_HOIST").is_ok_and(|v| v == "1");
+    let env = || super::settings::on("SIR_CLOCK_HOIST");
     HOIST.with(|c| c.get()).unwrap_or_else(env)
 }
 

@@ -2852,7 +2852,7 @@ pub fn optimize_with(m: &mut Module, o: &driver::Opts, hk: &hooks::Active) -> Re
 /// nothing refers to any more are removed at the end.
 // TRLC-LINKS: REQ-TC-521
 pub fn optimize_sir(m: &mut Module, hk: &hooks::Active) -> Result<(), String> {
-    if sir::clock::enabled() {
+    if sir::clock::wanted(m) {
         sir::clock::set_prover(clock_obligation);
         sir::clock::set_asker(clock_question);
         // Before any function is optimised: who writes the words of an instance with a
@@ -2947,6 +2947,7 @@ fn cfront_options(o: &driver::Opts) -> cfront::Options {
         circbuf: o.circbuf,
         no_index_spans: o.no_index_spans,
         no_wrapped_rings: o.no_wrapped_rings,
+        wcet_safe: o.wcet_safe,
         ..Default::default()
     }
 }
