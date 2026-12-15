@@ -627,6 +627,7 @@ fn move_to_clean_bus_row(s: &mut Ims, o: usize, bus: Bus) {
         return;
     };
     let (lo, hi) = s.window(o);
+    let lo = if s.rows.p.chains { lo.max(old - 8) } else { lo };
     s.rows.take(o);
     let rows: Vec<i32> = nearest_rows(old, lo, hi)
         .into_iter()

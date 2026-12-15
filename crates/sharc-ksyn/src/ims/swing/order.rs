@@ -137,20 +137,21 @@ fn minlive_fwd(cx: &Ctx, flag: Option<usize>, group_loads: bool) -> Vec<usize> {
     while let Some(&best) = st
         .ready
         .iter()
-        .min_by_key(|&&o| fwd_key(cx, (o, flag, group_loads), &st))
+        .min_by_key(|&&o| fwd_key(cx, (o, flag, group_loads), (&dag, &st)))
     {
         advance_fwd(cx, (best, group_loads), (&dag, &mut st, &mut order));
     }
     order
 }
 
-// TRLC-LINKS: REQ-TC-911
-/// Priority key for forward min-live DFS: prefer register-closing ops and open cones, guard last.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-970
+/// Priority key for forward min-live DFS: prefer register-closing ops and open cones,
+/// deferring pure leaf ops until they directly unblock a consumer; guard last.
 fn fwd_key(
     cx: &Ctx,
     (o, flag, group_loads): (usize, Option<usize>, bool),
-    st: &FwdState,
-) -> (bool, bool, bool, i32, i32, usize) {
+    (dag, st): (&Dag, &FwdState),
+) -> (bool, bool, bool, bool, i32, i32, usize) {
     let (kills, opens_ld, touches) = fwd_src_delta(cx, (o, group_loads), st);
     let opens_self = cx.g.ops[o]
         .dsts
@@ -160,14 +161,32 @@ fn fwd_key(
     let net = opens_self + opens_ld - kills;
     let is_store = matches!(cx.g.ops[o].kind, Kind::Store { .. });
     let is_guard = cx.unit(o) == Unit::Call;
+    let defer_leaf = should_defer_leaf((dag, st), o, (is_store, net, touches));
     (
         is_guard,
         flag == Some(o),
+        defer_leaf,
         !is_store && net > 0,
         net,
         -touches,
         o,
     )
+}
+
+// TRLC-LINKS: REQ-TC-970
+/// Whether pure leaf op `o` should be deferred until it directly unblocks a consumer.
+fn should_defer_leaf(
+    (dag, st): (&Dag, &FwdState),
+    o: usize,
+    (is_store, net, touches): (bool, i32, i32),
+) -> bool {
+    if !dag.ins[o].is_empty() || is_store {
+        return false;
+    }
+    if net <= 0 || touches != 0 {
+        return false;
+    }
+    !dag.outs[o].iter().any(|&w| st.rem_in[w] <= 1)
 }
 
 // TRLC-LINKS: REQ-TC-911

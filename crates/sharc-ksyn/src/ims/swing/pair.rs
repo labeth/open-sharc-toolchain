@@ -1,56 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-KSYN
-//! Pre-matched composite `(Mul, Alu)` pair-unit placement under `KSYN_SWING` (REQ-TC-911):
-//! uses the `optMF` half partition to bind compatible `(Mul, Alu)` ops into atomic pair
-//! units (`t[alu] == t[mul] + k * II`, `k in {0, +1, -1}`) verified cycle-free by SPFA,
-//! schedules each pair unit as one item through cone-wave + composite IMS eviction, and
-//! unpacks a pair only via a bounded deterministic repair when a recurrence or guard forbids
-//! a common row.
+//! Pre-matched composite `(Mul, Alu)` pair-unit placement under `KSYN_SWING`
+//! (REQ-TC-911, REQ-TC-970, REQ-TC-971, REQ-TC-972): matches compatible `optMF` ops
+//! cone-locally via [`super::pair_match`], places contracted supernodes in min-live order
+//! with incremental MaxLive row scoring via [`super::pair_live`], resolves leftovers with
+//! composite IMS eviction, tightens load waits, and unpacks conflicting pairs deterministically.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
-use super::orient::{fits_pref, half_ops_consistent, pair_self_ok};
+use super::orient;
+use super::pair_live::{
+    build_super_dag, is_any_load, place_loads_tight, supernode_bwd_order, tighten_load_waits,
+    LiveTracker, PartnerMap, SuperDag,
+};
+use super::pair_match::{compute_pair_bounds, edge_lat_eff, match_units, PairUnit};
 use super::wave;
+use crate::desc::Opc;
 use crate::ims::{Ims, GUARD_COST, HAZARD_COST, NARROW_COST, REVISIT_COST};
-use crate::ir::{Kind, Unit};
-use crate::prep::Ctx;
+use crate::ir::{fixed_operand, Kind, Unit};
 use crate::rows::Rows;
+use sharc_isa::machine::Hazard;
 
-/// Maximum deterministic pair-unpack retries per candidate attempt.
-const MAX_UNPACK: usize = 2;
 /// Composite IMS eviction budget multiplier per op (bounded deterministic effort).
 const PAIR_BUDGET: usize = 15;
 
-/// One pre-matched composite `(Mul, Alu)` pair unit: `t[alu] == t[mul] + offset`, where
-/// `offset` is `0`, `+ii`, or `-ii` so both ops share one modulo row.
+/// Placement strategy for pre-matched composite pair units (`REQ-TC-970`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PairUnit {
-    pub mul: usize,
-    pub alu: usize,
-    pub offset: i32,
+pub(crate) enum PlaceMode {
+    /// Forward min-live supernode order with pure-leaf deferral and immediate stores.
+    FwdCone,
+    /// Backward min-live supernode order from guard/sinks, followed by tight stores/loads.
+    BwdCone,
+    /// Forward ascending-`lst` compute wave with high-slack pair matching for tight targets.
+    LstWave,
 }
 
-/// Incremental constraint graph `(est, lst, extra_outs, extra_ins)` used during pair matching.
-struct MatchBounds {
-    est: Vec<i32>,
-    lst: Vec<i32>,
-    pair_out: Vec<Vec<(usize, i32)>>,
-    pair_in: Vec<Vec<(usize, i32)>>,
-}
-
-/// Mutable state of pair matching: chosen pairs, half op lists, and used ALU flags.
-struct MatchState {
-    pairs: Vec<PairUnit>,
-    chosen_m: Vec<usize>,
-    chosen_a: Vec<usize>,
-    used_a: Vec<bool>,
-    bounds: MatchBounds,
-}
-
-/// Composite leader/partner lookup tables `(is_leader, partner_and_offset)`.
-type PartnerMap<'a> = (&'a [bool], &'a [Option<(usize, i32)>]);
-
-/// Composite unit scheduler wrapping `Ims` with atomic `(Mul, Alu)` pair bindings.
+/// Composite unit scheduler wrapping `Ims` with atomic `(Mul, Alu)` pair bindings and
+/// live-register-pressure feedback (`REQ-TC-971`).
 struct PairSched<'i, 'c, 'a> {
     s: &'i mut Ims<'c, 'a>,
     partner: Vec<Option<(usize, i32)>>,
@@ -59,41 +45,80 @@ struct PairSched<'i, 'c, 'a> {
     lst: Vec<i32>,
     evicted: Vec<u32>,
     rank: Vec<usize>,
+    live: LiveTracker,
     budget: usize,
     stuck: Option<usize>,
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// Schedule `s` using pre-matched composite `(Mul, Alu)` pair units derived from `opt_pref`,
-/// with bounded deterministic pair-unpack repair on recurrence/guard conflicts.
+/// Outcome of one composite pair-unit scheduling attempt.
+enum AttemptRes {
+    Placed,
+    Retry(Option<usize>),
+    Abort,
+}
+
+/// Incremental live-pressure key for choosing a supernode's row.
+type LiveRowKey = (u32, u32, i32, i32, i32);
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
+/// Schedule `s` using cone-local composite `(Mul, Alu)` pair units derived from `opt_pref`,
+/// with MaxLive-guided placement and bounded deterministic pair-unpack repair.
 pub(crate) fn run(
     s: &mut Ims,
     cone_order: &[usize],
-    (opt_pref, margin, cone_first): (&[u16], i32, bool),
+    (opt_pref, mode, high_slack): (&[u16], PlaceMode, bool),
 ) -> bool {
     let cone_rank = wave::build_cone_rank(&s.rows, cone_order);
-    let mut pairs = match_units(s, opt_pref, &cone_rank);
+    let mut pairs = match_units(s, (opt_pref, &cone_rank, high_slack));
     if pairs.is_empty() {
         return false;
     }
-    for attempt in 0..=MAX_UNPACK {
-        clear_rows(&mut s.rows);
-        if !wave::place_anchor(s) {
-            return false;
-        }
-        let Some((est, lst)) = compute_pair_bounds(s, &pairs) else {
-            return false;
-        };
-        let (ok, victim) =
-            run_one_attempt(s, (&pairs, &est, &lst), (&cone_rank, margin, cone_first));
-        if ok {
-            return wave::finish_schedule(s);
-        }
-        if attempt == MAX_UNPACK || !unpack_one(&mut pairs, victim) {
-            return false;
+    let max_unpack = if mode == PlaceMode::BwdCone {
+        0
+    } else {
+        unpack_limit(s, opt_pref)
+    };
+    for attempt in 0..=max_unpack {
+        match run_pair_attempt(s, &pairs, (&cone_rank, mode)) {
+            AttemptRes::Placed => {
+                tighten_load_waits(s);
+                return wave::finish_schedule(s);
+            }
+            AttemptRes::Retry(victim) if attempt < max_unpack && unpack_one(&mut pairs, victim) => {
+            }
+            _ => return false,
         }
     }
     false
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-970
+/// Clear rows, place anchor, tighten pair bounds, and run one composite placement attempt.
+fn run_pair_attempt(
+    s: &mut Ims,
+    pairs: &[PairUnit],
+    (cone_rank, mode): (&[usize], PlaceMode),
+) -> AttemptRes {
+    clear_rows(&mut s.rows);
+    if !wave::place_anchor(s) {
+        return AttemptRes::Abort;
+    }
+    let Some((est, lst)) = compute_pair_bounds(s, pairs) else {
+        return AttemptRes::Abort;
+    };
+    let (ok, victim) = run_one_attempt(s, (pairs, &est, &lst), (cone_rank, mode));
+    if ok {
+        AttemptRes::Placed
+    } else {
+        AttemptRes::Retry(victim)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-970
+/// Deterministic upper bound on pair-unpack retries scaled by compute slack.
+fn unpack_limit(s: &Ims, opt_pref: &[u16]) -> usize {
+    let slack = orient::pack_slack(s.rows.cx, s.rows.ii, opt_pref).max(0) as usize;
+    slack.clamp(1, 2)
 }
 
 // TRLC-LINKS: REQ-TC-911
@@ -106,16 +131,16 @@ fn clear_rows(r: &mut Rows) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-911
-/// Execute one composite compute-first wave + composite IMS eviction attempt; returns
+// TRLC-LINKS: REQ-TC-911, REQ-TC-970, REQ-TC-971
+/// Execute one lifetime-aware supernode placement + composite IMS eviction attempt; returns
 /// `(ok, victim)` where `victim` is a deterministic pair index to unpack on failure.
 fn run_one_attempt(
     s: &mut Ims,
     (pairs, est, lst): (&[PairUnit], &[i32], &[i32]),
-    (cone_rank, margin, cone_first): (&[usize], i32, bool),
+    (cone_rank, mode): (&[usize], PlaceMode),
 ) -> (bool, Option<usize>) {
     let mut ps = PairSched::new(s, pairs, (est.to_vec(), lst.to_vec()));
-    ps.compute_first_wave(cone_rank, (margin, cone_first));
+    ps.place_initial(cone_rank, mode);
     let ok = ps.iterate();
     if ok && ps.all_placed() && ps.s.edges_hold() {
         return (true, None);
@@ -134,556 +159,10 @@ fn unpack_one(pairs: &mut Vec<PairUnit>, victim: Option<usize>) -> bool {
     true
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// Pre-match compatible `(Mul, Alu)` pair units under `opt_pref` in two deterministic phases:
-/// same-stage (`offset = 0`) first for cone locality, then cross-stage (`±II`) for trunk/tree pairs.
-pub(super) fn match_units(s: &Ims, opt_pref: &[u16], cone_rank: &[usize]) -> Vec<PairUnit> {
-    let (muls, alus) = collect_packable(&s.rows, opt_pref);
-    let target = muls.len().min(alus.len());
-    if target == 0 {
-        return Vec::new();
-    }
-    let mut st = MatchState::new(s);
-    match_same_stage(s, (&muls, &alus, cone_rank), &mut st);
-    if st.pairs.len() < target && s.rows.p.stages >= 2 {
-        match_cross_stage(s, (&muls, &alus), &mut st);
-    }
-    st.pairs
-}
-
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// Collect packable `Mul` and `Alu` nodes matching `opt_pref` without `apart` operands.
-fn collect_packable(r: &Rows, opt_pref: &[u16]) -> (Vec<usize>, Vec<usize>) {
-    let (mut muls, mut alus) = (Vec::new(), Vec::new());
-    for o in 0..r.cx.g.ops.len() {
-        if !r.is_node(o) || !fits_pref(r.cx, o, opt_pref) {
-            continue;
-        }
-        match r.cx.unit(o) {
-            Unit::Mul => muls.push(o),
-            Unit::Alu => alus.push(o),
-            _ => {}
-        }
-    }
-    (muls, alus)
-}
-
-/// Symmetric MRV matching workspace over packable `(muls, alus)` at `offset = 0`.
-struct MrvWork<'a> {
-    muls: &'a [usize],
-    alus: &'a [usize],
-    used_m: Vec<bool>,
-    used_a: Vec<bool>,
-    dead_m: Vec<bool>,
-    dead_a: Vec<bool>,
-    rej: Vec<Vec<bool>>,
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Phase 1: symmetric Minimum-Remaining-Values (MRV) matching at `offset = 0` (most-constrained
-/// Mul or Alu first) so early-trunk Muls and late-tree ALUs claim their scarce partners first.
-fn match_same_stage(
-    s: &Ims,
-    (muls, alus, cone_rank): (&[usize], &[usize], &[usize]),
-    st: &mut MatchState,
-) {
-    let mut w = MrvWork::new(muls, alus);
-    let target = muls.len().min(alus.len());
-    while st.pairs.len() < target {
-        let Some((is_mul, idx)) = w.pick_most_constrained(s, &st.bounds) else {
-            break;
-        };
-        if is_mul {
-            w.match_mul_idx(s, (idx, cone_rank), st);
-        } else {
-            w.match_alu_idx(s, (idx, cone_rank), st);
-        }
-    }
-}
-
-impl<'a> MrvWork<'a> {
-    // TRLC-LINKS: REQ-TC-911
-    /// Allocate MRV tracking arrays for `(muls, alus)`.
-    fn new(muls: &'a [usize], alus: &'a [usize]) -> Self {
-        Self {
-            muls,
-            alus,
-            used_m: vec![false; muls.len()],
-            used_a: vec![false; alus.len()],
-            dead_m: vec![false; muls.len()],
-            dead_a: vec![false; alus.len()],
-            rej: vec![vec![false; alus.len()]; muls.len()],
-        }
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Whether `(muls[mi], alus[ai])` is still available and passes O(1) `offset = 0` prefilter.
-    fn edge_open(&self, s: &Ims, b: &MatchBounds, (mi, ai): (usize, usize)) -> bool {
-        let free = !self.used_m[mi] && !self.used_a[ai] && !self.rej[mi][ai];
-        free && prefilter_pair(s, (self.muls[mi], self.alus[ai], 0), b)
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Count currently open partners of Mul index `mi`.
-    fn mul_deg(&self, s: &Ims, b: &MatchBounds, mi: usize) -> usize {
-        (0..self.alus.len())
-            .filter(|&ai| self.edge_open(s, b, (mi, ai)))
-            .count()
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Count currently open partners of Alu index `ai`.
-    fn alu_deg(&self, s: &Ims, b: &MatchBounds, ai: usize) -> usize {
-        (0..self.muls.len())
-            .filter(|&mi| self.edge_open(s, b, (mi, ai)))
-            .count()
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Pick the unused non-dead Mul or Alu with the fewest open partners (`None` when exhausted);
-    /// matches constrained ops (`deg <= 8`) first, then advances horizontally by `est`.
-    fn pick_most_constrained(&mut self, s: &Ims, b: &MatchBounds) -> Option<(bool, usize)> {
-        let m = self.pick_best_mul(s, b);
-        let a = self.pick_best_alu(s, b);
-        match (m, a) {
-            (Some((km, _mi)), Some((ka, ai))) if ka < km => Some((false, ai)),
-            (Some((_, mi)), _) => Some((true, mi)),
-            (None, Some((_, ai))) => Some((false, ai)),
-            (None, None) => None,
-        }
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Best unmatched Mul key `(not_scarce, deg_or_neg_lst, deg, op)` for height-aligned MRV.
-    fn pick_best_mul(
-        &mut self,
-        s: &Ims,
-        b: &MatchBounds,
-    ) -> Option<((bool, i32, usize, usize), usize)> {
-        let mut best = None;
-        for mi in 0..self.muls.len() {
-            if self.used_m[mi] || self.dead_m[mi] {
-                continue;
-            }
-            let deg = self.mul_deg(s, b, mi);
-            if deg == 0 {
-                self.dead_m[mi] = true;
-                continue;
-            }
-            let m = self.muls[mi];
-            let pri = if deg <= 8 { deg as i32 } else { -b.lst[m] };
-            let key = (deg > 8, pri, deg, m);
-            if best.is_none_or(|(bk, _)| key < bk) {
-                best = Some((key, mi));
-            }
-        }
-        best
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Best unmatched Alu key `(not_scarce, deg_or_neg_lst, deg, op)` for height-aligned MRV.
-    fn pick_best_alu(
-        &mut self,
-        s: &Ims,
-        b: &MatchBounds,
-    ) -> Option<((bool, i32, usize, usize), usize)> {
-        let mut best = None;
-        for ai in 0..self.alus.len() {
-            if self.used_a[ai] || self.dead_a[ai] {
-                continue;
-            }
-            let deg = self.alu_deg(s, b, ai);
-            if deg == 0 {
-                self.dead_a[ai] = true;
-                continue;
-            }
-            let a = self.alus[ai];
-            let pri = if deg <= 8 { deg as i32 } else { -b.lst[a] };
-            let key = (deg > 8, pri, deg, a);
-            if best.is_none_or(|(bk, _)| key < bk) {
-                best = Some((key, ai));
-            }
-        }
-        best
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Match Mul `muls[mi]` with its closest-height (`lst`) compatible Alu.
-    fn match_mul_idx(&mut self, s: &Ims, (mi, cone_rank): (usize, &[usize]), st: &mut MatchState) {
-        let m = self.muls[mi];
-        let mut cands: Vec<(usize, usize)> = (0..self.alus.len())
-            .filter(|&ai| self.edge_open(s, &st.bounds, (mi, ai)))
-            .map(|ai| (self.alu_deg(s, &st.bounds, ai), ai))
-            .collect();
-        cands.sort_by_key(|&(deg, ai)| {
-            let a = self.alus[ai];
-            let dl = (st.bounds.lst[a] - st.bounds.lst[m]).abs();
-            let de = (st.bounds.est[a] - st.bounds.est[m]).abs();
-            let dc = (cone_rank[a] as isize - cone_rank[m] as isize).abs();
-            (dl, deg, de, dc, a)
-        });
-        for (_, ai) in cands {
-            if commit_match(s, (m, self.alus[ai], 0), st) {
-                self.used_m[mi] = true;
-                self.used_a[ai] = true;
-                return;
-            }
-            self.rej[mi][ai] = true;
-        }
-        self.dead_m[mi] = true;
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Match Alu `alus[ai]` with its closest-height (`lst`) compatible Mul.
-    fn match_alu_idx(&mut self, s: &Ims, (ai, cone_rank): (usize, &[usize]), st: &mut MatchState) {
-        let a = self.alus[ai];
-        let mut cands: Vec<(usize, usize)> = (0..self.muls.len())
-            .filter(|&mi| self.edge_open(s, &st.bounds, (mi, ai)))
-            .map(|mi| (self.mul_deg(s, &st.bounds, mi), mi))
-            .collect();
-        cands.sort_by_key(|&(deg, mi)| {
-            let m = self.muls[mi];
-            let dl = (st.bounds.lst[m] - st.bounds.lst[a]).abs();
-            let de = (st.bounds.est[m] - st.bounds.est[a]).abs();
-            let dc = (cone_rank[m] as isize - cone_rank[a] as isize).abs();
-            (dl, deg, de, dc, m)
-        });
-        for (_, mi) in cands {
-            if commit_match(s, (self.muls[mi], a, 0), st) {
-                self.used_m[mi] = true;
-                self.used_a[ai] = true;
-                return;
-            }
-            self.rej[mi][ai] = true;
-        }
-        self.dead_a[ai] = true;
-    }
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Phase 2: match remaining unmatched trunk Muls with late ALUs (or vice versa) at `±II`.
-fn match_cross_stage(s: &Ims, (muls, alus): (&[usize], &[usize]), st: &mut MatchState) {
-    let ii = s.rows.ii;
-    let paired_m: BTreeSet<usize> = st.pairs.iter().map(|p| p.mul).collect();
-    let mut rem_m: Vec<usize> = muls
-        .iter()
-        .copied()
-        .filter(|m| !paired_m.contains(m))
-        .collect();
-    rem_m.sort_by_key(|&m| (s.est[m], m));
-    for m in rem_m {
-        if !try_match_cross_mul((s, alus), (m, ii), st) {
-            try_match_cross_mul((s, alus), (m, -ii), st);
-        }
-    }
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Try matching `m` at cross-stage `off` (`+ii` or `-ii`) with remaining unmatched ALUs.
-fn try_match_cross_mul(
-    (s, alus): (&Ims, &[usize]),
-    (m, off): (usize, i32),
-    st: &mut MatchState,
-) -> bool {
-    let mut cands: Vec<usize> = alus
-        .iter()
-        .copied()
-        .filter(|&a| !st.used_a[a] && prefilter_pair(s, (m, a, off), &st.bounds))
-        .collect();
-    if off > 0 {
-        cands.sort_by_key(|&a| (std::cmp::Reverse(st.bounds.est[a]), a));
-    } else {
-        cands.sort_by_key(|&a| (st.bounds.est[a], a));
-    }
-    for a in cands {
-        if commit_match(s, (m, a, off), st) {
-            return true;
-        }
-    }
-    false
-}
-
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// O(1) feasibility prefilter for candidate pair `(m, a, off)` before running SPFA.
-fn prefilter_pair(s: &Ims, (m, a, off): (usize, usize, i32), b: &MatchBounds) -> bool {
-    if b.est[m] + off > b.lst[a] || b.est[a] - off > b.lst[m] {
-        return false;
-    }
-    let cx = s.rows.cx;
-    let bad_anc = match off.cmp(&0) {
-        std::cmp::Ordering::Equal => is_anc(cx, m, a) || is_anc(cx, a, m),
-        std::cmp::Ordering::Greater => is_anc(cx, a, m),
-        std::cmp::Ordering::Less => is_anc(cx, m, a),
-    };
-    !bad_anc && pair_self_ok(&s.rows, (m, a))
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// O(1) bitset check: whether `p` is a same-iteration ancestor of `o` in `cx`.
-fn is_anc(cx: &Ctx, p: usize, o: usize) -> bool {
-    (cx.anc[o][p / 64] & (1u64 << (p % 64))) != 0
-}
-
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// Verify global half-2-colorability and incremental SPFA feasibility, committing `(m, a, off)`.
-fn commit_match(s: &Ims, (m, a, off): (usize, usize, i32), st: &mut MatchState) -> bool {
-    if !halves_allow_pair(&s.rows, (&st.chosen_m, &st.chosen_a), (m, a)) {
-        return false;
-    }
-    let Some((est, lst)) = try_relax_add(s, &st.bounds, (m, a, off)) else {
-        return false;
-    };
-    st.bounds.est = est;
-    st.bounds.lst = lst;
-    st.bounds.add_edge((m, a), off);
-    st.chosen_m.push(m);
-    st.chosen_a.push(a);
-    st.used_a[a] = true;
-    st.pairs.push(PairUnit {
-        mul: m,
-        alu: a,
-        offset: off,
-    });
-    true
-}
-
-// TRLC-LINKS: REQ-TC-912
-/// Check that adding `m` to Mul-half and `a` to Alu-half preserves global 2-colorability.
-fn halves_allow_pair(r: &Rows, (cm, ca): (&[usize], &[usize]), (m, a): (usize, usize)) -> bool {
-    let mut ms = cm.to_vec();
-    ms.push(m);
-    if !half_ops_consistent(r, &ms) {
-        return false;
-    }
-    let mut alus = ca.to_vec();
-    alus.push(a);
-    half_ops_consistent(r, &alus)
-}
-
-impl MatchBounds {
-    // TRLC-LINKS: REQ-TC-911
-    /// Initialize incremental constraint bounds from `s`.
-    fn new(s: &Ims) -> Self {
-        let n = s.rows.cx.g.ops.len();
-        Self {
-            est: s.est.clone(),
-            lst: s.lst.clone(),
-            pair_out: vec![Vec::new(); n],
-            pair_in: vec![Vec::new(); n],
-        }
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Add equality pair edges `m -> a (lat=off)` and `a -> m (lat=-off)`.
-    fn add_edge(&mut self, (m, a): (usize, usize), off: i32) {
-        self.pair_out[m].push((a, off));
-        self.pair_in[a].push((m, off));
-        self.pair_out[a].push((m, -off));
-        self.pair_in[m].push((a, -off));
-    }
-}
-
-impl MatchState {
-    // TRLC-LINKS: REQ-TC-911
-    /// Initialize empty match state for `s`.
-    fn new(s: &Ims) -> Self {
-        let n = s.rows.cx.g.ops.len();
-        Self {
-            pairs: Vec::new(),
-            chosen_m: Vec::new(),
-            chosen_a: Vec::new(),
-            used_a: vec![false; n],
-            bounds: MatchBounds::new(s),
-        }
-    }
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Incrementally relax `(est, lst)` with candidate equality `t[a] == t[m] + off` via SPFA;
-/// returns `None` on any positive-weight cycle or `est > lst` violation.
-fn try_relax_add(
-    s: &Ims,
-    b: &MatchBounds,
-    (m, a, off): (usize, usize, i32),
-) -> Option<(Vec<i32>, Vec<i32>)> {
-    let mut est = b.est.clone();
-    let mut lst = b.lst.clone();
-    est[a] = est[a].max(est[m] + off);
-    est[m] = est[m].max(est[a] - off);
-    lst[m] = lst[m].min(lst[a] - off);
-    lst[a] = lst[a].min(lst[m] + off);
-    if est[m] > lst[m] || est[a] > lst[a] {
-        return None;
-    }
-    spfa_est((s, b), (m, a, off), (&mut est, &lst))?;
-    spfa_lst((s, b), (m, a, off), (&est, &mut lst))?;
-    Some((est, lst))
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Forward SPFA propagating `est` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
-fn spfa_est(
-    (s, b): (&Ims, &MatchBounds),
-    extra: (usize, usize, i32),
-    (est, lst): (&mut [i32], &[i32]),
-) -> Option<()> {
-    let mut sp = init_spfa(est.len(), (extra.0, extra.1));
-    while let Some(u) = sp.0.pop_front() {
-        sp.1[u] = false;
-        let arcs = out_arcs((s, b), u, extra);
-        relax_est_arcs((est[u], &arcs), (est, lst), &mut sp)?;
-    }
-    Some(())
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Relax outgoing arcs of one node during forward SPFA.
-fn relax_est_arcs(
-    (eu, arcs): (i32, &[(usize, i32)]),
-    (est, lst): (&mut [i32], &[i32]),
-    sp: &mut (VecDeque<usize>, Vec<bool>, Vec<usize>),
-) -> Option<()> {
-    for &(v, w) in arcs {
-        if eu + w > est[v] {
-            est[v] = eu + w;
-            push_spfa(v, est[v] <= lst[v], (&mut sp.0, &mut sp.1, &mut sp.2))?;
-        }
-    }
-    Some(())
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Backward SPFA propagating `lst` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
-fn spfa_lst(
-    (s, b): (&Ims, &MatchBounds),
-    extra: (usize, usize, i32),
-    (est, lst): (&[i32], &mut [i32]),
-) -> Option<()> {
-    let mut sp = init_spfa(lst.len(), (extra.0, extra.1));
-    while let Some(v) = sp.0.pop_front() {
-        sp.1[v] = false;
-        let arcs = in_arcs((s, b), v, extra);
-        relax_lst_arcs((lst[v], &arcs), (est, lst), &mut sp)?;
-    }
-    Some(())
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Relax incoming arcs of one node during backward SPFA.
-fn relax_lst_arcs(
-    (lv, arcs): (i32, &[(usize, i32)]),
-    (est, lst): (&[i32], &mut [i32]),
-    sp: &mut (VecDeque<usize>, Vec<bool>, Vec<usize>),
-) -> Option<()> {
-    for &(u, w) in arcs {
-        if lv - w < lst[u] {
-            lst[u] = lv - w;
-            push_spfa(u, est[u] <= lst[u], (&mut sp.0, &mut sp.1, &mut sp.2))?;
-        }
-    }
-    Some(())
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Seed SPFA queue and tracking buffers with endpoints `(m, a)`.
-fn init_spfa(n: usize, (m, a): (usize, usize)) -> (VecDeque<usize>, Vec<bool>, Vec<usize>) {
-    let mut q = VecDeque::with_capacity(n);
-    let mut in_q = vec![false; n];
-    let vis = vec![0usize; n];
-    q.push_back(m);
-    in_q[m] = true;
-    if a != m {
-        q.push_back(a);
-        in_q[a] = true;
-    }
-    (q, in_q, vis)
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Enqueue `v` in SPFA after a relaxation step, failing on `est > lst` or `> n` visits (cycle).
-fn push_spfa(
-    v: usize,
-    ok: bool,
-    (q, in_q, vis): (&mut VecDeque<usize>, &mut [bool], &mut [usize]),
-) -> Option<()> {
-    if !ok {
-        return None;
-    }
-    if !in_q[v] {
-        vis[v] += 1;
-        if vis[v] > in_q.len() {
-            return None;
-        }
-        in_q[v] = true;
-        q.push_back(v);
-    }
-    Some(())
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Outgoing weighted arcs `(to, lat - dist * II)` of `u` including pair edges and `extra`.
-fn out_arcs(
-    (s, b): (&Ims, &MatchBounds),
-    u: usize,
-    (m, a, off): (usize, usize, i32),
-) -> Vec<(usize, i32)> {
-    let ii = s.rows.ii;
-    let mut out: Vec<(usize, i32)> = s.outs[u]
-        .iter()
-        .map(|&ei| {
-            let e = s.edges[ei];
-            (e.to, e.lat - e.dist as i32 * ii)
-        })
-        .collect();
-    out.extend_from_slice(&b.pair_out[u]);
-    if u == m {
-        out.push((a, off));
-    } else if u == a {
-        out.push((m, -off));
-    }
-    out
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Incoming weighted arcs `(from, lat - dist * II)` of `v` including pair edges and `extra`.
-fn in_arcs(
-    (s, b): (&Ims, &MatchBounds),
-    v: usize,
-    (m, a, off): (usize, usize, i32),
-) -> Vec<(usize, i32)> {
-    let ii = s.rows.ii;
-    let mut inc: Vec<(usize, i32)> = s.ins[v]
-        .iter()
-        .map(|&ei| {
-            let e = s.edges[ei];
-            (e.from, e.lat - e.dist as i32 * ii)
-        })
-        .collect();
-    inc.extend_from_slice(&b.pair_in[v]);
-    if v == a {
-        inc.push((m, off));
-    } else if v == m {
-        inc.push((a, -off));
-    }
-    inc
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Compute exact tight `(est, lst)` for `s` plus the active pair equality constraints `pairs`.
-fn compute_pair_bounds(s: &Ims, pairs: &[PairUnit]) -> Option<(Vec<i32>, Vec<i32>)> {
-    let mut b = MatchBounds::new(s);
-    for p in pairs {
-        let (est, lst) = try_relax_add(s, &b, (p.mul, p.alu, p.offset))?;
-        b.est = est;
-        b.lst = lst;
-        b.add_edge((p.mul, p.alu), p.offset);
-    }
-    Some((b.est, b.lst))
-}
-
 impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
-    // TRLC-LINKS: REQ-TC-911
-    /// Build a composite unit scheduler over `s` with active `pairs` and tight `(est, lst)`.
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-971
+    /// Build a composite unit scheduler over `s` with active `pairs`, tight `(est, lst)`,
+    /// and an incremental cyclic [`LiveTracker`].
     fn new(s: &'i mut Ims<'c, 'a>, pairs: &[PairUnit], (est, lst): (Vec<i32>, Vec<i32>)) -> Self {
         let n = s.rows.cx.g.ops.len();
         let mut partner = vec![None; n];
@@ -694,6 +173,7 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
             leader[p.alu] = false;
         }
         let rank = build_unit_ranks(s, (&leader, &partner), (&est, &lst));
+        let live = LiveTracker::new(s);
         Self {
             s,
             partner,
@@ -702,6 +182,7 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
             lst,
             evicted: vec![0; n],
             rank,
+            live,
             budget: 0,
             stuck: None,
         }
@@ -717,56 +198,96 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         self.partner[node].map_or(node, |p| p.0)
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Stage offset `k` (`0`, `+1`, or `-1`) of node `o` relative to its leader.
-    fn stage_off(&self, o: usize) -> i32 {
-        let node = self.s.rows.node_of(o).0;
-        if self.leader[node] {
-            return 0;
-        }
-        self.partner[node].map_or(0, |p| -p.1 / self.s.rows.ii)
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Tight dynamic `[lo, hi]` window for leader unit `u` across both ops if paired.
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Tight dynamic `[lo, hi]` window for leader unit `u` across both ops if paired,
+    /// incorporating SHARC+ `MulOperandsFresh` squaring clear distance.
     fn unit_window(&self, u: usize) -> (i32, i32) {
-        let (lo, hi) = self.s.window(u);
+        let (lo, hi) = self.op_window_eff(u);
         let (mut lo, mut hi) = (lo.max(self.est[u]), hi.min(self.lst[u]));
         if let Some((a, off)) = self.partner[u] {
-            let (la, ha) = self.s.window(a);
+            let (la, ha) = self.op_window_eff(a);
             lo = lo.max(la - off).max(self.est[a] - off);
             hi = hi.min(ha - off).min(self.lst[a] - off);
         }
         (lo, hi)
     }
 
+    // TRLC-LINKS: REQ-TC-970
+    /// Dynamic `[lo, hi]` window of node `o` using `edge_lat_eff` (`MulOperandsFresh` safe).
+    fn op_window_eff(&self, o: usize) -> (i32, i32) {
+        let (lo, hi) = self.s.window(o);
+        let cd = self.s.rows.cx.m.clear_dist(Hazard::MulOperandsFresh);
+        if cd <= self.s.rows.cx.m.result_lat() {
+            return (lo, hi);
+        }
+        (self.eff_in_lo(o, lo), self.eff_out_hi(o, hi))
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Raise lower bound `lo` across placed incoming edges using `edge_lat_eff`.
+    fn eff_in_lo(&self, o: usize, mut lo: i32) -> i32 {
+        for &ei in &self.s.ins[o] {
+            let e = self.s.edges[ei];
+            if let Some(tp) = self.s.rows.t[e.from] {
+                lo = lo.max(tp + edge_lat_eff(self.s, ei) - e.dist as i32 * self.s.rows.ii);
+            }
+        }
+        lo
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Lower upper bound `hi` across placed outgoing edges using `edge_lat_eff`.
+    fn eff_out_hi(&self, o: usize, mut hi: i32) -> i32 {
+        for &ei in &self.s.outs[o] {
+            let e = self.s.edges[ei];
+            if let Some(tw) = self.s.rows.t[e.to] {
+                hi = hi.min(tw - edge_lat_eff(self.s, ei) + e.dist as i32 * self.s.rows.ii);
+            }
+        }
+        hi
+    }
+
     // TRLC-LINKS: REQ-TC-911
     /// Whether leader unit `u` fits atomically at `t` (fast O(1) compute-empty check first;
     /// global pair consistency was already verified during `match_units`).
     fn unit_fits(&self, u: usize, t: i32) -> bool {
-        let lim = self.s.limit();
         let Some((a, off)) = self.partner[u] else {
             return self.s.rows.fits(u, t);
         };
+        self.paired_slot_fits((u, a, off), t)
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Whether paired `(u, a)` at `(t, t + off)` fits on row `t` without hazards.
+    fn paired_slot_fits(&self, (u, a, off): (usize, usize, i32), t: i32) -> bool {
         let ta = t + off;
-        if ta < 0 || ta > lim {
+        if ta < 0 || ta > self.s.limit() {
             return false;
         }
         let r = &self.s.rows;
-        let sl = r.mrt.at(t);
-        if sl.mul.is_some() || !sl.alu_open() || !sl.compute_free() {
+        if !pair_row_open(r, t) || !r.fits(u, t) || !r.fits(a, ta) {
             return false;
         }
-        r.fits(u, t) && r.fits(a, ta)
+        off != 0 || pair_fresh_ok(r, (u, a), t)
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-971
+    /// Atomically place leader unit `u` at `t` and sync [`LiveTracker`].
+    fn unit_put(&mut self, u: usize, t: i32) -> bool {
+        let partner = self.partner[u];
+        let ok = match partner {
+            None => self.s.rows.put(u, t),
+            Some((a, off)) => self.put_paired(u, (a, t, t + off)),
+        };
+        if ok {
+            self.live.sync_unit(self.s, u, partner);
+        }
+        ok
     }
 
     // TRLC-LINKS: REQ-TC-911
-    /// Atomically place leader unit `u` at `t` (rolling back `u` if follower fails).
-    fn unit_put(&mut self, u: usize, t: i32) -> bool {
-        let Some((a, off)) = self.partner[u] else {
-            return self.s.rows.put(u, t);
-        };
-        let ta = t + off;
+    /// Atomically place paired `(u, a)` at `(t, ta)`, rolling back `u` if `a` fails.
+    fn put_paired(&mut self, u: usize, (a, t, ta): (usize, i32, i32)) -> bool {
         if ta < 0 || ta > self.s.limit() || !self.s.rows.put(u, t) {
             return false;
         }
@@ -777,39 +298,152 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         false
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Atomically remove leader unit `u` (and its paired follower if present) from `Rows`.
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-971
+    /// Atomically remove leader unit `u` (and paired follower) from `Rows` and sync live counts.
     fn unit_take(&mut self, u: usize) {
+        let partner = self.partner[u];
         self.s.rows.take(u);
-        if let Some((a, _)) = self.partner[u] {
+        if let Some((a, _)) = partner {
             self.s.rows.take(a);
         }
+        self.live.sync_unit(self.s, u, partner);
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Three-phase compute-first wave over composite units: (1) pack compute/non-mem units
-    /// forward in cone-local or critical-path (`lst`) order with zero store-drain gaps,
-    /// (2) place stores and guard forward on free bus/call rows, (3) place loads backward
-    /// just-in-time before their consumers.
-    fn compute_first_wave(&mut self, cone_rank: &[usize], (margin, cone_first): (i32, bool)) {
-        self.place_compute_phase(cone_rank, (margin, cone_first));
-        self.place_stores_and_guard();
-        self.place_loads_backward(cone_rank, margin);
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Starting row for forward compute/store phases: aligned with guarded loads when anchored,
-    /// or `ii / 2` when unanchored so loads have full pre-compute bus headroom.
+    // TRLC-LINKS: REQ-TC-970
+    /// Starting row for forward cone placement: aligned with guarded window when anchored,
+    /// backing up if any compute op's `lst` would otherwise be missed on 2-cycle targets.
     fn wave_start(&self) -> i32 {
         let ii = self.s.rows.ii;
-        match self.s.anchor {
+        let base = match self.s.anchor {
             Some(tg) => (tg - ii + 1).max(0),
             None => ii / 2,
+        };
+        let (min_est, min_lst) = self.compute_bound_extremes();
+        base.min(min_lst - 8).max(min_est).max(0)
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Minimum `(est, lst)` across all compute leader units (defaults to `(0, limit)`).
+    fn compute_bound_extremes(&self) -> (i32, i32) {
+        let mut min_est = i32::MAX;
+        let mut min_lst = i32::MAX;
+        for u in 0..self.leader.len() {
+            if self.leader[u] && self.is_compute_unit(u) {
+                min_est = min_est.min(self.est[u]);
+                min_lst = min_lst.min(self.lst[u]);
+            }
+        }
+        if min_est > min_lst {
+            (0, self.s.limit())
+        } else {
+            (min_est, min_lst)
         }
     }
 
+    // TRLC-LINKS: REQ-TC-970, REQ-TC-971
+    /// Lifetime-aware initial placement in forward or backward contracted supernode order,
+    /// followed by tight just-in-time load placement.
+    fn place_initial(&mut self, cone_rank: &[usize], mode: PlaceMode) {
+        let dag = build_super_dag(self.s, (&self.leader, &self.partner));
+        match mode {
+            PlaceMode::FwdCone => self.place_cycle_wave(&dag, (cone_rank, true)),
+            PlaceMode::BwdCone => self.place_super_bwd(&dag, cone_rank),
+            PlaceMode::LstWave => self.place_cycle_wave(&dag, (cone_rank, false)),
+        }
+        place_loads_tight(self.s, (&self.est, &self.lst), &mut self.live);
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Dense cycle-by-cycle compute-first wave (zero inter-compute gaps): places one ready
+    /// compute supernode per cycle (`live_mode = true` minimizes live pressure + defers pure
+    /// leaves; `false` orders by ascending `lst`), then drains stores and unanchored guard.
+    fn place_cycle_wave(&mut self, dag: &SuperDag, (cone_rank, live_mode): (&[usize], bool)) {
+        self.place_compute_cycles(dag, (cone_rank, live_mode));
+        self.place_stores_and_guard(dag);
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Phase 1: sweep `t = wave_start..=limit` placing ready compute supernodes densely.
+    fn place_compute_cycles(&mut self, dag: &SuperDag, (cone_rank, live_mode): (&[usize], bool)) {
+        let mut left: Vec<usize> = dag
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&u| self.is_compute_unit(u) && self.s.rows.t[u].is_none())
+            .collect();
+        for t in self.wave_start()..=self.s.limit() {
+            if left.is_empty() {
+                break;
+            }
+            let ready = self.ready_compute_at(dag, &left, (t, cone_rank, live_mode));
+            self.place_ready_at(t, &ready, &mut left);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Whether leader unit `u` is a compute/select/gather op (neither load, via-load, store, nor guard).
+    fn is_compute_unit(&self, u: usize) -> bool {
+        let r = &self.s.rows;
+        !is_any_load(r, u)
+            && !matches!(r.cx.g.ops[u].kind, Kind::Store { .. })
+            && r.cx.unit(u) != Unit::Call
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Ready compute leader units eligible at cycle `t`, sorted by live delta or `lst`.
+    fn ready_compute_at(
+        &self,
+        dag: &SuperDag,
+        left: &[usize],
+        (t, cone_rank, live_mode): (i32, &[usize], bool),
+    ) -> Vec<usize> {
+        let mut ready: Vec<(bool, i32, usize, i32, usize)> = left
+            .iter()
+            .copied()
+            .filter(|&u| {
+                dag.preds[u]
+                    .iter()
+                    .all(|&p| !self.is_compute_unit(p) || self.s.rows.t[p].is_some())
+            })
+            .filter_map(|u| self.cycle_ready_key(dag, u, (t, cone_rank, live_mode)))
+            .collect();
+        ready.sort_unstable();
+        ready.into_iter().map(|x| x.4).collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Sort key for a ready compute leader `u` at cycle `t`: in `live_mode`, protects urgent
+    /// slack first, then follows cone-local min-live rank (`max` partner rank) while deferring
+    /// pure compute leaves (`preds.is_empty()`).
+    fn cycle_ready_key(
+        &self,
+        dag: &SuperDag,
+        u: usize,
+        (t, cone_rank, live_mode): (i32, &[usize], bool),
+    ) -> Option<(bool, i32, usize, i32, usize)> {
+        let (lo, hi) = self.unit_window(u);
+        if t < lo || t > hi {
+            return None;
+        }
+        if !live_mode {
+            return Some((false, hi, 0, self.lst[u], u));
+        }
+        let margin = if self.s.rows.cx.m.result_lat() > 1 {
+            10
+        } else {
+            4
+        };
+        let urgent = hi - t <= margin;
+        let cr = self.partner[u].map_or(cone_rank[u], |(a, _)| cone_rank[u].max(cone_rank[a]));
+        let is_leaf = dag.preds[u].is_empty();
+        if urgent {
+            return Some((false, hi - t - 10_000, cr, self.lst[u], u));
+        }
+        Some((is_leaf, cr as i32, 0, self.lst[u], u))
+    }
+
     // TRLC-LINKS: REQ-TC-911
-    /// Place all fitting leaders in `ready` on row `t` and remove placed entries from `left`.
+    /// Place all fitting leaders in `ready` on cycle `t` and remove placed entries from `left`.
     fn place_ready_at(&mut self, t: i32, ready: &[usize], left: &mut Vec<usize>) {
         let mut took = Vec::new();
         for &u in ready {
@@ -823,56 +457,13 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-911
-    /// Phase 1: place all compute/non-mem leader units forward in cone-local or `lst` order.
-    fn place_compute_phase(&mut self, cone_rank: &[usize], (margin, cone_first): (i32, bool)) {
-        let mut left: Vec<usize> = self
-            .unplaced_leaders()
-            .into_iter()
-            .filter(|&u| self.is_compute_unit(u))
-            .collect();
-        for t in self.wave_start()..=self.s.limit() {
-            if left.is_empty() {
-                break;
-            }
-            let mut ready: Vec<(bool, usize, i32, i32, usize)> = left
-                .iter()
-                .copied()
-                .filter(|&u| self.compute_preds_placed(u))
-                .filter_map(|u| self.compute_ready_key(u, (t, margin, cone_first), cone_rank))
-                .collect();
-            ready.sort_unstable();
-            let ops: Vec<usize> = ready.into_iter().map(|x| x.4).collect();
-            self.place_ready_at(t, &ops, &mut left);
-        }
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Sort key for a Phase-1 compute leader unit `u` eligible at row `t`.
-    fn compute_ready_key(
-        &self,
-        u: usize,
-        (t, margin, cone_first): (i32, i32, bool),
-        cone_rank: &[usize],
-    ) -> Option<(bool, usize, i32, i32, usize)> {
-        let (lo, hi) = self.unit_window(u);
-        if t < lo || t > hi {
-            return None;
-        }
-        let cr = self.partner[u].map_or(cone_rank[u], |(a, _)| cone_rank[u].min(cone_rank[a]));
-        if cone_first {
-            Some((hi - t > margin, cr, self.lst[u], self.est[u], u))
-        } else {
-            Some((false, 0, self.lst[u], self.est[u], u))
-        }
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Phase 2: place stores and unanchored guard forward as soon as compute producers finish.
-    fn place_stores_and_guard(&mut self) {
-        let mut left: Vec<usize> = self
-            .unplaced_leaders()
-            .into_iter()
-            .filter(|&u| !self.s.rows.is_load(u))
+    /// Phase 2: place remaining stores and unanchored guard forward as soon as compute finishes.
+    fn place_stores_and_guard(&mut self, dag: &SuperDag) {
+        let mut left: Vec<usize> = dag
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&u| self.s.rows.t[u].is_none())
             .collect();
         for t in self.wave_start()..=self.s.limit() {
             if left.is_empty() {
@@ -881,7 +472,7 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
             let mut ready: Vec<(u8, i32, usize)> = left
                 .iter()
                 .copied()
-                .filter(|&u| self.non_load_preds_placed(u))
+                .filter(|&u| dag.preds[u].iter().all(|&p| self.s.rows.t[p].is_some()))
                 .filter_map(|u| {
                     let (lo, hi) = self.unit_window(u);
                     let is_call = u8::from(self.s.rows.cx.unit(u) == Unit::Call);
@@ -894,128 +485,172 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Phase 3: place remaining loads backward just-in-time before their consumers, placing
-    /// single-bus (`DM`/`PM`-pinned) loads before `any`-bus loads so flexible loads take `PM`.
-    fn place_loads_backward(&mut self, cone_rank: &[usize], margin: i32) {
-        let mut left: Vec<usize> = self
-            .unplaced_leaders()
-            .into_iter()
-            .filter(|&u| self.s.rows.is_load(u))
-            .collect();
-        for t in (0..=self.s.limit()).rev() {
-            if left.is_empty() {
-                break;
+    // TRLC-LINKS: REQ-TC-970, REQ-TC-971
+    /// Place compute supernodes in backward min-live cone order, then hoist stores tightly.
+    fn place_super_bwd(&mut self, dag: &SuperDag, cone_rank: &[usize]) {
+        let ord = supernode_bwd_order(self.s, dag, cone_rank);
+        let mut cursor = self.s.anchor.unwrap_or_else(|| self.s.limit() - 2);
+        for u in ord {
+            if self.s.rows.t[u].is_some() {
+                continue;
             }
-            let mut ready: Vec<(bool, bool, std::cmp::Reverse<i32>, usize, usize)> = left
-                .iter()
-                .copied()
-                .filter_map(|u| self.load_ready_key(u, (t, margin), cone_rank))
-                .collect();
-            ready.sort_unstable();
-            let ops: Vec<usize> = ready.into_iter().map(|x| x.4).collect();
-            self.place_ready_at(t, &ops, &mut left);
+            if let Some(t) = self.place_one_supernode(u, dag, (cursor, true)) {
+                cursor = t;
+            }
+        }
+        self.place_stores_tight(dag);
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Place unplaced stores immediately after their producers (earliest fitting row in `[lo, hi]`).
+    fn place_stores_tight(&mut self, dag: &SuperDag) {
+        let mut stores: Vec<usize> = dag
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&u| {
+                self.s.rows.t[u].is_none()
+                    && matches!(self.s.rows.cx.g.ops[u].kind, Kind::Store { .. })
+            })
+            .collect();
+        stores.sort_by_key(|&u| (self.unit_window(u).0, u));
+        for u in stores {
+            self.try_place_store_tight(u);
         }
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Sort key for a load `u` eligible at row `t`: urgent first, pinned-bus before `any`-bus.
-    fn load_ready_key(
-        &self,
-        u: usize,
-        (t, margin): (i32, i32),
-        cone_rank: &[usize],
-    ) -> Option<(bool, bool, std::cmp::Reverse<i32>, usize, usize)> {
+    // TRLC-LINKS: REQ-TC-970
+    /// Place single unplaced store `u` at its earliest live-minimal fitting row.
+    fn try_place_store_tight(&mut self, u: usize) {
         let (lo, hi) = self.unit_window(u);
-        if t < lo || t > hi {
+        if let Some(t) = (lo <= hi)
+            .then(|| self.pick_best_live_row(u, (lo, hi), (lo, false)))
+            .flatten()
+        {
+            self.unit_put(u, t);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-970, REQ-TC-971
+    /// Place supernode `u` on the fitting row in `[lo, hi]` minimizing `(over_cap, at_cap,
+    /// added_live_cycles, dist_from_anchor)`, anchored to placed preds/succs or siblings.
+    fn place_one_supernode(
+        &mut self,
+        u: usize,
+        dag: &SuperDag,
+        (cursor, prefer_late): (i32, bool),
+    ) -> Option<i32> {
+        let (lo, hi) = self.unit_window(u);
+        if lo > hi {
             return None;
         }
+        let anchor_t = self.supernode_anchor(u, dag, (lo, hi, cursor, prefer_late));
+        let t = self.pick_best_live_row(u, (lo, hi), (anchor_t, prefer_late))?;
+        self.unit_put(u, t).then_some(t)
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Ideal anchor cycle for supernode `u`: `lo` when only preds placed, `hi` when only succs
+    /// placed, or nearest placed sibling/cursor when seeding a cone or leaf op.
+    fn supernode_anchor(
+        &self,
+        u: usize,
+        dag: &SuperDag,
+        (lo, hi, cursor, prefer_late): (i32, i32, i32, bool),
+    ) -> i32 {
+        let has_pred = dag.preds[u].iter().any(|&p| self.s.rows.t[p].is_some());
+        let has_succ = dag.succs[u].iter().any(|&w| self.s.rows.t[w].is_some());
+        match (has_pred, has_succ) {
+            (true, false) => lo,
+            (false, true) => hi,
+            (true, true) => {
+                if prefer_late {
+                    hi
+                } else {
+                    lo
+                }
+            }
+            (false, false) => self
+                .sibling_anchor(u, dag)
+                .unwrap_or_else(|| cursor.min(hi - ((hi - lo) / 4).min(8)))
+                .clamp(lo, hi),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Time of an already-placed sibling (another pred of `u`'s consumer, or another reader of
+    /// `u`'s loaded operands) so pure leaves land adjacent to their consumer's cone.
+    fn sibling_anchor(&self, u: usize, dag: &SuperDag) -> Option<i32> {
+        self.sibling_pred_anchor(u, dag)
+            .or_else(|| self.sibling_use_anchor(u, dag))
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Latest placed time among co-predecessors of `u`'s consumers in `dag`.
+    fn sibling_pred_anchor(&self, u: usize, dag: &SuperDag) -> Option<i32> {
+        dag.succs[u]
+            .iter()
+            .flat_map(|&w| dag.preds[w].iter().copied())
+            .filter(|&p| p != u)
+            .filter_map(|p| self.s.rows.t[p])
+            .max()
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Latest placed time among peer leaders reading any source operand of `u`.
+    fn sibling_use_anchor(&self, u: usize, dag: &SuperDag) -> Option<i32> {
         let cx = self.s.rows.cx;
-        let flex = crate::rows::region_of(cx, u)
-            .is_some_and(|r| cx.d.regions[r].bus == crate::desc::Bus::Any);
-        Some((
-            t - lo > margin,
-            flex,
-            std::cmp::Reverse(lo),
-            usize::MAX - cone_rank[u],
-            u,
-        ))
+        dag.srcs[u]
+            .iter()
+            .flat_map(|&v| cx.g.uses[v].iter().map(|&(r, _)| self.leader_of(r)))
+            .filter(|&l| l != u)
+            .filter_map(|l| self.s.rows.t[l])
+            .max()
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Whether leader unit `u` belongs to Phase 1 (not a load, store, or call/guard).
-    fn is_compute_unit(&self, u: usize) -> bool {
-        let cx = self.s.rows.cx;
-        !self.s.rows.is_load(u)
-            && !matches!(cx.g.ops[u].kind, Kind::Store { .. })
-            && cx.unit(u) != Unit::Call
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Whether every Phase-1 incoming folded predecessor of leader `u` is already placed.
-    fn compute_preds_placed(&self, u: usize) -> bool {
-        if !self.op_compute_preds_placed(u, u) {
-            return false;
-        }
-        self.partner[u].is_none_or(|(a, _)| self.op_compute_preds_placed(a, u))
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Check incoming Phase-1 folded precedence edges to `op` belonging to leader `u`.
-    fn op_compute_preds_placed(&self, op: usize, u: usize) -> bool {
-        let dst_off = self.stage_off(op);
-        for &ei in &self.s.ins[op] {
-            let e = self.s.edges[ei];
-            let src = self.leader_of(e.from);
-            let eff_dist = e.dist as i32 + dst_off - self.stage_off(e.from);
-            if src == u || e.lat < 0 || eff_dist > 0 {
+    // TRLC-LINKS: REQ-TC-971
+    /// Best fitting row for `u` in `lo..=hi` minimizing incremental `(over_cap, at_cap,
+    /// added_live_cycles, dist_from_anchor)` over up to `ii` rows nearest `anchor_t`.
+    fn pick_best_live_row(
+        &self,
+        u: usize,
+        (lo, hi): (i32, i32),
+        (anchor_t, prefer_late): (i32, bool),
+    ) -> Option<i32> {
+        let rows = scan_rows_around((lo, hi), anchor_t, (self.s.rows.ii as usize).min(16));
+        let mut best: Option<(LiveRowKey, i32)> = None;
+        for t in rows {
+            let Some(key) = self.live_row_key(u, t, (anchor_t, prefer_late)) else {
                 continue;
+            };
+            if best.is_none_or(|(bk, _)| key < bk) {
+                best = Some((key, t));
             }
-            if self.is_compute_unit(src) && self.s.rows.t[src].is_none() {
-                return false;
-            }
-        }
-        true
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// List of currently unplaced composite leader units.
-    fn unplaced_leaders(&self) -> Vec<usize> {
-        let n = self.s.rows.cx.g.ops.len();
-        (0..n)
-            .filter(|&u| self.leader[u] && self.s.rows.t[u].is_none())
-            .collect()
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Whether every non-load incoming folded predecessor of leader `u` is placed.
-    fn non_load_preds_placed(&self, u: usize) -> bool {
-        if !self.op_non_load_preds_placed(u, u) {
-            return false;
-        }
-        self.partner[u].is_none_or(|(a, _)| self.op_non_load_preds_placed(a, u))
-    }
-
-    // TRLC-LINKS: REQ-TC-911
-    /// Check non-load incoming folded precedence edges to `op` belonging to leader `u`.
-    fn op_non_load_preds_placed(&self, op: usize, u: usize) -> bool {
-        let dst_off = self.stage_off(op);
-        for &ei in &self.s.ins[op] {
-            let e = self.s.edges[ei];
-            let src = self.leader_of(e.from);
-            let eff_dist = e.dist as i32 + dst_off - self.stage_off(e.from);
-            if src == u || e.lat < 0 || eff_dist > 0 {
-                continue;
-            }
-            if !self.s.rows.is_load(src) && self.s.rows.t[src].is_none() {
-                return false;
+            if is_ideal_live_row(key) {
+                break;
             }
         }
-        true
+        best.map(|(_, t)| t)
+    }
+
+    // TRLC-LINKS: REQ-TC-971
+    /// Incremental live-pressure key for leader `u` at fitting row `t` (`None` if not fitting).
+    fn live_row_key(
+        &self,
+        u: usize,
+        t: i32,
+        (anchor_t, prefer_late): (i32, bool),
+    ) -> Option<(u32, u32, i32, i32, i32)> {
+        if !self.unit_fits(u, t) {
+            return None;
+        }
+        let (over, tight, added) = self.live.score_unit(self.s, (u, self.partner[u], t));
+        let tie = if prefer_late { -t } else { t };
+        Some((over, tight, added, (t - anchor_t).abs(), tie))
     }
 
     // TRLC-LINKS: REQ-TC-911
-    /// Composite IMS eviction over all leader units left unplaced by `compute_first_wave`.
+    /// Composite IMS eviction over all leader units left unplaced by initial placement.
     fn iterate(&mut self) -> bool {
         let n = self.s.rows.cx.g.ops.len();
         let mut queue: BTreeSet<(usize, usize)> = (0..n)
@@ -1033,16 +668,17 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         self.s.edges_hold()
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Place one unplaced leader unit `u`, evicting blockers atomically as leader units;
-    /// prefers cheap memory-bus evictions over delaying placed compute readers.
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-971
+    /// Place one unplaced leader unit `u`, choosing a register-pressure-minimal free row or
+    /// evicting blockers atomically as leader units.
     fn step(&mut self, u: usize, queue: &mut BTreeSet<(usize, usize)>) -> bool {
         let (lo, hi) = self.unit_window(u);
         let top = self.lst[u].min(lo + self.s.rows.ii - 1);
         let hi = hi.min(top);
         let back = self.partner[u].is_none() && self.s.read_placed(u);
         let free = self.unit_free_row(u, (lo, hi, top), back);
-        let t = free.unwrap_or_else(|| self.unit_forced(u, (lo, top)));
+        let force_lo = self.forced_lower(u, (lo, top));
+        let t = free.unwrap_or_else(|| self.unit_forced(u, (force_lo, lo, top)));
         if free.is_none() && self.try_delay_fallback((u, t, back), (lo, hi), queue) {
             return true;
         }
@@ -1052,6 +688,25 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         }
         self.commit_step(u, (t, free.is_some()), queue);
         true
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-971
+    /// Lower bound of forced eviction search: opens backward only when the window is empty,
+    /// every row hits an immovable guard, or `u` is caught in a narrow revisit ping-pong.
+    fn forced_lower(&self, u: usize, (lo, top): (i32, i32)) -> i32 {
+        let empty = lo > top;
+        let revisit = self.evicted[u] >= 2 && top - lo < 2;
+        let guard_wall = !empty && (lo..=top).all(|t| self.unit_cost(u, t) >= GUARD_COST);
+        if !(empty || revisit || guard_wall) {
+            return lo;
+        }
+        let span = if self.evicted[u] < 4 {
+            12.min(self.s.rows.ii - 1)
+        } else {
+            self.s.rows.ii - 1
+        };
+        let back_lim = top.min(lo) - span;
+        self.est[u].max(back_lim).min(top)
     }
 
     // TRLC-LINKS: REQ-TC-911
@@ -1066,14 +721,19 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-911
-    /// Clear blockers (if forced), place leader `u` at `t`, and re-queue any broken neighbors.
+    /// Clear blockers (if forced or dynamic check failed), place leader `u` at `t`, and re-queue
+    /// any broken neighbors.
     fn commit_step(
         &mut self,
         u: usize,
         (t, is_free): (i32, bool),
         queue: &mut BTreeSet<(usize, usize)>,
     ) {
-        if (is_free || self.unit_clear(u, t, queue)) && self.unit_put(u, t) {
+        if is_free && self.unit_put(u, t) {
+            self.unit_evict_late(u, queue);
+            return;
+        }
+        if self.unit_clear(u, t, queue) && self.unit_put(u, t) {
             self.unit_evict_late(u, queue);
             return;
         }
@@ -1130,7 +790,7 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-911
-    /// First free row for leader unit `u` in `lo..=top` (or last in `lo..=hi` for loads).
+    /// Earliest (or latest for loads) fitting row for leader `u` in `lo..=hi` (or `lo..=top`).
     fn unit_free_row(&self, u: usize, (lo, hi, top): (i32, i32, i32), back: bool) -> Option<i32> {
         if self.partner[u].is_none() && !back {
             if let Some(t) = wave::partner_fit(&self.s.rows, u, (lo, hi, top)) {
@@ -1138,18 +798,18 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
             }
         }
         if back {
-            (lo..=hi).rev().find(|&t| self.unit_fits(u, t))
-        } else {
-            (lo..=top).find(|&t| self.unit_fits(u, t))
+            return (lo..=hi).rev().find(|&t| self.unit_fits(u, t));
         }
+        (lo..=top).find(|&t| self.unit_fits(u, t))
     }
 
-    // TRLC-LINKS: REQ-TC-911
-    /// Lowest eviction-cost row in `lo..=top` for leader unit `u`.
-    fn unit_forced(&self, u: usize, (lo, top): (i32, i32)) -> i32 {
-        (lo..=top.max(lo))
-            .min_by_key(|&t| (self.unit_cost(u, t), t))
-            .unwrap_or(lo)
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-971
+    /// Lowest eviction-cost row in `force_lo..=top` for leader `u`, breaking backward ties
+    /// closest to `lo` so predecessor nudges stay local instead of jumping across stages.
+    fn unit_forced(&self, u: usize, (force_lo, lo, top): (i32, i32, i32)) -> i32 {
+        (force_lo..=top.max(force_lo))
+            .min_by_key(|&t| (self.unit_cost(u, t), (lo - t).max(0), t))
+            .unwrap_or(force_lo)
     }
 
     // TRLC-LINKS: REQ-TC-911
@@ -1195,7 +855,122 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         out.sort_unstable();
         out.dedup();
         out.retain(|&x| x != u);
+        if out.is_empty() && !self.unit_fits(u, t) {
+            self.push_hazard_blockers(u, t, &mut out);
+        }
         out
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Append neighboring compute leaders causing an `FmulToFixed` or `MulOperandsFresh` stall.
+    fn push_hazard_blockers(&self, u: usize, t: i32, out: &mut Vec<usize>) {
+        self.push_fmul_fixed_unit(u, t, out);
+        self.push_fresh_unit(u, t, out);
+        out.sort_unstable();
+        out.dedup();
+        out.retain(|&x| x != u);
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Append `FmulToFixed` conflict leaders for leader `u` and its optional partner.
+    fn push_fmul_fixed_unit(&self, u: usize, t: i32, out: &mut Vec<usize>) {
+        let fd = self.s.rows.cx.m.clear_dist(Hazard::FmulToFixed);
+        if fd <= 1 {
+            return;
+        }
+        self.push_fmul_fixed_near(u, (t, fd), out);
+        if let Some((a, off)) = self.partner[u] {
+            self.push_fmul_fixed_near(a, (t + off, fd), out);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Append `MulOperandsFresh` conflict leaders for leader `u` and its optional partner.
+    fn push_fresh_unit(&self, u: usize, t: i32, out: &mut Vec<usize>) {
+        let m = self.s.rows.cx.m;
+        let cd = m.clear_dist(Hazard::MulOperandsFresh);
+        if cd <= m.result_lat() {
+            return;
+        }
+        self.push_fresh_blockers(u, (t, cd), out);
+        if let Some((a, off)) = self.partner[u] {
+            self.push_fresh_blockers(a, (t + off, cd), out);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Append placed leaders whose `MulOperandsFresh` distance with `o` at `t` is `< cd`.
+    fn push_fresh_blockers(&self, o: usize, (t, cd): (i32, i32), out: &mut Vec<usize>) {
+        self.push_fresh_preds(o, (t, cd), out);
+        self.push_fresh_uses(o, (t, cd), out);
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Append placed compute producers too close to `FMul` op `o` at `t`.
+    fn push_fresh_preds(&self, o: usize, (t, cd): (i32, i32), out: &mut Vec<usize>) {
+        let r = &self.s.rows;
+        if r.cx.g.ops[o].kind != Kind::Compute(Opc::FMul) {
+            return;
+        }
+        for p in r.cx.g.ops[o]
+            .srcs
+            .iter()
+            .filter_map(|&v| r.cx.g.prod[v].filter(|&p| !r.is_load(p)))
+        {
+            if r.t[p].is_some_and(|tp| t - tp < cd) {
+                out.push(self.leader_of(p));
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Append placed `FMul` consumers of `o`'s outputs that sit `< cd` cycles after `t`.
+    fn push_fresh_uses(&self, o: usize, (t, cd): (i32, i32), out: &mut Vec<usize>) {
+        let r = &self.s.rows;
+        for m in r.cx.g.ops[o]
+            .dsts
+            .iter()
+            .flat_map(|&v| r.cx.g.uses[v].iter().map(|&(m, _)| m))
+        {
+            if r.cx.g.ops[m].kind == Kind::Compute(Opc::FMul)
+                && r.t[m].is_some_and(|tm| tm - t < cd)
+            {
+                out.push(self.leader_of(m));
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-970
+    /// Append leaders at `tc ± (1..fd)` that conflict with compute op `o` via `FmulToFixed`.
+    fn push_fmul_fixed_near(&self, o: usize, (t, fd): (i32, i32), out: &mut Vec<usize>) {
+        let r = &self.s.rows;
+        let Some((c, tc)) = r.compute_of(o, t) else {
+            return;
+        };
+        let Some(dir) = fmul_fixed_dir(&r.cx.g.ops[c].kind) else {
+            return;
+        };
+        for d in 1..fd {
+            self.push_fmul_row_conflicts(tc + dir * d, dir > 0, out);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Append leaders on modulo row `row` conflicting with `FmulToFixed` in direction `want_fixed`.
+    fn push_fmul_row_conflicts(&self, row: i32, want_fixed: bool, out: &mut Vec<usize>) {
+        let r = &self.s.rows;
+        let sl = r.mrt.at(row);
+        for p in [sl.mul, sl.alu].into_iter().flatten() {
+            let pk = &r.cx.g.ops[p].kind;
+            let conflict = if want_fixed {
+                fixed_operand(pk)
+            } else {
+                *pk == Kind::Compute(Opc::FMul)
+            };
+            if conflict {
+                out.push(self.leader_of(p));
+            }
+        }
     }
 
     // TRLC-LINKS: REQ-TC-911
@@ -1339,6 +1114,15 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
     }
 }
 
+// TRLC-LINKS: REQ-TC-970
+/// Up to `cap` rows inside `lo..=hi` ordered outward by distance from `anchor_t`.
+fn scan_rows_around((lo, hi): (i32, i32), anchor_t: i32, cap: usize) -> Vec<i32> {
+    let mut rows: Vec<i32> = (lo..=hi).collect();
+    rows.sort_by_key(|&t| ((t - anchor_t).abs(), t));
+    rows.truncate(cap);
+    rows
+}
+
 // TRLC-LINKS: REQ-TC-911
 /// Deterministic urgency ranks for composite leader units: guard first, then ascending `lst`
 /// (loads immediately after their earliest reader leader), `est`, and op index.
@@ -1375,4 +1159,126 @@ fn build_unit_ranks(
     let mut rank = vec![usize::MAX; n];
     order.iter().enumerate().for_each(|(k, &u)| rank[u] = k);
     rank
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Whether modulo row `t` has both compute slots open for an atomic `(Mul, Alu)` pair.
+fn pair_row_open(r: &Rows, t: i32) -> bool {
+    let sl = r.mrt.at(t);
+    sl.mul.is_none() && sl.alu_open() && sl.compute_free()
+}
+
+// TRLC-LINKS: REQ-TC-971
+/// Whether live-pressure row key is ideal (zero overflow, zero tight hits, added <= 2, at anchor).
+fn is_ideal_live_row((over, tight, added, dist, _): (u32, u32, i32, i32, i32)) -> bool {
+    let clear = over == 0 && tight == 0;
+    clear && added <= 2 && dist == 0
+}
+
+// TRLC-LINKS: REQ-TC-970
+/// Search direction (`+1` after `FMul`, `-1` before fixed-operand op) for `FmulToFixed`.
+fn fmul_fixed_dir(k: &Kind) -> Option<i32> {
+    if *k == Kind::Compute(Opc::FMul) {
+        Some(1)
+    } else if fixed_operand(k) {
+        Some(-1)
+    } else {
+        None
+    }
+}
+
+// TRLC-LINKS: REQ-TC-970
+/// Whether placing `(u, a)` on the same cycle `t` respects `MulOperandsFresh` with every
+/// already-placed `FMul` consumer reading both `u` and `a`.
+fn pair_fresh_ok(r: &Rows, (u, a): (usize, usize), t: i32) -> bool {
+    let cd = r.cx.m.clear_dist(Hazard::MulOperandsFresh);
+    if cd <= r.cx.m.result_lat() {
+        return true;
+    }
+    r.cx.g.ops[u]
+        .dsts
+        .iter()
+        .all(|&vu| val_fresh_ok_with(r, (vu, a), (t, cd)))
+}
+
+// TRLC-LINKS: REQ-TC-970
+/// Whether every placed `FMul` consumer reading both `vu` and an output of `a` sits `>= cd` after `t`.
+fn val_fresh_ok_with(r: &Rows, (vu, a): (usize, usize), (t, cd): (i32, i32)) -> bool {
+    let g = &r.cx.g;
+    for &(m, _) in &g.uses[vu] {
+        let shared = g.ops[m].kind == Kind::Compute(Opc::FMul)
+            && g.ops[a].dsts.iter().any(|va| g.ops[m].srcs.contains(va));
+        if shared && r.t[m].is_some_and(|tm| tm - t < cd) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ims::swing::{eval, order, orient};
+    use crate::model::Model;
+    use crate::prep::Ctx;
+    use crate::rows::Params;
+    use sharc_isa::target::Cpu;
+    use std::collections::BTreeSet;
+
+    // TRLC-LINKS: REQ-TC-970
+    /// 8-channel guarded tight-compute kernel (`16 Muls + 16 Alus + guard`, `II = 22`, `file_cap = 14`,
+    /// declared layer-by-layer): every `(Mul, Alu)` must pair (`16` pairs in `18` rows). Breadth-first
+    /// `LstWave` opens all 7 unguarded channels (`Pair1_0..6`) before any `Pair2_c` (`28 > 14` live),
+    /// while cone-local matching + `FwdCone` (`REQ-TC-970`) finishes each channel in `<= 6` regs.
+    fn tight_multichannel_ksd() -> String {
+        let mut t = String::from(
+            "kernel pair_mchan\nlanes 1\nregion A stream step=8 bus=pm\n\
+             region B stream step=8 bus=dm\nregion OUT stream step=8 bus=dm\n\
+             region OUT2 stream step=8 bus=pm\n\
+             pin k0 r4 1.0\npin k1 r12 1.0\n",
+        );
+        for c in 0..8 {
+            t += &format!("a{c} = load A@{c}\nb{c} = load B@{c}\n");
+        }
+        for c in 0..8 {
+            t += &format!("m{c} = fmul a{c} k0\np{c} = fadd b{c} k1\n");
+        }
+        for c in 0..8 {
+            t += &format!("n{c} = fmul a{c} m{c}\nq{c} = fadd b{c} p{c}\n");
+        }
+        for c in 0..8 {
+            t += &format!("store OUT@{c} n{c}\nstore OUT2@{c} q{c}\n");
+        }
+        t += "guard call _rare if le on q7 writes OUT2@7\n";
+        t
+    }
+
+    // TRLC-LINKS: REQ-TC-970
+    /// Cone-local matching (`high_slack = false`) and `FwdCone` placement keep the 8-channel
+    /// tight-II kernel inside `file_cap = 14` and validate without spills.
+    #[test]
+    fn cone_local_pair_placement_keeps_multichannel_under_cap() {
+        let d = crate::ksd::parse(&tight_multichannel_ksd()).expect("parse");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let ii = 22;
+        let p = Params {
+            gap: 60,
+            stages: 1,
+            swing: true,
+            ..Params::default()
+        };
+        let opt = orient::opt_mul_alu_pref(&cx, &BTreeSet::new());
+        let mut rows = Rows::new(&cx, &p, ii);
+        rows.set_opt_pref(opt.clone());
+        let mut s = Ims::new(rows, Some(ii - cx.m.call_tail() - 1)).expect("ims");
+        let ord = order::compute(&s, order::OrderKind::LoadGrouped);
+        assert!(run(&mut s, &ord, (&opt, PlaceMode::FwdCone, false)));
+        orient::refresh_hints(&mut s);
+        let rep = eval::evaluate(&s);
+        assert_eq!(rep.file_excess, 0, "cone-local placement must fit file_cap");
+        s.split_loads();
+        let sched = crate::color::color(&s).expect("color cone-local pair schedule");
+        let k = crate::emit::emit(&cx, &sched).expect("emit");
+        crate::validate::validate(&cx, &sched, &k).expect("validate");
+    }
 }

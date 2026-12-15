@@ -11,6 +11,8 @@ pub(crate) mod eval;
 mod order;
 pub(crate) mod orient;
 mod pair;
+mod pair_live;
+mod pair_match;
 pub(crate) mod reload_fix;
 pub(crate) mod repair;
 mod stage;
@@ -31,12 +33,17 @@ const TOP_REPAIR: usize = 2;
 type SwingTarget<'c, 'a> = (&'c Ctx<'a>, i32, &'c Params);
 
 /// Tight-packing pair-slack threshold at or below which composite pair units run first.
-const TIGHT_PACK_SLACK: i32 = 10;
+const TIGHT_PACK_SLACK: i32 = 6;
+/// Maximum `file_excess + grp_excess` for an immediate `carry-patch` return without `build_fresh`.
+const CARRY_FAST_EXCESS: usize = 40;
 
-/// Deterministic pair-unit candidates tried at tight compute IIs: `(order, margin, cone_first)`.
-const PAIR_CANDIDATES: [(OrderKind, i32, bool); 2] = [
-    (OrderKind::LoadGrouped, 4, true),
-    (OrderKind::LoadGrouped, 0, false),
+/// Deterministic pair-unit candidates tried at tight compute IIs:
+/// `(order, place_mode, high_slack_match)`.
+const PAIR_CANDIDATES: [(OrderKind, pair::PlaceMode, bool); 4] = [
+    (OrderKind::LoadGrouped, pair::PlaceMode::FwdCone, false),
+    (OrderKind::LoadGrouped, pair::PlaceMode::FwdCone, true),
+    (OrderKind::Backward, pair::PlaceMode::BwdCone, false),
+    (OrderKind::LoadGrouped, pair::PlaceMode::LstWave, true),
 ];
 
 /// Deterministic candidate portfolio: `(order_kind, urgency_margin, use_opt_pref)`.
@@ -63,15 +70,27 @@ pub(crate) fn build<'c, 'a>(
 ) -> Result<Ims<'c, 'a>, String> {
     let tgt = (cx, ii, p);
     let patched = try_carry(tgt, carry, log);
-    if let Some((ps, sc)) = patched.as_ref() {
-        if eval::fits_color_bounds(*sc) && color_fix::is_colorable(ps) {
-            return Ok(patched.expect("checked").0);
-        }
+    if carry_good_enough(&patched) {
+        return Ok(patched.expect("checked").0);
     }
-    match build_fresh(cx, (ii, p), log) {
+    let skip_fallback = patched.is_some();
+    match build_fresh(cx, (ii, p), (log, skip_fallback)) {
         Ok((s, sc)) => Ok(best_of(patched, (s, sc))),
         Err(note) => patched.map(|(s, _)| s).ok_or(note),
     }
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-971
+/// Whether a carried patch is already colourable or close enough to capacity (with no new
+/// `apart` constraints) that rebuilding from scratch cannot beat incremental reload repair.
+fn carry_good_enough(patched: &Option<(Ims<'_, '_>, EvalScore)>) -> bool {
+    let Some((ps, sc)) = patched.as_ref() else {
+        return false;
+    };
+    if eval::fits_color_bounds(*sc) && color_fix::is_colorable(ps) {
+        return true;
+    }
+    sc.0 == 0 && sc.1 <= CARRY_FAST_EXCESS
 }
 
 // TRLC-LINKS: REQ-TC-913
@@ -113,11 +132,12 @@ fn best_of<'c, 'a>(
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913
-/// Run the fresh cone-wave portfolio + eviction fallbacks and repair the top candidates.
+/// Run the fresh cone-wave portfolio (+ eviction fallbacks unless `skip_fallback`) and
+/// repair the top candidates.
 fn build_fresh<'c, 'a>(
     cx: &'c Ctx<'a>,
     (ii, p): (i32, &'c Params),
-    log: bool,
+    (log, skip_fallback): (bool, bool),
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let tgt = (cx, ii, p);
     let anchors = swing_anchors(cx, ii, p);
@@ -133,7 +153,7 @@ fn build_fresh<'c, 'a>(
         (&anchors, &opt_pref, &slack_pref),
         (&mut top, &mut notes),
     );
-    if top.is_empty() {
+    if top.is_empty() && !skip_fallback {
         run_fallbacks(
             tgt,
             (&anchors, &opt_pref, &slack_pref),
@@ -199,15 +219,15 @@ fn run_cone_candidates<'c, 'a>(
     false
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
 /// Run pre-matched composite `(Mul, Alu)` pair-unit candidates; `true` on zero-overflow exit.
 fn run_pair_candidates<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref): (&[Option<i32>], &[u16]),
     (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
 ) -> bool {
-    for &(kind, margin, cone_first) in &PAIR_CANDIDATES {
-        let res = try_pair_candidate(tgt, anchors, (kind, margin, cone_first, opt_pref));
+    for &(kind, mode, high_slack) in &PAIR_CANDIDATES {
+        let res = try_pair_candidate(tgt, anchors, (kind, mode, high_slack, opt_pref));
         if accept_candidate(res, top, notes) {
             return true;
         }
@@ -215,12 +235,12 @@ fn run_pair_candidates<'c, 'a>(
     false
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912
-/// Try one composite pair-unit `(kind, margin, cone_first, opt_pref)` across `anchors`.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
+/// Try one composite pair-unit `(kind, mode, high_slack, opt_pref)` across `anchors`.
 fn try_pair_candidate<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     anchors: &[Option<i32>],
-    (kind, margin, cone_first, opt_pref): (OrderKind, i32, bool, &[u16]),
+    (kind, mode, high_slack, opt_pref): (OrderKind, pair::PlaceMode, bool, &[u16]),
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let mut note = String::from("swing: pair-unit placement failed");
     for &anchor in anchors {
@@ -228,7 +248,7 @@ fn try_pair_candidate<'c, 'a>(
             continue;
         };
         let ord = order::compute(&s, kind);
-        if pair::run(&mut s, &ord, (opt_pref, margin, cone_first)) {
+        if pair::run(&mut s, &ord, (opt_pref, mode, high_slack)) {
             return Ok(finalize_candidate(s));
         }
         note = format!("pair anchor {anchor:?}: {}", wave::diagnose_fail(&s));
@@ -413,8 +433,11 @@ fn accept_candidate<'c, 'a>(
 }
 
 // TRLC-LINKS: REQ-TC-913
-/// Keep up to `TOP_REPAIR` lowest-scoring candidates in ascending [`EvalScore`] order.
+/// Keep up to `TOP_REPAIR` lowest-scoring distinct candidates in ascending [`EvalScore`] order.
 fn insert_top<'c, 'a>(top: &mut Vec<(Ims<'c, 'a>, EvalScore)>, cand: (Ims<'c, 'a>, EvalScore)) {
+    if top.iter().any(|b| b.1 == cand.1) {
+        return;
+    }
     let pos = top.iter().position(|b| cand.1 < b.1).unwrap_or(top.len());
     top.insert(pos, cand);
     top.truncate(TOP_REPAIR);

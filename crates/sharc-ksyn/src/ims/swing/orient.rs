@@ -432,7 +432,7 @@ fn distinct_and_allowed(r: &Rows, (m, a): (usize, usize)) -> bool {
 
 // TRLC-LINKS: REQ-TC-912
 /// Whether ops `a` and `b` share any `Select`-coalesced value unit among their operands.
-fn ops_share_unit(r: &Rows, a: usize, b: usize) -> bool {
+pub(super) fn ops_share_unit(r: &Rows, a: usize, b: usize) -> bool {
     let (sa, sb) = (&r.cx.g.ops[a].srcs, &r.cx.g.ops[b].srcs);
     sa.iter()
         .any(|&va| sb.iter().any(|&vb| r.val_units[va] == r.val_units[vb]))
