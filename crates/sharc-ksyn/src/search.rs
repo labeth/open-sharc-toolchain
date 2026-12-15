@@ -71,6 +71,10 @@ pub struct Budget {
     /// With chain-step counting: level chains (REQ-TC-910, [`crate::rows::Params::levels`];
     /// default off).
     pub levels: bool,
+    /// With the core: cone-wave swing modulo scheduler with balanced MF orientation and
+    /// dynamic pair consistency (REQ-TC-911, REQ-TC-912, [`crate::rows::Params::swing`];
+    /// default off).
+    pub swing: bool,
 }
 
 /// The bus accesses one spill adds (its store and its reload).
@@ -100,6 +104,7 @@ impl Default for Budget {
             chains: false,
             choose: false,
             levels: false,
+            swing: false,
         }
     }
 }
@@ -745,16 +750,19 @@ fn core_iis(
     Ok(None)
 }
 
-// TRLC-LINKS: REQ-TC-898, REQ-TC-906, REQ-TC-908, REQ-TC-909, REQ-TC-910
-/// The core's settings of budget `b`: the settings of the exact times only with them.
+// TRLC-LINKS: REQ-TC-898, REQ-TC-906, REQ-TC-908, REQ-TC-909, REQ-TC-910, REQ-TC-911, REQ-TC-914
+/// The core's settings of budget `b`: exact-only settings stay gated on `b.exact > 0`,
+/// while `chains` and `levels` also apply when `b.swing` is on.
 fn core_params(b: &Budget) -> crate::rows::Params {
     let exact = b.exact > 0;
+    let chain_mode = exact || b.swing;
     crate::rows::Params {
         cap_ms: b.cap_ms,
         warm: b.warm && exact,
-        chains: b.chains && exact,
+        chains: b.chains && chain_mode,
         choose: b.choose && exact,
-        levels: b.levels && b.chains && exact,
+        levels: b.levels && b.chains && chain_mode,
+        swing: b.swing,
         ..crate::core::params(b.stages, b.exact)
     }
 }

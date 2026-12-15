@@ -1,0 +1,935 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-KSYN
+//! Local register-pressure repair on scheduled times for `KSYN_SWING` (REQ-TC-913):
+//! iteratively relieves over-capacity register-file and MF role-group rows via atomic
+//! multi-reader group unpacking, MF partner swaps, single-op local row moves, and
+//! producer-consumer pair shifts, re-running balanced MF orientation and exact evaluation.
+
+use std::collections::BTreeSet;
+
+use super::eval::{self, EvalReport, EvalScore, UnitInfo};
+use super::{orient, wave};
+use crate::ims::Ims;
+use crate::ir::Unit;
+use crate::prep::Ctx;
+use crate::rows::{At, Claim, Params, Rows};
+
+/// Maximum repair passes over one candidate schedule.
+const REPAIR_PASSES: usize = 32;
+/// Deterministic cap on exact evaluations spent repairing one candidate.
+const MAX_EVALS: usize = 1800;
+/// Cap on evaluations once zero overflow is reached while polishing `16/16 -> 15/16` headroom.
+const HEADROOM_EVALS: usize = 600;
+/// Maximum candidate destination rows checked per op move.
+const ROW_TRY_CAP: usize = 20;
+/// Maximum hot units inspected per pass.
+const UNIT_TRY_CAP: usize = 16;
+/// Maximum solo swap partners checked per packed op.
+const SWAP_TRY_CAP: usize = 24;
+
+/// Saved `(node, time, claims)` entry for lossless rollback.
+type Snap = (usize, i32, Vec<(i32, Claim)>);
+
+/// Mutable best-state tracker across local repair moves.
+struct RepairState {
+    report: EvalReport,
+    hints: Vec<Option<bool>>,
+    evals: usize,
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Locally repair register-file and MF role-group pressure on placed schedule `s`, returning
+/// the final exact [`EvalScore`]. Clears hard `optMF` first so globally consistent partner
+/// swaps are unrestricted while `pair_ok_dynamic` still guarantees exact MF legality.
+pub(crate) fn repair(s: &mut Ims) -> EvalScore {
+    s.rows.set_opt_pref(Vec::new());
+    orient::refresh_hints(s);
+    let mut st = RepairState {
+        report: eval::evaluate(s),
+        hints: s.rows.orient_hints(),
+        evals: 0,
+    };
+    for _ in 0..REPAIR_PASSES {
+        if done_repairing(&st) || !run_pass(s, &mut st) {
+            break;
+        }
+    }
+    if !s.rows.p.chains {
+        keep_clean_tabs(s, &mut st);
+    }
+    s.rows.set_orient_hints(st.hints);
+    st.report.score
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Patch a carried schedule `prev` for updated settings `p` (e.g. newly added `Params::apart`
+/// values or tighter addressing limits) without discarding the working placement: tries both
+/// keeping apart-readers in place (displacing partners) and displacing apart-readers across
+/// 0–2 neighbor-unplace hops to open tight load-pinned windows, then repairs locally.
+pub(super) fn patch_carry<'c, 'a>(
+    cx: &'c Ctx<'a>,
+    (ii, p): (i32, &'c Params),
+    prev: &[Option<At>],
+) -> Option<(Ims<'c, 'a>, EvalScore)> {
+    for hops in 0..=2usize {
+        if let Some(got) = patch_at_hops((cx, ii, p), prev, hops) {
+            return Some(got);
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try both `keep_apart` polarities at one neighbor-unplace hop radius `hops`.
+fn patch_at_hops<'c, 'a>(
+    tgt: (&'c Ctx<'a>, i32, &'c Params),
+    prev: &[Option<At>],
+    hops: usize,
+) -> Option<(Ims<'c, 'a>, EvalScore)> {
+    let mut best: Option<(Ims<'c, 'a>, EvalScore)> = None;
+    for keep_apart in [true, false] {
+        let Some((s, sc)) = try_patch_mode(tgt, prev, (keep_apart, hops)) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|b| sc < b.1) {
+            best = Some((s, sc));
+        }
+        if eval::fits_color_bounds(sc) {
+            return best;
+        }
+    }
+    best
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// One carry-patch attempt (`keep_apart = true` places apart-readers first so their partners
+/// are displaced; `hops` unplaces 1–2 hops of movable neighbors around displaced ops to open
+/// tight windows before solo-swap and bounded eviction).
+fn try_patch_mode<'c, 'a>(
+    (cx, ii, p): (&'c Ctx<'a>, i32, &'c Params),
+    prev: &[Option<At>],
+    (keep_apart, hops): (bool, usize),
+) -> Option<(Ims<'c, 'a>, EvalScore)> {
+    let mut s = Ims::new(Rows::new(cx, p, ii), None)?;
+    seed_from_prev(&mut s, prev, keep_apart);
+    unplace_neighbor_hops(&mut s, hops);
+    swap_unplaced_with_solo(&mut s, prev);
+    if !wave::evict_remaining(&mut s, None) || !s.edges_hold() {
+        return None;
+    }
+    super::stage::shift(&mut s);
+    let sc = repair(&mut s);
+    Some((s, sc))
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Unplace `hops` layers of movable graph neighbors around currently unplaced nodes so
+/// load-sunk or critical-path neighbors open slack for relocating displaced ops.
+fn unplace_neighbor_hops(s: &mut Ims, hops: usize) {
+    let n = s.rows.cx.g.ops.len();
+    let mut frontier: Vec<usize> = (0..n)
+        .filter(|&o| s.rows.is_node(o) && s.rows.t[o].is_none())
+        .collect();
+    for _ in 0..hops {
+        let next = movable_neighbors(s, &frontier);
+        for &o in &next {
+            s.rows.take(o);
+        }
+        frontier = next;
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Distinct placed movable predecessor/successor nodes adjacent to `frontier`.
+fn movable_neighbors(s: &Ims, frontier: &[usize]) -> Vec<usize> {
+    let mut out = BTreeSet::new();
+    for &o in frontier {
+        collect_movable_adj(s, o, &mut out);
+    }
+    out.into_iter().collect()
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Insert placed movable predecessors and successors of `o` into `out`.
+fn collect_movable_adj(s: &Ims, o: usize, out: &mut BTreeSet<usize>) {
+    let preds = s.ins[o].iter().map(|&e| s.edges[e].from);
+    let succs = s.outs[o].iter().map(|&e| s.edges[e].to);
+    for nb in preds.chain(succs) {
+        if movable_node(&s.rows, nb) {
+            out.insert(nb);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Place nodes from `prev` into `s` in two passes so the chosen side wins contested rows.
+fn seed_from_prev(s: &mut Ims, prev: &[Option<At>], keep_apart: bool) {
+    seed_pass(s, prev, keep_apart);
+    seed_pass(s, prev, !keep_apart);
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Place all carried nodes whose `reads_apart_unit` equals `want_apart` when still legal.
+fn seed_pass(s: &mut Ims, prev: &[Option<At>], want_apart: bool) {
+    let n = s.rows.cx.g.ops.len();
+    for (o, at) in prev.iter().enumerate().take(n) {
+        let Some(a) = *at else {
+            continue;
+        };
+        if s.rows.is_node(o) && reads_apart_unit(&s.rows, o) == want_apart {
+            put_carried_op(s, o, a);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Whether op `o` reads any value whose coalesced register unit is in `Params::apart`.
+fn reads_apart_unit(r: &Rows, o: usize) -> bool {
+    r.cx.g.ops[o]
+        .srcs
+        .iter()
+        .any(|&v| r.apart_unit.get(r.val_units[v]).copied().unwrap_or(false))
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-914
+/// Place one carried node `o` at its previous `(t, bus, form)` if still legal under `s.rows`,
+/// preserving stronger carried access forms without weakening `Params::pairs`.
+fn put_carried_op(s: &mut Ims, o: usize, (t, bus, form): At) {
+    if let Some(f) = form {
+        if f > s.rows.form_of(o) {
+            s.rows.set_form(o, f);
+        }
+    }
+    let ok = if s.rows.cx.unit(o) == Unit::Mem {
+        s.rows.put_on(o, t, bus)
+    } else {
+        s.rows.put(o, t)
+    };
+    if !ok {
+        s.rows.put(o, t);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// For each unplaced compute node displaced by `p.apart`, try swapping it with a solo same-unit
+/// op in its window so it becomes solo without adding any new compute rows.
+fn swap_unplaced_with_solo(s: &mut Ims, prev: &[Option<At>]) {
+    let n = s.rows.cx.g.ops.len();
+    let missing: Vec<usize> = (0..n)
+        .filter(|&o| s.rows.is_node(o) && s.rows.t[o].is_none())
+        .collect();
+    for o in missing {
+        if let Some((t1, _, _)) = prev[o] {
+            try_solo_swap_unplaced(s, o, t1);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try placing unplaced compute node `o` onto a solo same-unit op `o2`'s row while moving `o2` to `t1`.
+fn try_solo_swap_unplaced(s: &mut Ims, o: usize, t1: i32) {
+    if !matches!(s.rows.cx.unit(o), Unit::Mul | Unit::Alu) {
+        return;
+    }
+    for o2 in solo_same_unit(&s.rows, o, s.window(o)) {
+        if swap_unplaced_with_op(s, (o, t1), o2) {
+            return;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Execute one tentative swap between unplaced compute node `o` (from `t1`) and placed solo `o2`.
+fn swap_unplaced_with_op(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool {
+    let (lo2, hi2) = s.window(o2);
+    let Some((t2, c2)) = (t1 >= lo2 && t1 <= hi2).then(|| s.rows.snapshot(o2)).flatten() else {
+        return false;
+    };
+    s.rows.take(o2);
+    if s.rows.put(o, t2) && s.rows.put(o2, t1) && s.edges_hold() {
+        return true;
+    }
+    s.rows.take(o);
+    s.rows.restore(o2, t2, c2);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Whether repair reached 1-register headroom or hit its deterministic evaluation budget.
+fn done_repairing(st: &RepairState) -> bool {
+    if eval::has_headroom(st.report.score) || st.evals >= MAX_EVALS {
+        return true;
+    }
+    eval::fits_color_bounds(st.report.score) && st.evals >= HEADROOM_EVALS
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Execute one pass of targeted group unpacking/swaps, single-op row moves, and pair moves;
+/// returns `true` if any move strictly improved `st.report.score`.
+fn run_pass(s: &mut Ims, st: &mut RepairState) -> bool {
+    let before = st.report.score;
+    if st.report.grp_excess > 0 {
+        try_group_repairs(s, st);
+    }
+    if !done_repairing(st) {
+        try_single_moves(s, st);
+    }
+    if !done_repairing(st) {
+        try_pair_moves(s, st);
+    }
+    st.report.score < before
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Re-evaluate `s` after a tentative move: accepts and updates `st` on strict improvement,
+/// else restores `st.hints` and returns `false`.
+fn accept_if_better(s: &mut Ims, st: &mut RepairState) -> bool {
+    st.evals += 1;
+    orient::refresh_hints(s);
+    let rep = eval::evaluate(s);
+    if rep.score < st.report.score {
+        st.report = rep;
+        st.hints = s.rows.orient_hints();
+        return true;
+    }
+    s.rows.set_orient_hints(st.hints.clone());
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Restore every snapshotted node in two phases (take all, then restore all) so swaps cannot collide.
+fn rollback_snaps(s: &mut Ims, snaps: Vec<Snap>) {
+    for &(o, _, _) in &snaps {
+        s.rows.take(o);
+    }
+    for (o, old, claims) in snaps {
+        s.rows.restore(o, old, claims);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-914
+/// Unshare dual-bus `DM`+`PM` rows one op at a time after repair, keeping every move that
+/// does not worsen `(conflicts, file_excess + grp_excess)` so `REC`/`SCRATCH`/`TAB-DM` keep
+/// `Reach::Imm6` without ever increasing register overflow.
+fn keep_clean_tabs(s: &mut Ims, st: &mut RepairState) {
+    let n = s.rows.cx.g.ops.len();
+    let shared: Vec<usize> = (0..n)
+        .filter(|&o| s.rows.is_node(o) && is_shared_mem(&s.rows, o))
+        .collect();
+    for o in shared {
+        unshare_one_mem(s, o, st);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Whether memory op `o` shares a modulo row with an access on the other bus (or is a DM `TAB`).
+fn is_shared_mem(r: &Rows, o: usize) -> bool {
+    if r.cx.unit(o) != Unit::Mem {
+        return false;
+    }
+    let Some(t) = r.t[o] else {
+        return false;
+    };
+    let sl = r.mrt.at(t);
+    if sl.dm.is_some() && sl.pm.is_some() {
+        return true;
+    }
+    wave::is_flex_table(r, o) && r.bus_at(o, t) != Some(crate::mrt::Bus::Pm)
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-914
+/// Try moving one shared memory op `o` to the nearest memory-free row in its `[lo, hi]` window,
+/// keeping the move if `(conflicts, excess)` does not worsen.
+fn unshare_one_mem(s: &mut Ims, o: usize, st: &mut RepairState) {
+    let Some((old, claims)) = s.rows.snapshot(o) else {
+        return;
+    };
+    let (lo, hi) = s.window(o);
+    let bus = if wave::is_flex_table(&s.rows, o) && wave::pm_has_room(&s.rows) {
+        crate::mrt::Bus::Pm
+    } else {
+        s.rows.bus_at(o, old).unwrap_or(crate::mrt::Bus::Dm)
+    };
+    let cand: Vec<i32> = wave::nearest_rows(old, lo, hi)
+        .into_iter()
+        .filter(|&t| s.rows.mrt.at(t).mem_free() && s.rows.plan_on(o, t, bus).is_some())
+        .take(6)
+        .collect();
+    for t in cand {
+        if try_clean_move(s, (o, old, &claims), ((t, bus), st)) {
+            return;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-914
+/// Whether `new` score is acceptable for a non-worsening unshare move from `cur`.
+fn clean_score_ok(new: EvalScore, cur: EvalScore) -> bool {
+    if new.0 > cur.0 || new.1 > cur.1 {
+        return false;
+    }
+    !eval::fits_color_bounds(cur) || new.3 <= cur.3
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-914
+/// Move `o` to `(t, bus)` and accept if edges hold and `(conflicts, excess)` does not worsen.
+fn try_clean_move(
+    s: &mut Ims,
+    (o, old, claims): (usize, i32, &[(i32, Claim)]),
+    ((t, bus), st): ((i32, crate::mrt::Bus), &mut RepairState),
+) -> bool {
+    s.rows.take(o);
+    if s.rows.put_on(o, t, bus) && s.edges_hold() {
+        orient::refresh_hints(s);
+        let rep = eval::evaluate(s);
+        if clean_score_ok(rep.score, st.report.score) {
+            st.report = rep;
+            st.hints = s.rows.orient_hints();
+            return true;
+        }
+        s.rows.set_orient_hints(st.hints.clone());
+    }
+    s.rows.take(o);
+    s.rows.restore(o, old, claims.to_vec());
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Relieve MF role-group overflows by atomically unpacking all packed readers of a hot
+/// group-bound value, or individually unpacking/swapping packed readers with solo ops.
+fn try_group_repairs(s: &mut Ims, st: &mut RepairState) {
+    let vals = hot_group_vals(&st.report);
+    for val in vals {
+        if st.report.grp_excess == 0 || st.evals >= MAX_EVALS {
+            break;
+        }
+        let ops = packed_readers(s, val);
+        if ops.len() > 1 && try_unpack_all_readers(s, &ops, st) {
+            continue;
+        }
+        try_unpack_or_swap_ops(s, &ops, st);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try unpacking or solo-swapping individual packed readers of one hot value.
+fn try_unpack_or_swap_ops(s: &mut Ims, ops: &[usize], st: &mut RepairState) {
+    for &o in ops {
+        if st.report.grp_excess == 0 || st.evals >= MAX_EVALS {
+            break;
+        }
+        if try_unpack_op(s, o, st) || try_swap_with_solo(s, o, st) {
+            return;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Atomically unpack ALL packed readers of a multi-reader value (moving each reader or its
+/// partner to a compute-free row or swapping with a solo op) before evaluating once.
+fn try_unpack_all_readers(s: &mut Ims, ops: &[usize], st: &mut RepairState) -> bool {
+    let mut snaps: Vec<Snap> = Vec::new();
+    let mut touched = BTreeSet::new();
+    let all_ok = ops
+        .iter()
+        .all(|&o| unpack_one_recorded(s, o, (&mut snaps, &mut touched)));
+    if all_ok && s.edges_hold() && accept_if_better(s, st) {
+        return true;
+    }
+    rollback_snaps(s, snaps);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Move `o` or its partner onto a compute-free row (recording snapshots for atomic rollback).
+fn unpack_one_recorded(
+    s: &mut Ims,
+    o: usize,
+    (snaps, touched): (&mut Vec<Snap>, &mut BTreeSet<usize>),
+) -> bool {
+    let Some(partner) = partner_of(&s.rows, o) else {
+        return true;
+    };
+    move_solo_recorded(s, partner, (snaps, touched))
+        || move_solo_recorded(s, o, (snaps, touched))
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Relocate movable node `o` to the nearest compute-free row in `[lo, hi]`, recording its snapshot.
+fn move_solo_recorded(
+    s: &mut Ims,
+    o: usize,
+    (snaps, touched): (&mut Vec<Snap>, &mut BTreeSet<usize>),
+) -> bool {
+    if !movable_node(&s.rows, o) {
+        return false;
+    }
+    let Some((old, claims)) = s.rows.snapshot(o) else {
+        return false;
+    };
+    let rows = solo_compute_rows(&s.rows, old, s.window(o));
+    let mut moved = false;
+    s.rows.take(o);
+    for t in rows {
+        if s.rows.put(o, t) && s.edges_hold() {
+            moved = true;
+            break;
+        }
+        s.rows.take(o);
+    }
+    if !moved {
+        s.rows.restore(o, old, claims);
+        return false;
+    }
+    if touched.insert(o) {
+        snaps.push((o, old, claims));
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Longest-lived values bound to overloaded MF groups across the hottest group rows.
+fn hot_group_vals(rep: &EvalReport) -> Vec<usize> {
+    let mut picks: Vec<(u32, usize)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &(g, q) in rep.hot_grp_rows.iter().take(4) {
+        collect_group_row_vals(rep, (g, q), (&mut seen, &mut picks));
+    }
+    picks.sort_by_key(|&(life, val)| (std::cmp::Reverse(life), val));
+    picks.into_iter().take(UNIT_TRY_CAP).map(|(_, v)| v).collect()
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Append unseen units bound to group `g` live on row `q` into `picks`.
+fn collect_group_row_vals(
+    rep: &EvalReport,
+    (g, q): (usize, usize),
+    (seen, picks): (&mut BTreeSet<usize>, &mut Vec<(u32, usize)>),
+) {
+    for u in rep.units.iter().filter(|u| u.bound_group == Some(g)) {
+        if eval::has_row(&u.cells, q) && seen.insert(u.val) {
+            picks.push((u.life, u.val));
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Placed compute ops currently in a packed `(Mul, Alu)` pair reading `val`'s register unit.
+fn packed_readers(s: &Ims, val: usize) -> Vec<usize> {
+    let r = &s.rows;
+    let target = r.val_units[val];
+    let mut ops: Vec<usize> = (0..r.cx.g.ops.len())
+        .filter(|&o| r.cx.g.ops[o].srcs.iter().any(|&v| r.val_units[v] == target))
+        .map(|o| r.node_of(o).0)
+        .filter(|&o| partner_of(r, o).is_some())
+        .collect();
+    ops.sort_unstable();
+    ops.dedup();
+    ops
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Opposite MF compute op sharing `o`'s modulo row, if `o` is currently packed.
+fn partner_of(r: &Rows, o: usize) -> Option<usize> {
+    let t = r.t[o]?;
+    let sl = r.mrt.at(t);
+    match r.cx.unit(o) {
+        Unit::Mul if sl.mul == Some(o) => sl.alu,
+        Unit::Alu if sl.alu == Some(o) => sl.mul,
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try moving packed op `o` or its partner onto a compute-free row so `o` becomes solo.
+fn try_unpack_op(s: &mut Ims, o: usize, st: &mut RepairState) -> bool {
+    let Some(partner) = partner_of(&s.rows, o) else {
+        return false;
+    };
+    move_to_solo_row(s, partner, st) || move_to_solo_row(s, o, st)
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try moving placed node `o` to a compute-free row in its `[lo, hi]` window (nearest first).
+fn move_to_solo_row(s: &mut Ims, o: usize, st: &mut RepairState) -> bool {
+    if !movable_node(&s.rows, o) {
+        return false;
+    }
+    let Some((old, claims)) = s.rows.snapshot(o) else {
+        return false;
+    };
+    let cand = solo_compute_rows(&s.rows, old, s.window(o));
+    try_move_rows(s, (o, old, claims), (&cand, st))
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Compute-free rows in `lo..=hi` (excluding `old`), ordered closest to `old`.
+fn solo_compute_rows(r: &Rows, old: i32, (lo, hi): (i32, i32)) -> Vec<i32> {
+    let mut rows: Vec<i32> = (lo..=hi)
+        .filter(|&t| t != old && r.mrt.at(t).mul.is_none() && r.mrt.at(t).alu.is_none())
+        .collect();
+    rows.sort_by_key(|&t| ((t - old).abs(), t));
+    rows.truncate(ROW_TRY_CAP);
+    rows
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try swapping packed op `o` (or its partner) with a solo same-unit op, unbinding `o` at 0 rows.
+fn try_swap_with_solo(s: &mut Ims, o: usize, st: &mut RepairState) -> bool {
+    if swap_one_with_solo(s, o, st) {
+        return true;
+    }
+    partner_of(&s.rows, o).is_some_and(|p| swap_one_with_solo(s, p, st))
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try swapping packed compute node `o` with a solo same-unit op inside `o`'s window.
+fn swap_one_with_solo(s: &mut Ims, o: usize, st: &mut RepairState) -> bool {
+    if !movable_node(&s.rows, o) {
+        return false;
+    }
+    let Some(t1) = s.rows.t[o] else {
+        return false;
+    };
+    let candidates = solo_same_unit(&s.rows, o, s.window(o));
+    for o2 in candidates {
+        if st.evals >= MAX_EVALS {
+            break;
+        }
+        if try_swap_pair(s, (o, t1, o2), st) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Solo placed compute ops of the same unit as `o` whose current row lies in `lo..=hi`.
+fn solo_same_unit(r: &Rows, o: usize, (lo, hi): (i32, i32)) -> Vec<usize> {
+    let unit = r.cx.unit(o);
+    let mut out: Vec<usize> = (0..r.cx.g.ops.len())
+        .filter(|&k| is_solo_swap_cand(r, (o, unit, k), (lo, hi)))
+        .collect();
+    out.truncate(SWAP_TRY_CAP);
+    out
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Whether op `k` is a solo packable compute op of `unit` (other than `o`) inside `lo..=hi`.
+fn is_solo_swap_cand(r: &Rows, (o, unit, k): (usize, Unit, usize), (lo, hi): (i32, i32)) -> bool {
+    if k == o || !movable_node(r, k) || r.cx.unit(k) != unit {
+        return false;
+    }
+    let solo = r.cx.roles[k].is_some() && partner_of(r, k).is_none();
+    solo && r.t[k].is_some_and(|t| t >= lo && t <= hi)
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Attempt swapping `o` (at `t1`) and `o2` (at its current row `t2`), keeping on improvement.
+fn try_swap_pair(s: &mut Ims, (o, t1, o2): (usize, i32, usize), st: &mut RepairState) -> bool {
+    let (lo2, hi2) = s.window(o2);
+    if t1 < lo2 || t1 > hi2 {
+        return false;
+    }
+    let (Some((_, c1)), Some((t2, c2))) = (s.rows.snapshot(o), s.rows.snapshot(o2)) else {
+        return false;
+    };
+    s.rows.take(o);
+    s.rows.take(o2);
+    let placed = s.rows.put(o, t2) && s.rows.put(o2, t1) && s.edges_hold();
+    if placed && accept_if_better(s, st) {
+        return true;
+    }
+    rollback_snaps(s, vec![(o, t1, c1), (o2, t2, c2)]);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Shorten hot lifetimes on over-capacity file or group rows via single-op local row moves.
+fn try_single_moves(s: &mut Ims, st: &mut RepairState) {
+    let targets = hot_unit_targets(&st.report);
+    for (prod_op, last_reader) in targets {
+        if done_repairing(st) {
+            break;
+        }
+        try_single_unit(s, (prod_op, last_reader), st);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try pushing `prod_op` later and pulling `last_reader` earlier for one hot unit.
+fn try_single_unit(s: &mut Ims, (prod_op, last_reader): (Option<usize>, Option<usize>), st: &mut RepairState) {
+    if let Some(p) = prod_op {
+        try_shift_single(s, (p, true), st);
+    }
+    if !done_repairing(st) {
+        if let Some(r) = last_reader {
+            try_shift_single(s, (r, false), st);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// `(prod_op, last_reader)` pairs of the longest-lived units crossing the hottest rows.
+fn hot_unit_targets(rep: &EvalReport) -> Vec<(Option<usize>, Option<usize>)> {
+    let hot_rows = pick_hot_rows(rep);
+    let mut picks: Vec<(u32, usize)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for q in hot_rows {
+        collect_row_units(rep, q, (&mut seen, &mut picks));
+    }
+    picks.sort_by_key(|&(life, i)| (std::cmp::Reverse(life), i));
+    picks
+        .into_iter()
+        .take(UNIT_TRY_CAP)
+        .map(|(_, i)| (rep.units[i].prod_op, rep.units[i].last_reader))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Append unseen units live on row `q` into `picks`.
+fn collect_row_units(
+    rep: &EvalReport,
+    q: usize,
+    (seen, picks): (&mut BTreeSet<usize>, &mut Vec<(u32, usize)>),
+) {
+    for (i, u) in rep.units.iter().enumerate() {
+        if eval::has_row(&u.cells, q) && seen.insert(i) {
+            picks.push((u.life, i));
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Top 4 over-capacity modulo rows (file overflow, else group overflow, else exact-cap file rows).
+fn pick_hot_rows(rep: &EvalReport) -> Vec<usize> {
+    let mut rows: Vec<usize> = if rep.file_excess > 0 {
+        rep.hot_file_rows.iter().take(4).copied().collect()
+    } else if rep.grp_excess > 0 {
+        rep.hot_grp_rows.iter().take(4).map(|&(_, q)| q).collect()
+    } else {
+        rep.tight_file_rows.iter().take(4).copied().collect()
+    };
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try moving single node `o` later (`later = true`) or earlier (`later = false`) in `[lo, hi]`.
+fn try_shift_single(s: &mut Ims, (o, later): (usize, bool), st: &mut RepairState) -> bool {
+    let node = s.rows.node_of(o).0;
+    if !movable_node(&s.rows, node) {
+        return false;
+    }
+    let Some((old, claims)) = s.rows.snapshot(node) else {
+        return false;
+    };
+    let (lo, hi) = s.window(node);
+    let cand = directional_rows(&s.rows, (node, old, later), (lo, hi));
+    try_move_rows(s, (node, old, claims), (&cand, st))
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Candidate rows in `[lo, hi]` strictly after (`later = true`, furthest first) or strictly
+/// before (`later = false`, earliest first) `old`, preferring `REC`/`TAB`-clean rows first.
+fn directional_rows(r: &Rows, (o, old, later): (usize, i32, bool), (lo, hi): (i32, i32)) -> Vec<i32> {
+    let mut rows: Vec<i32> = if later {
+        (old + 1..=hi).rev().collect()
+    } else {
+        (lo..old).collect()
+    };
+    rows.sort_by_key(|&t| wave::shares_rec_tab(r, o, t));
+    rows.truncate(ROW_TRY_CAP);
+    rows
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Try moving `o` to each row in `cand`; keeps the first strictly improving move, else restores.
+fn try_move_rows(
+    s: &mut Ims,
+    (o, old, claims): Snap,
+    (cand, st): (&[i32], &mut RepairState),
+) -> bool {
+    if cand.is_empty() {
+        return false;
+    }
+    s.rows.take(o);
+    for &t in cand {
+        if st.evals >= MAX_EVALS {
+            break;
+        }
+        if !s.rows.put(o, t) {
+            continue;
+        }
+        if s.edges_hold() && accept_if_better(s, st) {
+            return true;
+        }
+        s.rows.take(o);
+    }
+    s.rows.restore(o, old, claims);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Shift tightly coupled `(producer, consumer)` pairs together across hot rows when single-op
+/// moves are blocked by tight 1-cycle latency edges or short chains sitting over a bottleneck.
+fn try_pair_moves(s: &mut Ims, st: &mut RepairState) {
+    let pairs = hot_pair_targets(s, &st.report);
+    for (a, b, later) in pairs {
+        if done_repairing(st) {
+            break;
+        }
+        try_shift_pair(s, (a, b, later), st);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Build `(op_a, op_b, prefer_later)` pairs from units crossing hot rows.
+fn hot_pair_targets(s: &Ims, rep: &EvalReport) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for q in pick_hot_rows(rep).into_iter().take(3) {
+        for u in rep.units.iter().filter(|u| eval::has_row(&u.cells, q)) {
+            collect_unit_pairs(s, u, (&mut seen, &mut out));
+        }
+    }
+    out.truncate(UNIT_TRY_CAP);
+    out
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Extract candidate movable op pairs for one hot unit `u`.
+fn collect_unit_pairs(
+    s: &Ims,
+    u: &UnitInfo,
+    (seen, out): (&mut BTreeSet<(usize, usize, bool)>, &mut Vec<(usize, usize, bool)>),
+) {
+    collect_short_span_pair(s, u, (seen, out));
+    let succ_pair = u
+        .prod_op
+        .map(|p| s.rows.node_of(p).0)
+        .and_then(|p| Some((p, tight_succ(s, p)?)));
+    if let Some((p, succ)) = succ_pair {
+        push_pair(seen, out, (p, succ, true));
+    }
+    let pred_pair = u
+        .last_reader
+        .map(|r| s.rows.node_of(r).0)
+        .and_then(|r| Some((tight_pred(s, r)?, r)));
+    if let Some((pred, r)) = pred_pair {
+        push_pair(seen, out, (pred, r, false));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Add both slide directions for a short-lived `(prod, reader)` pair crossing a hot row.
+fn collect_short_span_pair(
+    s: &Ims,
+    u: &UnitInfo,
+    (seen, out): (&mut BTreeSet<(usize, usize, bool)>, &mut Vec<(usize, usize, bool)>),
+) {
+    let (Some(p), Some(r)) = (u.prod_op, u.last_reader) else {
+        return;
+    };
+    let (pn, rn) = (s.rows.node_of(p).0, s.rows.node_of(r).0);
+    if pn != rn && u.e - u.w <= 8 {
+        push_pair(seen, out, (pn, rn, false));
+        push_pair(seen, out, (pn, rn, true));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Deduplicate and push `(a, b, later)` into `out`.
+fn push_pair(
+    seen: &mut BTreeSet<(usize, usize, bool)>,
+    out: &mut Vec<(usize, usize, bool)>,
+    item: (usize, usize, bool),
+) {
+    if seen.insert(item) {
+        out.push(item);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// First successor node blocking `o` at its upper window bound `hi`.
+fn tight_succ(s: &Ims, o: usize) -> Option<usize> {
+    let hi = s.window(o).1;
+    let ii = s.rows.ii;
+    s.outs[o].iter().map(|&e| s.edges[e]).find_map(|e| {
+        let to = s.rows.t[e.to]?;
+        let lim = to + e.dist as i32 * ii - e.lat;
+        (lim == hi && e.to != o && movable_node(&s.rows, e.to)).then_some(e.to)
+    })
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// First predecessor node blocking `o` at its lower window bound `lo`.
+fn tight_pred(s: &Ims, o: usize) -> Option<usize> {
+    let lo = s.window(o).0;
+    let ii = s.rows.ii;
+    s.ins[o].iter().map(|&e| s.edges[e]).find_map(|e| {
+        let from = s.rows.t[e.from]?;
+        let lim = from + e.lat - e.dist as i32 * ii;
+        (lim == lo && e.from != o && movable_node(&s.rows, e.from)).then_some(e.from)
+    })
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Jointly shift `(a, b)` by small offsets in the chosen direction, keeping the first improvement.
+fn try_shift_pair(s: &mut Ims, (a, b, later): (usize, usize, bool), st: &mut RepairState) -> bool {
+    if !both_movable(&s.rows, a, b) {
+        return false;
+    }
+    let (Some((ta, ca)), Some((tb, cb))) = (s.rows.snapshot(a), s.rows.snapshot(b)) else {
+        return false;
+    };
+    let deltas: [i32; 4] = if later { [1, 2, 3, 4] } else { [-1, -2, -3, -4] };
+    s.rows.take(a);
+    s.rows.take(b);
+    for d in deltas {
+        if st.evals >= MAX_EVALS {
+            break;
+        }
+        if try_place_shifted_pair(s, ((a, ta + d), (b, tb + d)), st) {
+            return true;
+        }
+    }
+    rollback_snaps(s, vec![(a, ta, ca), (b, tb, cb)]);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Whether `a` and `b` are distinct movable nodes.
+fn both_movable(r: &Rows, a: usize, b: usize) -> bool {
+    a != b && movable_node(r, a) && movable_node(r, b)
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Attempt placing taken nodes `a` at `na` and `b` at `nb`, evaluating and reverting on reject.
+fn try_place_shifted_pair(
+    s: &mut Ims,
+    ((a, na), (b, nb)): ((usize, i32), (usize, i32)),
+    st: &mut RepairState,
+) -> bool {
+    let in_win = in_static_window(s, a, na) && in_static_window(s, b, nb);
+    let ok = in_win && s.rows.put(a, na) && s.rows.put(b, nb);
+    if ok && s.edges_hold() && accept_if_better(s, st) {
+        return true;
+    }
+    s.rows.take(a);
+    s.rows.take(b);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Whether time `t` lies inside node `o`'s static `[est, lst]` bounds.
+fn in_static_window(s: &Ims, o: usize, t: i32) -> bool {
+    t >= s.est[o] && t <= s.lst[o]
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Whether node `o` may be relocated by local register repair (placed, not guard/call).
+pub(super) fn movable_node(r: &Rows, o: usize) -> bool {
+    r.is_node(o) && r.t[o].is_some() && r.cx.unit(o) != Unit::Call
+}

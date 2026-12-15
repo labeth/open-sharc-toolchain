@@ -71,6 +71,12 @@ const GHEAD: u8 = 3;
 /// Registers of the file the exact times' bounds may keep free beyond the first, for the
 /// second loads offered (REQ-TC-909).
 const FHEAD: u8 = 3;
+/// Free DM bus slots kept in reserve when budgeting second loads under `Params::swing`.
+const SWING_BUS_MARGIN: i32 = 2;
+/// Maximum second loads committed in a single `Params::swing` repair round.
+const SWING_AGAIN_BATCH: usize = 2;
+/// Maximum values added to `Params::apart` in a single `Params::swing` repair round.
+const SWING_APART_BATCH: usize = 2;
 
 // TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891
 /// One run: times, loads, registers, without the judges. The times are tried with the
@@ -78,18 +84,19 @@ const FHEAD: u8 = 3;
 /// each with the backward pass first, then by iterative scheduling alone. The first
 /// registers miss is the one repaired.
 pub fn build(cx: &Ctx, ii: i32, p: &Params) -> Result<Schedule, Miss> {
-    build_from(cx, ii, (p, &mut None))
+    build_from(cx, (ii, false), (p, &mut None))
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891, REQ-TC-906
+// TRLC-LINKS: REQ-TC-874, REQ-TC-876, REQ-TC-891, REQ-TC-906, REQ-TC-911
 /// [`build`] with the exact times of the run before a repair (`carry`, with
-/// [`Params::warm`]), replaced by this run's.
-fn build_from(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
-    let mut notes = String::new();
-    let mut first: Option<Miss> = None;
-    if let Some(got) = exact_first(cx, ii, (p, carry)) {
+/// [`Params::warm`]), replaced by this run's. With [`Params::swing`], uses the cone-wave
+/// swing scheduler instead of the exact phase and iterative times.
+fn build_from(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Result<Schedule, Miss> {
+    if let Some(got) = fast_first(cx, (ii, log), (p, carry)) {
         return got;
     }
+    let mut notes = String::new();
+    let mut first: Option<Miss> = None;
     let tries = anchors(cx, ii, p)
         .into_iter()
         .flat_map(|a| [(a, true), (a, false)]);
@@ -106,6 +113,46 @@ fn build_from(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
         }
     }
     Err(first.unwrap_or(Miss::Times(notes)))
+}
+
+// TRLC-LINKS: REQ-TC-906, REQ-TC-911
+/// Run the swing or exact phase before falling back to iterative modulo scheduling.
+fn fast_first(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Option<Result<Schedule, Miss>> {
+    if p.swing && !p.serial {
+        return Some(swing_first(cx, (ii, log), (p, carry)));
+    }
+    exact_first(cx, ii, (p, carry))
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913, REQ-TC-914
+/// One run with the cone-wave swing times (`Params::swing`): places ops (patching `carry` in
+/// place when the description is unchanged), verifies and repairs addressing with the exact
+/// `layout` + `addr::addressing` model before colouring, records the placements in `carry`
+/// for cache replay (`Params::times`), splits loads, and colours.
+fn swing_first(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Result<Schedule, Miss> {
+    let mut s =
+        crate::ims::swing::build(cx, (ii, p), (carry.as_ref(), log)).map_err(Miss::Times)?;
+    let addr_err = crate::ims::swing::addr_fix::ensure(&mut s, log).err();
+    *carry = Some(s.carry_placed());
+    if let Some(e) = addr_err {
+        return Err(Miss::Address(e));
+    }
+    s.split_loads();
+    log_pre_color(&s, ii, log);
+    match color(&s) {
+        Ok(sched) => Ok(sched),
+        Err(Why::Capped(note)) => Err(Miss::Capped(note)),
+        Err(why) => Err(Miss::Registers(why)),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// Log post-`split_loads` evaluator stats right before `color()` when `KSYN_CLIMBLOG` is set.
+fn log_pre_color(s: &Ims, ii: i32, log: bool) {
+    if log {
+        let rep = crate::ims::swing::eval::evaluate(s);
+        eprintln!("swing {ii}: pre-color {}", crate::ims::swing::eval::summary_line(&rep));
+    }
 }
 
 // TRLC-LINKS: REQ-TC-895, REQ-TC-898, REQ-TC-909
@@ -265,8 +312,8 @@ fn times<'c, 'a>(
 // TRLC-LINKS: REQ-TC-877, REQ-TC-783, REQ-TC-909
 /// One run with the judges: the schedule emits, the evaluator times its loop at the II and
 /// the kernel validates against the description.
-fn judged(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
-    let s = build_from(cx, ii, (p, carry))?;
+fn judged(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Result<Schedule, Miss> {
+    let s = build_from(cx, (ii, log), (p, carry))?;
     let skipped = carry.as_ref().map_or(&[][..], Carry::skipped);
     let (real, rcx);
     let cx = if skipped.is_empty() {
@@ -297,15 +344,24 @@ fn judged(cx: &Ctx, ii: i32, (p, carry): Run) -> Result<Schedule, Miss> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909
+// TRLC-LINKS: REQ-TC-878, REQ-TC-906, REQ-TC-909, REQ-TC-911
+/// Whether cache replay of `p` should place stored `Params::times` directly instead of re-running.
+fn uses_carried_times(p: &Params) -> bool {
+    if p.warm {
+        return true;
+    }
+    (p.choose || p.swing) && !p.times.is_empty()
+}
+
+// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909, REQ-TC-911
 /// The schedule the settings `p` give at `ii` (a cache record's replay; `cx` with the
 /// record's spills applied); none, loudly, when the safety cap stopped it.
 pub fn replay(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
-    if p.warm || p.choose && !p.times.is_empty() {
-        // its times came from the runs before it: the record holds them (REQ-TC-906)
+    if uses_carried_times(p) {
+        // its times came from the runs before it: the record holds them (REQ-TC-906, REQ-TC-911)
         return placed(cx, ii, p);
     }
-    match judged(cx, ii, (p, &mut None)) {
+    match judged(cx, (ii, false), (p, &mut None)) {
         Ok(s) => Some(s),
         Err(Miss::Capped(note)) => {
             Capped::loud(note);
@@ -322,6 +378,9 @@ fn placed(cx: &Ctx, ii: i32, p: &Params) -> Option<Schedule> {
     let mut s = Ims::new(Rows::new(cx, p, ii), None)?;
     if p.times.len() != cx.g.ops.len() || !s.place(&p.times) {
         return None;
+    }
+    if p.swing {
+        crate::ims::swing::orient::refresh_hints(&mut s);
     }
     s.split_loads();
     let sched = color(&s).ok()?;
@@ -464,16 +523,19 @@ impl Fix {
         )
     }
 
-    // TRLC-LINKS: REQ-TC-877, REQ-TC-909
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-909, REQ-TC-916
     /// The repair of `miss` of a run on `cand` (the rewritten description `base` with the
     /// offers; `carry`: the run's times) and the offers moved onto a new rewrite; `false` when
     /// no repair is left.
     fn repaired(
         &mut self,
-        cx: &Ctx,
+        (cx, ii): (&Ctx, i32),
         (base, cand): (&Desc, &Desc),
         (carry, miss): (&Option<Carry>, &Miss),
     ) -> bool {
+        if self.p.swing {
+            return self.swing_repair((cx, ii), base, (carry, miss));
+        }
         let skipped = carry
             .as_ref()
             .map_or_else(Vec::new, |c| c.skipped().to_vec());
@@ -486,6 +548,113 @@ impl Fix {
             self.remap(base, &new);
         }
         true
+    }
+
+    // TRLC-LINKS: REQ-TC-914, REQ-TC-916
+    /// Repair step under `Params::swing`: budgets `Why::Again` second loads by actual free DM/PM
+    /// slots, adds `apart` values surgically, and repairs `Miss::Address` via level-run drops or
+    /// `pairs` reduction without jumping to `alone = 2`.
+    fn swing_repair(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        d: &Desc,
+        (carry, miss): (&Option<Carry>, &Miss),
+    ) -> bool {
+        match miss {
+            Miss::Registers(Why::Again(vals)) => self.swing_again((cx, ii), d, vals),
+            Miss::Registers(Why::Apart(vals)) => self.swing_apart(vals),
+            Miss::Address(e) => self.swing_address((cx, ii), d, (carry, e)),
+            _ => self.repair(d, (None, miss)),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// Repair an addressing miss under `Params::swing`: when `levels` is active, first drop
+    /// offending record/scratch objects from split level runs into `Params::hot`; else lower
+    /// `Params::pairs` as usual but stop at `Some(0)` without jumping to `alone = 2`.
+    fn swing_address(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        d: &Desc,
+        (carry, e): (&Option<Carry>, &str),
+    ) -> bool {
+        if self.p.chains && self.p.levels {
+            let rcx;
+            let c = if self.rounds.is_empty() {
+                cx
+            } else {
+                rcx = Ctx::rewritten(d, cx.orig, cx.m);
+                &rcx
+            };
+            let drops = crate::ims::swing::addr_fix::level_drops((c, ii, &self.p), carry, e);
+            if !drops.is_empty() {
+                self.p.hot.extend(drops);
+                return true;
+            }
+        }
+        self.swing_fewer_pairs(crate::addr::Shortfall::parse(e))
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// Lower `Params::pairs` on an addressing miss under `Params::swing`, stopping cleanly at
+    /// `Some(0)` instead of jumping to `alone = 2` (which disables `may_pair` and overflows buses).
+    fn swing_fewer_pairs(&mut self, short: Option<crate::addr::Shortfall>) -> bool {
+        if self.p.alone > 0 || self.p.pairs == Some(0) {
+            return false;
+        }
+        let next = match (self.p.pairs, short) {
+            (None, Some(s)) => s.held.saturating_sub(s.others),
+            (None, None) => 0,
+            (Some(k), s) => k.saturating_sub(s.map_or(1, |s| s.short().max(1))),
+        };
+        self.p.pairs = Some(next);
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-916
+    /// Commit up to `SWING_AGAIN_BATCH` second loads that fit remaining DM/PM bus budgets;
+    /// when buses are full, fall back to unbinding up to `SWING_APART_BATCH` values via `apart`.
+    fn swing_again(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        d: &Desc,
+        vals: &[(usize, Vec<usize>)],
+    ) -> bool {
+        let (mut free_dm, mut free_pm) = swing_bus_slack(cx, d, ii);
+        let mut pick = Vec::new();
+        for entry in vals {
+            if pick.len() >= SWING_AGAIN_BATCH {
+                break;
+            }
+            if take_budgeted_reload(d, entry, (&mut free_dm, &mut free_pm)) {
+                pick.push(again(entry));
+            }
+        }
+        if !pick.is_empty() {
+            self.rounds.push(pick);
+            return true;
+        }
+        let ids: Vec<usize> = vals.iter().map(|(v, _)| *v).collect();
+        if self.swing_apart(&ids) {
+            return true;
+        }
+        let shrink = self.p.gap > 0;
+        self.p.gap /= if shrink { 2 } else { 1 };
+        shrink
+    }
+
+    // TRLC-LINKS: REQ-TC-916
+    /// Add at most `SWING_APART_BATCH` new values from `vals` into `self.p.apart`.
+    fn swing_apart(&mut self, vals: &[usize]) -> bool {
+        let before = self.p.apart.len();
+        let fresh: Vec<usize> = vals
+            .iter()
+            .copied()
+            .filter(|v| !self.p.apart.contains(v))
+            .take(SWING_APART_BATCH)
+            .collect();
+        self.p.apart.extend(fresh);
+        self.p.apart.len() > before
     }
 
     // TRLC-LINKS: REQ-TC-909
@@ -641,6 +810,71 @@ fn loaded_obj(d: &Desc, v: usize) -> Option<usize> {
     })
 }
 
+// TRLC-LINKS: REQ-TC-916
+/// Remaining `(free_dm, free_pm)` bus slots of `d` at `ii` under PM cache and DM safety bounds.
+fn swing_bus_slack(cx: &Ctx, d: &Desc, ii: i32) -> (i32, i32) {
+    let (mut dm, mut pm, mut tab) = (0i32, 0i32, 0i32);
+    for st in &d.stmts {
+        let Some(obj) = stmt_access_obj(st) else {
+            continue;
+        };
+        let rg = &d.regions[d.objs[obj].region];
+        match rg.bus {
+            crate::desc::Bus::Dm => dm += 1,
+            crate::desc::Bus::Pm => pm += 1,
+            crate::desc::Bus::Any if rg.kind == crate::desc::RegionKind::Table => tab += 1,
+            crate::desc::Bus::Any => dm += 1,
+        }
+    }
+    let pm_cap = ((cx.m.pm().sets * cx.m.pm().ways) as i32).min(ii);
+    let tab_pm = tab.min((pm_cap - pm).max(0));
+    let free_pm = (pm_cap - pm - tab_pm).max(0);
+    let free_dm = (ii - SWING_BUS_MARGIN - dm - (tab - tab_pm)).max(0);
+    (free_dm, free_pm)
+}
+
+// TRLC-LINKS: REQ-TC-916
+/// Object accessed by a memory statement in `d` (`None` for non-memory statements).
+fn stmt_access_obj(st: &crate::desc::Stmt) -> Option<usize> {
+    use crate::desc::Stmt;
+    match *st {
+        Stmt::Load { obj, .. }
+        | Stmt::Store { obj, .. }
+        | Stmt::Gather { obj, .. }
+        | Stmt::Scatter { obj, .. } => Some(obj),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-916
+/// Claim one bus slot from `(free_dm, free_pm)` for a valid second load `entry`, preferring
+/// PM for flexible `Table` reloads and falling back to DM when the PM conflict cache is full.
+fn take_budgeted_reload(
+    d: &Desc,
+    entry: &(usize, Vec<usize>),
+    (free_dm, free_pm): (&mut i32, &mut i32),
+) -> bool {
+    let Some(obj) = loaded_obj(d, entry.0) else {
+        return false;
+    };
+    if crate::reload::moved(d, &again(entry)).is_none() {
+        return false;
+    }
+    let rg = &d.regions[d.objs[obj].region];
+    let slot = match rg.bus {
+        crate::desc::Bus::Pm => free_pm,
+        crate::desc::Bus::Any if rg.kind == crate::desc::RegionKind::Table && *free_pm > 0 => {
+            free_pm
+        }
+        _ => free_dm,
+    };
+    if *slot <= 0 {
+        return false;
+    }
+    *slot -= 1;
+    true
+}
+
 // TRLC-LINKS: REQ-TC-892
 /// The second load of a loaded value, its `direct` statements keeping the first.
 fn again((val, direct): &(usize, Vec<usize>)) -> Spill {
@@ -677,29 +911,41 @@ pub fn at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<Option<Hit>, Capped> {
         forced: Default::default(),
     };
     let mut carry = None;
-    for _ in 0..REPAIRS {
+    for round in 0..REPAIRS {
         let base = fix.rewritten(cx);
         let d = fix.candidate(&base);
         let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
         let t0 = std::time::Instant::now();
         let c = if fix.untouched() { cx } else { &rcx };
-        let miss = match judged(c, ii, (&fix.p, &mut carry)) {
+        let miss = match judged(c, (ii, start.log), (&fix.p, &mut carry)) {
             Ok(sched) => return Ok(Some(fix.found(sched, (&base, &carry)))),
             Err(Miss::Capped(note)) => return Err(Capped::loud(note)),
             Err(m) => m,
         };
         if start.log {
-            eprintln!(
-                "core {ii}: {miss:?}{} ({} ms)",
-                fix.offered(&carry),
-                t0.elapsed().as_millis()
-            );
+            log_core_round((ii, round, t0.elapsed().as_millis()), (&fix, &carry, &miss));
         }
-        if !fix.repaired(cx, (&base, &d), (&carry, &miss)) {
+        if !fix.repaired((cx, ii), (&base, &d), (&carry, &miss)) {
             return Ok(None);
         }
     }
     Ok(None)
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Log one core repair round under `KSYN_CLIMBLOG` (keeping non-swing log shape unchanged).
+fn log_core_round((ii, round, ms): (i32, usize, u128), (fix, carry, miss): (&Fix, &Option<Carry>, &Miss)) {
+    if fix.p.swing {
+        eprintln!(
+            "core {ii} r{round}: {miss:?} (apart={}, rewrites={}, hot={}, pairs={:?}) ({ms} ms)",
+            fix.p.apart.len(),
+            fix.rounds.len(),
+            fix.p.hot.len(),
+            fix.p.pairs
+        );
+    } else {
+        eprintln!("core {ii}: {miss:?}{} ({ms} ms)", fix.offered(carry));
+    }
 }
 
 // TRLC-LINKS: REQ-TC-874
@@ -787,7 +1033,7 @@ pub fn serial(cx: &Ctx, log: bool) -> Result<Option<Hit>, Capped> {
 fn serial_at(c: &Ctx, len: i32, p: &Params) -> Result<Schedule, Miss> {
     let mut miss = Miss::Times(String::new());
     for ii in len..=len + SERIAL_PAD {
-        miss = match judged(c, ii, (p, &mut None)) {
+        miss = match judged(c, (ii, false), (p, &mut None)) {
             Ok(sched) => return Ok(sched),
             Err(m) => m,
         };

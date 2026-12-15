@@ -85,6 +85,10 @@ pub struct Params {
     /// objects of records and scratch blocks accessed more than once, so a state word loaded
     /// and stored may share its instructions. Off by default.
     pub levels: bool,
+    /// Cone-wave swing modulo scheduler with balanced MF orientation and dynamic pair
+    /// consistency (REQ-TC-911, REQ-TC-912): replaces the exact SAT phase and iterative
+    /// times in the core. Off by default.
+    pub swing: bool,
 }
 
 /// The default wall-clock safety cap of one SAT solve: far above what the effort budgets
@@ -117,11 +121,11 @@ impl Params {
         self.cap_ms.unwrap_or(CAP_MS)
     }
 
-    // TRLC-LINKS: REQ-TC-878, REQ-TC-909, REQ-TC-910
+    // TRLC-LINKS: REQ-TC-878, REQ-TC-909, REQ-TC-910, REQ-TC-911
     /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart, the
     /// values loaded again (`rV`), the exact phase's effort (`eN`, when on), the pairs
-    /// limit (`pN`), carried times (`w`, REQ-TC-906) and chain-step counting (`c`,
-    /// REQ-TC-908), and the choice settings ([`Params::choose`], REQ-TC-909).
+    /// limit (`pN`), carried times (`w`, REQ-TC-906), chain-step counting (`c`, REQ-TC-908),
+    /// swing times (`s`, REQ-TC-911), and the choice settings ([`Params::choose`], REQ-TC-909).
     pub fn text(&self) -> String {
         let apart: String = self.apart.iter().map(|v| format!(",{v}")).collect();
         let again: String = self.refresh.iter().map(|v| format!(",r{v}")).collect();
@@ -136,12 +140,13 @@ impl Params {
             (true, false) => ",c",
             _ => "",
         };
+        let swing = if self.swing { ",s" } else { "" };
         let times = match self.times.is_empty() {
             true => String::new(),
             false => format!(",x{}", times_text(&self.times)),
         };
         let choose = self.choose_text();
-        let apart = apart + &again + &exact + &pairs + warm + chains + &choose + &times;
+        let apart = apart + &again + &exact + &pairs + warm + chains + swing + &choose + &times;
         let serial = u8::from(self.serial);
         format!(
             "{},{},{serial},{}{apart}",
@@ -149,56 +154,37 @@ impl Params {
         )
     }
 
-    // TRLC-LINKS: REQ-TC-878, REQ-TC-910
+    // TRLC-LINKS: REQ-TC-878, REQ-TC-910, REQ-TC-911
     /// The settings of a cache field ([`Params::text`]).
     pub fn parse(t: &str) -> Option<Params> {
         let f: Vec<&str> = t.split(',').collect();
         let num = |k: usize| f.get(k)?.parse::<i32>().ok();
-        let pair = |x: &&str| x.parse::<usize>().ok();
+        let rest = f.get(4..).unwrap_or(&[]);
+        let flag = |tag: &str| rest.contains(&tag);
+        let times = match rest.iter().find_map(|x| x.strip_prefix('x')) {
+            Some(s) => times_parse(s)?,
+            None => Vec::new(),
+        };
         Some(Params {
             alone: num(0)? as u8,
             gap: num(1)?,
             serial: num(2)? != 0,
             stages: num(3)?,
-            apart: f
-                .iter()
-                .skip(4)
-                .filter(|x| !x.starts_with(['r', 'e', 'p', 'w', 'x', 'c', 'o', 'g', 'h', 'f', 'v']))
-                .map(pair)
-                .collect::<Option<_>>()?,
-            refresh: f
-                .iter()
-                .skip(4)
-                .filter_map(|x| x.strip_prefix('r'))
-                .map(|x| x.parse::<usize>().ok())
-                .collect::<Option<_>>()?,
-            exact: match f.iter().skip(4).find_map(|x| x.strip_prefix('e')) {
-                Some(n) => n.parse().ok()?,
-                None => 0,
-            },
+            apart: parse_apart(rest)?,
+            refresh: prefixed(&f, 'r')?,
+            exact: opt_num(rest, 'e')?.unwrap_or(0),
             cap_ms: None,
-            pairs: match f.iter().skip(4).find_map(|x| x.strip_prefix('p')) {
-                Some(n) => Some(n.parse().ok()?),
-                None => None,
-            },
-            warm: f.iter().skip(4).any(|x| *x == "w"),
-            chains: f.iter().skip(4).any(|x| *x == "c"),
-            levels: f.iter().skip(4).any(|x| *x == "v"),
-            times: match f.iter().skip(4).find_map(|x| x.strip_prefix('x')) {
-                Some(t) => times_parse(t)?,
-                None => Vec::new(),
-            },
-            choose: f.iter().skip(4).any(|x| *x == "o"),
+            pairs: opt_num(rest, 'p')?.map(|n| n as u32),
+            warm: flag("w"),
+            chains: flag("c"),
+            levels: flag("v"),
+            swing: flag("s"),
+            times,
+            choose: flag("o"),
             optional: Vec::new(),
-            ghead: match f.iter().skip(4).find_map(|x| x.strip_prefix('g')) {
-                Some(n) => n.parse().ok()?,
-                None => 0,
-            },
+            ghead: opt_num(rest, 'g')?.unwrap_or(0) as u8,
             hot: prefixed(&f, 'h')?,
-            fhead: match f.iter().skip(4).find_map(|x| x.strip_prefix('f')) {
-                Some(n) => n.parse().ok()?,
-                None => 0,
-            },
+            fhead: opt_num(rest, 'f')?.unwrap_or(0) as u8,
         })
     }
 
@@ -226,6 +212,25 @@ impl Params {
 fn prefixed(f: &[&str], c: char) -> Option<BTreeSet<usize>> {
     (f.iter().skip(4))
         .filter_map(|x| x.strip_prefix(c))
+        .map(|x| x.parse::<usize>().ok())
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Optional single numeric field starting with `tag` in `rest` (`Some(None)` if absent).
+fn opt_num(rest: &[&str], tag: char) -> Option<Option<u64>> {
+    match rest.iter().find_map(|x| x.strip_prefix(tag)) {
+        Some(n) => Some(Some(n.parse().ok()?)),
+        None => Some(None),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Parse the unprefixed `apart` value indices from the trailing cache fields `rest`.
+fn parse_apart(rest: &[&str]) -> Option<BTreeSet<usize>> {
+    const TAGS: [char; 12] = ['r', 'e', 'p', 'w', 'x', 'c', 'o', 'g', 'h', 'f', 'v', 's'];
+    rest.iter()
+        .filter(|x| !x.starts_with(TAGS))
         .map(|x| x.parse::<usize>().ok())
         .collect()
 }
@@ -313,6 +318,17 @@ pub struct Rows<'c, 'a> {
     /// Per op: an access on a level chain (REQ-TC-910), which walks its chain whatever its
     /// instruction holds, so it has no form to choose.
     level: Vec<bool>,
+    /// Balanced MF orientation overrides under `Params::swing` (REQ-TC-912); empty and
+    /// unused when `Params::swing` is off.
+    orient_hint: Vec<Option<bool>>,
+    /// Cached `Select`-coalesced value units under `Params::swing` (REQ-TC-912); empty when off.
+    pub(crate) val_units: Vec<usize>,
+    /// Cached per-unit register masks (respecting pins) under `Params::swing`; empty when off.
+    pub(crate) base_mask: Vec<u16>,
+    /// Cached per-unit `Params::apart` flags under `Params::swing` (including `Select` aliases).
+    pub(crate) apart_unit: Vec<bool>,
+    /// Hard `optMF` Mul/Alu half partition enforced in `pair_ok_dynamic` when non-empty.
+    pub(crate) opt_pref: Vec<u16>,
 }
 
 /// Its name only: the state is large and holds references to shared data.
@@ -453,6 +469,11 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873, REQ-TC-910
     pub fn new(cx: &'c Ctx<'a>, p: &'c Params, ii: i32) -> Self {
         let n = cx.g.ops.len();
+        let (val_units, base_mask, apart_unit) = if p.swing {
+            crate::ims::swing::orient::init_tables(cx, p)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
         let mut r = Rows {
             cx,
             p,
@@ -464,6 +485,11 @@ impl<'c, 'a> Rows<'c, 'a> {
             flag: flag_of(cx),
             form: vec![Access::Shared; n],
             level: vec![false; n],
+            orient_hint: Vec::new(),
+            val_units,
+            base_mask,
+            apart_unit,
+            opt_pref: Vec::new(),
         };
         if p.chains && p.levels {
             let hot: Vec<usize> = p.hot.iter().copied().collect();
@@ -521,6 +547,12 @@ impl<'c, 'a> Rows<'c, 'a> {
         if self.may_pair(o) {
             self.form[o] = form;
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-914
+    /// The current access form of op `o`.
+    pub(crate) fn form_of(&self, o: usize) -> Access {
+        self.form[o]
     }
 
     // TRLC-LINKS: REQ-TC-906
@@ -653,11 +685,12 @@ impl<'c, 'a> Rows<'c, 'a> {
         c
     }
 
-    // TRLC-LINKS: REQ-TC-873
-    /// The buses access `o` may take, DM first.
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-911
+    /// The buses access `o` may take: DM first by default, PM first under `Params::swing`.
     pub(crate) fn buses(&self, o: usize) -> Vec<Bus> {
         match region_of(self.cx, o).and_then(|r| self.region_bus[r]) {
             Some(b) => vec![b],
+            None if self.p.swing => vec![Bus::Pm, Bus::Dm],
             None => vec![Bus::Dm, Bus::Pm],
         }
     }
@@ -740,13 +773,16 @@ impl<'c, 'a> Rows<'c, 'a> {
         c
     }
 
-    // TRLC-LINKS: REQ-TC-873
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-912
     /// Whether a multiply `m` and an ALU op `a` may share the compute field: both have
     /// multifunction roles, no value in two roles or kept out of packed instructions.
     pub(crate) fn pair_ok(&self, m: Option<usize>, a: Option<usize>) -> bool {
         let (Some(m), Some(a)) = (m, a) else {
             return true;
         };
+        if self.p.swing {
+            return crate::ims::swing::orient::pair_ok_dynamic(self, (m, a));
+        }
         self.pair_ok_as((m, a), &|v| v)
     }
 
@@ -764,12 +800,33 @@ impl<'c, 'a> Rows<'c, 'a> {
         roles && vals.len() == n && !vals.iter().any(|v| self.p.apart.contains(v))
     }
 
-    // TRLC-LINKS: REQ-TC-873, REQ-TC-876
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-876, REQ-TC-912
     /// How op `o` reads its operands in a packed instruction: each in the role group its
     /// value prefers (`Some(true)`: a commutative op's operands exchanged); `None`: no way,
-    /// the op is never packed.
+    /// the op is never packed. Under `Params::swing`, returns the balanced hint when present.
     pub(crate) fn orient(&self, o: usize) -> Option<bool> {
+        if let Some(&Some(sw)) = self.orient_hint.get(o) {
+            return Some(sw);
+        }
         self.orient_as(o, &|v| v)
+    }
+
+    // TRLC-LINKS: REQ-TC-912
+    /// Store deterministic balanced MF orientation hints for `Params::swing`.
+    pub(crate) fn set_orient_hints(&mut self, hints: Vec<Option<bool>>) {
+        self.orient_hint = hints;
+    }
+
+    // TRLC-LINKS: REQ-TC-913
+    /// Snapshot the current balanced MF orientation hints (for local-repair rollback).
+    pub(crate) fn orient_hints(&self) -> Vec<Option<bool>> {
+        self.orient_hint.clone()
+    }
+
+    // TRLC-LINKS: REQ-TC-912
+    /// Set the hard `optMF` Mul/Alu half partition enforced by `pair_ok_dynamic` under swing.
+    pub(crate) fn set_opt_pref(&mut self, pref: Vec<u16>) {
+        self.opt_pref = pref;
     }
 
     // TRLC-LINKS: REQ-TC-873, REQ-TC-909
@@ -952,6 +1009,19 @@ impl<'c, 'a> Rows<'c, 'a> {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-913
+    /// Snapshot `(time, claims)` of placed node `o` for lossless rollback in local repair.
+    pub(crate) fn snapshot(&self, o: usize) -> Option<(i32, Vec<(i32, Claim)>)> {
+        Some((self.t[o]?, self.claims[o].clone()))
+    }
+
+    // TRLC-LINKS: REQ-TC-913
+    /// Restore node `o` to its exact previously snapshotted `(time, claims)`.
+    pub(crate) fn restore(&mut self, o: usize, old: i32, claims: Vec<(i32, Claim)>) {
+        self.hold(o, claims);
+        self.set_time(o, old);
+    }
+
     // TRLC-LINKS: REQ-TC-873
     /// Set (`who` given) or clear claim `c` in row `t`.
     fn mark(&mut self, t: i32, c: Claim, who: Option<usize>) {
@@ -996,7 +1066,7 @@ impl<'c, 'a> Rows<'c, 'a> {
         out
     }
 
-    // TRLC-LINKS: REQ-TC-874
+    // TRLC-LINKS: REQ-TC-874, REQ-TC-912
     /// The nodes whose fields keep `claim` of op `o` out of row `t`.
     fn holders(&self, o: usize, (t, claim): (i32, Claim)) -> Vec<usize> {
         let s = self.mrt.at(t);
@@ -1005,12 +1075,15 @@ impl<'c, 'a> Rows<'c, 'a> {
         } else {
             None
         };
-        let fields = match claim {
+        let mut fields = match claim {
             Claim::Mul | Claim::Alu | Claim::NoAlu | Claim::NoComp => {
                 compute_holders(s, claim, quiet)
             }
             _ => other_holders(s, claim, quiet),
         };
+        if self.p.swing {
+            fields.push(self.incompatible_partner(o, s, claim));
+        }
         let own = self.node_of(o).0;
         fields
             .into_iter()
@@ -1018,6 +1091,17 @@ impl<'c, 'a> Rows<'c, 'a> {
             .map(|x| self.node_of(x).0)
             .filter(|&x| x != own)
             .collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-912
+    /// Opposite compute op in slot `s` that cannot MF-pack with `o`, so `blockers` prices
+    /// and evicts both ops of an incompatible packed row instead of sweeping `owners`.
+    fn incompatible_partner(&self, o: usize, s: &crate::mrt::Slot, claim: Claim) -> Option<usize> {
+        match claim {
+            Claim::Mul => s.alu.filter(|_| !self.pairs_with(o, s, Claim::Mul)),
+            Claim::Alu => s.mul.filter(|_| !self.pairs_with(o, s, Claim::Alu)),
+            _ => None,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-874

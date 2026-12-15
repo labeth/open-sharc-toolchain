@@ -23,7 +23,7 @@ pub struct Record {
     pub spills: Vec<Vec<crate::spill::Spill>>,
 }
 
-// TRLC-LINKS: REQ-TC-782
+// TRLC-LINKS: REQ-TC-782, REQ-TC-911
 /// The cache key of searching `cx` with budget `b`.
 pub fn key(cx: &Ctx, b: &Budget) -> u64 {
     let text = format!(
@@ -38,29 +38,57 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
         b.climb,
         b.min_ii,
         b.fix,
-        // the exact phase's effort decides its result: part of the key when on
-        match b.exact {
-            0 => String::new(),
-            n => format!(" exact {n}"),
-        } + if cx.m.tf { " tf" } else { "" }
-            + if b.warm && b.exact > 0 { " warm" } else { "" }
-            + if b.chains && b.exact > 0 {
-                " chains"
-            } else {
-                ""
-            }
-            + if b.choose && b.exact > 0 {
-                " choose"
-            } else {
-                ""
-            }
-            + if b.levels && b.chains && b.exact > 0 {
-                " levels"
-            } else {
-                ""
-            }
+        key_flags(cx, b),
     );
     fnv(text.as_bytes())
+}
+
+// TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-914
+/// Optional mode flags appended to the cache key only when active (byte-identical when off).
+fn key_flags(cx: &Ctx, b: &Budget) -> String {
+    let mut s = match b.exact {
+        0 => String::new(),
+        n => format!(" exact {n}"),
+    };
+    if cx.m.tf {
+        s.push_str(" tf");
+    }
+    key_exact_flags(b, &mut s);
+    if b.swing {
+        key_swing_flags(b, &mut s);
+    }
+    s
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-914
+/// Swing-mode cache key suffixes (when `b.exact > 0`, `chains`/`levels` are already emitted).
+fn key_swing_flags(b: &Budget, s: &mut String) {
+    s.push_str(" swing");
+    if b.exact == 0 && b.chains {
+        s.push_str(" chains");
+        if b.levels {
+            s.push_str(" levels");
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-782, REQ-TC-906, REQ-TC-908, REQ-TC-909, REQ-TC-910
+/// Exact-phase cache key suffixes (appended only when `b.exact > 0`).
+fn key_exact_flags(b: &Budget, s: &mut String) {
+    if b.exact == 0 {
+        return;
+    }
+    let flags = [
+        (b.warm, " warm"),
+        (b.chains, " chains"),
+        (b.choose, " choose"),
+        (b.levels && b.chains, " levels"),
+    ];
+    for (on, tag) in flags {
+        if on {
+            s.push_str(tag);
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-782

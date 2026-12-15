@@ -89,6 +89,17 @@ impl Carry {
     pub fn skipped(&self) -> &[usize] {
         &self.skipped
     }
+
+    // TRLC-LINKS: REQ-TC-906, REQ-TC-913
+    /// Align carried placements onto a rewritten statement list `stmts`, keeping shared ops
+    /// at their carried `(t, bus, form)` and leaving newly inserted reloads/spills unplaced.
+    pub(crate) fn aligned(&self, stmts: &[Stmt]) -> Vec<Option<At>> {
+        let prev = self.times();
+        align(&self.stmts, stmts)
+            .into_iter()
+            .map(|idx| idx.and_then(|j| prev.get(j).copied().flatten()))
+            .collect()
+    }
 }
 
 // TRLC-LINKS: REQ-TC-909
@@ -136,6 +147,20 @@ impl Ims<'_, '_> {
             bounded: m.bounded.keys().copied().collect(),
             skipped: self.skipped(),
         })
+    }
+
+    // TRLC-LINKS: REQ-TC-911
+    /// The placed times of this run without an exact model (used by `KSYN_SWING` so cache
+    /// records store `Params::times` and replay through `core::placed`).
+    pub fn carry_placed(&self) -> Carry {
+        let r = &self.rows;
+        let node = |o: usize| r.is_node(o).then(|| r.placed(o)).flatten();
+        Carry {
+            stmts: r.cx.d.stmts.clone(),
+            times: (0..r.cx.g.ops.len()).map(node).collect(),
+            bounded: Vec::new(),
+            skipped: Vec::new(),
+        }
     }
 
     // TRLC-LINKS: REQ-TC-909

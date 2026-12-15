@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 mod exact;
+pub(crate) mod swing;
 
 pub(crate) use exact::align;
 pub use exact::Carry;
@@ -31,26 +32,26 @@ const BUDGET: usize = 30;
 /// whose window is one row, for a row a hazard rule keeps, for the anchored guard.
 const REVISIT_COST: u32 = 4;
 const NARROW_COST: u32 = 8;
-const HAZARD_COST: u32 = 50;
-const GUARD_COST: u32 = 10_000;
+pub(super) const HAZARD_COST: u32 = 50;
+pub(super) const GUARD_COST: u32 = 10_000;
 
 /// The scheduler of one run at one II.
 pub struct Ims<'c, 'a> {
     pub rows: Rows<'c, 'a>,
     /// Time relations between nodes (plain loads and the flag op folded in).
-    edges: Vec<Edge>,
-    ins: Vec<Vec<usize>>,
-    outs: Vec<Vec<usize>>,
+    pub(super) edges: Vec<Edge>,
+    pub(super) ins: Vec<Vec<usize>>,
+    pub(super) outs: Vec<Vec<usize>>,
     /// Earliest and latest start of each node from the edges alone (and the anchor).
-    est: Vec<i32>,
-    lst: Vec<i32>,
+    pub(super) est: Vec<i32>,
+    pub(super) lst: Vec<i32>,
     /// The guard's block is fixed at this time and never evicted (REQ-TC-875).
-    anchor: Option<i32>,
-    rank: Vec<usize>,
+    pub(super) anchor: Option<i32>,
+    pub(super) rank: Vec<usize>,
     /// Times each node was evicted (a node evicted often costs more to evict again).
-    evicted: Vec<u32>,
+    pub(super) evicted: Vec<u32>,
     /// Placements [`Ims::iterate`] may still make.
-    budget: usize,
+    pub(super) budget: usize,
     pub loads: Vec<LoadAt>,
     /// Why [`Ims::run`] stopped.
     pub note: String,
@@ -319,13 +320,13 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-874
     /// The last time a part may have.
-    fn limit(&self) -> i32 {
+    pub(super) fn limit(&self) -> i32 {
         self.rows.p.stages.max(1) * self.rows.ii - 1
     }
 
     // TRLC-LINKS: REQ-TC-874
     /// The window of node `o` from its placed neighbours: earliest and latest time.
-    fn window(&self, o: usize) -> (i32, i32) {
+    pub(super) fn window(&self, o: usize) -> (i32, i32) {
         let ii = self.rows.ii;
         let t = &self.rows.t;
         let lo = self.ins[o]
@@ -482,7 +483,7 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-874
     /// Whether every successor of node `o` in the iteration is placed.
-    fn succs_placed(&self, o: usize) -> bool {
+    pub(super) fn succs_placed(&self, o: usize) -> bool {
         self.outs[o]
             .iter()
             .map(|&e| self.edges[e])
@@ -493,7 +494,7 @@ impl<'c, 'a> Ims<'c, 'a> {
     // TRLC-LINKS: REQ-TC-874
     /// Iterative modulo scheduling over the nodes of `queue`: each takes a free row of its
     /// window or evicts the nodes in its way, within the budget.
-    fn iterate(&mut self, mut queue: BTreeSet<(usize, usize)>) -> bool {
+    pub(super) fn iterate(&mut self, mut queue: BTreeSet<(usize, usize)>) -> bool {
         self.budget = BUDGET * self.rows.cx.g.ops.len() + 200;
         while let Some((_, o)) = queue.pop_first() {
             self.budget -= 1;
@@ -549,10 +550,16 @@ impl<'c, 'a> Ims<'c, 'a> {
         moved
     }
 
-    // TRLC-LINKS: REQ-TC-874, REQ-TC-879
+    // TRLC-LINKS: REQ-TC-874, REQ-TC-879, REQ-TC-912
     /// The first free row of node `o` in `lo..=top`, or (`back`: a load after its readers)
-    /// the last in `lo..=hi`.
+    /// the last in `lo..=hi`. Under `Params::swing`, packable compute ops try partner rows
+    /// first so empty compute rows stay open for unpackable ops.
     fn free_row(&self, o: usize, (lo, hi, top): (i32, i32, i32), back: bool) -> Option<i32> {
+        if self.rows.p.swing && !back {
+            if let Some(t) = swing::wave::partner_fit(&self.rows, o, (lo, hi, top)) {
+                return Some(t);
+            }
+        }
         let fit = |t: &i32| self.rows.fits(o, *t);
         if back {
             (lo..=hi).rev().find(fit)
@@ -603,7 +610,7 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-874, REQ-TC-891
     /// The placed neighbours of node `o` whose edge it would break at `t`.
-    fn broken_at(&self, o: usize, t: i32) -> Vec<usize> {
+    pub(super) fn broken_at(&self, o: usize, t: i32) -> Vec<usize> {
         let (tt, ii) = (&self.rows.t, self.rows.ii);
         let at = |x: usize| if x == o { Some(t) } else { tt[x] };
         let broken = |e: &Edge| match (at(e.from), at(e.to)) {
@@ -623,7 +630,7 @@ impl<'c, 'a> Ims<'c, 'a> {
     /// The cost of evicting node `x`: more the more often it was evicted (so the same
     /// nodes are not taken out again and again) and when its own window is one row; the
     /// anchored guard's block is never evicted.
-    fn evict_cost(&self, x: usize) -> u32 {
+    pub(super) fn evict_cost(&self, x: usize) -> u32 {
         if self.anchor.is_some() && self.rows.cx.unit(x) == Unit::Call {
             return GUARD_COST;
         }
@@ -634,7 +641,7 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-879
     /// Whether node `o` is a load with a placed reader (it then goes as late as it may).
-    fn read_placed(&self, o: usize) -> bool {
+    pub(super) fn read_placed(&self, o: usize) -> bool {
         let r = &self.rows;
         let placed = |u: &(usize, usize)| r.t[r.node_of(u.0).0].is_some();
         r.is_load(o) && r.cx.g.uses[r.cx.g.ops[o].dsts[0]].iter().any(placed)
@@ -644,7 +651,7 @@ impl<'c, 'a> Ims<'c, 'a> {
     /// Load `o` has no bus slot before its readers: the placed ones are taken out and
     /// start one instruction later (the load follows them in the queue); `false`: none
     /// could.
-    fn delay_readers(&mut self, o: usize, queue: &mut BTreeSet<(usize, usize)>) -> bool {
+    pub(super) fn delay_readers(&mut self, o: usize, queue: &mut BTreeSet<(usize, usize)>) -> bool {
         let g = &self.rows.cx.g;
         let readers: Vec<usize> = g.uses[g.ops[o].dsts[0]]
             .iter()
@@ -683,7 +690,7 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-874
     /// Whether every edge between placed nodes holds.
-    fn edges_hold(&self) -> bool {
+    pub(super) fn edges_hold(&self) -> bool {
         let (t, ii) = (&self.rows.t, self.rows.ii);
         self.edges.iter().all(|e| match (t[e.from], t[e.to]) {
             (Some(a), Some(b)) => b + (e.dist as i32) * ii >= a + e.lat,
@@ -695,7 +702,7 @@ impl<'c, 'a> Ims<'c, 'a> {
     /// Evict the nodes in the rows node `o` needs at `t`, then (a hazard rule) those beside
     /// them, until it fits; `false` when it still does not or the anchored guard's block is
     /// in the way (the node then tries again).
-    fn clear(&mut self, o: usize, t: i32, queue: &mut BTreeSet<(usize, usize)>) -> bool {
+    pub(super) fn clear(&mut self, o: usize, t: i32, queue: &mut BTreeSet<(usize, usize)>) -> bool {
         let lead = self.rows.lead(o);
         let near = [
             self.rows.blockers(o, t),
@@ -715,7 +722,7 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-874, REQ-TC-891
     /// Take node `x` out and queue it again.
-    fn evict(&mut self, x: usize, queue: &mut BTreeSet<(usize, usize)>) {
+    pub(super) fn evict(&mut self, x: usize, queue: &mut BTreeSet<(usize, usize)>) {
         if self.rows.t[x].is_none() {
             return;
         }
@@ -726,7 +733,7 @@ impl<'c, 'a> Ims<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-874
     /// Evict the placed neighbours of node `o` whose edge its new time breaks.
-    fn evict_late(&mut self, o: usize, queue: &mut BTreeSet<(usize, usize)>) {
+    pub(super) fn evict_late(&mut self, o: usize, queue: &mut BTreeSet<(usize, usize)>) {
         let ii = self.rows.ii;
         let t = &self.rows.t;
         let broken = |e: &Edge| match (t[e.from], t[e.to]) {
@@ -770,7 +777,7 @@ impl<'c, 'a> Ims<'c, 'a> {
     // TRLC-LINKS: REQ-TC-879
     /// Whether moving node `o` later shortens more waits (its results with readers) than it
     /// lengthens (computed operands it reads last).
-    fn sinks(&self, o: usize) -> bool {
+    pub(super) fn sinks(&self, o: usize) -> bool {
         let g = &self.rows.cx.g;
         let t = &self.rows.t;
         let opens = g.ops[o]
@@ -788,15 +795,19 @@ impl<'c, 'a> Ims<'c, 'a> {
         opens > 0 && closes <= opens
     }
 
-    // TRLC-LINKS: REQ-TC-879
+    // TRLC-LINKS: REQ-TC-879, REQ-TC-912
     /// The load instructions: each load node serves its value's reads; where a read is
     /// further than the gap after the one before and a bus slot is free between them (the
-    /// latest one), a second load serves it and the reads after it.
+    /// latest one), a second load serves it and the reads after it. Under `Params::swing`,
+    /// refreshes deterministic balanced MF orientation hints for `crate::color`.
     pub fn split_loads(&mut self) {
         let n = self.rows.cx.g.ops.len();
         let loads: Vec<usize> = (0..n).filter(|&l| self.rows.is_load(l)).collect();
         for l in loads {
             self.split_load(l);
+        }
+        if self.rows.p.swing {
+            swing::orient::refresh_hints(self);
         }
     }
 
@@ -860,13 +871,16 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
         let end = cur.uses.last().map_or(cur.t, |&x| self.read_time(x));
         let far = rt - end > self.rows.p.gap;
-        far.then(|| self.again(cur.op, (end, rt))).flatten()
+        far.then(|| self.again(cur.op, (end, rt), cur.uses.is_empty()))
+            .flatten()
     }
 
-    // TRLC-LINKS: REQ-TC-879
+    // TRLC-LINKS: REQ-TC-879, REQ-TC-914
     /// Another load of op `l` for a read at `rt`, after the read at `end`: the latest free
-    /// bus slot between them that the load's order edges allow; taken.
-    fn again(&mut self, l: usize, (end, rt): (i32, i32)) -> Option<(i32, Bus)> {
+    /// bus slot between them that the load's order edges allow; taken. Under `Params::swing`,
+    /// keeps `TAB` loads on PM off `REC` rows (and avoids replacing a clean first load when
+    /// `keep_clean` is set).
+    fn again(&mut self, l: usize, (end, rt): (i32, i32), keep_clean: bool) -> Option<(i32, Bus)> {
         let r = &self.rows;
         let (g, ii) = (&r.cx.g, r.ii);
         let at = |o: usize| r.t[r.node_of(o).0].map(|t| t + r.node_of(o).1);
@@ -876,10 +890,14 @@ impl<'c, 'a> Ims<'c, 'a> {
             .filter(|e| !e.data)
             .filter_map(|e| Some(at(e.to)? + e.dist as i32 * ii - e.lat))
             .fold(rt - r.cx.m.load_lat(), i32::min);
-        let (t, bus) = (end + 1..=hi).rev().find_map(|t| {
-            let free = |b: &Bus| r.access(l, t, *b).iter().all(|&x| r.free(l, x));
-            Some((t, r.buses(l).into_iter().find(free)?))
-        })?;
+        let (t, bus) = if r.p.swing {
+            swing::wave::again_slot(r, (l, keep_clean), (end + 1, hi))?
+        } else {
+            (end + 1..=hi).rev().find_map(|t| {
+                let free = |b: &Bus| r.access(l, t, *b).iter().all(|&x| r.free(l, x));
+                Some((t, r.buses(l).into_iter().find(free)?))
+            })?
+        };
         let claims = self.rows.access(l, t, bus);
         self.rows.hold(l, claims);
         Some((t, bus))

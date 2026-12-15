@@ -1,0 +1,589 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-KSYN
+//! Mutation-verified tests for the cone-wave swing scheduler (`KSYN_SWING`, REQ-TC-911,
+//! REQ-TC-912, REQ-TC-914, REQ-TC-916): plumbing, cache replay, cone-wave placement,
+//! balanced MF orientation, dynamic `pair_ok`, PM-off-REC placement, bus-budgeted second
+//! loads, chain-step addressing, and determinism.
+
+use sharc_isa::target::Cpu;
+use sharc_ksyn::{
+    bound::Bounds,
+    cache,
+    color::Why,
+    core::{self, Miss, Start},
+    desc::RegionKind,
+    emit::emit,
+    ir::Kind,
+    ksd,
+    model::Model,
+    mrt::Bus,
+    prep::Ctx,
+    rows::Params,
+    sched::PartKind,
+    search::{self, Budget},
+    spill, timing, validate,
+};
+
+// TRLC-LINKS: REQ-TC-911
+/// Parse description `text` for `cpu` and build its `Ctx`.
+fn ctx_of(text: &str, cpu: Cpu) -> (sharc_ksyn::desc::Desc, Model) {
+    let d = ksd::parse(text).expect("parse ksd");
+    (d, Model::new(cpu))
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Emit, time at `ii`, and validate `sched` on `cx`; returns assembly text on success.
+fn judge(cx: &Ctx, sched: &sharc_ksyn::sched::Schedule, ii: i32) -> String {
+    let k = emit(cx, sched).expect("emit kernel");
+    assert_eq!(timing::steady(cx, &k).expect("steady"), i64::from(ii));
+    validate::validate(cx, sched, &k).expect("validate kernel");
+    k.asm
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Small 10-channel guarded kernel: intrinsic serial `MaxLive` is ~5, while breadth-first
+/// ALAP opens all channels at once and overflows the 16-register file without spills.
+fn multichannel_ksd() -> String {
+    let mut t = String::from(
+        "kernel mchan\nlanes 1\nregion A stream step=1 bus=any\n\
+         region B stream step=1 bus=any\nregion OUT stream step=1 bus=dm\n\
+         k = load A@10\n",
+    );
+    for c in 0..10 {
+        t += &format!("a{c} = load A@{c}\nb{c} = load B@{c}\n");
+        t += &format!("p{c} = fmul a{c} b{c}\n");
+        t += &format!("d{c} = fmul a{c} p{c}\n");
+        t += &format!("q{c} = fadd d{c} k\n");
+        t += &format!("s{c} = fsub q{c} d{c}\n");
+        t += &format!("store OUT@{c} s{c}\n");
+    }
+    t += "g = fsub s9 q9\nguard call _rare if le on g writes OUT@9\n";
+    t
+}
+
+// TRLC-LINKS: REQ-TC-912
+/// Synthetic kernel where 6 long-lived values `c0..c5` are each read as operand 1 (`MulY`,
+/// `R4-7`) of a commutative `fmul(y_k, c_k)` and held live across the entire chain via non-MF
+/// `iadd`s: static `Rows::orient` overflows `R4-7` (6 > 4), while balanced orientation splits
+/// them 3/3 across `R0-3` and `R4-7`.
+fn muly_skew_ksd() -> String {
+    let mut t = String::from(
+        "kernel muly_skew\nlanes 1\nregion A stream step=1 bus=any\n\
+         region B stream step=1 bus=any\nregion OUT stream step=1 bus=dm\n",
+    );
+    t += "u = load A@0\nv = load B@0\n";
+    for k in 0..6 {
+        t += &format!("x{k} = load A@{}\nc{k} = fadd u x{k}\n", k + 1);
+    }
+    for k in 0..6 {
+        t += &format!("y{k} = load B@{}\nm{k} = fmul y{k} c{k}\n", k + 1);
+        if k == 0 {
+            t += "w0 = fadd m0 v\n";
+        } else {
+            t += &format!("w{k} = fadd w{} m{k}\n", k - 1);
+        }
+    }
+    // Non-MF iadd chain depends on w5 and reads c0..c5, holding all 6 live across all fmuls.
+    t += "h0 = iadd w5 c0\n";
+    for k in 1..6 {
+        t += &format!("h{k} = iadd h{} c{k}\n", k - 1);
+    }
+    t += "store OUT@0 h5\n";
+    t
+}
+
+// TRLC-LINKS: REQ-TC-912
+/// Synthetic kernel where 4 values `s0..s3` are read by 1 `fmul` and 2 `fadd`/`fsub`s each:
+/// static `Ctx::pref` votes `s0..s3` into `Alu` (`R8-15`), making `m0..m3` unorientable at
+/// `II = 16`, while dynamic `pair_ok` / `optMF` packs all 8 `fmul`s onto the 8 clean Alus.
+fn shared_val_floor_ksd() -> String {
+    let mut t = String::from(
+        "kernel shval\nlanes 1\nregion A stream step=1 bus=any\n\
+         region B stream step=1 bus=any\nregion OUT stream step=1 bus=dm\n\
+         u = load B@8\n",
+    );
+    for k in 0..4 {
+        t += &format!("s{k} = load A@{k}\nt{k} = load B@{k}\n");
+        t += &format!("m{k} = fmul s{k} t{k}\n");
+        t += &format!("a{k} = fadd s{k} m{k}\n");
+        t += &format!("b{k} = fsub s{k} t{k}\n");
+        t += &format!("c{k} = fadd a{k} b{k}\n");
+        t += &format!("store OUT@{k} c{k}\n");
+    }
+    for k in 4..8 {
+        t += &format!("p{k} = load A@{k}\nq{k} = load B@{k}\n");
+        t += &format!("m{k} = fmul p{k} q{k}\n");
+        t += &format!("a{k} = fadd m{k} u\n");
+        t += &format!("store OUT@{k} a{k}\n");
+    }
+    t
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Synthetic kernel with a DM `REC` block (`16 <= 64` words) and 6 flexible `TAB` loads
+/// (`11 REC + 6 TAB = 17` mem ops with ample bus slack): keeping `TAB` PM accesses off `REC`
+/// rows leaves every `REC` access solo so `REC` rides 1 window index register.
+fn rec_tab_window_ksd() -> String {
+    let mut t = String::from(
+        "kernel rectab\nlanes 2\nregion REC record bus=dm\nregion TAB table bus=any\n",
+    );
+    for i in 0..8 {
+        t += &format!("obj REC.r{i}\n");
+    }
+    for i in 0..6 {
+        t += &format!("obj TAB.c{i} x=1.0 y=1.0\n");
+    }
+    for i in 0..4 {
+        let j = (i * 3) % 8;
+        t += &format!("v{i} = load REC.r{j}\nk{i} = load TAB.c{i}\n");
+        t += &format!("m{i} = fmul v{i} k{i}\na{i} = fadd m{i} v{i}\n");
+        t += &format!("b{i} = fsub a{i} k{i}\nc{i} = fadd b{i} m{i}\n");
+        t += &format!("store REC.r{j} c{i}\n");
+    }
+    t += "u6 = load REC.r6\nu7 = load REC.r7\nk4 = load TAB.c4\nk5 = load TAB.c5\n";
+    t += "p4 = fmul u6 k4\np5 = fmul u7 k5\ns = fadd p4 p5\nstore REC.r6 s\n";
+    t
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Unguarded pipelined chain suitable for checking stage shifts and deterministic output.
+fn unguarded_pipe_ksd() -> String {
+    String::from(
+        "kernel upipe\nlanes 1\nregion IN stream step=1 bus=any\n\
+         region OUT stream step=1 bus=dm\n\
+         a = load IN@0\nb = load IN@1\nc = load IN@2\nd = load IN@3\n\
+         m0 = fmul a b\nm1 = fmul c d\n\
+         s0 = fadd m0 c\ns1 = fsub m1 a\n\
+         m2 = fmul s0 s1\ns2 = fadd m2 b\n\
+         store OUT@0 s2\n",
+    )
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// `Params::swing` serializes `,s` only when on, round-trips via `Params::parse`, and changes
+/// `cache::key` only when `Budget::swing` is enabled.
+#[test]
+fn params_and_cache_key_swing_flag() {
+    let off = Params {
+        gap: 6,
+        stages: 3,
+        ..Params::default()
+    };
+    assert!(!off.text().contains(",s"));
+    assert_eq!(Params::parse(&off.text()), Some(off.clone()));
+
+    let mut on = off.clone();
+    on.swing = true;
+    on.apart.insert(4);
+    on.refresh.insert(2);
+    let txt = on.text();
+    assert!(txt.contains(",s"), "expected ',s' in {txt}");
+    assert_eq!(Params::parse(&txt), Some(on));
+
+    let (d, m) = ctx_of(&unguarded_pipe_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let b_off = Budget {
+        stages: 3,
+        core: 2,
+        ..Budget::default()
+    };
+    let b_on = Budget {
+        swing: true,
+        ..b_off.clone()
+    };
+    assert_ne!(cache::key(&cx, &b_off), cache::key(&cx, &b_on));
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// With `swing: false`, the core path stays completely untouched (no `,s`, no `swing` flag).
+#[test]
+fn default_path_unchanged_without_swing() {
+    let (d, m) = ctx_of(&unguarded_pipe_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let b = Budget {
+        ii_span: 12,
+        stages: 3,
+        core: 2,
+        swing: false,
+        ..Budget::default()
+    };
+    let found = search::search_why(&cx, b).expect("default core search");
+    let p = found.knobs.core.as_ref().expect("core params");
+    assert!(!p.swing);
+    assert!(!p.text().contains(",s"));
+    assert!(p.times.is_empty());
+    judge(&cx, &found.sched, found.sched.ii);
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+/// A swing core hit stores its placements in `Params::times` and replays identically through
+/// `core::replay` -> `core::placed` (including balanced MF orientation hints).
+#[test]
+fn swing_cache_replay_via_params_times() {
+    let (d, m) = ctx_of(&muly_skew_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii + 2;
+    let start = Start {
+        params: Params {
+            gap: 6,
+            stages: 3,
+            swing: true,
+            ..Params::default()
+        },
+        log: false,
+    };
+    let hit = core::at_ii(&cx, ii, &start)
+        .expect("no cap")
+        .expect("swing hit");
+    assert!(hit.params.swing);
+    assert!(!hit.params.times.is_empty(), "swing must populate Params::times");
+    let encoded = hit.params.text();
+    let parsed = Params::parse(&encoded).expect("parse swing params");
+    assert_eq!(parsed, hit.params);
+
+    let rd = spill::apply_rounds(&d, &hit.spills);
+    let rcx = Ctx::rewritten(&rd, &d, m);
+    let at = if hit.spills.is_empty() { &cx } else { &rcx };
+    let asm1 = judge(at, &hit.sched, ii);
+    let replayed = core::replay(at, ii, &parsed).expect("cache replay via core::placed");
+    let asm2 = judge(at, &replayed, ii);
+    assert_eq!(asm1, asm2, "replayed swing assembly must be byte-identical");
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Cone-wave ordering keeps a 10-channel guarded kernel inside 16 registers without spills;
+/// disabling swing (`swing: false`) falls back to breadth-first ALAP and misses registers.
+#[test]
+fn cone_order_keeps_multichannel_under_16_regs() {
+    let (d, m) = ctx_of(&multichannel_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let floor = Bounds::of(&cx, 3).top().ii;
+    let ii = floor + 2;
+    let p_swing = Params {
+        gap: 6,
+        stages: 3,
+        swing: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, ii, &p_swing).expect("swing schedules 10 channels in <= 16 regs");
+    judge(&cx, &sched, ii);
+
+    let p_off = Params {
+        swing: false,
+        ..p_swing
+    };
+    let off_res = core::build(&cx, ii, &p_off);
+    assert!(
+        matches!(off_res, Err(Miss::Registers(_))),
+        "expected default breadth-first IMS to fail registers, got {off_res:?}"
+    );
+}
+
+// TRLC-LINKS: REQ-TC-912
+/// Balanced commutative MF orientation resolves `MulY` (`R4-7`) skew without `apart` or spills;
+/// without swing, static `Rows::orient` fails with `Why::Apart` at the same II.
+#[test]
+fn balanced_orient_resolves_muly_skew() {
+    let (d, m) = ctx_of(&muly_skew_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii;
+    let p_swing = Params {
+        gap: 6,
+        stages: 3,
+        swing: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, ii, &p_swing).expect("balanced orient colors without apart");
+    judge(&cx, &sched, ii);
+
+    let p_off = Params {
+        swing: false,
+        ..p_swing
+    };
+    let off_res = core::build(&cx, ii, &p_off);
+    assert!(
+        matches!(off_res, Err(Miss::Registers(Why::Apart(_)))),
+        "expected static Rows::orient to hit Why::Apart, got {off_res:?}"
+    );
+}
+
+// TRLC-LINKS: REQ-TC-912
+/// Dynamic `pair_ok` / `optMF` recovers the true compute floor when shared `Mul`/`Alu` values
+/// make static `Rows::orient` infeasible at `II = bound`.
+#[test]
+fn dynamic_pair_ok_recovers_shared_value_floor() {
+    let (d, m) = ctx_of(&shared_val_floor_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let floor = Bounds::of(&cx, 3).top().ii;
+    let p_swing = Params {
+        gap: 6,
+        stages: 3,
+        swing: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, floor, &p_swing).expect("swing hits true compute floor");
+    judge(&cx, &sched, floor);
+
+    let p_off = Params {
+        swing: false,
+        ..p_swing
+    };
+    let off_res = core::build(&cx, floor, &p_off);
+    assert!(
+        matches!(off_res, Err(Miss::Times(_))),
+        "expected static Rows::orient to fail times at floor {floor}, got {off_res:?}"
+    );
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-914
+/// PM-first `TAB` placement off `REC` rows keeps every `TAB` load on PM and off `REC` rows
+/// when bus slack exists, so the scrambled `REC` block emits and validates cleanly.
+#[test]
+fn pm_off_rec_keeps_record_on_one_window_reg() {
+    let (d, m) = ctx_of(&rec_tab_window_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii + 6;
+    let p = Params {
+        gap: 6,
+        stages: 3,
+        swing: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, ii, &p).expect("swing schedules REC+TAB");
+    let kind_of = |op: usize| match cx.g.ops[op].kind {
+        Kind::Load { obj, .. } | Kind::Store { obj, .. } => Some(d.regions[d.objs[obj].region].kind),
+        _ => None,
+    };
+    let mut tab_count = 0;
+    for pt in sched.parts.iter().filter(|pt| kind_of(pt.op) == Some(RegionKind::Table)) {
+        tab_count += 1;
+        assert_eq!(pt.kind, PartKind::Mem(Bus::Pm), "TAB op {} should take PM", pt.op);
+        let row = pt.t.rem_euclid(ii);
+        let peers: Vec<(usize, i32, PartKind)> = sched
+            .parts
+            .iter()
+            .filter(|q| q.t.rem_euclid(ii) == row && kind_of(q.op) == Some(RegionKind::Record))
+            .map(|q| (q.op, q.t, q.kind))
+            .collect();
+        assert!(
+            peers.is_empty(),
+            "TAB op {} at t={} (row {row}, ii={ii}) shared with REC {peers:?}",
+            pt.op,
+            pt.t,
+        );
+    }
+    assert!(tab_count >= 6);
+    judge(&cx, &sched, ii);
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+/// Swing scheduling is deterministic and validates on both `Adsp2146x` and `Adsp2156x`
+/// (including unguarded loops exercising stage shifts).
+#[test]
+fn swing_deterministic_both_cpus() {
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let (d, m) = ctx_of(&unguarded_pipe_ksd(), cpu);
+        let cx = Ctx::new(&d, m);
+        let b = Budget {
+            ii_span: 10,
+            stages: 3,
+            core: 2,
+            swing: true,
+            ..Budget::default()
+        };
+        let f1 = search::search_why(&cx, b.clone()).expect("run 1");
+        let f2 = search::search_why(&cx, b).expect("run 2");
+        assert!(f1.knobs.core.as_ref().is_some_and(|p| p.swing));
+        assert_eq!(f1.sched.ii, f2.sched.ii);
+        let a1 = judge(&cx, &f1.sched, f1.sched.ii);
+        let a2 = judge(&cx, &f2.sched, f2.sched.ii);
+        assert_eq!(a1, a2, "non-deterministic assembly on {cpu:?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-916
+/// DM-bus-bound `REC` + `OUT` + `TAB` kernel (`22` DM ops vs `9` Alus / `8` Muls) with `8`
+/// pinned registers (2 per MF group), `5` DM `REC` loads (`a0..a4`), and `4` `TAB` loads
+/// (`k0..k3`) under `chains: true` (so `split_loads` hides neither): at `ii = floor + 2`,
+/// `free_dm == 0` past `SWING_BUS_MARGIN` while `free_pm` has room, so bus-budgeted second
+/// loads (`REQ-TC-916`) skip DM reloads (`a0..a4`) and reload `TAB` (`k0..k3`) on PM.
+fn tight_bus_again_ksd() -> String {
+    let mut t = String::from(
+        "kernel tight_again\nlanes 1\nregion REC record bus=dm\n\
+         region TAB table bus=any\nregion OUT stream step=13 bus=dm\n\
+         obj REC.r0\nobj REC.r1\nobj REC.r2\nobj REC.r3\nobj REC.r4\n\
+         obj REC.r5\nobj REC.r6\nobj REC.r7\nobj REC.r8\n\
+         obj TAB.t0 x=1.0 y=1.0\nobj TAB.t1 x=1.0 y=1.0\n\
+         obj TAB.t2 x=1.0 y=1.0\nobj TAB.t3 x=1.0 y=1.0\n",
+    );
+    for (i, r) in [0, 1, 4, 5, 8, 9, 12, 13].into_iter().enumerate() {
+        t += &format!("pin p{i} r{r} 1.0\n");
+    }
+    t += "a0 = load REC.r0\na1 = load REC.r1\na2 = load REC.r2\na3 = load REC.r3\na4 = load REC.r4\n";
+    t += "k0 = load TAB.t0\nk1 = load TAB.t1\nk2 = load TAB.t2\nk3 = load TAB.t3\n";
+    t += "m0 = fmul a0 k0\nm1 = fmul m0 k1\nm2 = fmul m1 k2\nm3 = fmul m2 k3\n";
+    t += "e0 = fadd m3 a1\ne1 = fadd e0 a2\ne2 = fadd e1 a3\ne3 = fadd e2 a4\n";
+    t += "u0 = fadd e3 a1\nu1 = fadd u0 a2\nu2 = fadd u1 a3\nu3 = fadd u2 a4\n";
+    t += "w0 = fmul u3 k0\nw1 = fmul w0 k1\nw2 = fmul w1 k2\nw3 = fmul w2 k3\n";
+    t += "u4 = fadd w3 a0\nstore OUT@0 u4\n";
+    for i in 0..8 {
+        t += &format!("store OUT@{} p{i}\n", i + 1);
+    }
+    for i in 0..4 {
+        t += &format!("d{i} = load REC.r{}\nstore OUT@{} d{i}\n", 5 + i, 9 + i);
+    }
+    t
+}
+
+// TRLC-LINKS: REQ-TC-916
+/// Under `Params::swing`, core repair respects DM/PM bus budgets when handling `Why::Again`
+/// and uses PM for `TAB` reloads so tight-DM kernels schedule, emit, and validate cleanly.
+#[test]
+fn bus_budgeted_second_loads_keep_tight_bus_schedulable() {
+    let (d, m) = ctx_of(&tight_bus_again_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii + 2;
+    let start = Start {
+        params: Params {
+            gap: 6,
+            stages: 3,
+            swing: true,
+            chains: true,
+            ..Params::default()
+        },
+        log: false,
+    };
+    let hit = core::at_ii(&cx, ii, &start)
+        .expect("no cap")
+        .expect("bus-budgeted swing core hit");
+    assert!(!hit.spills.is_empty(), "witness must exercise Why::Again reload rounds");
+    for sp in hit.spills.iter().flatten() {
+        let is_tab = d.stmts.iter().any(|st| {
+            matches!(*st, sharc_ksyn::desc::Stmt::Load { dst, obj, .. }
+                if dst == sp.val && d.regions[d.objs[obj].region].kind == RegionKind::Table)
+        });
+        assert!(is_tab, "with free_dm == 0, swing_again must skip DM reloads (got val {})", sp.val);
+    }
+    let rd = spill::apply_rounds(&d, &hit.spills);
+    let rcx = Ctx::rewritten(&rd, &d, m);
+    let at = if hit.spills.is_empty() { &cx } else { &rcx };
+    judge(at, &hit.sched, ii);
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Synthetic kernel using all 5 non-bcast DM index registers on 2146x (`S0..S2` streams +
+/// `REC` window + `TAB_dm` main chain from 36 `TAB` objects > 32 PM cache cap): needs
+/// `Params::chains` and pre-colouring `addr_fix::ensure` to fit in one `core::build`.
+fn tight_dm_chains_ksd() -> String {
+    let mut t = String::from(
+        "kernel dm_chains\nlanes 2\nregion REC record bus=dm\nregion TAB table bus=any\n\
+         region S0 stream step=1 bus=dm\nregion S1 stream step=1 bus=dm\n\
+         region S2 stream step=1 bus=dm\n",
+    );
+    for i in 0..6 {
+        t += &format!("obj REC.r{i}\n");
+    }
+    for i in 0..36 {
+        t += &format!("obj TAB.c{i} x=1.0 y=1.0\n");
+    }
+    t += "s0 = load S0@0\ns1 = load S1@0\n";
+    for i in 0..6 {
+        t += &format!("v{i} = load REC.r{i}\nk{i} = load TAB.c{i}\n");
+        t += &format!("m{i} = fmul v{i} k{i}\na{i} = fadd m{i} s0\n");
+        t += &format!("store REC.r{i} a{i}\n");
+    }
+    t += "w0 = fadd s1 a5\nz0 = fadd s0 a4\n";
+    for i in 6..21 {
+        let j = i - 5;
+        t += &format!("k{i} = load TAB.c{i}\nw{j} = fadd w{} k{i}\n", j - 1);
+    }
+    for i in 21..36 {
+        let j = i - 20;
+        t += &format!("k{i} = load TAB.c{i}\nz{j} = fadd z{} k{i}\n", j - 1);
+    }
+    t += "fin = fadd w15 z15\nstore S2@0 fin\n";
+    t
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Under `Budget::swing`, `chains` and `levels` change `cache::key` and flow into
+/// `Params::chains`/`Params::levels`, while the default path (`swing: false, exact: 0`) stays
+/// byte-identical.
+#[test]
+fn swing_chains_and_levels_cache_key_and_params() {
+    let (d, m) = ctx_of(&rec_tab_window_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let base = Budget {
+        stages: 3,
+        core: 2,
+        ..Budget::default()
+    };
+    let off_chains = Budget {
+        chains: true,
+        levels: true,
+        ..base.clone()
+    };
+    assert_eq!(
+        cache::key(&cx, &base),
+        cache::key(&cx, &off_chains),
+        "default path cache key must stay unchanged when swing=false and exact=0"
+    );
+    let sw = Budget {
+        swing: true,
+        ..base
+    };
+    let sw_c = Budget {
+        chains: true,
+        ..sw.clone()
+    };
+    let sw_cl = Budget {
+        levels: true,
+        ..sw_c.clone()
+    };
+    assert_ne!(cache::key(&cx, &sw), cache::key(&cx, &sw_c));
+    assert_ne!(cache::key(&cx, &sw_c), cache::key(&cx, &sw_cl));
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// With `swing: true` and `chains: true`, pre-colouring exact addressing check + repair
+/// (`addr_fix::ensure`) keeps the 6-register DM budget feasible on the first `core::build`
+/// without `Miss::Address`, and `search_why` + `core::replay` preserve `chains`/`levels`.
+#[test]
+fn swing_chains_addressing_emits_validates_and_replays() {
+    let (d, m) = ctx_of(&tight_dm_chains_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii + 4;
+    let p_direct = Params {
+        gap: 6,
+        stages: 3,
+        swing: true,
+        chains: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, ii, &p_direct).expect("swing + chains builds within 6 DM regs");
+    judge(&cx, &sched, ii);
+
+    let (d3, m3) = ctx_of(&rec_tab_window_ksd(), Cpu::Adsp2146x);
+    let cx3 = Ctx::new(&d3, m3);
+    for levels in [false, true] {
+        let b = Budget {
+            ii_span: 16,
+            stages: 3,
+            core: 2,
+            swing: true,
+            chains: true,
+            levels,
+            ..Budget::default()
+        };
+        let found = search::search_why(&cx3, b).expect("swing chains search");
+        let p = found.knobs.core.as_ref().expect("core params");
+        assert!(p.swing && p.chains && p.levels == levels);
+        let rd = spill::apply_rounds(&d3, &found.spills);
+        let rcx = Ctx::rewritten(&rd, &d3, m3);
+        let at = if found.spills.is_empty() { &cx3 } else { &rcx };
+        let asm1 = judge(at, &found.sched, found.sched.ii);
+        let parsed = Params::parse(&p.text()).expect("round-trip params");
+        let rep = core::replay(at, found.sched.ii, &parsed).expect("replay chains hit");
+        assert_eq!(asm1, judge(at, &rep, found.sched.ii));
+    }
+}

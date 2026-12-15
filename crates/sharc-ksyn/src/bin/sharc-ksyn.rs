@@ -111,6 +111,7 @@ fn budget(attempts: u32) -> search::Budget {
         chains: env("KSYN_CHAINS", 0) != 0,
         choose: env("KSYN_CHOOSE", 0) != 0,
         levels: env("KSYN_LEVELS", 0) != 0,
+        swing: env("KSYN_SWING", 0) != 0,
         cap_ms: None,
         spill: (
             env("KSYN_SPILL_ROUNDS", search::SPILL_ROUNDS as i64) as usize,

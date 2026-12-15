@@ -402,6 +402,18 @@ impl Color<'_, '_, '_> {
         None
     }
 
+    // TRLC-LINKS: REQ-TC-877, REQ-TC-913
+    /// Whether unit `u` failed from MF role-group restrictions rather than register-file capacity.
+    fn is_apart(&self, cells: &[Vec<u64>], (u, row, room): (usize, usize, usize)) -> bool {
+        let ii = self.s.rows.ii as usize;
+        let has = |c: &[u64], q: usize| c[q / 64] >> (q % 64) & 1 != 0;
+        let live = |q: usize| cells.iter().filter(|c| has(c, q)).count();
+        if self.s.rows.p.swing && (0..ii).map(live).max().unwrap_or(0) > room {
+            return false;
+        }
+        live(row) < room && self.mask[u] != !self.s.rows.cx.pinned
+    }
+
     // TRLC-LINKS: REQ-TC-877
     /// Why unit `u` found no register: its role groups when registers are left in every row
     /// it holds, else the values waiting in its fullest row.
@@ -414,7 +426,7 @@ impl Color<'_, '_, '_> {
             .filter(|&q| has(&cells[u], q))
             .max_by_key(|&q| live(q))
             .unwrap_or(0);
-        if live(row) < room && self.mask[u] != !self.s.rows.cx.pinned {
+        if self.is_apart(cells, (u, row, room)) {
             return Why::Apart(vec![self.inst[u].val]);
         }
         let row = (0..ii).max_by_key(|&q| live(q)).unwrap_or(row);
