@@ -10,6 +10,7 @@ pub(crate) mod color_fix;
 pub(crate) mod eval;
 mod order;
 pub(crate) mod orient;
+pub(crate) mod pack_repair;
 mod pair;
 mod pair_live;
 mod pair_match;

@@ -63,20 +63,25 @@ pub(crate) fn pick_again_reloads(
     let (mut free_dm, mut free_pm) = bus_slack(cx, d, ii);
     let ims = rebuild_ims((cx, ii, p), carry);
     let rctx = build_reload_ctx((cx, p), (d, ims.as_ref()), free_pm);
+    let limit = again_batch_limit(ims.as_ref());
     let (zero, paid) = partition_by_ireg_cost(&rctx, vals);
-    let mut pick = take_batch(
-        &rctx,
-        &zero,
-        (SWING_AGAIN_BATCH, &mut free_dm, &mut free_pm),
-    );
+    let mut pick = take_batch(&rctx, &zero, (limit, &mut free_dm, &mut free_pm));
     if pick.is_empty() && can_spend_dm_ireg(&rctx) {
-        pick = take_batch(
-            &rctx,
-            &paid,
-            (SWING_AGAIN_BATCH, &mut free_dm, &mut free_pm),
-        );
+        pick = take_batch(&rctx, &paid, (limit, &mut free_dm, &mut free_pm));
     }
     pick
+}
+
+// TRLC-LINKS: REQ-TC-917, REQ-TC-971
+/// Reload one value at a time once the carried schedule is already near register capacity so
+/// `carry-patch` absorbs each reload gently without disrupting the packed placement.
+fn again_batch_limit(ims: Option<&Ims>) -> usize {
+    let near = ims.is_some_and(|s| eval::evaluate(s).file_excess <= 20);
+    if near {
+        1
+    } else {
+        SWING_AGAIN_BATCH
+    }
 }
 
 // TRLC-LINKS: REQ-TC-917

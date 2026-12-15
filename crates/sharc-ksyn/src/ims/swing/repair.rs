@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use super::color_fix;
 use super::eval::{self, EvalReport, EvalScore, UnitInfo};
-use super::{orient, wave};
+use super::{orient, pack_repair, wave};
 use crate::ims::Ims;
 use crate::ir::Unit;
 use crate::prep::Ctx;
@@ -21,6 +21,8 @@ const REPAIR_PASSES: usize = 32;
 const MAX_EVALS: usize = 1800;
 /// Cap on evaluations once zero overflow is reached while polishing `16/16 -> 15/16` headroom.
 const HEADROOM_EVALS: usize = 600;
+/// Cap on exact evaluations when `pack_repair` already left large overflow (> 40 reg-cycles).
+const FAR_OVER_EVALS: usize = 160;
 /// Maximum candidate destination rows checked per op move.
 const ROW_TRY_CAP: usize = 20;
 /// Maximum hot units inspected per pass.
@@ -54,16 +56,39 @@ pub(crate) fn repair(s: &mut Ims) -> EvalScore {
         hints: s.rows.orient_hints(),
         evals: 0,
     };
-    for _ in 0..REPAIR_PASSES {
-        if eval::fits_color_bounds(st.report.score) && color_fix::greedy_colorable(&st.report) {
-            break;
-        }
-        if done_repairing(&st) || !run_pass(s, &mut st) {
-            break;
-        }
+    run_packed_prefix(s, &mut st);
+    run_local_passes(s, &mut st);
+    let needs_polish =
+        !eval::fits_color_bounds(st.report.score) || !color_fix::greedy_colorable(&st.report);
+    if needs_polish && st.report.file_excess <= 24 {
+        pack_repair::repair_near_cap(s, (&mut st.report, &mut st.hints), true);
     }
     finish_repair(s, &mut st);
     st.report.score
+}
+
+// TRLC-LINKS: REQ-TC-971, REQ-TC-972
+/// Run zero-empty-row compaction and stage shifting before local repair passes when
+/// register-file pressure exceeds capacity (skipping file-only compaction on pure group excess).
+fn run_packed_prefix(s: &mut Ims, st: &mut RepairState) {
+    if st.report.file_excess > 0 && pack_repair::compact(s) {
+        super::stage::shift(s);
+        orient::refresh_hints(s);
+        st.report = eval::evaluate(s);
+        st.hints = s.rows.orient_hints();
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-918
+/// Run bounded local repair passes until colour bounds fit greedily or budget expires.
+fn run_local_passes(s: &mut Ims, st: &mut RepairState) {
+    for _ in 0..REPAIR_PASSES {
+        let ready =
+            eval::fits_color_bounds(st.report.score) && color_fix::greedy_colorable(&st.report);
+        if ready || done_repairing(st) || !run_pass(s, st) {
+            break;
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-913, REQ-TC-918
@@ -385,6 +410,9 @@ fn swap_unplaced_with_op(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool 
 /// Whether repair reached 1-register headroom or hit its deterministic evaluation budget.
 fn done_repairing(st: &RepairState) -> bool {
     if eval::has_headroom(st.report.score) || st.evals >= MAX_EVALS {
+        return true;
+    }
+    if st.report.file_excess > 40 && st.evals >= FAR_OVER_EVALS {
         return true;
     }
     eval::fits_color_bounds(st.report.score) && st.evals >= HEADROOM_EVALS

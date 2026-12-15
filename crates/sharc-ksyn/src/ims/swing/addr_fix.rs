@@ -102,18 +102,22 @@ fn run_addr_loop(s: &mut Ims) -> Result<usize, (usize, String)> {
     check(s).map(|()| moves).map_err(|e| (moves, e))
 }
 
-// TRLC-LINKS: REQ-TC-914, REQ-TC-918
-/// Re-polish registers if addressing moves increased register excess or broke exact colouring
-/// (keeping newly locked `Near`/`Bare` forms intact), refresh MF hints, and log.
+/// Full placement, access-form, and orientation snapshot for lossless rollback.
+type FullSnap = (
+    Vec<(usize, i32, Vec<(i32, Claim)>, Access)>,
+    Vec<Option<bool>>,
+);
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-918, REQ-TC-971
+/// Re-polish registers when addressing moves raised pressure or broke exact colouring:
+/// first runs zero-memory-move `compact_compute_only` with lossless rollback, then tries
+/// locked-hot `repair::repair` with lossless rollback if addressing or register score regresses.
 fn finish_ok(s: &mut Ims, (moves, start): (usize, EvalScore), log: bool) -> Result<(), String> {
-    if moves > 0 && needs_post_repair(s, start) {
-        lock_all_alone_hot(s);
-        repair::repair(s);
-        if check(s).is_err() {
-            let _ = run_addr_loop(s);
-        }
-    }
     orient::refresh_hints(s);
+    if moves > 0 && needs_post_repair(s, start) {
+        try_compute_only_post_repair(s);
+        try_locked_post_repair(s);
+    }
     if log && moves > 0 {
         eprintln!("swing {}: addr-fix {moves} moves -> ok", s.rows.ii);
     }
@@ -125,6 +129,70 @@ fn finish_ok(s: &mut Ims, (moves, start): (usize, EvalScore), log: bool) -> Resu
 fn needs_post_repair(s: &Ims, start: EvalScore) -> bool {
     let sc = eval::evaluate(s).score;
     sc > start || (eval::fits_color_bounds(sc) && !color_fix::is_colorable(s))
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-918, REQ-TC-971
+/// Rank `(not_colorable, EvalScore)` minimized by post-addressing register repair.
+fn repair_rank(s: &Ims) -> (bool, EvalScore) {
+    let sc = eval::evaluate(s).score;
+    let ok = eval::fits_color_bounds(sc) && color_fix::is_colorable(s);
+    (!ok, sc)
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-918, REQ-TC-971
+/// Run zero-memory-move `pack_repair::compact_compute_only` with lossless rollback unless
+/// `(not_colorable, EvalScore)` strictly improves.
+fn try_compute_only_post_repair(s: &mut Ims) {
+    let base = repair_rank(s);
+    if !base.0 {
+        return;
+    }
+    let saved = snapshot_all(&s.rows);
+    super::pack_repair::compact_compute_only(s);
+    if repair_rank(s) >= base {
+        restore_all(s, saved);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-918, REQ-TC-971
+/// Try full `repair::repair` with `Access::Near` locked on all alone hot ops; roll back
+/// completely unless addressing stays valid and `(not_colorable, EvalScore)` strictly improves.
+fn try_locked_post_repair(s: &mut Ims) {
+    let base = repair_rank(s);
+    if !base.0 {
+        return;
+    }
+    let saved = snapshot_all(&s.rows);
+    lock_all_alone_hot(s);
+    repair::repair(s);
+    let addr_ok = check(s).is_ok() || run_addr_loop(s).is_ok();
+    if !addr_ok || repair_rank(s) >= base {
+        restore_all(s, saved);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Snapshot every placed node's `(op, time, claims, form)` and orientation hints.
+fn snapshot_all(r: &Rows) -> FullSnap {
+    let ops = (0..r.cx.g.ops.len())
+        .filter_map(|o| r.snapshot(o).map(|(t, c)| (o, t, c, r.form_of(o))))
+        .collect();
+    (ops, r.orient_hints())
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Losslessly restore a [`FullSnap`] of placements, access forms, and orientation hints onto `s`.
+fn restore_all(s: &mut Ims, (ops, hints): FullSnap) {
+    for o in 0..s.rows.cx.g.ops.len() {
+        if s.rows.t[o].is_some() {
+            s.rows.take(o);
+        }
+    }
+    for (o, t, claims, form) in ops {
+        s.rows.set_form(o, form);
+        s.rows.restore(o, t, claims);
+    }
+    s.rows.set_orient_hints(hints);
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -140,16 +208,19 @@ fn lock_all_alone_hot(s: &mut Ims) {
         .parts
         .iter()
         .enumerate()
-        .filter(|&(k, p)| {
-            matches!(p.kind, PartKind::Mem(_))
-                && needs_solo(&s.rows, Some(&laid), p.op)
-                && addr::alone(&sched, (k, p.t.rem_euclid(s.rows.ii)))
-        })
+        .filter(|&(k, p)| is_alone_hot_part(&s.rows, (&sched, &laid), (k, p)))
         .map(|(_, p)| p.op)
         .collect();
     for op in ops {
         lock_near_if_alone(s, op);
     }
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Whether schedule part `(k, p)` is a hot laid memory access currently `alone` on its row.
+fn is_alone_hot_part(r: &Rows, (sched, laid): (&Schedule, &Laid), (k, p): (usize, &Part)) -> bool {
+    let mem = matches!(p.kind, PartKind::Mem(_)) && needs_solo(r, Some(laid), p.op);
+    mem && addr::alone(sched, (k, p.t.rem_euclid(r.ii)))
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -275,8 +346,9 @@ fn schedule_region_bus(r: &Rows) -> Vec<Option<Bus>> {
 }
 
 // TRLC-LINKS: REQ-TC-914
-/// Execute one pre-colouring addressing repair step on `s` across 3 register-strictness tiers
-/// (0 = preserve zero-excess fit, 1 = allow +6 excess, 2 = unconditional so addressing never stalls).
+/// Execute one pre-colouring addressing repair step on `s` across 5 graduated register-pressure
+/// tiers (`+0`, `+4`, `+12`, `+28`, unconditional) so small-delta moves always precede long
+/// wrap-around relocations.
 fn repair_one_step(s: &mut Ims, sched: &Schedule, err: &str) -> bool {
     let bus = failing_bus(err);
     let ac = AddrCtx {
@@ -290,7 +362,7 @@ fn repair_one_step(s: &mut Ims, sched: &Schedule, err: &str) -> bool {
         short: Shortfall::parse(err),
         base_score: eval::evaluate(s).score,
     };
-    (0..=2u8).any(|tier| try_repairs(s, &ac, tier))
+    (0..=4u8).any(|tier| try_repairs(s, &ac, tier))
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -1106,18 +1178,36 @@ fn try_place_form_rows(
     false
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Evaluate whether `s` after an addressing move satisfies strictness `tier`:
-/// 0 = preserve zero-excess fit, 1 = allow <= +6 excess, 2 = unconditional (fatal addr fix).
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971
+/// Evaluate whether `s` after an addressing move satisfies graduated pressure `tier`:
+/// 0 = preserve zero-excess fit / `+0`, 1 = zero extra file overflow + `<= +4` total,
+/// 2 = `<= +12`, 3 = `<= +28`, 4 = unconditional fallback.
 fn accept_addr_move(s: &mut Ims, base: EvalScore, tier: u8) -> bool {
-    if tier >= 2 {
+    if tier >= 4 {
         return true;
     }
     orient::refresh_hints(s);
-    let sc = eval::evaluate(s).score;
-    if tier == 1 {
-        return sc.0 <= base.0 && sc.1 <= base.1 + 6;
+    tier_accept(base, eval::evaluate(s).score, tier)
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971
+/// Check graduated pressure bound for `tier` (`0..=3`) comparing `sc` against `base`.
+fn tier_accept(base: EvalScore, sc: EvalScore, tier: u8) -> bool {
+    if tier == 0 {
+        return tier0_accept(base, sc);
     }
+    let cap = match tier {
+        1 => 4,
+        2 => 12,
+        _ => 28,
+    };
+    let file_ok = tier > 1 || sc.2 <= base.2;
+    sc.0 <= base.0 && file_ok && sc.1 <= base.1 + cap
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Strict tier-0 register gate: preserve colour bounds if already met, else non-worsening excess.
+fn tier0_accept(base: EvalScore, sc: EvalScore) -> bool {
     if eval::fits_color_bounds(base) {
         eval::fits_color_bounds(sc)
     } else {
@@ -1483,6 +1573,103 @@ mod tests {
         let moved_t = s.rows.t[m].expect("placed");
         assert_eq!(s.rows.bus_at(m, moved_t), Some(Bus::Dm));
         assert!(s.rows.mrt.at(t_rec).pm.is_none());
+        assert_validates(&cx, &mut s);
+    }
+
+    // TRLC-LINKS: REQ-TC-971
+    /// Tight-file `REC` + `TAB` + 4 DM stream kernel (`file_cap = 4`) where two `REC` ops share
+    /// rows `6` and `7` with `TAB_pm` ops (`1 short` on DM) and relocating `k0` onto the nearest
+    /// free row `5` (`dist = 1`, earlier) pushes `live[6]` to `5 > 4`, while row `8` (`dist = 2`,
+    /// later) keeps `MaxLive <= 4`.
+    fn pressure_addr_ksd() -> String {
+        let mut t = String::from(
+            "kernel press_addr\nlanes 2\nregion REC record bus=dm\nregion TAB table bus=any\n\
+             region S0 stream step=40 bus=dm\nregion S1 stream step=41 bus=dm\n\
+             region S2 stream step=42 bus=dm\nregion S3 stream step=43 bus=dm\n\
+             obj REC.r0\nobj REC.r1\nobj REC.r2\n\
+             obj TAB.t0 x=1.0 y=1.0\nobj TAB.t1 x=1.0 y=1.0\n",
+        );
+        for (i, r) in [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]
+            .into_iter()
+            .enumerate()
+        {
+            t += &format!("pin p{i} r{r} 1.0\n");
+        }
+        t += "v0 = load REC.r0\nv1 = load REC.r1\nk0 = load TAB.t0\nk1 = load TAB.t1\n\
+              s0 = load S0@0\ns1 = load S1@0\ns2 = load S2@0\n\
+              d0 = fadd s0 s2\ne0 = fadd v0 d0\na2 = fadd s0 v0\n\
+              g0 = fadd s1 a2\nb0 = fadd v1 k1\nb1 = fadd g0 b0\nc0 = fadd b1 k0\n\
+              store REC.r0 e0\nstore REC.r1 b0\nstore S3@0 c0\n\
+              v0b = load REC.r0\nstore REC.r2 v0b\n\
+              v2 = load REC.r2\nstore REC.r2 v2\n";
+        t
+    }
+
+    // TRLC-LINKS: REQ-TC-971
+    /// Place `pressure_addr_ksd` at `II = 16` with `live[5] == live[6] == live[8] == 4 == file_cap`,
+    /// hot `REC` ops on rows `6` and `7` sharing with `k0` and `k1` (`1 short` on DM): every
+    /// `dist = 1` move overflows `file_cap`, leaving `k0: 6 -> 8` as the unique clean move.
+    fn place_pressure_addr(s: &mut Ims) {
+        let mem = [
+            (0, 3, Bus::Dm),
+            (1, 7, Bus::Dm),
+            (2, 6, Bus::Pm),
+            (3, 7, Bus::Pm),
+            (4, 1, Bus::Dm),
+            (5, 4, Bus::Dm),
+            (6, 2, Bus::Dm),
+            (14, 6, Bus::Dm),
+            (15, 11, Bus::Dm),
+            (16, 14, Bus::Dm),
+            (17, 9, Bus::Dm),
+            (18, 10, Bus::Dm),
+            (19, 12, Bus::Dm),
+            (20, 15, Bus::Dm),
+        ];
+        for (o, t, b) in mem {
+            assert!(s.rows.put_on(o, t, b));
+        }
+        let comp = [(7, 3), (8, 5), (9, 6), (10, 7), (11, 8), (12, 10), (13, 13)];
+        for (o, t) in comp {
+            assert!(s.rows.put(o, t));
+        }
+        assert!(s.edges_hold());
+    }
+
+    // TRLC-LINKS: REQ-TC-971
+    /// Graduated register-pressure gating in `addr_fix::ensure` rejects the closer `dist = 1`
+    /// earlier row that overflows `file_cap = 4`, picking the `dist = 2` later row instead so
+    /// the repaired schedule remains colourable and validates.
+    #[test]
+    fn addr_fix_rejects_file_overflow_move_and_preserves_colorability() {
+        let d = crate::ksd::parse(&pressure_addr_ksd()).expect("parse");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let p = Params {
+            gap: 60,
+            stages: 2,
+            swing: true,
+            chains: true,
+            ..Params::default()
+        };
+        let mut s = Ims::new(Rows::new(&cx, &p, 16), None).expect("ims");
+        place_pressure_addr(&mut s);
+        orient::refresh_hints(&mut s);
+        assert_eq!(eval::evaluate(&s).file_excess, 0);
+        assert!(
+            check(&s).is_err(),
+            "shared REC+TAB must trigger DM shortfall"
+        );
+        ensure(&mut s, false).expect("pressure-respecting addr_fix");
+        assert_eq!(
+            eval::evaluate(&s).file_excess,
+            0,
+            "must not push MaxLive over file"
+        );
+        assert_eq!(
+            s.rows.t[2],
+            Some(8),
+            "must skip overflowing row 5 and pick row 8"
+        );
         assert_validates(&cx, &mut s);
     }
 }
