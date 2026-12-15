@@ -1581,10 +1581,11 @@ impl SkewEmit {
 
 // TRLC-LINKS: REQ-TC-832, REQ-TC-835
 /// Self-contained tracker-like skew module: HP core (`w0`) -> HP tail shared unit (`hp_out`)
-/// -> skew partner E1 (`w1`) -> E2 (`w10`), paired bands A/B (`w2..w9`), hysteresis mode/latch
+/// -> skew partner E1 (`w10`) -> E2 (`w14`), paired bands A/B (`w2..w9`), hysteresis mode/latch
 /// (`w6..w9`, `w12..w13`), and a harness invoking `@step` across block sizes 0, 1, 2, 3, 4,
-/// 5 and 24 with quiet and firing samples (exercising fallback, `A(0)`, kernel `N - 2`, guard
-/// fires running `E(k) + A(k + 1)`, dirty-word invalidation, and tail iterations).
+/// 5, 24 and a post-24 call of 4 with quiet and firing samples (exercising fallback, `A(0)`,
+/// kernel `N - tail`, guard fires running `E(k) + A(k + 1)`, conditional dirty-word retention
+/// after quiet tail + invalidation after firing tail `in_long[23]`, and tail iterations).
 fn skew_sim_module() -> sir::Module {
     let inst = skew_sim_inst();
     let half = 0.5f32.to_bits();
@@ -1678,6 +1679,7 @@ fn skew_sim_module() -> sir::Module {
          global @in_l: pm 24 = [{in_l}]\n\
          global @out0: dm 1\nglobal @out1: dm 1\nglobal @out2: dm 2\n\
          global @out3: dm 3\nglobal @out4: dm 4\nglobal @out5: dm 5\nglobal @out24: dm 24\n\
+         global @outp: dm 4\n\
          func @step(ptr.dm noalias 160, i32, ptr.pm, ptr.dm) export \
          range %0 6 2 0 1 range %0 12 1 0 1 reserve %0 32 120 {{\n\
          bb0(%0: ptr.dm, %1: i32, %2: ptr.pm, %3: ptr.dm):\n\
@@ -1700,6 +1702,7 @@ fn skew_sim_module() -> sir::Module {
            %11: ptr.dm = addr @out4\n %12: i32 = const 4\n call @step(%0, %12, %1, %11)\n\
            %13: ptr.dm = addr @out5\n %14: i32 = const 5\n call @step(%0, %14, %1, %13)\n\
            %15: ptr.dm = addr @out24\n %16: i32 = const 24\n call @step(%0, %16, %2, %15)\n\
+           %17: ptr.dm = addr @outp\n %18: i32 = const 4\n call @step(%0, %18, %1, %17)\n\
            ret\n\
          }}\n",
         pre = pre.out,
@@ -1726,6 +1729,7 @@ fn skew_interp_want(m: &sir::Module) -> Vec<u32> {
         ("out4", 4),
         ("out5", 5),
         ("out24", 24),
+        ("outp", 4),
         ("inst", 16),
     ] {
         w.extend(it.read_global(name, len).unwrap());
@@ -1747,6 +1751,7 @@ fn run_skew_sim((cpu, tag): (Cpu, &str), asm: &str, want: &[u32]) {
         ("out4", 4),
         ("out5", 5),
         ("out24", 24),
+        ("outp", 4),
         ("inst", 16),
     ] {
         let base = linked.sym(name);
@@ -1795,16 +1800,26 @@ fn skewed_cascade_on(cpu: Cpu) {
     });
     assert_eq!(desc_on.len(), 1);
     assert!(
-        desc_on[0].contains("obj REC.m0"),
-        "expected skewed REC.m0:\n{}",
+        desc_on[0].contains("obj REC.f0") && !desc_on[0].contains("lane=y"),
+        "expected default tail-1 skew (REC.f0, no lane=y):\n{}",
         desc_on[0]
     );
-    for (tag, fire, ff) in [
-        ("skew-exit", false, None),
-        ("skew-exit-fired", true, None),
-        ("skew-exit-ff-bypass", false, Some(true)),
+    let desc_m2 = sir::clock::KernelDesc::with_skew_mode(2, || {
+        sharc_cc::clockk::descriptions(&base, guard(false, None))
+    });
+    assert_eq!(desc_m2.len(), 1);
+    assert!(
+        desc_m2[0].contains("obj REC.m0") && desc_m2[0].contains("lane=y"),
+        "expected mode-2 tail-2 skew (REC.m0 + lane=y):\n{}",
+        desc_m2[0]
+    );
+    for (tag, mode, fire, ff) in [
+        ("skew-exit-m1", 1, false, None),
+        ("skew-exit-m1-fired", 1, true, None),
+        ("skew-exit-m1-fast", 1, false, Some(true)),
+        ("skew-exit-m2-fast", 2, false, Some(true)),
     ] {
-        let asm = sir::clock::KernelDesc::with_skew(true, || {
+        let asm = sir::clock::KernelDesc::with_skew_mode(mode, || {
             asm_with_guard(skew_sim_module(), guard(fire, ff), cpu)
         });
         run_skew_sim((cpu, tag), &asm, &want);

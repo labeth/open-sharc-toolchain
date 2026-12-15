@@ -29,16 +29,31 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 thread_local! {
-    static SKEW_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+    static SKEW_OVERRIDE: Cell<Option<u8>> = const { Cell::new(None) };
+    static SKEW_LAZY_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 // TRLC-LINKS: REQ-TC-832
-/// Whether skew pairs across iterations are enabled: thread-local test override, else
-/// `SIR_CLOCK_SKEW=1` (off by default).
-pub(crate) fn skew_on() -> bool {
+/// Skew-pair mode: `0` off (default), `1` tail-1 form (no pre-merged `REC.mN`, no `lane=y`
+/// record store), `2` tail-2 pre-merged `REC.mN` form (`SIR_CLOCK_SKEW=1|2`).
+pub(crate) fn skew_mode() -> u8 {
     SKEW_OVERRIDE.with(|c| {
         c.get()
-            .unwrap_or_else(|| std::env::var("SIR_CLOCK_SKEW").is_ok_and(|v| v == "1"))
+            .unwrap_or_else(|| match std::env::var("SIR_CLOCK_SKEW").as_deref() {
+                Ok("1") => 1,
+                Ok("2") => 2,
+                _ => 0,
+            })
+    })
+}
+
+// TRLC-LINKS: REQ-TC-832
+/// Whether skew pairs are permitted on plans with lazy counters/latches/budget: thread-local
+/// test override, else `SIR_CLOCK_SKEW_LAZY=1` (off by default; measurement setting only).
+pub(crate) fn skew_lazy_on() -> bool {
+    SKEW_LAZY_OVERRIDE.with(|c| {
+        c.get()
+            .unwrap_or_else(|| std::env::var("SIR_CLOCK_SKEW_LAZY").is_ok_and(|v| v == "1"))
     })
 }
 
@@ -247,16 +262,38 @@ pub struct KernelDesc {
 
 impl KernelDesc {
     // TRLC-LINKS: REQ-TC-832
-    /// Runs `f` with skew pairs forced on or off on the current thread (test override for
-    /// `SIR_CLOCK_SKEW`).
+    /// Runs `f` with skew pairs forced to mode `1` (`on = true`, default tail-1 form) or
+    /// `0` (`on = false`) on the current thread (test override for `SIR_CLOCK_SKEW`).
     pub fn with_skew<T>(on: bool, f: impl FnOnce() -> T) -> T {
-        struct Reset(Option<bool>);
+        Self::with_skew_mode(u8::from(on), f)
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Runs `f` with skew-pair mode `mode` (`0` off, `1` tail-1, `2` tail-2 pre-merged)
+    /// forced on the current thread.
+    pub fn with_skew_mode<T>(mode: u8, f: impl FnOnce() -> T) -> T {
+        struct Reset(Option<u8>);
         impl Drop for Reset {
             fn drop(&mut self) {
                 SKEW_OVERRIDE.with(|c| c.set(self.0));
             }
         }
-        let prev = SKEW_OVERRIDE.with(|c| c.replace(Some(on)));
+        let prev = SKEW_OVERRIDE.with(|c| c.replace(Some(mode)));
+        let _reset = Reset(prev);
+        f()
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Runs `f` with skew on lazy plans (`SIR_CLOCK_SKEW_LAZY`) forced on or off on the
+    /// current thread.
+    pub fn with_skew_lazy<T>(on: bool, f: impl FnOnce() -> T) -> T {
+        struct Reset(Option<bool>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SKEW_LAZY_OVERRIDE.with(|c| c.set(self.0));
+            }
+        }
+        let prev = SKEW_LAZY_OVERRIDE.with(|c| c.replace(Some(on)));
         let _reset = Reset(prev);
         f()
     }
@@ -265,6 +302,12 @@ impl KernelDesc {
     /// Whether this description uses skew pairs across iterations.
     pub fn is_skewed(&self) -> bool {
         self.skew.is_some()
+    }
+
+    // TRLC-LINKS: REQ-TC-832
+    /// Tail iterations left for the loop (`0` when unskewed, `1` or `2` when skewed).
+    pub fn skew_tail(&self) -> u32 {
+        self.skew.as_ref().map_or(0, |s| s.tail)
     }
 }
 
@@ -628,16 +671,28 @@ impl Build<'_> {
             return Ok(None);
         }
         if sk.in_skew_pair {
+            let fresh_stream = stream_load_addr(self.dag, b).is_some()
+                && !sk.ahead_reg.contains_key(&b)
+                && !sk.stream_in_mix.contains_key(&b);
             let prev = self.set_in_skew_pair(false);
             let rx = self.value(a, a)?;
             let ry = self.value_ahead(b)?;
             let (tlx, tref) = self.sel_mask_regs();
-            let ryc = self.define(format!("mc{a}_{b}"), format!("copy {ry}"));
+            let else_reg = if fresh_stream {
+                ry
+            } else {
+                self.define(format!("mc{a}_{b}"), format!("copy {ry}"))
+            };
             self.ops += 1;
             let out = self.define(
                 format!("mx{a}_{b}"),
-                format!("fsel.ne {tlx} {tref} {rx} {ryc}"),
+                format!("fsel.ne {tlx} {tref} {rx} {else_reg}"),
             );
+            if fresh_stream {
+                if let Some(sk) = &mut self.skew {
+                    sk.ahead_reg.insert(b, out.clone());
+                }
+            }
             self.set_in_skew_pair(prev);
             return Ok(Some(out));
         }
@@ -1582,9 +1637,15 @@ fn crossing_nodes(
 }
 
 // TRLC-LINKS: REQ-TC-832
-/// Allocates `REC.mN` (for `(crossing, read-only stream)` mixed operands of skew pairs) and
-/// `REC.fN` (for remaining crossing nodes) on `b`, returning `SkewBuild`.
-fn prepare_skew(b: &mut Build, lanes: &Lanes, core_of: &BTreeMap<Key, usize>) -> R<SkewBuild> {
+/// Allocates `REC.mN` (when `pre_merge` is set, for `(crossing, read-only stream)` mixed
+/// operands of skew pairs) and `REC.fN` (for remaining crossing nodes) on `b`, returning
+/// `SkewBuild`.
+fn prepare_skew(
+    b: &mut Build,
+    lanes: &Lanes,
+    core_of: &BTreeMap<Key, usize>,
+    pre_merge: bool,
+) -> R<SkewBuild> {
     let plan = b.plan;
     let dag = b.dag;
     let ahead_units = lanes.ahead_closure(plan, core_of);
@@ -1621,31 +1682,33 @@ fn prepare_skew(b: &mut Build, lanes: &Lanes, core_of: &BTreeMap<Key, usize>) ->
     let mut mix_obj: BTreeMap<(Id, Id), String> = BTreeMap::new();
     let mut objs: Vec<SkewObj> = Vec::new();
     let mut mix_n = 0usize;
-    for &(a, p) in &skew_pairs {
-        for (_, na, nb) in lanes.lane_nodes((a, p)) {
-            if !ahead_ops.contains(&na) || !partner_ops.contains(&nb) {
-                continue;
-            }
-            for (&kx, &ky) in dag.kids(nb).iter().zip(dag.kids(na)) {
-                if kx == ky || !crossing.contains(&kx) || crossing_obj.contains_key(&kx) {
+    if pre_merge {
+        for &(a, p) in &skew_pairs {
+            for (_, na, nb) in lanes.lane_nodes((a, p)) {
+                if !ahead_ops.contains(&na) || !partner_ops.contains(&nb) {
                     continue;
                 }
-                let Some(addr) = stream_load_addr(dag, ky) else {
-                    continue;
-                };
-                if stream_info(dag, b.ind, addr)
-                    .is_some_and(|(base, _)| !written_streams.contains(&base))
-                {
-                    let s = b.stream(addr, false)?;
-                    let obj = format!("m{mix_n}");
-                    mix_n += 1;
-                    crossing_obj.insert(kx, obj.clone());
-                    mix_obj.insert((kx, ky), obj.clone());
-                    objs.push(SkewObj {
-                        obj,
-                        x_node: kx,
-                        y_stream: Some((s, dag.ty(ky))),
-                    });
+                for (&kx, &ky) in dag.kids(nb).iter().zip(dag.kids(na)) {
+                    if kx == ky || !crossing.contains(&kx) || crossing_obj.contains_key(&kx) {
+                        continue;
+                    }
+                    let Some(addr) = stream_load_addr(dag, ky) else {
+                        continue;
+                    };
+                    if stream_info(dag, b.ind, addr)
+                        .is_some_and(|(base, _)| !written_streams.contains(&base))
+                    {
+                        let s = b.stream(addr, false)?;
+                        let obj = format!("m{mix_n}");
+                        mix_n += 1;
+                        crossing_obj.insert(kx, obj.clone());
+                        mix_obj.insert((kx, ky), obj.clone());
+                        objs.push(SkewObj {
+                            obj,
+                            x_node: kx,
+                            y_stream: Some((s, dag.ty(ky))),
+                        });
+                    }
                 }
             }
         }
@@ -1692,8 +1755,9 @@ fn prepare_skew(b: &mut Build, lanes: &Lanes, core_of: &BTreeMap<Key, usize>) ->
 fn build_desc(
     (plan, opt, ind): (&Plan, &Options, Value),
     (lanes, core_of, fold): (&Lanes, &BTreeMap<Key, usize>, &Fold),
-    skew: bool,
+    mode: u8,
 ) -> R<KernelDesc> {
+    let skew = mode != 0;
     let mut b = Build {
         plan,
         dag: &plan.dag,
@@ -1713,7 +1777,7 @@ fn build_desc(
         skew: None,
     };
     if skew {
-        b.skew = Some(prepare_skew(&mut b, lanes, core_of)?);
+        b.skew = Some(prepare_skew(&mut b, lanes, core_of, mode == 2)?);
     }
     // Every value first, then the stores: a load never follows a store. An exit guard
     // stands before the stores, a call guard after them.
@@ -1772,15 +1836,17 @@ pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<Kernel
     let (lanes, core_of) = super::lanes::lanes(plan);
     let settled = lanes.settled((&plan.dag, &core_of));
     let fold = super::fold::proved(plan, &settled).ok_or("no proved fold")?;
-    if skew_on() && opt.old.is_none() && opt.record {
+    let mode = skew_mode();
+    let lazy_ok = !plan.has_lazy() || skew_lazy_on();
+    if mode != 0 && lazy_ok && opt.old.is_none() && opt.record {
         let skewed = settled.clone().skewed((&plan.dag, &core_of));
         if !skewed.ahead.is_empty() {
-            if let Ok(desc) = build_desc((plan, opt, ind), (&skewed, &core_of, &fold), true) {
+            if let Ok(desc) = build_desc((plan, opt, ind), (&skewed, &core_of, &fold), mode) {
                 return Ok(desc);
             }
         }
     }
-    build_desc((plan, opt, ind), (&settled, &core_of, &fold), false)
+    build_desc((plan, opt, ind), (&settled, &core_of, &fold), 0)
 }
 
 #[cfg(test)]
@@ -1820,16 +1886,24 @@ mod tests {
     }
 
     // TRLC-LINKS: REQ-TC-832
-    /// Thread-local override toggles skew cleanly and restores the previous state.
+    /// Thread-local overrides toggle skew modes (0/1/2) and lazy gate cleanly and restore.
     #[test]
     fn with_skew_overrides_and_restores() {
-        let before = skew_on();
+        let before = skew_mode();
+        let before_lazy = skew_lazy_on();
         KernelDesc::with_skew(true, || {
-            assert!(skew_on());
-            KernelDesc::with_skew(false, || assert!(!skew_on()));
-            assert!(skew_on());
+            assert_eq!(skew_mode(), 1);
+            KernelDesc::with_skew_mode(2, || assert_eq!(skew_mode(), 2));
+            KernelDesc::with_skew(false, || assert_eq!(skew_mode(), 0));
+            assert_eq!(skew_mode(), 1);
         });
-        assert_eq!(skew_on(), before);
+        KernelDesc::with_skew_lazy(true, || {
+            assert!(skew_lazy_on());
+            KernelDesc::with_skew_lazy(false, || assert!(!skew_lazy_on()));
+            assert!(skew_lazy_on());
+        });
+        assert_eq!(skew_mode(), before);
+        assert_eq!(skew_lazy_on(), before_lazy);
     }
 
     // TRLC-LINKS: REQ-TC-832, REQ-TC-900

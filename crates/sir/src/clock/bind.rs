@@ -1459,7 +1459,8 @@ fn rewrite(
         .flatten();
     let call = std::mem::take(&mut b.insts);
     shadows(&mut b, cx);
-    let end_ind = skew_tail(&mut b, &site, tail_n);
+    let dirty_check = prepare_dirty_check(&mut b, &site, tail_n);
+    let end_ind = skew_tail(&mut b, &site, tail_n, &dirty_check);
     let tail = std::mem::take(&mut b.insts);
     let fallback = site.clear(&mut b);
     let to = |block: Block, args: Vec<Value>| Target { block, args };
@@ -1472,6 +1473,7 @@ fn rewrite(
     insts.extend(call);
     let end = to(header, vec![end_ind]);
     wire_commit(f, (go, insts, tail), (commit, end));
+    wire_dirty_check(f, cx, ok, dirty_check);
     let slow = match fallback {
         Some(insts) => {
             let slow = f.add_block();
@@ -2030,7 +2032,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     };
     // Without a kernel yet: whether the routine's function can be built at all, and
     // whether it reads outside values that have to be handed over.
-    let fast = job.fast_fire && job.desc.skew.is_none();
+    let fast = job.fast_fire;
     let probe = exact_for((f, &cx), (name, true, form), (&every_coef(&cx), fast))?;
     let env = !probe.handed.is_empty();
     let pm_room = super::resident::pm_room(f);
@@ -2077,7 +2079,9 @@ fn exact_for(
     if !fast {
         return exact((f, cx), (name, env, form), tables);
     }
-    super::fire::exact_fast((f, cx), (name, env, form), tables)
+    let mut r = super::fire::exact_fast((f, cx), (name, env, form), tables)?;
+    append_ahead_to_routine(&mut r, (f, cx), env)?;
+    Ok(r)
 }
 
 // ---------------------------------------------------------------------------
@@ -2207,18 +2211,417 @@ fn emit_ahead_in_exact(x: &mut Exact, after: Block, k: Kernel) -> R<()> {
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-832
-/// Post-call hand-off to the loop header: returns `bound` when `tail == 0`, else clears
-/// the resident dirty word (if any) before the loop runs its own last `tail` iterations
-/// and returns `bound - tail`.
-fn skew_tail(b: &mut Builder, site: &Site, tail: u32) -> Value {
+// TRLC-LINKS: REQ-TC-832, REQ-TC-951
+/// Whether outside value `v` of `scope` is purely recomputable from `inst` and constants
+/// (mirrors [`Exact::again`]).
+fn outside_again(scope: &Scope, cx: &Cx, v: Value) -> bool {
+    if v == cx.inst {
+        return true;
+    }
+    let def = scope.def(v).filter(|i| !cx.special(v) && pure(i));
+    def.is_some_and(|i| i.args.iter().all(|a| outside_again(scope, cx, *a)))
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-951
+/// Ensures outside value `v` is defined in block 0 of `r.func` (recomputing pure defs or
+/// loading from `env` and recording in `r.handed`), for fast-fire skewed routines.
+fn define_fast_outside(
+    r: &mut Routine,
+    (scope, cx): (&Scope, &Cx),
+    (v, env): (Value, bool),
+    defined: &mut BTreeSet<Value>,
+) -> R<()> {
+    let param = v == cx.inst || cx.base(v) || r.func.blocks[0].params.contains(&v);
+    if !defined.insert(v) || param {
+        return Ok(());
+    }
+    if !outside_again(scope, cx, v) {
+        if !env {
+            return Err("an outside value the ahead cone brings in".into());
+        }
+        let ty = r.func.ty(v);
+        if ty.words() != 1 {
+            return Err("an outside value of more than one word".into());
+        }
+        let env_ptr = *r.func.blocks[0]
+            .params
+            .last()
+            .ok_or("missing env parameter in fast-fire routine")?;
+        let at = Imm::Int(r.handed.len() as i64);
+        r.handed.push(v);
+        let ptr = Type::Ptr(Space::Dm);
+        let k = r.func.new_value(Type::I32);
+        let a = r.func.new_value(ptr);
+        r.func.blocks[0].insts.extend([
+            inst((k, Type::I32), Opcode::Const, (at, vec![])),
+            inst((a, ptr), Opcode::PtrAdd, (Imm::None, vec![env_ptr, k])),
+            inst((v, ty), Opcode::Load, (Imm::None, vec![a])),
+        ]);
+        return Ok(());
+    }
+    let i = scope
+        .def(v)
+        .cloned()
+        .ok_or("an outside value without definition")?;
+    for a in &i.args {
+        define_fast_outside(r, (scope, cx), (*a, env), defined)?;
+    }
+    r.func.blocks[0].insts.push(i);
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-951
+/// Appends `A(k + 1)` to the return path of a fast-fire routine built by
+/// [`super::fire::exact_fast`], ensuring any outside values needed by A are defined in
+/// block 0 (for both the pre-synthesis probe and final routine) and checking A reads no
+/// omitted shadow word.
+fn append_ahead_to_routine(r: &mut Routine, (f, cx): (&Function, &Cx), env: bool) -> R<()> {
+    let Some(skew) = cx.skew else {
+        return Ok(());
+    };
+    let shadows: BTreeSet<&Key> = cx.plan.shadows.iter().map(|(s, _)| s).collect();
+    let mut roots: Vec<Id> = skew.ahead_words.iter().map(|w| w.next).collect();
+    roots.extend(skew.objs.iter().map(|o| o.x_node));
+    let scope = Scope {
+        f,
+        body: &cx.lf.l.body,
+        defs: defs(f),
+    };
+    let mut defined: BTreeSet<Value> = defs(&r.func).into_keys().collect();
+    for n in cx.plan.dag.cone(&roots) {
+        match cx.plan.dag.node(n) {
+            Node::Prev(k) if shadows.contains(k) => {
+                return Err("ahead unit reads a shadow word".into());
+            }
+            Node::Leaf(v) if *v != cx.count.ind && *v != cx.inst && !cx.base(*v) => {
+                define_fast_outside(r, (&scope, cx), (*v, env), &mut defined)?;
+            }
+            _ => {}
+        }
+    }
+    if cx.rec_places.is_empty() {
+        return Ok(());
+    }
+    let stream_ptrs: Vec<Value> = cx.streams.iter().map(|s| s.0).collect();
+    let kernel_param = cx
+        .place
+        .is_none()
+        .then(|| r.func.blocks[0].params[1 + cx.streams.len()]);
+    let insts = {
+        let mut b = Builder::outside(&mut r.func, cx.lf, cx.plan);
+        let kernel_val = match (cx.place, kernel_param) {
+            (Some(base), _) => word_at(&mut b, cx.inst, base),
+            (None, Some(k)) => k,
+            (None, None) => return Err("missing kernel parameter in fast-fire routine".into()),
+        };
+        let kk = cx.kernel(&mut b, kernel_val);
+        emit_ahead(&mut b, cx, kk, (&stream_ptrs, 1))?;
+        b.insts
+    };
+    let rets: Vec<usize> = r
+        .func
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(bi, blk)| matches!(blk.term, Term::Ret(None)).then_some(bi))
+        .collect();
+    match rets.as_slice() {
+        [] => return Err("fast-fire routine has no return block".into()),
+        &[ret] => r.func.blocks[ret].insts.extend(insts),
+        _ => {
+            let tail = r.func.add_block();
+            put(&mut r.func, tail, (insts, Term::Ret(None)));
+            for bi in rets {
+                r.func.blocks[bi].term = Term::Br(Target {
+                    block: tail,
+                    args: Vec::new(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How a skewed kernel's resident dirty word is handled across the loop's own tail
+/// iterations (`tail > 0` and `site.dirty.is_some()`).
+enum DirtyCheck {
+    /// No dirty check needed (`tail == 0`, no dirty word, or no watched word can change).
+    None,
+    /// Word set cannot be determined (or lazy budget is active): clear dirty
+    /// unconditionally before entering the tail iterations.
+    ClearAlways,
+    /// Snapshot `words` `(instance_offset, expected_step)` into `snap` before the tail
+    /// iterations; after the header exits on the kernel path, clear `dirty` only if any
+    /// word differs from its expected bits.
+    Watch {
+        dirty: u32,
+        snap: Value,
+        words: Vec<(i64, i64)>,
+    },
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+/// Address of instance word `off` (signed `i64` offset from `base`).
+fn word_at_i64(b: &mut Builder, base: Value, off: i64) -> Value {
+    let k = b.push((Opcode::Const, Type::I32), Imm::Int(off), vec![]);
+    b.push((Opcode::PtrAdd, b.f.ty(base)), Imm::None, vec![base, k])
+}
+
+/// Read-only context for [`walk_dag_watch`] and [`walk_coef_watch`].
+struct WatchEnv<'a> {
+    cx: &'a Cx<'a>,
+    coefs: &'a [(&'a table::Coef, Type)],
+    deadline_coefs: &'a BTreeSet<u32>,
+    deadline_counters: &'a BTreeSet<Key>,
+    tail: u32,
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+/// Collects instance words read by DAG node `n` in a resident coefficient expression.
+/// Returns `None` if a word cannot be tracked statically as a 1-word instance offset.
+fn walk_dag_watch(
+    env: &WatchEnv,
+    (n, in_deadline, in_float_cmp): (Id, bool, bool),
+    (seen_nodes, seen_coefs): (&mut BTreeSet<(Id, bool, bool)>, &mut BTreeSet<u32>),
+    watch: &mut BTreeMap<i64, i64>,
+) -> Option<()> {
+    if !seen_nodes.insert((n, in_deadline, in_float_cmp)) {
+        return Some(());
+    }
+    let cx = env.cx;
+    let dag = &cx.plan.dag;
+    match dag.node(n) {
+        Node::Prev(k) => {
+            if k.0 != Root::Val(cx.inst) {
+                return None;
+            }
+            if cx.lf.word_ty.get(k).is_none_or(|ty| ty.words() != 1) {
+                return None;
+            }
+            if !cx.lf.next.contains_key(k) {
+                return Some(());
+            }
+            if !cx.plan.is_hot_stored(k) {
+                watch.insert(k.1, 0);
+                return Some(());
+            }
+            if env.deadline_counters.contains(k) && (in_deadline || in_float_cmp) {
+                watch.entry(k.1).or_insert(i64::from(env.tail));
+                return Some(());
+            }
+            if in_float_cmp {
+                return Some(());
+            }
+            watch.insert(k.1, 0);
+            Some(())
+        }
+        Node::Word(j) => walk_coef_watch(env, *j, (seen_nodes, seen_coefs), watch),
+        Node::Leaf(v) => (*v != cx.count.ind && !cx.base(*v)).then_some(()),
+        Node::Op(i, kids) => {
+            if matches!(
+                i.op,
+                Opcode::Load | Opcode::Stack | Opcode::Call | Opcode::CallInd
+            ) || i.op.has_side_effects()
+            {
+                return None;
+            }
+            let next_cmp = in_float_cmp
+                || (i.op == Opcode::Cmp && kids.first().is_some_and(|c| dag.ty(*c) == Type::F32));
+            for &kid in kids {
+                walk_dag_watch(
+                    env,
+                    (kid, in_deadline, next_cmp),
+                    (seen_nodes, seen_coefs),
+                    watch,
+                )?;
+            }
+            Some(())
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+/// Collects instance words read by carried coefficient word `ix` (same cone [`Cx::fill`]
+/// evaluates via [`table::coef_value`]).
+fn walk_coef_watch(
+    env: &WatchEnv,
+    ix: u32,
+    (seen_nodes, seen_coefs): (&mut BTreeSet<(Id, bool, bool)>, &mut BTreeSet<u32>),
+    watch: &mut BTreeMap<i64, i64>,
+) -> Option<()> {
+    if !seen_coefs.insert(ix) {
+        return Some(());
+    }
+    let &(c, _) = env.coefs.get(ix as usize)?;
+    let in_deadline = env.deadline_coefs.contains(&ix);
+    for (cond, src) in &c.cases {
+        for conj in cond {
+            for &(m, _) in conj {
+                walk_dag_watch(
+                    env,
+                    (m, in_deadline, false),
+                    (seen_nodes, seen_coefs),
+                    watch,
+                )?;
+            }
+        }
+        if let table::Src::Node(n) = *src {
+            walk_dag_watch(
+                env,
+                (n, in_deadline, false),
+                (seen_nodes, seen_coefs),
+                watch,
+            )?;
+        }
+    }
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+/// Instance words `(offset, expected_step)` that the resident table fill (`site.once` via
+/// [`Cx::fill`]) depends on and that the loop's own `tail` iterations can invalidate:
+///
+/// - Fixed words (`!lf.next.contains_key`) cannot be written by the loop and are omitted.
+/// - Non-hot-stored words (`Ref::Word`, mode words, held words, edge-only operands) and
+///   hot-stored words read outside float compares (e.g. frozen latches) require exact bit
+///   equality (`expected_step = 0`).
+/// - Stepping deadline counters (`plan.deadline`) appearing only in deadline horizons or
+///   float-compare guesses require `after == before.wrapping_add(tail)` (`expected_step =
+///   tail`), catching resets while staying quiet on normal ticks.
+/// - Hot-stored varying float words appearing solely inside float `Cmp` guesses are sound
+///   under any free guess (each flip test is proved for an arbitrary guess) and omitted.
+/// - Returns `None` (caller falls back to unconditional clear) when `plan.has_lazy()` or
+///   when any dependency cannot be resolved to a 1-word instance offset.
+fn resident_watch_words(site: &Site, tail: u32) -> Option<Vec<(i64, i64)>> {
+    let cx = site.cx;
+    if cx.plan.has_lazy() {
+        return None;
+    }
+    let dag = &cx.plan.dag;
+    let coefs: Vec<(&table::Coef, Type)> = cx.plan.coefs().collect();
+    let mut deadline_coefs = BTreeSet::new();
+    let mut deadline_counters = BTreeSet::new();
+    for &(step, word) in &cx.plan.deadline {
+        if let Node::Word(ix) = *dag.node(word) {
+            deadline_coefs.insert(ix);
+        }
+        if let Some([lhs, rhs]) = dag.args_of(step, Opcode::Add) {
+            if dag.const_of(*rhs) == Some(1) {
+                if let Node::Prev(k) = dag.node(*lhs) {
+                    if cx.plan.stores.get(k) == Some(&step) {
+                        deadline_counters.insert(k.clone());
+                    }
+                }
+            }
+        }
+    }
+    let env = WatchEnv {
+        cx,
+        coefs: &coefs,
+        deadline_coefs: &deadline_coefs,
+        deadline_counters: &deadline_counters,
+        tail,
+    };
+    let mut watch: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut seen_nodes = BTreeSet::new();
+    let mut seen_coefs = BTreeSet::new();
+    for t in &site.once {
+        match &t.value {
+            None | Some(Ref::Bits(_) | Ref::Int(_)) => {}
+            Some(Ref::Value(v)) => {
+                if *v == cx.count.ind || cx.base(*v) {
+                    return None;
+                }
+            }
+            Some(Ref::Word(w)) => {
+                let k: Key = (Root::Val(cx.inst), *w);
+                if cx.lf.word_ty.get(&k).is_none_or(|ty| ty.words() != 1) {
+                    return None;
+                }
+                if cx.lf.next.contains_key(&k) {
+                    watch.insert(*w, 0);
+                }
+            }
+            Some(Ref::Coef(ix)) => {
+                walk_coef_watch(&env, *ix, (&mut seen_nodes, &mut seen_coefs), &mut watch)?;
+            }
+        }
+    }
+    Some(watch.into_iter().collect())
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+/// Decides how the resident dirty word is maintained across `tail` loop iterations and,
+/// when watching words, allocates the snapshot buffer in block 0 of `b.f`.
+fn prepare_dirty_check(b: &mut Builder, site: &Site, tail: u32) -> DirtyCheck {
+    let Some(dirty) = site.dirty.filter(|_| tail > 0) else {
+        return DirtyCheck::None;
+    };
+    let Some(words) = resident_watch_words(site, tail) else {
+        super::trace(
+            b.f,
+            site.cx.lf.l.header,
+            "skew: resident dirty word cleared unconditionally after tail",
+        );
+        return DirtyCheck::ClearAlways;
+    };
+    if words.is_empty() {
+        super::trace(
+            b.f,
+            site.cx.lf.l.header,
+            "skew: resident table words invariant across tail (no dirty clear needed)",
+        );
+        return DirtyCheck::None;
+    }
+    super::trace(
+        b.f,
+        site.cx.lf.l.header,
+        &format!(
+            "skew: dirty snapshot watches {} instance word(s) across tail",
+            words.len()
+        ),
+    );
+    let snap = b.f.new_value(Type::Ptr(Space::Dm));
+    b.f.blocks[0].insts.insert(
+        0,
+        inst(
+            (snap, Type::Ptr(Space::Dm)),
+            Opcode::Stack,
+            (Imm::Int(words.len() as i64), vec![]),
+        ),
+    );
+    DirtyCheck::Watch { dirty, snap, words }
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+/// Post-call hand-off to the loop header: returns `bound` when `tail == 0`, else snapshots
+/// watched resident-fill words (or clears dirty when watching is unavailable) before the
+/// loop runs its own last `tail` iterations and returns `bound - tail`.
+fn skew_tail(b: &mut Builder, site: &Site, tail: u32, check: &DirtyCheck) -> Value {
     if tail == 0 {
         return site.cx.count.bound;
     }
-    if let Some(d) = site.dirty {
-        let a = word_at(b, site.cx.inst, d);
-        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-        b.store(a, zero);
+    match check {
+        DirtyCheck::None => {}
+        DirtyCheck::ClearAlways => {
+            if let Some(d) = site.dirty {
+                let a = word_at(b, site.cx.inst, d);
+                let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+                b.store(a, zero);
+            }
+        }
+        DirtyCheck::Watch { snap, words, .. } => {
+            for (i, &(off, step)) in words.iter().enumerate() {
+                let src = word_at_i64(b, site.cx.inst, off);
+                let mut val = b.push((Opcode::Load, Type::I32), Imm::None, vec![src]);
+                if step != 0 {
+                    let d = b.push((Opcode::Const, Type::I32), Imm::Int(step), vec![]);
+                    val = b.push((Opcode::Add, Type::I32), Imm::None, vec![val, d]);
+                }
+                let dst = word_at(b, *snap, i as u32);
+                b.store(dst, val);
+            }
+        }
     }
     let sub = b.push(
         (Opcode::Const, Type::I32),
@@ -2230,4 +2633,282 @@ fn skew_tail(b: &mut Builder, site: &Site, tail: u32) -> Value {
         Imm::None,
         vec![site.cx.count.bound, sub],
     )
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+/// Splits the loop header's exit edge when `check` is [`DirtyCheck::Watch`]: on the
+/// kernel path (`ok`), compares every watched instance word against its pre-tail snapshot
+/// (bitwise `i32` XOR-OR) and clears `dirty` only if at least one word differs.
+fn wire_dirty_check(f: &mut Function, cx: &Cx, ok: Value, check: DirtyCheck) {
+    let DirtyCheck::Watch { dirty, snap, words } = check else {
+        return;
+    };
+    let post_tail = f.add_block();
+    let check_blk = f.add_block();
+    let clear_blk = f.add_block();
+    let to = |block: Block| Target {
+        block,
+        args: Vec::new(),
+    };
+    let Term::CondBr(_, _, exit_target) = &mut f.blocks[cx.lf.l.header].term else {
+        unreachable!("clock: header was verified to end in CondBr");
+    };
+    let orig_exit = std::mem::replace(exit_target, to(post_tail));
+    put(
+        f,
+        post_tail,
+        (
+            Vec::new(),
+            Term::CondBr(ok, to(check_blk), orig_exit.clone()),
+        ),
+    );
+    let check_insts = {
+        let mut b = Builder::outside(f, cx.lf, cx.plan);
+        let mut acc: Option<Value> = None;
+        for (i, &(off, _)) in words.iter().enumerate() {
+            let a_cur = word_at_i64(&mut b, cx.inst, off);
+            let cur = b.push((Opcode::Load, Type::I32), Imm::None, vec![a_cur]);
+            let a_exp = word_at(&mut b, snap, i as u32);
+            let exp = b.push((Opcode::Load, Type::I32), Imm::None, vec![a_exp]);
+            let diff = b.push((Opcode::Xor, Type::I32), Imm::None, vec![cur, exp]);
+            acc = Some(match acc {
+                None => diff,
+                Some(prev) => b.push((Opcode::Or, Type::I32), Imm::None, vec![prev, diff]),
+            });
+        }
+        let acc = acc.expect("DirtyCheck::Watch has at least one watched word");
+        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        let changed = b.push(
+            (Opcode::Cmp, Type::I1),
+            Imm::Cond(Cond::Ne),
+            vec![acc, zero],
+        );
+        (std::mem::take(&mut b.insts), changed)
+    };
+    put(
+        f,
+        check_blk,
+        (
+            check_insts.0,
+            Term::CondBr(check_insts.1, to(clear_blk), orig_exit.clone()),
+        ),
+    );
+    f.block_mut(check_blk).prob = Some(50);
+    let clear_insts = {
+        let mut b = Builder::outside(f, cx.lf, cx.plan);
+        let a_dirty = word_at(&mut b, cx.inst, dirty);
+        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        b.store(a_dirty, zero);
+        std::mem::take(&mut b.insts)
+    };
+    put(f, clear_blk, (clear_insts, Term::Br(orig_exit)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::expr::Dag;
+    use super::super::table::{Coef, ModeConj, ModeDnf, Src};
+    use super::*;
+    use crate::loopcopy::Loop;
+
+    /// Minimal synthetic [`Lifted`] + [`Plan`] + [`Cx`] for unit-testing [`resident_watch_words`].
+    fn dummy_env(
+        dag: Dag,
+        plan: Plan,
+        next: BTreeMap<Key, Id>,
+        word_ty: BTreeMap<Key, Type>,
+    ) -> (Lifted, Plan) {
+        let lf = Lifted {
+            dag,
+            l: Loop {
+                header: 1,
+                pre: 0,
+                body: BTreeSet::from([1, 2]),
+                exit: (1, 3),
+            },
+            entry: 2,
+            node_of: BTreeMap::new(),
+            next,
+            word_ty,
+            addr: BTreeMap::new(),
+            carried: Vec::new(),
+            outs: Vec::new(),
+        };
+        (lf, plan)
+    }
+
+    fn run_watch(
+        lf: &Lifted,
+        plan: &Plan,
+        once: Vec<TableWord>,
+        tail: u32,
+    ) -> Option<Vec<(i64, i64)>> {
+        let inst = Value(0);
+        let cx = Cx {
+            lf,
+            plan,
+            inst,
+            count: Count {
+                ind: Value(10),
+                start: Value(11),
+                from: 0,
+                bound: Value(1),
+            },
+            streams: vec![(Value(2), false)],
+            place: Some(32),
+            reads_inst: false,
+            record: Vec::new(),
+            pm: None,
+            elapsed_word: None,
+            skew: None,
+            rec_places: BTreeMap::new(),
+        };
+        let bound = Bound {
+            kernel: "_k".into(),
+            inst_words: 16,
+            tables: Vec::new(),
+            pm_words: 0,
+            min_count: 1,
+            resident: true,
+            record: Vec::new(),
+            rec_places: BTreeMap::new(),
+            elapsed_word: None,
+            asm: String::new(),
+        };
+        let site = Site {
+            cx: &cx,
+            bound: &bound,
+            k: (Value(20), None),
+            dirty: Some(48),
+            each: Vec::new(),
+            once,
+        };
+        resident_watch_words(&site, tail)
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-869
+    /// `resident_watch_words` skips fixed words and hot-stored float-compare guess inputs,
+    /// watches mode/held/latch words for exact equality (`step = 0`), watches stepping
+    /// deadline counters for `+tail`, and returns `None` when lazy or undetermined.
+    #[test]
+    fn resident_watch_words_classifies_all_sources() {
+        let inst = Value(0);
+        let key = |w: i64| -> Key { (Root::Val(inst), w) };
+        let mut dag = Dag::default();
+        let w_fixed = key(1); // unstored fixed word
+        let w_held = key(2); // mutable non-hot-stored held word (Ref::Word)
+        let w_mode = key(3); // mutable non-hot-stored mode word (in ModeDnf)
+        let w_latch = key(4); // hot-stored frozen latch (outside float Cmp)
+        let w_env = key(5); // hot-stored varying envelope (inside float Cmp guess only)
+        let w_cnt = key(6); // hot-stored stepping counter in plan.deadline
+
+        let p_mode = dag.prev(&w_mode, Type::I32);
+        let p_latch = dag.prev(&w_latch, Type::F32);
+        let p_env = dag.prev(&w_env, Type::F32);
+        let p_cnt = dag.prev(&w_cnt, Type::I32);
+        let k_one = dag.konst(Type::I32, 1);
+        let k_thr = dag.konst(Type::F32, 0x3f00_0000);
+        let cnt_next = dag.plain((Opcode::Add, Type::I32), Imm::None, vec![p_cnt, k_one]);
+        let env_cmp = dag.plain(
+            (Opcode::Cmp, Type::I1),
+            Imm::Cond(Cond::Gt),
+            vec![p_env, k_thr],
+        );
+        let latch_sel = dag.plain(
+            (Opcode::Select, Type::F32),
+            Imm::None,
+            vec![env_cmp, k_thr, p_latch],
+        );
+        let k_lim = dag.konst(Type::I32, 100);
+        let dl_edge = dag.plain((Opcode::Add, Type::I32), Imm::None, vec![cnt_next, k_lim]);
+
+        let always = ModeDnf::from([ModeConj::new()]);
+        let on_mode = ModeDnf::from([ModeConj::from([(p_mode, true)])]);
+        let c0_latch = Coef {
+            cases: vec![(on_mode, Src::Node(latch_sel))],
+            off: 0,
+        };
+        let c1_deadline = Coef {
+            cases: vec![(always, Src::Node(dl_edge))],
+            off: 0,
+        };
+        let dl_word = dag.word(1, Type::I32);
+
+        let mut word_ty = BTreeMap::new();
+        for (k, ty) in [
+            (&w_fixed, Type::F32),
+            (&w_held, Type::F32),
+            (&w_mode, Type::I32),
+            (&w_latch, Type::F32),
+            (&w_env, Type::F32),
+            (&w_cnt, Type::I32),
+        ] {
+            word_ty.insert(k.clone(), ty);
+        }
+        let mut next = BTreeMap::new();
+        for (k, v) in [
+            (&w_held, k_thr),
+            (&w_mode, p_mode),
+            (&w_latch, latch_sel),
+            (&w_env, p_env),
+            (&w_cnt, cnt_next),
+        ] {
+            next.insert(k.clone(), v);
+        }
+        let mut stores = BTreeMap::new();
+        stores.insert(w_latch.clone(), latch_sel);
+        stores.insert(w_env.clone(), p_env);
+        stores.insert(w_cnt.clone(), cnt_next);
+
+        let plan = Plan {
+            dag: dag.clone(),
+            rows: Vec::new(),
+            tests: Vec::new(),
+            test_vals: Vec::new(),
+            words: vec![(c0_latch, Type::F32), (c1_deadline, Type::I32)],
+            stores,
+            carried: Vec::new(),
+            outs: Vec::new(),
+            shadows: Vec::new(),
+            assumed: 0,
+            hoisted: true,
+            deadline: vec![(cnt_next, dl_word)],
+            budget: None,
+            lazy_counters: Vec::new(),
+            lazy_latches: Vec::new(),
+        };
+        let (lf, mut plan) = dummy_env(dag, plan, next, word_ty);
+
+        let tw = |word, value, int| TableWord {
+            word,
+            pm: false,
+            value,
+            int,
+        };
+        let once = vec![
+            tw(0, Some(Ref::Bits(0x3f80_0000)), false),
+            tw(1, Some(Ref::Word(1)), false), // fixed -> skipped
+            tw(2, Some(Ref::Word(2)), false), // held -> step 0
+            tw(3, Some(Ref::Coef(0)), false), // mode + latch -> step 0; env inside float Cmp -> skipped
+            tw(4, Some(Ref::Coef(1)), true),  // deadline counter -> step = tail
+        ];
+        assert_eq!(
+            run_watch(&lf, &plan, once.clone(), 1),
+            Some(vec![(2, 0), (3, 0), (4, 0), (6, 1)])
+        );
+        assert_eq!(
+            run_watch(&lf, &plan, once.clone(), 2),
+            Some(vec![(2, 0), (3, 0), (4, 0), (6, 2)])
+        );
+
+        // Lazy plans fall back to unconditional clear.
+        plan.budget = Some(dl_word);
+        assert_eq!(run_watch(&lf, &plan, once.clone(), 1), None);
+        plan.budget = None;
+
+        // Unknown / out-of-range coefficient falls back to unconditional clear.
+        let mut bad = once;
+        bad.push(tw(5, Some(Ref::Coef(99)), false));
+        assert_eq!(run_watch(&lf, &plan, bad, 1), None);
+    }
 }
