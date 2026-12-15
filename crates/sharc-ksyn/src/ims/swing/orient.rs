@@ -385,6 +385,16 @@ fn comm_two_colorable(cx: &Ctx, comm: &[usize], (units, mask): (&[usize], &[u16]
 }
 
 // TRLC-LINKS: REQ-TC-912
+/// Check whether one MF half's set of packed `ops` is globally role-consistent under `r`.
+pub(super) fn half_ops_consistent(r: &Rows, ops: &[usize]) -> bool {
+    let mut mask = r.base_mask.clone();
+    let Some(comm) = apply_fixed(r.cx, ops, (&r.val_units, &mut mask)) else {
+        return false;
+    };
+    comm_two_colorable(r.cx, &comm, (&r.val_units, &mask))
+}
+
+// TRLC-LINKS: REQ-TC-912
 /// Check consistency of one MF half (`0`: Mul, `1`: Alu) with `extra` added to `r.mrt`.
 fn half_consistent(r: &Rows, half: usize, extra: usize) -> bool {
     let mut ops = Vec::with_capacity(r.mrt.ii as usize);
@@ -396,11 +406,7 @@ fn half_consistent(r: &Rows, half: usize, extra: usize) -> bool {
         }
     }
     ops.push(extra);
-    let mut mask = r.base_mask.clone();
-    let Some(comm) = apply_fixed(r.cx, &ops, (&r.val_units, &mut mask)) else {
-        return false;
-    };
-    comm_two_colorable(r.cx, &comm, (&r.val_units, &mask))
+    half_ops_consistent(r, &ops)
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -472,7 +478,7 @@ fn opt_pref_ok(r: &Rows, (m, a): (usize, usize)) -> bool {
 // TRLC-LINKS: REQ-TC-912
 /// Self-consistency of candidate pair `(m, a)` alone: hard `optMF` partition (when active),
 /// roles, distinct/un-apart operands, `base_mask`, and no cross-half unit between `m` and `a`.
-fn pair_self_ok(r: &Rows, (m, a): (usize, usize)) -> bool {
+pub(super) fn pair_self_ok(r: &Rows, (m, a): (usize, usize)) -> bool {
     if !opt_pref_ok(r, (m, a)) || !distinct_and_allowed(r, (m, a)) {
         return false;
     }
@@ -557,8 +563,24 @@ pub(crate) fn slack_mul_alu_pref(cx: &Ctx, ii: i32, apart: &BTreeSet<usize>) -> 
 }
 
 // TRLC-LINKS: REQ-TC-912
+/// Compute packing pair slack (`max_packable_pairs - needed_pairs`) at `ii` under `pref`.
+pub(super) fn pack_slack(cx: &Ctx, ii: i32, pref: &[u16]) -> i32 {
+    let mut pm = 0usize;
+    let mut pa = 0usize;
+    for o in 0..cx.g.ops.len() {
+        if !fits_pref(cx, o, pref) {
+            continue;
+        }
+        pm += usize::from(cx.unit(o) == Unit::Mul);
+        pa += usize::from(cx.unit(o) == Unit::Alu);
+    }
+    let need = needed_pairs(cx, ii, (pm, pa));
+    pm.min(pa) as i32 - need as i32
+}
+
+// TRLC-LINKS: REQ-TC-912
 /// Minimum packed `(Mul, Alu)` pairs needed to fit all compute/select/guard rows into `ii`.
-fn needed_pairs(cx: &Ctx, ii: i32, (n_mul, n_alu): (usize, usize)) -> usize {
+pub(super) fn needed_pairs(cx: &Ctx, ii: i32, (n_mul, n_alu): (usize, usize)) -> usize {
     let mut rows = 0usize;
     let call_extra = usize::from(cx.m.clear_dist(Hazard::CondBranchAfterCompute) > 1);
     for o in 0..cx.g.ops.len() {

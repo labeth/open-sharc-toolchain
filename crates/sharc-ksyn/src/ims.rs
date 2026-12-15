@@ -30,8 +30,8 @@ pub struct LoadAt {
 const BUDGET: usize = 30;
 /// Eviction costs (see [`Ims::evict_cost`]): per earlier eviction of the node, for a node
 /// whose window is one row, for a row a hazard rule keeps, for the anchored guard.
-const REVISIT_COST: u32 = 4;
-const NARROW_COST: u32 = 8;
+pub(super) const REVISIT_COST: u32 = 4;
+pub(super) const NARROW_COST: u32 = 8;
 pub(super) const HAZARD_COST: u32 = 50;
 pub(super) const GUARD_COST: u32 = 10_000;
 
@@ -533,15 +533,19 @@ impl<'c, 'a> Ims<'c, 'a> {
         true
     }
 
-    // TRLC-LINKS: REQ-TC-879
+    // TRLC-LINKS: REQ-TC-879, REQ-TC-911
     /// Load `o` with placed readers and no free row in `lo..=hi`: its readers are delayed
-    /// and it waits in the queue; `false` when none could be.
+    /// and it waits in the queue; `false` when none could be. Under `Params::swing`, an
+    /// inverted window (`lo > hi`) falls through to forced eviction instead of pumping `est`.
     fn delayed(
         &mut self,
         o: usize,
         (lo, hi): (i32, i32),
         queue: &mut BTreeSet<(usize, usize)>,
     ) -> bool {
+        if self.rows.p.swing && lo > hi {
+            return false;
+        }
         let none = !(lo..=hi).any(|t| self.rows.fits(o, t));
         let moved = none && self.delay_readers(o, queue);
         if moved {
@@ -579,13 +583,20 @@ impl<'c, 'a> Ims<'c, 'a> {
         );
     }
 
-    // TRLC-LINKS: REQ-TC-874, REQ-TC-891
+    // TRLC-LINKS: REQ-TC-874, REQ-TC-891, REQ-TC-911
     /// The row node `o` is forced into when its window has none free: of the rows from its
     /// earliest start `lo` to `top` (past its window the neighbours whose edges it breaks
     /// are evicted too), the one whose evictions cost least, the earliest on a tie.
     fn forced(&self, o: usize, (lo, top): (i32, i32)) -> i32 {
         (lo..=top.max(lo))
-            .min_by_key(|&t| (self.cost(o, t), t))
+            .min_by_key(|&t| {
+                let tie = if self.rows.p.swing {
+                    swing::wave::forced_tie(&self.rows, o, t)
+                } else {
+                    0
+                };
+                (self.cost(o, t), tie, t)
+            })
             .unwrap_or(lo)
     }
 
@@ -626,7 +637,7 @@ impl<'c, 'a> Ims<'c, 'a> {
             .collect()
     }
 
-    // TRLC-LINKS: REQ-TC-874, REQ-TC-875, REQ-TC-891
+    // TRLC-LINKS: REQ-TC-874, REQ-TC-875, REQ-TC-891, REQ-TC-911
     /// The cost of evicting node `x`: more the more often it was evicted (so the same
     /// nodes are not taken out again and again) and when its own window is one row; the
     /// anchored guard's block is never evicted.
@@ -636,7 +647,28 @@ impl<'c, 'a> Ims<'c, 'a> {
         }
         let (lo, hi) = self.window(x);
         let narrow = if hi - lo < 2 { NARROW_COST } else { 0 };
-        1 + REVISIT_COST * self.evicted[x] + narrow
+        let packed = if self.rows.p.swing {
+            swing::wave::packed_penalty(&self.rows, x)
+        } else {
+            0
+        };
+        1 + REVISIT_COST * self.evicted[x] + narrow + packed
+    }
+
+    // TRLC-LINKS: REQ-TC-911
+    /// Upper bound for delaying placed reader `u` under `Params::swing`: stays within `lst[u]`
+    /// and every placed producer's `reach_edges` ceiling (`t[p] - lat`) to prevent pumping loops.
+    pub(super) fn delay_cap(&self, u: usize) -> i32 {
+        if !self.rows.p.swing {
+            return self.lst[u];
+        }
+        let t = &self.rows.t;
+        self.outs[u]
+            .iter()
+            .map(|&e| self.edges[e])
+            .filter(|e| e.dist == 0 && e.lat < 0)
+            .filter_map(|e| Some(t[e.to]? - e.lat))
+            .fold(self.lst[u], i32::min)
     }
 
     // TRLC-LINKS: REQ-TC-879
@@ -647,7 +679,7 @@ impl<'c, 'a> Ims<'c, 'a> {
         r.is_load(o) && r.cx.g.uses[r.cx.g.ops[o].dsts[0]].iter().any(placed)
     }
 
-    // TRLC-LINKS: REQ-TC-874, REQ-TC-879
+    // TRLC-LINKS: REQ-TC-874, REQ-TC-879, REQ-TC-911
     /// Load `o` has no bus slot before its readers: the placed ones are taken out and
     /// start one instruction later (the load follows them in the queue); `false`: none
     /// could.
@@ -659,7 +691,8 @@ impl<'c, 'a> Ims<'c, 'a> {
             .collect();
         let mut any = false;
         for u in readers {
-            if let Some(t) = self.rows.t[u].filter(|&t| t < self.lst[u]) {
+            let cap = self.delay_cap(u);
+            if let Some(t) = self.rows.t[u].filter(|&t| t < cap) {
                 self.rows.take(u);
                 self.est[u] = self.est[u].max(t + 1);
                 queue.insert((self.rank[u], u));

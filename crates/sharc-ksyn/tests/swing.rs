@@ -758,3 +758,62 @@ fn color_fix_breaks_hall_blockage_below_file_cap() {
     let sched = core::build(&cx, ii, &p).expect("color_fix breaks Hall blockage");
     judge(&cx, &sched, ii);
 }
+
+// TRLC-LINKS: REQ-TC-911
+/// Synthetic guarded tight-compute kernel with 10 alternating `fmul`/`fadd` chains (5 starting
+/// with `fmul`, 5 with `fadd`: 30 Muls + 30 ALUs = 30 optimal MF pairs), 5 unpackable `iadd`s,
+/// and a `REC`-writing `guard` (`II bound = 38`). Single-op cone-wave + fallback fail `Times`
+/// at `II = 41` (`pk <= 19`); pre-matched composite pair units pack and validate at `II = 41`.
+fn tight_pair_pack_ksd() -> String {
+    let mut t = String::from(
+        "kernel tight_pair_pack\nlanes 1\n\
+         region A stream step=1 bus=any\nregion B stream step=1 bus=any\n\
+         region REC record bus=dm\n",
+    );
+    for c in 0..10 {
+        t += &format!("obj REC.w{c}\n");
+    }
+    t += "km = load A@0\nka = load B@0\n";
+    for c in 0..5 {
+        t += &format!(
+            "x{c} = load REC.w{c}\nm{c}_0 = fmul x{c} km\na{c}_0 = fadd m{c}_0 ka\n\
+             m{c}_1 = fmul a{c}_0 km\na{c}_1 = fadd m{c}_1 ka\n\
+             m{c}_2 = fmul a{c}_1 km\ne{c} = fadd m{c}_2 ka\n"
+        );
+    }
+    for c in 5..10 {
+        t += &format!(
+            "x{c} = load REC.w{c}\na{c}_0 = fadd x{c} ka\nm{c}_0 = fmul a{c}_0 km\n\
+             a{c}_1 = fadd m{c}_0 ka\nm{c}_1 = fmul a{c}_1 km\n\
+             a{c}_2 = fadd m{c}_1 ka\ne{c} = fmul a{c}_2 km\n"
+        );
+    }
+    for k in 0..5 {
+        let j = k + 5;
+        t += &format!("u{k} = iadd e{k} e{j}\nstore REC.w{k} u{k}\nstore REC.w{j} e{j}\n");
+    }
+    t += "g = fsub u0 u1\nguard call _rare if le on g writes \
+          REC.w0,REC.w1,REC.w2,REC.w3,REC.w4,REC.w5,REC.w6,REC.w7,REC.w8,REC.w9\n";
+    t
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Pre-matched composite `(Mul, Alu)` pair units pack the 10-chain guarded kernel at
+/// `II = bound + 3` (`41`), colouring, emitting, and validating where single-op cone-wave +
+/// fallback fail `Times`.
+#[test]
+fn pair_units_pack_tight_compute_floor() {
+    let (d, m) = ctx_of(&tight_pair_pack_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii + 3;
+    assert_eq!(ii, 41);
+    let p = Params {
+        gap: 60,
+        stages: 3,
+        chains: true,
+        swing: true,
+        ..Params::default()
+    };
+    let sched = core::build(&cx, ii, &p).expect("pair units pack guarded II=41 kernel");
+    judge(&cx, &sched, ii);
+}

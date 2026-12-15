@@ -50,6 +50,13 @@ pub(crate) fn run(
     if !evict_remaining(s, opt_pref) {
         return false;
     }
+    finish_schedule(s)
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-914
+/// Post-placement tightening shared by cone-wave and pair-unit scheduling: sink producers,
+/// hoist stores, unshare `TAB`/`REC` dual-bus rows, and verify all edges hold.
+pub(super) fn finish_schedule(s: &mut Ims) -> bool {
     swing_sink(s);
     swing_hoist(s);
     swing_sink(s);
@@ -59,6 +66,36 @@ pub(crate) fn run(
         return false;
     }
     true
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Eviction penalty added under `Params::swing` when evicting an op from a packed `(Mul, Alu)`
+/// row so forced eviction displaces solo ops before shattering existing pairs.
+pub(crate) fn packed_penalty(r: &Rows, x: usize) -> u32 {
+    if !matches!(r.cx.unit(x), Unit::Mul | Unit::Alu) {
+        return 0;
+    }
+    let Some(t) = r.t[x] else {
+        return 0;
+    };
+    let sl = r.mrt.at(t);
+    u32::from(sl.mul.is_some() && sl.alu.is_some()) * 2
+}
+
+// TRLC-LINKS: REQ-TC-911
+/// Equal-cost tie-break for `Ims::forced` under `Params::swing`: prefer joining an existing
+/// compatible partner (`0`), then avoiding shattering a packed pair (`1`), over breaking a pair (`2`).
+pub(crate) fn forced_tie(r: &Rows, o: usize, t: i32) -> u8 {
+    let sl = r.mrt.at(t);
+    let packed = sl.mul.is_some() && sl.alu.is_some();
+    let pref = (!r.opt_pref.is_empty()).then_some(r.opt_pref.as_slice());
+    if !is_packable(r, o, pref) {
+        return u8::from(packed);
+    }
+    if has_partner(r, o, t) && pref_allows_row(r, (o, t), pref) {
+        return 0;
+    }
+    1 + u8::from(packed)
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-912
@@ -93,7 +130,7 @@ pub(crate) fn partner_fit(r: &Rows, o: usize, (lo, hi, top): (i32, i32, i32)) ->
 
 // TRLC-LINKS: REQ-TC-911
 /// Map every node (including loads, mapped to their earliest consumer) to its `cone_order` rank.
-fn build_cone_rank(r: &Rows, cone_order: &[usize]) -> Vec<usize> {
+pub(super) fn build_cone_rank(r: &Rows, cone_order: &[usize]) -> Vec<usize> {
     let n = r.cx.g.ops.len();
     let mut rank = vec![usize::MAX; n];
     for (i, &o) in cone_order.iter().enumerate() {
@@ -114,7 +151,7 @@ fn build_cone_rank(r: &Rows, cone_order: &[usize]) -> Vec<usize> {
 
 // TRLC-LINKS: REQ-TC-911
 /// Place the anchored guard first (never evicted); `false` if the anchor row does not fit.
-fn place_anchor(s: &mut Ims) -> bool {
+pub(super) fn place_anchor(s: &mut Ims) -> bool {
     let Some(a) = s.anchor else {
         return true;
     };
@@ -161,7 +198,7 @@ fn init_wave(s: &Ims) -> WaveState {
 
 // TRLC-LINKS: REQ-TC-911
 /// Whether node `o` claims a data-memory bus slot.
-fn is_mem_node(cx: &Ctx, o: usize) -> bool {
+pub(super) fn is_mem_node(cx: &Ctx, o: usize) -> bool {
     matches!(cx.unit(o), Unit::Mem | Unit::Via | Unit::Gather)
 }
 
@@ -197,7 +234,7 @@ fn pm_holds_table(r: &Rows, t: i32) -> bool {
 
 // TRLC-LINKS: REQ-TC-914
 /// Number of modulo rows `0..ii` with both memory buses free and able to accept memory ops.
-fn empty_mem_rows(r: &Rows) -> i32 {
+pub(super) fn empty_mem_rows(r: &Rows) -> i32 {
     (0..r.ii)
         .filter(|&q| {
             let sl = r.mrt.at(q);
@@ -268,7 +305,7 @@ fn make_ready(
 
 // TRLC-LINKS: REQ-TC-911
 /// Net change in backward live-value demands if node `o` is placed now.
-fn backward_net(s: &Ims, o: usize, needed: &[bool]) -> i32 {
+pub(super) fn backward_net(s: &Ims, o: usize, needed: &[bool]) -> i32 {
     let cx = s.rows.cx;
     let mut opens = 0i32;
     let mut seen = BTreeSet::new();
@@ -387,7 +424,7 @@ fn pack_partner_row(
 // TRLC-LINKS: REQ-TC-914
 /// Defer a non-urgent `TAB`/`REC` access off a row holding the other region while enough
 /// rows remain to absorb all remaining memory ops without dual-access sharing.
-fn defer_table_off_rec(
+pub(super) fn defer_table_off_rec(
     s: &Ims,
     (o, t, urgent): (usize, i32, bool),
     (rem_mem, rows_left): (i32, i32),

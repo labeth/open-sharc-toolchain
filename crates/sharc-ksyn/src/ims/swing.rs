@@ -10,6 +10,7 @@ pub(crate) mod color_fix;
 pub(crate) mod eval;
 mod order;
 pub(crate) mod orient;
+mod pair;
 pub(crate) mod reload_fix;
 pub(crate) mod repair;
 mod stage;
@@ -28,6 +29,15 @@ const TOP_REPAIR: usize = 2;
 
 /// Target description context, initiation interval, and scheduling parameters.
 type SwingTarget<'c, 'a> = (&'c Ctx<'a>, i32, &'c Params);
+
+/// Tight-packing pair-slack threshold at or below which composite pair units run first.
+const TIGHT_PACK_SLACK: i32 = 10;
+
+/// Deterministic pair-unit candidates tried at tight compute IIs: `(order, margin, cone_first)`.
+const PAIR_CANDIDATES: [(OrderKind, i32, bool); 2] = [
+    (OrderKind::LoadGrouped, 4, true),
+    (OrderKind::LoadGrouped, 0, false),
+];
 
 /// Deterministic candidate portfolio: `(order_kind, urgency_margin, use_opt_pref)`.
 const CANDIDATES: [(OrderKind, i32, bool); 8] = [
@@ -138,22 +148,92 @@ fn build_fresh<'c, 'a>(
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913
-/// Run the deterministic cone-wave candidate portfolio (stopping early on zero overflow).
+/// Run the deterministic cone-wave and composite pair-unit portfolio (stopping early on
+/// zero overflow); prioritizes pre-matched pair units when compute packing slack is tight.
 fn run_portfolio<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref, slack_pref): (&[Option<i32>], &[u16], &[u16]),
     (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
 ) {
-    for &(kind, margin, use_opt) in &CANDIDATES {
-        let pref = use_opt.then_some(opt_pref);
-        let res = try_candidate(tgt, anchors, (kind, margin, pref));
-        if accept_candidate(res, top, notes) {
-            return;
-        }
+    let slack = orient::pack_slack(tgt.0, tgt.1, opt_pref);
+    if run_primary_portfolio(tgt, (anchors, opt_pref, slack), (top, notes)) {
+        return;
     }
     if slack_pref != opt_pref {
         run_slack_candidates(tgt, (anchors, slack_pref), (top, notes));
     }
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+/// Run pair-unit and cone-wave candidates in tight-slack or cone-first order.
+fn run_primary_portfolio<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    (anchors, opt_pref, slack): (&[Option<i32>], &[u16], i32),
+    (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
+) -> bool {
+    if slack <= TIGHT_PACK_SLACK {
+        let done = run_pair_candidates(tgt, (anchors, opt_pref), (top, notes));
+        if done || (slack < 5 && !top.is_empty()) {
+            return done;
+        }
+        return run_cone_candidates(tgt, (anchors, opt_pref), (top, notes));
+    }
+    run_cone_candidates(tgt, (anchors, opt_pref), (top, notes))
+        || (top.is_empty() && run_pair_candidates(tgt, (anchors, opt_pref), (top, notes)))
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+/// Run the standard cone-wave candidate list; `true` on early zero-overflow exit.
+fn run_cone_candidates<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    (anchors, opt_pref): (&[Option<i32>], &[u16]),
+    (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
+) -> bool {
+    for &(kind, margin, use_opt) in &CANDIDATES {
+        let pref = use_opt.then_some(opt_pref);
+        let res = try_candidate(tgt, anchors, (kind, margin, pref));
+        if accept_candidate(res, top, notes) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+/// Run pre-matched composite `(Mul, Alu)` pair-unit candidates; `true` on zero-overflow exit.
+fn run_pair_candidates<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    (anchors, opt_pref): (&[Option<i32>], &[u16]),
+    (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
+) -> bool {
+    for &(kind, margin, cone_first) in &PAIR_CANDIDATES {
+        let res = try_pair_candidate(tgt, anchors, (kind, margin, cone_first, opt_pref));
+        if accept_candidate(res, top, notes) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912
+/// Try one composite pair-unit `(kind, margin, cone_first, opt_pref)` across `anchors`.
+fn try_pair_candidate<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    anchors: &[Option<i32>],
+    (kind, margin, cone_first, opt_pref): (OrderKind, i32, bool, &[u16]),
+) -> Result<(Ims<'c, 'a>, EvalScore), String> {
+    let mut note = String::from("swing: pair-unit placement failed");
+    for &anchor in anchors {
+        let Some(mut s) = make_ims(tgt, anchor, Some(opt_pref)) else {
+            continue;
+        };
+        let ord = order::compute(&s, kind);
+        if pair::run(&mut s, &ord, (opt_pref, margin, cone_first)) {
+            return Ok(finalize_candidate(s));
+        }
+        note = format!("pair anchor {anchor:?}: {}", wave::diagnose_fail(&s));
+    }
+    Err(note)
 }
 
 // TRLC-LINKS: REQ-TC-912
