@@ -1028,7 +1028,8 @@ compute (`tests/wide.rs`). What does not hold yet:
   clocking pass's call (fin2 real_call) gets its first swing schedule, 109 (85; 496 s), was serial 309, and needs
   the colouring cores for it (without them it keeps values apart round after round at 16/16). The time to the
   first schedule grew about 2.5 times (the cores' solves and the second-load choice run every round).
-  realk_call_comb_bcak found none within 10 minutes.
+  realk_call_comb_bcak 110 (82), was 116, but only when the sweep starts near it (from 110: 15 s); from the bound
+  the failing IIs take more than 10 minutes.
   - pair units (REQ-TC-911, `ims/swing/pair`): before placement the multiplies and ALU ops that the packing
     bound pairs are matched (same-stage first, the role groups kept consistent, no cycle through the pair's
     common row), and the times are built with each pair placed as one item (compute first, then stores and the
@@ -1037,7 +1038,9 @@ compute (`tests/wide.rs`). What does not hold yet:
     under the setting only, a load with an empty window is evicted rather than pushing its readers' earliest
     times without end, and evictions prefer the cheapest row of a packed pair. Times are now found from 77 on
     trk_force_r_rec (were none below 80) and from 84 on the lazy-counter call (bound 80; none below 91), 2-10
-    times faster per II, but they hold 42-49 live values and stop at `Again`: no validated II changes yet. fin2 realk_call and real_exit, and the lazy-counter call and
+    times faster per II, but they hold 42-49 live values and stop at `Again`: no validated II changes yet, and
+    the sweep from the bound is slower (trk_force_r_rec 2146x: 89 after 348 s; fin2 real_call: 109 not within 10
+    minutes, 140 s from 105). fin2 realk_call and real_exit, and the lazy-counter call and
   exit descriptions (bound 80 on both processors), still have none within the span. Tried and dropped: symmetry
   breaking of the register permutations inside a role group (faster solves, lost fin2 real_call II 109); placing
   the stores after the exit guard forward from the anchor (no change); a pack-first row placement (no II found
