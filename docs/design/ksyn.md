@@ -1004,6 +1004,35 @@ compute (`tests/wide.rs`). What does not hold yet:
   register in the other group), second loads instead of spills for a file miss with cuttable loads, and breaking the
   wrap conflict at 16 live.
   With the setting off nothing changes (192 listings compared).
+- Swing times, second round (2026-12-15, REQ-TC-917, REQ-TC-918, draft; REQ-TC-913, REQ-TC-914 extended; designed
+  and built with Gemini 4 Neon under agent ksyn23's direction). A per-II loss table (first miss per II and round)
+  on trk's descriptions showed three bands: from the bound to a few above the compute floor of the consistent
+  packs the times are not found (`Times`: the backward placement packs 27-36 of the 50-55 pairs the floor
+  assumes); above that, addressing misses with no register excess (trk_force_r_rec 2146x II 82-90); above that,
+  register misses that ended in scratch spills and the colouring's arbitrary miss at exactly 16 live.
+  - addressing repair (REQ-TC-914): an op leaves the table before its destination is planned (with every PM
+    conflict-cache set full, a planned move found its own slot taken and nothing moved), and a main PM table
+    access may move to DM; the register repair keeps the buses the addressing gave.
+  - second loads on a full file (REQ-TC-917, `ims/swing/reload_fix`): a `Why::Full` cuts the loaded values live
+    across the fullest rows with second loads that cost no index register (a record word the record's register
+    already walks; a table object on PM while the conflict cache has room) before any scratch spill, which takes
+    an index register of its own; a `Why::Again` prefers such loads too, and the colouring names the file's
+    cuttable loads before keeping a computed value apart.
+  - colouring cores (REQ-TC-918, `colorsat::diagnose`, `ims/swing/color_fix`): when no row holds more live values
+    than registers and the colouring still fails, an assumption-based SAT solve over the live ranges and the role
+    masks gives an unsatisfiable core and tells a cyclic overlap of live ranges (the core stays unsatisfiable
+    without the role masks) from a role-group restriction; the miss names a second load or a value of the core,
+    and the pre-colour repair unpacks, swaps or moves the core's ops, bounded by a conflict budget and four rounds.
+  Measured (2146x, same settings, II (bound; time to the first validated schedule)): trk_force_r_rec 89 (72;
+  227 s), was 91; real_force_call 94 (75; 227 s), was 95; fin2 real_force_call 91 (73; 215 s), unchanged; the
+  clocking pass's call (fin2 real_call) gets its first swing schedule, 109 (85; 496 s), was serial 309, and needs
+  the colouring cores for it (without them it keeps values apart round after round at 16/16). The time to the
+  first schedule grew about 2.5 times (the cores' solves and the second-load choice run every round).
+  realk_call_comb_bcak found none within 10 minutes. fin2 realk_call and real_exit, and the lazy-counter call and
+  exit descriptions (bound 80 on both processors), still have none within the span. Tried and dropped: symmetry
+  breaking of the register permutations inside a role group (faster solves, lost fin2 real_call II 109); placing
+  the stores after the exit guard forward from the anchor (no change); a pack-first row placement (no II found
+  lower, slower per II).
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

@@ -8605,6 +8605,8 @@ requirements:
     yet verified by a test of its own: the small witnesses tried passed without the repair or missed with it, so the
     test was removed; covered by the measurements of ADR-TC-KSYN-SWING only.
     AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times off by default (KSYN_SWING), 192 listings identical; emits validated kernels on the forced trk descriptions; far from the bound, kept for further work.
+    Witness added by agent ksyn23 on 2026-12-15 (with Gemini 4 Neon): a description whose ALU-Y role group
+    overflows colours only when the repair unpacks a pair.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -8612,8 +8614,8 @@ requirements:
   - FU-TC-KSYN
   verificationMethods:
   - test
-  verificationCriteria: None yet (a small description the core colours only with the repair is still to be found;
-    the witness tried was removed); the trk measurements of docs/design/ksyn.md section 5.5.
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs register_repair_unpacks_aluy_group_overflow (fails with the
+    repair disabled); the trk measurements of docs/design/ksyn.md section 5.5.
 - id: REQ-TC-914
   title: Addressing check of the swing times before colouring
   text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
@@ -8658,3 +8660,53 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/swing.rs bus_budgeted_second_loads_keep_tight_bus_schedulable (fails with the budget
     disabled).
+- id: REQ-TC-917
+  title: Second loads instead of scratch spills for a full register file under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    cut the loaded values live across the rows with more live values than registers with second loads that take a
+    free bus slot and no further index register before it spills a value to a scratch block.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn23 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: a
+    scratch spill takes a DM index register of its own; on trk's clocked call and exit descriptions every
+    register-full miss became a spill and then an addressing miss, so no swing schedule existed below the serial
+    one (309-384). A second load of a record word already walked, or of a table object on PM while the conflict
+    cache has room, costs no index register. With it the clocked call description (fin2 real_call, 2146x) gets
+    II 109.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/ims/swing/reload_fix.rs unit tests
+    zero_ireg_cost_prefers_hot_rec_over_main_tab_when_pm_full, pick_full_reloads_cuts_zero_ireg_rec_load_over_paid_tab_load
+    (the choice of the second loads; an end-to-end witness that colours only with it is still to be found).
+- id: REQ-TC-918
+  title: Colouring cores of the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    name the miss of a colouring that fails with no more live values than registers in any row, and repair the times
+    before colouring, from an unsatisfiable core of the colouring that tells a cyclic overlap of live ranges from a
+    role-group restriction.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn23 on 2026-12-15 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md section 5.5;
+    designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Rationale: at
+    exactly 16 live values the greedy colouring's miss names an arbitrary value, and the core's repair rounds
+    kept values apart without breaking the conflict (trk: Apart loops at file=16/16 for many rounds). An
+    assumption-based SAT solve over the live ranges and role masks returns the units and the role restrictions in
+    the refutation; a pure wrap asks for a second load or a full-file cut, a role-group block for an unpack or a
+    second load of a core value. Bounded by a conflict budget (CORE_EFFORT) and a fixed number of repair rounds.
+    fin2 real_call (2146x) colours at II 109 only with it; trk_force_r_rec (2146x) II 89 colours one round earlier.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs colorsat_diagnose_identifies_pure_wrap,
+    colorsat_diagnose_identifies_hall_blockage, color_fix_breaks_hall_blockage_below_file_cap (the last fails with
+    the repair disabled).

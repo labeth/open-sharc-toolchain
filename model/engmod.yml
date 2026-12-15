@@ -480,6 +480,8 @@ publications:
   - REQ-TC-913
   - REQ-TC-914
   - REQ-TC-916
+  - REQ-TC-917
+  - REQ-TC-918
 inferenceHints:
   exclude:
   - target/**
