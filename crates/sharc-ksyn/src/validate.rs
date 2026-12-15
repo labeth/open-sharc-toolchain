@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sharc_isa::target::{Core, Cpu};
 use sharc_isa::Insn;
 
-use crate::desc::{RegionKind, Stmt};
+use crate::desc::{RegionKind, Stmt, Track};
 use crate::emit::Kernel;
 use crate::ir::Kind;
 use crate::mrt::Bus;
@@ -96,9 +96,94 @@ fn fire_courses(d: u32) -> Vec<(u32, Vec<u32>)> {
     out
 }
 
-// TRLC-LINKS: REQ-TC-784, REQ-TC-820
+/// One validation run: iteration count, fired iterations, optional initial budget and
+/// per-fire refill budgets (REQ-TC-941).
+#[derive(Clone)]
+struct RunSpec {
+    count: u32,
+    fired: Vec<u32>,
+    budget: Option<u32>,
+    refill: Vec<u32>,
+}
+
+impl RunSpec {
+    // TRLC-LINKS: REQ-TC-941
+    /// Constructs a validation run with optional high initial/refill budget when `budgeted`.
+    fn plain(count: u32, fired: Vec<u32>, budgeted: bool) -> Self {
+        Self {
+            count,
+            fired,
+            budget: budgeted.then_some(count + 2),
+            refill: if budgeted {
+                vec![count + 2]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-941
+    /// Constructs a budgeted validation run with explicit `budget` and `refill` sequence.
+    fn with_budget(count: u32, fired: &[u32], (budget, refill): (u32, &[u32])) -> Self {
+        Self {
+            count,
+            fired: fired.to_vec(),
+            budget: Some(budget),
+            refill: refill.to_vec(),
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-941
+/// Budgeted validation courses for a kernel with `d` prologue passes: exact fit (`budget ==
+/// count`), last-iteration forced fire (`budget == count - 1`), immediate and consecutive
+/// `budget == 0` forced fires, mid-call forced fires across `one`/`few`/`enter`, and a
+/// guard fire before budget expiry refilling a tighter budget.
+fn budget_courses(d: u32) -> Vec<RunSpec> {
+    let b = RunSpec::with_budget;
+    vec![
+        b(d + 1, &[], (d + 1, &[d + 5])),
+        b(2 * d + 3, &[], (2 * d + 3, &[2 * d + 5])),
+        b(d + 1, &[], (d, &[d + 5])),
+        b(2 * d + 2, &[], (2 * d + 1, &[2 * d + 5])),
+        b(2 * d + 4, &[], (0, &[0, 1, d, d + 2])),
+        b(2 * d + 5, &[], (2, &[1, d + 1, 0, 10])),
+        b(2 * d + 5, &[1, 2 * d + 3], (2 * d + 10, &[2, 0, 10])),
+        b(d + 2, &[], (1, &[1, 1, 10])),
+        b(2 * d + 5, &[0], (d + 2, &[d + 10])),
+        b(2 * d + 5, &[d], (d + 2, &[d + 10])),
+        b(2 * d + 5, &[d + 1], (d + 2, &[d + 10])),
+        b(2 * d + 5, &[0], (1, &[d + 10])),
+        b(2 * d + 5, &[0, 1], (1, &[d + 10])),
+        b(2 * d + 5, &[d, d + 1], (d + 2, &[d + 10])),
+        b(2 * d + 5, &[0], (1, &[0, d + 10])),
+    ]
+}
+
+// TRLC-LINKS: REQ-TC-784, REQ-TC-820, REQ-TC-941
+/// Builds the validation run specifications for kernel `k` of `cx`.
+fn validation_specs(cx: &Ctx, k: &Kernel) -> Vec<RunSpec> {
+    let budgeted = cx.d.budget().is_some();
+    let mut specs: Vec<RunSpec> = [0, 1, 3]
+        .map(|extra| RunSpec::plain(k.min_count() + extra, Vec::new(), budgeted))
+        .to_vec();
+    if k.exits_on_fire() || cx.d.residual().is_some() {
+        specs.extend(
+            fire_courses(k.spread)
+                .into_iter()
+                .map(|(count, fired)| RunSpec::plain(count, fired, budgeted)),
+        );
+    }
+    if budgeted {
+        specs.extend(budget_courses(k.spread));
+    }
+    specs
+}
+
+// TRLC-LINKS: REQ-TC-784, REQ-TC-820, REQ-TC-941
 /// Validate kernel `k` emitted from schedule `s` of `cx`: counts peel + 2, 3 and 5 with
-/// the guard not firing, and an exit guard's fire courses.
+/// the guard not firing, an exit or tracked guard's fire courses, and budgeted forced-fire
+/// courses when `budget` is declared.
 pub fn validate(cx: &Ctx, s: &Schedule, k: &Kernel) -> R<()> {
     let ln = link(cx, k)?;
     let mut c = Call {
@@ -108,22 +193,22 @@ pub fn validate(cx: &Ctx, s: &Schedule, k: &Kernel) -> R<()> {
         ln: &ln,
         p: Places::default(),
     };
-    let mut courses: Vec<(u32, Vec<u32>)> = [0, 1, 3]
-        .map(|extra| (k.min_count() + extra, Vec::new()))
-        .to_vec();
-    if k.exit || cx.d.residual().is_some() {
-        courses.extend(fire_courses(k.spread));
-    }
-    for (count, fired) in courses {
-        c.p = c.places(count);
-        c.p.fire = (0..count).map(|n| fired.contains(&n)).collect();
-        c.check()
-            .map_err(|e| format!("count {count} fired {fired:?}: {e}"))?;
+    for sp in validation_specs(cx, k) {
+        c.p = c.places(sp.count);
+        c.p.fire = (0..sp.count).map(|n| sp.fired.contains(&n)).collect();
+        c.p.budget = sp.budget;
+        c.p.refill = sp.refill;
+        c.check().map_err(|e| {
+            format!(
+                "count {} fired {:?} budget {:?}: {e}",
+                sp.count, sp.fired, sp.budget
+            )
+        })?;
     }
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-783, REQ-TC-820
+// TRLC-LINKS: REQ-TC-783, REQ-TC-820, REQ-TC-941
 /// The executed instructions of a call of kernel `k` of `count` iterations whose guard
 /// fires in the iterations `fire` says (the evaluator's path with exits and re-entries).
 pub fn path(
@@ -140,10 +225,23 @@ pub fn path(
         p: Places::default(),
     };
     c.p = c.places(count);
+    c.p.fire = fire.to_vec();
+    if cx.d.budget().is_some() {
+        c.p.budget = Some(count + 1);
+        c.p.refill = vec![count + 1];
+    }
     let mut w = World::default();
     c.labels(&mut w);
+    let r =
+        cx.d.budget()
+            .map(|_| symref::run(&mut w, (cx.orig, &k.layout), &c.p));
     let mut mx = c.entry(&mut w);
-    mx.ctl.fire = fire.to_vec();
+    mx.ctl.fire = r
+        .as_ref()
+        .map_or_else(|| fire.to_vec(), |x| x.guard_fire.clone());
+    if let Some(r) = r {
+        mx.ctl.effects = r.effects;
+    }
     mx.run(&mut w, &ln.code)?;
     Ok(mx.ctl.trace)
 }
@@ -245,14 +343,14 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
-    // TRLC-LINKS: REQ-TC-784
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941
     /// Run both sides of one call and compare them.
     fn check(&self) -> R<()> {
         let mut w = World::default();
         self.labels(&mut w);
         let r = symref::run(&mut w, (self.cx.orig, &self.k.layout), &self.p);
         let mut mx = self.entry(&mut w);
-        mx.ctl.fire = self.p.fire.clone();
+        mx.ctl.fire = r.guard_fire.clone();
         mx.ctl.effects = r.effects.clone();
         let [kr, ki] = crate::remit::keeps(self.k);
         mx.ctl.keeps = Some([kr | self.cx.pinned, ki]);
@@ -262,6 +360,15 @@ impl Call<'_> {
         self.guards(&mx, &r)?;
         self.routines(&mut w, &mx, &r)?;
         self.context(&mx.mem)?;
+        if self.cx.d.track() != Track::None {
+            let got = mx.r[0][0];
+            let want = V::C(r.final_elapsed);
+            if got != want {
+                return Err(format!(
+                    "return R0 (elapsed) is {got:?}, the description gives {want:?}"
+                ));
+            }
+        }
         self.registers(&mut w, &mx)
     }
 
@@ -396,7 +503,21 @@ impl Call<'_> {
         dag
     }
 
-    // TRLC-LINKS: REQ-TC-784
+    // TRLC-LINKS: REQ-TC-941
+    /// Seeds every placed copy of the budget table object in `mem` with the initial budget.
+    fn seed_budget_mem(&self, mem: &mut Mem) {
+        let (Some(obj), Some(b)) = (self.cx.d.budget(), self.p.budget) else {
+            return;
+        };
+        let lanes = u32::from(self.cx.d.lanes.max(1));
+        for &(blk, word) in self.k.layout.place[obj].iter().flatten() {
+            for lane in 0..lanes {
+                mem.words.insert(self.p.blocks[blk] + word + lane, V::C(b));
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941
     /// Memory at the call: the instance's iteration base, ring phases and PM part address.
     fn entry_mem(&self) -> Mem {
         let mut mem = Mem::default();
@@ -409,6 +530,7 @@ impl Call<'_> {
         if self.k.inst.pm > 0 {
             mem.words.insert(INST, V::C(INST_PM));
         }
+        self.seed_budget_mem(&mut mem);
         mem
     }
 
@@ -434,9 +556,55 @@ impl Call<'_> {
         ]
     }
 
-    // TRLC-LINKS: REQ-TC-784
+    // TRLC-LINKS: REQ-TC-941
+    /// Checks that forced-fire kept registers in `obs` match `kept` across all lanes.
+    fn check_forced_kept(&self, n: u32, (obs, regs): (&Obs, &[usize]), kept: &[[V; 2]]) -> R<()> {
+        let ok = (0..usize::from(self.cx.d.lanes)).all(|lane| {
+            regs.iter()
+                .zip(kept)
+                .all(|(r, v)| obs.r[lane][*r] == v[lane])
+        });
+        if !ok {
+            return Err(format!(
+                "at the forced routine of iteration {n}: kept values differ"
+            ));
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-941
+    /// Checks tracked-guard routine invariants (pointers, `k[elapsed]`, and forced-fire kept
+    /// registers) for fired call index `k` at iteration `n`.
+    fn check_tracked_routine(
+        &self,
+        (k, n, regs): (usize, u32, &[usize]),
+        (obs, mem): (&Obs, &Mem),
+        want: &Ref,
+    ) -> R<()> {
+        self.pointers(obs, mem, n)?;
+        let el_w = self
+            .k
+            .ctx
+            .elapsed
+            .ok_or("tracked kernel missing elapsed word")?;
+        let got_e = mem.words.get(&self.ctx_addr(el_w)).copied();
+        let want_e = Some(V::C(want.fire_elapsed[k]));
+        if got_e != want_e {
+            return Err(format!(
+                "at the routine of iteration {n}: elapsed is {got_e:?}, the description gives {want_e:?}"
+            ));
+        }
+        if let Some(kept) = &want.fire_kept[k] {
+            self.check_forced_kept(n, (obs, regs), kept)?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941
     /// At each call of the routine: the memory of the description before the fired
-    /// iteration's stores (an exit guard), or the words a residual call's routine may read.
+    /// iteration's stores (an exit guard), or the words a residual call's routine may read;
+    /// for tracked guards also the pointers, the elapsed count in `CTX_ELAPSED`, and (on a
+    /// forced fire of `guard call`) the kept registers.
     fn routines(&self, w: &mut World, mx: &Mx, want: &Ref) -> R<()> {
         let got = &mx.ctl.entered;
         if got.len() != want.fired.len() {
@@ -446,12 +614,18 @@ impl Call<'_> {
                 want.fired.len()
             ));
         }
-        for (((_, mem), (n, ref_mem)), reads) in got.iter().zip(&want.fired).zip(&want.reads) {
+        let regs = self.guard_regs();
+        for (k, (((obs, mem), (n, ref_mem)), reads)) in
+            got.iter().zip(&want.fired).zip(&want.reads).enumerate()
+        {
             let r = match reads {
                 Some(words) => same_words(w, (mem, ref_mem), words),
                 None => self.memory(w, mem, ref_mem),
             };
             r.map_err(|e| format!("at the routine of iteration {n}: {e}"))?;
+            if self.cx.d.track() != Track::None {
+                self.check_tracked_routine((k, *n, &regs), (obs, mem), want)?;
+            }
         }
         Ok(())
     }
@@ -478,7 +652,7 @@ impl Call<'_> {
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-784, REQ-TC-785
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-785, REQ-TC-941
     /// At every guard call: the condition and kept values of its iteration, and the
     /// contract's pointers.
     fn guards(&self, mx: &Mx, want: &Ref) -> R<()> {
@@ -490,11 +664,11 @@ impl Call<'_> {
             ));
         }
         let regs = self.guard_regs();
-        for (n, (o, seen)) in mx.calls.iter().zip(&want.guards).enumerate() {
+        for (o, (n, seen)) in mx.calls.iter().zip(&want.guards) {
             if !self.sees(o, seen, &regs) {
                 return Err(format!("iteration {n}: the guard sees other values"));
             }
-            self.pointers(o, &mx.mem, n as u32)?;
+            self.pointers(o, &mx.mem, *n)?;
         }
         Ok(())
     }
@@ -588,21 +762,33 @@ impl Call<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-784
-    /// The context block after the call: the iteration base advanced by the count, the
-    /// ring phases by the count's steps.
-    fn context(&self, mem: &Mem) -> R<()> {
-        let word = |w: u32| mem.words.get(&self.ctx_addr(w)).copied();
-        if word(crate::emit::CTX_BASE) != Some(V::C(BASE + self.p.count)) {
-            return Err("the iteration base is not advanced by the count".into());
-        }
+    /// Checks that every ring phase context word in `mem` advanced by the call's count.
+    fn check_ring_phases(&self, mem: &Mem) -> R<()> {
         for (r, w) in &self.k.ctx.phase {
             let RegionKind::Ring { len, step } = self.cx.d.regions[*r].kind else {
                 continue;
             };
             let ph = i64::from(self.p.phases[r]) + i64::from(self.p.count) * i64::from(step);
-            if word(*w) != Some(V::C(ph.rem_euclid(i64::from(len)) as u32)) {
+            if mem.words.get(&self.ctx_addr(*w)).copied()
+                != Some(V::C(ph.rem_euclid(i64::from(len)) as u32))
+            {
                 return Err("a ring phase is not advanced by the count".into());
             }
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941
+    /// The context block after the call: the iteration base advanced by the count, the
+    /// ring phases by the count's steps, and `k[elapsed]` zero on tracked kernels.
+    fn context(&self, mem: &Mem) -> R<()> {
+        let word = |w: u32| mem.words.get(&self.ctx_addr(w)).copied();
+        if word(crate::emit::CTX_BASE) != Some(V::C(BASE + self.p.count)) {
+            return Err("the iteration base is not advanced by the count".into());
+        }
+        self.check_ring_phases(mem)?;
+        if self.k.ctx.elapsed.is_some_and(|w| word(w) != Some(V::C(0))) {
+            return Err("k[elapsed] is not zero at return".into());
         }
         Ok(())
     }

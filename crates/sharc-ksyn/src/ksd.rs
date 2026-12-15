@@ -283,47 +283,76 @@ impl P {
     }
 
     // TRLC-LINKS: REQ-TC-780
+    /// Parses a comma-separated list of object references (`OBJ,OBJ,...`).
+    fn obj_list(&mut self, text: &str) -> R<Vec<usize>> {
+        text.split(',').map(|r| self.objref(r)).collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-939
+    /// Parses a guard `budget OBJ` or `elapsed` clause at `opts[0]`, returning the number of
+    /// tokens consumed (`Ok(None)` if `opts[0]` is another clause).
+    fn guard_track(&mut self, opts: &[&str], track: &mut crate::desc::Track) -> R<Option<usize>> {
+        let (next, step) = match opts {
+            ["budget", obj, ..] => (crate::desc::Track::Budget(self.objref(obj)?), 2),
+            ["elapsed", ..] => (crate::desc::Track::Elapsed, 1),
+            _ => return Ok(None),
+        };
+        if *track != crate::desc::Track::None {
+            return self.err(GUARD_USAGE);
+        }
+        *track = next;
+        Ok(Some(step))
+    }
+
+    // TRLC-LINKS: REQ-TC-780, REQ-TC-939
+    /// Parses one optional clause of a `guard` statement at `opts[0]`, returning the number
+    /// of tokens consumed.
+    fn guard_opt(&mut self, opts: &[&str], out: &mut GuardOpts) -> R<usize> {
+        if let Some(step) = self.guard_track(opts, &mut out.track)? {
+            return Ok(step);
+        }
+        match opts {
+            ["keep", list, ..] => {
+                out.keep = list.split(',').map(|v| self.use_(v)).collect::<R<_>>()?;
+                Ok(2)
+            }
+            ["writes", list, ..] => {
+                out.writes = Some(self.obj_list(list)?);
+                Ok(2)
+            }
+            ["reads", list, ..] => {
+                out.reads = Some(self.obj_list(list)?);
+                Ok(2)
+            }
+            _ => self.err(GUARD_USAGE),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-780, REQ-TC-939
     fn guard(&mut self, w: &[&str]) -> R<()> {
-        const USAGE: &str =
-            "guard call|exit SYM if le|lt|eq|ne on v [keep a,b] [writes OBJ,OBJ] [reads OBJ,OBJ]";
-        let (head, opts) = w.split_at(w.len().min(7));
+        let (head, mut opts) = w.split_at(w.len().min(7));
         let (how, sym, cond, on) = match head {
             ["guard", how @ ("call" | "exit"), sym, "if", c, "on", on] => (how, sym, c, on),
-            _ => return self.err(USAGE),
+            _ => return self.err(GUARD_USAGE),
         };
         let Some(cond) = guard_cond(cond) else {
-            return self.err(USAGE);
+            return self.err(GUARD_USAGE);
         };
         let on = self.use_(on)?;
-        let (mut keep, mut writes, mut reads) = (Vec::new(), None, None);
-        for kv in opts.chunks(2) {
-            match kv {
-                ["keep", k] => keep = k.split(',').map(|v| self.use_(v)).collect::<R<Vec<_>>>()?,
-                ["writes", o] => {
-                    writes = Some(
-                        o.split(',')
-                            .map(|r| self.objref(r))
-                            .collect::<R<Vec<_>>>()?,
-                    )
-                }
-                ["reads", o] => {
-                    reads = Some(
-                        o.split(',')
-                            .map(|r| self.objref(r))
-                            .collect::<R<Vec<_>>>()?,
-                    )
-                }
-                _ => return self.err(USAGE),
-            }
+        let mut parsed = GuardOpts::default();
+        while !opts.is_empty() {
+            let step = self.guard_opt(opts, &mut parsed)?;
+            opts = &opts[step..];
         }
         self.d.stmts.push(Stmt::Guard {
             sym: sym.to_string(),
             cond,
             on,
-            keep,
-            writes,
-            reads,
+            keep: parsed.keep,
+            writes: parsed.writes,
+            reads: parsed.reads,
             exit: *how == "exit",
+            track: parsed.track,
         });
         Ok(())
     }
@@ -690,7 +719,41 @@ fn stmt_text(d: &Desc, s: &Stmt) -> String {
     }
 }
 
+/// Usage string for `guard` syntax errors.
+const GUARD_USAGE: &str =
+    "guard call|exit SYM if le|lt|eq|ne on v [keep a,b] [writes OBJ,OBJ] [reads OBJ,OBJ] [budget OBJ | elapsed]";
+
+/// Optional clauses parsed on a `guard` statement.
+#[derive(Default)]
+struct GuardOpts {
+    keep: Vec<usize>,
+    writes: Option<Vec<usize>>,
+    reads: Option<Vec<usize>>,
+    track: crate::desc::Track,
+}
+
 // TRLC-LINKS: REQ-TC-780
+/// Text name of guard condition `cond`.
+fn cond_text(cond: Cond) -> &'static str {
+    match cond {
+        Cond::Le => "le",
+        Cond::Lt => "lt",
+        Cond::Eq => "eq",
+        Cond::Ne => "ne",
+    }
+}
+
+// TRLC-LINKS: REQ-TC-939
+/// Optional trailing `elapsed` or `budget OBJ` clause text of a guard.
+fn track_text(d: &Desc, track: crate::desc::Track) -> String {
+    match track {
+        crate::desc::Track::None => String::new(),
+        crate::desc::Track::Elapsed => " elapsed".into(),
+        crate::desc::Track::Budget(o) => format!(" budget {}", obj_ref(d, o)),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-780, REQ-TC-939
 fn guard_text(d: &Desc, s: &Stmt) -> String {
     let Stmt::Guard {
         sym,
@@ -700,24 +763,24 @@ fn guard_text(d: &Desc, s: &Stmt) -> String {
         writes,
         reads,
         exit,
+        track,
     } = s
     else {
         return String::new();
     };
-    let c = match cond {
-        Cond::Le => "le",
-        Cond::Lt => "lt",
-        Cond::Eq => "eq",
-        Cond::Ne => "ne",
-    };
     let how = if *exit { "exit" } else { "call" };
-    let mut t = format!("guard {how} {sym} if {c} on {}", d.vals[*on]);
+    let mut t = format!(
+        "guard {how} {sym} if {} on {}",
+        cond_text(*cond),
+        d.vals[*on]
+    );
     if !keep.is_empty() {
         let k: Vec<&str> = keep.iter().map(|i| d.vals[*i].as_str()).collect();
         t += &format!(" keep {}", k.join(","));
     }
     t += &objs_text(d, " writes", writes.as_deref());
     t += &objs_text(d, " reads", reads.as_deref());
+    t += &track_text(d, *track);
     t
 }
 

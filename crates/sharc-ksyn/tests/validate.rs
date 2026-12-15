@@ -876,3 +876,233 @@ fn mismatch_names_the_first_difference() {
         "same display, first difference, none at the top"
     );
 }
+
+/// A two-lane SIMD exit kernel with a carried integer budget table word.
+const BUDGET_EXIT: &str = "
+kernel budexit
+lanes 2
+region C table bus=any
+region S record bus=pm
+region IN stream step=2 bus=dm
+region OUT stream step=2 bus=dm
+obj C.k x=1.0f y=1.0f
+obj C.h x=0.5f y=0.25f
+obj C.b x=4 y=4 int
+obj S.s
+u = load IN@0
+k = load C.k
+d = fsub u k
+guard exit _rare if le on d writes C.k,C.h,C.b budget C.b
+s = load S.s
+h = load C.h
+t = fmul u h
+n = fadd t s
+store S.s n
+store OUT@0 t
+";
+
+/// A one-lane SISD exit kernel with a ring and a carried integer budget word.
+const BUDGET_EXIT1: &str = "
+kernel budexit1
+lanes 1
+region C table bus=any
+region H ring len=8 step=1 bus=dm
+region IN stream step=1 bus=dm
+region OUT stream step=1 bus=dm
+obj C.k x=1.0f
+obj C.h x=0.5f
+obj C.b x=3 int
+obj H.a at=0
+obj H.b at=3
+u = load IN@0
+k = load C.k
+d = fsub u k
+guard exit _rare if le on d writes C.k,C.h,C.b budget C.b
+a = load H.b
+h = load C.h
+t = fmul u h
+y = fadd t a
+store H.a y
+store OUT@0 y
+";
+
+/// A two-lane residual call guard with `keep` and a carried integer budget word.
+const BUDGET_CALL: &str = "
+kernel budcall
+lanes 2
+region C table bus=any
+region S record bus=pm
+region IN stream step=2 bus=dm
+region OUT stream step=2 bus=dm
+obj C.k x=1.0f y=1.0f
+obj C.h x=0.5f y=0.25f
+obj C.b x=4 y=4 int
+obj S.s
+u = load IN@0
+k = load C.k
+s = load S.s
+d = fsub u k
+h = load C.h
+t = fmul u h
+n = fadd t s
+store S.s n
+store OUT@0 t
+guard call _rare if le on d keep s writes C.k,C.h,C.b,S.s reads OUT@0 budget C.b
+";
+
+/// A two-lane exit kernel with `elapsed` tracking and no budget word.
+const ELAPSED_EXIT: &str = "
+kernel elexit
+lanes 2
+region C table bus=any
+region S record bus=pm
+region IN stream step=2 bus=dm
+region OUT stream step=2 bus=dm
+obj C.k x=1.0f y=1.0f
+obj C.h x=0.5f y=0.25f
+obj S.s
+u = load IN@0
+k = load C.k
+d = fsub u k
+guard exit _rare if le on d writes C.k,C.h elapsed
+s = load S.s
+h = load C.h
+t = fmul u h
+n = fadd t s
+store S.s n
+store OUT@0 t
+";
+
+// TRLC-LINKS: REQ-TC-939, REQ-TC-940, REQ-TC-941
+/// Schedules, validates, and times tracked description `d` on `cpu` with `stages` stages.
+fn check_tracked_kernel(d: &sharc_ksyn::desc::Desc, cpu: Cpu, stages: i32) {
+    let cx = Ctx::new(d, Model::new(cpu));
+    let b = search::Budget {
+        attempts: 20,
+        ii_span: 20,
+        seed: 1,
+        stages,
+        ..Default::default()
+    };
+    let s = search::search_why(&cx, b)
+        .unwrap_or_else(|e| panic!("{} {cpu:?} st={stages}: {e}", d.name))
+        .sched;
+    let k = emit(&cx, &s).expect("emits");
+    validate::validate(&cx, &s, &k)
+        .unwrap_or_else(|e| panic!("{} {cpu:?} st={stages}: {e}\n{}", d.name, k.asm));
+    sharc_ksyn::timing::steady(&cx, &k)
+        .unwrap_or_else(|e| panic!("{} {cpu:?} steady: {e}", d.name));
+    sharc_ksyn::timing::fire_cycles(&cx, (&s, &k), 4)
+        .unwrap_or_else(|e| panic!("{} {cpu:?} fire_cycles: {e}", d.name));
+}
+
+// TRLC-LINKS: REQ-TC-939, REQ-TC-940, REQ-TC-941
+/// Budgeted and elapsed-tracked exit and call kernels (single- and multi-stage) schedule,
+/// validate across forced-fire and guard-fire courses, and time on both CPUs.
+#[test]
+fn budget_and_elapsed_kernels_validate() {
+    let configs = [
+        (Cpu::Adsp2146x, 1),
+        (Cpu::Adsp2146x, 3),
+        (Cpu::Adsp2156x, 1),
+        (Cpu::Adsp2156x, 3),
+    ];
+    for text in [BUDGET_EXIT, BUDGET_EXIT1, BUDGET_CALL, ELAPSED_EXIT] {
+        let d = ksd::parse(text).expect("parses");
+        let printed = ksd::print(&d);
+        assert_eq!(
+            ksd::parse(&printed).expect("reparses"),
+            d,
+            "round-trip {}",
+            d.name
+        );
+        for (cpu, stages) in configs {
+            check_tracked_kernel(&d, cpu, stages);
+        }
+    }
+}
+
+/// Mutation edits for [`changed_budget_code_fails`]: wrong clamp, skipped forced fires,
+/// broken `k[elapsed]` zero-invariant, off-by-one elapsed/rem arithmetic, and wrong R0.
+const BUDGET_MUTATIONS: [(&str, &str); 9] = [
+    ("R1 = MIN(R0, R1);", "R1 = MAX(R0, R1);"),
+    (
+        "IF LT JUMP .L_budexit_forced;",
+        "IF GT JUMP .L_budexit_forced;",
+    ),
+    (
+        "IF GT JUMP .L_budexit_forced_seg;",
+        "IF LT JUMP .L_budexit_forced_seg;",
+    ),
+    ("    R1 = 0;\n    PM(1, I", "    R1 = 1;\n    PM(1, I"),
+    (
+        "    CALL _rare;\n    R0 = 0;",
+        "    CALL _rare;\n    R0 = 1;",
+    ),
+    (
+        "    R1 = CURLCNTR;\n    R0 = R0 - R1;",
+        "    R1 = CURLCNTR;\n    R0 = R0 + R1;",
+    ),
+    (
+        "R0 = R0 + R1;\n    JUMP .L_budexit_next;",
+        "R0 = R0 - R1;\n    JUMP .L_budexit_next;",
+    ),
+    (
+        "R0 = R0 - 1;\n    JUMP .L_budexit_next;",
+        "R0 = R0 + R0;\n    JUMP .L_budexit_next;",
+    ),
+    (
+        "    I12 = DM(M7, I6);",
+        "    R0 = 0;\n    I12 = DM(M7, I6);",
+    ),
+];
+
+// TRLC-LINKS: REQ-TC-941
+/// Mutation checks on budgeted kernels: wrong budget clamp, skipped forced fire (at `D == 0`
+/// and at segment end), broken zero-invariant on `k[elapsed]`, elapsed off by one (in fire
+/// stubs and at return), dropped `rem` addition, and wrong forced-fire `rem - 1` are all
+/// refused by symbolic validation on both CPUs.
+#[test]
+fn changed_budget_code_fails() {
+    let d = ksd::parse(BUDGET_EXIT).expect("parses");
+    let mut tried = 0;
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let (s, k) = kernel(&cx);
+        validate::validate(&cx, &s, &k).expect("validates");
+        for (from, to) in &BUDGET_MUTATIONS {
+            let Some(off) = k.asm.find(from) else {
+                continue;
+            };
+            tried += 1;
+            let mut bad = k.clone();
+            bad.asm = format!("{}{to}{}", &k.asm[..off], &k.asm[off + from.len()..]);
+            let r = validate::validate(&cx, &s, &bad);
+            assert!(r.is_err(), "{cpu:?}: {from:?} -> {to:?} passes");
+        }
+    }
+    assert!(tried >= 16, "{tried} budget mutation edits applied");
+}
+
+// TRLC-LINKS: REQ-TC-939
+/// Invalid `budget` / `elapsed` declarations are refused by description checking.
+#[test]
+fn invalid_budget_descriptions_refused() {
+    let bad = [
+        // Non-integer table word as budget.
+        BUDGET_EXIT.replace("budget C.b", "budget C.k"),
+        // Budget missing from writes.
+        BUDGET_EXIT.replace("writes C.k,C.h,C.b", "writes C.k,C.h"),
+        // Store after a tracked guard call.
+        BUDGET_CALL.replace(
+            "store OUT@0 t\nguard call _rare if le on d keep s writes C.k,C.h,C.b,S.s reads OUT@0 budget C.b",
+            "guard call _rare if le on d keep s writes C.k,C.h,C.b,S.s reads OUT@0 budget C.b\nstore OUT@0 t",
+        ),
+    ];
+    for text in bad {
+        assert!(
+            ksd::parse(&text).is_err(),
+            "accepted bad description:\n{text}"
+        );
+    }
+}

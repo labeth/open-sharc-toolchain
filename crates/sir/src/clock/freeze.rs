@@ -68,8 +68,9 @@ pub(crate) fn with_freeze<T>(on: bool, f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// The flip tests and counter deadline pairs returned by [`Planner::flips`].
-pub(super) type Flips = (Vec<KTest>, Vec<(Id, Id)>);
+/// The flip tests, in-loop counter deadline pairs, and optional segment budget word
+/// returned by [`Planner::flips`].
+pub(super) type Flips = (Vec<KTest>, Vec<(Id, Id)>, Option<Id>);
 
 /// A float compare with a guess.
 #[derive(Clone, Copy, Debug)]
@@ -97,11 +98,13 @@ pub(super) struct Frozen {
     atoms: BTreeMap<Id, Atom>,
     /// The frozen integers, as they are computed at an edge.
     ints: Vec<Id>,
+    /// Frozen latches created by [`Planner::latch`]: word key -> `(Word node, ty, true_arm_other)`.
+    pub(super) latches: BTreeMap<Key, (Id, Type, bool)>,
     memo: BTreeMap<Id, Option<Id>>,
 }
 
 impl Frozen {
-    // TRLC-LINKS: REQ-TC-867
+    // TRLC-LINKS: REQ-TC-867, REQ-TC-937
     pub(super) fn new(levels: &BTreeSet<Conj>) -> Frozen {
         Frozen {
             levels: levels.clone(),
@@ -111,6 +114,7 @@ impl Frozen {
             edge_of: BTreeMap::new(),
             atoms: BTreeMap::new(),
             ints: Vec::new(),
+            latches: BTreeMap::new(),
             memo: BTreeMap::new(),
         }
     }
@@ -396,7 +400,7 @@ impl Planner<'_, '_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-934
+    // TRLC-LINKS: REQ-TC-934, REQ-TC-937
     /// The hot value of select `i` (node `n`) with frozen integer `e` when it is a frozen
     /// latch ([`super::hoist`]): `n` is the next value of a word, one arm is that word as
     /// the iteration finds it and the other changes at edges only. Between two edges the
@@ -407,10 +411,13 @@ impl Planner<'_, '_> {
             return None;
         }
         let next = &self.rates.lf.next;
-        let own = |x: Id| matches!(self.dag.node(x), Node::Prev(k) if next.get(k) == Some(&n));
-        let arm = match (own(args[1]), own(args[2])) {
-            (false, true) => 1,
-            (true, false) => 2,
+        let own = |x: Id| match self.dag.node(x) {
+            Node::Prev(k) if next.get(k) == Some(&n) => Some(k.clone()),
+            _ => None,
+        };
+        let (arm, key) = match (own(args[1]), own(args[2])) {
+            (None, Some(k)) => (1, k),
+            (Some(k), None) => (2, k),
             _ => return None,
         };
         let h = self.hot(args[arm]);
@@ -418,7 +425,9 @@ impl Planner<'_, '_> {
         let mut ops = args.to_vec();
         (ops[0], ops[arm]) = (e, at);
         let edge = self.dag.op(i, ops);
-        Some(self.word_of(edge))
+        let w = self.word_of(edge);
+        self.fz.latches.insert(key, (w, self.dag.ty(n), arm == 1));
+        Some(w)
     }
 
     // TRLC-LINKS: REQ-TC-867
@@ -516,16 +525,23 @@ impl Planner<'_, '_> {
         ))
     }
 
-    // TRLC-LINKS: REQ-TC-935
-    /// Carried deadline words `(step, Word(K_k))` for every stepping counter in `counters`,
-    /// where `K_k = (c_k + 1) + min_i J_i` is computed at each edge.
-    fn deadline_words(&mut self, counters: &BTreeMap<Id, Id>, js: &[Id]) -> Vec<(Id, Id)> {
+    // TRLC-LINKS: REQ-TC-937
+    /// The minimum of the per-compare quiet horizons `js`: `J* = min_i J_i`.
+    fn min_horizon(&mut self, js: &[Id]) -> Id {
         let mut j_star = js[0];
         for &j in &js[1..] {
             j_star = self
                 .dag
                 .plain((Opcode::Min, Type::I32), Imm::None, vec![j_star, j]);
         }
+        j_star
+    }
+
+    // TRLC-LINKS: REQ-TC-935, REQ-TC-937
+    /// Carried deadline words `(step, Word(K_k))` for every stepping counter in `counters`,
+    /// where `K_k = (c_k + 1) + min_i J_i` is computed at each edge.
+    fn deadline_words(&mut self, counters: &BTreeMap<Id, Id>, js: &[Id]) -> Vec<(Id, Id)> {
+        let j_star = self.min_horizon(js);
         let mut out = Vec::with_capacity(counters.len());
         for &step in counters.keys() {
             let k_edge = self
@@ -537,20 +553,65 @@ impl Planner<'_, '_> {
         out
     }
 
-    // TRLC-LINKS: REQ-TC-867, REQ-TC-935
+    // TRLC-LINKS: REQ-TC-867
+    /// Proves the flip test for guessed compare `cmp` (relevant under `on`): returns
+    /// `Ok(Some(t))` when a flip test is needed and proved, `Ok(None)` when no varying
+    /// side requires a flip test, or `Err(())` when the flip obligation is not discharged.
+    fn prove_flip(&mut self, (cmp, a): (Id, &Atom), on: &ModeDnf) -> Result<Option<KTest>, ()> {
+        let g = self.guessed(cmp, a, on);
+        let Some(t) = table::flip(&g) else {
+            return Ok(None);
+        };
+        let ob = table::flip_obligation(&self.dag, &g, &t);
+        if !table::proved(&ob) {
+            unproved(&ob);
+            return Err(());
+        }
+        Ok(Some(t))
+    }
+
+    // TRLC-LINKS: REQ-TC-935, REQ-TC-937
+    /// Turns quiet horizons `js` into either a carried segment budget word (when
+    /// `use_budget`) or in-loop counter deadline pairs `(step, Word(K_k))`.
+    fn horizon_words(
+        &mut self,
+        counters: &BTreeMap<Id, Id>,
+        js: &[Id],
+        use_budget: bool,
+    ) -> (Vec<(Id, Id)>, Option<Id>) {
+        if js.is_empty() {
+            return (Vec::new(), None);
+        }
+        if use_budget {
+            let j_star = self.min_horizon(js);
+            return (Vec::new(), Some(self.word_of(j_star)));
+        }
+        (self.deadline_words(counters, js), None)
+    }
+
+    // TRLC-LINKS: REQ-TC-935, REQ-TC-937
+    /// Stepping counters eligible for deadline/budget replacement when enabled.
+    fn deadline_counters(&self, stores: &BTreeMap<Key, Id>, use_budget: bool) -> BTreeMap<Id, Id> {
+        if super::deadline::enabled() || use_budget {
+            super::deadline::stepping_counters(&self.dag, stores)
+        } else {
+            BTreeMap::new()
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-867, REQ-TC-935, REQ-TC-937
     /// The proved flip tests of the guessed compares that a frozen integer depends on and
-    /// that have a varying side, together with the counter deadline pairs `(step, Word)`
-    /// for qualifying counter compares when deadlines are enabled. `None` when a level
-    /// could not be frozen, or a test is not proved: nothing may then be frozen.
+    /// that have a varying side, together with either the in-loop counter deadline pairs
+    /// `(step, Word)` or (with `SIR_CLOCK_LAZY=1` and proved budget obligations) the carried
+    /// segment budget word `Word(J*)`. `None` when a level could not be frozen, or a test is
+    /// not proved: nothing may then be frozen.
     pub(super) fn flips(&mut self, stores: &BTreeMap<Key, Id>) -> Option<Flips> {
         if self.fz.failed {
             return None;
         }
         let on = self.relevance()?;
-        let counters = match super::deadline::enabled() {
-            true => super::deadline::stepping_counters(&self.dag, stores),
-            false => BTreeMap::new(),
-        };
+        let use_budget = super::lazy::enabled() && super::lazy::budget_proved();
+        let counters = self.deadline_counters(stores, use_budget);
         let (mut out, mut js) = (Vec::new(), Vec::new());
         for (cmp, a) in self.fz.atoms.clone() {
             let Some(on) = on.get(&a.guess).filter(|d| !d.is_empty()) else {
@@ -558,21 +619,11 @@ impl Planner<'_, '_> {
             };
             if let Some(j) = self.try_deadline((cmp, &a), on, &counters) {
                 js.push(j);
-                continue;
+            } else {
+                out.extend(self.prove_flip((cmp, &a), on).ok()?);
             }
-            let g = self.guessed(cmp, &a, on);
-            let Some(t) = table::flip(&g) else { continue };
-            let ob = table::flip_obligation(&self.dag, &g, &t);
-            if !table::proved(&ob) {
-                unproved(&ob);
-                return None;
-            }
-            out.push(t);
         }
-        let deadline = match js.is_empty() {
-            true => Vec::new(),
-            false => self.deadline_words(&counters, &js),
-        };
-        Some((out, deadline))
+        let (deadline, budget) = self.horizon_words(&counters, &js, use_budget);
+        Some((out, deadline, budget))
     }
 }

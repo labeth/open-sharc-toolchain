@@ -1057,3 +1057,126 @@ fn deadline_replaces_floatby(off: &str, on: &str) {
     assert!(on.contains("dl = isub "), "deadline adds isub:\n{on}");
     assert!(on.contains("md = imin "), "deadline adds imin:\n{on}");
 }
+
+// TRLC-LINKS: REQ-TC-937
+/// Guard settings for lazy-counter and lazy-latch tests with `lazy` set as requested.
+fn lazy_guard(lazy: Option<bool>) -> sir::clock::Guard {
+    sir::clock::Guard {
+        force: Some(true),
+        freeze: Some(true),
+        hoist: Some(true),
+        deadline: Some(true),
+        lazy,
+        ..Default::default()
+    }
+}
+
+// TRLC-LINKS: REQ-TC-937
+/// Kernel description options shared by [`lazy_counters_and_latches_match_original`].
+fn lazy_kernel_opts() -> sir::clock::KernelOptions {
+    sir::clock::KernelOptions {
+        name: "f_hot".into(),
+        routine: "_f_cold".into(),
+        fire: false,
+        old: None,
+        rest: None,
+        record: false,
+        buses: sir::clock::Buses::Dm,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-939
+/// Checks that `ksd` matches every `(needle, want_present, msg)` expectation and parses.
+fn assert_ksd_shape(ksd: &str, checks: &[(&str, bool, &str)]) {
+    for &(needle, want, msg) in checks {
+        assert_eq!(ksd.contains(needle), want, "{msg}:\n{ksd}");
+    }
+    let parsed = sharc_ksyn::ksd::parse(ksd);
+    assert!(parsed.is_ok(), "{:?}\n{ksd}", parsed.err());
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-938
+/// Clocks `m`'s function `f` with `lazy` and verifies the resulting SIR module.
+fn clock_lazy_module(m: &sir::Module, lazy: bool) -> sir::Module {
+    let mut c = m.clone();
+    let cf = c.funcs.iter_mut().find(|f| f.name == "f").unwrap();
+    assert!(
+        sir::clock::clock_loops_as(cf, lazy_guard(Some(lazy))),
+        "the loop qualifies"
+    );
+    sir::verify_module(&c).unwrap_or_else(|e| panic!("{e:?}\n{c}"));
+    c
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-938, REQ-TC-939
+/// Checks lazy frozen-latch description (`elapsed`, no hot `INST@6` store) and interpreter
+/// equivalence on [`latch_module`].
+fn check_lazy_latch(opt: &sir::clock::KernelOptions) {
+    let lm = latch_module();
+    let ld_off = sir::clock::kernel_descs_as(lm.func("f").unwrap(), opt, lazy_guard(Some(false)))
+        .remove(0)
+        .expect("a description");
+    let ld_on = sir::clock::kernel_descs_as(lm.func("f").unwrap(), opt, lazy_guard(Some(true)))
+        .remove(0)
+        .expect("a description");
+    assert_ksd_shape(
+        &ld_off.ksd,
+        &[("store INST@6", true, "off keeps latch store")],
+    );
+    assert_ksd_shape(
+        &ld_on.ksd,
+        &[
+            ("INST@6", false, "lazy drops latch store"),
+            (" elapsed", true, "lazy declares elapsed"),
+        ],
+    );
+    let lc = clock_lazy_module(&lm, true);
+    for (input, modes) in cases() {
+        let a = run_levels(&lm, input, (modes, &LATCH_WORDS));
+        let b = run_levels(&lc, input, (modes, &LATCH_WORDS));
+        assert_eq!(a, b, "latch {input:?} modes {modes:?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-938, REQ-TC-939
+/// With `SIR_CLOCK_LAZY=1`, [`counter_module`] drops the counter's hot load/add/store
+/// (`INST@6`), drops the frozen latch's hot store (`INST@8`), and moves the counter
+/// deadline out of the fold into a `budget TAB.tN` clause on `guard`; the clocked loop
+/// matches the original bit-for-bit across all [`cases`] and boundary states, and leaving
+/// `lazy` off produces identical descriptions to `lazy: None`.
+#[test]
+fn lazy_counters_and_latches_match_original() {
+    sir::clock::set_prover(prover);
+    let m = counter_module();
+    sir::verify_module(&m).unwrap();
+    let opt = lazy_kernel_opts();
+    let desc = |lazy: Option<bool>| {
+        let mut ds = sir::clock::kernel_descs_as(m.func("f").unwrap(), &opt, lazy_guard(lazy));
+        assert_eq!(ds.len(), 1, "one clocked loop");
+        ds.remove(0).expect("a description")
+    };
+    let (d_none, d_off, d_on) = (desc(None), desc(Some(false)), desc(Some(true)));
+    assert_eq!(d_none.ksd, d_off.ksd, "lazy off is identical to default");
+    assert!(!d_off.has_elapsed && d_on.has_elapsed);
+    assert_ksd_shape(
+        &d_off.ksd,
+        &[
+            ("INST@6", true, "off keeps counter"),
+            ("dl = isub ", true, "off keeps deadline"),
+        ],
+    );
+    assert_ksd_shape(
+        &d_on.ksd,
+        &[
+            ("INST@6", false, "lazy drops counter"),
+            ("dl = isub ", false, "lazy drops deadline"),
+            (" budget TAB.", true, "lazy declares budget"),
+        ],
+    );
+    check_counter_runs(
+        &m,
+        &clock_lazy_module(&m, false),
+        &clock_lazy_module(&m, true),
+    );
+    check_lazy_latch(&opt);
+}

@@ -130,7 +130,49 @@ impl Em<'_> {
             .collect()
     }
 
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-785, REQ-TC-940
+    /// Optional contract header lines: multi-stage count, exit guard, elapsed word, budget.
+    fn contract_flags(&self) -> String {
+        let d = self.cx.d;
+        let mut out = String::new();
+        if self.spread_d() > 1 {
+            let min = self.spread_d() + 1 + i64::from(self.peel());
+            out += &format!("stages {} min_count {min}\n", self.spread_d() + 1);
+        }
+        if d.exit_guard() {
+            out += "exit\n";
+        }
+        if let Some(w) = self.ctx.elapsed {
+            out += &format!("elapsed inst {}\n", self.kept_at(w));
+        }
+        if let Some(obj) = d.budget() {
+            out += &format!("budget {}\n", d.obj_name(obj));
+        }
+        out
+    }
+
     // TRLC-LINKS: REQ-TC-781, REQ-TC-785
+    /// `place OBJ dm|pm inst|frame K` lines for every placed object.
+    fn place_lines(&self) -> String {
+        let d = self.cx.d;
+        let placed = self.l.place.iter().enumerate().flat_map(|(o, pl)| {
+            pl.iter()
+                .enumerate()
+                .filter_map(move |(k, p)| p.map(|(b, w)| (o, k, b, w)))
+        });
+        let mut out = String::new();
+        for (o, k, b, w) in placed {
+            let bus = if k == 0 { "dm" } else { "pm" };
+            let at = match self.frame_block(b) {
+                Some(lo) => format!("frame {}", i64::from(lo) - i64::from(w)),
+                None => format!("inst {}", self.inst.blocks[b].unwrap_or(0) + w),
+            };
+            out += &format!("place {} {bus} {at}\n", d.obj_name(o));
+        }
+        out
+    }
+
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-785, REQ-TC-940
     /// The guard routine's contract: the instance (its pointer's frame word, its parts'
     /// words), context words, places (`inst K`: word K of the instance's part on that bus),
     /// pointers with their lead at the call, data registers live across the call, kept
@@ -149,26 +191,8 @@ impl Em<'_> {
             self.frame_words(),
             self.ctx_word(CTX_COUNT)
         );
-        if self.spread_d() > 1 {
-            let min = self.spread_d() + 1 + i64::from(self.peel());
-            out += &format!("stages {} min_count {min}\n", self.spread_d() + 1);
-        }
-        if d.exit_guard() {
-            out += "exit\n";
-        }
-        let placed = self.l.place.iter().enumerate().flat_map(|(o, pl)| {
-            pl.iter()
-                .enumerate()
-                .filter_map(move |(k, p)| p.map(|(b, w)| (o, k, b, w)))
-        });
-        for (o, k, b, w) in placed {
-            let bus = if k == 0 { "dm" } else { "pm" };
-            let at = match self.frame_block(b) {
-                Some(lo) => format!("frame {}", i64::from(lo) - i64::from(w)),
-                None => format!("inst {}", self.inst.blocks[b].unwrap_or(0) + w),
-            };
-            out += &format!("place {} {bus} {at}\n", d.obj_name(o));
-        }
+        out += &self.contract_flags();
+        out += &self.place_lines();
         out += &self.pointer_lines();
         out += &self.call_lines();
         out
@@ -265,13 +289,13 @@ impl Em<'_> {
         out
     }
 
-    // TRLC-LINKS: REQ-TC-781, REQ-TC-785
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-785, REQ-TC-940
     /// At the guard's call: the data registers live across it (pins aside) and the kept
     /// values with their registers (`None`: no guard).
     pub(crate) fn call_regs(&self) -> Option<(u16, Vec<(usize, u8)>)> {
         let g = self.guard_part()?;
-        // after an exit's call the kernel enters again: nothing is live across it
-        let live = if self.cx.d.exit_guard() {
+        // after an exit or tracked guard's call the kernel enters again: nothing is live across it
+        let live = if self.cx.d.exits_on_fire() {
             0
         } else {
             self.live_at(self.s.parts[g].t, false) & !self.cx.pinned
@@ -339,9 +363,9 @@ impl Em<'_> {
 }
 
 impl Em<'_> {
-    // TRLC-LINKS: REQ-TC-882
+    // TRLC-LINKS: REQ-TC-882, REQ-TC-940
     /// The instance DM word of kept context word `w`.
-    fn kept_at(&self, w: u32) -> u32 {
+    pub(crate) fn kept_at(&self, w: u32) -> u32 {
         match self.ctx.home(w) {
             crate::emit::Home::Kept(k) => self.inst.kept + k,
             crate::emit::Home::Call(_) => 0,

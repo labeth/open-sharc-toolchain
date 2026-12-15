@@ -339,36 +339,76 @@ impl Mx {
     }
 
     // TRLC-LINKS: REQ-TC-784
-    /// The writes of the compute part in each PE, and the ALU flags.
-    fn compute(&mut self, w: &mut World, op: &Op) -> R<Vec<W>> {
-        let c = match *op {
-            Op::None => return Ok(Vec::new()),
-            Op::Compute(c) => c,
-            Op::Short(s) => s.to_compute(),
-            Op::ShiftImm(_) => return Err("a shift".into()),
-        };
-        if let Compute::Alu {
-            op: op @ (AluOp::Comp | AluOp::FComp),
-            rx,
-            ry,
-            ..
-        } = c
-        {
-            for lane in 0..self.lanes() {
-                let r = self.r[lane];
-                let f = w
-                    .terms
-                    .compare(op == AluOp::FComp, r[rx as usize], r[ry as usize]);
-                self.flags[lane] = Some(f);
-            }
-            return Ok(Vec::new());
+    /// Updates ALU flags from a `COMP` / `FCOMP` instruction across active lanes.
+    fn compute_comp(&mut self, w: &mut World, float: bool, (rx, ry): (u8, u8)) -> Vec<W> {
+        for lane in 0..self.lanes() {
+            let r = self.r[lane];
+            let f = w.terms.compare(float, r[rx as usize], r[ry as usize]);
+            self.flags[lane] = Some(f);
         }
-        let ps = parts(c)?;
+        Vec::new()
+    }
+
+    // TRLC-LINKS: REQ-TC-940
+    /// Computes `Rn = PASS Rx` across active lanes, updating ALU flags.
+    fn compute_pass(&mut self, rn: u8, rx: u8) -> Vec<W> {
         let mut out = Vec::new();
         for lane in 0..self.lanes() {
-            out.extend(self.compute_lane(w, &ps, lane));
+            let v = self.r[lane][rx as usize];
+            self.flags[lane] = Some(v);
+            out.push(W::U(Ureg::r(rn), lane, v));
         }
-        Ok(out)
+        out
+    }
+
+    // TRLC-LINKS: REQ-TC-940
+    /// Computes `Rn = Rx - 1` across active lanes, updating ALU flags.
+    fn compute_dec(&mut self, w: &mut World, (rn, rx): (u8, u8)) -> Vec<W> {
+        let mut out = Vec::new();
+        for lane in 0..self.lanes() {
+            let v = w
+                .terms
+                .apply(Opc::ISub, vec![self.r[lane][rx as usize], V::C(1)]);
+            self.flags[lane] = Some(v);
+            out.push(W::U(Ureg::r(rn), lane, v));
+        }
+        out
+    }
+
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-940
+    /// The writes of the compute part in each PE, and the ALU flags.
+    fn compute(&mut self, w: &mut World, op: &Op) -> R<Vec<W>> {
+        let Some(c) = decode_compute(op)? else {
+            return Ok(Vec::new());
+        };
+        match c {
+            Compute::Alu {
+                op: op @ (AluOp::Comp | AluOp::FComp),
+                rx,
+                ry,
+                ..
+            } => Ok(self.compute_comp(w, op == AluOp::FComp, (rx, ry))),
+            Compute::Alu {
+                op: AluOp::Pass,
+                rn,
+                rx,
+                ..
+            } => Ok(self.compute_pass(rn, rx)),
+            Compute::Alu {
+                op: AluOp::Dec,
+                rn,
+                rx,
+                ..
+            } => Ok(self.compute_dec(w, (rn, rx))),
+            _ => {
+                let ps = parts(c)?;
+                let mut out = Vec::new();
+                for lane in 0..self.lanes() {
+                    out.extend(self.compute_lane(w, &ps, lane));
+                }
+                Ok(out)
+            }
+        }
     }
 
     // TRLC-LINKS: REQ-TC-784
@@ -559,6 +599,18 @@ impl Mx {
             out.push(W::U(dst, lane, self.read(src, lane)?));
         }
         Ok(())
+    }
+}
+
+// TRLC-LINKS: REQ-TC-784
+/// Decodes an instruction's [`Op`] field into its [`Compute`] operation (`Ok(None)` for no
+/// compute; shifts are refused).
+fn decode_compute(op: &Op) -> R<Option<Compute>> {
+    match *op {
+        Op::None => Ok(None),
+        Op::Compute(c) => Ok(Some(c)),
+        Op::Short(s) => Ok(Some(s.to_compute())),
+        Op::ShiftImm(_) => Err("a shift".into()),
     }
 }
 

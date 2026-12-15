@@ -33,7 +33,7 @@ fn sel_text((float, cmp): (bool, crate::desc::Cmp), k: PartKind, part: &Part) ->
 }
 
 impl Em<'_> {
-    // TRLC-LINKS: REQ-TC-781, REQ-TC-841
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-841, REQ-TC-940
     /// The loop: prologue passes, rotated body, the peeled last body when patches need one,
     /// epilogue passes, with the saves of `keepx` words before the last iteration's stores.
     pub(crate) fn emit_loop(&mut self) {
@@ -72,7 +72,11 @@ impl Em<'_> {
             let qs = self.pass_qs((false, j == d - 1), (lo + j, epi));
             self.pass((lo + j, epi), qs, peel.then_some(-1));
         }
-        self.park(0);
+        if self.cx.d.budget().is_some() {
+            self.park_all(0);
+        } else {
+            self.park(0);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-841
@@ -129,11 +133,11 @@ impl Em<'_> {
         it.0 <= n && n <= it.1
     }
 
-    // TRLC-LINKS: REQ-TC-781
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-940
     /// One instruction of `parts`; a `junky` store of the last iteration (the parts of stage
     /// `last`) becomes a one-word store from the scratch DAG register, loaded by an
     /// instruction before.
-    fn instruction(&mut self, parts: &[usize], last: Option<i64>) -> String {
+    pub(crate) fn instruction(&mut self, parts: &[usize], last: Option<i64>) -> String {
         let mut order: Vec<usize> = parts.to_vec();
         order.sort_by_key(|&p| self.part_rank(p));
         let mut texts = Vec::new();
@@ -359,13 +363,17 @@ impl Em<'_> {
         })
     }
 
-    // TRLC-LINKS: REQ-TC-781, REQ-TC-820
-    /// The guard's instruction: a conditional call of the routine, or for an exit guard a
-    /// branch to the fire code of the site (`emit_exit`).
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-820, REQ-TC-940
+    /// The guard's instruction: a conditional call of the routine, an unconditional call
+    /// inside a budgeted `guard call`'s forced-fire body, or a branch to the fire code of
+    /// the site (`emit_exit`).
     fn guard_text(&mut self) -> String {
         let cond = self.guard_cond();
-        if !self.cx.d.exit_guard() {
+        if !self.cx.d.exits_on_fire() {
             return text::call(cond, &self.guard_sym());
+        }
+        if self.site == Site::Forced {
+            return format!("CALL {}", self.guard_sym());
         }
         let (op, stub) = self.fire_target();
         text::branch(cond, op, &self.label(&stub))

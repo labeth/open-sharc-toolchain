@@ -3,8 +3,11 @@
 //! Equation-driven fast-fire exact iteration for [`Form::Whole`] (docs/design/clocking.md
 //! section 4.21, REQ-TC-952..954).
 
-use super::super::bind::{defs, exact_attrs, inst, touched, Cx, Routine, Scope, TableWord, R};
-use super::super::expr::{Dag, Id, Key};
+use super::super::bind::{
+    coef_slot, defs, exact_attrs, exact_params, inst, load_elapsed, touched, Cx, Kernel, Routine,
+    Scope, TableWord, R,
+};
+use super::super::expr::{Dag, Id, Key, Node};
 use super::emit::{DagEmitter, EmitCache, OutsideDefs};
 use super::fill::fill_fast;
 use super::plan::{
@@ -17,7 +20,8 @@ use super::sched::{
 };
 use super::short::{plan_or_short, unwrap_or_root, OrEnv};
 use super::{
-    baddr, bkernel, bpush, bstore, guard_to_i1, is_computed_op, shadow_map_of, to_nonzero,
+    baddr, bkernel, bpart_word, bpush, bstore, guard_to_i1, is_computed_op, shadow_map_of,
+    to_nonzero,
 };
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,12 +166,230 @@ struct WholeState {
     promoted_slots: BTreeMap<Id, Value>,
 }
 
+/// Where in `WholeBuilder`'s staged emission un-fused lazy words must be committed before
+/// their first read or conditional store (REQ-TC-942).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitAt {
+    /// Before stage `s`'s unconditional SCCs and stage guards.
+    Uncond(usize),
+    /// After stage `s`'s unconditional SCCs and guards, before its guarded groups.
+    Groups(usize),
+    /// After all stages, right before `fill_fast`.
+    Fill,
+}
+
+/// Partition of lazy counters and latches for `exact_whole_fast` (REQ-TC-942): counters
+/// stored unconditionally are fused into DAG emission (`Prev(k) -> load + elapsed`,
+/// `Add(Prev(k), 1) -> load + (elapsed + 1)`); remaining words are committed via a cold
+/// `elapsed > 0` branch right before their earliest touch point (or folded into the else-arm
+/// of a single owning guarded group when every un-fused word is overwritten by that group
+/// without reading its prior value).
+struct LazyPlan {
+    fused_counters: BTreeSet<Key>,
+    unfused_counters: Vec<Key>,
+    unfused_latches: Vec<(Key, Id)>,
+    commit_at: Option<CommitAt>,
+    /// Stage `s` whose single guarded group overwrites every un-fused word without reading
+    /// any of them, allowing the `elapsed > 0` commit to live on that group's else-edge.
+    fold_else_stage: Option<usize>,
+}
+
+impl LazyPlan {
+    // TRLC-LINKS: REQ-TC-942
+    /// An empty lazy plan for loops without lazy counters or latches.
+    fn empty() -> Self {
+        Self {
+            fused_counters: BTreeSet::new(),
+            unfused_counters: Vec::new(),
+            unfused_latches: Vec::new(),
+            commit_at: None,
+            fold_else_stage: None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Splits `cx.plan.lazy_counters` into unconditionally-stored (fused) and remaining
+    /// (unfused) counters.
+    fn partition_counters(cx: &Cx, uncond_keys: &BTreeSet<Key>) -> (BTreeSet<Key>, Vec<Key>) {
+        let mut fused = BTreeSet::new();
+        let mut unfused = Vec::new();
+        for k in &cx.plan.lazy_counters {
+            if uncond_keys.contains(k) {
+                fused.insert(k.clone());
+            } else {
+                unfused.push(k.clone());
+            }
+        }
+        (fused, unfused)
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Partitions `cx.plan`'s lazy words against `wp` and finds the earliest stage point
+    /// where any un-fused lazy word is read or conditionally stored.
+    fn build(cx: &Cx, wp: &WholePlan) -> Self {
+        if !cx.plan.has_lazy() {
+            return Self::empty();
+        }
+        let uncond_keys: BTreeSet<Key> = wp
+            .plan
+            .by_stage
+            .iter()
+            .flat_map(|stage| stage.iter().map(|(k, _)| k.clone()))
+            .collect();
+        let (fused_counters, unfused_counters) = Self::partition_counters(cx, &uncond_keys);
+        let all_prev = Self::all_prev_reads(wp);
+        let unfused_latches: Vec<(Key, Id)> = cx
+            .plan
+            .lazy_latches
+            .iter()
+            .filter(|(k, _)| !uncond_keys.contains(k) || all_prev.contains(k))
+            .cloned()
+            .collect();
+        let unfused_keys: BTreeSet<Key> = unfused_counters
+            .iter()
+            .cloned()
+            .chain(unfused_latches.iter().map(|(k, _)| k.clone()))
+            .collect();
+        let commit_at = (!unfused_keys.is_empty()).then(|| Self::earliest_touch(wp, &unfused_keys));
+        let fold_else_stage = match commit_at {
+            Some(CommitAt::Groups(s)) if Self::can_fold_else(wp, s, &unfused_keys) => Some(s),
+            _ => None,
+        };
+        Self {
+            fused_counters,
+            unfused_counters,
+            unfused_latches,
+            commit_at,
+            fold_else_stage,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Whether stage `s` has a single guarded group that overwrites every key in `unfused`
+    /// without reading any of them (and without `stage_pre_saved[s]` reading them), so the
+    /// `elapsed > 0` commit is dead on the active arm and can sit on the group's else-edge.
+    fn can_fold_else(wp: &WholePlan, s: usize, unfused: &BTreeSet<Key>) -> bool {
+        if wp.stages[s].len() != 1 {
+            return false;
+        }
+        if wp.plan.stage_pre_saved[s]
+            .iter()
+            .any(|k| unfused.contains(k))
+        {
+            return false;
+        }
+        let g = &wp.stages[s][0];
+        let written: BTreeSet<&Key> = g.words.iter().map(|w| &w.key).collect();
+        if !unfused.iter().all(|k| written.contains(k)) {
+            return false;
+        }
+        let mut roots: Vec<Id> = g.words.iter().map(|w| w.val).collect();
+        for sel in &wp.promoted_by_group[s][0] {
+            let p = &wp.promoted[sel];
+            roots.extend([p.active, p.inactive]);
+        }
+        !Self::cone_reads(&wp.dag, &roots, unfused)
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Collects every `Key` read via `Node::Prev(k)` anywhere in `wp`.
+    fn all_prev_reads(wp: &WholePlan) -> BTreeSet<Key> {
+        let mut roots: Vec<Id> = wp
+            .plan
+            .by_stage
+            .iter()
+            .flat_map(|st| st.iter().map(|(_, n)| *n))
+            .collect();
+        for sg in &wp.stages {
+            for g in sg {
+                roots.push(g.guard.node());
+                roots.extend(g.words.iter().map(|w| w.val));
+            }
+        }
+        for p in wp.promoted.values() {
+            roots.extend([p.active, p.inactive]);
+        }
+        roots.extend(wp.outs.iter().flat_map(|(_, a, v)| [*a, *v]));
+        wp.dag
+            .cone(&roots)
+            .into_iter()
+            .filter_map(|id| match wp.dag.node(id) {
+                Node::Prev(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Whether `wp.dag.cone(roots)` reads any key in `keys` via `Node::Prev`.
+    fn cone_reads(dag: &Dag, roots: &[Id], keys: &BTreeSet<Key>) -> bool {
+        if keys.is_empty() || roots.is_empty() {
+            return false;
+        }
+        dag.cone(roots)
+            .into_iter()
+            .any(|id| matches!(dag.node(id), Node::Prev(k) if keys.contains(k)))
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// DAG roots evaluated during stage `s`'s unconditional SCCs, stage guards, and stream
+    /// outputs.
+    fn stage_uncond_roots(wp: &WholePlan, s: usize) -> Vec<Id> {
+        let mut roots: Vec<Id> = wp.plan.by_stage[s].iter().map(|(_, n)| *n).collect();
+        if s < wp.stages.len() {
+            roots.extend(wp.stages[s].iter().map(|g| g.guard.node()));
+        } else {
+            roots.extend(wp.outs.iter().flat_map(|(_, a, v)| [*a, *v]));
+        }
+        roots
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Whether any guarded group in stage `s` conditionally stores or reads a key in `unfused`.
+    fn stage_groups_touch(wp: &WholePlan, s: usize, unfused: &BTreeSet<Key>) -> bool {
+        let writes_key = wp.stages[s]
+            .iter()
+            .any(|g| g.words.iter().any(|w| unfused.contains(&w.key)));
+        if writes_key {
+            return true;
+        }
+        let mut roots: Vec<Id> = wp.stages[s]
+            .iter()
+            .flat_map(|g| g.words.iter().map(|w| w.val))
+            .collect();
+        for sel in wp.promoted_by_group[s].iter().flatten() {
+            let p = &wp.promoted[sel];
+            roots.extend([p.active, p.inactive]);
+        }
+        Self::cone_reads(&wp.dag, &roots, unfused)
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Finds the earliest emission point in `wp` that reads or conditionally stores any key
+    /// in `unfused`.
+    fn earliest_touch(wp: &WholePlan, unfused: &BTreeSet<Key>) -> CommitAt {
+        let ns = wp.stages.len();
+        for s in 0..=ns {
+            let uroots = Self::stage_uncond_roots(wp, s);
+            if Self::cone_reads(&wp.dag, &uroots, unfused) {
+                return CommitAt::Uncond(s);
+            }
+            if s < ns && Self::stage_groups_touch(wp, s, unfused) {
+                return CommitAt::Groups(s);
+            }
+        }
+        CommitAt::Fill
+    }
+}
+
 impl<'a> WholeIr<'a> {
-    // TRLC-LINKS: REQ-TC-952
-    /// Creates a [`DagEmitter`] over `self` and read-only `state`.
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    /// Creates a [`DagEmitter`] over `self`, read-only `state`, and fused lazy counter info.
     fn emitter<'b>(
         &'b mut self,
         state: &'b WholeState,
+        lazy_counters: &'b BTreeSet<Key>,
+        lazy_vals: Option<(Value, Value)>,
     ) -> DagEmitter<'b, impl FnMut(&mut Function, Value) -> R<()> + use<'a, 'b>> {
         let outside = &mut self.outside;
         DagEmitter {
@@ -179,6 +401,8 @@ impl<'a> WholeIr<'a> {
             stored_word: &state.stored_word,
             post_vals: &state.empty_post,
             promoted_emit: &state.promoted_emit,
+            lazy_counters,
+            lazy_vals,
             define_outside: move |c: &mut Function, v: Value| outside.define(c, v),
         }
     }
@@ -189,15 +413,22 @@ struct WholeBuilder<'a> {
     ir: WholeIr<'a>,
     state: WholeState,
     wp: &'a WholePlan,
+    lazy: LazyPlan,
     env_ptr: Value,
     kernel: Value,
     body_start: Block,
     cur_blk: Block,
     base: EmitCache,
+    elapsed_val: Option<Value>,
+    step_val: Option<Value>,
+    commit_pm: Option<Value>,
 }
 
 /// Pending instance-word and promoted-slot stores accumulated for one guarded group SCC.
 type GroupStores<'a> = (&'a mut Vec<(Key, Value)>, &'a mut Vec<(Value, Value)>);
+
+/// The unconditional words, guarded groups, and stream outputs belonging to one stage.
+type StageSlices<'a> = (&'a [(Key, Id)], &'a [GuardGroup], &'a [(Inst, Id, Id)]);
 
 /// Pending stores accumulated while emitting one stage SCC.
 #[derive(Default)]
@@ -244,22 +475,29 @@ fn init_placed_kernel(
     ));
 }
 
+// TRLC-LINKS: REQ-TC-952
+/// Creates the empty SIR function (with block 0) for [`WholeBuilder`].
+fn init_whole_func(f: &Function, cx: &Cx, name: &str) -> Function {
+    let mut c = Function {
+        name: name.to_string(),
+        sig: Sig {
+            params: Vec::new(),
+            ret: None,
+            variadic: false,
+        },
+        attrs: exact_attrs(f, cx.inst),
+        values: f.values.clone(),
+        blocks: Vec::new(),
+    };
+    c.add_block();
+    c
+}
+
 impl<'a> WholeBuilder<'a> {
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Initializes the SIR function, block 0 prologue values, and promoted select stack slots.
     fn new((f, cx): (&'a Function, &'a Cx<'a>), wp: &'a WholePlan, name: &str) -> Self {
-        let mut c = Function {
-            name: name.to_string(),
-            sig: Sig {
-                params: Vec::new(),
-                ret: None,
-                variadic: false,
-            },
-            attrs: exact_attrs(f, cx.inst),
-            values: f.values.clone(),
-            blocks: Vec::new(),
-        };
-        c.add_block();
+        let mut c = init_whole_func(f, cx, name);
         let env_ptr = c.new_value(Type::Ptr(Space::Dm));
         let kernel = c.new_value(Type::Ptr(Space::Dm));
         let mut outside = OutsideDefs {
@@ -278,6 +516,7 @@ impl<'a> WholeBuilder<'a> {
         init_placed_kernel(&mut c, &mut outside.entry, (cx.inst, kernel, cx.place));
         let promoted_slots = Self::alloc_promoted_slots(&mut c, &mut outside.entry, &wp.promoted);
         let body_start = c.add_block();
+        let lazy = LazyPlan::build(cx, wp);
         Self {
             ir: WholeIr {
                 c,
@@ -287,12 +526,169 @@ impl<'a> WholeBuilder<'a> {
             },
             state: WholeState::new(promoted_slots),
             wp,
+            lazy,
             env_ptr,
             kernel,
             body_start,
             cur_blk: body_start,
             base: EmitCache::default(),
+            elapsed_val: None,
+            step_val: None,
+            commit_pm: None,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Loads `k[elapsed_word]` into `self.cur_blk` on first main-line need and caches it.
+    fn ensure_main_el(&mut self) -> R<Value> {
+        if let Some(el) = self.elapsed_val {
+            return Ok(el);
+        }
+        let el_word = self
+            .ir
+            .cx
+            .elapsed_word
+            .ok_or("a tracked kernel without an elapsed word")?;
+        let el = load_elapsed(
+            (&mut self.ir.c, self.cur_blk.0 as usize),
+            (self.kernel, el_word),
+        );
+        self.elapsed_val = Some(el);
+        Ok(el)
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Ensures `(elapsed, elapsed + 1)` are available in `self.cur_blk` and cached.
+    fn ensure_main_step(&mut self) -> R<(Value, Value)> {
+        let el = self.ensure_main_el()?;
+        if let Some(step) = self.step_val {
+            return Ok((el, step));
+        }
+        let one = bpush(
+            (&mut self.ir.c, self.cur_blk),
+            (Opcode::Const, Type::I32),
+            (Imm::Int(1), vec![]),
+        );
+        let step = bpush(
+            (&mut self.ir.c, self.cur_blk),
+            (Opcode::Add, Type::I32),
+            (Imm::None, vec![el, one]),
+        );
+        self.step_val = Some(step);
+        Ok((el, step))
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Emits `c += el` stores for every unfused lazy counter into `commit_blk`.
+    fn emit_unfused_counters(&mut self, commit_blk: Block, el: Value) {
+        let inst_v = self.ir.cx.inst;
+        for k in &self.lazy.unfused_counters {
+            let a = baddr((&mut self.ir.c, commit_blk), (inst_v, k.1));
+            let cur = bpush(
+                (&mut self.ir.c, commit_blk),
+                (Opcode::Load, Type::I32),
+                (Imm::None, vec![a]),
+            );
+            let next = bpush(
+                (&mut self.ir.c, commit_blk),
+                (Opcode::Add, Type::I32),
+                (Imm::None, vec![cur, el]),
+            );
+            bstore((&mut self.ir.c, commit_blk), (a, next));
+            self.base.words.remove(k);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Resolves the kernel handle for committing unfused latches in `commit_blk` (loading the
+    /// PM part pointer only when at least one unfused latch lives in PM).
+    fn unfused_latch_kernel(&mut self, commit_blk: Block, tables: &[TableWord]) -> Kernel {
+        let cx = self.ir.cx;
+        let need_pm = self.lazy.unfused_latches.iter().any(|&(_, word_id)| {
+            matches!(cx.plan.dag.node(word_id), Node::Word(ix) if coef_slot(tables, *ix).is_ok_and(|(_, pm)| pm))
+        });
+        if !need_pm {
+            return (self.kernel, None);
+        }
+        let kk = bkernel((&mut self.ir.c, commit_blk), (cx, self.kernel));
+        self.commit_pm = kk.1.map(|p| p.0);
+        kk
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Emits `w = k[coef]` stores for every unfused lazy latch into `commit_blk`.
+    fn emit_unfused_latches(&mut self, commit_blk: Block, tables: &[TableWord]) -> R<()> {
+        if self.lazy.unfused_latches.is_empty() {
+            return Ok(());
+        }
+        let kk = self.unfused_latch_kernel(commit_blk, tables);
+        let cx = self.ir.cx;
+        for (k, word_id) in &self.lazy.unfused_latches {
+            let Node::Word(ix) = *cx.plan.dag.node(*word_id) else {
+                return Err("lazy latch is not a carried word".into());
+            };
+            let slot = coef_slot(tables, ix)?;
+            let src = bpart_word((&mut self.ir.c, commit_blk), kk, slot)?;
+            let ty = cx.lf.word_ty[k];
+            let val = bpush(
+                (&mut self.ir.c, commit_blk),
+                (Opcode::Load, ty),
+                (Imm::None, vec![src]),
+            );
+            let dst = baddr((&mut self.ir.c, commit_blk), (cx.inst, k.1));
+            bstore((&mut self.ir.c, commit_blk), (dst, val));
+            self.base.words.remove(k);
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Emits the body instructions of committing `unfused_counters` and `unfused_latches`
+    /// into `commit_blk`, using `el`, and branches to `cont_blk`.
+    fn fill_unfused_commit_blk(
+        &mut self,
+        (commit_blk, cont_blk): (Block, Block),
+        el: Value,
+        tables: &[TableWord],
+    ) -> R<()> {
+        self.emit_unfused_counters(commit_blk, el);
+        self.emit_unfused_latches(commit_blk, tables)?;
+        self.ir.c.block_mut(commit_blk).term = Term::Br(Target {
+            block: cont_blk,
+            args: Vec::new(),
+        });
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Emits a cold (`prob = Some(1)`) `elapsed > 0` branch committing any un-fused lazy
+    /// counters and lazy latches before their first read or conditional store.
+    fn emit_unfused_commit(&mut self, tables: &[TableWord]) -> R<()> {
+        if self.lazy.unfused_counters.is_empty() && self.lazy.unfused_latches.is_empty() {
+            return Ok(());
+        }
+        let el = self.ensure_main_el()?;
+        let zero = bpush(
+            (&mut self.ir.c, self.cur_blk),
+            (Opcode::Const, Type::I32),
+            (Imm::Int(0), vec![]),
+        );
+        let gt = bpush(
+            (&mut self.ir.c, self.cur_blk),
+            (Opcode::Cmp, Type::I1),
+            (Imm::Cond(Cond::Gt), vec![el, zero]),
+        );
+        self.ir.c.block_mut(self.cur_blk).prob = Some(1);
+        let commit_blk = self.ir.c.add_block();
+        let cont_blk = self.ir.c.add_block();
+        let br = |block| Target {
+            block,
+            args: Vec::new(),
+        };
+        self.ir.c.block_mut(self.cur_blk).term = Term::CondBr(gt, br(commit_blk), br(cont_blk));
+        self.fill_unfused_commit_blk((commit_blk, cont_blk), el, tables)?;
+        self.cur_blk = cont_blk;
+        Ok(())
     }
 
     // TRLC-LINKS: REQ-TC-952
@@ -315,11 +711,12 @@ impl<'a> WholeBuilder<'a> {
         slots
     }
 
-    // TRLC-LINKS: REQ-TC-952
-    /// Saves the pre-iteration value of `k` into `saved_prev` if not already saved.
-    fn save_key_prev(&mut self, k: &Key) {
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    /// Saves the pre-iteration value of `k` into `saved_prev` if not already saved (adding
+    /// `elapsed` for a fused lazy counter so downstream `Prev(k)` reads stay committed).
+    fn save_key_prev(&mut self, k: &Key) -> R<()> {
         if self.state.saved_prev.contains_key(k) {
-            return;
+            return Ok(());
         }
         let sv = match self.base.words.get(k) {
             Some(&v) => v,
@@ -333,10 +730,23 @@ impl<'a> WholeBuilder<'a> {
                 )
             }
         };
+        let sv = if self.lazy.fused_counters.contains(k) {
+            let el = self
+                .elapsed_val
+                .ok_or("fused lazy counter elapsed not loaded")?;
+            bpush(
+                (&mut self.ir.c, self.cur_blk),
+                (Opcode::Add, Type::I32),
+                (Imm::None, vec![sv, el]),
+            )
+        } else {
+            sv
+        };
         self.state.saved_prev.insert(k.clone(), sv);
+        Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits one item `u` (word, stage guard, or stream output) of a stage SCC.
     fn emit_stage_item(
         &mut self,
@@ -355,7 +765,10 @@ impl<'a> WholeBuilder<'a> {
         } else {
             &[]
         };
-        let mut em = self.ir.emitter(&self.state);
+        let lazy_vals = self.elapsed_val.zip(self.step_val);
+        let mut em = self
+            .ir
+            .emitter(&self.state, &self.lazy.fused_counters, lazy_vals);
         if u < words.len() {
             let (ref k, n) = words[u];
             let (v, nb) = em.emit_node_or_short(self.cur_blk, &mut self.base, n)?;
@@ -377,7 +790,7 @@ impl<'a> WholeBuilder<'a> {
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits and commits one WAR/RAW SCC `comp` of stage `s`.
     fn emit_stage_comp(
         &mut self,
@@ -391,7 +804,7 @@ impl<'a> WholeBuilder<'a> {
         }
         for (k, _, _) in &out.stores {
             if self.wp.plan.uncond_lazy_saved.contains(k) {
-                self.save_key_prev(k);
+                self.save_key_prev(k)?;
             }
         }
         self.commit_stage_stores(out, keep_post);
@@ -575,16 +988,18 @@ impl<'a> WholeBuilder<'a> {
         self.cur_blk = check_0;
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits one word or promoted select `u` of guarded group `(s, idx)` into `body_blk`.
     fn emit_group_item(
         &mut self,
         (body_blk, s, idx, u): (Block, usize, usize, usize),
-        body_cache: &mut EmitCache,
+        (body_cache, lazy_vals): (&mut EmitCache, Option<(Value, Value)>),
         (w_stores, p_stores): GroupStores<'_>,
     ) -> R<()> {
         let g = &self.wp.stages[s][idx];
-        let mut em = self.ir.emitter(&self.state);
+        let mut em = self
+            .ir
+            .emitter(&self.state, &self.lazy.fused_counters, lazy_vals);
         if u < g.words.len() {
             let w = &g.words[u];
             let v = em.emit_node(body_blk, body_cache, w.val)?;
@@ -598,12 +1013,12 @@ impl<'a> WholeBuilder<'a> {
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits and stores one WAR SCC `gcomp` inside guarded group `(s, idx)`'s body block.
     fn emit_group_comp(
         &mut self,
         (body_blk, s, idx): (Block, usize, usize),
-        body_cache: &mut EmitCache,
+        (body_cache, lazy_vals): (&mut EmitCache, Option<(Value, Value)>),
         gcomp: Vec<usize>,
     ) -> R<()> {
         let mut w_stores = Vec::new();
@@ -611,7 +1026,7 @@ impl<'a> WholeBuilder<'a> {
         for u in gcomp {
             self.emit_group_item(
                 (body_blk, s, idx, u),
-                body_cache,
+                (body_cache, lazy_vals),
                 (&mut w_stores, &mut p_stores),
             )?;
         }
@@ -626,12 +1041,99 @@ impl<'a> WholeBuilder<'a> {
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-952
-    /// Emits the branch and guarded body block for stage `s` group `idx`.
+    // TRLC-LINKS: REQ-TC-942
+    /// Returns `(elapsed, elapsed + 1)` valid inside `body_blk` when guarded group `(s, idx)`
+    /// reads any fused lazy counter, reusing main-line values if already loaded or loading
+    /// locally in `body_blk` otherwise (keeping earlier unconditional blocks untouched).
+    fn group_lazy_vals(
+        &mut self,
+        body_blk: Block,
+        (s, idx): (usize, usize),
+    ) -> R<Option<(Value, Value)>> {
+        if self.lazy.fused_counters.is_empty() {
+            return Ok(None);
+        }
+        let g = &self.wp.stages[s][idx];
+        let mut roots: Vec<Id> = g.words.iter().map(|w| w.val).collect();
+        for sel in &self.wp.promoted_by_group[s][idx] {
+            let p = &self.wp.promoted[sel];
+            roots.extend([p.active, p.inactive]);
+        }
+        if !LazyPlan::cone_reads(&self.wp.dag, &roots, &self.lazy.fused_counters) {
+            return Ok(None);
+        }
+        if let Some(pair) = self.elapsed_val.zip(self.step_val) {
+            return Ok(Some(pair));
+        }
+        let el_word = self
+            .ir
+            .cx
+            .elapsed_word
+            .ok_or("a tracked kernel without an elapsed word")?;
+        let el = load_elapsed(
+            (&mut self.ir.c, body_blk.0 as usize),
+            (self.kernel, el_word),
+        );
+        let one = bpush(
+            (&mut self.ir.c, body_blk),
+            (Opcode::Const, Type::I32),
+            (Imm::Int(1), vec![]),
+        );
+        let step = bpush(
+            (&mut self.ir.c, body_blk),
+            (Opcode::Add, Type::I32),
+            (Imm::None, vec![el, one]),
+        );
+        Ok(Some((el, step)))
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Emits the folded `elapsed > 0` else-arm commit block branching to `next_blk` and
+    /// returns its entry block.
+    fn emit_fold_else_blk(&mut self, next_blk: Block, tables: &[TableWord]) -> R<Block> {
+        let else_blk = self.ir.c.add_block();
+        let commit_blk = self.ir.c.add_block();
+        let el = match self.elapsed_val {
+            Some(el) => el,
+            None => {
+                let el_word = self
+                    .ir
+                    .cx
+                    .elapsed_word
+                    .ok_or("a tracked kernel without an elapsed word")?;
+                load_elapsed(
+                    (&mut self.ir.c, else_blk.0 as usize),
+                    (self.kernel, el_word),
+                )
+            }
+        };
+        let zero = bpush(
+            (&mut self.ir.c, else_blk),
+            (Opcode::Const, Type::I32),
+            (Imm::Int(0), vec![]),
+        );
+        let gt = bpush(
+            (&mut self.ir.c, else_blk),
+            (Opcode::Cmp, Type::I1),
+            (Imm::Cond(Cond::Gt), vec![el, zero]),
+        );
+        let br = |block| Target {
+            block,
+            args: Vec::new(),
+        };
+        self.ir.c.block_mut(else_blk).prob = Some(1);
+        self.ir.c.block_mut(else_blk).term = Term::CondBr(gt, br(commit_blk), br(next_blk));
+        self.fill_unfused_commit_blk((commit_blk, next_blk), el, tables)?;
+        Ok(else_blk)
+    }
+
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    /// Emits the branch and guarded body block for stage `s` group `idx`, optionally folding
+    /// the un-fused lazy commit into the group's else-arm (`fold_else`).
     fn emit_one_group(
         &mut self,
         (s, idx, stage_done): (usize, usize, Block),
-        guard_val: Value,
+        (guard_val, fold_else): (Value, Option<&[TableWord]>),
         (stage_val, stop_body): (&BTreeMap<Id, Value>, &BTreeSet<Id>),
     ) -> R<()> {
         let stage_guards = &self.wp.stages[s];
@@ -651,7 +1153,12 @@ impl<'a> WholeBuilder<'a> {
             block,
             args: Vec::new(),
         };
-        self.ir.c.block_mut(self.cur_blk).term = Term::CondBr(cond_i1, br(body_blk), br(next_blk));
+        let false_blk = match fold_else {
+            Some(tables) => self.emit_fold_else_blk(next_blk, tables)?,
+            None => next_blk,
+        };
+        self.ir.c.block_mut(self.cur_blk).term = Term::CondBr(cond_i1, br(body_blk), br(false_blk));
+        let group_lazy = self.group_lazy_vals(body_blk, (s, idx))?;
         let mut body_cache = EmitCache {
             vals: stage_val.clone(),
             words: BTreeMap::new(),
@@ -663,7 +1170,7 @@ impl<'a> WholeBuilder<'a> {
             (&g.words, &self.wp.promoted_by_group[s][idx]),
         );
         for gcomp in gcomps {
-            self.emit_group_comp((body_blk, s, idx), &mut body_cache, gcomp)?;
+            self.emit_group_comp((body_blk, s, idx), (&mut body_cache, group_lazy), gcomp)?;
         }
         self.ir.c.block_mut(body_blk).term = Term::Br(br(next_blk));
         self.cur_blk = next_blk;
@@ -718,16 +1225,64 @@ impl<'a> WholeBuilder<'a> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-952
-    /// Emits release stage `s`: its unconditional SCCs, stage guards, and guarded groups.
-    fn emit_stage(&mut self, s: usize) -> R<()> {
-        let ns = self.wp.stages.len();
+    // TRLC-LINKS: REQ-TC-942
+    /// Loads `(elapsed, elapsed + 1)` into `cur_blk` when stage `s`'s unconditional items
+    /// first reference or overwrite a fused lazy counter.
+    fn ensure_stage_fused_step(&mut self, s: usize) -> R<()> {
+        if self.lazy.fused_counters.is_empty() || self.step_val.is_some() {
+            return Ok(());
+        }
         let stage_words = &self.wp.plan.by_stage[s];
-        let stage_guards: &[GuardGroup] = if s < ns { &self.wp.stages[s] } else { &[] };
-        let stage_outs: &[(Inst, Id, Id)] = if s == ns { &self.wp.outs } else { &[] };
-        let mut stop_before = self.wp.stop_base.clone();
-        stop_before.extend(self.state.stored_word.keys().copied());
-        stop_before.extend(self.state.prev_stage_guards.iter().copied());
+        let saves_fused = stage_words
+            .iter()
+            .any(|(k, _)| self.lazy.fused_counters.contains(k));
+        let roots = LazyPlan::stage_uncond_roots(self.wp, s);
+        if saves_fused || LazyPlan::cone_reads(&self.wp.dag, &roots, &self.lazy.fused_counters) {
+            self.ensure_main_step()?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-952
+    /// The stop-set of already-emitted nodes carried into stage SCC ordering.
+    fn stage_stop_before(&self) -> BTreeSet<Id> {
+        let mut stop = self.wp.stop_base.clone();
+        stop.extend(self.state.stored_word.keys().copied());
+        stop.extend(self.state.prev_stage_guards.iter().copied());
+        stop
+    }
+
+    // TRLC-LINKS: REQ-TC-952
+    /// The unconditional words, guarded groups, and stream outputs belonging to stage `s`.
+    fn stage_slices(&self, s: usize) -> StageSlices<'_> {
+        let ns = self.wp.stages.len();
+        let guards: &[GuardGroup] = if s < ns { &self.wp.stages[s] } else { &[] };
+        let outs: &[(Inst, Id, Id)] = if s == ns { &self.wp.outs } else { &[] };
+        (&self.wp.plan.by_stage[s], guards, outs)
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Emits a pre-groups unfused lazy commit at stage `s` when scheduled there and not
+    /// folded into stage `s`'s else-arm.
+    fn maybe_commit_groups(&mut self, s: usize, tables: &[TableWord]) -> R<()> {
+        if self.lazy.commit_at == Some(CommitAt::Groups(s)) && self.lazy.fold_else_stage != Some(s)
+        {
+            self.emit_unfused_commit(tables)?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    /// Emits release stage `s`: its unconditional SCCs, stage guards, and guarded groups,
+    /// loading `elapsed` on first fused-counter need and committing un-fused lazy words right
+    /// before their earliest touch point.
+    fn emit_stage(&mut self, s: usize, tables: &[TableWord]) -> R<()> {
+        if self.lazy.commit_at == Some(CommitAt::Uncond(s)) {
+            self.emit_unfused_commit(tables)?;
+        }
+        self.ensure_stage_fused_step(s)?;
+        let (stage_words, stage_guards, stage_outs) = self.stage_slices(s);
+        let stop_before = self.stage_stop_before();
         let gi = self.wp.group_index();
         let items = StageItems {
             words: stage_words,
@@ -738,23 +1293,25 @@ impl<'a> WholeBuilder<'a> {
         };
         let comps = order_stage_items(&self.wp.dag, &gi, &items);
         let mut guard_vals: Vec<Option<Value>> = vec![None; stage_guards.len()];
-        let keep_post = s == ns && stage_words.len() <= 8;
+        let last = s == self.wp.stages.len();
+        let keep_post = last && stage_words.len() <= 8;
         for comp in comps {
             self.emit_stage_comp((s, keep_post), comp, &mut guard_vals)?;
         }
-        if s == ns {
+        if last {
             return Ok(());
         }
+        self.maybe_commit_groups(s, tables)?;
         let guard_vals: Vec<Value> = guard_vals.into_iter().map(Option::unwrap).collect();
-        self.emit_stage_groups(s, &guard_vals)
+        self.emit_stage_groups(s, &guard_vals, tables)
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits pre-saves, promoted-slot zeros, summary guard, and all guarded groups of stage `s`.
-    fn emit_stage_groups(&mut self, s: usize, guard_vals: &[Value]) -> R<()> {
+    fn emit_stage_groups(&mut self, s: usize, guard_vals: &[Value], tables: &[TableWord]) -> R<()> {
         let stage_guards = &self.wp.stages[s];
         for k in &self.wp.plan.stage_pre_saved[s] {
-            self.save_key_prev(k);
+            self.save_key_prev(k)?;
         }
         self.init_promoted_slots(s);
         let (stage_val, stop_body) = self.stage_body_env(stage_guards, guard_vals);
@@ -762,18 +1319,26 @@ impl<'a> WholeBuilder<'a> {
         if stage_guards.len() >= 2 {
             self.emit_summary_guard(stage_guards, guard_vals, stage_done);
         }
+        let fold = (self.lazy.fold_else_stage == Some(s)).then_some(tables);
         for (idx, &gv) in guard_vals.iter().enumerate() {
-            self.emit_one_group((s, idx, stage_done), gv, (&stage_val, &stop_body))?;
+            self.emit_one_group(
+                (s, idx, stage_done),
+                (gv, fold.filter(|_| idx == 0)),
+                (&stage_val, &stop_body),
+            )?;
         }
         self.cur_blk = stage_done;
         self.finish_stage(s, guard_vals);
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-952, REQ-TC-954
-    /// Appends the demand-driven table refill, finalizes block 0 and signature, and returns
-    /// the completed [`Routine`].
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-954, REQ-TC-942
+    /// Appends any deferred lazy commit and the demand-driven table refill, finalizes block 0
+    /// and signature, and returns the completed [`Routine`].
     fn finish(mut self, env: bool, tables: &[TableWord]) -> R<Routine> {
+        if self.lazy.commit_at == Some(CommitAt::Fill) {
+            self.emit_unfused_commit(tables)?;
+        }
         let cx = self.ir.cx;
         let kk = bkernel((&mut self.ir.c, self.cur_blk), (cx, self.kernel));
         let kernel_pm = kk.1.map(|p| p.0);
@@ -788,13 +1353,7 @@ impl<'a> WholeBuilder<'a> {
         if !env && !self.ir.outside.handed.is_empty() {
             return Err("an outside value the table words bring in".into());
         }
-        let streams = cx.streams.iter().map(|s| s.0);
-        let own_k = cx.place.is_none().then_some(self.kernel);
-        let params: Vec<Value> = std::iter::once(cx.inst)
-            .chain(streams)
-            .chain(own_k)
-            .chain(env.then_some(self.env_ptr))
-            .collect();
+        let params = exact_params(cx, (self.kernel, env.then_some(self.env_ptr), None));
         self.ir.c.sig = Sig {
             params: params.iter().map(|p| self.ir.c.ty(*p)).collect(),
             ret: None,
@@ -810,6 +1369,7 @@ impl<'a> WholeBuilder<'a> {
         let mut own: Vec<Value> = [self.env_ptr, self.kernel]
             .into_iter()
             .chain(kernel_pm)
+            .chain(self.commit_pm)
             .collect();
         own.extend(self.state.promoted_slots.values().copied());
         let touched = touched(&self.ir.c, cx, &own);
@@ -822,7 +1382,7 @@ impl<'a> WholeBuilder<'a> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-952, REQ-TC-953, REQ-TC-954
+// TRLC-LINKS: REQ-TC-952, REQ-TC-953, REQ-TC-954, REQ-TC-942
 /// Builds the fast-fire exact iteration for [`Form::Whole`] directly from `cx.lf`'s
 /// equations: skips shadow stores, consolidates held words into staged per-component
 /// guarded groups with a summary OR-guard, promotes downstream guarded selects into their
@@ -840,7 +1400,7 @@ pub(super) fn exact_whole_fast(
     };
     let mut b = WholeBuilder::new((f, cx), &wp, name);
     for s in 0..=wp.stages.len() {
-        b.emit_stage(s)?;
+        b.emit_stage(s, tables)?;
     }
     Ok(Some(b.finish(env, tables)?))
 }

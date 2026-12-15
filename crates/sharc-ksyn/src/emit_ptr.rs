@@ -127,6 +127,21 @@ impl Em<'_> {
         self.ptr = None;
     }
 
+    // TRLC-LINKS: REQ-TC-940
+    /// After the last pass of `m` iterations of a budgeted segment: move every moving chain
+    /// to its start for iteration `m` (so a forced fire finds chains at `c.start` just as
+    /// `dispatch` does, and ring chains are ready for `exit_state`), then stop tracking.
+    pub(crate) fn park_all(&mut self, m: i64) {
+        for c in 0..self.a.chains.len() {
+            if self.moving(c) {
+                let ch = &self.a.chains[c];
+                let at = ch.start + m * ch.adv;
+                self.move_chain(c, at);
+            }
+        }
+        self.ptr = None;
+    }
+
     // TRLC-LINKS: REQ-TC-841
     /// Move chain `c` to word address `at` (one `MODIFY`, the shortest way round a
     /// block).

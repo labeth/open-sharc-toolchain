@@ -3,7 +3,7 @@
 //! Whole-description checks: what the engine supports, refused with a reason otherwise
 //! (docs/design/ksyn.md 3.5).
 
-use crate::desc::{Desc, DescError, Obj, Opc, RegionKind, Stmt};
+use crate::desc::{Desc, DescError, Obj, Opc, RegionKind, Stmt, Track};
 
 type R = Result<(), DescError>;
 
@@ -12,7 +12,7 @@ fn fail(msg: String) -> R {
     Err(DescError { line: 0, msg })
 }
 
-// TRLC-LINKS: REQ-TC-780
+// TRLC-LINKS: REQ-TC-780, REQ-TC-939
 /// Check a parsed description.
 pub fn check(d: &Desc) -> R {
     if d.name.is_empty() {
@@ -32,6 +32,7 @@ pub fn check(d: &Desc) -> R {
     check_gathers(d, guards)?;
     check_residual(d)?;
     check_exit(d)?;
+    check_track(d)?;
     check_scratch(d)?;
     check_used(d, &d.stmts)?;
     check_used(d, &d.once)?;
@@ -142,6 +143,76 @@ fn check_exit(d: &Desc) -> R {
     });
     if patched {
         return fail("guard exit: no junky or keepx store".into());
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-939
+/// Checks that `budget` object `obj` is an integer table object listed in `writes`.
+fn check_budget_obj(d: &Desc, obj: usize, writes: Option<&[usize]>) -> R {
+    let o = &d.objs[obj];
+    if d.regions[o.region].kind != RegionKind::Table || !o.int {
+        return fail(format!(
+            "guard budget {}: must be an integer table object",
+            d.obj_name(obj)
+        ));
+    }
+    if writes.is_some_and(|ws| !ws.contains(&obj)) {
+        return fail(format!(
+            "guard budget {}: must be listed in writes",
+            d.obj_name(obj)
+        ));
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-939
+/// Checks that a tracked `guard call` at statement `g` follows every non-scratch store.
+fn check_track_call_stores(d: &Desc, g: usize) -> R {
+    let store = |s: &Stmt| match s {
+        Stmt::Store { obj, .. } | Stmt::Scatter { obj, .. } => !d.scratch(*obj),
+        _ => false,
+    };
+    if d.stmts[g + 1..].iter().any(store) {
+        return fail("guard call budget/elapsed: after every store".into());
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-939
+/// Elapsed / budget tracking on a guard: no inline routine, no last-iteration patches
+/// (`junky`, `keepx`), a `budget` object is an integer table entry included in `writes`
+/// (when `writes` is given), and a tracked `guard call` follows every non-scratch store
+/// in program order (so leaving the loop on fire leaves the iteration's stores done).
+fn check_track(d: &Desc) -> R {
+    let Some((g, exit, writes, track)) = d.stmts.iter().enumerate().find_map(|(i, s)| match s {
+        Stmt::Guard {
+            exit,
+            writes,
+            track,
+            ..
+        } if *track != Track::None => Some((i, *exit, writes.as_deref(), *track)),
+        _ => None,
+    }) else {
+        return Ok(());
+    };
+    if d.routine.is_some() {
+        return fail("guard budget/elapsed: no inline routine".into());
+    }
+    let patched = d.stmts.iter().any(|s| {
+        matches!(
+            s,
+            Stmt::Store { junk_y: true, .. } | Stmt::Store { keep_x: true, .. }
+        )
+    });
+    if patched {
+        return fail("guard budget/elapsed: no junky or keepx store".into());
+    }
+    if let Track::Budget(obj) = track {
+        check_budget_obj(d, obj, writes)?;
+    }
+    if !exit {
+        check_track_call_stores(d, g)?;
     }
     Ok(())
 }

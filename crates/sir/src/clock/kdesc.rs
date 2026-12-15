@@ -184,6 +184,9 @@ pub struct KernelDesc {
     /// The record's objects ([`Options::record`]): the instance word of lane x and of
     /// lane y (`None`: a single word). Empty: the kernel reads the program's instance.
     pub record: Vec<(i64, Option<i64>)>,
+    /// Whether the guard tracks `elapsed` (with or without `budget`): the kernel returns
+    /// elapsed hot iterations in R0 and passes elapsed to the guard routine (REQ-TC-939).
+    pub has_elapsed: bool,
 }
 
 type R<T> = Result<T, String>;
@@ -210,6 +213,8 @@ struct Build<'a> {
     old: BTreeMap<i64, u32>,
     /// The objects of the loop's memory the statements access, with their places.
     objs: Vec<(String, Vec<Place>)>,
+    /// Budget table object name (`TAB.tN`) when the plan carries a segment budget.
+    budget_obj: Option<String>,
 }
 
 // TRLC-LINKS: REQ-TC-831
@@ -241,7 +246,7 @@ fn keyword(op: Opcode, ty: Type) -> Option<&'static str> {
 }
 
 impl Build<'_> {
-    // TRLC-LINKS: REQ-TC-831
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-939
     /// What node `n` is when no operation of the loop computes it: a constant (also the
     /// conversion of one), a coefficient word, a value from before the loop, or an
     /// instance word the hot path never stores.
@@ -249,7 +254,7 @@ impl Build<'_> {
         match self.dag.node(n) {
             Node::Leaf(v) => (*v != self.ind).then_some(Ref::Value(*v)),
             Node::Word(c) => Some(Ref::Coef(*c)),
-            Node::Prev(k) => (!self.plan.stores.contains_key(k)).then_some(Ref::Word(k.1)),
+            Node::Prev(k) => (!self.plan.is_hot_stored(k)).then_some(Ref::Word(k.1)),
             Node::Op(i, kids) => self.constant(n, (i, kids)),
         }
     }
@@ -283,16 +288,23 @@ impl Build<'_> {
         name
     }
 
-    // TRLC-LINKS: REQ-TC-831
-    /// The register with table entry (`x`, `y`): one entry per distinct pair of references.
-    fn table(&mut self, x: Ref, y: Ref, int: bool) -> String {
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-939
+    /// Ensures a table entry for (`x`, `y`) exists without emitting a load statement;
+    /// returns its index and object name (`tN`).
+    fn ensure_table(&mut self, x: Ref, y: Ref, int: bool) -> (usize, String) {
         let at = self.tables.iter().position(|t| (&t.1, &t.2) == (&x, &y));
         let at = at.unwrap_or_else(|| {
             self.tables
                 .push((format!("t{}", self.tables.len()), x, y, int));
             self.tables.len() - 1
         });
-        let name = self.tables[at].0.clone();
+        (at, self.tables[at].0.clone())
+    }
+
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-939
+    /// The register with table entry (`x`, `y`): one entry per distinct pair of references.
+    fn table(&mut self, x: Ref, y: Ref, int: bool) -> String {
+        let (at, name) = self.ensure_table(x, y, int);
         self.loads += 1;
         self.define(format!("T{at}_{}", self.loads), format!("load TAB.{name}"))
     }
@@ -501,20 +513,27 @@ impl Build<'_> {
         Err("no counter register for the deadline".into())
     }
 
-    // TRLC-LINKS: REQ-TC-830, REQ-TC-831, REQ-TC-865, REQ-TC-935
-    /// The guard's word `g`: the fold of the test registers (with the integer deadline
-    /// step when present), the same in both lanes. Every load a test needs is made here,
-    /// so this stands before the stores also when the guard's call stands after them: a
-    /// test reads its words as the iteration found them.
-    fn fold(&mut self, fold: &Fold) -> R<()> {
+    // TRLC-LINKS: REQ-TC-939
+    /// Emits a constant positive integer guard word (`imin 1 1`, or `isub 1 1` with
+    /// `opt.fire`) when every test moved into a carried segment budget.
+    fn fold_budget_only(&mut self) {
+        let one = self.table(Ref::Int(1), Ref::Int(1), true);
+        let op = if self.opt.fire { "isub" } else { "imin" };
+        self.define("g".into(), format!("{op} {one} {one}"));
+    }
+
+    // TRLC-LINKS: REQ-TC-830, REQ-TC-831
+    /// Folds the difference-test registers of `fold` with `fmin`.
+    fn fold_tests(&mut self, fold: &Fold) -> R<Option<String>> {
         let tests = &self.plan.test_vals;
-        let mut m: Option<String> = None;
-        let lanes = fold.x.iter().zip(&fold.y);
-        let regs: R<Vec<String>> = lanes
+        let regs: Vec<String> = fold
+            .x
+            .iter()
+            .zip(&fold.y)
             .map(|(x, y)| self.value(tests[*x], tests[*y]))
-            .collect();
-        let regs = regs?;
+            .collect::<R<_>>()?;
         let alone = regs.len() == 1;
+        let mut m: Option<String> = None;
         for (k, r) in regs.iter().enumerate() {
             m = Some(match m {
                 None if !alone => r.clone(),
@@ -522,6 +541,25 @@ impl Build<'_> {
                 Some(m) => self.define(format!("m{k}"), format!("fmin {m} {r}")),
             });
         }
+        Ok(m)
+    }
+
+    // TRLC-LINKS: REQ-TC-830, REQ-TC-831, REQ-TC-865, REQ-TC-935, REQ-TC-939
+    /// The guard's word `g`: the fold of the test registers (with the integer deadline
+    /// step when present), the same in both lanes. When all tests moved into a carried
+    /// segment budget, emits a constant positive integer (`imin 1 1`) so only forced fires
+    /// trigger (or `isub 1 1` with `opt.fire`). Every load a test needs is made here,
+    /// so this stands before the stores also when the guard's call stands after them: a
+    /// test reads its words as the iteration found them.
+    fn fold(&mut self, fold: &Fold) -> R<()> {
+        let budget_only = self.plan.test_vals.is_empty()
+            && self.plan.deadline.is_empty()
+            && self.plan.budget.is_some();
+        if budget_only {
+            self.fold_budget_only();
+            return Ok(());
+        }
+        let m = self.fold_tests(fold)?;
         let m = self.deadline_step(m)?.ok_or("no difference test")?;
         if self.opt.fire {
             // Forced: the word minus itself is zero in both lanes, so `le` always holds.
@@ -561,7 +599,56 @@ impl Build<'_> {
         names
     }
 
-    // TRLC-LINKS: REQ-TC-831, REQ-TC-839, REQ-TC-862
+    // TRLC-LINKS: REQ-TC-939
+    /// Collects lazy-latch carried coefficients not yet present in `self.tables`, bucketed
+    /// by `[float, int]`.
+    fn pending_lazy_latches(&self) -> R<[Vec<u32>; 2]> {
+        let has_coef = |c: u32| {
+            let r = Ref::Coef(c);
+            self.tables.iter().any(|t| t.1 == r || t.2 == r)
+        };
+        let mut pending: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+        for &(_, word_id) in &self.plan.lazy_latches {
+            let Some(Ref::Coef(c)) = self.fixed(word_id) else {
+                return Err("lazy latch is not a carried word".into());
+            };
+            let bucket = &mut pending[usize::from(self.dag.ty(word_id) != Type::F32)];
+            if !has_coef(c) && !bucket.contains(&c) {
+                bucket.push(c);
+            }
+        }
+        Ok(pending)
+    }
+
+    // TRLC-LINKS: REQ-TC-939
+    /// Declares paired unaccessed `TAB` entries for `list` (with scalar kind `int`).
+    fn ensure_latch_pairs(&mut self, list: &[u32], int: bool) {
+        for pair in list.chunks(2) {
+            let x = Ref::Coef(pair[0]);
+            let y = Ref::Coef(*pair.get(1).unwrap_or(&pair[0]));
+            self.ensure_table(x, y, int);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-939
+    /// Declares unaccessed `TAB` entries for the carried segment budget (if any) and any
+    /// lazy-latch carried word not already present in `self.tables` (pairing latches of the
+    /// same scalar kind to minimize instance words).
+    fn lazy_tables(&mut self) -> R<()> {
+        if let Some(bnode) = self.plan.budget {
+            let Some(Ref::Coef(c)) = self.fixed(bnode) else {
+                return Err("budget is not a carried word".into());
+            };
+            let (_, name) = self.ensure_table(Ref::Coef(c), Ref::Coef(c), true);
+            self.budget_obj = Some(format!("TAB.{name}"));
+        }
+        let [floats, ints] = self.pending_lazy_latches()?;
+        self.ensure_latch_pairs(&floats, false);
+        self.ensure_latch_pairs(&ints, true);
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-839, REQ-TC-862, REQ-TC-939
     /// The guard statement on value `g`: a call or an exit, with the registers it keeps
     /// and the table words its routine may write. A call guard whose routine is known
     /// ([`Options::rest`]) also lists the objects of the loop's memory the routine
@@ -585,13 +672,18 @@ impl Build<'_> {
         };
         let (keep, writes) = (list("keep", &self.kept), list("writes", &writes));
         let reads = list("reads", &reads);
+        let track = match &self.budget_obj {
+            Some(obj) => format!(" budget {obj}"),
+            None if self.plan.has_lazy() => " elapsed".into(),
+            None => String::new(),
+        };
         let how = if self.opt.old.is_some() {
             "call"
         } else {
             "exit"
         };
         let routine = &self.opt.routine;
-        format!("guard {how} {routine} if le on g{keep}{writes}{reads}")
+        format!("guard {how} {routine} if le on g{keep}{writes}{reads}{track}")
     }
 
     // TRLC-LINKS: REQ-TC-839
@@ -725,7 +817,7 @@ impl Build<'_> {
         )
     }
 
-    // TRLC-LINKS: REQ-TC-831
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-939
     /// The description text and what the caller resolves.
     fn finish(self) -> KernelDesc {
         let mut t = self.declarations();
@@ -741,6 +833,7 @@ impl Build<'_> {
         let streams = self.streams.into_iter();
         let streams = streams.map(|(base, written, _)| Pointer::Stream { base, written });
         let inst = record.is_empty().then_some(Pointer::Instance);
+        let has_elapsed = self.plan.has_lazy();
         KernelDesc {
             ksd: t,
             pointers: inst.into_iter().chain(streams).collect(),
@@ -750,6 +843,7 @@ impl Build<'_> {
             kept: self.kept,
             old: self.old,
             record,
+            has_elapsed,
         }
     }
 }
@@ -859,7 +953,7 @@ fn induction(plan: &Plan, params: &[Value]) -> R<Value> {
         .ok_or_else(|| "the carried value is no induction".into())
 }
 
-// TRLC-LINKS: REQ-TC-831, REQ-TC-936
+// TRLC-LINKS: REQ-TC-831, REQ-TC-936, REQ-TC-939
 /// The kernel description of the hot path of `plan` (its loop header has parameters
 /// `params`), or why there is none.
 pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<KernelDesc> {
@@ -884,6 +978,7 @@ pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<Kernel
         kept: Vec::new(),
         old: BTreeMap::new(),
         objs: Vec::new(),
+        budget_obj: None,
     };
     // Every value first, then the stores: a load never follows a store. An exit guard
     // stands before the stores, a call guard after them.
@@ -901,6 +996,7 @@ pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<Kernel
         b.keep()?;
         b.fold(&fold)?;
     }
+    b.lazy_tables()?;
     let call = b.call();
     if opt.old.is_some() {
         b.stmts.extend::<Vec<String>>(stores);

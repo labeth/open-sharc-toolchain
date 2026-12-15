@@ -292,6 +292,18 @@ impl Opc {
     }
 }
 
+/// How a guard's kernel tracks hot iterations between fires (REQ-TC-939): none, an
+/// elapsed iteration count passed to the routine and returned in R0, or that plus an
+/// integer table word `budget` that clamps each segment and forces a fire when it runs
+/// out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Track {
+    #[default]
+    None,
+    Elapsed,
+    Budget(usize),
+}
+
 /// Branch conditions a guard may test (on the ALU flags of its value: AN the sign, AZ
 /// zero; of a fixed-point result, bit 31 and all bits clear).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,6 +373,8 @@ pub enum Stmt {
         /// iteration, the routine runs the exact iteration, and the kernel enters again
         /// with the iterations left (docs/design/ksyn.md 3.6).
         exit: bool,
+        /// Elapsed hot-iteration tracking and optional deadline budget word (REQ-TC-939).
+        track: Track,
     },
 }
 
@@ -460,6 +474,35 @@ impl Desc {
         self.stmts
             .iter()
             .any(|s| matches!(s, Stmt::Guard { exit: true, .. }))
+    }
+
+    // TRLC-LINKS: REQ-TC-939
+    /// The guard's elapsed / budget tracking mode (`Track::None` without a guard or without
+    /// `elapsed` / `budget`).
+    pub fn track(&self) -> Track {
+        self.stmts
+            .iter()
+            .find_map(|s| match s {
+                Stmt::Guard { track, .. } => Some(*track),
+                _ => None,
+            })
+            .unwrap_or(Track::None)
+    }
+
+    // TRLC-LINKS: REQ-TC-939
+    /// The integer table object holding the segment budget, if the guard declares `budget`.
+    pub fn budget(&self) -> Option<usize> {
+        match self.track() {
+            Track::Budget(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-820, REQ-TC-939
+    /// Whether firing the guard leaves the loop and re-enters at the next iteration: true
+    /// for `guard exit` and for any guard that tracks `elapsed` or `budget`.
+    pub fn exits_on_fire(&self) -> bool {
+        self.exit_guard() || self.track() != Track::None
     }
 
     // TRLC-LINKS: REQ-TC-902

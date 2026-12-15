@@ -30,6 +30,11 @@ pub struct Places {
     pub count: u32,
     /// Per iteration: the exit guard fires (missing: it does not).
     pub fire: Vec<bool>,
+    /// Initial budget when the guard declares `budget OBJ` (REQ-TC-941).
+    pub budget: Option<u32>,
+    /// Budget values the routine writes back at each fire (excess fires reuse the last, or
+    /// `count`).
+    pub refill: Vec<u32>,
 }
 
 /// The guard's operands in one iteration, per lane: the condition value, then the kept
@@ -40,7 +45,10 @@ pub type Seen = Vec<[V; 2]>;
 #[derive(Clone, Debug, Default)]
 pub struct Ref {
     pub mem: Mem,
-    pub guards: Vec<Seen>,
+    /// Per guard branch executed: its iteration number and observed operands.
+    pub guards: Vec<(u32, Seen)>,
+    /// Per guard branch executed (non-forced iterations): whether the guard fires.
+    pub guard_fire: Vec<bool>,
     /// Per fired iteration: its number and the memory the routine finds.
     pub fired: Vec<(u32, Mem)>,
     /// Per fired iteration: the words the routine writes (fresh values `fire<n>:...`).
@@ -48,6 +56,13 @@ pub struct Ref {
     /// Per fired iteration: the words the routine may read (`None`: all), compared at
     /// its call.
     pub reads: Vec<Option<Vec<u32>>>,
+    /// Per fired iteration: the elapsed hot iterations since entry or the previous fire.
+    pub fire_elapsed: Vec<u32>,
+    /// Per fired iteration: expected `keep` values for a forced fire of `guard call`
+    /// (`None` for normal guard fires and `guard exit`).
+    pub fire_kept: Vec<Option<Vec<[V; 2]>>>,
+    /// Elapsed hot iterations of the final segment (returned in R0 by tracked kernels).
+    pub final_elapsed: u32,
 }
 
 /// The values of one iteration, per lane.
@@ -74,7 +89,14 @@ struct Iter {
     last: bool,
 }
 
-// TRLC-LINKS: REQ-TC-784
+/// Tracking counters carried across iterations of [`run`].
+struct TrackRun {
+    elapsed: u32,
+    budget_rem: Option<u32>,
+    fire_ix: usize,
+}
+
+// TRLC-LINKS: REQ-TC-784, REQ-TC-941
 /// Run description `d` with layout `l` and places `p`.
 pub fn run(w: &mut World, (d, l): (&Desc, &Layout), p: &Places) -> Ref {
     let mut it = Interp {
@@ -86,29 +108,80 @@ pub fn run(w: &mut World, (d, l): (&Desc, &Layout), p: &Places) -> Ref {
         at: Iter::default(),
         foot: Vec::new(),
     };
+    if let (Some(bobj), Some(b)) = (d.budget(), p.budget) {
+        it.set_budget_mem(bobj, b);
+    }
     let pins = it.pins();
-    it.vals = pins.clone();
-    it.at = Iter {
-        n: 0,
-        lanes: 1,
-        last: false,
+    it.run_once(w, &pins);
+    let mut tr = TrackRun {
+        elapsed: 0,
+        budget_rem: d.budget().and(p.budget),
+        fire_ix: 0,
     };
-    for s in &d.once {
-        it.stmt(w, s);
-    }
     for n in 0..p.count {
-        it.vals = pins.clone();
-        it.at = Iter {
-            n,
-            lanes: usize::from(d.lanes),
-            last: n + 1 == p.count,
-        };
-        it.iteration(w, p.fire.get(n as usize) == Some(&true));
+        it.run_iter((w, &pins), n, &mut tr);
     }
+    it.out.final_elapsed = tr.elapsed;
     it.out
 }
 
 impl Interp<'_> {
+    // TRLC-LINKS: REQ-TC-784
+    /// Runs all `once` statements with initial `pins`.
+    fn run_once(&mut self, w: &mut World, pins: &Vals) {
+        self.vals = pins.clone();
+        self.at = Iter {
+            n: 0,
+            lanes: 1,
+            last: false,
+        };
+        for s in &self.d.once {
+            self.stmt(w, s);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-941
+    /// Records `elapsed` and `kept` for a fired iteration, refills the budget when declared,
+    /// and resets segment tracking in `tr`.
+    fn record_fire(&mut self, tr: &mut TrackRun, kept: Option<Vec<[V; 2]>>) {
+        self.out.fire_elapsed.push(tr.elapsed);
+        self.out.fire_kept.push(kept);
+        if let Some(bobj) = self.d.budget() {
+            let next_b = self.next_budget(tr.fire_ix);
+            self.refill_budget(bobj, next_b);
+            tr.budget_rem = Some(next_b);
+        }
+        tr.elapsed = 0;
+        tr.fire_ix += 1;
+    }
+
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941
+    /// Executes iteration `n` (forced fire when budget is zero, else normal hot/guard path)
+    /// and updates `tr`.
+    fn run_iter(&mut self, (w, pins): (&mut World, &Vals), n: u32, tr: &mut TrackRun) {
+        self.vals = pins.clone();
+        self.at = Iter {
+            n,
+            lanes: usize::from(self.d.lanes),
+            last: n + 1 == self.p.count,
+        };
+        if tr.budget_rem == Some(0) {
+            let kept = self.forced_iteration(w);
+            self.record_fire(tr, kept);
+            return;
+        }
+        let fire = self.p.fire.get(n as usize) == Some(&true);
+        let before = self.out.fired.len();
+        self.iteration(w, fire);
+        if self.out.fired.len() > before {
+            self.record_fire(tr, None);
+            return;
+        }
+        tr.elapsed += 1;
+        if let Some(rem) = &mut tr.budget_rem {
+            *rem -= 1;
+        }
+    }
     // TRLC-LINKS: REQ-TC-784
     /// The pinned values (their constant in both lanes).
     fn pins(&self) -> Vals {
@@ -122,7 +195,7 @@ impl Interp<'_> {
             .collect()
     }
 
-    // TRLC-LINKS: REQ-TC-784
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941
     /// One statement of the current iteration.
     fn stmt(&mut self, w: &mut World, s: &Stmt) {
         match s {
@@ -153,26 +226,102 @@ impl Interp<'_> {
                     .chain(keep)
                     .map(|v| self.vals[v])
                     .collect();
-                self.out.guards.push(seen);
+                self.out.guards.push((self.at.n, seen));
             }
         }
     }
 
-    // TRLC-LINKS: REQ-TC-784, REQ-TC-820
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-820, REQ-TC-941
+    /// Handles a guard statement after its observation has been recorded; returns `true`
+    /// when an exit guard fired and ended the iteration early.
+    fn guard_after(&mut self, w: &mut World, s: &Stmt, fire: bool) -> bool {
+        let Stmt::Guard { exit, .. } = *s else {
+            return false;
+        };
+        self.out.guard_fire.push(fire);
+        if !fire {
+            return false;
+        }
+        if exit {
+            self.fire(w);
+        } else {
+            self.call(w);
+        }
+        exit
+    }
+
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-820, REQ-TC-941
     /// The statements of the current iteration; when the guard fires (`fire`), up to it,
     /// then the routine.
     fn iteration(&mut self, w: &mut World, fire: bool) {
         self.foot.clear();
         for s in &self.d.stmts {
             self.stmt(w, s);
-            match s {
-                Stmt::Guard { exit: true, .. } if fire => {
-                    self.fire(w);
-                    return;
-                }
-                Stmt::Guard { .. } if fire => self.call(w),
-                _ => {}
+            if self.guard_after(w, s, fire) {
+                return;
             }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-941
+    /// A forced-fire iteration when the budget runs out: for `guard exit` runs the routine
+    /// directly without hot statements; for `guard call` runs statements up to the guard
+    /// (returning the expected `keep` values) and calls the routine.
+    fn forced_iteration(&mut self, w: &mut World) -> Option<Vec<[V; 2]>> {
+        self.foot.clear();
+        if self.d.exit_guard() {
+            self.fire(w);
+            return None;
+        }
+        for s in &self.d.stmts {
+            if let Stmt::Guard { keep, .. } = s {
+                let kept = keep.iter().map(|v| self.vals[v]).collect();
+                self.call(w);
+                return Some(kept);
+            }
+            self.stmt(w, s);
+        }
+        None
+    }
+
+    // TRLC-LINKS: REQ-TC-941
+    /// The concrete budget value written back by fire `fire_ix`.
+    fn next_budget(&self, fire_ix: usize) -> u32 {
+        self.p
+            .refill
+            .get(fire_ix)
+            .copied()
+            .or_else(|| self.p.refill.last().copied())
+            .unwrap_or(self.p.count)
+    }
+
+    // TRLC-LINKS: REQ-TC-941
+    /// Write concrete budget `val` into every copy of table object `obj` in `self.out.mem`.
+    fn set_budget_mem(&mut self, obj: usize, val: u32) {
+        let lanes = u32::from(self.d.lanes.max(1));
+        for lane in 0..lanes {
+            for (a, _) in self.copies(obj, lane) {
+                self.out.mem.words.insert(a, V::C(val));
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-941
+    /// Record concrete budget refill `val` in both `self.out.mem` and the last fire's
+    /// `effects` so `symx` reads the concrete refilled budget on re-entry.
+    fn refill_budget(&mut self, obj: usize, val: u32) {
+        let lanes = u32::from(self.d.lanes.max(1));
+        let addrs: Vec<u32> = (0..lanes)
+            .flat_map(|lane| self.copies(obj, lane).into_iter().map(|x| x.0))
+            .collect();
+        if let Some(eff) = self.out.effects.last_mut() {
+            eff.retain(|(a, _)| !addrs.contains(a));
+            for &a in &addrs {
+                eff.push((a, V::C(val)));
+            }
+        }
+        for a in addrs {
+            self.out.mem.words.insert(a, V::C(val));
         }
     }
 

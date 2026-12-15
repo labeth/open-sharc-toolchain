@@ -201,12 +201,13 @@ pub fn deadline_only_obligation() -> Function {
     ob.finish(bad)
 }
 
-// TRLC-LINKS: REQ-TC-830, REQ-TC-935
+// TRLC-LINKS: REQ-TC-830, REQ-TC-935, REQ-TC-937
 /// The fold of `plan` under `lanes` when its obligation (and the integer deadline fold
 /// step when `plan.deadline` is non-empty) is discharged.
 pub(crate) fn proved(plan: &Plan, lanes: &Lanes) -> Option<Fold> {
     if plan.test_vals.is_empty() {
-        let ok = !plan.deadline.is_empty() && table::proved(&deadline_only_obligation());
+        let ok = (!plan.deadline.is_empty() && table::proved(&deadline_only_obligation()))
+            || plan.budget.is_some();
         return ok.then(Fold::default);
     }
     let f = fold(plan, lanes)?;

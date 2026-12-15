@@ -19,7 +19,10 @@
 //! cuts the cost of a guard fire by building an equation-driven exact iteration with
 //! shadow elimination, per-component guarded groups, mode-product short-circuiting, a
 //! store-as-you-go table refill with sentinel-gated flip-test skipping, and a minimal
-//! guard shim.
+//! guard shim. `SIR_CLOCK_LAZY=1` (off by default) moves counter deadlines out of the
+//! hot body into a carried segment budget, drops hot load/add/store of lazy counters
+//! and per-sample stores of lazy latches, and commits them from `elapsed` at fires and
+//! call exit.
 
 mod bind;
 mod deadline;
@@ -32,6 +35,7 @@ mod freeze;
 mod hoist;
 mod kdesc;
 mod lanes;
+mod lazy;
 mod lift;
 mod plan;
 mod rates;
@@ -50,6 +54,10 @@ pub use fold::{
 };
 pub use kdesc::{Buses, KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
 pub use lanes::LaneReport;
+pub use lazy::{
+    budget_min_obligation, budget_sub_obligation, counter_step_obligation, latch_obligation,
+    LATCH_KINDS,
+};
 pub use resident::{mark_inits, survey, survey_of, PmRoom, Survey, Writes};
 pub use residual::ResidualReport;
 pub use table::{set_asker, set_prover, Prover};
@@ -145,6 +153,10 @@ pub struct Guard {
     /// `Some`: whether the fast-fire exact iteration, table refill and guard shim are
     /// used, whatever the environment says (`SIR_CLOCK_FAST_FIRE=1`, off by default).
     pub fast_fire: Option<bool>,
+    /// `Some`: whether lazy counters, lazy latches and carried segment budgets are used
+    /// (clocking.md sections 4.19-4.20), whatever the environment says (`SIR_CLOCK_LAZY=1`,
+    /// off by default).
+    pub lazy: Option<bool>,
 }
 
 // TRLC-LINKS: REQ-TC-951
@@ -287,10 +299,10 @@ pub fn clock_loops_as(f: &mut Function, how: Guard) -> bool {
     under(&how, || clock_loops(f))
 }
 
-// TRLC-LINKS: REQ-TC-860, REQ-TC-867, REQ-TC-933, REQ-TC-935
-/// Runs `f` with the plans of this thread forcing, freezing, hoisting and using counter
-/// deadlines as `how` says where it says it (its `Some` fields), else as the environment
-/// says.
+// TRLC-LINKS: REQ-TC-860, REQ-TC-867, REQ-TC-933, REQ-TC-935, REQ-TC-937
+/// Runs `f` with the plans of this thread forcing, freezing, hoisting, using counter
+/// deadlines and using lazy counters/latches as `how` says where it says it (its `Some`
+/// fields), else as the environment says.
 fn under<T>(how: &Guard, f: impl FnOnce() -> T) -> T {
     let forced = || match how.force {
         Some(on) => plan::with_force(on, f),
@@ -304,9 +316,13 @@ fn under<T>(how: &Guard, f: impl FnOnce() -> T) -> T {
         Some(on) => hoist::with_hoist(on, frozen),
         None => frozen(),
     };
-    match how.deadline {
+    let deadlined = || match how.deadline {
         Some(on) => deadline::with_deadline(on, hoisted),
         None => hoisted(),
+    };
+    match how.lazy {
+        Some(on) => lazy::with_lazy(on, deadlined),
+        None => deadlined(),
     }
 }
 
@@ -454,7 +470,7 @@ fn clock_loop(f: &mut Function, l: &crate::loopcopy::Loop) -> bool {
     done
 }
 
-// TRLC-LINKS: REQ-TC-834, REQ-TC-935
+// TRLC-LINKS: REQ-TC-834, REQ-TC-935, REQ-TC-937
 /// The pipeline's binding of a planned loop (`SIR_CLOCK_KERNEL=1`): with the registered
 /// maker; what it adds waits for [`take_added`]. Without a kernel the loop stays as it is.
 fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) -> bool {
@@ -473,6 +489,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         hoist: None,
         deadline: None,
         fast_fire: None,
+        lazy: None,
     };
     let mut make = |r: &Request| maker(r);
     match bind_planned(f, (lf, plan), (how, &mut make)) {

@@ -4,7 +4,8 @@
 //! fallbacks (docs/design/clocking.md section 4.21, REQ-TC-955).
 
 use super::super::bind::{
-    defs, exact_attrs, inst, touched, Cx, Exact, Form, Frame, Routine, Scope, TableWord, R,
+    defs, exact_attrs, exact_entry_term, exact_params, inst, touched, Cx, Exact, Form, Frame,
+    Routine, Scope, TableWord, R,
 };
 use super::super::expr::Key;
 use super::bkernel;
@@ -279,41 +280,38 @@ fn needed_many(x: &mut Exact, fill_blocks: &[usize]) -> R<BTreeSet<Value>> {
     Ok(outside)
 }
 
-// TRLC-LINKS: REQ-TC-955
+// TRLC-LINKS: REQ-TC-955, REQ-TC-942
 /// Like [`super::super::bind::signed`], including extra private call-frame stack pointers
 /// `extra_own` when computing [`touched`].
 fn signed_with_own(
     x: Exact,
     (f, cx): (&Function, &Cx),
-    (name, env, extra_own): (&str, bool, &[Value]),
+    (name, env, extra_own, tables): (&str, bool, &[Value], &[TableWord]),
 ) -> R<Routine> {
     let (at, frame, kernel, kernel_pm) = (x.env, x.frame, x.kernel, x.kernel_pm);
     let (mut c, handed, entry) = (x.c, x.handed, x.entry);
     if !env && !handed.is_empty() {
         return Err("an outside value the table words bring in".into());
     }
-    let streams = cx.streams.iter().map(|s| s.0);
-    let own = cx.place.is_none().then_some(kernel);
-    let params = std::iter::once(cx.inst).chain(streams).chain(own);
-    let params = params.chain(env.then_some(at));
     let framed = (!frame.at.is_empty()).then_some(frame.ptr);
-    let params: Vec<Value> = params.chain(framed).collect();
+    let params = exact_params(cx, (kernel, env.then_some(at), framed));
     c.sig = Sig {
         params: params.iter().map(|p| c.ty(*p)).collect(),
         ret: None,
         variadic: false,
     };
-    let enter = Target {
-        block: Block(cx.lf.l.header as u32),
-        args: Vec::new(),
-    };
-    (c.blocks[0].params, c.blocks[0].insts, c.blocks[0].term) = (params, entry, Term::Br(enter));
+    let header = Block(cx.lf.l.header as u32);
+    c.blocks[0].params = params;
+    c.blocks[0].insts = entry;
+    let (term, commit_pm) = exact_entry_term((&mut c, cx), (kernel, tables), header)?;
+    c.blocks[0].term = term;
     c.name = name.to_string();
     c.attrs = exact_attrs(f, cx.inst);
     crate::opt::remove_unreachable(&mut c);
     let own: Vec<Value> = [at, frame.ptr, kernel]
         .into_iter()
         .chain(kernel_pm)
+        .chain(commit_pm)
         .chain(extra_own.iter().copied())
         .collect();
     let touched = touched(&c, cx, &own);
@@ -352,7 +350,7 @@ fn init_exact<'a>(f: &'a Function, cx: &'a Cx<'a>, form: Form) -> Exact<'a> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-955
+// TRLC-LINKS: REQ-TC-955, REQ-TC-942
 /// Fast-fire routine function for [`Form::Rest`] (and the trap-safe fallback for
 /// [`Form::Whole`]): promotes or eliminates shadow word accesses and uses [`fill_fast`].
 pub(super) fn exact_rest_fast(
@@ -384,5 +382,5 @@ pub(super) fn exact_rest_fast(
         x.define(v)?;
     }
     x.entry.extend(back);
-    signed_with_own(x, (f, cx), (name, env, &own_slots))
+    signed_with_own(x, (f, cx), (name, env, &own_slots, tables))
 }

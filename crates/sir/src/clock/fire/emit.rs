@@ -103,6 +103,13 @@ pub(super) struct DagEmitter<'a, F> {
     pub(super) stored_word: &'a BTreeMap<Id, Key>,
     pub(super) post_vals: &'a BTreeMap<Key, Value>,
     pub(super) promoted_emit: &'a BTreeMap<Id, PromotedEmit>,
+    /// Lazy counters stored unconditionally whose pre-iteration `Prev(k)` reads are fused
+    /// with `elapsed` (`Add(Prev(k), 1)` -> `Add(raw, elapsed + 1)`, `Prev(k)` -> `Add(raw,
+    /// elapsed)`), REQ-TC-942.
+    pub(super) lazy_counters: &'a BTreeSet<Key>,
+    /// `(elapsed, elapsed + 1)` SSA values dominating the current emission block, when
+    /// `lazy_counters` may be referenced here.
+    pub(super) lazy_vals: Option<(Value, Value)>,
     pub(super) define_outside: F,
 }
 
@@ -159,7 +166,27 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
         (self.cx.base(*base) && *ind == self.cx.count.ind).then_some(*base)
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-942
+    /// Matches `Add(Prev(k), Const(1))` (either operand order) for an unsaved fused lazy
+    /// counter `k`, returning `k` so it can emit `Add(Load(k), elapsed + 1)`.
+    fn fused_counter_inc(&self, (n, i, args): (Id, &Inst, &[Id])) -> Option<Key> {
+        if self.lazy_counters.is_empty() || i.op != Opcode::Add {
+            return None;
+        }
+        if args.len() != 2 || self.dag.ty(n) != Type::I32 {
+            return None;
+        }
+        let check = |a: Id, b: Id| {
+            let Node::Prev(k) = self.dag.node(a) else {
+                return None;
+            };
+            let is_fused = self.lazy_counters.contains(k) && !self.saved_prev.contains_key(k);
+            (is_fused && self.dag.const_of(b) == Some(1)).then(|| k.clone())
+        };
+        check(args[0], args[1]).or_else(|| check(args[1], args[0]))
+    }
+
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits operation node `n` with instruction `i` and DAG operands `args`.
     fn emit_op(
         &mut self,
@@ -169,6 +196,17 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
     ) -> R<Value> {
         if let Some(base) = self.stream_ptr_at_ind(&i, &args) {
             return Ok(base);
+        }
+        if let Some(k) = self.fused_counter_inc((n, &i, &args)) {
+            let (_, step) = self.lazy_vals.ok_or("fused lazy counter step not loaded")?;
+            let raw = self.load_word(b, &mut cache.words, (&k, Type::I32));
+            let r = self.c.new_value(Type::I32);
+            self.c.block_mut(b).insts.push(Inst {
+                result: Some(r),
+                args: vec![raw, step],
+                ..i
+            });
+            return Ok(r);
         }
         let mut ev = Vec::with_capacity(args.len());
         for a in args {
@@ -183,7 +221,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
         Ok(r)
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits a non-cached, non-promoted, non-stored DAG node `n` directly from its node kind.
     fn emit_raw_node(&mut self, b: Block, cache: &mut EmitCache, n: Id) -> R<Value> {
         match self.dag.node(n).clone() {
@@ -191,11 +229,24 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
                 (self.define_outside)(self.c, v)?;
                 Ok(v)
             }
-            Node::Prev(k) => Ok(self
-                .saved_prev
-                .get(&k)
-                .copied()
-                .unwrap_or_else(|| self.load_word(b, &mut cache.words, (&k, self.dag.ty(n))))),
+            Node::Prev(k) => {
+                if let Some(&v) = self.saved_prev.get(&k) {
+                    return Ok(v);
+                }
+                let v = self.load_word(b, &mut cache.words, (&k, self.dag.ty(n)));
+                if self.lazy_counters.contains(&k) {
+                    let (el, _) = self
+                        .lazy_vals
+                        .ok_or("fused lazy counter elapsed not loaded")?;
+                    Ok(bpush(
+                        (self.c, b),
+                        (Opcode::Add, Type::I32),
+                        (Imm::None, vec![v, el]),
+                    ))
+                } else {
+                    Ok(v)
+                }
+            }
             Node::Word(_) => Err("unexpected coefficient word node".into()),
             Node::Op(i, args) => self.emit_op(b, cache, (n, i, args)),
         }

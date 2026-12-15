@@ -228,3 +228,27 @@ fn deadlines_are_recorded() {
         assert!(v.discharged(), "deadline {kind:?}: {v:?}");
     }
 }
+
+// TRLC-LINKS: REQ-TC-938, REQ-TC-797
+/// The lazy-counter stepping, segment-budget min/sub, and lazy-latch idempotence/commit
+/// obligations are in the build's ledgers. (In update mode this test proves and records
+/// them.)
+#[test]
+fn lazy_obligations_are_recorded() {
+    for (name, f) in [
+        ("counter_step", sir::clock::counter_step_obligation()),
+        ("budget_min", sir::clock::budget_min_obligation()),
+        ("budget_sub", sir::clock::budget_sub_obligation()),
+    ] {
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "lazy {name}: {v:?}");
+    }
+    for (ty, true_arm_other) in sir::clock::LATCH_KINDS {
+        let f = sir::clock::latch_obligation(ty, true_arm_other);
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(
+            v.discharged(),
+            "lazy latch ({ty:?}, {true_arm_other}): {v:?}"
+        );
+    }
+}

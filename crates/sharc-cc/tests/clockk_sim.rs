@@ -109,6 +109,7 @@ fn asm_of(mut m: sir::Module, b: Build, cpu: Cpu) -> String {
             hoist: Some(matches!(b, Build::RecordHoist | Build::RecordDeadline)),
             deadline: Some(b == Build::RecordDeadline),
             fast_fire: None,
+            lazy: None,
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
         assert_eq!(bound, 1, "the loop is bound\n{m}");
@@ -479,6 +480,7 @@ fn ff_guard(
         hoist: Some(false),
         deadline: Some(false),
         fast_fire,
+        lazy: None,
     }
 }
 
@@ -1123,6 +1125,7 @@ fn build_fast_fire_bench(cpu: Cpu, fast_fire: bool, fire: bool) -> (sir::Module,
         hoist: Some(false),
         deadline: Some(false),
         fast_fire: Some(fast_fire),
+        lazy: None,
     };
     let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
     assert_eq!(bound, 1, "fast-fire bench loop must bind\n{m}");
@@ -1238,4 +1241,268 @@ fn fast_fire_cuts_shadow_guarded_and_frozen_fire_cost_on(cpu: Cpu) {
         steps_on_fired < steps_off_fired,
         "fast-fire must cut forced-fire steps: on={steps_on_fired}, off={steps_off_fired}"
     );
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// Formats a slice of `u32` words as a comma-separated SIR global initializer.
+fn fmt_sim_words(ws: &[u32]) -> String {
+    ws.iter()
+        .map(|w| w.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// Initial 160-word instance image for [`lazy_sim_module`].
+fn lazy_sim_inst() -> Vec<u32> {
+    let mut inst = vec![0u32; 160];
+    let seeds: [(usize, u32); 18] = [
+        (0, 0.5f32.to_bits()),
+        (1, 0.25f32.to_bits()),
+        (2, (-0.5f32).to_bits()),
+        (3, (-1.0f32).to_bits()),
+        (4, (-1.0f32).to_bits()),
+        (5, (-1.0f32).to_bits()),
+        (9, 1),
+        (10, 1),
+        (11, 1),
+        (15, 5.5f32.to_bits()),
+        (16, 9.5f32.to_bits()),
+        (17, 7.5f32.to_bits()),
+        (18, 0.5f32.to_bits()),
+        (19, 0.75f32.to_bits()),
+        (20, 0.25f32.to_bits()),
+        (21, 2.0f32.to_bits()),
+        (22, 3.0f32.to_bits()),
+        (23, 4.0f32.to_bits()),
+    ];
+    for (at, v) in seeds {
+        inst[at] = v;
+    }
+    inst
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// Filter, peak-envelope, and mode-update SIR lines for band `b` of [`lazy_sim_module`].
+fn lazy_band_head(b: usize) -> String {
+    let v = |k: usize| 100 + 40 * b + k;
+    let p = |w: usize| 11 + 2 * (3 * w + b);
+    let (v0, v1, v2, v3, v4, v5, v6) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6));
+    let (v7, v8, v9, v10, v11, v12) = (v(7), v(8), v(9), v(10), v(11), v(12));
+    let (v13, v14, v15, v16) = (v(13), v(14), v(15), v(16));
+    let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
+    format!(
+        "  %{v0}: f32 = load %{p0}\n  %{v1}: f32 = load %{p1}\n  %{v2}: f32 = mul %{v0}, %{v1}\n\
+         \x20 %{v3}: f32 = add %{v2}, %73\n  store %{p1}, %{v3}\n\
+         \x20 %{v4}: f32 = load %{p2}\n  %{v5}: f32 = mul %6, %{v4}\n  %{v6}: f32 = max %74, %{v5}\n\
+         \x20 store %{p2}, %{v6}\n  %{v7}: i32 = load %{p3}\n  %{v8}: i1 = cmp.eq %{v7}, %4\n\
+         \x20 %{v9}: i1 = cmp.ne %{v7}, %4\n  %{v10}: f32 = mul %7, %{v6}\n\
+         \x20 %{v11}: i1 = cmp.lt %{v3}, %{v10}\n  %{v12}: i1 = and %{v8}, %{v11}\n\
+         \x20 %{v13}: i1 = cmp.gt %{v3}, %8\n  %{v14}: i1 = and %{v9}, %{v13}\n\
+         \x20 %{v15}: i32 = select %{v12}, %5, %{v7}\n  %{v16}: i32 = select %{v14}, %4, %{v15}\n\
+         \x20 store %{p3}, %{v16}\n"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// Counter, frozen-latch, and output-accumulation SIR lines for band `b` of [`lazy_sim_module`].
+fn lazy_band_tail(b: usize) -> String {
+    let v = |k: usize| 100 + 40 * b + k;
+    let p = |w: usize| 11 + 2 * (3 * w + b);
+    let sum_in = if b == 0 {
+        "%74".to_string()
+    } else {
+        format!("%{}", 100 + 40 * (b - 1) + 33)
+    };
+    let (v6, v9, v14, v17, v18, v19) = (v(6), v(9), v(14), v(17), v(18), v(19));
+    let (v20, v21, v22, v23, v24, v25) = (v(20), v(21), v(22), v(23), v(24), v(25));
+    let (v26, v27, v28, v29, v33, v34) = (v(26), v(27), v(28), v(29), v(33), v(34));
+    let (p4, p5, p6, p7) = (p(4), p(5), p(6), p(7));
+    let out_store = if b == 2 {
+        format!("  %{v34}: ptr.dm = ptradd %3, %70\n  store %{v34}, %{v33}\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "  %{v17}: i32 = load %{p4}\n  %{v18}: i32 = add %{v17}, %5\n  %{v19}: i32 = conv %{v14}\n\
+         \x20 %{v20}: i32 = sub %5, %{v19}\n  %{v21}: i32 = mul %{v20}, %{v18}\n\
+         \x20 store %{p4}, %{v21}\n  %{v22}: f32 = load %{p5}\n  %{v23}: f32 = load %{p7}\n\
+         \x20 %{v24}: f32 = select %{v14}, %{v6}, %{v23}\n  store %{p7}, %{v24}\n\
+         \x20 %{v25}: f32 = conv %{v21}\n  %{v26}: i1 = cmp.lt %{v25}, %{v22}\n\
+         \x20 %{v27}: i1 = and %{v9}, %{v26}\n  %{v28}: f32 = load %{p6}\n\
+         \x20 %{v29}: f32 = select %{v27}, %{v24}, %{v28}\n  store %{p6}, %{v29}\n\
+         \x20 %{v33}: f32 = add {sum_in}, %{v29}\n{out_store}"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// Formats the preheader instance-word pointer setup and three-band loop body of
+/// [`lazy_sim_module`].
+fn lazy_sim_body() -> (String, String) {
+    let mut ptrs = String::new();
+    for w in 0..24usize {
+        let (kc, kp) = (10 + 2 * w, 11 + 2 * w);
+        ptrs.push_str(&format!(
+            "  %{kc}: i32 = const {w}\n  %{kp}: ptr.dm = ptradd %0, %{kc}\n"
+        ));
+    }
+    let body: String = (0..3usize)
+        .map(|b| format!("{}{}", lazy_band_head(b), lazy_band_tail(b)))
+        .collect();
+    (ptrs, body)
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-939, REQ-TC-940, REQ-TC-942
+/// Three-band event-driven SIR module (interleaved stride 3: bands 0 and 1 form a SIMD
+/// pair, band 2 is a scalar unit) with stepping `i32` counters (`w12..w14`), held
+/// thresholds (`w15..w17`), frozen latches (`w18..w20`), held sources (`w21..w23`),
+/// filter/envelope/arm state (`w0..w11`), and an optional reserve (`reserve %0 32 96`) so
+/// non-resident and resident/record builds exercise exact-match budget end (`D == n`),
+/// `D == 0` forced fires, mid-call and last-sample forced fires (`D > 0`), normal guard
+/// fires before budget expiry (`1 -> 0` and `0 -> 1` mode transitions), consecutive calls,
+/// and both paired and scalar lazy commits.
+fn lazy_sim_module(with_reserve: bool) -> sir::Module {
+    let inst = lazy_sim_inst();
+    let q = (-0.2f32).to_bits();
+    let (in1a, in1b) = (vec![q; 5], vec![q; 6]);
+    let mut in2 = vec![q; 18];
+    in2[3] = 4.0f32.to_bits();
+    in2[7] = 4.0f32.to_bits();
+    let reserve = if with_reserve {
+        " reserve %0 32 96"
+    } else {
+        ""
+    };
+    let (ptrs, body) = lazy_sim_body();
+    let text = format!(
+        "global @inst: dm 160 = [{inst_s}]\n\
+         global @in1a: pm 5 = [{in1a_s}]\nglobal @in1b: pm 6 = [{in1b_s}]\n\
+         global @in2: pm 18 = [{in2_s}]\nglobal @out1a: dm 5\nglobal @out1b: dm 6\nglobal @out2: dm 18\n\
+         func @step(ptr.dm noalias 160, i32, ptr.pm noalias 32, ptr.dm noalias 32) range %0 9 3 0 1{reserve} {{\n\
+         bb0(%0: ptr.dm, %1: i32, %2: ptr.pm, %3: ptr.dm):\n\
+         \x20 %4: i32 = const 0\n  %5: i32 = const 1\n  %6: f32 = const 1065185444\n\
+         \x20 %7: f32 = const 1056964608\n  %8: f32 = const 0\n{ptrs}  br bb1(%4)\n\
+         bb1(%70: i32):\n  %71: i1 = cmp.lt %70, %1\n  cbr %71, bb2(), bb3()\n\
+         bb2():\n  %72: ptr.pm = ptradd %2, %70\n  %73: f32 = load %72\n  %74: f32 = abs %73\n\
+         {body}  %75: i32 = add %70, %5\n  br bb1(%75)\nbb3():\n  ret\n}}\n\
+         func @harness() export {{\nbb0():\n  %0: ptr.dm = addr @inst\n\
+         \x20 %1: ptr.pm = addr @in1a\n  %2: ptr.dm = addr @out1a\n  %3: i32 = const 5\n\
+         \x20 call @step(%0, %3, %1, %2)\n  %4: ptr.pm = addr @in1b\n  %5: ptr.dm = addr @out1b\n\
+         \x20 %6: i32 = const 6\n  call @step(%0, %6, %4, %5)\n  %7: ptr.pm = addr @in2\n\
+         \x20 %8: ptr.dm = addr @out2\n  %9: i32 = const 18\n  call @step(%0, %9, %7, %8)\n  ret\n}}\n",
+        inst_s = fmt_sim_words(&inst),
+        in1a_s = fmt_sim_words(&in1a),
+        in1b_s = fmt_sim_words(&in1b),
+        in2_s = fmt_sim_words(&in2),
+    );
+    let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
+    m
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// Runs [`lazy_sim_module`] in the SIR interpreter and returns
+/// `out1a ++ out1b ++ out2 ++ inst[0..24]`.
+fn lazy_interp_want(m: &sir::Module) -> Vec<u32> {
+    let mut it = sir::Interp::new(m);
+    it.call("harness", &[]).unwrap();
+    let mut w = it.read_global("out1a", 5).unwrap();
+    w.extend(it.read_global("out1b", 6).unwrap());
+    w.extend(it.read_global("out2", 18).unwrap());
+    w.extend(it.read_global("inst", 24).unwrap());
+    w
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// Runs compiled assembly for [`lazy_sim_module`] in the SHARC simulator on `cpu` and
+/// asserts bit-identical outputs and instance words against `want`.
+fn run_lazy_sim((cpu, tag): (Cpu, &str), asm: &str, want: &[u32]) {
+    let linked = simrun::build_for(asm, "harness", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+    let (_, _, _, s) = simrun::run(&linked, &[], 0).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let (o1a, o1b, o2, inst) = (
+        linked.sym("out1a"),
+        linked.sym("out1b"),
+        linked.sym("out2"),
+        linked.sym("inst"),
+    );
+    let mut got: Vec<u32> = (0..5).map(|k| s.read_dm32(o1a + k).unwrap()).collect();
+    got.extend((0..6).map(|k| s.read_dm32(o1b + k).unwrap()));
+    got.extend((0..18).map(|k| s.read_dm32(o2 + k).unwrap()));
+    got.extend((0..24).map(|k| s.read_dm32(inst + k).unwrap()));
+    assert_eq!(got, want, "{tag} on {cpu:?} diverged from interpreter");
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-938, REQ-TC-939, REQ-TC-940, REQ-TC-941, REQ-TC-942
+/// End-to-end SHARC simulator test for lazy counters, lazy latches and forced fires on both
+/// CPUs: checks off-by-default bit-identity, verifies the `.ksd` drops counters, deadline
+/// ops and latch stores while declaring `budget TAB.`, and confirms bit-exact output and
+/// final state across exit, call, fast-fire, and resident-record builds (with consecutive
+/// calls, `D > 0` and `D == 0` forced fires, and normal guard fires before budget expiry).
+#[test]
+fn lazy_counters_and_forced_fires_match_the_interpreter() {
+    CPUS.into_iter().for_each(lazy_counters_and_forced_fires_on);
+}
+
+// TRLC-LINKS: REQ-TC-937, REQ-TC-942
+/// [`lazy_counters_and_forced_fires_match_the_interpreter`] on `cpu`.
+fn lazy_counters_and_forced_fires_on(cpu: Cpu) {
+    let base = lazy_sim_module(false);
+    let want = lazy_interp_want(&base);
+    let guard = |(exit, record, fast_fire): (bool, bool, bool), lazy| sir::clock::Guard {
+        fire: false,
+        exit,
+        force: Some(true),
+        freeze: Some(true),
+        record: Some(record),
+        pm: Some(false),
+        hoist: Some(true),
+        deadline: Some(true),
+        fast_fire: Some(fast_fire),
+        lazy,
+    };
+    // Verify off-by-default bit-identity on descriptions and on a bound non-lazy module.
+    assert_eq!(
+        sharc_cc::clockk::descriptions(&base, guard((true, false, false), None)),
+        sharc_cc::clockk::descriptions(&base, guard((true, false, false), Some(false))),
+        "{cpu:?}: exit ksd with lazy=None must match lazy=false"
+    );
+    let mut off_guard = guard((false, true, false), None);
+    off_guard.force = Some(false);
+    off_guard.freeze = Some(false);
+    let asm_none = asm_with_guard(resident_module(), off_guard, cpu);
+    off_guard.lazy = Some(false);
+    let asm_off = asm_with_guard(resident_module(), off_guard, cpu);
+    assert_eq!(
+        asm_none, asm_off,
+        "{cpu:?}: lazy=None must match lazy=false"
+    );
+
+    let descs = sharc_cc::clockk::descriptions(&base, guard((true, false, false), Some(true)));
+    assert_eq!(descs.len(), 1);
+    let ksd = &descs[0];
+    assert!(ksd.contains(" budget TAB."), "expected budget:\n{ksd}");
+    assert!(
+        !ksd.contains("dl = isub "),
+        "deadline op must leave hot body:\n{ksd}"
+    );
+    for off in [12, 13, 14, 18, 19, 20] {
+        assert!(
+            !ksd.contains(&format!("INST@{off}")),
+            "lazy word INST@{off} must leave hot body:\n{ksd}"
+        );
+    }
+
+    let configs = [
+        ("lazy-exit", false, true, false, false),
+        ("lazy-exit-fast", false, true, false, true),
+        ("lazy-call", false, false, false, false),
+        ("lazy-call-fast", false, false, false, true),
+        ("lazy-exit-resident", true, true, true, false),
+        ("lazy-exit-resident-fast", true, true, true, true),
+    ];
+    for (tag, res, exit, rec, ff) in configs {
+        let m = lazy_sim_module(res);
+        let asm = asm_with_guard(m, guard((exit, rec, ff), Some(true)), cpu);
+        run_lazy_sim((cpu, tag), &asm, &want);
+    }
 }

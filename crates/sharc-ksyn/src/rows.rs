@@ -886,10 +886,11 @@ impl<'c, 'a> Rows<'c, 'a> {
         self.pair_ok(s.mul, Some(a))
     }
 
-    // TRLC-LINKS: REQ-TC-859
-    /// The loop's last instructions a guard call may not be in (an exit leaves the loop).
+    // TRLC-LINKS: REQ-TC-859, REQ-TC-939
+    /// The loop's last instructions a guard call may not be in (an exit or tracked guard
+    /// leaves the loop).
     fn tail(&self) -> i32 {
-        if self.cx.d.exit_guard() {
+        if self.cx.d.exits_on_fire() {
             0
         } else {
             self.cx.m.call_tail()

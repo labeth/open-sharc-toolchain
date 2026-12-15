@@ -6966,6 +6966,151 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs fast_fire_matches_the_interpreter (the shim is shorter, the
     interpreter's words with exit and call guards and live and kept registers, both CPUs) and
     fast_fire_cuts_shadow_guarded_and_frozen_fire_cost.
+- id: REQ-TC-937
+  title: Lazy counters and lazy latches of a bound clocked loop, off by default
+  text: Where freezing of levels is enabled, counter deadlines are enabled and lazy counters are enabled, when the
+    compiler plans the lanes of a clocked sample loop, the toolchain shall replace the deadline test of its stepping
+    counters by a carried budget word, the least number of hot iterations over which every qualifying compare keeps its
+    guess, computed at the edges, and take out of the hot path the update of each stepping counter and the store of
+    each frozen latch whose old value no other hot value reads, when the obligations of REQ-TC-938 are discharged.
+  status: draft
+  notes: |-
+    Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. Setting SIR_CLOCK_LAZY=1 or
+    sir::clock::Guard::lazy. The counters are found by rule (a stepping i32 word Prev(k) + 1 whose old and next
+    values are outside the cone of every other hot root), the latches from freeze::latch. sir::clock::lazy (extract),
+    freeze.rs (flips, min_horizon), plan.rs (budget, lazy_counters, lazy_latches). trk (frozen exit and call
+    descriptions): ii bound 85 -> 80 on both CPUs (three counters' loads, adds and stores, the latch's store and the
+    deadline's isub and imin leave the hot body). Options considered: keep one counter as the iteration index and
+    derive the others from it (no engine change; estimated about 83, since the deadline test stays in the loop).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs lazy_counters_and_forced_fires_match_the_interpreter (the
+    output with the setting off is the output without it); trk in the simulator on both CPUs with the setting on
+    (bench and held tone, output hashes today's); -O2, -O2 -ffast-math and -Os listings unchanged.
+- id: REQ-TC-938
+  title: Obligations of lazy counters, budgets and lazy latches
+  text: Where lazy counters are enabled, when the compiler plans the lanes of a clocked sample loop, the toolchain shall
+    make a counter lazy only when the obligation that e steps of plus one equal one addition of e in wrapping 32-bit
+    arithmetic is discharged, use a budget word only when the obligations of its minimum and of its decrement across
+    calls are discharged, and make a frozen latch lazy only when the obligation that its select is idempotent and that
+    its commit gives the latch's value after a hot iteration and the old value otherwise, bit for bit, is discharged.
+  status: draft
+  notes: |-
+    Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. Nine obligations in the proof ledger
+    (crates/sir-smt/proofs/obligations.sir): counter_step, budget_min, budget_sub, latch for f32, i32 and u32 with
+    either arm order (f32 compared through its bits, so NaN and signed zero are exact). Nothing is trusted: a word
+    whose obligation is not discharged keeps its per-sample update. sir::clock::lazy (counter_step_obligation,
+    budget_min_obligation, budget_sub_obligation, latch_obligation).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/ledger.rs lazy_obligations_are_recorded and tests/clock_table.rs
+    lazy_counters_and_latches_match_original.
+- id: REQ-TC-939
+  title: A budget and an elapsed count on a kernel description's guard
+  text: When the kernel engine reads a kernel description, the toolchain shall accept on a guard an optional budget
+    clause naming an integer table word or an elapsed clause, and refuse it with a reason when the budget word is not an
+    integer table word, is not among the words the guard writes, or the guard has an inline routine or a store with a
+    last-iteration patch.
+  status: draft
+  notes: |-
+    Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. A tracked call guard leaves the loop on a
+    fire like an exit guard and follows every store of its iteration (ir.rs order edges). Table words the loop does
+    not load (the budget, a lazy latch's carried value) go to a DM block of their own, so the table's circular length
+    stays. A description without either clause is read, scheduled and emitted as before. sharc-ksyn desc.rs (Track),
+    ksd.rs, check.rs, ir.rs, layout.rs; sir::clock::kdesc (the budget clause).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs invalid_budget_descriptions_refused and
+    budget_and_elapsed_kernels_validate.
+- id: REQ-TC-940
+  title: Segments of a kernel bounded by its budget, and forced fires
+  text: When the kernel engine emits a kernel, the toolchain shall, for a guard with a budget, run at most the budget's
+    hot iterations from each entry and re-entry, run the routine for the following iteration when iterations are left
+    and the budget is spent, keep in a word of the kernel's instance the number of hot iterations since the entry or the
+    last fire at each call of the routine and zero otherwise, and return the hot iterations of the last segment.
+  status: draft
+  notes: |-
+    Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. The entry (dispatch) loads the budget,
+    takes the segment min(left, max(budget, 0)) and keeps what is left beyond it; the fire codes add it back. The
+    elapsed word is per instance (no static storage, REQ-TC-861), zero at entry and after each fire, so the fire code
+    of an always firing guard stores nothing. The steady state and the hardware loop are unchanged; trk's always-fire
+    path costs 287 -> 281 (adsp-2146x) and 360 -> 352 (adsp-2156x) cycles an iteration. sharc-ksyn emit.rs
+    (TrackState), emit_frame.rs (dispatch_entry), emit_exit.rs (fire codes, next, forced), emit_loop.rs.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs budget_and_elapsed_kernels_validate.
+- id: REQ-TC-941
+  title: Validation of budgeted kernels with forced fires
+  text: When the kernel engine validates a kernel, the toolchain shall, for a guard with a budget or an elapsed clause,
+    run the kernel against the description with budgets from zero to beyond the count, forced and guard fires in every
+    site and in sequence, and refills of the budget by the routine, comparing the memory, the pointers, the elapsed
+    word at every call of the routine and at the return, and the returned count.
+  status: draft
+  notes: |-
+    Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. The description's meaning with a budget is
+    in symref (a forced fire runs the routine for the iteration after the budget's last); no new trusted step.
+    Mutations refused on both CPUs (nine): a wrong budget clamp, a forced fire skipped (budget zero, end of a
+    segment), elapsed off by one, the zero of the elapsed word broken at entry or after a fire, the count beyond the
+    segment dropped, the forced fire's count off by one, a wrong returned count. sharc-ksyn symref.rs, validate.rs (budget_courses), symx.rs (PASS).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs budget_and_elapsed_kernels_validate and
+    changed_budget_code_fails (on both CPUs).
+- id: REQ-TC-942
+  title: The commit of lazy words at a fire and at the end of a call
+  text: Where lazy counters are enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall bring each lazy counter forward by the elapsed count and set each lazy latch to
+    its carried value when the elapsed count is above zero, in the exact iteration before it reads them and after the
+    kernel's call, and decrement a budget word that stays in the instance by the elapsed count after the call.
+  status: draft
+  notes: |-
+    Drafted by agent clock14 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.22. Designed and
+    implemented by Gemini 4 Neon under the agent's direction and review. The exact iteration reads the elapsed word
+    through its kernel pointer (no new argument, the shims are unchanged); a counter the iteration stores on every
+    path is fused into its own step (Prev(k) + 1 read as Load(k) + (elapsed + 1)), a latch the iteration may not store
+    is set before its first read, or on the else arm of the one group that overwrites it. A fallback run of the loop
+    marks the resident table dirty, so the budget is computed again. sir::clock::bind (commit, rewrite), fire/whole.rs,
+    fire/emit.rs, fire/rest.rs, emit.rs (the loop without a kernel).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs lazy_counters_and_forced_fires_match_the_interpreter (exit
+    and call guards, fast fire path, resident record, budgets reached mid-call and at the last sample, consecutive
+    calls, both CPUs).
 - id: REQ-TC-950
   title: The rotation window of modify-register rotation chosen per function
   text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest

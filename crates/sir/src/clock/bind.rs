@@ -108,6 +108,9 @@ pub struct Bound {
     /// ([`KernelDesc::record`], lane x; lane y's follows it): in its DM part, or with `pm`
     /// in its part in program memory.
     pub record: Vec<(u32, bool)>,
+    /// The word of the kernel's instance (DM part) holding the elapsed hot-iteration count
+    /// passed to the exact iteration (`None` when the description does not track elapsed).
+    pub elapsed_word: Option<u32>,
     /// File-scope assembly: the kernel, its blocks and the guard's routine.
     pub asm: String,
 }
@@ -181,6 +184,9 @@ pub(super) struct Cx<'a> {
     /// The kernel's instance has a part in program memory: the word of the program's
     /// instance that points to the reserve's part there, and the part's place in it.
     pub(super) pm: Option<(u32, u32)>,
+    /// The DM word of the kernel's instance holding `elapsed` (`None` when not tracked;
+    /// placeholder `Some(0)` during pre-synthesis probe).
+    pub(super) elapsed_word: Option<u32>,
 }
 
 /// How the loop counts: `for (ind = start; ind < bound; ind++)`.
@@ -317,7 +323,7 @@ fn instance(f: &Function, lf: &Lifted) -> R<Value> {
 }
 
 impl<'a> Cx<'a> {
-    // TRLC-LINKS: REQ-TC-833
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-942
     /// The loop of `lf` in `f` as binding needs it, or why it does not bind.
     fn new(f: &Function, (lf, plan): (&'a Lifted, &'a Plan), d: &KernelDesc) -> R<Cx<'a>> {
         let l = &lf.l;
@@ -349,6 +355,7 @@ impl<'a> Cx<'a> {
             reads_inst: d.pointers.contains(&Pointer::Instance),
             record: Vec::new(),
             pm: None,
+            elapsed_word: plan.has_lazy().then_some(0),
         })
     }
 
@@ -919,7 +926,7 @@ impl Exact<'_> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-833
+// TRLC-LINKS: REQ-TC-833, REQ-TC-942
 /// The function `name` that runs one exact iteration of the loop of `cx` in `f` and then
 /// stores the table words of `tables` the iteration may have changed, with the outside
 /// values the caller has to hand over (by word). With `env` the function has a parameter
@@ -972,7 +979,7 @@ fn exact(
         x.define(v)?;
     }
     x.entry.extend(back);
-    signed(x, (f, cx), (name, env))
+    signed(x, (f, cx), (name, env, tables))
 }
 
 /// The function a guard's routine calls, the outside values its caller hands over (by
@@ -1022,38 +1029,197 @@ pub(super) fn touched(c: &Function, cx: &Cx, own: &[Value]) -> Touched {
     t
 }
 
-// TRLC-LINKS: REQ-TC-833, REQ-TC-837, REQ-TC-839
+// TRLC-LINKS: REQ-TC-942
+/// Finds the first `(word, pm)` slot in `tables` holding carried coefficient `coef_ix`.
+pub(super) fn coef_slot(tables: &[TableWord], coef_ix: u32) -> R<(u32, bool)> {
+    tables
+        .iter()
+        .find(|t| t.value == Some(Ref::Coef(coef_ix)))
+        .map(|t| (t.word, t.pm))
+        .ok_or_else(|| format!("missing carried word c:{coef_ix} in kernel tables"))
+}
+
+// TRLC-LINKS: REQ-TC-942
+/// Appends a load of `kernel[word]` (the per-instance `elapsed` word) into block `b` of `c`.
+pub(super) fn load_elapsed((c, b): (&mut Function, usize), (kernel, word): (Value, u32)) -> Value {
+    let off = push(
+        (c, b),
+        (Opcode::Const, Type::I32),
+        (Imm::Int(i64::from(word)), vec![]),
+    );
+    let ptr = push(
+        (c, b),
+        (Opcode::PtrAdd, Type::Ptr(Space::Dm)),
+        (Imm::None, vec![kernel, off]),
+    );
+    push((c, b), (Opcode::Load, Type::I32), (Imm::None, vec![ptr]))
+}
+
+// TRLC-LINKS: REQ-TC-942
+/// Emits `c += elapsed` stores into `b` for every lazy counter in `counters`.
+fn emit_counter_commits(b: &mut Builder, counters: &[Key], elapsed: Value) {
+    for k in counters {
+        let a = b.address(k);
+        let cur = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
+        let next = b.push((Opcode::Add, Type::I32), Imm::None, vec![cur, elapsed]);
+        b.store(a, next);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-942
+/// Emits `w = k[coef]` stores into `b` for every lazy latch in `cx.plan.lazy_latches`.
+fn emit_latch_commits(b: &mut Builder, (cx, k, tables): (&Cx, Kernel, &[TableWord])) -> R<()> {
+    for (key, word_id) in &cx.plan.lazy_latches {
+        let Node::Word(ix) = *cx.plan.dag.node(*word_id) else {
+            return Err("lazy latch is not a carried word".into());
+        };
+        let slot = coef_slot(tables, ix)?;
+        let src = part_word(b, k, slot)?;
+        let ty = cx.lf.word_ty[key];
+        let val = b.push((Opcode::Load, ty), Imm::None, vec![src]);
+        let dst = b.address(key);
+        b.store(dst, val);
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-942
+/// Resolves the kernel handle (with PM part loaded if any lazy latch resides in PM) and
+/// returns `(kernel_handle, loaded_pm_ptr)`.
+fn latch_kernel(
+    b: &mut Builder,
+    (cx, kernel, tables): (&Cx, Value, &[TableWord]),
+) -> (Kernel, Option<Value>) {
+    let need_pm = cx.plan.lazy_latches.iter().any(|&(_, word_id)| {
+        matches!(cx.plan.dag.node(word_id), Node::Word(ix) if coef_slot(tables, *ix).is_ok_and(|(_, pm)| pm))
+    });
+    if !need_pm {
+        return ((kernel, None), None);
+    }
+    let kk = cx.kernel(b, kernel);
+    let pm_ptr = kk.1.map(|p| p.0);
+    (kk, pm_ptr)
+}
+
+// TRLC-LINKS: REQ-TC-942
+/// Builds the lazy-counter (`c += elapsed`) and lazy-latch (`w = k[coef]`) commit blocks
+/// guarded by `elapsed > 0` (cold branch, reading `elapsed` from `kernel[elapsed_word]`) at
+/// the entry of an exact-iteration function, entering `cont` afterwards. Returns
+/// `(entry_term, pm_ptr_loaded_if_any)`.
+pub(super) fn commit_in_exact(
+    (c, cx): (&mut Function, &Cx),
+    (kernel, tables): (Value, &[TableWord]),
+    cont: Block,
+) -> R<(Term, Option<Value>)> {
+    let to_cont = Target {
+        block: cont,
+        args: Vec::new(),
+    };
+    if cx.plan.lazy_counters.is_empty() && cx.plan.lazy_latches.is_empty() {
+        return Ok((Term::Br(to_cont), None));
+    }
+    let el_word = cx
+        .elapsed_word
+        .ok_or("a tracked kernel without an elapsed word")?;
+    let elapsed = load_elapsed((c, 0), (kernel, el_word));
+    let zero = push((c, 0), (Opcode::Const, Type::I32), (Imm::Int(0), vec![]));
+    let gt = push(
+        (c, 0),
+        (Opcode::Cmp, Type::I1),
+        (Imm::Cond(Cond::Gt), vec![elapsed, zero]),
+    );
+    c.blocks[0].prob = Some(1);
+    let commit = c.add_block();
+    let cb = commit.0 as usize;
+    let mut b = Builder::outside(c, cx.lf, cx.plan);
+    emit_counter_commits(&mut b, &cx.plan.lazy_counters, elapsed);
+    let pm_ptr = if cx.plan.lazy_latches.is_empty() {
+        None
+    } else {
+        let (kk, pm_ptr) = latch_kernel(&mut b, (cx, kernel, tables));
+        emit_latch_commits(&mut b, (cx, kk, tables))?;
+        pm_ptr
+    };
+    let insts = std::mem::take(&mut b.insts);
+    (c.blocks[cb].insts, c.blocks[cb].term) = (insts, Term::Br(to_cont.clone()));
+    let to_commit = Target {
+        block: commit,
+        args: Vec::new(),
+    };
+    Ok((Term::CondBr(gt, to_commit, to_cont), pm_ptr))
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-942
+/// Entry terminator for an exact-iteration function: branches straight to `header`, or
+/// guards it with [`commit_in_exact`] when `cx.plan.has_lazy()`.
+pub(super) fn exact_entry_term(
+    (c, cx): (&mut Function, &Cx),
+    (kernel, tables): (Value, &[TableWord]),
+    header: Block,
+) -> R<(Term, Option<Value>)> {
+    if cx.plan.has_lazy() {
+        return commit_in_exact((c, cx), (kernel, tables), header);
+    }
+    Ok((
+        Term::Br(Target {
+            block: header,
+            args: Vec::new(),
+        }),
+        None,
+    ))
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-837, REQ-TC-839, REQ-TC-942
+/// The parameter list of an exact-iteration function: instance, stream pointers, kernel
+/// instance (when not resident), optional `env`, and optional kept-word `frame`.
+pub(super) fn exact_params(
+    cx: &Cx,
+    (kernel, env, frame): (Value, Option<Value>, Option<Value>),
+) -> Vec<Value> {
+    let streams = cx.streams.iter().map(|s| s.0);
+    let own = cx.place.is_none().then_some(kernel);
+    std::iter::once(cx.inst)
+        .chain(streams)
+        .chain(own)
+        .chain(env)
+        .chain(frame)
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-837, REQ-TC-839, REQ-TC-942
 /// The function `name` of the finished copy `x` of `f` with the values handed over: its
-/// parameters are the instance, the stream pointers, the kernel's instance, with `env`
-/// the pointer to those values, and the pointer to the frame if the frame has words.
-fn signed(x: Exact, (f, cx): (&Function, &Cx), (name, env): (&str, bool)) -> R<Routine> {
+/// parameters are the instance, the stream pointers, the kernel's instance (when not
+/// resident), with `env` the pointer to those values, and the pointer to the frame if the
+/// frame has words. When the plan tracks `elapsed`, it is loaded from the kernel's instance.
+fn signed(
+    x: Exact,
+    (f, cx): (&Function, &Cx),
+    (name, env, tables): (&str, bool, &[TableWord]),
+) -> R<Routine> {
     let (at, frame, kernel, kernel_pm) = (x.env, x.frame, x.kernel, x.kernel_pm);
     let (mut c, handed, entry) = (x.c, x.handed, x.entry);
     if !env && !handed.is_empty() {
         return Err("an outside value the table words bring in".into());
     }
-    let streams = cx.streams.iter().map(|s| s.0);
-    let own = cx.place.is_none().then_some(kernel);
-    let params = std::iter::once(cx.inst).chain(streams).chain(own);
-    let params = params.chain(env.then_some(at));
     let framed = (!frame.at.is_empty()).then_some(frame.ptr);
-    let params: Vec<Value> = params.chain(framed).collect();
+    let params = exact_params(cx, (kernel, env.then_some(at), framed));
     c.sig = Sig {
         params: params.iter().map(|p| c.ty(*p)).collect(),
         ret: None,
         variadic: false,
     };
-    let enter = Target {
-        block: Block(cx.lf.l.header as u32),
-        args: Vec::new(),
-    };
-    (c.blocks[0].params, c.blocks[0].insts, c.blocks[0].term) = (params, entry, Term::Br(enter));
+    let header = Block(cx.lf.l.header as u32);
+    c.blocks[0].params = params;
+    c.blocks[0].insts = entry;
+    let (term, commit_pm) = exact_entry_term((&mut c, cx), (kernel, tables), header)?;
+    c.blocks[0].term = term;
     c.name = name.to_string();
     c.attrs = exact_attrs(f, cx.inst);
     crate::opt::remove_unreachable(&mut c);
     let own: Vec<Value> = [at, frame.ptr, kernel]
         .into_iter()
         .chain(kernel_pm)
+        .chain(commit_pm)
         .collect();
     let touched = touched(&c, cx, &own);
     Ok(Routine {
@@ -1202,6 +1368,56 @@ fn runs(f: &mut Function, cx: &Cx, (e, least): (&Entry, u32)) -> R<Value> {
 type Code = (Vec<Inst>, Term);
 
 // TRLC-LINKS: REQ-TC-833, REQ-TC-869
+/// Wires the optional dirty-word refill branch from `run` and returns the block where the
+/// kernel call starts.
+fn wire_refill(
+    f: &mut Function,
+    (run, first): (Block, Vec<Inst>),
+    (test, refill): (Option<Value>, Option<Vec<Inst>>),
+) -> Block {
+    let (Some(t), Some(insts)) = (test, refill) else {
+        f.block_mut(run).insts = first;
+        return run;
+    };
+    let to = |block: Block| Target {
+        block,
+        args: Vec::new(),
+    };
+    let (fill, go) = (f.add_block(), f.add_block());
+    put(f, run, (first, Term::CondBr(t, to(fill), to(go))));
+    put(f, fill, (insts, Term::Br(to(go))));
+    go
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-942
+/// Appends the post-call lazy commit guard (if any) and shadow fixups (`tail`) after `go`,
+/// ending at `end`.
+fn wire_commit(
+    f: &mut Function,
+    (go, mut insts, tail): (Block, Vec<Inst>, Vec<Inst>),
+    (commit, end): (Option<(Value, Vec<Inst>)>, Target),
+) {
+    let Some((gt, commit_insts)) = commit else {
+        insts.extend(tail);
+        put(f, go, (insts, Term::Br(end)));
+        return;
+    };
+    let to = |block: Block| Target {
+        block,
+        args: Vec::new(),
+    };
+    let (commit_blk, done_blk) = (f.add_block(), f.add_block());
+    let to_done = to(done_blk);
+    put(
+        f,
+        go,
+        (insts, Term::CondBr(gt, to(commit_blk), to_done.clone())),
+    );
+    put(f, commit_blk, (commit_insts, Term::Br(to_done)));
+    put(f, done_blk, (tail, Term::Br(end)));
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-942
 /// Rewrites `f`: the preheader tests whether the kernel may run and enters a new block
 /// that makes the kernel's instance (state words zero, tables filled), calls the kernel for
 /// every iteration with the outside values `env` of the exact iteration behind its own
@@ -1225,30 +1441,25 @@ fn rewrite(
     let test = site.setup(&mut b)?;
     let first = std::mem::take(&mut b.insts);
     let refill = site.refill(&mut b)?;
-    let tys = site.call(&mut b, (&e, env))?;
+    let (tys, elapsed) = site.call(&mut b, (&e, env))?;
+    let commit = elapsed
+        .map(|el| site.commit(&mut b, el))
+        .transpose()?
+        .flatten();
     let call = std::mem::take(&mut b.insts);
+    shadows(&mut b, cx);
+    let tail = std::mem::take(&mut b.insts);
     let fallback = site.clear(&mut b);
     let to = |block: Block, args: Vec<Value>| Target { block, args };
     let header = Block(l.header as u32);
     let start = to(header, vec![cx.count.start]);
     let run = f.add_block();
-    let go = match (test, refill) {
-        (Some(t), Some(insts)) => {
-            let (fill, go) = (f.add_block(), f.add_block());
-            let term = Term::CondBr(t, to(fill, Vec::new()), to(go, Vec::new()));
-            put(f, run, (first, term));
-            put(f, fill, (insts, Term::Br(to(go, Vec::new()))));
-            go
-        }
-        _ => {
-            f.block_mut(run).insts = first;
-            run
-        }
-    };
+    let go = wire_refill(f, (run, first), (test, refill));
     // The call follows what the block has (the fill, when there is no dirty word).
     let mut insts = std::mem::take(&mut f.block_mut(go).insts);
     insts.extend(call);
-    put(f, go, (insts, Term::Br(to(header, vec![cx.count.bound]))));
+    let end = to(header, vec![cx.count.bound]);
+    wire_commit(f, (go, insts, tail), (commit, end));
     let slow = match fallback {
         Some(insts) => {
             let slow = f.add_block();
@@ -1350,11 +1561,11 @@ impl<'a> Site<'a> {
         Ok(Some(std::mem::take(&mut b.insts)))
     }
 
-    // TRLC-LINKS: REQ-TC-833, REQ-TC-837, REQ-TC-900
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-837, REQ-TC-900, REQ-TC-942
     /// The kernel's call with the pointers and count of entry `e` and the outside values
-    /// `env`, the record's words copied back and the shadow words fixed; the types of the
-    /// call's arguments.
-    fn call(&self, b: &mut Builder, (e, env): (&Entry, &[Value])) -> R<Vec<Type>> {
+    /// `env`, and the record's words copied back; returns the call's argument types and the
+    /// `elapsed` return value when the plan tracks elapsed / budget.
+    fn call(&self, b: &mut Builder, (e, env): (&Entry, &[Value])) -> R<(Vec<Type>, Option<Value>)> {
         let cx = self.cx;
         let ptrs = e.ptrs.iter().map(|p| p.0);
         let inst = cx.reads_inst.then_some(cx.inst);
@@ -1371,17 +1582,69 @@ impl<'a> Site<'a> {
         }
         args.extend(env);
         let tys: Vec<Type> = args.iter().map(|a| b.f.ty(*a)).collect();
+        let elapsed = cx.plan.has_lazy().then(|| b.f.new_value(Type::I32));
         b.insts.push(Inst {
-            result: None,
-            ty: None,
+            result: elapsed,
+            ty: elapsed.map(|_| Type::I32),
             op: Opcode::Call,
             flags: Flags::default(),
             imm: Imm::Sym(self.bound.kernel.clone(), 0),
             args,
         });
         copy(b, cx, (self.k, false))?;
-        shadows(b, cx);
-        Ok(tys)
+        Ok((tys, elapsed))
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Resident table slots in `self.once` holding the carried budget coefficient word.
+    fn resident_budget_slots(&self) -> Vec<(u32, bool)> {
+        let Some(&Node::Word(ix)) = self.cx.plan.budget.map(|n| self.cx.plan.dag.node(n)) else {
+            return Vec::new();
+        };
+        self.once
+            .iter()
+            .filter(|t| t.value == Some(Ref::Coef(ix)))
+            .map(|t| (t.word, t.pm))
+            .collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Decrements every resident budget slot in `slots` by `elapsed`.
+    fn decrement_budget(&self, b: &mut Builder, slots: &[(u32, bool)], elapsed: Value) -> R<()> {
+        for &slot in slots {
+            let a = part_word(b, self.k, slot)?;
+            let cur = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
+            let next = b.push((Opcode::Sub, Type::I32), Imm::None, vec![cur, elapsed]);
+            b.store(a, next);
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Builds the `elapsed > 0` test (appended to `b`) and the commit instructions
+    /// (lazy counters `c += elapsed`, lazy latches `w = k[coef]`, and resident budget word
+    /// decrement `D -= elapsed`) when any of them are present.
+    fn commit(&self, b: &mut Builder, elapsed: Value) -> R<Option<(Value, Vec<Inst>)>> {
+        let cx = self.cx;
+        let res_budget = self.resident_budget_slots();
+        let nothing = cx.plan.lazy_counters.is_empty()
+            && cx.plan.lazy_latches.is_empty()
+            && res_budget.is_empty();
+        if nothing {
+            return Ok(None);
+        }
+        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        let gt = b.push(
+            (Opcode::Cmp, Type::I1),
+            Imm::Cond(Cond::Gt),
+            vec![elapsed, zero],
+        );
+        let before = std::mem::take(&mut b.insts);
+        emit_counter_commits(b, &cx.plan.lazy_counters, elapsed);
+        emit_latch_commits(b, (cx, self.k, &self.bound.tables))?;
+        self.decrement_budget(b, &res_budget, elapsed)?;
+        let commit_insts = std::mem::replace(&mut b.insts, before);
+        Ok(Some((gt, commit_insts)))
     }
 
     // TRLC-LINKS: REQ-TC-869
@@ -1588,13 +1851,13 @@ impl Names {
     }
 }
 
-// TRLC-LINKS: REQ-TC-833
+// TRLC-LINKS: REQ-TC-833, REQ-TC-942
 /// What the module gets for a bound loop: the exact iteration `cold`, the kernel (called
-/// with arguments of types `params`) as an external, the assembly.
-fn added(bound: Bound, (cold, params): (Function, Vec<Type>)) -> Added {
+/// with arguments of types `params` and return `ret`) as an external, the assembly.
+fn added(bound: Bound, (cold, params, ret): (Function, Vec<Type>, Option<Type>)) -> Added {
     let sig = Sig {
         params,
-        ret: None,
+        ret,
         variadic: false,
     };
     let externs = vec![Extern::Func(bound.kernel.clone(), sig)];
@@ -1700,7 +1963,35 @@ fn reside(
     Ok((dirty, resident))
 }
 
-// TRLC-LINKS: REQ-TC-833, REQ-TC-834, REQ-TC-839
+// TRLC-LINKS: REQ-TC-869, REQ-TC-900, REQ-TC-930, REQ-TC-942
+/// Applies `bound`'s placement (residency, PM part, `elapsed_word`, and record mapping) to
+/// `cx`, returning `(dirty_words, resident_table_flags)`.
+fn configure_bound(
+    (f, job): (&Function, &Job),
+    cx: &mut Cx,
+    (bound, reserve, pm_room): (&Bound, Option<(u32, u32)>, Option<super::resident::PmRoom>),
+) -> R<(Vec<u32>, Vec<bool>)> {
+    let (dirty, resident) = match bound.resident {
+        true => reside(f, cx, (job, bound, reserve))?,
+        false => (Vec::new(), vec![false; bound.tables.len()]),
+    };
+    cx.pm = place_pm((f, job.lf), pm_room, (bound.pm_words, bound.resident))?;
+    cx.elapsed_word = match cx.plan.has_lazy() {
+        true => Some(
+            bound
+                .elapsed_word
+                .ok_or("a tracked kernel without an elapsed word")?,
+        ),
+        false => None,
+    };
+    let words = job.desc.record.iter().zip(&bound.record);
+    let words =
+        words.flat_map(|((x, y), (at, pm))| [Some((*x, *at, *pm)), y.map(|y| (y, at + 1, *pm))]);
+    cx.record = words.flatten().collect();
+    Ok((dirty, resident))
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-834, REQ-TC-839, REQ-TC-942
 /// Binds the loop of `job` in `f` to the kernel `make` gives for its description; what the
 /// module gets, or why the loop stays as it is (`f` is then unchanged).
 pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
@@ -1731,15 +2022,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         fast_fire: job.fast_fire,
     };
     let bound = make(&req)?;
-    let (dirty, resident) = match bound.resident {
-        true => reside(f, &mut cx, (job, &bound, req.reserve))?,
-        false => (Vec::new(), vec![false; bound.tables.len()]),
-    };
-    cx.pm = place_pm((f, lf), pm_room, (bound.pm_words, bound.resident))?;
-    let words = job.desc.record.iter().zip(&bound.record);
-    let words =
-        words.flat_map(|((x, y), (at, pm))| [Some((*x, *at, *pm)), y.map(|y| (y, at + 1, *pm))]);
-    cx.record = words.flatten().collect();
+    let (dirty, resident) = configure_bound((f, job), &mut cx, (&bound, req.reserve, pm_room))?;
     let mut cold = exact_for((&*f, &cx), (name, env, form), (&bound.tables, fast))?;
     if let (Some(base), false) = (cx.place, cx.record.is_empty()) {
         redirect(&mut cold.func, &cx, base)?;
@@ -1750,7 +2033,8 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         super::trace(f, lf.l.header, &note);
     }
     let params = rewrite(f, &cx, (&bound, &cold.handed, &resident))?;
-    let mut added = added(bound, (cold.func, params));
+    let ret = cx.plan.has_lazy().then_some(Type::I32);
+    let mut added = added(bound, (cold.func, params, ret));
     added.dirty = dirty;
     Ok(added)
 }

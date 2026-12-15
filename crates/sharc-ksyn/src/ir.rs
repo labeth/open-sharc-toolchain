@@ -474,7 +474,7 @@ fn guard_edges(d: &Desc, g: &mut Graph) {
     g.edges.extend(edges);
 }
 
-// TRLC-LINKS: REQ-TC-858
+// TRLC-LINKS: REQ-TC-858, REQ-TC-939
 /// The order edges of residual guard call `gk` (routine `r`, docs/design/ksyn.md 3.7): every
 /// access of the routine's objects comes first (distance 0, `check` puts them before it in
 /// program order); an access of an iteration one or two on waits for the call only when it
@@ -507,7 +507,22 @@ fn residual_edges(d: &Desc, g: &Graph, (gk, r): (usize, &crate::desc::Residual))
         });
         e.extend(dists.map(|dist| Edge::order(gk, *k, dist)));
     }
+    if d.track() != crate::desc::Track::None {
+        // Leaving the loop on fire requires every store of iteration n before the guard
+        // and no store of iteration n + 1 before it (REQ-TC-939).
+        e.extend(tracked_store_edges(gk, &acc));
+    }
     e
+}
+
+// TRLC-LINKS: REQ-TC-939
+/// Order edges bracketing every store of `acc` around tracked guard `gk` (distance 0
+/// before, distance 1 after).
+fn tracked_store_edges(gk: usize, acc: &[(usize, usize, Words, bool)]) -> Vec<Edge> {
+    acc.iter()
+        .filter(|a| a.3)
+        .flat_map(|&(k, _, _, _)| [Edge::order(k, gk, 0), Edge::order(gk, k, 1)])
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-858
@@ -527,7 +542,7 @@ fn late_flags(g: &Graph, gk: usize, after: &[usize]) -> Vec<Edge> {
     after.iter().map(|&k| Edge::order(k, p, 0)).collect()
 }
 
-// TRLC-LINKS: REQ-TC-781, REQ-TC-820
+// TRLC-LINKS: REQ-TC-781, REQ-TC-820, REQ-TC-939
 /// The order edges between access `k` and the guard `gk` (the routine stores to `writes`,
 /// `None`: anything): the guard after the accesses before it, the accesses after it later;
 /// the next iteration's accesses before it wait for the call when the routine may store to
@@ -546,7 +561,7 @@ fn barrier(
         // no routine reads or writes scratch words (check_scratch)
         return Vec::new();
     }
-    let later = writes.is_none_or(|w| w.contains(&obj));
+    let later = writes.is_none_or(|w| w.contains(&obj)) || (store && d.exits_on_fire());
     if k < gk {
         let mut e = vec![Edge::order(k, gk, 0)];
         e.extend(later.then(|| Edge::order(gk, k, 1)));

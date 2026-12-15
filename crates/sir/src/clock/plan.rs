@@ -60,8 +60,17 @@ pub(crate) struct Plan {
     pub hoisted: bool,
     /// Counter deadlines ([`super::deadline`]): `(hot next of counter k, Word node K_k)`
     /// where `K_k = (c_k + 1) + J*` and the guard fires when `K_k - next_k <= 0`.
-    /// Empty when deadlines are off or no counter compare qualifies.
+    /// Empty when deadlines are off, lazy budgets took over, or no counter compare qualifies.
     pub deadline: Vec<(Id, Id)>,
+    /// Carried integer segment budget `Word(J*)` when `SIR_CLOCK_LAZY=1` moves counter
+    /// deadlines out of the hot body ([`super::lazy`]).
+    pub budget: Option<Id>,
+    /// Stepping `i32` counters removed from `stores` and committed as `c += elapsed` at
+    /// fires and call exit ([`super::lazy`]).
+    pub lazy_counters: Vec<Key>,
+    /// Frozen latches `(key, Word node)` removed from `stores` and committed from their
+    /// carried edge word when `elapsed > 0` ([`super::lazy`]).
+    pub lazy_latches: Vec<(Key, Id)>,
 }
 
 pub(super) struct Planner<'a, 'b> {
@@ -88,15 +97,30 @@ impl Plan {
         let tests = self.tests.iter().flat_map(|t| &t.coefs);
         own.chain(tests.map(|c| (c, Type::F32)))
     }
+
+    // TRLC-LINKS: REQ-TC-937
+    /// Whether this plan uses lazy counters, lazy latches, or a carried segment budget.
+    pub(crate) fn has_lazy(&self) -> bool {
+        self.budget.is_some() || !self.lazy_counters.is_empty() || !self.lazy_latches.is_empty()
+    }
+
+    // TRLC-LINKS: REQ-TC-937
+    /// Whether word `k` changes on the hot path (directly stored or lazily committed).
+    pub(crate) fn is_hot_stored(&self, k: &Key) -> bool {
+        self.stores.contains_key(k)
+            || self.lazy_counters.contains(k)
+            || self.lazy_latches.iter().any(|(x, _)| x == k)
+    }
 }
 
-/// The tests, the rows that stay, the exact row of each row and any counter deadlines
-/// ([`Planner::guard`]).
+/// The tests, the rows that stay, the exact row of each row, any in-loop counter deadlines,
+/// and any carried segment budget ([`Planner::guard`]).
 type Guarded = (
     Vec<KTest>,
     Vec<Vec<Test>>,
     BTreeMap<BTreeSet<Test>, Conj>,
     Vec<(Id, Id)>,
+    Option<Id>,
 );
 
 /// Most rounds of [`plan`] that turn levels into frozen values.
@@ -126,17 +150,15 @@ pub(crate) fn plan(rates: &mut Rates, header: &BTreeSet<Value>) -> Option<Plan> 
     Some(first)
 }
 
-// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867, REQ-TC-933, REQ-TC-935
-/// One round of [`plan`]: the rows of `levels` are not assumed false. The plan, and the
-/// rows it forces; `None` when no assumption could be made or a level could not be
-/// frozen.
-fn plan_with(
-    rates: &mut Rates,
-    header: &BTreeSet<Value>,
+// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867
+/// Initializes a [`Planner`] for one planning round with frozen `levels`.
+fn new_planner<'a, 'b>(
+    rates: &'b mut Rates<'a>,
+    header: &'b BTreeSet<Value>,
     levels: &BTreeSet<Conj>,
-) -> Option<(Plan, BTreeSet<Conj>)> {
+) -> Planner<'a, 'b> {
     let dag = rates.lf.dag.clone();
-    let mut p = Planner {
+    Planner {
         rates,
         dag,
         rows: BTreeSet::new(),
@@ -145,23 +167,70 @@ fn plan_with(
         header,
         fz: super::freeze::Frozen::new(levels),
         stored: None,
-    };
+    }
+}
+
+/// Hot roots inspected by [`extract_lazy`].
+type LazyHot<'a> = (
+    &'a [Id],
+    &'a [(Id, Id)],
+    &'a [Id],
+    &'a [Vec<Test>],
+    &'a [(Id, Id)],
+);
+
+// TRLC-LINKS: REQ-TC-937
+/// Extracts lazy counters and latches from `stores` when `SIR_CLOCK_LAZY=1`.
+fn extract_lazy(
+    p: &Planner,
+    stores: &mut BTreeMap<Key, Id>,
+    (carried, outs, test_vals, rows, deadline): LazyHot<'_>,
+) -> (Vec<Key>, Vec<(Key, Id)>) {
+    if !super::lazy::enabled() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut all_tests = test_vals.to_vec();
+    all_tests.extend(rows.iter().flatten().map(|t| match *t {
+        Test::Mode(n, _) | Test::Cmp(n) => n,
+    }));
+    super::lazy::extract(
+        (&p.dag, stores),
+        (carried, outs, &all_tests, deadline),
+        &p.fz.latches,
+    )
+}
+
+// TRLC-LINKS: REQ-TC-792, REQ-TC-793, REQ-TC-867, REQ-TC-933, REQ-TC-935, REQ-TC-937
+/// One round of [`plan`]: the rows of `levels` are not assumed false. The plan, and the
+/// rows it forces; `None` when no assumption could be made or a level could not be
+/// frozen.
+fn plan_with(
+    rates: &mut Rates,
+    header: &BTreeSet<Value>,
+    levels: &BTreeSet<Conj>,
+) -> Option<(Plan, BTreeSet<Conj>)> {
+    let mut p = new_planner(rates, header, levels);
     let assumed = p.assume_words();
     if assumed == 0 {
         return None;
     }
     let lf = p.rates.lf;
     let (mut stores, shadows) = p.words();
-    let carried = lf.carried.iter().map(|n| p.hot(*n)).collect();
+    let carried: Vec<Id> = lf.carried.iter().map(|n| p.hot(*n)).collect();
     let mut outs: Vec<(Id, Id)> = lf
         .outs
         .iter()
         .map(|o| (p.hot(o.addr), p.hot(o.val)))
         .collect();
-    let (tests, rows, of, deadline) = p.guard(&stores)?;
+    let (tests, rows, of, deadline, budget) = p.guard(&stores)?;
     p.hoist(&mut stores, &mut outs);
     let words = p.fz.words(&p.dag);
     let test_vals = super::table::test_nodes(&mut p.dag, &tests, words.len() as u32);
+    let (lazy_counters, lazy_latches) = extract_lazy(
+        &p,
+        &mut stores,
+        (&carried, &outs, &test_vals, &rows, &deadline),
+    );
     let forced = forced_rows(&tests, &of);
     let plan = Plan {
         dag: p.dag,
@@ -176,6 +245,9 @@ fn plan_with(
         assumed,
         hoisted: super::hoist::hoisting(),
         deadline,
+        budget,
+        lazy_counters,
+        lazy_latches,
     };
     Some((plan, forced))
 }
@@ -275,14 +347,14 @@ fn all_compares() -> bool {
 }
 
 impl Planner<'_, '_> {
-    // TRLC-LINKS: REQ-TC-796, REQ-TC-867, REQ-TC-935
+    // TRLC-LINKS: REQ-TC-796, REQ-TC-867, REQ-TC-935, REQ-TC-937
     /// The guard of the planned hot values (`stores`: the words the hot path stores): the
     /// difference tests with the flip tests of the frozen values, the rows that stay, the
     /// exact row of every row and any counter deadlines. `None` when a level could not be
     /// frozen.
     fn guard(&mut self, stores: &BTreeMap<Key, Id>) -> Option<Guarded> {
         let (rows, of) = self.tests();
-        let Some((flips, deadline)) = self.flips(stores) else {
+        let Some((flips, deadline, budget)) = self.flips(stores) else {
             note("a level is not frozen (its integer, a guess or the proof of a flip test)");
             return None;
         };
@@ -300,7 +372,7 @@ impl Planner<'_, '_> {
             note("the join of the tests with the flip tests is not proved");
             return None;
         }
-        Some((tests, rows, of, deadline))
+        Some((tests, rows, of, deadline, budget))
     }
 
     // TRLC-LINKS: REQ-TC-867, REQ-TC-934

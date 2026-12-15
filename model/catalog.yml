@@ -439,6 +439,11 @@ catalog:
     name: the fast fire path is enabled
     definition: sharc-cc runs with SIR_CLOCK_FAST_FIRE=1 (or sir::clock::Guard::fast_fire), which builds the routine of a
       bound kernel's guard by the fast fire path (crates/sir/src/clock/fire, crates/sharc-cc/src/clockk_shim.rs).
+  - id: FEAT-CLOCK-LAZY
+    name: lazy counters are enabled
+    definition: sharc-cc runs with SIR_CLOCK_LAZY=1 (or sir::clock::Guard::lazy), which takes the updates of a bound clocked
+      loop's stepping counters and frozen latches out of its hot path and bounds the kernel's segments by a budget word
+      (crates/sir/src/clock/lazy.rs).
   - id: FEAT-CLOCK-PROVER
     name: a prover of guard obligations is registered
     definition: The compiler has registered a prover of the clocking pass's guard obligations (sir::clock::set_prover).

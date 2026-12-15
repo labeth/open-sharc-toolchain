@@ -26,7 +26,7 @@
 //! arguments (ABI docs/abi.md: R4, R8, R12, then the stack).
 
 use crate::addr::{addressing, Addressing, Chain, Place};
-use crate::desc::{RegionKind, Stmt};
+use crate::desc::{RegionKind, Stmt, Track};
 use crate::ir::Kind;
 use crate::layout::{body_pos, layout, stage_of, Layout};
 use crate::mrt::Bus;
@@ -80,6 +80,11 @@ pub struct Kernel {
     pub pointers: Vec<Pointer>,
     /// The guard is an exit (docs/design/ksyn.md 3.6): nothing is live across its call.
     pub exit: bool,
+    /// Elapsed / budget tracking on the guard (REQ-TC-939).
+    pub track: Track,
+    /// Index register held live across the kernel for tracked `elapsed` / `budget`
+    /// accesses (`None` when not tracked, REQ-TC-940).
+    pub track_i: Option<u8>,
     /// The kernel stores lanes conditionally on BTF (REQ-TC-902): its routine sets BTF again
     /// (PEx set, PEy clear) at its return.
     pub tf: bool,
@@ -142,6 +147,18 @@ impl Kernel {
     /// The frame word holding the instance pointer.
     pub fn inst_frame(&self) -> u32 {
         self.ctx_frame(CTX_INST).unwrap_or(0)
+    }
+
+    // TRLC-LINKS: REQ-TC-940
+    /// The instance DM word holding the elapsed hot-iteration count (`None` when not tracked).
+    pub fn elapsed_inst(&self) -> Option<u32> {
+        self.ctx.elapsed.and_then(|w| self.ctx_inst(w))
+    }
+
+    // TRLC-LINKS: REQ-TC-820, REQ-TC-939
+    /// Whether firing the guard leaves the loop and re-enters at the next iteration.
+    pub fn exits_on_fire(&self) -> bool {
+        self.exit || self.track != Track::None
     }
 }
 
@@ -207,6 +224,13 @@ pub struct CtxMap {
     pub phase: Vec<(usize, u32)>,
     /// Per `keepx` store part: its two saved words.
     pub backup: Vec<(usize, u32)>,
+    /// Per-call segment length (`seg`, REQ-TC-940).
+    pub seg: Option<u32>,
+    /// Per-call remaining iterations beyond the current segment (`rem`, REQ-TC-940).
+    pub rem: Option<u32>,
+    /// Kept instance-DM elapsed hot iterations (`elapsed`, 2 words so SIMD fire stores stay
+    /// inside it, REQ-TC-940).
+    pub elapsed: Option<u32>,
     pub words: u32,
 }
 
@@ -221,10 +245,13 @@ pub enum Home {
 }
 
 impl CtxMap {
-    // TRLC-LINKS: REQ-TC-880
-    /// Whether context word `w` is kept from call to call.
+    // TRLC-LINKS: REQ-TC-880, REQ-TC-940
+    /// Whether context word `w` is kept in the instance (iteration base, ring phases, and
+    /// the 2-word `elapsed` slot of tracked guards).
     pub fn kept(&self, w: u32) -> bool {
-        w == CTX_BASE || self.phase.iter().any(|p| p.1 == w)
+        w == CTX_BASE
+            || self.phase.iter().any(|p| p.1 == w)
+            || self.elapsed.is_some_and(|e| w == e || w == e + 1)
     }
 
     // TRLC-LINKS: REQ-TC-880
@@ -265,6 +292,34 @@ pub(crate) const CTX_COUNT: u32 = 1;
 pub(crate) const CTX_LOOPS: u32 = 2;
 pub const CTX_INST: u32 = 3;
 
+/// Resolved placement of a budgeted guard's carried budget word in the instance
+/// (REQ-TC-940).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BudgetSlot {
+    /// Per-call context word holding iterations left beyond the current segment (`CTX_REM`).
+    pub rem: u32,
+    /// Bus of the instance block holding the carried budget word.
+    pub bus: Bus,
+    /// Word offset of the carried budget word in the instance's `bus` part.
+    pub off: u32,
+}
+
+/// Resolved per-kernel tracking state for a tracked guard (`Track::Elapsed` or
+/// `Track::Budget`, REQ-TC-940): exists iff `cx.d.track() != Track::None`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TrackState {
+    /// Per-call context word holding the current segment length (`CTX_SEG`).
+    pub seg: u32,
+    /// Instance DM word offset holding the 2-word `elapsed` slot (`k[elapsed]`).
+    pub elapsed_dm: u32,
+    /// Dedicated index register holding the DM instance pointer across the kernel.
+    pub reg: u8,
+    /// Two data registers outside the guard's `keep` set used in fire stubs before `CALL`.
+    pub fire_regs: [u8; 2],
+    /// Budget-specific word and instance placement (`Some` iff `cx.d.budget().is_some()`).
+    pub budget: Option<BudgetSlot>,
+}
+
 /// The emitter's state.
 pub(crate) struct Em<'a> {
     pub cx: &'a Ctx<'a>,
@@ -301,6 +356,9 @@ pub(crate) struct Em<'a> {
     pub based: Vec<(usize, u8)>,
     /// Index registers holding the instance's DM and PM part at the code being emitted.
     pub inst_regs: [Option<u8>; 2],
+    /// Resolved tracking state when the guard tracks elapsed / budget (`None` otherwise,
+    /// REQ-TC-940).
+    pub track: Option<TrackState>,
     pub lines: Vec<String>,
 }
 
@@ -316,9 +374,11 @@ pub(crate) enum Site {
     Epi(i64),
     /// Pass `b` of an entry of `m` iterations without the loop (exit guards).
     Few(i64, i64),
+    /// One-iteration forced-fire body of a budgeted `guard call` (REQ-TC-940).
+    Forced,
 }
 
-// TRLC-LINKS: REQ-TC-781, REQ-TC-784
+// TRLC-LINKS: REQ-TC-781, REQ-TC-784, REQ-TC-940
 /// Emit the kernel `cx` scheduled as `s`.
 pub fn emit(cx: &Ctx, s: &Schedule) -> Result<Kernel, String> {
     if let Some(p) = s.parts.iter().find(|p| p.t < 0) {
@@ -349,6 +409,8 @@ pub fn emit(cx: &Ctx, s: &Schedule) -> Result<Kernel, String> {
         inst: e.inst.clone(),
         pointers: e.pointers(),
         exit: cx.d.exit_guard(),
+        track: cx.d.track(),
+        track_i: e.track.map(|t| t.reg),
         tf: e.tf_used(),
         spread: (e.stages.1 - e.stages.0) as u32,
         frame: e.frame_words(),
@@ -360,7 +422,7 @@ pub fn emit(cx: &Ctx, s: &Schedule) -> Result<Kernel, String> {
 }
 
 impl<'a> Em<'a> {
-    // TRLC-LINKS: REQ-TC-781
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-940
     fn new((cx, s): (&'a Ctx<'a>, &'a Schedule), l: Layout, a: Addressing) -> Result<Self, String> {
         let mut at_q = vec![Vec::new(); s.ii as usize];
         for (k, p) in s.parts.iter().enumerate() {
@@ -385,6 +447,7 @@ impl<'a> Em<'a> {
             inst: Inst::default(),
             based: Vec::new(),
             inst_regs: [None, None],
+            track: None,
             lines: Vec::new(),
         };
         e.ctx = e.ctx_map();
@@ -392,10 +455,29 @@ impl<'a> Em<'a> {
         e.scratch = e.pick_scratch();
         e.lane_scratch = e.pick_lane_scratch();
         e.via_scratch = e.pick_via_scratch()?;
+        e.track = e.build_track_state()?;
         Ok(e)
     }
 
-    // TRLC-LINKS: REQ-TC-781
+    // TRLC-LINKS: REQ-TC-940
+    /// Allocates the tracked-guard context words (`seg`, optional `rem`, and 2-word kept
+    /// `elapsed` slot) in `m`.
+    fn add_track_ctx(&self, m: &mut CtxMap) {
+        let d = self.cx.d;
+        if d.track() == Track::None {
+            return;
+        }
+        m.seg = Some(m.words);
+        m.words += 1;
+        if d.budget().is_some() {
+            m.rem = Some(m.words);
+            m.words += 1;
+        }
+        m.elapsed = Some(m.words);
+        m.words += 2;
+    }
+
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-940
     /// The context block's words.
     fn ctx_map(&self) -> CtxMap {
         let d = self.cx.d;
@@ -417,6 +499,7 @@ impl<'a> Em<'a> {
             m.backup.push((k, m.words));
             m.words += 2;
         }
+        self.add_track_ctx(&mut m);
         m
     }
 
@@ -516,6 +599,82 @@ impl<'a> Em<'a> {
             }
         }
         Ok(out)
+    }
+
+    // TRLC-LINKS: REQ-TC-940
+    /// Resolves all context words, instance offsets, and scratch registers for a tracked
+    /// guard (`Ok(None)` when `cx.d.track() == Track::None`).
+    fn build_track_state(&self) -> Result<Option<TrackState>, String> {
+        if self.cx.d.track() == Track::None {
+            return Ok(None);
+        }
+        let seg = self.ctx.seg.ok_or("tracked guard missing seg word")?;
+        let elapsed = self
+            .ctx
+            .elapsed
+            .ok_or("tracked guard missing elapsed word")?;
+        let elapsed_dm = match self.ctx.home(elapsed) {
+            Home::Kept(k) => self.inst.kept + k,
+            Home::Call(_) => return Err("tracked elapsed word is not kept in the instance".into()),
+        };
+        let reg = self.pick_track_i()?;
+        let fire_regs = self.pick_fire_regs()?;
+        let budget = match self.cx.d.budget() {
+            Some(obj) => {
+                let rem = self.ctx.rem.ok_or("budgeted guard missing rem word")?;
+                let (bus, blk, word) = self.l.any(obj).ok_or("budget object not placed")?;
+                let blk_off = self.inst.blocks[blk].ok_or("budget object not in instance")?;
+                Some(BudgetSlot {
+                    rem,
+                    bus,
+                    off: blk_off + word,
+                })
+            }
+            None => None,
+        };
+        Ok(Some(TrackState {
+            seg,
+            elapsed_dm,
+            reg,
+            fire_regs,
+            budget,
+        }))
+    }
+
+    // TRLC-LINKS: REQ-TC-940
+    /// An index register held live across tracked kernels for the DM instance pointer
+    /// (`elapsed` stores and `budget` loads): not used by any chain or scratch register,
+    /// preferring callee-saved DAG2 registers so the entry loads it from `I6` in one
+    /// instruction and guard shims need not save it per fire.
+    fn pick_track_i(&self) -> Result<u8, String> {
+        let mut busy: Vec<u8> = self.a.chains.iter().map(|c| c.ireg).collect();
+        let scratch = (self.scratch.iter())
+            .chain(self.lane_scratch.iter().flatten())
+            .chain(self.via_scratch.iter().flatten());
+        busy.extend(scratch.filter_map(|u| u.strip_prefix('I')?.parse::<u8>().ok()));
+        let pool = [14u8, 15, 8, 10, 11, 9, 0, 2, 3, 5, 1, 12, 13, 4];
+        pool.into_iter()
+            .find(|r| !busy.contains(r))
+            .ok_or_else(|| "out of index registers (tracked instance pointer)".into())
+    }
+
+    // TRLC-LINKS: REQ-TC-940
+    /// Two data registers outside the guard's `keep` set used in fire stubs before calling
+    /// the routine to compute `elapsed`: caller-saved first, else callee-saved (saved in
+    /// the frame by `data_regs`).
+    fn pick_fire_regs(&self) -> Result<[u8; 2], String> {
+        let keep = self.guard_part().map_or(0u16, |g| {
+            self.s.parts[g]
+                .srcs
+                .iter()
+                .skip(1)
+                .fold(0u16, |m, r| m | 1 << r)
+        });
+        let pool = [0u8, 1, 2, 4, 8, 12, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15];
+        let mut free = pool.into_iter().filter(|r| keep >> r & 1 == 0);
+        let a = free.next().ok_or("out of data registers (elapsed)")?;
+        let b = free.next().ok_or("out of data registers (elapsed)")?;
+        Ok([a, b])
     }
 
     // TRLC-LINKS: REQ-TC-781

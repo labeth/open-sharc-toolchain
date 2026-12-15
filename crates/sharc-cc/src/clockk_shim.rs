@@ -60,10 +60,11 @@ fn circular_lens(asm: &str) -> BTreeMap<u8, Option<i64>> {
     out
 }
 
-// TRLC-LINKS: REQ-TC-956
+// TRLC-LINKS: REQ-TC-956, REQ-TC-942
 /// The subset of [`CALLER_SAVED_DAG`] that kernel `k` needs preserved across a guard fire:
-/// for an exit guard, only registers in its chains, pointers and loaded modify registers;
-/// for a call guard, every caller-saved DAG register mentioned in `k.asm`.
+/// for an exit guard, only registers in its chains, pointers, live tracked instance
+/// register, and loaded modify registers; for a call guard, every caller-saved DAG register
+/// mentioned in `k.asm`.
 fn caller_saved_used(k: &Kernel) -> Vec<String> {
     if !k.exit {
         return CALLER_SAVED_DAG
@@ -81,6 +82,9 @@ fn caller_saved_used(k: &Kernel) -> Vec<String> {
     }
     for &(m, _) in &k.addressing.mloads {
         used.insert(format!("M{m}"));
+    }
+    if let Some(i) = k.track_i {
+        used.insert(format!("I{i}"));
     }
     CALLER_SAVED_DAG
         .iter()
@@ -177,7 +181,7 @@ struct ShimPlan {
 }
 
 impl ShimPlan {
-    // TRLC-LINKS: REQ-TC-956
+    // TRLC-LINKS: REQ-TC-956, REQ-TC-942
     /// Computes the stack layout, saved DAG register partition, and arguments for `k`.
     fn build(k: &Kernel, (r, resident): (&Request, bool), vals: &[String]) -> Result<Self, String> {
         let circ = circular_lens(&k.asm);

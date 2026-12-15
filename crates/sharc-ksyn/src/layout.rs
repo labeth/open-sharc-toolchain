@@ -187,29 +187,53 @@ impl Builder<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-781
+    /// Lays out table region `r`'s block on `bus`, optionally appending unaccessed objects.
+    fn table_bus(&mut self, r: usize, bus: Bus, include_unused: bool) {
+        let objs = first_seen(
+            self.acc.iter().filter(|a| a.2 == bus).map(|a| a.1),
+            self.d,
+            r,
+        );
+        let unused = if include_unused {
+            self.unplaced(r)
+        } else {
+            Vec::new()
+        };
+        if objs.is_empty() && unused.is_empty() {
+            return;
+        }
+        let objs = self.chain_order(objs, (r, bus));
+        let suffix = if bus == Bus::Dm { "_dm" } else { "_pm" };
+        let b = self.block(r, bus, suffix);
+        for o in objs.into_iter().chain(unused) {
+            self.append(b, o);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-939
+    /// Places any unaccessed objects of tracked table region `r` into a separate DM `_meta`
+    /// block so they do not alter the circular length of the accessed DM table block.
+    fn table_meta(&mut self, r: usize) {
+        let unused = self.unplaced(r);
+        if unused.is_empty() {
+            return;
+        }
+        let b = self.block(r, Bus::Dm, "_meta");
+        for o in unused {
+            self.append(b, o);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-939
     /// A table: one block per bus its loads use, objects in body order; objects without a
-    /// loop load go to the DM block.
+    /// loop load go to the DM block (or to their own DM block when the guard tracks elapsed
+    /// or budget, so unaccessed carried words do not change the DM table's circular length).
     fn table(&mut self, r: usize) {
-        for bus in [Bus::Dm, Bus::Pm] {
-            let objs = first_seen(
-                self.acc.iter().filter(|a| a.2 == bus).map(|a| a.1),
-                self.d,
-                r,
-            );
-            let unused = if bus == Bus::Dm {
-                self.unplaced(r)
-            } else {
-                Vec::new()
-            };
-            if objs.is_empty() && unused.is_empty() {
-                continue;
-            }
-            let objs = self.chain_order(objs, (r, bus));
-            let suffix = if bus == Bus::Dm { "_dm" } else { "_pm" };
-            let b = self.block(r, bus, suffix);
-            for o in objs.into_iter().chain(unused) {
-                self.append(b, o);
-            }
+        let split = self.d.track() != crate::desc::Track::None;
+        self.table_bus(r, Bus::Dm, !split);
+        self.table_bus(r, Bus::Pm, false);
+        if split {
+            self.table_meta(r);
         }
     }
 

@@ -90,12 +90,14 @@ pub fn compile(cx: &Ctx, k: &Kernel) -> Result<Option<RoutineOut>, String> {
     Ok(Some(out))
 }
 
-// TRLC-LINKS: REQ-TC-785, REQ-TC-885
-/// The index registers the kernel's chains use and the pointers it gives the routine.
+// TRLC-LINKS: REQ-TC-785, REQ-TC-885, REQ-TC-940
+/// The index registers the kernel's chains use, the pointers it gives the routine, and the
+/// live instance pointer of a tracked kernel.
 pub(crate) fn kernel_iregs(k: &Kernel) -> u16 {
     let chains = k.addressing.chains.iter().map(|c| c.ireg);
     chains
         .chain(k.pointers.iter().map(|p| p.ireg))
+        .chain(k.track_i)
         .fold(0, |m, i| m | 1 << i)
 }
 

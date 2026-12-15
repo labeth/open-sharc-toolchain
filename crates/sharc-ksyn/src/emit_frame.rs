@@ -33,7 +33,7 @@ const BDCST9: u32 = 0x40_0000;
 const BDCST1: u32 = 0x80_0000;
 
 impl Em<'_> {
-    // TRLC-LINKS: REQ-TC-781
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-940
     /// The function `_NAME`.
     pub(crate) fn function(&mut self) -> Result<(), String> {
         let name = self.cx.d.name.clone();
@@ -49,24 +49,40 @@ impl Em<'_> {
         self.pins();
         self.emit_once()?;
         self.start_pointers();
-        self.loop_count();
+        if let Some(tr) = self.track {
+            self.dispatch_entry(tr);
+        } else {
+            self.loop_count();
+        }
         self.exit_label("enter");
         self.set_btf();
         self.set_mode(true);
         self.pins();
         self.emit_loop();
-        self.exit_label("done");
-        self.set_mode(false);
+        if let Some(b) = self.track.and_then(|t| t.budget) {
+            self.exit_label("seg_end");
+            self.set_mode(false);
+            self.push(format!("R0 = {}", self.ctx_word(b.rem)));
+            self.push("R0 = PASS R0");
+            self.push(format!("IF GT JUMP {}", self.label("forced_seg")));
+            self.exit_label("done");
+        } else {
+            self.exit_label("done");
+            self.set_mode(false);
+        }
         self.exit_inst();
         self.restore_keepx();
         self.exit_state();
         self.restore(&rs, &us);
+        if let Some(tr) = self.track {
+            self.push(format!("R0 = {}", self.ctx_word(tr.seg)));
+        }
         self.ret();
         self.exit_code();
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-781
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-940
     /// The callee-saved data registers and DAG registers the kernel writes.
     pub(crate) fn saved(&self) -> (Vec<u8>, Vec<String>) {
         let used = self.data_regs();
@@ -81,6 +97,9 @@ impl Em<'_> {
         dag.extend(self.scratch.clone());
         dag.extend(self.lane_scratch.iter().flatten().cloned());
         dag.extend(self.via_scratch.iter().flatten().cloned());
+        if let Some(tr) = self.track {
+            dag.push(format!("I{}", tr.reg));
+        }
         let us = SAVED_U
             .into_iter()
             .filter(|u| dag.iter().any(|x| x == u))
@@ -89,12 +108,16 @@ impl Em<'_> {
         (rs, us)
     }
 
-    // TRLC-LINKS: REQ-TC-781
-    /// The data registers the kernel writes (pins, once statements, parts).
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-940
+    /// The data registers the kernel writes (pins, once statements, parts, and tracked
+    /// fire-stub scratch registers).
     fn data_regs(&self) -> u16 {
         let mut used = self.cx.pinned | self.once_regs();
         for p in &self.s.parts {
             used |= p.dsts.iter().fold(0u16, |m, r| m | 1 << r);
+        }
+        if let Some(tr) = self.track {
+            used |= (1 << tr.fire_regs[0]) | (1 << tr.fire_regs[1]);
         }
         used
     }
@@ -293,7 +316,7 @@ impl Em<'_> {
         self.inst_operand(bus, b, w)
     }
 
-    // TRLC-LINKS: REQ-TC-882, REQ-TC-888
+    // TRLC-LINKS: REQ-TC-882, REQ-TC-888, REQ-TC-940
     /// Load the instance registers for `bus` (unless loaded) into index registers no chain
     /// nor scratch use (see [`Em::load_i`] for `free`).
     fn load_inst(&mut self, bus: Bus, free: Option<u8>) -> Option<()> {
@@ -307,6 +330,7 @@ impl Em<'_> {
             .chain(self.via_scratch.iter().flatten());
         busy.extend(scratch.filter_map(|u| u.strip_prefix('I')?.parse::<u8>().ok()));
         busy.extend(self.inst_regs.iter().flatten());
+        busy.extend(self.track.map(|t| t.reg));
         if self.inst_regs[0].is_none() {
             let spare = self.spare_i(&busy);
             let i = *spare.first()?;
@@ -583,10 +607,10 @@ impl Em<'_> {
         self.push(format!("{} = R0", self.ctx_word(CTX_LOOPS)));
     }
 
-    // TRLC-LINKS: REQ-TC-902
+    // TRLC-LINKS: REQ-TC-902, REQ-TC-940
     /// Before SIMD: BTF set in PEx and clear in PEy, for the conditional lane stores (in
     /// SISD a bit operation on ASTATx or ASTATy changes that register alone).
-    fn set_btf(&mut self) {
+    pub(crate) fn set_btf(&mut self) {
         if self.tf_used() {
             self.push(format!("BIT SET ASTATx 0x{BTF:X}"));
             self.push(format!("BIT CLR ASTATy 0x{BTF:X}"));

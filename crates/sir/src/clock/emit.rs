@@ -30,6 +30,9 @@ pub(super) struct Builder<'a> {
     val: BTreeMap<Id, Value>,
     /// The carried coefficient words of the difference tests (header parameters).
     coefs: Vec<Value>,
+    /// Elapsed hot iterations since entry or last cold iteration (header parameter when
+    /// `plan.has_lazy()`).
+    elapsed: Option<Value>,
     /// Building on an edge into the header: addresses are built from the instance.
     edge: bool,
 }
@@ -81,7 +84,7 @@ fn speculable(plan: &Plan, roots: &[Id]) -> bool {
     })
 }
 
-// TRLC-LINKS: REQ-TC-793, REQ-TC-935
+// TRLC-LINKS: REQ-TC-793, REQ-TC-935, REQ-TC-942
 /// The nodes the hot and fast blocks need.
 fn hot_roots(plan: &Plan) -> Vec<Id> {
     let mut roots: Vec<Id> = plan.stores.values().chain(&plan.carried).copied().collect();
@@ -95,10 +98,48 @@ fn hot_roots(plan: &Plan) -> Vec<Id> {
         roots.push(next);
         roots.push(bound);
     }
+    if let Some(budget) = plan.budget {
+        roots.push(budget);
+    }
     roots
 }
 
-// TRLC-LINKS: REQ-TC-793
+// TRLC-LINKS: REQ-TC-942
+/// Wraps `to_body` in a [`commit_gate`] when `elapsed` is tracked and lazy words need
+/// committing before entering the original body.
+fn wrap_lazy_entry(
+    (f, lf, plan): (&mut Function, &Lifted, &Plan),
+    (elapsed, coefs): (Option<Value>, &[Value]),
+    to_body: Target,
+) -> Target {
+    let has_words = !plan.lazy_counters.is_empty() || !plan.lazy_latches.is_empty();
+    let Some(el) = elapsed.filter(|_| has_words) else {
+        return to_body;
+    };
+    let gate = commit_gate((f, lf, plan), (el, coefs), to_body);
+    Target {
+        block: gate,
+        args: Vec::new(),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-793, REQ-TC-942
+/// Inserts shadow fixups and lazy-word exit commits on the loop header's exit edge.
+fn wire_exits(
+    (f, lf, plan): (&mut Function, &Lifted, &Plan),
+    (elapsed, coefs): (Option<Value>, &[Value]),
+    ran: Option<(Value, bool)>,
+) {
+    let exit_target = ran
+        .and_then(|r| fix_shadows(f, lf, (plan, r)))
+        .unwrap_or(Block(lf.l.exit.1 as u32));
+    let has_words = !plan.lazy_counters.is_empty() || !plan.lazy_latches.is_empty();
+    if let Some(el) = elapsed.filter(|_| has_words) {
+        commit_on_exit((f, lf, plan), (el, coefs), exit_target);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-793, REQ-TC-942
 /// Rewrites the loop of `lf` in `f` after `plan`; false (and `f` unchanged) when the hot
 /// path cannot be computed unconditionally.
 pub(crate) fn emit(f: &mut Function, lf: &Lifted, plan: &Plan) -> bool {
@@ -107,17 +148,9 @@ pub(crate) fn emit(f: &mut Function, lf: &Lifted, plan: &Plan) -> bool {
         return false;
     }
     let ran = shadow_exit_test(f, lf, plan);
-    let mut b = Builder {
-        f,
-        lf,
-        plan,
-        insts: Vec::new(),
-        val: BTreeMap::new(),
-        coefs: Vec::new(),
-        edge: false,
-    };
+    let mut b = Builder::new(f, lf, plan);
     let (guard, stores, back) = b.hot(&roots);
-    let (hot_insts, val) = (b.insts, b.val);
+    let (hot_insts, val, coefs, elapsed) = (b.insts, b.val, b.coefs, b.elapsed);
     let fast = f.add_block();
     let hot = f.add_block();
     let blk = f.block_mut(fast);
@@ -125,6 +158,7 @@ pub(crate) fn emit(f: &mut Function, lf: &Lifted, plan: &Plan) -> bool {
     enter_through(f, lf, hot);
     let entry = Block(lf.entry as u32);
     let to_body = entry_target(f, lf, hot);
+    let to_body = wrap_lazy_entry((f, lf, plan), (elapsed, &coefs), to_body);
     let to_fast = Target {
         block: fast,
         args: Vec::new(),
@@ -134,9 +168,7 @@ pub(crate) fn emit(f: &mut Function, lf: &Lifted, plan: &Plan) -> bool {
     (blk.insts, blk.term) = (hot_insts, Term::CondBr(guard, to_body, to_fast));
     (blk.prob, blk.loop_count) = (Some(COLD_PROB), count);
     reuse_hot_values(f, lf, (&val, hot));
-    if let Some(ran) = ran {
-        fix_shadows(f, lf, (plan, ran));
-    }
+    wire_exits((f, lf, plan), (elapsed, &coefs), ran);
     true
 }
 
@@ -209,12 +241,10 @@ fn reuse_hot_values(f: &mut Function, lf: &Lifted, (val, hot): (&BTreeMap<Id, Va
 }
 
 // TRLC-LINKS: REQ-TC-793
-/// After the loop, if it ran: every shadow word gets its home word's value.
-fn fix_shadows(f: &mut Function, lf: &Lifted, (plan, ran): (&Plan, (Value, bool))) {
-    let (gate, fix) = (f.add_block(), f.add_block());
-    let out = Block(lf.l.exit.1 as u32);
+/// Redirects the header's edge to `out` to go to `gate`, returning the original target.
+fn redirect_exit(f: &mut Function, (header, out, gate): (usize, Block, Block)) -> Option<Target> {
     let mut leave = None;
-    for t in f.blocks[lf.l.header].term.targets_mut() {
+    for t in f.blocks[header].term.targets_mut() {
         if t.block == out {
             leave = Some(std::mem::replace(
                 t,
@@ -225,16 +255,21 @@ fn fix_shadows(f: &mut Function, lf: &Lifted, (plan, ran): (&Plan, (Value, bool)
             ));
         }
     }
-    let Some(leave) = leave else { return };
-    let mut b = Builder {
-        f,
-        lf,
-        plan,
-        insts: Vec::new(),
-        val: BTreeMap::new(),
-        coefs: Vec::new(),
-        edge: false,
-    };
+    leave
+}
+
+// TRLC-LINKS: REQ-TC-793, REQ-TC-942
+/// After the loop, if it ran: every shadow word gets its home word's value; returns the
+/// gate block inserted on the exit edge (if any).
+fn fix_shadows(
+    f: &mut Function,
+    lf: &Lifted,
+    (plan, ran): (&Plan, (Value, bool)),
+) -> Option<Block> {
+    let (gate, fix) = (f.add_block(), f.add_block());
+    let out = Block(lf.l.exit.1 as u32);
+    let leave = redirect_exit(f, (lf.l.header, out, gate))?;
+    let mut b = Builder::new(f, lf, plan);
     for (shadow, home) in &plan.shadows {
         let ty = lf.word_ty[home];
         let (from, to) = (b.address(home), b.address(shadow));
@@ -253,10 +288,94 @@ fn fix_shadows(f: &mut Function, lf: &Lifted, (plan, ran): (&Plan, (Value, bool)
     } else {
         Term::CondBr(ran.0, leave, to_fix)
     };
+    Some(gate)
+}
+
+// TRLC-LINKS: REQ-TC-942
+/// Builds a two-block commit guard (`if elapsed > 0 { commit lazy words }`) branching to
+/// `cont`; returns the entry gate block.
+fn commit_gate(
+    (f, lf, plan): (&mut Function, &Lifted, &Plan),
+    (elapsed, coefs): (Value, &[Value]),
+    cont: Target,
+) -> Block {
+    let (gate, body) = (f.add_block(), f.add_block());
+    let mut b = Builder {
+        f,
+        lf,
+        plan,
+        insts: Vec::new(),
+        val: BTreeMap::new(),
+        coefs: coefs.to_vec(),
+        elapsed: Some(elapsed),
+        edge: true,
+    };
+    let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+    let gt = b.push(
+        (Opcode::Cmp, Type::I1),
+        Imm::Cond(Cond::Gt),
+        vec![elapsed, zero],
+    );
+    let gate_insts = std::mem::take(&mut b.insts);
+    for k in &plan.lazy_counters {
+        let a = b.address(k);
+        let cur = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
+        let next = b.push((Opcode::Add, Type::I32), Imm::None, vec![cur, elapsed]);
+        b.store(a, next);
+    }
+    for &(ref k, word_id) in &plan.lazy_latches {
+        if let Node::Word(ix) = *plan.dag.node(word_id) {
+            let a = b.address(k);
+            b.store(a, coefs[ix as usize]);
+        }
+    }
+    let body_insts = b.insts;
+    let to_body = Target {
+        block: body,
+        args: Vec::new(),
+    };
+    f.block_mut(gate).insts = gate_insts;
+    f.block_mut(gate).term = Term::CondBr(gt, to_body, cont.clone());
+    f.block_mut(body).insts = body_insts;
+    f.block_mut(body).term = Term::Br(cont);
+    gate
+}
+
+// TRLC-LINKS: REQ-TC-942
+/// Inserts [`commit_gate`] on the header's edge to `exit_target` so lazy counters and
+/// latches are committed before shadow fixups and loop exit.
+fn commit_on_exit(
+    (f, lf, plan): (&mut Function, &Lifted, &Plan),
+    (elapsed, coefs): (Value, &[Value]),
+    exit_target: Block,
+) {
+    let leave = f.blocks[lf.l.header]
+        .term
+        .targets()
+        .into_iter()
+        .find(|t| t.block == exit_target)
+        .cloned();
+    let Some(leave) = leave else { return };
+    let gate = commit_gate((f, lf, plan), (elapsed, coefs), leave);
+    redirect_exit(f, (lf.l.header, exit_target, gate));
 }
 
 impl<'a> Builder<'a> {
-    // TRLC-LINKS: REQ-TC-833
+    // TRLC-LINKS: REQ-TC-793
+    /// A builder for code inside the loop body (reusing lifted addresses).
+    fn new(f: &'a mut Function, lf: &'a Lifted, plan: &'a Plan) -> Builder<'a> {
+        Builder {
+            f,
+            lf,
+            plan,
+            insts: Vec::new(),
+            val: BTreeMap::new(),
+            coefs: Vec::new(),
+            elapsed: None,
+            edge: false,
+        }
+    }
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-942
     /// A builder for code outside the loop body (before the loop, or after an exact
     /// iteration): every address is built from the instance pointer, every word is read
     /// from memory as it is there.
@@ -268,6 +387,7 @@ impl<'a> Builder<'a> {
             insts: Vec::new(),
             val: BTreeMap::new(),
             coefs: Vec::new(),
+            elapsed: None,
             edge: true,
         }
     }
@@ -330,7 +450,7 @@ impl<'a> Builder<'a> {
         self.val.insert(n, v);
     }
 
-    // TRLC-LINKS: REQ-TC-792, REQ-TC-935
+    // TRLC-LINKS: REQ-TC-792, REQ-TC-935, REQ-TC-942
     /// The guard: some row's tests all hold, a difference test fires, or the counter
     /// deadline fires.
     fn guard(&mut self) -> Value {
@@ -344,10 +464,12 @@ impl<'a> Builder<'a> {
         any = self.join(Opcode::Or, (any, fires));
         let due = self.deadline_test();
         any = self.join(Opcode::Or, (any, due));
+        let over = self.budget_test();
+        any = self.join(Opcode::Or, (any, over));
         any.unwrap_or_else(|| self.push((Opcode::Const, Type::I1), Imm::Int(0), vec![]))
     }
 
-    // TRLC-LINKS: REQ-TC-793
+    // TRLC-LINKS: REQ-TC-793, REQ-TC-942
     /// Builds the hot block's instructions for `roots`: the guard, the fast block's stores
     /// and its edge back to the header.
     fn hot(&mut self, roots: &[Id]) -> (Value, Vec<Inst>, Target) {
@@ -356,24 +478,38 @@ impl<'a> Builder<'a> {
             self.node(n);
         }
         let guard = self.guard();
-        let stores = self.stores();
-        let carried = self.plan.carried.iter().map(|n| self.val[n]);
+        let mut stores = self.stores();
+        let mut back_args: Vec<Value> = self
+            .plan
+            .carried
+            .iter()
+            .map(|n| self.val[n])
+            .chain(self.coefs.iter().copied())
+            .collect();
+        if let Some(el) = self.elapsed {
+            let hot = std::mem::take(&mut self.insts);
+            let one = self.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
+            let next = self.push((Opcode::Add, Type::I32), Imm::None, vec![el, one]);
+            stores.extend(std::mem::replace(&mut self.insts, hot));
+            back_args.push(next);
+        }
         let back = Target {
             block: Block(self.lf.l.header as u32),
-            args: carried.chain(self.coefs.iter().copied()).collect(),
+            args: back_args,
         };
         (guard, stores, back)
     }
 
-    // TRLC-LINKS: REQ-TC-796
-    /// One header parameter per coefficient word of the difference tests; every edge into
-    /// the header that exists now (from before the loop and from the original body, the
-    /// cold path) gets the words' values for the mode words as they are at its source's
-    /// end.
+    // TRLC-LINKS: REQ-TC-796, REQ-TC-942
+    /// One header parameter per coefficient word of the difference tests (plus one `i32`
+    /// `elapsed` parameter when `plan.has_lazy()`); every edge into the header that exists
+    /// now (from before the loop and from the original body, the cold path) gets the words'
+    /// values for the mode words as they are at its source's end (and `0` for `elapsed`).
     fn carry_coefs(&mut self) -> Vec<Value> {
         let plan = self.plan;
         let words: Vec<(&table::Coef, Type)> = plan.coefs().collect();
-        if words.is_empty() {
+        let has_lazy = plan.has_lazy();
+        if words.is_empty() && !has_lazy {
             return Vec::new();
         }
         let header = Block(self.lf.l.header as u32);
@@ -383,8 +519,13 @@ impl<'a> Builder<'a> {
             .collect();
         self.edge = true;
         for b in sources {
-            let vals = words.iter().map(|(c, _)| table::coef_value(self, c));
-            let vals: Vec<Value> = vals.collect();
+            let mut vals: Vec<Value> = words
+                .iter()
+                .map(|(c, _)| table::coef_value(self, c))
+                .collect();
+            if has_lazy {
+                vals.push(self.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]));
+            }
             self.val.clear();
             self.f.blocks[b].insts.append(&mut self.insts);
             let ts = self.f.blocks[b].term.targets_mut();
@@ -393,9 +534,14 @@ impl<'a> Builder<'a> {
         }
         self.edge = false;
         let tys: Vec<Type> = words.iter().map(|w| w.1).collect();
-        tys.into_iter()
+        let coefs = tys
+            .into_iter()
             .map(|ty| self.f.add_param(header, ty))
-            .collect()
+            .collect();
+        if has_lazy {
+            self.elapsed = Some(self.f.add_param(header, Type::I32));
+        }
+        coefs
     }
 
     // TRLC-LINKS: REQ-TC-796
@@ -429,6 +575,18 @@ impl<'a> Builder<'a> {
         }
         let zero = self.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
         Some(self.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Le), vec![d, zero]))
+    }
+
+    // TRLC-LINKS: REQ-TC-942
+    /// Whether the carried segment budget has expired (`elapsed >= budget`).
+    fn budget_test(&mut self) -> Option<Value> {
+        let bnode = self.plan.budget?;
+        let el = self.elapsed?;
+        let bval = self.val[&bnode];
+        if always_fire() && self.plan.test_vals.is_empty() {
+            return Some(self.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Le), vec![el, el]));
+        }
+        Some(self.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Ge), vec![el, bval]))
     }
 
     // TRLC-LINKS: REQ-TC-792

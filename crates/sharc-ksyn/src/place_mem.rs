@@ -83,11 +83,11 @@ impl Attempt<'_, '_> {
         ready && calm && free
     }
 
-    // TRLC-LINKS: REQ-TC-859
+    // TRLC-LINKS: REQ-TC-859, REQ-TC-939
     /// A guard call at `c` would be among the loop's last instructions (it returns with RTS;
-    /// an exit leaves the loop).
+    /// an exit or tracked guard leaves the loop).
     fn call_in_tail(&self, c: i32) -> bool {
-        !self.cx.d.exit_guard() && self.mrt.in_tail(c, self.cx.m.call_tail())
+        !self.cx.d.exits_on_fire() && self.mrt.in_tail(c, self.cx.m.call_tail())
     }
 
     // TRLC-LINKS: REQ-TC-781

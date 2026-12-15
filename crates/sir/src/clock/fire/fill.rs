@@ -794,7 +794,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-954
+// TRLC-LINKS: REQ-TC-954, REQ-TC-942
 /// Demand-driven, store-as-you-go table refill: remaps shadow reads to home words, reuses
 /// `post_vals`, groups duplicate table references, simplifies coefficient selects, and
 /// skips inactive mode-gated flip-test groups via a bit-exact sentinel check (plus an
@@ -810,6 +810,7 @@ pub(super) fn fill_fast<F: FnMut(&mut Function, Value) -> R<()>>(
     let empty_prev = BTreeMap::new();
     let empty_stored = BTreeMap::new();
     let empty_promoted = BTreeMap::new();
+    let empty_lazy = BTreeSet::new();
     let mut state = FillState::default();
     let mut fe = FillEmit {
         em: DagEmitter {
@@ -821,6 +822,8 @@ pub(super) fn fill_fast<F: FnMut(&mut Function, Value) -> R<()>>(
             stored_word: &empty_stored,
             post_vals,
             promoted_emit: &empty_promoted,
+            lazy_counters: &empty_lazy,
+            lazy_vals: None,
             define_outside,
         },
         k,
