@@ -501,6 +501,14 @@ catalog:
     name: the lean copy in is enabled
     definition: sharc-cc runs with SIR_CLOCK_COPYIN=1, which does not clear the record's words of a kernel's instance
       before the copy in stores them (crates/sir/src/clock/bind.rs, clocking.md 4.28).
+  - id: FEAT-CLOCK-HOME
+    name: kept words are enabled
+    definition: sharc-cc runs with SIR_CLOCK_HOME=1, which keeps the record's words in a resident kernel's instance from
+      call to call instead of copying them in and back (crates/sir/src/clock/bind.rs, clocking.md 4.31).
+  - id: FEAT-CLOCK-LAZY-SHADOWS
+    name: lazy shadows are enabled
+    definition: sharc-cc runs with SIR_CLOCK_LAZY_SHADOWS=1, which stores a resident kernel's shadow words only before
+      other code reads them, not after every call (crates/sir/src/clock/bind.rs, clocking.md 4.31).
   - id: FEAT-CLOCK-LAZY
     name: lazy counters are enabled
     definition: sharc-cc runs with SIR_CLOCK_LAZY=1 (or sir::clock::Guard::lazy), which takes the updates of a bound clocked

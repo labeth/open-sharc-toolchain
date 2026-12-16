@@ -625,10 +625,13 @@ pub struct FuncAttrs {
 /// - every other word of the object is written only by the functions of this module that
 ///   state the fact on the parameter that reaches it (all of them about objects of one
 ///   kind, with the same `OFF` and `WORDS`), and by the program's environment through an
-///   address of one word that such a function passes out (a control).
+///   address of one word that such a function passes out (a control);
+/// - code outside the module reads a word of the object only through such an address (a
+///   front end's environment reaches its instance through its methods and controls alone).
 ///
 /// A hint: it never changes what the program computes. The clocking pass keeps a bound
-/// kernel's instance there (crate::clock::resident).
+/// kernel's instance there (crate::clock::resident), and with it the words that only the
+/// bound loop and the `init` functions touch, between calls (docs/design/clocking.md 4.31).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reserve {
     pub param: u32,

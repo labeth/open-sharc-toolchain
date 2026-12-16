@@ -381,6 +381,12 @@ bb0(%0: i32, %1: ptr.pm, %2: ptr.pm, %3: f32, %4: f32, %5: f32):
   %16: ptr.pm = ptradd %2, %0
   %17: ptr.dm = ptradd %9, %0
   call @f(%7, %0, %16, %17, %4)
+  call @s(%6)
+  call @s(%7)
+  ret
+}
+func @s(ptr.dm noalias ALL) export init reserve %0 WORDS RESERVE {
+bb0(%0: ptr.dm):
   ret
 }
 ";
@@ -390,7 +396,10 @@ bb0(%0: i32, %1: ptr.pm, %2: ptr.pm, %3: f32, %4: f32, %5: f32):
 /// `5 * BANDS` (`f` states it), an `init` function `i(d, c)` that sets the first two
 /// bands' coefficients to `c`, and `h(n, x, x2, t, t2, c)`: `n` samples of `d` and of
 /// `d2`, then `i(d, c)`, one sample of `d` (a call the kernel does not take), `n` more of
-/// `d` and `n` more of `d2`. A kernel whose instance stays in the reserve keeps table
+/// `d` and `n` more of `d2`, then `s(d)` and `s(d2)`: an `init` function that does nothing
+/// as written, through which the words are read as the reserve fact says (a kernel that
+/// keeps words gives them back there, docs/design/clocking.md 4.31). A kernel whose
+/// instance stays in the reserve keeps table
 /// words from call to call: it has to see the new coefficients and the modes the one
 /// sample changed.
 pub fn resident_module() -> sir::Module {

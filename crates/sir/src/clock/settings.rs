@@ -113,6 +113,18 @@ pub const SETTINGS: &[Setting] = &[
         "the hot path's instance words as a record (4.17)",
     ),
     s(
+        "SIR_CLOCK_HOME",
+        "1",
+        "the record's words kept in the kernel's instance from call to call: no copy in or \
+         back on a call; the fallback loop and the `init` functions take them back first (4.31)",
+    ),
+    s(
+        "SIR_CLOCK_LAZY_SHADOWS",
+        "1",
+        "shadows not stored after every call: the fallback loop and the `init` functions \
+         store them first (4.31)",
+    ),
+    s(
         "SIR_CLOCK_PM",
         "0",
         "record and tables on the PM bus (4.18; a measuring aid)",

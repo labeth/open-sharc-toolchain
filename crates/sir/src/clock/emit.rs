@@ -35,6 +35,10 @@ pub(super) struct Builder<'a> {
     elapsed: Option<Value>,
     /// Building on an edge into the header: addresses are built from the instance.
     edge: bool,
+    /// Words of object `.0` whose values live at other offsets of it (`.1`: from, to),
+    /// for addresses built from the instance (clocking.md 4.31: a record kept in the
+    /// kernel's instance).
+    pub(super) moved: Option<(Value, BTreeMap<i64, i64>)>,
 }
 
 impl Sink for Builder<'_> {
@@ -309,6 +313,7 @@ fn commit_gate(
         coefs: coefs.to_vec(),
         elapsed: Some(elapsed),
         edge: true,
+        moved: None,
     };
     let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
     let gt = b.push(
@@ -373,6 +378,7 @@ impl<'a> Builder<'a> {
             coefs: Vec::new(),
             elapsed: None,
             edge: false,
+            moved: None,
         }
     }
     // TRLC-LINKS: REQ-TC-833, REQ-TC-942
@@ -389,7 +395,15 @@ impl<'a> Builder<'a> {
             coefs: Vec::new(),
             elapsed: None,
             edge: true,
+            moved: None,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1030
+    /// Forgets the values built so far: the code that follows is in a block they do not
+    /// dominate.
+    pub(super) fn forget(&mut self) {
+        self.val.clear();
     }
 
     // TRLC-LINKS: REQ-TC-793
@@ -421,7 +435,11 @@ impl<'a> Builder<'a> {
         let Root::Val(base) = k.0 else {
             unreachable!("clock: a private word's root is a parameter");
         };
-        let off = self.push((Opcode::Const, Type::I32), Imm::Int(k.1), vec![]);
+        let at = match &self.moved {
+            Some((m, to)) if *m == base => to.get(&k.1).copied().unwrap_or(k.1),
+            _ => k.1,
+        };
+        let off = self.push((Opcode::Const, Type::I32), Imm::Int(at), vec![]);
         let ty = self.f.ty(base);
         self.push((Opcode::PtrAdd, ty), Imm::None, vec![base, off])
     }

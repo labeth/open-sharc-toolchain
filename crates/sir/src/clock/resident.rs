@@ -83,6 +83,8 @@ pub struct Survey {
     pub by_fn: BTreeMap<String, Writes>,
     /// The words an `init` function passes out.
     pub escaped: Writes,
+    /// The words each function without `init` loads, by name (clocking.md 4.31).
+    pub reads: BTreeMap<String, Writes>,
     /// The reserve's words taken by kernels so far, and those of its part in program
     /// memory.
     pub taken: u32,
@@ -158,6 +160,7 @@ pub fn survey_of(m: &Module) -> Survey {
             true => s.escaped.add(&w),
             false => {
                 s.by_fn.insert(f.name.clone(), w);
+                s.reads.insert(f.name.clone(), reads_of(f));
             }
         }
     }
@@ -209,6 +212,32 @@ fn writes_as(f: &Function, with: &BTreeMap<&str, u32>, init: bool) -> Option<Wri
     });
     w.all |= returned.into_iter().any(|v| based.contains(&v));
     Some(w)
+}
+
+// TRLC-LINKS: REQ-TC-1033
+/// The words function `f` loads of the object its reserve fact is about (any word for a
+/// load at an address the survey cannot tell). A call that passes the object on is no load:
+/// a function with the fact is read on its own, any other passes it out ([`writes_of`]).
+fn reads_of(f: &Function) -> Writes {
+    let mut w = Writes::default();
+    let Some(p) = f
+        .attrs
+        .reserve
+        .and_then(|r| f.params().get(r.param as usize).copied())
+    else {
+        w.all = true;
+        return w;
+    };
+    let (facts, based) = (AddrFacts::new(f), based_on(f, p));
+    let loads = f.blocks.iter().flat_map(|b| &b.insts);
+    for i in loads.filter(|i| i.op == Opcode::Load && based.contains(&i.args[0])) {
+        let n = i64::from(i.ty.map_or(1, |t| t.words()));
+        match facts.key_of(i.args[0]) {
+            (Root::Val(v), at) if v == p => w.words.extend(at..at + n),
+            _ => w.all = true,
+        }
+    }
+    w
 }
 
 /// What a use of a value based on the reserve's object does to its words.
@@ -451,6 +480,56 @@ impl Loop<'_> {
         w
     }
 
+    // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1033
+    /// Whether instance words `words` are the loop's alone between the `init` functions'
+    /// calls (clocking.md 4.31): no function with the fact but this one and the `init`
+    /// functions loads or stores one or passes out its address, and this function touches
+    /// none outside the loop (no load or store of one, the instance passed to no call).
+    /// Then their values may live elsewhere between calls of the loop, as long as the
+    /// fallback loop and every `init` function take them back first. `Err`: why not.
+    pub(super) fn owned(&self, words: &BTreeSet<i64>) -> Result<(), String> {
+        let clash = |w: &Writes| w.all || w.words.iter().any(|x| words.contains(x));
+        let other = SURVEY.with(|s| {
+            let s = s.borrow();
+            if s.reserve.is_none() {
+                return Some("no survey".to_string());
+            }
+            if clash(&s.escaped) {
+                return Some("an init function passes one out".to_string());
+            }
+            let others = s.by_fn.iter().chain(&s.reads);
+            let mut others = others.filter(|(n, _)| **n != self.f.name);
+            others
+                .find(|(_, w)| clash(w))
+                .map(|(n, _)| format!("{n} reads or writes one"))
+        });
+        if let Some(why) = other {
+            return Err(why);
+        }
+        let based = based_on(self.f, self.inst);
+        let outside = (0..self.f.blocks.len()).filter(|b| !self.lf.l.body.contains(b));
+        for i in outside.flat_map(|b| &self.f.blocks[b].insts) {
+            let touched = match i.op {
+                Opcode::Load if based.contains(&i.args[0]) => {
+                    let n = i64::from(i.ty.map_or(1, |t| t.words()));
+                    self.word(i.args[0])
+                        .is_none_or(|w| (w..w + n).any(|x| words.contains(&x)))
+                }
+                Opcode::Store if based.contains(&i.args[0]) => {
+                    let n = i64::from(self.f.ty(i.args[1]).words());
+                    self.word(i.args[0])
+                        .is_none_or(|w| (w..w + n).any(|x| words.contains(&x)))
+                }
+                Opcode::Call | Opcode::CallInd => i.args.iter().any(|a| based.contains(a)),
+                _ => false,
+            };
+            if touched {
+                return Err("the loop's function touches one outside the loop".to_string());
+            }
+        }
+        Ok(())
+    }
+
     // TRLC-LINKS: REQ-TC-869
     /// The instance word address `a` is of; `None` when it is not a known word.
     fn word(&self, a: Value) -> Option<i64> {
@@ -480,18 +559,36 @@ impl Loop<'_> {
     /// Whether a table word holding `r` is computed from constants, the instance pointer
     /// and instance words alone, and those words (a shadow by its home).
     fn sources(&self, r: Option<&super::kdesc::Ref>) -> (bool, Sources) {
+        self.sources_as(r, false)
+    }
+
+    // TRLC-LINKS: REQ-TC-869, REQ-TC-1007, REQ-TC-1031
+    /// [`Loop::sources`], with a shadow as itself when `raw`.
+    fn sources_as(&self, r: Option<&super::kdesc::Ref>, raw: bool) -> (bool, Sources) {
         use super::kdesc::Ref;
-        let mut src = Sources::default();
+        let mut src = Sources {
+            raw,
+            ..Sources::default()
+        };
         let ok = match r {
             None | Some(Ref::Bits(_) | Ref::Int(_)) => true,
             Some(Ref::Word(w)) => {
-                src.loop_words.insert(self.home(*w));
+                src.loop_words.insert(if raw { *w } else { self.home(*w) });
                 true
             }
             Some(Ref::Value(v)) => self.leaf(*v, &mut src),
             Some(Ref::Coef(ix)) => self.coef(*ix, &mut src, &mut BTreeSet::new()),
         };
         (ok, src)
+    }
+
+    // TRLC-LINKS: REQ-TC-1031
+    /// Whether the code that stores a table word holding `r` may load one of instance words
+    /// `words` (a shadow as itself).
+    pub(super) fn reads_any(&self, r: Option<&super::kdesc::Ref>, words: &BTreeSet<i64>) -> bool {
+        let (ok, src) = self.sources_as(r, true);
+        let mut all = src.loop_words.iter().chain(&src.before);
+        !ok || all.any(|w| words.contains(w))
     }
 
     // TRLC-LINKS: REQ-TC-869
@@ -608,7 +705,8 @@ impl Loop<'_> {
         table::coef_value(&mut nodes, c);
         nodes.seen.into_iter().all(|n| match self.plan.dag.node(n) {
             Node::Prev(k) if k.0 == Root::Val(self.inst) => {
-                src.loop_words.insert(self.home(k.1));
+                src.loop_words
+                    .insert(if src.raw { k.1 } else { self.home(k.1) });
                 true
             }
             Node::Prev(_) => false,
@@ -666,6 +764,8 @@ fn opaque(i: &Inst) -> bool {
 struct Sources {
     loop_words: BTreeSet<i64>,
     before: BTreeSet<i64>,
+    /// A shadow as itself, not by its home.
+    raw: bool,
 }
 
 /// The nodes a computation over the equations reads (a [`Sink`] that builds nothing).
@@ -695,11 +795,14 @@ impl Sink for Nodes<'_> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-869
+// TRLC-LINKS: REQ-TC-869, REQ-TC-1032
 /// Marks the kernels whose dirty words are `dirty` (offsets in the object) dirty at every
 /// return of every `init` function of `m` with the module's reserve fact: the next call
 /// stores their resident table words.
-pub fn mark_inits(m: &mut Module, dirty: &[u32]) {
+///
+/// With `back` (clocking.md 4.31), each such function first takes back the words of the
+/// kernels whose words live in their instances ([`take_back_at_entry`]).
+pub fn mark_inits(m: &mut Module, dirty: &[u32], back: &[TakeBack]) {
     if dirty.is_empty() {
         return;
     }
@@ -709,7 +812,154 @@ pub fn mark_inits(m: &mut Module, dirty: &[u32]) {
         };
         if let Some(p) = f.params().get(r.param as usize).copied() {
             mark_returns(f, p, dirty);
+            take_back_at_entry(f, p, back);
         }
+    }
+}
+
+/// The words a kernel in the reserve keeps for the program between calls (clocking.md
+/// 4.31, REQ-TC-1030, REQ-TC-1031): while its dirty word is not zero, the program's words
+/// `words.1` are in the kernel's instance at `words.0` and each shadow word has its home's
+/// value; code that reads the program's words takes them back first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TakeBack {
+    /// The dirty word (an offset in the object).
+    pub dirty: u32,
+    /// `(the word in the kernel's instance, the program's word, its type)`, offsets in the
+    /// object.
+    pub words: Vec<(i64, i64, Type)>,
+    /// `(home, shadow, type)`: the shadow takes its home's value, in the order the binding
+    /// stores the shadows.
+    pub shadows: Vec<(i64, i64, Type)>,
+}
+
+impl TakeBack {
+    // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032
+    /// Whether there is nothing to take back.
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty() && self.shadows.is_empty()
+    }
+
+    // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032
+    /// The code of `f` that takes the words back into object `p` (the program's words from
+    /// the kernel's, then the shadows from their homes) and marks the kernel dirty. Run only
+    /// when the dirty word is not zero.
+    pub fn code(&self, f: &mut Function, p: Value) -> Vec<Inst> {
+        let mut out = Vec::new();
+        let at = |f: &mut Function, out: &mut Vec<Inst>, w: i64| {
+            let (off, a) = (f.new_value(Type::I32), f.new_value(f.ty(p)));
+            out.push(konst(off, w));
+            out.push(Inst {
+                result: Some(a),
+                ty: Some(f.ty(p)),
+                op: Opcode::PtrAdd,
+                flags: Flags::default(),
+                imm: Imm::None,
+                args: vec![p, off],
+            });
+            a
+        };
+        for &(from, to, ty) in self.words.iter().chain(&self.shadows) {
+            let src = at(f, &mut out, from);
+            let v = f.new_value(ty);
+            out.push(Inst {
+                result: Some(v),
+                ty: Some(ty),
+                op: Opcode::Load,
+                flags: Flags::default(),
+                imm: Imm::None,
+                args: vec![src],
+            });
+            let dst = at(f, &mut out, to);
+            out.push(Inst {
+                result: None,
+                ty: None,
+                op: Opcode::Store,
+                flags: Flags::default(),
+                imm: Imm::None,
+                args: vec![dst, v],
+            });
+        }
+        out.extend(zero_store(f, p, self.dirty));
+        out
+    }
+
+    // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032
+    /// The code of `f` that tests whether the kernel keeps the words (its dirty word is not
+    /// zero): the instructions and the test's value.
+    pub fn test(&self, f: &mut Function, p: Value) -> (Vec<Inst>, Value) {
+        let (zero, off, a) = (
+            f.new_value(Type::I32),
+            f.new_value(Type::I32),
+            f.new_value(f.ty(p)),
+        );
+        let (v, t) = (f.new_value(Type::I32), f.new_value(Type::I1));
+        let insts = vec![
+            konst(zero, 0),
+            konst(off, i64::from(self.dirty)),
+            Inst {
+                result: Some(a),
+                ty: Some(f.ty(p)),
+                op: Opcode::PtrAdd,
+                flags: Flags::default(),
+                imm: Imm::None,
+                args: vec![p, off],
+            },
+            Inst {
+                result: Some(v),
+                ty: Some(Type::I32),
+                op: Opcode::Load,
+                flags: Flags::default(),
+                imm: Imm::None,
+                args: vec![a],
+            },
+            Inst {
+                result: Some(t),
+                ty: Some(Type::I1),
+                op: Opcode::Cmp,
+                flags: Flags::default(),
+                imm: Imm::Cond(Cond::Ne),
+                args: vec![v, zero],
+            },
+        ];
+        (insts, t)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032
+/// Makes `f` take back the words of every kernel of `back` before its own code: its entry
+/// block tests each kernel's dirty word and, when it is not zero, runs [`TakeBack::code`];
+/// then the function's code follows in a block of its own (block 0 keeps its parameters,
+/// so a branch to it, if any, takes the words back again, which finds them dirty).
+fn take_back_at_entry(f: &mut Function, p: Value, back: &[TakeBack]) {
+    let back: Vec<&TakeBack> = back.iter().filter(|t| !t.is_empty()).collect();
+    if back.is_empty() {
+        return;
+    }
+    let body = f.add_block();
+    let entry = Block(0);
+    let insts = std::mem::take(&mut f.block_mut(entry).insts);
+    let term = std::mem::replace(&mut f.block_mut(entry).term, Term::Unreachable);
+    let prob = f.block_mut(entry).prob.take();
+    (f.block_mut(body).insts, f.block_mut(body).term) = (insts, term);
+    f.block_mut(body).prob = prob;
+    let to = |block: Block| Target {
+        block,
+        args: Vec::new(),
+    };
+    let mut cur = entry;
+    for (n, t) in back.iter().enumerate() {
+        let next = match n + 1 == back.len() {
+            true => body,
+            false => f.add_block(),
+        };
+        let take = f.add_block();
+        let (test, kept) = t.test(f, p);
+        f.block_mut(cur).insts.extend(test);
+        f.block_mut(cur).term = Term::CondBr(kept, to(take), to(next));
+        let code = t.code(f, p);
+        (f.block_mut(take).insts, f.block_mut(take).term) = (code, Term::Br(to(next)));
+        cur = next;
     }
 }
 

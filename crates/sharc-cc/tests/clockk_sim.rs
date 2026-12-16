@@ -1008,8 +1008,29 @@ fn fast_fire_bench_harness() -> sir::Function {
         imm: Imm::Sym("run".into(), 0),
         args: vec![gi, gx, gy, gn],
     });
+    // The instance's words are read through an `init` function, as the reserve fact says
+    // (a kernel that keeps words gives them back there, docs/design/clocking.md 4.31).
+    h.block_mut(hb).insts.push(Inst {
+        result: None,
+        ty: None,
+        op: Opcode::Call,
+        flags: Flags::default(),
+        imm: Imm::Sym("sync".into(), 0),
+        args: vec![gi],
+    });
     h.block_mut(hb).term = Term::Ret(None);
     h
+}
+
+// TRLC-LINKS: REQ-TC-1032
+/// `sync(inst)`: an `init` function with the reserve fact of [`bench_run_attrs`] that does
+/// nothing as written.
+fn sync_func(words: usize, reserve: &str) -> sir::Function {
+    let text = format!(
+        "func @sync(ptr.dm noalias {words}) export init {reserve} {{\nbb0(%0: ptr.dm):\n  ret\n}}\n"
+    );
+    let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    m.funcs.into_iter().next().expect("sync")
 }
 
 // TRLC-LINKS: REQ-TC-952
@@ -1112,7 +1133,11 @@ fn fast_fire_bench_module() -> sir::Module {
     b.add_stage2((b_m1, b_hdr), (ind, ax, [b0_out.e, b1_out.e]), &k);
     let m = Module {
         globals: fast_fire_bench_globals(),
-        funcs: vec![b.f, fast_fire_bench_harness()],
+        funcs: vec![
+            b.f,
+            fast_fire_bench_harness(),
+            sync_func(160, "reserve %0 32 128"),
+        ],
         externs: vec![],
         asm: vec![],
     };
@@ -1409,7 +1434,9 @@ fn lazy_sim_module(with_reserve: bool) -> sir::Module {
          \x20 %1: ptr.pm = addr @in1a\n  %2: ptr.dm = addr @out1a\n  %3: i32 = const 5\n\
          \x20 call @step(%0, %3, %1, %2)\n  %4: ptr.pm = addr @in1b\n  %5: ptr.dm = addr @out1b\n\
          \x20 %6: i32 = const 6\n  call @step(%0, %6, %4, %5)\n  %7: ptr.pm = addr @in2\n\
-         \x20 %8: ptr.dm = addr @out2\n  %9: i32 = const 18\n  call @step(%0, %9, %7, %8)\n  ret\n}}\n",
+         \x20 %8: ptr.dm = addr @out2\n  %9: i32 = const 18\n  call @step(%0, %9, %7, %8)\n\
+         \x20 call @sync(%0)\n  ret\n}}\n\
+         func @sync(ptr.dm noalias 160) export init{reserve} {{\nbb0(%0: ptr.dm):\n  ret\n}}\n",
         inst_s = fmt_sim_words(&inst),
         in1a_s = fmt_sim_words(&in1a),
         in1b_s = fmt_sim_words(&in1b),
@@ -2173,4 +2200,63 @@ fn watched_check(linked: &simrun::Linked, (cpu, on, fire): (Cpu, &str, bool)) {
         let tag = format!("watch={on} fire={fire} n={n} on {cpu:?}");
         assert_eq!(resident_got(linked, n), want, "{tag}");
     }
+}
+
+// TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032, REQ-TC-1033, REQ-TC-1034
+/// End-to-end SHARC simulator test for the words a resident kernel keeps from call to
+/// call (`SIR_CLOCK_HOME`, `SIR_CLOCK_LAZY_SHADOWS`, docs/design/clocking.md 4.31) on both
+/// CPUs: the resident program (two instances in turn, an `init` function between calls of
+/// one of them, a call of one sample that takes the fallback loop) with a record, under
+/// the call and the exit guard, the copied and the fast fire, firing as proved and on every
+/// sample. With both settings the bound block neither copies the record nor stores the
+/// shadows (the code differs from both off); every combination matches the interpreter,
+/// so the fallback loop and the `init` function take the kept words back.
+#[test]
+fn kept_words_match_the_interpreter() {
+    CPUS.into_iter().for_each(kept_on);
+}
+
+// TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032, REQ-TC-1033, REQ-TC-1034
+/// [`kept_words_match_the_interpreter`] on `cpu`.
+fn kept_on(cpu: Cpu) {
+    let guard = |(fire, exit, fast): (bool, bool, bool)| sir::clock::Guard {
+        fire,
+        exit,
+        force: Some(false),
+        freeze: Some(false),
+        record: Some(true),
+        pm: Some(false),
+        hoist: Some(false),
+        deadline: Some(false),
+        fast_fire: Some(fast),
+        slice: None,
+        lazy: Some(false),
+    };
+    let combos = [("1", "1"), ("0", "0"), ("1", "0"), ("0", "1")];
+    let mut bad = Vec::new();
+    for how in [false, true]
+        .into_iter()
+        .flat_map(|f| [(f, false, false), (f, false, true), (f, true, true)])
+    {
+        let build = |(home, lazy): (&'static str, &'static str)| {
+            let asm = || asm_with_guard(resident_module(), guard(how), cpu);
+            let lazy = || sir::clock::settings::with("SIR_CLOCK_LAZY_SHADOWS", lazy, asm);
+            sir::clock::settings::with("SIR_CLOCK_HOME", home, lazy)
+        };
+        let asm = combos.map(build);
+        assert_ne!(
+            asm[0], asm[1],
+            "{cpu:?} {how:?}: the kernel keeps the words"
+        );
+        for (on, a) in combos.iter().zip(&asm) {
+            let linked = simrun::build_for(a, "h", cpu).unwrap_or_else(|e| panic!("{e}\n{a}"));
+            for n in [1, 2, 3, BLOCK / 2 - 1] {
+                let tag = format!("kept {on:?} {how:?} n={n} on {cpu:?}");
+                let same = resident_got(&linked, n) == resident_want(n);
+                eprintln!("{tag}: {}", if same { "ok" } else { "DIFFERS" });
+                bad.extend((!same).then_some(tag));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }

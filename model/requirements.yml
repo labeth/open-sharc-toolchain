@@ -9692,6 +9692,113 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (record programs); trk output hashes on both CPUs.
+- id: REQ-TC-1030
+  title: The record's words kept in the kernel's instance from call to call
+  text: Where the instance states a reserve and record words are asked for and kept words are enabled, when the
+    compiler binds a clocked loop to a kernel, the toolchain shall keep the record's words in the kernel's instance
+    from call to call, copying them in only on a call that finds the kernel dirty and not back after a call, when no
+    code but the loop and the init functions reads or writes them.
+  status: draft
+  notes: |-
+    Drafted by agent fire4 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.31. Setting
+    SIR_CLOCK_HOME (on in the clocked set; the master switches stay off). sir::clock::bind (plan_take_back,
+    Site::setup, Site::prepare, Site::refill, Site::call), emit.rs (Builder::moved: the bound block's commits and
+    fills read and write the record where the kernel keeps it). Not with a skew tail, a watched table word or a record
+    word in program memory. trk (call guard, record, swing): the copy in and back of 33 words a call removed.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs kept_words_match_the_interpreter (both CPUs); trk output
+    hashes on both CPUs.
+- id: REQ-TC-1031
+  title: Shadow words stored when they are read, not after every call
+  text: Where the instance states a reserve and lazy shadows are enabled, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall store the shadow words only before the code that may read them, when no code but the
+    loop and the init functions reads or writes them and no table word stored on every call reads one.
+  status: draft
+  notes: |-
+    Drafted by agent fire4 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.31. Setting
+    SIR_CLOCK_LAZY_SHADOWS. A shadow is a word the loop never reads (its value is its home's of the iteration before,
+    sir::clock::rates); the kernel, its fires and the refill do not read it in memory. sir::clock::bind
+    (plan_take_back, rewrite), resident.rs (Loop::reads_any). trk: 48 shadows a call.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs kept_words_match_the_interpreter; trk output hashes on
+    both CPUs.
+- id: REQ-TC-1032
+  title: Kept words taken back before other code reads them
+  text: Where the instance states a reserve and kept words are enabled, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall make the fallback loop and every init function that states the reserve first test the
+    kernel's dirty word and, when it is not zero, copy the kept words back to the program's words, store each lazy
+    shadow word from its home and set the dirty word to zero.
+  status: draft
+  notes: |-
+    Drafted by agent fire4 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.31. The dirty word
+    is zero before the first call, after an init function and after the fallback loop; while it is not zero the
+    kernel's instance holds the kept words. sir::clock::resident (TakeBack, take_back_at_entry, mark_inits),
+    bind.rs (rewrite: the fallback's entry). Per instance: the dirty word and the kept words are in each instance's
+    reserve.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs kept_words_match_the_interpreter (two instances, an init
+    function between calls, a call that takes the fallback loop; call and exit guard, copied and fast fire, firing as
+    proved and on every sample; both CPUs).
+- id: REQ-TC-1033
+  title: Words kept only when no other code touches them
+  text: Where the instance states a reserve and kept words are enabled, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall keep words for the kernel only when no function stating the reserve but the loop's own
+    and the init functions loads, stores or passes out one and the loop's function touches none outside the loop.
+  status: draft
+  notes: |-
+    Drafted by agent fire4 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.31. The survey
+    records the words each function without init loads as well as those it stores or passes out (the same rule holds
+    for lazy shadows, REQ-TC-1031). sir::clock::resident (Survey::reads, reads_of, Loop::owned). The reserve fact (sir::Reserve) now also says that
+    code outside the module reads the object's words only through the addresses the functions with the fact pass
+    out, as it says for writes; sharc-faust's environment reaches its instance through its methods and controls.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs kept_words_match_the_interpreter (the words are kept in
+    the resident program); trk compile trace ("the kernel keeps 33 record words and 48 shadows").
+- id: REQ-TC-1034
+  title: Words of a kept instance not stored again on every call
+  text: Where the instance states a reserve and kept words are enabled, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall, for a kernel that keeps the record's words, leave the lane y word of a single-word
+    record object as the kernel left it and store the address of the instance's part in program memory only on a call
+    that finds the kernel dirty.
+  status: draft
+  notes: |-
+    Drafted by agent fire4 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.31. Nothing reads
+    the lane y word of a single-word object (4.17); the environment writes the word that points to the part in
+    program memory before the first call and nothing writes it after (sir::PmReserve). sir::clock::bind (Cx::spare,
+    Site::new, Site::prepare, Site::refill). trk: 9 of 12 cleared words and one store a call.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs kept_words_match_the_interpreter and
+    pm_parts_match_the_interpreter; trk output hashes on both CPUs.
 - id: REQ-TC-974
   title: What the compiler asks the kernel engine for, written for diagnosis
   text: Where the kernel diagnosis is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall
