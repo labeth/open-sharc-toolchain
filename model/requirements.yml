@@ -7335,7 +7335,7 @@ requirements:
   text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take it from its environment
     variable when that is set and from the default of the one table of settings otherwise, each setting of the
     kernel engine's search in that table an effort, never a time.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25.
     sir::clock::settings::SETTINGS (name, default, what) is the only place a default is written; sir::clock and
@@ -7345,6 +7345,7 @@ requirements:
     spill rounds, the core, the SAT effort) counts work, so a kernel does not depend on the machine's speed or load
     (the SAT phase stays off by default, its wall-clock safety cap fails a compile rather than change it,
     REQ-TC-898).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off by default, 198 listings identical, -fwcet-safe keeps today's loops, cost-based gain decision refuses trk's serial kernel; trk hashes today's.
   realizes:
   - CAP-TC-COMPILE
   category: maintainability
@@ -7363,7 +7364,7 @@ requirements:
     clocked, the toolchain shall clock each qualifying sample loop and bind it to a validated kernel of the engine
     with the remaining defaults of the table of settings, leaving the loop as it is when the engine gives no kernel
     or the gain decision refuses it.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25. The
     master switch is SIR_CLOCK with SIR_CLOCK_KERNEL; both are off by default, so a default build is today's build
@@ -7379,6 +7380,7 @@ requirements:
     (SIR_CLOCK_EXACT) off. The pipeline step is sir::clock::pipeline (sir::opt's clock step); sir::clock::clock_loops
     keeps the guarded form for its callers (tests). Without a kernel maker (the sir crate alone) every loop stays
     as it is. Measured trk: 4.25.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off by default, 198 listings identical, -fwcet-safe keeps today's loops, cost-based gain decision refuses trk's serial kernel; trk hashes today's.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7396,13 +7398,14 @@ requirements:
   title: No clocked loop in a WCET-safe or size-optimised function
   text: When the compiler optimises a function kept from clocking (WCET-safe, or optimised for size), the
     toolchain shall not clock or bind any loop of that function, whatever the settings of the clocking pipeline say.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25.
     sir::FuncAttrs::wcet_safe (text form wcet_safe) and FuncAttrs::clock; sir::clock::enabled_for. The option wins
     over the environment: a developer's SIR_CLOCK=1 does not make a firmware build clocked. -Os keeps every
     code-growing transformation off (a kernel, its shim and its exact iteration grow the code), as it does for
     unrolling, versioning, SIMD loop copies and pipelining.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off by default, 198 listings identical, -fwcet-safe keeps today's loops, cost-based gain decision refuses trk's serial kernel; trk hashes today's.
   realizes:
   - CAP-TC-COMPILE
   category: safety
@@ -7418,7 +7421,7 @@ requirements:
   text: When the compiler is given -fwcet-safe, the toolchain shall compile every function of the translation unit as
     WCET-safe, so that its assembly is the assembly of the same build without the clocking pass, unless
     -fno-wcet-safe follows it.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25,
     crates/sharc-cc/README.md. The name follows the driver's conventions: -f for a code-generation choice with its
@@ -7427,6 +7430,7 @@ requirements:
     whose worst case is above the plain code's can join it without a change to firmware builds. The option reaches
     C functions through cfront::Options::wcet_safe and .sir functions through sharc_cc::sirin. sharc-cc --help lists
     it (sharc_cc::driver::USAGE).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off by default, 198 listings identical, -fwcet-safe keeps today's loops, cost-based gain decision refuses trk's serial kernel; trk hashes today's.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7444,11 +7448,12 @@ requirements:
   title: The WCET-safe option through the build commands
   text: When a build command is given -fwcet-safe, the toolchain shall pass it to every compiler run of
     the build, the C inputs and the Faust modules.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed). sharc-build adds it to the compiler
     flags of every C file and Faust module; sharc-faust to its --sharc-cc run (it needs --sharc-cc, as --exact and
     -S do). sharc-bench measures a WCET-safe build with SHARC_BENCH_WCET_SAFE=1 (like its other build knobs).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off by default, 198 listings identical, -fwcet-safe keeps today's loops, cost-based gain decision refuses trk's serial kernel; trk hashes today's.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7464,12 +7469,13 @@ requirements:
   text: When the compiler optimises a sir module, the toolchain shall survey the module for clocked loops and mark the
     initialisation functions of an instance with a reserve as not inlined only when at least one function of the
     module may be clocked.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.16 and 4.25.
     sir::clock::wanted, sharc_cc::optimize_sir. The survey makes the reserve's init functions noinline (the next
     call stores the resident table words); without this rule a WCET-safe or -Os build of a Faust program with a
     reserve would still differ from today's in its init functions.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off by default, 198 listings identical, -fwcet-safe keeps today's loops, cost-based gain decision refuses trk's serial kernel; trk hashes today's.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -7486,7 +7492,7 @@ requirements:
     kernel's cycles an iteration, its cost a call over the assumed samples a call and the cost of a fire at the
     assumed bound on the fire rate together are below the fewest cycles of an iteration of the plain loop, all read
     from the emitted code, reporting each term and the break-even fire rate.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25,
     crates/sharc-cc/src/clockgain.rs. Asked for by the coordinator after an independent review
@@ -7499,6 +7505,7 @@ requirements:
     has a cycle or that calls has no bound: plain; a block out of line that jumps back is no cycle). Settings SIR_CLOCK_BLOCK (16 samples a call) and SIR_CLOCK_FIRE_RATE (125 per mille);
     SIR_CLOCK_GAIN=0 keeps every kernel (measurements). The earlier check stays as a first filter. Whole-program
     builds do not clock (the decision needs the driver's second compile).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off by default, 198 listings identical, -fwcet-safe keeps today's loops, cost-based gain decision refuses trk's serial kernel; trk hashes today's.
   realizes:
   - CAP-TC-COMPILE
   category: performance
