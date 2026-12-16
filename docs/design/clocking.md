@@ -1357,41 +1357,6 @@ and 2 ALU statements if paired); the frozen levels' float flip tests and their f
 the guard, 4.19); 51 table loads against 32 PM accesses without stalls. With lazy counters the buses (70) are
 below compute (78); without them they tie at about 80.
 
-### 4.24 Why trk's kernel stayed serial inside the compiler (REQ-TC-974..977, 2026-12-15)
-
-Agent ksyn25. The standalone swing results (ksyn.md 5.5: the lazy-counter call 95 on the adsp-2146x) were taken on the
-clocking pass's preliminary dump (`SIR_CLOCK_KSD`, `dump_ksd`): the call form without the routine's lists, which no
-bound loop asks for. `SIR_CLOCK_KSD_DIR=DIR` (REQ-TC-974, `sharc-cc` `clockk_diag`) writes what `clockk::synth` really
-hands the engine, every retry included, with the budget, the cache key, the result, whether the maker takes the
-kernel, and the engine's first miss per II.
-
-**What the compiler asks for.** trk (`-O2 -ffast-math`, the settings of 4.22 with `SIR_CLOCK_GUARD=call`,
-`SIR_CLOCK_RECORD=1`, swing and chains) gets a residual call guard (ksyn.md 3.7): `keep` three old words, `writes`
-the table words and `S1@0`, `reads` the 21 record objects. Same bounds as the dump (80). From II 93 on the
-adsp-2146x: the description as given 96, without `keep` 96, without `reads` (no residual order edges) 95, the
-preliminary dump 95. So the routine's lists cost one II at most; they are not why the kernel was serial.
-
-**Root cause: a search whose kernel could not be taken.** trk's reserve (`trkr`) has no part in program memory
-(4.18). The description still let the engine put the table on either bus; its kernel (II 96, 48 words in program
-memory) did not fit, and the maker asked again with the record and the table on DM. With every access on the DM bus
-the bound is 100 (94 accesses), and the swing core finds nothing from 100 to 140 (index registers short on DM near
-the bound, register misses in round 0 above it), so the serial schedule stands (adsp-2146x 294, one search of 258 s
-after the first). REQ-TC-976: without a part in program memory the maker describes the record and the table on DM
-before the first search (one search instead of two). The DM-only search itself is REQ-TC-977 (engine, ksyn.md 5.5).
-
-**With a part in program memory** (the front end's `--reserve-pm 256`, `trkp`; 4.18) the call kernel is the swing
-kernel the gain check takes, II 96 on the adsp-2146x (the compile 602 s cold, 498 s of it the search).
-Simulator, cycles a sample, one run each, call guard, gain check on:
-
-| run | adsp-2146x | adsp-2156x |
-|---|---:|---:|
-| bench (256) | 175.1 (kernel loop 105.6, 11 fires) | |
-| held tone (4096) | 170.2 (150 fires) | |
-
-Hashes 5e6318e4 and 008d70a0 (today's). Against 352.5 / 427.7 (the serial kernel) and today's compiler 189.6 /
-203.3; the gate of section 6 (92 / 100) is not met: a fire costs about 1050 cycles (exact function), the kernel
-loop is the II plus the entry.
-
 ### 4.24 Sliced fires (REQ-TC-957..959, REQ-TC-980..984, 2026-12-16)
 
 Designed and implemented by Gemini 4 Neon under the fire agent's direction; measured, reviewed and integrated by
@@ -1480,7 +1445,7 @@ every `SIR_CLOCK*` setting with its default and what it does; `sir::clock` and `
 through `settings::value`, `on`, `not_off` or `number`, and no default is written anywhere else. A variable of the
 environment overrides its default; `=0` turns a stage off. The engine's budget stays an effort (attempts, stages,
 spill rounds, the core), never a time, so a kernel does not depend on the machine. Diagnostics and files
-(`SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_CACHE`) are not in the table.
+(`SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`) are not in the table.
 
 | setting | before | default now | what |
 |---|---|---|---|
@@ -1608,6 +1573,41 @@ rates (4%); a tighter `F` (the exact iteration's longest path through its compil
 kernel rather than all its code) widens what it keeps. (5) The swing times' loop-tail CALL on SHARC+ (above), before
 `SIR_CLOCK_SWING` can help the search. Firmware and factory builds give `-fwcet-safe` whatever the
 defaults become: the every-sample-fires cost of a kept kernel (trk 1088 / 1197) is 5.7 / 5.8 times the plain loop's.
+
+### 4.26 Why trk's kernel stayed serial inside the compiler (REQ-TC-974..977, 2026-12-15)
+
+Agent ksyn25. The standalone swing results (ksyn.md 5.5: the lazy-counter call 95 on the adsp-2146x) were taken on the
+clocking pass's preliminary dump (`SIR_CLOCK_KSD`, `dump_ksd`): the call form without the routine's lists, which no
+bound loop asks for. `SIR_CLOCK_KSD_DIR=DIR` (REQ-TC-974, `sharc-cc` `clockk_diag`) writes what `clockk::synth` really
+hands the engine, every retry included, with the budget, the cache key, the result, whether the maker takes the
+kernel, and the engine's first miss per II.
+
+**What the compiler asks for.** trk (`-O2 -ffast-math`, the settings of 4.22 with `SIR_CLOCK_GUARD=call`,
+`SIR_CLOCK_RECORD=1`, swing and chains) gets a residual call guard (ksyn.md 3.7): `keep` three old words, `writes`
+the table words and `S1@0`, `reads` the 21 record objects. Same bounds as the dump (80). From II 93 on the
+adsp-2146x: the description as given 96, without `keep` 96, without `reads` (no residual order edges) 95, the
+preliminary dump 95. So the routine's lists cost one II at most; they are not why the kernel was serial.
+
+**Root cause: a search whose kernel could not be taken.** trk's reserve (`trkr`) has no part in program memory
+(4.18). The description still let the engine put the table on either bus; its kernel (II 96, 48 words in program
+memory) did not fit, and the maker asked again with the record and the table on DM. With every access on the DM bus
+the bound is 100 (94 accesses), and the swing core finds nothing from 100 to 140 (index registers short on DM near
+the bound, register misses in round 0 above it), so the serial schedule stands (adsp-2146x 294, one search of 258 s
+after the first). REQ-TC-976: without a part in program memory the maker describes the record and the table on DM
+before the first search (one search instead of two). The DM-only search itself is REQ-TC-977 (engine, ksyn.md 5.5).
+
+**With a part in program memory** (the front end's `--reserve-pm 256`, `trkp`; 4.18) the call kernel is the swing
+kernel the gain check takes, II 96 on the adsp-2146x (the compile 602 s cold, 498 s of it the search).
+Simulator, cycles a sample, one run each, call guard, gain check on:
+
+| run | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| bench (256) | 175.1 (kernel loop 105.6, 11 fires) | |
+| held tone (4096) | 170.2 (150 fires) | |
+
+Hashes 5e6318e4 and 008d70a0 (today's). Against 352.5 / 427.7 (the serial kernel) and today's compiler 189.6 /
+203.3; the gate of section 6 (92 / 100) is not met: a fire costs about 1050 cycles (exact function), the kernel
+loop is the II plus the entry.
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 

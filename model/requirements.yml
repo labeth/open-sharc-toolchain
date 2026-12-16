@@ -9335,7 +9335,7 @@ requirements:
     the result and whether the kernel is taken.
   status: draft
   notes: |-
-    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24.
+    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.26.
     SIR_CLOCK_KSD_DIR=DIR (sharc-cc clockk_diag): every description clockk::synth hands the engine, the call guard's
     keep and reads lists and the data-memory retry included, as DIR/<kernel>-<cpu>-<n>.ksd, and DIR/log.txt; the
     engine's per-II miss log on standard error; the listing is the same as without it. The earlier SIR_CLOCK_KSD dump of the clocking pass (dump_ksd) is
@@ -9347,7 +9347,7 @@ requirements:
   - FU-TC-CC
   verificationMethods:
   - inspection
-  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.24); the listing equals the
+  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.26); the listing equals the
     one without it.
 - id: REQ-TC-975
   title: A search cache key with the search's mode and policy
@@ -9374,7 +9374,7 @@ requirements:
     in data memory before the first search of a program whose reserve has no part in program memory.
   status: draft
   notes: |-
-    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Root cause of
+    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.26. Root cause of
     trk's serial call kernel inside the compiler: trk's reserve (trkr) has no part in program memory, so the kernel
     the engine made for the description with the table on either bus (II 96 on adsp-2146x, 48 words in program
     memory) could never be taken; the maker then asked again with the table on DM (bound 100) and the swing core found
@@ -9387,7 +9387,7 @@ requirements:
   - FU-TC-CC
   verificationMethods:
   - inspection
-  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.24) shows one request, on DM.
+  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.26) shows one request, on DM.
 - id: REQ-TC-978
   title: An exit guard's branch out of the loop tail
   text: When the kernel engine schedules a kernel description, the toolchain shall keep the guard of an exit or tracked
@@ -9420,7 +9420,7 @@ requirements:
     program memory is no better than the engine's serial schedule, and take the kernel with the shorter iteration.
   status: draft
   notes: |-
-    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. On the
+    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.26. On the
     adsp-2156x trk's call description with the table on either bus has no swing schedule up to II 120 (serial
     375-380), while the same description with every access on DM schedules (II 116 with the swing addressing of
     REQ-TC-977). The second search runs only when the first ends serial. sharc-cc clockk::synth_parts, serial.
@@ -9431,7 +9431,7 @@ requirements:
   - FU-TC-CC
   verificationMethods:
   - inspection
-  verificationCriteria: trk compile on the adsp-2156x with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.24) shows the
+  verificationCriteria: trk compile on the adsp-2156x with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.26) shows the
     second request and the kernel taken.
 - id: REQ-TC-919
   title: Exit-guard values past the guard under the swing times
@@ -9461,7 +9461,7 @@ requirements:
     addressing runs short of index registers.
   status: draft
   notes: |-
-    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/clocking.md 4.24, ksyn.md
+    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/clocking.md 4.26, ksyn.md
     5.5; designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. trk's call
     description with the record and table on DM (bound 100) had no swing schedule (index registers short on DM):
     now II 107 (2146x) and 116 (2156x); with the table on either bus 96 -> 94 (2146x).

@@ -397,7 +397,7 @@ fn serial(text: &str, cpu: Cpu, ii: i32) -> bool {
     let Ok(desc) = ksd::parse(text) else {
         return false;
     };
-    let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF", 0) != 0);
+    let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF") != 0);
     let cx = Ctx::new(&desc, model);
     sharc_ksyn::core::serial_length(&cx).is_some_and(|len| ii >= len)
 }

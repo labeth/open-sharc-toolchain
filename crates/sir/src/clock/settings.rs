@@ -19,7 +19,7 @@
 //! REQ-TC-945).
 //!
 //! Diagnostics and files are not settings of the code and are not in the table:
-//! `SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_CACHE`.
+//! `SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`.
 
 /// One setting: its variable, its default and what it does.
 #[derive(Clone, Copy, Debug)]
