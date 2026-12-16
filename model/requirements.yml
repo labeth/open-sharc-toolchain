@@ -9402,6 +9402,9 @@ requirements:
     output (P3, PRM 4-41), and any branch among the last three on both processors (PGR 4-55), so the build failed.
     The placement (place_mem, rows) now keeps every guard out of `Model::call_tail`, and the validator refuses a
     local call there too (symx_flow). search::SEARCH_POLICY 2.
+    Also the witness on1 found (2026-12-16): crates/sharc-cc/tests/clockk_sim.rs
+    lazy_counters_and_forced_fires_match_the_interpreter with SIR_CLOCK_CORE=2 SIR_CLOCK_SWING=1 put IF LE CALL last in
+    the adsp-2156x loop on main 8c2d28b6 (sharc-as PRM 4-41); main with this change alone passes.
   realizes:
   - CAP-TC-COMPILE
   category: functional
