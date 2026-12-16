@@ -517,13 +517,17 @@ fn local_call(s: &str) -> Option<&str> {
     target.starts_with(".L").then(|| &target[..end])
 }
 
-// TRLC-LINKS: REQ-TC-1000
+// TRLC-LINKS: REQ-TC-1000, REQ-TC-1035
 /// What a fire costs in the kernel itself: the fewest instructions from where its guard
 /// leaves the loop (a local call or a jump out of the body) back to the loop's `DO`
-/// (the routine's call counted once; the routine is weighed apart).
+/// (the routine's call counted once; the routine is weighed apart). A call guard's call
+/// of its routine (a function, not a local label) returns into the loop: the call alone.
 fn reentry(c: &Code) -> Result<u32, String> {
     let (a, b) = one_loop(c, "the kernel")?;
     let succ = successors(c);
+    let returns = c.ins[a..=b]
+        .iter()
+        .any(|s| s.contains("CALL ") && local_call(s).is_none());
     let mut exits = BTreeSet::new();
     for (s, next) in c.ins.iter().zip(&succ).take(b + 1).skip(a) {
         let call = local_call(s).and_then(|l| c.labels.get(l));
@@ -538,6 +542,7 @@ fn reentry(c: &Code) -> Result<u32, String> {
     let back = from
         .iter()
         .filter_map(|&t| distances(&flow, &[t])[a - 1])
+        .chain(returns.then_some(1))
         .min();
     back.ok_or_else(|| "no path from its guard back into its loop".into())
 }
@@ -1066,6 +1071,23 @@ _k:
         assert_eq!(call_cost(k), Ok((7, 15)));
         // The fire block (four) and the dispatch's four to the DO.
         assert_eq!(reentry(k), Ok(8));
+    }
+
+    // TRLC-LINKS: REQ-TC-1000, REQ-TC-1035
+    #[test]
+    fn a_call_guard_s_fire_returns_into_the_loop() {
+        // The call guard calls its routine (a function) from the loop and goes on there.
+        let f = functions(
+            "\
+_k:
+    LCNTR = R4, DO .L_k_end UNTIL LCE;
+    R5 = R5 + 1;
+    IF LE CALL _k_cold;
+.L_k_end: R6 = R6 + 1;
+    RTS;
+",
+        );
+        assert_eq!(reentry(&f["_k"]), Ok(1));
     }
 
     // TRLC-LINKS: REQ-TC-1000

@@ -251,10 +251,11 @@ fn table_guard_matches_original() {
 
 // TRLC-LINKS: REQ-TC-796
 /// A row with two compares (a zero crossing) is the maximum of two differences inside the
-/// shared test, and the results are the original's.
+/// shared test, and the results are the original's (`SIR_CLOCK_PRUNE=0`; on, as by default,
+/// [`a_compare_of_the_sample_before_is_pruned`]).
 #[test]
 fn rows_keep_every_compare() {
-    let (m, c) = modules_of(&crossing());
+    let (m, c) = sir::clock::settings::with("SIR_CLOCK_PRUNE", "0", || modules_of(&crossing()));
     let text = c.to_string();
     let f = c.funcs.iter().find(|f| f.name == "f").unwrap();
     let hot = f

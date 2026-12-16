@@ -45,7 +45,8 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
 // TRLC-LINKS: REQ-TC-943, REQ-TC-1035
 /// Every setting of the clocking pipeline with its default: the pass and its stages
 /// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it. The call
-/// guard, the record and the swing times are on by default (REQ-TC-1035).
+/// guard, the record, the swing times, pruned compares and pinned constants are on by default
+/// (REQ-TC-1035).
 pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK",
@@ -219,14 +220,15 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_PIN",
-        "0",
-        "float constants read by many statements pinned to registers in the kernel description (4.32)",
+        "1",
+        "float constants read by many statements pinned to registers in the kernel description \
+         (4.32); on by default (4.31)",
     ),
     s(
         "SIR_CLOCK_PRUNE",
-        "0",
+        "1",
         "a test's compare of a word's previous value dropped where the previous hot iteration \
-         implies it (4.32)",
+         implies it (4.32); on by default (4.31)",
     ),
     s(
         "SIR_CLOCK_SWING",

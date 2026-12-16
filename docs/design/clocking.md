@@ -1465,6 +1465,8 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_HOME` | (new) | on | the record's words kept in the kernel's instance from call to call (4.31) |
 | `SIR_CLOCK_LAZY_SHADOWS` | (new) | on | the shadows stored before the code that may read them, not after every call (4.31) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
+| `SIR_CLOCK_PRUNE` | (new) | on (4.31) | a test's compare of a word's previous value dropped where the hot iteration before implies it (4.32) |
+| `SIR_CLOCK_PIN` | (new) | on (4.31) | float constants read by many statements pinned to registers in the kernel description (4.32) |
 | `SIR_CLOCK_SWING` | off | on (4.31) | the core's times from the swing scheduler (off from 4.25 to 4.30: below) |
 | `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
 | `SIR_CLOCK_GAIN` | on (II against the loop's sir count) | on (cost decision on the emitted code, below) | a kernel only when it beats the plain loop |
@@ -2037,17 +2039,44 @@ call to call". What is left of K on the 2146x bench against the hand asm (84.0):
 17.9, the bound block 7.7, the shim 3.9. On main acc354c7 (the fifth swing round) K's bench with both settings
 on is 134.4 / 154.1 (kernel 102.3 / 119.5, bound block 7.7 / 7.8), hashes today's.
 
-**The defaults** (REQ-TC-1035, a proposal; the table is not changed here). The call guard with the record helps
-only with the swing times: without them (C) the kernel is the serial one and costs as much as the table's
-defaults (D), with them (K) it is 2.4-2.9 times faster than D on every run and CPU above (bench 135.3 / 155.8
-against 334.8 / 410.4; every fire 478.1 / 486.9 against 785.6 / 893.8; held tone 146.8 / 167.6 against 346.0 /
-421.2). The swing times were off for one reason (above, 4.25): the lazy call-guard kernel's CALL in a SHARC+
-loop's last five instructions. With the engine's tail rule of eba86f0e (REQ-TC-978) that test passes with
-`SIR_CLOCK_SWING=1` on both CPUs, and so does all of `clockk_sim`. The proposal: `SIR_CLOCK_GUARD=call`,
-`SIR_CLOCK_RECORD=1` and `SIR_CLOCK_SWING=1` by default, with `SIR_CLOCK_HOME` and `SIR_CLOCK_LAZY_SHADOWS` on (as
-they are); to be decided with a run of the band and Faust suites under them and with the swing times' cold
-compile time measured on the main of the day (4.25 noted 1485 s / 1775 s on a loaded machine at 9199095a; the
-kernel cache replays a search).
+**The defaults** (REQ-TC-1035). The call guard with the record helps only with the swing times: without them (C)
+the kernel is the serial one and costs as much as the table's earlier defaults (D); with them (K) it is 2.4-2.9
+times faster than D on every run and CPU above (bench 135.3 / 155.8 against 334.8 / 410.4; every fire 478.1 / 486.9
+against 785.6 / 893.8; held tone 146.8 / 167.6 against 346.0 / 421.2). The swing times were off for one reason
+(4.25): the lazy call-guard kernel's CALL in a SHARC+ loop's last five instructions. With the engine's tail rule of
+eba86f0e (REQ-TC-978) that test passes with `SIR_CLOCK_SWING=1` on both CPUs, and so does all of `clockk_sim`. So
+the table's defaults are now `SIR_CLOCK_GUARD=call`, `SIR_CLOCK_RECORD=1`, `SIR_CLOCK_SWING=1`, with
+`SIR_CLOCK_HOME` and `SIR_CLOCK_LAZY_SHADOWS` on, and 4.32's `SIR_CLOCK_PRUNE=1` and `SIR_CLOCK_PIN=1` (II 92 / 107
+-> 86 / 104 on trk, same hashes). The master switch (`SIR_CLOCK`, `SIR_CLOCK_KERNEL`) stays off: a default build
+is today's, and the 192 listings of the identity check against main f6ae85cb are the same (0 of 192 differ). `sir-smt`'s
+`rows_keep_every_compare` now says `SIR_CLOCK_PRUNE=0` (it checks the unpruned row). With the call guard by default the gain
+decision (on by default) met its first call guard: its estimate of a fire in the kernel (`clockgain::reentry`, the
+way from the guard back to the loop's `DO`) knew only a guard that leaves the loop, so every call-guard kernel had
+"no cost estimate (no path from its guard back into its loop)" and stayed plain (`clock_default`'s band loop at a
+rate of 1%; trk is measured with `SIR_CLOCK_GAIN=0`). A call of the routine, a function that returns into the
+loop, now costs the call alone; the routine and the exact iteration are weighed as before.
+
+trk with the table alone (`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 SIR_CLOCK_GAIN=0` and no other setting; the program's
+proof ledger `SIR_PROOFS` as for any clocked build, 3.1; `trkp`, `--fast`, cycles a sample, this branch on main
+f6ae85cb; 4.32's K with pruning and pinning on main, without kept words, beside it; fires 11 of 256 and 150 of 4096;
+hashes today's, 5e6318e4 bench and every fire, 008d70a0 held tone):
+
+| trk | adsp-2146x: table alone | 4.32 | adsp-2156x: table alone | 4.32 |
+|---|---:|---:|---:|---:|
+| II | 86 | 86 | 104 | 104 |
+| bench: total (kernel / shim / exact / bound block) | 128.7 (96.7 / 4.1 / 17.8 / 7.5) | 134.1 | 148.7 (115.4 / 4.1 / 18.7 / 7.6) | 154.2 |
+| every fire | 487.2 | 492.7 | 525.5 | 530.8 |
+| held tone | 140.2 | 145.9 | 159.8 | 165.7 |
+
+So the table alone gives K, and the kept words take their 5.3-5.6 cycles a sample off on every run.
+
+Cold compile of trk (`sharc-cc -S -O2 -ffast-math`, `trkp.sir`, an empty kernel cache, the table alone, one
+compile at a time on a shared 8-core machine, the identity check running beside it): 333 s on the adsp-2146x and
+711 s on the adsp-2156x, the first also proving 4.32's pruning obligation into the program's ledger
+(`SIR_PROOFS_UPDATE=1`). Without that obligation in the ledger the guard keeps its exact rows (no pruning; II 93 on the
+adsp-2146x) and the cold compile is 431 s / 827 s. A warm compile (`SIR_CLOCK_CACHE` replaying the search) is
+seconds. The band suite in `clockk_sim` (`bound_bands_match_the_interpreter`), `clockk_pipeline`, `clock_profile`,
+`clockk_skew` and `clock_default` pass with the new defaults (16 / 1 / 1 / 3 / 1; `clock_default` and `clock_profile` with the gain fix above); no Faust test turns the master switch on.
 
 ### 4.32 trk's description against the hand-derived one (REQ-TC-1040, REQ-TC-1041, drafts, 2026-12-16)
 
