@@ -9849,7 +9849,7 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine searches for a schedule, the toolchain shall cut a
     register excess at an initiation interval by a second load, a scratch spill or a rematerialisation that frees
     the fullest rows while the excess still falls.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
     implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Found on trk's call
@@ -9858,6 +9858,7 @@ requirements:
     Critical-row cuts of long loads, paid second loads and one budgeted scratch spill (ims/swing/reload_fix,
     core::Fix::swing_again); the stall gate (prune::SwingGate) counts file and group excess. cc_call adsp-2156x:
     serial 375 -> II 107.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's; trk kernel II 94 -> 92 (2146x), serial -> 107 (2156x); colouring checks agree with the plain solve on 300 random instances.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9872,7 +9873,7 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine fixes the times of a core schedule, the toolchain
     shall split a value read by packed multiplies and packed ALU operations by a second load in the bus slots that
     table accesses on either bus leave free.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
     implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. A per-II loss table of trk's
@@ -9883,6 +9884,7 @@ requirements:
     repair, pack_repair, orient (component DP of the pair floor above 16 shared units), ims (no est pumping of
     repeatedly evicted loads). cc_call 94 -> 92 (adsp-2146x), G1 64 -> 63 / 91 -> 75, lazy call 95 -> 92,
     trk_force_r_rec 87 -> 83 (adsp-2146x).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's; trk kernel II 94 -> 92 (2146x), serial -> 107 (2156x); colouring checks agree with the plain solve on 300 random instances.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9895,13 +9897,14 @@ requirements:
   title: The exit form's registers and addressing under the swing times
   text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
     place the scratch region of an exit-guard kernel that may use either bus on the bus with index registers to spare.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
     implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. The lazy-counter exit
     description missed DM index registers at II 112-117 (scratch spills pinned to DM beside four other DM regions)
     and its rematerialised cones added 7 ALU operations, 3 multiplies and 6 loads. rows::region_buses under swing,
     ims/swing/exit_fix. lazy exit 122 -> 118 (adsp-2146x), 129 -> 128 (adsp-2156x).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's; trk kernel II 94 -> 92 (2146x), serial -> 107 (2156x); colouring checks agree with the plain solve on 300 random instances.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9915,7 +9918,7 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine assigns the registers of a schedule, the toolchain
     shall refuse a colouring without a solve only where a row's values confined to a register set outnumber its
     registers.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
     implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. A Hall (pigeonhole) check per
@@ -9924,6 +9927,7 @@ requirements:
     interchangeable, so fixing the units confined to one such class on the fullest row and ordering the rest by
     value precedence keeps a colouring whenever one exists (colorsat::assign_swing). Search policy 4 in the cache
     key under swing (policy 3 without). Verdicts equal the plain solve on 300 random instances.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's; trk kernel II 94 -> 92 (2146x), serial -> 107 (2156x); colouring checks agree with the plain solve on 300 random instances.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9936,13 +9940,14 @@ requirements:
   title: Selects that compare a value with itself
   text: When the kernel engine reads a kernel description, the toolchain shall accept a select whose two compared
     operands are one value and emit it as the compare of that register with itself and the conditional copy.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN (proposed); docs/design/ksyn.md 3.2, 5.7. Without
     -ffast-math the description maker expands fmax / fmin into NaN-aware selects (`fsel.ne x x c d`), which the
     engine's check refused, so trk had no kernel. COMP(Fx, Fx) clears AZ only for a NaN, the meaning of `ne` on an
     unordered compare (sir interp compare). trk without -ffast-math (2146x, trkp): II 119, bench 207.1 against 239.0
     with clocking off, tone 211.7 against 592.7, hashes those of clocking off (5e6318e4, f5c634cf).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's; trk kernel II 94 -> 92 (2146x), serial -> 107 (2156x); colouring checks agree with the plain solve on 300 random instances.
   realizes:
   - CAP-TC-COMPILE
   category: functional
