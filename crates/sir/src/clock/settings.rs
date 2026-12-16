@@ -326,3 +326,31 @@ pub fn number(name: &str) -> u32 {
     let default = d.and_then(|d| d.default.parse().ok()).unwrap_or(0);
     value(name).parse().unwrap_or(default)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default of setting `name` in the table.
+    fn default(name: &str) -> &'static str {
+        SETTINGS.iter().find(|x| x.name == name).unwrap().default
+    }
+
+    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080
+    /// The flip (clocking.md 4.34): the master switch on, kept words and lazy shadows off,
+    /// the unprofiled bound at 2, one kernel a loop.
+    #[test]
+    fn the_defaults_are_the_flip() {
+        let want = [
+            ("SIR_CLOCK", "1"),
+            ("SIR_CLOCK_KERNEL", "1"),
+            ("SIR_CLOCK_HOME", "0"),
+            ("SIR_CLOCK_LAZY_SHADOWS", "0"),
+            ("SIR_CLOCK_UNPROFILED", "2"),
+            ("SIR_CLOCK_MODES", "0"),
+        ];
+        for (name, value) in want {
+            assert_eq!(default(name), value, "{name}");
+        }
+    }
+}

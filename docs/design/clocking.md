@@ -2262,6 +2262,51 @@ record (with it the first kernel keeps its 3 record words between calls, 4.31, a
 outputs and instance as the interpreter's. Unit tests: `modes::a_flip_test_is_needed_under_its_cases`, `clockgain`
 `a_quiet_kernel_is_weighed_against_its_first` and `the_lines_of_two_kernels_add_up`.
 
+### 4.34 The flip: the pass on by default (REQ-TC-944, REQ-TC-1080, 2026-12-16)
+
+Agent on2, the owner's decision. `SIR_CLOCK` and `SIR_CLOCK_KERNEL` default to 1 in `sir::clock::settings`; every
+other default is the table's, with three choices:
+
+- `SIR_CLOCK_UNPROFILED` stays 2 (4.30): without a clocking profile a kernel is kept only when every sample firing
+  costs at most twice the plain loop, so an unprofiled build loses at most about 2x on an unknown input, to first
+  order. A profiled build (`-fclock-profile-use`, sharc-bench `--clock-profile-out`) gets the measured decision.
+- `SIR_CLOCK_HOME` and `SIR_CLOCK_LAZY_SHADOWS` are 0 (REQ-TC-1080). Kept words and lazy shadows (4.31) leave the
+  record's words and the shadows in the kernel's instance between calls; the fallback loop and the `init` functions
+  take them back. The ownership rule (`Loop::owned`) sees the module's own functions only: code outside the module
+  that reads an instance word through the instance pointer it passed in, after a call and without an `init` call
+  first, reads a stale value. Programs written before 4.31 do not follow that contract, and the compiler cannot tell
+  whether they do, so with the pass on by default the take-back does not cover every outside read. Cost: about 5.4
+  cycles a sample on trk (bench 128.7 / 148.7 with them, 134.1 / 154.2 without). A build whose program meets the
+  contract sets both to 1.
+- `SIR_CLOCK_MODES` stays 0 (4.33: the held tone and the 2156x every-fire case are slower with it).
+
+`-fwcet-safe` and `-Os` keep today's loops (4.25); `SIR_CLOCK=0` is the build without the pass.
+
+**Listings.** The identity check (the sharc-bench kernels, the integration programs and trk; both CPUs; `-O2`,
+`-O2 -ffast-math`, `-Os`; no setting given) against main 9b894d3d: 0 of 192 differ. The gain decision weighed
+trk.sir's loop four times and refused it each time: with `-O2 -ffast-math` (II 290 / 360, every sample firing 938 /
+1050 against 2 x 163 / 173, no break-even rate) and with `-O2` (no estimate: the exact iteration calls
+`__sharc_fdiv`; the guard obligation of that form is not in the built-in ledger, so the compile also warns and keeps
+the exact rows). No other loop reached the decision. The golden hashes, budgets and the ledger do not move.
+
+**trk** (`trkp`, sharc-bench `--fast`, cycles a sample adsp-2146x / adsp-2156x, nothing set but the search cache;
+fires 11 of 256 on the bench, 150 of 4096 on the held tone; every hash today's: 5e6318e4 bench, 008d70a0 held tone):
+
+| build | bench | held tone | decision |
+|---|---:|---:|---|
+| main 9b894d3d | 192.0 / 205.9 | 517.9 / 499.6 | (no pass) |
+| default, unprofiled | 192.0 / 205.9 | 517.9 / 499.6 | plain: every sample firing 461 / 466 > 2 x 163 / 173 |
+| default, with its bench profile | 134.1 / 154.2 | 145.9 / 165.7 | kept: 122 / 141 a sample at 4.3%, plain loop 182 / 196 measured |
+
+With the bench's profile the held tone is 3.5 / 3.0 times faster and the bench 30% / 25% faster; the kernel is the
+table's (II 86 / 104), as 4.32's K without kept words.
+
+**Compile time** (a shared 8-thread machine with the test suite and other agents' jobs running beside it, so
+upper bounds): trk (`trkp.sir`, `-O2 -ffast-math`, empty kernel cache, the defaults) 108 s on the adsp-2146x and
+167 s on the adsp-2156x, against 20 s / 21 s for main; `trk.sir` in the identity check (two compiles at a time
+beside the test suite) 294-373 s, of which the `-O2` compiles search for a kernel the estimate cannot weigh. A warm
+compile (`SIR_CLOCK_CACHE`) is seconds.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
@@ -2363,6 +2408,7 @@ outputs and instance as the interpreter's. Unit tests: `modes::a_flip_test_is_ne
 - REQ-TC-1056: a loop's modes switching on and off checked on the simulator (4.33).
 - REQ-TC-1057: a loop whose second kernel cannot be built keeps its first (4.33).
 - REQ-TC-1058: the modes of a call tested with one compare where they are integer words (4.33).
+- REQ-TC-1080: a default build keeps no instance word of a bound loop out of the program's instance after a call (4.34).
 
 ## 6. Gates (S2)
 

@@ -558,6 +558,7 @@ publications:
   - REQ-TC-1064
   - REQ-TC-1065
   - REQ-TC-1066
+  - REQ-TC-1080
 inferenceHints:
   exclude:
   - target/**

@@ -10477,3 +10477,27 @@ requirements:
   - analysis
   verificationCriteria: trk's cold compile (trkp.sir, -O2 -ffast-math, empty kernel cache) on both CPUs, wall and
     user time and the search's time from the SIR_CLOCK_KSD_DIR log (docs/design/ksyn.md 5.8).
+- id: REQ-TC-1080
+  title: A default build keeps no instance word of a bound loop out of the program's instance after a call
+  text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take kept words and lazy shadows
+    as off when their variables are not set, so that a default build stores every instance word a bound loop changed
+    in the program's instance before the bound function returns.
+  status: draft
+  notes: |-
+    Drafted by agent on2 on 2026-12-16 under ADR-TC-CLOCK-DEFAULT; docs/design/clocking.md 4.34. Kept words
+    (SIR_CLOCK_HOME, REQ-TC-1030) and lazy shadows (SIR_CLOCK_LAZY_SHADOWS, REQ-TC-1031) leave the record's words and
+    the shadows in the kernel's instance between calls, and only the fallback loop and the init functions take them
+    back; the module's survey sees its own code only, so a program whose other code reads instance words after a
+    call (through the instance pointer it passed in) would read stale values. With the master switch on by default
+    both are off by default (sir::clock::settings); a build that knows its program meets the init contract of 4.31
+    sets them to 1 (about 5.4 cycles a sample on trk).
+  realizes:
+  - CAP-TC-COMPILE
+  category: safety
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip (SIR_CLOCK and SIR_CLOCK_KERNEL 1,
+    SIR_CLOCK_HOME and SIR_CLOCK_LAZY_SHADOWS 0); crates/sharc-cc/tests/clockk_sim.rs kept_words_match_the_interpreter
+    (the settings off, both CPUs).
