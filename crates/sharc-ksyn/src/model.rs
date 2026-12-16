@@ -53,23 +53,26 @@ const HAZARDS: [Hazard; 11] = [
     Hazard::DagImmToAddr,
 ];
 
+/// [`HAZARDS`] holds every hazard: a new one does not compile until it is listed here and
+/// there (`numbers_read_once_are_the_shared_models` checks the order).
+const _: fn(Hazard) = |h| match h {
+    Hazard::DagLoadToAddr
+    | Hazard::CondPostModToUse
+    | Hazard::CjumpToI67
+    | Hazard::MulOperandsFresh
+    | Hazard::FmulToFixed
+    | Hazard::CondBranchAfterCompute
+    | Hazard::MulFlagsAfterMul
+    | Hazard::IopWriteBackToBack
+    | Hazard::TwoCycleResult
+    | Hazard::Dp64Forward
+    | Hazard::DagImmToAddr => {}
+};
+
 // TRLC-LINKS: REQ-TC-1060
-/// The place of hazard `h` in [`HAZARDS`] (exhaustive: a new hazard does not compile until
-/// it has one).
+/// The place of hazard `h` in [`HAZARDS`]: its declaration order, which [`HAZARDS`] keeps.
 const fn hazard_index(h: Hazard) -> usize {
-    match h {
-        Hazard::DagLoadToAddr => 0,
-        Hazard::CondPostModToUse => 1,
-        Hazard::CjumpToI67 => 2,
-        Hazard::MulOperandsFresh => 3,
-        Hazard::FmulToFixed => 4,
-        Hazard::CondBranchAfterCompute => 5,
-        Hazard::MulFlagsAfterMul => 6,
-        Hazard::IopWriteBackToBack => 7,
-        Hazard::TwoCycleResult => 8,
-        Hazard::Dp64Forward => 9,
-        Hazard::DagImmToAddr => 10,
-    }
+    h as usize
 }
 
 // TRLC-LINKS: REQ-TC-783, REQ-TC-1060

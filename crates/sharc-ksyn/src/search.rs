@@ -761,7 +761,8 @@ fn core_iis(
         log: b.log,
     };
     let budget = (b.effort > 0).then_some(b.effort);
-    let run = |ii: i32, w: &crate::core::Watch| crate::core::rounds_at_ii(cx, ii, &start, Some(w));
+    let run =
+        |ii: i32, w: &crate::core::Watch| crate::core::rounds_at_ii(cx, &start, (ii, Some(w)));
     let swept = crate::sweep::sweep((lb, hi), (b.jobs, budget), &run);
     if b.log {
         eprintln!("sweep {lb}..={hi}: {}", swept.text());

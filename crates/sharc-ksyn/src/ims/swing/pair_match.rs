@@ -834,20 +834,26 @@ fn prefilter_pair(s: &Ims, (m, a, off): (usize, usize, i32), b: &MatchBounds) ->
     if b.est[m] + off > b.lst[a] || b.est[a] - off > b.lst[m] {
         return false;
     }
-    let cx = s.rows.cx;
-    if let Some(k) = b.fixed.at((m, a)) {
-        return match off {
-            0 => b.fixed.same0[k],
-            _ => !pair_has_bad_anc(cx, (m, a, off)) && b.fixed.self_ok[k],
-        };
+    match b.fixed.at((m, a)) {
+        Some(k) if off == 0 => b.fixed.same0[k],
+        Some(k) => !pair_has_bad_anc(s.rows.cx, (m, a, off)) && b.fixed.self_ok[k],
+        None => static_ok(&s.rows, (m, a, off)),
     }
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
+/// The static checks of pair `(m, a, off)` ([`Fixed`] keeps them for the matching's pairs):
+/// no same-iteration ancestry conflict, at offset 0 no exit guard between them and no fresh
+/// hazard, and the pair fits by itself.
+fn static_ok(r: &Rows, (m, a, off): (usize, usize, i32)) -> bool {
+    let cx = r.cx;
     if pair_has_bad_anc(cx, (m, a, off)) {
         return false;
     }
     if off == 0 && (crosses_exit_guard(cx, m, a) || fresh_hazard_pair(cx, (m, a))) {
         return false;
     }
-    pair_self_ok(&s.rows, (m, a))
+    pair_self_ok(r, (m, a))
 }
 
 // TRLC-LINKS: REQ-TC-911

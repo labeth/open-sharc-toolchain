@@ -78,50 +78,78 @@ pub(crate) fn sweep(
     (jobs, budget): (u32, Option<u64>),
     run: &RunAt,
 ) -> Swept {
-    let cap = budget.unwrap_or(u64::MAX);
-    let next = AtomicI32::new(lb);
-    let low = AtomicI32::new(i32::MAX);
-    let runs: Mutex<BTreeMap<i32, Ran>> = Mutex::new(BTreeMap::new());
-    let work = || loop {
-        let ii = next.fetch_add(1, Ordering::SeqCst);
-        if ii > hi || ii > low.load(Ordering::SeqCst) {
-            break;
-        }
-        let settled = || low.load(Ordering::SeqCst) < ii;
-        let r = run(
-            ii,
-            &Watch {
-                cap,
-                settled: &settled,
-            },
-        );
-        if settles(&r) {
-            low.fetch_min(ii, Ordering::SeqCst);
-        }
-        runs.lock().unwrap_or_else(|e| e.into_inner()).insert(ii, r);
+    let shared = Shared {
+        hi,
+        cap: budget.unwrap_or(u64::MAX),
+        next: AtomicI32::new(lb),
+        low: AtomicI32::new(i32::MAX),
+        runs: Mutex::new(BTreeMap::new()),
     };
+    let work = || shared.work(run);
     let span = u32::try_from(hi - lb + 1).unwrap_or(1).max(1);
     let threads = jobs.clamp(1, MAX_JOBS).min(span);
     if threads == 1 {
         work();
     } else {
         std::thread::scope(|sc| {
-            for _ in 0..threads {
-                let spawned = std::thread::Builder::new()
-                    .stack_size(STACK)
-                    .spawn_scoped(sc, work);
-                // no thread: this one does the work (the result is the same)
-                if spawned.is_err() {
-                    work();
-                }
-            }
+            let failed = (0..threads)
+                .filter(|_| {
+                    std::thread::Builder::new()
+                        .stack_size(STACK)
+                        .spawn_scoped(sc, work)
+                        .is_err()
+                })
+                .count();
+            // no thread: this one does the work (the result is the same)
+            (0..failed).for_each(|_| work());
         });
     }
-    read(
-        runs.into_inner().unwrap_or_else(|e| e.into_inner()),
-        (lb, hi),
-        budget,
-    )
+    let runs = shared.runs.into_inner().unwrap_or_else(|e| e.into_inner());
+    read(runs, (lb, hi), budget)
+}
+
+/// What a sweep's threads share.
+struct Shared {
+    /// The last II.
+    hi: i32,
+    /// The effort a run may spend.
+    cap: u64,
+    /// The next II to run.
+    next: AtomicI32,
+    /// The lowest II whose run settled.
+    low: AtomicI32,
+    /// The runs by II.
+    runs: Mutex<BTreeMap<i32, Ran>>,
+}
+
+impl Shared {
+    // TRLC-LINKS: REQ-TC-1061
+    /// The next II to run: none past the last or above an II that settled.
+    fn claim(&self) -> Option<i32> {
+        let ii = self.next.fetch_add(1, Ordering::SeqCst);
+        (ii <= self.hi && ii <= self.low.load(Ordering::SeqCst)).then_some(ii)
+    }
+
+    // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062
+    /// Run IIs in increasing order until none is left; a run stops before a round once an II
+    /// below it settled.
+    fn work(&self, run: &RunAt) {
+        while let Some(ii) = self.claim() {
+            let settled = || self.low.load(Ordering::SeqCst) < ii;
+            let watch = Watch {
+                cap: self.cap,
+                settled: &settled,
+            };
+            let r = run(ii, &watch);
+            if settles(&r) {
+                self.low.fetch_min(ii, Ordering::SeqCst);
+            }
+            self.runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(ii, r);
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062
@@ -165,7 +193,7 @@ mod tests {
     // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062
     /// A run that spends `steps[k]` in round `k` and ends after them: with a hit, a stop, or
     /// cut by its watch (`cap`) or a lower II (`settled`).
-    fn fake(ii: i32, steps: &[u64], hit: bool, w: &Watch) -> Ran {
+    fn fake(ii: i32, (steps, hit): (&[u64], bool), w: &Watch) -> Ran {
         let mut ran = Ran {
             hit: Ok(None),
             starts: Vec::new(),
@@ -210,17 +238,24 @@ mod tests {
     fn sequential(table: &[(Vec<u64>, bool)], budget: Option<u64>) -> (Option<i32>, u64) {
         let mut spent = 0u64;
         for (i, (steps, hit)) in table.iter().enumerate() {
-            for &n in steps {
-                if budget.is_some_and(|b| spent >= b) {
-                    return (None, spent);
-                }
-                spent += n;
-            }
+            let Some(after) = rounds_within(steps, spent, budget) else {
+                return (None, spent);
+            };
+            spent = after;
             if *hit {
                 return (Some(i as i32 + 10), spent);
             }
         }
         (None, spent)
+    }
+
+    // TRLC-LINKS: REQ-TC-1062
+    /// The effort after the rounds `steps` from `spent`, none when the budget is spent before
+    /// one of them starts.
+    fn rounds_within(steps: &[u64], spent: u64, budget: Option<u64>) -> Option<u64> {
+        steps
+            .iter()
+            .try_fold(spent, |s, &n| budget.is_none_or(|b| s < b).then_some(s + n))
     }
 
     // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062
@@ -239,7 +274,7 @@ mod tests {
         let hi = 10 + table.len() as i32 - 1;
         let run = |ii: i32, w: &Watch| {
             let (steps, hit) = &table[(ii - 10) as usize];
-            fake(ii, steps, *hit, w)
+            fake(ii, (steps, *hit), w)
         };
         for budget in (0..60).map(Some).chain([None]) {
             let want = sequential(&table, budget);
@@ -251,9 +286,8 @@ mod tests {
                     .ok()
                     .and_then(|h| h.as_ref().map(|h| h.sched.ii));
                 assert_eq!(ii, want.0, "budget {budget:?} jobs {jobs}");
-                if want.0.is_some() {
-                    assert_eq!(got.spent, want.1, "budget {budget:?} jobs {jobs}");
-                }
+                let same = want.0.is_none() || got.spent == want.1;
+                assert!(same, "budget {budget:?} jobs {jobs}: {}", got.spent);
             }
         }
     }

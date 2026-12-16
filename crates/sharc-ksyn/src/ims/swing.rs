@@ -299,7 +299,11 @@ fn run_pair_candidates<'c, 'a>(
 ) -> bool {
     let mut memo = pair::Matched::new();
     for &(kind, mode, high_slack) in &PAIR_CANDIDATES {
-        let res = try_pair_candidate(tgt, anchors, (kind, mode, high_slack, opt_pref), &mut memo);
+        let res = try_pair_candidate(
+            tgt,
+            (anchors, &mut memo),
+            (kind, mode, high_slack, opt_pref),
+        );
         if accept_candidate(res, top, notes) {
             return true;
         }
@@ -313,9 +317,8 @@ fn run_pair_candidates<'c, 'a>(
 /// exhausting anchored stages before reaching `None`.
 fn try_pair_candidate<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
-    anchors: &[Option<i32>],
+    (anchors, memo): (&[Option<i32>], &mut pair::Matched),
     (kind, mode, high_slack, opt_pref): (OrderKind, pair::PlaceMode, bool, &[u16]),
-    memo: &mut pair::Matched,
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let mut note = String::from("swing: pair-unit placement failed");
     let exit_g = tgt.0.d.exit_guard();
@@ -326,9 +329,8 @@ fn try_pair_candidate<'c, 'a>(
         let ord = order::compute(&s, kind);
         if pair::run(
             &mut s,
-            &ord,
             (opt_pref, mode, high_slack),
-            ((kind, anchor), memo),
+            (&ord, (kind, anchor), memo),
         ) {
             return Ok(finalize_candidate(s));
         }

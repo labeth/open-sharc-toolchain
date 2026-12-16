@@ -72,20 +72,15 @@ pub(crate) type Matched = Vec<((OrderKind, Option<i32>, bool), Vec<PairUnit>)>;
 /// placement and bounded deterministic pair-unpack repair.
 pub(crate) fn run(
     s: &mut Ims,
-    cone_order: &[usize],
     (opt_pref, mode, high_slack): (&[u16], PlaceMode, bool),
-    ((kind, anchor), memo): ((OrderKind, Option<i32>), &mut Matched),
+    (cone_order, (kind, anchor), memo): (&[usize], (OrderKind, Option<i32>), &mut Matched),
 ) -> bool {
     let cone_rank = wave::build_cone_rank(&s.rows, cone_order);
-    let key = (kind, anchor, high_slack);
-    let mut pairs = match memo.iter().find(|e| e.0 == key) {
-        Some(e) => e.1.clone(),
-        None => {
-            let got = match_units(s, (opt_pref, &cone_rank, high_slack));
-            memo.push((key, got.clone()));
-            got
-        }
-    };
+    let mut pairs = matched(
+        s,
+        (opt_pref, &cone_rank, high_slack),
+        ((kind, anchor, high_slack), memo),
+    );
     if pairs.is_empty() {
         return false;
     }
@@ -106,6 +101,22 @@ pub(crate) fn run(
         }
     }
     false
+}
+
+// TRLC-LINKS: REQ-TC-1064
+/// The pair matching of `s` (fresh at the key's anchor, ordered by its order) from `memo`, or
+/// matched now and kept there.
+fn matched(
+    s: &Ims,
+    (opt_pref, cone_rank, high_slack): (&[u16], &[usize], bool),
+    (key, memo): ((OrderKind, Option<i32>, bool), &mut Matched),
+) -> Vec<PairUnit> {
+    if let Some(e) = memo.iter().find(|e| e.0 == key) {
+        return e.1.clone();
+    }
+    let got = match_units(s, (opt_pref, cone_rank, high_slack));
+    memo.push((key, got.clone()));
+    got
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-970
@@ -1286,9 +1297,13 @@ mod tests {
         let opt = orient::opt_mul_alu_pref(&cx, &BTreeSet::new());
         let mut rows = Rows::new(&cx, &p, ii);
         rows.set_opt_pref(opt.clone());
-        let mut s = Ims::new(rows, Some(ii - cx.m.call_tail() - 1)).expect("ims");
-        let ord = order::compute(&s, order::OrderKind::LoadGrouped);
-        assert!(run(&mut s, &ord, (&opt, PlaceMode::FwdCone, false)));
+        let anchor = Some(ii - cx.m.call_tail() - 1);
+        let mut s = Ims::new(rows, anchor).expect("ims");
+        let ord = order::compute(&s, OrderKind::LoadGrouped);
+        let mut memo = Matched::new();
+        let unit = (opt.as_slice(), PlaceMode::FwdCone, false);
+        let at = (OrderKind::LoadGrouped, anchor);
+        assert!(run(&mut s, unit, (&ord, at, &mut memo)));
         orient::refresh_hints(&mut s);
         let rep = eval::evaluate(&s);
         assert_eq!(rep.file_excess, 0, "cone-local placement must fit file_cap");

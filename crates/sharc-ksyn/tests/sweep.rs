@@ -66,22 +66,29 @@ fn same_kernel_at_any_thread_count() {
 #[test]
 fn budget_reads_the_same_at_any_thread_count() {
     for text in [common::EXIT, common::RESID] {
-        for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
-            let before = effort::now();
-            let free = found(text, cpu, budget(1, 0));
-            let spent = effort::now() - before;
-            assert_eq!(found(text, cpu, budget(3, spent + 1)), free);
-            for k in 1..4 {
-                let b = spent * k / 4;
-                assert_eq!(
-                    found(text, cpu, budget(1, b)),
-                    found(text, cpu, budget(3, b))
-                );
-            }
-            let tiny = found(text, cpu, budget(2, 1));
-            assert!(tiny == free || !tiny.starts_with("core"), "{tiny}");
-        }
+        reads_the_same(text, Cpu::Adsp2146x);
+        reads_the_same(text, Cpu::Adsp2156x);
     }
+}
+
+// TRLC-LINKS: REQ-TC-1061, REQ-TC-1062
+/// [`budget_reads_the_same_at_any_thread_count`] for one description and CPU: a budget above
+/// the free search's effort finds its kernel, budgets below find the same at one and three
+/// threads, and a tiny one finds it only when the bound's first round does.
+fn reads_the_same(text: &str, cpu: Cpu) {
+    let before = effort::now();
+    let free = found(text, cpu, budget(1, 0));
+    let spent = effort::now() - before;
+    assert_eq!(found(text, cpu, budget(3, spent + 1)), free);
+    for k in 1..4 {
+        let b = spent * k / 4;
+        assert_eq!(
+            found(text, cpu, budget(1, b)),
+            found(text, cpu, budget(3, b))
+        );
+    }
+    let tiny = found(text, cpu, budget(2, 1));
+    assert!(tiny == free || !tiny.starts_with("core"), "{tiny}");
 }
 
 // TRLC-LINKS: REQ-TC-1062

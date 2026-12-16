@@ -1128,7 +1128,7 @@ enum RoundStep {
 /// Execute [`at_ii`] and also return the number of scheduling rounds (`judged` calls) actually
 /// run (`0` when the pre-round sound lower-bound prune skipped `ii`).
 pub(crate) fn run_at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<(Option<Hit>, usize), Capped> {
-    let ran = rounds_at_ii(cx, ii, start, None);
+    let ran = rounds_at_ii(cx, start, (ii, None));
     ran.hit.map(|hit| (hit, ran.judged))
 }
 
@@ -1153,7 +1153,7 @@ pub(crate) struct Ran {
 // TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-1061, REQ-TC-1062
 /// [`at_ii`] under `watch`: before each round the watch may stop the run. The effort is this
 /// thread's ([`crate::effort`]), so the run is the same on whichever thread it runs.
-pub(crate) fn rounds_at_ii(cx: &Ctx, ii: i32, start: &Start, watch: Option<&Watch>) -> Ran {
+pub(crate) fn rounds_at_ii(cx: &Ctx, start: &Start, (ii, watch): (i32, Option<&Watch>)) -> Ran {
     let begin = crate::effort::now();
     let init_rounds = init_swing_rounds(cx, ii, start);
     let mut st = AtIiState {
