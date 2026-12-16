@@ -810,12 +810,12 @@ fn commit_exact_moves(
     (moves, allow_mem): (&[MoveOp], bool),
     (rep, hints, budget): (&mut EvalReport, &mut Vec<Option<bool>>, &mut usize),
 ) -> bool {
-    let (all_ops, loads, stores) = exact_swap_scope(s, moves, allow_mem);
-    let Some(snaps) = snapshot_list(&s.rows, &all_ops) else {
+    let (mut all_ops, loads, stores) = exact_swap_scope(s, moves, allow_mem);
+    let Some(mut snaps) = snapshot_list(&s.rows, &all_ops) else {
         return false;
     };
     let placed = if allow_mem && (!loads.is_empty() || !stores.is_empty()) {
-        apply_coupled_body(s, moves, (&loads, &stores))
+        apply_coupled_body(s, moves, (&loads, &stores), (&mut all_ops, &mut snaps))
     } else {
         apply_raw_moves(s, moves)
     };
@@ -1644,7 +1644,8 @@ fn collect_coupled_stores_of(
 
 // TRLC-LINKS: REQ-TC-971
 /// Atomically commit compute `moves` while co-moving coupled loads/stores (hoisting/sinking
-/// them to legal fitting bus rows); keeps the transaction only if exact `FastLive` improves.
+/// them to legal fitting bus rows, or 1-hop swapping on a saturated bus); keeps the
+/// transaction only if exact `FastLive` improves.
 fn try_commit_coupled(s: &mut Ims, moves: &[MoveOp], fl: &mut FastLive) -> bool {
     let base_ops: Vec<usize> = moves.iter().map(|&(o, _, _)| o).collect();
     if !all_distinct_movable(&s.rows, &base_ops) {
@@ -1654,11 +1655,11 @@ fn try_commit_coupled(s: &mut Ims, moves: &[MoveOp], fl: &mut FastLive) -> bool 
     let mut all_ops = base_ops;
     all_ops.extend_from_slice(&loads);
     all_ops.extend_from_slice(&stores);
-    let Some(snaps) = snapshot_list(&s.rows, &all_ops) else {
+    let Some(mut snaps) = snapshot_list(&s.rows, &all_ops) else {
         return false;
     };
     let before = fl.score;
-    if !apply_coupled_body(s, moves, (&loads, &stores)) {
+    if !apply_coupled_body(s, moves, (&loads, &stores), (&mut all_ops, &mut snaps)) {
         rollback_snaps(s, snaps);
         return false;
     }
@@ -1671,48 +1672,74 @@ fn try_commit_coupled(s: &mut Ims, moves: &[MoveOp], fl: &mut FastLive) -> bool 
     false
 }
 
-// TRLC-LINKS: REQ-TC-971
+/// Coupled memory op `(op, old_cycle, old_bus)`.
+type CoupledMem = (usize, Option<i32>, Option<Bus>);
+/// Mutable transaction log `(touched_ops, rollback_snaps)`.
+type CoupledLog<'a> = (&'a mut Vec<usize>, &'a mut Vec<Snap>);
+
+// TRLC-LINKS: REQ-TC-971, REQ-TC-977
 /// Execute `moves` together with re-placing coupled loads (latest-first) and stores (earliest-first).
 fn apply_coupled_body(
     s: &mut Ims,
     moves: &[MoveOp],
     (loads, stores): (&[usize], &[usize]),
+    log: CoupledLog<'_>,
 ) -> bool {
-    let mem_buses: Vec<(usize, Option<Bus>)> = loads
+    let mem_buses: Vec<CoupledMem> = loads
         .iter()
         .chain(stores)
-        .map(|&m| (m, s.rows.t[m].and_then(|t| s.rows.bus_at(m, t))))
+        .map(|&m| {
+            (
+                m,
+                s.rows.t[m],
+                s.rows.t[m].and_then(|t| s.rows.bus_at(m, t)),
+            )
+        })
         .collect();
     take_coupled_ops(s, moves, &mem_buses);
     if !moves.iter().all(|&mv| put_move_op(s, mv)) {
         return false;
     }
-    place_coupled_mems(s, &mem_buses, loads.len()) && s.edges_hold()
+    place_coupled_mems(s, &mem_buses, loads.len(), log) && s.edges_hold()
 }
 
-// TRLC-LINKS: REQ-TC-971
+// TRLC-LINKS: REQ-TC-971, REQ-TC-977
 /// Place coupled stores earliest-first and coupled loads latest-first from `mem_buses`.
-fn place_coupled_mems(s: &mut Ims, mem_buses: &[(usize, Option<Bus>)], n_ld: usize) -> bool {
-    let st_ok = mem_buses[n_ld..]
-        .iter()
-        .all(|&(st, b)| place_mem_tight(s, (st, b, false)));
-    st_ok
-        && mem_buses[..n_ld]
-            .iter()
-            .all(|&(ld, b)| place_mem_tight(s, (ld, b, true)))
+fn place_coupled_mems(
+    s: &mut Ims,
+    mem_buses: &[CoupledMem],
+    n_ld: usize,
+    log: CoupledLog<'_>,
+) -> bool {
+    for &cm in &mem_buses[n_ld..] {
+        if !place_mem_tight(s, (cm, false), (log.0, log.1)) {
+            return false;
+        }
+    }
+    for &cm in &mem_buses[..n_ld] {
+        if !place_mem_tight(s, (cm, true), (log.0, log.1)) {
+            return false;
+        }
+    }
+    true
 }
 
 // TRLC-LINKS: REQ-TC-971
 /// Take every compute op in `moves` and every coupled memory op in `mem_buses` out of `s.rows`.
-fn take_coupled_ops(s: &mut Ims, moves: &[MoveOp], mem_buses: &[(usize, Option<Bus>)]) {
+fn take_coupled_ops(s: &mut Ims, moves: &[MoveOp], mem_buses: &[CoupledMem]) {
     moves.iter().for_each(|&(o, _, _)| s.rows.take(o));
-    mem_buses.iter().for_each(|&(m, _)| s.rows.take(m));
+    mem_buses.iter().for_each(|&(m, _, _)| s.rows.take(m));
 }
 
-// TRLC-LINKS: REQ-TC-971
+// TRLC-LINKS: REQ-TC-971, REQ-TC-977
 /// Place taken memory op `m` at its latest (`late = true`) or earliest fitting row in
-/// `window(m)`, preferring an unshared bus slot within `clean_bus_slack` cycles.
-fn place_mem_tight(s: &mut Ims, (m, bus, late): (usize, Option<Bus>, bool)) -> bool {
+/// `window(m)`, preferring a clean free bus slot within `clean_bus_slack` cycles, then any
+/// near free slot, then a 1-hop same-bus swap on a saturated bus, then any remaining free row.
+fn place_mem_tight(
+    s: &mut Ims,
+    ((m, old_m, bus), late): (CoupledMem, bool),
+    log: CoupledLog<'_>,
+) -> bool {
     let (lo, hi) = s.window(m);
     if lo > hi {
         return false;
@@ -1722,7 +1749,13 @@ fn place_mem_tight(s: &mut Ims, (m, bus, late): (usize, Option<Bus>, bool)) -> b
     } else {
         (lo..=hi).collect()
     };
-    try_place_mem_clean(s, (m, bus), &rows) || rows.into_iter().any(|t| put_move_op(s, (m, t, bus)))
+    if try_place_mem_clean(s, (m, bus), &rows) || try_place_mem_near(s, (m, bus), &rows) {
+        return true;
+    }
+    if try_place_mem_swap(s, (m, old_m, bus), &rows, log) {
+        return true;
+    }
+    rows.into_iter().any(|t| put_move_op(s, (m, t, bus)))
 }
 
 // TRLC-LINKS: REQ-TC-971
@@ -1734,6 +1767,120 @@ fn try_place_mem_clean(s: &mut Ims, (m, bus): (usize, Option<Bus>), rows: &[i32]
         .copied()
         .take_while(|&t| (t - anchor).abs() <= slack)
         .any(|t| !wave::shares_rec_tab(&s.rows, m, t) && put_move_op(s, (m, t, bus)))
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Place taken memory op `m` on any free bus row within `clean_bus_slack` of `rows[0]`.
+fn try_place_mem_near(s: &mut Ims, (m, bus): (usize, Option<Bus>), rows: &[i32]) -> bool {
+    let slack = clean_bus_slack(&s.rows);
+    let anchor = rows[0];
+    rows.iter()
+        .copied()
+        .take_while(|&t| (t - anchor).abs() <= slack)
+        .any(|t| put_move_op(s, (m, t, bus)))
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// On a saturated bus with no nearby free row, place taken memory op `m` at one of its top
+/// `rows` by displacing a movable same-bus occupant `occ` onto a free row in `occ`'s window
+/// (preferring `m`'s vacated modulo row), appending `occ` to `log` for exact rollback/sync.
+fn try_place_mem_swap(
+    s: &mut Ims,
+    (m, old_m, bus): CoupledMem,
+    rows: &[i32],
+    (all_ops, snaps): CoupledLog<'_>,
+) -> bool {
+    let Some(b) = bus else {
+        return false;
+    };
+    for &t in rows.iter().take(12) {
+        let Some(occ) = saturated_bus_occupant(s, (m, b, t), all_ops) else {
+            continue;
+        };
+        if swap_in_coupled_mem(s, ((m, old_m, b), (occ, t)), (all_ops, snaps)) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Movable same-bus memory occupant on modulo row `t` eligible for 1-hop coupled displacement.
+fn saturated_bus_occupant(
+    s: &Ims,
+    (m, bus, t): (usize, Bus, i32),
+    all_ops: &[usize],
+) -> Option<usize> {
+    let sl = s.rows.mrt.at(t);
+    let occ = match bus {
+        Bus::Dm => sl.dm?,
+        Bus::Pm => sl.pm?,
+    };
+    if all_ops.contains(&occ) || !movable_node(&s.rows, occ) || s.rows.cx.unit(occ) != Unit::Mem {
+        return None;
+    }
+    let ok = s.rows.t[occ].is_some_and(|to| s.rows.bus_at(occ, to) == Some(bus))
+        && !has_direct_edge(s, m, occ);
+    ok.then_some(occ)
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Displace `occ` from `t` onto a free slot in `occ`'s window so `m` can take `(t, bus)`.
+fn swap_in_coupled_mem(
+    s: &mut Ims,
+    ((m, old_m, bus), (occ, t)): ((usize, Option<i32>, Bus), (usize, i32)),
+    (all_ops, snaps): CoupledLog<'_>,
+) -> bool {
+    let Some((t_occ, claims)) = s.rows.snapshot(occ) else {
+        return false;
+    };
+    let was_clean = s.rows.p.chains && is_clean_at(&s.rows, occ, t_occ);
+    let Some(t_free) = pick_displaced_row(s, (occ, t_occ, bus), (old_m, was_clean)) else {
+        return false;
+    };
+    s.rows.take(occ);
+    if put_move_op(s, (m, t, Some(bus))) && put_move_op(s, (occ, t_free, Some(bus))) {
+        all_ops.push(occ);
+        snaps.push((occ, t_occ, claims));
+        return true;
+    }
+    s.rows.take(m);
+    s.rows.take(occ);
+    s.rows.restore(occ, t_occ, claims);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Best currently-free bus row in `occ`'s window, prioritizing `old_m`'s vacated modulo row.
+fn pick_displaced_row(
+    s: &Ims,
+    (occ, t_occ, bus): (usize, i32, Bus),
+    (old_m, was_clean): (Option<i32>, bool),
+) -> Option<i32> {
+    let (lo, hi) = s.window(occ);
+    let ii = s.rows.ii;
+    let want_mod = old_m.map(|om| om.rem_euclid(ii));
+    let mut best: Option<(bool, i32, i32)> = None;
+    for cand in lo..=hi {
+        if cand == t_occ || !s.rows.mrt.bus_free(cand, bus) {
+            continue;
+        }
+        if was_clean && wave::shares_rec_tab(&s.rows, occ, cand) {
+            continue;
+        }
+        if s.rows.plan_on(occ, cand, bus).is_none() {
+            continue;
+        }
+        let key = (
+            want_mod != Some(cand.rem_euclid(ii)),
+            (cand - t_occ).abs(),
+            cand,
+        );
+        if best.is_none_or(|b| key < b) {
+            best = Some(key);
+        }
+    }
+    best.map(|(_, _, cand)| cand)
 }
 
 // TRLC-LINKS: REQ-TC-971

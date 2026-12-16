@@ -8,7 +8,7 @@
 //! every other access of a hot object rides by offset from one within reach, else from a
 //! register set at the window of the hot words it opens.
 
-use super::{Acc, Builder, Chain, Place, Reach};
+use super::{Acc, Builder, Chain, Mods, Place, Reach};
 use crate::laid::WINDOW;
 
 impl Builder<'_> {
@@ -21,7 +21,7 @@ impl Builder<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-908
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-977
     /// The chains of the places the engine lays out (none without chain-step addressing).
     pub(super) fn laid_chains(&mut self) -> Result<(), String> {
         let mut places: Vec<Place> = Vec::new();
@@ -30,20 +30,353 @@ impl Builder<'_> {
                 places.push(a.place);
             }
         }
+        if self.share_chains {
+            places.sort_by_key(|&p| !self.accs.iter().any(|a| a.place == p && self.is_main(a)));
+        }
         for place in places {
             let accs: Vec<Acc> = (self.accs.iter())
                 .filter(|a| a.place == place)
                 .copied()
                 .collect();
-            self.main_chain(place, &accs)?;
-            self.level_chains(place, &accs);
-            let (exact, riders): (Vec<Acc>, Vec<Acc>) = (accs.into_iter())
-                .filter(|a| !self.is_main(a) && !self.is_level(a))
-                .partition(|a| a.reach == Reach::No);
-            self.exact_chains(place, &exact);
-            self.riders(place, riders);
+            if self.share_chains {
+                self.laid_place_shared(place, accs)?;
+            } else {
+                self.laid_place_plain(place, accs)?;
+            }
         }
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-908
+    /// Standard chain-step chains of laid block `place`.
+    fn laid_place_plain(&mut self, place: Place, accs: Vec<Acc>) -> Result<(), String> {
+        self.main_chain(place, &accs)?;
+        self.level_chains(place, &accs);
+        let (exact, riders): (Vec<Acc>, Vec<Acc>) = (accs.into_iter())
+            .filter(|a| !self.is_main(a) && !self.is_level(a))
+            .partition(|a| a.reach == Reach::No);
+        self.exact_chains(place, &exact);
+        self.riders(place, riders);
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-977, REQ-TC-919
+    /// Shared-chain addressing of laid block `place` under `Schedule::swing`: uses one static
+    /// window register when all non-broadcast accesses fit inside `WINDOW` without `Reach::No`,
+    /// else absorbs hot table/record accesses into `main_chain` when free modify registers or
+    /// immediate steps suffice, chains multiple `Reach::No` accesses onto one circular index
+    /// register, and collapses multi-chain level runs so DAG1 index registers stay within budget.
+    fn laid_place_shared(&mut self, place: Place, accs: Vec<Acc>) -> Result<(), String> {
+        if self.try_single_window_place(place, &accs) {
+            return Ok(());
+        }
+        let main_idx = self.main_chain(place, &accs)?;
+        let use_levels = self.keep_single_level(place, &accs);
+        let (bcast, non_bcast): (Vec<Acc>, Vec<Acc>) = (accs.into_iter())
+            .filter(|a| !(self.is_main(a) || (use_levels && self.is_level(a))))
+            .partition(|a| a.bcast);
+        self.bcast_shared(place, bcast);
+        if non_bcast.is_empty() {
+            return Ok(());
+        }
+        if let Some(mc) = main_idx {
+            if self.absorb_into_chain(mc, place, &non_bcast) {
+                return Ok(());
+            }
+        }
+        self.non_bcast_shared(place, non_bcast);
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-977, REQ-TC-919
+    /// When every non-broadcast access of `place` can ride by offset (`reach != Reach::No`) and
+    /// all of their offsets span `< WINDOW` (`<= 63` words), cover the whole block (main, level,
+    /// and hot combined) with one static window index register and zero modify registers.
+    fn try_single_window_place(&mut self, place: Place, accs: &[Acc]) -> bool {
+        let (bcast, non_bcast): (Vec<Acc>, Vec<Acc>) = accs.iter().copied().partition(|a| a.bcast);
+        if non_bcast.is_empty() || non_bcast.iter().any(|a| a.reach == Reach::No) {
+            return false;
+        }
+        let min_off = non_bcast.iter().map(|a| a.off).min().unwrap_or(0);
+        let max_off = non_bcast.iter().map(|a| a.off).max().unwrap_or(0);
+        if max_off - min_off >= WINDOW {
+            return false;
+        }
+        self.bcast_shared(place, bcast);
+        self.riders(place, non_bcast);
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-919, REQ-TC-977
+    /// Address broadcast accesses of laid block `place` using at most the DAG's single broadcast
+    /// index register (`I1` on DM, `I9` on PM): chains `Reach::No` broadcast accesses onto one
+    /// circular broadcast chain and absorbs out-of-reach riders into it before opening a window.
+    fn bcast_shared(&mut self, place: Place, bcast: Vec<Acc>) {
+        if bcast.is_empty() {
+            return;
+        }
+        let (b_exact, b_riders): (Vec<Acc>, Vec<Acc>) =
+            bcast.into_iter().partition(|a| a.reach == Reach::No);
+        if b_exact.is_empty() {
+            let min_off = b_riders.iter().map(|a| a.off).min().unwrap_or(0);
+            let max_off = b_riders.iter().map(|a| a.off).max().unwrap_or(0);
+            if max_off - min_off < WINDOW {
+                self.riders(place, b_riders);
+                return;
+            }
+            if self
+                .exact_chains_shared_for(place, &b_riders, true)
+                .is_some()
+            {
+                return;
+            }
+            self.riders(place, b_riders);
+            return;
+        }
+        let first = self.exact_chains_shared_for(place, &b_exact, true);
+        if let Some(bc) = first {
+            if !b_riders.is_empty() && self.absorb_into_chain(bc, place, &b_riders) {
+                return;
+            }
+        }
+        self.riders(place, b_riders);
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Keep level chains on `place` only when they take at most one general index register;
+    /// otherwise return `false` so level accesses share a single circular chain or window.
+    fn keep_single_level(&mut self, place: Place, accs: &[Acc]) -> bool {
+        let Some(laid) = self.laid.clone() else {
+            return false;
+        };
+        let mut total_stretches = 0usize;
+        for run in &laid.runs {
+            let mut members: Vec<Acc> = Vec::new();
+            for &op in &run.ops {
+                members.extend(accs.iter().filter(|a| a.op == op));
+            }
+            if members.len() == run.ops.len() {
+                total_stretches += stretches(&members, laid.w).len();
+            }
+        }
+        if total_stretches == 0 || total_stretches > 1 {
+            return false;
+        }
+        self.level_chains(place, accs);
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Address non-broadcast hot accesses on `place` by sharing one circular chain across
+    /// `Reach::No` accesses (and absorbing out-of-reach riders into it) before opening windows.
+    fn non_bcast_shared(&mut self, place: Place, non_bcast: Vec<Acc>) {
+        let (exact, riders): (Vec<Acc>, Vec<Acc>) =
+            non_bcast.into_iter().partition(|a| a.reach == Reach::No);
+        let first_exact = self.exact_chains_shared_for(place, &exact, false);
+        if let Some(ec) = first_exact {
+            if !riders.is_empty() && self.absorb_into_chain(ec, place, &riders) {
+                return;
+            }
+        }
+        self.riders(place, riders);
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Try absorbing hot non-broadcast accesses `cands` onto existing circular chain `c` of
+    /// `place`: out-of-reach and `Reach::No` accesses join `c.parts` in body order (circular
+    /// over `blk.words`), while in-reach riders ride via `self.offs`. Commits only when every
+    /// step fits in `self.mods` / `by_imm`.
+    fn absorb_into_chain(&mut self, c: usize, place: Place, cands: &[Acc]) -> bool {
+        let len = self.shape(place).1;
+        let Some((parts, riders)) = self.collect_absorbed(c, cands) else {
+            return false;
+        };
+        let Some(mods) = self.fit_chain_mods(&parts, len) else {
+            return false;
+        };
+        self.chains[c].parts = parts;
+        self.chains[c].len = len;
+        self.mods = mods;
+        for a in riders {
+            self.offs.push((a.part, c));
+        }
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Iteratively pull any `Reach::No` or out-of-reach candidate in `cands` into `c`'s sorted
+    /// post-modify `parts` until every remaining candidate rides in reach (`None` if a
+    /// conditional store would have to post-modify).
+    fn collect_absorbed(&self, c: usize, cands: &[Acc]) -> Option<(Vec<usize>, Vec<Acc>)> {
+        let mut parts = self.chains[c].parts.clone();
+        let mut rem: Vec<Acc> = cands.to_vec();
+        loop {
+            parts.sort_by_key(|&p| (self.acc(p).q, p));
+            let mut next_rem = Vec::with_capacity(rem.len());
+            let mut grew = false;
+            for a in rem {
+                let rides = a.reach != Reach::No
+                    && !parts.is_empty()
+                    && self.admits(&a, self.offset_over(&a, &parts));
+                if rides {
+                    next_rem.push(a);
+                    continue;
+                }
+                if a.cond {
+                    return None;
+                }
+                parts.push(a.part);
+                grew = true;
+            }
+            rem = next_rem;
+            if !grew {
+                return Some((parts, rem));
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Offset of fixed-block access `a` relative to the next post-modify part in sorted `parts`.
+    fn offset_over(&self, a: &Acc, parts: &[usize]) -> i64 {
+        let key = (a.q, a.part);
+        let next = parts
+            .iter()
+            .map(|&p| self.acc(p))
+            .find(|b| (b.q, b.part) > key)
+            .unwrap_or_else(|| self.acc(parts[0]));
+        a.off - next.off
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Verify every step around circular `parts` (over `len` words) fits in a clone of
+    /// `self.mods` (accounting for immediate post-modify `by_imm`), returning the updated `Mods`.
+    fn fit_chain_mods(&self, parts: &[usize], len: Option<i64>) -> Option<Mods> {
+        if parts.is_empty() {
+            return Some(self.mods.clone());
+        }
+        let mut mods = self.mods.clone();
+        for (k, &p) in parts.iter().enumerate() {
+            let a = self.acc(p);
+            let b = self.acc(parts[(k + 1) % parts.len()]);
+            let st = step_with(&mods, len, (a, b));
+            if self.by_imm(a, st) && !mods.has(st) {
+                continue;
+            }
+            mods.get(st)?;
+        }
+        Some(mods)
+    }
+
+    // TRLC-LINKS: REQ-TC-977, REQ-TC-919
+    /// Pack `Reach::No` (or wide broadcast) accesses `exact` of `place` onto as few circular
+    /// chains as `self.mods` permits (1 chain whenever all distinct steps fit), allocating
+    /// broadcast (`I1`/`I9`) or general index registers per `bcast`, returning the first chain.
+    fn exact_chains_shared_for(
+        &mut self,
+        place: Place,
+        exact: &[Acc],
+        bcast: bool,
+    ) -> Option<usize> {
+        if exact.is_empty() {
+            return None;
+        }
+        let len = self.shape(place).1;
+        let mut sorted: Vec<Acc> = exact.to_vec();
+        sorted.sort_by_key(|a| (a.q, a.part));
+        let all_parts: Vec<usize> = sorted.iter().map(|a| a.part).collect();
+        if sorted.iter().all(|a| !a.cond) {
+            if let Some(mods) = self.fit_chain_mods(&all_parts, len) {
+                self.mods = mods;
+                return Some(self.push_shared_chain(place, all_parts, sorted[0].off, (len, bcast)));
+            }
+        }
+        let first = self.pack_exact_groups(place, &sorted, (len, bcast));
+        Some(first)
+    }
+
+    // TRLC-LINKS: REQ-TC-977, REQ-TC-919
+    /// Group `sorted` `Reach::No` accesses by word (0-cost constant step `M5`) and merge groups
+    /// onto shared circular chains while free modify registers remain.
+    fn pack_exact_groups(
+        &mut self,
+        place: Place,
+        sorted: &[Acc],
+        (len, bcast): (Option<i64>, bool),
+    ) -> usize {
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut words: Vec<i64> = Vec::new();
+        for a in sorted {
+            if let Some(idx) = words.iter().position(|&w| w == a.off) {
+                groups[idx].push(a.part);
+            } else {
+                words.push(a.off);
+                groups.push(vec![a.part]);
+            }
+        }
+        let mut chains: Vec<Vec<usize>> = Vec::new();
+        for grp in groups {
+            if !self.try_merge_group(&mut chains, &grp, len) {
+                chains.push(grp);
+            }
+        }
+        let mut first = 0usize;
+        for (idx, mut parts) in chains.into_iter().enumerate() {
+            parts.sort_by_key(|&p| (self.acc(p).q, p));
+            let start = self.acc(parts[0]).off;
+            let c = self.push_shared_chain(place, parts, start, (len, bcast));
+            if idx == 0 {
+                first = c;
+            }
+        }
+        first
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Try merging same-word access group `grp` into an existing exact chain in `chains` if the
+    /// merged circular chain still fits in `self.mods` (reserving its modify registers).
+    fn try_merge_group(
+        &mut self,
+        chains: &mut [Vec<usize>],
+        grp: &[usize],
+        len: Option<i64>,
+    ) -> bool {
+        if grp.iter().any(|&p| self.acc(p).cond) {
+            return false;
+        }
+        for existing in chains.iter_mut() {
+            let mut trial = existing.clone();
+            trial.extend_from_slice(grp);
+            trial.sort_by_key(|&p| (self.acc(p).q, p));
+            if let Some(mods) = self.fit_chain_mods(&trial, len) {
+                *existing = trial;
+                self.mods = mods;
+                return true;
+            }
+        }
+        false
+    }
+
+    // TRLC-LINKS: REQ-TC-977, REQ-TC-919
+    /// Allocate an index register (`bcast` or general) and append a circular shared chain on `place`.
+    fn push_shared_chain(
+        &mut self,
+        place: Place,
+        parts: Vec<usize>,
+        start: i64,
+        (len, bcast): (Option<i64>, bool),
+    ) -> usize {
+        let ireg = self.take_i(bcast, place);
+        self.chains.push(Chain {
+            ireg,
+            place,
+            bus: self.bus,
+            parts,
+            start,
+            adv: 0,
+            len,
+            base: 0,
+        });
+        self.chains.len() - 1
     }
 
     // TRLC-LINKS: REQ-TC-908
@@ -102,13 +435,13 @@ impl Builder<'_> {
     // TRLC-LINKS: REQ-TC-908
     /// The chain over the main objects of `place` among `accs` (each accessed once, laid out
     /// first in body order): circular over their words, each step one object's words.
-    fn main_chain(&mut self, place: Place, accs: &[Acc]) -> Result<(), String> {
+    fn main_chain(&mut self, place: Place, accs: &[Acc]) -> Result<Option<usize>, String> {
         let parts: Vec<usize> = (accs.iter())
             .filter(|a| self.is_main(a))
             .map(|a| a.part)
             .collect();
         if parts.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let w = self.laid.as_ref().map_or(1, |l| l.w);
         self.mods.get(w).ok_or("out of modify registers")?;
@@ -123,7 +456,7 @@ impl Builder<'_> {
             parts,
             base: 0,
         });
-        Ok(())
+        Ok(Some(self.chains.len() - 1))
     }
 
     // TRLC-LINKS: REQ-TC-908
@@ -214,6 +547,27 @@ fn stretches(members: &[Acc], w: i64) -> Vec<Vec<Acc>> {
         }
     }
     out
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Circular step from fixed-block access `a` to `b` over `len` words, matching `Builder::step_in`
+/// against candidate modify table `mods`.
+fn step_with(mods: &Mods, len: Option<i64>, (a, b): (&Acc, &Acc)) -> i64 {
+    let raw = b.off - a.off;
+    match len {
+        Some(l) if l > 0 => {
+            let lo = raw.rem_euclid(l);
+            let hi = lo - l;
+            if mods.has(hi) && !mods.has(lo) {
+                hi
+            } else if mods.has(lo) || lo <= -hi {
+                lo
+            } else {
+                hi
+            }
+        }
+        _ => raw,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-908

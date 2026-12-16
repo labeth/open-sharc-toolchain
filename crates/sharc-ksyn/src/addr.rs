@@ -442,6 +442,8 @@ struct Builder<'a> {
     robust: bool,
     /// Chain-step addressing of the places the engine lays out (REQ-TC-908).
     laid: Option<crate::laid::Laid>,
+    /// Share index registers across hot/exact/level accesses of each laid block (REQ-TC-977).
+    share_chains: bool,
     /// The wide addressing (REQ-TC-890): every access with a [`Reach`] rides by offset,
     /// on a still chain where its place does not move.
     wide: bool,
@@ -471,6 +473,7 @@ pub fn addressing(cx: &Ctx, s: &Schedule, l: &Layout) -> Result<Addressing, Stri
             robust: s.robust,
             wide: false,
             chains: false,
+            share_chains: false,
             hot: &s.hot,
             levels: s.levels,
         };
@@ -492,6 +495,8 @@ struct Shape<'g> {
     wide: bool,
     /// [`Builder::laid`].
     chains: bool,
+    /// [`Builder::share_chains`].
+    share_chains: bool,
     /// The objects the classification keeps hot (`Schedule::hot`).
     hot: &'g [usize],
     /// Level chains (`Schedule::levels`).
@@ -525,9 +530,14 @@ fn bus_tries(
         chains: true,
         ..wide.clone()
     });
+    let shared_steps = (s.chains && s.swing).then(|| Shape {
+        chains: true,
+        share_chains: true,
+        ..wide.clone()
+    });
     let first = s.wide.then(|| wide.clone());
     let last = (s.robust && !s.wide).then_some(wide);
-    let tries = (steps.into_iter().chain(first))
+    let tries = (steps.into_iter().chain(shared_steps).chain(first))
         .chain([shape, chained])
         .chain(last);
     let mut miss = String::new();
@@ -571,6 +581,7 @@ fn bus_addressing(
         robust: shape.robust,
         wide: shape.wide,
         laid: (shape.chains).then(|| crate::laid::Laid::with_levels(cx, (shape.hot, shape.levels))),
+        share_chains: shape.share_chains,
         short: (0, 0),
     };
     if !shape.gathers.is_empty() {

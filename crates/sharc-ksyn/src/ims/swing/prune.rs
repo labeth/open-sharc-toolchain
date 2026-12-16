@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-KSYN
 //! Pre-round sound II feasibility pruning and heuristic per-II register-excess early stop under
-//! `KSYN_SWING` (REQ-TC-973): skips IIs below a sound lower bound (the exact consistent-pair
-//! compute floor without `R=R` copies, accounting for second loads present in the description,
-//! or the sound register-cycle lower bound), and heuristically stops an II early when repair
-//! rounds stall on `file_excess > 0` (the stall stop is a heuristic early stop, not a sound bound).
+//! `KSYN_SWING` (REQ-TC-973): skips IIs below a sound lower bound of the whole search at that II
+//! (the bus-budgeted consistent-pair compute floor without `R=R` copies, accounting for every
+//! shared value that later second-load, scratch-spill, or exit-remat rounds could split within
+//! the free DM/PM bus slots, or the sound register-cycle lower bound), and heuristically stops
+//! an II early when repair rounds stall on `file_excess > 0` (the stall stop is a heuristic
+//! early stop, not a sound bound).
 
-use super::{eval, orient, reload_fix};
-use crate::desc::Desc;
+use super::{eval, exit_fix, orient, reload_fix};
+use crate::desc::{Bus as DBus, Desc, Stmt};
 use crate::ims::{Carry, Ims};
 use crate::ir::{Kind, Unit};
 use crate::prep::Ctx;
@@ -16,6 +18,8 @@ use sharc_isa::machine::Hazard;
 
 /// Maximum shared `Mul`/`Alu` register units enumerated exhaustively for the exact pair floor.
 const EXACT_SHARED_MAX: usize = 16;
+/// Maximum feasible split subsets enumerated when computing the bus-budgeted sound pair floor.
+const SPLIT_SUBSET_CAP: usize = 256;
 /// Consecutive register-miss rounds with `file_excess > 0` and no strict progress before stopping.
 const STALE_EXCESS_LIMIT: usize = 3;
 /// Multiplier over `file_cap` above which unrecoverable slow progress stops an II early.
@@ -114,19 +118,20 @@ impl SwingGate {
 }
 
 // TRLC-LINKS: REQ-TC-973
-/// Sound pre-round feasibility check for `Params::swing`: returns `Some(reason)` when `ii`
-/// provably cannot yield a valid swing schedule on `cx` under `p` (without `R=R` copies,
-/// accounting for all second loads already present in `cx`).
+/// Sound pre-round feasibility check for `Params::swing`: returns `Some(reason)` only when `ii`
+/// provably cannot yield a valid swing schedule on `cx` under `p` across the whole search at `ii`
+/// (accounting for any second loads, scratch spills, or exit rematerializations that later rounds
+/// could add within the free DM/PM bus slots at `ii`, without `R=R` copies).
 pub(crate) fn infeasible_reason(cx: &Ctx, ii: i32, p: &Params) -> Option<String> {
     let bound = crate::bound::Bounds::of(cx, p.stages);
     let top = bound.top();
     if top.ii > ii {
         return Some(format!("bound {} > II {ii} ({})", top.ii, top.why));
     }
-    let floor = exact_compute_floor(cx, p);
+    let floor = sound_compute_floor(cx, ii, p);
     if floor > ii {
         return Some(format!(
-            "exact consistent-pair compute floor {floor} > II {ii}"
+            "sound bus-budgeted consistent-pair compute floor {floor} > II {ii}"
         ));
     }
     let reg_ii = min_reg_ii(cx, ii);
@@ -137,13 +142,24 @@ pub(crate) fn infeasible_reason(cx: &Ctx, ii: i32, p: &Params) -> Option<String>
 }
 
 // TRLC-LINKS: REQ-TC-973
-/// Exact sound compute-row floor under `Params::swing` without `R=R` copies: counts exact
-/// `Rows::template` compute rows minus the exact maximum globally half-consistent `(Mul, Alu)`
-/// pairs over `Select`-coalesced value units (accounting for `p.apart`, pins, and any second
-/// loads present in `cx`).
+/// Exact compute-row floor of the current description `cx` under `p` without `R=R` copies or
+/// future rewrites (used for diagnostics and unit verification).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn exact_compute_floor(cx: &Ctx, p: &Params) -> i32 {
     let (base_rows, alu_rows) = compute_row_demands(cx);
     let max_pairs = max_consistent_pairs(cx, p);
+    base_rows.saturating_sub(max_pairs).max(alu_rows) as i32
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Sound compute-row lower bound of the whole swing search at `ii` (without `R=R` copies):
+/// maximizes consistent `(Mul, Alu)` pairs over the most favourable set of shared register units
+/// that later rounds could split via second loads (`1` slot on the object's bus), scratch spills
+/// (`2` slots on `Any`), or exit-guard rematerialization (`0` bus slots) within the free DM/PM
+/// bus budget at `ii`.
+pub(crate) fn sound_compute_floor(cx: &Ctx, ii: i32, p: &Params) -> i32 {
+    let (base_rows, alu_rows) = compute_row_demands(cx);
+    let max_pairs = max_sound_consistent_pairs(cx, ii, p);
     base_rows.saturating_sub(max_pairs).max(alu_rows) as i32
 }
 
@@ -186,10 +202,22 @@ fn guard_flag_lat(cx: &Ctx) -> Option<i32> {
     matches!(cx.unit(f), Unit::Alu).then_some(e.lat)
 }
 
+/// Minimum bus-slot cost `(dm, pm, tot)` to split a shared register unit across halves in a
+/// later repair round (`Free` for exit-guard remat; `Unsplittable` for pinned/unrenamable units).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SplitCost {
+    Free,
+    Slot(i32, i32, i32),
+    Unsplittable,
+}
+
+/// Sound upper-bound free bus-slot budget `(rem_dm, rem_pm, rem_tot)` at `ii`.
+type BusBudget = (i32, i32, i32);
+
 // TRLC-LINKS: REQ-TC-973
-/// Sound upper bound on simultaneously packable `(Mul, Alu)` pairs in `Rows` under `p`: exact
-/// over all `2^k` shared-unit half assignments when `shared.len() <= EXACT_SHARED_MAX`, else
-/// the trivial `min(|muls|, |alus|)` bound.
+/// Sound upper bound on simultaneously packable `(Mul, Alu)` pairs in `Rows` under `p` on the
+/// current description `cx` without future rewrites.
+#[cfg_attr(not(test), allow(dead_code))]
 fn max_consistent_pairs(cx: &Ctx, p: &Params) -> usize {
     let (units, base_mask, apart) = orient::init_tables(cx, p);
     let (muls, alus, used_m, used_a) = collect_eligible_mf(cx, (&units, &base_mask, &apart));
@@ -199,7 +227,207 @@ fn max_consistent_pairs(cx: &Ctx, p: &Params) -> usize {
     if shared.is_empty() || shared.len() > EXACT_SHARED_MAX {
         return muls.len().min(alus.len());
     }
-    exact_max_pairs(cx, (&muls, &alus), (&units, &shared))
+    exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared), 0)
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Sound upper bound on simultaneously packable `(Mul, Alu)` pairs over all subsets of shared
+/// register units that later rounds could split within the free DM/PM bus slots at `ii`.
+fn max_sound_consistent_pairs(cx: &Ctx, ii: i32, p: &Params) -> usize {
+    let (units, base_mask, apart) = orient::init_tables(cx, p);
+    let (muls, alus, used_m, used_a) = collect_eligible_mf(cx, (&units, &base_mask, &apart));
+    let shared: Vec<usize> = (0..units.len())
+        .filter(|&u| used_m[u] && used_a[u])
+        .collect();
+    if shared.is_empty() || shared.len() > EXACT_SHARED_MAX {
+        return muls.len().min(alus.len());
+    }
+    let budget = free_bus_budget(cx, ii);
+    let crossing = exit_fix::crossing_values(cx.d);
+    let costs: Vec<SplitCost> = shared
+        .iter()
+        .map(|&su| unit_split_cost(cx, (&units, &crossing), su))
+        .collect();
+    let masks = feasible_split_masks(&costs, budget);
+    masks
+        .into_iter()
+        .map(|sm| exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared), sm))
+        .max()
+        .unwrap_or(0)
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Sound upper-bound free bus slots `(rem_dm, rem_pm, rem_tot)` at `ii`, matching
+/// `bound::accesses` and `bound::BusLoad::cycles` (`d <= avail`, `p <= pm_max`, `d + p <= avail + min(avail, cap)`).
+fn free_bus_budget(cx: &Ctx, ii: i32) -> BusBudget {
+    let mut dm = 0i32;
+    let mut pm = 0i32;
+    let mut any = 0i32;
+    let mut alone = 0i32;
+    for (o, op) in cx.g.ops.iter().enumerate() {
+        match op.kind {
+            Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => alone += 1,
+            Kind::Store { lane: Some(_), .. } | Kind::Load { via: true, .. } => alone += 2,
+            Kind::Load { obj, .. } | Kind::Store { obj, .. } => {
+                match cx.d.regions[cx.d.objs[obj].region].bus {
+                    DBus::Dm => dm += 1,
+                    DBus::Pm => pm += 1,
+                    DBus::Any => any += 1,
+                }
+            }
+            _ if matches!(
+                cx.unit(o),
+                Unit::Gather | Unit::Call | Unit::Sel | Unit::Move
+            ) =>
+            {
+                alone += 1;
+            }
+            _ => {}
+        }
+    }
+    let avail = (ii - alone).max(0);
+    let cap = (cx.m.pm().sets * cx.m.pm().ways) as i32;
+    let pm_max = if avail <= cap {
+        avail
+    } else {
+        (avail + cap) / 2
+    };
+    let tot_max = avail + cap.min(avail);
+    (
+        (avail - dm).max(0),
+        (pm_max - pm).max(0),
+        (tot_max - dm - pm - any).max(0),
+    )
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Minimum rewrite cost to split shared unit `su` across halves in a later round.
+fn unit_split_cost(cx: &Ctx, (units, crossing): (&[usize], &[usize]), su: usize) -> SplitCost {
+    let mut best = SplitCost::Unsplittable;
+    for (v, &u) in units.iter().enumerate() {
+        if u != su || cx.d.is_pinned(v) {
+            continue;
+        }
+        if crossing.contains(&v) {
+            return SplitCost::Free;
+        }
+        let cost = val_split_cost(cx, v);
+        best = cheaper_split(best, cost);
+    }
+    best
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Minimum bus-slot cost to split non-pinned value `v`: `1` bus slot for a reloadable non-scratch
+/// load, else `2` `Any` slots for a scratch spill (`KSPILL`), else `Unsplittable`.
+fn val_split_cost(cx: &Ctx, v: usize) -> SplitCost {
+    let Some(def) = crate::spill::def_stmt(cx.d, v) else {
+        return SplitCost::Unsplittable;
+    };
+    let has_renamable_mf = (def + 1..cx.d.stmts.len()).any(|j| {
+        matches!(cx.unit(j), Unit::Mul | Unit::Alu)
+            && crate::spill::renamable(cx.d, &cx.d.stmts[j], v)
+    });
+    if !has_renamable_mf {
+        return SplitCost::Unsplittable;
+    }
+    if let Stmt::Load { obj, .. } = cx.d.stmts[def] {
+        if !cx.d.scratch(obj) {
+            return match cx.d.regions[cx.d.objs[obj].region].bus {
+                DBus::Dm => SplitCost::Slot(1, 0, 1),
+                DBus::Pm => SplitCost::Slot(0, 1, 1),
+                DBus::Any => SplitCost::Slot(0, 0, 1),
+            };
+        }
+    }
+    SplitCost::Slot(0, 0, 2)
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Choose the lower-cost split option (`Free` < `1`-slot < `2`-slot < `Unsplittable`).
+fn cheaper_split(a: SplitCost, b: SplitCost) -> SplitCost {
+    match (a, b) {
+        (SplitCost::Free, _) | (_, SplitCost::Free) => SplitCost::Free,
+        (SplitCost::Unsplittable, x) | (x, SplitCost::Unsplittable) => x,
+        (SplitCost::Slot(ad, ap, at), SplitCost::Slot(bd, bp, bt)) => {
+            if (at, ad + ap) <= (bt, bd + bp) {
+                SplitCost::Slot(ad, ap, at)
+            } else {
+                SplitCost::Slot(bd, bp, bt)
+            }
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Sound set of split bitmasks dominating every feasible split subset within `budget`
+/// (falls back to splitting all splittable units if maximal subsets exceed [`SPLIT_SUBSET_CAP`]).
+fn feasible_split_masks(costs: &[SplitCost], budget: BusBudget) -> Vec<u32> {
+    let mut free_mask = 0u32;
+    let mut paid: Vec<(usize, (i32, i32, i32))> = Vec::new();
+    let (mut sum_dm, mut sum_pm, mut sum_tot) = (0, 0, 0);
+    for (i, &c) in costs.iter().enumerate() {
+        match c {
+            SplitCost::Free => free_mask |= 1 << i,
+            SplitCost::Slot(d, p, t) => {
+                paid.push((i, (d, p, t)));
+                sum_dm += d;
+                sum_pm += p;
+                sum_tot += t;
+            }
+            SplitCost::Unsplittable => {}
+        }
+    }
+    let all_paid = paid.iter().fold(0u32, |m, &(i, _)| m | (1 << i));
+    if paid.is_empty() || (sum_dm <= budget.0 && sum_pm <= budget.1 && sum_tot <= budget.2) {
+        return vec![free_mask | all_paid];
+    }
+    if budget.2 <= 0 {
+        return vec![free_mask];
+    }
+    let mut out = Vec::new();
+    let mut overflow = false;
+    enum_maximal_splits(&paid, (0, free_mask, budget), (&mut out, &mut overflow));
+    if overflow || out.is_empty() {
+        vec![free_mask | all_paid]
+    } else {
+        out
+    }
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Recursively enumerate feasible split masks in `paid[idx..]` fitting in `rem`, stopping if
+/// `out.len() >= SPLIT_SUBSET_CAP` (setting `overflow = true` for sound fallback).
+fn enum_maximal_splits(
+    paid: &[(usize, BusBudget)],
+    (idx, mask, rem): (usize, u32, BusBudget),
+    (out, overflow): (&mut Vec<u32>, &mut bool),
+) {
+    if *overflow {
+        return;
+    }
+    if idx == paid.len() {
+        let can_add_more = paid.iter().any(|&(i, (d, p, t))| {
+            (mask & (1 << i)) == 0 && d <= rem.0 && p <= rem.1 && t <= rem.2
+        });
+        if !can_add_more {
+            out.push(mask);
+            if out.len() >= SPLIT_SUBSET_CAP {
+                *overflow = true;
+            }
+        }
+        return;
+    }
+    let (bit, (d, p, t)) = paid[idx];
+    if d <= rem.0 && p <= rem.1 && t <= rem.2 {
+        let next_rem = (rem.0 - d, rem.1 - p, rem.2 - t);
+        enum_maximal_splits(
+            paid,
+            (idx + 1, mask | (1 << bit), next_rem),
+            (out, overflow),
+        );
+    }
+    enum_maximal_splits(paid, (idx + 1, mask, rem), (out, overflow));
 }
 
 /// Eligible MF op lists and per-unit usage flags `(muls, alus, used_m, used_a)`.
@@ -248,20 +476,31 @@ fn op_eligible(cx: &Ctx, o: usize, (units, base_mask, apart): (&[usize], &[u16],
 }
 
 // TRLC-LINKS: REQ-TC-973
-/// Exact maximum `min(pm, pa)` over all `2^k` half assignments of `shared` register units.
-fn exact_max_pairs(
+/// Exact maximum `min(pm, pa)` over all half assignments of unsplit `shared` register units
+/// (`split_mask` bits are split across halves so both Muls and Alus may read them simultaneously).
+fn exact_max_pairs_split(
     cx: &Ctx,
     (muls, alus): (&[usize], &[usize]),
     (units, shared): (&[usize], &[usize]),
+    split_mask: u32,
 ) -> usize {
+    let active: Vec<usize> = shared
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| (split_mask & (1 << i)) == 0)
+        .map(|(_, &su)| su)
+        .collect();
+    if active.is_empty() {
+        return muls.len().min(alus.len());
+    }
     let bits = |ops: &[usize]| -> Vec<u32> {
         ops.iter()
-            .map(|&o| op_shared_unit_bits(cx, o, (units, shared)))
+            .map(|&o| op_shared_unit_bits(cx, o, (units, &active)))
             .collect()
     };
     let (mb, ab) = (bits(muls), bits(alus));
     let mut best = 0usize;
-    for mask in 0..(1u32 << shared.len()) {
+    for mask in 0..(1u32 << active.len()) {
         let pm = mb.iter().filter(|&&b| b & mask == 0).count();
         let pa = ab.iter().filter(|&&b| b & !mask == 0).count();
         best = best.max(pm.min(pa));
@@ -293,7 +532,7 @@ fn min_reg_ii(cx: &Ctx, ii: i32) -> i32 {
         ..Params::default()
     };
     let (units, _, _) = orient::init_tables(cx, &p_dummy);
-    let no_spill_room = exact_free_mem_slots(cx, ii) < 2;
+    let no_spill_room = exact_free_mem_slots(cx, ii) < 2 && !cx.d.exit_guard();
     let mut unit_life = vec![0usize; units.len()];
     for (v, &u) in units.iter().enumerate() {
         let Some(min_l) = min_val_life(cx, v, no_spill_room) else {
@@ -451,8 +690,40 @@ mod tests {
     }
 
     // TRLC-LINKS: REQ-TC-973
-    /// Exact consistent-pair compute floor prunes II 12..=13 (below floor 14) with 0 rounds and
-    /// accepts II 14, which validates through `core::run_at_ii`.
+    /// Bus-saturated variant of [`shared_floor_ksd`] where `PM` and `DM` buses have 0 free slots
+    /// at `II = 13` (`12` DM + `12` PM + `1` alone guard = `13` bus bound), so no later round can
+    /// add a second load or scratch spill at `II = 13` and `sound_compute_floor == 14` is exact.
+    fn shared_floor_saturated_ksd() -> String {
+        String::from(
+            "kernel floor_sat_test\nlanes 1\n\
+             region A stream step=4 bus=pm\nregion B stream step=4 bus=dm\n\
+             region OUT stream step=2 bus=dm\nregion OUT2 stream step=2 bus=pm\n\
+             region FD record bus=dm\nregion FP record bus=pm\n\
+             obj FD.f0\nobj FD.f1\nobj FD.f2\nobj FD.f3\nobj FD.f4\nobj FD.f5\n\
+             obj FP.f0\nobj FP.f1\nobj FP.f2\nobj FP.f3\nobj FP.f4\nobj FP.f5\n\
+             pin k0 r4 1.0\npin k1 r5 1.0\npin k2 r12 1.0\npin k3 r13 1.0\n\
+             x0 = load A@0\nx1 = load A@1\nx2 = load A@2\nx3 = load A@3\n\
+             y0 = load B@0\ny1 = load B@1\ny2 = load B@2\ny3 = load B@3\n\
+             m0 = fmul x0 y0\nm1 = fmul x1 y1\nm2 = fmul x2 y2\nm3 = fmul y3 k0\n\
+             m4 = fmul m0 k0\nm5 = fmul m1 k1\nm6 = fmul m2 k0\nm7 = fmul m3 k1\n\
+             m8 = fmul m4 m5\nm9 = fmul m6 m7\n\
+             p0 = fadd x0 k2\np1 = fadd x1 k3\np2 = fadd x2 k2\np3 = fadd x3 k3\n\
+             p4 = fadd p0 k2\np5 = fadd p1 k3\np6 = fadd p2 k2\np7 = fadd p3 k3\n\
+             p8 = fadd p4 p5\np9 = fadd p6 p7\n\
+             store OUT@0 m8\nstore OUT@1 m9\n\
+             store FD.f0 k0\nstore FD.f1 k1\nstore FD.f2 k0\n\
+             store FD.f3 k1\nstore FD.f4 k0\nstore FD.f5 k1\n\
+             store OUT2@0 p8\nstore OUT2@1 p9\n\
+             store FP.f0 k2\nstore FP.f1 k3\nstore FP.f2 k2\n\
+             store FP.f3 k3\nstore FP.f4 k2\nstore FP.f5 k3\n\
+             guard call _rare if le on p9 writes OUT2@1\n",
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-973
+    /// Sound bus-budgeted pair floor does NOT prune II 13 on `shared_floor_ksd` (free PM slots
+    /// allow splitting `x0` in a later round), while on the bus-saturated variant (`0` free slots
+    /// at II 13) it soundly prunes II 13 with 0 rounds and validates II 14.
     #[test]
     fn exact_packing_floor_skips_infeasible_ii_with_zero_rounds() {
         let d = crate::ksd::parse(&shared_floor_ksd()).expect("parse");
@@ -460,20 +731,31 @@ mod tests {
         let p = floor_test_params();
         assert_eq!(crate::bound::Bounds::of(&cx, 3).top().ii, 12);
         assert_eq!(exact_compute_floor(&cx, &p), 14);
+        assert_eq!(sound_compute_floor(&cx, 13, &p), 12);
+        assert!(
+            infeasible_reason(&cx, 13, &p).is_none(),
+            "sound prune must not skip II 13 when free PM slots allow splitting x0"
+        );
+
+        let dsat = crate::ksd::parse(&shared_floor_saturated_ksd()).expect("parse sat");
+        let cxs = Ctx::new(&dsat, Model::new(Cpu::Adsp2146x));
+        assert_eq!(crate::bound::Bounds::of(&cxs, 3).top().ii, 13);
+        assert_eq!(sound_compute_floor(&cxs, 13, &p), 14);
+        assert!(infeasible_reason(&cxs, 13, &p).is_some());
         let start = crate::core::Start {
             params: p.clone(),
             log: false,
         };
-        for ii in [12, 13] {
-            assert!(infeasible_reason(&cx, ii, &p).is_some());
-            let (hit, ran) = crate::core::run_at_ii(&cx, ii, &start).expect("no cap");
-            assert!(hit.is_none() && ran == 0, "II {ii} must skip with 0 rounds");
-        }
-        assert!(infeasible_reason(&cx, 14, &p).is_none());
-        let (hit14, ran14) = crate::core::run_at_ii(&cx, 14, &start).expect("no cap");
+        let (hit13, ran13) = crate::core::run_at_ii(&cxs, 13, &start).expect("no cap");
+        assert!(
+            hit13.is_none() && ran13 == 0,
+            "saturated II 13 must skip with 0 rounds"
+        );
+        assert!(infeasible_reason(&cxs, 14, &p).is_none());
+        let (hit14, ran14) = crate::core::run_at_ii(&cxs, 14, &start).expect("no cap");
         assert!(
             hit14.is_some() && ran14 >= 1,
-            "II at exact floor must not be skipped and must validate"
+            "II 14 at exact floor must not be skipped and must validate"
         );
     }
 

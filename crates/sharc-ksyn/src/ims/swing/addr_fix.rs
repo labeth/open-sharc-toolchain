@@ -69,6 +69,7 @@ struct PartnerReq {
 /// Check `s` with the exact `layout` + `addr::addressing` builder and repair addressing
 /// shortfalls in place before handing `s` to `color()`.
 pub(crate) fn ensure(s: &mut Ims, log: bool) -> Result<(), String> {
+    center_schedule_stage(s);
     if check(s).is_ok() {
         return Ok(());
     }
@@ -82,6 +83,37 @@ pub(crate) fn ensure(s: &mut Ims, log: bool) -> Result<(), String> {
             Err(err)
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Translate a placed unanchored schedule left by one whole `II` stage when it sits jammed
+/// against the upper stage limit (`>= (stages - 1) * II`) with stage 0 completely unused:
+/// preserves every modulo row, lifetime, and edge identically while opening right-side window
+/// slack for post-guard register and addressing repair.
+pub(crate) fn center_schedule_stage(s: &mut Ims) {
+    if s.anchor.is_some() || s.rows.p.stages < 3 {
+        return;
+    }
+    let ii = s.rows.ii;
+    let max_t = s.rows.t.iter().flatten().copied().max().unwrap_or(0);
+    if max_t < (s.rows.p.stages - 1) * ii {
+        return;
+    }
+    let can_shift = (0..s.rows.cx.g.ops.len())
+        .all(|o| s.rows.t[o].is_none_or(|t| t >= ii + s.est[o].max(s.rows.lead(o))));
+    if !can_shift {
+        return;
+    }
+    let snap = snapshot_all(&s.rows);
+    let shifted: Vec<_> = snap
+        .0
+        .into_iter()
+        .map(|(o, t, claims, form)| {
+            let sc = claims.into_iter().map(|(ct, cl)| (ct - ii, cl)).collect();
+            (o, t - ii, sc, form)
+        })
+        .collect();
+    restore_all(s, (shifted, snap.1));
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -253,6 +285,7 @@ pub(crate) fn pre_color_schedule(s: &Ims) -> Schedule {
         chains: r.p.chains,
         hot: r.p.hot.iter().copied().collect(),
         levels: r.p.chains && r.p.levels,
+        swing: r.p.swing,
     }
 }
 
@@ -379,13 +412,233 @@ fn try_repairs(s: &mut Ims, ac: &AddrCtx, tier: u8) -> bool {
     try_level_or_kick(s, ac, tier)
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Try level-run timing shifts (when `levels` is on) or a 2-op unsharing kick.
+// TRLC-LINKS: REQ-TC-914, REQ-TC-977, REQ-TC-919
+/// Try level-run timing shifts (when `levels` is on), a same-bus hot-for-main swap when the
+/// failing bus is saturated, a 2-op unsharing kick, or nudging a tight consumer later to open
+/// a trapped post-guard load/partner window.
 fn try_level_or_kick(s: &mut Ims, ac: &AddrCtx, tier: u8) -> bool {
     if s.rows.p.chains && s.rows.p.levels && try_level_shifts(s, ac, tier) {
         return true;
     }
-    try_kick_unshare(s, ac, tier)
+    if try_swap_hot_with_main_same_bus(s, ac, tier) {
+        return true;
+    }
+    if try_kick_unshare(s, ac, tier) {
+        return true;
+    }
+    s.rows.p.swing && try_nudge_blocker_consumer(s, ac, tier)
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Unshare a trapped offender or opposite-bus partner whose narrow upper window is pinned by
+/// 1–2 tight consumers (common right after `guard exit`) by nudging those consumers later.
+fn try_nudge_blocker_consumer(s: &mut Ims, ac: &AddrCtx, tier: u8) -> bool {
+    for (op, q) in shared_offenders(&s.rows, ac) {
+        let sl = s.rows.mrt.at(q);
+        let partner = if ac.bus == Bus::Dm { sl.pm } else { sl.dm };
+        if partner
+            .filter(|&m| m != op)
+            .is_some_and(|m| nudge_consumers_and_move(s, (m, false), (ac, tier)))
+        {
+            lock_near_if_alone(s, op);
+            return true;
+        }
+        if nudge_consumers_and_move(s, (op, true), (ac, tier)) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Push `target`'s 1–2 tightest same-iteration consumers later within their windows and then
+/// relocate `target` (as solo offender when `as_offender` is set, else as partner mem op).
+fn nudge_consumers_and_move(
+    s: &mut Ims,
+    (target, as_offender): (usize, bool),
+    (ac, tier): (&AddrCtx, u8),
+) -> bool {
+    if !repair::movable_node(&s.rows, target) {
+        return false;
+    }
+    let Some(t_old) = s.rows.t[target] else {
+        return false;
+    };
+    let tight = tight_consumers(s, target);
+    if tight.is_empty()
+        || tight.len() > 2
+        || !tight.iter().all(|&u| repair::movable_node(&s.rows, u))
+    {
+        return false;
+    }
+    let saved = snapshot_all(&s.rows);
+    if !shift_consumers_later(s, &tight, ac) {
+        restore_all(s, saved);
+        return false;
+    }
+    let moved = if as_offender {
+        move_op_to_near(s, target, (ac, tier))
+    } else {
+        relocate_partner_mem(s, target, (ac, tier))
+    };
+    if moved && s.rows.t[target] != Some(t_old) {
+        return true;
+    }
+    restore_all(s, saved);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Distinct same-iteration consumers pinning `target`'s upper window bound within `+2` cycles.
+fn tight_consumers(s: &Ims, target: usize) -> Vec<usize> {
+    let (_, hi) = s.window(target);
+    let mut out = Vec::new();
+    for &ei in &s.outs[target] {
+        let e = s.edges[ei];
+        if e.dist != 0 || e.to == target {
+            continue;
+        }
+        if s.rows.t[e.to].is_some_and(|tu| tu - e.lat <= hi + 2) && !out.contains(&e.to) {
+            out.push(e.to);
+        }
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Move each consumer `u` in `tight` to the farthest legal later row up to `+24` cycles within
+/// its window so the trapped producer's window opens past nearby hot rows.
+fn shift_consumers_later(s: &mut Ims, tight: &[usize], ac: &AddrCtx) -> bool {
+    for &u in tight {
+        let Some((old, claims)) = s.rows.snapshot(u) else {
+            return false;
+        };
+        let (_, uhi) = s.window(u);
+        let cap = uhi.min(old + 24);
+        if cap <= old {
+            return false;
+        }
+        let is_mem = matches!(s.rows.cx.unit(u), Unit::Mem | Unit::Via | Unit::Gather);
+        s.rows.take(u);
+        let mut placed = false;
+        for tu in (old + 1..=cap).rev() {
+            if (is_mem && row_has_hot(&s.rows, ac.laid.as_ref(), tu)) || !s.rows.fits(u, tu) {
+                continue;
+            }
+            if s.rows.put(u, tu) {
+                if s.edges_hold() {
+                    placed = true;
+                    break;
+                }
+                s.rows.take(u);
+            }
+        }
+        if !placed {
+            s.rows.restore(u, old, claims);
+            return false;
+        }
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Swap a shared hot op on `ac.bus` with a movable `main` op on the same bus sitting on a row
+/// whose opposite bus and control slots are free: absorbs a PM/DM collision onto `main_chain`
+/// at zero empty rows on `ac.bus`.
+fn try_swap_hot_with_main_same_bus(s: &mut Ims, ac: &AddrCtx, tier: u8) -> bool {
+    let Some(laid) = ac.laid.as_ref() else {
+        return false;
+    };
+    for (op, _) in shared_offenders(&s.rows, ac) {
+        if swap_hot_with_same_bus_main(s, op, (ac, laid, tier)) {
+            lock_near_if_alone(s, op);
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Find a movable `main` op on `ac.bus` at a clean row and swap cycles atomically with hot `op`.
+fn swap_hot_with_same_bus_main(
+    s: &mut Ims,
+    op: usize,
+    (ac, laid, tier): (&AddrCtx, &Laid, u8),
+) -> bool {
+    if !repair::movable_node(&s.rows, op) {
+        return false;
+    }
+    let Some((t1, c1)) = s.rows.snapshot(op) else {
+        return false;
+    };
+    let win1 = s.window(op);
+    let mut mains: Vec<(i32, usize)> = (0..s.rows.cx.g.ops.len())
+        .filter_map(|m| clean_same_bus_main(s, (op, t1, win1), (m, ac.bus, laid)))
+        .collect();
+    mains.sort_unstable();
+    for (_, m) in mains.into_iter().take(DEST_ROW_CAP) {
+        if commit_same_bus_swap(s, (op, t1, &c1), (m, ac, tier)) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Distance and op index if `m` is a movable `main` op on `bus` at a clean row inside `win1`
+/// whose own window contains `t1`.
+fn clean_same_bus_main(
+    s: &Ims,
+    (op, t1, (lo1, hi1)): (usize, i32, (i32, i32)),
+    (m, bus, laid): (usize, Bus, &Laid),
+) -> Option<(i32, usize)> {
+    if m == op || !repair::movable_node(&s.rows, m) {
+        return None;
+    }
+    let t2 = s.rows.t[m]?;
+    if t2 < lo1 || t2 > hi1 || s.rows.bus_at(m, t2) != Some(bus) {
+        return None;
+    }
+    let is_main = laid::obj_of(s.rows.cx, m).is_some_and(|obj| laid.main[obj]);
+    if !is_main || !other_side_clear(&s.rows, t2, bus) {
+        return None;
+    }
+    let (lo2, hi2) = s.window(m);
+    (t1 >= lo2 && t1 <= hi2).then_some(((t2 - t1).abs(), m))
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Whether row `t` has the bus opposite `bus` plus move/call slots unoccupied.
+fn other_side_clear(r: &Rows, t: i32, bus: Bus) -> bool {
+    let sl = r.mrt.at(t);
+    let other_free = match bus {
+        Bus::Dm => sl.pm.is_none(),
+        Bus::Pm => sl.dm.is_none(),
+    };
+    other_free && sl.mv.is_none() && sl.call.is_none()
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Atomically swap hot `op` (at `t1`) with same-bus `main` op `m` and check edges and pressure.
+fn commit_same_bus_swap(
+    s: &mut Ims,
+    (op, t1, c1): (usize, i32, &[(i32, Claim)]),
+    (m, ac, tier): (usize, &AddrCtx, u8),
+) -> bool {
+    let Some((t2, c2)) = s.rows.snapshot(m) else {
+        return false;
+    };
+    s.rows.take(op);
+    s.rows.take(m);
+    let ok = s.rows.put_on(op, t2, ac.bus) && s.rows.put_on(m, t1, ac.bus) && s.edges_hold();
+    if ok && accept_addr_move(s, ac.base_score, tier) {
+        return true;
+    }
+    s.rows.take(op);
+    s.rows.take(m);
+    s.rows.restore(op, t1, c1.to_vec());
+    s.rows.restore(m, t2, c2);
+    false
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -578,8 +831,9 @@ fn failing_bus(err: &str) -> Bus {
     }
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Shared hot/offset access `(op, q)` entries on `ac.bus` whose `Reach::No` spawns extra chains.
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Shared hot/offset access `(op, q)` entries on `ac.bus` whose `Reach::No` spawns extra chains,
+/// with broadcast loads ordered first (since each DAG has only one broadcast index register).
 fn shared_offenders(r: &Rows, ac: &AddrCtx) -> Vec<(usize, i32)> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -592,12 +846,25 @@ fn shared_offenders(r: &Rows, ac: &AddrCtx) -> Vec<(usize, i32)> {
             out.push((p.op, q));
         }
     }
+    if r.p.swing {
+        out.sort_by_key(|&(op, _)| {
+            !matches!(
+                r.cx.g.ops[op].kind,
+                Kind::Load {
+                    bcast: true,
+                    via: false,
+                    ..
+                }
+            )
+        });
+    }
     out
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Whether op `o` benefits from being `alone` (`Reach::Imm6`/`Any`): hot laid objects and
-/// producer-offset places (never `main` or `level` chain accesses under `chains`).
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919, REQ-TC-977
+/// Whether op `o` benefits from being `alone` (`Reach::Imm6`/`Any`): hot laid objects,
+/// producer-offset places, broadcast loads of laid objects (never on main/level chains), and
+/// level accesses of regions whose multi-stretch level runs collapse under shared addressing.
 fn needs_solo(r: &Rows, laid_opt: Option<&Laid>, o: usize) -> bool {
     let Some(obj) = laid::obj_of(r.cx, o) else {
         return false;
@@ -605,7 +872,33 @@ fn needs_solo(r: &Rows, laid_opt: Option<&Laid>, o: usize) -> bool {
     let Some(l) = laid_opt else {
         return true;
     };
-    !l.main[obj] && !l.level[obj]
+    if matches!(
+        r.cx.g.ops[o].kind,
+        Kind::Load {
+            bcast: true,
+            via: false,
+            ..
+        }
+    ) {
+        return true;
+    }
+    if !l.main[obj] && !l.level[obj] {
+        return true;
+    }
+    l.level[obj] && r.p.swing && region_levels_collapsed(r, l, r.cx.d.objs[obj].region)
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919, REQ-TC-977
+/// Whether laid region `rg` has more than one level-run stretch in `r`, so `laid_place_shared`
+/// collapses its level accesses onto shared window/exact addressing.
+fn region_levels_collapsed(r: &Rows, laid: &Laid, rg: usize) -> bool {
+    let stretches: usize = laid
+        .runs
+        .iter()
+        .filter(|run| run.region == rg)
+        .map(|run| count_descents(&run_positions(r, run)).max(1))
+        .sum();
+    stretches > 1
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -771,10 +1064,10 @@ fn do_set_demote_move(
     false
 }
 
-// TRLC-LINKS: REQ-TC-914
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
 /// Candidate `(row, bus)` destinations for an already-taken memory op `req.op`, avoiding hot
 /// rows and prioritizing `main`-paired rows then `mem_free` rows (including `TAB_pm -> TAB_dm`
-/// demotion when `allow_demote` is set and `TAB` already has a DM `main` chain).
+/// demotion when `allow_demote` is set; hot `TAB_pm` ops demote only onto solo DM rows).
 fn partner_dest_targets(
     r: &Rows,
     req: PartnerReq,
@@ -782,9 +1075,10 @@ fn partner_dest_targets(
 ) -> Vec<(i32, Bus)> {
     let laid = ac.laid.as_ref();
     let mut entries: Vec<DestCand> = Vec::new();
-    collect_bus_dests(r, (req, req.target_bus, laid), &mut entries);
+    collect_bus_dests(r, (req, req.target_bus, laid, false), &mut entries);
     if allow_demote && can_demote_tab_to_dm(r, ac, (req.op, req.orig_bus)) {
-        collect_bus_dests(r, (req, Bus::Dm, laid), &mut entries);
+        let solo_only = needs_solo(r, laid, req.op);
+        collect_bus_dests(r, (req, Bus::Dm, laid, solo_only), &mut entries);
     }
     entries.sort_unstable();
     entries
@@ -794,17 +1088,21 @@ fn partner_dest_targets(
         .collect()
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Collect ranked non-hot candidate placements for taken op `req.op` on `bus`.
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Collect ranked non-hot candidate placements for taken op `req.op` on `bus` (requiring a solo
+/// row when `solo_only` is set so demoted hot table ops stay `Reach::Imm6`).
 fn collect_bus_dests(
     r: &Rows,
-    (req, bus, laid): (PartnerReq, Bus, Option<&Laid>),
+    (req, bus, laid, solo_only): (PartnerReq, Bus, Option<&Laid>, bool),
     out: &mut Vec<DestCand>,
 ) {
     let (lo, hi) = req.win;
     let changed = bus != req.orig_bus;
     for t in lo..=hi {
         if !changed && t == req.old {
+            continue;
+        }
+        if solo_only && !slot_allows_form(r.mrt.at(t), Access::Near) {
             continue;
         }
         if !row_has_hot(r, laid, t) && r.plan_on(req.op, t, bus).is_some() {
@@ -820,21 +1118,34 @@ fn collect_bus_dests(
     }
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Whether `op` (currently on `orig_bus`) is a `main` flexible `Table` op on `PM` that may
-/// demote onto `DM` at 0 extra DM index registers (or to relieve a PM index-register shortfall).
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Whether `op` (currently on `orig_bus`) is a flexible `Table` op on `PM` that may demote onto
+/// `DM` at 0 extra DM index registers (`main` when `TAB` has a DM `main` chain or on PM miss;
+/// under `swing`, also hot `TAB_pm` ops onto solo DM rows when `TAB` already has a DM block).
 fn can_demote_tab_to_dm(r: &Rows, ac: &AddrCtx, (op, orig_bus): (usize, Bus)) -> bool {
-    if orig_bus != Bus::Pm || !r.p.chains {
-        return false;
-    }
-    if !wave::is_flex_table(r, op) {
+    if orig_bus != Bus::Pm || !r.p.chains || !wave::is_flex_table(r, op) {
         return false;
     }
     let Some(laid) = ac.laid.as_ref() else {
         return false;
     };
     let is_main = laid::obj_of(r.cx, op).is_some_and(|obj| laid.main[obj]);
-    is_main && (ac.bus == Bus::Pm || region_has_dm_main(r, laid, (ac.sched, op)))
+    if is_main {
+        return ac.bus == Bus::Pm || region_has_dm_main(r, laid, (ac.sched, op));
+    }
+    r.p.swing && ac.bus == Bus::Dm && region_has_dm_part(r, (ac.sched, op))
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Whether `op`'s region already has at least one `Bus::Dm` access in `sched`.
+fn region_has_dm_part(r: &Rows, (sched, op): (&Schedule, usize)) -> bool {
+    let Some(rg) = region_of(r.cx, op) else {
+        return false;
+    };
+    sched
+        .parts
+        .iter()
+        .any(|p| p.kind == PartKind::Mem(Bus::Dm) && region_of(r.cx, p.op) == Some(rg))
 }
 
 // TRLC-LINKS: REQ-TC-914
@@ -1028,10 +1339,11 @@ fn bare_candidates(r: &Rows, ac: &AddrCtx, offsets_only: bool) -> Vec<usize> {
     out
 }
 
-// TRLC-LINKS: REQ-TC-914
+// TRLC-LINKS: REQ-TC-914, REQ-TC-977
 /// Whether op `op` is eligible for upgrading to `Access::Bare`.
 fn can_upgrade_bare(r: &Rows, ac: &AddrCtx, (op, offsets_only): (usize, bool)) -> bool {
-    let wide_need = r.offset(op) || (!offsets_only && wide_laid_hot(r, ac.laid.as_ref(), op));
+    let laid_hot = (!offsets_only || ac.laid.is_some()) && wide_laid_hot(r, ac.laid.as_ref(), op);
+    let wide_need = r.offset(op) || laid_hot;
     wide_need && r.may_pair(op) && r.form_of(op) < Access::Bare
 }
 

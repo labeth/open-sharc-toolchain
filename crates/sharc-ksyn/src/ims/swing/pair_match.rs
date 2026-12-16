@@ -604,15 +604,27 @@ fn sorted_ok_alus(
     out
 }
 
-// TRLC-LINKS: REQ-TC-970
-/// Fast static check that `(m, a)` at `offset = 0` has no ancestor or `MulOperandsFresh`
-/// conflict and fits `opt_pref`.
+// TRLC-LINKS: REQ-TC-970, REQ-TC-919
+/// Fast static check that `(m, a)` at `offset = 0` has no ancestor, exit-guard crossing, or
+/// `MulOperandsFresh` conflict and fits `opt_pref`.
 fn same_stage_pair_ok(s: &Ims, (m, a): (usize, usize)) -> bool {
     let cx = s.rows.cx;
-    if is_anc(cx, m, a) || is_anc(cx, a, m) {
+    if is_anc(cx, m, a) || is_anc(cx, a, m) || crosses_exit_guard(cx, m, a) {
         return false;
     }
     !fresh_hazard_pair(cx, (m, a)) && pair_self_ok(&s.rows, (m, a))
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Whether `(m, a)` lie on opposite sides of an `exit_guard` (forbidden at `offset = 0`).
+fn crosses_exit_guard(cx: &Ctx, m: usize, a: usize) -> bool {
+    if !cx.d.exit_guard() {
+        return false;
+    }
+    let Some(g) = cx.g.ops.iter().position(|o| o.kind == Kind::Guard) else {
+        return false;
+    };
+    (m < g) != (a < g)
 }
 
 // TRLC-LINKS: REQ-TC-970
@@ -761,7 +773,9 @@ fn prefilter_pair(s: &Ims, (m, a, off): (usize, usize, i32), b: &MatchBounds) ->
         return false;
     }
     let cx = s.rows.cx;
-    if pair_has_bad_anc(cx, (m, a, off)) || (off == 0 && fresh_hazard_pair(cx, (m, a))) {
+    if pair_has_bad_anc(cx, (m, a, off))
+        || (off == 0 && (crosses_exit_guard(cx, m, a) || fresh_hazard_pair(cx, (m, a))))
+    {
         return false;
     }
     pair_self_ok(&s.rows, (m, a))

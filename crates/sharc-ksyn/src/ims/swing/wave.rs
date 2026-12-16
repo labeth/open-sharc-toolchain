@@ -33,9 +33,12 @@ struct ReadyOp {
     op: usize,
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-914
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-914, REQ-TC-919
 /// Schedule all nodes of `s` using `cone_order`, optional `opt_pref` packing filter, and
 /// deadline urgency `margin`; returns `true` when every node is placed and every edge holds.
+/// On exit-guard kernels with an anchored guard, places post-guard nodes forward right after the
+/// guard first so post-guard stores finish early (leaving pre-guard recurrence windows open and
+/// keeping guard-crossing lifetimes short) before running the backward pre-guard cone wave.
 pub(crate) fn run(
     s: &mut Ims,
     cone_order: &[usize],
@@ -44,6 +47,9 @@ pub(crate) fn run(
     let cone_rank = build_cone_rank(&s.rows, cone_order);
     if !place_anchor(s) {
         return false;
+    }
+    if s.rows.cx.d.exit_guard() {
+        forward_post_guard_wave(s, &cone_rank, opt_pref);
     }
     backward_wave(s, &cone_rank, (opt_pref, margin));
     compact_pairs(s, opt_pref);
@@ -157,6 +163,114 @@ pub(super) fn place_anchor(s: &mut Ims) -> bool {
     };
     let guard = (0..s.rows.cx.g.ops.len()).find(|&o| s.rows.cx.unit(o) == Unit::Call);
     guard.is_none_or(|g| s.rows.put(g, a))
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Forward cone-ordered sweep placing post-guard nodes right after an anchored exit guard so
+/// crossing values die promptly and loop-carried store->load edges leave pre-guard slack open.
+fn forward_post_guard_wave(s: &mut Ims, cone_rank: &[usize], opt_pref: Option<&[u16]>) {
+    let n = s.rows.cx.g.ops.len();
+    let Some(g) = (0..n).find(|&o| s.rows.cx.unit(o) == Unit::Call) else {
+        return;
+    };
+    let Some(tg) = s.rows.t[g] else {
+        return;
+    };
+    let mut left: Vec<usize> = (g + 1..n)
+        .filter(|&o| s.rows.is_node(o) && s.rows.t[o].is_none())
+        .collect();
+    if left.is_empty() {
+        return;
+    }
+    let mut rem_mem = left.iter().filter(|&&o| is_mem_node(s.rows.cx, o)).count() as i32;
+    let limit = s.limit();
+    let stage_end = ((tg / s.rows.ii) + 1) * s.rows.ii - 1;
+    for t in (tg + 1)..=limit {
+        if left.is_empty() {
+            break;
+        }
+        let ready = post_ready_at(s, (g, t), (&left, cone_rank));
+        let free_rows = (stage_end - t + 1).max(0).min(empty_mem_rows(&s.rows));
+        let mut took = Vec::new();
+        for &(urgent, _, _, _, _, lo, o) in &ready {
+            if place_post_op(s, (o, lo, t, urgent), (opt_pref, rem_mem, free_rows)) {
+                if is_mem_node(s.rows.cx, o) {
+                    rem_mem -= 1;
+                }
+                took.push(o);
+            }
+        }
+        if !took.is_empty() {
+            left.retain(|x| !took.contains(x));
+        }
+    }
+    compact_pairs(s, opt_pref);
+}
+
+/// Sort key for one ready post-guard node in [`forward_post_guard_wave`].
+type PostReady = (bool, bool, bool, usize, i32, i32, usize);
+
+// TRLC-LINKS: REQ-TC-919
+/// Collect ready post-guard nodes at row `t`: all same-iteration post-guard predecessors placed
+/// and `t in [lo, hi]`, ordered urgent first, then stores, computes, and loads by `cone_rank`.
+fn post_ready_at(
+    s: &Ims,
+    (g, t): (usize, i32),
+    (left, cone_rank): (&[usize], &[usize]),
+) -> Vec<PostReady> {
+    let mut out = Vec::new();
+    for &o in left {
+        if !post_preds_placed(s, g, o) {
+            continue;
+        }
+        let (lo, hi) = s.window(o);
+        if t < lo || t > hi {
+            continue;
+        }
+        let urgent = hi - t <= 2;
+        let is_store = matches!(s.rows.cx.g.ops[o].kind, Kind::Store { .. });
+        let is_load = s.rows.is_load(o);
+        out.push((!urgent, is_load, !is_store, cone_rank[o], hi, lo, o));
+    }
+    out.sort_unstable();
+    out
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Whether every same-iteration post-guard predecessor of node `o` is already placed.
+fn post_preds_placed(s: &Ims, g: usize, o: usize) -> bool {
+    s.rows.cx.ins[o].iter().all(|&ei| {
+        let e = s.rows.cx.g.edges[ei];
+        if e.dist > 0 || e.from <= g {
+            return true;
+        }
+        s.rows.t[s.rows.node_of(e.from).0].is_some()
+    })
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Place one ready post-guard node `o` at row `t` (or pack it onto an earlier partner row in
+/// `lo..t`), respecting `opt_pref` and avoiding `TAB`/`REC` bus sharing while slack allows.
+fn place_post_op(
+    s: &mut Ims,
+    (o, lo, t, not_urgent): (usize, i32, i32, bool),
+    (opt_pref, rem_mem, free_rows): (Option<&[u16]>, i32, i32),
+) -> bool {
+    if is_packable(&s.rows, o, opt_pref) && !has_partner(&s.rows, o, t) {
+        let partner = (lo..t).rev().find(|&t2| {
+            has_partner(&s.rows, o, t2)
+                && pref_allows_row(&s.rows, (o, t2), opt_pref)
+                && s.rows.fits(o, t2)
+        });
+        if let Some(t2) = partner {
+            if s.rows.put(o, t2) {
+                return true;
+            }
+        }
+    }
+    let blocked = defer_table_off_rec(s, (o, t, !not_urgent), (rem_mem, free_rows))
+        || !pref_allows_row(&s.rows, (o, t), opt_pref);
+    !blocked && s.rows.put(o, t)
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-914

@@ -870,3 +870,191 @@ fn swing_prune_from_bound_matches_direct_start_both_cpus() {
         judge(&cx, &from_bound.sched, from_bound.sched.ii);
     }
 }
+
+// TRLC-LINKS: REQ-TC-977
+/// DM-only kernel (`lanes 2`, zero PM regions) with 3 DM streams (`S0, S1, S2`), an 8-object
+/// scrambled DM `REC` block (`16 words`), and a wide DM `TAB` block (`36 objects = 72 words > 64`
+/// window) whose `TAB.t0` is loaded twice (hot, placed at word `70`) while `TAB.t1..t35` are
+/// `main`: at `ii = bound` every row carries compute (`Reach::Imm6`, no bare `Reach::Any`), so
+/// standard chain-step, wide, and unchained addressing all fail DM index/modify registers, while
+/// swing shared-chain addressing absorbs `TAB.t0` onto `TAB`'s circular `main_chain` (`5/5` DM
+/// index registers).
+fn dm_only_shared_chains_ksd() -> String {
+    let mut t = String::from(
+        "kernel dm_shared\nlanes 2\n\
+         region REC record bus=dm\nregion TAB table bus=dm\n\
+         region S0 stream step=1 bus=dm\nregion S1 stream step=1 bus=dm\n\
+         region S2 stream step=1 bus=dm\n",
+    );
+    for i in 0..8 {
+        t += &format!("obj REC.r{i}\n");
+    }
+    for i in 0..36 {
+        t += &format!("obj TAB.t{i} x=1.0 y=1.0\n");
+    }
+    t += "s0 = load S0@0\ns1 = load S1@0\n";
+    t += "h0 = load TAB.t0\n";
+    let ord = [0, 5, 2, 7, 1, 6, 3, 4];
+    for (k, &r) in ord.iter().enumerate() {
+        t += &format!("v{k} = load REC.r{r}\nk{k} = load TAB.t{}\n", k + 1);
+        t += &format!("m{k} = fmul v{k} k{k}\na{k} = fadd m{k} s0\nstore REC.r{r} a{k}\n");
+    }
+    t += "w0 = fadd s1 h0\n";
+    for i in 9..36 {
+        let j = i - 8;
+        t += &format!("c{i} = load TAB.t{i}\nw{j} = fadd w{} c{i}\n", j - 1);
+    }
+    t += "h1 = load TAB.t0\np0 = fmul w27 h1\n";
+    let mut prev = String::from("p0");
+    for k in 0..8 {
+        t += &format!("q{k} = fadd {prev} a{k}\n");
+        prev = format!("q{k}");
+    }
+    // Match exact ALU count to DM access count (56 == 56) so 0 bare Reach::Any rows exist at II=bound.
+    for k in 0..12 {
+        t += &format!("pad{k} = fadd {prev} s0\n");
+        prev = format!("pad{k}");
+    }
+    t += &format!("store S2@0 {prev}\n");
+    t
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Shared-chain addressing (`Schedule::swing` + `chains`) fits the DM-only `3 streams + REC +
+/// wide TAB (with hot t0/t1)` kernel in 5 general DM index registers at `II = bound` (zero bare
+/// rows), validates, and replays byte-identically, whereas `swing: false` fails DM addressing.
+#[test]
+fn dm_only_shared_chains_schedule_and_replay() {
+    let (d, m) = ctx_of(&dm_only_shared_chains_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii;
+    let p_off = Params {
+        gap: 6,
+        stages: 3,
+        chains: true,
+        swing: false,
+        ..Params::default()
+    };
+    let start_off = Start {
+        params: p_off.clone(),
+        log: false,
+    };
+    let off_hit = core::at_ii(&cx, ii, &start_off).expect("no cap");
+    assert!(
+        off_hit.is_none(),
+        "expected swing=false to fail DM addressing at II {ii}"
+    );
+
+    let start = Start {
+        params: Params {
+            swing: true,
+            ..p_off
+        },
+        log: false,
+    };
+    let hit = core::at_ii(&cx, ii, &start)
+        .expect("no cap")
+        .expect("swing shared-chain DM-only hit");
+    assert!(hit.sched.swing);
+    let rd = spill::apply_rounds(&d, &hit.spills);
+    let rcx = Ctx::rewritten(&rd, &d, m);
+    let at = if hit.spills.is_empty() { &cx } else { &rcx };
+    let no_share = sharc_ksyn::sched::Schedule {
+        swing: false,
+        ..hit.sched.clone()
+    };
+    let err = emit(at, &no_share).expect_err("without shared chains, DM index registers must fail");
+    assert!(
+        err.contains("out of index registers") || err.contains("out of modify registers"),
+        "unexpected addressing error: {err}"
+    );
+    let asm1 = judge(at, &hit.sched, ii);
+    let parsed = Params::parse(&hit.params.text()).expect("parse params");
+    let replayed = core::replay(at, ii, &parsed).expect("replay hit");
+    assert_eq!(asm1, judge(at, &replayed, ii));
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Synthetic exit-guard kernel with 18 computed values (`y0..y17`, `18 > 16`) defined before
+/// `guard exit` and stored after it (`y0, y1` feed the guard; `y2..y17` are pure non-guard
+/// ancestors): impossible to colour in 16 registers without sinking/remat, while swing
+/// `exit_fix` sinks `y2..y17` after `guard exit` and validates both fire and no-fire courses.
+fn exit_guard_over16_ksd() -> String {
+    let mut t = String::from(
+        "kernel exit_over16\nlanes 2\n\
+         region REC record bus=dm\nregion TAB table bus=any\n\
+         region IN stream step=1 bus=dm\n",
+    );
+    for i in 0..18 {
+        t += &format!("obj REC.r{i}\n");
+    }
+    for i in 0..18 {
+        t += &format!("obj TAB.t{i} x=1.0 y=1.0\n");
+    }
+    t += "x = load IN@0\n";
+    for i in 0..18 {
+        t += &format!("v{i} = load REC.r{i}\nk{i} = load TAB.t{i}\n");
+        t += &format!("p{i} = fmul v{i} k{i}\ny{i} = fadd p{i} x\n");
+    }
+    t += "g = fsub y0 y1\n";
+    let writes: Vec<String> = (0..18).map(|i| format!("TAB.t{i}")).collect();
+    t += &format!("guard exit _cold if le on g writes {}\n", writes.join(","));
+    for i in 0..18 {
+        t += &format!("store REC.r{i} y{i}\n");
+    }
+    t
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Synthetic `guard exit` witness (> 16 values crossing the guard): fails register colouring
+/// without `swing` (`exit_fix`), and validates on both fire and no-fire courses with `swing`
+/// (deterministic `spill::text`/`parse` round-trip and byte-identical `core::replay`).
+#[test]
+fn exit_guard_sink_and_remat_validates_over_16_crossing() {
+    let (d, m) = ctx_of(&exit_guard_over16_ksd(), Cpu::Adsp2146x);
+    let cx = Ctx::new(&d, m);
+    let ii = Bounds::of(&cx, 3).top().ii + 6;
+    let p_off = Params {
+        gap: 6,
+        stages: 3,
+        chains: true,
+        swing: false,
+        ..Params::default()
+    };
+    let off_res = core::build(&cx, ii, &p_off);
+    assert!(
+        matches!(off_res, Err(Miss::Registers(_))),
+        "expected >16 crossing values to fail registers without exit_fix, got {off_res:?}"
+    );
+
+    let start = Start {
+        params: Params {
+            swing: true,
+            ..p_off
+        },
+        log: false,
+    };
+    let hit = core::at_ii(&cx, ii, &start)
+        .expect("no cap")
+        .expect("swing exit_fix hit");
+    let spill_txt = spill::text(&hit.spills);
+    assert!(
+        spill_txt.contains("s0"),
+        "expected Stage 1 exit sink 's0' in spills, got {spill_txt}"
+    );
+    let parsed_spills = spill::parse(&spill_txt).expect("parse exit_fix spills");
+    assert_eq!(parsed_spills, hit.spills);
+    let has_scratch = hit
+        .spills
+        .iter()
+        .flatten()
+        .any(|s| !s.again && !s.remat && !s.skip);
+    assert!(!has_scratch, "witness must validate with 0 scratch spills");
+
+    let rd = spill::apply_rounds(&d, &parsed_spills);
+    let rcx = Ctx::rewritten(&rd, &d, m);
+    let asm1 = judge(&rcx, &hit.sched, ii);
+    let parsed_p = Params::parse(&hit.params.text()).expect("parse swing params");
+    let replayed = core::replay(&rcx, ii, &parsed_p).expect("replay exit_fix hit");
+    assert_eq!(asm1, judge(&rcx, &replayed, ii));
+}

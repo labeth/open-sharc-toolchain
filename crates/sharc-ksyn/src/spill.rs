@@ -137,11 +137,22 @@ fn scratch_region(d: &mut Desc) -> usize {
     d.regions.len() - 1
 }
 
-// TRLC-LINKS: REQ-TC-843
+// TRLC-LINKS: REQ-TC-843, REQ-TC-919
 /// Description `d` with the spills of `plan` (spills of values without a renamable later
 /// use are left out). Values, objects and regions of `d` keep their indices; the new ones
-/// follow them. A round of second loads ([`Spill::again`]) is [`crate::reload::apply`].
+/// follow them. A round of second loads ([`Spill::again`]) is [`crate::reload::apply`];
+/// swing exit-guard sink (`remat && skip`) and partial-cut remat (`remat && again`) rounds
+/// dispatch to [`crate::ims::swing::exit_fix`].
 pub fn apply(d: &Desc, plan: &[Spill]) -> Desc {
+    if plan.iter().any(crate::ims::swing::exit_fix::is_sink_spill) {
+        return crate::ims::swing::exit_fix::apply_sink(d);
+    }
+    if plan
+        .iter()
+        .any(crate::ims::swing::exit_fix::is_partial_spill)
+    {
+        return crate::ims::swing::exit_fix::apply_partial(d, plan);
+    }
     if plan.iter().any(|s| s.again) {
         return crate::reload::apply(d, plan);
     }
@@ -224,17 +235,24 @@ pub fn apply_rounds(d: &Desc, rounds: &[Vec<Spill>]) -> Desc {
     rounds.iter().fold(d.clone(), |d, r| apply(&d, r))
 }
 
-// TRLC-LINKS: REQ-TC-843, REQ-TC-909
+// TRLC-LINKS: REQ-TC-843, REQ-TC-909, REQ-TC-919
 /// The rounds as text: rounds separated by `/`, spills by `,`, a spill `VAL` or
 /// `VAL:S.S..` (the statements that keep reading the value); a second load `lVAL..`, one
-/// offered and not taken `oVAL..`.
+/// offered and not taken `oVAL..`; full remat `mVAL`; swing exit sink `sVAL`; swing
+/// partial-cut remat / post-guard load split `pVAL[:STOP..]`.
 pub fn text(rounds: &[Vec<Spill>]) -> String {
     let spill = |s: &Spill| {
         let mut t = s.val.to_string();
         if s.remat {
-            return format!("m{t}");
-        }
-        if s.again {
+            if s.skip && !s.again {
+                return format!("s{t}");
+            }
+            if s.again && !s.skip {
+                t = format!("p{t}");
+            } else {
+                return format!("m{t}");
+            }
+        } else if s.again {
             t = format!("{}{t}", if s.skip { 'o' } else { 'l' });
         }
         if !s.direct.is_empty() {
@@ -247,7 +265,7 @@ pub fn text(rounds: &[Vec<Spill>]) -> String {
     rounds.iter().map(round).collect::<Vec<_>>().join("/")
 }
 
-// TRLC-LINKS: REQ-TC-843, REQ-TC-909
+// TRLC-LINKS: REQ-TC-843, REQ-TC-909, REQ-TC-919
 /// The rounds of [`text`].
 pub fn parse(t: &str) -> Option<Vec<Vec<Spill>>> {
     let spill = |s: &str| -> Option<Spill> {
@@ -260,8 +278,24 @@ pub fn parse(t: &str) -> Option<Vec<Vec<Spill>>> {
                 skip: false,
             });
         }
-        let skip = s.starts_with('o');
-        let (again, s) = s.strip_prefix(['l', 'o']).map_or((false, s), |r| (true, r));
+        if let Some(v) = s.strip_prefix('s') {
+            return Some(Spill {
+                val: v.parse().ok()?,
+                direct: Vec::new(),
+                remat: true,
+                again: false,
+                skip: true,
+            });
+        }
+        let (remat, again, skip, s) = if let Some(r) = s.strip_prefix('p') {
+            (true, true, false, r)
+        } else if let Some(r) = s.strip_prefix('o') {
+            (false, true, true, r)
+        } else if let Some(r) = s.strip_prefix('l') {
+            (false, true, false, r)
+        } else {
+            (false, false, false, s)
+        };
         let (v, d) = s.split_once(':').unwrap_or((s, ""));
         let direct = d
             .split('.')
@@ -271,7 +305,7 @@ pub fn parse(t: &str) -> Option<Vec<Vec<Spill>>> {
         Some(Spill {
             val: v.parse().ok()?,
             direct,
-            remat: false,
+            remat,
             again,
             skip,
         })

@@ -14,14 +14,13 @@ use super::orient;
 use crate::color::Full;
 use crate::desc::{Bus as DBus, Desc, RegionKind, Stmt};
 use crate::ims::{Carry, Ims};
+use crate::ir::{Kind, Unit};
 use crate::laid::{self, Laid};
 use crate::mrt::Bus;
 use crate::prep::Ctx;
 use crate::rows::{Params, Rows};
 use crate::spill::Spill;
 
-/// Free DM bus slots kept in reserve when budgeting second loads under `Params::swing`.
-const SWING_BUS_MARGIN: i32 = 2;
 /// Maximum second loads committed in a single `Params::swing` repair round.
 const SWING_AGAIN_BATCH: usize = 2;
 
@@ -51,10 +50,11 @@ struct FullCand {
     val: usize,
 }
 
-// TRLC-LINKS: REQ-TC-916, REQ-TC-917
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977
 /// Select up to [`SWING_AGAIN_BATCH`] second loads for a `Why::Again` miss under `Params::swing`:
-/// prioritizes reloads costing zero extra index registers and guards against spawning a new DM
-/// index register when the DM general pool is already full.
+/// prioritizes reloads spanning over-capacity file rows (`zero`-cost first, then budgeted paid
+/// reloads) before falling back to non-hot reloads so single-row residual overflow (e.g. a long
+/// table constant crossing the last 17/16 row) is cut instead of stalling on non-hot loads.
 pub(crate) fn pick_again_reloads(
     (cx, ii, p): (&Ctx, i32, &Params),
     (d, carry): (&Desc, &Option<Carry>),
@@ -62,26 +62,117 @@ pub(crate) fn pick_again_reloads(
 ) -> Vec<Spill> {
     let (mut free_dm, mut free_pm) = bus_slack(cx, d, ii);
     let ims = rebuild_ims((cx, ii, p), carry);
+    let rep = ims.as_ref().map(eval::evaluate);
     let rctx = build_reload_ctx((cx, p), (d, ims.as_ref()), free_pm);
-    let limit = again_batch_limit(ims.as_ref());
+    let limit = again_batch_limit(rep.as_ref());
+    let hot = hot_file_vals(rep.as_ref());
     let (zero, paid) = partition_by_ireg_cost(&rctx, vals);
-    let mut pick = take_batch(&rctx, &zero, (limit, &mut free_dm, &mut free_pm));
-    if pick.is_empty() && can_spend_dm_ireg(&rctx) {
-        pick = take_batch(&rctx, &paid, (limit, &mut free_dm, &mut free_pm));
+    let passes = again_pass_order(&rctx, (&zero, &paid), &hot);
+    for group in passes {
+        let pick = take_batch(&rctx, &group, (limit, &mut free_dm, &mut free_pm));
+        if !pick.is_empty() {
+            return pick;
+        }
     }
-    pick
+    Vec::new()
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Values spanning at least one over-capacity file row in `rep` (empty when `file_excess == 0`).
+fn hot_file_vals(rep: Option<&EvalReport>) -> BTreeSet<usize> {
+    let Some(rep) = rep.filter(|r| !r.hot_file_rows.is_empty()) else {
+        return BTreeSet::new();
+    };
+    rep.units
+        .iter()
+        .filter(|u| {
+            rep.hot_file_rows
+                .iter()
+                .any(|&q| eval::has_row(&u.cells, q))
+        })
+        .map(|u| u.val)
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Order `Again` candidate passes: hot zero-cost, hot safe-paid, remaining zero-cost, remaining
+/// safe-paid (collapsing to `[zero, safe_paid]` when `hot` is empty).
+fn again_pass_order<'a>(
+    rctx: &ReloadCtx,
+    (zero, paid): (&[&'a AgainEntry], &[&'a AgainEntry]),
+    hot: &BTreeSet<usize>,
+) -> Vec<Vec<&'a AgainEntry>> {
+    let safe_paid: Vec<&AgainEntry> = paid
+        .iter()
+        .copied()
+        .filter(|e| can_spend_dm_ireg(rctx) || table_absorbable(rctx, e.0))
+        .collect();
+    if hot.is_empty() {
+        return vec![zero.to_vec(), safe_paid];
+    }
+    let (z_hot, z_rest): (Vec<_>, Vec<_>) = zero.iter().copied().partition(|e| hot.contains(&e.0));
+    let (p_hot, p_rest): (Vec<_>, Vec<_>) = safe_paid.into_iter().partition(|e| hot.contains(&e.0));
+    vec![z_hot, p_hot, z_rest, p_rest]
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Whether `val` loads a `main` `Table` object whose region has room to absorb a hot object onto
+/// its `main_chain` via free modify registers / immediate steps.
+fn table_absorbable(rctx: &ReloadCtx, val: usize) -> bool {
+    let Some((obj, _)) = load_info(rctx.d, val) else {
+        return false;
+    };
+    let rg_idx = rctx.d.objs[obj].region;
+    let rg = &rctx.d.regions[rg_idx];
+    rg.kind == RegionKind::Table && rctx.laid.main[obj] && rctx.laid.hot[rg_idx] < 2
 }
 
 // TRLC-LINKS: REQ-TC-917, REQ-TC-971
 /// Reload one value at a time once the carried schedule is already near register capacity so
 /// `carry-patch` absorbs each reload gently without disrupting the packed placement.
-fn again_batch_limit(ims: Option<&Ims>) -> usize {
-    let near = ims.is_some_and(|s| eval::evaluate(s).file_excess <= 20);
+fn again_batch_limit(rep: Option<&EvalReport>) -> usize {
+    let near = rep.is_some_and(|r| r.file_excess <= 20);
     if near {
         1
     } else {
         SWING_AGAIN_BATCH
     }
+}
+
+// TRLC-LINKS: REQ-TC-917, REQ-TC-919
+/// Cut at most one zero-index-register over-live load spanning `>= 2` `hot_file_rows` before
+/// applying `Why::Apart` (avoiding premature `apart` rebuilds or paid DM-ireg spills).
+pub(crate) fn pick_hot_reloads(
+    (cx, ii, p): (&Ctx, i32, &Params),
+    (d, carry): (&Desc, &Option<Carry>),
+) -> Vec<Spill> {
+    let (mut free_dm, mut free_pm) = bus_slack(cx, d, ii);
+    if free_dm <= 0 && free_pm <= 0 {
+        return Vec::new();
+    }
+    let Some(ims) = rebuild_ims((cx, ii, p), carry) else {
+        return Vec::new();
+    };
+    let rep = eval::evaluate(&ims);
+    if rep.hot_file_rows.is_empty() {
+        return Vec::new();
+    }
+    let rctx = build_reload_ctx((cx, p), (d, Some(&ims)), free_pm);
+    let mut best = Vec::new();
+    let mut seen = BTreeSet::new();
+    collect_row_loads(
+        (&ims, &rep),
+        (&rep.hot_file_rows, 1),
+        (&mut seen, &mut best),
+    );
+    best.retain(|c| c.rev_hits.0 >= 2);
+    best.sort_by_key(|c| (c.tier, c.dist, c.rev_hits, c.rev_life, c.val));
+    let crit: BTreeSet<usize> = rep.hot_file_rows.iter().copied().collect();
+    choose_full_pass(
+        (&rctx, &ims, &crit),
+        (&best, true),
+        (1, &mut free_dm, &mut free_pm),
+    )
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -255,39 +346,74 @@ fn region_used_on_dm(r: &Rows, rg_idx: usize) -> bool {
     })
 }
 
-// TRLC-LINKS: REQ-TC-916, REQ-TC-917
-/// Remaining `(free_dm, free_pm)` bus slots of `d` at `ii` under PM cache and DM safety bounds.
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977
+/// Remaining `(free_dm, free_pm)` bus slots of `d` at `ii`, matching `bound::accesses` on
+/// whole-instruction (`alone`) rows and returning `free_pm == 0` when no region may use PM.
 pub(crate) fn bus_slack(cx: &Ctx, d: &Desc, ii: i32) -> (i32, i32) {
-    let (mut dm, mut pm, mut tab) = (0i32, 0i32, 0i32);
-    for st in &d.stmts {
-        let Some(obj) = stmt_access_obj(st) else {
-            continue;
-        };
-        let rg = &d.regions[d.objs[obj].region];
-        match rg.bus {
-            DBus::Dm => dm += 1,
-            DBus::Pm => pm += 1,
-            DBus::Any if rg.kind == RegionKind::Table => tab += 1,
-            DBus::Any => dm += 1,
-        }
-    }
-    let pm_cap = ((cx.m.pm().sets * cx.m.pm().ways) as i32).min(ii);
-    let tab_pm = tab.min((pm_cap - pm).max(0));
-    let free_pm = (pm_cap - pm - tab_pm).max(0);
-    let free_dm = (ii - SWING_BUS_MARGIN - dm - (tab - tab_pm)).max(0);
+    let (dm, pm, tab, whole, alone) = count_bus_demand(cx, d);
+    let avail = (ii - alone).max(0);
+    let has_pm = d.regions.iter().any(|r| r.bus != DBus::Dm);
+    let pm_cap = if has_pm {
+        ((cx.m.pm().sets * cx.m.pm().ways) as i32).min(avail)
+    } else {
+        0
+    };
+    let (whole_dm, whole_pm) = split_whole_regions(&whole, (pm_cap - pm).max(0));
+    let tab_pm = tab.min((pm_cap - pm - whole_pm).max(0));
+    let free_pm = (pm_cap - pm - whole_pm - tab_pm).max(0);
+    let free_dm = (avail - dm - whole_dm - (tab - tab_pm)).max(0);
     (free_dm, free_pm)
 }
 
-// TRLC-LINKS: REQ-TC-916
-/// Object accessed by a memory statement in `d` (`None` for non-memory statements).
-fn stmt_access_obj(st: &Stmt) -> Option<usize> {
-    match *st {
-        Stmt::Load { obj, .. }
-        | Stmt::Store { obj, .. }
-        | Stmt::Gather { obj, .. }
-        | Stmt::Scatter { obj, .. } => Some(obj),
-        _ => None,
+// TRLC-LINKS: REQ-TC-977
+/// Count `(dm, pm, flex_tab, flex_whole_per_region, alone)` accesses matching `bound::accesses`.
+fn count_bus_demand(cx: &Ctx, d: &Desc) -> (i32, i32, i32, Vec<i32>, i32) {
+    let mut per_rg = vec![0i32; d.regions.len()];
+    let mut alone = 0i32;
+    for (o, op) in cx.g.ops.iter().enumerate() {
+        match op.kind {
+            Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => alone += 1,
+            Kind::Store { lane: Some(_), .. } | Kind::Load { via: true, .. } => alone += 2,
+            Kind::Load { obj, .. } | Kind::Store { obj, .. } => {
+                per_rg[d.objs[obj].region] += 1;
+            }
+            _ => {
+                let solo = matches!(
+                    cx.unit(o),
+                    Unit::Gather | Unit::Call | Unit::Sel | Unit::Move
+                );
+                alone += i32::from(solo);
+            }
+        }
     }
+    let (mut dm, mut pm, mut tab, mut whole) = (0, 0, 0, Vec::new());
+    for (r, rg) in d.regions.iter().enumerate() {
+        if per_rg[r] == 0 {
+            continue;
+        }
+        match (rg.bus, rg.kind) {
+            (DBus::Dm, _) => dm += per_rg[r],
+            (DBus::Pm, _) => pm += per_rg[r],
+            (DBus::Any, RegionKind::Table) => tab += per_rg[r],
+            (DBus::Any, _) => whole.push(per_rg[r]),
+        }
+    }
+    (dm, pm, tab, whole, alone)
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Place `bus=any` non-table regions (`whole`, e.g. `Scratch`) on PM while `pm_room` allows.
+fn split_whole_regions(whole: &[i32], mut pm_room: i32) -> (i32, i32) {
+    let (mut w_dm, mut w_pm) = (0, 0);
+    for &n in whole {
+        if n <= pm_room {
+            w_pm += n;
+            pm_room -= n;
+        } else {
+            w_dm += n;
+        }
+    }
+    (w_dm, w_pm)
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -347,10 +473,10 @@ fn flex_table_zero_cost(rctx: &ReloadCtx, obj: usize, free_pm: i32) -> bool {
     rctx.dm_hot_tab_objs > 0 && next_words <= laid::WINDOW
 }
 
-// TRLC-LINKS: REQ-TC-917
+// TRLC-LINKS: REQ-TC-917, REQ-TC-977
 /// Whether the DM general index-register pool still has a spare register for a paid reload.
 fn can_spend_dm_ireg(rctx: &ReloadCtx) -> bool {
-    rctx.free_pm_init > 0 || rctx.dm_iregs_used < crate::addr::chain_pool(Bus::Dm)
+    rctx.dm_iregs_used < crate::addr::chain_pool(Bus::Dm)
 }
 
 // TRLC-LINKS: REQ-TC-916, REQ-TC-917
@@ -485,8 +611,10 @@ fn circ_dist(a: i32, b: i32, ii: i32) -> i32 {
     d.min(ii - d)
 }
 
-// TRLC-LINKS: REQ-TC-917
-/// Pick up to `limit` zero-index-register second loads from ranked `cands` for `Why::Full`.
+// TRLC-LINKS: REQ-TC-917, REQ-TC-977
+/// Pick up to `limit` second loads from ranked `cands` for `Why::Full`: tries zero-index-register
+/// reloads first, falling back to paid reloads only when no zero-cost load exists and a spare DM
+/// index register (or absorbable `Table` `main_chain`) is available.
 fn choose_full_batch(
     (rctx, s, rep): (&ReloadCtx, &Ims, &EvalReport),
     cands: &[FullCand],
@@ -498,15 +626,39 @@ fn choose_full_batch(
         &rep.hot_file_rows
     };
     let crit: BTreeSet<usize> = crit_rows.iter().copied().collect();
+    let pick = choose_full_pass((rctx, s, &crit), (cands, true), (limit, free_dm, free_pm));
+    if !pick.is_empty() {
+        return pick;
+    }
+    choose_full_pass(
+        (rctx, s, &crit),
+        (cands, false),
+        (limit.min(1), free_dm, free_pm),
+    )
+}
+
+// TRLC-LINKS: REQ-TC-917, REQ-TC-977
+/// Single pass selecting `zero_only` or paid second loads from `cands` for `Why::Full`.
+fn choose_full_pass(
+    (rctx, s, crit): (&ReloadCtx, &Ims, &BTreeSet<usize>),
+    (cands, zero_only): (&[FullCand], bool),
+    (limit, free_dm, free_pm): (usize, &mut i32, &mut i32),
+) -> Vec<Spill> {
     let mut pick = Vec::new();
     for c in cands {
         if pick.len() >= limit {
             break;
         }
-        if !zero_ireg_cost(rctx, c.val, *free_pm) {
+        let is_zero = zero_ireg_cost(rctx, c.val, *free_pm);
+        let allowed = if zero_only {
+            is_zero
+        } else {
+            !is_zero && (can_spend_dm_ireg(rctx) || table_absorbable(rctx, c.val))
+        };
+        if !allowed {
             continue;
         }
-        let Some(direct) = best_split_direct(s, rctx.d, (c.val, &crit)) else {
+        let Some(direct) = best_split_direct(s, rctx.d, (c.val, crit)) else {
             continue;
         };
         let sp = make_again(c.val, direct);

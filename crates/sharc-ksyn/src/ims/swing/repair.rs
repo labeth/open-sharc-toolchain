@@ -5,7 +5,8 @@
 //! multi-reader group unpacking, MF partner swaps, single-op local row moves, and
 //! producer-consumer pair shifts, re-running balanced MF orientation and exact evaluation.
 
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap};
 
 use super::color_fix;
 use super::eval::{self, EvalReport, EvalScore, UnitInfo};
@@ -124,6 +125,12 @@ pub(super) fn patch_carry<'c, 'a>(
 
 /// Maximum distance from a new load's/store's tightest edge to prefer a clean bus slot.
 const NEW_MEM_CLEAN_RADIUS: i32 = 16;
+/// Maximum distance from ideal row before trying an augmenting same-bus shift for a new mem op.
+const NEW_MEM_TIGHT_DIST: i32 = 6;
+/// Maximum augmenting hops when shifting same-bus memory ops to open a tight slot.
+const MAX_AUG_HOPS: usize = 6;
+/// Maximum per-hop cycle displacement during augmenting same-bus memory shifts.
+const MAX_AUG_SHIFT: i32 = 16;
 
 // TRLC-LINKS: REQ-TC-913, REQ-TC-918
 /// Try both `keep_apart` polarities at one neighbor-unplace hop radius `hops` (skipping the
@@ -208,10 +215,11 @@ fn place_new_mem_ops(s: &mut Ims, prev: &[Option<At>]) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-917
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977
 /// Place one newly inserted memory op `o` (`latest = true` for loads, `false` for stores) in
-/// its current legal window, preferring a nearby `mem_free` row, then a nearby non-sharing
-/// row, then the closest legal row.
+/// its current legal window: uses a nearby free row within [`NEW_MEM_TIGHT_DIST`], else tries
+/// a minimum-lifetime augmenting same-bus shift chain to avoid dumping a second load 50+
+/// cycles early onto a contiguous DM block, falling back to `pick_new_mem_row`.
 fn place_new_mem_one(s: &mut Ims, o: usize, latest: bool) {
     let (lo, hi) = s.window(o);
     if lo > hi {
@@ -222,9 +230,260 @@ fn place_new_mem_one(s: &mut Ims, o: usize, latest: bool) {
     } else {
         (lo..=hi).collect()
     };
-    if let Some(t) = pick_new_mem_row(&s.rows, o, &rows) {
+    let anchor = rows[0];
+    let free = pick_new_mem_row(&s.rows, o, &rows);
+    let free_dist = free.map_or(i32::MAX, |t| (t - anchor).abs());
+    if free_dist > NEW_MEM_TIGHT_DIST && try_augment_new_mem(s, (o, anchor), (&rows, free_dist)) {
+        return;
+    }
+    if let Some(t) = free {
         let _ = s.rows.put(o, t);
     }
+}
+
+/// One step `(op, target_cycle)` in an augmenting same-bus memory relocation chain.
+type AugChain = Vec<(usize, i32)>;
+
+// TRLC-LINKS: REQ-TC-977
+/// Try opening a near slot for unplaced memory op `o` via a minimum-lifetime augmenting chain
+/// of same-bus memory shifts whose total added lifetime is strictly less than `max_cost`.
+fn try_augment_new_mem(
+    s: &mut Ims,
+    (o, anchor): (usize, i32),
+    (rows, max_cost): (&[i32], i32),
+) -> bool {
+    for bus in s.rows.buses(o) {
+        if let Some(chain) = find_mem_augment(s, (o, anchor, bus), (rows, max_cost)) {
+            if commit_mem_augment(s, bus, &chain) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parent link in Dijkstra augmenting-path search: `(prev_op_or_none, placed_cycle_for_node)`.
+type AugParent = (Option<usize>, i32);
+
+// TRLC-LINKS: REQ-TC-977
+/// Dijkstra over movable same-bus memory ops (up to [`MAX_AUG_HOPS`] hops) finding a chain
+/// moving `o` onto a near row in `rows` and shifting occupants into a free bus row.
+fn find_mem_augment(
+    s: &Ims,
+    (o, anchor, bus): (usize, i32, crate::mrt::Bus),
+    (rows, max_cost): (&[i32], i32),
+) -> Option<AugChain> {
+    let n = s.rows.cx.g.ops.len();
+    let mut dist = vec![i32::MAX; n];
+    let mut parent: Vec<Option<AugParent>> = vec![None; n];
+    let mut heap: BinaryHeap<(Reverse<i32>, usize, usize)> = BinaryHeap::new();
+    seed_augment_roots(
+        s,
+        (o, anchor, bus, max_cost),
+        rows,
+        (&mut dist, &mut parent, &mut heap),
+    );
+    let mut best: Option<(i32, usize, i32)> = None;
+    while let Some((Reverse(cost), hop, q)) = heap.pop() {
+        if cost > dist[q] || cost >= best.map_or(max_cost, |b| b.0) {
+            continue;
+        }
+        let limit = best.map_or(max_cost, |b| b.0);
+        if let Some((fc, ft)) = best_free_step(s, (q, bus, cost, limit)) {
+            best = Some((fc, q, ft));
+            continue;
+        }
+        if hop + 1 < MAX_AUG_HOPS {
+            relax_augment_neighbors(
+                s,
+                (q, bus, cost, hop + 1, limit),
+                (&mut dist, &mut parent, &mut heap),
+            );
+        }
+    }
+    let (_, last, t_free) = best?;
+    Some(reconstruct_augment(o, (last, t_free), &parent))
+}
+
+/// Mutable Dijkstra tables `(dist, parent, heap)`.
+type AugState<'a> = (
+    &'a mut [i32],
+    &'a mut [Option<AugParent>],
+    &'a mut BinaryHeap<(Reverse<i32>, usize, usize)>,
+);
+
+// TRLC-LINKS: REQ-TC-977
+/// Seed Dijkstra with movable same-bus occupants on the top candidate rows of `o`.
+fn seed_augment_roots(
+    s: &Ims,
+    (o, anchor, bus, max_cost): (usize, i32, crate::mrt::Bus, i32),
+    rows: &[i32],
+    (dist, parent, heap): AugState<'_>,
+) {
+    for &t in rows.iter().take(10) {
+        let c = (t - anchor).abs();
+        if c >= max_cost {
+            continue;
+        }
+        let Some(q) = same_bus_occupant(s, (o, bus, t)) else {
+            continue;
+        };
+        if c < dist[q] {
+            dist[q] = c;
+            parent[q] = Some((None, t));
+            heap.push((Reverse(c), 1, q));
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Movable `Unit::Mem` occupant on `bus` at modulo row `t`, independent of `src`.
+fn same_bus_occupant(s: &Ims, (src, bus, t): (usize, crate::mrt::Bus, i32)) -> Option<usize> {
+    let sl = s.rows.mrt.at(t);
+    let q = match bus {
+        crate::mrt::Bus::Dm => sl.dm?,
+        crate::mrt::Bus::Pm => sl.pm?,
+    };
+    if q == src || !movable_node(&s.rows, q) || s.rows.cx.unit(q) != Unit::Mem {
+        return None;
+    }
+    let ok = s.rows.t[q].is_some_and(|tq| s.rows.bus_at(q, tq) == Some(bus))
+        && !direct_edge_between(s, src, q);
+    ok.then_some(q)
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Whether any scheduling graph edge connects `a` and `b` directly.
+fn direct_edge_between(s: &Ims, a: usize, b: usize) -> bool {
+    s.outs[a].iter().any(|&e| s.edges[e].to == b) || s.ins[a].iter().any(|&e| s.edges[e].from == b)
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Non-negative lifetime penalty of shifting memory op `q` from `tq` to `tc`.
+fn mem_shift_cost(r: &Rows, q: usize, tq: i32, tc: i32) -> i32 {
+    if r.is_load(q) {
+        (tq - tc).max(0)
+    } else {
+        (tc - tq).max(0)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Whether `q` at `tq` currently sits on a clean unshared bus row under `Params::chains`.
+fn mem_was_clean(r: &Rows, q: usize, tq: i32) -> bool {
+    if !r.p.chains {
+        return false;
+    }
+    let sl = r.mrt.at(tq);
+    (sl.dm.is_none() || sl.pm.is_none()) && !wave::shares_rec_tab(r, q, tq)
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Best legal shift of `q` onto a currently free `bus` row within [`MAX_AUG_SHIFT`] and `limit`.
+fn best_free_step(
+    s: &Ims,
+    (q, bus, base_cost, limit): (usize, crate::mrt::Bus, i32, i32),
+) -> Option<(i32, i32)> {
+    let tq = s.rows.t[q]?;
+    let (lo, hi) = s.window(q);
+    let clean = mem_was_clean(&s.rows, q, tq);
+    let mut best: Option<(i32, i32)> = None;
+    for tc in lo.max(tq - MAX_AUG_SHIFT)..=hi.min(tq + MAX_AUG_SHIFT) {
+        if tc == tq || !s.rows.mrt.bus_free(tc, bus) {
+            continue;
+        }
+        if clean && wave::shares_rec_tab(&s.rows, q, tc) {
+            continue;
+        }
+        let nc = base_cost + mem_shift_cost(&s.rows, q, tq, tc);
+        if nc >= best.map_or(limit, |b| b.0) || s.rows.plan_on(q, tc, bus).is_none() {
+            continue;
+        }
+        best = Some((nc, tc));
+    }
+    best
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Relax Dijkstra neighbors of `q`: movable same-bus memory ops sitting within `window(q)`.
+fn relax_augment_neighbors(
+    s: &Ims,
+    (q, bus, base_cost, next_hop, limit): (usize, crate::mrt::Bus, i32, usize, i32),
+    (dist, parent, heap): AugState<'_>,
+) {
+    let Some(tq) = s.rows.t[q] else {
+        return;
+    };
+    let (lo, hi) = s.window(q);
+    let clean = mem_was_clean(&s.rows, q, tq);
+    for tc in lo.max(tq - MAX_AUG_SHIFT)..=hi.min(tq + MAX_AUG_SHIFT) {
+        if tc == tq || (clean && wave::shares_rec_tab(&s.rows, q, tc)) {
+            continue;
+        }
+        let nc = base_cost + mem_shift_cost(&s.rows, q, tq, tc);
+        if nc >= limit {
+            continue;
+        }
+        let Some(q2) = same_bus_occupant(s, (q, bus, tc)) else {
+            continue;
+        };
+        if nc < dist[q2] {
+            dist[q2] = nc;
+            parent[q2] = Some((Some(q), tc));
+            heap.push((Reverse(nc), next_hop, q2));
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Reconstruct `(op, new_cycle)` list from `o` through the augmenting chain to `t_free`.
+fn reconstruct_augment(
+    o: usize,
+    (last, t_free): (usize, i32),
+    parent: &[Option<AugParent>],
+) -> AugChain {
+    let mut rev: AugChain = vec![(last, t_free)];
+    let mut cur = last;
+    while let Some((prev, tc)) = parent[cur] {
+        match prev {
+            Some(p) => {
+                rev.push((p, tc));
+                cur = p;
+            }
+            None => {
+                rev.push((o, tc));
+                break;
+            }
+        }
+    }
+    rev.reverse();
+    rev
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Atomically commit augmenting chain `chain` on `bus`, rolling back cleanly if any placement
+/// or edge constraint fails.
+fn commit_mem_augment(s: &mut Ims, bus: crate::mrt::Bus, chain: &[(usize, i32)]) -> bool {
+    let Some(&(o, _)) = chain.first() else {
+        return false;
+    };
+    let mut snaps: Vec<Snap> = Vec::with_capacity(chain.len().saturating_sub(1));
+    for &(q, _) in &chain[1..] {
+        let Some(snap) = s.rows.snapshot(q) else {
+            return false;
+        };
+        snaps.push((q, snap.0, snap.1));
+    }
+    for &(q, _, _) in &snaps {
+        s.rows.take(q);
+    }
+    let ok = chain.iter().all(|&(op, t)| s.rows.put_on(op, t, bus)) && s.edges_hold();
+    if ok {
+        return true;
+    }
+    s.rows.take(o);
+    rollback_snaps(s, snaps);
+    false
 }
 
 // TRLC-LINKS: REQ-TC-913, REQ-TC-917
@@ -244,13 +503,21 @@ fn pick_new_mem_row(r: &Rows, o: usize, rows: &[i32]) -> Option<i32> {
     safe.or_else(|| rows.iter().copied().find(|&t| r.fits(o, t)))
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-917
-/// Sink any newly inserted load that fell back to forward `evict_remaining` as close as
-/// possible to its earliest reader so its live range stays minimal.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977
+/// Sink any newly inserted load (and sibling loads of the same object whose earlier uses moved
+/// away) as close as possible to its earliest reader so its live range stays minimal.
 fn sink_new_loads(s: &mut Ims, prev: &[Option<At>]) {
     let n = s.rows.cx.g.ops.len();
+    let new_objs: BTreeSet<usize> = prev
+        .iter()
+        .enumerate()
+        .take(n)
+        .filter(|&(o, at)| at.is_none() && s.rows.is_node(o) && s.rows.is_load(o))
+        .filter_map(|(o, _)| crate::laid::obj_of(s.rows.cx, o))
+        .collect();
     for (o, at) in prev.iter().enumerate().take(n) {
-        if at.is_some() || !s.rows.is_node(o) || !s.rows.is_load(o) {
+        let sibling = crate::laid::obj_of(s.rows.cx, o).is_some_and(|ob| new_objs.contains(&ob));
+        if (at.is_some() && !sibling) || !s.rows.is_node(o) || !s.rows.is_load(o) {
             continue;
         }
         let Some(old) = s.rows.t[o] else {
@@ -650,7 +917,7 @@ fn hot_group_vals(rep: &EvalReport) -> Vec<usize> {
     for &(g, q) in rep.hot_grp_rows.iter().take(4) {
         collect_group_row_vals(rep, (g, q), (&mut seen, &mut picks));
     }
-    picks.sort_by_key(|&(life, val)| (std::cmp::Reverse(life), val));
+    picks.sort_by_key(|&(life, val)| (Reverse(life), val));
     picks
         .into_iter()
         .take(UNIT_TRY_CAP)
@@ -841,7 +1108,7 @@ fn hot_unit_targets(rep: &EvalReport) -> Vec<(Option<usize>, Option<usize>)> {
     for q in hot_rows {
         collect_row_units(rep, q, (&mut seen, &mut picks));
     }
-    picks.sort_by_key(|&(life, i)| (std::cmp::Reverse(life), i));
+    picks.sort_by_key(|&(life, i)| (Reverse(life), i));
     picks
         .into_iter()
         .take(UNIT_TRY_CAP)

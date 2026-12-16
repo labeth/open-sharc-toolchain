@@ -873,6 +873,7 @@ impl Color<'_, '_, '_> {
             chains: r.p.chains,
             hot: r.p.hot.iter().copied().collect(),
             levels: r.p.chains && r.p.levels,
+            swing: r.p.swing,
         }
     }
 

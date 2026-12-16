@@ -569,29 +569,69 @@ impl Fix {
         match miss {
             Miss::Registers(Why::Again(vals)) => self.swing_again((c, ii), d, (carry, vals)),
             Miss::Registers(Why::Full(full)) => self.swing_full((c, ii), d, (carry, full)),
-            Miss::Registers(Why::Apart(vals)) => self.swing_apart(vals),
+            Miss::Registers(Why::Apart(vals)) => {
+                let hot =
+                    crate::ims::swing::reload_fix::pick_hot_reloads((c, ii, &self.p), (d, carry));
+                if !hot.is_empty() {
+                    self.rounds.push(hot);
+                    return true;
+                }
+                self.swing_apart(vals)
+            }
             Miss::Address(e) => self.swing_address((c, ii), (carry, e)),
             _ => self.repair(d, (None, miss)),
         }
     }
 
-    // TRLC-LINKS: REQ-TC-917
-    /// Repair a `Why::Full` miss under `Params::swing`: first cut over-live loaded values
-    /// (in `full.loads` or spanning critical rows) with zero-index-register second loads on free
-    /// bus slots; only fall back to a scratch spill when no such load exists.
+    // TRLC-LINKS: REQ-TC-917, REQ-TC-919
+    /// Repair a `Why::Full` miss under `Params::swing`: when the peak row has cuttable loads,
+    /// cut them first with zero-index-register second loads on free bus slots; when computed
+    /// values dominate (`full.loads` empty or strictly fewer than `full.over` after reloads),
+    /// try an extra small exit-guard partial-cut remat before falling back to a scratch spill.
     fn swing_full(
         &mut self,
         (cx, ii): (&Ctx, i32),
         d: &Desc,
         (carry, full): (&Option<Carry>, &Full),
     ) -> bool {
-        let pick =
-            crate::ims::swing::reload_fix::pick_full_reloads((cx, ii, &self.p), (d, carry), full);
-        if !pick.is_empty() {
-            self.rounds.push(pick);
+        let can_reload = !full.loads.is_empty() && self.rounds.len() < 5;
+        if can_reload {
+            let pick = crate::ims::swing::reload_fix::pick_full_reloads(
+                (cx, ii, &self.p),
+                (d, carry),
+                full,
+            );
+            if !pick.is_empty() {
+                self.rounds.push(pick);
+                return true;
+            }
+        }
+        let extra = crate::ims::swing::exit_fix::pick_extra_remat((cx, ii - 10, &self.p), d);
+        if !extra.is_empty() {
+            self.rounds.push(extra);
             return true;
         }
+        if full.loads.is_empty() && !self.has_scratch_spill() && self.rounds.len() < 4 {
+            let pick = crate::ims::swing::reload_fix::pick_full_reloads(
+                (cx, ii, &self.p),
+                (d, carry),
+                full,
+            );
+            if !pick.is_empty() {
+                self.rounds.push(pick);
+                return true;
+            }
+        }
         self.spill(d, full)
+    }
+
+    // TRLC-LINKS: REQ-TC-919
+    /// Whether any prior repair round already introduced a scratch spill.
+    fn has_scratch_spill(&self) -> bool {
+        self.rounds
+            .iter()
+            .flatten()
+            .any(|s| !s.again && !s.remat && !s.skip)
     }
 
     // TRLC-LINKS: REQ-TC-914
@@ -783,7 +823,30 @@ impl Fix {
         if self.p.refresh.len() > before {
             return true;
         }
-        let spilled = |v: &usize| self.rounds.iter().flatten().any(|s| s.val == *v);
+        let spilled = |v: &usize| {
+            self.rounds
+                .iter()
+                .flatten()
+                .any(|s| !crate::ims::swing::exit_fix::is_sink_spill(s) && s.val == *v)
+        };
+        let direct_for = |val: usize| -> Vec<usize> {
+            if !self.p.swing {
+                return Vec::new();
+            }
+            let Some(g) = crate::ims::swing::exit_fix::exit_guard_index(d) else {
+                return Vec::new();
+            };
+            let pre: Vec<usize> = (0..=g)
+                .filter(|&j| crate::spill::reads(&d.stmts[j], val))
+                .collect();
+            let has_post =
+                (g + 1..d.stmts.len()).any(|j| crate::spill::renamable(d, &d.stmts[j], val));
+            if has_post {
+                pre
+            } else {
+                Vec::new()
+            }
+        };
         let pick: Vec<Spill> = full
             .vals
             .iter()
@@ -791,7 +854,7 @@ impl Fix {
             .take(full.over.max(1))
             .map(|&val| Spill {
                 val,
-                direct: Vec::new(),
+                direct: direct_for(val),
                 again: false,
                 skip: false,
                 remat: false,
@@ -865,14 +928,28 @@ enum RoundStep {
     Next,
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909, REQ-TC-973
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909, REQ-TC-919, REQ-TC-973
 /// Execute [`at_ii`] and also return the number of scheduling rounds (`judged` calls) actually
 /// run (`0` when the pre-round sound lower-bound prune skipped `ii`).
 pub(crate) fn run_at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<(Option<Hit>, usize), Capped> {
+    let init_rounds = if start.params.swing && !start.params.serial {
+        crate::ims::swing::exit_fix::plan(cx, ii, &start.params)
+    } else {
+        Vec::new()
+    };
+    if start.log && !init_rounds.is_empty() {
+        let rew = crate::spill::apply_rounds(cx.d, &init_rounds);
+        eprintln!(
+            "swing {ii}: exit-fix {} (cross {} -> {})",
+            crate::spill::text(&init_rounds),
+            crate::ims::swing::exit_fix::crossing_values(cx.d).len(),
+            crate::ims::swing::exit_fix::crossing_values(&rew).len(),
+        );
+    }
     let mut st = AtIiState {
         fix: Fix {
             p: start.params.clone(),
-            rounds: Vec::new(),
+            rounds: init_rounds,
             offers: Vec::new(),
             forced: Default::default(),
         },
@@ -932,7 +1009,7 @@ fn finish_round_miss(
     if log {
         log_core_round((ii, round, ms), (&st.fix, &st.carry, miss));
     }
-    if swing_stalled(&mut st.gate, (c, d, ii), (&st.fix.p, &st.carry, miss, log)) {
+    if swing_stalled(&mut st.gate, (c, d, ii), (&st.fix, &st.carry, miss, log)) {
         return RoundStep::Stop;
     }
     if !st.fix.repaired((cx, ii), (base, d), (&st.carry, miss)) {
@@ -956,14 +1033,16 @@ fn swing_pruned(cx: &Ctx, (ii, round, log): (i32, usize, bool), p: &Params) -> b
     true
 }
 
-// TRLC-LINKS: REQ-TC-973
+// TRLC-LINKS: REQ-TC-973, REQ-TC-919
 /// Heuristic early stop under `Params::swing` when register rounds stall on `file_excess > 0`
-/// (not a sound lower bound; skipped whenever `file_excess == 0`).
+/// (not a sound lower bound; skipped whenever `file_excess == 0`, and grants one reset on the
+/// first `Why::Full` miss before any scratch spill has been tried).
 fn swing_stalled(
     gate: &mut crate::ims::swing::prune::SwingGate,
     (cx, d, ii): (&Ctx, &Desc, i32),
-    (p, carry, miss, log): (&Params, &Option<Carry>, &Miss, bool),
+    (fix, carry, miss, log): (&Fix, &Option<Carry>, &Miss, bool),
 ) -> bool {
+    let p = &fix.p;
     if !p.swing || p.serial || !matches!(miss, Miss::Registers(_)) {
         return false;
     }
@@ -973,6 +1052,14 @@ fn swing_stalled(
     let Some(why) = gate.check((cx, d, ii), ex) else {
         return false;
     };
+    if matches!(miss, Miss::Registers(Why::Full(_)))
+        && !fix.has_scratch_spill()
+        && fix.rounds.len() < 10
+        && ex <= 64
+    {
+        *gate = crate::ims::swing::prune::SwingGate::new();
+        return false;
+    }
     if log {
         eprintln!("swing {ii}: early-stop ({why})");
     }

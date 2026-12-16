@@ -8,6 +8,7 @@
 pub(crate) mod addr_fix;
 pub(crate) mod color_fix;
 pub(crate) mod eval;
+pub(crate) mod exit_fix;
 mod order;
 pub(crate) mod orient;
 pub(crate) mod pack_repair;
@@ -38,6 +39,8 @@ type SwingTarget<'c, 'a> = (&'c Ctx<'a>, i32, &'c Params);
 const TIGHT_PACK_SLACK: i32 = 6;
 /// Maximum `file_excess + grp_excess` for an immediate `carry-patch` return without `build_fresh`.
 const CARRY_FAST_EXCESS: usize = 40;
+/// `file_excess` threshold above which loose-slack cone-wave invokes composite pair-unit rescue.
+const PAIR_BLOWUP_EXCESS: usize = 200;
 
 /// Deterministic pair-unit candidates tried at tight compute IIs:
 /// `(order, place_mode, high_slack_match)`.
@@ -217,9 +220,10 @@ fn run_tight_primary<'c, 'a>(
     run_cone_candidates_probed(tgt, (anchors, opt_pref, slack <= 2), (top, notes))
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-973
-/// Loose-slack primary portfolio: run all cone-wave candidates first, falling back to pair units
-/// only if no cone-wave candidate placed.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-973, REQ-TC-977
+/// Loose-slack primary portfolio: run all cone-wave candidates first, also running composite
+/// pair-unit candidates when cone-wave failed to place or left large file overflow (`> 40`,
+/// e.g. DM-bus wrap collisions on 2-cycle SHARC+ kernels).
 fn run_loose_primary<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref): (&[Option<i32>], &[u16]),
@@ -229,7 +233,8 @@ fn run_loose_primary<'c, 'a>(
     if done {
         return (true, placed);
     }
-    let pdone = top.is_empty() && run_pair_candidates(tgt, (anchors, opt_pref), (top, notes));
+    let need_pair = top.is_empty() || top[0].1 .2 > PAIR_BLOWUP_EXCESS;
+    let pdone = need_pair && run_pair_candidates(tgt, (anchors, opt_pref), (top, notes));
     (pdone, placed)
 }
 
@@ -310,7 +315,8 @@ fn try_pair_candidate<'c, 'a>(
     (kind, mode, high_slack, opt_pref): (OrderKind, pair::PlaceMode, bool, &[u16]),
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let mut note = String::from("swing: pair-unit placement failed");
-    for anchor in pair_anchor_order(anchors, mode) {
+    let exit_g = tgt.0.d.exit_guard();
+    for anchor in pair_anchor_order(anchors, mode, exit_g) {
         let Some(mut s) = make_ims(tgt, anchor, Some(opt_pref)) else {
             continue;
         };
@@ -323,14 +329,18 @@ fn try_pair_candidate<'c, 'a>(
     Err(note)
 }
 
-// TRLC-LINKS: REQ-TC-970, REQ-TC-973
-/// Anchor try order for `mode`: unanchored `None` first for forward modes (`FwdCone`, `LstWave`);
-/// anchored first (skipping 1-stage anchor on multi-stage `BwdCone`) for backward mode.
-fn pair_anchor_order(anchors: &[Option<i32>], mode: pair::PlaceMode) -> Vec<Option<i32>> {
+// TRLC-LINKS: REQ-TC-970, REQ-TC-973, REQ-TC-919
+/// Anchor try order for `mode`: unanchored `None` first for forward modes (`FwdCone`, `LstWave`)
+/// on non-exit kernels; anchored mid-iteration split first on exit-guard kernels and `BwdCone`.
+fn pair_anchor_order(
+    anchors: &[Option<i32>],
+    mode: pair::PlaceMode,
+    exit_guard: bool,
+) -> Vec<Option<i32>> {
     if anchors.len() <= 1 {
         return anchors.to_vec();
     }
-    if mode == pair::PlaceMode::BwdCone {
+    if mode == pair::PlaceMode::BwdCone || exit_guard {
         return vec![anchors[0], None];
     }
     let mut out = vec![None];
@@ -485,9 +495,10 @@ fn make_ims<'c, 'a>(
     Ims::new(rows, anchor)
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-913
+// TRLC-LINKS: REQ-TC-911, REQ-TC-913, REQ-TC-919
 /// Apply cheap stage shifts, balanced MF orientation, and exact pressure evaluation to `s`.
 fn finalize_candidate<'c, 'a>(mut s: Ims<'c, 'a>) -> (Ims<'c, 'a>, EvalScore) {
+    addr_fix::center_schedule_stage(&mut s);
     stage::shift(&mut s);
     orient::refresh_hints(&mut s);
     let sc = eval::evaluate(&s).score;
@@ -529,12 +540,17 @@ fn insert_top<'c, 'a>(top: &mut Vec<(Ims<'c, 'a>, EvalScore)>, cand: (Ims<'c, 'a
     top.truncate(TOP_REPAIR);
 }
 
-// TRLC-LINKS: REQ-TC-911
+// TRLC-LINKS: REQ-TC-911, REQ-TC-919
 /// Guard anchor times tried in deterministic order (`None` alone when the loop has no guard).
+/// On exit-guard descriptions, places mid-iteration anchors first so pre-guard and post-guard
+/// subgraphs fit cleanly inside one stage (`0..ii`) without overlapping across iterations.
 fn swing_anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
     let has_guard = (0..cx.g.ops.len()).any(|o| cx.unit(o) == Unit::Call);
     if !has_guard {
         return vec![None];
+    }
+    if cx.d.exit_guard() {
+        return exit_swing_anchors(cx, ii, p);
     }
     let tail = cx.m.call_tail() + 1;
     let mut out = Vec::with_capacity(3);
@@ -546,24 +562,109 @@ fn swing_anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
     out
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913
-/// Try one `(kind, margin, opt_pref)` across `anchors`, returning the first feasible schedule
-/// scored by the exact evaluator.
+// TRLC-LINKS: REQ-TC-919
+/// Guard anchor times for exit-guard descriptions: tries the balanced 1-stage midpoint first
+/// (leaving slack on both pre-guard and post-guard halves inside `0..ii`), then boundary splits,
+/// 2-stage, and free.
+fn exit_swing_anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
+    let Some(g) = (0..cx.g.ops.len()).find(|&o| cx.unit(o) == Unit::Call) else {
+        return vec![None];
+    };
+    let (pre_need, post_need) = exit_half_demands(cx, g);
+    let hi = (ii - 1).max(1);
+    let a_pre = pre_need.clamp(1, hi);
+    let a_post = (ii - post_need).clamp(1, hi);
+    let a_mid = ((a_pre + a_post) / 2).clamp(1, hi);
+    let mut out = Vec::with_capacity(5);
+    for a in [Some(a_mid), Some(a_pre), Some(a_post)] {
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    if p.stages >= 2 {
+        let a2 = Some(ii + a_mid);
+        if !out.contains(&a2) {
+            out.push(a2);
+        }
+    }
+    out.push(None);
+    out
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Estimate `(pre_guard_rows, post_guard_rows)` needed on each side of exit guard `g`.
+fn exit_half_demands(cx: &Ctx, g: usize) -> (i32, i32) {
+    let depth_g = exit_guard_depth(cx, g);
+    let (mut pm, mut pa, mut pl) = (0i32, 0i32, 0i32);
+    for o in 0..g {
+        match cx.unit(o) {
+            Unit::Mul => pm += 1,
+            Unit::Alu => pa += 1,
+            Unit::Move => pl += 1,
+            Unit::Sel => pl += 2,
+            _ => {}
+        }
+    }
+    let pre = (pm.max(pa) + pl + 2).max(depth_g + 1);
+    let (mut qm, mut qa, mut qdm) = (0i32, 0i32, 0i32);
+    for o in (g + 1)..cx.g.ops.len() {
+        match cx.unit(o) {
+            Unit::Mul => qm += 1,
+            Unit::Alu => qa += 1,
+            Unit::Mem | Unit::Via | Unit::Gather => {
+                let dm_only = crate::rows::region_of(cx, o)
+                    .is_some_and(|r| cx.d.regions[r].bus == crate::desc::Bus::Dm);
+                qdm += i32::from(dm_only) + i32::from(cx.unit(o) != Unit::Mem);
+            }
+            _ => {}
+        }
+    }
+    (pre, qm.max(qa).max(qdm).max(1))
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Latency-weighted longest same-iteration path to exit guard `g`.
+fn exit_guard_depth(cx: &Ctx, g: usize) -> i32 {
+    let mut d = vec![0i32; cx.g.ops.len()];
+    for o in 0..=g {
+        for &ei in &cx.outs[o] {
+            let e = cx.g.edges[ei];
+            if e.dist == 0 && e.to > o && e.to <= g {
+                d[e.to] = d[e.to].max(d[o] + e.lat);
+            }
+        }
+    }
+    d[g]
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913, REQ-TC-977
+/// Try one `(kind, margin, opt_pref)` across `anchors`, returning immediately on the first
+/// feasible schedule with `file_excess <= CARRY_FAST_EXCESS`, or the best anchor when the
+/// first feasible anchor leaves large file overflow (e.g. DM-saturated multi-stage wrap).
 fn try_candidate<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     anchors: &[Option<i32>],
     (kind, margin, opt_pref): (OrderKind, i32, Option<&[u16]>),
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let mut note = String::from("swing: recurrence leaves a node no time");
+    let mut best: Option<(Ims<'c, 'a>, EvalScore)> = None;
     for &anchor in anchors {
         let Some(mut s) = make_ims(tgt, anchor, opt_pref) else {
             continue;
         };
         let ord = order::compute(&s, kind);
         if wave::run(&mut s, &ord, (opt_pref, margin)) {
-            return Ok(finalize_candidate(s));
+            let cand = finalize_candidate(s);
+            let good = cand.1 .2 <= CARRY_FAST_EXCESS;
+            if best.as_ref().is_none_or(|b| cand.1 < b.1) {
+                best = Some(cand);
+            }
+            if good {
+                break;
+            }
+            continue;
         }
         note = format!("anchor {anchor:?}: {}", wave::diagnose_fail(&s));
     }
-    Err(note)
+    best.ok_or(note)
 }

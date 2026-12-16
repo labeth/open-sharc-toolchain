@@ -193,6 +193,8 @@ pub struct Schedule {
     pub hot: Vec<usize>,
     /// Laid out and addressed with level chains (REQ-TC-910, [`crate::laid::Run`]).
     pub levels: bool,
+    /// Produced under `Params::swing` (enables shared-chain fallback in addressing, REQ-TC-977).
+    pub swing: bool,
 }
 
 /// The state of one attempt.
@@ -393,6 +395,7 @@ impl<'c, 'a> Attempt<'c, 'a> {
             chains: false,
             hot: Vec::new(),
             levels: false,
+            swing: false,
         };
         dump(self.cx, &s);
     }
@@ -697,6 +700,7 @@ impl<'c, 'a> Attempt<'c, 'a> {
             chains: false,
             hot: Vec::new(),
             levels: false,
+            swing: false,
         }
     }
 }
