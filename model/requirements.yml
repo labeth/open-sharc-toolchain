@@ -6973,7 +6973,7 @@ requirements:
   text: Where the kernel hook is enabled and the fast fire path is enabled and the sliced fire is enabled, when the
     compiler builds the routine of a kernel's guard, the toolchain shall, for a kernel with an exit guard, refill
     only the table words, coefficients and budget horizons whose sources the fire may have changed (REQ-TC-958, REQ-TC-959 and REQ-TC-980 to REQ-TC-984).
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. Setting SIR_CLOCK_SLICE=1 or
@@ -6982,6 +6982,7 @@ requirements:
     every fire (327 cycles of the 824 of the exact function on the adsp-2146x bench), although most fires change
     one band or none. With the setting off every listing is unchanged. sir::clock::fire (slice, budget, fill),
     sir::clock::bind.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7000,7 +7001,7 @@ requirements:
     guarded group and unconditional guard of the iteration a bit of a run-time event mask, find for each table word
     the bits under which its next value can differ from its old one by specialising the lifted equations to the
     guards being false and comparing hash-consed nodes, and refill the word only when its bits meet the event mask.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. A word whose sources cannot be classified is
@@ -7009,6 +7010,7 @@ requirements:
     of the exact function every table word holds its value for the state the iteration starts from (the setup and
     the resident refill on dirty establish it; every fire keeps it). sir::clock::fire::slice (classify_words),
     sir::clock::fire::fill (fill_sliced).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7025,7 +7027,7 @@ requirements:
     guard, the toolchain shall keep in the kernel's instance an epoch word and one deadline word per counter
     horizon, step the budget by the elapsed count, and compute again only the horizons whose sources the event mask
     says changed.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. The words follow the kernel's own words
@@ -7033,6 +7035,7 @@ requirements:
     no room keeps the full budget. Horizon h_i = T_i - E. Nothing trusted: the ledger obligations epoch_sub and
     horizon_step (sir::clock::lazy) next to budget_min and budget_sub; a horizon whose obligation is not discharged
     is computed on every fire. sir::clock::fire::budget, sir::clock::bind (Site, reside).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7047,13 +7050,14 @@ requirements:
   text: Where the sliced fire is enabled, when the compiler builds the routine of a kernel's guard, the toolchain shall find the
     integer mode words whose zero makes a set of coefficients, latches and sentinel groups invariant, and skip their
     refill when every such word was and stays zero.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. The invariance is shown the same way as in
     REQ-TC-958: the lifted equations specialised to the mode words being zero give the old word's node. On the trk
     bench no band is in its mode on any fire, so the level recompute (174 cycles a tone fire) is not run there.
     sir::clock::fire::slice (ModeOffPlan), sir::clock::fire::fill (emit_mode_work).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7068,7 +7072,7 @@ requirements:
   text: Where the sliced fire is enabled, when the compiler builds the routine of a kernel's guard, the toolchain shall take a
     refilled word's value from a node the iteration already computed when the two are equal after canonicalisation by
     algebraic laws each discharged in the proof ledger.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. Laws: zero identities of sub, add, or and
@@ -7076,6 +7080,7 @@ requirements:
     or and mul; each an obligation in crates/sir-smt/proofs/obligations.sir, a law without its obligation is not
     applied. Float operations keep their order and operands. sir::clock::fire::slice (canon, OrReusePlan,
     NodeReuse).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7090,11 +7095,12 @@ requirements:
   text: Where the sliced fire is enabled, when the compiler builds the routine of a kernel's guard, the toolchain shall test the
     union of the mode-dependent sentinel groups' conditions once, hoist the values the active groups share, and keep
     the stores of groups turning off behind one event mask test.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. A select arm is branched over only when its
     cone's uncached work pays for the branch. sir::clock::fire::fill (emit_sliced_sentinels, arm_work).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7109,12 +7115,13 @@ requirements:
   text: Where the sliced fire is enabled, when the compiler builds the routine of a kernel's guard, the toolchain shall update the
     two-state switch groups whose table slots no longer match their switch words, and then return after storing the
     stepped budget when no event bit is set, no mode word is on and the budget stays positive.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. The mismatch words are computed once and
     reused by the group updates. Four of the eleven trk bench fires (a hysteresis arm switch only) take this return.
     sir::clock::fire::fill (emit_switch_check, emit_switch_groups, emit_quiet_fast_exit).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7129,13 +7136,14 @@ requirements:
   text: Where the sliced fire is enabled, when the compiler builds the routine of a kernel's guard, the toolchain shall,
     for an exact iteration without a hardware loop, follow each conditional branch's false edge so the event-free
     path falls through, and place every block after one of its predecessors.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire2 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Designed and
     implemented by Gemini 4 Neon under the agent's direction and review. Function attribute cold_out_of_line (not part
     of the text form), set only by the sliced fire; the branch layout then skips loop rotation. Placing each block
     after a predecessor keeps every dominator before the blocks it dominates. sir::ir (FuncAttrs), sharc-cc isel
     hwloop (false_trace_layout), branch, isel term.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
