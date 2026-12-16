@@ -323,22 +323,24 @@ impl Color<'_, '_, '_> {
         Err(self.why(&cells, miss))
     }
 
-    // TRLC-LINKS: REQ-TC-897
+    // TRLC-LINKS: REQ-TC-897, REQ-TC-1013
     /// The exact colouring of the units without a register ([`crate::colorsat`]); `false`
     /// and no change when there is none; [`Why::Capped`] when the safety cap stopped it.
+    /// Under `Params::swing`, uses sound pigeonhole pre-checks and clique symmetry breaking.
     fn exact(&mut self, cells: &[Vec<u64>]) -> Result<bool, Why> {
         let units: Vec<usize> = (0..self.inst.len())
             .filter(|&u| self.inst[u].unit == u && self.reg[u].is_none())
             .collect();
         let cap = self.s.rows.p.cap();
-        let got = crate::colorsat::assign(
-            &units,
-            crate::colorsat::Lives {
-                cells,
-                mask: &self.mask,
-            },
-            cap,
-        )
+        let lives = crate::colorsat::Lives {
+            cells,
+            mask: &self.mask,
+        };
+        let got = if self.s.rows.p.swing {
+            crate::colorsat::assign_swing(&units, lives, (self.s.rows.ii, cap))
+        } else {
+            crate::colorsat::assign(&units, lives, cap)
+        }
         .map_err(Why::Capped)?;
         let Some(regs) = got else {
             return Ok(false);

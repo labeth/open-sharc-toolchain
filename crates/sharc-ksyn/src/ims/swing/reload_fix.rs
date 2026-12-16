@@ -23,6 +23,8 @@ use crate::spill::Spill;
 
 /// Maximum second loads committed in a single `Params::swing` repair round.
 const SWING_AGAIN_BATCH: usize = 2;
+/// Residual `file_excess` threshold below which stalled zero-cost reloads escalate to paid cuts.
+const SMALL_EXCESS_CAP: usize = 16;
 
 /// Immutable context shared by reload-budgeting queries for one repair round.
 struct ReloadCtx<'c, 'a> {
@@ -31,8 +33,31 @@ struct ReloadCtx<'c, 'a> {
     laid: Laid,
     dm_hot_tab_objs: usize,
     dm_iregs_used: usize,
-    free_pm_init: i32,
+    pm_iregs_used: usize,
+    tab_free_pm: i32,
 }
+
+/// Exact remaining bus-slot slack `(dm, pm, tot)` plus unused conflict-free PM table slots `tab_pm`.
+#[derive(Clone, Copy, Debug)]
+struct BusSlack {
+    dm: i32,
+    pm: i32,
+    tot: i32,
+    tab_pm: i32,
+}
+
+impl BusSlack {
+    // TRLC-LINKS: REQ-TC-1011
+    /// Whether at least one DM or PM bus slot remains within the total slot budget.
+    fn any_free(self) -> bool {
+        self.tot > 0 && (self.dm > 0 || self.pm > 0)
+    }
+}
+
+/// Rank of a small-excess spill candidate `(crit_hits, span, life, -val)`.
+type SpillKey = (usize, i32, u32, std::cmp::Reverse<usize>);
+/// Rank of a spill `direct` split `(crit_hits, span, -direct_len)`.
+type DirectKey = (usize, i32, std::cmp::Reverse<usize>);
 
 /// One `Why::Again` candidate `(val, direct_stmts)`.
 type AgainEntry = (usize, Vec<usize>);
@@ -50,26 +75,44 @@ struct FullCand {
     val: usize,
 }
 
-// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977
+/// Ranked `Why::Again` candidate `(hits, gap, orig_idx, val, direct)`.
+type RankedAgain = (usize, i32, usize, usize, Vec<usize>);
+
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977, REQ-TC-1010, REQ-TC-1011
 /// Select up to [`SWING_AGAIN_BATCH`] second loads for a `Why::Again` miss under `Params::swing`:
-/// prioritizes reloads spanning over-capacity file rows (`zero`-cost first, then budgeted paid
-/// reloads) before falling back to non-hot reloads so single-row residual overflow (e.g. a long
-/// table constant crossing the last 17/16 row) is cut instead of stalling on non-hot loads.
+/// re-computes each load's split cut to cross critical over-capacity rows (`hot_file_rows`, else
+/// `hot_grp_rows`, or `tight_file_rows` when stalled at zero excess) accounting for `load_lat`,
+/// prioritizes zero-cost cuts (escalating to paid cuts when `escalate` is set on small residual
+/// `file_excess`), and avoids wasting slots on non-cutting reloads on small excess.
 pub(crate) fn pick_again_reloads(
     (cx, ii, p): (&Ctx, i32, &Params),
     (d, carry): (&Desc, &Option<Carry>),
     vals: &[(usize, Vec<usize>)],
+    escalate: bool,
 ) -> Vec<Spill> {
-    let (mut free_dm, mut free_pm) = bus_slack(cx, d, ii);
+    let mut slack = compute_bus_slack(cx, d, ii);
     let ims = rebuild_ims((cx, ii, p), carry);
     let rep = ims.as_ref().map(eval::evaluate);
-    let rctx = build_reload_ctx((cx, p), (d, ims.as_ref()), free_pm);
+    let rctx = build_reload_ctx((cx, p), (d, ims.as_ref()), slack.tab_pm);
     let limit = again_batch_limit(rep.as_ref());
-    let hot = hot_file_vals(rep.as_ref());
-    let (zero, paid) = partition_by_ireg_cost(&rctx, vals);
-    let passes = again_pass_order(&rctx, (&zero, &paid), &hot);
-    for group in passes {
-        let pick = take_batch(&rctx, &group, (limit, &mut free_dm, &mut free_pm));
+    let (primary, fallback) =
+        again_cut_passes(&rctx, (ims.as_ref(), rep.as_ref()), (vals, escalate));
+    for group in primary {
+        let pick = take_owned_batch(&rctx, &group, (limit, &mut slack));
+        if !pick.is_empty() {
+            return pick;
+        }
+    }
+    if escalate {
+        if let Some((s, r)) = ims.as_ref().zip(rep.as_ref()) {
+            let tight = pick_tight_row_load(&rctx, (s, r), &mut slack);
+            if !tight.is_empty() {
+                return tight;
+            }
+        }
+    }
+    for group in fallback {
+        let pick = take_owned_batch(&rctx, &group, (limit, &mut slack));
         if !pick.is_empty() {
             return pick;
         }
@@ -77,42 +120,317 @@ pub(crate) fn pick_again_reloads(
     Vec::new()
 }
 
-// TRLC-LINKS: REQ-TC-977
-/// Values spanning at least one over-capacity file row in `rep` (empty when `file_excess == 0`).
-fn hot_file_vals(rep: Option<&EvalReport>) -> BTreeSet<usize> {
-    let Some(rep) = rep.filter(|r| !r.hot_file_rows.is_empty()) else {
-        return BTreeSet::new();
-    };
-    rep.units
-        .iter()
-        .filter(|u| {
-            rep.hot_file_rows
-                .iter()
-                .any(|&q| eval::has_row(&u.cells, q))
-        })
-        .map(|u| u.val)
-        .collect()
+// TRLC-LINKS: REQ-TC-1011
+/// Split up to `limit` non-scratch loaded values shared by both MF `Mul` and MF `Alu` ops
+/// into separate Mul-side and Alu-side loads within the bus and index-register budgets so
+/// `optMF` gains consistent `(Mul, Alu)` pairs without `R=R` copies.
+pub(crate) fn pick_times_splits(
+    (cx, ii, p): (&Ctx, i32, &Params),
+    d: &Desc,
+    (limit, zero_only): (usize, bool),
+) -> Vec<Spill> {
+    let mut slack = compute_bus_slack(cx, d, ii);
+    if limit == 0 || !slack.any_free() {
+        return Vec::new();
+    }
+    let rctx = build_reload_ctx((cx, p), (d, None), slack.tab_pm);
+    let mut cands = collect_shared_mf_loads(&rctx, p);
+    if zero_only {
+        cands.retain(|c| !c.0);
+    }
+    take_times_split_batch(&rctx, &cands, (limit, &mut slack))
 }
 
-// TRLC-LINKS: REQ-TC-977
-/// Order `Again` candidate passes: hot zero-cost, hot safe-paid, remaining zero-cost, remaining
-/// safe-paid (collapsing to `[zero, safe_paid]` when `hot` is empty).
-fn again_pass_order<'a>(
-    rctx: &ReloadCtx,
-    (zero, paid): (&[&'a AgainEntry], &[&'a AgainEntry]),
-    hot: &BTreeSet<usize>,
-) -> Vec<Vec<&'a AgainEntry>> {
-    let safe_paid: Vec<&AgainEntry> = paid
-        .iter()
-        .copied()
-        .filter(|e| can_spend_dm_ireg(rctx) || table_absorbable(rctx, e.0))
-        .collect();
-    if hot.is_empty() {
-        return vec![zero.to_vec(), safe_paid];
+/// Candidate shared `(Mul, Alu)` loaded value split: `(paid, -min_side, -tot_side, val, direct)`.
+type TimesSplitCand = (
+    bool,
+    std::cmp::Reverse<usize>,
+    std::cmp::Reverse<usize>,
+    usize,
+    Vec<usize>,
+);
+
+// TRLC-LINKS: REQ-TC-1011
+/// Collect and rank all non-scratch loaded values read by both MF `Mul` and MF `Alu` ops.
+fn collect_shared_mf_loads(rctx: &ReloadCtx, p: &Params) -> Vec<TimesSplitCand> {
+    let (units, _, apart) = orient::init_tables(rctx.cx, p);
+    let mut out = Vec::new();
+    for v in 0..rctx.cx.g.prod.len() {
+        if apart[units[v]] || load_info(rctx.d, v).is_none() {
+            continue;
+        }
+        if let Some(cand) = score_shared_mf_load(rctx, v) {
+            out.push(cand);
+        }
     }
-    let (z_hot, z_rest): (Vec<_>, Vec<_>) = zero.iter().copied().partition(|e| hot.contains(&e.0));
-    let (p_hot, p_rest): (Vec<_>, Vec<_>) = safe_paid.into_iter().partition(|e| hot.contains(&e.0));
-    vec![z_hot, p_hot, z_rest, p_rest]
+    out.sort_by_key(|c| (c.0, c.1, c.2, c.3));
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Score one shared `(Mul, Alu)` loaded value `v` if a valid second load separates all MF Mul
+/// readers from all MF Alu readers cleanly within the index-register budget.
+fn score_shared_mf_load(rctx: &ReloadCtx, v: usize) -> Option<TimesSplitCand> {
+    let (muls, alus, others) = partition_mf_readers(rctx.cx, v);
+    if muls.is_empty() || alus.is_empty() {
+        return None;
+    }
+    let is_zero = zero_ireg_cost(rctx, v, rctx.tab_free_pm);
+    if !is_zero && !paid_allowed(rctx, v) {
+        return None;
+    }
+    let direct = pick_mf_split_direct(rctx.d, v, (&muls, &alus, &others))?;
+    let gain = muls.len().min(alus.len());
+    let total = muls.len() + alus.len();
+    Some((
+        !is_zero,
+        std::cmp::Reverse(gain),
+        std::cmp::Reverse(total),
+        v,
+        direct,
+    ))
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Partition distinct statement indices reading `v` into `(mf_muls, mf_alus, non_mf_others)`.
+fn partition_mf_readers(cx: &Ctx, v: usize) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let (mut muls, mut alus, mut others) = (Vec::new(), Vec::new(), Vec::new());
+    for &(o, _) in &cx.g.uses[v] {
+        if cx.roles[o].is_some() && cx.unit(o) == Unit::Mul {
+            muls.push(o);
+        } else if cx.roles[o].is_some() && cx.unit(o) == Unit::Alu {
+            alus.push(o);
+        } else {
+            others.push(o);
+        }
+    }
+    for list in [&mut muls, &mut alus, &mut others] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    (muls, alus, others)
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Choose `direct` keeping the earlier of `(muls, alus)` (plus `others`) on the first load so
+/// the second load cleanly separates every MF Mul reader from every MF Alu reader.
+fn pick_mf_split_direct(
+    d: &Desc,
+    v: usize,
+    (muls, alus, others): (&[usize], &[usize], &[usize]),
+) -> Option<Vec<usize>> {
+    let m_first = muls[0] <= alus[0];
+    let order = if m_first {
+        [(muls, alus), (alus, muls)]
+    } else {
+        [(alus, muls), (muls, alus)]
+    };
+    for (keep, move_side) in order {
+        let mut direct = keep.to_vec();
+        direct.extend_from_slice(others);
+        direct.sort_unstable();
+        direct.dedup();
+        let sp = make_again(v, direct.clone());
+        let ok = crate::reload::moved(d, &sp)
+            .is_some_and(|(_, _, moved)| move_side.iter().all(|s| moved.contains(s)));
+        if ok {
+            return Some(direct);
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Claim up to `limit` shared-load splits from `cands`, spending at most one new paid region
+/// index register per batch so DM/PM addressing stays feasible.
+fn take_times_split_batch(
+    rctx: &ReloadCtx,
+    cands: &[TimesSplitCand],
+    (limit, slack): (usize, &mut BusSlack),
+) -> Vec<Spill> {
+    let mut pick = Vec::new();
+    let mut paid_rg: Option<usize> = None;
+    for &(paid, _, _, val, ref direct) in cands {
+        if pick.len() >= limit {
+            break;
+        }
+        let Some((obj, _)) = load_info(rctx.d, val) else {
+            continue;
+        };
+        let rg = rctx.d.objs[obj].region;
+        if paid && !paid_split_fits(rctx, rg, paid_rg) {
+            continue;
+        }
+        let sp = make_again(val, direct.clone());
+        if take_bus_slot(rctx.d, &sp, slack) {
+            if paid {
+                paid_rg = Some(rg);
+            }
+            pick.push(sp);
+        }
+    }
+    pick
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Whether a paid split on region `rg` stays within one newly opened hot window for this batch.
+fn paid_split_fits(rctx: &ReloadCtx, rg: usize, paid_rg: Option<usize>) -> bool {
+    match paid_rg {
+        None => true,
+        Some(prev) if prev == rg => {
+            rctx.d.regions[rg].kind == RegionKind::Record
+                && ((rctx.laid.hot[rg] + 2) as i64 * rctx.laid.w <= laid::WINDOW)
+        }
+        Some(_) => false,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Critical modulo rows to relieve first (`hot_file_rows` if non-empty, else `hot_grp_rows`;
+/// empty at zero excess so `color::why_swing`'s exact UNSAT-core candidate order is preserved).
+fn crit_rows_of(rep: &EvalReport) -> BTreeSet<usize> {
+    if !rep.hot_file_rows.is_empty() {
+        return rep.hot_file_rows.iter().copied().collect();
+    }
+    rep.hot_grp_rows.iter().map(|&(_, q)| q).collect()
+}
+
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1010, REQ-TC-1011
+/// Build `(primary, fallback)` ordered reload passes for `Why::Again`: critical-row-cutting
+/// splits first (`z_cut` and `p_cut`, flipping `p_cut` ahead of `z_cut` when stalled on small
+/// `file_excess`), followed by non-cutting fallbacks only when group excess remains or file
+/// excess is large/zero. At zero excess, preserves exact UNSAT-core order on round 1 and
+/// targets `rep.tight_file_rows` when stalled on repeated wrap-colouring misses.
+fn again_cut_passes(
+    rctx: &ReloadCtx,
+    (ims, rep): (Option<&Ims>, Option<&EvalReport>),
+    (vals, escalate): (&[AgainEntry], bool),
+) -> (Vec<Vec<AgainEntry>>, Vec<Vec<AgainEntry>>) {
+    let Some((s, rep)) = ims.zip(rep) else {
+        return (legacy_again_passes(rctx, vals), Vec::new());
+    };
+    let crit = crit_rows_of(rep);
+    if crit.is_empty() {
+        return zero_excess_passes(rctx, (s, rep), vals, escalate);
+    }
+    let (z_cut, p_cut, z_rest, p_rest) = split_again_by_crit(rctx, (s, &crit), vals);
+    let paid_first =
+        escalate && rep.file_excess > 0 && rep.file_excess <= SMALL_EXCESS_CAP && !p_cut.is_empty();
+    let primary = if paid_first {
+        vec![p_cut, z_cut]
+    } else {
+        vec![z_cut, p_cut]
+    };
+    let allow_rest =
+        rep.file_excess == 0 || rep.grp_excess > 0 || rep.file_excess > SMALL_EXCESS_CAP;
+    let fallback = if allow_rest {
+        vec![z_rest, p_rest]
+    } else {
+        Vec::new()
+    };
+    (primary, fallback)
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Pass order when `file_excess == 0 && grp_excess == 0`: preserves `color::why_swing`'s exact
+/// UNSAT-core zero-cost order on round 1, then targets `rep.tight_file_rows` (`file == file_cap`)
+/// to open 1 register of circular-arc headroom when wrap-colouring stalls.
+fn zero_excess_passes(
+    rctx: &ReloadCtx,
+    (s, rep): (&Ims, &EvalReport),
+    vals: &[AgainEntry],
+    escalate: bool,
+) -> (Vec<Vec<AgainEntry>>, Vec<Vec<AgainEntry>>) {
+    if !escalate {
+        return (legacy_again_passes(rctx, vals), Vec::new());
+    }
+    let tight: BTreeSet<usize> = rep.tight_file_rows.iter().copied().collect();
+    let (z_cut, p_cut, z_rest, p_rest) = split_again_by_crit(rctx, (s, &tight), vals);
+    (vec![z_cut, p_cut], vec![p_rest, z_rest])
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// When stalled at `(file_excess == 0, grp_excess == 0)` and no `Why::Again` candidate cuts a
+/// tight exact-capacity row, scan all loads spanning `rep.tight_file_rows` and cut one (zero-cost
+/// first, else paid) to drop peak register pressure by 1 and break circular-arc wrap UNSAT.
+fn pick_tight_row_load(
+    rctx: &ReloadCtx,
+    (s, rep): (&Ims, &EvalReport),
+    slack: &mut BusSlack,
+) -> Vec<Spill> {
+    if rep.file_excess > 0 || rep.grp_excess > 0 || rep.tight_file_rows.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    let mut cands = Vec::new();
+    collect_row_loads((s, rep), (&rep.tight_file_rows, 0), (&mut seen, &mut cands));
+    cands.sort_by_key(|c| (c.tier, c.dist, c.rev_hits, c.rev_life, c.val));
+    choose_full_batch((rctx, s, rep), &cands, (1, slack))
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Fallback pass ordering when no carried schedule or critical rows are available.
+fn legacy_again_passes(rctx: &ReloadCtx, vals: &[AgainEntry]) -> Vec<Vec<AgainEntry>> {
+    let (mut zero, mut paid) = (Vec::new(), Vec::new());
+    for entry in vals {
+        if zero_ireg_cost(rctx, entry.0, rctx.tab_free_pm) {
+            zero.push(entry.clone());
+        } else if paid_allowed(rctx, entry.0) {
+            paid.push(entry.clone());
+        }
+    }
+    vec![zero, paid]
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Partition `vals` into `(z_cut, p_cut, z_rest, p_rest)` ranked by `(crit_hits, gap)`.
+fn split_again_by_crit(
+    rctx: &ReloadCtx,
+    (s, crit): (&Ims, &BTreeSet<usize>),
+    vals: &[AgainEntry],
+) -> (
+    Vec<AgainEntry>,
+    Vec<AgainEntry>,
+    Vec<AgainEntry>,
+    Vec<AgainEntry>,
+) {
+    let (mut z_cut, mut p_cut): (Vec<RankedAgain>, Vec<RankedAgain>) = (Vec::new(), Vec::new());
+    let (mut z_rest, mut p_rest): (Vec<AgainEntry>, Vec<AgainEntry>) = (Vec::new(), Vec::new());
+    for (idx, (val, orig)) in vals.iter().enumerate() {
+        let is_zero = zero_ireg_cost(rctx, *val, rctx.tab_free_pm);
+        if !is_zero && !paid_allowed(rctx, *val) {
+            continue;
+        }
+        if let Some((hits, gap, direct)) = best_split_scored(s, rctx.d, (*val, crit)) {
+            let item = (hits, gap, idx, *val, direct);
+            if is_zero {
+                z_cut.push(item);
+            } else {
+                p_cut.push(item);
+            }
+        } else if is_zero {
+            z_rest.push((*val, orig.clone()));
+        } else {
+            p_rest.push((*val, orig.clone()));
+        }
+    }
+    (sort_ranked(z_cut), sort_ranked(p_cut), z_rest, p_rest)
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Sort critical-row-cutting candidates by widest freed gap first (then hits, then original index)
+/// so multi-read loads cut their largest span before wasting slots on narrow sub-gaps.
+fn sort_ranked(mut list: Vec<RankedAgain>) -> Vec<AgainEntry> {
+    list.sort_by_key(|&(hits, gap, idx, val, _)| {
+        (std::cmp::Reverse(gap), std::cmp::Reverse(hits), idx, val)
+    });
+    list.into_iter().map(|(_, _, _, v, d)| (v, d)).collect()
+}
+
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1010, REQ-TC-1011
+/// Whether a paid second load of `val` fits in its bus's index-register or table-absorption budget.
+fn paid_allowed(rctx: &ReloadCtx, val: usize) -> bool {
+    can_spend_ireg(rctx, val) || table_absorbable(rctx, val)
 }
 
 // TRLC-LINKS: REQ-TC-977
@@ -139,15 +457,17 @@ fn again_batch_limit(rep: Option<&EvalReport>) -> usize {
     }
 }
 
-// TRLC-LINKS: REQ-TC-917, REQ-TC-919
-/// Cut at most one zero-index-register over-live load spanning `>= 2` `hot_file_rows` before
-/// applying `Why::Apart` (avoiding premature `apart` rebuilds or paid DM-ireg spills).
+// TRLC-LINKS: REQ-TC-917, REQ-TC-919, REQ-TC-1010
+/// Cut at most one over-live load spanning `hot_file_rows` before applying `Why::Apart`: uses
+/// zero-cost loads spanning `>= 2` hot rows normally, or `>= 1` row (with paid fallback) when
+/// stalled on small `file_excess`.
 pub(crate) fn pick_hot_reloads(
     (cx, ii, p): (&Ctx, i32, &Params),
     (d, carry): (&Desc, &Option<Carry>),
+    escalate: bool,
 ) -> Vec<Spill> {
-    let (mut free_dm, mut free_pm) = bus_slack(cx, d, ii);
-    if free_dm <= 0 && free_pm <= 0 {
+    let mut slack = compute_bus_slack(cx, d, ii);
+    if !slack.any_free() {
         return Vec::new();
     }
     let Some(ims) = rebuild_ims((cx, ii, p), carry) else {
@@ -157,22 +477,219 @@ pub(crate) fn pick_hot_reloads(
     if rep.hot_file_rows.is_empty() {
         return Vec::new();
     }
-    let rctx = build_reload_ctx((cx, p), (d, Some(&ims)), free_pm);
+    let rctx = build_reload_ctx((cx, p), (d, Some(&ims)), slack.tab_pm);
+    let small_esc = escalate && rep.file_excess <= SMALL_EXCESS_CAP;
+    let best = collect_hot_cands(&ims, &rep, if small_esc { 1 } else { 2 });
+    let crit: BTreeSet<usize> = rep.hot_file_rows.iter().copied().collect();
+    let pick = choose_full_pass((&rctx, &ims, &crit), (&best, true), (1, &mut slack));
+    if !pick.is_empty() || !small_esc {
+        return pick;
+    }
+    choose_full_pass((&rctx, &ims, &crit), (&best, false), (1, &mut slack))
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Collect loaded candidates spanning at least `min_hits` rows of `rep.hot_file_rows`.
+fn collect_hot_cands(ims: &Ims, rep: &EvalReport, min_hits: usize) -> Vec<FullCand> {
     let mut best = Vec::new();
     let mut seen = BTreeSet::new();
-    collect_row_loads(
-        (&ims, &rep),
-        (&rep.hot_file_rows, 1),
-        (&mut seen, &mut best),
-    );
-    best.retain(|c| c.rev_hits.0 >= 2);
+    collect_row_loads((ims, rep), (&rep.hot_file_rows, 1), (&mut seen, &mut best));
+    best.retain(|c| c.rev_hits.0 >= min_hits);
     best.sort_by_key(|c| (c.tier, c.dist, c.rev_hits, c.rev_life, c.val));
-    let crit: BTreeSet<usize> = rep.hot_file_rows.iter().copied().collect();
-    choose_full_pass(
-        (&rctx, &ims, &crit),
-        (&best, true),
-        (1, &mut free_dm, &mut free_pm),
-    )
+    best
+}
+
+// TRLC-LINKS: REQ-TC-1010, REQ-TC-1012
+/// Select one scratch spill of a computed value spanning `hot_file_rows` (or `tight_file_rows`
+/// when stalled on zero-excess wrap-colouring) to close a small residual `file_excess <= max_excess`
+/// when no critical-row-cutting second load closes it and bus/index-register budgets allow.
+pub(crate) fn pick_small_excess_spill(
+    (cx, ii, p): (&Ctx, i32, &Params),
+    (d, carry): (&Desc, &Option<Carry>),
+    (already_spilled, max_excess): (&BTreeSet<usize>, usize),
+) -> Vec<Spill> {
+    let slack = compute_bus_slack(cx, d, ii);
+    let Some(ims) = rebuild_ims((cx, ii, p), carry) else {
+        return Vec::new();
+    };
+    let rep = eval::evaluate(&ims);
+    if rep.file_excess > max_excess {
+        return Vec::new();
+    }
+    let crit_rows = if rep.hot_file_rows.is_empty() {
+        &rep.tight_file_rows
+    } else {
+        &rep.hot_file_rows
+    };
+    if crit_rows.is_empty() {
+        return Vec::new();
+    }
+    let rctx = build_reload_ctx((cx, p), (d, Some(&ims)), slack.tab_pm);
+    if !can_spill_scratch(&rctx, slack) {
+        return Vec::new();
+    }
+    let crit: BTreeSet<usize> = crit_rows.iter().copied().collect();
+    best_small_spill_cand((&ims, &rep, d), (&crit, already_spilled))
+        .into_iter()
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1010, REQ-TC-1011, REQ-TC-1012
+/// Whether bus and index-register budgets allow adding one scratch spill (1 store + 1 reload).
+fn can_spill_scratch(rctx: &ReloadCtx, slack: BusSlack) -> bool {
+    if slack.tot < 2 || (slack.dm < 2 && slack.pm < 2) {
+        return false;
+    }
+    let existing = rctx
+        .d
+        .regions
+        .iter()
+        .enumerate()
+        .find(|(_, rg)| rg.kind == RegionKind::Scratch);
+    if let Some((rg_idx, _)) = existing {
+        let next_words = (rctx.laid.hot[rg_idx] + 1) as i64 * rctx.laid.w;
+        if next_words <= laid::WINDOW {
+            return true;
+        }
+    }
+    slack.tab_pm >= 2 || can_spend_dm_ireg(rctx) || can_spend_pm_ireg(rctx)
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Pick the single highest-impact computed value spanning `crit` to scratch-spill.
+fn best_small_spill_cand(
+    (s, rep, d): (&Ims, &EvalReport, &Desc),
+    (crit, already_spilled): (&BTreeSet<usize>, &BTreeSet<usize>),
+) -> Option<Spill> {
+    let mut best: Option<(SpillKey, Spill)> = None;
+    for u in &rep.units {
+        if already_spilled.contains(&u.val) || d.is_pinned(u.val) || load_info(d, u.val).is_some() {
+            continue;
+        }
+        let Some((hits, span, direct)) = best_spill_direct(s, d, (u.val, u.w, crit)) else {
+            continue;
+        };
+        let key = (hits, span, u.life, std::cmp::Reverse(u.val));
+        if best.as_ref().is_none_or(|b| key > b.0) {
+            best = Some((key, make_spill(u.val, direct)));
+        }
+    }
+    best.map(|(_, sp)| sp)
+}
+
+// TRLC-LINKS: REQ-TC-1010, REQ-TC-1012
+/// Choose the `direct` statement set for scratch-spilling computed value `val` (written at `w`)
+/// that frees the most rows in `crit` (and longest span). For values crossing an exit guard,
+/// preserves the pre-guard direct split so the store precedes `guard exit` and the reload follows
+/// it; non-crossing pre-guard or post-guard values use standard read-gap splits.
+fn best_spill_direct(
+    s: &Ims,
+    d: &Desc,
+    (val, w, crit): (usize, i32, &BTreeSet<usize>),
+) -> Option<(usize, i32, Vec<usize>)> {
+    let def = crate::spill::def_stmt(d, val)?;
+    if let Some(g) = super::exit_fix::exit_guard_index(d) {
+        if def < g && (g + 1..d.stmts.len()).any(|j| crate::spill::reads(&d.stmts[j], val)) {
+            return exit_spill_direct(s, d, (val, w, g, crit));
+        }
+    }
+    non_exit_spill_direct(s, d, (val, w, def, crit))
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Pre-guard `direct` split for an exit-guard crossing value `val`.
+fn exit_spill_direct(
+    s: &Ims,
+    d: &Desc,
+    (val, w, g, crit): (usize, i32, usize, &BTreeSet<usize>),
+) -> Option<(usize, i32, Vec<usize>)> {
+    let has_post = (g + 1..d.stmts.len()).any(|j| crate::spill::renamable(d, &d.stmts[j], val));
+    if !has_post {
+        return None;
+    }
+    let pre: Vec<usize> = (0..=g)
+        .filter(|&j| crate::spill::reads(&d.stmts[j], val))
+        .collect();
+    eval_spill_direct(s, d, (val, w, &pre, crit)).map(|(h, sp)| (h, sp, pre))
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Evaluate `must_direct` and read-gap `direct` splits for a non-exit scratch spill of `val`.
+fn non_exit_spill_direct(
+    s: &Ims,
+    d: &Desc,
+    (val, w, def, crit): (usize, i32, usize, &BTreeSet<usize>),
+) -> Option<(usize, i32, Vec<usize>)> {
+    let must: Vec<usize> = (def + 1..d.stmts.len())
+        .filter(|&j| {
+            crate::spill::reads(&d.stmts[j], val) && !crate::spill::renamable(d, &d.stmts[j], val)
+        })
+        .collect();
+    let mut cands: Vec<Vec<usize>> = vec![must.clone()];
+    for cut in sorted_read_times(s, val) {
+        let mut dir = direct_stmts_up_to(s, val, cut);
+        dir.extend(must.iter().copied());
+        dir.sort_unstable();
+        dir.dedup();
+        cands.push(dir);
+    }
+    let mut best: Option<(DirectKey, Vec<usize>)> = None;
+    for dir in cands {
+        let Some((hits, span)) = eval_spill_direct(s, d, (val, w, &dir, crit)) else {
+            continue;
+        };
+        let key = (hits, span, std::cmp::Reverse(dir.len()));
+        if best.as_ref().is_none_or(|b| key > b.0) {
+            best = Some((key, dir));
+        }
+    }
+    best.map(|((h, sp, _), d)| (h, sp, d))
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Compute `(crit_hits, freed_span)` for spilling `val` (defined at `w`) with direct readers `dir`.
+fn eval_spill_direct(
+    s: &Ims,
+    d: &Desc,
+    (val, w, dir, crit): (usize, i32, &[usize], &BTreeSet<usize>),
+) -> Option<(usize, i32)> {
+    let def = crate::spill::def_stmt(d, val)?;
+    let moved_stmts: BTreeSet<usize> = (def + 1..d.stmts.len())
+        .filter(|j| !dir.contains(j) && crate::spill::renamable(d, &d.stmts[*j], val))
+        .collect();
+    if moved_stmts.is_empty() {
+        return None;
+    }
+    let res_lat = s.rows.cx.m.result_lat().max(1);
+    let load_lat = s.rows.cx.m.load_lat().max(1);
+    let mut t0 = w + res_lat;
+    let mut t1 = i32::MAX;
+    for &(o, pos) in &s.rows.cx.g.uses[val] {
+        let rt = s.read_time((o, pos));
+        if moved_stmts.contains(&o) {
+            t1 = t1.min(rt);
+        } else {
+            t0 = t0.max(rt);
+        }
+    }
+    let span = t1.saturating_sub(load_lat) - t0;
+    if t1 == i32::MAX || span <= 0 {
+        return None;
+    }
+    let hits = gap_crit_hits((t0, t1), (load_lat, s.rows.ii), crit);
+    (hits > 0).then_some((hits, span))
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Construct a scratch-spill [`Spill`] entry for `val` keeping `direct` on the original value.
+fn make_spill(val: usize, direct: Vec<usize>) -> Spill {
+    Spill {
+        val,
+        direct,
+        remat: false,
+        again: false,
+        skip: false,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -184,22 +701,18 @@ pub(crate) fn pick_full_reloads(
     (d, carry): (&Desc, &Option<Carry>),
     full: &Full,
 ) -> Vec<Spill> {
-    let (mut free_dm, mut free_pm) = bus_slack(cx, d, ii);
-    if free_dm <= 0 && free_pm <= 0 {
+    let mut slack = compute_bus_slack(cx, d, ii);
+    if !slack.any_free() {
         return Vec::new();
     }
     let Some(ims) = rebuild_ims((cx, ii, p), carry) else {
         return Vec::new();
     };
-    let rctx = build_reload_ctx((cx, p), (d, Some(&ims)), free_pm);
+    let rctx = build_reload_ctx((cx, p), (d, Some(&ims)), slack.tab_pm);
     let rep = eval::evaluate(&ims);
     let cands = rank_full_candidates(&ims, &rep, full);
     let limit = full.over.clamp(1, SWING_AGAIN_BATCH);
-    choose_full_batch(
-        (&rctx, &ims, &rep),
-        &cands,
-        (limit, &mut free_dm, &mut free_pm),
-    )
+    choose_full_batch((&rctx, &ims, &rep), &cands, (limit, &mut slack))
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -222,25 +735,60 @@ fn rebuild_ims<'c, 'a>(
     Some(s)
 }
 
-// TRLC-LINKS: REQ-TC-917
-/// Build [`ReloadCtx`] summarizing laid-out object state and static base DM index-register demand.
+// TRLC-LINKS: REQ-TC-917, REQ-TC-1011
+/// Build [`ReloadCtx`] summarizing laid-out object state and static DM/PM index-register demand.
 fn build_reload_ctx<'c, 'a>(
     (cx, p): (&'c Ctx<'a>, &Params),
     (d, ims): (&'c Desc, Option<&Ims<'c, 'a>>),
-    free_pm_init: i32,
+    tab_free_pm: i32,
 ) -> ReloadCtx<'c, 'a> {
     let hot: Vec<usize> = p.hot.iter().copied().collect();
     let laid = Laid::with_levels(cx, (&hot, p.levels));
     let dm_hot_tab_objs = ims.map_or(0, |s| count_dm_hot_tab_objs(&s.rows, &laid));
-    let dm_iregs_used = static_dm_iregs((cx, d, &laid), (ims, dm_hot_tab_objs, free_pm_init));
+    let dm_iregs_used = static_dm_iregs((cx, d, &laid), (ims, dm_hot_tab_objs, tab_free_pm));
+    let pm_iregs_used = static_pm_iregs((cx, d, &laid), ims);
     ReloadCtx {
         cx,
         d,
         laid,
         dm_hot_tab_objs,
         dm_iregs_used,
-        free_pm_init,
+        pm_iregs_used,
+        tab_free_pm,
     }
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Minimum non-broadcast general PM index registers required by `d`'s base layout.
+fn static_pm_iregs((cx, d, laid): (&Ctx, &Desc, &Laid), ims: Option<&Ims>) -> usize {
+    let mut regs = 0usize;
+    for rg_idx in 0..d.regions.len() {
+        regs += region_pm_iregs((cx, d, laid), rg_idx, ims);
+    }
+    regs
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Base PM general index registers required by region `rg_idx`.
+fn region_pm_iregs((cx, d, laid): (&Ctx, &Desc, &Laid), rg_idx: usize, ims: Option<&Ims>) -> usize {
+    let rg = &d.regions[rg_idx];
+    if rg.bus == DBus::Dm || !region_has_non_bcast_access(d, rg_idx) {
+        return 0;
+    }
+    if rg.bus == DBus::Any {
+        let on_pm = ims.is_none_or(|s| region_used_on_bus(&s.rows, rg_idx, Bus::Pm));
+        return usize::from(on_pm);
+    }
+    if !laid::laid(cx, rg_idx) {
+        return 1;
+    }
+    let has_main = d
+        .objs
+        .iter()
+        .enumerate()
+        .any(|(o, ob)| ob.region == rg_idx && laid.main[o]);
+    let runs = laid.runs.iter().filter(|r| r.region == rg_idx).count();
+    usize::from(has_main) + laid.windows(rg_idx) + runs
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -308,7 +856,7 @@ fn region_dm_iregs(
     usize::from(has_main) + laid.windows(rg_idx) + runs
 }
 
-// TRLC-LINKS: REQ-TC-917
+// TRLC-LINKS: REQ-TC-917, REQ-TC-1012
 /// Base DM index registers needed by a `bus=any` region (`Table` or `Scratch`).
 fn flex_region_dm_iregs(
     (d, laid): (&Desc, &Laid),
@@ -322,7 +870,7 @@ fn flex_region_dm_iregs(
         let main_r = usize::from(free_pm == 0 || has_dm);
         return main_r + (hot_w.max(0) as usize);
     }
-    usize::from(free_pm == 0 || has_dm)
+    usize::from(ims.map_or(free_pm == 0, |s| region_used_on_dm(&s.rows, rg_idx)))
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -337,19 +885,26 @@ fn region_has_non_bcast_access(d: &Desc, rg_idx: usize) -> bool {
     })
 }
 
-// TRLC-LINKS: REQ-TC-917
-/// Whether any placed op of region `rg_idx` currently uses `Bus::Dm` in `r`.
-fn region_used_on_dm(r: &Rows, rg_idx: usize) -> bool {
+// TRLC-LINKS: REQ-TC-917, REQ-TC-1011
+/// Whether any placed op of region `rg_idx` currently uses `bus` in `r`.
+fn region_used_on_bus(r: &Rows, rg_idx: usize, bus: Bus) -> bool {
     (0..r.cx.g.ops.len()).any(|o| {
-        let on_dm = r.t[o].is_some_and(|t| r.bus_at(o, t) == Some(Bus::Dm));
-        on_dm && crate::rows::region_of(r.cx, o) == Some(rg_idx)
+        let hit = r.t[o].is_some_and(|t| r.bus_at(o, t) == Some(bus));
+        hit && crate::rows::region_of(r.cx, o) == Some(rg_idx)
     })
 }
 
-// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977
-/// Remaining `(free_dm, free_pm)` bus slots of `d` at `ii`, matching `bound::accesses` on
-/// whole-instruction (`alone`) rows and returning `free_pm == 0` when no region may use PM.
-pub(crate) fn bus_slack(cx: &Ctx, d: &Desc, ii: i32) -> (i32, i32) {
+// TRLC-LINKS: REQ-TC-917
+/// Whether any placed op of region `rg_idx` currently uses `Bus::Dm` in `r`.
+fn region_used_on_dm(r: &Rows, rg_idx: usize) -> bool {
+    region_used_on_bus(r, rg_idx, Bus::Dm)
+}
+
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977, REQ-TC-1011
+/// Remaining `(dm, pm, tot)` bus-slot slack and unused PM table cache slots `tab_pm` at `ii`,
+/// accounting for flexible `Table` accesses shifting between PM and DM so PM-only regions (`bus=pm`)
+/// are not starved whenever `dm + pm + tab < avail + pm_cap`.
+fn compute_bus_slack(cx: &Ctx, d: &Desc, ii: i32) -> BusSlack {
     let (dm, pm, tab, whole, alone) = count_bus_demand(cx, d);
     let avail = (ii - alone).max(0);
     let has_pm = d.regions.iter().any(|r| r.bus != DBus::Dm);
@@ -359,10 +914,16 @@ pub(crate) fn bus_slack(cx: &Ctx, d: &Desc, ii: i32) -> (i32, i32) {
         0
     };
     let (whole_dm, whole_pm) = split_whole_regions(&whole, (pm_cap - pm).max(0));
-    let tab_pm = tab.min((pm_cap - pm - whole_pm).max(0));
-    let free_pm = (pm_cap - pm - whole_pm - tab_pm).max(0);
-    let free_dm = (avail - dm - whole_dm - (tab - tab_pm)).max(0);
-    (free_dm, free_pm)
+    let tot = (avail + pm_cap - dm - pm - whole_dm - whole_pm - tab).max(0);
+    let dm_free = (avail - dm - whole_dm).max(0).min(tot);
+    let pm_free = (pm_cap - pm - whole_pm).max(0).min(tot);
+    let tab_pm = (pm_cap - pm - whole_pm - tab).max(0);
+    BusSlack {
+        dm: dm_free,
+        pm: pm_free,
+        tot,
+        tab_pm,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-977
@@ -490,29 +1051,30 @@ fn can_spend_dm_ireg(rctx: &ReloadCtx) -> bool {
     rctx.dm_iregs_used < crate::addr::chain_pool(Bus::Dm)
 }
 
-// TRLC-LINKS: REQ-TC-916, REQ-TC-917
-/// Split `Why::Again` candidates into `(zero_ireg_cost, paid_ireg_cost)` keeping original order.
-fn partition_by_ireg_cost<'a>(
-    rctx: &ReloadCtx,
-    vals: &'a [AgainEntry],
-) -> (Vec<&'a AgainEntry>, Vec<&'a AgainEntry>) {
-    let (mut zero, mut paid) = (Vec::new(), Vec::new());
-    for entry in vals {
-        if zero_ireg_cost(rctx, entry.0, rctx.free_pm_init) {
-            zero.push(entry);
-        } else {
-            paid.push(entry);
-        }
-    }
-    (zero, paid)
+// TRLC-LINKS: REQ-TC-1011
+/// Whether the PM general index-register pool still has a spare register for a paid reload.
+fn can_spend_pm_ireg(rctx: &ReloadCtx) -> bool {
+    rctx.pm_iregs_used < crate::addr::chain_pool(Bus::Pm)
 }
 
-// TRLC-LINKS: REQ-TC-916, REQ-TC-917
-/// Take up to `limit` valid budgeted reloads from `entries`, deducting from `(free_dm, free_pm)`.
-fn take_batch(
+// TRLC-LINKS: REQ-TC-1011
+/// Whether the index-register pool for `val`'s region bus still has a spare register.
+fn can_spend_ireg(rctx: &ReloadCtx, val: usize) -> bool {
+    let Some((obj, _)) = load_info(rctx.d, val) else {
+        return false;
+    };
+    match rctx.d.regions[rctx.d.objs[obj].region].bus {
+        DBus::Pm => can_spend_pm_ireg(rctx),
+        _ => can_spend_dm_ireg(rctx),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-1010, REQ-TC-1011
+/// Take up to `limit` valid budgeted reloads from owned `entries`, deducting from `slack`.
+fn take_owned_batch(
     rctx: &ReloadCtx,
-    entries: &[&AgainEntry],
-    (limit, free_dm, free_pm): (usize, &mut i32, &mut i32),
+    entries: &[AgainEntry],
+    (limit, slack): (usize, &mut BusSlack),
 ) -> Vec<Spill> {
     let mut pick = Vec::new();
     for entry in entries {
@@ -520,7 +1082,7 @@ fn take_batch(
             break;
         }
         let sp = make_again(entry.0, entry.1.clone());
-        if take_bus_slot(rctx.d, &sp, (free_dm, free_pm)) {
+        if take_bus_slot(rctx.d, &sp, slack) {
             pick.push(sp);
         }
     }
@@ -629,7 +1191,7 @@ fn circ_dist(a: i32, b: i32, ii: i32) -> i32 {
 fn choose_full_batch(
     (rctx, s, rep): (&ReloadCtx, &Ims, &EvalReport),
     cands: &[FullCand],
-    (limit, free_dm, free_pm): (usize, &mut i32, &mut i32),
+    (limit, slack): (usize, &mut BusSlack),
 ) -> Vec<Spill> {
     let crit_rows = if rep.hot_file_rows.is_empty() {
         &rep.tight_file_rows
@@ -637,85 +1199,104 @@ fn choose_full_batch(
         &rep.hot_file_rows
     };
     let crit: BTreeSet<usize> = crit_rows.iter().copied().collect();
-    let pick = choose_full_pass((rctx, s, &crit), (cands, true), (limit, free_dm, free_pm));
+    let pick = choose_full_pass((rctx, s, &crit), (cands, true), (limit, slack));
     if !pick.is_empty() {
         return pick;
     }
-    choose_full_pass(
-        (rctx, s, &crit),
-        (cands, false),
-        (limit.min(1), free_dm, free_pm),
-    )
+    choose_full_pass((rctx, s, &crit), (cands, false), (limit.min(1), slack))
 }
 
-// TRLC-LINKS: REQ-TC-917, REQ-TC-977
+// TRLC-LINKS: REQ-TC-917, REQ-TC-977, REQ-TC-1011
 /// Single pass selecting `zero_only` or paid second loads from `cands` for `Why::Full`.
 fn choose_full_pass(
     (rctx, s, crit): (&ReloadCtx, &Ims, &BTreeSet<usize>),
     (cands, zero_only): (&[FullCand], bool),
-    (limit, free_dm, free_pm): (usize, &mut i32, &mut i32),
+    (limit, slack): (usize, &mut BusSlack),
 ) -> Vec<Spill> {
     let mut pick = Vec::new();
     for c in cands {
         if pick.len() >= limit {
             break;
         }
-        if !full_cand_allowed(rctx, (c.val, *free_pm, zero_only)) {
+        if !full_cand_allowed(rctx, (c.val, slack.tab_pm, zero_only)) {
             continue;
         }
         let Some(direct) = best_split_direct(s, rctx.d, (c.val, crit)) else {
             continue;
         };
         let sp = make_again(c.val, direct);
-        if take_bus_slot(rctx.d, &sp, (free_dm, free_pm)) {
+        if take_bus_slot(rctx.d, &sp, slack) {
             pick.push(sp);
         }
     }
     pick
 }
 
-// TRLC-LINKS: REQ-TC-917, REQ-TC-977
+// TRLC-LINKS: REQ-TC-917, REQ-TC-977, REQ-TC-1011
 /// Whether candidate loaded value `val` is eligible in a `zero_only` or paid `Why::Full` pass.
-fn full_cand_allowed(rctx: &ReloadCtx, (val, free_pm, zero_only): (usize, i32, bool)) -> bool {
-    let is_zero = zero_ireg_cost(rctx, val, free_pm);
+fn full_cand_allowed(rctx: &ReloadCtx, (val, tab_free_pm, zero_only): (usize, i32, bool)) -> bool {
+    let is_zero = zero_ireg_cost(rctx, val, tab_free_pm);
     if zero_only {
         return is_zero;
     }
-    !is_zero && (can_spend_dm_ireg(rctx) || table_absorbable(rctx, val))
+    !is_zero && paid_allowed(rctx, val)
 }
 
-// TRLC-LINKS: REQ-TC-917
+// TRLC-LINKS: REQ-TC-917, REQ-TC-1010
 /// Choose the `direct` statement set that cuts loaded value `val` across a critical row (or
-/// its widest read gap `> 1` when `crit` is empty) such that `reload::moved` succeeds.
+/// its widest read gap `> load_lat` when `crit` is empty) such that `reload::moved` succeeds.
 fn best_split_direct(
     s: &Ims,
     d: &Desc,
     (val, crit): (usize, &BTreeSet<usize>),
 ) -> Option<Vec<usize>> {
-    for cut in ranked_split_cuts(s, val, crit) {
+    best_split_scored(s, d, (val, crit)).map(|(_, _, direct)| direct)
+}
+
+// TRLC-LINKS: REQ-TC-1010
+/// Return `(crit_hits, gap, direct)` for the highest-impact valid reload split of `val`.
+fn best_split_scored(
+    s: &Ims,
+    d: &Desc,
+    (val, crit): (usize, &BTreeSet<usize>),
+) -> Option<(usize, i32, Vec<usize>)> {
+    for (hits, gap, cut) in ranked_split_cuts(s, val, crit) {
         let direct = direct_stmts_up_to(s, val, cut);
         let sp = make_again(val, direct.clone());
         if crate::reload::moved(d, &sp).is_some() {
-            return Some(direct);
+            return Some((hits, gap, direct));
         }
     }
     None
 }
 
-// TRLC-LINKS: REQ-TC-917
-/// Candidate cut times between consecutive reads of `val` (gap `> 1`): when `crit` is
-/// non-empty, restricts to gaps crossing at least one critical row so every emitted second
-/// load strictly relieves pressure on a critical row.
-fn ranked_split_cuts(s: &Ims, val: usize, crit: &BTreeSet<usize>) -> Vec<i32> {
+// TRLC-LINKS: REQ-TC-917, REQ-TC-1010
+/// Candidate `(crit_hits, gap, cut)` tuples between consecutive reads of `val` (`gap > load_lat`):
+/// when `crit` is non-empty, requires at least one critical row in `(t0 + 1)..=(t1 - load_lat)`
+/// so every emitted second load can strictly relieve pressure on a critical row.
+fn ranked_split_cuts(s: &Ims, val: usize, crit: &BTreeSet<usize>) -> Vec<(usize, i32, i32)> {
+    let lat = s.rows.cx.m.load_lat().max(1);
     let reads = sorted_read_times(s, val);
-    let mut cuts: Vec<(i32, i32)> = reads
+    let mut cuts: Vec<(usize, i32, i32)> = reads
         .windows(2)
-        .filter(|w| w[1] - w[0] > 1)
-        .filter(|w| crit.is_empty() || gap_crosses_crit((w[0], w[1]), crit, s.rows.ii))
-        .map(|w| (w[1] - w[0], w[0]))
+        .filter(|w| w[1] - w[0] > lat)
+        .filter_map(|w| {
+            let hits = if crit.is_empty() {
+                (w[1] - lat - w[0]) as usize
+            } else {
+                gap_crit_hits((w[0], w[1]), (lat, s.rows.ii), crit)
+            };
+            (hits > 0).then_some((hits, w[1] - w[0], w[0]))
+        })
         .collect();
-    cuts.sort_by_key(|&(gap, cut)| (std::cmp::Reverse(gap), std::cmp::Reverse(cut)));
-    cuts.into_iter().map(|x| x.1).collect()
+    cuts.sort_by_key(|&(hits, gap, cut)| {
+        (
+            std::cmp::Reverse(gap),
+            std::cmp::Reverse(hits),
+            std::cmp::Reverse(cut),
+        )
+    });
+    cuts
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -729,11 +1310,20 @@ fn sorted_read_times(s: &Ims, val: usize) -> Vec<i32> {
     reads
 }
 
-// TRLC-LINKS: REQ-TC-917
-/// Whether the open interval `(t0, t1)` between consecutive reads crosses any row in `crit`.
-fn gap_crosses_crit((t0, t1): (i32, i32), crit: &BTreeSet<usize>, ii: i32) -> bool {
-    let end = t1.min(t0 + ii);
-    (t0 + 1..=end).any(|t| crit.contains(&(t.rem_euclid(ii) as usize)))
+// TRLC-LINKS: REQ-TC-917, REQ-TC-1010
+/// Count rows in `crit` that fall inside the actually freeable interval `(t0 + 1)..=(t1 - load_lat)`.
+fn gap_crit_hits(
+    (t0, t1): (i32, i32),
+    (load_lat, ii): (i32, i32),
+    crit: &BTreeSet<usize>,
+) -> usize {
+    let end = (t1 - load_lat).min(t0 + ii);
+    if end <= t0 {
+        return 0;
+    }
+    (t0 + 1..=end)
+        .filter(|&t| crit.contains(&(t.rem_euclid(ii) as usize)))
+        .count()
 }
 
 // TRLC-LINKS: REQ-TC-917
@@ -749,26 +1339,58 @@ fn direct_stmts_up_to(s: &Ims, val: usize, cut: i32) -> Vec<usize> {
     direct
 }
 
-// TRLC-LINKS: REQ-TC-916, REQ-TC-917
-/// Claim one bus slot from `(free_dm, free_pm)` for valid second-load `sp`, preferring PM for
-/// flexible `Table` reloads while PM cache has room.
-fn take_bus_slot(d: &Desc, sp: &Spill, (free_dm, free_pm): (&mut i32, &mut i32)) -> bool {
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-1011
+/// Claim one bus slot from `slack` for valid second-load `sp`, tracking both per-bus and total
+/// slack so flexible `Table` accesses shifting to DM free PM slots for `DBus::Pm` reloads.
+fn take_bus_slot(d: &Desc, sp: &Spill, slack: &mut BusSlack) -> bool {
     let Some((obj, _)) = load_info(d, sp.val) else {
         return false;
     };
-    if crate::reload::moved(d, sp).is_none() {
+    if slack.tot <= 0 || crate::reload::moved(d, sp).is_none() {
         return false;
     }
     let rg = &d.regions[d.objs[obj].region];
-    let slot = match rg.bus {
-        DBus::Pm => free_pm,
-        DBus::Any if rg.kind == RegionKind::Table && *free_pm > 0 => free_pm,
-        _ => free_dm,
-    };
-    if *slot <= 0 {
+    match rg.bus {
+        DBus::Pm => claim_pm_slot(slack),
+        DBus::Dm => claim_dm_slot(slack),
+        DBus::Any => claim_any_slot(slack, rg.kind == RegionKind::Table),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Deduct one PM-only slot from `slack` if available.
+fn claim_pm_slot(slack: &mut BusSlack) -> bool {
+    if slack.pm <= 0 {
         return false;
     }
-    *slot -= 1;
+    slack.pm -= 1;
+    slack.tot -= 1;
+    slack.dm = slack.dm.min(slack.tot);
+    slack.tab_pm = (slack.tab_pm - 1).max(0);
+    true
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Deduct one DM-only slot from `slack` if available.
+fn claim_dm_slot(slack: &mut BusSlack) -> bool {
+    if slack.dm <= 0 {
+        return false;
+    }
+    slack.dm -= 1;
+    slack.tot -= 1;
+    slack.pm = slack.pm.min(slack.tot);
+    true
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Deduct one flexible (`bus=any`) slot from `slack`, preferring unused PM cache for tables.
+fn claim_any_slot(slack: &mut BusSlack, is_table: bool) -> bool {
+    if is_table && slack.tab_pm > 0 {
+        return claim_pm_slot(slack);
+    }
+    slack.tot -= 1;
+    slack.dm = slack.dm.min(slack.tot);
+    slack.pm = slack.pm.min(slack.tot);
     true
 }
 

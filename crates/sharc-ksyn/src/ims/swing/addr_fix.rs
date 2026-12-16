@@ -579,8 +579,9 @@ fn try_swap_hot_with_main_same_bus(s: &mut Ims, ac: &AddrCtx, tier: u8) -> bool 
     false
 }
 
-// TRLC-LINKS: REQ-TC-977
-/// Find a movable `main` op on `ac.bus` at a clean row and swap cycles atomically with hot `op`.
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1012
+/// Find a movable `main` op on `ac.bus` at a clean modulo row and swap modulo rows atomically
+/// with hot `op` (matching congruent cycles across stages via `nearest_mod_in`).
 fn swap_hot_with_same_bus_main(
     s: &mut Ims,
     op: usize,
@@ -593,35 +594,59 @@ fn swap_hot_with_same_bus_main(
         return false;
     };
     let win1 = s.window(op);
-    let mut mains: Vec<(i32, usize)> = (0..s.rows.cx.g.ops.len())
+    let mut mains: Vec<(i32, usize, i32, i32)> = (0..s.rows.cx.g.ops.len())
         .filter_map(|m| clean_same_bus_main(s, (op, t1, win1), (m, ac.bus, laid)))
         .collect();
     mains.sort_unstable();
-    for (_, m) in mains.into_iter().take(DEST_ROW_CAP) {
-        if commit_same_bus_swap(s, (op, t1, &c1), (m, ac, tier)) {
+    for (_, m, nt1, nt2) in mains.into_iter().take(DEST_ROW_CAP) {
+        if commit_same_bus_swap(s, (op, t1, nt1, &c1), (m, nt2, ac, tier)) {
             return true;
         }
     }
     false
 }
 
-// TRLC-LINKS: REQ-TC-977
-/// Distance and op index if `m` is a movable `main` op on `bus` at a clean row inside `win1`
-/// whose own window contains `t1`.
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1012
+/// Distance, op index, and target times `(dist, m, nt1, nt2)` if `m` is a movable `main` op on
+/// `bus` at a clean modulo row reachable from `win1` whose own window reaches `t1 mod ii`.
 fn clean_same_bus_main(
     s: &Ims,
     (op, t1, (lo1, hi1)): (usize, i32, (i32, i32)),
     (m, bus, laid): (usize, Bus, &Laid),
-) -> Option<(i32, usize)> {
+) -> Option<(i32, usize, i32, i32)> {
     if m == op || !repair::movable_node(&s.rows, m) {
         return None;
     }
     let t2 = s.rows.t[m]?;
-    if t2 < lo1 || t2 > hi1 || !is_main_on_clean_row(&s.rows, (m, t2, bus), laid) {
+    if !is_main_on_clean_row(&s.rows, (m, t2, bus), laid) {
         return None;
     }
-    let (lo2, hi2) = s.window(m);
-    (t1 >= lo2 && t1 <= hi2).then_some(((t2 - t1).abs(), m))
+    let ii = s.rows.ii;
+    let nt1 = nearest_mod_in(t1, t2.rem_euclid(ii), (lo1, hi1), ii)?;
+    let nt2 = nearest_mod_in(t2, t1.rem_euclid(ii), s.window(m), ii)?;
+    let dist = (nt1 - t1).abs() + (nt2 - t2).abs();
+    Some((dist, m, nt1, nt2))
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Nearest cycle in `lo..=hi` congruent to `q (mod ii)` relative to `target`.
+fn nearest_mod_in(target: i32, q: i32, (lo, hi): (i32, i32), ii: i32) -> Option<i32> {
+    if lo > hi {
+        return None;
+    }
+    let rem = (q - lo).rem_euclid(ii);
+    let first = lo + rem;
+    if first > hi {
+        return None;
+    }
+    let k = ((target - first).max(0) / ii).min((hi - first) / ii);
+    let a = first + k * ii;
+    let b = a + ii;
+    if b <= hi && (b - target).abs() < (a - target).abs() {
+        Some(b)
+    } else {
+        Some(a)
+    }
 }
 
 // TRLC-LINKS: REQ-TC-977
@@ -645,19 +670,19 @@ fn other_side_clear(r: &Rows, t: i32, bus: Bus) -> bool {
     other_free && sl.mv.is_none() && sl.call.is_none()
 }
 
-// TRLC-LINKS: REQ-TC-977
-/// Atomically swap hot `op` (at `t1`) with same-bus `main` op `m` and check edges and pressure.
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1012
+/// Atomically swap hot `op` (`t1 -> nt1`) with same-bus `main` op `m` (`t2 -> nt2`).
 fn commit_same_bus_swap(
     s: &mut Ims,
-    (op, t1, c1): (usize, i32, &[(i32, Claim)]),
-    (m, ac, tier): (usize, &AddrCtx, u8),
+    (op, t1, nt1, c1): (usize, i32, i32, &[(i32, Claim)]),
+    (m, nt2, ac, tier): (usize, i32, &AddrCtx, u8),
 ) -> bool {
     let Some((t2, c2)) = s.rows.snapshot(m) else {
         return false;
     };
     s.rows.take(op);
     s.rows.take(m);
-    let ok = s.rows.put_on(op, t2, ac.bus) && s.rows.put_on(m, t1, ac.bus) && s.edges_hold();
+    let ok = s.rows.put_on(op, nt1, ac.bus) && s.rows.put_on(m, nt2, ac.bus) && s.edges_hold();
     if ok && accept_addr_move(s, ac.base_score, tier) {
         return true;
     }
@@ -1059,9 +1084,9 @@ fn demotable_in_pm_set(r: &Rows, (ac, laid): (&AddrCtx, &Laid), (v, set): (usize
     r.t[v].is_some_and(|vt| r.mrt.pm_set(vt) == set)
 }
 
-// TRLC-LINKS: REQ-TC-914, REQ-TC-971
-/// Atomically move `v` from `PM` to a nearby non-hot `DM` row (preferring in-place) and place `op`
-/// at `(t, Pm)`, restoring `v` and taking `op` on failure.
+// TRLC-LINKS: REQ-TC-914, REQ-TC-971, REQ-TC-1012
+/// Atomically move `v` from `PM` to a nearby DM row not holding a hot non-scratch op and place
+/// `op` at `(t, Pm)`, restoring `v` and taking `op` on failure.
 fn do_set_demote_move(
     s: &mut Ims,
     (op, t, v): (usize, i32, usize),
@@ -1075,7 +1100,8 @@ fn do_set_demote_move(
     let dm_rows: Vec<i32> = wave::nearest_rows(vt, vlo, vhi)
         .into_iter()
         .filter(|&d| {
-            !row_has_hot(&s.rows, Some(laid), d) && s.rows.plan_on(v, d, Bus::Dm).is_some()
+            !row_has_hot_for(&s.rows, Some(laid), d, ac.bus)
+                && s.rows.plan_on(v, d, Bus::Dm).is_some()
         })
         .take(4)
         .collect();
@@ -1530,10 +1556,35 @@ fn kickable_partner(r: &Rows, ac: &AddrCtx, (op, t): (usize, i32)) -> Option<usi
     (clear && partner_is_kickable(r, ac, (op, other))).then_some(other)
 }
 
-// TRLC-LINKS: REQ-TC-914
-/// Whether opposite-bus op `other` is distinct from `op`, movable, and not hot.
+// TRLC-LINKS: REQ-TC-914, REQ-TC-1012
+/// Whether opposite-bus op `other` is distinct from `op`, movable, and either non-hot or a
+/// PM-fixed `Scratch` op while repairing a DM shortfall (PM has 7 iregs for small scratch blocks).
 fn partner_is_kickable(r: &Rows, ac: &AddrCtx, (op, other): (usize, usize)) -> bool {
-    other != op && repair::movable_node(r, other) && !needs_solo(r, ac.laid.as_ref(), other)
+    let free_pm_scratch = ac.bus == Bus::Dm && is_pm_scratch_op(r, other);
+    other != op
+        && repair::movable_node(r, other)
+        && (!needs_solo(r, ac.laid.as_ref(), other) || free_pm_scratch)
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Whether `op` is a PM-fixed `Scratch` access under `Params::swing`.
+fn is_pm_scratch_op(r: &Rows, op: usize) -> bool {
+    r.p.swing
+        && region_of(r.cx, op)
+            .is_some_and(|rg| r.cx.d.regions[rg].kind == crate::desc::RegionKind::Scratch)
+        && r.buses(op) == [Bus::Pm]
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Like [`row_has_hot`], except when repairing `Bus::Dm` a PM-fixed `Scratch` op does not block
+/// pairing a DM `main` access onto its row.
+fn row_has_hot_for(r: &Rows, laid_opt: Option<&Laid>, t: i32, bus: Bus) -> bool {
+    let sl = r.mrt.at(t);
+    let dm_hot = sl.dm.is_some_and(|op| needs_solo(r, laid_opt, op));
+    let pm_hot = sl.pm.is_some_and(|op| {
+        needs_solo(r, laid_opt, op) && !(bus == Bus::Dm && is_pm_scratch_op(r, op))
+    });
+    dm_hot || pm_hot
 }
 
 // TRLC-LINKS: REQ-TC-914

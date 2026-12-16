@@ -74,8 +74,9 @@ pub(crate) fn build<'c, 'a>(
     (carry, log): (Option<&Carry>, bool),
 ) -> Result<Ims<'c, 'a>, String> {
     let tgt = (cx, ii, p);
+    let is_rewrite = carry.is_some_and(|c| c.aligned(&cx.d.stmts).iter().any(Option::is_none));
     let patched = try_carry(tgt, carry, log);
-    if carry_good_enough(&patched, p.apart.is_empty()) {
+    if carry_good_enough(&patched, p.apart.is_empty() || is_rewrite) {
         return Ok(patched.expect("checked").0);
     }
     let skip_fallback = patched.is_some();
@@ -562,10 +563,10 @@ fn swing_anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
     out
 }
 
-// TRLC-LINKS: REQ-TC-919
-/// Guard anchor times for exit-guard descriptions: tries the balanced 1-stage midpoint first
-/// (leaving slack on both pre-guard and post-guard halves inside `0..ii`), then boundary splits,
-/// 2-stage, and free.
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
+/// Guard anchor times for exit-guard descriptions: tries the 2-stage cross-overlap anchor first
+/// when `pre_need + post_need + 4 > ii` (so post-guard ALUs can pack onto pre-guard Muls across
+/// stages), otherwise tries the balanced 1-stage midpoint, boundary splits, 2-stage, and free.
 fn exit_swing_anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
     let Some(g) = (0..cx.g.ops.len()).find(|&o| cx.unit(o) == Unit::Call) else {
         return vec![None];
@@ -575,7 +576,10 @@ fn exit_swing_anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
     let a_pre = pre_need.clamp(1, hi);
     let a_post = (ii - post_need).clamp(1, hi);
     let a_mid = ((a_pre + a_post) / 2).clamp(1, hi);
-    let mut out = Vec::with_capacity(5);
+    let mut out = Vec::with_capacity(6);
+    if p.stages >= 2 && pre_need + post_need + 4 > ii {
+        push_unique_anchor(&mut out, Some(ii + a_mid));
+    }
     for a in [Some(a_mid), Some(a_pre), Some(a_post)] {
         push_unique_anchor(&mut out, a);
     }
@@ -617,9 +621,10 @@ fn pre_guard_rows(cx: &Ctx, g: usize) -> i32 {
     (pm.max(pa) + pl + 2).max(depth_g + 1)
 }
 
-// TRLC-LINKS: REQ-TC-919
-/// Estimate rows needed after exit guard `g` from post-guard compute and DM-only memory ops.
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
+/// Estimate rows needed after exit guard `g` from post-guard compute, DM memory, and latency depth.
 fn post_guard_rows(cx: &Ctx, g: usize) -> i32 {
+    let depth = post_guard_depth(cx, g);
     let (mut qm, mut qa, mut qdm) = (0i32, 0i32, 0i32);
     for o in (g + 1)..cx.g.ops.len() {
         match cx.unit(o) {
@@ -629,7 +634,23 @@ fn post_guard_rows(cx: &Ctx, g: usize) -> i32 {
             _ => {}
         }
     }
-    qm.max(qa).max(qdm).max(1)
+    qm.max(qa).max(qdm).max(depth + 1).max(1)
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Latency-weighted longest same-iteration path from exit guard `g` to any post-guard op.
+fn post_guard_depth(cx: &Ctx, g: usize) -> i32 {
+    let n = cx.g.ops.len();
+    let mut d = vec![0i32; n];
+    for o in g..n {
+        for &ei in &cx.outs[o] {
+            let e = cx.g.edges[ei];
+            if e.dist == 0 && e.to > o {
+                d[e.to] = d[e.to].max(d[o] + e.lat);
+            }
+        }
+    }
+    d[g + 1..].iter().copied().max().unwrap_or(0)
 }
 
 // TRLC-LINKS: REQ-TC-919

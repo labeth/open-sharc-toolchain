@@ -579,11 +579,19 @@ pub(crate) fn slack_mul_alu_pref(cx: &Ctx, ii: i32, apart: &BTreeSet<usize>) -> 
     build_half_pref(cx, (&used_m, &used_a), (&shared, chosen))
 }
 
-// TRLC-LINKS: REQ-TC-912
-/// Compute packing pair slack (`max_packable_pairs - needed_pairs`) at `ii` under `pref`.
-pub(super) fn pack_slack(cx: &Ctx, ii: i32, pref: &[u16]) -> i32 {
-    let mut pm = 0usize;
-    let mut pa = 0usize;
+// TRLC-LINKS: REQ-TC-912, REQ-TC-1011
+/// Signed packing pair slack (`max_packable_pairs - raw_needed_pairs`) under optimal `optMF`
+/// (negative when `ii` cannot pack without splitting shared `(Mul, Alu)` values).
+pub(crate) fn true_pack_slack(cx: &Ctx, ii: i32, apart: &BTreeSet<usize>) -> i32 {
+    let pref = opt_mul_alu_pref(cx, apart);
+    let (pm, pa) = count_pref_ops(cx, &pref);
+    pm.min(pa) as i32 - raw_needed_pairs(cx, ii) as i32
+}
+
+// TRLC-LINKS: REQ-TC-912, REQ-TC-1011
+/// Count `(packable_muls, packable_alus)` fitting `pref`.
+fn count_pref_ops(cx: &Ctx, pref: &[u16]) -> (usize, usize) {
+    let (mut pm, mut pa) = (0usize, 0usize);
     for o in 0..cx.g.ops.len() {
         if !fits_pref(cx, o, pref) {
             continue;
@@ -591,6 +599,30 @@ pub(super) fn pack_slack(cx: &Ctx, ii: i32, pref: &[u16]) -> i32 {
         pm += usize::from(cx.unit(o) == Unit::Mul);
         pa += usize::from(cx.unit(o) == Unit::Alu);
     }
+    (pm, pa)
+}
+
+// TRLC-LINKS: REQ-TC-912, REQ-TC-1011
+/// Unclamped packed `(Mul, Alu)` pairs needed to fit all compute/select/guard/tf rows into `ii`.
+pub(crate) fn raw_needed_pairs(cx: &Ctx, ii: i32) -> usize {
+    let mut rows = 0usize;
+    let call_extra = usize::from(cx.m.clear_dist(Hazard::CondBranchAfterCompute) > 1);
+    for o in 0..cx.g.ops.len() {
+        rows += match cx.unit(o) {
+            Unit::Mul | Unit::Alu => 1,
+            Unit::Sel => 2,
+            Unit::Call => 1 + call_extra,
+            _ if cx.tf_lane(o) => 1,
+            _ => 0,
+        };
+    }
+    rows.saturating_sub(ii.max(0) as usize)
+}
+
+// TRLC-LINKS: REQ-TC-912
+/// Compute packing pair slack (`max_packable_pairs - needed_pairs`) at `ii` under `pref`.
+pub(super) fn pack_slack(cx: &Ctx, ii: i32, pref: &[u16]) -> i32 {
+    let (pm, pa) = count_pref_ops(cx, pref);
     let need = needed_pairs(cx, ii, (pm, pa));
     pm.min(pa) as i32 - need as i32
 }
@@ -645,18 +677,213 @@ fn record_mf_op(cx: &Ctx, o: usize, ((muls, alus), (used_m, used_a)): MfCollect<
     }
 }
 
-// TRLC-LINKS: REQ-TC-912
+// TRLC-LINKS: REQ-TC-912, REQ-TC-1011
 /// Choose which shared values go to ALU (`bit = 1`) vs Mul (`bit = 0`) meeting `cap` pairs and
-/// maximizing total packable ops `pm + pa`.
+/// maximizing total packable ops `pm + pa`. Decomposes `shared` into op-connected components and
+/// combines exact per-component Pareto tables via DP so kernels with `> 16` shared values stay
+/// exact whenever each component has `<= 16` values.
 fn pick_shared_mask(
     cx: &Ctx,
     (muls, alus): (&[usize], &[usize]),
     (shared, cap): (&[usize], usize),
 ) -> Vec<bool> {
+    if shared.is_empty() {
+        return Vec::new();
+    }
     if shared.len() <= EXACT_SHARED_MAX {
         return exact_shared_mask(cx, (muls, alus), (shared, cap));
     }
-    greedy_shared_mask(cx, (muls, alus), shared)
+    let comps = shared_components(cx, (muls, alus), shared);
+    dp_combine_components(cx, (muls, alus), (&comps, shared, cap))
+}
+
+/// One Pareto-optimal choice for a shared-value connected component: `(lost_m, lost_a, to_alu)`.
+type CompOption = (usize, usize, Vec<bool>);
+/// Per-component DP backpointers `prev[ci][lost_m] = (prev_lost_m, option_index)`.
+type DpBack = [Vec<Option<(usize, usize)>>];
+
+// TRLC-LINKS: REQ-TC-1011
+/// Partition indices `0..shared.len()` into connected components linked by common MF readers.
+fn shared_components(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    shared: &[usize],
+) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..shared.len()).collect();
+    for &o in muls.iter().chain(alus) {
+        let hits: Vec<usize> = shared
+            .iter()
+            .enumerate()
+            .filter(|&(_, v)| cx.g.ops[o].srcs.contains(v))
+            .map(|(i, _)| i)
+            .collect();
+        for w in hits.windows(2) {
+            let (ra, rb) = (find_root(&mut parent, w[0]), find_root(&mut parent, w[1]));
+            parent[rb] = ra;
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for i in 0..shared.len() {
+        groups.entry(find_root(&mut parent, i)).or_default().push(i);
+    }
+    groups.into_values().collect()
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Combine per-component Pareto `(lost_m, lost_a)` options by 1D DP to maximize
+/// `(min(pm, pa).min(cap), pm + pa, min(pm, pa))` across all components.
+fn dp_combine_components(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    (comps, shared, cap): (&[Vec<usize>], &[usize], usize),
+) -> Vec<bool> {
+    let opts: Vec<Vec<CompOption>> = comps
+        .iter()
+        .map(|c| comp_pareto_options(cx, (muls, alus), (shared, c)))
+        .collect();
+    let max_m = muls.len();
+    let mut dp = vec![usize::MAX; max_m + 1];
+    dp[0] = 0;
+    let mut prev: Vec<Vec<Option<(usize, usize)>>> = Vec::with_capacity(opts.len());
+    for c_opts in &opts {
+        let (next, step) = dp_step_component(&dp, c_opts, max_m);
+        dp = next;
+        prev.push(step);
+    }
+    let best_lm = pick_best_dp_lm(&dp, (muls.len(), alus.len(), cap));
+    reconstruct_dp_mask((shared.len(), comps, &opts), (&prev, best_lm))
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Advance 1D DP `dp[lost_m] = min_lost_a` across one component's Pareto options.
+fn dp_step_component(
+    dp: &[usize],
+    c_opts: &[CompOption],
+    max_m: usize,
+) -> (Vec<usize>, Vec<Option<(usize, usize)>>) {
+    let mut next = vec![usize::MAX; max_m + 1];
+    let mut step = vec![None; max_m + 1];
+    for (lm0, &la0) in dp.iter().enumerate() {
+        if la0 == usize::MAX {
+            continue;
+        }
+        for (oi, &(dlm, dla, _)) in c_opts.iter().enumerate() {
+            let lm1 = lm0 + dlm;
+            let la1 = la0 + dla;
+            if lm1 <= max_m && la1 < next[lm1] {
+                next[lm1] = la1;
+                step[lm1] = Some((lm0, oi));
+            }
+        }
+    }
+    (next, step)
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Select optimal total `lost_m` from final DP table maximizing `(min(pm, pa).min(cap), pm + pa, min(pm, pa))`.
+fn pick_best_dp_lm(dp: &[usize], (nm, na, cap): (usize, usize, usize)) -> usize {
+    let mut best = ((0usize, 0usize, 0usize), 0usize);
+    for (lm, &la) in dp.iter().enumerate() {
+        if la == usize::MAX || la > na {
+            continue;
+        }
+        let (pm, pa) = (nm - lm, na - la);
+        let key = (pm.min(pa).min(cap), pm + pa, pm.min(pa));
+        if key > best.0 {
+            best = (key, lm);
+        }
+    }
+    best.1
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Reconstruct full `shared.len()` assignment from DP backpointers ending at `best_lm`.
+fn reconstruct_dp_mask(
+    (n_shared, comps, opts): (usize, &[Vec<usize>], &[Vec<CompOption>]),
+    (prev, mut cur_lm): (&DpBack, usize),
+) -> Vec<bool> {
+    let mut out = vec![false; n_shared];
+    for ci in (0..comps.len()).rev() {
+        let Some((prev_lm, oi)) = prev[ci][cur_lm] else {
+            break;
+        };
+        for (&si, &bit) in comps[ci].iter().zip(&opts[ci][oi].2) {
+            out[si] = bit;
+        }
+        cur_lm = prev_lm;
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Compute Pareto-optimal `(lost_m, lost_a, to_alu)` options for one connected component `comp`.
+fn comp_pareto_options(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    (shared, comp): (&[usize], &[usize]),
+) -> Vec<CompOption> {
+    let vals: Vec<usize> = comp.iter().map(|&i| shared[i]).collect();
+    let cm: Vec<usize> = muls
+        .iter()
+        .copied()
+        .filter(|&o| vals.iter().any(|v| cx.g.ops[o].srcs.contains(v)))
+        .collect();
+    let ca: Vec<usize> = alus
+        .iter()
+        .copied()
+        .filter(|&o| vals.iter().any(|v| cx.g.ops[o].srcs.contains(v)))
+        .collect();
+    if vals.len() > EXACT_SHARED_MAX {
+        return vec![greedy_comp_option(cx, (&cm, &ca), &vals)];
+    }
+    exact_comp_pareto(cx, (&cm, &ca), &vals)
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Exact Pareto table `(lost_m -> min lost_a, mask)` for a component with `<= 16` values.
+fn exact_comp_pareto(cx: &Ctx, (cm, ca): (&[usize], &[usize]), vals: &[usize]) -> Vec<CompOption> {
+    let mb: Vec<u32> = cm.iter().map(|&o| shared_bits(cx, o, vals)).collect();
+    let ab: Vec<u32> = ca.iter().map(|&o| shared_bits(cx, o, vals)).collect();
+    let mut best_la: Vec<Option<(usize, u32)>> = vec![None; cm.len() + 1];
+    for mask in 0..(1u32 << vals.len()) {
+        let lm = mb.iter().filter(|&&b| b & mask != 0).count();
+        let la = ab.iter().filter(|&&b| b & !mask != 0).count();
+        if best_la[lm].is_none_or(|(old, _)| la < old) {
+            best_la[lm] = Some((la, mask));
+        }
+    }
+    best_la
+        .into_iter()
+        .enumerate()
+        .filter_map(|(lm, entry)| {
+            let (la, mask) = entry?;
+            let bits = (0..vals.len()).map(|i| (mask >> i) & 1 != 0).collect();
+            Some((lm, la, bits))
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Greedy fallback single option when one connected component alone exceeds `EXACT_SHARED_MAX`.
+fn greedy_comp_option(cx: &Ctx, (cm, ca): (&[usize], &[usize]), vals: &[usize]) -> CompOption {
+    let bits = greedy_shared_mask(cx, (cm, ca), vals);
+    let lm = cm
+        .iter()
+        .filter(|&&o| {
+            vals.iter()
+                .zip(&bits)
+                .any(|(v, &b)| b && cx.g.ops[o].srcs.contains(v))
+        })
+        .count();
+    let la = ca
+        .iter()
+        .filter(|&&o| {
+            vals.iter()
+                .zip(&bits)
+                .any(|(v, &b)| !b && cx.g.ops[o].srcs.contains(v))
+        })
+        .count();
+    (lm, la, bits)
 }
 
 // TRLC-LINKS: REQ-TC-912

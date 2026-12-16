@@ -44,21 +44,16 @@ pub fn key(cx: &Ctx, b: &Budget) -> u64 {
     fnv(text.as_bytes())
 }
 
-// TRLC-LINKS: REQ-TC-975
+// TRLC-LINKS: REQ-TC-975, REQ-TC-1013
 /// The search's mode and policy in the key: the constructive core's mode, the spill rounds,
 /// the robust rules, the pressure share, rematerialisation and [`search::SEARCH_POLICY`], so a
 /// record made under another mode or an older search (a serial schedule, say) is never
-/// replayed for a search that could do better.
+/// replayed for a search that could do better. Non-swing keys keep policy `3` byte-identical.
 fn key_policy(b: &Budget) -> String {
+    let policy = if b.swing { search::SEARCH_POLICY } else { 3 };
     format!(
         " core {} spill {}x{} robust {} pressure {} remat {} policy {}",
-        b.core,
-        b.spill.0,
-        b.spill.1,
-        b.robust,
-        b.pressure,
-        b.remat,
-        search::SEARCH_POLICY
+        b.core, b.spill.0, b.spill.1, b.robust, b.pressure, b.remat, policy
     )
 }
 
@@ -268,4 +263,25 @@ pub fn parse_knobs(text: &str) -> Option<Knobs> {
             None => None,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // TRLC-LINKS: REQ-TC-1013
+    /// The swing search's cache key carries [`search::SEARCH_POLICY`] (4), so records of the
+    /// older swing search are searched again, while the key without swing keeps `policy 3`
+    /// byte for byte (non-swing records stay valid).
+    #[test]
+    fn search_policy_raised_only_for_swing_keys() {
+        let off = Budget::default();
+        let on = Budget {
+            swing: true,
+            ..Budget::default()
+        };
+        assert!(key_policy(&off).ends_with(" policy 3"));
+        assert_eq!(search::SEARCH_POLICY, 4);
+        assert!(key_policy(&on).ends_with(" policy 4"));
+    }
 }

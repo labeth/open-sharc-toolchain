@@ -8,7 +8,7 @@
 //! an II early when repair rounds stall on `file_excess > 0` (the stall stop is a heuristic
 //! early stop, not a sound bound).
 
-use super::{eval, exit_fix, orient, reload_fix};
+use super::{eval, exit_fix, orient};
 use crate::desc::{Bus as DBus, Desc, Stmt};
 use crate::ims::{Carry, Ims};
 use crate::ir::{Kind, Unit};
@@ -18,8 +18,12 @@ use sharc_isa::machine::Hazard;
 
 /// Maximum shared `Mul`/`Alu` register units enumerated exhaustively for the exact pair floor.
 const EXACT_SHARED_MAX: usize = 16;
-/// Maximum feasible split subsets enumerated when computing the bus-budgeted sound pair floor.
-const SPLIT_SUBSET_CAP: usize = 256;
+/// Maximum shared units in one connected component for 3-state budgeted enumeration.
+const COMP_BUDGET_MAX: usize = 8;
+/// Maximum total free bus slots tracked explicitly in the 2D component budget DP.
+const MAX_BUDGET_DP: usize = 16;
+/// Maximum total shared units tracked by bitmasks in [`max_sound_consistent_pairs`].
+const MAX_SHARED_UNITS: usize = 64;
 /// Consecutive register-miss rounds with `file_excess > 0` and no strict progress before stopping.
 const STALE_EXCESS_LIMIT: usize = 3;
 /// Multiplier over `file_cap` above which unrecoverable slow progress stops an II early.
@@ -39,41 +43,61 @@ fn stale_limit_for(file_excess: usize, file_cap: usize) -> usize {
 }
 
 /// Heuristic per-II register-pressure early-stop tracker for `core::at_ii` under
-/// `Params::swing` (REQ-TC-973). This stall gate is a heuristic early stop, not a sound bound.
+/// `Params::swing` (REQ-TC-973, REQ-TC-1010). This stall gate is a heuristic early stop, not a
+/// sound bound, and never stops an II whose `(file_excess, file_excess + grp_excess)` is falling.
 pub(crate) struct SwingGate {
     best_excess: usize,
+    best_total: usize,
     stale_rounds: usize,
-    rounds_over: usize,
+    zero_rounds: usize,
 }
 
 impl SwingGate {
-    // TRLC-LINKS: REQ-TC-973
+    // TRLC-LINKS: REQ-TC-973, REQ-TC-1010, REQ-TC-1011
     /// Initialize a fresh progress gate at the start of an II.
     pub(crate) fn new() -> Self {
         Self {
             best_excess: usize::MAX,
+            best_total: usize::MAX,
             stale_rounds: 0,
-            rounds_over: 0,
+            zero_rounds: 0,
         }
     }
 
-    // TRLC-LINKS: REQ-TC-973
-    /// Record one `Miss::Registers` round's pre-color `file_excess` and return `Some(reason)`
-    /// for a heuristic early stop when `file_excess > 0` stalls. Never stops while `file_excess == 0`.
+    // TRLC-LINKS: REQ-TC-1010, REQ-TC-1011
+    /// Consecutive non-improving rounds (either `file_excess > 0` stalls or repeated `(0, 0)`
+    /// wrap-colouring misses past the first `(0, 0)` round) used to escalate paid cuts.
+    pub(crate) fn stale_rounds(&self) -> usize {
+        self.stale_rounds.max(self.zero_rounds.saturating_sub(1))
+    }
+
+    // TRLC-LINKS: REQ-TC-973, REQ-TC-1010, REQ-TC-1011
+    /// Record one `Miss::Registers` round's pre-color `(file_excess, grp_excess)` and return
+    /// `Some(reason)` for a heuristic early stop only when `file_excess > 0` stalls without
+    /// progress. Never stops while `file_excess == 0` or while `(file_excess, total)` is falling.
     pub(crate) fn check(
         &mut self,
-        (cx, d, ii): (&Ctx, &Desc, i32),
-        file_excess: usize,
+        cx: &Ctx,
+        (file_excess, grp_excess): (usize, usize),
     ) -> Option<String> {
         if file_excess == 0 {
             self.best_excess = usize::MAX;
+            self.best_total = usize::MAX;
             self.stale_rounds = 0;
-            self.rounds_over = 0;
+            self.zero_rounds = if grp_excess == 0 {
+                self.zero_rounds + 1
+            } else {
+                0
+            };
             return None;
         }
-        self.rounds_over += 1;
-        if file_excess < self.best_excess {
-            return self.record_improvement((cx, d, ii), file_excess);
+        self.zero_rounds = 0;
+        let total = file_excess + grp_excess;
+        if (file_excess, total) < (self.best_excess, self.best_total) {
+            self.best_excess = file_excess;
+            self.best_total = total;
+            self.stale_rounds = 0;
+            return None;
         }
         self.stale_rounds += 1;
         let file_cap = (16 - cx.pinned.count_ones()) as usize;
@@ -82,35 +106,6 @@ impl SwingGate {
             return Some(format!(
                 "no file_excess progress for {} rounds (best={}, cur={file_excess})",
                 self.stale_rounds, self.best_excess
-            ));
-        }
-        None
-    }
-
-    // TRLC-LINKS: REQ-TC-973
-    /// Update `best_excess` on strict improvement and stop if huge residual excess is
-    /// unreachable even at the last observed drop across all remaining bus-budgeted reload rounds.
-    fn record_improvement(
-        &mut self,
-        (cx, d, ii): (&Ctx, &Desc, i32),
-        file_excess: usize,
-    ) -> Option<String> {
-        let prev = self.best_excess;
-        self.best_excess = file_excess;
-        self.stale_rounds = 0;
-        if self.rounds_over < 3 || prev == usize::MAX {
-            return None;
-        }
-        let file_cap = (16 - cx.pinned.count_ones()) as usize;
-        if file_excess <= HUGE_EXCESS_MULT * file_cap {
-            return None;
-        }
-        let drop = prev - file_excess;
-        let (fdm, fpm) = reload_fix::bus_slack(cx, d, ii);
-        let rem_rounds = ((fdm + fpm).max(0) as usize).div_ceil(2);
-        if drop * rem_rounds.max(1) < file_excess {
-            return Some(format!(
-                "file_excess {file_excess} unreachable in {rem_rounds} reload rounds (last drop {drop})"
             ));
         }
         None
@@ -214,9 +209,9 @@ enum SplitCost {
 /// Sound upper-bound free bus-slot budget `(rem_dm, rem_pm, rem_tot)` at `ii`.
 type BusBudget = (i32, i32, i32);
 
-// TRLC-LINKS: REQ-TC-973
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1013
 /// Sound upper bound on simultaneously packable `(Mul, Alu)` pairs in `Rows` under `p` on the
-/// current description `cx` without future rewrites.
+/// current description `cx` without future rewrites, exact via op-connected component DP.
 #[cfg_attr(not(test), allow(dead_code))]
 fn max_consistent_pairs(cx: &Ctx, p: &Params) -> usize {
     let (units, base_mask, apart) = orient::init_tables(cx, p);
@@ -224,36 +219,48 @@ fn max_consistent_pairs(cx: &Ctx, p: &Params) -> usize {
     let shared: Vec<usize> = (0..units.len())
         .filter(|&u| used_m[u] && used_a[u])
         .collect();
-    if shared.is_empty() || shared.len() > EXACT_SHARED_MAX {
+    if shared.is_empty() {
         return muls.len().min(alus.len());
     }
-    exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared, 0))
+    exact_max_pairs_active(cx, (&muls, &alus), (&units, &shared))
 }
 
-// TRLC-LINKS: REQ-TC-973
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1013
 /// Sound upper bound on simultaneously packable `(Mul, Alu)` pairs over all subsets of shared
-/// register units that later rounds could split within the free DM/PM bus slots at `ii`.
+/// register units that later rounds could split within the free DM/PM bus slots at `ii`, using
+/// op-connected component DP so descriptions with `> 16` shared units stay exact and sound.
 fn max_sound_consistent_pairs(cx: &Ctx, ii: i32, p: &Params) -> usize {
     let (units, base_mask, apart) = orient::init_tables(cx, p);
     let (muls, alus, used_m, used_a) = collect_eligible_mf(cx, (&units, &base_mask, &apart));
     let shared: Vec<usize> = (0..units.len())
         .filter(|&u| used_m[u] && used_a[u])
         .collect();
-    if shared.is_empty() || shared.len() > EXACT_SHARED_MAX {
+    if shared.is_empty() || shared.len() > MAX_SHARED_UNITS {
         return muls.len().min(alus.len());
     }
     let budget = free_bus_budget(cx, ii);
     let crossing = exit_fix::crossing_values(cx.d);
     let costs: Vec<SplitCost> = shared
         .iter()
-        .map(|&su| unit_split_cost(cx, (&units, &crossing), su))
+        .map(|&su| filter_split_cost(unit_split_cost(cx, (&units, &crossing), su), budget))
         .collect();
-    let masks = feasible_split_masks(&costs, budget);
-    masks
-        .into_iter()
-        .map(|sm| exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared, sm)))
-        .max()
-        .unwrap_or(0)
+    if let Some(masks) = feasible_split_masks(&costs, budget) {
+        return masks
+            .into_iter()
+            .map(|sm| exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared, sm)))
+            .max()
+            .unwrap_or(0);
+    }
+    sound_comp_budget_pairs(cx, (&muls, &alus), (&units, &shared, &costs, budget.2))
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Downgrade any single split whose bus cost alone exceeds `budget` to `Unsplittable`.
+fn filter_split_cost(cost: SplitCost, budget: BusBudget) -> SplitCost {
+    match cost {
+        SplitCost::Slot(d, p, t) if !budget_covers((d, p, t), budget) => SplitCost::Unsplittable,
+        other => other,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-973
@@ -376,36 +383,43 @@ fn cheaper_split(a: SplitCost, b: SplitCost) -> SplitCost {
     }
 }
 
-// TRLC-LINKS: REQ-TC-973
-/// Sound set of split bitmasks dominating every feasible split subset within `budget`
-/// (falls back to splitting all splittable units if maximal subsets exceed [`SPLIT_SUBSET_CAP`]).
-fn feasible_split_masks(costs: &[SplitCost], budget: BusBudget) -> Vec<u32> {
+/// A shared unit left after free splits: `(unit, Some(slot_cost))` when a paid split is
+/// possible, `None` when unsplittable.
+type RemUnit = (usize, Option<usize>);
+
+/// Maximum feasible split subsets enumerated before switching to component budget DP.
+const SPLIT_SUBSET_CAP: usize = 256;
+
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1013
+/// Sound set of `u64` split bitmasks dominating every feasible split subset within `budget`, or
+/// `None` when maximal subsets exceed [`SPLIT_SUBSET_CAP`] (handled by component budget DP).
+fn feasible_split_masks(costs: &[SplitCost], budget: BusBudget) -> Option<Vec<u64>> {
     let (free_mask, paid, sum) = collect_paid_splits(costs);
-    let all_paid = paid.iter().fold(0u32, |m, &(i, _)| m | (1 << i));
+    let all_paid = paid.iter().fold(0u64, |m, &(i, _)| m | (1u64 << i));
     if paid.is_empty() || budget_covers(sum, budget) {
-        return vec![free_mask | all_paid];
+        return Some(vec![free_mask | all_paid]);
     }
     if budget.2 <= 0 {
-        return vec![free_mask];
+        return Some(vec![free_mask]);
     }
     let mut out = Vec::new();
     let mut overflow = false;
     enum_maximal_splits(&paid, (0, free_mask, budget), (&mut out, &mut overflow));
     if overflow || out.is_empty() {
-        return vec![free_mask | all_paid];
+        return None;
     }
-    out
+    Some(out)
 }
 
-// TRLC-LINKS: REQ-TC-973
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1013
 /// Partition `costs` into `(free_mask, paid_entries, total_paid_cost)`.
-fn collect_paid_splits(costs: &[SplitCost]) -> (u32, Vec<(usize, BusBudget)>, BusBudget) {
-    let mut free_mask = 0u32;
+fn collect_paid_splits(costs: &[SplitCost]) -> (u64, Vec<(usize, BusBudget)>, BusBudget) {
+    let mut free_mask = 0u64;
     let mut paid = Vec::new();
     let mut sum = (0, 0, 0);
     for (i, &c) in costs.iter().enumerate() {
         match c {
-            SplitCost::Free => free_mask |= 1 << i,
+            SplitCost::Free => free_mask |= 1u64 << i,
             SplitCost::Slot(d, p, t) => {
                 paid.push((i, (d, p, t)));
                 sum = (sum.0 + d, sum.1 + p, sum.2 + t);
@@ -428,13 +442,13 @@ fn sub_budget(rem: BusBudget, cost: BusBudget) -> BusBudget {
     (rem.0 - cost.0, rem.1 - cost.1, rem.2 - cost.2)
 }
 
-// TRLC-LINKS: REQ-TC-973
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1013
 /// Recursively enumerate feasible split masks in `paid[idx..]` fitting in `rem`, stopping if
-/// `out.len() >= SPLIT_SUBSET_CAP` (setting `overflow = true` for sound fallback).
+/// `out.len() >= SPLIT_SUBSET_CAP` (setting `overflow = true` for sound DP fallback).
 fn enum_maximal_splits(
     paid: &[(usize, BusBudget)],
-    (idx, mask, rem): (usize, u32, BusBudget),
-    acc: (&mut Vec<u32>, &mut bool),
+    (idx, mask, rem): (usize, u64, BusBudget),
+    acc: (&mut Vec<u64>, &mut bool),
 ) {
     if *acc.1 {
         return;
@@ -445,22 +459,22 @@ fn enum_maximal_splits(
     }
     let (bit, cost) = paid[idx];
     if budget_covers(cost, rem) {
-        let next = (idx + 1, mask | (1 << bit), sub_budget(rem, cost));
+        let next = (idx + 1, mask | (1u64 << bit), sub_budget(rem, cost));
         enum_maximal_splits(paid, next, (acc.0, acc.1));
     }
     enum_maximal_splits(paid, (idx + 1, mask, rem), acc);
 }
 
-// TRLC-LINKS: REQ-TC-973
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1013
 /// Record `mask` if no unselected paid split fits in `rem`, flagging `overflow` at cap.
 fn record_maximal_split(
     paid: &[(usize, BusBudget)],
-    (mask, rem): (u32, BusBudget),
-    (out, overflow): (&mut Vec<u32>, &mut bool),
+    (mask, rem): (u64, BusBudget),
+    (out, overflow): (&mut Vec<u64>, &mut bool),
 ) {
     let can_add = paid
         .iter()
-        .any(|&(i, cost)| (mask & (1 << i)) == 0 && budget_covers(cost, rem));
+        .any(|&(i, cost)| (mask & (1u64 << i)) == 0 && budget_covers(cost, rem));
     if can_add {
         return;
     }
@@ -515,36 +529,320 @@ fn op_eligible(cx: &Ctx, o: usize, (units, base_mask, apart): (&[usize], &[u16],
     orient::op_fits_base_tables(cx, o, (units, base_mask))
 }
 
-// TRLC-LINKS: REQ-TC-973
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1013
 /// Exact maximum `min(pm, pa)` over all half assignments of unsplit `shared` register units
 /// (`split_mask` bits are split across halves so both Muls and Alus may read them simultaneously).
 fn exact_max_pairs_split(
     cx: &Ctx,
     (muls, alus): (&[usize], &[usize]),
-    (units, shared, split_mask): (&[usize], &[usize], u32),
+    (units, shared, split_mask): (&[usize], &[usize], u64),
 ) -> usize {
     let active: Vec<usize> = shared
         .iter()
         .enumerate()
-        .filter(|&(i, _)| (split_mask & (1 << i)) == 0)
+        .filter(|&(i, _)| (split_mask & (1u64 << i)) == 0)
         .map(|(_, &su)| su)
         .collect();
+    exact_max_pairs_active(cx, (muls, alus), (units, &active))
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Exact maximum `min(pm, pa)` over all half assignments of `active` shared units via op-connected
+/// component decomposition and 1D Pareto DP (`muls.len().min(alus.len())` if any component > 16).
+fn exact_max_pairs_active(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    (units, active): (&[usize], &[usize]),
+) -> usize {
     if active.is_empty() {
         return muls.len().min(alus.len());
     }
-    let bits = |ops: &[usize]| -> Vec<u32> {
-        ops.iter()
-            .map(|&o| op_shared_unit_bits(cx, o, (units, &active)))
-            .collect()
-    };
-    let (mb, ab) = (bits(muls), bits(alus));
-    let mut best = 0usize;
-    for mask in 0..(1u32 << active.len()) {
-        let pm = mb.iter().filter(|&&b| b & mask == 0).count();
-        let pa = ab.iter().filter(|&&b| b & !mask == 0).count();
-        best = best.max(pm.min(pa));
+    let comps = active_components(cx, (muls, alus), (units, active));
+    if comps.iter().any(|c| c.len() > EXACT_SHARED_MAX) {
+        return muls.len().min(alus.len());
     }
-    best
+    let mut dp = vec![usize::MAX; muls.len() + 1];
+    dp[0] = 0;
+    for comp in &comps {
+        let c_units: Vec<usize> = comp.iter().map(|&i| active[i]).collect();
+        let opts = comp_pareto_pairs(cx, (muls, alus), (units, &c_units));
+        dp = dp_merge_pareto(&dp, &opts, muls.len());
+    }
+    best_pairs_from_dp(&dp, (muls.len(), alus.len()))
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Partition `active` indices into connected components linked by sharing a `Mul` or `Alu` op.
+fn active_components(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    (units, active): (&[usize], &[usize]),
+) -> Vec<Vec<usize>> {
+    let mut adj = vec![Vec::<usize>::new(); active.len()];
+    for &o in muls.iter().chain(alus) {
+        let hit: Vec<usize> = active
+            .iter()
+            .enumerate()
+            .filter(|&(_, &su)| cx.g.ops[o].srcs.iter().any(|&v| units[v] == su))
+            .map(|(i, _)| i)
+            .collect();
+        for i in 1..hit.len() {
+            adj[hit[0]].push(hit[i]);
+            adj[hit[i]].push(hit[0]);
+        }
+    }
+    collect_components(&adj)
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// DFS connected components of undirected adjacency list `adj`.
+fn collect_components(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut vis = vec![false; adj.len()];
+    let mut out = Vec::new();
+    for start in 0..adj.len() {
+        if vis[start] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut stack = vec![start];
+        vis[start] = true;
+        while let Some(u) = stack.pop() {
+            comp.push(u);
+            for &v in &adj[u] {
+                if !vis[v] {
+                    vis[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        out.push(comp);
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Exact Pareto table `(lost_m, min_lost_a)` over all `2^k` half assignments of component `c_units`.
+fn comp_pareto_pairs(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    (units, c_units): (&[usize], &[usize]),
+) -> Vec<(usize, usize)> {
+    let cm = ops_touching(cx, muls, (units, c_units));
+    let ca = ops_touching(cx, alus, (units, c_units));
+    let mb: Vec<u32> = cm
+        .iter()
+        .map(|&o| op_shared_unit_bits(cx, o, (units, c_units)))
+        .collect();
+    let ab: Vec<u32> = ca
+        .iter()
+        .map(|&o| op_shared_unit_bits(cx, o, (units, c_units)))
+        .collect();
+    let mut best = vec![usize::MAX; cm.len() + 1];
+    for mask in 0..(1u32 << c_units.len()) {
+        let lm = mb.iter().filter(|&&b| b & mask != 0).count();
+        let la = ab.iter().filter(|&&b| b & !mask != 0).count();
+        best[lm] = best[lm].min(la);
+    }
+    best.into_iter()
+        .enumerate()
+        .filter(|&(_, la)| la != usize::MAX)
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Subset of `ops` reading at least one unit in `c_units`.
+fn ops_touching(cx: &Ctx, ops: &[usize], (units, c_units): (&[usize], &[usize])) -> Vec<usize> {
+    ops.iter()
+        .copied()
+        .filter(|&o| {
+            cx.g.ops[o]
+                .srcs
+                .iter()
+                .any(|&v| c_units.contains(&units[v]))
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Merge one component's Pareto options `(dlm, dla)` into 1D DP `dp[lost_m] = min_lost_a`.
+fn dp_merge_pareto(dp: &[usize], opts: &[(usize, usize)], max_m: usize) -> Vec<usize> {
+    let mut next = vec![usize::MAX; max_m + 1];
+    for (lm0, &la0) in dp.iter().enumerate() {
+        if la0 == usize::MAX {
+            continue;
+        }
+        for &(dlm, dla) in opts {
+            let lm1 = lm0 + dlm;
+            if lm1 <= max_m {
+                next[lm1] = next[lm1].min(la0 + dla);
+            }
+        }
+    }
+    next
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Extract `max min(nm - lm, na - la)` from final DP table `dp[lm] = min_la`.
+fn best_pairs_from_dp(dp: &[usize], (nm, na): (usize, usize)) -> usize {
+    dp.iter()
+        .enumerate()
+        .filter(|&(_, &la)| la <= na)
+        .map(|(lm, &la)| (nm - lm).min(na - la))
+        .max()
+        .unwrap_or(0)
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Sound 2D component knapsack DP upper bound on consistent pairs under total free bus-slot
+/// budget `rem_tot` when maximal split subsets exceed [`SPLIT_SUBSET_CAP`].
+fn sound_comp_budget_pairs(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    (units, shared, costs, rem_tot): (&[usize], &[usize], &[SplitCost], i32),
+) -> usize {
+    let rem_u: Vec<RemUnit> = shared
+        .iter()
+        .zip(costs)
+        .filter_map(|(&su, &c)| match c {
+            SplitCost::Free => None,
+            SplitCost::Unsplittable => Some((su, None)),
+            SplitCost::Slot(_, _, t) => Some((su, Some(t.max(0) as usize))),
+        })
+        .collect();
+    let cap = (rem_tot.max(0) as usize).min(MAX_BUDGET_DP);
+    if rem_tot < 0 || rem_tot as usize > MAX_BUDGET_DP {
+        let unspl: Vec<usize> = rem_u
+            .iter()
+            .filter_map(|&(su, c)| c.is_none().then_some(su))
+            .collect();
+        return exact_max_pairs_active(cx, (muls, alus), (units, &unspl));
+    }
+    let active: Vec<usize> = rem_u.iter().map(|&(su, _)| su).collect();
+    let comps = active_components(cx, (muls, alus), (units, &active));
+    let mut dp = vec![vec![usize::MAX; muls.len() + 1]; cap + 1];
+    dp[0][0] = 0;
+    for comp in &comps {
+        let opts = comp_budget_pareto(cx, (muls, alus), (units, &rem_u, comp, cap));
+        dp = dp_merge_budget(&dp, &opts, (cap, muls.len()));
+    }
+    dp.iter()
+        .map(|row| best_pairs_from_dp(row, (muls.len(), alus.len())))
+        .max()
+        .unwrap_or(0)
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Sound Pareto options `(spent_slots, lost_m, min_lost_a)` for one component `comp`.
+fn comp_budget_pareto(
+    cx: &Ctx,
+    (muls, alus): (&[usize], &[usize]),
+    (units, rem_u, comp, cap): (&[usize], &[RemUnit], &[usize], usize),
+) -> Vec<(usize, usize, usize)> {
+    if comp.len() > COMP_BUDGET_MAX {
+        let unspl: Vec<usize> = comp
+            .iter()
+            .filter_map(|&i| rem_u[i].1.is_none().then_some(rem_u[i].0))
+            .collect();
+        if unspl.len() > EXACT_SHARED_MAX {
+            return vec![(0, 0, 0)];
+        }
+        return comp_pareto_pairs(cx, (muls, alus), (units, &unspl))
+            .into_iter()
+            .map(|(lm, la)| (0, lm, la))
+            .collect();
+    }
+    let c_units: Vec<usize> = comp.iter().map(|&i| rem_u[i].0).collect();
+    let c_costs: Vec<Option<usize>> = comp.iter().map(|&i| rem_u[i].1).collect();
+    let cm = ops_touching(cx, muls, (units, &c_units));
+    let ca = ops_touching(cx, alus, (units, &c_units));
+    let mb: Vec<u32> = cm
+        .iter()
+        .map(|&o| op_shared_unit_bits(cx, o, (units, &c_units)))
+        .collect();
+    let ab: Vec<u32> = ca
+        .iter()
+        .map(|&o| op_shared_unit_bits(cx, o, (units, &c_units)))
+        .collect();
+    let mut best = vec![vec![usize::MAX; cm.len() + 1]; cap + 1];
+    enum_comp_states(&c_costs, (&mb, &ab), (0, 0, 0, 0, cap), &mut best);
+    flatten_budget_table(&best)
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Enumerate `(Mul-half, Alu-half, Split)` states for component units within slot budget `cap`.
+fn enum_comp_states(
+    costs: &[Option<usize>],
+    (mb, ab): (&[u32], &[u32]),
+    (idx, spent, m_mask, a_mask, cap): (usize, usize, u32, u32, usize),
+    best: &mut [Vec<usize>],
+) {
+    if idx == costs.len() {
+        let lm = mb.iter().filter(|&&b| b & m_mask != 0).count();
+        let la = ab.iter().filter(|&&b| b & a_mask != 0).count();
+        best[spent][lm] = best[spent][lm].min(la);
+        return;
+    }
+    let bit = 1u32 << idx;
+    enum_comp_states(
+        costs,
+        (mb, ab),
+        (idx + 1, spent, m_mask, a_mask | bit, cap),
+        best,
+    );
+    enum_comp_states(
+        costs,
+        (mb, ab),
+        (idx + 1, spent, m_mask | bit, a_mask, cap),
+        best,
+    );
+    if let Some(c) = costs[idx] {
+        if spent + c <= cap {
+            enum_comp_states(
+                costs,
+                (mb, ab),
+                (idx + 1, spent + c, m_mask, a_mask, cap),
+                best,
+            );
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Flatten `best[spent][lm] = min_la` into reachable `(spent, lm, la)` triples.
+fn flatten_budget_table(best: &[Vec<usize>]) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for (t, row) in best.iter().enumerate() {
+        for (lm, &la) in row.iter().enumerate() {
+            if la != usize::MAX {
+                out.push((t, lm, la));
+            }
+        }
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Merge component `(dt, dlm, dla)` options into 2D budget DP `dp[spent][lost_m] = min_lost_a`.
+fn dp_merge_budget(
+    dp: &[Vec<usize>],
+    opts: &[(usize, usize, usize)],
+    (cap, max_m): (usize, usize),
+) -> Vec<Vec<usize>> {
+    let mut next = vec![vec![usize::MAX; max_m + 1]; cap + 1];
+    for (t0, row) in dp.iter().enumerate() {
+        for (lm0, &la0) in row.iter().enumerate() {
+            if la0 == usize::MAX {
+                continue;
+            }
+            for &(dt, dlm, dla) in opts {
+                if t0 + dt <= cap && lm0 + dlm <= max_m {
+                    let cell = &mut next[t0 + dt][lm0 + dlm];
+                    *cell = (*cell).min(la0 + dla);
+                }
+            }
+        }
+    }
+    next
 }
 
 // TRLC-LINKS: REQ-TC-973
@@ -646,13 +944,13 @@ fn exact_free_mem_slots(cx: &Ctx, ii: i32) -> i32 {
     (2 * ii - used).max(0)
 }
 
-// TRLC-LINKS: REQ-TC-973
-/// Exact post-`split_loads` pre-color `file_excess` of a placed swing `carry` (`None` if missing).
-pub(crate) fn carry_file_excess(
+// TRLC-LINKS: REQ-TC-973, REQ-TC-1010
+/// Exact post-`split_loads` pre-color `(file_excess, grp_excess)` of a placed swing `carry`.
+pub(crate) fn carry_excess(
     cx: &Ctx,
     (ii, p): (i32, &Params),
     carry: &Option<Carry>,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     let times = carry.as_ref()?.times();
     if times.len() != cx.g.ops.len() {
         return None;
@@ -663,7 +961,8 @@ pub(crate) fn carry_file_excess(
     }
     orient::refresh_hints(&mut s);
     s.split_loads();
-    Some(eval::evaluate(&s).file_excess)
+    let rep = eval::evaluate(&s);
+    Some((rep.file_excess, rep.grp_excess))
 }
 
 #[cfg(test)]
@@ -759,6 +1058,64 @@ mod tests {
         )
     }
 
+    // TRLC-LINKS: REQ-TC-1013
+    /// Kernel with 18 shared loaded values `x_k`, each read by one `fmul` and one `fadd`
+    /// (18 independent components, more than the old 16-unit exhaustive limit).
+    fn many_shared_ksd() -> String {
+        let mut t = String::from(
+            "kernel many_shared\nlanes 1\nregion A stream step=18 bus=pm\n\
+             region B stream step=18 bus=dm\nregion OUT stream step=36 bus=dm\n\
+             pin k2 r12 1.0\n",
+        );
+        for k in 0..18 {
+            t += &format!("x{k} = load A@{k}\ny{k} = load B@{k}\n");
+            t += &format!("m{k} = fmul x{k} y{k}\np{k} = fadd x{k} k2\n");
+            t += &format!("store OUT@{} m{k}\nstore OUT@{} p{k}\n", 2 * k, 2 * k + 1);
+        }
+        t
+    }
+
+    // TRLC-LINKS: REQ-TC-1013
+    /// Brute-force `max min(pm, pa)` over all `2^k` half assignments of `shared` (test oracle).
+    fn brute_pairs(cx: &Ctx, p: &Params) -> (usize, usize) {
+        let (units, base_mask, apart) = orient::init_tables(cx, p);
+        let (muls, alus, used_m, used_a) = collect_eligible_mf(cx, (&units, &base_mask, &apart));
+        let shared: Vec<usize> = (0..units.len())
+            .filter(|&u| used_m[u] && used_a[u])
+            .collect();
+        let bits = |ops: &[usize]| -> Vec<u32> {
+            ops.iter()
+                .map(|&o| op_shared_unit_bits(cx, o, (&units, &shared)))
+                .collect()
+        };
+        let (mb, ab) = (bits(&muls), bits(&alus));
+        let best = (0..(1u32 << shared.len()))
+            .map(|mask| {
+                let pm = mb.iter().filter(|&&b| b & mask == 0).count();
+                let pa = ab.iter().filter(|&&b| b & !mask == 0).count();
+                pm.min(pa)
+            })
+            .max()
+            .unwrap_or(0);
+        (best, shared.len())
+    }
+
+    // TRLC-LINKS: REQ-TC-1013
+    /// With more than 16 shared units, the component DP gives the exact consistent-pair count
+    /// (the brute-force oracle's), where the old code fell back to `min(muls, alus)`; the
+    /// floor it implies is therefore exact, not the weaker bus/compute bound.
+    #[test]
+    fn component_pair_floor_exact_beyond_16_shared_units() {
+        let d = crate::ksd::parse(&many_shared_ksd()).expect("parse");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let p = floor_test_params();
+        let (oracle, n_shared) = brute_pairs(&cx, &p);
+        assert_eq!(n_shared, 18);
+        assert_eq!(max_consistent_pairs(&cx, &p), oracle);
+        assert_eq!(oracle, 9);
+        assert_eq!(exact_compute_floor(&cx, &p), 36 - 9);
+    }
+
     // TRLC-LINKS: REQ-TC-973
     /// Sound bus-budgeted pair floor does NOT prune II 13 on `shared_floor_ksd` (free PM slots
     /// allow splitting `x0` in a later round), while on the bus-saturated variant (`0` free slots
@@ -820,7 +1177,7 @@ mod tests {
         );
     }
 
-    // TRLC-LINKS: REQ-TC-973
+    // TRLC-LINKS: REQ-TC-973, REQ-TC-1010
     /// Heuristic `SwingGate` stops an II after `STALE_EXCESS_LIMIT` non-improving `file_excess > 0`
     /// rounds and resets on strict improvement.
     #[test]
@@ -829,11 +1186,11 @@ mod tests {
         let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
         let mut gate = SwingGate::new();
         for (ex, expect_stop) in [(4, false), (2, false), (2, false), (3, false), (3, true)] {
-            assert_eq!(gate.check((&cx, &d, 10), ex).is_some(), expect_stop);
+            assert_eq!(gate.check(&cx, (ex, 0)).is_some(), expect_stop);
         }
     }
 
-    // TRLC-LINKS: REQ-TC-973
+    // TRLC-LINKS: REQ-TC-973, REQ-TC-1010
     /// Heuristic `SwingGate` never stops zero-excess rounds and resets `best_excess` on `0` so
     /// post-`Apart` convergence (`13 -> 4 -> 2 -> 0`) is never stopped early.
     #[test]
@@ -843,7 +1200,29 @@ mod tests {
         let mut gate = SwingGate::new();
         let seq = [1].into_iter().chain([0; 15]).chain([13, 4, 2, 0]);
         for ex in seq {
-            assert!(gate.check((&cx, &d, 10), ex).is_none());
+            assert!(gate.check(&cx, (ex, 0)).is_none());
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1010
+    /// Heuristic `SwingGate` never stops an II while `file_excess` or `grp_excess` is still falling.
+    #[test]
+    fn swing_gate_never_stops_falling_excess() {
+        let d = crate::ksd::parse(&shared_floor_ksd()).expect("parse");
+        let cx = Ctx::new(&d, Model::new(Cpu::Adsp2146x));
+        let mut gate = SwingGate::new();
+        let falling = [
+            (200, 50),
+            (150, 40),
+            (100, 30),
+            (95, 25),
+            (93, 20),
+            (1, 2),
+            (1, 1),
+            (1, 0),
+        ];
+        for pair in falling {
+            assert!(gate.check(&cx, pair).is_none());
         }
     }
 }

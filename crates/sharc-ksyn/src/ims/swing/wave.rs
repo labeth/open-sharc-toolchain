@@ -196,7 +196,7 @@ fn forward_post_guard_wave(s: &mut Ims, cone_rank: &[usize], opt_pref: Option<&[
     compact_pairs(s, opt_pref);
 }
 
-// TRLC-LINKS: REQ-TC-919
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
 /// Place ready post-guard ops at row `t`, updating remaining memory count and returning placed ops.
 fn place_post_row(
     s: &mut Ims,
@@ -204,22 +204,37 @@ fn place_post_row(
     (ready, rem_mem): (&[PostReady], &mut i32),
 ) -> Vec<usize> {
     let mut took = Vec::new();
-    for &(urgent, _, _, _, _, lo, o) in ready {
-        if !place_post_op(s, (o, lo, t, urgent), (opt_pref, *rem_mem, free_rows)) {
+    for item in ready {
+        let not_urgent = item.hi - t > 2;
+        if !place_post_op(
+            s,
+            (item.op, item.lo, t, not_urgent),
+            (opt_pref, *rem_mem, free_rows),
+        ) {
             continue;
         }
-        *rem_mem -= i32::from(is_mem_node(s.rows.cx, o));
-        took.push(o);
+        *rem_mem -= i32::from(is_mem_node(s.rows.cx, item.op));
+        took.push(item.op);
     }
     took
 }
 
-/// Sort key for one ready post-guard node in [`forward_post_guard_wave`].
-type PostReady = (bool, bool, bool, usize, i32, i32, usize);
+/// Ready post-guard node sorted for row `t` in [`forward_post_guard_wave`].
+struct PostReady {
+    tier: u8,
+    deadline: i32,
+    is_load: bool,
+    not_store: bool,
+    cone_rank: usize,
+    hi: i32,
+    lo: i32,
+    op: usize,
+}
 
-// TRLC-LINKS: REQ-TC-919
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
 /// Collect ready post-guard nodes at row `t`: all same-iteration post-guard predecessors placed
-/// and `t in [lo, hi]`, ordered urgent first, then stores, computes, and loads by `cone_rank`.
+/// and `t in [lo, hi]`, ordering tight-deadline nodes (`hi - t <= 24`) Earliest-Deadline-First
+/// (so critical post-guard remat loads issue before loose stores), else stores, computes, loads.
 fn post_ready_at(
     s: &Ims,
     (g, t): (usize, i32),
@@ -234,12 +249,32 @@ fn post_ready_at(
         if t < lo || t > hi {
             continue;
         }
-        let urgent = hi - t <= 2;
+        let tight = hi - t <= 24;
         let is_store = matches!(s.rows.cx.g.ops[o].kind, Kind::Store { .. });
         let is_load = s.rows.is_load(o);
-        out.push((!urgent, is_load, !is_store, cone_rank[o], hi, lo, o));
+        out.push(PostReady {
+            tier: u8::from(!tight),
+            deadline: if tight { hi } else { 0 },
+            is_load: !tight && is_load,
+            not_store: !is_store,
+            cone_rank: cone_rank[o],
+            hi,
+            lo,
+            op: o,
+        });
     }
-    out.sort_unstable();
+    out.sort_unstable_by_key(|r| {
+        (
+            r.tier,
+            r.deadline,
+            r.is_load,
+            r.not_store,
+            r.cone_rank,
+            r.hi,
+            r.lo,
+            r.op,
+        )
+    });
     out
 }
 

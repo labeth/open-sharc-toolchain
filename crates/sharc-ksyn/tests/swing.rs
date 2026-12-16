@@ -654,6 +654,92 @@ fn register_repair_unpacks_aluy_group_overflow() {
     judge(&cx, &sched, ii);
 }
 
+// TRLC-LINKS: REQ-TC-1013
+/// Deterministic pseudo-random colouring instance: `n` units with circular lives on `ii` rows
+/// and masks drawn from MF groups / file halves / the full 8-register file.
+fn rand_instance(seed: u64, n: usize, ii: usize) -> (Vec<Vec<u64>>, Vec<u16>) {
+    let mut x = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (x >> 33) as usize
+    };
+    let masks = [0x00ffu16, 0x000f, 0x00f0, 0x0033, 0x00cc, 0x00ff, 0x003c];
+    let mut cells = Vec::new();
+    let mut mask = Vec::new();
+    for _ in 0..n {
+        let (start, len) = (next() % ii, 1 + next() % (ii / 2));
+        let mut c = 0u64;
+        for t in start..start + len {
+            c |= 1 << (t % ii);
+        }
+        cells.push(vec![c]);
+        mask.push(masks[next() % masks.len()]);
+    }
+    (cells, mask)
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Whether `regs` is a proper list colouring of `units` under `cells` / `mask`.
+fn proper(regs: &[(usize, u8)], cells: &[Vec<u64>], mask: &[u16]) -> bool {
+    let in_mask = regs.iter().all(|&(u, r)| mask[u] >> r & 1 != 0);
+    let clash = regs.iter().enumerate().any(|(i, &(a, ra))| {
+        regs[i + 1..]
+            .iter()
+            .any(|&(b, rb)| ra == rb && cells[a][0] & cells[b][0] != 0)
+    });
+    in_mask && !clash
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// The swing colouring (`assign_swing`: per-row Hall pre-check plus register-class symmetry
+/// breaking) answers exactly like the plain SAT colouring (`assign`) on 300 instances (same
+/// SAT/UNSAT verdict, every colouring proper), and proves a 3-in-2 group overload unsat
+/// without the solver.
+#[test]
+fn swing_colouring_matches_plain_sat_verdicts() {
+    use sharc_ksyn::colorsat::{assign, assign_swing, Lives};
+    let mut sat = 0;
+    for seed in 0..300u64 {
+        let (cells, mask) = rand_instance(seed, 16, 12);
+        let units: Vec<usize> = (0..cells.len()).collect();
+        let lives = Lives {
+            cells: &cells,
+            mask: &mask,
+        };
+        let plain = assign(&units, lives, 60_000).expect("no cap");
+        let swing = assign_swing(&units, lives, (12, 60_000)).expect("no cap");
+        assert_eq!(
+            plain.is_some(),
+            swing.is_some(),
+            "verdicts differ on seed {seed}"
+        );
+        if let Some(regs) = &swing {
+            assert!(
+                proper(regs, &cells, &mask),
+                "improper colouring on seed {seed}"
+            );
+            sat += 1;
+        }
+    }
+    assert!(
+        sat > 30 && sat < 270,
+        "instance family must mix sat and unsat ({sat})"
+    );
+    let cells = vec![vec![0b1u64]; 3];
+    let mask = vec![0b0011u16; 3];
+    let lives = Lives {
+        cells: &cells,
+        mask: &mask,
+    };
+    assert!(assign_swing(&[0, 1, 2], lives, (4, 60_000))
+        .expect("no cap")
+        .is_none());
+}
+
 // TRLC-LINKS: REQ-TC-918
 /// [`sharc_ksyn::colorsat::diagnose`] marks a 5-arc circular wrap on 2 registers as `pure_wrap`.
 #[test]

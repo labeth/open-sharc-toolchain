@@ -252,3 +252,218 @@ fn reg_bits(bits: u16) -> impl Iterator<Item = u8> {
 fn cap_err(cap_ms: u64) -> String {
     format!("colouring: a SAT solve hit the wall-clock safety cap ({cap_ms} ms)")
 }
+
+/// Standard SHARC 4-register MF groups and 8-register halves checked for Hall/pigeonhole overload.
+const CHECK_MASKS: [u16; 6] = [0x000f, 0x00f0, 0x0f00, 0xf000, 0x00ff, 0xff00];
+
+// TRLC-LINKS: REQ-TC-1013
+/// Sound swing-mode exact register colouring: runs an O(II·N) pigeonhole/Hall pre-check per row
+/// and adds exact register-equivalence-class clique symmetry breaking on the fullest modulo row
+/// before solving the same SAT instance as [`assign`], preserving SAT/UNSAT outcomes identically.
+pub fn assign_swing(
+    units: &[usize],
+    lives: Lives<'_>,
+    (ii, cap_ms): (i32, u64),
+) -> Result<Option<Vec<(usize, u8)>>, String> {
+    if units.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    if pigeonhole_unsat(units, lives, ii) {
+        return Ok(None);
+    }
+    let mut s = build_assign_solver(units, lives);
+    if !add_clique_sym_break(&mut s, units, lives, ii) {
+        return Ok(None);
+    }
+    let effort = Effort {
+        conflicts: EFFORT,
+        cap_ms,
+    };
+    let m = match s.solve(&[], effort) {
+        Sat::Model(m) => m,
+        Sat::Capped => return Err(cap_err(cap_ms)),
+        Sat::Unsat | Sat::Unknown => return Ok(None),
+    };
+    let chosen = |k: usize| {
+        reg_bits(lives.mask[units[k]]).find(|&r| m.get(color_var(k, r) as usize) == Some(&true))
+    };
+    Ok((0..units.len())
+        .map(|k| Some((units[k], chosen(k)?)))
+        .collect())
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Build the plain list-colouring SAT clauses matching [`assign`].
+fn build_assign_solver(units: &[usize], lives: Lives<'_>) -> Solver {
+    let Lives { cells, mask } = lives;
+    let mut s = Solver::new();
+    for (k, &u) in units.iter().enumerate() {
+        let one: Vec<i32> = reg_bits(mask[u]).map(|r| color_var(k, r)).collect();
+        s.add_clause(&one);
+    }
+    for (a, b) in meeting(units, cells) {
+        let both = mask[units[a]] & mask[units[b]];
+        for r in reg_bits(both) {
+            s.add_clause(&[-color_var(a, r), -color_var(b, r)]);
+        }
+    }
+    s
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Whether bit `q` is set in liveness bitset `cell`.
+fn cell_has(cell: &[u64], q: usize) -> bool {
+    cell.get(q / 64).is_some_and(|w| (w >> (q % 64)) & 1 != 0)
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Sound per-row Hall (pigeonhole) check: the units live in one modulo row pairwise meet, so
+/// they need distinct registers; when more of them are confined to a register set `m` than `m`
+/// holds (the union of the row's masks, an MF group or file half, or one unit's mask), no
+/// colouring exists (`true` => provably UNSAT; `false` says nothing).
+fn pigeonhole_unsat(units: &[usize], lives: Lives<'_>, ii: i32) -> bool {
+    if units.iter().any(|&u| lives.mask[u] == 0) {
+        return true;
+    }
+    let mut row_masks = Vec::with_capacity(units.len().min(32));
+    for q in 0..ii.max(0) as usize {
+        row_masks.clear();
+        for &u in units {
+            if cell_has(&lives.cells[u], q) {
+                row_masks.push(lives.mask[u]);
+            }
+        }
+        if row_masks_unsat(&row_masks) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Hall check of one row's masks against their union, the standard register groups, and each
+/// distinct mask.
+fn row_masks_unsat(row_masks: &[u16]) -> bool {
+    let union = row_masks.iter().fold(0u16, |a, &m| a | m);
+    if exceeds_subset_cap(row_masks, union) {
+        return true;
+    }
+    if CHECK_MASKS
+        .iter()
+        .any(|&m| exceeds_subset_cap(row_masks, m))
+    {
+        return true;
+    }
+    row_masks
+        .iter()
+        .enumerate()
+        .filter(|&(i, m)| !row_masks[..i].contains(m))
+        .any(|(_, &m)| exceeds_subset_cap(row_masks, m))
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Whether strictly more active units are restricted to subsets of `m` than `m` has registers.
+fn exceeds_subset_cap(row_masks: &[u16], m: u16) -> bool {
+    let cap = m.count_ones() as usize;
+    row_masks.iter().filter(|&&x| (x & !m) == 0).count() > cap
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Add exact equivalence-class clique symmetry-breaking unit clauses on the fullest modulo row
+/// (`false` if a class clique exceeds its class size, proving UNSAT). Every class consists of
+/// registers appearing identically in every unit's mask, so permuting registers within each
+/// class is a global automorphism of the colouring instance.
+fn add_clique_sym_break(s: &mut Solver, units: &[usize], lives: Lives<'_>, ii: i32) -> bool {
+    let Some(q_star) = fullest_row(units, lives, ii) else {
+        return true;
+    };
+    let mut clique: Vec<usize> = (0..units.len())
+        .filter(|&k| cell_has(&lives.cells[units[k]], q_star))
+        .collect();
+    if clique.len() < 2 {
+        return true;
+    }
+    clique.sort_by_key(|&k| (lives.mask[units[k]].count_ones(), k));
+    for cls in reg_equiv_classes(units, lives.mask) {
+        if cls.len() >= 2 && !add_class_sym_break(s, (units, lives.mask), (&clique, &cls)) {
+            return false;
+        }
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Modulo row `0..ii` maximizing `(total_live, narrowed_live)`.
+fn fullest_row(units: &[usize], lives: Lives<'_>, ii: i32) -> Option<usize> {
+    let full = units.iter().fold(0u16, |acc, &u| acc | lives.mask[u]);
+    (0..ii.max(0) as usize).max_by_key(|&q| {
+        let mut tot = 0usize;
+        let mut nar = 0usize;
+        for &u in units {
+            if cell_has(&lives.cells[u], q) {
+                tot += 1;
+                nar += usize::from(lives.mask[u] != full);
+            }
+        }
+        (tot, nar, std::cmp::Reverse(q))
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Partition available registers `0..16` into equivalence classes having identical membership
+/// across every unit's allowed mask in `units`.
+fn reg_equiv_classes(units: &[usize], mask: &[u16]) -> Vec<Vec<u8>> {
+    let mut sigs: Vec<(Vec<bool>, Vec<u8>)> = Vec::new();
+    for r in 0..16u8 {
+        let sig: Vec<bool> = units.iter().map(|&u| (mask[u] >> r) & 1 != 0).collect();
+        if !sig.iter().any(|&b| b) {
+            continue;
+        }
+        if let Some(entry) = sigs.iter_mut().find(|(s, _)| *s == sig) {
+            entry.1.push(r);
+        } else {
+            sigs.push((sig, vec![r]));
+        }
+    }
+    sigs.into_iter().map(|(_, cls)| cls).collect()
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Add exact symmetry-breaking clauses for one register equivalence class `cls` on `clique`:
+/// fixes clique units whose mask equals `cls` onto `cls[0..t]`, and lex-orders remaining
+/// clique units allowing `cls` across `cls[t..]`. Returns `false` on pigeonhole overflow.
+fn add_class_sym_break(
+    s: &mut Solver,
+    (units, mask): (&[usize], &[u16]),
+    (clique, cls): (&[usize], &[u8]),
+) -> bool {
+    let cmask = cls.iter().fold(0u16, |acc, &r| acc | (1 << r));
+    let mut exact = Vec::new();
+    let mut other = Vec::new();
+    for &k in clique {
+        let m = mask[units[k]];
+        if m == cmask {
+            exact.push(k);
+        } else if (m & cmask) != 0 {
+            other.push(k);
+        }
+    }
+    if exact.len() > cls.len() {
+        return false;
+    }
+    for (idx, &k) in exact.iter().enumerate() {
+        s.add_clause(&[color_var(k, cls[idx])]);
+        for &r in cls {
+            if r != cls[idx] {
+                s.add_clause(&[-color_var(k, r)]);
+            }
+        }
+    }
+    let rem = &cls[exact.len()..];
+    for (j, &k) in other.iter().enumerate() {
+        for &r in rem.iter().skip(j + 1) {
+            s.add_clause(&[-color_var(k, r)]);
+        }
+    }
+    true
+}

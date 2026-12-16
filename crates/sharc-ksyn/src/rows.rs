@@ -434,10 +434,12 @@ pub(crate) fn region_of(cx: &Ctx, o: usize) -> Option<usize> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-873
+// TRLC-LINKS: REQ-TC-873, REQ-TC-1012
 /// One bus per region that is not a table: the description's, else DM while it has rows,
-/// then PM within the conflict cache (largest regions first).
-fn region_buses(cx: &Ctx, ii: i32) -> Vec<Option<Bus>> {
+/// then PM within the conflict cache (largest regions first). Under `swing`, also balances
+/// index-register pressure by placing `bus=any` non-table regions (e.g. `KSPILL`) on PM when
+/// DM already hosts `>= 4` regions and PM has fewer regions and conflict-cache room.
+fn region_buses(cx: &Ctx, ii: i32, swing: bool) -> Vec<Option<Bus>> {
     use crate::desc::Bus as DBus;
     let n = cx.d.regions.len();
     let mut count = vec![0i32; n];
@@ -445,21 +447,40 @@ fn region_buses(cx: &Ctx, ii: i32) -> Vec<Option<Bus>> {
         .filter_map(|o| region_of(cx, o))
         .for_each(|r| count[r] += 1);
     let pm = cx.m.pm();
-    let mut room = [ii - 4, ii.min((pm.sets * pm.ways) as i32) - 2];
+    let pm_cap = (pm.sets * pm.ways) as i32;
+    let mut room = [ii - 4, ii.min(pm_cap) - 2];
     let mut out = vec![None; n];
     let mut free: Vec<usize> = Vec::new();
+    let (mut dm_regs, mut pm_regs, mut any_tab) = (0usize, 0usize, 0i32);
     for (r, reg) in cx.d.regions.iter().enumerate() {
         match reg.bus {
-            DBus::Dm => (out[r], room[0]) = (Some(Bus::Dm), room[0] - count[r]),
-            DBus::Pm => (out[r], room[1]) = (Some(Bus::Pm), room[1] - count[r]),
+            DBus::Dm => {
+                (out[r], room[0]) = (Some(Bus::Dm), room[0] - count[r]);
+                dm_regs += usize::from(count[r] > 0);
+            }
+            DBus::Pm => {
+                (out[r], room[1]) = (Some(Bus::Pm), room[1] - count[r]);
+                pm_regs += usize::from(count[r] > 0);
+            }
             DBus::Any if reg.kind != RegionKind::Table => free.push(r),
-            DBus::Any => room[0] -= count[r] / 2,
+            DBus::Any => {
+                room[0] -= count[r] / 2;
+                any_tab += count[r];
+            }
         }
     }
+    dm_regs += usize::from(any_tab > pm_cap);
+    pm_regs += usize::from(any_tab > 0);
     free.sort_by_key(|&r| (std::cmp::Reverse(count[r]), r));
     for r in free {
-        let b = usize::from(room[0] < count[r] && room[1] >= count[r]);
+        let pm_for_iregs = swing && dm_regs >= 4 && pm_regs < dm_regs;
+        let b = usize::from(room[1] >= count[r] && (room[0] < count[r] || pm_for_iregs));
         room[b] -= count[r];
+        if b == 1 {
+            pm_regs += 1;
+        } else {
+            dm_regs += 1;
+        }
         out[r] = Some([Bus::Dm, Bus::Pm][b]);
     }
     out
@@ -481,7 +502,7 @@ impl<'c, 'a> Rows<'c, 'a> {
             mrt: Mrt::new(ii, cx.m.pm(), 0),
             t: vec![None; n],
             claims: vec![Vec::new(); n],
-            region_bus: region_buses(cx, ii),
+            region_bus: region_buses(cx, ii, p.swing),
             flag: flag_of(cx),
             form: vec![Access::Shared; n],
             level: vec![false; n],

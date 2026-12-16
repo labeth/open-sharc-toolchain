@@ -19,7 +19,7 @@ use crate::rows::Rows;
 /// Maximum UNSAT-core repair rounds per schedule.
 const FIX_ROUNDS: usize = 4;
 /// Deterministic cap on incremental SAT core checks per [`resolve`] call.
-const SAT_BUDGET: usize = 12;
+const SAT_BUDGET: usize = 16;
 /// Maximum core units targeted per repair stage.
 const CORE_UNIT_CAP: usize = 16;
 /// Maximum destination rows tried per single-op core move.
@@ -185,10 +185,11 @@ pub(crate) fn is_colorable(s: &Ims) -> bool {
         && matches!(check_report(&rep, s.rows.p.cap()), ColorStatus::Colorable)
 }
 
-// TRLC-LINKS: REQ-TC-918
+// TRLC-LINKS: REQ-TC-918, REQ-TC-1011
 /// When `s` fits register bounds yet fails exact list colouring, resolve the extracted UNSAT
 /// core via bounded orientation flips, core reader unpacking, arc shortening, and pair-shifts;
-/// returns `true` iff `s` is proven colourable on exit.
+/// also runs a zero-SAT greedy-escape pass unpacking at-cap MF-group units if SAT hits
+/// `CORE_EFFORT` (`Unknown`) or core repair stalls. Returns `true` iff proven colourable.
 pub(crate) fn resolve(s: &mut Ims, report: &mut EvalReport, hints: &mut Vec<Option<bool>>) -> bool {
     if !eval::fits_color_bounds(report.score) {
         return false;
@@ -196,7 +197,7 @@ pub(crate) fn resolve(s: &mut Ims, report: &mut EvalReport, hints: &mut Vec<Opti
     let core = match check_report(report, s.rows.p.cap()) {
         ColorStatus::Colorable => return true,
         ColorStatus::Unsat(core) => core,
-        ColorStatus::Unknown => return false,
+        ColorStatus::Unknown => return try_greedy_escape(s, report, hints),
     };
     let has_narrow = !core.pure_wrap && !core.narrowed.is_empty();
     if has_narrow && orient::refine_hints_sat(s) {
@@ -204,7 +205,69 @@ pub(crate) fn resolve(s: &mut Ims, report: &mut EvalReport, hints: &mut Vec<Opti
         *hints = s.rows.orient_hints();
         return true;
     }
-    run_fix_loop(s, (report, hints), core)
+    if run_fix_loop(s, (report, hints), core) {
+        return true;
+    }
+    try_greedy_escape(s, report, hints)
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Zero-SAT greedy-escape pass: unpacks longest-lived units bound to at-cap MF groups via
+/// 1-op partner re-pairing or compute-free moves, accepting the first move that makes the
+/// schedule immediately `greedy_colorable` without spending any SAT conflicts.
+fn try_greedy_escape(s: &mut Ims, report: &mut EvalReport, hints: &mut Vec<Option<bool>>) -> bool {
+    let cands = tight_group_units(report);
+    for ui in cands {
+        let ops = unit_packed_readers(s, &report.units[ui]);
+        if ops.is_empty() {
+            continue;
+        }
+        if greedy_unpack_ops(s, &ops, (report, hints)) {
+            return true;
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Longest-lived units bound to an at-cap MF role group (`4/4` or `3/3`), capped at 16.
+fn tight_group_units(rep: &EvalReport) -> Vec<usize> {
+    let mut ranked: Vec<(u32, usize)> = rep
+        .units
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| u.bound_group.is_some())
+        .map(|(i, u)| (u.life, i))
+        .collect();
+    ranked.sort_by_key(|&(life, i)| (std::cmp::Reverse(life), i));
+    ranked.into_iter().take(16).map(|(_, i)| i).collect()
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Try atomically unpacking `ops` (via compute-free or 0-row partner re-pairing), accepting iff
+/// `fits_color_bounds` and `greedy_colorable` succeed.
+fn greedy_unpack_ops(
+    s: &mut Ims,
+    ops: &[usize],
+    (report, hints): (&mut EvalReport, &mut Vec<Option<bool>>),
+) -> bool {
+    let mut snaps: Vec<Snap> = Vec::new();
+    let mut touched = BTreeSet::new();
+    let ok = ops
+        .iter()
+        .all(|&o| unpack_recorded_one(s, o, (&mut snaps, &mut touched)));
+    if ok && s.edges_hold() {
+        orient::refresh_hints(s);
+        let rep = eval::evaluate(s);
+        if eval::fits_color_bounds(rep.score) && greedy_colorable(&rep) {
+            *report = rep;
+            *hints = s.rows.orient_hints();
+            return true;
+        }
+        s.rows.set_orient_hints(hints.clone());
+    }
+    repair::rollback_snaps(s, snaps);
+    false
 }
 
 // TRLC-LINKS: REQ-TC-918

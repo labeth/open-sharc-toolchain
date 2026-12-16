@@ -533,17 +533,18 @@ impl<'c, 'a> Ims<'c, 'a> {
         true
     }
 
-    // TRLC-LINKS: REQ-TC-879, REQ-TC-911
+    // TRLC-LINKS: REQ-TC-879, REQ-TC-911, REQ-TC-1011
     /// Load `o` with placed readers and no free row in `lo..=hi`: its readers are delayed
     /// and it waits in the queue; `false` when none could be. Under `Params::swing`, an
-    /// inverted window (`lo > hi`) falls through to forced eviction instead of pumping `est`.
+    /// inverted window (`lo > hi`) or repeatedly evicted load falls through to forced eviction
+    /// instead of pumping `est`.
     fn delayed(
         &mut self,
         o: usize,
         (lo, hi): (i32, i32),
         queue: &mut BTreeSet<(usize, usize)>,
     ) -> bool {
-        if self.rows.p.swing && lo > hi {
+        if self.rows.p.swing && (lo > hi || self.evicted[o] >= 2) {
             return false;
         }
         let none = !(lo..=hi).any(|t| self.rows.fits(o, t));
@@ -679,10 +680,11 @@ impl<'c, 'a> Ims<'c, 'a> {
         r.is_load(o) && r.cx.g.uses[r.cx.g.ops[o].dsts[0]].iter().any(placed)
     }
 
-    // TRLC-LINKS: REQ-TC-874, REQ-TC-879, REQ-TC-911
+    // TRLC-LINKS: REQ-TC-874, REQ-TC-879, REQ-TC-911, REQ-TC-1011
     /// Load `o` has no bus slot before its readers: the placed ones are taken out and
     /// start one instruction later (the load follows them in the queue); `false`: none
-    /// could.
+    /// could. Under `Params::swing`, refuses to pump a reader's `est` into a 1-row corner near
+    /// `cap` or after repeated evictions, avoiding unrecoverable `window X..=X` livelocks.
     pub(super) fn delay_readers(&mut self, o: usize, queue: &mut BTreeSet<(usize, usize)>) -> bool {
         let g = &self.rows.cx.g;
         let readers: Vec<usize> = g.uses[g.ops[o].dsts[0]]
@@ -692,7 +694,14 @@ impl<'c, 'a> Ims<'c, 'a> {
         let mut any = false;
         for u in readers {
             let cap = self.delay_cap(u);
-            if let Some(t) = self.rows.t[u].filter(|&t| t < cap) {
+            let ok = |&t: &i32| {
+                if self.rows.p.swing {
+                    t + 2 < cap && self.evicted[u] < 4
+                } else {
+                    t < cap
+                }
+            };
+            if let Some(t) = self.rows.t[u].filter(ok) {
                 self.rows.take(u);
                 self.est[u] = self.est[u].max(t + 1);
                 queue.insert((self.rank[u], u));

@@ -105,19 +105,22 @@ fn finish_repair(s: &mut Ims, st: &mut RepairState) {
     s.rows.set_orient_hints(st.hints.clone());
 }
 
-// TRLC-LINKS: REQ-TC-913
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1012
 /// Patch a carried schedule `prev` for updated settings `p` (e.g. newly added `Params::apart`
-/// values or tighter addressing limits) without discarding the working placement: tries both
-/// keeping apart-readers in place (displacing partners) and displacing apart-readers across
-/// 0–2 neighbor-unplace hops to open tight load-pinned windows, then repairs locally.
+/// values or new reloads/spills) without discarding the working placement: tries both keeping
+/// apart-readers in place and displacing them across 0–2 neighbor-unplace hops; if prior
+/// `addr-fix` `Access::Near`/`Bare` locks block placement, retries with default access forms so
+/// `addr_fix::ensure` can re-unshare after patching instead of discarding a near-zero schedule.
 pub(super) fn patch_carry<'c, 'a>(
     cx: &'c Ctx<'a>,
     (ii, p): (i32, &'c Params),
     prev: &[Option<At>],
 ) -> Option<(Ims<'c, 'a>, EvalScore)> {
-    for hops in 0..=2usize {
-        if let Some(got) = patch_at_hops((cx, ii, p), prev, hops) {
-            return Some(got);
+    for keep_forms in [true, false] {
+        for hops in 0..=2usize {
+            if let Some(got) = patch_at_hops((cx, ii, p), prev, (hops, keep_forms)) {
+                return Some(got);
+            }
         }
     }
     None
@@ -132,13 +135,13 @@ const MAX_AUG_HOPS: usize = 6;
 /// Maximum per-hop cycle displacement during augmenting same-bus memory shifts.
 const MAX_AUG_SHIFT: i32 = 16;
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-918
-/// Try both `keep_apart` polarities at one neighbor-unplace hop radius `hops` (skipping the
-/// identical second polarity when `Params::apart` is empty).
+// TRLC-LINKS: REQ-TC-913, REQ-TC-918, REQ-TC-1012
+/// Try both `keep_apart` polarities at one `(hops, keep_forms)` setting (skipping the identical
+/// second polarity when `Params::apart` is empty).
 fn patch_at_hops<'c, 'a>(
     tgt: (&'c Ctx<'a>, i32, &'c Params),
     prev: &[Option<At>],
-    hops: usize,
+    (hops, keep_forms): (usize, bool),
 ) -> Option<(Ims<'c, 'a>, EvalScore)> {
     let modes: &[bool] = if tgt.2.apart.is_empty() {
         &[true]
@@ -147,7 +150,7 @@ fn patch_at_hops<'c, 'a>(
     };
     let mut best: Option<(Ims<'c, 'a>, EvalScore, bool)> = None;
     for &keep_apart in modes {
-        let Some((s, sc)) = try_patch_mode(tgt, prev, (keep_apart, hops)) else {
+        let Some((s, sc)) = try_patch_mode(tgt, prev, (keep_apart, hops, keep_forms)) else {
             continue;
         };
         let ok = eval::fits_color_bounds(sc) && color_fix::is_colorable(&s);
@@ -161,20 +164,22 @@ fn patch_at_hops<'c, 'a>(
     best.map(|(s, sc, _)| (s, sc))
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-917
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-1011, REQ-TC-1012
 /// One carry-patch attempt (`keep_apart = true` places apart-readers first so their partners
 /// are displaced; `hops` unplaces 1–2 hops of movable neighbors around displaced ops to open
-/// tight windows before solo-swap, tight placement of newly inserted reloads/spills, and
-/// bounded eviction).
+/// tight windows; `keep_forms` preserves prior `Access::Near`/`Bare` locks when `true`).
 fn try_patch_mode<'c, 'a>(
     (cx, ii, p): (&'c Ctx<'a>, i32, &'c Params),
     prev: &[Option<At>],
-    (keep_apart, hops): (bool, usize),
+    (keep_apart, hops, keep_forms): (bool, usize, bool),
 ) -> Option<(Ims<'c, 'a>, EvalScore)> {
     let mut s = Ims::new(Rows::new(cx, p, ii), None)?;
-    seed_from_prev(&mut s, prev, keep_apart);
+    seed_from_prev(&mut s, prev, (keep_apart, keep_forms));
+    let displaced = unplaced_carried_compute(&s.rows, prev);
     unplace_neighbor_hops(&mut s, hops);
+    place_displaced_ops(&mut s, prev, &displaced);
     swap_unplaced_with_solo(&mut s, prev);
+    place_carried_near_prev(&mut s, prev);
     place_new_mem_ops(&mut s, prev);
     if !wave::evict_remaining(&mut s, None) || !s.edges_hold() {
         return None;
@@ -185,19 +190,60 @@ fn try_patch_mode<'c, 'a>(
     Some((s, sc))
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-917
-/// Whether `o` is a newly inserted unplaced memory op (`prev[o].is_none()`).
+// TRLC-LINKS: REQ-TC-1011
+/// Carried compute ops that failed `seed_from_prev` (e.g. displaced by newly added `Params::apart`).
+fn unplaced_carried_compute(r: &Rows, prev: &[Option<At>]) -> Vec<usize> {
+    let n = r.cx.g.ops.len();
+    (0..n)
+        .filter(|&o| {
+            r.is_node(o)
+                && r.t[o].is_none()
+                && prev[o].is_some()
+                && matches!(r.cx.unit(o), Unit::Mul | Unit::Alu)
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Place originally-displaced compute ops first (while `hops`-unplaced neighbors keep their
+/// windows open) via direct row placement, solo swap, or 2-step packed-partner displacement.
+fn place_displaced_ops(s: &mut Ims, prev: &[Option<At>], displaced: &[usize]) {
+    for &o in displaced {
+        if s.rows.t[o].is_some() {
+            continue;
+        }
+        let Some((t1, _, _)) = prev[o] else {
+            continue;
+        };
+        if place_displaced_direct(s, o, t1) {
+            continue;
+        }
+        try_solo_swap_unplaced(s, o, t1);
+        if s.rows.t[o].is_none() {
+            try_packed_swap_unplaced(s, o, t1);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Whether op `o` is any memory load (including `via = true` broadcast loads on `Unit::Move`).
+fn is_any_load(r: &Rows, o: usize) -> bool {
+    matches!(r.cx.g.ops[o].kind, crate::ir::Kind::Load { .. })
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-1012
+/// Whether `o` is a newly inserted unplaced memory op or `via` broadcast load (`prev[o].is_none()`).
 fn is_unplaced_new_mem(r: &Rows, o: usize, at: Option<At>) -> bool {
     if at.is_some() || !r.is_node(o) {
         return false;
     }
-    r.t[o].is_none() && r.cx.unit(o) == Unit::Mem
+    r.t[o].is_none() && (r.cx.unit(o) == Unit::Mem || is_any_load(r, o))
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-917
-/// Place newly inserted memory ops (`prev[o].is_none()`, e.g. second loads or scratch spill
-/// stores/reloads) directly at their register-minimal ends — stores earliest-first after
-/// their producers, then loads latest-first before their readers.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-1012
+/// Place newly inserted memory ops (`prev[o].is_none()`, e.g. second loads, `via` broadcast
+/// reloads, or scratch spill stores/reloads) directly at their register-minimal ends — stores
+/// earliest-first after their producers, then loads latest-first before their readers.
 fn place_new_mem_ops(s: &mut Ims, prev: &[Option<At>]) {
     let n = s.rows.cx.g.ops.len();
     let (loads, stores): (Vec<usize>, Vec<usize>) = prev
@@ -206,7 +252,7 @@ fn place_new_mem_ops(s: &mut Ims, prev: &[Option<At>]) {
         .take(n)
         .filter(|&(o, at)| is_unplaced_new_mem(&s.rows, o, *at))
         .map(|(o, _)| o)
-        .partition(|&o| s.rows.is_load(o));
+        .partition(|&o| is_any_load(&s.rows, o));
     for o in stores {
         place_new_mem_one(s, o, false);
     }
@@ -215,11 +261,12 @@ fn place_new_mem_ops(s: &mut Ims, prev: &[Option<At>]) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977, REQ-TC-1011, REQ-TC-1012
 /// Place one newly inserted memory op `o` (`latest = true` for loads, `false` for stores) in
 /// its current legal window: uses a nearby free row within [`NEW_MEM_TIGHT_DIST`], else tries
-/// a minimum-lifetime augmenting same-bus shift chain to avoid dumping a second load 50+
-/// cycles early onto a contiguous DM block, falling back to `pick_new_mem_row`.
+/// a minimum-lifetime augmenting same-bus shift chain, or (when blocked or forced far from
+/// `anchor` by a full PM/DM bus) shifts one flexible `bus=any` op onto the opposite bus to open
+/// a strictly closer slot cleanly.
 fn place_new_mem_one(s: &mut Ims, o: usize, latest: bool) {
     let (lo, hi) = s.window(o);
     if lo > hi {
@@ -231,14 +278,133 @@ fn place_new_mem_one(s: &mut Ims, o: usize, latest: bool) {
         (lo..=hi).collect()
     };
     let anchor = rows[0];
-    let free = pick_new_mem_row(&s.rows, o, &rows);
-    let free_dist = free.map_or(i32::MAX, |t| (t - anchor).abs());
-    if free_dist > NEW_MEM_TIGHT_DIST && try_augment_new_mem(s, (o, anchor), (&rows, free_dist)) {
+    let mut free = pick_new_mem_row(&s.rows, o, &rows);
+    let mut free_dist = free.map_or(i32::MAX, |t| (t - anchor).abs());
+    let is_plain_mem = s.rows.cx.unit(o) == Unit::Mem;
+    if is_plain_mem
+        && free_dist > NEW_MEM_TIGHT_DIST
+        && try_augment_new_mem(s, (o, anchor), (&rows, free_dist))
+    {
         return;
+    }
+    if is_plain_mem
+        && free_dist > NEW_MEM_CLEAN_RADIUS
+        && free_bus_by_moving_flex(s, (o, &rows), (lo, hi, anchor, free_dist))
+    {
+        free = pick_new_mem_row(&s.rows, o, &rows);
+        free_dist = free.map_or(i32::MAX, |t| (t - anchor).abs());
+        if free_dist > NEW_MEM_TIGHT_DIST && try_augment_new_mem(s, (o, anchor), (&rows, free_dist))
+        {
+            return;
+        }
     }
     if let Some(t) = free {
         let _ = s.rows.put(o, t);
     }
+}
+
+// TRLC-LINKS: REQ-TC-1011, REQ-TC-1012
+/// When memory op `o` cannot fit cleanly near `anchor` (`dist >= max_dist`), shift one movable
+/// `bus=any` op off a candidate bus of `o` onto the opposite bus and keep the shift only if it
+/// opens a strictly closer legal row in `rows`.
+fn free_bus_by_moving_flex(
+    s: &mut Ims,
+    (o, rows): (usize, &[i32]),
+    (lo, hi, anchor, max_dist): (i32, i32, i32, i32),
+) -> bool {
+    for need_bus in s.rows.buses(o) {
+        let alt_bus = match need_bus {
+            crate::mrt::Bus::Pm => crate::mrt::Bus::Dm,
+            crate::mrt::Bus::Dm => crate::mrt::Bus::Pm,
+        };
+        for q in flex_ops_on_bus(s, need_bus, (lo, hi, anchor)) {
+            if try_move_flex_for(s, (o, rows, anchor, max_dist), (q, alt_bus)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Move `q` onto `alt_bus` and verify `o` now has a legal row closer than `max_dist`, rolling back.
+fn try_move_flex_for(
+    s: &mut Ims,
+    (o, rows, anchor, max_dist): (usize, &[i32], i32, i32),
+    (q, alt_bus): (usize, crate::mrt::Bus),
+) -> bool {
+    let Some((old, claims)) = s.rows.snapshot(q) else {
+        return false;
+    };
+    if !move_flex_op_to_bus(s, q, alt_bus) {
+        return false;
+    }
+    if pick_new_mem_row(&s.rows, o, rows).is_some_and(|t| (t - anchor).abs() < max_dist) {
+        return true;
+    }
+    s.rows.take(q);
+    s.rows.restore(q, old, claims);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Movable flexible (`bus=any`) memory ops currently on `bus`, preferring ones inside `lo..=hi`
+/// closest to `anchor` so moving them directly opens a nearby row.
+fn flex_ops_on_bus(s: &Ims, bus: crate::mrt::Bus, (lo, hi, anchor): (i32, i32, i32)) -> Vec<usize> {
+    let r = &s.rows;
+    let mut out: Vec<(bool, i32, usize)> = (0..r.cx.g.ops.len())
+        .filter_map(|q| {
+            if !movable_node(r, q) || r.cx.unit(q) != Unit::Mem || r.buses(q).len() < 2 {
+                return None;
+            }
+            let tq = r.t[q]?;
+            if r.bus_at(q, tq) != Some(bus) {
+                return None;
+            }
+            let in_win = tq >= lo && tq <= hi;
+            Some((!in_win, (tq - anchor).abs(), q))
+        })
+        .collect();
+    out.sort_unstable();
+    out.into_iter().map(|(_, _, q)| q).collect()
+}
+
+// TRLC-LINKS: REQ-TC-1011, REQ-TC-1012
+/// Relocate flexible memory op `q` onto `alt_bus` within its legal window, keeping live-range
+/// stretch small (`<= 6` cycles) before chasing `mem_free()` rows so shifting a `TAB` load never
+/// stretches its lifetime across peak register rows, rolling back on failure.
+fn move_flex_op_to_bus(s: &mut Ims, q: usize, alt_bus: crate::mrt::Bus) -> bool {
+    let Some((old, claims)) = s.rows.snapshot(q) else {
+        return false;
+    };
+    let (lo, hi) = s.window(q);
+    let is_load = s.rows.is_load(q);
+    s.rows.take(q);
+    let mut rows: Vec<i32> = (lo..=hi).collect();
+    rows.sort_by_key(|&t| {
+        let stretch = if is_load {
+            (old - t).max(0)
+        } else {
+            (t - old).max(0)
+        };
+        (
+            stretch > 6,
+            stretch / 4,
+            t == old,
+            !s.rows.mrt.at(t).mem_free(),
+            wave::shares_rec_tab(&s.rows, q, t),
+            (t - old).abs(),
+            t,
+        )
+    });
+    for t in rows {
+        if s.rows.put_on(q, t, alt_bus) && s.edges_hold() {
+            return true;
+        }
+        s.rows.take(q);
+    }
+    s.rows.restore(q, old, claims);
+    false
 }
 
 /// One step `(op, target_cycle)` in an augmenting same-bus memory relocation chain.
@@ -523,21 +689,21 @@ fn sink_new_loads(s: &mut Ims, prev: &[Option<At>]) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-977
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1012
 /// Objects whose loads are newly inserted (unplaced in `prev`).
 fn newly_loaded_objs(s: &Ims, prev: &[Option<At>]) -> BTreeSet<usize> {
     prev.iter()
         .enumerate()
         .take(s.rows.cx.g.ops.len())
-        .filter(|&(o, at)| at.is_none() && s.rows.is_node(o) && s.rows.is_load(o))
+        .filter(|&(o, at)| at.is_none() && s.rows.is_node(o) && is_any_load(&s.rows, o))
         .filter_map(|(o, _)| crate::laid::obj_of(s.rows.cx, o))
         .collect()
 }
 
-// TRLC-LINKS: REQ-TC-977
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1012
 /// Whether load node `o` is either newly inserted or a sibling load of an object in `new_objs`.
 fn should_sink_load(s: &Ims, (o, at): (usize, &Option<At>), new_objs: &BTreeSet<usize>) -> bool {
-    if !s.rows.is_node(o) || !s.rows.is_load(o) {
+    if !s.rows.is_node(o) || !is_any_load(&s.rows, o) {
         return false;
     }
     at.is_none() || crate::laid::obj_of(s.rows.cx, o).is_some_and(|ob| new_objs.contains(&ob))
@@ -602,23 +768,23 @@ fn collect_movable_adj(s: &Ims, o: usize, out: &mut BTreeSet<usize>) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-913
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1012
 /// Place nodes from `prev` into `s` in two passes so the chosen side wins contested rows.
-fn seed_from_prev(s: &mut Ims, prev: &[Option<At>], keep_apart: bool) {
-    seed_pass(s, prev, keep_apart);
-    seed_pass(s, prev, !keep_apart);
+fn seed_from_prev(s: &mut Ims, prev: &[Option<At>], (keep_apart, keep_forms): (bool, bool)) {
+    seed_pass(s, prev, (keep_apart, keep_forms));
+    seed_pass(s, prev, (!keep_apart, keep_forms));
 }
 
-// TRLC-LINKS: REQ-TC-913
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1012
 /// Place all carried nodes whose `reads_apart_unit` equals `want_apart` when still legal.
-fn seed_pass(s: &mut Ims, prev: &[Option<At>], want_apart: bool) {
+fn seed_pass(s: &mut Ims, prev: &[Option<At>], (want_apart, keep_forms): (bool, bool)) {
     let n = s.rows.cx.g.ops.len();
     for (o, at) in prev.iter().enumerate().take(n) {
         let Some(a) = *at else {
             continue;
         };
         if s.rows.is_node(o) && reads_apart_unit(&s.rows, o) == want_apart {
-            put_carried_op(s, o, a);
+            put_carried_op(s, o, a, keep_forms);
         }
     }
 }
@@ -632,13 +798,15 @@ fn reads_apart_unit(r: &Rows, o: usize) -> bool {
         .any(|&v| r.apart_unit.get(r.val_units[v]).copied().unwrap_or(false))
 }
 
-// TRLC-LINKS: REQ-TC-913, REQ-TC-914
+// TRLC-LINKS: REQ-TC-913, REQ-TC-914, REQ-TC-1012
 /// Place one carried node `o` at its previous `(t, bus, form)` if still legal under `s.rows`,
-/// preserving stronger carried access forms without weakening `Params::pairs`.
-fn put_carried_op(s: &mut Ims, o: usize, (t, bus, form): At) {
-    if let Some(f) = form {
-        if f > s.rows.form_of(o) {
-            s.rows.set_form(o, f);
+/// preserving stronger carried access forms when `keep_forms` is set.
+fn put_carried_op(s: &mut Ims, o: usize, (t, bus, form): At, keep_forms: bool) {
+    if keep_forms {
+        if let Some(f) = form {
+            if f > s.rows.form_of(o) {
+                s.rows.set_form(o, f);
+            }
         }
     }
     let ok = if s.rows.cx.unit(o) == Unit::Mem {
@@ -651,50 +819,278 @@ fn put_carried_op(s: &mut Ims, o: usize, (t, bus, form): At) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// For each unplaced compute node displaced by `p.apart`, try swapping it with a solo same-unit
-/// op in its window so it becomes solo without adding any new compute rows.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// For each unplaced compute node displaced by `p.apart`, first try placing it directly near its
+/// carried time `prev[o]` onto a compatible solo opposite-unit row (for non-apart partners, 0
+/// extra rows) or a compute-free row, else swap it with a solo same-unit op across modulo cycles.
 fn swap_unplaced_with_solo(s: &mut Ims, prev: &[Option<At>]) {
     let n = s.rows.cx.g.ops.len();
     let missing: Vec<usize> = (0..n)
         .filter(|&o| s.rows.is_node(o) && s.rows.t[o].is_none())
         .collect();
     for o in missing {
-        if let Some((t1, _, _)) = prev[o] {
-            try_solo_swap_unplaced(s, o, t1);
+        if !matches!(s.rows.cx.unit(o), Unit::Mul | Unit::Alu) {
+            continue;
         }
+        let Some((t1, _, _)) = prev[o] else {
+            continue;
+        };
+        if place_displaced_direct(s, o, t1) {
+            continue;
+        }
+        try_solo_swap_unplaced(s, o, t1);
     }
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Try placing unplaced compute node `o` onto a solo same-unit op `o2`'s row while moving `o2` to `t1`.
-fn try_solo_swap_unplaced(s: &mut Ims, o: usize, t1: i32) {
-    if !matches!(s.rows.cx.unit(o), Unit::Mul | Unit::Alu) {
+// TRLC-LINKS: REQ-TC-1011
+/// Try placing displaced compute node `o` near its carried time `t1` onto a solo opposite-unit
+/// row (when `o` is not `apart`-blocked) or a compute-free row inside `s.window(o)`.
+fn place_displaced_direct(s: &mut Ims, o: usize, t1: i32) -> bool {
+    let (lo, hi) = s.window(o);
+    if lo > hi {
+        return false;
+    }
+    let anchor = t1.clamp(lo, hi);
+    if !reads_apart_unit(&s.rows, o) {
+        for t in repair_partner_rows(&s.rows, (o, anchor), (lo, hi)) {
+            if s.rows.put(o, t) && s.edges_hold() {
+                return true;
+            }
+            s.rows.take(o);
+        }
+    }
+    for t in solo_compute_rows(&s.rows, anchor, (lo, hi)) {
+        if s.rows.put(o, t) && s.edges_hold() {
+            return true;
+        }
+        s.rows.take(o);
+    }
+    false
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Re-place any carried ops unplaced by `unplace_neighbor_hops` closest to their previous cycles
+/// before `evict_remaining` runs so `Ims::iterate` does not scatter them to `lo = 0`.
+fn place_carried_near_prev(s: &mut Ims, prev: &[Option<At>]) {
+    let n = s.rows.cx.g.ops.len();
+    let mut todo: Vec<(bool, usize, i32, crate::mrt::Bus)> = prev
+        .iter()
+        .enumerate()
+        .take(n)
+        .filter_map(|(o, at)| {
+            let (t1, bus, _) = (*at)?;
+            (s.rows.is_node(o) && s.rows.t[o].is_none()).then_some((
+                s.rows.cx.unit(o) == Unit::Mem,
+                o,
+                t1,
+                bus,
+            ))
+        })
+        .collect();
+    todo.sort_unstable();
+    for (_, o, t1, bus) in todo {
+        place_one_near_prev(s, o, (t1, bus));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Place unplaced carried node `o` at the legal row in `s.window(o)` closest to `t1` (preserving
+/// its carried bus first for memory ops).
+fn place_one_near_prev(s: &mut Ims, o: usize, (t1, bus): (i32, crate::mrt::Bus)) {
+    let (lo, hi) = s.window(o);
+    if lo > hi {
         return;
     }
-    for o2 in solo_same_unit(&s.rows, o, s.window(o)) {
+    let mut rows: Vec<i32> = (lo.max(t1 - 24)..=hi.min(t1 + 24)).collect();
+    rows.sort_by_key(|&t| ((t - t1).abs(), t));
+    let is_mem = s.rows.cx.unit(o) == Unit::Mem;
+    for t in rows {
+        let placed = (is_mem && s.rows.put_on(o, t, bus)) || s.rows.put(o, t);
+        if placed && s.edges_hold() {
+            return;
+        }
+        s.rows.take(o);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Try placing unplaced compute node `o` onto a solo same-unit op `o2`'s modulo row while moving
+/// `o2` to a modulo-equivalent cycle of `t1` (skipped when row `t1` holds an `apart` occupant).
+fn try_solo_swap_unplaced(s: &mut Ims, o: usize, t1: i32) {
+    if row_has_apart_compute(&s.rows, t1) {
+        return;
+    }
+    let (lo1, hi1) = s.window(o);
+    let unit = s.rows.cx.unit(o);
+    let cands: Vec<usize> = (0..s.rows.cx.g.ops.len())
+        .filter(|&k| is_solo_mod_cand(&s.rows, (o, unit, k), (lo1, hi1)))
+        .take(SWAP_TRY_CAP)
+        .collect();
+    for o2 in cands {
         if swap_unplaced_with_op(s, (o, t1), o2) {
             return;
         }
     }
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Execute one tentative swap between unplaced compute node `o` (from `t1`) and placed solo `o2`.
-fn swap_unplaced_with_op(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool {
-    let (lo2, hi2) = s.window(o2);
-    let Some((t2, c2)) = (t1 >= lo2 && t1 <= hi2)
-        .then(|| s.rows.snapshot(o2))
+// TRLC-LINKS: REQ-TC-1011
+/// Whether modulo row `t` currently holds any compute op reading an `apart` value.
+fn row_has_apart_compute(r: &Rows, t: i32) -> bool {
+    let sl = r.mrt.at(t);
+    [sl.mul, sl.alu]
+        .into_iter()
         .flatten()
-    else {
+        .any(|x| reads_apart_unit(r, x))
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Whether solo packable same-unit op `k` has some modulo-equivalent cycle inside `lo..=hi`.
+fn is_solo_mod_cand(r: &Rows, (o, unit, k): (usize, Unit, usize), (lo, hi): (i32, i32)) -> bool {
+    if k == o || !movable_node(r, k) || r.cx.unit(k) != unit {
+        return false;
+    }
+    let solo = r.cx.roles[k].is_some() && partner_of(r, k).is_none();
+    solo && r.t[k].is_some_and(|t2| nearest_mod_in(t2, r.ii, (lo, hi)).is_some())
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Cycle congruent to `target` modulo `ii` inside `lo..=hi` closest to `target` (`None` if none).
+pub(super) fn nearest_mod_in(target: i32, ii: i32, (lo, hi): (i32, i32)) -> Option<i32> {
+    if lo > hi || ii <= 0 {
+        return None;
+    }
+    let q = target.rem_euclid(ii);
+    let first = lo + (q - lo.rem_euclid(ii)).rem_euclid(ii);
+    if first > hi {
+        return None;
+    }
+    let k_best = ((target - first) as f64 / ii as f64).round() as i32;
+    let max_k = (hi - first) / ii;
+    let k = k_best.clamp(0, max_k);
+    Some(first + k * ii)
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Execute one tentative swap between unplaced compute node `o` (from `t1`) and placed solo `o2`
+/// across modulo-equivalent cycles of `t1` and `t2`.
+fn swap_unplaced_with_op(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool {
+    let ii = s.rows.ii;
+    let Some(t1_for_o2) = nearest_mod_in(t1, ii, s.window(o2)) else {
+        return false;
+    };
+    let Some((t2, c2)) = s.rows.snapshot(o2) else {
+        return false;
+    };
+    let Some(t2_for_o) = nearest_mod_in(t2, ii, s.window(o)) else {
         return false;
     };
     s.rows.take(o2);
-    if s.rows.put(o, t2) && s.rows.put(o2, t1) && s.edges_hold() {
+    if s.rows.put(o, t2_for_o) && s.rows.put(o2, t1_for_o2) && s.edges_hold() {
         return true;
     }
     s.rows.take(o);
     s.rows.restore(o2, t2, c2);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// 2-step packed-partner displacement for unplaced compute op `o` (from `t1`) whose narrow
+/// window contains only packed pairs: swaps `o` into a packed same-unit op `o2`'s slot and
+/// relocates `o2` (for non-apart `o`) or `o2`'s partner `p2` (for `apart` `o`) into its wider
+/// window.
+fn try_packed_swap_unplaced(s: &mut Ims, o: usize, t1: i32) {
+    let (lo, hi) = s.window(o);
+    if lo > hi {
+        return;
+    }
+    let unit = s.rows.cx.unit(o);
+    let is_apart = reads_apart_unit(&s.rows, o);
+    if is_apart && row_has_apart_compute(&s.rows, t1) {
+        return;
+    }
+    let cands = packed_mod_cands(&s.rows, (o, unit), (lo, hi));
+    for o2 in cands {
+        let ok = if is_apart {
+            packed_swap_apart_one(s, (o, t1), o2)
+        } else {
+            packed_swap_non_apart_one(s, o, o2)
+        };
+        if ok {
+            return;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Placed packed same-unit ops `k` with a modulo-equivalent cycle inside `lo..=hi`, capped at
+/// [`SWAP_TRY_CAP`].
+fn packed_mod_cands(r: &Rows, (o, unit): (usize, Unit), (lo, hi): (i32, i32)) -> Vec<usize> {
+    (0..r.cx.g.ops.len())
+        .filter(|&k| {
+            k != o
+                && movable_node(r, k)
+                && r.cx.unit(k) == unit
+                && partner_of(r, k).is_some()
+                && r.t[k].is_some_and(|t2| nearest_mod_in(t2, r.ii, (lo, hi)).is_some())
+        })
+        .take(SWAP_TRY_CAP)
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Move non-apart `o` into packed same-unit op `o2`'s slot and relocate `o2` into a solo/empty
+/// row in `o2`'s own window, rolling back cleanly on failure.
+fn packed_swap_non_apart_one(s: &mut Ims, o: usize, o2: usize) -> bool {
+    let Some((t2, c2)) = s.rows.snapshot(o2) else {
+        return false;
+    };
+    let Some(t2_for_o) = nearest_mod_in(t2, s.rows.ii, s.window(o)) else {
+        return false;
+    };
+    s.rows.take(o2);
+    if s.rows.put(o, t2_for_o) && s.edges_hold() && place_displaced_direct(s, o2, t2) {
+        return true;
+    }
+    s.rows.take(o);
+    s.rows.take(o2);
+    s.rows.restore(o2, t2, c2);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Put `apart` op `o` solo at packed same-unit op `o2`'s row, move `o2` to `t1` (packing with
+/// `o`'s former partner), and relocate `o2`'s former partner `p2` into a solo/empty row.
+fn packed_swap_apart_one(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool {
+    let Some(p2) = partner_of(&s.rows, o2) else {
+        return false;
+    };
+    if !movable_node(&s.rows, p2) {
+        return false;
+    }
+    let (Some((t2, c2)), Some((tp, cp))) = (s.rows.snapshot(o2), s.rows.snapshot(p2)) else {
+        return false;
+    };
+    let ii = s.rows.ii;
+    let (Some(t2_o), Some(t1_o2)) = (
+        nearest_mod_in(t2, ii, s.window(o)),
+        nearest_mod_in(t1, ii, s.window(o2)),
+    ) else {
+        return false;
+    };
+    s.rows.take(o2);
+    s.rows.take(p2);
+    let ok = s.rows.put(o, t2_o)
+        && s.rows.put(o2, t1_o2)
+        && s.edges_hold()
+        && place_displaced_direct(s, p2, tp);
+    if ok {
+        return true;
+    }
+    s.rows.take(o);
+    s.rows.take(o2);
+    s.rows.take(p2);
+    s.rows.restore(o2, t2, c2);
+    s.rows.restore(p2, tp, cp);
     false
 }
 
@@ -848,7 +1244,7 @@ fn try_clean_taken_move(
 fn try_group_repairs(s: &mut Ims, st: &mut RepairState) {
     let vals = hot_group_vals(&st.report);
     for val in vals {
-        if st.report.grp_excess == 0 || st.evals >= MAX_EVALS {
+        if st.report.grp_excess == 0 || done_repairing(st) {
             break;
         }
         let ops = packed_readers(s, val);
@@ -859,11 +1255,11 @@ fn try_group_repairs(s: &mut Ims, st: &mut RepairState) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-913
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
 /// Try unpacking or solo-swapping individual packed readers of one hot value.
 fn try_unpack_or_swap_ops(s: &mut Ims, ops: &[usize], st: &mut RepairState) {
     for &o in ops {
-        if st.report.grp_excess == 0 || st.evals >= MAX_EVALS {
+        if st.report.grp_excess == 0 || done_repairing(st) {
             break;
         }
         if try_unpack_op(s, o, st) || try_swap_with_solo(s, o, st) {
@@ -888,8 +1284,9 @@ fn try_unpack_all_readers(s: &mut Ims, ops: &[usize], st: &mut RepairState) -> b
     false
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Move `o` or its partner onto a compute-free row (recording snapshots for atomic rollback).
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Move `o`'s partner onto a compute-free or solo opposite-unit row, or `o` onto a compute-free
+/// row (recording snapshots for atomic rollback).
 fn unpack_one_recorded(
     s: &mut Ims,
     o: usize,
@@ -898,14 +1295,16 @@ fn unpack_one_recorded(
     let Some(partner) = partner_of(&s.rows, o) else {
         return true;
     };
-    move_solo_recorded(s, partner, (snaps, touched)) || move_solo_recorded(s, o, (snaps, touched))
+    move_unpack_recorded(s, (partner, true), (snaps, touched))
+        || move_unpack_recorded(s, (o, false), (snaps, touched))
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Relocate movable node `o` to the nearest compute-free row in `[lo, hi]`, recording its snapshot.
-fn move_solo_recorded(
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Relocate movable node `o` to a compute-free row (or solo opposite-unit row when `allow_repair`)
+/// in `[lo, hi]`, recording its snapshot for rollback.
+fn move_unpack_recorded(
     s: &mut Ims,
-    o: usize,
+    (o, allow_repair): (usize, bool),
     (snaps, touched): (&mut Vec<Snap>, &mut BTreeSet<usize>),
 ) -> bool {
     if !movable_node(&s.rows, o) {
@@ -914,7 +1313,11 @@ fn move_solo_recorded(
     let Some((old, claims)) = s.rows.snapshot(o) else {
         return false;
     };
-    let rows = solo_compute_rows(&s.rows, old, s.window(o));
+    let win = s.window(o);
+    let mut rows = solo_compute_rows(&s.rows, old, win);
+    if allow_repair {
+        rows.extend(repair_partner_rows(&s.rows, (o, old), win));
+    }
     let mut moved = false;
     s.rows.take(o);
     for t in rows {
@@ -991,13 +1394,63 @@ pub(super) fn partner_of(r: &Rows, o: usize) -> Option<usize> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Try moving packed op `o` or its partner onto a compute-free row so `o` becomes solo.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Try unpacking packed op `o` by moving its partner to a compute-free row, re-pairing its
+/// partner onto a solo opposite-unit row (when near register capacity, `file_excess <= 24`), or
+/// moving `o` itself to a compute-free row.
 fn try_unpack_op(s: &mut Ims, o: usize, st: &mut RepairState) -> bool {
     let Some(partner) = partner_of(&s.rows, o) else {
         return false;
     };
-    move_to_solo_row(s, partner, st) || move_to_solo_row(s, o, st)
+    move_to_solo_row(s, partner, st)
+        || (st.report.file_excess <= 24 && move_to_repair_row(s, partner, st))
+        || move_to_solo_row(s, o, st)
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Try re-pairing movable node `o` onto a row holding a solo opposite-unit op (unpacking `o`'s
+/// former partner in a single 1-op move at zero extra compute rows).
+fn move_to_repair_row(s: &mut Ims, o: usize, st: &mut RepairState) -> bool {
+    if !movable_node(&s.rows, o) {
+        return false;
+    }
+    let Some((old, claims)) = s.rows.snapshot(o) else {
+        return false;
+    };
+    let cand = repair_partner_rows(&s.rows, (o, old), s.window(o));
+    try_move_rows(s, (o, old, claims), (&cand, st))
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Nearest rows in `lo..=hi` (within `±24` of `old`) holding a solo opposite-unit op that `o`
+/// can pair with, ordered closest to `old` (checking `fits` only on top candidates).
+pub(super) fn repair_partner_rows(
+    r: &Rows,
+    (o, old): (usize, i32),
+    (lo, hi): (i32, i32),
+) -> Vec<i32> {
+    let unit = r.cx.unit(o);
+    let rlo = lo.max(old - 24);
+    let rhi = hi.min(old + 24);
+    let mut cands: Vec<i32> = (rlo..=rhi)
+        .filter(|&t| {
+            if t == old {
+                return false;
+            }
+            let sl = r.mrt.at(t);
+            match unit {
+                Unit::Mul => sl.mul.is_none() && sl.alu.is_some(),
+                Unit::Alu => sl.alu.is_none() && sl.mul.is_some(),
+                _ => false,
+            }
+        })
+        .collect();
+    cands.sort_by_key(|&t| ((t - old).abs(), t));
+    cands
+        .into_iter()
+        .filter(|&t| r.fits(o, t))
+        .take(8)
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-913
@@ -1075,19 +1528,18 @@ fn is_solo_swap_cand(r: &Rows, (o, unit, k): (usize, Unit, usize), (lo, hi): (i3
     solo && r.t[k].is_some_and(|t| t >= lo && t <= hi)
 }
 
-// TRLC-LINKS: REQ-TC-913
-/// Attempt swapping `o` (at `t1`) and `o2` (at its current row `t2`), keeping on improvement.
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Attempt swapping `o` (at `t1`) and `o2` (at `t2`) across modulo-equivalent cycles, keeping on gain.
 fn try_swap_pair(s: &mut Ims, (o, t1, o2): (usize, i32, usize), st: &mut RepairState) -> bool {
-    let (lo2, hi2) = s.window(o2);
-    if t1 < lo2 || t1 > hi2 {
+    let Some(t1_for_o2) = nearest_mod_in(t1, s.rows.ii, s.window(o2)) else {
         return false;
-    }
+    };
     let (Some((_, c1)), Some((t2, c2))) = (s.rows.snapshot(o), s.rows.snapshot(o2)) else {
         return false;
     };
     s.rows.take(o);
     s.rows.take(o2);
-    let placed = s.rows.put(o, t2) && s.rows.put(o2, t1) && s.edges_hold();
+    let placed = s.rows.put(o, t2) && s.rows.put(o2, t1_for_o2) && s.edges_hold();
     if placed && accept_if_better(s, st) {
         return true;
     }

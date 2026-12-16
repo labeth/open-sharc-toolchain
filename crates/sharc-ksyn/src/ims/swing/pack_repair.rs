@@ -421,32 +421,34 @@ fn plan_unpack_moves(s: &Ims, readers: &[usize], allow_mem: bool) -> Option<Vec<
     Some(moves)
 }
 
-// TRLC-LINKS: REQ-TC-971
-/// Plan unpacking one packed reader `rd` by moving its partner or itself to a compute-free
-/// row or swapping with a solo same-unit op.
+// TRLC-LINKS: REQ-TC-971, REQ-TC-1011
+/// Plan unpacking one packed reader `rd` by moving its partner onto a compute-free or solo
+/// opposite-unit row, moving `rd` onto a compute-free row, or swapping with a solo same-unit op.
 fn pick_reader_unpack(
     s: &Ims,
     (rd, allow_mem): (usize, bool),
     (claimed, used): (&mut BTreeSet<i32>, &mut BTreeSet<usize>),
 ) -> Option<Vec<MoveOp>> {
-    let cands: Vec<usize> = partner_of(&s.rows, rd)
+    let partner = partner_of(&s.rows, rd);
+    let cands: Vec<(usize, bool)> = partner
         .into_iter()
-        .chain(std::iter::once(rd))
-        .filter(|&o| movable_node(&s.rows, o) && !used.contains(&o))
+        .map(|p| (p, true))
+        .chain(std::iter::once((rd, false)))
+        .filter(|&(o, _)| movable_node(&s.rows, o) && !used.contains(&o))
         .collect();
-    for o in cands {
-        if let Some(mvs) = unpack_op_move(s, (o, allow_mem), (claimed, used)) {
+    for (o, allow_repair) in cands {
+        if let Some(mvs) = unpack_op_move(s, (o, allow_mem, allow_repair), (claimed, used)) {
             return Some(mvs);
         }
     }
     None
 }
 
-// TRLC-LINKS: REQ-TC-971
-/// Find a compute-free row move or solo same-unit swap for movable packed op `o`.
+// TRLC-LINKS: REQ-TC-971, REQ-TC-1011
+/// Find a compute-free move, solo opposite-unit re-pair (for partners), or solo same-unit swap.
 fn unpack_op_move(
     s: &Ims,
-    (o, allow_mem): (usize, bool),
+    (o, allow_mem, allow_repair): (usize, bool, bool),
     (claimed, used): (&mut BTreeSet<i32>, &mut BTreeSet<usize>),
 ) -> Option<Vec<MoveOp>> {
     let old = s.rows.t[o]?;
@@ -456,7 +458,27 @@ fn unpack_op_move(
         used.insert(o);
         return Some(vec![(o, t, None)]);
     }
+    if allow_repair {
+        if let Some(t) = nearest_repair_comp_row(s, (o, old, win), claimed) {
+            claimed.insert(t.rem_euclid(s.rows.ii));
+            used.insert(o);
+            return Some(vec![(o, t, None)]);
+        }
+    }
     find_solo_unpack_swap(s, (o, old, win, allow_mem), used)
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Nearest unclaimed row in `win` holding a solo opposite-unit op that partner `o` can pair with.
+fn nearest_repair_comp_row(
+    s: &Ims,
+    (o, old, win): (usize, i32, (i32, i32)),
+    claimed: &BTreeSet<i32>,
+) -> Option<i32> {
+    let ii = s.rows.ii;
+    super::repair::repair_partner_rows(&s.rows, (o, old), win)
+        .into_iter()
+        .find(|&t| !claimed.contains(&t.rem_euclid(ii)))
 }
 
 // TRLC-LINKS: REQ-TC-971
@@ -476,24 +498,29 @@ fn nearest_free_comp_row(
         .min_by_key(|&t| ((t - old).abs(), t))
 }
 
-// TRLC-LINKS: REQ-TC-971
-/// Find an unused solo same-unit op inside `win` that can legally swap with `o` at `old`.
+// TRLC-LINKS: REQ-TC-971, REQ-TC-1011
+/// Find an unused solo same-unit op inside `win` that can legally swap with `o` across
+/// modulo-equivalent cycles of `old`.
 fn find_solo_unpack_swap(
     s: &Ims,
     (o, old, (lo, hi), allow_mem): (usize, i32, (i32, i32), bool),
     used: &mut BTreeSet<usize>,
 ) -> Option<Vec<MoveOp>> {
+    let ii = s.rows.ii;
     let solo = super::repair::solo_same_unit(&s.rows, o, (lo, hi));
     for o2 in solo {
         if used.contains(&o2) || has_direct_edge(s, o, o2) {
             continue;
         }
         let Some(t2) = s.rows.t[o2] else { continue };
-        if in_range(old, exact_op_window(s, o2, allow_mem)) {
-            used.insert(o);
-            used.insert(o2);
-            return Some(vec![(o, t2, None), (o2, old, None)]);
-        }
+        let Some(old_for_o2) =
+            super::repair::nearest_mod_in(old, ii, exact_op_window(s, o2, allow_mem))
+        else {
+            continue;
+        };
+        used.insert(o);
+        used.insert(o2);
+        return Some(vec![(o, t2, None), (o2, old_for_o2, None)]);
     }
     None
 }

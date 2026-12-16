@@ -270,11 +270,7 @@ fn check_residual(d: &Desc) -> R {
 fn sel_ok(d: &Desc, k: usize, srcs: &[usize]) -> bool {
     let e = srcs[3];
     let later = d.stmts[k + 1..].iter().any(|t| stmt_uses(t).contains(&e));
-    let refused = [
-        srcs[2] == srcs[3],
-        later,
-        d.is_pinned(e),
-    ];
+    let refused = [srcs[2] == srcs[3], later, d.is_pinned(e)];
     !refused.contains(&true)
 }
 

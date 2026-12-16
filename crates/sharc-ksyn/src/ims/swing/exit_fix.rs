@@ -34,10 +34,21 @@ const MAX_PARTIAL_CONE: usize = 6;
 const MAX_CUT_SHIFT_CONE: usize = 3;
 /// Minimum registers kept free at `guard exit` for post-guard temporaries during `plan`.
 const CROSS_HEADROOM: usize = 4;
-/// Extra headroom target pursued opportunistically with small (`<= 3`-op) remats.
+/// Extra headroom target pursued opportunistically with cheap remats.
 const COMFORT_HEADROOM: usize = 8;
-/// Minimum crossing count below which `pick_extra_remat` stops rematerializing.
-const MIN_EXTRA_CROSS: usize = 6;
+/// Target register headroom left free at `guard exit` after budgeted crossing-value spills
+/// (`16 - 11 = 5` crossing values on a 16-register file).
+const CROSS_SPILL_HEADROOM: usize = 11;
+/// Minimum crossing count below which `pick_extra_remat` / `pick_crossing_spill` stops.
+const MIN_EXTRA_CROSS: usize = 4;
+/// Maximum `d_ops * 100 / drop` (`<= 1.5` compute ops per crossing eliminated) for cheap remat.
+const MAX_CHEAP_OPS_PER_DROP: usize = 150;
+/// Compute-bound margin preserved when applying cheap partial-cut remats.
+const REMAT_COMPUTE_MARGIN: i32 = 12;
+/// Compute-bound margin required before cloning deep (`> 2` ops/drop) partial-cut cones.
+const DEEP_REMAT_MARGIN: i32 = 20;
+/// Bound margin preserved when pre-spilling early-defined crossing values to `KSPILL`.
+const SPILL_BUS_MARGIN: i32 = 4;
 
 /// Candidate rematerialization move evaluated during greedy `plan` / `pick_extra_remat`.
 struct RematCand {
@@ -662,9 +673,11 @@ fn bound_within(d: &Desc, (cx, ii, p): (&Ctx, i32, &Params)) -> Option<i32> {
     (top <= ii).then_some(top)
 }
 
-// TRLC-LINKS: REQ-TC-919
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
 /// Deterministic exit-guard pre-schedule rewrite plan for `cx` at `ii` under `Params::swing`:
-/// returns `[]` for non-exit kernels, else `[ [s0], [p...] ]` (omitting empty rounds).
+/// returns `[]` for non-exit kernels, else `[ [s0], [p...], [spill...] ]` (omitting empty rounds),
+/// preferring zero-compute load splits and cheap (`<= 2` ops/drop) compute-budgeted remats, then
+/// spilling earliest-defined deep-cone crossing values to `KSPILL` when bus headroom allows.
 pub(crate) fn plan(cx: &Ctx, ii: i32, p: &Params) -> Vec<Vec<Spill>> {
     if !is_eligible_exit(cx.d) {
         return Vec::new();
@@ -672,6 +685,9 @@ pub(crate) fn plan(cx: &Ctx, ii: i32, p: &Params) -> Vec<Vec<Spill>> {
     let file_cap = (16 - cx.pinned.count_ones()) as usize;
     let target = file_cap.saturating_sub(CROSS_HEADROOM);
     let comfort = file_cap.saturating_sub(COMFORT_HEADROOM);
+    let spill_goal = file_cap
+        .saturating_sub(CROSS_SPILL_HEADROOM)
+        .max(MIN_EXTRA_CROSS);
     let mut rounds = Vec::new();
     let mut cur = cx.d.clone();
 
@@ -684,43 +700,61 @@ pub(crate) fn plan(cx: &Ctx, ii: i32, p: &Params) -> Vec<Vec<Spill>> {
         return rounds;
     }
 
-    let stage2 = plan_stage2(&mut cur, (cx, ii, p), (target, comfort));
+    let stage2 = plan_stage2(&mut cur, (cx, ii, p), (target, comfort, spill_goal));
     if !stage2.is_empty() {
         rounds.push(stage2);
+    }
+    let stage3 = plan_crossing_spills(&cur, (cx, ii, p), spill_goal);
+    if !stage3.is_empty() {
+        rounds.push(stage3);
     }
     rounds
 }
 
-// TRLC-LINKS: REQ-TC-919
-/// Build Stage 2 post-guard load splits and greedy partial-cut remats down to `(target, comfort)`.
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
+/// Build Stage 2 post-guard load splits and compute-budgeted partial-cut remats: applies zero-op
+/// load splits first, then cheap (`<= 2` ops/drop) remats preserving compute headroom, and only
+/// clones deep cones when ample compute headroom exists or bus budget cannot afford `KSPILL`.
 fn plan_stage2(
     cur: &mut Desc,
     (cx, ii, p): (&Ctx, i32, &Params),
-    (target, comfort): (usize, usize),
+    (target, comfort, spill_goal): (usize, usize, usize),
 ) -> Vec<Spill> {
     let mut stage2 = Vec::new();
-    if crossing_values(cur).len() > target {
+    if crossing_values(cur).len() > comfort {
         split_crossing_loads(cur, (cx, ii, p), &mut stage2);
     }
-    run_remat_loop(cur, (cx, ii, p), (target, None, &mut stage2));
-    if ii - 6 > 0 {
-        run_remat_loop(cur, (cx, ii - 6, p), (comfort, Some(3), &mut stage2));
+    if ii > REMAT_COMPUTE_MARGIN {
+        let cheap_ii = ii - REMAT_COMPUTE_MARGIN;
+        run_remat_loop(
+            cur,
+            (cx, cheap_ii, p),
+            (spill_goal, Some(MAX_CHEAP_OPS_PER_DROP), &mut stage2),
+        );
+    }
+    if crossing_values(cur).len() > target && !can_afford_crossing_spill(cur, (cx, ii, p)) {
+        run_remat_loop(cur, (cx, ii, p), (target, None, &mut stage2));
+    }
+    if ii > DEEP_REMAT_MARGIN && crossing_values(cur).len() > comfort {
+        let deep_ii = ii - DEEP_REMAT_MARGIN;
+        run_remat_loop(cur, (cx, deep_ii, p), (comfort, Some(300), &mut stage2));
     }
     stage2
 }
 
-// TRLC-LINKS: REQ-TC-919
-/// Greedily apply the best remat/cut-shift moves while crossing count exceeds `goal`.
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
+/// Greedily apply the best remat/cut-shift moves while crossing count exceeds `goal` and
+/// cost-per-crossing `key.0` (`d_ops * 100 / drop`) stays within `max_cost_per_drop`.
 fn run_remat_loop(
     cur: &mut Desc,
     tgt: (&Ctx, i32, &Params),
-    (goal, max_d_ops, out): (usize, Option<usize>, &mut Vec<Spill>),
+    (goal, max_cost_per_drop, out): (usize, Option<usize>, &mut Vec<Spill>),
 ) {
     while crossing_values(cur).len() > goal {
         let Some(cand) = best_remat_move(cur, tgt) else {
             break;
         };
-        if max_d_ops.is_some_and(|cap| cand.key.3 > cap) {
+        if max_cost_per_drop.is_some_and(|cap| cand.key.0 > cap) {
             break;
         }
         *cur = cand.next;
@@ -728,8 +762,108 @@ fn run_remat_loop(
     }
 }
 
-// TRLC-LINKS: REQ-TC-919
-/// Pick one additional partial-cut remat / cut-shift round during `core::Fix::swing_full`
+// TRLC-LINKS: REQ-TC-1012
+/// Whether `cur` can spill at least one crossing computed value to `KSPILL` within `ii - margin`.
+fn can_afford_crossing_spill(cur: &Desc, (cx, ii, p): (&Ctx, i32, &Params)) -> bool {
+    next_crossing_spill(cur, (cx, ii - SPILL_BUS_MARGIN, p)).is_some()
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Stage 3: spill earliest-defined crossing computed values to `KSPILL` (0 compute ops, 2 bus
+/// slots each) down to `goal` while keeping `Bounds::of <= ii - SPILL_BUS_MARGIN`. All entries
+/// in the returned single round keep statement indices relative to `base` (the post-Stage-2 `Desc`).
+fn plan_crossing_spills(base: &Desc, (cx, ii, p): (&Ctx, i32, &Params), goal: usize) -> Vec<Spill> {
+    let mut spills = Vec::new();
+    let max_ii = ii - SPILL_BUS_MARGIN;
+    let Some(g) = (max_ii > 0).then(|| exit_guard_index(base)).flatten() else {
+        return spills;
+    };
+    let mut cur_cross = crossing_values(base).len();
+    for (_, v) in sorted_crossing_ops(base, g) {
+        if cur_cross <= goal {
+            break;
+        }
+        let Some(sp) = crossing_spill_for(base, g, v) else {
+            continue;
+        };
+        spills.push(sp);
+        let next = spill::apply(base, &spills);
+        let nc = crossing_values(&next).len();
+        if nc < cur_cross && bound_within(&next, (cx, max_ii, p)).is_some() {
+            cur_cross = nc;
+        } else {
+            spills.pop();
+        }
+    }
+    spills
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Crossing computed values `(def_stmt, val)` in `d`, sorted earliest-defined first so the
+/// longest-lived pre-guard-to-post-guard values are spilled first.
+fn sorted_crossing_ops(d: &Desc, g: usize) -> Vec<(usize, usize)> {
+    let mut cands: Vec<(usize, usize)> = crossing_values(d)
+        .into_iter()
+        .filter_map(|v| {
+            let def = pre_guard_def(d, g, v)?;
+            matches!(d.stmts[def], Stmt::Op { .. }).then_some((def, v))
+        })
+        .collect();
+    cands.sort_unstable();
+    cands
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Pick one additional earliest-defined crossing computed value to spill to `KSPILL` during
+/// `core::Fix` repair rounds when register pressure still overflows on an exit-guard kernel.
+pub(crate) fn pick_crossing_spill((cx, ii, p): (&Ctx, i32, &Params), d: &Desc) -> Vec<Spill> {
+    if !is_eligible_exit(d) || crossing_values(d).len() <= MIN_EXTRA_CROSS {
+        return Vec::new();
+    }
+    next_crossing_spill(d, (cx, ii - 2, p))
+        .map(|(sp, _)| vec![sp])
+        .unwrap_or_default()
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Earliest-defined crossing computed value in `cur` whose pre-guard spill (`direct = pre_reads`)
+/// strictly reduces crossing count and keeps `Bounds::of <= max_ii`.
+fn next_crossing_spill(cur: &Desc, (cx, max_ii, p): (&Ctx, i32, &Params)) -> Option<(Spill, Desc)> {
+    let g = exit_guard_index(cur)?;
+    let base_cross = crossing_values(cur).len();
+    for (_, v) in sorted_crossing_ops(cur, g) {
+        let Some(sp) = crossing_spill_for(cur, g, v) else {
+            continue;
+        };
+        let next = spill::apply(cur, std::slice::from_ref(&sp));
+        if crossing_values(&next).len() < base_cross
+            && bound_within(&next, (cx, max_ii, p)).is_some()
+        {
+            return Some((sp, next));
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-1012
+/// Build a `KSPILL` entry for crossing value `v` keeping all pre-guard reads `0..=g` direct.
+fn crossing_spill_for(d: &Desc, g: usize, v: usize) -> Option<Spill> {
+    let has_post = (g + 1..d.stmts.len()).any(|j| spill::renamable(d, &d.stmts[j], v));
+    if !has_post {
+        return None;
+    }
+    let direct: Vec<usize> = (0..=g).filter(|&j| spill::reads(&d.stmts[j], v)).collect();
+    Some(Spill {
+        val: v,
+        direct,
+        remat: false,
+        again: false,
+        skip: false,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-919, REQ-TC-1012
+/// Pick one additional cheap partial-cut remat / cut-shift round during `core::Fix::swing_full`
 /// before falling back to scratch spills, stopping at `MIN_EXTRA_CROSS`.
 pub(crate) fn pick_extra_remat((cx, ii, p): (&Ctx, i32, &Params), d: &Desc) -> Vec<Spill> {
     if !is_eligible_exit(d) || crossing_values(d).len() <= MIN_EXTRA_CROSS {
@@ -742,7 +876,7 @@ pub(crate) fn pick_extra_remat((cx, ii, p): (&Ctx, i32, &Params), d: &Desc) -> V
         return picks;
     }
     best_remat_move(&cur, (cx, ii, p))
-        .filter(|c| c.key.3 <= 3)
+        .filter(|c| c.key.0 <= MAX_CHEAP_OPS_PER_DROP)
         .map(|c| c.steps)
         .unwrap_or_default()
 }
