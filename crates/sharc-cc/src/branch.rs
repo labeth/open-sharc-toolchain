@@ -81,13 +81,13 @@ pub(crate) fn layout_core(mf: &mut MFunc) {
     drop_unused_labels(mf);
 }
 
-// TRLC-LINKS: REQ-TC-133
+// TRLC-LINKS: REQ-TC-133, REQ-TC-984
 /// One round of the rules of [`layout`]; whether any changed something.
 fn layout_round(mf: &mut MFunc) -> bool {
     let a = invert(mf);
     let b = thread(mf);
     let c = drop_jumps_to_next(mf);
-    let d = rotate_all(mf);
+    let d = !mf.cold_out_of_line && rotate_all(mf);
     let e = orient_diamonds(mf);
     [a, b, c, d, e].contains(&true)
 }

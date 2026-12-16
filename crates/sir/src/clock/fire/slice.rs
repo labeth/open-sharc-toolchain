@@ -975,10 +975,8 @@ impl SlicePlan {
     /// if guarded by `event_mask & m`, `None` if always changing).
     pub(super) fn word_guard_mask(&self, key: &Key) -> Option<u32> {
         let home = self.shadow_map.get(key).unwrap_or(key);
-        match self.word_change.get(home) {
-            Some(m) => *m,
-            None => Some(0),
-        }
+        // A word the classification did not see may change on any fire.
+        self.word_change.get(home).copied().flatten()
     }
 
     // TRLC-LINKS: REQ-TC-958
@@ -1328,6 +1326,7 @@ mod tests {
     use crate::clock::table::{ModeConj, ModeDnf};
     use crate::opt::Root;
 
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-959
     #[test]
     fn spec_sub_zero_and_horizon_shape() {
         let mut dag = Dag::default();

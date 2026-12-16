@@ -1712,6 +1712,9 @@ pub struct MFunc {
     /// Optimised for size (`-Os`, `cold`): the frame may use the shared save/restore
     /// routines (frame.rs).
     pub opt_size: bool,
+    /// Acyclic cold-out-of-line layout from [`sir::FuncAttrs::cold_out_of_line`]: branch
+    /// layout preserves the false-edge fall-through trace without loop-exit rotation.
+    pub cold_out_of_line: bool,
     pub insts: Vec<MI>,
     /// Class of each virtual register.
     pub vclass: Vec<Class>,

@@ -1562,14 +1562,17 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         Ok((w, diff))
     }
 
-    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
-    /// Emits the bitwise OR of sentinel mismatches across all [`SwitchGroup`]s (`0` iff every
-    /// switch group's table slots already match their post-iteration switch words).
-    fn emit_switch_check(&mut self, b: Block, groups: &[SwitchGroup]) -> R<Value> {
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-983
+    /// Emits the per-group sentinel mismatch words `d_i` and their bitwise OR across all
+    /// [`SwitchGroup`]s (`0` iff every switch group's table slots already match their
+    /// post-iteration switch words).
+    fn emit_switch_check(&mut self, b: Block, groups: &[SwitchGroup]) -> R<(Value, Vec<Value>)> {
         let mut consts = BTreeMap::new();
+        let mut diffs = Vec::with_capacity(groups.len());
         let mut acc: Option<Value> = None;
         for g in groups {
             let (_, d) = self.emit_switch_diff(b, g, &mut consts)?;
+            diffs.push(d);
             acc = Some(match acc {
                 None => d,
                 Some(a) => bpush(
@@ -1579,7 +1582,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
                 ),
             });
         }
-        Ok(acc.unwrap())
+        Ok((acc.unwrap(), diffs))
     }
 
     // TRLC-LINKS: REQ-TC-958, REQ-TC-980
@@ -1607,16 +1610,17 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
-    /// Updates only those [`SwitchGroup`]s whose table sentinel disagrees with their switch
-    /// word, skipped in one test when `any_sw_diff == 0`.
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-983
+    /// Updates only those [`SwitchGroup`]s whose pre-computed sentinel mismatch `diffs[i]` is
+    /// non-zero, skipped in one test when `any_sw_diff == 0`. Reloads `g.key` only inside the
+    /// changed band's store block.
     fn emit_switch_groups(
         &mut self,
         cur_blk: Block,
         groups: &[SwitchGroup],
-        any_sw_diff: Option<Value>,
+        sw_check: Option<(Value, &[Value])>,
     ) -> R<Block> {
-        let Some(sw_diff) = any_sw_diff else {
+        let Some((sw_diff, diffs)) = sw_check else {
             return Ok(cur_blk);
         };
         let br = |block| Target {
@@ -1636,13 +1640,13 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
             return Ok(done_blk);
         }
         let mut blk = body_blk;
-        for g in groups {
-            let mut consts = BTreeMap::new();
-            let (w, d) = self.emit_switch_diff(blk, g, &mut consts)?;
+        for (g, &d) in groups.iter().zip(diffs) {
             let chg = to_nonzero((self.em.c, blk), (d, Type::I32));
             let g_blk = self.em.c.add_block();
             let next_blk = self.em.c.add_block();
             self.em.c.block_mut(blk).term = Term::CondBr(chg, br(g_blk), br(next_blk));
+            let mut lw = BTreeMap::new();
+            let w = self.em.load_word(g_blk, &mut lw, (&g.key, g.key_ty));
             self.emit_switch_group_stores(g_blk, g, w)?;
             self.em.c.block_mut(g_blk).term = Term::Br(br(next_blk));
             blk = next_blk;
@@ -2088,20 +2092,15 @@ fn or_opt_i32((c, b): (&mut Function, Block), acc: Option<Value>, term: Value) -
     }
 }
 
-// TRLC-LINKS: REQ-TC-980
-/// Emits the straight-line quiet no-event fast exit with zero `i1` materialization: ORs all
-/// `i32` triggers (`event_mask & all_m`, `any_mode_raw`, `any_sw_diff`), checks `!= 0`, then
-/// checks `d_new <= 0`, falling straight through in RPO to store `d_new` and `Ret(None)`.
+// TRLC-LINKS: REQ-TC-983
+/// Emits the straight-line quiet no-event fast exit with zero `i1` materialization (after
+/// any [`SwitchGroup`] updates): ORs `event_mask & all_m` and `any_mode_raw`, checks `!= 0`,
+/// then checks `d_new <= 0`, falling straight through to store `d_new` and `Ret(None)`.
 fn emit_quiet_fast_exit<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
     mut cur_blk: Block,
     sp: &SlicedFillPlan,
-    (budget_step, any_mode, any_sw_diff, event_mask): (
-        Option<&BudgetStep>,
-        Option<&AnyModeInfo>,
-        Option<Value>,
-        Value,
-    ),
+    (budget_step, any_mode, event_mask): (Option<&BudgetStep>, Option<&AnyModeInfo>, Value),
 ) -> R<Option<Block>> {
     let mut comb: Option<Value> = None;
     let all_m = sp.all_used_mask();
@@ -2132,9 +2131,6 @@ fn emit_quiet_fast_exit<F: FnMut(&mut Function, Value) -> R<()>>(
             }
             _ => extra_mode_i1 = am.nz,
         }
-    }
-    if let Some(sw) = any_sw_diff {
-        comb = Some(or_opt_i32((fe.em.c, cur_blk), comb, sw));
     }
     let d_new = budget_step.and_then(|bs| bs.d_new);
     if comb.is_none() && extra_mode_i1.is_none() && d_new.is_none() {
@@ -2239,17 +2235,38 @@ fn emit_mode_work<F: FnMut(&mut Function, Value) -> R<()>>(
         fe.em.c.block_mut(sent_blk).term = Term::Br(br(after_mode_blk));
     }
 
-    // Path 2: all mode words are currently 0; skip entirely unless a mode word could have
-    // transitioned 1 -> 0, and even then skip both coefs and sentinels if all disjoint
-    // off-sentinels already hold their off values.
+    // Path 2: all mode words are currently 0; skip unless a mode word could have transitioned
+    // 1 -> 0, and even then skip both coefs and sentinels if all disjoint off-sentinels
+    // already hold their off values. Inside `work_blk`, `!any_mode` is almost always reached
+    // because `(event_mask & all_mo_mask) != 0`, so put `off_mode_blk` on the fall-through
+    // false edge (`mo_zero` jumps out to `after_mode_blk`).
     if sp.all_mo_mask == 0 {
         fe.em.c.block_mut(maybe_off_blk).term = Term::Br(br(after_mode_blk));
         return Ok(after_mode_blk);
     }
-    let mo_chg = mask_nonzero((fe.em.c, maybe_off_blk), sctx.event_mask, sp.all_mo_mask);
+    let mc = bpush(
+        (fe.em.c, maybe_off_blk),
+        (Opcode::Const, Type::I32),
+        (Imm::Int(i64::from(sp.all_mo_mask)), vec![]),
+    );
+    let masked = bpush(
+        (fe.em.c, maybe_off_blk),
+        (Opcode::And, Type::I32),
+        (Imm::None, vec![sctx.event_mask, mc]),
+    );
+    let z32 = bpush(
+        (fe.em.c, maybe_off_blk),
+        (Opcode::Const, Type::I32),
+        (Imm::Int(0), vec![]),
+    );
+    let mo_zero = bpush(
+        (fe.em.c, maybe_off_blk),
+        (Opcode::Cmp, Type::I1),
+        (Imm::Cond(Cond::Eq), vec![masked, z32]),
+    );
     let off_mode_blk = fe.em.c.add_block();
     fe.em.c.block_mut(maybe_off_blk).term =
-        Term::CondBr(mo_chg, br(off_mode_blk), br(after_mode_blk));
+        Term::CondBr(mo_zero, br(after_mode_blk), br(off_mode_blk));
     if let Some(zm) = sp.mode_zero_stay_mask.filter(|_| union_matches) {
         let mut any_diff: Option<Value> = None;
         for g in &sp.mode_dep_sentinels {
@@ -2361,27 +2378,23 @@ pub(super) fn fill_sliced<F: FnMut(&mut Function, Value) -> R<()>>(
     } else {
         None
     };
-    let any_sw_diff = (!sp.switch_groups.is_empty())
-        .then(|| fe.emit_switch_check(cur_blk, &sp.switch_groups))
-        .transpose()?;
+    if !sp.switch_groups.is_empty() {
+        let (any_sw_diff, sw_diffs) = fe.emit_switch_check(cur_blk, &sp.switch_groups)?;
+        cur_blk =
+            fe.emit_switch_groups(cur_blk, &sp.switch_groups, Some((any_sw_diff, &sw_diffs)))?;
+    }
     if sp.can_quiet_exit() {
         let Some(work_blk) = emit_quiet_fast_exit(
             &mut fe,
             cur_blk,
             &sp,
-            (
-                budget_step.as_ref(),
-                any_mode.as_ref(),
-                any_sw_diff,
-                sctx.event_mask,
-            ),
+            (budget_step.as_ref(), any_mode.as_ref(), sctx.event_mask),
         )?
         else {
             return Ok(());
         };
         cur_blk = work_blk;
     }
-    cur_blk = fe.emit_switch_groups(cur_blk, &sp.switch_groups, any_sw_diff)?;
     if let (Some(ref bp), Some(ref bs)) = (&sp.budget_plan, &budget_step) {
         cur_blk = emit_incremental_budget(&mut fe, cur_blk, &state, bp, (sctx.event_mask, bs))?;
     }

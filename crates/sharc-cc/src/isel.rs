@@ -230,6 +230,7 @@ pub fn select(m: &Module, f: &Function) -> Result<MFunc, Unsupported> {
     for b in hwloop::layout(f, &s.loops) {
         s.block(b)?;
     }
+    s.flush_stubs();
     Ok(s.mf)
 }
 
@@ -362,6 +363,7 @@ fn init_mfunc(f: &Function) -> MFunc {
         interrupt: f.attrs.interrupt,
         fast_interrupt: f.attrs.fast_interrupt,
         opt_size: f.attrs.opt_size,
+        cold_out_of_line: f.attrs.cold_out_of_line,
         external_code: f
             .attrs
             .section

@@ -268,7 +268,7 @@ impl Sel<'_> {
         self.emit(MI::Jump(None, l, false));
     }
 
-    // TRLC-LINKS: REQ-TC-052
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-984
     fn term_cond_br(&mut self, c: Value, a: &sir::Target, b: &sir::Target) {
         let cc = self.test(c);
         let la = self.stub(a);
@@ -276,7 +276,9 @@ impl Sel<'_> {
         self.edge_moves(b);
         let lb = self.labels[b.block.0 as usize];
         self.emit(MI::Jump(None, lb, false));
-        self.flush_stubs();
+        if !self.f.attrs.cold_out_of_line {
+            self.flush_stubs();
+        }
     }
 
     // TRLC-LINKS: REQ-TC-052
@@ -478,7 +480,7 @@ impl Sel<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-052
-    fn flush_stubs(&mut self) {
+    pub(super) fn flush_stubs(&mut self) {
         let p = std::mem::take(&mut self.pending);
         for (l, tg) in p {
             self.emit(MI::Label(l));

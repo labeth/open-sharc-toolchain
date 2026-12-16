@@ -1355,6 +1355,79 @@ and 2 ALU statements if paired); the frozen levels' float flip tests and their f
 the guard, 4.19); 51 table loads against 32 PM accesses without stalls. With lazy counters the buses (70) are
 below compute (78); without them they tie at about 80.
 
+### 4.24 Sliced fires (REQ-TC-957..959, REQ-TC-980..984, 2026-12-16)
+
+Designed and implemented by Gemini 4 Neon under the fire agent's direction; measured, reviewed and integrated by
+the agent. With deadlines and lazy counters (4.20, 4.22) a trk fire cost more than the fast fire path's first
+measure (4.21: 651 cycles of exact function on the adsp-2146x bench; now 824): the refill computed the budget
+`D = min J` over all five band horizons and every row coefficient select on every fire.
+
+**Where a fire went** (adsp-2146x, cycles a fire, bench / held tone; simulator profile per block of
+`_ckcomputetrk_1_exact`, before):
+
+| part | bench | held tone |
+|---|---:|---:|
+| the shim | 39 | 38 |
+| hot iteration recomputed, five crossing tests (the exit guard postpones the kernel's stores) | 313 | 319 |
+| the five bands' group tests | 25 | 20 |
+| event groups (about 95 a band group run) | 60 | 52 |
+| lazy commits and the or of the mode words | 36 | 45 |
+| frozen levels recomputed while a mode is on | 0 | 174 |
+| the refill: budget over five horizons, row coefficient selects | 327 | 325 |
+| output, epilogue and the rest | 63 | 22 |
+
+Fires on the bench: 11 (9 guard, 2 forced by the budget); seven with a band event, four only a hysteresis arm
+switch. Held tone: 150 (143 guard, 7 forced), 75 with a band event, 135 with a band in its mode. Lazy counters did
+not grow the fire (the exact function without them is 1423 instructions against 1430); the 4.21 build had neither
+deadlines nor the budget, so its refill had no horizons to compute.
+
+**The mechanism** (`SIR_CLOCK_SLICE=1`, `sir::clock::Guard::slice`; takes effect with the fast fire path only; off
+by default; `sir::clock::fire::{slice, budget, fill}`):
+
+- *A change mask proved from the equations* (REQ-TC-958). Each guarded group of the exact iteration is a bit of a
+  run-time event mask (at most 30; a group past them has no bit and its words are refilled on every fire). For each
+  instance word the planner finds the least set of bits under which the word's next value can differ from its old
+  one: the lifted equations with a group's guard false are specialised (the group's words become their old values)
+  and compared as hash-consed nodes. A table word, coefficient or sentinel group is refilled only when its sources'
+  bits meet the event mask; a word that cannot be classified is refilled every time. The invariant the refill keeps:
+  at every entry of the exact function each table word holds its value for the state the iteration starts from;
+  the setup and the resident refill on dirty establish it, every fire keeps it.
+- *The budget per horizon* (REQ-TC-959). An epoch word `E` and one deadline word `T_i` a counter horizon sit after
+  the kernel's words in its instance (after the dirty word when resident), so the hot loop and the kernel
+  description are unchanged; `h_i = T_i - E`. A fire steps `E` by the elapsed count and computes again only the
+  horizons whose bits are set. Obligations `epoch_sub` and `horizon_step` in the ledger next to `budget_min` and
+  `budget_sub`; a horizon without a discharged obligation is computed on every fire.
+- *Modes off* (REQ-TC-980). The integer mode words whose zero leaves a set of coefficients, latches and sentinel
+  groups unchanged (shown the same way) are or-ed once; while they were and stay zero that work is skipped.
+- *Reuse under proved laws* (REQ-TC-981). A refilled word takes a node the iteration already computed when the two
+  agree after canonicalisation by zero identities (sub, add, or, xor), zero absorption (mul, and), nested selects
+  with a zero arm and the commutativity and association of integer or and mul, each an obligation in the ledger.
+  Float operations keep their order and operands.
+- *Sentinel groups behind one test* (REQ-TC-982), *a no-event return* (REQ-TC-983: the two-state switch groups are
+  updated from mismatch words computed once, then the routine stores the stepped budget and returns when no event
+  bit is set, no mode is on and the budget stays positive) and *the event work out of line* (REQ-TC-984: a function
+  attribute set only here makes the block layout follow false edges, so the event-free path falls through).
+
+**trk** (4.22's build plus `SIR_CLOCK_SLICE=1`; simulator, one run each, every hash today's, 5e6318e4 and
+008d70a0). Cycles a sample, and the shim + exact function a fire, adsp-2146x / adsp-2156x:
+
+| run | before | sliced |
+|---|---:|---:|
+| bench (256, 11 fires) | 355.1 / 430.4 | 347.7 / 423.2 |
+| a bench fire | 39 + 824 / 60 + 858 | 39 + 646 / 60 + 685 |
+| held tone (4096, 150 fires) | 363.8 / 439.2 | 360.6 / 436.0 |
+| a tone fire | 38 + 957 / 60 + 987 | 38 + 860 / 60 + 883 |
+| every sample fires (`SIR_CLOCK_FIRE=1`, the factory WCET) | 1087.6 / 1196.6 | 798.7 / 906.3 |
+| a fire there | 36 + 746 / 56 + 763 | 36 + 457 / 56 + 473 |
+
+After (adsp-2146x bench, cycles a fire): the hot iteration 313, lazy commits and the mode or 46, latches and the
+switch check 47, crossings and horizons of the bands with an event about 100, the no-event return or the event
+tail 8-20, taken branches 77. On the held tone the bands in their mode still run their sentinel and level blocks one
+by one: 158 cycles a fire of branches.
+
+Open: the hot iteration recomputed by the exit guard (313 cycles) is now half of a bench fire and wants the call
+guard's rest form or the kernel's own values; on the held tone, the per-band branches want branch-free selects.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.

@@ -607,6 +607,10 @@ pub struct FuncAttrs {
     /// without a profile): code-growing passes that only pay in hot code
     /// ([`crate::fieldver`]) skip functions below their threshold. Not part of the text form.
     pub heat: Option<u16>,
+    /// Acyclic control flow whose `CondBr` true-targets are cold paths laid out out-of-line
+    /// so false-edge traces fall straight through without taken jumps (`SIR_CLOCK_SLICE=1`,
+    /// REQ-TC-984). Not part of the text form.
+    pub cold_out_of_line: bool,
 }
 
 /// `reserve %k OFF WORDS` on pointer parameter `k` (a front end's instance contract,

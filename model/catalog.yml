@@ -439,6 +439,11 @@ catalog:
     name: the fast fire path is enabled
     definition: sharc-cc runs with SIR_CLOCK_FAST_FIRE=1 (or sir::clock::Guard::fast_fire), which builds the routine of a
       bound kernel's guard by the fast fire path (crates/sir/src/clock/fire, crates/sharc-cc/src/clockk_shim.rs).
+  - id: FEAT-CLOCK-SLICE
+    name: the sliced fire is enabled
+    definition: sharc-cc runs with SIR_CLOCK_SLICE=1 (or sir::clock::Guard::slice) and the fast fire path, which refills
+      in the routine of a bound kernel's exit guard only what the fire may have changed (crates/sir/src/clock/fire/slice.rs,
+      budget.rs, fill.rs).
   - id: FEAT-CLOCK-LAZY
     name: lazy counters are enabled
     definition: sharc-cc runs with SIR_CLOCK_LAZY=1 (or sir::clock::Guard::lazy), which takes the updates of a bound clocked

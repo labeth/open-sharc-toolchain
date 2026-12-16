@@ -1845,7 +1845,7 @@ fn skewed_cascade_on(cpu: Cpu) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982, REQ-TC-984
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982, REQ-TC-983, REQ-TC-984
 /// End-to-end SHARC simulator test for sliced fast-fire (`Guard::slice = Some(true)` with
 /// exit guard, fast fire, and lazy where supported) on both CPUs: checks off-by-default
 /// byte-identity and unchanged `.ksd`, verifies bit-exact output and final state against
@@ -1857,7 +1857,7 @@ fn slice_matches_the_interpreter() {
     CPUS.into_iter().for_each(slice_matches_on);
 }
 
-// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-984
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982, REQ-TC-983, REQ-TC-984
 /// [`slice_matches_the_interpreter`] on `cpu`.
 fn slice_matches_on(cpu: Cpu) {
     let slice_guard =

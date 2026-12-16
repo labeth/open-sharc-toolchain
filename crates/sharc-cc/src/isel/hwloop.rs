@@ -411,10 +411,52 @@ impl LayoutState<'_> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-053
+// TRLC-LINKS: REQ-TC-984
+/// Greedy false-edge trace layout for acyclic cold-out-of-line functions: follows each
+/// `CondBr`'s false (fall-through) target immediately and queues its true (cold) target.
+/// Every block `v != Block(0)` is only placed after at least one CFG predecessor `u`, so by
+/// induction every strict dominator of `v` (which dominates `u`) precedes `v`.
+fn false_trace_layout(f: &Function) -> Vec<Block> {
+    let mut placed = vec![false; f.blocks.len()];
+    let mut out = Vec::with_capacity(f.blocks.len());
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(0u32);
+    while let Some(mut cur) = queue.pop_front() {
+        while !placed[cur as usize] {
+            placed[cur as usize] = true;
+            out.push(Block(cur));
+            match &f.blocks[cur as usize].term {
+                Term::Br(t) => cur = t.block.0,
+                Term::CondBr(_, t, fl) => {
+                    if !placed[t.block.0 as usize] {
+                        queue.push_back(t.block.0);
+                    }
+                    cur = fl.block.0;
+                }
+                Term::Switch(_, d, cases) => {
+                    for (_, t) in cases {
+                        if !placed[t.block.0 as usize] {
+                            queue.push_back(t.block.0);
+                        }
+                    }
+                    cur = d.block.0;
+                }
+                Term::Ret(_) | Term::Unreachable => break,
+            }
+        }
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-984
 /// Block order: reverse post-order, but every hardware loop's body follows its header
-/// contiguously, latch last (the DO end must close the body, PGR 4-45).
+/// contiguously, latch last (the DO end must close the body, PGR 4-45). Acyclic functions
+/// marked `cold_out_of_line` instead use [`false_trace_layout`] so hot false-edge paths
+/// fall straight through without taken jumps.
 pub(super) fn layout(f: &Function, loops: &BTreeMap<u32, HwLoop>) -> Vec<Block> {
+    if f.attrs.cold_out_of_line && loops.is_empty() {
+        return false_trace_layout(f);
+    }
     let rpo: Vec<u32> = f.rpo().iter().map(|b| b.0).collect();
     let mut st = LayoutState {
         loops,

@@ -1504,6 +1504,8 @@ impl<'a> WholeBuilder<'a> {
         let kernel_pm = kk.1.map(|p| p.0);
         let outside = &mut self.ir.outside;
         if let Some(mut slice_plan) = self.slice_plan {
+            // REQ-TC-984: the event-free path falls through; event work is laid out of line.
+            self.ir.c.attrs.cold_out_of_line = true;
             let event_mask = self.event_mask.unwrap_or_else(|| {
                 bpush(
                     (&mut self.ir.c, self.cur_blk),
