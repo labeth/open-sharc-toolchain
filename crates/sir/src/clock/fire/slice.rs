@@ -260,6 +260,12 @@ impl AlgProofs {
     }
 
     // TRLC-LINKS: REQ-TC-981
+    /// Whether both `assoc_or_obligation` and `comm_obligation(Opcode::Or)` are discharged.
+    fn has_or_assoc_comm(self) -> bool {
+        self.assoc_or && self.has_comm(Opcode::Or)
+    }
+
+    // TRLC-LINKS: REQ-TC-981
     /// Whether `select_nest_comm_obligation(ty)` is discharged (`U32` shares `I32` bits).
     fn has_select_comm(self, ty: Type) -> bool {
         match ty {
@@ -373,7 +379,7 @@ pub(super) fn hot_or_lazy_changed(plan: &Plan, key: &Key) -> bool {
 
 // TRLC-LINKS: REQ-TC-958
 /// Whether a pure scalar op on constant operands may be folded with `interp::eval_pure`.
-fn can_const_fold(dag: &Dag, n: Id, i: &Inst, args: &[Id]) -> bool {
+fn can_const_fold((dag, n): (&Dag, Id), (i, args): (&Inst, &[Id])) -> bool {
     let bad_op = i.op.has_side_effects()
         || matches!(
             i.op,
@@ -406,8 +412,8 @@ fn can_const_fold(dag: &Dag, n: Id, i: &Inst, args: &[Id]) -> bool {
 
 // TRLC-LINKS: REQ-TC-958
 /// Constant-folds `i` applied to constant `args` via `crate::interp::eval_pure`.
-fn fold_const_op(dag: &mut Dag, n: Id, i: &Inst, args: &[Id]) -> Option<Id> {
-    if !can_const_fold(dag, n, i, args) {
+fn fold_const_op((dag, n): (&mut Dag, Id), (i, args): (&Inst, &[Id])) -> Option<Id> {
+    if !can_const_fold((dag, n), (i, args)) {
         return None;
     }
     let vals: Vec<crate::interp::Val> = args
@@ -425,51 +431,92 @@ fn fold_const_op(dag: &mut Dag, n: Id, i: &Inst, args: &[Id]) -> Option<Id> {
 }
 
 // TRLC-LINKS: REQ-TC-958
-/// Applies ledger-proved algebraic zero and unit rules to `(i, args)` in `dag`.
-fn apply_alg(dag: &mut Dag, alg: AlgProofs, (ty, i, args): (Type, &Inst, &[Id])) -> Option<Id> {
-    if args.len() != 2 {
+/// Returns `args[0]` when `flag1` holds, else `args[1]` when `flag0` holds.
+fn pick_other_if((flag0, flag1): (bool, bool), args: [Id; 2]) -> Option<Id> {
+    if flag1 {
+        Some(args[0])
+    } else if flag0 {
+        Some(args[1])
+    } else {
+        None
+    }
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Applies proved `i32`/`u32` zero-identity laws (`x - 0 == x`, `x op 0 == x`, `0 op x == x`).
+fn apply_int_zero_id(
+    alg: AlgProofs,
+    (op, z0, z1): (Opcode, bool, bool),
+    args: [Id; 2],
+) -> Option<Id> {
+    if !alg.has_zero_id(op) {
         return None;
     }
-    let z0 = dag.const_of(args[0]) == Some(0);
-    let z1 = dag.const_of(args[1]) == Some(0);
-    let o0 = dag.const_of(args[0]) == Some(1);
-    let o1 = dag.const_of(args[1]) == Some(1);
-    if matches!(ty, Type::I32 | Type::U32) {
-        if i.op == Opcode::Sub && alg.has_zero_id(Opcode::Sub) && z1 {
-            return Some(args[0]);
-        }
-        if matches!(i.op, Opcode::Add | Opcode::Or | Opcode::Xor) && alg.has_zero_id(i.op) {
-            if z1 {
-                return Some(args[0]);
-            }
-            if z0 {
-                return Some(args[1]);
-            }
-        }
-        if matches!(i.op, Opcode::Mul | Opcode::And) && alg.has_zero_absorb(i.op) && (z0 || z1) {
-            return Some(dag.konst(ty, 0));
-        }
-        if i.op == Opcode::Mul && alg.one_mul {
-            if o1 {
-                return Some(args[0]);
-            }
-            if o0 {
-                return Some(args[1]);
-            }
-        }
+    match op {
+        Opcode::Sub => z1.then_some(args[0]),
+        Opcode::Add | Opcode::Or | Opcode::Xor => pick_other_if((z0, z1), args),
+        _ => None,
     }
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Applies proved `i32`/`u32` zero-absorption (`Mul`, `And`) and multiplicative-unit laws.
+fn apply_int_mul_and(
+    dag: &mut Dag,
+    alg: AlgProofs,
+    (ty, op, args): (Type, Opcode, [Id; 2]),
+) -> Option<Id> {
+    let any_zero = dag.const_of(args[0]) == Some(0) || dag.const_of(args[1]) == Some(0);
+    if alg.has_zero_absorb(op) && any_zero {
+        return Some(dag.konst(ty, 0));
+    }
+    if op != Opcode::Mul || !alg.one_mul {
+        return None;
+    }
+    let (o0, o1) = (
+        dag.const_of(args[0]) == Some(1),
+        dag.const_of(args[1]) == Some(1),
+    );
+    pick_other_if((o0, o1), args)
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Applies boolean `i1` identity and absorption laws for `And` and `Or`.
+fn apply_i1_alg(dag: &mut Dag, op: Opcode, args: [Id; 2]) -> Option<Id> {
+    let (z0, z1) = (
+        dag.const_of(args[0]) == Some(0),
+        dag.const_of(args[1]) == Some(0),
+    );
+    let (o0, o1) = (
+        dag.const_of(args[0]) == Some(1),
+        dag.const_of(args[1]) == Some(1),
+    );
+    match op {
+        Opcode::And => (z0 || z1)
+            .then(|| dag.konst(Type::I1, 0))
+            .or_else(|| pick_other_if((o0, o1), args)),
+        Opcode::Or => (o0 || o1)
+            .then(|| dag.konst(Type::I1, 1))
+            .or_else(|| pick_other_if((z0, z1), args)),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Applies ledger-proved algebraic zero and unit rules to `(i, args)` in `dag`.
+fn apply_alg(dag: &mut Dag, alg: AlgProofs, (ty, i, args): (Type, &Inst, &[Id])) -> Option<Id> {
+    let [a0, a1] = *args else {
+        return None;
+    };
     if ty == Type::I1 {
-        match i.op {
-            Opcode::And if z0 || z1 => return Some(dag.konst(Type::I1, 0)),
-            Opcode::And if o0 => return Some(args[1]),
-            Opcode::And if o1 => return Some(args[0]),
-            Opcode::Or if o0 || o1 => return Some(dag.konst(Type::I1, 1)),
-            Opcode::Or if z0 => return Some(args[1]),
-            Opcode::Or if z1 => return Some(args[0]),
-            _ => {}
-        }
+        return apply_i1_alg(dag, i.op, [a0, a1]);
     }
-    None
+    if !matches!(ty, Type::I32 | Type::U32) {
+        return None;
+    }
+    let (z0, z1) = (dag.const_of(a0) == Some(0), dag.const_of(a1) == Some(0));
+    apply_int_zero_id(alg, (i.op, z0, z1), [a0, a1])
+        .or_else(|| apply_int_mul_and(dag, alg, (ty, i.op, [a0, a1])))
 }
 
 // TRLC-LINKS: REQ-TC-981
@@ -483,6 +530,20 @@ fn flatten_or_i32(dag: &Dag, id: Id, out: &mut Vec<Id>) {
         }
     }
     out.push(id);
+}
+
+// TRLC-LINKS: REQ-TC-981
+/// Canonicalizes an `i32`/`u32` `Or` node by flattening and sorting its leaf operands.
+fn canon_or_i32(dag: &mut Dag, i: &Inst, args: [Id; 2]) -> Id {
+    let mut leaves = Vec::new();
+    flatten_or_i32(dag, args[0], &mut leaves);
+    flatten_or_i32(dag, args[1], &mut leaves);
+    leaves.sort_unstable();
+    let mut acc = leaves[0];
+    for &leaf in &leaves[1..] {
+        acc = dag.op(i, vec![acc, leaf]);
+    }
+    acc
 }
 
 // TRLC-LINKS: REQ-TC-981
@@ -510,50 +571,70 @@ fn canon_select_nest(dag: &mut Dag, i: &Inst, args: [Id; 3]) -> Id {
 }
 
 // TRLC-LINKS: REQ-TC-981
+/// Returns `n` if canonicalized operands `na` match `orig`, else interns `dag.op(i, na)`.
+fn finish_canon_op(dag: &mut Dag, (n, i): (Id, &Inst), (orig, na): (&[Id], Vec<Id>)) -> Id {
+    if na == orig {
+        n
+    } else {
+        dag.op(i, na)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-981
+/// Canonicalizes a binary `i32`/`u32` op under proved `Or` associativity or commutativity.
+fn canon_int_bin(
+    (dag, alg): (&mut Dag, AlgProofs),
+    (n, i): (Id, &Inst),
+    (orig, na): (&[Id], &[Id]),
+) -> Option<Id> {
+    let [a, b] = *na else {
+        return None;
+    };
+    if !matches!(dag.ty(n), Type::I32 | Type::U32) {
+        return None;
+    }
+    if i.op == Opcode::Or && alg.has_or_assoc_comm() {
+        return Some(canon_or_i32(dag, i, [a, b]));
+    }
+    if !alg.has_comm(i.op) {
+        return None;
+    }
+    let pair = if a > b { vec![b, a] } else { vec![a, b] };
+    Some(finish_canon_op(dag, (n, i), (orig, pair)))
+}
+
+// TRLC-LINKS: REQ-TC-981
+/// Applies proved algebraic canonicalization to a `Node::Op` whose arguments are already
+/// canonicalized as `na`.
+fn canon_op(
+    (dag, alg): (&mut Dag, AlgProofs),
+    (n, i): (Id, &Inst),
+    (orig, na): (&[Id], Vec<Id>),
+) -> Id {
+    if let Some(res) = canon_int_bin((dag, alg), (n, i), (orig, &na)) {
+        return res;
+    }
+    let can_sel = i.op == Opcode::Select && alg.has_select_comm(dag.ty(n));
+    if can_sel && na.len() == 3 {
+        return canon_select_nest(dag, i, [na[0], na[1], na[2]]);
+    }
+    finish_canon_op(dag, (n, i), (orig, na))
+}
+
+// TRLC-LINKS: REQ-TC-981
 /// Canonicalizes DAG node `n` bottom-up using ledger-proved commutativity (`Add`, `Mul`,
 /// `Or`, `And`, `Xor`), `Or` associativity, and nested same-else `Select` commutativity.
-fn canon_node(dag: &mut Dag, alg: AlgProofs, n: Id, memo: &mut BTreeMap<Id, Id>) -> Id {
+fn canon_node((dag, alg): (&mut Dag, AlgProofs), n: Id, memo: &mut BTreeMap<Id, Id>) -> Id {
     if let Some(&r) = memo.get(&n) {
         return r;
     }
     let res = match dag.node(n).clone() {
         Node::Op(i, args) => {
-            let mut na: Vec<Id> = args
+            let na: Vec<Id> = args
                 .iter()
-                .map(|&a| canon_node(dag, alg, a, memo))
+                .map(|&a| canon_node((dag, alg), a, memo))
                 .collect();
-            let ty = dag.ty(n);
-            if i.op == Opcode::Or
-                && na.len() == 2
-                && matches!(ty, Type::I32 | Type::U32)
-                && alg.assoc_or
-                && alg.has_comm(Opcode::Or)
-            {
-                let mut leaves = Vec::new();
-                flatten_or_i32(dag, na[0], &mut leaves);
-                flatten_or_i32(dag, na[1], &mut leaves);
-                leaves.sort_unstable();
-                let mut acc = leaves[0];
-                for &leaf in &leaves[1..] {
-                    acc = dag.op(&i, vec![acc, leaf]);
-                }
-                acc
-            } else if na.len() == 2 && matches!(ty, Type::I32 | Type::U32) && alg.has_comm(i.op) {
-                if na[0] > na[1] {
-                    na.swap(0, 1);
-                }
-                if na == args {
-                    n
-                } else {
-                    dag.op(&i, na)
-                }
-            } else if i.op == Opcode::Select && na.len() == 3 && alg.has_select_comm(ty) {
-                canon_select_nest(dag, &i, [na[0], na[1], na[2]])
-            } else if na == args {
-                n
-            } else {
-                dag.op(&i, na)
-            }
+            canon_op((dag, alg), (n, &i), (&args, na))
         }
         _ => n,
     };
@@ -565,6 +646,54 @@ fn canon_node(dag: &mut Dag, alg: AlgProofs, n: Id, memo: &mut BTreeMap<Id, Id>)
 type SpecMemo = BTreeMap<(Id, Option<GuardKey>), Id>;
 
 // TRLC-LINKS: REQ-TC-958
+/// Returns `Some(true)`/`Some(false)` when select condition `c2` is already determined by a
+/// constant or `env`.
+fn known_select_arm(dag: &Dag, c2: Id, env: &SpecEnv) -> Option<bool> {
+    match dag.const_of(c2) {
+        Some(1) => return Some(true),
+        Some(0) => return Some(false),
+        _ => {}
+    }
+    let kt = norm_cond(dag, c2, true);
+    if env.is_true(kt) {
+        Some(true)
+    } else if env.is_false(kt) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Specializes the true/false arms `(t, e)` of a `Select`, assuming `kt`/`kt.neg()` when
+/// `env.assume` is unset.
+fn spec_select_arms(
+    (dag, alg, memo): (&mut Dag, AlgProofs, &mut SpecMemo),
+    (kt, t, e): (GuardKey, Id, Id),
+    env: &SpecEnv,
+) -> (Id, Id) {
+    let t0 = spec_node((dag, alg, memo), t, env);
+    let e0 = spec_node((dag, alg, memo), e, env);
+    if env.assume.is_some() {
+        return (t0, e0);
+    }
+    let env_t = SpecEnv {
+        false_guards: env.false_guards.clone(),
+        replace: env.replace.clone(),
+        assume: Some(kt),
+    };
+    let env_e = SpecEnv {
+        false_guards: env.false_guards.clone(),
+        replace: env.replace.clone(),
+        assume: Some(kt.neg()),
+    };
+    (
+        spec_node((dag, alg, memo), t0, &env_t),
+        spec_node((dag, alg, memo), e0, &env_e),
+    )
+}
+
+// TRLC-LINKS: REQ-TC-958
 /// Specializes a `Select` node under `env` and `alg`.
 fn spec_select(
     (dag, alg, memo): (&mut Dag, AlgProofs, &mut SpecMemo),
@@ -573,47 +702,46 @@ fn spec_select(
 ) -> Id {
     let [c, t, e] = args;
     let c2 = spec_node((dag, alg, memo), c, env);
-    match dag.const_of(c2) {
-        Some(1) => return spec_node((dag, alg, memo), t, env),
-        Some(0) => return spec_node((dag, alg, memo), e, env),
-        _ => {}
+    if let Some(take_true) = known_select_arm(dag, c2, env) {
+        let arm = if take_true { t } else { e };
+        return spec_node((dag, alg, memo), arm, env);
     }
     let kt = norm_cond(dag, c2, true);
-    if env.is_true(kt) {
-        return spec_node((dag, alg, memo), t, env);
-    }
-    if env.is_false(kt) {
-        return spec_node((dag, alg, memo), e, env);
-    }
-    let (t2, e2) = if env.assume.is_none() {
-        let t0 = spec_node((dag, alg, memo), t, env);
-        let e0 = spec_node((dag, alg, memo), e, env);
-        let env_t = SpecEnv {
-            false_guards: env.false_guards.clone(),
-            replace: env.replace.clone(),
-            assume: Some(kt),
-        };
-        let env_e = SpecEnv {
-            false_guards: env.false_guards.clone(),
-            replace: env.replace.clone(),
-            assume: Some(kt.neg()),
-        };
-        (
-            spec_node((dag, alg, memo), t0, &env_t),
-            spec_node((dag, alg, memo), e0, &env_e),
-        )
-    } else {
-        (
-            spec_node((dag, alg, memo), t, env),
-            spec_node((dag, alg, memo), e, env),
-        )
-    };
+    let (t2, e2) = spec_select_arms((dag, alg, memo), (kt, t, e), env);
     if t2 == e2 {
         t2
     } else if (c2, t2, e2) == (c, t, e) {
         n
     } else {
         dag.op(i, vec![c2, t2, e2])
+    }
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Specializes a `Node::Op` node under `env` and proved algebraic zero rules `alg`.
+fn spec_op(
+    (dag, alg, memo): (&mut Dag, AlgProofs, &mut SpecMemo),
+    (n, i, args): (Id, &Inst, &[Id]),
+    env: &SpecEnv,
+) -> Id {
+    if i.op == Opcode::Select && args.len() == 3 {
+        return spec_select((dag, alg, memo), (n, i, [args[0], args[1], args[2]]), env);
+    }
+    let na: Vec<Id> = args
+        .iter()
+        .map(|&a| spec_node((dag, alg, memo), a, env))
+        .collect();
+    let ty = dag.ty(n);
+    if let Some(f) = fold_const_op((dag, n), (i, &na)) {
+        return f;
+    }
+    if let Some(a) = apply_alg(dag, alg, (ty, i, &na)) {
+        return a;
+    }
+    if na == args {
+        n
+    } else {
+        dag.op(i, na)
     }
 }
 
@@ -635,25 +763,7 @@ fn spec_node((dag, alg, memo): (&mut Dag, AlgProofs, &mut SpecMemo), n: Id, env:
         return z;
     }
     let res = match dag.node(n).clone() {
-        Node::Op(i, args) if i.op == Opcode::Select && args.len() == 3 => {
-            spec_select((dag, alg, memo), (n, &i, [args[0], args[1], args[2]]), env)
-        }
-        Node::Op(i, args) => {
-            let na: Vec<Id> = args
-                .iter()
-                .map(|&a| spec_node((dag, alg, memo), a, env))
-                .collect();
-            let ty = dag.ty(n);
-            if let Some(f) = fold_const_op(dag, n, &i, &na) {
-                f
-            } else if let Some(a) = apply_alg(dag, alg, (ty, &i, &na)) {
-                a
-            } else if na == args {
-                n
-            } else {
-                dag.op(&i, na)
-            }
-        }
+        Node::Op(i, args) => spec_op((dag, alg, memo), (n, &i, &args), env),
         _ => n,
     };
     memo.insert((n, env.assume), res);
@@ -676,17 +786,17 @@ fn collect_atoms(wp: &WholePlan) -> CollectedAtoms {
     let mut group_bit = BTreeMap::new();
     let mut guard_bit = BTreeMap::new();
     let mut group_origs = Vec::new();
-    for (s, sg) in wp.stages.iter().enumerate() {
-        for (gi, g) in sg.iter().enumerate() {
-            if atoms.len() >= MAX_ATOMS {
-                break;
-            }
-            let bit = 1u32 << atoms.len();
-            atoms.push(ChangeAtom::Group(s, gi));
-            group_bit.insert((s, gi), bit);
-            guard_bit.entry(g.guard).or_insert(bit);
-            group_origs.push(g.words.iter().map(|w| (w.key.clone(), w.orig)).collect());
-        }
+    let groups = wp
+        .stages
+        .iter()
+        .enumerate()
+        .flat_map(|(s, sg)| sg.iter().enumerate().map(move |(gi, g)| (s, gi, g)));
+    for (s, gi, g) in groups.take(MAX_ATOMS) {
+        let bit = 1u32 << atoms.len();
+        atoms.push(ChangeAtom::Group(s, gi));
+        group_bit.insert((s, gi), bit);
+        guard_bit.entry(g.guard).or_insert(bit);
+        group_origs.push(g.words.iter().map(|w| (w.key.clone(), w.orig)).collect());
     }
     CollectedAtoms {
         atoms,
@@ -721,39 +831,53 @@ impl SlicePlan {
     }
 
     // TRLC-LINKS: REQ-TC-958, REQ-TC-980
+    /// Returns the mode DNF of a non-Rule-1 non-noop single-case guarded test coefficient.
+    fn non_rule1_guarded_dnf<'a>(&self, dag: &Dag, coef: &'a table::Coef) -> Option<&'a ModeDnf> {
+        if coef.cases.len() != 1 || self.coef_rule1_mask(dag, coef).is_some() {
+            return None;
+        }
+        let (dnf, src) = &coef.cases[0];
+        if dnf.is_empty() || dnf.iter().any(|c| c.is_empty()) {
+            return None;
+        }
+        if matches!(src, table::Src::Bits(b) if *b == coef.off) {
+            return None;
+        }
+        Some(dnf)
+    }
+
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
+    /// Returns the home key of `n` when it is a guarded integer `Prev` mode-word candidate.
+    fn mode_word_of_lit(&self, cx: &Cx, n: Id) -> Option<Key> {
+        let Node::Prev(k) = cx.plan.dag.node(n) else {
+            return None;
+        };
+        let home = self.shadow_map.get(k).unwrap_or(k);
+        let is_int = matches!(cx.plan.dag.ty(n), Type::I32 | Type::U32 | Type::I1);
+        let guarded = !hot_or_lazy_changed(cx.plan, home) && self.word_guard_mask(home).is_some();
+        (is_int && guarded).then(|| home.clone())
+    }
+
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
+    /// Collects positive guarded mode-word literals from one test coefficient into `out`.
+    fn collect_coef_mode_words(&self, cx: &Cx, coef: &table::Coef, out: &mut BTreeSet<Key>) {
+        let Some(dnf) = self.non_rule1_guarded_dnf(&cx.plan.dag, coef) else {
+            return;
+        };
+        for &(n, pos) in dnf.iter().flatten() {
+            if let Some(k) = pos.then(|| self.mode_word_of_lit(cx, n)).flatten() {
+                out.insert(k);
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
     /// Collects candidate integer level-mode words from `cx.plan`: positive mode literals of
     /// non-Rule-1 single-case guarded test coefficients whose words are guarded-group words.
     fn candidate_mode_words(&self, cx: &Cx) -> BTreeSet<Key> {
         let mut out = BTreeSet::new();
-        for t in &cx.plan.tests {
-            for coef in &t.coefs {
-                if coef.cases.len() != 1 || self.coef_rule1_mask(&cx.plan.dag, coef).is_some() {
-                    continue;
-                }
-                let (dnf, src) = &coef.cases[0];
-                if dnf.is_empty() || dnf.iter().any(|c| c.is_empty()) {
-                    continue;
-                }
-                if matches!(src, table::Src::Bits(b) if *b == coef.off) {
-                    continue;
-                }
-                for conj in dnf {
-                    for &(n, pos) in conj {
-                        if !pos {
-                            continue;
-                        }
-                        if let Node::Prev(k) = cx.plan.dag.node(n) {
-                            let home = self.shadow_map.get(k).unwrap_or(k);
-                            if !hot_or_lazy_changed(cx.plan, home)
-                                && self.word_guard_mask(home).is_some()
-                                && matches!(cx.plan.dag.ty(n), Type::I32 | Type::U32 | Type::I1)
-                            {
-                                out.insert(home.clone());
-                            }
-                        }
-                    }
-                }
-            }
+        for coef in cx.plan.tests.iter().flat_map(|t| &t.coefs) {
+            self.collect_coef_mode_words(cx, coef, &mut out);
         }
         out
     }
@@ -762,7 +886,7 @@ impl SlicePlan {
     /// Canonicalizes `n` in `self.dag` using ledger-proved algebraic laws.
     fn canon(&mut self, n: Id) -> Id {
         let mut memo = BTreeMap::new();
-        canon_node(&mut self.dag, self.alg, n, &mut memo)
+        canon_node((&mut self.dag, self.alg), n, &mut memo)
     }
 
     // TRLC-LINKS: REQ-TC-981
@@ -850,24 +974,25 @@ impl SlicePlan {
     }
 
     // TRLC-LINKS: REQ-TC-958
+    /// Adds false-guard and `orig -> Prev` replacements for tracked atom `idx` to `env`.
+    fn add_false_atom(&mut self, idx: usize, env: &mut SpecEnv) {
+        let ChangeAtom::Group(_, _) = self.atoms[idx];
+        for (k, orig) in &self.group_origs[idx] {
+            let p = self.dag.prev(k, self.dag.ty(*orig));
+            env.replace.insert(*orig, p);
+        }
+        if let Some((&gk, _)) = self.guard_bit.iter().find(|(_, &b)| b == (1u32 << idx)) {
+            env.false_guards.insert(gk);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-958
     /// Builds a [`SpecEnv`] assuming every atom bit in `mask` is FALSE.
     fn env_for_mask(&mut self, mask: u32) -> SpecEnv {
         let mut env = SpecEnv::default();
-        for (idx, atom) in self.atoms.iter().enumerate() {
-            if mask & (1u32 << idx) == 0 {
-                continue;
-            }
-            match *atom {
-                ChangeAtom::Group(_, _) => {
-                    for (k, orig) in &self.group_origs[idx] {
-                        let p = self.dag.prev(k, self.dag.ty(*orig));
-                        env.replace.insert(*orig, p);
-                    }
-                    if let Some((&gk, _)) = self.guard_bit.iter().find(|(_, &b)| b == (1u32 << idx))
-                    {
-                        env.false_guards.insert(gk);
-                    }
-                }
+        for idx in 0..self.atoms.len() {
+            if mask & (1u32 << idx) != 0 {
+                self.add_false_atom(idx, &mut env);
             }
         }
         env
@@ -884,18 +1009,16 @@ impl SlicePlan {
     /// Collects all atom bits whose guard node or group `orig` appears in `n`'s cone.
     fn relevant_atoms(&self, n: Id) -> u32 {
         let cone: BTreeSet<Id> = self.dag.cone(&[n]).into_iter().collect();
-        let mut mask = 0u32;
-        for (gk, &bit) in &self.guard_bit {
-            if cone.contains(&gk.node()) {
-                mask |= bit;
-            }
-        }
-        for (idx, origs) in self.group_origs.iter().enumerate() {
-            if origs.iter().any(|(_, orig)| cone.contains(orig)) {
-                mask |= 1u32 << idx;
-            }
-        }
-        mask
+        let guard_mask = self
+            .guard_bit
+            .iter()
+            .filter(|(gk, _)| cone.contains(&gk.node()))
+            .fold(0u32, |m, (_, &bit)| m | bit);
+        self.group_origs
+            .iter()
+            .enumerate()
+            .filter(|(_, origs)| origs.iter().any(|(_, orig)| cone.contains(orig)))
+            .fold(guard_mask, |m, (idx, _)| m | (1u32 << idx))
     }
 
     // TRLC-LINKS: REQ-TC-958
@@ -958,7 +1081,7 @@ impl SlicePlan {
         let prev = self.dag.prev(&home, Type::I32);
         let one = self.dag.konst(Type::I32, 1);
         let is_step = |dag: &Dag, id: Id| match dag.args_of(id, Opcode::Add) {
-            Some([a, b]) => (*a == prev && *b == one) || (*a == one && *b == prev),
+            Some([a, b]) => (*a, *b) == (prev, one) || (*a, *b) == (one, prev),
             _ => false,
         };
         let cand = self.relevant_atoms(rhs);
@@ -1065,6 +1188,63 @@ impl SlicePlan {
     }
 
     // TRLC-LINKS: REQ-TC-980
+    /// Whether lazy latch `lk` (with edge expression `edge_in` and previous node `prev_lk`)
+    /// evaluates to `prev_lk` on both edge and next-state equations under `env`.
+    fn latch_unchanged_in(
+        &mut self,
+        (lk, edge_in, prev_lk): (&Key, Id, Id),
+        env: &SpecEnv,
+    ) -> bool {
+        let edge_off = self.specialize(edge_in, env);
+        let next_off = self
+            .wp_next
+            .get(lk)
+            .copied()
+            .map_or(prev_lk, |wn| self.specialize(wn, env));
+        edge_off == prev_lk && next_off == prev_lk
+    }
+
+    // TRLC-LINKS: REQ-TC-980
+    /// Extracts the unconditional edge DAG node for lazy latch `word_id` from `all_coefs`.
+    fn latch_edge_node(dag: &Dag, all_coefs: &[(&table::Coef, Type)], word_id: Id) -> Option<Id> {
+        let Node::Word(ix) = *dag.node(word_id) else {
+            return None;
+        };
+        let &(coef, _) = all_coefs.get(ix as usize)?;
+        match super::fill::always_src(coef)? {
+            table::Src::Node(edge_n) => Some(edge_n),
+            table::Src::Bits(_) => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-980
+    /// Classifies lazy latches invariant under `env` (`unchanged_latches`) and under
+    /// `both_env` (`always_zero_latches`).
+    fn collect_mode_off_latches(
+        &mut self,
+        cx: &Cx,
+        (env, both_env): (&SpecEnv, &SpecEnv),
+    ) -> (BTreeSet<Key>, BTreeSet<Key>) {
+        let all_coefs: Vec<(&table::Coef, Type)> = cx.plan.coefs().collect();
+        let mut unchanged = BTreeSet::new();
+        let mut always_zero = BTreeSet::new();
+        for (lk, word_id) in &cx.plan.lazy_latches {
+            let Some(edge_n) = Self::latch_edge_node(&cx.plan.dag, &all_coefs, *word_id) else {
+                continue;
+            };
+            let edge_in = self.reintern_plan(&cx.plan.dag, edge_n);
+            let prev_lk = self.dag.prev(lk, cx.lf.word_ty[lk]);
+            if self.latch_unchanged_in((lk, edge_in, prev_lk), env) {
+                unchanged.insert(lk.clone());
+            }
+            if self.latch_unchanged_in((lk, edge_in, prev_lk), both_env) {
+                always_zero.insert(lk.clone());
+            }
+        }
+        (unchanged, always_zero)
+    }
+
+    // TRLC-LINKS: REQ-TC-980
     /// Discovers the proved mode-off set and lazy latches invariant when all mode words are 0.
     fn build_mode_off(&mut self, cx: &Cx) -> Option<ModeOffPlan> {
         let cands = self.candidate_mode_words(cx);
@@ -1081,41 +1261,8 @@ impl SlicePlan {
         }
         let env = self.mode_zero_env(&mode_words, mode_change_mask, cx);
         let both_env = self.mode_zero_both_env(&mode_words, cx);
-        let all_coefs: Vec<(&table::Coef, Type)> = cx.plan.coefs().collect();
-        let mut unchanged_latches = BTreeSet::new();
-        let mut always_zero_latches = BTreeSet::new();
-        for (lk, word_id) in &cx.plan.lazy_latches {
-            let Node::Word(ix) = *cx.plan.dag.node(*word_id) else {
-                continue;
-            };
-            let Some(&(coef, _)) = all_coefs.get(ix as usize) else {
-                continue;
-            };
-            let Some(table::Src::Node(edge_n)) = super::fill::always_src(coef) else {
-                continue;
-            };
-            let edge_in = self.reintern_plan(&cx.plan.dag, edge_n);
-            let ty = cx.lf.word_ty[lk];
-            let prev_lk = self.dag.prev(lk, ty);
-            let edge_off = self.specialize(edge_in, &env);
-            let next_off = self
-                .wp_next
-                .get(lk)
-                .copied()
-                .map_or(prev_lk, |wn| self.specialize(wn, &env));
-            if edge_off == prev_lk && next_off == prev_lk {
-                unchanged_latches.insert(lk.clone());
-            }
-            let edge_both = self.specialize(edge_in, &both_env);
-            let next_both = self
-                .wp_next
-                .get(lk)
-                .copied()
-                .map_or(prev_lk, |wn| self.specialize(wn, &both_env));
-            if edge_both == prev_lk && next_both == prev_lk {
-                always_zero_latches.insert(lk.clone());
-            }
-        }
+        let (unchanged_latches, always_zero_latches) =
+            self.collect_mode_off_latches(cx, (&env, &both_env));
         Some(ModeOffPlan {
             mode_words,
             mode_change_mask,
@@ -1141,13 +1288,14 @@ impl SlicePlan {
         let mut mask = base_mask;
         let mut zero_stay: Option<u32> = Some(0);
         for id in self.dag.cone(&[spec]) {
-            if let Node::Prev(k) = self.dag.node(id) {
-                if !unchanged_latches.contains(k) {
-                    mask |= self.word_guard_mask(k)?;
-                }
-                if !always_zero_latches.contains(k) {
-                    zero_stay = zero_stay.and_then(|z| self.word_guard_mask(k).map(|m| z | m));
-                }
+            let Node::Prev(k) = self.dag.node(id) else {
+                continue;
+            };
+            if !unchanged_latches.contains(k) {
+                mask |= self.word_guard_mask(k)?;
+            }
+            if !always_zero_latches.contains(k) {
+                zero_stay = zero_stay.and_then(|z| self.word_guard_mask(k).map(|m| z | m));
             }
         }
         Some((mask, zero_stay))
@@ -1179,6 +1327,56 @@ impl SlicePlan {
     }
 
     // TRLC-LINKS: REQ-TC-981
+    /// Matches one post-iteration `Or` term `pt_post` against `rec_terms`, returning the
+    /// matched SSA value and minimal group-guard `diff_mask`.
+    fn match_one_or_term(
+        &mut self,
+        (pt_post, all_groups): (Id, u32),
+        rec_terms: &[(Id, Value)],
+    ) -> Option<(Value, u32)> {
+        for &(rec_tid, rec_val) in rec_terms {
+            let cand = (self.relevant_atoms(pt_post) | self.relevant_atoms(rec_tid)) & all_groups;
+            let holds = |this: &mut Self, m: u32| {
+                let env = this.env_for_mask(m);
+                this.norm_spec(pt_post, &env) == this.norm_spec(rec_tid, &env)
+            };
+            if holds(self, cand) {
+                return Some((rec_val, self.shrink_mask(cand, holds)));
+            }
+        }
+        None
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Attempts to match every term of `(plan_terms, post_terms)` against one [`RecordedOr`].
+    fn match_recorded_or(
+        &mut self,
+        (plan_terms, post_terms): (&[Id], &[Id]),
+        (rec, all_groups): (&RecordedOr, u32),
+    ) -> Option<OrReusePlan> {
+        if rec.terms.len() != plan_terms.len() {
+            return None;
+        }
+        let mut matched = Vec::with_capacity(plan_terms.len());
+        let mut all_mask = 0u32;
+        for (&pt_plan, &pt_post) in plan_terms.iter().zip(post_terms) {
+            let (reused_val, diff_mask) =
+                self.match_one_or_term((pt_post, all_groups), &rec.terms)?;
+            all_mask |= diff_mask;
+            matched.push(OrReuseTerm {
+                plan_term_id: pt_plan,
+                reused_val,
+                diff_mask,
+            });
+        }
+        Some(OrReusePlan {
+            all_diff_mask: all_mask,
+            root_val: rec.res_val,
+            terms: matched,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-981
     /// Matches refill `Or` chain `plan_or_root` (in `cx.plan.dag`) against `recorded_ors`
     /// from `exact_whole_fast`, proving per-term bit-identity under minimal group-guard masks.
     pub(super) fn match_or_reuse(
@@ -1199,50 +1397,80 @@ impl SlicePlan {
             })
             .collect();
         let all_groups = self.all_group_mask();
-        for rec in recorded_ors {
-            if rec.terms.len() != plan_terms.len() {
+        recorded_ors
+            .iter()
+            .find_map(|rec| self.match_recorded_or((&plan_terms, &post_terms), (rec, all_groups)))
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Candidate group-guard masks to probe for cross-stage node reuse (earlier stages first,
+    /// then all tracked groups).
+    fn reuse_candidate_masks(&self) -> Vec<u32> {
+        let max_s = self.group_bit.keys().map(|&(s, _)| s).max().unwrap_or(0);
+        let earlier: u32 = self
+            .group_bit
+            .iter()
+            .filter(|&(&(s, _), _)| s < max_s)
+            .map(|(_, &b)| b)
+            .fold(0u32, |a, b| a | b);
+        let all = self.all_group_mask();
+        if earlier != 0 && earlier != all {
+            vec![earlier, all]
+        } else {
+            vec![all]
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Shrinks `cand_groups` for a proved match `wp_id == post` and checks mode-off equivalence.
+    fn finalize_node_reuse(
+        &mut self,
+        (post, wp_id, cand_groups): (Id, Id, u32),
+        mode_off: Option<(&SpecEnv, Id)>,
+    ) -> (u32, bool) {
+        let min_m = self.shrink_mask(cand_groups, |this, m| {
+            let e = this.env_for_mask(m);
+            this.norm_spec(post, &e) == this.norm_spec(wp_id, &e)
+        });
+        let mo_ok = mode_off.is_some_and(|(ze, pmo)| self.norm_spec(wp_id, ze) == pmo);
+        (min_m, mo_ok)
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Searches `vals` for a matching SSA value under `env` and returns a [`NodeReuse::Val`].
+    fn find_val_reuse(
+        &mut self,
+        probe: &ReuseProbe<'_>,
+        (env, spec_post): (&SpecEnv, Id),
+        vals: &BTreeMap<Id, Value>,
+    ) -> Option<NodeReuse> {
+        for (&wp_id, &val) in vals {
+            if self.dag.ty(wp_id) != probe.ty || self.norm_spec(wp_id, env) != spec_post {
                 continue;
             }
-            let mut matched = Vec::with_capacity(plan_terms.len());
-            let mut all_mask = 0u32;
-            let mut ok = true;
-            for (&pt_plan, &pt_post) in plan_terms.iter().zip(&post_terms) {
-                let mut found = None;
-                for &(rec_tid, rec_val) in &rec.terms {
-                    let cand =
-                        (self.relevant_atoms(pt_post) | self.relevant_atoms(rec_tid)) & all_groups;
-                    let holds = |this: &mut Self, m: u32| {
-                        let env = this.env_for_mask(m);
-                        this.norm_spec(pt_post, &env) == this.norm_spec(rec_tid, &env)
-                    };
-                    if holds(self, cand) {
-                        let min_m = self.shrink_mask(cand, holds);
-                        found = Some((rec_val, min_m));
-                        break;
-                    }
-                }
-                match found {
-                    Some((reused_val, diff_mask)) => {
-                        all_mask |= diff_mask;
-                        matched.push(OrReuseTerm {
-                            plan_term_id: pt_plan,
-                            reused_val,
-                            diff_mask,
-                        });
-                    }
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
+            let (min_m, mo_ok) =
+                self.finalize_node_reuse((probe.post, wp_id, probe.cand_groups), probe.mode_off);
+            return Some(NodeReuse::Val(min_m, mo_ok, val));
+        }
+        None
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Searches `stored` for a matching post-iteration stored word under `env` and returns a
+    /// [`NodeReuse::StoredWord`].
+    fn find_stored_reuse(
+        &mut self,
+        probe: &ReuseProbe<'_>,
+        (env, spec_post): (&SpecEnv, Id),
+        stored: &BTreeMap<Id, Key>,
+    ) -> Option<NodeReuse> {
+        for (&wp_id, key) in stored {
+            if self.dag.ty(wp_id) != probe.ty || self.norm_spec(wp_id, env) != spec_post {
+                continue;
             }
-            if ok {
-                return Some(OrReusePlan {
-                    all_diff_mask: all_mask,
-                    root_val: rec.res_val,
-                    terms: matched,
-                });
-            }
+            let (min_m, mo_ok) =
+                self.finalize_node_reuse((probe.post, wp_id, probe.cand_groups), probe.mode_off);
+            return Some(NodeReuse::StoredWord(min_m, mo_ok, key.clone()));
         }
         None
     }
@@ -1260,63 +1488,40 @@ impl SlicePlan {
         let in_dag = self.reintern_plan(&cx.plan.dag, plan_node);
         let post = self.subst_next(in_dag);
         let ty = self.dag.ty(post);
-        let max_s = self.group_bit.keys().map(|&(s, _)| s).max().unwrap_or(0);
-        let earlier_groups: u32 = self
-            .group_bit
-            .iter()
-            .filter(|&(&(s, _), _)| s < max_s)
-            .map(|(_, &b)| b)
-            .fold(0u32, |a, b| a | b);
-        let all_groups = self.all_group_mask();
-        let masks = if earlier_groups != 0 && earlier_groups != all_groups {
-            vec![earlier_groups, all_groups]
-        } else {
-            vec![all_groups]
-        };
+        let masks = self.reuse_candidate_masks();
         let mode_zenv = self
             .mode_off
             .as_ref()
             .map(|mo| mo.mode_words.clone())
             .map(|mw| self.mode_post_zero_env(&mw, cx));
         let post_mode_off = mode_zenv.as_ref().map(|ze| self.norm_spec(post, ze));
+        let mode_off = mode_zenv.as_ref().zip(post_mode_off);
         for cand_groups in masks {
             let env = self.env_for_mask(cand_groups);
             let spec_post = self.norm_spec(post, &env);
-            for (&wp_id, &val) in stage_end_vals {
-                if self.dag.ty(wp_id) != ty {
-                    continue;
-                }
-                if self.norm_spec(wp_id, &env) == spec_post {
-                    let min_m = self.shrink_mask(cand_groups, |this, m| {
-                        let e = this.env_for_mask(m);
-                        this.norm_spec(post, &e) == this.norm_spec(wp_id, &e)
-                    });
-                    let mo_ok = match (&mode_zenv, post_mode_off) {
-                        (Some(ze), Some(pmo)) => self.norm_spec(wp_id, ze) == pmo,
-                        _ => false,
-                    };
-                    return Some(NodeReuse::Val(min_m, mo_ok, val));
-                }
-            }
-            for (&wp_id, key) in stored_word {
-                if self.dag.ty(wp_id) != ty {
-                    continue;
-                }
-                if self.norm_spec(wp_id, &env) == spec_post {
-                    let min_m = self.shrink_mask(cand_groups, |this, m| {
-                        let e = this.env_for_mask(m);
-                        this.norm_spec(post, &e) == this.norm_spec(wp_id, &e)
-                    });
-                    let mo_ok = match (&mode_zenv, post_mode_off) {
-                        (Some(ze), Some(pmo)) => self.norm_spec(wp_id, ze) == pmo,
-                        _ => false,
-                    };
-                    return Some(NodeReuse::StoredWord(min_m, mo_ok, key.clone()));
-                }
+            let probe = ReuseProbe {
+                post,
+                ty,
+                cand_groups,
+                mode_off,
+            };
+            if let Some(found) = self
+                .find_val_reuse(&probe, (&env, spec_post), stage_end_vals)
+                .or_else(|| self.find_stored_reuse(&probe, (&env, spec_post), stored_word))
+            {
+                return Some(found);
             }
         }
         None
     }
+}
+
+/// Shared query parameters while probing cross-stage node reuse under one group mask.
+struct ReuseProbe<'a> {
+    post: Id,
+    ty: Type,
+    cand_groups: u32,
+    mode_off: Option<(&'a SpecEnv, Id)>,
 }
 
 #[cfg(test)]
@@ -1325,6 +1530,78 @@ mod tests {
     use crate::clock::deadline::{edge_steps, CmpKind};
     use crate::clock::table::{ModeConj, ModeDnf};
     use crate::opt::Root;
+
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-981
+    /// All-proved [`AlgProofs`] fixture for unit tests.
+    fn all_alg_proved() -> AlgProofs {
+        AlgProofs {
+            zero_id: [true; 4],
+            zero_absorb: [true; 2],
+            one_mul: true,
+            comm: [true; 5],
+            assoc_or: true,
+            select_comm: [true; 2],
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Asserts swapped nested zero-selects and commuted `Mul` canonicalize identically.
+    fn assert_canon_swapped_selects(dag: &mut Dag, alg: AlgProofs) {
+        let z0 = dag.konst(Type::I32, 0);
+        let g_a = dag.leaf(Value(10), Type::I1);
+        let g_b = dag.leaf(Value(11), Type::I1);
+        let m_x = dag.leaf(Value(12), Type::I32);
+        let m_y = dag.leaf(Value(13), Type::I32);
+        let xy = dag.plain((Opcode::Mul, Type::I32), Imm::None, vec![m_x, m_y]);
+        let yx = dag.plain((Opcode::Mul, Type::I32), Imm::None, vec![m_y, m_x]);
+        let s1 = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_b, xy, z0]);
+        let lhs = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_a, s1, z0]);
+        let s2 = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_a, yx, z0]);
+        let rhs = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_b, s2, z0]);
+        let mut cm = BTreeMap::new();
+        assert_eq!(
+            canon_node((dag, alg), lhs, &mut cm),
+            canon_node((dag, alg), rhs, &mut cm),
+            "swapped zero-selects and commuted mul must canonicalize identically"
+        );
+    }
+
+    // TRLC-LINKS: REQ-TC-959
+    /// Asserts a `deadline::edge_steps` leaf with a shadow counter in its guess parses.
+    fn assert_shadowed_horizon_parses(dag: &mut Dag, inst: Value, (ck, c_shadow): (Key, Key)) {
+        let c_prev = dag.prev(&ck, Type::I32);
+        let c_sh_prev = dag.prev(&c_shadow, Type::I32);
+        let pk: Key = (Root::Val(inst), 236);
+        let mk: Key = (Root::Val(inst), 25);
+        let p_edge = dag.prev(&pk, Type::F32);
+        let m_prev = dag.prev(&mk, Type::I32);
+        let f_c = dag.plain((Opcode::Conv, Type::F32), Imm::None, vec![c_sh_prev]);
+        let guess = dag.plain(
+            (Opcode::Cmp, Type::I1),
+            Imm::Cond(Cond::Lt),
+            vec![f_c, p_edge],
+        );
+        let mut on = ModeDnf::new();
+        let mut conj = ModeConj::new();
+        conj.insert((m_prev, true));
+        on.insert(conj);
+        let leaf = edge_steps(
+            dag,
+            (c_prev, p_edge, guess, &on),
+            CmpKind {
+                counter_left: true,
+                cond: Cond::Lt,
+            },
+        );
+        let mut shadow_map = BTreeMap::new();
+        shadow_map.insert(c_shadow, ck);
+        let parsed = super::super::budget::parse_horizon_leaf_dag(dag, &shadow_map, leaf);
+        assert!(
+            parsed.is_some(),
+            "shadowed horizon leaf must parse: {}",
+            dag.show(leaf, 6)
+        );
+    }
 
     // TRLC-LINKS: REQ-TC-958, REQ-TC-959
     #[test]
@@ -1341,19 +1618,14 @@ mod tests {
         let mut env = SpecEnv::default();
         env.false_guards.insert(GuardKey::Nz(arm));
         env.false_guards.insert(GuardKey::Nz(cross));
-        let alg = AlgProofs {
-            zero_id: [true; 4],
-            zero_absorb: [true; 2],
-            one_mul: true,
-            comm: [true; 5],
-            assoc_or: true,
-            select_comm: [true; 2],
-        };
+        let alg = all_alg_proved();
         let mut memo = BTreeMap::new();
-        let res = spec_node((&mut dag, alg, &mut memo), next_w, &env);
-        assert_eq!(res, prev_w, "Sub(Prev(w), 0) must collapse to Prev(w)");
+        assert_eq!(
+            spec_node((&mut dag, alg, &mut memo), next_w, &env),
+            prev_w,
+            "Sub(Prev(w), 0) must collapse to Prev(w)"
+        );
 
-        // Pre-boolrange hysteresis shape: Select(arm, 1, Mul(Prev(w), Sub(1, cross))).
         let one_minus = dag.plain((Opcode::Sub, Type::I32), Imm::None, vec![one, cross]);
         let mul_keep = dag.plain((Opcode::Mul, Type::I32), Imm::None, vec![prev_w, one_minus]);
         let next_w_mul = dag.plain(
@@ -1362,17 +1634,15 @@ mod tests {
             vec![arm, one, mul_keep],
         );
         let mut memo_mul = BTreeMap::new();
-        let res_mul = spec_node((&mut dag, alg, &mut memo_mul), next_w_mul, &env);
         assert_eq!(
-            res_mul, prev_w,
+            spec_node((&mut dag, alg, &mut memo_mul), next_w_mul, &env),
+            prev_w,
             "Mul(Prev(w), 1 - 0) must collapse to Prev(w)"
         );
 
-        // Pre-boolrange counter stepping shape: Mul(Sub(1, cross), Add(Prev(c), 1)).
         let ck: Key = (Root::Val(inst), 99);
         let c_shadow: Key = (Root::Val(inst), 97);
         let c_prev = dag.prev(&ck, Type::I32);
-        let c_sh_prev = dag.prev(&c_shadow, Type::I32);
         let c_step = dag.plain((Opcode::Add, Type::I32), Imm::None, vec![c_prev, one]);
         let c_next = dag.plain((Opcode::Mul, Type::I32), Imm::None, vec![one_minus, c_step]);
         let mut memo_c = BTreeMap::new();
@@ -1381,56 +1651,7 @@ mod tests {
             c_step,
             "Mul(1 - 0, c + 1) must collapse to c + 1"
         );
-
-        // Canonicalization of swapped nested zero-selects, commuted Mul, and reassociated Or.
-        let z0 = dag.konst(Type::I32, 0);
-        let g_a = dag.leaf(Value(10), Type::I1);
-        let g_b = dag.leaf(Value(11), Type::I1);
-        let m_x = dag.leaf(Value(12), Type::I32);
-        let m_y = dag.leaf(Value(13), Type::I32);
-        let xy = dag.plain((Opcode::Mul, Type::I32), Imm::None, vec![m_x, m_y]);
-        let yx = dag.plain((Opcode::Mul, Type::I32), Imm::None, vec![m_y, m_x]);
-        let s1 = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_b, xy, z0]);
-        let lhs = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_a, s1, z0]);
-        let s2 = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_a, yx, z0]);
-        let rhs = dag.plain((Opcode::Select, Type::I32), Imm::None, vec![g_b, s2, z0]);
-        let mut cm = BTreeMap::new();
-        assert_eq!(
-            canon_node(&mut dag, alg, lhs, &mut cm),
-            canon_node(&mut dag, alg, rhs, &mut cm),
-            "swapped zero-selects and commuted mul must canonicalize identically"
-        );
-
-        // Check horizon shape from deadline::edge_steps with shadow counter in guess.
-        let pk: Key = (Root::Val(inst), 236);
-        let mk: Key = (Root::Val(inst), 25);
-        let p_edge = dag.prev(&pk, Type::F32);
-        let m_prev = dag.prev(&mk, Type::I32);
-        let f_c = dag.plain((Opcode::Conv, Type::F32), Imm::None, vec![c_sh_prev]);
-        let guess = dag.plain(
-            (Opcode::Cmp, Type::I1),
-            Imm::Cond(Cond::Lt),
-            vec![f_c, p_edge],
-        );
-        let mut on = ModeDnf::new();
-        let mut conj = ModeConj::new();
-        conj.insert((m_prev, true));
-        on.insert(conj);
-        let leaf = edge_steps(
-            &mut dag,
-            (c_prev, p_edge, guess, &on),
-            CmpKind {
-                counter_left: true,
-                cond: Cond::Lt,
-            },
-        );
-        let mut shadow_map = BTreeMap::new();
-        shadow_map.insert(c_shadow, ck);
-        let parsed = super::super::budget::parse_horizon_leaf_dag(&dag, &shadow_map, leaf);
-        assert!(
-            parsed.is_some(),
-            "shadowed horizon leaf must parse: {}",
-            dag.show(leaf, 6)
-        );
+        assert_canon_swapped_selects(&mut dag, alg);
+        assert_shadowed_horizon_parses(&mut dag, inst, (ck, c_shadow));
     }
 }

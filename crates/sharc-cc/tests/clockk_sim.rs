@@ -1858,23 +1858,29 @@ fn slice_matches_the_interpreter() {
 }
 
 // TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982, REQ-TC-983, REQ-TC-984
-/// [`slice_matches_the_interpreter`] on `cpu`.
-fn slice_matches_on(cpu: Cpu) {
-    let slice_guard =
-        |(fire, record, pm, lazy): (bool, bool, bool, bool), slice| sir::clock::Guard {
-            fire,
-            exit: true,
-            force: Some(lazy),
-            freeze: Some(lazy),
-            record: Some(record),
-            pm: Some(pm),
-            hoist: Some(lazy),
-            deadline: Some(lazy),
-            fast_fire: Some(true),
-            slice,
-            lazy: Some(lazy),
-        };
-    // Off-by-default byte-identity and unchanged kernel description.
+/// Builds a [`sir::clock::Guard`] for sliced fast-fire simulator tests.
+fn slice_guard(
+    (fire, record, pm, lazy): (bool, bool, bool, bool),
+    slice: Option<bool>,
+) -> sir::clock::Guard {
+    sir::clock::Guard {
+        fire,
+        exit: true,
+        force: Some(lazy),
+        freeze: Some(lazy),
+        record: Some(record),
+        pm: Some(pm),
+        hoist: Some(lazy),
+        deadline: Some(lazy),
+        fast_fire: Some(true),
+        slice,
+        lazy: Some(lazy),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-957, REQ-TC-984
+/// Verifies off-by-default byte-identity and unchanged kernel description for `slice` on `cpu`.
+fn slice_check_off_and_ksd(cpu: Cpu) {
     let lazy_base = lazy_sim_module(false);
     assert_eq!(
         sharc_cc::clockk::descriptions(&lazy_base, slice_guard((false, false, false, true), None)),
@@ -1898,8 +1904,12 @@ fn slice_matches_on(cpu: Cpu) {
         asm_none, asm_false,
         "{cpu:?}: slice=None must be byte-identical to slice=Some(false)"
     );
+}
 
-    // Band program: no event and events at every position (normal + always-fire).
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-980, REQ-TC-984
+/// Simulates the band program (`module("pm")`) under sliced fast-fire on `cpu` across all
+/// event patterns for normal and forced fires.
+fn slice_check_band(cpu: Cpu) {
     for fire in [false, true] {
         let asm = asm_with_guard(
             module("pm"),
@@ -1915,8 +1925,12 @@ fn slice_matches_on(cpu: Cpu) {
             );
         }
     }
+}
 
-    // Resident + record + PM-part band program.
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-980, REQ-TC-984
+/// Simulates the resident + record + PM-part band program (`pm_module`) under sliced
+/// fast-fire on `cpu`.
+fn slice_check_pm_band(cpu: Cpu) {
     for fire in [false, true] {
         let asm = asm_with_guard(
             pm_module(),
@@ -1932,9 +1946,13 @@ fn slice_matches_on(cpu: Cpu) {
             );
         }
     }
+}
 
-    // Multi-band lazy program (stepping counters, carried budget, frozen latches, consecutive calls).
-    let lazy_want = lazy_interp_want(&lazy_base);
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-984
+/// Simulates [`lazy_sim_module`] under sliced fast-fire on `cpu` across non-resident and
+/// resident-record configurations.
+fn slice_check_lazy(cpu: Cpu) {
+    let lazy_want = lazy_interp_want(&lazy_sim_module(false));
     let lazy_configs = [
         ("slice-lazy-nonres", false, false, false),
         ("slice-lazy-nonres-fire", false, false, true),
@@ -1949,8 +1967,12 @@ fn slice_matches_on(cpu: Cpu) {
         );
         run_lazy_sim((cpu, tag), &asm, &lazy_want);
     }
+}
 
-    // Frozen-level / Or-chain multi-band benchmark (normal + always-fire).
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-980, REQ-TC-981, REQ-TC-982, REQ-TC-983, REQ-TC-984
+/// Simulates [`fast_fire_bench_module`] under sliced fast-fire on `cpu` for normal and
+/// always-fire runs.
+fn slice_check_bench(cpu: Cpu) {
     let bench_want = bench_interp_want(&fast_fire_bench_module());
     for fire in [false, true] {
         let how = sir::clock::Guard {
@@ -1974,4 +1996,14 @@ fn slice_matches_on(cpu: Cpu) {
         };
         let _ = run_bench_sim((cpu, tag), &asm, &bench_want);
     }
+}
+
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982, REQ-TC-983, REQ-TC-984
+/// [`slice_matches_the_interpreter`] on `cpu`.
+fn slice_matches_on(cpu: Cpu) {
+    slice_check_off_and_ksd(cpu);
+    slice_check_band(cpu);
+    slice_check_pm_band(cpu);
+    slice_check_lazy(cpu);
+    slice_check_bench(cpu);
 }

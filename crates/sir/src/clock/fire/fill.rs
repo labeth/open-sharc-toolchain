@@ -7,7 +7,9 @@ use super::super::bind::{load_elapsed, Cx, Kernel, TableWord, R};
 use super::super::expr::{Dag, Id, Key, Node};
 use super::super::table;
 use super::super::Ref;
-use super::budget::{emit_budget_step, emit_incremental_budget, BudgetSlicePlan, BudgetStep};
+use super::budget::{
+    emit_budget_step, emit_incremental_budget, BudgetEmitCtx, BudgetSlicePlan, BudgetStep,
+};
 use super::emit::{DagEmitter, EmitCache};
 use super::short::unwrap_or_root;
 use super::slice::{NodeReuse, OrReusePlan, RecordedOr, SlicePlan};
@@ -170,6 +172,9 @@ type CoefEntry<'a> = (&'a table::Coef, Type);
 
 /// One coefficient index and the table slots it updates.
 type CoefItem = (u32, SlotList);
+
+/// A reused coefficient: its index, its slots and the node it is taken from.
+type ReusedCoef = (u32, SlotList, NodeReuse);
 
 /// One deferred sentinel off-transition check `(group_idx, change_mask)`.
 type OffCheck = (usize, u32);
@@ -906,17 +911,14 @@ fn sentinel_rule1_mask(slice: &SlicePlan, dag: &Dag, g: &SentinelGroup) -> Optio
 }
 
 // TRLC-LINKS: REQ-TC-958
-/// Partitions moving words, plain coefficients, and sentinel groups into Rule-1 guarded
-/// groups (skipping mask-0 invariants) and remaining items.
-fn split_rule1(
-    cx: &Cx,
-    slice: &SlicePlan,
-    (plan, all_coefs): (FillPlan, &[(&table::Coef, Type)]),
-    skip_coef: Option<u32>,
-) -> Rule1Split {
-    let mut guarded: BTreeMap<u32, Rule1Group> = BTreeMap::new();
+/// Partitions moving `Ref::Word` targets into Rule-1 guarded buckets and unguarded words.
+fn split_rule1_words(
+    (cx, slice): (&Cx, &SlicePlan),
+    words: BTreeMap<i64, SlotList>,
+    guarded: &mut BTreeMap<u32, Rule1Group>,
+) -> Vec<(i64, SlotList)> {
     let mut rem_words = Vec::new();
-    for (w, targets) in plan.word_targets {
+    for (w, targets) in words {
         let key: Key = (Root::Val(cx.inst), w);
         match slice.word_guard_mask(&key) {
             Some(0) => {}
@@ -924,26 +926,66 @@ fn split_rule1(
             None => rem_words.push((w, targets)),
         }
     }
+    rem_words
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Partitions plain coefficients into Rule-1 guarded buckets and remaining coefficients.
+fn split_rule1_coefs(
+    (dag, slice, all_coefs): (&Dag, &SlicePlan, &[CoefEntry<'_>]),
+    (coefs, skip_coef): (Vec<CoefItem>, Option<u32>),
+    guarded: &mut BTreeMap<u32, Rule1Group>,
+) -> Vec<CoefItem> {
     let mut rem_coefs = Vec::new();
-    for (ix, targets) in plan.plain_coefs {
+    for (ix, targets) in coefs {
         if skip_coef == Some(ix) {
             continue;
         }
         let (coef, _) = all_coefs[ix as usize];
-        match slice.coef_rule1_mask(&cx.plan.dag, coef) {
+        match slice.coef_rule1_mask(dag, coef) {
             Some(0) => {}
             Some(m) => guarded.entry(m).or_default().coefs.push((ix, targets)),
             None => rem_coefs.push((ix, targets)),
         }
     }
+    rem_coefs
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Partitions sentinel groups into Rule-1 guarded buckets and remaining sentinel groups.
+fn split_rule1_sentinels(
+    (dag, slice): (&Dag, &SlicePlan),
+    sentinels: Vec<SentinelGroup>,
+    guarded: &mut BTreeMap<u32, Rule1Group>,
+) -> Vec<SentinelGroup> {
     let mut rem_sentinels = Vec::new();
-    for g in plan.sentinel_groups {
-        match sentinel_rule1_mask(slice, &cx.plan.dag, &g) {
+    for g in sentinels {
+        match sentinel_rule1_mask(slice, dag, &g) {
             Some(0) => {}
             Some(m) => guarded.entry(m).or_default().sentinels.push(g),
             None => rem_sentinels.push(g),
         }
     }
+    rem_sentinels
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Partitions moving words, plain coefficients, and sentinel groups into Rule-1 guarded
+/// groups (skipping mask-0 invariants) and remaining items.
+fn split_rule1(
+    (cx, slice): (&Cx, &SlicePlan),
+    (plan, all_coefs): (FillPlan, &[CoefEntry<'_>]),
+    skip_coef: Option<u32>,
+) -> Rule1Split {
+    let mut guarded: BTreeMap<u32, Rule1Group> = BTreeMap::new();
+    let rem_words = split_rule1_words((cx, slice), plan.word_targets, &mut guarded);
+    let rem_coefs = split_rule1_coefs(
+        (&cx.plan.dag, slice, all_coefs),
+        (plan.plain_coefs, skip_coef),
+        &mut guarded,
+    );
+    let rem_sentinels =
+        split_rule1_sentinels((&cx.plan.dag, slice), plan.sentinel_groups, &mut guarded);
     Rule1Split {
         guarded,
         rem_words,
@@ -987,6 +1029,41 @@ fn arm_work(dag: &Dag, vals: &BTreeMap<Id, Value>, root: Id) -> usize {
 }
 
 // TRLC-LINKS: REQ-TC-982
+/// Increments `counts` once for each uncached DAG node reachable from sentinel group `g`.
+fn count_sentinel_group_nodes(
+    dag: &Dag,
+    vals: &BTreeMap<Id, Value>,
+    (g, counts): (&SentinelGroup, &mut BTreeMap<Id, usize>),
+) {
+    let roots: Vec<Id> = g
+        .items
+        .iter()
+        .filter_map(|it| match it.src {
+            table::Src::Node(n) => Some(n),
+            table::Src::Bits(_) => None,
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    for id in dag.cone(&roots) {
+        if !vals.contains_key(&id) && seen.insert(id) {
+            *counts.entry(id).or_default() += 1;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-982
+/// Whether node `id` is a pure non-trapping node eligible for hoisting across sentinel groups.
+fn is_hoistable_sentinel_node(dag: &Dag, id: Id) -> bool {
+    if matches!(dag.node(id), Node::Word(_)) {
+        return false;
+    }
+    !matches!(
+        dag.as_op(id).map(|(i, _)| i.op),
+        Some(Opcode::Const | Opcode::Call | Opcode::Div | Opcode::Rem)
+    )
+}
+
+// TRLC-LINKS: REQ-TC-982
 /// Unemitted pure nodes shared by at least two sentinel groups in `groups`, in ascending
 /// topological `Id` order, for hoisting to the top of `active_blk`.
 fn shared_sentinel_nodes(
@@ -996,33 +1073,36 @@ fn shared_sentinel_nodes(
 ) -> Vec<Id> {
     let mut counts: BTreeMap<Id, usize> = BTreeMap::new();
     for g in groups {
-        let roots: Vec<Id> = g
-            .items
-            .iter()
-            .filter_map(|it| match it.src {
-                table::Src::Node(n) => Some(n),
-                table::Src::Bits(_) => None,
-            })
-            .collect();
-        let mut seen = BTreeSet::new();
-        for id in dag.cone(&roots) {
-            if !vals.contains_key(&id) && seen.insert(id) {
-                *counts.entry(id).or_default() += 1;
-            }
-        }
+        count_sentinel_group_nodes(dag, vals, (g, &mut counts));
     }
     counts
         .into_iter()
-        .filter(|&(id, c)| {
-            c >= 2
-                && !matches!(dag.node(id), Node::Word(_))
-                && !matches!(
-                    dag.as_op(id).map(|(i, _)| i.op),
-                    Some(Opcode::Const | Opcode::Call | Opcode::Div | Opcode::Rem)
-                )
-        })
+        .filter(|&(id, c)| c >= 2 && is_hoistable_sentinel_node(dag, id))
         .map(|(id, _)| id)
         .collect()
+}
+
+/// Plain coefficient batch passed to [`FillEmit::emit_reusable_coefs`].
+struct CoefBatch<'a> {
+    items: &'a [CoefItem],
+    all_coefs: &'a [CoefEntry<'a>],
+    in_mode_off: bool,
+}
+
+/// Partition of a plain coefficient batch into cross-stage reusable and plain items.
+struct ReusePartition {
+    reused: Vec<ReusedCoef>,
+    plain: Vec<CoefItem>,
+    reuse_union: u32,
+    all_mo_ok: bool,
+}
+
+/// Shared read-only context for emitting sliced mode-dependent sentinel groups.
+struct SentinelSliceCtx<'a> {
+    groups: &'a [SentinelGroup],
+    done_blk: Block,
+    slice_plan: &'a SlicePlan,
+    event_mask: Value,
 }
 
 impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
@@ -1219,8 +1299,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         &mut self,
         b: Block,
         state: &mut FillState,
-        (coef, ty): (&table::Coef, Type),
-        (or_reuse, event_mask): (Option<&OrReusePlan>, Value),
+        (coef, ty, or_reuse, event_mask): (&table::Coef, Type, Option<&OrReusePlan>, Value),
     ) -> R<(Value, Block)> {
         if let Some(table::Src::Node(n)) = always_src(coef) {
             if let Some(reuse) = or_reuse {
@@ -1243,8 +1322,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         &mut self,
         b: Block,
         base_state: &FillState,
-        items: &[(u32, SlotList, NodeReuse)],
-        all_coefs: &[CoefEntry<'_>],
+        (items, all_coefs): (&[ReusedCoef], &[CoefEntry<'_>]),
     ) -> R<()> {
         let mut local = base_state.clone();
         for (ix, targets, reuse) in items {
@@ -1285,16 +1363,15 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
     /// Emits a list of plain coefficients via `emit_sliced_coef` using `or_reuses`.
     fn emit_sliced_coef_list(
         &mut self,
-        mut blk: Block,
+        (mut blk, event_mask): (Block, Value),
         base_state: &FillState,
-        items: &[CoefItem],
-        (all_coefs, or_reuses, event_mask): (&[CoefEntry<'_>], &[Option<OrReusePlan>], Value),
+        (items, all_coefs, or_reuses): (&[CoefItem], &[CoefEntry<'_>], &[Option<OrReusePlan>]),
     ) -> R<Block> {
         let mut local = base_state.clone();
         for ((ix, targets), or_r) in items.iter().zip(or_reuses) {
             let (coef, ty) = all_coefs[*ix as usize];
             let (v, nb) =
-                self.emit_sliced_coef(blk, &mut local, (coef, ty), (or_r.as_ref(), event_mask))?;
+                self.emit_sliced_coef(blk, &mut local, (coef, ty, or_r.as_ref(), event_mask))?;
             blk = nb;
             self.store_targets(blk, v, targets)?;
         }
@@ -1302,23 +1379,18 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
     }
 
     // TRLC-LINKS: REQ-TC-981
-    /// Emits plain coefficients by partitioning into cross-stage `NodeReuse` matches (fast
-    /// direct store when `(event_mask & reuse_union) == 0`, or unconditionally when
-    /// `in_mode_off` and every match has `mode_off_ok`) and remaining unmatched coefficients.
-    fn emit_reusable_coefs(
-        &mut self,
-        mut cur_blk: Block,
-        state: &FillState,
-        (items, all_coefs, in_mode_off): (&[CoefItem], &[CoefEntry<'_>], bool),
+    /// Partitions `items` into cross-stage [`NodeReuse`] matches and remaining plain items.
+    fn partition_reusable_coefs(
+        &self,
+        (items, all_coefs): (&[CoefItem], &[CoefEntry<'_>]),
         sctx: &mut SliceFillCtx<'_>,
-    ) -> R<Block> {
-        if items.is_empty() {
-            return Ok(cur_blk);
-        }
-        let mut reused = Vec::new();
-        let mut plain = Vec::new();
-        let mut reuse_union = 0u32;
-        let mut all_mo_ok = true;
+    ) -> ReusePartition {
+        let mut part = ReusePartition {
+            reused: Vec::new(),
+            plain: Vec::new(),
+            reuse_union: 0,
+            all_mo_ok: true,
+        };
         for (ix, targets) in items {
             let (coef, _) = all_coefs[*ix as usize];
             let nr = match always_src(coef) {
@@ -1329,55 +1401,85 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
                 ),
                 _ => None,
             };
-            match nr {
-                Some(r) => {
-                    let (m, mo_ok) = match r {
-                        NodeReuse::Val(m, ok, _) | NodeReuse::StoredWord(m, ok, _) => (m, ok),
-                    };
-                    reuse_union |= m;
-                    all_mo_ok &= mo_ok;
-                    reused.push((*ix, targets.clone(), r));
-                }
-                None => plain.push((*ix, targets.clone())),
-            }
+            let Some(r) = nr else {
+                part.plain.push((*ix, targets.clone()));
+                continue;
+            };
+            let (m, mo_ok) = match r {
+                NodeReuse::Val(m, ok, _) | NodeReuse::StoredWord(m, ok, _) => (m, ok),
+            };
+            part.reuse_union |= m;
+            part.all_mo_ok &= mo_ok;
+            part.reused.push((*ix, targets.clone(), r));
         }
-        if !reused.is_empty() {
-            if reuse_union == 0 || (in_mode_off && all_mo_ok) {
-                self.emit_reused_coefs(cur_blk, state, &reused, all_coefs)?;
+        part
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Emits the `(event_mask & reuse_union) != 0` branch choosing between fast reused stores
+    /// and sliced recomputation for `reused`.
+    fn emit_guarded_reused_coefs(
+        &mut self,
+        (cur_blk, state): (Block, &FillState),
+        (reused, all_coefs, reuse_union): (&[ReusedCoef], &[CoefEntry<'_>], u32),
+        sctx: &mut SliceFillCtx<'_>,
+    ) -> R<Block> {
+        let or_reuses = self.match_or_reuses(reused.iter().map(|(ix, _, _)| *ix), all_coefs, sctx);
+        let reused_items: Vec<CoefItem> =
+            reused.iter().map(|(ix, t, _)| (*ix, t.clone())).collect();
+        let chg = mask_nonzero((self.em.c, cur_blk), sctx.event_mask, reuse_union);
+        let recomp_blk = self.em.c.add_block();
+        let reuse_blk = self.em.c.add_block();
+        let done_blk = self.em.c.add_block();
+        let br = |block| Target {
+            block,
+            args: Vec::new(),
+        };
+        self.em.c.block_mut(cur_blk).term = Term::CondBr(chg, br(recomp_blk), br(reuse_blk));
+        self.emit_reused_coefs(reuse_blk, state, (reused, all_coefs))?;
+        self.em.c.block_mut(reuse_blk).term = Term::Br(br(done_blk));
+        let recomp_end = self.emit_sliced_coef_list(
+            (recomp_blk, sctx.event_mask),
+            state,
+            (&reused_items, all_coefs, &or_reuses),
+        )?;
+        self.em.c.block_mut(recomp_end).term = Term::Br(br(done_blk));
+        Ok(done_blk)
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Emits plain coefficients by partitioning into cross-stage `NodeReuse` matches (fast
+    /// direct store when `(event_mask & reuse_union) == 0`, or unconditionally when
+    /// `in_mode_off` and every match has `mode_off_ok`) and remaining unmatched coefficients.
+    fn emit_reusable_coefs(
+        &mut self,
+        (mut cur_blk, state): (Block, &FillState),
+        batch: &CoefBatch<'_>,
+        sctx: &mut SliceFillCtx<'_>,
+    ) -> R<Block> {
+        if batch.items.is_empty() {
+            return Ok(cur_blk);
+        }
+        let part = self.partition_reusable_coefs((batch.items, batch.all_coefs), sctx);
+        if !part.reused.is_empty() {
+            let direct = part.reuse_union == 0 || (batch.in_mode_off && part.all_mo_ok);
+            if direct {
+                self.emit_reused_coefs(cur_blk, state, (&part.reused, batch.all_coefs))?;
             } else {
-                let or_reuses =
-                    self.match_or_reuses(reused.iter().map(|(ix, _, _)| *ix), all_coefs, sctx);
-                let reused_items: Vec<CoefItem> =
-                    reused.iter().map(|(ix, t, _)| (*ix, t.clone())).collect();
-                let chg = mask_nonzero((self.em.c, cur_blk), sctx.event_mask, reuse_union);
-                let recomp_blk = self.em.c.add_block();
-                let reuse_blk = self.em.c.add_block();
-                let done_blk = self.em.c.add_block();
-                let br = |block| Target {
-                    block,
-                    args: Vec::new(),
-                };
-                self.em.c.block_mut(cur_blk).term =
-                    Term::CondBr(chg, br(recomp_blk), br(reuse_blk));
-                self.emit_reused_coefs(reuse_blk, state, &reused, all_coefs)?;
-                self.em.c.block_mut(reuse_blk).term = Term::Br(br(done_blk));
-                let recomp_end = self.emit_sliced_coef_list(
-                    recomp_blk,
-                    state,
-                    &reused_items,
-                    (all_coefs, &or_reuses, sctx.event_mask),
+                cur_blk = self.emit_guarded_reused_coefs(
+                    (cur_blk, state),
+                    (&part.reused, batch.all_coefs, part.reuse_union),
+                    sctx,
                 )?;
-                self.em.c.block_mut(recomp_end).term = Term::Br(br(done_blk));
-                cur_blk = done_blk;
             }
         }
-        if !plain.is_empty() {
-            let or_reuses = self.match_or_reuses(plain.iter().map(|(ix, _)| *ix), all_coefs, sctx);
+        if !part.plain.is_empty() {
+            let or_reuses =
+                self.match_or_reuses(part.plain.iter().map(|(ix, _)| *ix), batch.all_coefs, sctx);
             cur_blk = self.emit_sliced_coef_list(
-                cur_blk,
+                (cur_blk, sctx.event_mask),
                 state,
-                &plain,
-                (all_coefs, &or_reuses, sctx.event_mask),
+                (&part.plain, batch.all_coefs, &or_reuses),
             )?;
         }
         Ok(cur_blk)
@@ -1391,8 +1493,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         &mut self,
         act_blk: Block,
         base_state: &FillState,
-        (groups, off_checks, done_blk): (&[SentinelGroup], &[OffCheck], Block),
-        event_mask: Value,
+        (sctx, off_checks): (&SentinelSliceCtx<'_>, &[OffCheck]),
     ) -> R<()> {
         let br = |block| Target {
             block,
@@ -1400,28 +1501,79 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         };
         let union_m = off_checks.iter().fold(0u32, |a, &(_, m)| a | m);
         if union_m == 0 {
-            self.em.c.block_mut(act_blk).term = Term::Br(br(done_blk));
+            self.em.c.block_mut(act_blk).term = Term::Br(br(sctx.done_blk));
             return Ok(());
         }
-        let need_off = mask_nonzero((self.em.c, act_blk), event_mask, union_m);
+        let need_off = mask_nonzero((self.em.c, act_blk), sctx.event_mask, union_m);
         let off_pass_blk = self.em.c.add_block();
-        self.em.c.block_mut(act_blk).term = Term::CondBr(need_off, br(off_pass_blk), br(done_blk));
+        self.em.c.block_mut(act_blk).term =
+            Term::CondBr(need_off, br(off_pass_blk), br(sctx.done_blk));
         let mut ob = off_pass_blk;
         for &(gi, gm) in off_checks {
-            let chg = mask_nonzero((self.em.c, ob), event_mask, gm);
+            let chg = mask_nonzero((self.em.c, ob), sctx.event_mask, gm);
             let chk_blk = self.em.c.add_block();
             let off_store = self.em.c.add_block();
             let next_off = self.em.c.add_block();
             self.em.c.block_mut(ob).term = Term::CondBr(chg, br(chk_blk), br(next_off));
             let mut local = base_state.clone();
-            let ov = self.emit_mode_cond(chk_blk, &mut local, &groups[gi].on)?;
+            let ov = self.emit_mode_cond(chk_blk, &mut local, &sctx.groups[gi].on)?;
             self.em.c.block_mut(chk_blk).term = Term::CondBr(ov, br(next_off), br(off_store));
-            self.store_group_off(off_store, &groups[gi].items)?;
+            self.store_group_off(off_store, &sctx.groups[gi].items)?;
             self.em.c.block_mut(off_store).term = Term::Br(br(next_off));
             ob = next_off;
         }
-        self.em.c.block_mut(ob).term = Term::Br(br(done_blk));
+        self.em.c.block_mut(ob).term = Term::Br(br(sctx.done_blk));
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-980, REQ-TC-982
+    /// Emits and stores every active [`GuardedCoef`] item in `items` into block `b`.
+    fn emit_sentinel_items(
+        &mut self,
+        b: Block,
+        cache: &mut EmitCache,
+        items: &[GuardedCoef],
+    ) -> R<()> {
+        for item in items {
+            let v = self.emit_src(b, cache, (item.src, item.ty))?;
+            self.store_targets(b, v, &item.targets)?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-980, REQ-TC-982
+    /// Emits Pass 1 for one sentinel group `gi` inside `act_blk`, queueing any deferred
+    /// off-transition check in `off_checks`.
+    fn emit_sliced_sentinel_one(
+        &mut self,
+        (act_blk, gi): (Block, usize),
+        (act_state, union_on, off_checks): (&mut FillState, &table::ModeDnf, &mut Vec<OffCheck>),
+        sctx: &SentinelSliceCtx<'_>,
+    ) -> R<Block> {
+        let g = &sctx.groups[gi];
+        if g.on == *union_on {
+            self.emit_sentinel_items(act_blk, &mut act_state.cache, &g.items)?;
+            return Ok(act_blk);
+        }
+        let Some(gm) = sctx.slice_plan.dnf_rule1_mask(&self.em.cx.plan.dag, &g.on) else {
+            return self.emit_heavy_group(act_blk, act_state, g);
+        };
+        let br = |block| Target {
+            block,
+            args: Vec::new(),
+        };
+        let mut cond_state = FillState::default();
+        let ov = self.emit_mode_cond(act_blk, &mut cond_state, &g.on)?;
+        let on_blk = self.em.c.add_block();
+        let next_blk = self.em.c.add_block();
+        self.em.c.block_mut(act_blk).term = Term::CondBr(ov, br(on_blk), br(next_blk));
+        let mut local = act_state.cache.clone();
+        self.emit_sentinel_items(on_blk, &mut local, &g.items)?;
+        self.em.c.block_mut(on_blk).term = Term::Br(br(next_blk));
+        if gm != 0 {
+            off_checks.push((gi, gm));
+        }
+        Ok(next_blk)
     }
 
     // TRLC-LINKS: REQ-TC-980, REQ-TC-982
@@ -1431,52 +1583,24 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
     fn emit_sliced_sentinels_active(
         &mut self,
         mut act_blk: Block,
-        base_state: &FillState,
-        (groups, union_on, done_blk): (&[SentinelGroup], &table::ModeDnf, Block),
-        (slice_plan, event_mask): (&SlicePlan, Value),
+        (base_state, union_on): (&FillState, &table::ModeDnf),
+        sctx: &SentinelSliceCtx<'_>,
     ) -> R<()> {
-        let br = |block| Target {
-            block,
-            args: Vec::new(),
-        };
         let mut act_state = base_state.clone();
-        let shared = shared_sentinel_nodes(&self.em.cx.plan.dag, &act_state.cache.vals, groups);
+        let shared =
+            shared_sentinel_nodes(&self.em.cx.plan.dag, &act_state.cache.vals, sctx.groups);
         for sn in shared {
             self.em.emit_node(act_blk, &mut act_state.cache, sn)?;
         }
         let mut off_checks: Vec<OffCheck> = Vec::new();
-        for (gi, g) in groups.iter().enumerate() {
-            if g.on == *union_on {
-                for item in &g.items {
-                    let v = self.emit_src(act_blk, &mut act_state.cache, (item.src, item.ty))?;
-                    self.store_targets(act_blk, v, &item.targets)?;
-                }
-            } else if let Some(gm) = slice_plan.dnf_rule1_mask(&self.em.cx.plan.dag, &g.on) {
-                let mut cond_state = FillState::default();
-                let ov = self.emit_mode_cond(act_blk, &mut cond_state, &g.on)?;
-                let on_blk = self.em.c.add_block();
-                let next_blk = self.em.c.add_block();
-                self.em.c.block_mut(act_blk).term = Term::CondBr(ov, br(on_blk), br(next_blk));
-                let mut local = act_state.cache.clone();
-                for item in &g.items {
-                    let v = self.emit_src(on_blk, &mut local, (item.src, item.ty))?;
-                    self.store_targets(on_blk, v, &item.targets)?;
-                }
-                self.em.c.block_mut(on_blk).term = Term::Br(br(next_blk));
-                if gm != 0 {
-                    off_checks.push((gi, gm));
-                }
-                act_blk = next_blk;
-            } else {
-                act_blk = self.emit_heavy_group(act_blk, &mut act_state, g)?;
-            }
+        for gi in 0..sctx.groups.len() {
+            act_blk = self.emit_sliced_sentinel_one(
+                (act_blk, gi),
+                (&mut act_state, union_on, &mut off_checks),
+                sctx,
+            )?;
         }
-        self.emit_sentinel_off_pass(
-            act_blk,
-            base_state,
-            (groups, &off_checks, done_blk),
-            event_mask,
-        )
+        self.emit_sentinel_off_pass(act_blk, base_state, (sctx, &off_checks))
     }
 
     // TRLC-LINKS: REQ-TC-980, REQ-TC-982
@@ -1486,18 +1610,17 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         &mut self,
         cur_blk: Block,
         state: &FillState,
-        (groups, done_blk): (&[SentinelGroup], Block),
-        (slice_plan, event_mask): (&SlicePlan, Value),
+        sctx: &SentinelSliceCtx<'_>,
     ) -> R<()> {
         let br = |block| Target {
             block,
             args: Vec::new(),
         };
-        if groups.is_empty() {
-            self.em.c.block_mut(cur_blk).term = Term::Br(br(done_blk));
+        if sctx.groups.is_empty() {
+            self.em.c.block_mut(cur_blk).term = Term::Br(br(sctx.done_blk));
             return Ok(());
         }
-        let union_on = union_mode_dnf(groups);
+        let union_on = union_mode_dnf(sctx.groups);
         let mut sent_state = state.clone();
         let any_on = self.emit_mode_cond(cur_blk, &mut sent_state, &union_on)?;
         let not_any_on = bpush(
@@ -1510,13 +1633,8 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> FillEmit<'_, F> {
         let active_blk = self.em.c.add_block();
         self.em.c.block_mut(cur_blk).term =
             Term::CondBr(not_any_on, br(quiet_chk_blk), br(active_blk));
-        self.emit_quiet_path((quiet_chk_blk, quiet_store_blk, done_blk), groups)?;
-        self.emit_sliced_sentinels_active(
-            active_blk,
-            &sent_state,
-            (groups, &union_on, done_blk),
-            (slice_plan, event_mask),
-        )
+        self.emit_quiet_path((quiet_chk_blk, quiet_store_blk, sctx.done_blk), sctx.groups)?;
+        self.emit_sliced_sentinels_active(active_blk, (&sent_state, &union_on), sctx)
     }
 
     // TRLC-LINKS: REQ-TC-958, REQ-TC-980
@@ -1762,10 +1880,43 @@ fn src_const_bits(dag: &Dag, src: table::Src) -> Option<u32> {
 }
 
 // TRLC-LINKS: REQ-TC-958
+/// Matches a single-case 2-state constant switch against default bits `off_bits`.
+fn one_case_switch(
+    (dag, shadow_map): (&Dag, &BTreeMap<Key, Key>),
+    (dnf, src): (&table::ModeDnf, table::Src),
+    off_bits: u32,
+) -> Option<(Key, Type, u32, u32)> {
+    let (k, kty, pos) = single_word_lit(dag, shadow_map, dnf)?;
+    let bits = src_const_bits(dag, src)?;
+    let (on, off) = if pos {
+        (bits, off_bits)
+    } else {
+        (off_bits, bits)
+    };
+    (on != off).then_some((k, kty, on, off))
+}
+
+// TRLC-LINKS: REQ-TC-958
+/// Matches a complementary two-case 2-state constant switch driven by one integer word.
+fn two_case_switch(
+    (dag, shadow_map): (&Dag, &BTreeMap<Key, Key>),
+    (d0, s0): &(table::ModeDnf, table::Src),
+    (d1, s1): &(table::ModeDnf, table::Src),
+) -> Option<(Key, Type, u32, u32)> {
+    let (k0, kty, p0) = single_word_lit(dag, shadow_map, d0)?;
+    let (k1, _, p1) = single_word_lit(dag, shadow_map, d1)?;
+    let (b0, b1) = (src_const_bits(dag, *s0)?, src_const_bits(dag, *s1)?);
+    if k0 != k1 || p0 == p1 || b0 == b1 {
+        return None;
+    }
+    let (on, off) = if p0 { (b0, b1) } else { (b1, b0) };
+    Some((k0, kty, on, off))
+}
+
+// TRLC-LINKS: REQ-TC-958
 /// Recognizes a 2-state constant-switched plain coefficient driven by one integer word.
 fn as_two_state_switch(
-    dag: &Dag,
-    shadow_map: &BTreeMap<Key, Key>,
+    (dag, shadow_map): (&Dag, &BTreeMap<Key, Key>),
     (coef, ty): CoefEntry<'_>,
     targets: SlotList,
 ) -> Result<(Key, Type, SwitchItem), SlotList> {
@@ -1776,58 +1927,23 @@ fn as_two_state_switch(
     {
         cases.pop();
     }
-    match cases.as_slice() {
-        [(dnf, src)] => {
-            let (Some((k, kty, pos)), Some(bits)) = (
-                single_word_lit(dag, shadow_map, dnf),
-                src_const_bits(dag, *src),
-            ) else {
-                return Err(targets);
-            };
-            let (on, off) = if pos {
-                (bits, coef.off)
-            } else {
-                (coef.off, bits)
-            };
-            if on == off {
-                return Err(targets);
-            }
-            Ok((
-                k,
-                kty,
-                SwitchItem {
-                    on,
-                    off,
-                    ty,
-                    targets,
-                },
-            ))
-        }
-        [(d0, s0), (d1, s1)] => {
-            let (Some((k0, kty, p0)), Some((k1, _, p1)), Some(b0), Some(b1)) = (
-                single_word_lit(dag, shadow_map, d0),
-                single_word_lit(dag, shadow_map, d1),
-                src_const_bits(dag, *s0),
-                src_const_bits(dag, *s1),
-            ) else {
-                return Err(targets);
-            };
-            if k0 != k1 || p0 == p1 || b0 == b1 {
-                return Err(targets);
-            }
-            let (on, off) = if p0 { (b0, b1) } else { (b1, b0) };
-            Ok((
-                k0,
-                kty,
-                SwitchItem {
-                    on,
-                    off,
-                    ty,
-                    targets,
-                },
-            ))
-        }
-        _ => Err(targets),
+    let matched = match cases.as_slice() {
+        [(dnf, src)] => one_case_switch((dag, shadow_map), (dnf, *src), coef.off),
+        [c0, c1] => two_case_switch((dag, shadow_map), c0, c1),
+        _ => None,
+    };
+    match matched {
+        Some((k, kty, on, off)) => Ok((
+            k,
+            kty,
+            SwitchItem {
+                on,
+                off,
+                ty,
+                targets,
+            },
+        )),
+        None => Err(targets),
     }
 }
 
@@ -1861,8 +1977,7 @@ fn sentinel_as_switch(
 /// Whether `dnf` is exactly the disjunction of positive literals `(Prev(m), true)` for `m`
 /// in `mode_words` (after shadow remapping).
 fn dnf_matches_mode_words(
-    dag: &Dag,
-    shadow_map: &BTreeMap<Key, Key>,
+    (dag, shadow_map): (&Dag, &BTreeMap<Key, Key>),
     dnf: &table::ModeDnf,
     mode_words: &[Key],
 ) -> bool {
@@ -1948,73 +2063,92 @@ struct SlicedFillPlan {
     mode_zero_stay_mask: Option<u32>,
 }
 
-impl SlicedFillPlan {
-    // TRLC-LINKS: REQ-TC-958, REQ-TC-959, REQ-TC-980
-    /// Classifies moving table words, plain coefficients, sentinel groups, and the segment
-    /// budget into incremental, Rule-1, 2-state switch, mode-dependent, and unconditional sets.
-    fn build(
-        cx: &Cx,
-        tables: &[TableWord],
-        all_coefs: &[CoefEntry<'_>],
-        shadow_map: &BTreeMap<Key, Key>,
-        slice_plan: &mut SlicePlan,
-    ) -> R<Self> {
-        let plan = build_fill_plan(cx, tables, all_coefs)?;
-        let budget_plan = BudgetSlicePlan::build(cx, slice_plan, tables);
-        let r1 = split_rule1(
-            cx,
-            slice_plan,
-            (plan, all_coefs),
-            budget_plan.as_ref().map(|b| b.budget_ix),
-        );
-        let mut switch_map: BTreeMap<Key, (Type, Vec<SwitchItem>)> = BTreeMap::new();
-        let mut uncond_coefs = Vec::new();
-        let mut mode_dep_coefs = Vec::new();
-        let mut all_mo_mask = 0u32;
-        let mut mode_zero_stay_mask: Option<u32> = Some(0);
-        for (ix, targets) in r1.rem_coefs {
-            let entry = all_coefs[ix as usize];
-            let mo = match always_src(entry.0) {
-                Some(table::Src::Node(n)) => slice_plan.plan_node_mode_off_mask(cx, n),
-                _ => None,
-            };
-            match mo {
-                Some((m, zm)) => {
-                    all_mo_mask |= m;
-                    mode_zero_stay_mask = mode_zero_stay_mask.and_then(|a| zm.map(|z| a | z));
-                    mode_dep_coefs.push((ix, targets));
-                }
-                None => match as_two_state_switch(&cx.plan.dag, shadow_map, entry, targets) {
-                    Ok((k, kty, item)) => switch_map
-                        .entry(k)
-                        .or_insert_with(|| (kty, Vec::new()))
-                        .1
-                        .push(item),
-                    Err(targets) => uncond_coefs.push((ix, targets)),
-                },
-            }
+/// Accumulator while classifying non-Rule-1 coefficients and sentinels for [`SlicedFillPlan`].
+struct SlicedClassify {
+    switch_map: BTreeMap<Key, (Type, Vec<SwitchItem>)>,
+    uncond_coefs: Vec<CoefItem>,
+    mode_dep_coefs: Vec<CoefItem>,
+    mode_dep_sentinels: Vec<SentinelGroup>,
+    other_sentinels: Vec<SentinelGroup>,
+    all_mo_mask: u32,
+    mode_zero_stay_mask: Option<u32>,
+}
+
+impl SlicedClassify {
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
+    /// Creates an empty classification accumulator.
+    fn new() -> Self {
+        Self {
+            switch_map: BTreeMap::new(),
+            uncond_coefs: Vec::new(),
+            mode_dep_coefs: Vec::new(),
+            mode_dep_sentinels: Vec::new(),
+            other_sentinels: Vec::new(),
+            all_mo_mask: 0,
+            mode_zero_stay_mask: Some(0),
         }
-        let mut mode_dep_sentinels = Vec::new();
-        let mut other_sentinels = Vec::new();
-        for g in r1.rem_sentinels {
-            let off_when_zero = slice_plan.dnf_is_false_when_modes_off(&cx.plan.dag, &g.on);
-            let gm = slice_plan.dnf_rule1_mask(&cx.plan.dag, &g.on);
-            match (off_when_zero, gm) {
-                (true, Some(m)) => {
-                    all_mo_mask |= m;
-                    mode_dep_sentinels.push(g);
-                }
-                _ => match sentinel_as_switch(&cx.plan.dag, shadow_map, &g) {
-                    Some((k, kty, items)) => switch_map
-                        .entry(k)
-                        .or_insert_with(|| (kty, Vec::new()))
-                        .1
-                        .extend(items),
-                    None => other_sentinels.push(g),
-                },
-            }
+    }
+
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
+    /// Classifies one remaining plain coefficient into mode-dependent, 2-state switch, or
+    /// unconditional refill buckets.
+    fn push_rem_coef(
+        &mut self,
+        (cx, shadow_map, slice_plan): (&Cx, &BTreeMap<Key, Key>, &mut SlicePlan),
+        entry: CoefEntry<'_>,
+        (ix, targets): CoefItem,
+    ) {
+        let mo = match always_src(entry.0) {
+            Some(table::Src::Node(n)) => slice_plan.plan_node_mode_off_mask(cx, n),
+            _ => None,
+        };
+        if let Some((m, zm)) = mo {
+            self.all_mo_mask |= m;
+            self.mode_zero_stay_mask = self.mode_zero_stay_mask.and_then(|a| zm.map(|z| a | z));
+            self.mode_dep_coefs.push((ix, targets));
+            return;
         }
-        let switch_groups: Vec<SwitchGroup> = switch_map
+        match as_two_state_switch((&cx.plan.dag, shadow_map), entry, targets) {
+            Ok((k, kty, item)) => self
+                .switch_map
+                .entry(k)
+                .or_insert_with(|| (kty, Vec::new()))
+                .1
+                .push(item),
+            Err(targets) => self.uncond_coefs.push((ix, targets)),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-980
+    /// Classifies one remaining sentinel group into mode-dependent, 2-state switch, or
+    /// unconditional sentinel buckets.
+    fn push_rem_sentinel(
+        &mut self,
+        (dag, shadow_map, slice_plan): (&Dag, &BTreeMap<Key, Key>, &SlicePlan),
+        g: SentinelGroup,
+    ) {
+        let off_when_zero = slice_plan.dnf_is_false_when_modes_off(dag, &g.on);
+        let gm = slice_plan.dnf_rule1_mask(dag, &g.on);
+        if let (true, Some(m)) = (off_when_zero, gm) {
+            self.all_mo_mask |= m;
+            self.mode_dep_sentinels.push(g);
+            return;
+        }
+        match sentinel_as_switch(dag, shadow_map, &g) {
+            Some((k, kty, items)) => self
+                .switch_map
+                .entry(k)
+                .or_insert_with(|| (kty, Vec::new()))
+                .1
+                .extend(items),
+            None => self.other_sentinels.push(g),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-958
+    /// Finalizes `switch_map` into [`SwitchGroup`]s, preferring a zero on/off item as sentinel.
+    fn build_switch_groups(switch_map: BTreeMap<Key, (Type, Vec<SwitchItem>)>) -> Vec<SwitchGroup> {
+        switch_map
             .into_iter()
             .map(|(key, (key_ty, items))| {
                 let sentinel_idx = items
@@ -2028,7 +2162,37 @@ impl SlicedFillPlan {
                     items,
                 }
             })
-            .collect();
+            .collect()
+    }
+}
+
+impl SlicedFillPlan {
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-959, REQ-TC-980
+    /// Classifies moving table words, plain coefficients, sentinel groups, and the segment
+    /// budget into incremental, Rule-1, 2-state switch, mode-dependent, and unconditional sets.
+    fn build(
+        (cx, tables): (&Cx, &[TableWord]),
+        (all_coefs, shadow_map): (&[CoefEntry<'_>], &BTreeMap<Key, Key>),
+        slice_plan: &mut SlicePlan,
+    ) -> R<Self> {
+        let plan = build_fill_plan(cx, tables, all_coefs)?;
+        let budget_plan = BudgetSlicePlan::build(cx, slice_plan, tables);
+        let r1 = split_rule1(
+            (cx, slice_plan),
+            (plan, all_coefs),
+            budget_plan.as_ref().map(|b| b.budget_ix),
+        );
+        let mut cls = SlicedClassify::new();
+        for (ix, targets) in r1.rem_coefs {
+            cls.push_rem_coef(
+                (cx, shadow_map, slice_plan),
+                all_coefs[ix as usize],
+                (ix, targets),
+            );
+        }
+        for g in r1.rem_sentinels {
+            cls.push_rem_sentinel((&cx.plan.dag, shadow_map, slice_plan), g);
+        }
         Ok(Self {
             budget_plan,
             r1: Rule1Split {
@@ -2037,31 +2201,40 @@ impl SlicedFillPlan {
                 rem_coefs: Vec::new(),
                 rem_sentinels: Vec::new(),
             },
-            switch_groups,
-            uncond_coefs,
-            mode_dep_coefs,
-            mode_dep_sentinels,
-            other_sentinels,
-            all_mo_mask,
-            mode_zero_stay_mask,
+            switch_groups: SlicedClassify::build_switch_groups(cls.switch_map),
+            uncond_coefs: cls.uncond_coefs,
+            mode_dep_coefs: cls.mode_dep_coefs,
+            mode_dep_sentinels: cls.mode_dep_sentinels,
+            other_sentinels: cls.other_sentinels,
+            all_mo_mask: cls.all_mo_mask,
+            mode_zero_stay_mask: cls.mode_zero_stay_mask,
         })
+    }
+
+    // TRLC-LINKS: REQ-TC-980
+    /// Whether any skippable refill work (budget, Rule-1, switch, or mode work) is present.
+    fn has_skippable_work(&self) -> bool {
+        let has_bg_or_r1 = self.budget_plan.is_some() || !self.r1.guarded.is_empty();
+        let has_sw_or_mode = !self.switch_groups.is_empty() || self.has_mode_work();
+        has_bg_or_r1 || has_sw_or_mode
+    }
+
+    // TRLC-LINKS: REQ-TC-980
+    /// Whether any unconditional words, plain coefficients, or sentinel groups remain.
+    fn has_uncond_work(&self) -> bool {
+        !self.r1.rem_words.is_empty()
+            || !self.uncond_coefs.is_empty()
+            || !self.other_sentinels.is_empty()
     }
 
     // TRLC-LINKS: REQ-TC-980
     /// Whether all refill work is skippable on a quiet no-event fire behind one top-level check.
     fn can_quiet_exit(&self) -> bool {
-        let has_work = self.budget_plan.is_some()
-            || !self.r1.guarded.is_empty()
-            || !self.switch_groups.is_empty()
-            || self.has_mode_work();
-        has_work
-            && self.r1.rem_words.is_empty()
-            && self.uncond_coefs.is_empty()
-            && self.other_sentinels.is_empty()
-            && self
-                .budget_plan
-                .as_ref()
-                .is_none_or(|bp| bp.all_mask.is_some())
+        let budget_ok = self
+            .budget_plan
+            .as_ref()
+            .is_none_or(|bp| bp.all_mask.is_some());
+        self.has_skippable_work() && !self.has_uncond_work() && budget_ok
     }
 
     // TRLC-LINKS: REQ-TC-980
@@ -2092,6 +2265,92 @@ fn or_opt_i32((c, b): (&mut Function, Block), acc: Option<Value>, term: Value) -
     }
 }
 
+/// Inputs for [`emit_quiet_fast_exit`] and its trigger helpers.
+struct QuietExitCtx<'a> {
+    sp: &'a SlicedFillPlan,
+    budget_step: Option<&'a BudgetStep>,
+    any_mode: Option<&'a AnyModeInfo>,
+    event_mask: Value,
+}
+
+// TRLC-LINKS: REQ-TC-983
+/// Combines `event_mask & all_m` and any raw `any_mode` word into an optional `i32` trigger
+/// plus optional fallback `i1` mode flag in block `b`.
+fn quiet_exit_triggers(
+    (c, b): (&mut Function, Block),
+    q: &QuietExitCtx<'_>,
+) -> (Option<Value>, Option<Value>) {
+    let mut comb: Option<Value> = None;
+    let all_m = q.sp.all_used_mask();
+    if all_m != 0 {
+        let mc = bpush(
+            (c, b),
+            (Opcode::Const, Type::I32),
+            (Imm::Int(i64::from(all_m)), vec![]),
+        );
+        let masked = bpush(
+            (c, b),
+            (Opcode::And, Type::I32),
+            (Imm::None, vec![q.event_mask, mc]),
+        );
+        comb = Some(or_opt_i32((c, b), comb, masked));
+    }
+    let mut extra_mode_i1: Option<Value> = None;
+    if let Some(am) = q.any_mode {
+        match am.raw {
+            Some((v, Type::I32)) => comb = Some(or_opt_i32((c, b), comb, v)),
+            Some((v, Type::U32)) => {
+                let vi = bpush((c, b), (Opcode::Bitcast, Type::I32), (Imm::None, vec![v]));
+                comb = Some(or_opt_i32((c, b), comb, vi));
+            }
+            _ => extra_mode_i1 = am.nz,
+        }
+    }
+    (comb, extra_mode_i1)
+}
+
+// TRLC-LINKS: REQ-TC-983
+/// Terminates `cur_blk` with `CondBr(cond, work_blk, next_blk)` and returns the new
+/// fall-through block `next_blk`.
+fn quiet_branch_step(
+    (c, cur_blk): (&mut Function, Block),
+    (cond, work_blk): (Value, Block),
+) -> Block {
+    let next_blk = c.add_block();
+    let br = |block| Target {
+        block,
+        args: Vec::new(),
+    };
+    c.block_mut(cur_blk).term = Term::CondBr(cond, br(work_blk), br(next_blk));
+    next_blk
+}
+
+// TRLC-LINKS: REQ-TC-983
+/// Emits the final `d_new <= 0` quiet fast-exit check, storing `d_new` and returning on
+/// fall-through.
+fn emit_quiet_budget_tail<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    (cur_blk, work_blk): (Block, Block),
+    (dn, bp): (Value, Option<&BudgetSlicePlan>),
+) -> R<()> {
+    let zero = bpush(
+        (fe.em.c, cur_blk),
+        (Opcode::Const, Type::I32),
+        (Imm::Int(0), vec![]),
+    );
+    let expired = bpush(
+        (fe.em.c, cur_blk),
+        (Opcode::Cmp, Type::I1),
+        (Imm::Cond(Cond::Le), vec![dn, zero]),
+    );
+    let quiet_ret_blk = quiet_branch_step((fe.em.c, cur_blk), (expired, work_blk));
+    if let Some(bp) = bp {
+        fe.store_targets(quiet_ret_blk, dn, &bp.budget_slots)?;
+    }
+    fe.em.c.block_mut(quiet_ret_blk).term = Term::Ret(None);
+    Ok(())
+}
+
 // TRLC-LINKS: REQ-TC-983
 /// Emits the straight-line quiet no-event fast exit with zero `i1` materialization (after
 /// any [`SwitchGroup`] updates): ORs `event_mask & all_m` and `any_mode_raw`, checks `!= 0`,
@@ -2099,155 +2358,175 @@ fn or_opt_i32((c, b): (&mut Function, Block), acc: Option<Value>, term: Value) -
 fn emit_quiet_fast_exit<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
     mut cur_blk: Block,
-    sp: &SlicedFillPlan,
-    (budget_step, any_mode, event_mask): (Option<&BudgetStep>, Option<&AnyModeInfo>, Value),
+    q: &QuietExitCtx<'_>,
 ) -> R<Option<Block>> {
-    let mut comb: Option<Value> = None;
-    let all_m = sp.all_used_mask();
-    if all_m != 0 {
-        let mc = bpush(
-            (fe.em.c, cur_blk),
-            (Opcode::Const, Type::I32),
-            (Imm::Int(i64::from(all_m)), vec![]),
-        );
-        let masked = bpush(
-            (fe.em.c, cur_blk),
-            (Opcode::And, Type::I32),
-            (Imm::None, vec![event_mask, mc]),
-        );
-        comb = Some(or_opt_i32((fe.em.c, cur_blk), comb, masked));
-    }
-    let mut extra_mode_i1: Option<Value> = None;
-    if let Some(am) = any_mode {
-        match am.raw {
-            Some((v, Type::I32)) => comb = Some(or_opt_i32((fe.em.c, cur_blk), comb, v)),
-            Some((v, Type::U32)) => {
-                let vi = bpush(
-                    (fe.em.c, cur_blk),
-                    (Opcode::Bitcast, Type::I32),
-                    (Imm::None, vec![v]),
-                );
-                comb = Some(or_opt_i32((fe.em.c, cur_blk), comb, vi));
-            }
-            _ => extra_mode_i1 = am.nz,
-        }
-    }
-    let d_new = budget_step.and_then(|bs| bs.d_new);
+    let (comb, extra_mode_i1) = quiet_exit_triggers((fe.em.c, cur_blk), q);
+    let d_new = q.budget_step.and_then(|bs| bs.d_new);
     if comb.is_none() && extra_mode_i1.is_none() && d_new.is_none() {
         fe.em.c.block_mut(cur_blk).term = Term::Ret(None);
         return Ok(None);
     }
     let work_blk = fe.em.c.add_block();
-    let br = |block| Target {
-        block,
-        args: Vec::new(),
-    };
     if let Some(cv) = comb {
         let nz = to_nonzero((fe.em.c, cur_blk), (cv, Type::I32));
-        let next_blk = fe.em.c.add_block();
-        fe.em.c.block_mut(cur_blk).term = Term::CondBr(nz, br(work_blk), br(next_blk));
-        cur_blk = next_blk;
+        cur_blk = quiet_branch_step((fe.em.c, cur_blk), (nz, work_blk));
     }
     if let Some(am_i1) = extra_mode_i1 {
-        let next_blk = fe.em.c.add_block();
-        fe.em.c.block_mut(cur_blk).term = Term::CondBr(am_i1, br(work_blk), br(next_blk));
-        cur_blk = next_blk;
+        cur_blk = quiet_branch_step((fe.em.c, cur_blk), (am_i1, work_blk));
     }
     if let Some(dn) = d_new {
-        let zero = bpush(
-            (fe.em.c, cur_blk),
-            (Opcode::Const, Type::I32),
-            (Imm::Int(0), vec![]),
-        );
-        let expired = bpush(
-            (fe.em.c, cur_blk),
-            (Opcode::Cmp, Type::I1),
-            (Imm::Cond(Cond::Le), vec![dn, zero]),
-        );
-        let quiet_ret_blk = fe.em.c.add_block();
-        fe.em.c.block_mut(cur_blk).term = Term::CondBr(expired, br(work_blk), br(quiet_ret_blk));
-        if let Some(bp) = &sp.budget_plan {
-            fe.store_targets(quiet_ret_blk, dn, &bp.budget_slots)?;
-        }
-        fe.em.c.block_mut(quiet_ret_blk).term = Term::Ret(None);
+        emit_quiet_budget_tail(fe, (cur_blk, work_blk), (dn, q.sp.budget_plan.as_ref()))?;
     } else {
         fe.em.c.block_mut(cur_blk).term = Term::Ret(None);
     }
     Ok(Some(work_blk))
 }
 
+/// Shared read-only inputs for [`emit_mode_work`] and its Path 1 / Path 2 helpers.
+struct ModeWorkCtx<'a> {
+    sp: &'a SlicedFillPlan,
+    state: &'a FillState,
+    all_coefs: &'a [CoefEntry<'a>],
+    shadow_map: &'a BTreeMap<Key, Key>,
+    am: &'a AnyModeInfo,
+}
+
 // TRLC-LINKS: REQ-TC-980, REQ-TC-981, REQ-TC-982
-/// Emits mode-dependent coefficient and sentinel refills split into Path 1 (`any_mode != 0`,
-/// active tone) and Path 2 (`any_mode == 0 && (event_mask & all_mo_mask) != 0`, skipping all
-/// stores via disjoint off-sentinels when modes stayed 0 across the fire).
-fn emit_mode_work<F: FnMut(&mut Function, Value) -> R<()>>(
+/// Emits Path 1 of [`emit_mode_work`] (`any_mode != 0`): reusable mode-dependent
+/// coefficients followed by two-pass sliced sentinel updates.
+fn emit_mode_path_active<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
-    cur_blk: Block,
-    state: &FillState,
-    (sp, all_coefs, shadow_map, am): (
-        &SlicedFillPlan,
-        &[CoefEntry<'_>],
-        &BTreeMap<Key, Key>,
-        &AnyModeInfo,
+    (active_mode_blk, after_mode_blk): (Block, Block),
+    (mctx, union_on, union_matches, sctx): (
+        &ModeWorkCtx<'_>,
+        Option<&table::ModeDnf>,
+        bool,
+        &mut SliceFillCtx<'_>,
     ),
-    sctx: &mut SliceFillCtx<'_>,
-) -> R<Block> {
+) -> R<()> {
+    let batch = CoefBatch {
+        items: &mctx.sp.mode_dep_coefs,
+        all_coefs: mctx.all_coefs,
+        in_mode_off: false,
+    };
+    let sent_blk = fe.emit_reusable_coefs((active_mode_blk, mctx.state), &batch, sctx)?;
+    let Some(u) = union_on else {
+        fe.em.c.block_mut(sent_blk).term = Term::Br(Target {
+            block: after_mode_blk,
+            args: Vec::new(),
+        });
+        return Ok(());
+    };
+    let sent_ctx = SentinelSliceCtx {
+        groups: &mctx.sp.mode_dep_sentinels,
+        done_blk: after_mode_blk,
+        slice_plan: sctx.slice_plan,
+        event_mask: sctx.event_mask,
+    };
+    if union_matches {
+        fe.emit_sliced_sentinels_active(sent_blk, (mctx.state, u), &sent_ctx)
+    } else {
+        fe.emit_sliced_sentinels(sent_blk, mctx.state, &sent_ctx)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-980, REQ-TC-981, REQ-TC-982
+/// Emits Path 2's disjoint off-sentinel bypass when `mode_zero_stay_mask` is available:
+/// skips both mode-dependent coefficients and sentinels if every sentinel already holds its
+/// off value and `(event_mask & zm) == 0`.
+fn emit_mode_off_zero_stay<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    (off_mode_blk, after_mode_blk, zm): (Block, Block, u32),
+    (mctx, sctx): (&ModeWorkCtx<'_>, &mut SliceFillCtx<'_>),
+) -> R<()> {
     let br = |block| Target {
         block,
         args: Vec::new(),
     };
-    let mode_words = &sctx.slice_plan.mode_off.as_ref().unwrap().mode_words;
-    let union_on =
-        (!sp.mode_dep_sentinels.is_empty()).then(|| union_mode_dnf(&sp.mode_dep_sentinels));
-    let union_matches = union_on
-        .as_ref()
-        .is_some_and(|u| dnf_matches_mode_words(&fe.em.cx.plan.dag, shadow_map, u, mode_words));
-    let active_mode_blk = fe.em.c.add_block();
-    let maybe_off_blk = fe.em.c.add_block();
-    let after_mode_blk = fe.em.c.add_block();
-    let am_i1 = am.as_i1(fe.em.c, cur_blk);
-    fe.em.c.block_mut(cur_blk).term = Term::CondBr(am_i1, br(active_mode_blk), br(maybe_off_blk));
-
-    // Path 1: at least one mode word is non-zero.
-    let sent_blk = fe.emit_reusable_coefs(
-        active_mode_blk,
-        state,
-        (&sp.mode_dep_coefs, all_coefs, false),
-        sctx,
-    )?;
-    if let Some(ref u) = union_on {
-        if union_matches {
-            fe.emit_sliced_sentinels_active(
-                sent_blk,
-                state,
-                (&sp.mode_dep_sentinels, u, after_mode_blk),
-                (sctx.slice_plan, sctx.event_mask),
-            )?;
-        } else {
-            fe.emit_sliced_sentinels(
-                sent_blk,
-                state,
-                (&sp.mode_dep_sentinels, after_mode_blk),
-                (sctx.slice_plan, sctx.event_mask),
-            )?;
-        }
-    } else {
-        fe.em.c.block_mut(sent_blk).term = Term::Br(br(after_mode_blk));
+    let mut any_diff: Option<Value> = None;
+    for g in &mctx.sp.mode_dep_sentinels {
+        let diff = fe.emit_sentinel_diff(off_mode_blk, g)?;
+        any_diff = Some(or_opt_i32((fe.em.c, off_mode_blk), any_diff, diff));
     }
+    if zm != 0 {
+        let mc = bpush(
+            (fe.em.c, off_mode_blk),
+            (Opcode::Const, Type::I32),
+            (Imm::Int(i64::from(zm)), vec![]),
+        );
+        let zm_v = bpush(
+            (fe.em.c, off_mode_blk),
+            (Opcode::And, Type::I32),
+            (Imm::None, vec![sctx.event_mask, mc]),
+        );
+        any_diff = Some(or_opt_i32((fe.em.c, off_mode_blk), any_diff, zm_v));
+    }
+    let diff_nz = to_nonzero((fe.em.c, off_mode_blk), (any_diff.unwrap(), Type::I32));
+    let off_store_blk = fe.em.c.add_block();
+    fe.em.c.block_mut(off_mode_blk).term =
+        Term::CondBr(diff_nz, br(off_store_blk), br(after_mode_blk));
+    let batch = CoefBatch {
+        items: &mctx.sp.mode_dep_coefs,
+        all_coefs: mctx.all_coefs,
+        in_mode_off: true,
+    };
+    let end_c = fe.emit_reusable_coefs((off_store_blk, mctx.state), &batch, sctx)?;
+    for g in &mctx.sp.mode_dep_sentinels {
+        fe.store_group_off(end_c, &g.items)?;
+    }
+    fe.em.c.block_mut(end_c).term = Term::Br(br(after_mode_blk));
+    Ok(())
+}
 
-    // Path 2: all mode words are currently 0; skip unless a mode word could have transitioned
-    // 1 -> 0, and even then skip both coefs and sentinels if all disjoint off-sentinels
-    // already hold their off values. Inside `work_blk`, `!any_mode` is almost always reached
-    // because `(event_mask & all_mo_mask) != 0`, so put `off_mode_blk` on the fall-through
-    // false edge (`mo_zero` jumps out to `after_mode_blk`).
-    if sp.all_mo_mask == 0 {
+// TRLC-LINKS: REQ-TC-980, REQ-TC-981, REQ-TC-982
+/// Emits Path 2's fallback off-mode refill when no combined disjoint off-sentinel bypass
+/// applies.
+fn emit_mode_off_fallback<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    (off_mode_blk, after_mode_blk): (Block, Block),
+    (mctx, sctx): (&ModeWorkCtx<'_>, &mut SliceFillCtx<'_>),
+) -> R<()> {
+    let batch = CoefBatch {
+        items: &mctx.sp.mode_dep_coefs,
+        all_coefs: mctx.all_coefs,
+        in_mode_off: true,
+    };
+    let end_c = fe.emit_reusable_coefs((off_mode_blk, mctx.state), &batch, sctx)?;
+    if mctx.sp.mode_dep_sentinels.is_empty() {
+        fe.em.c.block_mut(end_c).term = Term::Br(Target {
+            block: after_mode_blk,
+            args: Vec::new(),
+        });
+        return Ok(());
+    }
+    let quiet_store_blk = fe.em.c.add_block();
+    fe.emit_quiet_path(
+        (end_c, quiet_store_blk, after_mode_blk),
+        &mctx.sp.mode_dep_sentinels,
+    )
+}
+
+// TRLC-LINKS: REQ-TC-980, REQ-TC-981, REQ-TC-982
+/// Emits Path 2 of [`emit_mode_work`] (`any_mode == 0`): skips unless `(event_mask &
+/// all_mo_mask) != 0` with `off_mode_blk` on the fall-through false edge, then delegates to
+/// either [`emit_mode_off_zero_stay`] or [`emit_mode_off_fallback`].
+fn emit_mode_path_off<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    (maybe_off_blk, after_mode_blk, union_matches): (Block, Block, bool),
+    (mctx, sctx): (&ModeWorkCtx<'_>, &mut SliceFillCtx<'_>),
+) -> R<()> {
+    let br = |block| Target {
+        block,
+        args: Vec::new(),
+    };
+    if mctx.sp.all_mo_mask == 0 {
         fe.em.c.block_mut(maybe_off_blk).term = Term::Br(br(after_mode_blk));
-        return Ok(after_mode_blk);
+        return Ok(());
     }
     let mc = bpush(
         (fe.em.c, maybe_off_blk),
         (Opcode::Const, Type::I32),
-        (Imm::Int(i64::from(sp.all_mo_mask)), vec![]),
+        (Imm::Int(i64::from(mctx.sp.all_mo_mask)), vec![]),
     );
     let masked = bpush(
         (fe.em.c, maybe_off_blk),
@@ -2267,57 +2546,188 @@ fn emit_mode_work<F: FnMut(&mut Function, Value) -> R<()>>(
     let off_mode_blk = fe.em.c.add_block();
     fe.em.c.block_mut(maybe_off_blk).term =
         Term::CondBr(mo_zero, br(after_mode_blk), br(off_mode_blk));
-    if let Some(zm) = sp.mode_zero_stay_mask.filter(|_| union_matches) {
-        let mut any_diff: Option<Value> = None;
-        for g in &sp.mode_dep_sentinels {
-            let diff = fe.emit_sentinel_diff(off_mode_blk, g)?;
-            any_diff = Some(or_opt_i32((fe.em.c, off_mode_blk), any_diff, diff));
-        }
-        if zm != 0 {
-            let mc = bpush(
-                (fe.em.c, off_mode_blk),
-                (Opcode::Const, Type::I32),
-                (Imm::Int(i64::from(zm)), vec![]),
-            );
-            let zm_v = bpush(
-                (fe.em.c, off_mode_blk),
-                (Opcode::And, Type::I32),
-                (Imm::None, vec![sctx.event_mask, mc]),
-            );
-            any_diff = Some(or_opt_i32((fe.em.c, off_mode_blk), any_diff, zm_v));
-        }
-        let diff_nz = to_nonzero((fe.em.c, off_mode_blk), (any_diff.unwrap(), Type::I32));
-        let off_store_blk = fe.em.c.add_block();
-        fe.em.c.block_mut(off_mode_blk).term =
-            Term::CondBr(diff_nz, br(off_store_blk), br(after_mode_blk));
-        let end_c = fe.emit_reusable_coefs(
-            off_store_blk,
-            state,
-            (&sp.mode_dep_coefs, all_coefs, true),
-            sctx,
-        )?;
-        for g in &sp.mode_dep_sentinels {
-            fe.store_group_off(end_c, &g.items)?;
-        }
-        fe.em.c.block_mut(end_c).term = Term::Br(br(after_mode_blk));
-    } else {
-        let end_c = fe.emit_reusable_coefs(
-            off_mode_blk,
-            state,
-            (&sp.mode_dep_coefs, all_coefs, true),
-            sctx,
-        )?;
-        if sp.mode_dep_sentinels.is_empty() {
-            fe.em.c.block_mut(end_c).term = Term::Br(br(after_mode_blk));
-        } else {
-            let quiet_store_blk = fe.em.c.add_block();
-            fe.emit_quiet_path(
-                (end_c, quiet_store_blk, after_mode_blk),
-                &sp.mode_dep_sentinels,
-            )?;
-        }
+    if let Some(zm) = mctx.sp.mode_zero_stay_mask.filter(|_| union_matches) {
+        return emit_mode_off_zero_stay(fe, (off_mode_blk, after_mode_blk, zm), (mctx, sctx));
     }
+    emit_mode_off_fallback(fe, (off_mode_blk, after_mode_blk), (mctx, sctx))
+}
+
+// TRLC-LINKS: REQ-TC-980, REQ-TC-981, REQ-TC-982
+/// Emits mode-dependent coefficient and sentinel refills split into Path 1 (`any_mode != 0`,
+/// active tone) and Path 2 (`any_mode == 0 && (event_mask & all_mo_mask) != 0`, skipping all
+/// stores via disjoint off-sentinels when modes stayed 0 across the fire).
+fn emit_mode_work<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    cur_blk: Block,
+    (mctx, sctx): (&ModeWorkCtx<'_>, &mut SliceFillCtx<'_>),
+) -> R<Block> {
+    let br = |block| Target {
+        block,
+        args: Vec::new(),
+    };
+    let mode_words = &sctx.slice_plan.mode_off.as_ref().unwrap().mode_words;
+    let union_on = (!mctx.sp.mode_dep_sentinels.is_empty())
+        .then(|| union_mode_dnf(&mctx.sp.mode_dep_sentinels));
+    let union_matches = union_on.as_ref().is_some_and(|u| {
+        dnf_matches_mode_words((&fe.em.cx.plan.dag, mctx.shadow_map), u, mode_words)
+    });
+    let active_mode_blk = fe.em.c.add_block();
+    let maybe_off_blk = fe.em.c.add_block();
+    let after_mode_blk = fe.em.c.add_block();
+    let am_i1 = mctx.am.as_i1(fe.em.c, cur_blk);
+    fe.em.c.block_mut(cur_blk).term = Term::CondBr(am_i1, br(active_mode_blk), br(maybe_off_blk));
+    emit_mode_path_active(
+        fe,
+        (active_mode_blk, after_mode_blk),
+        (mctx, union_on.as_ref(), union_matches, sctx),
+    )?;
+    emit_mode_path_off(
+        fe,
+        (maybe_off_blk, after_mode_blk, union_matches),
+        (mctx, sctx),
+    )?;
     Ok(after_mode_blk)
+}
+
+// TRLC-LINKS: REQ-TC-959, REQ-TC-980
+/// Computes the optional fire-time budget step and reusable/raw `any_mode` value in `cur_blk`.
+fn emit_sliced_prologue<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    (cur_blk, state): (Block, &mut FillState),
+    (sp, sctx): (&SlicedFillPlan, &SliceFillCtx<'_>),
+) -> R<(Option<BudgetStep>, Option<AnyModeInfo>)> {
+    let budget_step = match &sp.budget_plan {
+        Some(bp) => {
+            let step = resolve_step((fe.em.c, cur_blk), (fe.em.cx, fe.k), sctx.step_val)?;
+            Some(emit_budget_step(fe, (cur_blk, step), bp)?)
+        }
+        None => None,
+    };
+    let any_mode = if sp.has_mode_work() {
+        let mode_words = sctx
+            .slice_plan
+            .mode_off
+            .as_ref()
+            .unwrap()
+            .mode_words
+            .clone();
+        Some(
+            find_reused_any_mode(sctx.recorded_ors, &mode_words)
+                .unwrap_or_else(|| fe.emit_any_mode_raw(cur_blk, state, &mode_words)),
+        )
+    } else {
+        None
+    };
+    Ok((budget_step, any_mode))
+}
+
+// TRLC-LINKS: REQ-TC-958, REQ-TC-980, REQ-TC-983
+/// Emits 2-state switch group updates and the optional straight-line quiet fast exit,
+/// returning `Some(work_blk)` when further refill work may be needed or `None` if finished.
+fn emit_sliced_dispatch<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    mut cur_blk: Block,
+    q: &QuietExitCtx<'_>,
+) -> R<Option<Block>> {
+    if !q.sp.switch_groups.is_empty() {
+        let (any_sw_diff, sw_diffs) = fe.emit_switch_check(cur_blk, &q.sp.switch_groups)?;
+        cur_blk =
+            fe.emit_switch_groups(cur_blk, &q.sp.switch_groups, Some((any_sw_diff, &sw_diffs)))?;
+    }
+    if q.sp.can_quiet_exit() {
+        return emit_quiet_fast_exit(fe, cur_blk, q);
+    }
+    Ok(Some(cur_blk))
+}
+
+/// Shared read-only data for emitting the non-quiet body of [`fill_sliced`].
+struct SlicedWorkCtx<'a> {
+    sp: &'a SlicedFillPlan,
+    all_coefs: &'a [CoefEntry<'a>],
+    shadow_map: &'a BTreeMap<Key, Key>,
+    budget_step: Option<&'a BudgetStep>,
+    any_mode: Option<&'a AnyModeInfo>,
+}
+
+// TRLC-LINKS: REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982
+/// Emits incremental budget, Rule-1 groups, remaining words/coefficients, mode work, and
+/// other sentinel groups after the quiet fast-exit check, ending in `Term::Ret(None)`.
+fn emit_sliced_work<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    (mut cur_blk, state): (Block, &mut FillState),
+    (wctx, sctx): (&SlicedWorkCtx<'_>, &mut SliceFillCtx<'_>),
+) -> R<()> {
+    if let (Some(ref bp), Some(bs)) = (&wctx.sp.budget_plan, wctx.budget_step) {
+        let bctx = BudgetEmitCtx {
+            state,
+            plan: bp,
+            event_mask: sctx.event_mask,
+            step: bs,
+        };
+        cur_blk = emit_incremental_budget(fe, cur_blk, &bctx)?;
+    }
+    cur_blk = fe.emit_rule1_groups(
+        cur_blk,
+        state,
+        (&wctx.sp.r1.guarded, wctx.all_coefs, sctx.event_mask),
+    )?;
+    for (w, targets) in &wctx.sp.r1.rem_words {
+        fe.emit_one_word(cur_blk, state, (*w, targets))?;
+    }
+    let uncond_batch = CoefBatch {
+        items: &wctx.sp.uncond_coefs,
+        all_coefs: wctx.all_coefs,
+        in_mode_off: false,
+    };
+    cur_blk = fe.emit_reusable_coefs((cur_blk, state), &uncond_batch, sctx)?;
+    if let Some(am) = wctx.any_mode {
+        let mctx = ModeWorkCtx {
+            sp: wctx.sp,
+            state,
+            all_coefs: wctx.all_coefs,
+            shadow_map: wctx.shadow_map,
+            am,
+        };
+        cur_blk = emit_mode_work(fe, cur_blk, (&mctx, sctx))?;
+    }
+    if wctx.sp.other_sentinels.is_empty() {
+        fe.em.c.block_mut(cur_blk).term = Term::Ret(None);
+        return Ok(());
+    }
+    fe.emit_sentinel_groups(cur_blk, state, &wctx.sp.other_sentinels)
+}
+
+// TRLC-LINKS: REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982
+/// Runs the prologue, switch/quiet dispatch, and remaining work of [`fill_sliced`].
+fn run_sliced_fill<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    start_blk: Block,
+    (sp, all_coefs, shadow_map, sctx): (
+        &SlicedFillPlan,
+        &[CoefEntry<'_>],
+        &BTreeMap<Key, Key>,
+        &mut SliceFillCtx<'_>,
+    ),
+) -> R<()> {
+    let mut state = FillState::default();
+    let (budget_step, any_mode) = emit_sliced_prologue(fe, (start_blk, &mut state), (sp, sctx))?;
+    let q = QuietExitCtx {
+        sp,
+        budget_step: budget_step.as_ref(),
+        any_mode: any_mode.as_ref(),
+        event_mask: sctx.event_mask,
+    };
+    let Some(work_blk) = emit_sliced_dispatch(fe, start_blk, &q)? else {
+        return Ok(());
+    };
+    let wctx = SlicedWorkCtx {
+        sp,
+        all_coefs,
+        shadow_map,
+        budget_step: budget_step.as_ref(),
+        any_mode: any_mode.as_ref(),
+    };
+    emit_sliced_work(fe, (work_blk, &mut state), (&wctx, sctx))
 }
 
 // TRLC-LINKS: REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982
@@ -2333,12 +2743,13 @@ pub(super) fn fill_sliced<F: FnMut(&mut Function, Value) -> R<()>>(
 ) -> R<()> {
     let shadow_map = shadow_map_of(cx.plan);
     let all_coefs: Vec<CoefEntry<'_>> = cx.plan.coefs().collect();
-    let sp = SlicedFillPlan::build(cx, tables, &all_coefs, &shadow_map, sctx.slice_plan)?;
-    let empty_prev = BTreeMap::new();
-    let empty_stored = BTreeMap::new();
-    let empty_promoted = BTreeMap::new();
-    let empty_lazy = BTreeSet::new();
-    let mut state = FillState::default();
+    let sp = SlicedFillPlan::build((cx, tables), (&all_coefs, &shadow_map), sctx.slice_plan)?;
+    let (empty_prev, empty_stored, empty_promoted, empty_lazy) = (
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeSet::new(),
+    );
     let mut fe = FillEmit {
         em: DagEmitter {
             c,
@@ -2355,71 +2766,5 @@ pub(super) fn fill_sliced<F: FnMut(&mut Function, Value) -> R<()>>(
         },
         k,
     };
-    let mut cur_blk = start_blk;
-    let budget_step = match &sp.budget_plan {
-        Some(bp) => {
-            let step = resolve_step((fe.em.c, cur_blk), (cx, k), sctx.step_val)?;
-            Some(emit_budget_step(&mut fe, cur_blk, bp, step)?)
-        }
-        None => None,
-    };
-    let any_mode = if sp.has_mode_work() {
-        let mode_words = sctx
-            .slice_plan
-            .mode_off
-            .as_ref()
-            .unwrap()
-            .mode_words
-            .clone();
-        Some(
-            find_reused_any_mode(sctx.recorded_ors, &mode_words)
-                .unwrap_or_else(|| fe.emit_any_mode_raw(cur_blk, &mut state, &mode_words)),
-        )
-    } else {
-        None
-    };
-    if !sp.switch_groups.is_empty() {
-        let (any_sw_diff, sw_diffs) = fe.emit_switch_check(cur_blk, &sp.switch_groups)?;
-        cur_blk =
-            fe.emit_switch_groups(cur_blk, &sp.switch_groups, Some((any_sw_diff, &sw_diffs)))?;
-    }
-    if sp.can_quiet_exit() {
-        let Some(work_blk) = emit_quiet_fast_exit(
-            &mut fe,
-            cur_blk,
-            &sp,
-            (budget_step.as_ref(), any_mode.as_ref(), sctx.event_mask),
-        )?
-        else {
-            return Ok(());
-        };
-        cur_blk = work_blk;
-    }
-    if let (Some(ref bp), Some(ref bs)) = (&sp.budget_plan, &budget_step) {
-        cur_blk = emit_incremental_budget(&mut fe, cur_blk, &state, bp, (sctx.event_mask, bs))?;
-    }
-    cur_blk = fe.emit_rule1_groups(
-        cur_blk,
-        &state,
-        (&sp.r1.guarded, &all_coefs, sctx.event_mask),
-    )?;
-    for (w, targets) in &sp.r1.rem_words {
-        fe.emit_one_word(cur_blk, &mut state, (*w, targets))?;
-    }
-    cur_blk =
-        fe.emit_reusable_coefs(cur_blk, &state, (&sp.uncond_coefs, &all_coefs, false), sctx)?;
-    if let Some(ref am) = any_mode {
-        cur_blk = emit_mode_work(
-            &mut fe,
-            cur_blk,
-            &state,
-            (&sp, &all_coefs, &shadow_map, am),
-            sctx,
-        )?;
-    }
-    if sp.other_sentinels.is_empty() {
-        fe.em.c.block_mut(cur_blk).term = Term::Ret(None);
-        return Ok(());
-    }
-    fe.emit_sentinel_groups(cur_blk, &mut state, &sp.other_sentinels)
+    run_sliced_fill(&mut fe, start_blk, (&sp, &all_coefs, &shadow_map, sctx))
 }

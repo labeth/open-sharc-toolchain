@@ -772,6 +772,55 @@ impl<'a> WholeBuilder<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    /// Emits a plain DAG node `n` in `self.cur_blk` without `Or` short-circuiting.
+    fn emit_stage_plain(&mut self, n: Id) -> R<Value> {
+        let lazy_vals = self.elapsed_val.zip(self.step_val);
+        let mut em = self
+            .ir
+            .emitter(&self.state, &self.lazy.fused_counters, lazy_vals);
+        em.emit_node(self.cur_blk, &mut self.base, n)
+    }
+
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942, REQ-TC-981
+    /// Emits DAG node `n` with `Or`-chain short-circuiting (and sliced recording when
+    /// enabled), advancing `self.cur_blk`.
+    fn emit_stage_node(&mut self, n: Id) -> R<(Value, Option<RecordedOr>)> {
+        let slice = self.ir.cx.slice;
+        let lazy_vals = self.elapsed_val.zip(self.step_val);
+        let mut em = self
+            .ir
+            .emitter(&self.state, &self.lazy.fused_counters, lazy_vals);
+        if slice {
+            let (v, nb, r) = em.emit_node_or_short_sliced(self.cur_blk, &mut self.base, n)?;
+            self.cur_blk = nb;
+            return Ok((v, r));
+        }
+        let (v, nb) = em.emit_node_or_short(self.cur_blk, &mut self.base, n)?;
+        self.cur_blk = nb;
+        Ok((v, None))
+    }
+
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-980, REQ-TC-981
+    /// Prunes gate reuse hints whose keys may still be written from stage `s` onwards, and
+    /// appends `r` to `self.state.recorded_ors`.
+    fn record_stage_or(&mut self, s: usize, mut r: RecordedOr) {
+        let written = self.written_from_stage(s);
+        if r.any_gate_nz
+            .as_ref()
+            .is_some_and(|(ks, _)| ks.iter().any(|k| written.contains(k)))
+        {
+            r.any_gate_nz = None;
+        }
+        if r.any_gate_raw
+            .as_ref()
+            .is_some_and(|(ks, _, _)| ks.iter().any(|k| written.contains(k)))
+        {
+            r.any_gate_raw = None;
+        }
+        self.state.recorded_ors.push(r);
+    }
+
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
     /// Emits one item `u` (word, stage guard, or stream output) of a stage SCC.
     fn emit_stage_item(
         &mut self,
@@ -779,75 +828,27 @@ impl<'a> WholeBuilder<'a> {
         guard_vals: &mut [Option<Value>],
         out: &mut StageCompOut,
     ) -> R<()> {
-        let words = &self.wp.plan.by_stage[s];
-        let guards: &[GuardGroup] = if s < self.wp.stages.len() {
-            &self.wp.stages[s]
-        } else {
-            &[]
-        };
-        let outs: &[(Inst, Id, Id)] = if s == self.wp.stages.len() {
-            &self.wp.outs
-        } else {
-            &[]
-        };
-        let slice = self.ir.cx.slice;
-        let lazy_vals = self.elapsed_val.zip(self.step_val);
-        let mut rec = None;
-        let mut em = self
-            .ir
-            .emitter(&self.state, &self.lazy.fused_counters, lazy_vals);
-        if u < words.len() {
-            let (ref k, n) = words[u];
-            let (v, nb) = if slice {
-                let (v, nb, r) = em.emit_node_or_short_sliced(self.cur_blk, &mut self.base, n)?;
-                rec = r;
-                (v, nb)
-            } else {
-                em.emit_node_or_short(self.cur_blk, &mut self.base, n)?
-            };
-            self.cur_blk = nb;
-            out.stores.push((k.clone(), n, v));
+        let (words, guards, outs) = self.stage_slices(s);
+        let rec = if u < words.len() {
+            let (k, n) = (words[u].0.clone(), words[u].1);
+            let (v, r) = self.emit_stage_node(n)?;
+            out.stores.push((k, n, v));
+            r
         } else if u < words.len() + guards.len() {
             let gi = u - words.len();
             let gn = guards[gi].guard.node();
-            let (gv, nb) = if slice {
-                let (v, nb, r) = em.emit_node_or_short_sliced(self.cur_blk, &mut self.base, gn)?;
-                rec = r;
-                (v, nb)
-            } else {
-                em.emit_node_or_short(self.cur_blk, &mut self.base, gn)?
-            };
-            self.cur_blk = nb;
+            let (gv, r) = self.emit_stage_node(gn)?;
             guard_vals[gi] = Some(gv);
+            r
         } else {
-            let (ref st, addr, val) = outs[u - words.len() - guards.len()];
-            let av = em.emit_node(self.cur_blk, &mut self.base, addr)?;
-            let (vv, nb) = if slice {
-                let (v, nb, r) = em.emit_node_or_short_sliced(self.cur_blk, &mut self.base, val)?;
-                rec = r;
-                (v, nb)
-            } else {
-                em.emit_node_or_short(self.cur_blk, &mut self.base, val)?
-            };
-            self.cur_blk = nb;
-            out.outs.push((st.clone(), av, vv));
-        }
-        drop(em);
-        if let Some(mut r) = rec {
-            let written = self.written_from_stage(s);
-            if r.any_gate_nz
-                .as_ref()
-                .is_some_and(|(ks, _)| ks.iter().any(|k| written.contains(k)))
-            {
-                r.any_gate_nz = None;
-            }
-            if r.any_gate_raw
-                .as_ref()
-                .is_some_and(|(ks, _, _)| ks.iter().any(|k| written.contains(k)))
-            {
-                r.any_gate_raw = None;
-            }
-            self.state.recorded_ors.push(r);
+            let (st, addr, val) = outs[u - words.len() - guards.len()].clone();
+            let av = self.emit_stage_plain(addr)?;
+            let (vv, r) = self.emit_stage_node(val)?;
+            out.outs.push((st, av, vv));
+            r
+        };
+        if let Some(r) = rec {
+            self.record_stage_or(s, r);
         }
         Ok(())
     }
@@ -1200,6 +1201,76 @@ impl<'a> WholeBuilder<'a> {
         Ok(else_blk)
     }
 
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-958
+    /// Returns the continuation block and optional `event_mask` parameter after group `(s, idx)`.
+    fn group_next_target(
+        &mut self,
+        (s, idx): (usize, usize),
+        (stage_done, done_em): (Block, Option<Value>),
+    ) -> (Block, Option<Value>) {
+        if idx + 1 >= self.wp.stages[s].len() {
+            return (stage_done, done_em);
+        }
+        let nb = self.ir.c.add_block();
+        let nem = self.event_mask.map(|_| {
+            let p = self.ir.c.new_value(Type::I32);
+            self.ir.c.block_mut(nb).params.push(p);
+            p
+        });
+        (nb, nem)
+    }
+
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    /// Emits all ordered WAR SCCs inside guarded group `(s, idx)`'s body block.
+    fn emit_group_body(
+        &mut self,
+        (body_blk, s, idx): (Block, usize, usize),
+        (stage_val, stop_body): (&BTreeMap<Id, Value>, &BTreeSet<Id>),
+    ) -> R<()> {
+        let g = &self.wp.stages[s][idx];
+        let group_lazy = self.group_lazy_vals(body_blk, (s, idx))?;
+        let mut body_cache = EmitCache {
+            vals: stage_val.clone(),
+            words: BTreeMap::new(),
+        };
+        let gi = self.wp.group_index();
+        let gcomps = order_group_items(
+            (&self.wp.dag, stop_body),
+            &gi,
+            (&g.words, &self.wp.promoted_by_group[s][idx]),
+        );
+        for gcomp in gcomps {
+            self.emit_group_comp((body_blk, s, idx), (&mut body_cache, group_lazy), gcomp)?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-958
+    /// Builds the branch arguments leaving `body_blk`, setting group `(s, idx)`'s bit in
+    /// `event_mask` when tracked.
+    fn group_body_args(&mut self, body_blk: Block, (s, idx): (usize, usize)) -> Vec<Value> {
+        let Some(em) = self.event_mask else {
+            return Vec::new();
+        };
+        let bit = self.slice_plan.as_ref().and_then(|sp| sp.group_bit(s, idx));
+        let em_out = match bit {
+            Some(b) => {
+                let bc = bpush(
+                    (&mut self.ir.c, body_blk),
+                    (Opcode::Const, Type::I32),
+                    (Imm::Int(i64::from(b)), vec![]),
+                );
+                bpush(
+                    (&mut self.ir.c, body_blk),
+                    (Opcode::Or, Type::I32),
+                    (Imm::None, vec![em, bc]),
+                )
+            }
+            None => em,
+        };
+        vec![em_out]
+    }
+
     // TRLC-LINKS: REQ-TC-952, REQ-TC-942, REQ-TC-958
     /// Emits the branch and guarded body block for stage `s` group `idx`, optionally folding
     /// the un-fused lazy commit into the group's else-arm (`fold_else`), and threads
@@ -1210,19 +1281,8 @@ impl<'a> WholeBuilder<'a> {
         (guard_val, fold_else): (Value, Option<&[TableWord]>),
         (stage_val, stop_body): (&BTreeMap<Id, Value>, &BTreeSet<Id>),
     ) -> R<()> {
-        let stage_guards = &self.wp.stages[s];
-        let g = &stage_guards[idx];
-        let (next_blk, next_em) = if idx + 1 < stage_guards.len() {
-            let nb = self.ir.c.add_block();
-            let nem = self.event_mask.map(|_| {
-                let p = self.ir.c.new_value(Type::I32);
-                self.ir.c.block_mut(nb).params.push(p);
-                p
-            });
-            (nb, nem)
-        } else {
-            (stage_done, done_em)
-        };
+        let g = &self.wp.stages[s][idx];
+        let (next_blk, next_em) = self.group_next_target((s, idx), (stage_done, done_em));
         let body_blk = self.ir.c.add_block();
         let cond_i1 = guard_to_i1(
             (&mut self.ir.c, self.cur_blk),
@@ -1248,42 +1308,8 @@ impl<'a> WholeBuilder<'a> {
             },
             false_target,
         );
-        let group_lazy = self.group_lazy_vals(body_blk, (s, idx))?;
-        let mut body_cache = EmitCache {
-            vals: stage_val.clone(),
-            words: BTreeMap::new(),
-        };
-        let gi = self.wp.group_index();
-        let gcomps = order_group_items(
-            (&self.wp.dag, stop_body),
-            &gi,
-            (&g.words, &self.wp.promoted_by_group[s][idx]),
-        );
-        for gcomp in gcomps {
-            self.emit_group_comp((body_blk, s, idx), (&mut body_cache, group_lazy), gcomp)?;
-        }
-        let body_args: Vec<Value> = match self.event_mask {
-            Some(em) => {
-                let bit = self.slice_plan.as_ref().and_then(|sp| sp.group_bit(s, idx));
-                let em_out = match bit {
-                    Some(b) => {
-                        let bc = bpush(
-                            (&mut self.ir.c, body_blk),
-                            (Opcode::Const, Type::I32),
-                            (Imm::Int(i64::from(b)), vec![]),
-                        );
-                        bpush(
-                            (&mut self.ir.c, body_blk),
-                            (Opcode::Or, Type::I32),
-                            (Imm::None, vec![em, bc]),
-                        )
-                    }
-                    None => em,
-                };
-                vec![em_out]
-            }
-            None => Vec::new(),
-        };
+        self.emit_group_body((body_blk, s, idx), (stage_val, stop_body))?;
+        let body_args = self.group_body_args(body_blk, (s, idx));
         self.ir.c.block_mut(body_blk).term = Term::Br(Target {
             block: next_blk,
             args: body_args,
@@ -1492,6 +1518,61 @@ impl<'a> WholeBuilder<'a> {
         Ok(())
     }
 
+    // TRLC-LINKS: REQ-TC-958, REQ-TC-981
+    /// Collects `self.base.vals` augmented with recorded `Or` roots and term values for
+    /// cross-stage reuse in [`fill_sliced`].
+    fn stage_end_vals(&self) -> BTreeMap<Id, Value> {
+        let mut vals = self.base.vals.clone();
+        for rec in &self.state.recorded_ors {
+            vals.entry(rec.root_id).or_insert(rec.res_val);
+            for &(tid, tval) in &rec.terms {
+                vals.entry(tid).or_insert(tval);
+            }
+        }
+        vals
+    }
+
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-954, REQ-TC-958
+    /// Emits either sliced (`fill_sliced`) or plain (`fill_fast`) demand-driven table refill.
+    fn emit_fill(&mut self, kk: Kernel, tables: &[TableWord]) -> R<()> {
+        let cx = self.ir.cx;
+        if let Some(mut slice_plan) = self.slice_plan.take() {
+            // REQ-TC-984: the event-free path falls through; event work is laid out of line.
+            self.ir.c.attrs.cold_out_of_line = true;
+            let event_mask = self.event_mask.unwrap_or_else(|| {
+                bpush(
+                    (&mut self.ir.c, self.cur_blk),
+                    (Opcode::Const, Type::I32),
+                    (Imm::Int(0), vec![]),
+                )
+            });
+            let stage_end_vals = self.stage_end_vals();
+            let outside = &mut self.ir.outside;
+            let mut sctx = SliceFillCtx {
+                post_vals: &self.state.post_vals,
+                stage_end_vals: &stage_end_vals,
+                stored_word: &self.state.stored_word,
+                recorded_ors: &self.state.recorded_ors,
+                slice_plan: &mut slice_plan,
+                event_mask,
+                step_val: self.step_val,
+            };
+            return fill_sliced(
+                (&mut self.ir.c, self.cur_blk),
+                (cx, kk, tables),
+                (&mut sctx, |c: &mut Function, v: Value| outside.define(c, v)),
+            );
+        }
+        let outside = &mut self.ir.outside;
+        fill_fast(
+            (&mut self.ir.c, self.cur_blk),
+            (cx, kk, tables),
+            (&self.state.post_vals, |c: &mut Function, v: Value| {
+                outside.define(c, v)
+            }),
+        )
+    }
+
     // TRLC-LINKS: REQ-TC-952, REQ-TC-954, REQ-TC-942, REQ-TC-958
     /// Appends any deferred lazy commit and the demand-driven (or sliced) table refill,
     /// finalizes block 0 and signature, and returns the completed [`Routine`].
@@ -1502,47 +1583,7 @@ impl<'a> WholeBuilder<'a> {
         let cx = self.ir.cx;
         let kk = bkernel((&mut self.ir.c, self.cur_blk), (cx, self.kernel));
         let kernel_pm = kk.1.map(|p| p.0);
-        let outside = &mut self.ir.outside;
-        if let Some(mut slice_plan) = self.slice_plan {
-            // REQ-TC-984: the event-free path falls through; event work is laid out of line.
-            self.ir.c.attrs.cold_out_of_line = true;
-            let event_mask = self.event_mask.unwrap_or_else(|| {
-                bpush(
-                    (&mut self.ir.c, self.cur_blk),
-                    (Opcode::Const, Type::I32),
-                    (Imm::Int(0), vec![]),
-                )
-            });
-            let mut stage_end_vals = self.base.vals.clone();
-            for rec in &self.state.recorded_ors {
-                stage_end_vals.entry(rec.root_id).or_insert(rec.res_val);
-                for &(tid, tval) in &rec.terms {
-                    stage_end_vals.entry(tid).or_insert(tval);
-                }
-            }
-            let mut sctx = SliceFillCtx {
-                post_vals: &self.state.post_vals,
-                stage_end_vals: &stage_end_vals,
-                stored_word: &self.state.stored_word,
-                recorded_ors: &self.state.recorded_ors,
-                slice_plan: &mut slice_plan,
-                event_mask,
-                step_val: self.step_val,
-            };
-            fill_sliced(
-                (&mut self.ir.c, self.cur_blk),
-                (cx, kk, tables),
-                (&mut sctx, |c: &mut Function, v: Value| outside.define(c, v)),
-            )?;
-        } else {
-            fill_fast(
-                (&mut self.ir.c, self.cur_blk),
-                (cx, kk, tables),
-                (&self.state.post_vals, |c: &mut Function, v: Value| {
-                    outside.define(c, v)
-                }),
-            )?;
-        }
+        self.emit_fill(kk, tables)?;
         if !env && !self.ir.outside.handed.is_empty() {
             return Err("an outside value the table words bring in".into());
         }

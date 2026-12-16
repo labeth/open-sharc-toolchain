@@ -264,6 +264,57 @@ pub fn epoch_sub_obligation() -> Function {
     ob.finish(bad)
 }
 
+/// Common constants and stepped epoch/horizon values for [`horizon_step_obligation`].
+struct HorizonStepVals {
+    zero: Value,
+    one: Value,
+    big: Value,
+    h: Value,
+    hyp: Value,
+    step: Value,
+    h_new: Value,
+    h_sub: Value,
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Builds part 1 of [`horizon_step_obligation`] (`h_new > 0` implies `1 <= step <= h`,
+/// `0 <= h_new <= 2^24`, `h_new == h - step`), returning `(keep_h, hyp_keep, hn_hi, bad_p1)`.
+fn horizon_keep_bad(ob: &mut Ob, v: &HorizonStepVals) -> (Value, Value, Value, Value) {
+    let keep_h = cmp(ob, Cond::Gt, (v.h_new, v.zero));
+    let hyp_keep = bop(ob, Opcode::And, (v.hyp, keep_h));
+    let st_lo = cmp(ob, Cond::Ge, (v.step, v.one));
+    let st_hi = cmp(ob, Cond::Le, (v.step, v.h));
+    let hn_lo = cmp(ob, Cond::Ge, (v.h_new, v.zero));
+    let hn_hi = cmp(ob, Cond::Le, (v.h_new, v.big));
+    let hn_eq = cmp(ob, Cond::Eq, (v.h_new, v.h_sub));
+    let p1a = bop(ob, Opcode::And, (st_lo, st_hi));
+    let p1b = bop(ob, Opcode::And, (hn_lo, hn_hi));
+    let p1c = bop(ob, Opcode::And, (p1a, p1b));
+    let p1_ok = bop(ob, Opcode::And, (p1c, hn_eq));
+    let not_p1 = ob.push((Opcode::Not, Type::I1), Imm::None, vec![p1_ok]);
+    let bad_p1 = bop(ob, Opcode::And, (hyp_keep, not_p1));
+    (keep_h, hyp_keep, hn_hi, bad_p1)
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Builds part 2 of [`horizon_step_obligation`] (`d_new > 0` implies `h_new > 0` and
+/// `0 <= d_new <= h_new <= 2^24`).
+fn horizon_fast_bad(
+    ob: &mut Ob,
+    v: &HorizonStepVals,
+    (d_new, keep_h, hn_hi): (Value, Value, Value),
+) -> Value {
+    let keep_d = cmp(ob, Cond::Gt, (d_new, v.zero));
+    let hyp_fast = bop(ob, Opcode::And, (v.hyp, keep_d));
+    let d_lo = cmp(ob, Cond::Ge, (d_new, v.zero));
+    let d_h = cmp(ob, Cond::Le, (d_new, v.h_new));
+    let p2a = bop(ob, Opcode::And, (keep_h, d_lo));
+    let p2b = bop(ob, Opcode::And, (d_h, hn_hi));
+    let p2_ok = bop(ob, Opcode::And, (p2a, p2b));
+    let not_p2 = ob.push((Opcode::Not, Type::I1), Imm::None, vec![p2_ok]);
+    bop(ob, Opcode::And, (hyp_fast, not_p2))
+}
+
 // TRLC-LINKS: REQ-TC-959
 /// Proof obligation for incremental per-horizon fire-time updates with epoch
 /// `E' = E + (e + 1)` (`step = e + 1`, `h = T - E`, `h_new = T - E'`, `d_new = D - step`):
@@ -296,36 +347,22 @@ pub fn horizon_step_obligation() -> Function {
     let h_new = iop(&mut ob, Opcode::Sub, (t, ep_new));
     let h_sub = iop(&mut ob, Opcode::Sub, (h, step));
     let d_new = iop(&mut ob, Opcode::Sub, (d, step));
-
-    let keep_h = cmp(&mut ob, Cond::Gt, (h_new, zero));
-    let hyp_keep = bop(&mut ob, Opcode::And, (hyp, keep_h));
-    let st_lo = cmp(&mut ob, Cond::Ge, (step, one));
-    let st_hi = cmp(&mut ob, Cond::Le, (step, h));
-    let hn_lo = cmp(&mut ob, Cond::Ge, (h_new, zero));
-    let hn_hi = cmp(&mut ob, Cond::Le, (h_new, big));
-    let hn_eq = cmp(&mut ob, Cond::Eq, (h_new, h_sub));
-    let p1a = bop(&mut ob, Opcode::And, (st_lo, st_hi));
-    let p1b = bop(&mut ob, Opcode::And, (hn_lo, hn_hi));
-    let p1c = bop(&mut ob, Opcode::And, (p1a, p1b));
-    let p1_ok = bop(&mut ob, Opcode::And, (p1c, hn_eq));
-    let not_p1 = ob.push((Opcode::Not, Type::I1), Imm::None, vec![p1_ok]);
-    let bad_p1 = bop(&mut ob, Opcode::And, (hyp_keep, not_p1));
+    let vals = HorizonStepVals {
+        zero,
+        one,
+        big,
+        h,
+        hyp,
+        step,
+        h_new,
+        h_sub,
+    };
+    let (keep_h, hyp_keep, hn_hi, bad_p1) = horizon_keep_bad(&mut ob, &vals);
     let bad_step = step_range_bad(&mut ob, (c, h, step, h_new, k), hyp_keep);
-
-    let keep_d = cmp(&mut ob, Cond::Gt, (d_new, zero));
-    let hyp_fast = bop(&mut ob, Opcode::And, (hyp, keep_d));
-    let d_lo = cmp(&mut ob, Cond::Ge, (d_new, zero));
-    let d_h = cmp(&mut ob, Cond::Le, (d_new, h_new));
-    let p2a = bop(&mut ob, Opcode::And, (keep_h, d_lo));
-    let p2b = bop(&mut ob, Opcode::And, (d_h, hn_hi));
-    let p2_ok = bop(&mut ob, Opcode::And, (p2a, p2b));
-    let not_p2 = ob.push((Opcode::Not, Type::I1), Imm::None, vec![p2_ok]);
-    let bad_p2 = bop(&mut ob, Opcode::And, (hyp_fast, not_p2));
-
+    let bad_p2 = horizon_fast_bad(&mut ob, &vals, (d_new, keep_h, hn_hi));
     let rt_sum = iop(&mut ob, Opcode::Add, (ep_new, d));
     let rt_diff = iop(&mut ob, Opcode::Sub, (rt_sum, ep_new));
     let bad_rt = cmp(&mut ob, Cond::Ne, (rt_diff, d));
-
     let b1 = bop(&mut ob, Opcode::Or, (bad_p1, bad_step));
     let b2 = bop(&mut ob, Opcode::Or, (bad_p2, bad_rt));
     let bad = bop(&mut ob, Opcode::Or, (b1, b2));

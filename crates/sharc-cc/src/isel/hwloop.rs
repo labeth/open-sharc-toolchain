@@ -411,41 +411,72 @@ impl LayoutState<'_> {
     }
 }
 
+/// Mutable traversal state for [`false_trace_layout`].
+struct FalseTrace {
+    placed: Vec<bool>,
+    out: Vec<Block>,
+    queue: std::collections::VecDeque<u32>,
+}
+
+impl FalseTrace {
+    // TRLC-LINKS: REQ-TC-984
+    /// Appends block `b` to the cold queue if it has not yet been placed.
+    fn queue_if_new(&mut self, b: u32) {
+        if !self.placed[b as usize] {
+            self.queue.push_back(b);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-984
+    /// Queues cold targets of `term` and returns the immediate fall-through successor, if any.
+    fn step_term(&mut self, term: &Term) -> Option<u32> {
+        match term {
+            Term::Br(t) => Some(t.block.0),
+            Term::CondBr(_, t, fl) => {
+                self.queue_if_new(t.block.0);
+                Some(fl.block.0)
+            }
+            Term::Switch(_, d, cases) => {
+                for (_, t) in cases {
+                    self.queue_if_new(t.block.0);
+                }
+                Some(d.block.0)
+            }
+            Term::Ret(_) | Term::Unreachable => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-984
+    /// Follows fall-through edges starting at `start` until reaching an already-placed block
+    /// or function exit.
+    fn trace_from(&mut self, f: &Function, start: u32) {
+        let mut next = Some(start);
+        while let Some(cur) = next {
+            if self.placed[cur as usize] {
+                return;
+            }
+            self.placed[cur as usize] = true;
+            self.out.push(Block(cur));
+            next = self.step_term(&f.blocks[cur as usize].term);
+        }
+    }
+}
+
 // TRLC-LINKS: REQ-TC-984
 /// Greedy false-edge trace layout for acyclic cold-out-of-line functions: follows each
 /// `CondBr`'s false (fall-through) target immediately and queues its true (cold) target.
 /// Every block `v != Block(0)` is only placed after at least one CFG predecessor `u`, so by
 /// induction every strict dominator of `v` (which dominates `u`) precedes `v`.
 fn false_trace_layout(f: &Function) -> Vec<Block> {
-    let mut placed = vec![false; f.blocks.len()];
-    let mut out = Vec::with_capacity(f.blocks.len());
-    let mut queue = std::collections::VecDeque::new();
-    queue.push_back(0u32);
-    while let Some(mut cur) = queue.pop_front() {
-        while !placed[cur as usize] {
-            placed[cur as usize] = true;
-            out.push(Block(cur));
-            match &f.blocks[cur as usize].term {
-                Term::Br(t) => cur = t.block.0,
-                Term::CondBr(_, t, fl) => {
-                    if !placed[t.block.0 as usize] {
-                        queue.push_back(t.block.0);
-                    }
-                    cur = fl.block.0;
-                }
-                Term::Switch(_, d, cases) => {
-                    for (_, t) in cases {
-                        if !placed[t.block.0 as usize] {
-                            queue.push_back(t.block.0);
-                        }
-                    }
-                    cur = d.block.0;
-                }
-                Term::Ret(_) | Term::Unreachable => break,
-            }
-        }
+    let mut tr = FalseTrace {
+        placed: vec![false; f.blocks.len()],
+        out: Vec::with_capacity(f.blocks.len()),
+        queue: std::collections::VecDeque::from([0u32]),
+    };
+    while let Some(start) = tr.queue.pop_front() {
+        tr.trace_from(f, start);
     }
-    out
+    tr.out
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-984

@@ -374,6 +374,44 @@ fn cmp_zero_args(zero_left: bool, zv: Value, iv: Value) -> Vec<Value> {
     }
 }
 
+/// Block, scalar type, zero constant, and slice flag shared across `Or`-chain emission.
+#[derive(Clone, Copy)]
+struct OrSpan {
+    blk: Block,
+    ty: Type,
+    zero: Value,
+    slice: bool,
+}
+
+/// One `OrTerm` paired with its pre-emitted cheap gate values.
+struct TermGate<'a> {
+    term: &'a OrTerm,
+    bv: Option<Value>,
+    gi1: Option<Value>,
+}
+
+/// Mutable emission cache and optional slice-recording sink for `Or`-chain lowering.
+struct OrEmitState<'a> {
+    cache: &'a mut EmitCache,
+    recorded: &'a mut Option<RecordedOr>,
+}
+
+/// Parameters controlling diff-guarded cross-stage reuse of one `Or` term.
+#[derive(Clone, Copy)]
+struct ReuseTermSpec {
+    event_mask: Value,
+    reused_val: Value,
+    diff_mask: u32,
+}
+
+/// Allocated blocks and join parameter for a diff-guarded reused `Or` term.
+struct ReuseBlocks {
+    chg_blk: Block,
+    eval_blk: Block,
+    join_blk: Block,
+    tp: Value,
+}
+
 /// Emitted outer-gate values for a short-circuitable `Or` chain.
 struct GateValues {
     any_nz: Value,
@@ -417,9 +455,8 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
     fn try_emit_wrapped_or(
         &mut self,
         b: Block,
-        cache: &mut EmitCache,
+        st: &mut OrEmitState<'_>,
         (n, slice): (Id, bool),
-        recorded: &mut Option<RecordedOr>,
     ) -> R<Option<(Value, Block)>> {
         let Some(wrap) = match_or_wrapper(self.dag, n) else {
             return Ok(None);
@@ -428,10 +465,10 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
             OrWrap::Unary(_, i) | OrWrap::CmpZero { inner: i, .. } => *i,
         };
         let root = unwrap_or_root(self.dag, inner);
-        if plan_or_short(&self.or_env(&cache.vals), root).is_none() {
+        if plan_or_short(&self.or_env(&st.cache.vals), root).is_none() {
             return Ok(None);
         }
-        let (iv, nb) = self.emit_node_or_short_inner(b, cache, (inner, slice), recorded)?;
+        let (iv, nb) = self.emit_node_or_short_inner(b, st, (inner, slice))?;
         let (inst_cl, args) = self.wrap_or_inst(nb, wrap, iv);
         let r = self.c.new_value(self.dag.ty(n));
         self.c.block_mut(nb).insts.push(Inst {
@@ -439,7 +476,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
             args,
             ..inst_cl
         });
-        cache.vals.insert(n, r);
+        st.cache.vals.insert(n, r);
         Ok(Some((r, nb)))
     }
 
@@ -588,18 +625,37 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
         Ok(tv)
     }
 
+    // TRLC-LINKS: REQ-TC-953
+    /// Hoists pure non-call nodes shared by at least two terms of `plan` into `b`.
+    fn hoist_shared_exp(&mut self, b: Block, slow_cache: &mut EmitCache, plan: &[OrTerm]) -> R<()> {
+        let shared = shared_exp_nodes(&self.or_env(&slow_cache.vals), plan);
+        for sn in shared {
+            self.emit_node(b, slow_cache, sn)?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-953
+    /// Reduces a non-empty slice of term values with `Opcode::Or` in block `b`.
+    fn emit_or_reduce(&mut self, (b, ty): (Block, Type), vals: &[Value]) -> Value {
+        let mut acc = vals[0];
+        for &tv in &vals[1..] {
+            acc = bpush((self.c, b), (Opcode::Or, ty), (Imm::None, vec![acc, tv]));
+        }
+        acc
+    }
+
     // TRLC-LINKS: REQ-TC-953, REQ-TC-981
     /// Emits a heavy term inside `slow_blk` behind its own `CondBr(gate, t_body, t_join)`.
-    /// When `slice` is true, allocates `t_join` before `t_body` so inactive terms fall
+    /// When `span.slice` is true, allocates `t_join` before `t_body` so inactive terms fall
     /// through without a taken branch.
     fn emit_heavy_term(
         &mut self,
-        (cur, ty, zero): (Block, Type, Value),
+        span: OrSpan,
         slow_cache: &EmitCache,
-        (term, bv, gi1): (&OrTerm, Option<Value>, Option<Value>),
-        slice: bool,
+        tg: TermGate<'_>,
     ) -> R<(Value, Block)> {
-        let (t_body, t_join) = if slice {
+        let (t_body, t_join) = if span.slice {
             let j = self.c.add_block();
             let b = self.c.add_block();
             (b, j)
@@ -608,10 +664,12 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
             let j = self.c.add_block();
             (b, j)
         };
-        let tp = self.c.new_value(ty);
+        let tp = self.c.new_value(span.ty);
         self.c.block_mut(t_join).params.push(tp);
-        let g_nz = gi1.unwrap_or_else(|| to_nonzero((self.c, cur), (bv.unwrap(), ty)));
-        self.c.block_mut(cur).term = Term::CondBr(
+        let g_nz = tg
+            .gi1
+            .unwrap_or_else(|| to_nonzero((self.c, span.blk), (tg.bv.unwrap(), span.ty)));
+        self.c.block_mut(span.blk).term = Term::CondBr(
             g_nz,
             Target {
                 block: t_body,
@@ -619,11 +677,11 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
             },
             Target {
                 block: t_join,
-                args: vec![zero],
+                args: vec![span.zero],
             },
         );
         let mut local = slow_cache.clone();
-        let tv = self.apply_term_exp((t_body, ty, zero), &mut local, (term, bv))?;
+        let tv = self.apply_term_exp((t_body, span.ty, span.zero), &mut local, (tg.term, tg.bv))?;
         self.c.block_mut(t_body).term = Term::Br(Target {
             block: t_join,
             args: vec![tv],
@@ -635,75 +693,63 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
     /// Emits one term inside the slow block (cheap-only, heavy branched, or light branch-free).
     fn emit_slow_term(
         &mut self,
-        (cur, ty, zero): (Block, Type, Value),
+        span: OrSpan,
         slow_cache: &mut EmitCache,
-        (term, bv, gi1): (&OrTerm, Option<Value>, Option<Value>),
-        slice: bool,
+        tg: TermGate<'_>,
     ) -> R<(Value, Block)> {
-        let has_exp = !term.mul_exp.is_empty() || !term.select_exp.is_empty();
+        let has_exp = !tg.term.mul_exp.is_empty() || !tg.term.select_exp.is_empty();
         if !has_exp {
-            let mut tv = bv.unwrap();
-            if let Some(g) = gi1.filter(|_| !term.select_cheap.is_empty()) {
+            let mut tv = tg.bv.unwrap();
+            if let Some(g) = tg.gi1.filter(|_| !tg.term.select_cheap.is_empty()) {
                 tv = bpush(
-                    (self.c, cur),
-                    (Opcode::Select, ty),
-                    (Imm::None, vec![g, tv, zero]),
+                    (self.c, span.blk),
+                    (Opcode::Select, span.ty),
+                    (Imm::None, vec![g, tv, span.zero]),
                 );
             }
-            return Ok((tv, cur));
+            return Ok((tv, span.blk));
         }
-        if term_is_heavy(&self.or_env(&slow_cache.vals), term, slice) {
-            return self.emit_heavy_term((cur, ty, zero), slow_cache, (term, bv, gi1), slice);
+        if term_is_heavy(&self.or_env(&slow_cache.vals), tg.term, span.slice) {
+            return self.emit_heavy_term(span, slow_cache, tg);
         }
-        let mut tv = self.apply_term_exp((cur, ty, zero), slow_cache, (term, bv))?;
-        if let Some(g) = gi1.filter(|_| !term.select_cheap.is_empty()) {
+        let mut tv =
+            self.apply_term_exp((span.blk, span.ty, span.zero), slow_cache, (tg.term, tg.bv))?;
+        if let Some(g) = tg.gi1.filter(|_| !tg.term.select_cheap.is_empty()) {
             tv = bpush(
-                (self.c, cur),
-                (Opcode::Select, ty),
-                (Imm::None, vec![g, tv, zero]),
+                (self.c, span.blk),
+                (Opcode::Select, span.ty),
+                (Imm::None, vec![g, tv, span.zero]),
             );
         }
-        Ok((tv, cur))
+        Ok((tv, span.blk))
     }
 
     // TRLC-LINKS: REQ-TC-953
     /// Emits the slow block of an `Or`-short plan, returning `(done_args, end_block)`.
     fn emit_or_slow_body(
         &mut self,
-        (slow_blk, ty, zero): (Block, Type, Value),
+        mut span: OrSpan,
         cache: &EmitCache,
         (plan, gates): (&[OrTerm], &GateValues),
-        slice: bool,
     ) -> R<(Vec<Value>, Block)> {
         let mut slow_cache = cache.clone();
-        let shared = shared_exp_nodes(&self.or_env(&slow_cache.vals), plan);
-        for sn in shared {
-            self.emit_node(slow_blk, &mut slow_cache, sn)?;
-        }
-        let mut cur = slow_blk;
+        self.hoist_shared_exp(span.blk, &mut slow_cache, plan)?;
         let mut slow_terms = Vec::with_capacity(plan.len());
         for (j, term) in plan.iter().enumerate() {
-            let (tv, nb) = self.emit_slow_term(
-                (cur, ty, zero),
-                &mut slow_cache,
-                (term, gates.base_vals[j], gates.gate_i1s[j]),
-                slice,
-            )?;
-            cur = nb;
+            let tg = TermGate {
+                term,
+                bv: gates.base_vals[j],
+                gi1: gates.gate_i1s[j],
+            };
+            let (tv, nb) = self.emit_slow_term(span, &mut slow_cache, tg)?;
+            span.blk = nb;
             slow_terms.push(tv);
         }
-        let mut slow_res = slow_terms[0];
-        for &tv in &slow_terms[1..] {
-            slow_res = bpush(
-                (self.c, cur),
-                (Opcode::Or, ty),
-                (Imm::None, vec![slow_res, tv]),
-            );
-        }
+        let slow_res = self.emit_or_reduce((span.blk, span.ty), &slow_terms);
         let mut done_args = Vec::with_capacity(1 + slow_terms.len());
         done_args.push(slow_res);
         done_args.extend(slow_terms);
-        Ok((done_args, cur))
+        Ok((done_args, span.blk))
     }
 
     // TRLC-LINKS: REQ-TC-953
@@ -741,18 +787,36 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
         (done_blk, res_param, term_params)
     }
 
+    // TRLC-LINKS: REQ-TC-981
+    /// Records an emitted `Or` chain's join parameters and outer mode-gate hints for reuse.
+    fn build_recorded_or(
+        &self,
+        (n, res_param): (Id, Value),
+        (plan, gates, rec_terms): (&[OrTerm], &GateValues, Vec<(Id, Value)>),
+    ) -> RecordedOr {
+        let mode_keys = self.gate_mode_keys(plan);
+        let any_gate_nz = mode_keys.clone().map(|ks| (ks, gates.any_nz));
+        let any_gate_raw = mode_keys.zip(gates.any_raw).map(|(ks, (v, t))| (ks, v, t));
+        RecordedOr {
+            root_id: n,
+            res_val: res_param,
+            terms: rec_terms,
+            any_gate_nz,
+            any_gate_raw,
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-953, REQ-TC-981
     /// Emits a planned short-circuited `Or` chain `plan` for node `n` starting in block `b`.
     fn emit_or_plan(
         &mut self,
         b: Block,
-        cache: &mut EmitCache,
+        st: &mut OrEmitState<'_>,
         (n, plan, slice): (Id, &[OrTerm], bool),
-        recorded: &mut Option<RecordedOr>,
     ) -> R<(Value, Block)> {
         let ty = self.dag.ty(n);
         let zero = bpush((self.c, b), (Opcode::Const, ty), (Imm::Int(0), vec![]));
-        let gates = self.emit_or_gates((b, ty), cache, plan)?;
+        let gates = self.emit_or_gates((b, ty), st.cache, plan)?;
         let slow_blk = self.c.add_block();
         let (done_blk, res_param, term_params) = self.alloc_or_join(ty, plan.len());
         self.c.block_mut(b).term = Term::CondBr(
@@ -766,29 +830,25 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
                 args: vec![zero; 1 + plan.len()],
             },
         );
-        let (done_args, end_blk) =
-            self.emit_or_slow_body((slow_blk, ty, zero), cache, (plan, &gates), slice)?;
+        let span = OrSpan {
+            blk: slow_blk,
+            ty,
+            zero,
+            slice,
+        };
+        let (done_args, end_blk) = self.emit_or_slow_body(span, st.cache, (plan, &gates))?;
         self.c.block_mut(end_blk).term = Term::Br(Target {
             block: done_blk,
             args: done_args,
         });
-        cache.vals.insert(n, res_param);
+        st.cache.vals.insert(n, res_param);
         let mut rec_terms = Vec::with_capacity(plan.len());
         for (term, tp) in plan.iter().zip(term_params) {
-            cache.vals.insert(term.id, tp);
+            st.cache.vals.insert(term.id, tp);
             rec_terms.push((term.id, tp));
         }
         if slice {
-            let mode_keys = self.gate_mode_keys(plan);
-            let any_gate_nz = mode_keys.clone().map(|ks| (ks, gates.any_nz));
-            let any_gate_raw = mode_keys.zip(gates.any_raw).map(|(ks, (v, t))| (ks, v, t));
-            *recorded = Some(RecordedOr {
-                root_id: n,
-                res_val: res_param,
-                terms: rec_terms,
-                any_gate_nz,
-                any_gate_raw,
-            });
+            *st.recorded = Some(self.build_recorded_or((n, res_param), (plan, &gates, rec_terms)));
         }
         Ok((res_param, done_blk))
     }
@@ -824,20 +884,19 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
     fn emit_node_or_short_inner(
         &mut self,
         b: Block,
-        cache: &mut EmitCache,
+        st: &mut OrEmitState<'_>,
         (n, slice): (Id, bool),
-        recorded: &mut Option<RecordedOr>,
     ) -> R<(Value, Block)> {
-        if let Some(&v) = cache.vals.get(&n) {
+        if let Some(&v) = st.cache.vals.get(&n) {
             return Ok((v, b));
         }
-        if let Some(wrapped) = self.try_emit_wrapped_or(b, cache, (n, slice), recorded)? {
+        if let Some(wrapped) = self.try_emit_wrapped_or(b, st, (n, slice))? {
             return Ok(wrapped);
         }
-        let Some(plan) = plan_or_short(&self.or_env(&cache.vals), n) else {
-            return Ok((self.emit_node(b, cache, n)?, b));
+        let Some(plan) = plan_or_short(&self.or_env(&st.cache.vals), n) else {
+            return Ok((self.emit_node(b, st.cache, n)?, b));
         };
-        self.emit_or_plan(b, cache, (n, &plan, slice), recorded)
+        self.emit_or_plan(b, st, (n, &plan, slice))
     }
 
     // TRLC-LINKS: REQ-TC-953
@@ -852,7 +911,11 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
         n: Id,
     ) -> R<(Value, Block)> {
         let mut ignored = None;
-        self.emit_node_or_short_inner(b, cache, (n, false), &mut ignored)
+        let mut st = OrEmitState {
+            cache,
+            recorded: &mut ignored,
+        };
+        self.emit_node_or_short_inner(b, &mut st, (n, false))
     }
 
     // TRLC-LINKS: REQ-TC-981
@@ -865,33 +928,31 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
         n: Id,
     ) -> R<(Value, Block, Option<RecordedOr>)> {
         let mut recorded = None;
-        let (v, nb) = self.emit_node_or_short_inner(b, cache, (n, true), &mut recorded)?;
+        let mut st = OrEmitState {
+            cache,
+            recorded: &mut recorded,
+        };
+        let (v, nb) = self.emit_node_or_short_inner(b, &mut st, (n, true))?;
         Ok((v, nb, recorded))
     }
 
     // TRLC-LINKS: REQ-TC-981
-    /// Emits one term of a refill `Or` chain using its cross-stage [`OrReusePlan`] entry:
-    /// reuses `reused_val` whenever `(event_mask & diff_mask) == 0`, otherwise evaluates the
-    /// term behind its cheap gate.
-    fn emit_reused_or_term(
+    /// Emits the `(event_mask & diff_mask) != 0` branch and allocates `chg_blk`, `eval_blk`,
+    /// and `join_blk(tp)` for a reused `Or` term.
+    fn emit_reuse_diff_branch(
         &mut self,
-        (cur, ty, zero): (Block, Type, Value),
-        cache: &EmitCache,
-        (term, bv, gi1): (&OrTerm, Option<Value>, Option<Value>),
-        (event_mask, reused_val, diff_mask): (Value, Value, u32),
-    ) -> R<(Value, Block)> {
-        if diff_mask == 0 {
-            return Ok((reused_val, cur));
-        }
+        (cur, ty): (Block, Type),
+        spec: ReuseTermSpec,
+    ) -> ReuseBlocks {
         let mc = bpush(
             (self.c, cur),
             (Opcode::Const, Type::I32),
-            (Imm::Int(i64::from(diff_mask)), vec![]),
+            (Imm::Int(i64::from(spec.diff_mask)), vec![]),
         );
         let masked = bpush(
             (self.c, cur),
             (Opcode::And, Type::I32),
-            (Imm::None, vec![event_mask, mc]),
+            (Imm::None, vec![spec.event_mask, mc]),
         );
         let z32 = bpush(
             (self.c, cur),
@@ -916,33 +977,69 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
             },
             Target {
                 block: join_blk,
-                args: vec![reused_val],
+                args: vec![spec.reused_val],
             },
         );
-        let g_nz = gi1.unwrap_or_else(|| to_nonzero((self.c, chg_blk), (bv.unwrap(), ty)));
-        self.c.block_mut(chg_blk).term = Term::CondBr(
+        ReuseBlocks {
+            chg_blk,
+            eval_blk,
+            join_blk,
+            tp,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Finishes a diff-guarded reused `Or` term by branching on gate `g_nz` in `rb.chg_blk`
+    /// and evaluating the term in `rb.eval_blk`.
+    fn finish_reused_or_term(
+        &mut self,
+        (rb, ty, zero): (ReuseBlocks, Type, Value),
+        local: &mut EmitCache,
+        (term, bv, g_nz): (&OrTerm, Option<Value>, Value),
+    ) -> R<(Value, Block)> {
+        self.c.block_mut(rb.chg_blk).term = Term::CondBr(
             g_nz,
             Target {
-                block: eval_blk,
+                block: rb.eval_blk,
                 args: Vec::new(),
             },
             Target {
-                block: join_blk,
+                block: rb.join_blk,
                 args: vec![zero],
             },
         );
-        let mut local = cache.clone();
         let has_exp = !term.mul_exp.is_empty() || !term.select_exp.is_empty();
         let tv = if has_exp {
-            self.apply_term_exp((eval_blk, ty, zero), &mut local, (term, bv))?
+            self.apply_term_exp((rb.eval_blk, ty, zero), local, (term, bv))?
         } else {
             bv.unwrap()
         };
-        self.c.block_mut(eval_blk).term = Term::Br(Target {
-            block: join_blk,
+        self.c.block_mut(rb.eval_blk).term = Term::Br(Target {
+            block: rb.join_blk,
             args: vec![tv],
         });
-        Ok((tp, join_blk))
+        Ok((rb.tp, rb.join_blk))
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Emits one term of a refill `Or` chain using its cross-stage [`OrReusePlan`] entry:
+    /// reuses `spec.reused_val` whenever `(event_mask & diff_mask) == 0`, otherwise evaluates
+    /// the term behind its cheap gate.
+    fn emit_reused_or_term(
+        &mut self,
+        (cur, ty, zero): (Block, Type, Value),
+        (cache, tg): (&EmitCache, TermGate<'_>),
+        spec: ReuseTermSpec,
+    ) -> R<(Value, Block)> {
+        if spec.diff_mask == 0 {
+            return Ok((spec.reused_val, cur));
+        }
+        let rb = self.emit_reuse_diff_branch((cur, ty), spec);
+        let g_nz = tg
+            .gi1
+            .unwrap_or_else(|| to_nonzero((self.c, rb.chg_blk), (tg.bv.unwrap(), ty)));
+        let mut local = cache.clone();
+        self.finish_reused_or_term((rb, ty, zero), &mut local, (tg.term, tg.bv, g_nz))
     }
 
     // TRLC-LINKS: REQ-TC-981
@@ -969,73 +1066,164 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
     fn emit_reused_or_term_lazy(
         &mut self,
         (cur, ty, zero): (Block, Type, Value),
-        cache: &EmitCache,
-        term: &OrTerm,
-        (event_mask, reused_val, diff_mask): (Value, Value, u32),
+        (cache, term): (&EmitCache, &OrTerm),
+        spec: ReuseTermSpec,
     ) -> R<(Value, Block)> {
-        if diff_mask == 0 {
-            return Ok((reused_val, cur));
+        if spec.diff_mask == 0 {
+            return Ok((spec.reused_val, cur));
         }
-        let mc = bpush(
-            (self.c, cur),
-            (Opcode::Const, Type::I32),
-            (Imm::Int(i64::from(diff_mask)), vec![]),
-        );
-        let masked = bpush(
-            (self.c, cur),
-            (Opcode::And, Type::I32),
-            (Imm::None, vec![event_mask, mc]),
-        );
-        let z32 = bpush(
-            (self.c, cur),
-            (Opcode::Const, Type::I32),
-            (Imm::Int(0), vec![]),
-        );
-        let changed = bpush(
-            (self.c, cur),
-            (Opcode::Cmp, Type::I1),
-            (Imm::Cond(Cond::Ne), vec![masked, z32]),
-        );
-        let chg_blk = self.c.add_block();
-        let eval_blk = self.c.add_block();
-        let join_blk = self.c.add_block();
-        let tp = self.c.new_value(ty);
-        self.c.block_mut(join_blk).params.push(tp);
-        self.c.block_mut(cur).term = Term::CondBr(
-            changed,
-            Target {
-                block: chg_blk,
-                args: Vec::new(),
-            },
-            Target {
-                block: join_blk,
-                args: vec![reused_val],
-            },
-        );
+        let rb = self.emit_reuse_diff_branch((cur, ty), spec);
         let mut local = cache.clone();
-        let (bv, g_nz) = self.emit_lazy_reused_gate((chg_blk, ty), &mut local, term)?;
-        self.c.block_mut(chg_blk).term = Term::CondBr(
-            g_nz,
+        let (bv, g_nz) = self.emit_lazy_reused_gate((rb.chg_blk, ty), &mut local, term)?;
+        self.finish_reused_or_term((rb, ty, zero), &mut local, (term, bv, g_nz))
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Descends through outer wrapper `wrap` on `n`, emits its reused inner `Or` chain, and
+    /// reapplies `wrap` in the resulting block.
+    fn emit_wrapped_or_reused(
+        &mut self,
+        b: Block,
+        cache: &mut EmitCache,
+        (n, wrap, reuse, event_mask): (Id, OrWrap, &OrReusePlan, Value),
+    ) -> R<(Value, Block)> {
+        let inner = match &wrap {
+            OrWrap::Unary(_, i) | OrWrap::CmpZero { inner: i, .. } => *i,
+        };
+        let (iv, nb) = self.emit_node_or_reused(b, cache, (inner, reuse, event_mask))?;
+        let (inst_cl, args) = self.wrap_or_inst(nb, wrap, iv);
+        let r = self.c.new_value(self.dag.ty(n));
+        self.c.block_mut(nb).insts.push(Inst {
+            result: Some(r),
+            args,
+            ..inst_cl
+        });
+        cache.vals.insert(n, r);
+        Ok((r, nb))
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Emits a fully matched reused `Or` chain without upfront gate reloads, evaluating each
+    /// changed lane's cheap gate lazily inside its `chg_blk`.
+    fn emit_or_reused_all_matched(
+        &mut self,
+        (b, n, ty, zero): (Block, Id, Type, Value),
+        cache: &mut EmitCache,
+        (plan, reuse, event_mask): (&[OrTerm], &OrReusePlan, Value),
+    ) -> R<(Value, Block)> {
+        let mut slow_cache = cache.clone();
+        self.hoist_shared_exp(b, &mut slow_cache, plan)?;
+        let mut cur = b;
+        let mut term_vals = Vec::with_capacity(plan.len());
+        for term in plan {
+            let r = reuse
+                .terms
+                .iter()
+                .find(|r| r.plan_term_id == term.id)
+                .unwrap();
+            let spec = ReuseTermSpec {
+                event_mask,
+                reused_val: r.reused_val,
+                diff_mask: r.diff_mask,
+            };
+            let (tv, nb) =
+                self.emit_reused_or_term_lazy((cur, ty, zero), (&slow_cache, term), spec)?;
+            cur = nb;
+            term_vals.push(tv);
+        }
+        let res = self.emit_or_reduce((cur, ty), &term_vals);
+        cache.vals.insert(n, res);
+        for (term, tv) in plan.iter().zip(term_vals) {
+            cache.vals.insert(term.id, tv);
+        }
+        Ok((res, cur))
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Emits the slow body of a partially matched reused `Or` chain, returning
+    /// `(done_args, end_blk)`.
+    fn emit_or_reused_partial_body(
+        &mut self,
+        (slow_blk, ty, zero): (Block, Type, Value),
+        (cache, gates): (&EmitCache, &GateValues),
+        (plan, reuse, event_mask): (&[OrTerm], &OrReusePlan, Value),
+    ) -> R<(Vec<Value>, Block)> {
+        let mut slow_cache = cache.clone();
+        self.hoist_shared_exp(slow_blk, &mut slow_cache, plan)?;
+        let mut cur = slow_blk;
+        let mut term_vals = Vec::with_capacity(plan.len());
+        for (j, term) in plan.iter().enumerate() {
+            let tg = TermGate {
+                term,
+                bv: gates.base_vals[j],
+                gi1: gates.gate_i1s[j],
+            };
+            let (tv, nb) = match reuse.terms.iter().find(|r| r.plan_term_id == term.id) {
+                Some(r) => {
+                    let spec = ReuseTermSpec {
+                        event_mask,
+                        reused_val: r.reused_val,
+                        diff_mask: r.diff_mask,
+                    };
+                    self.emit_reused_or_term((cur, ty, zero), (&slow_cache, tg), spec)?
+                }
+                None => self.emit_slow_term(
+                    OrSpan {
+                        blk: cur,
+                        ty,
+                        zero,
+                        slice: true,
+                    },
+                    &mut slow_cache,
+                    tg,
+                )?,
+            };
+            cur = nb;
+            term_vals.push(tv);
+        }
+        let slow_res = self.emit_or_reduce((cur, ty), &term_vals);
+        let mut done_args = Vec::with_capacity(1 + term_vals.len());
+        done_args.push(slow_res);
+        done_args.extend(term_vals);
+        Ok((done_args, cur))
+    }
+
+    // TRLC-LINKS: REQ-TC-981
+    /// Emits a partially matched reused `Or` chain behind an upfront outer gate branch.
+    fn emit_or_reused_partial(
+        &mut self,
+        (b, n, ty, zero): (Block, Id, Type, Value),
+        cache: &mut EmitCache,
+        (plan, reuse, event_mask): (&[OrTerm], &OrReusePlan, Value),
+    ) -> R<(Value, Block)> {
+        let gates = self.emit_or_gates((b, ty), cache, plan)?;
+        let slow_blk = self.c.add_block();
+        let (done_blk, res_param, term_params) = self.alloc_or_join(ty, plan.len());
+        self.c.block_mut(b).term = Term::CondBr(
+            gates.any_nz,
             Target {
-                block: eval_blk,
+                block: slow_blk,
                 args: Vec::new(),
             },
             Target {
-                block: join_blk,
-                args: vec![zero],
+                block: done_blk,
+                args: vec![zero; 1 + plan.len()],
             },
         );
-        let has_exp = !term.mul_exp.is_empty() || !term.select_exp.is_empty();
-        let tv = if has_exp {
-            self.apply_term_exp((eval_blk, ty, zero), &mut local, (term, bv))?
-        } else {
-            bv.unwrap()
-        };
-        self.c.block_mut(eval_blk).term = Term::Br(Target {
-            block: join_blk,
-            args: vec![tv],
+        let (done_args, end_blk) = self.emit_or_reused_partial_body(
+            (slow_blk, ty, zero),
+            (cache, &gates),
+            (plan, reuse, event_mask),
+        )?;
+        self.c.block_mut(end_blk).term = Term::Br(Target {
+            block: done_blk,
+            args: done_args,
         });
-        Ok((tp, join_blk))
+        cache.vals.insert(n, res_param);
+        for (term, tp) in plan.iter().zip(term_params) {
+            cache.vals.insert(term.id, tp);
+        }
+        Ok((res_param, done_blk))
     }
 
     // TRLC-LINKS: REQ-TC-981
@@ -1050,19 +1238,7 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
         (n, reuse, event_mask): (Id, &OrReusePlan, Value),
     ) -> R<(Value, Block)> {
         if let Some(wrap) = match_or_wrapper(self.dag, n) {
-            let inner = match &wrap {
-                OrWrap::Unary(_, i) | OrWrap::CmpZero { inner: i, .. } => *i,
-            };
-            let (iv, nb) = self.emit_node_or_reused(b, cache, (inner, reuse, event_mask))?;
-            let (inst_cl, args) = self.wrap_or_inst(nb, wrap, iv);
-            let r = self.c.new_value(self.dag.ty(n));
-            self.c.block_mut(nb).insts.push(Inst {
-                result: Some(r),
-                args,
-                ..inst_cl
-            });
-            cache.vals.insert(n, r);
-            return Ok((r, nb));
+            return self.emit_wrapped_or_reused(b, cache, (n, wrap, reuse, event_mask));
         }
         if reuse.all_diff_mask == 0 {
             cache.vals.insert(n, reuse.root_val);
@@ -1080,97 +1256,12 @@ impl<F: FnMut(&mut Function, Value) -> R<()>> DagEmitter<'_, F> {
             .iter()
             .all(|term| reuse.terms.iter().any(|r| r.plan_term_id == term.id));
         if all_matched {
-            let mut slow_cache = cache.clone();
-            let shared = shared_exp_nodes(&self.or_env(&slow_cache.vals), &plan);
-            for sn in shared {
-                self.emit_node(b, &mut slow_cache, sn)?;
-            }
-            let mut cur = b;
-            let mut term_vals = Vec::with_capacity(plan.len());
-            for term in &plan {
-                let r = reuse
-                    .terms
-                    .iter()
-                    .find(|r| r.plan_term_id == term.id)
-                    .unwrap();
-                let (tv, nb) = self.emit_reused_or_term_lazy(
-                    (cur, ty, zero),
-                    &slow_cache,
-                    term,
-                    (event_mask, r.reused_val, r.diff_mask),
-                )?;
-                cur = nb;
-                term_vals.push(tv);
-            }
-            let mut res = term_vals[0];
-            for &tv in &term_vals[1..] {
-                res = bpush((self.c, cur), (Opcode::Or, ty), (Imm::None, vec![res, tv]));
-            }
-            cache.vals.insert(n, res);
-            for (term, tv) in plan.iter().zip(term_vals) {
-                cache.vals.insert(term.id, tv);
-            }
-            return Ok((res, cur));
-        }
-        let gates = self.emit_or_gates((b, ty), cache, &plan)?;
-        let slow_blk = self.c.add_block();
-        let (done_blk, res_param, term_params) = self.alloc_or_join(ty, plan.len());
-        self.c.block_mut(b).term = Term::CondBr(
-            gates.any_nz,
-            Target {
-                block: slow_blk,
-                args: Vec::new(),
-            },
-            Target {
-                block: done_blk,
-                args: vec![zero; 1 + plan.len()],
-            },
-        );
-        let mut slow_cache = cache.clone();
-        let shared = shared_exp_nodes(&self.or_env(&slow_cache.vals), &plan);
-        for sn in shared {
-            self.emit_node(slow_blk, &mut slow_cache, sn)?;
-        }
-        let mut cur = slow_blk;
-        let mut term_vals = Vec::with_capacity(plan.len());
-        for (j, term) in plan.iter().enumerate() {
-            let rt = reuse.terms.iter().find(|r| r.plan_term_id == term.id);
-            let (tv, nb) = match rt {
-                Some(r) => self.emit_reused_or_term(
-                    (cur, ty, zero),
-                    &slow_cache,
-                    (term, gates.base_vals[j], gates.gate_i1s[j]),
-                    (event_mask, r.reused_val, r.diff_mask),
-                )?,
-                None => self.emit_slow_term(
-                    (cur, ty, zero),
-                    &mut slow_cache,
-                    (term, gates.base_vals[j], gates.gate_i1s[j]),
-                    true,
-                )?,
-            };
-            cur = nb;
-            term_vals.push(tv);
-        }
-        let mut slow_res = term_vals[0];
-        for &tv in &term_vals[1..] {
-            slow_res = bpush(
-                (self.c, cur),
-                (Opcode::Or, ty),
-                (Imm::None, vec![slow_res, tv]),
+            return self.emit_or_reused_all_matched(
+                (b, n, ty, zero),
+                cache,
+                (&plan, reuse, event_mask),
             );
         }
-        let mut done_args = Vec::with_capacity(1 + term_vals.len());
-        done_args.push(slow_res);
-        done_args.extend(term_vals);
-        self.c.block_mut(cur).term = Term::Br(Target {
-            block: done_blk,
-            args: done_args,
-        });
-        cache.vals.insert(n, res_param);
-        for (term, tp) in plan.iter().zip(term_params) {
-            cache.vals.insert(term.id, tp);
-        }
-        Ok((res_param, done_blk))
+        self.emit_or_reused_partial((b, n, ty, zero), cache, (&plan, reuse, event_mask))
     }
 }

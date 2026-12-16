@@ -77,26 +77,34 @@ fn flatten_min(dag: &Dag, n: Id, out: &mut Vec<Id>) {
 }
 
 // TRLC-LINKS: REQ-TC-959
+/// Matches `Cmp(cond, lhs, Const(rhs))` in `dag` and returns `lhs`.
+fn cmp_const_rhs(dag: &Dag, id: Id, (cond, rhs): (Cond, i64)) -> Option<Id> {
+    let (i, args) = dag.as_op(id)?;
+    if i.op != Opcode::Cmp || args.len() != 2 {
+        return None;
+    }
+    (i.imm == Imm::Cond(cond) && dag.const_of(args[1]) == Some(rhs)).then_some(args[0])
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Matches `Select(cond, t, Const(else_c))` in `dag` and returns `(cond, t)`.
+fn select_with_const(dag: &Dag, id: Id, else_c: i64) -> Option<(Id, Id)> {
+    let [c, t, e] = dag.args_of(id, Opcode::Select)? else {
+        return None;
+    };
+    (dag.const_of(*e) == Some(else_c)).then_some((*c, *t))
+}
+
+// TRLC-LINKS: REQ-TC-959
 /// Checks that `c_ok` matches `And(Cmp(Ge, c_prev, -BIG), Cmp(Le, c_prev, BIG))` and
 /// returns `(c_prev, counter_key)`.
 fn match_c_ok(dag: &Dag, c_ok: Id) -> Option<(Id, Key)> {
     let [c_lo, c_hi] = dag.args_of(c_ok, Opcode::And)? else {
         return None;
     };
-    let (i_lo, a_lo) = dag
-        .as_op(*c_lo)
-        .filter(|(i, a)| i.op == Opcode::Cmp && a.len() == 2)?;
-    let (i_hi, a_hi) = dag
-        .as_op(*c_hi)
-        .filter(|(i, a)| i.op == Opcode::Cmp && a.len() == 2)?;
-    if i_lo.imm != Imm::Cond(Cond::Ge) || i_hi.imm != Imm::Cond(Cond::Le) {
-        return None;
-    }
-    if dag.const_of(a_lo[1]) != Some(-BIG) || dag.const_of(a_hi[1]) != Some(BIG) {
-        return None;
-    }
-    let c_prev = a_lo[0];
-    if a_hi[0] != c_prev || dag.ty(c_prev) != Type::I32 {
+    let c_prev = cmp_const_rhs(dag, *c_lo, (Cond::Ge, -BIG))?;
+    let hi_lhs = cmp_const_rhs(dag, *c_hi, (Cond::Le, BIG))?;
+    if hi_lhs != c_prev || dag.ty(c_prev) != Type::I32 {
         return None;
     }
     let Node::Prev(key) = dag.node(c_prev) else {
@@ -108,7 +116,7 @@ fn match_c_ok(dag: &Dag, c_ok: Id) -> Option<(Id, Key)> {
 // TRLC-LINKS: REQ-TC-959
 /// Whether DAG nodes `a` and `b` are equal or refer to `Prev` words sharing one home word
 /// under `shadow_map` (`freeze::back` can pick a shadow counter while `deadline` uses the home).
-fn same_word(dag: &Dag, shadow_map: &BTreeMap<Key, Key>, a: Id, b: Id) -> bool {
+fn same_word((dag, shadow_map): (&Dag, &BTreeMap<Key, Key>), (a, b): (Id, Id)) -> bool {
     if a == b {
         return true;
     }
@@ -143,11 +151,11 @@ fn match_guess(
         dag.ty(id) == Type::F32
             && dag
                 .args_of(id, Opcode::Conv)
-                .is_some_and(|a| a.len() == 1 && same_word(dag, shadow_map, a[0], c_prev))
+                .is_some_and(|a| a.len() == 1 && same_word((dag, shadow_map), (a[0], c_prev)))
     };
-    if is_fconv(args[0]) && same_word(dag, shadow_map, args[1], p_edge) {
+    if is_fconv(args[0]) && same_word((dag, shadow_map), (args[1], p_edge)) {
         rises == matches!(cond, Cond::Gt | Cond::Ge)
-    } else if is_fconv(args[1]) && same_word(dag, shadow_map, args[0], p_edge) {
+    } else if is_fconv(args[1]) && same_word((dag, shadow_map), (args[0], p_edge)) {
         rises == matches!(cond, Cond::Lt | Cond::Le)
     } else {
         false
@@ -169,9 +177,12 @@ fn is_stepping_counter(cx: &Cx, shadow_map: &BTreeMap<Key, Key>, key: &Key) -> b
     let Some([a, b]) = dag.args_of(hot, Opcode::Add) else {
         return false;
     };
-    let is_prev =
-        |id: Id| matches!(dag.node(id), Node::Prev(k) if shadow_map.get(k).unwrap_or(k) == home);
-    (is_prev(*a) && dag.const_of(*b) == Some(1)) || (is_prev(*b) && dag.const_of(*a) == Some(1))
+    let is_inc = |p: Id, c: Id| {
+        let is_prev =
+            matches!(dag.node(p), Node::Prev(k) if shadow_map.get(k).unwrap_or(k) == home);
+        is_prev && dag.const_of(c) == Some(1)
+    };
+    is_inc(*a, *b) || is_inc(*b, *a)
 }
 
 // TRLC-LINKS: REQ-TC-959
@@ -182,46 +193,25 @@ pub(super) fn parse_horizon_leaf_dag(
     shadow_map: &BTreeMap<Key, Key>,
     leaf: Id,
 ) -> Option<HorizonNode> {
-    let [on_id, body_id, big_id] = dag.args_of(leaf, Opcode::Select)? else {
+    let (on_id, body_id) = select_with_const(dag, leaf, BIG)?;
+    let (c_ok, j_p_lo) = select_with_const(dag, body_id, 0)?;
+    let (c_prev, counter_key) = match_c_ok(dag, c_ok)?;
+    let [p_lo, j_under, _] = dag.args_of(j_p_lo, Opcode::Select)? else {
         return None;
     };
-    if dag.const_of(*big_id) != Some(BIG) {
-        return None;
-    }
-    let [c_ok, j_p_lo, z0] = dag.args_of(*body_id, Opcode::Select)? else {
-        return None;
-    };
-    if dag.const_of(*z0) != Some(0) {
-        return None;
-    }
-    let (c_prev, counter_key) = match_c_ok(dag, *c_ok)?;
-    let [p_lo, j_under, _] = dag.args_of(*j_p_lo, Opcode::Select)? else {
-        return None;
-    };
-    let (i_plo, a_plo) = dag
-        .as_op(*p_lo)
-        .filter(|(i, a)| i.op == Opcode::Cmp && a.len() == 2)?;
-    if i_plo.imm != Imm::Cond(Cond::Lt) || dag.const_of(a_plo[1]) != Some(NEG_BIG_F32) {
-        return None;
-    }
-    let p_edge = a_plo[0];
-    let [stays, _, z1] = dag.args_of(*j_under, Opcode::Select)? else {
-        return None;
-    };
-    if dag.const_of(*z1) != Some(0) {
-        return None;
-    }
-    let (guess, rises) = match dag.args_of(*stays, Opcode::Not) {
+    let p_edge = cmp_const_rhs(dag, *p_lo, (Cond::Lt, NEG_BIG_F32))?;
+    let (stays, _) = select_with_const(dag, *j_under, 0)?;
+    let (guess, rises) = match dag.args_of(stays, Opcode::Not) {
         Some([g]) => (*g, false),
-        _ => (*stays, true),
+        _ => (stays, true),
     };
     if !match_guess((dag, shadow_map), (guess, rises), (c_prev, p_edge)) {
         return None;
     }
     Some(HorizonNode {
         leaf,
-        on_id: *on_id,
-        body_id: *body_id,
+        on_id,
+        body_id,
         counter_key,
         p_edge,
     })
@@ -288,7 +278,7 @@ fn dm_word(b: &mut Builder, k: Kernel, w: u32) -> Value {
 // TRLC-LINKS: REQ-TC-959
 /// Initializes `E = 0` at `k[hb]` and `T_i = J_i` at `k[hb + 1 + i]` (reusing values
 /// already cached in `b` by the preceding `cx.fill`).
-pub(crate) fn init_horizons(b: &mut Builder, cx: &Cx, k: Kernel, hb: u32) {
+pub(crate) fn init_horizons(b: &mut Builder, cx: &Cx, (k, hb): (Kernel, u32)) {
     let Some((_, nodes)) = extract_horizon_nodes(cx) else {
         return;
     };
@@ -305,7 +295,7 @@ pub(crate) fn init_horizons(b: &mut Builder, cx: &Cx, k: Kernel, hb: u32) {
 // TRLC-LINKS: REQ-TC-959
 /// Advances the per-instance epoch `k[hb] += elapsed` at `Site::commit` when the segment
 /// budget is resident (sound by `epoch_sub_obligation`).
-pub(crate) fn advance_epoch_on_commit(b: &mut Builder, k: Kernel, hb: u32, elapsed: Value) {
+pub(crate) fn advance_epoch_on_commit(b: &mut Builder, (k, hb): (Kernel, u32), elapsed: Value) {
     let a = dm_word(b, k, hb);
     let cur = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
     let next = b.push((Opcode::Add, Type::I32), Imm::None, vec![cur, elapsed]);
@@ -378,17 +368,27 @@ fn mask_dirty((c, b): (&mut Function, Block), event_mask: Value, mask: u32) -> V
     )
 }
 
+/// Shared read-only context for emitting incremental horizon updates.
+pub(super) struct BudgetEmitCtx<'a> {
+    pub(super) state: &'a FillState,
+    pub(super) plan: &'a BudgetSlicePlan,
+    pub(super) event_mask: Value,
+    pub(super) step: &'a BudgetStep,
+}
+
 // TRLC-LINKS: REQ-TC-959
-/// Recomputes one horizon `h` with a short-circuit branch on `h.on_id` (`!on => BIG`,
-/// falling through to `on_join` when inactive), stores `ep_new + j_i` into `k[hb + 1 + idx]`,
-/// and returns `(j_i, on_join)`.
+/// Recomputes horizon `idx` with a short-circuit branch on `h.on_id` (`!on => BIG`, falling
+/// through to `on_join` when inactive), stores `ep_new + j_i` into `k[hb + 1 + idx]`, and
+/// returns `(j_i, on_join)`.
 fn emit_recompute_horizon<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
     start_blk: Block,
-    state: &FillState,
-    (h, hb, idx, ep_new): (&HorizonItem, u32, usize, Value),
+    (ctx, idx): (&BudgetEmitCtx<'_>, usize),
 ) -> R<(Value, Block)> {
-    let mut local = state.cache.clone();
+    let h = &ctx.plan.horizons[idx];
+    let hb = ctx.plan.horizon_base;
+    let ep_new = ctx.step.ep_new;
+    let mut local = ctx.state.cache.clone();
     let on_v = fe.em.emit_node(start_blk, &mut local, h.on_id)?;
     let big = bpush(
         (fe.em.c, start_blk),
@@ -427,36 +427,15 @@ fn emit_recompute_horizon<F: FnMut(&mut Function, Value) -> R<()>>(
 }
 
 // TRLC-LINKS: REQ-TC-959
-/// Emits one horizon update inside the slow path using a two-step check without `i1`
-/// materialization: tests `dirty` first (skipping `T_i` load when dirty), then loads
-/// `rem = T_i - ep_new` and keeps `rem` when positive.
-fn emit_one_horizon<F: FnMut(&mut Function, Value) -> R<()>>(
+/// Loads `T_idx` in `exp_blk`, computes `rem = T_idx - ep_new`, and branches to `recomp_blk`
+/// if expired (`rem <= 0`) or falls through to `join_blk(rem)`.
+fn emit_horizon_expiry<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
-    cur_blk: Block,
-    state: &FillState,
-    (h, hb, idx): (&HorizonItem, u32, usize),
-    (event_mask, ep_new): (Value, Value),
-) -> R<(Value, Block)> {
-    let Some(mask_i) = h.change_mask else {
-        return emit_recompute_horizon(fe, cur_blk, state, (h, hb, idx, ep_new));
-    };
-    let br = |block| Target {
-        block,
-        args: Vec::new(),
-    };
-    let join_blk = fe.em.c.add_block();
-    let recomp_blk = fe.em.c.add_block();
-    let h_param = fe.em.c.new_value(Type::I32);
-    fe.em.c.block_mut(join_blk).params.push(h_param);
-    let exp_blk = if mask_i == 0 {
-        cur_blk
-    } else {
-        let dirty = mask_dirty((fe.em.c, cur_blk), event_mask, mask_i);
-        let eb = fe.em.c.add_block();
-        fe.em.c.block_mut(cur_blk).term = Term::CondBr(dirty, br(recomp_blk), br(eb));
-        eb
-    };
-    let ta = baddr((fe.em.c, exp_blk), (fe.k.0, i64::from(hb + 1 + idx as u32)));
+    (exp_blk, recomp_blk, join_blk): (Block, Block, Block),
+    (ctx, idx): (&BudgetEmitCtx<'_>, usize),
+) {
+    let slot = i64::from(ctx.plan.horizon_base + 1 + idx as u32);
+    let ta = baddr((fe.em.c, exp_blk), (fe.k.0, slot));
     let ti = bpush(
         (fe.em.c, exp_blk),
         (Opcode::Load, Type::I32),
@@ -465,7 +444,7 @@ fn emit_one_horizon<F: FnMut(&mut Function, Value) -> R<()>>(
     let rem = bpush(
         (fe.em.c, exp_blk),
         (Opcode::Sub, Type::I32),
-        (Imm::None, vec![ti, ep_new]),
+        (Imm::None, vec![ti, ctx.step.ep_new]),
     );
     let zero = bpush(
         (fe.em.c, exp_blk),
@@ -479,13 +458,47 @@ fn emit_one_horizon<F: FnMut(&mut Function, Value) -> R<()>>(
     );
     fe.em.c.block_mut(exp_blk).term = Term::CondBr(
         expired,
-        br(recomp_blk),
+        Target {
+            block: recomp_blk,
+            args: Vec::new(),
+        },
         Target {
             block: join_blk,
             args: vec![rem],
         },
     );
-    let (j_val, end_blk) = emit_recompute_horizon(fe, recomp_blk, state, (h, hb, idx, ep_new))?;
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Emits one horizon update inside the slow path using a two-step check without `i1`
+/// materialization: tests `dirty` first (skipping `T_i` load when dirty), then loads
+/// `rem = T_i - ep_new` and keeps `rem` when positive.
+fn emit_one_horizon<F: FnMut(&mut Function, Value) -> R<()>>(
+    fe: &mut FillEmit<'_, F>,
+    cur_blk: Block,
+    (ctx, idx): (&BudgetEmitCtx<'_>, usize),
+) -> R<(Value, Block)> {
+    let Some(mask_i) = ctx.plan.horizons[idx].change_mask else {
+        return emit_recompute_horizon(fe, cur_blk, (ctx, idx));
+    };
+    let br = |block| Target {
+        block,
+        args: Vec::new(),
+    };
+    let join_blk = fe.em.c.add_block();
+    let recomp_blk = fe.em.c.add_block();
+    let h_param = fe.em.c.new_value(Type::I32);
+    fe.em.c.block_mut(join_blk).params.push(h_param);
+    let exp_blk = if mask_i == 0 {
+        cur_blk
+    } else {
+        let dirty = mask_dirty((fe.em.c, cur_blk), ctx.event_mask, mask_i);
+        let eb = fe.em.c.add_block();
+        fe.em.c.block_mut(cur_blk).term = Term::CondBr(dirty, br(recomp_blk), br(eb));
+        eb
+    };
+    emit_horizon_expiry(fe, (exp_blk, recomp_blk, join_blk), (ctx, idx));
+    let (j_val, end_blk) = emit_recompute_horizon(fe, recomp_blk, (ctx, idx))?;
     fe.em.c.block_mut(end_blk).term = Term::Br(Target {
         block: join_blk,
         args: vec![j_val],
@@ -498,19 +511,11 @@ fn emit_one_horizon<F: FnMut(&mut Function, Value) -> R<()>>(
 fn emit_slow_horizons<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
     mut cur_blk: Block,
-    state: &FillState,
-    plan: &BudgetSlicePlan,
-    (event_mask, ep_new): (Value, Value),
+    ctx: &BudgetEmitCtx<'_>,
 ) -> R<Block> {
     let mut acc: Option<Value> = None;
-    for (idx, h) in plan.horizons.iter().enumerate() {
-        let (hv, nb) = emit_one_horizon(
-            fe,
-            cur_blk,
-            state,
-            (h, plan.horizon_base, idx),
-            (event_mask, ep_new),
-        )?;
+    for idx in 0..ctx.plan.horizons.len() {
+        let (hv, nb) = emit_one_horizon(fe, cur_blk, (ctx, idx))?;
         cur_blk = nb;
         acc = Some(match acc {
             None => hv,
@@ -521,7 +526,7 @@ fn emit_slow_horizons<F: FnMut(&mut Function, Value) -> R<()>>(
             ),
         });
     }
-    fe.store_targets(cur_blk, acc.unwrap(), &plan.budget_slots)?;
+    fe.store_targets(cur_blk, acc.unwrap(), &ctx.plan.budget_slots)?;
     Ok(cur_blk)
 }
 
@@ -537,9 +542,8 @@ pub(super) struct BudgetStep {
 /// computes `d_new = D - step` for the fast-path / quiet-exit test without materializing `i1`.
 pub(super) fn emit_budget_step<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
-    cur_blk: Block,
+    (cur_blk, step): (Block, Value),
     plan: &BudgetSlicePlan,
-    step: Value,
 ) -> R<BudgetStep> {
     let ep_a = baddr((fe.em.c, cur_blk), (fe.k.0, i64::from(plan.horizon_base)));
     let ep = bpush(
@@ -573,18 +577,16 @@ pub(super) fn emit_budget_step<F: FnMut(&mut Function, Value) -> R<()>>(
 }
 
 // TRLC-LINKS: REQ-TC-959
-/// Emits the incremental segment-budget update using pre-computed `bs` into `cur_blk` with
-/// two-step deferred compares (no `i1` materialization): falls through to the O(1)
+/// Emits the incremental segment-budget update using pre-computed `ctx.step` into `cur_blk`
+/// with two-step deferred compares (no `i1` materialization): falls through to the O(1)
 /// `D = d_new` fast path whenever `all_mask` is clear and `d_new > 0`.
 pub(super) fn emit_incremental_budget<F: FnMut(&mut Function, Value) -> R<()>>(
     fe: &mut FillEmit<'_, F>,
     cur_blk: Block,
-    state: &FillState,
-    plan: &BudgetSlicePlan,
-    (event_mask, bs): (Value, &BudgetStep),
+    ctx: &BudgetEmitCtx<'_>,
 ) -> R<Block> {
-    let (Some(all_mask), Some(d_new)) = (plan.all_mask, bs.d_new) else {
-        return emit_slow_horizons(fe, cur_blk, state, plan, (event_mask, bs.ep_new));
+    let (Some(all_mask), Some(d_new)) = (ctx.plan.all_mask, ctx.step.d_new) else {
+        return emit_slow_horizons(fe, cur_blk, ctx);
     };
     let br = |block| Target {
         block,
@@ -596,7 +598,7 @@ pub(super) fn emit_incremental_budget<F: FnMut(&mut Function, Value) -> R<()>>(
     let exp_blk = if all_mask == 0 {
         cur_blk
     } else {
-        let dirty = mask_dirty((fe.em.c, cur_blk), event_mask, all_mask);
+        let dirty = mask_dirty((fe.em.c, cur_blk), ctx.event_mask, all_mask);
         let eb = fe.em.c.add_block();
         fe.em.c.block_mut(cur_blk).term = Term::CondBr(dirty, br(slow_blk), br(eb));
         eb
@@ -612,9 +614,9 @@ pub(super) fn emit_incremental_budget<F: FnMut(&mut Function, Value) -> R<()>>(
         (Imm::Cond(Cond::Le), vec![d_new, zero]),
     );
     fe.em.c.block_mut(exp_blk).term = Term::CondBr(expired, br(slow_blk), br(fast_blk));
-    fe.store_targets(fast_blk, d_new, &plan.budget_slots)?;
+    fe.store_targets(fast_blk, d_new, &ctx.plan.budget_slots)?;
     fe.em.c.block_mut(fast_blk).term = Term::Br(br(done_blk));
-    let slow_end = emit_slow_horizons(fe, slow_blk, state, plan, (event_mask, bs.ep_new))?;
+    let slow_end = emit_slow_horizons(fe, slow_blk, ctx)?;
     fe.em.c.block_mut(slow_end).term = Term::Br(br(done_blk));
     Ok(done_blk)
 }

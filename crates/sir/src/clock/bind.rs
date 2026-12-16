@@ -1556,7 +1556,7 @@ impl<'a> Site<'a> {
             .horizon_base
             .filter(|_| self.resident_budget_slots().is_empty())
         {
-            super::fire::init_horizons(b, cx, kk, hb);
+            super::fire::init_horizons(b, cx, (kk, hb));
         }
         let table: BTreeSet<(u32, bool)> = bound.tables.iter().map(|t| (t.word, t.pm)).collect();
         let dm = (0..bound.inst_words).filter(|w| *w > 0 || kk.1.is_none());
@@ -1590,7 +1590,7 @@ impl<'a> Site<'a> {
             .horizon_base
             .filter(|_| !self.resident_budget_slots().is_empty())
         {
-            super::fire::init_horizons(b, self.cx, self.k, hb);
+            super::fire::init_horizons(b, self.cx, (self.k, hb));
         }
         let a = word_at(b, self.cx.inst, d);
         let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
@@ -1693,7 +1693,7 @@ impl<'a> Site<'a> {
         emit_latch_commits(b, (cx, self.k, &self.bound.tables))?;
         self.decrement_budget(b, &res_budget, elapsed)?;
         if let Some(hb) = cx.horizon_base.filter(|_| !res_budget.is_empty()) {
-            super::fire::advance_epoch_on_commit(b, self.k, hb, elapsed);
+            super::fire::advance_epoch_on_commit(b, (self.k, hb), elapsed);
         }
         let commit_insts = std::mem::replace(&mut b.insts, before);
         Ok(Some((gt, commit_insts)))
@@ -1971,6 +1971,51 @@ fn place_pm(
 }
 
 // TRLC-LINKS: REQ-TC-869
+/// Reserves `bound.inst_words + 1` words (plus incremental horizon storage when it fits)
+/// in the resident reserve and returns `(base, has_horizons)`.
+fn take_resident_slot(cx: &Cx, bound: &Bound, form: Form) -> R<(u32, bool)> {
+    let extra = super::fire::budget_extra_words(cx, form);
+    let with_extra = extra
+        .checked_add(bound.inst_words + 1)
+        .filter(|_| extra > 0)
+        .and_then(super::resident::take);
+    match with_extra {
+        Some(base) => Ok((base, true)),
+        None => Ok((
+            super::resident::take(bound.inst_words + 1)
+                .ok_or("the kernel's instance does not fit the reserve")?,
+            false,
+        )),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// Logs resident instance placement and per-call table words to `super::trace`.
+fn trace_resident(
+    (f, lf): (&Function, &Lifted),
+    (base, tables): (u32, &[TableWord]),
+    resident: &[bool],
+) {
+    let n = resident.iter().filter(|r| **r).count();
+    let note = format!(
+        "the kernel's instance is words {base}.. of the instance, {n} of {} table words resident",
+        tables.len()
+    );
+    super::trace(f, lf.l.header, &note);
+    let each: Vec<String> = tables
+        .iter()
+        .zip(resident)
+        .filter(|t| !*t.1)
+        .filter_map(|t| t.0.value.as_ref().map(Ref::text))
+        .collect();
+    super::trace(
+        f,
+        lf.l.header,
+        &format!("stored on every call: {}", each.join(" ")),
+    );
+}
+
+// TRLC-LINKS: REQ-TC-869
 /// Places the instance of kernel `bound` of `job` in the reserve (`reserve`: where the
 /// request said it would be) and sets [`Cx::place`]; its dirty words and which of its
 /// table words are resident.
@@ -1980,19 +2025,7 @@ fn reside(
     (job, bound, reserve, form): (&Job, &Bound, Option<(u32, u32)>, Form),
 ) -> R<(Vec<u32>, Vec<bool>)> {
     let lf = job.lf;
-    let extra = super::fire::budget_extra_words(cx, form);
-    let (base, has_horizons) = match extra
-        .checked_add(bound.inst_words + 1)
-        .filter(|_| extra > 0)
-        .and_then(super::resident::take)
-    {
-        Some(base) => (base, true),
-        None => (
-            super::resident::take(bound.inst_words + 1)
-                .ok_or("the kernel's instance does not fit the reserve")?,
-            false,
-        ),
-    };
+    let (base, has_horizons) = take_resident_slot(cx, bound, form)?;
     if reserve.is_some_and(|r| r.0 != base) {
         return Err("the kernel's instance is not where the reserve said".into());
     }
@@ -2012,21 +2045,7 @@ fn reside(
     let foreign = lp.foreign();
     let stays = |t: &TableWord| lp.resident(t.value.as_ref(), (&foreign, below));
     let resident: Vec<bool> = bound.tables.iter().map(stays).collect();
-    let n = resident.iter().filter(|r| **r).count();
-    let note = format!(
-        "the kernel's instance is words {base}.. of the instance, {n} of {} table words resident",
-        bound.tables.len()
-    );
-    super::trace(f, lf.l.header, &note);
-    let each = bound.tables.iter().zip(&resident).filter(|t| !*t.1);
-    let each: Vec<String> = each
-        .filter_map(|t| t.0.value.as_ref().map(Ref::text))
-        .collect();
-    super::trace(
-        f,
-        lf.l.header,
-        &format!("stored on every call: {}", each.join(" ")),
-    );
+    trace_resident((f, lf), (base, &bound.tables), &resident);
     Ok((dirty, resident))
 }
 
