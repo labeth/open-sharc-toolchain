@@ -231,6 +231,12 @@ pub const SETTINGS: &[Setting] = &[
          implies it (4.32); on by default (4.31)",
     ),
     s(
+        "SIR_CLOCK_MODES",
+        "0",
+        "one kernel per mode: 1 a second kernel without the level tests, run while no \
+         level is on at a call's entry (4.33); 2 that kernel alone (a measuring setting)",
+    ),
+    s(
         "SIR_CLOCK_SWING",
         "1",
         "the core's times from the swing scheduler (ksyn.md 5.5); on by default since its \

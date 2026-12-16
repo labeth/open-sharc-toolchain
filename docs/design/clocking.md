@@ -1464,6 +1464,7 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_COPYIN` | (new) | on | the record's words not cleared before the copy in (4.28) |
 | `SIR_CLOCK_HOME` | (new) | on | the record's words kept in the kernel's instance from call to call (4.31) |
 | `SIR_CLOCK_LAZY_SHADOWS` | (new) | on | the shadows stored before the code that may read them, not after every call (4.31) |
+| `SIR_CLOCK_MODES` | (new) | 0 | one kernel per mode: 1 a second kernel without the level tests for the calls that start with no mode on; 2 that kernel alone, a measuring setting (4.33) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
 | `SIR_CLOCK_PRUNE` | (new) | on (4.31) | a test's compare of a word's previous value dropped where the hot iteration before implies it (4.32) |
 | `SIR_CLOCK_PIN` | (new) | on (4.31) | float constants read by many statements pinned to registers in the kernel description (4.32) |
@@ -2149,6 +2150,115 @@ the quiet modes, at the cost of a second search and a second binding. The skew p
 the kernel (4.23). The envelope pair needs a gather that costs what it saves while the shares read the total
 envelope in both lanes.
 
+### 4.33 One kernel per mode: the level tests out of the quiet calls (REQ-TC-1050..1058, drafts, 2026-12-16)
+
+Agent modes1. 4.32 left 13 of the description's ALU statements above G1's in the frozen levels and their fold: the
+envelope level `t40*E - t41`, the three shares `s*p - s*q + off` with `0.01*E`, and the steps of the fold that join
+them. They are there for the samples when a mode is on (trk: a period is latched and valid), and they cost the same on
+every other sample. `SIR_CLOCK_MODES=1` binds such a loop to a second kernel without them and lets each call pick.
+
+**What a mode is.** Nothing trk-specific: a level test is a flip test of a frozen value (4.14, `table::flip`), and
+its coefficient words have cases `[(a.on, ..)]`, the condition on the frozen integer words under which the frozen value
+depends on the guessed compare. Its *need* is the union of those conditions (`modes::need`); the loop's *modes* are
+the union of the needs of its level tests (`modes::modes_of`). The plan keeps its flip tests last
+(`Plan::levels`, the number of them, `table::build` joins them after the others), so they are found without a
+search. trk: the five valid flags of the latched periods (`iRec20`, `iRec36`, `iRec52`, `iRec68`, `iRec84`), one
+literal `w != 0` each. A loop whose modes are empty or contain an always-true condition, or whose plan keeps rows,
+keeps one kernel (REQ-TC-1051, REQ-TC-1057).
+
+**The quiet plan** (`modes::quiet`, REQ-TC-1050). The plan's tests without the level tests, and in their place one
+*force* test (4.9): a test without differences whose value is its coefficient word, `-1.0` (`0xBF800000`) while any
+mode is on, `+inf` otherwise. The guard therefore fires on every sample while a mode is on, and the routine runs the
+exact iteration; while no mode is on the dropped tests could not have fired (their coefficient words are the inactive
+constant). So the quiet kernel is sound in every mode, not only in the quiet ones: a call that starts quiet and in
+which a mode switches on fires to its end.
+
+**The proof** (REQ-TC-1052). For each dropped level test with need `N`, `modes::drop_obligation` is the function of
+the frozen words that is 1 when `N` holds and the force's value is above zero (the guard quiet)
+(`cmp.gt force(words), 0.0 AND N(words)`, with `table::quiet`); the ledger must discharge "never 1". It is built by the code that emits
+the test (`table::coef_value`, `table::mode_cond`), as the row and flip obligations are (section 3). trk's are in
+`crates/sir-smt/proofs/obligations.sir`, with the template for loops of 1 to 8 one-word modes
+(`sir::clock::mode_drop_obligation`, `ledger.rs` `mode_drop_obligations_are_recorded`); z3 and cvc5 discharge each in
+well under a second. Without a proof the loop keeps one kernel.
+
+**The binding** (`bind_planned`, `bind::Alt`, `bind::reopen`, REQ-TC-1053, REQ-TC-1054). The plan's kernel is bound
+as before. The end of the preheader it wrote (`cbr ok -> run | slow`) moves into a block of its own and the
+preheader gets back its branch into the loop, so the second binding finds the loop as the first did; the quiet
+kernel is bound with the names `_<kernel>q` (`_ckcomputetrk_1q`, `_ckcomputetrk_1q_cold`, `_ckcomputetrk_1q_exact`),
+its own instance in the reserve after the first's and its own part in program memory. Its preheader test is
+`ok && !modes` with the mode words as the preheader leaves them (`bind::modes_off`; with one-word modes the words are
+or-ed and compared once, `modes::modes_on`, REQ-TC-1058); its fallback is the moved block: the first kernel when its
+own test holds, else the plain loop. Each run path marks the other kernel's instance dirty (the words its resident
+table words read are changed by the other's calls): the quiet path stores 0 into the first's dirty word, and the
+first's path goes through the quiet kernel's fallback, which clears the quiet one's. When the first kernel keeps
+words for the program between calls (4.31), the quiet path takes them back first instead (`bind::other_back`, its
+take-back under its dirty word), as the fallback loop does. The quiet kernel keeps its words too: `owned` and the
+residency analysis do not count the first kernel's binding (`resident::Loop::sibling`), which runs only after the
+quiet kernel's fallback took its words back. On trk both kernels keep 33 record words and 48 shadows. Both keep every table word resident.
+If anything of the second binding fails, the preheader gets the first binding's end back and the trace says
+`one kernel: ...` (REQ-TC-1057).
+
+**What runs while a mode is on.** Three choices: the plan's kernel (this design), the plain loop, or the exact
+iteration (the quiet kernel alone, `SIR_CLOCK_MODES=2`, a measuring setting). On the held tone a mode is on in 3599 of
+the 4096 samples and at the entry of 112 of the 128 calls (native probe of trk.c: one switch off -> on, none back),
+so what runs there decides the tone. The plain loop runs about 505 cycles a sample on the tone (4.30), the plan's
+kernel 96, the exact iteration over 600 a fire; measured below, the plan's kernel. A mode that switches on inside a
+call costs forced fires to the end of that call (14 on the tone, about 1.5 cycles a sample); a kernel that hands the
+rest of the call to the other one at the fire would save them, which needs the engine's kernel to return early from a
+fire (not implemented: the next step if the tone is to gain).
+
+**The gain decision and the profiles** (`clockgain::decisions`, `pair`, `joined`, REQ-TC-1055). Each kernel is a bid
+(`Request::pairs_with` names the first for the quiet one). Each is weighed as in 4.27 and 4.30; the profile lines of
+the two (each kernel has its own key; the profile run counts its own routine, kernel and exact iteration) are added
+up for both, so the rate is the loop's. The quiet kernel is then kept only with its first, and only when it costs no
+more than the first at the same rate and with every sample firing. The estimate does not see the forced fires after
+a switch inside a call (above).
+
+**Measured** (trk `trkp`, `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 SIR_CLOCK_GAIN=0` with the call guard, record, swing, prune
+and pin, the kept words of 4.31 on; main d501e0ff against this; `--fast`, cycles a sample; hashes today's in every
+row: bench 5e6318e4, held tone 008d70a0):
+
+| | main 2146x | modes 2146x | main 2156x | modes 2156x |
+|---|---:|---:|---:|---:|
+| kernel II (bound 74 / 63 without the levels) | 86 | 86, quiet 75 | 104 | 104, quiet 90 |
+| bench (256), all calls quiet | 128.7 | 118.3 | 148.7 | 138.9 |
+| held tone (4096) | 140.2 | 141.5 | 159.8 | 161.9 |
+| every fire (256) | 487.2 | 478.7 | 525.5 | 527.9 |
+
+Before main took the kept words (main f6ae85cb, neither kernel keeping): bench 134.1 -> 123.6 / 154.2 -> 143.9, tone
+145.9 -> 147.0 / 165.7 -> 167.8, every fire 492.7 -> 484.1 / 530.8 -> 533.4; the quiet kernel alone
+(`SIR_CLOCK_MODES=2`): bench 122.7 / 143.1, tone 545.6 / 562.3, every fire 483.2 / 524.1.
+
+Fires: bench 11 in both; the tone 150 -> 164 (134 of the first kernel, 30 of the quiet one: 16 quiet calls, one
+of them with the switch). Per fire the quiet kernel's routine is shorter on the 2146x (80 against 96 cycles a fire;
+2156x 110 against 106) and its exact iteration dearer (every fire 246 against 230 cycles, 241 against 223: about 20
+more instructions a fire, spread over the iteration and the refill of the second instance, not one cause found). With
+every sample firing the lower II wins on the 2146x (-8.5) and loses on the 2156x (+2.4, 0.5%): the every-fire worst
+case of the clocked build rises there. The quiet kernel alone was below main on both (483.2 / 524.1 against 492.7 /
+530.8), so the rise is what carrying the second kernel costs a call (the mode test, the other kernel's take-back or
+dirty mark, the longer preheader), not the quiet kernel's fires. The quiet kernel alone is no option for the tone:
+with every sample of an active mode firing it runs 545.6 / 562.3 there. Firmware and factory builds (`-fwcet-safe`)
+clock nothing, so their worst case is today's. The gain decision refuses the quiet kernel when its every-sample-fires
+estimate is above the first's (above), but the estimate counts instructions and not the call's extra, so a few
+cycles may pass it. On the tone the preheader's mode test and the forced fires after the one switch cost more than
+the quiet calls save (12.5% of the samples): +1.3 / +2.1.
+
+**Compile time** (cold cache, the engine's search, swing core): the quiet kernel 144 s on the 2146x and 429 s on the
+2156x, beside the plan's kernel (both together about 2.5 and 7.5 minutes; with the cache under a second each). The
+2156x quiet search is above the 2-3 minutes a loop the owner accepts; its attempts budget is the plan kernel's.
+
+**Against the hand loop** (84.0 / 94.0): the bench is 118.3 / 138.9, 34 / 45 above; the quiet kernel's II (75 / 90)
+against the hand loop's 64 / 70 and the 35-40 cycles a sample outside the kernel loop (4.28) are what is left.
+
+**Checks.** Off by default: the 192 listings are identical (`ident.sh`, 0 differences). `clockk_sim.rs`
+`modes_switch_and_match_the_interpreter`: the loop of `clock_table`'s LEVELS over an instance with a reserve, in
+calls of 5, 11, 16, 9, 3, 20 and 0 samples over an input that is quiet, loud with zero crossings and quiet again (calls
+start with the mode off and on; it switches on and off inside calls and between them, checked in the interpreter),
+bound to two kernels, on both CPUs, with the call guard and with every sample firing, each with and without a
+record (with it the first kernel keeps its 3 record words between calls, 4.31, and the quiet path takes them back):
+outputs and instance as the interpreter's. Unit tests: `modes::a_flip_test_is_needed_under_its_cases`, `clockgain`
+`a_quiet_kernel_is_weighed_against_its_first` and `the_lines_of_two_kernels_add_up`.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
@@ -2240,6 +2350,15 @@ envelope in both lanes.
 - REQ-TC-1024: sharc-bench measures a clocking profile in the simulator without changing the code (4.30).
 - REQ-TC-1025: one flow from the profile run to the final compile; sharc-build passes the options (4.30).
 - REQ-TC-1026: a clocking profile is a text file whose lines add up (4.30).
+- REQ-TC-1050: a clocked loop with level tests bound to a second kernel without them (4.33).
+- REQ-TC-1051: a loop's modes taken from the cases of its level tests (4.33).
+- REQ-TC-1052: dropping a level test proved in the ledger (4.33).
+- REQ-TC-1053: the kernel a call runs chosen by the modes at the call's entry (4.33).
+- REQ-TC-1054: the two kernels of a loop have their own instances and routines (4.33).
+- REQ-TC-1055: the gain decision weighs a loop's two kernels together (4.33).
+- REQ-TC-1056: a loop's modes switching on and off checked on the simulator (4.33).
+- REQ-TC-1057: a loop whose second kernel cannot be built keeps its first (4.33).
+- REQ-TC-1058: the modes of a call tested with one compare where they are integer words (4.33).
 
 ## 6. Gates (S2)
 

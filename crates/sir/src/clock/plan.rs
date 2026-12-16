@@ -41,6 +41,9 @@ pub(crate) struct Plan {
     pub rows: Vec<Vec<Test>>,
     /// Proved difference tests (the mode-table form of rows, [`super::table`]).
     pub tests: Vec<KTest>,
+    /// How many of `tests`, at their end, are the flip tests of the frozen values (the
+    /// level tests, [`super::table::flip`]; clocking.md 4.33).
+    pub levels: usize,
     /// The value of every test as a node ([`super::table::test_nodes`]).
     pub test_vals: Vec<Id>,
     /// Carried words that are no coefficient of a test (frozen values, [`super::freeze`]),
@@ -116,7 +119,7 @@ impl Plan {
 /// The tests, the rows that stay, the exact row of each row, any in-loop counter deadlines,
 /// and any carried segment budget ([`Planner::guard`]).
 type Guarded = (
-    Vec<KTest>,
+    (Vec<KTest>, usize),
     Vec<Vec<Test>>,
     BTreeMap<BTreeSet<Test>, Conj>,
     Vec<(Id, Id)>,
@@ -222,7 +225,7 @@ fn plan_with(
         .iter()
         .map(|o| (p.hot(o.addr), p.hot(o.val)))
         .collect();
-    let (tests, rows, of, deadline, budget) = p.guard(&stores)?;
+    let ((tests, levels), rows, of, deadline, budget) = p.guard(&stores)?;
     p.hoist(&mut stores, &mut outs);
     let words = p.fz.words(&p.dag);
     let test_vals = super::table::test_nodes(&mut p.dag, &tests, words.len() as u32);
@@ -236,6 +239,7 @@ fn plan_with(
         dag: p.dag,
         rows,
         tests,
+        levels,
         test_vals,
         words,
         stores,
@@ -378,7 +382,8 @@ impl Planner<'_, '_> {
             note("the join of the tests with the flip tests is not proved");
             return None;
         }
-        Some((tests, rows, of, deadline, budget))
+        // The flip tests are joined last ([`super::table::build`]).
+        Some(((tests, asked), rows, of, deadline, budget))
     }
 
     // TRLC-LINKS: REQ-TC-867, REQ-TC-934

@@ -93,6 +93,7 @@ fn for_target(r: &Request) -> Result<Bound, String> {
             routine: r.routine.to_string(),
             exact: r.exact.to_string(),
             ii: b.ii,
+            pairs_with: r.pairs_with.clone(),
         })
     });
     Ok(b)
@@ -111,6 +112,9 @@ pub struct Bid {
     pub exact: String,
     /// The kernel's initiation interval (cycles an iteration in its steady state).
     pub ii: u32,
+    /// For the second kernel of a loop (the quiet one, docs/design/clocking.md 4.33): the
+    /// symbol of the loop's first kernel, with which it is weighed.
+    pub pairs_with: Option<String>,
 }
 
 // TRLC-LINKS: REQ-TC-949

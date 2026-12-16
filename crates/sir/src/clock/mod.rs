@@ -41,6 +41,7 @@ mod kdesc;
 mod lanes;
 mod lazy;
 mod lift;
+mod modes;
 mod plan;
 mod rates;
 mod resident;
@@ -68,6 +69,7 @@ pub use lazy::{
     budget_min_obligation, budget_sub_obligation, counter_step_obligation, epoch_sub_obligation,
     horizon_step_obligation, latch_obligation, LATCH_KINDS,
 };
+pub use modes::drop_obligation_of as mode_drop_obligation;
 pub use resident::{mark_inits, survey, survey_of, watch_test_obligation, PmRoom, Survey, Writes};
 pub use residual::ResidualReport;
 pub use table::{set_asker, set_prover, Prover};
@@ -288,14 +290,68 @@ fn bind_loop(f: &mut Function, l: &crate::loopcopy::Loop, how: Bind) -> Result<A
     bind_planned(f, (&lf, &plan), how)
 }
 
-// TRLC-LINKS: REQ-TC-833
-/// Binds the planned loop of `lf`.
+// TRLC-LINKS: REQ-TC-833, REQ-TC-1050, REQ-TC-1053, REQ-TC-1057
+/// Binds the planned loop of `lf`: to the plan's kernel, and with `SIR_CLOCK_MODES=1` also
+/// to the kernel of its quiet plan, which runs while the modes are off at a call's entry
+/// (clocking.md 4.33; without one the loop keeps the plan's kernel alone). With
+/// `SIR_CLOCK_MODES=2` the quiet plan's kernel alone.
 fn bind_planned(
     f: &mut Function,
     (lf, plan): (&lift::Lifted, &plan::Plan),
     (how, make): Bind,
 ) -> Result<Added, String> {
     let names = bind::Names::of(f, lf.l.header);
+    let modes = modes::setting();
+    if modes == 2 {
+        let q = modes::quiet(plan)?;
+        return bind_kernel(f, (lf, &q.plan, &names, None), (how, &mut *make));
+    }
+    let enter = f.blocks[lf.l.pre].term.clone();
+    let before = f.blocks.len();
+    let mut added = bind_kernel(f, (lf, plan, &names, None), (how, &mut *make))?;
+    if modes == 0 {
+        return Ok(added);
+    }
+    let note = match modes::quiet(plan) {
+        Ok(q) => {
+            let other = bind::reopen(f, lf, enter.clone());
+            let sibling = (before..f.blocks.len()).collect();
+            let alt = bind::Alt {
+                on: q.on.clone(),
+                dirty: added.dirty.clone(),
+                other,
+                kernel: format!("_{}", names.kernel),
+                sibling,
+                back: added.back.first().cloned().unwrap_or_default(),
+            };
+            let quiet = names.quiet();
+            match bind_kernel(f, (lf, &q.plan, &quiet, Some(&alt)), (how, make)) {
+                Ok(a) => {
+                    added.extend(a);
+                    format!("a second kernel _{} while the modes are off", quiet.kernel)
+                }
+                Err(why) => {
+                    // Back to the first binding's preheader.
+                    let bound = f.blocks[other.0 as usize].term.clone();
+                    f.blocks[lf.l.pre].term = bound;
+                    format!("one kernel: the quiet kernel: {why}")
+                }
+            }
+        }
+        Err(why) => format!("one kernel: {why}"),
+    };
+    trace(f, lf.l.header, &note);
+    Ok(added)
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-1053
+/// Binds the loop of `lf` to the kernel of `plan` with the names `names`; with `alt` as the
+/// loop's second kernel (clocking.md 4.33).
+fn bind_kernel(
+    f: &mut Function,
+    (lf, plan, names, alt): (&lift::Lifted, &plan::Plan, &bind::Names, Option<&bind::Alt>),
+    (how, make): Bind,
+) -> Result<Added, String> {
     let mut opt = KernelOptions {
         name: names.kernel.clone(),
         routine: names.routine.clone(),
@@ -313,10 +369,11 @@ fn bind_planned(
         lf,
         plan,
         desc,
-        names: &names,
+        names,
         fast_fire,
         slice,
         rest_eq,
+        alt,
     };
     let first = kdesc::describe(plan, &params, &opt)?;
     let desc = match how.exit {

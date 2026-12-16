@@ -777,22 +777,24 @@ fn code_key(
 }
 
 /// The decision on one bound loop.
+#[derive(Clone)]
 struct Decision {
     keep: bool,
     note: String,
     key: Option<u64>,
+    /// The terms and the rate weighed (none without a cost estimate).
+    weighed: Option<(Terms, Rate)>,
 }
 
 // TRLC-LINKS: REQ-TC-949, REQ-TC-1002, REQ-TC-1003, REQ-TC-1021, REQ-TC-1023
-/// Whether `bid` keeps its kernel, the note that says why, and the key of its code.
+/// Whether `bid` keeps its kernel, the note that says why, and the key of its code;
+/// `found` what the profile says about its loop.
 fn decide(
     bid: &Bid,
     (with, plain): (&BTreeMap<String, Code>, &BTreeMap<String, Code>),
-    profile: Option<&Profile>,
+    (key, found): (Option<u64>, Option<Found>),
 ) -> Decision {
     let n = settings::number("SIR_CLOCK_BLOCK");
-    let key = code_key(bid, with, plain);
-    let found = profile.zip(key).map(|(p, k)| p.find(&bid.func, k));
     let rate = fire_rate(&bid.func, n, found);
     let t = match terms(bid, with, plain) {
         Ok(t) => rate.measured.map_or(t, |e| t.measured(&e)),
@@ -804,11 +806,67 @@ fn decide(
                     bid.kernel
                 ),
                 key,
+                weighed: None,
             };
         }
     };
     let (keep, note) = weigh(bid, &t, &rate);
-    Decision { keep, note, key }
+    Decision {
+        keep,
+        note,
+        key,
+        weighed: Some((t, rate)),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1055
+/// What the profile says about a loop with two kernels (clocking.md 4.33): each kernel's
+/// line counts its own fires, calls and fire cycles over all the loop's samples, so the
+/// loop's are their sums.
+fn joined(a: Option<Found>, b: Option<Found>) -> Option<Found> {
+    match (a, b) {
+        (Some(Found::Measured(x)), Some(Found::Measured(y))) => Some(Found::Measured(Entry {
+            fires: x.fires + y.fires,
+            calls: x.calls + y.calls,
+            fire_cycles: x.fire_cycles + y.fire_cycles,
+            ..x
+        })),
+        (Some(Found::Measured(x)), _) | (_, Some(Found::Measured(x))) => Some(Found::Measured(x)),
+        (a, _) => a,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1055
+/// The decision on the quiet kernel of a loop (its second kernel, clocking.md 4.33) whose
+/// first kernel was decided `first`: it runs only while the loop's modes are off, in place
+/// of the first, so it is kept when the first is and it costs no more than the first at
+/// the same rate (and with every sample firing). Either alone is weighed as before.
+fn pair(quiet: Decision, first: &Decision) -> Decision {
+    let (Some((tq, rate)), Some((tf, _))) = (&quiet.weighed, &first.weighed) else {
+        return Decision {
+            keep: false,
+            ..quiet
+        };
+    };
+    let (n, p) = (rate.n, rate.p);
+    let (kq, kf) = (tq.kernel(n, p), tf.kernel(n, p));
+    let (eq, ef) = (tq.kernel(n, 1.0), tf.kernel(n, 1.0));
+    let keep = first.keep && kq <= kf && eq <= ef;
+    let why = match (first.keep, keep) {
+        (false, _) => "refused with the loop's first kernel".to_string(),
+        (true, true) => "kept beside the loop's first kernel, while the modes are off".into(),
+        (true, false) => "refused: it costs more than the loop's first kernel".into(),
+    };
+    let note = format!(
+        "{}; the quiet kernel {kq:.0} against the first {kf:.0} at the same rate (every \
+         sample fires: {eq:.0} against {ef:.0}): {why}",
+        quiet.note
+    );
+    Decision {
+        keep,
+        note,
+        ..quiet
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1023
@@ -912,29 +970,71 @@ fn weighs(fb: Feedback<'_>) -> bool {
 /// ([`crate::clockprof::record`]).
 fn refusals(bids: &[Bid], (with, plain): (&str, &str), fb: Feedback<'_>) -> BTreeSet<String> {
     let (fw, fp) = (functions(with), functions(plain));
+    let decided = decisions(bids, (&fw, &fp), fb.profile);
     let mut refused = BTreeSet::new();
-    for b in bids {
-        let d = decide(b, (&fw, &fp), fb.profile);
-        let run = match (fb.generate, d.key) {
-            (true, Some(k)) => format!("; profile key {k:016x}, kept for the profile run"),
-            (true, None) => "; kept for the profile run".to_string(),
-            _ => String::new(),
-        };
-        eprintln!("sharc-cc: note: {}{run}", d.note);
-        if let Some(key) = d.key {
-            clockprof::record(Loop {
-                func: b.func.clone(),
-                kernel: b.kernel.clone(),
-                routine: b.routine.clone(),
-                exact: b.exact.clone(),
-                key,
-            });
-        }
+    for (b, d) in bids.iter().zip(&decided) {
+        report(b, d, fb.generate);
         if !d.keep && !fb.generate {
             refused.insert(b.kernel.clone());
         }
     }
     refused
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1055
+/// The decision on each of `bids`: a loop's two kernels weighed with the profile lines of
+/// both, and its quiet kernel against its first ([`pair`]).
+fn decisions(
+    bids: &[Bid],
+    code: (&BTreeMap<String, Code>, &BTreeMap<String, Code>),
+    profile: Option<&Profile>,
+) -> Vec<Decision> {
+    let keys: Vec<Option<u64>> = bids.iter().map(|b| code_key(b, code.0, code.1)).collect();
+    let found = |i: usize| profile.zip(keys[i]).map(|(p, k)| p.find(&bids[i].func, k));
+    let mut decided: Vec<Decision> = (0..bids.len())
+        .map(|i| {
+            let f = partner(bids, i).map_or(found(i), |j| joined(found(i), found(j)));
+            decide(&bids[i], code, (keys[i], f))
+        })
+        .collect();
+    for i in 0..bids.len() {
+        let first = partner(bids, i).filter(|_| bids[i].pairs_with.is_some());
+        if let Some(j) = first {
+            decided[i] = pair(decided[i].clone(), &decided[j]);
+        }
+    }
+    decided
+}
+
+// TRLC-LINKS: REQ-TC-1055
+/// The loop's other kernel of bid `i`: its first for a quiet kernel, its quiet one for a
+/// first (clocking.md 4.33).
+fn partner(bids: &[Bid], i: usize) -> Option<usize> {
+    let b = &bids[i];
+    bids.iter().position(|o| match &b.pairs_with {
+        Some(first) => &o.kernel == first,
+        None => o.pairs_with.as_ref() == Some(&b.kernel),
+    })
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1020
+/// Prints the note of decision `d` on `b` and records its loop for a profile run.
+fn report(b: &Bid, d: &Decision, generate: bool) {
+    let run = match (generate, d.key) {
+        (true, Some(k)) => format!("; profile key {k:016x}, kept for the profile run"),
+        (true, None) => "; kept for the profile run".to_string(),
+        _ => String::new(),
+    };
+    eprintln!("sharc-cc: note: {}{run}", d.note);
+    if let Some(key) = d.key {
+        clockprof::record(Loop {
+            func: b.func.clone(),
+            kernel: b.kernel.clone(),
+            routine: b.routine.clone(),
+            exact: b.exact.clone(),
+            key,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1136,5 +1236,69 @@ _k:
         // Six around the call (the jump's slots run, R2, the return): seven instructions;
         // the plain function: R0, the DO, then the return and its slots (one loop).
         assert_eq!(caller_cost(&with["_f"], "_k", &plain["_f"]), Ok(7 - 5));
+    }
+
+    // TRLC-LINKS: REQ-TC-1055
+    #[test]
+    fn a_quiet_kernel_is_weighed_against_its_first() {
+        let first = Terms {
+            ii: 86,
+            call: 230,
+            call_max: 465,
+            caller: 470,
+            fire: 700,
+            back: 40,
+            fire_max: 2100,
+            plain: 190,
+            plain_max: Some(1000),
+        };
+        let rate = Rate {
+            p: 0.04,
+            n: 32,
+            source: "test".into(),
+            measured: None,
+            unprofiled: false,
+        };
+        let decided = |keep, t: Terms| Decision {
+            keep,
+            note: String::new(),
+            key: None,
+            weighed: Some((t, rate.clone())),
+        };
+        let quiet = Terms { ii: 75, ..first };
+        // Cheaper at the rate and when every sample fires: kept with its first only.
+        assert!(pair(decided(true, quiet), &decided(true, first)).keep);
+        assert!(!pair(decided(true, quiet), &decided(false, first)).keep);
+        // Its fires cost more: refused, though its II is lower.
+        let dear = Terms { fire: 900, ..quiet };
+        assert!(!pair(decided(true, dear), &decided(true, first)).keep);
+        // No estimate for either: refused.
+        let none = Decision {
+            weighed: None,
+            ..decided(true, quiet)
+        };
+        assert!(!pair(none, &decided(true, first)).keep);
+    }
+
+    // TRLC-LINKS: REQ-TC-1055
+    #[test]
+    fn the_lines_of_two_kernels_add_up() {
+        let e = |fires, calls, fire_cycles| Entry {
+            samples: 4096,
+            fires,
+            calls,
+            plain_cycles: 800_000,
+            fire_cycles,
+        };
+        let j = joined(
+            Some(Found::Measured(e(134, 112, 90_000))),
+            Some(Found::Measured(e(30, 16, 13_000))),
+        );
+        assert_eq!(j, Some(Found::Measured(e(164, 128, 103_000))));
+        let one = joined(
+            Some(Found::NotRun),
+            Some(Found::Measured(e(30, 16, 13_000))),
+        );
+        assert_eq!(one, Some(Found::Measured(e(30, 16, 13_000))));
     }
 }

@@ -290,6 +290,19 @@ fn slice_and_horizon_obligations_are_recorded() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1052, REQ-TC-797
+/// The obligation of dropping a level test from a loop's quiet plan (one kernel per mode,
+/// docs/design/clocking.md 4.33), for loops of 1 to 8 modes, is in the build's ledgers.
+/// (In update mode this test proves and records them.)
+#[test]
+fn mode_drop_obligations_are_recorded() {
+    for n in 1..=8 {
+        let f = sir::clock::mode_drop_obligation(n);
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "mode drop ({n} modes): {v:?}");
+    }
+}
+
 // TRLC-LINKS: REQ-TC-1008, REQ-TC-797
 /// The test of watched table words (dirty word, snapshot compares) is in the build's
 /// ledgers. (In update mode this test proves and records it.)

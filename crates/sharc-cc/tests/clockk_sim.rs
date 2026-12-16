@@ -2274,3 +2274,236 @@ fn kept_check(cpu: Cpu, (how, on): ((bool, bool, bool), (&str, &str)), asm: &str
     bad.map(|n| format!("kept {on:?} {how:?} n={n} on {cpu:?}"))
         .collect()
 }
+
+// TRLC-LINKS: REQ-TC-1056
+/// The loop of `sir-smt`'s `clock_table` LEVELS (an envelope, two 0/1 mode words and two
+/// latches, the first latch's `e > 1.0` a frozen level while its mode is on) over an
+/// instance of 160 words with a reserve, run by a harness in calls of 5, 11, 16, 9, 3, 20
+/// and 0 samples over an input that is quiet, then loud with zero crossings (the mode switches
+/// on and off inside calls and between them), then quiet again.
+fn modes_module() -> sir::Module {
+    let xs: Vec<u32> = (0..64)
+        .map(|k: i32| {
+            let x = match k {
+                0..=9 => 0.1,
+                10..=39 => 2.5 + (k % 7) as f32 * 0.5,
+                _ => 0.05,
+            };
+            let sign = if (k / 3) % 2 == 0 { 1.0f32 } else { -1.0 };
+            (x * sign).to_bits()
+        })
+        .collect();
+    let mut inst = vec![0u32; 160];
+    inst[4] = 1;
+    let mut harness = String::from(
+        "func @harness() export {\nbb0():\n  %0: ptr.dm = addr @d\n  %1: ptr.dm = addr @x\n  \
+         %2: ptr.dm = addr @y\n",
+    );
+    let (mut v, mut at) = (3, 0);
+    for n in [5, 11, 16, 9, 3, 20] {
+        harness.push_str(&format!(
+            "  %{a}: i32 = const {at}\n  %{x}: ptr.dm = ptradd %1, %{a}\n  \
+             %{y}: ptr.dm = ptradd %2, %{a}\n  %{c}: i32 = const {n}\n  \
+             call @f(%0, %{c}, %{x}, %{y})\n",
+            a = v,
+            x = v + 1,
+            y = v + 2,
+            c = v + 3,
+        ));
+        v += 4;
+        at += n;
+    }
+    // A call of no sample: the fallback loop, which takes back the words a kernel keeps
+    // (clocking.md 4.31), so the instance is the program's when it is read.
+    harness.push_str(&format!(
+        "  %{v}: i32 = const 0\n  call @f(%0, %{v}, %1, %2)\n  ret\n}}\n"
+    ));
+    let text = format!(
+        "global @d: dm 160 = [{inst}]\nglobal @x: dm 64 = [{xs}]\nglobal @y: dm 64\n\
+         func @f(ptr.dm noalias 160, i32, ptr.dm, ptr.dm) export range %0 1 1 0 1 \
+         range %0 4 1 0 1 reserve %0 32 120 {{\n{body}}}\n{harness}",
+        inst = fmt_sim_words(&inst),
+        xs = fmt_sim_words(&xs),
+        body = MODES_BODY,
+    );
+    let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
+    m
+}
+
+/// The body of [`modes_module`]'s loop (`sir-smt` `clock_table` LEVELS).
+const MODES_BODY: &str = "bb0(%0: ptr.dm, %1: i32, %2: ptr.dm, %3: ptr.dm):
+  %4: i32 = const 0
+  br bb1(%4)
+bb1(%5: i32):
+  %6: i1 = cmp.lt %5, %1
+  cbr %6, bb2(), bb3()
+bb2():
+  %7: ptr.dm = ptradd %2, %5
+  %8: f32 = load %7
+  %9: f32 = load %0
+  %10: i32 = const 1
+  %11: i32 = const 0
+  %12: f32 = const 1065185444
+  %13: f32 = mul %12, %9
+  %14: f32 = abs %8
+  %15: f32 = max %14, %13
+  store %0, %15
+  %16: i32 = const 3
+  %17: ptr.dm = ptradd %0, %16
+  %18: f32 = load %17
+  store %17, %8
+  %19: ptr.dm = ptradd %0, %10
+  %20: i32 = load %19
+  %21: i1 = cmp.ne %20, %11
+  %22: i1 = cmp.eq %20, %11
+  %23: f32 = const 0
+  %24: i1 = cmp.gt %8, %23
+  %25: i1 = cmp.le %18, %23
+  %26: i1 = and %24, %25
+  %27: i1 = and %21, %26
+  %28: f32 = const 1073741824
+  %29: i1 = cmp.gt %15, %28
+  %30: i1 = and %22, %29
+  %31: i32 = select %30, %10, %20
+  %32: i32 = select %27, %11, %31
+  store %19, %32
+  %33: i32 = const 2
+  %34: ptr.dm = ptradd %0, %33
+  %35: f32 = load %34
+  %36: f32 = const 1065353216
+  %37: i1 = cmp.gt %15, %36
+  %38: i1 = and %21, %37
+  %39: f32 = select %38, %8, %35
+  store %34, %39
+  %40: i32 = const 4
+  %41: ptr.dm = ptradd %0, %40
+  %42: i32 = load %41
+  %43: i1 = cmp.ne %42, %11
+  %44: i1 = cmp.eq %42, %11
+  %45: f32 = const 1077936128
+  %46: i1 = cmp.gt %15, %45
+  %47: f32 = const 1056964608
+  %48: i1 = cmp.lt %15, %47
+  %49: i1 = and %43, %46
+  %50: i1 = and %44, %48
+  %51: i32 = select %49, %11, %42
+  %52: i32 = select %50, %10, %51
+  store %41, %52
+  %53: i32 = const 5
+  %54: ptr.dm = ptradd %0, %53
+  %55: f32 = load %54
+  %56: f32 = select %49, %8, %55
+  store %54, %56
+  %57: f32 = add %39, %56
+  %58: f32 = add %57, %15
+  %59: ptr.dm = ptradd %3, %5
+  store %59, %58
+  %60: i32 = add %5, %10
+  br bb1(%60)
+bb3():
+  ret
+";
+
+/// The outputs and the instance's first 6 words of [`modes_module`] in the interpreter.
+fn modes_want(m: &sir::Module) -> Vec<u32> {
+    let mut it = sir::Interp::new(m);
+    it.call("harness", &[]).unwrap();
+    let mut words = it.read_global("y", 64).unwrap();
+    words.extend(it.read_global("d", 6).unwrap());
+    words
+}
+
+// TRLC-LINKS: REQ-TC-1056
+/// The mode word (word 1) of [`modes_module`] in the interpreter at each call's entry and
+/// after each sample.
+fn modes_seen(m: &sir::Module) -> (Vec<u32>, Vec<u32>) {
+    let mut it = sir::Interp::new(m);
+    let at = |it: &sir::Interp, n: &str| it.addr_of(n).unwrap();
+    let (d, x, y) = (at(&it, "d"), at(&it, "x"), at(&it, "y"));
+    let (mut starts, mut samples, mut k) = (Vec::new(), Vec::new(), 0);
+    for n in [5u32, 11, 16, 9, 3, 20] {
+        starts.push(it.mem(sir::Space::Dm).read(d + 1));
+        for _ in 0..n {
+            let args = [Val::W(d), Val::i32(1), Val::W(x + k), Val::W(y + k)];
+            it.call("f", &args).unwrap();
+            samples.push(it.mem(sir::Space::Dm).read(d + 1));
+            k += 1;
+        }
+    }
+    (starts, samples)
+}
+
+// TRLC-LINKS: REQ-TC-1050, REQ-TC-1053, REQ-TC-1056
+/// One kernel per mode (`SIR_CLOCK_MODES=1`, docs/design/clocking.md 4.33) on both CPUs:
+/// a second kernel without the level test runs the calls that start with the modes off;
+/// the modes switch on and off inside calls and between them, and the outputs and the
+/// instance match the interpreter's, with the call guard and with every sample firing.
+#[test]
+fn modes_switch_and_match_the_interpreter() {
+    let want = modes_want(&modes_module());
+    let (starts, samples) = modes_seen(&modes_module());
+    assert!(
+        starts.contains(&0) && starts.contains(&1),
+        "calls start off and on: {starts:?}"
+    );
+    let ons = samples
+        .windows(2)
+        .filter(|w| w[0] == 0 && w[1] == 1)
+        .count();
+    let offs = samples
+        .windows(2)
+        .filter(|w| w[0] == 1 && w[1] == 0)
+        .count();
+    assert!(
+        ons >= 2 && offs >= 2,
+        "the mode switches both ways: {samples:?}"
+    );
+    for cpu in CPUS {
+        for (fire, record) in [(false, false), (true, false), (false, true), (true, true)] {
+            modes_run(cpu, (fire, record), &want);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1056
+/// [`modes_switch_and_match_the_interpreter`] on `cpu`, with every sample firing when
+/// `fire` and with a record (whose words a kernel keeps between calls, clocking.md 4.31)
+/// when `record`.
+fn modes_run(cpu: Cpu, (fire, record): (bool, bool), want: &[u32]) {
+    let mut m = modes_module();
+    let how = sir::clock::Guard {
+        fire,
+        exit: true,
+        force: Some(true),
+        freeze: Some(true),
+        record: Some(record),
+        pm: Some(false),
+        hoist: Some(false),
+        deadline: Some(false),
+        fast_fire: Some(false),
+        slice: Some(false),
+        lazy: Some(false),
+    };
+    let bound = sir::clock::settings::with("SIR_CLOCK_MODES", "1", || {
+        sharc_cc::clockk::bind_module(&mut m, cpu, how)
+    });
+    assert_eq!(bound, 2, "two kernels on {cpu:?}\n{m}");
+    assert!(
+        m.func("_ckf_1q_exact").is_some(),
+        "the quiet kernel's iteration"
+    );
+    sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
+    let o = sharc_cc::driver::Opts {
+        cpu,
+        ..Default::default()
+    };
+    let asm = sharc_cc::compile_opts(&m, &o).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
+    let tag = format!("modes fire={fire} record={record}");
+    let linked = simrun::build_for(&asm, "harness", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+    let (_, _, _, st) = simrun::run(&linked, &[], 0).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let (y, d) = (linked.sym("y"), linked.sym("d"));
+    let mut got: Vec<u32> = (0..64).map(|k| st.read_dm32(y + k).unwrap()).collect();
+    got.extend((0..6).map(|k| st.read_dm32(d + k).unwrap()));
+    assert_eq!(got, want, "{tag} on {cpu:?} diverged from the interpreter");
+}

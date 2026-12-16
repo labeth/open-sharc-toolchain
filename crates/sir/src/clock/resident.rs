@@ -452,6 +452,10 @@ pub(super) struct Loop<'a> {
     pub plan: &'a Plan,
     pub inst: Value,
     pub facts: AddrFacts,
+    /// Blocks of the loop's other kernel's binding (clocking.md 4.33): its calls are the
+    /// loop's, and the binding marks this kernel dirty on that path, so its stores are not
+    /// another code's.
+    pub sibling: BTreeSet<usize>,
 }
 
 impl Loop<'_> {
@@ -468,7 +472,8 @@ impl Loop<'_> {
             w
         });
         let based = based_on(self.f, self.inst);
-        let outside = (0..self.f.blocks.len()).filter(|b| !self.lf.l.body.contains(b));
+        let outside = (0..self.f.blocks.len())
+            .filter(|b| !self.lf.l.body.contains(b) && !self.sibling.contains(b));
         for i in outside.flat_map(|b| &self.f.blocks[b].insts) {
             match i.op {
                 Opcode::Store if based.contains(&i.args[0]) => w.note(self.word(i.args[0])),
@@ -522,7 +527,10 @@ impl Loop<'_> {
             self.word(a)
                 .is_none_or(|w| (w..w + n).any(|x| words.contains(&x)))
         };
-        let outside = (0..self.f.blocks.len()).filter(|b| !self.lf.l.body.contains(b));
+        // The other kernel's binding runs only after this kernel's fallback took the words
+        // back (clocking.md 4.33).
+        let outside = (0..self.f.blocks.len())
+            .filter(|b| !self.lf.l.body.contains(b) && !self.sibling.contains(b));
         let mut insts = outside.flat_map(|b| &self.f.blocks[b].insts);
         insts.any(|i| match i.op {
             Opcode::Load if based.contains(&i.args[0]) => {

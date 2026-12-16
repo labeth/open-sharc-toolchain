@@ -86,6 +86,9 @@ pub struct Request<'a> {
     pub reserve_pm: Option<u32>,
     /// Whether the fast-fire mechanism (`SIR_CLOCK_FAST_FIRE=1`) is enabled for this loop.
     pub fast_fire: bool,
+    /// The symbol of the loop's other kernel, for the kernel of its quiet plan (the second
+    /// kernel of a loop, clocking.md 4.33): a driver weighs the two together.
+    pub pairs_with: Option<String>,
 }
 
 /// A kernel for a [`Request`].
@@ -1433,6 +1436,53 @@ fn runs(f: &mut Function, cx: &Cx, (e, least): (&Entry, u32)) -> R<Value> {
     })
 }
 
+// TRLC-LINKS: REQ-TC-1053
+/// `ok` and the modes `on` off, for the mode words as they are at the end of the
+/// preheader (computed there).
+fn modes_off(f: &mut Function, cx: &Cx, (ok, on): (Value, &table::ModeDnf)) -> Value {
+    let pre = cx.lf.l.pre;
+    let mut b = Builder::outside(f, cx.lf, cx.plan);
+    let lit = super::modes::modes_on(&mut b, on);
+    let off = b.push((Opcode::Not, Type::I1), Imm::None, vec![lit]);
+    let both = b.push((Opcode::And, Type::I1), Imm::None, vec![ok, off]);
+    let insts = std::mem::take(&mut b.insts);
+    f.blocks[pre].insts.extend(insts);
+    both
+}
+
+// TRLC-LINKS: REQ-TC-1053
+/// Marks the other kernel of the loop dirty (`alt`, clocking.md 4.33): its resident words
+/// were computed from words this kernel's calls change, so it refills them at its next call.
+fn other_dirty(b: &mut Builder, cx: &Cx, alt: Option<&Alt>) {
+    // A kernel that keeps words takes them back first ([`other_back`]), which marks it.
+    let alt = alt.filter(|a| a.back.is_empty());
+    for d in alt.iter().flat_map(|a| &a.dirty) {
+        let a = word_at(b, cx.inst, *d);
+        let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+        b.store(a, zero);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1053, REQ-TC-1032
+/// The entry of this kernel's run path at `run` when the loop's other kernel keeps words
+/// for the program between calls (`alt`, clocking.md 4.31, 4.33): this kernel reads the
+/// program's words, so the other one's are taken back first when it keeps them.
+fn other_back(f: &mut Function, cx: &Cx, (alt, run): (Option<&Alt>, Block)) -> Block {
+    let Some(back) = alt.map(|a| &a.back).filter(|b| !b.is_empty()) else {
+        return run;
+    };
+    let to = |block: Block| Target {
+        block,
+        args: Vec::new(),
+    };
+    let (check, take) = (f.add_block(), f.add_block());
+    let (test, kept) = back.test(f, cx.inst);
+    put(f, check, (test, Term::CondBr(kept, to(take), to(run))));
+    let code = back.code(f, cx.inst);
+    put(f, take, (code, Term::Br(to(run))));
+    check
+}
+
 /// A block's instructions and its terminator.
 type Code = (Vec<Inst>, Term);
 
@@ -1500,13 +1550,15 @@ fn wire_commit(
 fn rewrite(
     f: &mut Function,
     cx: &Cx,
-    (bound, env, resident): (&Bound, &[Value], &[bool]),
+    (bound, env, resident, alt): (&Bound, &[Value], &[bool], Option<&Alt>),
 ) -> R<Vec<Type>> {
     let l = &cx.lf.l;
     let e = entry(f, cx);
     let tail_n = cx.skew.map_or(0, |s| s.tail);
     let ok = runs(f, cx, (&e, bound.min_count + tail_n))?;
+    let ok = alt.map_or(ok, |a| modes_off(f, cx, (ok, &a.on)));
     let mut b = Builder::outside(f, cx.lf, cx.plan);
+    other_dirty(&mut b, cx, alt);
     let site = Site::new(&mut b, cx, (bound, resident))?;
     let test = site.setup(&mut b)?;
     let first = std::mem::take(&mut b.insts);
@@ -1524,7 +1576,10 @@ fn rewrite(
     let fallback = site.clear(&mut b);
     let to = |block: Block, args: Vec<Value>| Target { block, args };
     let header = Block(l.header as u32);
-    let start = to(header, vec![cx.count.start]);
+    // With another kernel: what the preheader did before this one.
+    let start = alt.map_or(to(header, vec![cx.count.start]), |a| {
+        to(a.other, Vec::new())
+    });
     let run = f.add_block();
     let go = wire_refill(f, (run, first), (test, refill));
     // The call follows what the block has (the fill, when there is no dirty word).
@@ -1534,7 +1589,8 @@ fn rewrite(
     wire_commit(f, (go, insts, tail), (commit, end));
     wire_dirty_check(f, cx, (ok, dirty_check));
     let slow = fallback_entry(f, cx, (fallback, start));
-    f.blocks[l.pre].term = Term::CondBr(ok, to(run, Vec::new()), slow);
+    let enter = other_back(f, cx, (alt, run));
+    f.blocks[l.pre].term = Term::CondBr(ok, to(enter, Vec::new()), slow);
     Ok(tys)
 }
 
@@ -2075,6 +2131,17 @@ impl Names {
             kernel: base,
         }
     }
+
+    // TRLC-LINKS: REQ-TC-1053, REQ-TC-1054
+    /// The names of the loop's kernel while its modes are off (clocking.md 4.33).
+    pub(super) fn quiet(&self) -> Names {
+        let base = format!("{}q", self.kernel);
+        Names {
+            routine: format!("_{base}_cold"),
+            exact: format!("_{base}_exact"),
+            kernel: base,
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-833, REQ-TC-942
@@ -2114,6 +2181,40 @@ pub(super) struct Job<'a> {
     pub fast_fire: bool,
     pub slice: bool,
     pub rest_eq: bool,
+    /// The loop has another kernel already: this one runs only while its modes are off
+    /// (clocking.md 4.33).
+    pub alt: Option<&'a Alt>,
+}
+
+/// What a loop's second kernel knows of the first (clocking.md 4.33, REQ-TC-1053).
+pub(super) struct Alt {
+    /// The modes: the kernel runs only while they are off at the call's entry, else the
+    /// loop takes what the preheader did before (the other kernel or the plain loop).
+    pub on: table::ModeDnf,
+    /// The other kernel's dirty words: its resident words were computed from words this
+    /// kernel's calls change, so they are cleared before it runs.
+    pub dirty: Vec<u32>,
+    /// The block with what the preheader did after the first binding ([`reopen`]).
+    pub other: Block,
+    /// The other kernel's symbol.
+    pub kernel: String,
+    /// What the other kernel keeps for the program between calls ([`other_back`]).
+    pub back: super::resident::TakeBack,
+    /// The blocks the other kernel's binding added ([`super::resident::Loop::sibling`]).
+    pub sibling: BTreeSet<usize>,
+}
+
+// TRLC-LINKS: REQ-TC-1053
+/// Moves the end of the preheader of `lf`'s loop, as a binding left it, into a block of
+/// its own and gives the preheader back its branch `enter` into the loop (the one it had
+/// before that binding), so that a second binding finds the loop as the first did; the
+/// block, which the second binding's fallback enters ([`Alt::other`]).
+pub(super) fn reopen(f: &mut Function, lf: &Lifted, enter: Term) -> Block {
+    let pre = lf.l.pre;
+    let other = f.add_block();
+    let bound = std::mem::replace(&mut f.blocks[pre].term, enter);
+    put(f, other, (Vec::new(), bound));
+    other
 }
 
 // TRLC-LINKS: REQ-TC-839, REQ-TC-862
@@ -2232,6 +2333,7 @@ fn reside(
         plan: job.plan,
         inst: cx.inst,
         facts: AddrFacts::new(f),
+        sibling: job.alt.map(|a| a.sibling.clone()).unwrap_or_default(),
     };
     let below = f.attrs.reserve.map_or(0, |r| i64::from(r.off));
     let foreign = lp.foreign();
@@ -2302,6 +2404,7 @@ fn plan_take_back((f, job): (&Function, &Job), cx: &mut Cx, (bound, resident): (
         plan: job.plan,
         inst: cx.inst,
         facts: AddrFacts::new(f),
+        sibling: job.alt.map(|a| a.sibling.clone()).unwrap_or_default(),
     };
     let trace = |why: String| super::trace(f, job.lf.l.header, &why);
     cx.keep.home = keeps_record(&lp, cx).map_err(trace).is_ok();
@@ -2457,24 +2560,33 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         reserve: super::resident::room(f),
         reserve_pm: pm_room.map(|r| r.words),
         fast_fire: fast,
+        pairs_with: job.alt.map(|a| a.kernel.clone()),
     };
     let bound = make(&req)?;
     let (dirty, resident) =
         configure_bound((f, job, form), &mut cx, (&bound, req.reserve, pm_room))?;
     let mut cold = exact_for((&*f, &cx), (name, env, form), (&bound.tables, fast))?;
-    if let (Some(base), false) = (cx.place, cx.record.is_empty()) {
-        redirect(&mut cold.func, &cx, base)?;
-        let note = format!(
-            "the hot path's {} words are a record of the kernel's instance",
-            cx.record.len()
-        );
-        super::trace(f, lf.l.header, &note);
-    }
-    let params = rewrite(f, &cx, (&bound, &cold.handed, &resident))?;
+    record_exact(f, &cx, &mut cold.func)?;
+    let params = rewrite(f, &cx, (&bound, &cold.handed, &resident, job.alt))?;
     let ret = cx.plan.has_lazy().then_some(Type::I32);
     let mut added = added(bound, (cold.func, params, ret), &cx.keep.back);
     added.dirty = dirty;
     Ok(added)
+}
+
+// TRLC-LINKS: REQ-TC-1007
+/// With a record of the kernel's instance, the exact iteration `exact` reads and writes
+/// the hot path's words there ([`redirect`]).
+fn record_exact(f: &Function, cx: &Cx, exact: &mut Function) -> R<()> {
+    if let (Some(base), false) = (cx.place, cx.record.is_empty()) {
+        redirect(exact, cx, base)?;
+        let note = format!(
+            "the hot path's {} words are a record of the kernel's instance",
+            cx.record.len()
+        );
+        super::trace(f, cx.lf.l.header, &note);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -3462,6 +3574,7 @@ mod tests {
             dag: f.dag.clone(),
             rows: Vec::new(),
             tests: Vec::new(),
+            levels: 0,
             test_vals: Vec::new(),
             words: vec![(c0_latch, Type::F32), (c1_deadline, Type::I32)],
             stores,
