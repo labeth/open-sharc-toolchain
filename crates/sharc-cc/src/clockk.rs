@@ -36,7 +36,7 @@
 //! (REQ-TC-908), `SIR_CLOCK_CHOOSE=1` makes the core's register repairs choices of the exact
 //! times (second loads offered, values kept apart or not, REQ-TC-909), `SIR_CLOCK_LEVELS=1`
 //! with the chains walks the objects accessed more than once on level chains (REQ-TC-910),
-//! `SIR_CLOCK_SWING=1` (off by default, clocking.md 4.25) takes the core's times from the
+//! `SIR_CLOCK_SWING=1` (on by default, clocking.md 4.31) takes the core's times from the
 //! swing scheduler (REQ-TC-911),
 //! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's code costs (the first check here and
 //! the driver's decision are on whenever kernels are).

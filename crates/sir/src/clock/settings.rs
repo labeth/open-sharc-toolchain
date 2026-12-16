@@ -44,8 +44,8 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
 
 // TRLC-LINKS: REQ-TC-943, REQ-TC-1035
 /// Every setting of the clocking pipeline with its default: the pass and its stages
-/// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it. (REQ-TC-1035,
-/// a proposal: `SIR_CLOCK_GUARD=call`, `SIR_CLOCK_RECORD=1`, `SIR_CLOCK_SWING=1` here.)
+/// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it. The call
+/// guard, the record and the swing times are on by default (REQ-TC-1035).
 pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK",
@@ -59,8 +59,9 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_GUARD",
-        "exit",
-        "exit: the guard leaves before the hot stores (4.7); else a call after them (4.8)",
+        "call",
+        "exit: the guard leaves before the hot stores (4.7); else a call after them (4.8); \
+         call by default (4.31)",
     ),
     s(
         "SIR_CLOCK_FORCE",
@@ -110,8 +111,8 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_RECORD",
-        "0",
-        "the hot path's instance words as a record (4.17)",
+        "1",
+        "the hot path's instance words as a record (4.17); on by default (4.31)",
     ),
     s(
         "SIR_CLOCK_HOME",
@@ -229,9 +230,9 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_SWING",
-        "0",
-        "the core's times from the swing scheduler (ksyn.md 5.5); off by default until its \
-         kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.25)",
+        "1",
+        "the core's times from the swing scheduler (ksyn.md 5.5); on by default since its \
+         kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.31)",
     ),
 ];
 

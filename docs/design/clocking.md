@@ -1451,7 +1451,7 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 |---|---|---|---|
 | `SIR_CLOCK` | off | off (on at the flip) | the pass in the pipeline; the master switch |
 | `SIR_CLOCK_KERNEL` | off | off (on at the flip) | clocked loops bound to kernels (4.7); without a kernel the loop stays as it is |
-| `SIR_CLOCK_GUARD` | call | `exit` | the exit guard (4.7) |
+| `SIR_CLOCK_GUARD` | call | `call` (4.31; `exit` from 4.25 to 4.30) | the call guard (4.8); `exit` the exit guard (4.7) |
 | `SIR_CLOCK_FORCE` | off | on | rows of an active mode forced (4.9; the freeze needs it) |
 | `SIR_CLOCK_FREEZE` | off | on | frozen levels (4.14) |
 | `SIR_CLOCK_HOIST` | off | on | edge values computed at the edges (4.19) |
@@ -1465,20 +1465,21 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_HOME` | (new) | on | the record's words kept in the kernel's instance from call to call (4.31) |
 | `SIR_CLOCK_LAZY_SHADOWS` | (new) | on | the shadows stored before the code that may read them, not after every call (4.31) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
-| `SIR_CLOCK_SWING` | off | off | the core's times from the swing scheduler (off: below) |
+| `SIR_CLOCK_SWING` | off | on (4.31) | the core's times from the swing scheduler (off from 4.25 to 4.30: below) |
 | `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
 | `SIR_CLOCK_GAIN` | on (II against the loop's sir count) | on (cost decision on the emitted code, below) | a kernel only when it beats the plain loop |
 | `SIR_CLOCK_FIRE_RATE`, `SIR_CLOCK_FIRE_RATES`, `SIR_CLOCK_BLOCK` | (new) | `call` (one fire a call), none, 32 (4.27; were 125 per mille and 16) | the fire rate the decision assumes, per loop, samples a call |
 | `SIR_CLOCK_UNPROFILED` | (new) | 2 | a kernel at the default rate kept only when every sample firing costs at most this many times the plain loop; `call`: no bound (4.30) |
-| `SIR_CLOCK_RECORD`, `_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
+| `SIR_CLOCK_RECORD` | off | on (4.31) | the hot path's instance words as a record (4.17) |
+| `SIR_CLOCK_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
 | `SIR_CLOCK_TABLE`, `_ATTEMPTS`, `_STAGES`, `_SPILLS`, `_MIN_II` | on, 40, 3, 0, 0 | the same | unchanged |
 
 The rows below the master switch take effect when it is on. This is the configuration trk was measured with in 4.22 (`SIR_CLOCK_FORCE=1` is in its scripts: frozen levels are
 told from edges by the force), with the engine's chain-step addressing, and with the gain decision
 below.
 
-The swing times (`SIR_CLOCK_SWING`) stay off: with them the lazy call-guard kernel of `clockk_sim`
-(`lazy_counters_and_forced_fires_match_the_interpreter`, "lazy-call") puts its guard's `IF LE CALL` in the last
+The swing times (`SIR_CLOCK_SWING`) stayed off until 4.31 (which turns them on: the engine's tail rule of eba86f0e, REQ-TC-978, keeps the CALL out now): with them, then, the lazy call-guard kernel of `clockk_sim`
+(`lazy_counters_and_forced_fires_match_the_interpreter`, "lazy-call") put its guard's `IF LE CALL` in the last
 instruction of the loop on the 2156x, which sharc-as rejects (PRM 4-41: a CALL among a SHARC+ loop's last five
 instructions); the engine's own tail rule (`Model::call_tail`) did not catch it (found 2026-12-16, main 9199095a;
 `SIR_CLOCK_CORE=0` or `SIR_CLOCK_SWING=0` pass, `SIR_CLOCK_CHAINS=0` does not change it). trk gets the serial kernel
