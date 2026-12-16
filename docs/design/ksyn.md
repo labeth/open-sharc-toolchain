@@ -1079,10 +1079,33 @@ compute (`tests/wide.rs`). What does not hold yet:
   2 m 55 s), was 89 after 323 s; fin2 real_call 103 (85; 2 m 46 s), was none within 10 minutes (109 when started
   near it); 2156x the lazy-counter call 117 (80; about 6 minutes), trk_force_r_rec 103 (72; about 7 minutes), both
   were none within 10 minutes; fin2 real_call 2156x none to 128. The exit descriptions still have none: the values
-  stored after the guard are computed before it (sinking and rematerialising them, REQ-TC-919, is deferred), as are
+  stored after the guard are computed before it (sinking and rematerialising them is REQ-TC-919, the fourth round below), as are
   `R = R` copies (REQ-TC-915). Still 13-18 above the bound on the 2146x: the near-file rounds end in role-group and
   wrap misses at 16-17 live, and the addressing of the tighter times.
   With the setting off nothing changes (192 listings compared).
+- Fourth round (agent ksyn25 with Gemini 4 Neon, 2026-12-16; REQ-TC-977, REQ-TC-919, the floor of REQ-TC-973).
+  *Shared chains* (REQ-TC-977): after the standard steps, addressing tries one window index register per laid block
+  where every access fits its window, the broadcast words on one chain, and the hot accesses on the block's main
+  chain; repair centres stage-shifted schedules, moves a hot table access to a solo DM row and swaps hot and main
+  accesses on a full bus. *Exit form* (REQ-TC-919, `ims/swing/exit_fix`): pure work and unmodified loads read only
+  after `guard exit` move after it (round `s0`); crossing unmodified loads are loaded again after the guard and
+  cones of at most three operations rematerialised there (`pVAL[:STOPS]`) while the bounds stay within the II; a
+  forward wave places the post-guard part, no same-stage pair crosses the guard, and a scratch spill of a crossing
+  value is stored before the guard. Both are replayable spill rounds (`spill::text`). *Floor*: `sound_compute_floor`
+  counts every shared unit that a later round could split within the free bus slots (second loads, scratch
+  spills, exit remat cost none), so it is now a bound of the whole swing search; the stall stop (`SwingGate`)
+  stays a heuristic. Cache policy 3. Measured from the bound (II; first validated):
+
+  | description | adsp-2146x | adsp-2156x |
+  |---|---|---|
+  | trk call, record and table on DM (bound 100) | 107 (was serial 294) | 116 (was serial) |
+  | trk call, table on either bus (bound 80) | 94 (was 96) | serial 375 (unchanged; 107 reaches 17/16 live) |
+  | lazy-counter exit (bound 80) | 122 (was none) | 129 (was none) |
+  | lazy-counter call | 95 (unchanged; 65 s more for 80-82) | not re-measured |
+  | trk_force_r_rec (bound 72) | 87 (was 88) | not re-measured |
+
+  The exit kernels are 27 and 12 above the call's: post-guard registers and addressing at 100-121. fin2 and the
+  combined exit description are not measured yet.
 
 ### 5.6 State per instance and per call (REQ-TC-880..889)
 

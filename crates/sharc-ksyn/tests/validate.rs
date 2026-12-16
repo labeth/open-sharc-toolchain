@@ -356,34 +356,45 @@ fn exit_guard_contract() {
 /// (`Model::call_tail`: three on the adsp-2146x, five on SHARC+), and the kernel validates.
 #[test]
 fn exit_guard_stays_out_of_the_loop_tail() {
-    for text in [common::EXIT, common::EXIT1] {
+    for (text, cpu) in [common::EXIT, common::EXIT1]
+        .into_iter()
+        .flat_map(|t| [(t, Cpu::Adsp2146x), (t, Cpu::Adsp2156x)])
+    {
         let d = ksd::parse(text).expect("parses");
-        for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
-            let cx = Ctx::new(&d, Model::new(cpu));
-            let (s, k) = kernel(&cx);
-            validate::validate(&cx, &s, &k).expect("validates");
-            let end = format!(".L_{}_end:", d.name);
-            let lines: Vec<&str> = k.asm.lines().collect();
-            let at = lines
-                .iter()
-                .position(|l| l.starts_with(&end))
-                .expect("loop end");
-            let insn = |l: &&&str| {
-                let t = l.trim();
-                let t = t.split_once(": ").map_or(t, |(_, i)| i);
-                !t.is_empty() && !t.ends_with(':') && !t.starts_with(".")
-            };
-            let tail: Vec<&str> = lines[..=at].iter().rev().filter(insn).copied().collect();
-            let n = cx.m.call_tail() as usize;
-            for l in tail.iter().take(n) {
-                assert!(
-                    !l.contains("CALL") && !l.contains("JUMP"),
-                    "{} {cpu:?}: {l} among the last {n}",
-                    d.name
-                );
-            }
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let (s, k) = kernel(&cx);
+        validate::validate(&cx, &s, &k).expect("validates");
+        let n = cx.m.call_tail() as usize;
+        for l in loop_tail(&k.asm, &d.name, n) {
+            assert!(
+                !l.contains("CALL") && !l.contains("JUMP"),
+                "{} {cpu:?}: {l} among the last {n}",
+                d.name
+            );
         }
     }
+}
+
+/// The last `n` instructions of kernel `name`'s loop in listing `asm`.
+fn loop_tail<'a>(asm: &'a str, name: &str, n: usize) -> Vec<&'a str> {
+    let end = format!(".L_{name}_end:");
+    let lines: Vec<&str> = asm.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(&end))
+        .expect("loop end");
+    let insn = |l: &&&str| {
+        let t = l.trim();
+        let t = t.split_once(": ").map_or(t, |(_, i)| i);
+        !t.is_empty() && !t.ends_with(':') && !t.starts_with(".")
+    };
+    lines[..=at]
+        .iter()
+        .rev()
+        .filter(insn)
+        .take(n)
+        .copied()
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-820, REQ-TC-784

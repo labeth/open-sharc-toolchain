@@ -9209,6 +9209,7 @@ requirements:
     the stop on stalled rounds is a heuristic. Measured from the bound: the lazy-counter call 95 in 2 m 12 s,
     trk_force_r_rec 88 in 2 m 55 s, fin2 real_call 103 in 2 m 46 s (2146x), each the same II as a start at it.
     AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times only (off by default), 192 listings identical; lazy/real_call 2146x none -> 95, 2156x none -> 117. The pair floor of REQ-TC-973 does not count later second loads, so it may skip a feasible II (optimality, not correctness: every kernel is still validated); to be closed.
+    Closed by agent ksyn25 2026-12-16 (commit 0561f2d8, with Gemini 4 Neon): the floor (prune.rs sound_compute_floor) now counts every shared unit a later round could split within the free bus slots (second loads, scratch spills, exit remat), so it is a bound of the whole swing search; SwingGate stays a documented heuristic. trk_force_r_rec 2146x 88 -> 87, lazy call 95 unchanged (65 s more for II 80-82).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9417,3 +9418,43 @@ requirements:
   - inspection
   verificationCriteria: trk compile on the adsp-2156x with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.23) shows the
     second request and the kernel taken.
+- id: REQ-TC-919
+  title: Exit-guard values past the guard under the swing times
+  text: Where the swing times are enabled, when the kernel engine searches for a schedule, the toolchain shall move the
+    work of an exit-guard description whose values feed no statement up to the guard to after the guard as
+    replayable rounds.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.5; designed and
+    implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. ims/swing/exit_fix: pure work
+    and unmodified loads read only after the guard are sunk (round s0); crossing unmodified loads are loaded again
+    after the guard and small cones (at most 3 operations) rematerialised there (pVAL) while the bounds stay within
+    the II. The lazy-counter exit: 22 values across the guard -> 9; no schedule -> II 122 (2146x), 129 (2156x).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs exit_guard_sink_and_remat_validates_over_16_crossing (18 values
+    across the guard; registers short without swing, validated on both courses and replayed with it).
+- id: REQ-TC-977
+  title: Shared index-register chains under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    try addressing that shares an index register across the accesses of each laid-out block where the standard
+    addressing runs short of index registers.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/clocking.md 4.23, ksyn.md
+    5.5; designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. trk's call
+    description with the record and table on DM (bound 100) had no swing schedule (index registers short on DM):
+    now II 107 (2146x) and 116 (2156x); with the table on either bus 96 -> 94 (2146x).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs dm_only_shared_chains_schedule_and_replay.

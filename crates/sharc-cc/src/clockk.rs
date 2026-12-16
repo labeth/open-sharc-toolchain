@@ -345,28 +345,49 @@ fn synth_parts(
     (cpu, pm): (Cpu, bool),
     fits: impl Fn(&Kernel) -> bool,
 ) -> Result<Synth, String> {
-    let dm = DM_ONLY
-        .iter()
-        .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1));
-    let mut kept = None;
-    if pm {
-        let found = synth(text, cpu)?;
-        if found.0.inst.pm == 0 || fits(&found.0) {
-            if dm == text || !serial(text, cpu, found.1) {
-                return Ok(found);
-            }
-            kept = Some(found);
-        }
-    }
-    let found = synth(&dm, cpu).and_then(|f| match f.0.inst.pm {
-        0 => Ok(f),
-        _ => Err("the kernel's instance needs program memory".into()),
-    });
+    let kept = match pm.then(|| synth_pm(text, cpu, fits)).transpose()?.flatten() {
+        Some(Ok(found)) => return Ok(found),
+        kept => kept.and_then(Result::err),
+    };
+    let found = synth_dm(text, cpu);
     match (kept, found) {
         (Some(k), Ok(f)) => Ok(if f.1 < k.1 { f } else { k }),
         (Some(k), Err(_)) => Ok(k),
         (None, found) => found,
     }
+}
+
+// TRLC-LINKS: REQ-TC-976
+/// The kernel of description `text` with the record and the table in data memory.
+fn synth_dm(text: &str, cpu: Cpu) -> Result<Synth, String> {
+    let dm = DM_ONLY
+        .iter()
+        .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1));
+    let found = synth(&dm, cpu)?;
+    match found.0.inst.pm {
+        0 => Ok(found),
+        _ => Err("the kernel's instance needs program memory".into()),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-976, REQ-TC-979
+/// The kernel of description `text` with words in program memory where `fits` them:
+/// `Ok` to take as it is, `Err` to compare with the data-memory form's (no better than
+/// the serial schedule), `None` when it cannot be taken.
+fn synth_pm(
+    text: &str,
+    cpu: Cpu,
+    fits: impl Fn(&Kernel) -> bool,
+) -> Result<Option<Result<Synth, Synth>>, String> {
+    let found = synth(text, cpu)?;
+    if found.0.inst.pm != 0 && !fits(&found.0) {
+        return Ok(None);
+    }
+    let dm = DM_ONLY.iter().any(|(from, _)| text.contains(from));
+    Ok(Some(match dm && serial(text, cpu, found.1) {
+        true => Err(found),
+        false => Ok(found),
+    }))
 }
 
 // TRLC-LINKS: REQ-TC-979

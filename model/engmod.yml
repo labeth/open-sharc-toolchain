@@ -497,6 +497,7 @@ publications:
   - REQ-TC-916
   - REQ-TC-917
   - REQ-TC-918
+  - REQ-TC-919
   - REQ-TC-970
   - REQ-TC-971
   - REQ-TC-972
@@ -509,6 +510,7 @@ publications:
   - REQ-TC-974
   - REQ-TC-975
   - REQ-TC-976
+  - REQ-TC-977
   - REQ-TC-978
   - REQ-TC-979
 inferenceHints:
