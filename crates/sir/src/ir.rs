@@ -576,7 +576,7 @@ pub struct FuncAttrs {
     pub no_wrapped_rings: bool,
     /// `-fwcet-safe`: no transformation that lowers the average cost and raises the worst
     /// case above the code of a build without it. Today: no loop is clocked (crate::clock,
-    /// docs/design/clocking.md 4.24), so every loop is the loop of the plain pipeline.
+    /// docs/design/clocking.md 4.25), so every loop is the loop of the plain pipeline.
     pub wcet_safe: bool,
     /// Never inline calls to this function (`__attribute__((noinline))`).
     pub noinline: bool,
@@ -744,7 +744,7 @@ impl FuncAttrs {
     pub fn simd(&self) -> bool {
         !self.opt_size && !self.no_simd
     }
-    /// Clocked loops (crate::clock, docs/design/clocking.md 4.24): never in a function
+    /// Clocked loops (crate::clock, docs/design/clocking.md 4.25): never in a function
     /// optimised for size (a kernel and its exact iteration grow the code) or one that must
     /// keep its worst case (`-fwcet-safe`).
     // TRLC-LINKS: REQ-TC-945

@@ -11,7 +11,7 @@
 //!
 //! The pass is off by default; `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns it on in the pipeline
 //! ([`pipeline`]; every setting and its default is in [`settings`], docs/design/clocking.md
-//! 4.24; the flip waits on a kernel that beats today's loop): a qualifying loop is bound to a
+//! 4.25; the flip waits on a kernel that beats today's loop): a qualifying loop is bound to a
 //! synthesised kernel when a kernel maker is registered ([`set_kernel_maker`], `sharc-cc`
 //! registers one) and the maker gives one ([`bind`], section 4.7 of the design); every
 //! other loop stays as it is. A function that is `wcet_safe` (`sharc-cc -fwcet-safe`) or
@@ -80,7 +80,7 @@ use rates::{Rate, Rates};
 const ASSUMED_MIN: usize = 2;
 
 // TRLC-LINKS: REQ-TC-793, REQ-TC-943
-/// Whether the pipeline runs the pass (`SIR_CLOCK`, off by default until the flip, 4.24).
+/// Whether the pipeline runs the pass (`SIR_CLOCK`, off by default until the flip, 4.25).
 pub fn enabled() -> bool {
     settings::on("SIR_CLOCK")
 }
@@ -102,7 +102,7 @@ pub fn wanted(m: &Module) -> bool {
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-943
 /// Whether the pipeline binds clocked loops to kernels (`SIR_CLOCK_KERNEL`, with
-/// `SIR_CLOCK`; both off by default until the flip, 4.24).
+/// `SIR_CLOCK`; both off by default until the flip, 4.25).
 pub fn kernel_enabled() -> bool {
     enabled() && settings::on("SIR_CLOCK_KERNEL")
 }
@@ -218,7 +218,7 @@ impl Guard {
     // TRLC-LINKS: REQ-TC-943
     /// The pass's first form, whatever the settings say: a call guard that does not always
     /// fire, no rows forced, no levels frozen, no record, no hoisting, no deadlines, no
-    /// lazy words, the copy of the blocks as the exact iteration (tests of one stage start
+    /// lazy words, no sliced fires, the copy of the blocks as the exact iteration (tests of one stage start
     /// from it, so they do not depend on the defaults of [`settings`]).
     pub const fn plain() -> Guard {
         Guard {
@@ -231,6 +231,7 @@ impl Guard {
             hoist: Some(false),
             deadline: Some(false),
             fast_fire: Some(false),
+            slice: Some(false),
             lazy: Some(false),
         }
     }
@@ -244,10 +245,9 @@ fn fast_fire_on(how: &Guard) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-957
-/// Whether the sliced fast-fire mechanism is enabled ([`Guard::slice`], `SIR_CLOCK_SLICE=1`).
+/// Whether the sliced fast-fire mechanism is enabled ([`Guard::slice`], `SIR_CLOCK_SLICE`).
 fn slice_on(how: &Guard) -> bool {
-    how.slice
-        .unwrap_or_else(|| std::env::var("SIR_CLOCK_SLICE").is_ok_and(|v| v == "1"))
+    how.slice.unwrap_or_else(|| settings::on("SIR_CLOCK_SLICE"))
 }
 
 // TRLC-LINKS: REQ-TC-931

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! The gain decision of clocked loops (docs/design/clocking.md 4.24, REQ-TC-949): a loop
+//! The gain decision of clocked loops (docs/design/clocking.md 4.25, REQ-TC-949): a loop
 //! bound to a kernel keeps its kernel only when the kernel's cost estimate a sample is below
 //! a lower bound of the plain loop's, both read from the code the backend emitted.
 //!
@@ -252,19 +252,59 @@ fn longest(c: &Code, counted: &str) -> Result<u32, String> {
     if !do_loops(c).is_empty() {
         return Err("it runs a hardware loop".into());
     }
-    let succ = successors(c);
-    if succ
-        .iter()
+    if c.ins.is_empty() {
+        return Ok(0);
+    }
+    dag_longest(&successors(c)).ok_or_else(|| "it has a loop".into())
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// The longest path from instruction 0 through `succ`, each instruction one; `None` when
+/// a cycle is reachable from it. A jump back in the layout is no loop by itself (blocks
+/// placed out of line jump back to where they join).
+fn dag_longest(succ: &[BTreeSet<usize>]) -> Option<u32> {
+    // Kahn's order over the instructions reachable from the entry.
+    let seen = reachable(succ);
+    let mut preds = vec![0usize; succ.len()];
+    succ.iter()
         .enumerate()
-        .any(|(i, s)| s.iter().any(|&t| t <= i))
-    {
-        return Err("it has a loop".into());
+        .filter(|(x, _)| seen[*x])
+        .flat_map(|(_, s)| s.iter())
+        .for_each(|&y| preds[y] += 1);
+    if preds[0] != 0 {
+        return None;
     }
-    let mut best = vec![0u32; c.ins.len()];
-    for i in (0..c.ins.len()).rev() {
-        best[i] = 1 + succ[i].iter().map(|&t| best[t]).max().unwrap_or(0);
+    let mut ready = vec![0usize];
+    let mut order = Vec::new();
+    while let Some(x) = ready.pop() {
+        order.push(x);
+        for &y in &succ[x] {
+            preds[y] -= 1;
+            ready.extend((preds[y] == 0).then_some(y));
+        }
     }
-    Ok(best.first().copied().unwrap_or(0))
+    if order.len() < seen.iter().filter(|&&r| r).count() {
+        return None;
+    }
+    let mut best = vec![0u32; succ.len()];
+    for &x in order.iter().rev() {
+        best[x] = 1 + succ[x].iter().map(|&t| best[t]).max().unwrap_or(0);
+    }
+    Some(best[0])
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// Which instructions of `succ` are reachable from instruction 0.
+fn reachable(succ: &[BTreeSet<usize>]) -> Vec<bool> {
+    let mut seen = vec![false; succ.len()];
+    let mut todo = vec![0usize];
+    seen[0] = true;
+    while let Some(x) = todo.pop() {
+        let new: Vec<usize> = succ[x].iter().copied().filter(|&y| !seen[y]).collect();
+        new.iter().for_each(|&y| seen[y] = true);
+        todo.extend(new);
+    }
+    seen
 }
 
 // TRLC-LINKS: REQ-TC-949
@@ -473,6 +513,18 @@ _g:
         assert!(longest(&f["_e"], "").is_err());
         // The routine's call of the exact iteration is counted by the caller.
         assert_eq!(longest(&f["_e"], "_expf"), Ok(4));
+    }
+
+    // TRLC-LINKS: REQ-TC-949
+    #[test]
+    fn a_block_out_of_line_that_jumps_back_is_no_loop() {
+        // The rare arm is placed after the return and jumps back to where the arms join.
+        let f = functions(
+            "_e:\n    IF NE JUMP .L_e_4;\n.L_e_5:\n    R0 = 1;\n    RTS;\n\
+             .L_e_4:\n    R1 = 2;\n    R2 = 3;\n    JUMP .L_e_5;\n",
+        );
+        // The test, the rare arm's three, then the join's two.
+        assert_eq!(longest(&f["_e"], ""), Ok(6));
     }
 
     // TRLC-LINKS: REQ-TC-949

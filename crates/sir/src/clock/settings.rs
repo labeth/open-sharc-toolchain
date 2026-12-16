@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! The settings of the clocking pipeline and their defaults, in one table
-//! (docs/design/clocking.md 4.24, REQ-TC-943).
+//! (docs/design/clocking.md 4.25, REQ-TC-943).
 //!
 //! Every setting is an environment variable of the compiler's process; one that is not set
 //! has the default of [`SETTINGS`]. The master switches `SIR_CLOCK` and `SIR_CLOCK_KERNEL`
 //! are off by default (the flip waits on a kernel that beats today's loop, clocking.md
-//! 4.24); every other default is the configuration trk was measured with (clocking.md
+//! 4.25); every other default is the configuration trk was measured with (clocking.md
 //! 4.22), so `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` gives it: the pass bound to the kernel
-//! engine's constructive core with chain-step addressing (the swing times stay off, 4.24),
+//! engine's constructive core with chain-step addressing (the swing times stay off, 4.25),
 //! the exit guard, levels forced and frozen, edge values hoisted, counter deadlines, lazy
 //! counters and the fast fire path. A variable set to `0` turns its stage off. The engine's
 //! budgets are efforts (attempts, stages, spill rounds), never times, so a kernel does not
@@ -49,7 +49,7 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK",
         "0",
-        "the clocking pass in the pipeline (2); the master switch, off until a kernel wins (4.24)",
+        "the clocking pass in the pipeline (2); the master switch, off until a kernel wins (4.25)",
     ),
     s(
         "SIR_CLOCK_KERNEL",
@@ -88,6 +88,11 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s("SIR_CLOCK_FAST_FIRE", "1", "the fast fire path (4.21)"),
     s(
+        "SIR_CLOCK_SLICE",
+        "1",
+        "sliced fires: proved change masks, the budget and table refill by the bands that changed (4.24; with the fast fire path)",
+    ),
+    s(
         "SIR_CLOCK_RECORD",
         "0",
         "the hot path's instance words as a record (4.17)",
@@ -111,17 +116,17 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK_GAIN",
         "1",
-        "a kernel kept only when its cost estimate beats today's loop (4.24); 0: always",
+        "a kernel kept only when its cost estimate beats today's loop (4.25); 0: always",
     ),
     s(
         "SIR_CLOCK_FIRE_RATE",
         "125",
-        "the gain decision's bound on the fires a sample, per mille (4.24)",
+        "the gain decision's bound on the fires a sample, per mille (4.25)",
     ),
     s(
         "SIR_CLOCK_BLOCK",
         "16",
-        "the gain decision's samples a call of the kernel (4.24)",
+        "the gain decision's samples a call of the kernel (4.25)",
     ),
     s("SIR_CLOCK_ATTEMPTS", "40", "the engine's attempts a II"),
     s("SIR_CLOCK_STAGES", "3", "the stages an iteration may span"),
@@ -176,7 +181,7 @@ pub const SETTINGS: &[Setting] = &[
         "SIR_CLOCK_SWING",
         "0",
         "the core's times from the swing scheduler (ksyn.md 5.5); off by default until its \
-         kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.24)",
+         kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.25)",
     ),
 ];
 

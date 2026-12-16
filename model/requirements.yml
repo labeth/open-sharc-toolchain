@@ -7003,6 +7003,9 @@ requirements:
     one band or none. With the setting off every listing is unchanged. sir::clock::fire (slice, budget, fill),
     sir::clock::bind.
     AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): sliced fire off by default (SIR_CLOCK_SLICE), listings identical when off, trk hashes today's, laws in the ledger; trk fire 824 -> 646 cycles and factory WCET 1087.6 -> 798.7 c/s on adsp-2146x.
+    Since 2026-12-16 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_SLICE defaults to on in sir::clock::settings, so it is
+    on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip);
+    =0 turns it off; -fwcet-safe and -Os keep every loop.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7334,7 +7337,7 @@ requirements:
     kernel engine's search in that table an effort, never a time.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24.
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25.
     sir::clock::settings::SETTINGS (name, default, what) is the only place a default is written; sir::clock and
     sharc_cc::clockk read every SIR_CLOCK* switch and number through settings::value / on / not_off / number. A
     variable set to 0 turns its stage off. Diagnostics and files (SIR_CLOCK_TRACE, SIR_CLOCK_DUMP, SIR_CLOCK_KSD,
@@ -7362,20 +7365,20 @@ requirements:
     or the gain decision refuses it.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24. The
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25. The
     master switch is SIR_CLOCK with SIR_CLOCK_KERNEL; both are off by default, so a default build is today's build
     (198 listings unchanged). The flip pending: setting both defaults to 1 in sir::clock::settings is the one-line
     change, and it waits on a kernel that the gain decision keeps (trk's serial kernel is refused, II 292/364
-    against a plain loop of 163/173 cycles) and on the blockers of 4.24 (the engine's cold search of 146-291 s for
+    against a plain loop of 163/173 cycles) and on the blockers of 4.25 (the engine's cold search of 146-291 s for
     a refused kernel, the swing times' loop-tail CALL on SHARC+, the loose fire estimate). The remaining defaults
     are the configuration trk was measured with (4.22), so SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 gives it:
     SIR_CLOCK_GUARD=exit, SIR_CLOCK_FORCE (the freeze needs it), SIR_CLOCK_FREEZE, SIR_CLOCK_HOIST,
-    SIR_CLOCK_DEADLINE, SIR_CLOCK_LAZY, SIR_CLOCK_FAST_FIRE, SIR_CLOCK_CORE=2, SIR_CLOCK_CHAINS (SIR_CLOCK_SWING
+    SIR_CLOCK_DEADLINE, SIR_CLOCK_LAZY, SIR_CLOCK_FAST_FIRE, SIR_CLOCK_SLICE (sliced fires, 4.24), SIR_CLOCK_CORE=2, SIR_CLOCK_CHAINS (SIR_CLOCK_SWING
     stays off until its kernels keep a guard's CALL out of a SHARC+ loop's tail); the gain decision
     (SIR_CLOCK_GAIN, REQ-TC-949) on, the record (SIR_CLOCK_RECORD), the PM bus (SIR_CLOCK_PM) and the exact times
     (SIR_CLOCK_EXACT) off. The pipeline step is sir::clock::pipeline (sir::opt's clock step); sir::clock::clock_loops
     keeps the guarded form for its callers (tests). Without a kernel maker (the sir crate alone) every loop stays
-    as it is. Measured trk: 4.24.
+    as it is. Measured trk: 4.25.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7395,7 +7398,7 @@ requirements:
     toolchain shall not clock or bind any loop of that function, whatever the settings of the clocking pipeline say.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24.
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25.
     sir::FuncAttrs::wcet_safe (text form wcet_safe) and FuncAttrs::clock; sir::clock::enabled_for. The option wins
     over the environment: a developer's SIR_CLOCK=1 does not make a firmware build clocked. -Os keeps every
     code-growing transformation off (a kernel, its shim and its exact iteration grow the code), as it does for
@@ -7417,7 +7420,7 @@ requirements:
     -fno-wcet-safe follows it.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24,
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25,
     crates/sharc-cc/README.md. The name follows the driver's conventions: -f for a code-generation choice with its
     -fno- form, in the family of -fwcet-info; it names the property a firmware build needs (its timing budget is the
     worst case, the every-sample-fires cost of a clocked loop, 4.15), not the mechanism, so a later transformation
@@ -7463,7 +7466,7 @@ requirements:
     module may be clocked.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.16 and 4.24.
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.16 and 4.25.
     sir::clock::wanted, sharc_cc::optimize_sir. The survey makes the reserve's init functions noinline (the next
     call stores the resident table words); without this rule a WCET-safe or -Os build of a Faust program with a
     reserve would still differ from today's in its init functions.
@@ -7485,15 +7488,15 @@ requirements:
     from the emitted code, reporting each term and the break-even fire rate.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24,
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.25,
     crates/sharc-cc/src/clockgain.rs. Asked for by the coordinator after an independent review
     (second-opinion-path-forward.md section 4): the earlier check compared the II with the count of the loop's sir
     instructions (every path, before the backend), which let trk's serial kernel through (II 292 against 590,
     while today's loop runs in about 190 cycles). A compilation that bound loops is compiled again without the pass;
     the plain loop's bound is the shortest path through the plain function's one hardware loop (no such loop, or
     several: no estimate, the loop stays plain); a call's cost is the kernel's instructions outside its loop; a fire
-    is that again plus the longest paths of the guard's routine and the exact iteration (a fire that loops or calls
-    has no bound: plain). Settings SIR_CLOCK_BLOCK (16 samples a call) and SIR_CLOCK_FIRE_RATE (125 per mille);
+    is that again plus the longest paths of the guard's routine and the exact iteration (a fire whose control flow
+    has a cycle or that calls has no bound: plain; a block out of line that jumps back is no cycle). Settings SIR_CLOCK_BLOCK (16 samples a call) and SIR_CLOCK_FIRE_RATE (125 per mille);
     SIR_CLOCK_GAIN=0 keeps every kernel (measurements). The earlier check stays as a first filter. Whole-program
     builds do not clock (the decision needs the driver's second compile).
   realizes:

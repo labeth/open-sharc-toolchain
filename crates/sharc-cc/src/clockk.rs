@@ -20,7 +20,7 @@
 //! Nothing here is static (REQ-TC-861).
 //!
 //! Off by default: `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns it on (docs/design/clocking.md
-//! 4.24, the flip waits on a kernel that beats today's loop); `sharc-cc -fwcet-safe` or
+//! 4.25, the flip waits on a kernel that beats today's loop); `sharc-cc -fwcet-safe` or
 //! `-Os` keeps every loop as it is whatever the settings say. Every setting and its default is in `sir::clock::settings` (one table;
 //! a variable of the environment overrides its default, `=0` turns a stage off). The
 //! engine's: `SIR_CLOCK_ATTEMPTS` its attempts per II (default 40), `SIR_CLOCK_STAGES` the
@@ -36,7 +36,7 @@
 //! (REQ-TC-908), `SIR_CLOCK_CHOOSE=1` makes the core's register repairs choices of the exact
 //! times (second loads offered, values kept apart or not, REQ-TC-909), `SIR_CLOCK_LEVELS=1`
 //! with the chains walks the objects accessed more than once on level chains (REQ-TC-910),
-//! `SIR_CLOCK_SWING=1` (off by default, clocking.md 4.24) takes the core's times from the
+//! `SIR_CLOCK_SWING=1` (off by default, clocking.md 4.25) takes the core's times from the
 //! swing scheduler (REQ-TC-911),
 //! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's code costs (the first check here and
 //! the driver's decision are on whenever kernels are).
@@ -99,7 +99,7 @@ fn for_target(r: &Request) -> Result<Bound, String> {
 }
 
 /// A loop the pipeline bound on this thread: what the driver's gain decision weighs
-/// (sharc-cc `clockgain`, docs/design/clocking.md 4.24).
+/// (sharc-cc `clockgain`, docs/design/clocking.md 4.25).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bid {
     /// The symbol of the function whose loop it was.

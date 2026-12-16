@@ -2435,7 +2435,7 @@ decisions:
   decision: 'Every SIR_CLOCK* setting and its default in one table (sir::clock::settings); the defaults are the
     configuration trk was measured with, except the master switch: SIR_CLOCK and SIR_CLOCK_KERNEL stay off by
     default, so a default build is today''s, and SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 gives the measured configuration (exit guard, forced and frozen levels, hoisting, counter deadlines, lazy
-    counters, the fast fire path, the engine''s core alone with chain-step addressing; the swing times stay off until their kernels keep a guard''s CALL out of a SHARC+ loop''s tail); an
+    counters, the fast fire path with sliced fires, the engine''s core alone with chain-step addressing; the swing times stay off until their kernels keep a guard''s CALL out of a SHARC+ loop''s tail); an
     environment variable overrides its default. A bound kernel is kept only when its cost estimate on the emitted
     code (II, its cost a call over 16 samples, a fire at a bound of 12.5% fires a sample) is below the fewest cycles
     of the plain loop''s iteration, from a second compile without the pass; else the loop stays plain. A function whose attributes say wcet_safe or opt_size
@@ -2449,15 +2449,15 @@ decisions:
     499.6. The engine gives the serial kernel (II 292 / 364); the gain decision refuses it (plain loop at least 163 /
     173 cycles), so even with the switch on the listing is main''s. Kept (SIR_CLOCK_GAIN=0): bench 355.1 / 430.4, held tone 363.8 /
     439.2, every sample firing 1087.6 / 1196.6. With the switch on a build pays the search for a refused
-    kernel: 291 / 146 s cold against 24 s (docs/design/clocking.md 4.24). Hence the switch stays off.'
+    kernel: 291 / 146 s cold against 24 s (docs/design/clocking.md 4.25). Hence the switch stays off.'
   - 'Firmware and factory builds should give -fwcet-safe (sharc-build -fwcet-safe) now, so they stay today''s when
     the switch flips; trk''s listing with it is the listing of the compiler without the option on both CPUs, and the
     198 listings of a default build are unchanged.'
   - 'The flip (SIR_CLOCK and SIR_CLOCK_KERNEL to 1 in sir::clock::settings, one line each) is pending: it lands only
     with a kernel the decision keeps and measured wins over today''s code on short noise, long noise and the held
-    tone on both CPUs, and after the blockers of clocking.md 4.24 (compile time, the swing times'' loop-tail CALL,
+    tone on both CPUs, and after the blockers of clocking.md 4.25 (compile time, the swing times'' loop-tail CALL,
     the loose fire estimate).'
-  - 'The fire estimate is loose (trk 2115 against about 863 cycles measured), so the decision errs towards the
+  - 'The fire estimate is loose (trk 2115 against about 863 cycles measured; with sliced fires 2413 against about 685), so the decision errs towards the
     plain loop; whole-program builds do not clock until they can make the decision.'
   - 'The tests of one stage start from sir::clock::Guard::plain(), so they do not move with the defaults.'
 - id: ADR-TC-CI-SHARDS

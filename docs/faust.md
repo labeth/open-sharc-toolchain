@@ -41,7 +41,7 @@ For each `NAME.dsp` input sharc-build
 | `--faust PATH` | Faust for `--faust-via c`; else `$FAUST`, `target/faust-sir/bin/faust`, `faust` on PATH |
 | `--faust-header DIR` | where `NAME.h` goes; else the `--keep` directory, else the directory of `-o` |
 | `--exact` | the module without `-ffast-math` (fast math is the default for Faust code, below) |
-| `-fwcet-safe` | every compiler run keeps the worst case of every loop: no clocked loop (docs/design/clocking.md 4.24); for firmware and factory builds |
+| `-fwcet-safe` | every compiler run keeps the worst case of every loop: no clocked loop (docs/design/clocking.md 4.25); for firmware and factory builds |
 
 `NAME` is the file's stem with every other character than a letter, digit or `_` made `_`.
 

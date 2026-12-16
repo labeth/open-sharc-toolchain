@@ -1883,7 +1883,8 @@ fn slice_guard(
 }
 
 // TRLC-LINKS: REQ-TC-957, REQ-TC-984
-/// Verifies off-by-default byte-identity and unchanged kernel description for `slice` on `cpu`.
+/// Verifies that `None` follows the setting and the kernel description is unchanged for
+/// `slice` on `cpu`.
 fn slice_check_off_and_ksd(cpu: Cpu) {
     let lazy_base = lazy_sim_module(false);
     assert_eq!(
@@ -1899,14 +1900,15 @@ fn slice_check_off_and_ksd(cpu: Cpu) {
         slice_guard((false, true, false, true), None),
         cpu,
     );
-    let asm_false = asm_with_guard(
+    let setting = Some(sir::clock::settings::on("SIR_CLOCK_SLICE"));
+    let asm_setting = asm_with_guard(
         lazy_sim_module(true),
-        slice_guard((false, true, false, true), Some(false)),
+        slice_guard((false, true, false, true), setting),
         cpu,
     );
     assert_eq!(
-        asm_none, asm_false,
-        "{cpu:?}: slice=None must be byte-identical to slice=Some(false)"
+        asm_none, asm_setting,
+        "{cpu:?}: slice=None must be byte-identical to the setting's value (SIR_CLOCK_SLICE)"
     );
 }
 

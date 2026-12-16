@@ -420,7 +420,7 @@ pub fn to_sir(units: &[Unit]) -> Result<Vec<Module>, String> {
             .map_err(|e| format!("{}: internal error with imported functions: {}", u.input, e))?;
         let hk = hooks::Active::for_opts(&u.opts);
         // No clocked loop in a whole-program build: the gain decision (crate::clockgain)
-        // needs the single-file driver's two compiles (docs/design/clocking.md 4.24).
+        // needs the single-file driver's two compiles (docs/design/clocking.md 4.25).
         sir::clock::settings::with("SIR_CLOCK", "0", || {
             sir::laneinterleave::with_wide_simd(!u.opts.cpu.has_dp(), || {
                 crate::optimize_sir(&mut m, &hk)

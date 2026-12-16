@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! The clocking pipeline's switch and the WCET-safe option (docs/design/clocking.md 4.24,
+//! The clocking pipeline's switch and the WCET-safe option (docs/design/clocking.md 4.25,
 //! REQ-TC-944..946, REQ-TC-949). By default the pass is off: the band program's listing is
 //! today's. With `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` (the rest of the settings at their
 //! defaults, the measured configuration) the driver binds its loop to a kernel and weighs

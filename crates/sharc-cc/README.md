@@ -36,7 +36,7 @@ promotion (ADR-TC-CIRCBUF-IDIOMS).
 Clocked loops are off by default (`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turn them on at `-O2`;
 the flip waits on a kernel that beats today's loop): an event-driven sample loop (a pitch
 tracker, a gate) is bound to a kernel of the kernel engine that runs the every-sample work and calls
-the exact iteration on the rare samples whose guard fires (docs/design/clocking.md 4.24;
+the exact iteration on the rare samples whose guard fires (docs/design/clocking.md 4.25;
 settings `SIR_CLOCK*`, `sir::clock::settings`), and kept only when its cost estimate on the
 emitted code beats the plain loop (a second compile; a note gives the break-even fire
 rate). Its average cost is lower, but its worst
