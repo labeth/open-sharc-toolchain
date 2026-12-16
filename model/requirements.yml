@@ -9588,7 +9588,7 @@ requirements:
     loop's equations, reading each value the hot iteration stored from the word it stored it to and each word it
     overwrote from the kept registers or from a word that still holds it, and take it instead of the copy of the
     loop's blocks when it has fewer instructions.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
     SIR_CLOCK_REST (on in the clocked set; the master switches stay off). sir::clock::fire::whole (RestSeed,
@@ -9599,6 +9599,7 @@ requirements:
     the shorter routine (the frozen-level bench of clockk_sim), for trk the routine from the equations is. trk
     (call guard, record, swing): fire 954 -> 416 cycles on the adsp-2146x, 990 -> 428 on the adsp-2156x; every fire
     1143.5 -> 483.6 / 1122.6 -> 492.3 cycles a sample.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's, watch test in the ledger; trk fire 954 -> 416 cycles, bench 175.6 -> 140.7 (2146x) and 198.1 -> 161.1 (2156x); every-fire fell in every config.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -9613,12 +9614,13 @@ requirements:
   text: Where the sliced fire is enabled and the rest from the equations is enabled, when the compiler builds the
     routine of a kernel's guard, the toolchain shall, for a call guard's rest from the equations, refill only the table
     words, coefficients and budget horizons whose sources the fire may have changed, as for the exit guard.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. The call guard's
     routine is built by the same builder as the exit guard's (REQ-TC-957, REQ-TC-958, REQ-TC-959), so it takes the
     staged groups, lazy commits and the sliced refill with its horizon words (fire/budget.rs extra_words). trk: the
     unsliced refill of the copied blocks was 327 of the 954 cycles a fire.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's, watch test in the ledger; trk fire 954 -> 416 cycles, bench 175.6 -> 140.7 (2146x) and 198.1 -> 161.1 (2156x); every-fire fell in every config.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -9632,13 +9634,14 @@ requirements:
   text: Where watched residency is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall
     take a shadow word that a table word reads as its home word, which the binding makes equal to it after every
     call, when it decides which table words stay across calls.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
     SIR_CLOCK_WATCH. sir::clock::resident (Loop::home, sources). Before, the binding's own shadow stores counted as
     another code's writes, so every table word reading a shadow was refilled on every call. trk: 90 -> 108 of 108
     table words resident; with REQ-TC-1009 the bound block 24.6 -> 13.1 cycles a sample on the adsp-2146x, 25.6 ->
     12.8 on the adsp-2156x.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's, watch test in the ledger; trk fire 954 -> 416 cycles, bench 175.6 -> 140.7 (2146x) and 198.1 -> 161.1 (2156x); every-fire fell in every config.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -9654,13 +9657,14 @@ requirements:
     keep across calls each table word that reads instance words other code may change, keep each such word's value
     at the last refill in the kernel's reserve, and refill the table on a call where one of them differs, when the
     obligation of the test is discharged.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. The snapshot
     words follow the kernel's instance and horizon words in the reserve, per instance. The test is
     ((dirty ^ 1) | (w0 ^ s0) | ..) != 0 at the loop's entry, after every store of the function before it; obligation
     watch_test_obligation in the sir-smt ledger. A call inside the loop with the instance keeps the word not
     resident. sir::clock::resident (Loop::watched), bind.rs (reside, Site::setup, Site::refill).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's, watch test in the ledger; trk fire 954 -> 416 cycles, bench 175.6 -> 140.7 (2146x) and 198.1 -> 161.1 (2156x); every-fire fell in every config.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -9675,10 +9679,11 @@ requirements:
   text: Where record words are asked for and the lean copy in is enabled, when the compiler binds a clocked loop to a
     kernel, the toolchain shall not clear the record's words of the kernel's instance before the copy in that stores
     them.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
     SIR_CLOCK_COPYIN. sir::clock::bind (Site::setup). trk: 33 of the 45 cleared words a call.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical, trk hashes today's, watch test in the ledger; trk fire 954 -> 416 cycles, bench 175.6 -> 140.7 (2146x) and 198.1 -> 161.1 (2156x); every-fire fell in every config.
   realizes:
   - CAP-TC-COMPILE
   category: performance
