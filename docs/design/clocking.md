@@ -1619,6 +1619,13 @@ fires of 954 cycles in the exact function), the bound block 24.6. Against the ga
 still about 85 / 100 above it: the fire's exact function (about 950-1050 cycles) and the bound block outweigh the
 kernel, and the kernel's II is 94-116 against the hand loop's 64 / 70.
 
+On main b792d361 the cost-based gain decision (`clockgain.rs`, 4.25) declines this kernel: it estimates II 94 + a
+call of 465 cycles over 16 samples + a fire of 2101 cycles at 12.5% = 386 cycles a sample against at least 163 for
+the plain loop (break-even fire rate 1.9%), so trk keeps today's loop (192.0, 5e6318e4). Measured, the bench fires
+4.3% (11 of 256) at about 1050 cycles (exact function and shim) and the kernel gives 175.6 against 192.0
+(`SIR_CLOCK_GAIN=0`, same kernel, same hash): the estimate's fire rate and fire cost are both above the measured
+ones.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
