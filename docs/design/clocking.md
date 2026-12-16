@@ -1459,6 +1459,9 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_LAZY` | off | on | lazy counters and latches (4.22) |
 | `SIR_CLOCK_FAST_FIRE` | off | on | the fast fire path (4.21) |
 | `SIR_CLOCK_SLICE` | off | on | sliced fires (4.24; with the fast fire path) |
+| `SIR_CLOCK_REST` | (new) | on | a call guard's rest from the equations, the shorter routine taken (4.28; with the fast fire path) |
+| `SIR_CLOCK_WATCH` | (new) | on | resident table words read a shadow's home; words other code may change watched (4.28) |
+| `SIR_CLOCK_COPYIN` | (new) | on | the record's words not cleared before the copy in (4.28) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
 | `SIR_CLOCK_SWING` | off | off | the core's times from the swing scheduler (off: below) |
 | `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
@@ -1738,6 +1741,79 @@ about 35% to the band program's (calls, loop pops and taken branches on short pa
 181 instructions estimated (211 a sample with every sample firing) against about 230 instructions and 310 cycles a sample measured when nearly every sample fires. A stall
 model over the listing (sharc_isa::machine's flow costs and hazards) would make both sides cycles; not done here.
 
+### 4.28 What trk's clocked build pays outside the kernel loop (REQ-TC-1005..1009, 2026-12-16)
+
+Agent fire3. trk `trkp` (the settings of 4.22 with `SIR_CLOCK_GUARD=call`, `SIR_CLOCK_RECORD=1`,
+`SIR_CLOCK_SWING=1`, `SIR_CLOCK_GAIN=0`; 4.26) on main 1077c621: on the adsp-2146x 175.6 cycles a sample, of which
+the kernel 103.5, the fires 41.0 + 3.9 (11 fires of 954 cycles in the exact function and 90 in the shim) and the
+bound block 24.6 (788 cycles a call, 8 calls of 32 samples); on the adsp-2156x 198.1: kernel 123.6, fires 42.5 + 3.8
+(990 a fire), bound block 25.6 (819 a call).
+
+**Why a fire cost 954 and not 685.** The 685 of 4.21 and 4.24 is the exit guard's routine, built from the equations
+(`exact_whole_fast`) with staged groups, promoted selects, lazy commits and the sliced refill. The call guard's
+routine (`Form::Rest`: the rest of the iteration after the hot one, the words the hot iteration overwrote read from
+the kept registers) still took the copy of the loop's blocks (`rest::exact_rest_fast`, 4.21): no slicing, no groups.
+By block, a fire on the adsp-2146x (adsp-2156x): the unsliced refill of every table word 327 (341); the entry 76.5
+(82, about 25 dead loads of the copied blocks among them); the copied band blocks and their branches the rest.
+
+**By cause, the bound block.** 545 (579) of its 788 (819) cycles were the block that prepares the call: the refill
+of the 18 table words that were not resident, the clearing of the kernel's 45 words and the copy in of the 33 record
+words. Then the copy back and the lazy commits 107 (113), the shadows 37 (38), the entry and exit 77 (73). The 18
+table words were not resident because they read shadow words, and the binding's own shadow stores after the call
+(`shadow = home`) counted as another code's writes.
+
+**The rest from the equations** (REQ-TC-1005, REQ-TC-1006, `SIR_CLOCK_REST`, `fire/whole.rs` `exact_rest_eq`). The
+call guard's routine is built by the exit guard's builder from the same equations, seeded with what the hot
+iteration left: a word it stored with the iteration's exact value (`plan.stores[k] == lf.next[k]`) is not stored
+again, and its value (and the old value of a shifted word) is read from the word; a word it overwrote is read as the
+iteration found it from a word still holding that value, else from the frame of kept registers (`Routine.old`); an
+overwritten word the rest does not store on every path is put back first; the outputs the hot path wrote are left
+out. With the builder come the groups, lazy commits and the sliced refill with its horizon words. The copy of the
+blocks can be the shorter routine: it branches on what the hot iteration found, where the equations recompute (the
+frozen-level bench of `clockk_sim`: 148 instructions against 242). So the binding builds both and takes the one with
+fewer instructions; since it knows that only with the table words it binds, the probe that writes the guard's
+statement (`rest_of`) describes the union of both (the words kept, the reads and writes), so the description holds
+for either. No algebraic law is new: the reads are of words the hot path stored.
+
+**Residency through homes, and watched table words** (REQ-TC-1007, REQ-TC-1008, `SIR_CLOCK_WATCH`, `resident.rs`).
+A shadow is its home's value of the iteration before; at a call's end the binding makes it equal to its home, and
+the refill reads the home. Residency now takes a shadow by its home (`Loop::home`): trk's 108 of 108 table words are
+resident (90 before). A table word that reads words other code may change stays resident under a watch: each such
+word's value at the last refill is kept per instance in the reserve after the kernel's instance and horizon words,
+and the call refills when `((dirty ^ 1) | (w0 ^ s0) | ..) != 0`, compared where the loop is entered, after every store
+of the function before it (`watch_test_obligation`, in the ledger). trk needs no watch after the homes; the test
+`watched_table_words_match_the_interpreter` sets coefficients from a function that is not an `init` function.
+
+**The copy in** (REQ-TC-1009, `SIR_CLOCK_COPYIN`). The setup cleared every word of the kernel's instance that is not
+a table word, then copied the record over 33 of the 45: the record's words are no longer cleared.
+
+| trk `trkp`, call guard, record, swing, `SIR_CLOCK_GAIN=0` | adsp-2146x main | this | adsp-2156x main | this |
+|---|---:|---:|---:|---:|
+| bench (256): total | 175.6 | 140.7 | 198.1 | 161.1 |
+| kernel / fires (exact + shim) / bound block | 103.5 / 44.9 / 24.6 | 103.3 / 21.8 / 13.1 | 123.6 / 46.3 / 25.6 | 123.6 / 22.2 / 12.8 |
+| a fire, exact function | 954 | 416 | 990 | 428 |
+| held tone (4096) | 180.8 | 152.4 | 203.7 | 173.1 |
+| every fire (256) | 1143.5 | 483.6 | 1122.6 | 492.3 |
+| table defaults (exit guard; 4.25), bench: total / bound block | 347.7 / 19.8 | 337.3 / 9.5 | 423.2 / 19.9 | 413.3 / 9.7 |
+| table defaults, every fire | 798.7 | 788.1 | 906.3 | 896.0 |
+
+Simulator, cycles a sample, one run each; every hash today's (5e6318e4 bench and every fire, 008d70a0 tone). After,
+by cause on the adsp-2146x (adsp-2156x): a fire 416 (428) cycles, its entry 88 (82) and two band blocks of 45 each
+the largest; the bound block 420 (409) a call: the call's preparation 172 (159, the copy in and the 12 cleared
+words), the copy back and lazy commits 112 (122), the shadows 37 (38), entry and exit about 70.
+
+**What is left outside the loop.** The record form copies the 33 hot words in and back on every call (about 200
+cycles a call with the commits, 6 cycles a sample): a record whose home is the kernel's instance itself (the
+program's accesses outside the loop redirected) would remove it. The shadows (37 a call) are stores the binding could
+leave to the next call's setup. The fire's entry loads the frame and the old values; the rest is the iteration's own
+work, sliced.
+
+**The kernel.** A description whose `reads` list is shorter (the rest from the equations alone reads 7 of the 21
+record objects) gave II 100 on the adsp-2146x against 94 for the longer one: more freedom, a worse search result.
+With the union the description is the same as before, the cache key too, so the kernel is today's (II 94 on the
+adsp-2146x, 116 on the adsp-2156x). The engine's result is not monotone in the description's constraints; that is a
+matter for the engine (ksyn.md), noted here.
+
 ### 4.30 A measured fire rate: clocking profiles (REQ-TC-1020..1026, drafts, 2026-12-16)
 
 Agent rate1. 4.27 weighs fires at an assumed rate, one fire a call by default. The band program of
@@ -1908,6 +1984,12 @@ with the kernel kept (same cycles and hashes). With only the rate measured (an e
 - REQ-TC-987: a fire of a skewed kernel runs the exact iteration and then A(k + 1) (4.23).
 - REQ-TC-988: the split of a skewed iteration checked before binding (4.23).
 - REQ-TC-989: the resident table kept across the loop's own last iterations by a snapshot of the words it reads (4.23).
+- REQ-TC-1005: a call guard's rest from the equations, the shorter of it and the copy of the blocks taken (4.28,
+  `SIR_CLOCK_REST=1`).
+- REQ-TC-1006: the rest of a call guard refilled by slices (4.28).
+- REQ-TC-1007: resident table words that read a shadow read its home (4.28, `SIR_CLOCK_WATCH=1`).
+- REQ-TC-1008: table words that read words other code may change, resident under a watch (4.28).
+- REQ-TC-1009: the record's words not cleared before the copy in (4.28, `SIR_CLOCK_COPYIN=1`).
 - REQ-TC-943: every setting of the pipeline and its default in one table; efforts, never times (4.25).
 - REQ-TC-944: clocked loops bound to kernels by default, the measured configuration, the gain decision on (4.25).
 - REQ-TC-945: no clocked loop in a WCET-safe or size-optimised function, whatever the settings say (4.25).

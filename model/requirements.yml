@@ -9597,7 +9597,8 @@ requirements:
     word stored conditionally is put back first. Falls back to the copy of the blocks (REQ-TC-955) when a word the
     rest needs is neither kept nor held. The copy branches on what the hot iteration found; for a small loop it is
     the shorter routine (the frozen-level bench of clockk_sim), for trk the routine from the equations is. trk
-    (call guard, record, swing; adsp-2146x): fire 954 -> 419 cycles.
+    (call guard, record, swing): fire 954 -> 416 cycles on the adsp-2146x, 990 -> 428 on the adsp-2156x; every fire
+    1143.5 -> 483.6 / 1122.6 -> 492.3 cycles a sample.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -9636,7 +9637,8 @@ requirements:
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
     SIR_CLOCK_WATCH. sir::clock::resident (Loop::home, sources). Before, the binding's own shadow stores counted as
     another code's writes, so every table word reading a shadow was refilled on every call. trk: 90 -> 108 of 108
-    table words resident; the bound block 24.6 -> 14.4 cycles a sample on adsp-2146x.
+    table words resident; with REQ-TC-1009 the bound block 24.6 -> 13.1 cycles a sample on the adsp-2146x, 25.6 ->
+    12.8 on the adsp-2156x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
