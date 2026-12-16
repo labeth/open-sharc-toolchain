@@ -10482,7 +10482,7 @@ requirements:
   text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take kept words and lazy shadows
     as off when their variables are not set, so that a default build stores every instance word a bound loop changed
     in the program's instance before the bound function returns.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent on2 on 2026-12-16 under ADR-TC-CLOCK-DEFAULT; docs/design/clocking.md 4.34. Kept words
     (SIR_CLOCK_HOME, REQ-TC-1030) and lazy shadows (SIR_CLOCK_LAZY_SHADOWS, REQ-TC-1031) leave the record's words and
@@ -10491,6 +10491,7 @@ requirements:
     call (through the instance pointer it passed in) would read stale values. With the master switch on by default
     both are off by default (sir::clock::settings); a build that knows its program meets the init contract of 4.31
     sets them to 1 (about 5.4 cycles a sample on trk).
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): the clocking pass on by default by the owner's decision; kept words and lazy shadows off by default so outside reads of the instance stay correct; -fwcet-safe and -Os keep today's loops; unprofiled loops refused above 2x every-fire cost; full local test run passed.
   realizes:
   - CAP-TC-COMPILE
   category: safety
