@@ -1596,18 +1596,28 @@ the bound, register misses in round 0 above it), so the serial schedule stands (
 after the first). REQ-TC-976: without a part in program memory the maker describes the record and the table on DM
 before the first search (one search instead of two). The DM-only search itself is REQ-TC-977 (engine, ksyn.md 5.5).
 
-**With a part in program memory** (the front end's `--reserve-pm 256`, `trkp`; 4.18) the call kernel is the swing
-kernel the gain check takes, II 96 on the adsp-2146x (the compile 602 s cold, 498 s of it the search).
-Simulator, cycles a sample, one run each, call guard, gain check on:
+**With a part in program memory** (the front end's `--reserve-pm 256`, `trkp`; 4.18) the call kernel on the
+adsp-2146x is the swing kernel with the table on either bus. On the adsp-2156x that description has no swing
+schedule up to 120 (serial 380), so the maker also asks for the DM form when the first kernel is no better than the
+serial schedule (REQ-TC-979) and takes the shorter. With the fourth swing round (ksyn.md 5.5, REQ-TC-977, -919):
 
-| run | adsp-2146x | adsp-2156x |
+| trk, call guard, gain check on | adsp-2146x | adsp-2156x |
 |---|---:|---:|
-| bench (256) | 175.1 (kernel loop 105.6, 11 fires) | |
-| held tone (4096) | 170.2 (150 fires) | |
+| `trkr` (no PM part): II, compile cold / cached | 107 (DM form), 132 s / 72 s | 116 (DM form), 287 s / 36 s |
+| `trkp` (PM part): II, compile cold / cached | 94 (either bus), 251 s / 32 s | 116 (DM form), 1180 s / 38 s |
+| bench (256), `trkr` / `trkp` | 183.4 / 175.6 | 198.1 / 198.1 |
+| held tone (4096), `trkr` / `trkp` | 189.3 / 180.8 | 203.7 / 203.7 |
+| every fire (256), `trkr` / `trkp` | 1112.7 / 1143.5 | 1122.6 / 1122.6 |
+| today (clocking off), bench | 192.0 | 203.3 |
 
-Hashes 5e6318e4 and 008d70a0 (today's). Against 352.5 / 427.7 (the serial kernel) and today's compiler 189.6 /
-203.3; the gate of section 6 (92 / 100) is not met: a fire costs about 1050 cycles (exact function), the kernel
-loop is the II plus the entry.
+Simulator, cycles a sample, one run each, on main 8c2d28b6 with this branch; every hash today's (5e6318e4 bench and
+every fire, 008d70a0 tone). Before 8c2d28b6 the record form with lazy counters gave 914149c1 / 12083ee8 (sharc-cc
+run fusion, on1's note in 4.25); the kernels here were not the cause (the same kernels give today's hashes after
+it). The `trkp` cold compile on the adsp-2156x is two searches (the PM form, 869 s to its serial schedule, then the
+DM form, 270 s). The bench a sample on the adsp-2146x `trkp`: kernel 103.5 (II 94 plus the entry), fires 41.0 (11
+fires of 954 cycles in the exact function), the bound block 24.6. Against the gate of section 6 (92 / 100) trk is
+still about 85 / 100 above it: the fire's exact function (about 950-1050 cycles) and the bound block outweigh the
+kernel, and the kernel's II is 94-116 against the hand loop's 64 / 70.
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
