@@ -424,6 +424,17 @@ struct Fix {
 }
 
 impl Fix {
+    // TRLC-LINKS: REQ-TC-1061
+    /// No settings and no rewrites (what is left once a hit took the settings).
+    fn empty() -> Fix {
+        Fix {
+            p: Params::default(),
+            rounds: Vec::new(),
+            offers: Vec::new(),
+            forced: Default::default(),
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-877
     /// The description of `cx` with the rewrites so far.
     fn rewritten(&self, cx: &Ctx) -> Desc {
@@ -1117,6 +1128,33 @@ enum RoundStep {
 /// Execute [`at_ii`] and also return the number of scheduling rounds (`judged` calls) actually
 /// run (`0` when the pre-round sound lower-bound prune skipped `ii`).
 pub(crate) fn run_at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<(Option<Hit>, usize), Capped> {
+    let ran = rounds_at_ii(cx, ii, start, None);
+    ran.hit.map(|hit| (hit, ran.judged))
+}
+
+/// When the run of one II stops before a round (REQ-TC-1061, REQ-TC-1062): once the effort it
+/// spent reached `cap`, or once `settled` says a lower II settled the search (the run's result
+/// is then never used).
+pub(crate) struct Watch<'w> {
+    pub cap: u64,
+    pub settled: &'w (dyn Fn() -> bool + Sync),
+}
+
+/// What the run of one II did (REQ-TC-1061, REQ-TC-1062): its result, the effort it had spent
+/// when each of its rounds started, the effort in all, and whether a [`Watch`] stopped it.
+pub(crate) struct Ran {
+    pub hit: Result<Option<Hit>, Capped>,
+    pub starts: Vec<u64>,
+    pub spent: u64,
+    pub cut: bool,
+    pub judged: usize,
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-1061, REQ-TC-1062
+/// [`at_ii`] under `watch`: before each round the watch may stop the run. The effort is this
+/// thread's ([`crate::effort`]), so the run is the same on whichever thread it runs.
+pub(crate) fn rounds_at_ii(cx: &Ctx, ii: i32, start: &Start, watch: Option<&Watch>) -> Ran {
+    let begin = crate::effort::now();
     let init_rounds = init_swing_rounds(cx, ii, start);
     let mut st = AtIiState {
         fix: Fix {
@@ -1129,17 +1167,38 @@ pub(crate) fn run_at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<(Option<Hit>
         gate: crate::ims::swing::prune::SwingGate::new(),
         ran: 0,
     };
+    let mut ran = Ran {
+        hit: Ok(None),
+        starts: Vec::new(),
+        spent: 0,
+        cut: false,
+        judged: 0,
+    };
     for round in 0..REPAIRS {
-        match run_at_ii_round(cx, (ii, round, start.log), &mut st)? {
-            RoundStep::Hit(hit) => {
+        let used = crate::effort::now().wrapping_sub(begin);
+        if watch.is_some_and(|w| used >= w.cap || (w.settled)()) {
+            ran.cut = true;
+            break;
+        }
+        ran.starts.push(used);
+        match run_at_ii_round(cx, (ii, round, start.log), &mut st) {
+            Ok(RoundStep::Hit(hit)) => {
                 let (sched, base) = *hit;
-                return Ok((Some(st.fix.found(sched, (&base, &st.carry))), st.ran));
+                let fix = std::mem::replace(&mut st.fix, Fix::empty());
+                ran.hit = Ok(Some(fix.found(sched, (&base, &st.carry))));
+                break;
             }
-            RoundStep::Stop => return Ok((None, st.ran)),
-            RoundStep::Next => {}
+            Ok(RoundStep::Stop) => break,
+            Ok(RoundStep::Next) => {}
+            Err(capped) => {
+                ran.hit = Err(capped);
+                break;
+            }
         }
     }
-    Ok((None, st.ran))
+    ran.spent = crate::effort::now().wrapping_sub(begin);
+    ran.judged = st.ran;
+    ran
 }
 
 // TRLC-LINKS: REQ-TC-919

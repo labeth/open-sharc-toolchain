@@ -310,7 +310,19 @@ fn loads_of(insn: &Insn) -> u16 {
         .fold(0, |m, r| m | bit(r.index()))
 }
 
-// TRLC-LINKS: REQ-TC-783
+/// A compute's profile ([`compute_profile`]) by operation, packing and CPU.
+type Profiles = std::collections::BTreeMap<
+    (crate::desc::Opc, bool, sharc_isa::target::Cpu),
+    Option<(u16, bool)>,
+>;
+
+thread_local! {
+    /// The profiles this thread has assembled (REQ-TC-1064): a profile depends on its key
+    /// alone, and the swing evaluator asks for the same few on every repair.
+    static PROFILES: std::cell::RefCell<Profiles> = const { std::cell::RefCell::new(Profiles::new()) };
+}
+
+// TRLC-LINKS: REQ-TC-783, REQ-TC-1064
 /// What the SHARC+ stall rules see of the compute of `opc` as the encoder encodes it: the
 /// data registers they count as read beyond the ones the compute names (an operand field
 /// the operation does not use, which the encoder fills: a unary ALU operation's second
@@ -322,6 +334,20 @@ pub fn compute_profile(
     opc: crate::desc::Opc,
     packed: bool,
     cpu: sharc_isa::target::Cpu,
+) -> Option<(u16, bool)> {
+    let key = (opc, packed, cpu);
+    if let Some(&got) = PROFILES.with(|p| p.borrow().get(&key).copied()).as_ref() {
+        return got;
+    }
+    let got = assembled_profile(key);
+    PROFILES.with(|p| p.borrow_mut().insert(key, got));
+    got
+}
+
+// TRLC-LINKS: REQ-TC-783
+/// [`compute_profile`] from the assembler.
+fn assembled_profile(
+    (opc, packed, cpu): (crate::desc::Opc, bool, sharc_isa::target::Cpu),
 ) -> Option<(u16, bool)> {
     let alone = crate::asm::one(&crate::text::compute(opc, &[11, 12], &[13, 14]), cpu).ok()?;
     let two = two_cycle_writes(&alone.op).0 != 0;

@@ -387,6 +387,7 @@ fn comm_two_colorable(cx: &Ctx, comm: &[usize], (units, mask): (&[usize], &[u16]
 // TRLC-LINKS: REQ-TC-912
 /// Check whether one MF half's set of packed `ops` is globally role-consistent under `r`.
 pub(super) fn half_ops_consistent(r: &Rows, ops: &[usize]) -> bool {
+    crate::effort::tick(ops.len() as u64);
     let mut mask = r.base_mask.clone();
     let Some(comm) = apply_fixed(r.cx, ops, (&r.val_units, &mut mask)) else {
         return false;

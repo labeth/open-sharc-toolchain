@@ -76,6 +76,7 @@ struct Color<'s, 'c, 'a> {
 /// The registers of the times `s`, as a schedule, or why there are none.
 pub fn color(s: &Ims) -> Result<Schedule, Why> {
     let n = s.rows.cx.g.ops.len();
+    crate::effort::tick(n as u64);
     let mut c = Color {
         s,
         inst: Vec::new(),

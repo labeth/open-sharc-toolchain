@@ -1004,6 +1004,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     // TRLC-LINKS: REQ-TC-873
     /// Place node `o` at `t` when it fits.
     pub fn put(&mut self, o: usize, t: i32) -> bool {
+        crate::effort::tick(1);
         let Some(c) = self.plan(o, t) else {
             return false;
         };
@@ -1158,6 +1159,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     /// The nodes to evict for node `o` at `t`: the holders of the fields its claims lack,
     /// on the bus where they are fewest.
     pub(crate) fn blockers(&self, o: usize, t: i32) -> Vec<usize> {
+        crate::effort::tick(1);
         let of = |b: Bus| {
             let mut v: Vec<usize> = self
                 .template(o, t, b)

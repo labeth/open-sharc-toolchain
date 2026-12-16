@@ -7,6 +7,7 @@
 //! via incremental SPFA.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use super::orient::{fits_pref, half_ops_consistent, ops_share_unit, pair_self_ok};
 use crate::desc::Opc;
@@ -25,12 +26,71 @@ pub(crate) struct PairUnit {
     pub offset: i32,
 }
 
-/// Incremental constraint graph `(est, lst, pair_out, pair_in)` used during pair matching.
+/// Incremental constraint graph `(est, lst, pair_out, pair_in)` used during pair matching,
+/// with the facts of one matching that do not change while it runs.
 struct MatchBounds {
     est: Vec<i32>,
     lst: Vec<i32>,
     pair_out: Vec<Vec<(usize, i32)>>,
     pair_in: Vec<Vec<(usize, i32)>>,
+    fixed: Rc<Fixed>,
+}
+
+/// What one matching asks again and again of a schedule it does not change (REQ-TC-1064):
+/// each edge's weight at the II, and the static part of [`prefilter_pair`] for each packable
+/// `(Mul, Alu)` pair. Read once, the same answers as asked each time.
+struct Fixed {
+    /// `edge_lat_eff(e) - e.dist * ii` of each edge.
+    w: Vec<i32>,
+    /// The index of each op among the packable multiplies and ALU ops of the matching.
+    mi: Vec<Option<usize>>,
+    ai: Vec<Option<usize>>,
+    /// Per `(mul index, alu index)`: [`pair_self_ok`], and the static checks at offset 0
+    /// (no ancestry either way, no exit-guard crossing, no fresh-operand hazard, self-ok).
+    self_ok: Vec<bool>,
+    same0: Vec<bool>,
+    alus: usize,
+}
+
+impl Fixed {
+    // TRLC-LINKS: REQ-TC-1064
+    /// The facts of `s` for a matching of `muls` with `alus`.
+    fn new(s: &Ims, (muls, alus): (&[usize], &[usize])) -> Fixed {
+        let n = s.rows.cx.g.ops.len();
+        let ii = s.rows.ii;
+        let w = (0..s.edges.len())
+            .map(|ei| edge_lat_eff(s, ei) - s.edges[ei].dist as i32 * ii)
+            .collect();
+        let (mut mi, mut ai) = (vec![None; n], vec![None; n]);
+        muls.iter().enumerate().for_each(|(k, &m)| mi[m] = Some(k));
+        alus.iter().enumerate().for_each(|(k, &a)| ai[a] = Some(k));
+        let cx = s.rows.cx;
+        let (mut self_ok, mut same0) = (Vec::new(), Vec::new());
+        for &m in muls {
+            for &a in alus {
+                let ok = pair_self_ok(&s.rows, (m, a));
+                let still = !pair_has_bad_anc(cx, (m, a, 0))
+                    && !crosses_exit_guard(cx, m, a)
+                    && !fresh_hazard_pair(cx, (m, a));
+                self_ok.push(ok);
+                same0.push(still && ok);
+            }
+        }
+        Fixed {
+            w,
+            mi,
+            ai,
+            self_ok,
+            same0,
+            alus: alus.len(),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1064
+    /// The place of pair `(m, a)` in the tables, when both are of the matching.
+    fn at(&self, (m, a): (usize, usize)) -> Option<usize> {
+        Some(self.mi.get(m).copied()?? * self.alus + self.ai.get(a).copied()??)
+    }
 }
 
 /// Mutable state of pair matching: chosen pairs, half op lists, initial slacks, and used ALUs.
@@ -83,11 +143,13 @@ pub(super) fn match_units(
     let slack = super::orient::pack_slack(s.rows.cx, s.rows.ii, opt_pref).max(0) as usize;
     let needed = target.saturating_sub(slack).max(1);
     let modes: &[u8] = if high_slack { &[2, 1, 0] } else { &[0, 1, 2] };
-    let best = pick_best_mode(s, (&muls, &alus, cone_rank), (modes, target, needed));
+    let fixed = Rc::new(Fixed::new(s, (&muls, &alus)));
+    let ops = (&muls[..], &alus[..], cone_rank);
+    let best = pick_best_mode((s, &fixed), ops, (modes, target, needed));
     if best.len() >= needed {
         return best;
     }
-    let fallback = run_match_strategy(s, (&muls, &alus, cone_rank), (3, target, needed));
+    let fallback = run_match_strategy((s, &fixed), ops, (3, target, needed));
     if fallback.len() > best.len() {
         fallback
     } else {
@@ -98,13 +160,13 @@ pub(super) fn match_units(
 // TRLC-LINKS: REQ-TC-970, REQ-TC-973
 /// Run candidate matching `modes` in order (each matching up to `cap`), stopping at `goal`.
 fn pick_best_mode(
-    s: &Ims,
+    (s, fixed): (&Ims, &Rc<Fixed>),
     ops: (&[usize], &[usize], &[usize]),
     (modes, cap, goal): (&[u8], usize, usize),
 ) -> Vec<PairUnit> {
     let mut best = Vec::new();
     for &mode in modes {
-        let cand = run_match_strategy(s, ops, (mode, cap, goal));
+        let cand = run_match_strategy((s, fixed), ops, (mode, cap, goal));
         if cand.len() > best.len() {
             best = cand;
         }
@@ -119,11 +181,11 @@ fn pick_best_mode(
 /// Run one full matching pipeline up to `cap` greedy pairs and `aug_cap` augmented pairs
 /// (`mode 0`: cone-local + high slack; `mode 1`: min-degree cone-local; `mode 2`: depth-aligned).
 fn run_match_strategy(
-    s: &Ims,
+    (s, fixed): (&Ims, &Rc<Fixed>),
     (muls, alus, cone_rank): (&[usize], &[usize], &[usize]),
     (mode, cap, aug_cap): (u8, usize, usize),
 ) -> Vec<PairUnit> {
-    let mut st = MatchState::new(s);
+    let mut st = MatchState::new(s, Rc::clone(fixed));
     run_same_stage_passes(s, ((muls, alus, cone_rank), (mode, cap)), &mut st);
     if st.pairs.len() < aug_cap {
         augment_same_stage(s, (muls, alus, cone_rank, aug_cap), &mut st);
@@ -669,7 +731,7 @@ fn commit_bfs_path(
         return false;
     }
     let next = apply_bfs_rebind(&st.pairs, (alus, end_ai), (parent, pair_of_alu));
-    let Some(bounds) = rebuild_bounds(s, &next) else {
+    let Some(bounds) = rebuild_bounds((s, Rc::clone(&st.bounds.fixed)), &next) else {
         return false;
     };
     st.pairs = next;
@@ -773,6 +835,12 @@ fn prefilter_pair(s: &Ims, (m, a, off): (usize, usize, i32), b: &MatchBounds) ->
         return false;
     }
     let cx = s.rows.cx;
+    if let Some(k) = b.fixed.at((m, a)) {
+        return match off {
+            0 => b.fixed.same0[k],
+            _ => !pair_has_bad_anc(cx, (m, a, off)) && b.fixed.self_ok[k],
+        };
+    }
     if pair_has_bad_anc(cx, (m, a, off)) {
         return false;
     }
@@ -853,13 +921,14 @@ impl MatchBounds {
     // TRLC-LINKS: REQ-TC-911, REQ-TC-970
     /// Initialize incremental constraint bounds from `s` (enforcing SHARC+ `MulOperandsFresh`
     /// clear distance on squaring `FMul(x, x)` data edges).
-    fn new(s: &Ims) -> Self {
+    fn new(s: &Ims, fixed: Rc<Fixed>) -> Self {
         let n = s.rows.cx.g.ops.len();
         let mut b = Self {
             est: s.est.clone(),
             lst: s.lst.clone(),
             pair_out: vec![Vec::new(); n],
             pair_in: vec![Vec::new(); n],
+            fixed,
         };
         if s.rows.cx.m.clear_dist(Hazard::MulOperandsFresh) > s.rows.cx.m.result_lat() {
             tighten_fresh_self_edges(s, &mut b);
@@ -880,7 +949,7 @@ impl MatchBounds {
 impl MatchState {
     // TRLC-LINKS: REQ-TC-911
     /// Initialize empty match state for `s`.
-    fn new(s: &Ims) -> Self {
+    fn new(s: &Ims, fixed: Rc<Fixed>) -> Self {
         let n = s.rows.cx.g.ops.len();
         let orig_slack = (0..n).map(|v| (s.lst[v] - s.est[v]).max(0)).collect();
         Self {
@@ -889,7 +958,7 @@ impl MatchState {
             chosen_a: Vec::new(),
             used_a: vec![false; n],
             orig_slack,
-            bounds: MatchBounds::new(s),
+            bounds: MatchBounds::new(s, fixed),
         }
     }
 }
@@ -1021,6 +1090,7 @@ fn spfa_est(
 ) -> Option<()> {
     let mut sp = init_spfa(est.len(), (extra.0, extra.1));
     while let Some(u) = sp.0.pop_front() {
+        crate::effort::tick(1);
         sp.1[u] = false;
         relax_est_node((s, b), (u, extra), (est, lst, &mut sp))?;
     }
@@ -1034,11 +1104,9 @@ fn relax_est_node(
     (u, (m, a, off)): (usize, (usize, usize, i32)),
     (est, lst, sp): (&mut [i32], &[i32], &mut SpfaState),
 ) -> Option<()> {
-    let (eu, ii) = (est[u], s.rows.ii);
+    let eu = est[u];
     for &ei in &s.outs[u] {
-        let e = s.edges[ei];
-        let w = edge_lat_eff(s, ei) - e.dist as i32 * ii;
-        relax_est_one(eu, (e.to, w), (est, lst, sp))?;
+        relax_est_one(eu, (s.edges[ei].to, b.fixed.w[ei]), (est, lst, sp))?;
     }
     for &arc in &b.pair_out[u] {
         relax_est_one(eu, arc, (est, lst, sp))?;
@@ -1074,6 +1142,7 @@ fn spfa_lst(
 ) -> Option<()> {
     let mut sp = init_spfa(lst.len(), (extra.0, extra.1));
     while let Some(v) = sp.0.pop_front() {
+        crate::effort::tick(1);
         sp.1[v] = false;
         relax_lst_node((s, b), (v, extra), (est, lst, &mut sp))?;
     }
@@ -1087,11 +1156,9 @@ fn relax_lst_node(
     (v, (m, a, off)): (usize, (usize, usize, i32)),
     (est, lst, sp): (&[i32], &mut [i32], &mut SpfaState),
 ) -> Option<()> {
-    let (lv, ii) = (lst[v], s.rows.ii);
+    let lv = lst[v];
     for &ei in &s.ins[v] {
-        let e = s.edges[ei];
-        let w = edge_lat_eff(s, ei) - e.dist as i32 * ii;
-        relax_lst_one(lv, (e.from, w), (est, lst, sp))?;
+        relax_lst_one(lv, (s.edges[ei].from, b.fixed.w[ei]), (est, lst, sp))?;
     }
     for &arc in &b.pair_in[v] {
         relax_lst_one(lv, arc, (est, lst, sp))?;
@@ -1198,7 +1265,7 @@ fn tighten_fresh_self_edges(s: &Ims, b: &mut MatchBounds) {
 fn relax_fresh_pass(s: &Ims, b: &mut MatchBounds) -> bool {
     let mut changed = false;
     for (ei, e) in s.edges.iter().enumerate() {
-        let w = edge_lat_eff(s, ei) - e.dist as i32 * s.rows.ii;
+        let w = b.fixed.w[ei];
         if b.est[e.from] + w > b.est[e.to] {
             b.est[e.to] = b.est[e.from] + w;
             changed = true;
@@ -1213,8 +1280,8 @@ fn relax_fresh_pass(s: &Ims, b: &mut MatchBounds) -> bool {
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-970
 /// Rebuild full [`MatchBounds`] for an explicit list of active `pairs`.
-fn rebuild_bounds(s: &Ims, pairs: &[PairUnit]) -> Option<MatchBounds> {
-    let mut b = MatchBounds::new(s);
+fn rebuild_bounds((s, fixed): (&Ims, Rc<Fixed>), pairs: &[PairUnit]) -> Option<MatchBounds> {
+    let mut b = MatchBounds::new(s, fixed);
     let empty_i: Vec<i32> = Vec::new();
     let mut used_a = vec![false; s.rows.cx.g.ops.len()];
     for p in pairs {
@@ -1230,6 +1297,6 @@ fn rebuild_bounds(s: &Ims, pairs: &[PairUnit]) -> Option<MatchBounds> {
 // TRLC-LINKS: REQ-TC-911
 /// Compute exact tight `(est, lst)` for `s` plus the active pair equality constraints `pairs`.
 pub(super) fn compute_pair_bounds(s: &Ims, pairs: &[PairUnit]) -> Option<(Vec<i32>, Vec<i32>)> {
-    let b = rebuild_bounds(s, pairs)?;
+    let b = rebuild_bounds((s, Rc::new(Fixed::new(s, (&[], &[])))), pairs)?;
     Some((b.est, b.lst))
 }

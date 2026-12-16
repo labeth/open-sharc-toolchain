@@ -37,7 +37,9 @@
 //! times (second loads offered, values kept apart or not, REQ-TC-909), `SIR_CLOCK_LEVELS=1`
 //! with the chains walks the objects accessed more than once on level chains (REQ-TC-910),
 //! `SIR_CLOCK_SWING=1` (on by default, clocking.md 4.31) takes the core's times from the
-//! swing scheduler (REQ-TC-911),
+//! swing scheduler (REQ-TC-911), `SIR_CLOCK_JOBS` the IIs the core searches at once (4; the
+//! kernel is the same at any count, REQ-TC-1061), `SIR_CLOCK_EFFORT` the core's effort budget
+//! in millions of engine steps (REQ-TC-1062, ksyn.md 5.8),
 //! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's code costs (the first check here and
 //! the driver's decision are on whenever kernels are).
 //! `SIR_CLOCK_CACHE=FILE` keeps the engine's search cache (a file, not a setting).
@@ -175,7 +177,10 @@ fn setting(name: &str) -> u32 {
     settings::number(name)
 }
 
-// TRLC-LINKS: REQ-TC-834, REQ-TC-943
+/// The engine steps of one unit of `SIR_CLOCK_EFFORT` (REQ-TC-1062).
+const EFFORT_UNIT: u64 = 1_000_000;
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-943, REQ-TC-1063, REQ-TC-1066
 /// The engine's search budget from the settings: attempts per II, the stages an iteration
 /// may span (REQ-TC-841), the spill rounds (REQ-TC-843), the constructive core and its
 /// times. Efforts only, so a kernel never depends on the machine.
@@ -192,6 +197,8 @@ fn budget() -> search::Budget {
         choose: setting("SIR_CLOCK_CHOOSE") != 0,
         levels: setting("SIR_CLOCK_LEVELS") != 0,
         swing: setting("SIR_CLOCK_SWING") != 0,
+        jobs: setting("SIR_CLOCK_JOBS").max(1),
+        effort: u64::from(setting("SIR_CLOCK_EFFORT")) * EFFORT_UNIT,
         min_ii: setting("SIR_CLOCK_MIN_II") as i32,
         spill: (
             setting("SIR_CLOCK_SPILLS") as usize,

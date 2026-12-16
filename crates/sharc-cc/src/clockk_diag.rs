@@ -45,7 +45,7 @@ pub(crate) fn log(line: &str) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-974
+// TRLC-LINKS: REQ-TC-974, REQ-TC-1063
 /// Writes description `text` as the engine gets it for `cpu` with budget `b` (key of `cx`),
 /// and logs the request; the file's name, to log the outcome under.
 pub(crate) fn request(text: &str, (cpu, cx, b): (Cpu, &Ctx, &Budget)) -> Option<String> {
@@ -59,7 +59,8 @@ pub(crate) fn request(text: &str, (cpu, cx, b): (Cpu, &Ctx, &Budget)) -> Option<
     let serial = sharc_ksyn::core::serial_length(cx);
     log(&format!(
         "{file}: key {key:016x} serial {serial:?} attempts {} span {} stages {} min_ii {} core {} \
-         exact {} warm {} chains {} choose {} levels {} swing {} spill {:?} robust {} pressure {}",
+         exact {} warm {} chains {} choose {} levels {} swing {} spill {:?} robust {} pressure {} \
+         jobs {} effort {}",
         b.attempts,
         b.ii_span,
         b.stages,
@@ -74,6 +75,8 @@ pub(crate) fn request(text: &str, (cpu, cx, b): (Cpu, &Ctx, &Budget)) -> Option<
         b.spill,
         b.robust,
         b.pressure,
+        b.jobs,
+        b.effort,
     ));
     Some(file)
 }

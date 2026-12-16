@@ -57,8 +57,9 @@ fn key_policy(b: &Budget) -> String {
     )
 }
 
-// TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-914
-/// Optional mode flags appended to the cache key only when active (byte-identical when off).
+// TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-914, REQ-TC-1062
+/// Optional mode flags appended to the cache key only when active (byte-identical when off):
+/// the core's effort budget among them ([`Budget::jobs`] never: it changes no result).
 fn key_flags(cx: &Ctx, b: &Budget) -> String {
     let mut s = match b.exact {
         0 => String::new(),
@@ -70,6 +71,9 @@ fn key_flags(cx: &Ctx, b: &Budget) -> String {
     key_exact_flags(b, &mut s);
     if b.swing {
         key_swing_flags(b, &mut s);
+    }
+    if b.effort > 0 && b.core > 0 {
+        s.push_str(&format!(" effort {}", b.effort));
     }
     s
 }

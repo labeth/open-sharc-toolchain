@@ -75,6 +75,17 @@ pub struct Budget {
     /// dynamic pair consistency (REQ-TC-911, REQ-TC-912, [`crate::rows::Params::swing`];
     /// default off).
     pub swing: bool,
+    /// With the core: the IIs searched at once, on as many threads (REQ-TC-1061; 0 and 1: one
+    /// at a time, the default). The kernel is the same at any count: each II's run depends on
+    /// the II alone and the lowest II with a schedule wins. Not part of the cache key.
+    pub jobs: u32,
+    /// With the core: the search's effort budget in [`crate::effort`] steps over the IIs in
+    /// order from the bound (REQ-TC-1062; 0, the default: none). Before each round of an II
+    /// the effort of the IIs below it and of the II's own rounds so far is compared with it;
+    /// once spent, no II above is tried and the search keeps what it found (the serial
+    /// schedule when nothing). An effort, never a time, so the kernel does not depend on the
+    /// machine; part of the cache key.
+    pub effort: u64,
 }
 
 /// The bus accesses one spill adds (its store and its reload).
@@ -105,6 +116,8 @@ impl Default for Budget {
             choose: false,
             levels: false,
             swing: false,
+            jobs: 1,
+            effort: 0,
         }
     }
 }
@@ -734,9 +747,10 @@ fn seeded(cx: &Ctx, b: &Budget, (lb, top): (i32, i32)) -> Result<Found, Decline>
     }
 }
 
-// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909, REQ-TC-910
+// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909, REQ-TC-910, REQ-TC-1061, REQ-TC-1062
 /// The constructive core's schedule at the first II of `lb..=hi` where it has one; `Err`
-/// when the safety cap stopped it.
+/// when the safety cap stopped it. The IIs run on [`Budget::jobs`] threads
+/// ([`crate::sweep`]) and are read in order from `lb`, within [`Budget::effort`].
 fn core_iis(
     cx: &Ctx,
     b: &Budget,
@@ -746,12 +760,13 @@ fn core_iis(
         params: core_params(b),
         log: b.log,
     };
-    for ii in lb..=hi {
-        if let Some(hit) = crate::core::at_ii(cx, ii, &start)? {
-            return Ok(Some(core_found(cx, hit, "core")));
-        }
+    let budget = (b.effort > 0).then_some(b.effort);
+    let run = |ii: i32, w: &crate::core::Watch| crate::core::rounds_at_ii(cx, ii, &start, Some(w));
+    let swept = crate::sweep::sweep((lb, hi), (b.jobs, budget), &run);
+    if b.log {
+        eprintln!("sweep {lb}..={hi}: {}", swept.text());
     }
-    Ok(None)
+    Ok(swept.hit?.map(|hit| core_found(cx, hit, "core")))
 }
 
 // TRLC-LINKS: REQ-TC-898, REQ-TC-906, REQ-TC-908, REQ-TC-909, REQ-TC-910, REQ-TC-911, REQ-TC-914

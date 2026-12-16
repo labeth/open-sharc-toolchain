@@ -290,15 +290,16 @@ fn run_cone_slice<'c, 'a>(
     (false, placed)
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970, REQ-TC-1064
 /// Run pre-matched composite `(Mul, Alu)` pair-unit candidates; `true` on zero-overflow exit.
 fn run_pair_candidates<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     (anchors, opt_pref): (&[Option<i32>], &[u16]),
     (top, notes): (&mut Vec<(Ims<'c, 'a>, EvalScore)>, &mut (String, String)),
 ) -> bool {
+    let mut memo = pair::Matched::new();
     for &(kind, mode, high_slack) in &PAIR_CANDIDATES {
-        let res = try_pair_candidate(tgt, anchors, (kind, mode, high_slack, opt_pref));
+        let res = try_pair_candidate(tgt, anchors, (kind, mode, high_slack, opt_pref), &mut memo);
         if accept_candidate(res, top, notes) {
             return true;
         }
@@ -306,7 +307,7 @@ fn run_pair_candidates<'c, 'a>(
     false
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970, REQ-TC-973
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970, REQ-TC-973, REQ-TC-1064
 /// Try one composite pair-unit `(kind, mode, high_slack, opt_pref)` across `anchors`, trying
 /// the unanchored (`None`) guard first for forward waves so tight IIs do not burn seconds
 /// exhausting anchored stages before reaching `None`.
@@ -314,6 +315,7 @@ fn try_pair_candidate<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     anchors: &[Option<i32>],
     (kind, mode, high_slack, opt_pref): (OrderKind, pair::PlaceMode, bool, &[u16]),
+    memo: &mut pair::Matched,
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let mut note = String::from("swing: pair-unit placement failed");
     let exit_g = tgt.0.d.exit_guard();
@@ -322,7 +324,12 @@ fn try_pair_candidate<'c, 'a>(
             continue;
         };
         let ord = order::compute(&s, kind);
-        if pair::run(&mut s, &ord, (opt_pref, mode, high_slack)) {
+        if pair::run(
+            &mut s,
+            &ord,
+            (opt_pref, mode, high_slack),
+            ((kind, anchor), memo),
+        ) {
             return Ok(finalize_candidate(s));
         }
         note = format!("pair anchor {anchor:?}: {}", wave::diagnose_fail(&s));

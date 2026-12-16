@@ -42,7 +42,7 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
     }
 }
 
-// TRLC-LINKS: REQ-TC-943, REQ-TC-1035
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1035, REQ-TC-1063
 /// Every setting of the clocking pipeline with its default: the pass and its stages
 /// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it. The call
 /// guard, the record, the swing times, pruned compares and pinned constants are on by default
@@ -235,6 +235,18 @@ pub const SETTINGS: &[Setting] = &[
         "0",
         "one kernel per mode: 1 a second kernel without the level tests, run while no \
          level is on at a call's entry (4.33); 2 that kernel alone (a measuring setting)",
+    ),
+    s(
+        "SIR_CLOCK_JOBS",
+        "4",
+        "the IIs the engine's core searches at once, on as many threads; the kernel is the same \
+         at any count (ksyn.md 5.8)",
+    ),
+    s(
+        "SIR_CLOCK_EFFORT",
+        "6000",
+        "the core's effort budget over the IIs from the bound, in millions of engine steps (0: \
+         none); once spent the search keeps what it found (ksyn.md 5.8)",
     ),
     s(
         "SIR_CLOCK_SWING",

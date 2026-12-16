@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use super::order::OrderKind;
 use super::orient;
 use super::pair_live::{
     build_super_dag, is_any_load, place_loads_tight, supernode_bwd_order, tighten_load_waits,
@@ -60,16 +61,31 @@ enum AttemptRes {
 /// Incremental live-pressure key for choosing a supernode's row.
 type LiveRowKey = (u32, u32, i32, i32, i32);
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970
-/// Schedule `s` using cone-local composite `(Mul, Alu)` pair units derived from `opt_pref`,
-/// with MaxLive-guided placement and bounded deterministic pair-unpack repair.
+/// The pair matchings of one portfolio by order, anchor and slack mode (REQ-TC-1064): the
+/// matching depends on the fresh schedule of the anchor, the order and the slack mode, not on
+/// the placement mode, so candidates that differ only in it share one.
+pub(crate) type Matched = Vec<((OrderKind, Option<i32>, bool), Vec<PairUnit>)>;
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970, REQ-TC-1064
+/// Schedule `s` (fresh at `anchor`, ordered by `kind`) using cone-local composite `(Mul, Alu)`
+/// pair units derived from `opt_pref` (matched once per `memo` entry), with MaxLive-guided
+/// placement and bounded deterministic pair-unpack repair.
 pub(crate) fn run(
     s: &mut Ims,
     cone_order: &[usize],
     (opt_pref, mode, high_slack): (&[u16], PlaceMode, bool),
+    ((kind, anchor), memo): ((OrderKind, Option<i32>), &mut Matched),
 ) -> bool {
     let cone_rank = wave::build_cone_rank(&s.rows, cone_order);
-    let mut pairs = match_units(s, (opt_pref, &cone_rank, high_slack));
+    let key = (kind, anchor, high_slack);
+    let mut pairs = match memo.iter().find(|e| e.0 == key) {
+        Some(e) => e.1.clone(),
+        None => {
+            let got = match_units(s, (opt_pref, &cone_rank, high_slack));
+            memo.push((key, got.clone()));
+            got
+        }
+    };
     if pairs.is_empty() {
         return false;
     }
