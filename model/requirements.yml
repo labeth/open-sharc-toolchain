@@ -9964,7 +9964,7 @@ requirements:
     stores a value the rest of the test reads, only where the ledger discharges the obligation that the rest of the
     test above zero for that value and the dropped difference above zero in the next iteration never hold together
     and every row obligation of the test without it.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent desc1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.32
     (SIR_CLOCK_PRUNE, sir clock::table::prune, prune_obligation). A row with fewer compares is still a superset of
@@ -9972,6 +9972,7 @@ requirements:
     is not above zero, so the pruned guard can fire where the full one did not only in the first hot iteration
     after an edge. trk: the crossing rows' `z' <= 0` (three tests, two ALU statements each); the description's
     bound 80 -> 74 on both CPUs.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, pruning proved in the ledger (a dropped compare can only add a fire), trk hashes and fire counts unchanged; trk kernel II 92/107 -> 86/104, bench 139.8/159.7 -> 134.1/154.2.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -9986,12 +9987,13 @@ requirements:
   text: Where pinned constants are enabled, when the compiler describes a clocked sample loop as a kernel, the
     toolchain shall declare at most two float constants that are the same in both lanes and read by at least four
     statements as pinned registers set to the constant's exact value instead of table loads.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent desc1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.32
     (SIR_CLOCK_PIN, sir clock::kdesc::pin_constants). The hand-derived trk description (G1) pins 2.0 the same way.
     The engine sets a pin at the kernel's entry and again after the guard's call (ksyn.md 3.1). The pin's text is
     the shortest decimal that reads back as the same float.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, pruning proved in the ledger (a dropped compare can only add a fire), trk hashes and fire counts unchanged; trk kernel II 92/107 -> 86/104, bench 139.8/159.7 -> 134.1/154.2.
   realizes:
   - CAP-TC-COMPILE
   category: performance
