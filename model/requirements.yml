@@ -9581,6 +9581,110 @@ requirements:
   - test
   verificationCriteria: crates/sir bind unit test resident_watch_words_classifies_all_sources;
     crates/sharc-cc/tests/clockk_skew.rs skew_stub_bind_verifies_fast_fire_and_dirty_snapshot (interpreter).
+- id: REQ-TC-1005
+  title: A call guard's rest built from the equations
+  text: Where the fast fire path and the rest from the equations are enabled, when the compiler builds the routine of
+    a kernel's call guard, the toolchain shall build the rest of the iteration from the loop's equations, reading
+    each value the hot iteration stored from the word it stored it to and each word it overwrote from the kept
+    registers or from a word that still holds it, and take it instead of the copy of the loop's blocks when it has
+    fewer instructions.
+  status: draft
+  notes: |-
+    Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
+    SIR_CLOCK_REST (on in the clocked set; the master switches stay off). sir::clock::fire::whole (RestSeed,
+    seed_same, seed_rest, exact_rest_eq), fire/mod.rs (exact_fast), expr.rs (find_prev). The outs the hot path
+    already wrote and the words it stored unconditionally with the iteration's own value are left out; an overwritten
+    word stored conditionally is put back first. Falls back to the copy of the blocks (REQ-TC-955) when a word the
+    rest needs is neither kept nor held. The copy branches on what the hot iteration found; for a small loop it is
+    the shorter routine (the frozen-level bench of clockk_sim), for trk the routine from the equations is. trk
+    (call guard, record, swing; adsp-2146x): fire 954 -> 419 cycles.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs call_rest_from_equations_matches_the_interpreter (band,
+    record in program memory, lazy and bench programs, normal and always firing, both CPUs); trk output hashes.
+- id: REQ-TC-1006
+  title: The rest of a call guard refilled by slices
+  text: Where the sliced fire and the rest from the equations are enabled, when the compiler builds the routine of a
+    kernel's call guard, the toolchain shall refill only the table words, coefficients and budget horizons whose
+    sources the fire may have changed, as for the exit guard.
+  status: draft
+  notes: |-
+    Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. The call guard's
+    routine is built by the same builder as the exit guard's (REQ-TC-957, REQ-TC-958, REQ-TC-959), so it takes the
+    staged groups, lazy commits and the sliced refill with its horizon words (fire/budget.rs extra_words). trk: the
+    unsliced refill of the copied blocks was 327 of the 954 cycles a fire.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs call_rest_from_equations_matches_the_interpreter.
+- id: REQ-TC-1007
+  title: Resident table words that read a shadow read its home
+  text: Where watched residency is enabled, when the compiler decides which table words of a bound kernel stay
+    across calls, the toolchain shall take a shadow word a table word reads as its home word, which the binding makes
+    equal to it after every call.
+  status: draft
+  notes: |-
+    Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
+    SIR_CLOCK_WATCH. sir::clock::resident (Loop::home, sources). Before, the binding's own shadow stores counted as
+    another code's writes, so every table word reading a shadow was refilled on every call. trk: 90 -> 108 of 108
+    table words resident; the bound block 24.6 -> 14.4 cycles a sample on adsp-2146x.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (all binding programs with the setting's default);
+    trk output hashes on both CPUs.
+- id: REQ-TC-1008
+  title: Table words watched for other code's writes
+  text: Where watched residency is enabled, when a table word of a bound kernel reads instance words that other code
+    may change, the toolchain shall keep the table word across calls, keep each such word's value at the last refill
+    in the kernel's reserve, and refill the table on a call where one of them differs, when the obligation of the
+    test is discharged.
+  status: draft
+  notes: |-
+    Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. The snapshot
+    words follow the kernel's instance and horizon words in the reserve, per instance. The test is
+    ((dirty ^ 1) | (w0 ^ s0) | ..) != 0 at the loop's entry, after every store of the function before it; obligation
+    watch_test_obligation in the sir-smt ledger. A call inside the loop with the instance keeps the word not
+    resident. sir::clock::resident (Loop::watched), bind.rs (reside, Site::setup, Site::refill).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  - analysis
+  verificationCriteria: crates/sir-smt/tests/ledger.rs watch_obligation_is_recorded; crates/sharc-cc/tests/clockk_sim.rs.
+- id: REQ-TC-1009
+  title: The record's words not cleared before the copy in
+  text: Where the record form and the lean copy in are enabled, when the compiler emits the code that prepares a
+    kernel's instance for a call, the toolchain shall not clear the words of the record, which the copy in then
+    stores.
+  status: draft
+  notes: |-
+    Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
+    SIR_CLOCK_COPYIN. sir::clock::bind (Site::setup). trk: 33 of the 45 cleared words a call.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (record programs); trk output hashes on both CPUs.
 - id: REQ-TC-974
   title: What the compiler asks the kernel engine for, written for diagnosis
   text: Where the kernel diagnosis is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall

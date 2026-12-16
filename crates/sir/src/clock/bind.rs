@@ -200,8 +200,8 @@ pub(super) struct Cx<'a> {
     skew: Option<&'a super::kdesc::SkewDesc>,
     /// All record objects placed by the engine, by object name without `REC.`.
     rec_places: BTreeMap<String, (u32, bool)>,
-    /// Whether sliced fast-fire (`SIR_CLOCK_SLICE=1`, with `fast_fire`) is enabled.
-    pub(super) slice: bool,
+    /// How the fire and the bound block are built.
+    pub(super) fire: FireOpts,
     /// Offset (relative to `k`, in DM words) of the wrapping epoch word `E`, followed by
     /// per-horizon deadline words `T_0..T_{m-1}` (`None` when incremental budget is inactive).
     pub(super) horizon_base: Option<u32>,
@@ -340,6 +340,23 @@ fn instance(f: &Function, lf: &Lifted) -> R<Value> {
     }
 }
 
+/// How the fire and the bound block of a binding are built.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FireOpts {
+    /// Whether sliced fast-fire (`SIR_CLOCK_SLICE=1`, with `fast_fire`) is enabled.
+    pub(super) slice: bool,
+    /// Whether a call guard's rest is built from the equations (`SIR_CLOCK_REST=1`, with
+    /// `fast_fire`; clocking.md 4.28).
+    pub(super) rest_eq: bool,
+    /// With `rest_eq`: the rest from the equations whatever its length (the probe of
+    /// [`rest_of`]); else the shorter of it and the copy of the blocks.
+    pub(super) rest_only: bool,
+    /// Words other code may change that resident table words read (clocking.md 4.28,
+    /// `SIR_CLOCK_WATCH`): each with the word of the program's instance that keeps its
+    /// value at the last refill.
+    pub(super) watch: Vec<(i64, u32)>,
+}
+
 impl<'a> Cx<'a> {
     // TRLC-LINKS: REQ-TC-833, REQ-TC-942
     /// The loop of `lf` in `f` as binding needs it, or why it does not bind.
@@ -376,7 +393,7 @@ impl<'a> Cx<'a> {
             elapsed_word: plan.has_lazy().then_some(0),
             skew: d.skew.as_ref(),
             rec_places: BTreeMap::new(),
-            slice: false,
+            fire: FireOpts::default(),
             horizon_base: None,
         })
     }
@@ -1551,7 +1568,7 @@ impl<'a> Site<'a> {
         })
     }
 
-    // TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-900, REQ-TC-930
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-900, REQ-TC-930, REQ-TC-1008, REQ-TC-1009
     /// Fills the instance before the call: the table words stored on every call, the other
     /// words of both parts zero, the record's words; the test whether the dirty word is
     /// zero, if any.
@@ -1564,7 +1581,12 @@ impl<'a> Site<'a> {
         {
             super::fire::init_horizons(b, cx, (kk, hb));
         }
-        let table: BTreeSet<(u32, bool)> = bound.tables.iter().map(|t| (t.word, t.pm)).collect();
+        let mut table: BTreeSet<(u32, bool)> =
+            bound.tables.iter().map(|t| (t.word, t.pm)).collect();
+        if super::settings::on("SIR_CLOCK_COPYIN") {
+            // The record's words: the copy below stores every one of them.
+            table.extend(cx.record.iter().map(|(_, at, pm)| (*at, *pm)));
+        }
         let dm = (0..bound.inst_words).filter(|w| *w > 0 || kk.1.is_none());
         let state = dm
             .map(|w| (w, false))
@@ -1579,11 +1601,30 @@ impl<'a> Site<'a> {
             let a = word_at(b, cx.inst, d);
             let v = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
             let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
-            b.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Eq), vec![v, zero])
+            if cx.fire.watch.is_empty() {
+                return b.push((Opcode::Cmp, Type::I1), Imm::Cond(Cond::Eq), vec![v, zero]);
+            }
+            // Dirty (zero), or a watched word is not as at the last refill: the dirty word
+            // is 0 or 1, so `dirty ^ 1` is not zero exactly when it is dirty.
+            let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
+            let mut acc = b.push((Opcode::Xor, Type::I32), Imm::None, vec![v, one]);
+            for (w, at) in &cx.fire.watch {
+                let a = word_at_i64(b, cx.inst, *w);
+                let now = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
+                let s = word_at(b, cx.inst, *at);
+                let then = b.push((Opcode::Load, Type::I32), Imm::None, vec![s]);
+                let diff = b.push((Opcode::Xor, Type::I32), Imm::None, vec![now, then]);
+                acc = b.push((Opcode::Or, Type::I32), Imm::None, vec![acc, diff]);
+            }
+            b.push(
+                (Opcode::Cmp, Type::I1),
+                Imm::Cond(Cond::Ne),
+                vec![acc, zero],
+            )
         }))
     }
 
-    // TRLC-LINKS: REQ-TC-869
+    // TRLC-LINKS: REQ-TC-869, REQ-TC-1008
     /// With a dirty word: the code that stores the resident table words and sets the dirty
     /// word to one.
     fn refill(&self, b: &mut Builder) -> R<Option<Vec<Inst>>> {
@@ -1601,6 +1642,12 @@ impl<'a> Site<'a> {
         let a = word_at(b, self.cx.inst, d);
         let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
         b.store(a, one);
+        for (w, at) in &self.cx.fire.watch {
+            let a = word_at_i64(b, self.cx.inst, *w);
+            let now = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
+            let s = word_at(b, self.cx.inst, *at);
+            b.store(s, now);
+        }
         Ok(Some(std::mem::take(&mut b.insts)))
     }
 
@@ -1936,17 +1983,35 @@ pub(super) struct Job<'a> {
     pub names: &'a Names,
     pub fast_fire: bool,
     pub slice: bool,
+    pub rest_eq: bool,
 }
 
 // TRLC-LINKS: REQ-TC-839, REQ-TC-862
 /// The instance words the rest of the iteration of `job` after the hot one needs as the
 /// iteration found them although the hot iteration overwrites them, and what that rest
 /// reads and writes of the loop's memory.
+///
+/// With the rest from the equations (`job.rest_eq`, clocking.md 4.28) the binding takes
+/// the shorter of it and the copy of the blocks, which it knows only with the table words
+/// it binds: the words and accesses are those of both, so the description holds for
+/// either.
 pub(super) fn rest_of(f: &Function, job: &Job) -> R<(Vec<i64>, Touched)> {
-    let cx = Cx::new(f, (job.lf, job.plan), job.desc)?;
+    let mut cx = Cx::new(f, (job.lf, job.plan), job.desc)?;
+    cx.fire.slice = job.slice;
     let shape = (job.names.exact.as_str(), true, Form::Rest(None));
-    let probe = exact_for((f, &cx), shape, (&every_coef(&cx), job.fast_fire))?;
-    Ok((probe.old.into_keys().collect(), probe.touched))
+    let tables = every_coef(&cx);
+    let probe = exact_for((f, &cx), shape, (&tables, job.fast_fire))?;
+    let mut old: BTreeSet<i64> = probe.old.into_keys().collect();
+    let mut touched = probe.touched;
+    if job.rest_eq && job.fast_fire {
+        (cx.fire.rest_eq, cx.fire.rest_only) = (true, true);
+        let eq = exact_for((f, &cx), shape, (&tables, true))?;
+        old.extend(eq.old.into_keys());
+        touched.reads.extend(eq.touched.reads);
+        touched.writes.extend(eq.touched.writes);
+        touched.all |= eq.touched.all;
+    }
+    Ok((old.into_iter().collect(), touched))
 }
 
 // TRLC-LINKS: REQ-TC-930
@@ -1976,19 +2041,19 @@ fn place_pm(
     Ok(Some((room.at, part)))
 }
 
-// TRLC-LINKS: REQ-TC-869
+// TRLC-LINKS: REQ-TC-869, REQ-TC-1008
 /// Reserves `bound.inst_words + 1` words (plus incremental horizon storage when it fits)
 /// in the resident reserve and returns `(base, has_horizons)`.
-fn take_resident_slot(cx: &Cx, bound: &Bound, form: Form) -> R<(u32, bool)> {
+fn take_resident_slot(cx: &Cx, bound: &Bound, (form, watch): (Form, u32)) -> R<(u32, bool)> {
     let extra = super::fire::budget_extra_words(cx, form);
     let with_extra = extra
-        .checked_add(bound.inst_words + 1)
+        .checked_add(bound.inst_words + 1 + watch)
         .filter(|_| extra > 0)
         .and_then(super::resident::take);
     match with_extra {
         Some(base) => Ok((base, true)),
         None => Ok((
-            super::resident::take(bound.inst_words + 1)
+            super::resident::take(bound.inst_words + 1 + watch)
                 .ok_or("the kernel's instance does not fit the reserve")?,
             false,
         )),
@@ -2021,7 +2086,7 @@ fn trace_resident(
     );
 }
 
-// TRLC-LINKS: REQ-TC-869
+// TRLC-LINKS: REQ-TC-869, REQ-TC-1007, REQ-TC-1008
 /// Places the instance of kernel `bound` of `job` in the reserve (`reserve`: where the
 /// request said it would be) and sets [`Cx::place`]; its dirty words and which of its
 /// table words are resident.
@@ -2031,15 +2096,6 @@ fn reside(
     (job, bound, reserve, form): (&Job, &Bound, Option<(u32, u32)>, Form),
 ) -> R<(Vec<u32>, Vec<bool>)> {
     let lf = job.lf;
-    let (base, has_horizons) = take_resident_slot(cx, bound, form)?;
-    if reserve.is_some_and(|r| r.0 != base) {
-        return Err("the kernel's instance is not where the reserve said".into());
-    }
-    cx.place = Some(base);
-    if has_horizons {
-        cx.horizon_base = Some(bound.inst_words + 1);
-    }
-    let dirty = vec![base + bound.inst_words];
     let lp = super::resident::Loop {
         f,
         lf,
@@ -2049,10 +2105,50 @@ fn reside(
     };
     let below = f.attrs.reserve.map_or(0, |r| i64::from(r.off));
     let foreign = lp.foreign();
-    let stays = |t: &TableWord| lp.resident(t.value.as_ref(), (&foreign, below));
-    let resident: Vec<bool> = bound.tables.iter().map(stays).collect();
+    let stays = |t: &TableWord| lp.watched(t.value.as_ref(), (&foreign, below));
+    let stays: Vec<Option<BTreeSet<i64>>> = bound.tables.iter().map(stays).collect();
+    let watch: BTreeSet<i64> = stays.iter().flatten().flatten().copied().collect();
+    let resident: Vec<bool> = stays.iter().map(Option::is_some).collect();
+    let (base, has_horizons) = take_resident_slot(cx, bound, (form, watch.len() as u32))?;
+    if reserve.is_some_and(|r| r.0 != base) {
+        return Err("the kernel's instance is not where the reserve said".into());
+    }
+    cx.place = Some(base);
+    let extra = match has_horizons {
+        true => {
+            cx.horizon_base = Some(bound.inst_words + 1);
+            super::fire::budget_extra_words(cx, form)
+        }
+        false => 0,
+    };
+    let snap = base + bound.inst_words + 1 + extra;
+    cx.fire.watch = watch.iter().zip(snap..).map(|(w, at)| (*w, at)).collect();
+    let dirty = vec![base + bound.inst_words];
     trace_resident((f, lf), (base, &bound.tables), &resident);
+    trace_reasons((&lp, &foreign, below), (&bound.tables, &resident), &watch);
     Ok((dirty, resident))
+}
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-1008
+/// `SIR_CLOCK_TRACE`: the words other code may change that resident table words watch,
+/// and why each table word that is not resident is not.
+fn trace_reasons(
+    (lp, foreign, below): (&super::resident::Loop, &super::resident::Writes, i64),
+    (tables, resident): (&[TableWord], &[bool]),
+    watch: &BTreeSet<i64>,
+) {
+    if std::env::var_os("SIR_CLOCK_TRACE").is_none() {
+        return;
+    }
+    let (f, header) = (lp.f, lp.lf.l.header);
+    if !watch.is_empty() {
+        let note = format!("resident table words watch words {watch:?} of other code");
+        super::trace(f, header, &note);
+    }
+    for (t, _) in tables.iter().zip(resident).filter(|t| !*t.1) {
+        let why = lp.why_not(t.value.as_ref(), (foreign, below));
+        super::trace(f, header, &format!("not resident: {} {why}", t.word));
+    }
 }
 
 // TRLC-LINKS: REQ-TC-869, REQ-TC-900, REQ-TC-930, REQ-TC-942
@@ -2096,7 +2192,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     let (lf, names) = (job.lf, job.names);
     let mut cx = Cx::new(f, (lf, job.plan), job.desc)?;
     skew_split_holds(lf, job.desc.skew.as_ref())?;
-    cx.slice = job.slice;
+    (cx.fire.slice, cx.fire.rest_eq) = (job.slice, job.rest_eq);
     let name = names.exact.as_str();
     let form = match job.desc.after {
         true => Form::Rest(Some(&job.desc.old)),
@@ -3029,7 +3125,7 @@ mod tests {
             elapsed_word: None,
             skew: None,
             rec_places: BTreeMap::new(),
-            slice: false,
+            fire: FireOpts::default(),
             horizon_base: None,
         };
         let bound = Bound {

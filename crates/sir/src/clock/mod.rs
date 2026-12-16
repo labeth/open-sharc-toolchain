@@ -68,7 +68,7 @@ pub use lazy::{
     budget_min_obligation, budget_sub_obligation, counter_step_obligation, epoch_sub_obligation,
     horizon_step_obligation, latch_obligation, LATCH_KINDS,
 };
-pub use resident::{mark_inits, survey, survey_of, PmRoom, Survey, Writes};
+pub use resident::{mark_inits, survey, survey_of, watch_test_obligation, PmRoom, Survey, Writes};
 pub use residual::ResidualReport;
 pub use table::{set_asker, set_prover, Prover};
 
@@ -308,6 +308,7 @@ fn bind_planned(
     let params = f.blocks[lf.l.header].params.clone();
     let fast_fire = fast_fire_on(&how);
     let slice = fast_fire && slice_on(&how);
+    let rest_eq = fast_fire && settings::on("SIR_CLOCK_REST");
     let job = |desc| bind::Job {
         lf,
         plan,
@@ -315,6 +316,7 @@ fn bind_planned(
         names: &names,
         fast_fire,
         slice,
+        rest_eq,
     };
     let first = kdesc::describe(plan, &params, &opt)?;
     let desc = match how.exit {

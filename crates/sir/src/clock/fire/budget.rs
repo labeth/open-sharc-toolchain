@@ -258,7 +258,8 @@ pub(super) fn extract_horizon_nodes(cx: &Cx) -> Option<(u32, Vec<HorizonNode>)> 
 /// Number of extra DM words (`1 + m`, or `0` when inactive) needed in the kernel instance
 /// for the wrapping epoch and per-horizon deadlines of `(cx, form)`.
 pub(crate) fn extra_words(cx: &Cx, form: Form) -> u32 {
-    if !cx.slice || !matches!(form, Form::Whole) || has_int_div_or_rem_cx(cx) {
+    let eq = matches!(form, Form::Whole) || (cx.fire.rest_eq && matches!(form, Form::Rest(_)));
+    if !cx.fire.slice || !eq || has_int_div_or_rem_cx(cx) {
         return 0;
     }
     extract_horizon_nodes(cx).map_or(0, |(_, nodes)| 1 + nodes.len() as u32)

@@ -12,7 +12,7 @@ use super::emit::{DagEmitter, EmitCache, OutsideDefs};
 use super::fill::{fill_fast, fill_sliced, SliceFillCtx};
 use super::plan::{
     partition_groups, promote_guarded_selects, specialize_dag, GuardGroup, PromotedEmit,
-    PromotedSelect,
+    PromotedSelect, SpecMemo,
 };
 use super::sched::{
     order_group_items, order_stage_items, schedule_uncond_and_war, GroupIndex, StageItems,
@@ -22,7 +22,7 @@ use super::short::{plan_or_short, unwrap_or_root, OrEnv};
 use super::slice::{RecordedOr, SlicePlan};
 use super::{
     baddr, bkernel, bpart_word, bpush, bstore, guard_to_i1, is_computed_op, shadow_map_of,
-    to_nonzero,
+    to_nonzero, walk_until,
 };
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,11 +102,35 @@ fn index_stages_and_promoted(
     (group_word_stage, stop_base, promoted_by_group)
 }
 
+// TRLC-LINKS: REQ-TC-952, REQ-TC-1005
+/// The loop's outputs, specialized in `dag`: for the rest of a call guard (`rest`) without
+/// those the hot iteration stored.
+fn spec_outs(cx: &Cx, (dag, memo): (&mut Dag, &mut SpecMemo), rest: bool) -> Vec<(Inst, Id, Id)> {
+    let hot_outs: BTreeSet<(Id, Id)> = match rest {
+        true => cx.plan.outs.iter().copied().collect(),
+        false => BTreeSet::new(),
+    };
+    let outs = cx
+        .lf
+        .outs
+        .iter()
+        .filter(|o| !hot_outs.contains(&(o.addr, o.val)));
+    outs.map(|o| {
+        let addr = specialize_dag((&mut *dag, &mut *memo), o.addr, None);
+        (
+            o.store.clone(),
+            addr,
+            specialize_dag((&mut *dag, &mut *memo), o.val, None),
+        )
+    })
+    .collect()
+}
+
 impl WholePlan {
     // TRLC-LINKS: REQ-TC-952
     /// Builds the equation plan for `cx`, returning `None` if an integer `Div`/`Rem` is
     /// present so the caller can fall back to the cloned-CFG form.
-    fn build(cx: &Cx) -> Option<Self> {
+    fn build(cx: &Cx, rest: Option<&RestSeed>) -> Option<Self> {
         let lf = cx.lf;
         let shadow_map = shadow_map_of(cx.plan);
         let raw_next: BTreeMap<Key, Id> = lf
@@ -124,18 +148,13 @@ impl WholePlan {
             .into_iter()
             .map(|(k, n)| (k, specialize_dag((&mut dag, &mut spec_memo), n, None)))
             .collect();
-        let outs: Vec<(Inst, Id, Id)> = lf
-            .outs
-            .iter()
-            .map(|o| {
-                (
-                    o.store.clone(),
-                    specialize_dag((&mut dag, &mut spec_memo), o.addr, None),
-                    specialize_dag((&mut dag, &mut spec_memo), o.val, None),
-                )
-            })
-            .collect();
-        let (stages, uncond) = partition_groups((&mut dag, &mut spec_memo), &next);
+        let outs = spec_outs(cx, (&mut dag, &mut spec_memo), rest.is_some());
+        let (stages, mut uncond) = partition_groups((&mut dag, &mut spec_memo), &next);
+        // The rest of a call guard: a word the hot iteration stored with its exact value
+        // is not stored again (its value is read from the word, [`RestSeed`]).
+        if let Some(r) = rest {
+            uncond.retain(|(k, _)| !r.same.contains(k));
+        }
         let promoted =
             promote_guarded_selects((&mut dag, &mut spec_memo), &stages, (&uncond, &outs));
         let plan = schedule_uncond_and_war((&dag, &stages), &promoted, (&uncond, &outs));
@@ -443,6 +462,8 @@ struct WholeBuilder<'a> {
     commit_pm: Option<Value>,
     slice_plan: Option<SlicePlan>,
     event_mask: Option<Value>,
+    /// The rest of a call guard: the frame of the words kept as the iteration found them.
+    frame: Option<RestFrame>,
 }
 
 /// Pending instance-word and promoted-slot stores accumulated for one guarded group SCC.
@@ -539,7 +560,7 @@ impl<'a> WholeBuilder<'a> {
         let promoted_slots = Self::alloc_promoted_slots(&mut c, &mut outside.entry, &wp.promoted);
         let body_start = c.add_block();
         let lazy = LazyPlan::build(cx, wp);
-        let slice_plan = cx.slice.then(|| SlicePlan::build(cx, wp));
+        let slice_plan = cx.fire.slice.then(|| SlicePlan::build(cx, wp));
         Self {
             ir: WholeIr {
                 c,
@@ -560,6 +581,7 @@ impl<'a> WholeBuilder<'a> {
             commit_pm: None,
             slice_plan,
             event_mask: None,
+            frame: None,
         }
     }
 
@@ -785,7 +807,7 @@ impl<'a> WholeBuilder<'a> {
     /// Emits DAG node `n` with `Or`-chain short-circuiting (and sliced recording when
     /// enabled), advancing `self.cur_blk`.
     fn emit_stage_node(&mut self, n: Id) -> R<(Value, Option<RecordedOr>)> {
-        let slice = self.ir.cx.slice;
+        let slice = self.ir.cx.fire.slice;
         let lazy_vals = self.elapsed_val.zip(self.step_val);
         let mut em = self
             .ir
@@ -1587,7 +1609,12 @@ impl<'a> WholeBuilder<'a> {
         if !env && !self.ir.outside.handed.is_empty() {
             return Err("an outside value the table words bring in".into());
         }
-        let params = exact_params(cx, (self.kernel, env.then_some(self.env_ptr), None));
+        let framed = self
+            .frame
+            .as_ref()
+            .filter(|fr| !fr.at.is_empty())
+            .map(|fr| fr.ptr);
+        let params = exact_params(cx, (self.kernel, env.then_some(self.env_ptr), framed));
         self.ir.c.sig = Sig {
             params: params.iter().map(|p| self.ir.c.ty(*p)).collect(),
             ret: None,
@@ -1606,14 +1633,218 @@ impl<'a> WholeBuilder<'a> {
             .chain(self.commit_pm)
             .collect();
         own.extend(self.state.promoted_slots.values().copied());
+        own.extend(self.frame.as_ref().map(|fr| fr.ptr));
         let touched = touched(&self.ir.c, cx, &own);
         Ok(Routine {
             func: self.ir.c,
             handed: self.ir.outside.handed,
-            old: BTreeMap::new(),
+            old: self.frame.map(|fr| fr.at).unwrap_or_default(),
             touched,
         })
     }
+}
+
+/// What the hot iteration of a call guard left in the instance (clocking.md 4.28,
+/// REQ-TC-1005): the words it stored with their exact next value, and the words it
+/// overwrote (stored with any value but the one the iteration found).
+pub(super) struct RestSeed {
+    same: BTreeSet<Key>,
+    over: BTreeSet<Key>,
+}
+
+impl RestSeed {
+    // TRLC-LINKS: REQ-TC-1005
+    /// The seed of `cx`'s plan: its hot stores against the exact equations.
+    pub(super) fn of(cx: &Cx) -> Self {
+        let (lf, plan) = (cx.lf, cx.plan);
+        let same = plan
+            .stores
+            .iter()
+            .filter(|(k, v)| lf.next.get(*k) == Some(*v))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let kept = |k: &Key, v: Id| matches!(plan.dag.node(v), Node::Prev(j) if j == k);
+        let over = plan
+            .stores
+            .iter()
+            .filter(|(k, v)| !kept(k, **v))
+            .map(|(k, _)| k.clone())
+            .collect();
+        RestSeed { same, over }
+    }
+}
+
+/// The frame of a call guard's rest: its pointer (a parameter), the frame word of each
+/// instance word kept as the iteration found it, and whether new words get the next one.
+struct RestFrame {
+    ptr: Value,
+    at: BTreeMap<i64, u32>,
+    open: bool,
+}
+
+impl RestFrame {
+    // TRLC-LINKS: REQ-TC-1005
+    /// The frame word of instance word `w`; `None` when a closed frame does not keep it.
+    fn word(&mut self, w: i64) -> Option<u32> {
+        let next = self.at.len() as u32;
+        match self.at.get(&w) {
+            Some(at) => Some(*at),
+            None if self.open => Some(*self.at.entry(w).or_insert(next)),
+            None => None,
+        }
+    }
+}
+
+impl WholeBuilder<'_> {
+    // TRLC-LINKS: REQ-TC-1005
+    /// The nodes the hot iteration left in a word it stored with the exact value: such a
+    /// word is not stored again, so the node (or, for a shift, the old value of another
+    /// word) is read from it at any point of the rest.
+    fn seed_same(&mut self, seed: &RestSeed) -> BTreeSet<Id> {
+        let (lf, dag) = (self.ir.cx.lf, &self.wp.dag);
+        let worth = |n: &Id| is_computed_op(dag, *n) || matches!(dag.node(*n), Node::Prev(_));
+        let nodes = seed.same.iter().flat_map(|k| {
+            let both = [lf.next.get(k).copied(), self.wp.next.get(k).copied()];
+            both.into_iter()
+                .flatten()
+                .filter(worth)
+                .map(move |n| (n, k))
+        });
+        let mut seeded = BTreeSet::new();
+        for (n, k) in nodes.collect::<Vec<_>>() {
+            if let std::collections::btree_map::Entry::Vacant(e) = self.state.stored_word.entry(n) {
+                e.insert(k.clone());
+                seeded.insert(n);
+            }
+        }
+        seeded
+    }
+
+    // TRLC-LINKS: REQ-TC-1005
+    /// The words of `seed.over` whose value as the iteration found it the rest may read:
+    /// every `Prev` its roots reach without passing a node read from a word.
+    fn over_read(&self, seed: &RestSeed, seeded: &BTreeSet<Id>) -> BTreeSet<Key> {
+        let wp = self.wp;
+        let mut roots: Vec<Id> = wp.plan.by_stage.iter().flatten().map(|(_, n)| *n).collect();
+        for g in wp.stages.iter().flatten() {
+            roots.push(g.guard.node());
+            roots.extend(g.words.iter().map(|w| w.val));
+        }
+        for p in wp.promoted.values() {
+            roots.extend([p.active, p.inactive]);
+        }
+        roots.extend(wp.outs.iter().flat_map(|(_, a, v)| [*a, *v]));
+        let mut read = BTreeSet::new();
+        walk_until((&wp.dag, seeded), &roots, |id| {
+            if seeded.contains(&id) {
+                return;
+            }
+            if let Node::Prev(k) = wp.dag.node(id) {
+                if seed.over.contains(k) {
+                    read.insert(k.clone());
+                }
+            }
+        });
+        read
+    }
+
+    // TRLC-LINKS: REQ-TC-1005
+    /// The words of `seed.over` the rest puts back as the iteration found them: those not
+    /// stored with the exact value and not stored again on every path.
+    fn put_back(&self, seed: &RestSeed) -> Vec<Key> {
+        let by_stage = self.wp.plan.by_stage.iter().flatten();
+        let stored: BTreeSet<&Key> = by_stage.map(|(k, _)| k).collect();
+        let back = seed.over.iter().filter(|k| !seed.same.contains(*k));
+        back.filter(|k| !stored.contains(k)).cloned().collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-1005
+    /// A load of word `at` of `base` of type `ty` in the routine's entry.
+    fn load_at_entry(&mut self, (base, at): (Value, i64), ty: Type) -> Value {
+        let c = &mut self.ir.c;
+        let (off, a, v) = (
+            c.new_value(Type::I32),
+            c.new_value(Type::Ptr(Space::Dm)),
+            c.new_value(ty),
+        );
+        let entry = &mut self.ir.outside.entry;
+        entry.push(inst(
+            (off, Type::I32),
+            Opcode::Const,
+            (Imm::Int(at), vec![]),
+        ));
+        let ptr = (a, Type::Ptr(Space::Dm));
+        entry.push(inst(ptr, Opcode::PtrAdd, (Imm::None, vec![base, off])));
+        entry.push(inst((v, ty), Opcode::Load, (Imm::None, vec![a])));
+        v
+    }
+
+    // TRLC-LINKS: REQ-TC-1005
+    /// Makes the builder the rest of a call guard's exact iteration after the hot one
+    /// (clocking.md 4.28): values the hot iteration left in words it stored with the exact
+    /// value are read from them, a word it overwrote is read as the iteration found it from
+    /// another word holding that value or else from the frame (`old`: the frame's words,
+    /// `None` to number them as they come), and an overwritten word the rest may not store
+    /// again is first put back. `Ok(false)` when a closed frame lacks a word.
+    fn seed_rest(&mut self, seed: &RestSeed, old: Option<&BTreeMap<i64, u32>>) -> R<bool> {
+        let cx = self.ir.cx;
+        let ptr = self.ir.c.new_value(Type::Ptr(Space::Dm));
+        let mut frame = RestFrame {
+            ptr,
+            at: old.cloned().unwrap_or_default(),
+            open: old.is_none(),
+        };
+        let seeded = self.seed_same(seed);
+        let mut need = self.over_read(seed, &seeded);
+        let back = self.put_back(seed);
+        need.extend(back.iter().cloned());
+        for k in &need {
+            let prev = self.wp.dag.find_prev(k);
+            let held = prev.and_then(|p| self.state.stored_word.get(&p).cloned());
+            let from = match held {
+                Some(j) => Some((cx.inst, j.1)),
+                None => frame.word(k.1).map(|w| (frame.ptr, i64::from(w))),
+            };
+            let Some((base, at)) = from else {
+                return Ok(false);
+            };
+            let v = self.load_at_entry((base, at), cx.lf.word_ty[k]);
+            self.state.saved_prev.insert(k.clone(), v);
+        }
+        for k in &back {
+            let v = self.state.saved_prev[k];
+            let a = baddr((&mut self.ir.c, self.body_start), (cx.inst, k.1));
+            bstore((&mut self.ir.c, self.body_start), (a, v));
+        }
+        self.frame = Some(frame);
+        Ok(true)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1005, REQ-TC-1006
+/// Builds the rest of a call guard's exact iteration (its routine after the hot iteration
+/// and its stores) from the equations, as [`exact_whole_fast`] builds the whole one, with
+/// its groups, lazy commits and sliced refill (clocking.md 4.28): the hot iteration's
+/// values are read where it stored them. `old`: the frame's words ([`Form::Rest`]).
+/// `Ok(None)` (the caller takes the copy of the blocks) for an integer division or
+/// remainder, or a word the frame does not keep.
+pub(super) fn exact_rest_eq(
+    (f, cx): (&Function, &Cx),
+    (name, env, old): (&str, bool, Option<&BTreeMap<i64, u32>>),
+    tables: &[TableWord],
+) -> R<Option<Routine>> {
+    let seed = RestSeed::of(cx);
+    let Some(wp) = WholePlan::build(cx, Some(&seed)) else {
+        return Ok(None);
+    };
+    let mut b = WholeBuilder::new((f, cx), &wp, name);
+    if !b.seed_rest(&seed, old)? {
+        return Ok(None);
+    }
+    for s in 0..=wp.stages.len() {
+        b.emit_stage(s, tables)?;
+    }
+    Ok(Some(b.finish(env, tables)?))
 }
 
 // TRLC-LINKS: REQ-TC-952, REQ-TC-953, REQ-TC-954, REQ-TC-942
@@ -1629,7 +1860,7 @@ pub(super) fn exact_whole_fast(
     (name, env): (&str, bool),
     tables: &[TableWord],
 ) -> R<Option<Routine>> {
-    let Some(wp) = WholePlan::build(cx) else {
+    let Some(wp) = WholePlan::build(cx, None) else {
         return Ok(None);
     };
     let mut b = WholeBuilder::new((f, cx), &wp, name);

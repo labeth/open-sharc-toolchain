@@ -289,3 +289,13 @@ fn slice_and_horizon_obligations_are_recorded() {
         assert!(v.discharged(), "select_nest_comm {ty:?}: {v:?}");
     }
 }
+
+// TRLC-LINKS: REQ-TC-1008, REQ-TC-797
+/// The test of watched table words (dirty word, snapshot compares) is in the build's
+/// ledgers. (In update mode this test proves and records it.)
+#[test]
+fn watch_obligation_is_recorded() {
+    let f = sir::clock::watch_test_obligation();
+    let v = sir_smt::ledger::decide(&f, 60_000);
+    assert!(v.discharged(), "watch test: {v:?}");
+}

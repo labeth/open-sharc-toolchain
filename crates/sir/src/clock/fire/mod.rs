@@ -35,21 +35,50 @@ use crate::ir::*;
 use plan::GuardKey;
 use std::collections::{BTreeMap, BTreeSet};
 
-// TRLC-LINKS: REQ-TC-951
+// TRLC-LINKS: REQ-TC-951, REQ-TC-1005
 /// Builds the fast-fire routine function: equation-driven for [`Form::Whole`] (falling back
-/// to the cloned-CFG path if an integer division or remainder is present), and shadow-promoted
-/// cloned-CFG with demand-driven refill for [`Form::Rest`].
+/// to the cloned-CFG path if an integer division or remainder is present), and for
+/// [`Form::Rest`] shadow-promoted cloned-CFG with demand-driven refill or, with
+/// `cx.fire.rest_eq` (clocking.md 4.28), the equation-driven rest when it has fewer
+/// instructions.
 pub(super) fn exact_fast(
     (f, cx): (&Function, &Cx),
     (name, env, form): (&str, bool, Form),
     tables: &[TableWord],
 ) -> R<Routine> {
-    if matches!(form, Form::Whole) {
-        if let Some(r) = whole::exact_whole_fast((f, cx), (name, env), tables)? {
-            return Ok(r);
+    match form {
+        Form::Whole => {
+            if let Some(r) = whole::exact_whole_fast((f, cx), (name, env), tables)? {
+                return Ok(r);
+            }
         }
+        Form::Rest(old) if cx.fire.rest_eq => {
+            if let Some(r) = whole::exact_rest_eq((f, cx), (name, env, old), tables)? {
+                return Ok(shorter_rest((f, cx), (name, env, form), (tables, r)));
+            }
+        }
+        Form::Rest(_) => {}
     }
     rest::exact_rest_fast((f, cx), (name, env, form), tables)
+}
+
+// TRLC-LINKS: REQ-TC-1005
+/// The rest from the equations `eq`, or the copy of the blocks when that is shorter: the
+/// copy branches on what the hot iteration found, which can be less than the equations
+/// recompute. `eq` alone for the probe ([`super::bind::rest_of`], `rest_only`).
+fn shorter_rest(
+    (f, cx): (&Function, &Cx),
+    shape: (&str, bool, Form),
+    (tables, eq): (&[TableWord], Routine),
+) -> Routine {
+    if cx.fire.rest_only {
+        return eq;
+    }
+    let size = |r: &Routine| r.func.blocks.iter().map(|b| b.insts.len()).sum::<usize>();
+    match rest::exact_rest_fast((f, cx), shape, tables) {
+        Ok(copy) if size(&copy) < size(&eq) => copy,
+        _ => eq,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-952

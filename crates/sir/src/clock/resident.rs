@@ -470,20 +470,126 @@ impl Loop<'_> {
         r: Option<&super::kdesc::Ref>,
         (foreign, below): (&Writes, i64),
     ) -> bool {
+        let (ok, src) = self.sources(r);
+        let fine = |w: &i64| (0..below).contains(w) && !foreign.has(*w);
+        let unstored = |w: &i64| self.unstored(*w);
+        ok && src.loop_words.iter().all(fine) && src.before.iter().all(|w| fine(w) && unstored(w))
+    }
+
+    // TRLC-LINKS: REQ-TC-869, REQ-TC-1007
+    /// Whether a table word holding `r` is computed from constants, the instance pointer
+    /// and instance words alone, and those words (a shadow by its home).
+    fn sources(&self, r: Option<&super::kdesc::Ref>) -> (bool, Sources) {
         use super::kdesc::Ref;
         let mut src = Sources::default();
         let ok = match r {
             None | Some(Ref::Bits(_) | Ref::Int(_)) => true,
             Some(Ref::Word(w)) => {
-                src.loop_words.insert(*w);
+                src.loop_words.insert(self.home(*w));
                 true
             }
             Some(Ref::Value(v)) => self.leaf(*v, &mut src),
             Some(Ref::Coef(ix)) => self.coef(*ix, &mut src, &mut BTreeSet::new()),
         };
-        let fine = |w: &i64| (0..below).contains(w) && !foreign.has(*w);
-        let unstored = |w: &i64| !self.lf.next.contains_key(&(Root::Val(self.inst), *w));
-        ok && src.loop_words.iter().all(fine) && src.before.iter().all(|w| fine(w) && unstored(w))
+        (ok, src)
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// Whether the loop never stores instance word `w`.
+    fn unstored(&self, w: i64) -> bool {
+        !self.lf.next.contains_key(&(Root::Val(self.inst), w))
+    }
+
+    // TRLC-LINKS: REQ-TC-1007
+    /// A table word holding `r` that stays right from call to call as long as the words
+    /// other code may change keep their values (`SIR_CLOCK_WATCH=1`): those words, or
+    /// `None` when it is not one. Empty for a [`Loop::resident`] word. A watched word is
+    /// an instance word below the reserve that a table word reads as the loop finds it;
+    /// any other failure of [`Loop::resident`] stays one. The binding compares each with
+    /// its value at the last refill where the loop is entered, after every store of the
+    /// function before it; a word the loop stores too only costs a refill more (its fires
+    /// keep the table right within the call).
+    pub(super) fn watched(
+        &self,
+        r: Option<&super::kdesc::Ref>,
+        (foreign, below): (&Writes, i64),
+    ) -> Option<BTreeSet<i64>> {
+        if self.resident(r, (foreign, below)) {
+            return Some(BTreeSet::new());
+        }
+        if !super::settings::on("SIR_CLOCK_WATCH") || foreign.all || !watch_proved() {
+            return None;
+        }
+        let (ok, src) = self.sources(r);
+        let in_room = |w: &i64| (0..below).contains(w);
+        let before_fine = |w: &i64| in_room(w) && !foreign.has(*w) && self.unstored(*w);
+        let fine = ok && src.loop_words.iter().all(in_room) && src.before.iter().all(before_fine);
+        let watch: BTreeSet<i64> = src
+            .loop_words
+            .iter()
+            .filter(|w| foreign.has(**w))
+            .copied()
+            .collect();
+        fine.then_some(watch)
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// Why a table word holding `r` is not resident (a trace): the source words that are
+    /// outside the reserve's words, written by other code (`stored`: the loop stores it
+    /// too; `shadow`: a shadow), or read before the loop and stored by it.
+    pub(super) fn why_not(
+        &self,
+        r: Option<&super::kdesc::Ref>,
+        (foreign, below): (&Writes, i64),
+    ) -> String {
+        let (ok, src) = self.sources(r);
+        let mut why = Vec::new();
+        why.extend((!ok).then(|| "opaque".to_string()));
+        for w in src.loop_words.iter().chain(&src.before) {
+            let tag = match ((0..below).contains(w), foreign.has(*w)) {
+                (false, _) => "reserve",
+                (true, true) => self.foreign_tag(*w),
+                (true, false) => continue,
+            };
+            why.push(format!("{w}:{tag}"));
+        }
+        let stored = src.before.iter().filter(|w| !self.unstored(**w));
+        why.extend(stored.map(|w| format!("{w}:before")));
+        why.join(",")
+    }
+
+    // TRLC-LINKS: REQ-TC-869
+    /// What other code's write of word `w` is, for [`Loop::why_not`].
+    fn foreign_tag(&self, w: i64) -> &'static str {
+        let shadow = self.plan.shadows.iter().any(|(s, _)| s.1 == w);
+        match (self.unstored(w), shadow) {
+            (_, true) => "foreign-shadow",
+            (true, false) => "foreign",
+            (false, false) => "foreign-stored",
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1007
+    /// The word a table word reads for instance word `w` as the loop finds it: the home of
+    /// a shadow (a shadow is its home's value of the iteration before, which the binding
+    /// stores after every call and the refill reads from the home), else `w` itself.
+    fn home(&self, w: i64) -> i64 {
+        if !super::settings::on("SIR_CLOCK_WATCH") {
+            return w;
+        }
+        let mut at = w;
+        for _ in 0..self.plan.shadows.len() {
+            let next = self
+                .plan
+                .shadows
+                .iter()
+                .find(|(s, _)| s.1 == at && s.0 == Root::Val(self.inst));
+            match next {
+                Some((_, h)) if h.1 != w => at = h.1,
+                _ => break,
+            }
+        }
+        at
     }
 
     // TRLC-LINKS: REQ-TC-869
@@ -502,7 +608,7 @@ impl Loop<'_> {
         table::coef_value(&mut nodes, c);
         nodes.seen.into_iter().all(|n| match self.plan.dag.node(n) {
             Node::Prev(k) if k.0 == Root::Val(self.inst) => {
-                src.loop_words.insert(k.1);
+                src.loop_words.insert(self.home(k.1));
                 true
             }
             Node::Prev(_) => false,
@@ -660,4 +766,50 @@ fn konst(r: Value, n: i64) -> Inst {
         imm: Imm::Int(n),
         args: Vec::new(),
     }
+}
+
+// TRLC-LINKS: REQ-TC-1008
+/// Proof obligation for the test of watched table words (`SIR_CLOCK_WATCH`): for all `i32`
+/// `(d, a, b, x, y)` with `d` 0 or 1, `(d ^ 1) | (a ^ b)` is not zero exactly when `d` is
+/// zero or `a != b`, and `x | y` is not zero exactly when `x` or `y` is not. By induction
+/// on the watched words, the test `((d ^ 1) | (a0 ^ b0) | ..) != 0` holds exactly when the
+/// dirty word says dirty or a watched word is not its snapshot. Discharged when UNSAT.
+pub fn watch_test_obligation() -> Function {
+    let dag = Dag::default();
+    let mut ob = table::Ob::new(&dag);
+    let [d, a, b, x, y] = [(); 5].map(|_| ob.param(Type::I32));
+    let int = |ob: &mut table::Ob, n: i64| ob.push((Opcode::Const, Type::I32), Imm::Int(n), vec![]);
+    let op = |ob: &mut table::Ob, (op, ty): (Opcode, Type), args: [Value; 2]| {
+        ob.push((op, ty), Imm::None, args.to_vec())
+    };
+    let cmp = |ob: &mut table::Ob, c: Cond, args: [Value; 2]| {
+        ob.push((Opcode::Cmp, Type::I1), Imm::Cond(c), args.to_vec())
+    };
+    let (i32x, i1) = (|o| (o, Type::I32), |o| (o, Type::I1));
+    let (zero, one) = (int(&mut ob, 0), int(&mut ob, 1));
+    let d0 = cmp(&mut ob, Cond::Eq, [d, zero]);
+    let d1 = cmp(&mut ob, Cond::Eq, [d, one]);
+    let flag = op(&mut ob, i1(Opcode::Or), [d0, d1]);
+    let dx = op(&mut ob, i32x(Opcode::Xor), [d, one]);
+    let ab = op(&mut ob, i32x(Opcode::Xor), [a, b]);
+    let acc = op(&mut ob, i32x(Opcode::Or), [dx, ab]);
+    let test = cmp(&mut ob, Cond::Ne, [acc, zero]);
+    let differ = cmp(&mut ob, Cond::Ne, [a, b]);
+    let want = op(&mut ob, i1(Opcode::Or), [d0, differ]);
+    let wrong = op(&mut ob, i1(Opcode::Xor), [test, want]);
+    let bad_first = op(&mut ob, i1(Opcode::And), [flag, wrong]);
+    let xy = op(&mut ob, i32x(Opcode::Or), [x, y]);
+    let xy0 = cmp(&mut ob, Cond::Ne, [xy, zero]);
+    let x0 = cmp(&mut ob, Cond::Ne, [x, zero]);
+    let y0 = cmp(&mut ob, Cond::Ne, [y, zero]);
+    let either = op(&mut ob, i1(Opcode::Or), [x0, y0]);
+    let bad_or = op(&mut ob, i1(Opcode::Xor), [xy0, either]);
+    let bad = op(&mut ob, i1(Opcode::Or), [bad_first, bad_or]);
+    ob.finish(bad)
+}
+
+// TRLC-LINKS: REQ-TC-1008
+/// Whether [`watch_test_obligation`] is discharged in the proof ledger.
+pub(super) fn watch_proved() -> bool {
+    table::proved(&watch_test_obligation())
 }

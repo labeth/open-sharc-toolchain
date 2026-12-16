@@ -409,9 +409,24 @@ pub fn pm_module() -> sir::Module {
     resident_module_with(RESERVE_PM)
 }
 
+// TRLC-LINKS: REQ-TC-1008
+/// [`resident_module`] whose `i` is not an `init` function: the coefficients it sets are
+/// words other code changes, so the table words that read them are watched
+/// (`SIR_CLOCK_WATCH`) or refilled on every call.
+pub fn watched_module() -> sir::Module {
+    let t = resident_text(0).replacen(" export init reserve", " export reserve", 1);
+    sir::parse_module(&t).unwrap_or_else(|e| panic!("{e}"))
+}
+
 // TRLC-LINKS: REQ-TC-869, REQ-TC-930
 /// [`resident_module`], with a part of `pm` words in program memory when `pm > 0`.
 fn resident_module_with(pm: usize) -> sir::Module {
+    sir::parse_module(&resident_text(pm)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-930
+/// The text of [`resident_module_with`].
+fn resident_text(pm: usize) -> String {
     let words = 5 * BANDS;
     let at = words + RESERVE;
     let all = at + usize::from(pm > 0);
@@ -451,7 +466,7 @@ fn resident_module_with(pm: usize) -> sir::Module {
         .replace("WORDS", &words.to_string())
         .replace("RESERVE", &format!("{RESERVE}{part}"));
     let (parts, driver) = pm_parts(driver, (at, pm));
-    sir::parse_module(&(t + &second + &parts + &driver)).unwrap_or_else(|e| panic!("{e}"))
+    t + &second + &parts + &driver
 }
 
 // TRLC-LINKS: REQ-TC-930

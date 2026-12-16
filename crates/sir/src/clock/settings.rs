@@ -93,6 +93,21 @@ pub const SETTINGS: &[Setting] = &[
         "sliced fires: proved change masks, the budget and table refill by the bands that changed (4.24; with the fast fire path)",
     ),
     s(
+        "SIR_CLOCK_REST",
+        "1",
+        "a call guard's rest from the equations: the hot iteration's values read where it stored them, groups and sliced refill (4.28; with the fast fire path)",
+    ),
+    s(
+        "SIR_CLOCK_WATCH",
+        "1",
+        "resident table words read a shadow's home, and those of words other code may change are watched: refilled when one changed (4.28)",
+    ),
+    s(
+        "SIR_CLOCK_COPYIN",
+        "1",
+        "the kernel's record words are not cleared before the call's copy in stores them (4.28)",
+    ),
+    s(
         "SIR_CLOCK_RECORD",
         "0",
         "the hot path's instance words as a record (4.17)",

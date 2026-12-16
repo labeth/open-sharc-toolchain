@@ -12,7 +12,7 @@ mod simrun;
 use clockk_bands::{cross_module, want_of, wide_got, wide_module, wide_want};
 use clockk_bands::{got, module, pair_got, pair_module, pair_want, want, BANDS, BLOCK, EVENTS};
 use clockk_bands::{pm_module, resident_want_of};
-use clockk_bands::{resident_got, resident_module, resident_want, RESERVE};
+use clockk_bands::{resident_got, resident_module, resident_want, watched_module, RESERVE};
 use sharc_isa::target::Cpu;
 use sir::interp::Val;
 
@@ -2012,4 +2012,150 @@ fn slice_matches_on(cpu: Cpu) {
     slice_check_pm_band(cpu);
     slice_check_lazy(cpu);
     slice_check_bench(cpu);
+}
+
+// ---------------------------------------------------------------------------
+// A call guard's rest from the equations (SIR_CLOCK_REST, REQ-TC-1005, REQ-TC-1006)
+// ---------------------------------------------------------------------------
+
+// TRLC-LINKS: REQ-TC-1005, REQ-TC-1006
+/// End-to-end SHARC simulator test for a call guard's rest built from the equations
+/// (`SIR_CLOCK_REST=1`, with sliced fast fire) on both CPUs: bit-exact output and final
+/// state against the interpreter for the band program (every event position, normal and
+/// always-fire), the resident record program with its part in program memory, the lazy
+/// program (non-resident and resident record) and the frozen-level bench, whose forced
+/// fires cost no more steps than with the copy of the blocks (`SIR_CLOCK_REST=0`): the
+/// copy is the shorter routine there, and it is taken.
+#[test]
+fn call_rest_from_equations_matches_the_interpreter() {
+    CPUS.into_iter().for_each(call_rest_on);
+}
+
+// TRLC-LINKS: REQ-TC-1005, REQ-TC-1006
+/// A sliced fast-fire call guard ([`slice_guard`] with `exit` false).
+fn rest_guard(fire_record_pm_lazy: (bool, bool, bool, bool)) -> sir::clock::Guard {
+    let mut g = slice_guard(fire_record_pm_lazy, Some(true));
+    g.exit = false;
+    g
+}
+
+// TRLC-LINKS: REQ-TC-1005, REQ-TC-1006
+/// [`call_rest_from_equations_matches_the_interpreter`] on `cpu`.
+fn call_rest_on(cpu: Cpu) {
+    sir::clock::settings::with("SIR_CLOCK_REST", "1", || {
+        [false, true]
+            .into_iter()
+            .for_each(|fire| rest_band_and_pm(cpu, fire));
+        rest_lazy(cpu);
+    });
+    rest_bench(cpu);
+}
+
+// TRLC-LINKS: REQ-TC-1005, REQ-TC-1006
+/// The band program (every event pattern) and the resident record program with its part
+/// in program memory under a sliced fast-fire call guard on `cpu`.
+fn rest_band_and_pm(cpu: Cpu, fire: bool) {
+    let asm = asm_with_guard(module("pm"), rest_guard((fire, false, false, false)), cpu);
+    let linked = simrun::build_for(&asm, "f", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+    for p in 0..EVENTS.len() {
+        let tag = format!("rest band fire={fire} pattern={p} on {cpu:?}");
+        assert_eq!(got(&linked, BLOCK, p), want("pm", BLOCK, p), "{tag}");
+    }
+    let asm = asm_with_guard(pm_module(), rest_guard((fire, true, true, false)), cpu);
+    let linked = simrun::build_for(&asm, "h", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+    for n in [2, BLOCK / 2 - 1] {
+        let tag = format!("rest pm fire={fire} n={n} on {cpu:?}");
+        assert_eq!(resident_got(&linked, n), resident_want(n), "{tag}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1005, REQ-TC-1006
+/// [`lazy_sim_module`] (non-resident and resident record) under a sliced fast-fire call
+/// guard on `cpu`.
+fn rest_lazy(cpu: Cpu) {
+    let lazy_want = lazy_interp_want(&lazy_sim_module(false));
+    for (tag, res, rec, fire) in [
+        ("rest-lazy-nonres", false, false, false),
+        ("rest-lazy-nonres-fire", false, false, true),
+        ("rest-lazy-resident", true, true, false),
+        ("rest-lazy-resident-fire", true, true, true),
+    ] {
+        let how = rest_guard((fire, rec, false, true));
+        let asm = asm_with_guard(lazy_sim_module(res), how, cpu);
+        run_lazy_sim((cpu, tag), &asm, &lazy_want);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1005
+/// [`fast_fire_bench_module`] with the rest from the equations and with the copy of the
+/// blocks on `cpu`: bit-exact, and the forced fires of the first cost no more steps.
+fn rest_bench(cpu: Cpu) {
+    let bench_want = bench_interp_want(&fast_fire_bench_module());
+    let bench = |fire: bool| {
+        let mut how = rest_guard((fire, false, false, false));
+        (how.force, how.freeze) = (Some(true), Some(true));
+        asm_with_guard(fast_fire_bench_module(), how, cpu)
+    };
+    let mut steps = Vec::new();
+    for (on, fire) in [("1", false), ("1", true), ("0", false), ("0", true)] {
+        let tag = format!("rest={on} bench fire={fire}");
+        let asm = sir::clock::settings::with("SIR_CLOCK_REST", on, || bench(fire));
+        steps.push(run_bench_sim((cpu, &tag), &asm, &bench_want));
+    }
+    eprintln!("call_rest bench {cpu:?}: steps (rest, rest fired, copy, copy fired) {steps:?}");
+    assert!(
+        steps[1] <= steps[3],
+        "{cpu:?}: the shorter rest must not cost forced-fire steps: {steps:?}"
+    );
+}
+
+// TRLC-LINKS: REQ-TC-1008
+/// End-to-end SHARC simulator test for watched table words (`SIR_CLOCK_WATCH=1`) on both
+/// CPUs: in [`watched_module`] the coefficients come from a function that is not an `init`
+/// function, so the table words that read them are watched (the code differs from
+/// `SIR_CLOCK_WATCH=0`, which refills them on every call); the outputs and final states
+/// match the interpreter, the new coefficients set between calls included.
+#[test]
+fn watched_table_words_match_the_interpreter() {
+    CPUS.into_iter().for_each(watched_on);
+}
+
+// TRLC-LINKS: REQ-TC-1008
+/// [`watched_table_words_match_the_interpreter`] on `cpu`.
+fn watched_on(cpu: Cpu) {
+    let guard = |fire: bool| sir::clock::Guard {
+        fire,
+        exit: true,
+        force: Some(false),
+        freeze: Some(false),
+        record: Some(true),
+        pm: Some(false),
+        hoist: Some(false),
+        deadline: Some(false),
+        fast_fire: Some(true),
+        slice: None,
+        lazy: Some(false),
+    };
+    for fire in [false, true] {
+        let build = |on| {
+            let asm = || asm_with_guard(watched_module(), guard(fire), cpu);
+            sir::clock::settings::with("SIR_CLOCK_WATCH", on, asm)
+        };
+        let asm = ["1", "0"].map(build);
+        assert_ne!(asm[0], asm[1], "{cpu:?}: the coefficient words are watched");
+        for (on, a) in ["1", "0"].iter().zip(&asm) {
+            let linked = simrun::build_for(a, "h", cpu).unwrap_or_else(|e| panic!("{e}\n{a}"));
+            watched_check(&linked, (cpu, on, fire));
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1008
+/// The outputs and states of [`watched_module`] linked as `linked` against the interpreter.
+fn watched_check(linked: &simrun::Linked, (cpu, on, fire): (Cpu, &str, bool)) {
+    for n in [2, BLOCK / 2 - 1] {
+        let want = resident_want_of(&watched_module(), n);
+        let tag = format!("watch={on} fire={fire} n={n} on {cpu:?}");
+        assert_eq!(resident_got(linked, n), want, "{tag}");
+    }
 }

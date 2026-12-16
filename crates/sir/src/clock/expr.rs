@@ -74,6 +74,12 @@ impl Dag {
         self.intern(NodeKey::Prev(k.clone()), Node::Prev(k.clone()), ty)
     }
 
+    // TRLC-LINKS: REQ-TC-1005
+    /// The node of word `k` as the iteration finds it, if the store has one.
+    pub(crate) fn find_prev(&self, k: &Key) -> Option<Id> {
+        self.index.get(&NodeKey::Prev(k.clone())).copied()
+    }
+
     // TRLC-LINKS: REQ-TC-796
     /// The node of carried word `ix`, of type `ty` (a coefficient word is a float).
     pub(crate) fn word(&mut self, ix: u32, ty: Type) -> Id {
