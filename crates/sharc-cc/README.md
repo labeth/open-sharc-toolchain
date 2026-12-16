@@ -33,15 +33,17 @@ positions (`p = p + 1 < n ? p + 1 : 0`, `p == 0 ? n - 1 : p - 1`, `(p + s) & m` 
 start by default at `-O2` (sir `wrapped_rings`, ADR-TC-RING-DEFAULT); `-fno-wrapped-rings`
 keeps them as written. `-fcircbuf` adds the masked-index idioms and the struct-position
 promotion (ADR-TC-CIRCBUF-IDIOMS).
-Clocked loops are on by default at `-O2`: an event-driven sample loop (a pitch tracker, a
-gate) is bound to a kernel of the kernel engine that runs the every-sample work and calls
+Clocked loops are off by default (`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turn them on at `-O2`;
+the flip waits on a kernel that beats today's loop): an event-driven sample loop (a pitch
+tracker, a gate) is bound to a kernel of the kernel engine that runs the every-sample work and calls
 the exact iteration on the rare samples whose guard fires (docs/design/clocking.md 4.24;
 settings `SIR_CLOCK*`, `sir::clock::settings`), and kept only when its cost estimate on the
 emitted code beats the plain loop (a second compile; a note gives the break-even fire
 rate). Its average cost is lower, but its worst
 case, a fire on every sample, is above the plain loop's. **`-fwcet-safe`** keeps every loop
 as the plain pipeline compiles it (the listing of a build without the pass): use it for
-factory and firmware builds whose timing budget is the worst case; `-fno-wcet-safe` undoes
+factory and firmware builds whose timing budget is the worst case, so they stay today's
+when the default flips; `-fno-wcet-safe` undoes
 it. `-Os` never clocks a loop. `sharc-build -fwcet-safe` and `sharc-faust --sharc-cc BIN
 -fwcet-safe` pass it on. `sharc-cc --help` lists the options.
 Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).

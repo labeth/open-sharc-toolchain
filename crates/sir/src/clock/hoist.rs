@@ -8,7 +8,8 @@
 //! constants, values from before the loop, words the hot path does not store and carried
 //! words has the same value on every iteration between two edges, so it can be a carried
 //! word itself: computed once at the edge, read by the hot path as one table word instead
-//! of its operations (`SIR_CLOCK_HOIST`, on by default).
+//! of its operations (`SIR_CLOCK_HOIST`, on by default whenever the pass is on: the
+//! master switch `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` is off by default).
 //!
 //! The same switch turns a *frozen latch* into a carried word ([`super::freeze`]): a word
 //! whose next value is `select(W, a, word)` with `W` a frozen integer and `a` a value that

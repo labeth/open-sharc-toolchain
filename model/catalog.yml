@@ -357,7 +357,7 @@ catalog:
   - id: EVT-CLOCK-MAY
     name: the compiler optimises a function that may be clocked
     definition: sir::opt's clock step (sir::clock::pipeline) runs on a function whose attributes say neither wcet_safe nor
-      opt_size (sir::FuncAttrs::clock), with the pass on (SIR_CLOCK, on by default).
+      opt_size (sir::FuncAttrs::clock), with the pass on (SIR_CLOCK with SIR_CLOCK_KERNEL, off by default until the flip, REQ-TC-944).
   - id: EVT-CLOCK-MAY-NOT
     name: the compiler optimises a function kept from clocking
     definition: sir::opt's clock step runs on a function whose attributes say wcet_safe (sharc-cc -fwcet-safe) or opt_size
@@ -423,6 +423,9 @@ catalog:
   - id: FEAT-LANEPLAN
     name: the SIR lane planner is enabled
     definition: sharc-cc runs with SIR_LANEPLAN=1 (crates/sir/src/laneinterleave/laneplan.rs).
+  - id: FEAT-CLOCK
+    name: the clocking pass is enabled
+    definition: sharc-cc runs with SIR_CLOCK=1, which puts the clocking pass in the pipeline (off by default, REQ-TC-944).
   - id: FEAT-CLOCK-KERNEL
     name: the kernel hook is enabled
     definition: sharc-cc runs with SIR_CLOCK_KERNEL=1, which asks the kernel synthesis engine for kernels of clocked loops.

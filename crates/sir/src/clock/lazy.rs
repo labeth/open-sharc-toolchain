@@ -3,7 +3,8 @@
 //! Lazy counters and lazy latches for clocked loops (docs/design/clocking.md sections 4.19
 //! and 4.20, REQ-TC-937, REQ-TC-938).
 //!
-//! When `SIR_CLOCK_LAZY` is on (the default):
+//! When `SIR_CLOCK_LAZY` is on (the default whenever the pass is on; the master switch is
+//! off by default):
 //! - Qualifying counter deadline tests (`super::deadline`) move out of the hot loop body
 //!   into a single carried integer budget word `D = min_i J_i`. The kernel runs at most `D`
 //!   hot iterations per segment and forces a fire when the budget runs out.

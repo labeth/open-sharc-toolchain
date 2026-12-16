@@ -18,8 +18,9 @@
 //!
 //! Nothing here is trusted: [`obligation`] states for any `(c, P, g, on, j)` that
 //! `0 <= J_i <= 2^24` and `1 <= j <= J_i && on ==> (float(c + j) CMP P) == g`; a compare
-//! whose obligation is not discharged keeps its flip test. On by default
-//! (`SIR_CLOCK_DEADLINE`).
+//! whose obligation is not discharged keeps its flip test. On by default whenever the pass
+//! is on (`SIR_CLOCK_DEADLINE`; the master switch `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` is off
+//! by default).
 
 use super::expr::{Dag, Id, Key, Node};
 use super::freeze::Atom;

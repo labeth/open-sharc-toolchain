@@ -30,7 +30,8 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
   -fno-modulo-sched              one code-growing transformation off each
   -ffast-math, -fdouble64, -flong-double=40
   -fwcet-safe                    keep the worst case of every loop: no clocked loop and no
-                                 kernel (clocked loops are on by default at -O2; their
+                                 kernel, whatever SIR_CLOCK* say (clocked loops are off by
+                                 default, SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 turn them on; their
                                  every-sample-fires cost is above the plain loop's). For
                                  factory and firmware builds. -fno-wcet-safe undoes it.
   -fwcet-info                    also the constant loop counts in .wcet.loops

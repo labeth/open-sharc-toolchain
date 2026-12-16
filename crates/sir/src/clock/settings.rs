@@ -4,12 +4,15 @@
 //! (docs/design/clocking.md 4.24, REQ-TC-943).
 //!
 //! Every setting is an environment variable of the compiler's process; one that is not set
-//! has the default of [`SETTINGS`]. The defaults are the configuration trk was measured
-//! with (clocking.md 4.22): the pass on, bound to the kernel engine's constructive core
-//! with chain-step addressing (the swing times stay off, 4.24), the exit guard, levels
-//! forced and frozen, edge values hoisted, counter deadlines, lazy counters and the fast
-//! fire path. A variable set to `0` turns its stage off. The engine's budgets are efforts (attempts, stages,
-//! spill rounds), never times, so a kernel does not depend on the machine.
+//! has the default of [`SETTINGS`]. The master switches `SIR_CLOCK` and `SIR_CLOCK_KERNEL`
+//! are off by default (the flip waits on a kernel that beats today's loop, clocking.md
+//! 4.24); every other default is the configuration trk was measured with (clocking.md
+//! 4.22), so `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` gives it: the pass bound to the kernel
+//! engine's constructive core with chain-step addressing (the swing times stay off, 4.24),
+//! the exit guard, levels forced and frozen, edge values hoisted, counter deadlines, lazy
+//! counters and the fast fire path. A variable set to `0` turns its stage off. The engine's
+//! budgets are efforts (attempts, stages, spill rounds), never times, so a kernel does not
+//! depend on the machine.
 //!
 //! A function whose attributes say `wcet_safe` (`sharc-cc -fwcet-safe`) or `opt_size`
 //! (`-Os`) is never clocked, whatever the settings say ([`super::enabled_for`],
@@ -43,10 +46,14 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
 /// Every setting of the clocking pipeline with its default: the pass and its stages
 /// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it.
 pub const SETTINGS: &[Setting] = &[
-    s("SIR_CLOCK", "1", "the clocking pass in the pipeline (2)"),
+    s(
+        "SIR_CLOCK",
+        "0",
+        "the clocking pass in the pipeline (2); the master switch, off until a kernel wins (4.24)",
+    ),
     s(
         "SIR_CLOCK_KERNEL",
-        "1",
+        "0",
         "clocked loops bound to kernels (4.7)",
     ),
     s(

@@ -5977,8 +5977,8 @@ requirements:
     through another pointer or an access that the facts do not separate from the private words.
   status: approved
   notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 2.
-    Off by default (SIR_CLOCK=1) until 2026-12-15; on by default since REQ-TC-944 (draft; sir::clock::settings,
-    SIR_CLOCK=0 turns it off, -fwcet-safe and -Os keep every loop, REQ-TC-945).
+    Off by default (SIR_CLOCK=1); the switch is in sir::clock::settings since 2026-12-15 (REQ-TC-944, draft, flip
+    pending; -fwcet-safe and -Os keep every loop, REQ-TC-945).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -6233,8 +6233,8 @@ requirements:
     pipeline.
   status: approved
   notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock5) on 2026-12-13 under ADR-TC-CLOCK (proposed); docs/design/clocking.md
-    section 4.7. sharc_cc::clockk (SIR_CLOCK SIR_CLOCK_KERNEL, on by default
-    since REQ-TC-944, off before 2026-12-15), sir::clock::set_kernel_maker,
+    section 4.7. sharc_cc::clockk (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, off by default; REQ-TC-944, flip pending),
+    sir::clock::set_kernel_maker,
     take_added, sir::opt::optimize_added. A stream is on the bus of its pointer's type, so a caller's DM buffer is
     never read over the PM bus.
   realizes:
@@ -6366,9 +6366,10 @@ requirements:
     rows whose mode condition holds with every mode word zero.
   status: approved
   notes: Approved by the owner on 2026-12-13 ("approve all of them"). Drafted by agent run9-clock (clock6) on 2026-12-13 under ADR-TC-CLOCK (proposed), on the coordinator's
-    order (level rows folded into a force term). docs/design/clocking.md section 4.9. Off by default
-    until 2026-12-15, on by default since REQ-TC-944 (SIR_CLOCK_FORCE, sir::clock::Guard::force; the frozen levels
-    of REQ-TC-867 need it). sir::clock::table::forced, sir::clock::fold (the word is in
+    order (level rows folded into a force term). docs/design/clocking.md section 4.9. Off by default; since
+    2026-12-15 SIR_CLOCK_FORCE defaults to on in sir::clock::settings, so it is on whenever the pass and the kernel
+    are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, off by default, REQ-TC-944; sir::clock::Guard::force; the frozen levels of
+    REQ-TC-867 need it). sir::clock::table::forced, sir::clock::fold (the word is in
     both lanes). The guard then fires on every iteration of an active mode; the always-fire cost is reported
     with every measurement.
   realizes:
@@ -6510,8 +6511,8 @@ requirements:
     Approved by the owner on 2026-12-13. Drafted by agent clock9 on 2026-12-13 under ADR-TC-CLOCK (proposed). The
     frozen select of docs/design/clocking.md section 4 item 1, built as section 4.14. sir::clock::freeze,
     sir::clock::plan (rounds, levels), sir::clock::table (flip, flip_obligation), sir::clock::kdesc (select,
-    floatby). Off by default until 2026-12-15 (SIR_CLOCK_FREEZE with SIR_CLOCK_FORCE; on by
-    default since REQ-TC-944). Not built - the above(y) refinement (a
+    floatby). Off by default (SIR_CLOCK_FREEZE with SIR_CLOCK_FORCE; since 2026-12-15 both default to on in
+    sir::clock::settings, so they are on whenever SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, REQ-TC-944). Not built - the above(y) refinement (a
     test fires on equality), counter deadlines.
     Reworded on 2026-12-14 to pass the EARS and catalog rules (the condition of the approved text moved into the
     forEach-style subject), meaning unchanged.
@@ -6562,7 +6563,7 @@ requirements:
     states it on every method. sir::clock::resident (survey, Loop::resident, mark_inits), sir::clock::bind (rewrite, the
     exact iteration finds the kernel's instance at the instance pointer plus its place), sharc-cc clockk (Request::reserve,
     the shim passes no instance pointer). The exact iteration stores again only the table words it may change: coefficient
-    words and the instance words the loop stores. With the kernel (on by default since REQ-TC-944) and a reserve fact.
+    words and the instance words the loop stores. Off by default (SIR_CLOCK_KERNEL=1 and a reserve fact).
     AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): an off-by-default mechanism with named
     simulator tests on both CPUs; listings of -O2, -O2 -ffast-math and -Os unchanged (192 compared).
   realizes:
@@ -6716,7 +6717,9 @@ requirements:
     the hot path; trk frozen descriptions' ii bound 98/100 to 92; off by default; tested against the mechanism
     disabled; trk outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings unchanged
     (192 compared).
-    Default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): on in the compiler (SIR_CLOCK_HOIST in sir::clock::settings; =0 turns it off; -fwcet-safe and -Os keep every loop). The off-by-default statements above record the state when it was approved.
+    Since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_HOIST defaults to on in sir::clock::settings, so it is
+    on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip);
+    =0 turns it off; -fwcet-safe and -Os keep every loop.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -6749,7 +6752,9 @@ requirements:
     needs no per-sample load, copy and select; part of the 98/100 to 92 cut; off by default; tested against the
     mechanism disabled; trk outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings
     unchanged (192 compared).
-    Default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): on in the compiler (SIR_CLOCK_HOIST in sir::clock::settings; =0 turns it off; -fwcet-safe and -Os keep every loop). The off-by-default statements above record the state when it was approved.
+    Since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_HOIST defaults to on in sir::clock::settings, so it is
+    on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip);
+    =0 turns it off; -fwcet-safe and -Os keep every loop.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -6786,7 +6791,9 @@ requirements:
     compares (design by Gemini 4 Neon, reviewed); trk frozen ii bound 92 to 85; off by default; tested against the
     mechanism disabled; trk outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings
     unchanged (192 compared).
-    Default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): on in the compiler (SIR_CLOCK_DEADLINE in sir::clock::settings; =0 turns it off; -fwcet-safe and -Os keep every loop). The off-by-default statements above record the state when it was approved.
+    Since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_DEADLINE defaults to on in sir::clock::settings, so it is
+    on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip);
+    =0 turns it off; -fwcet-safe and -Os keep every loop.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -6814,7 +6821,9 @@ requirements:
     AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): a word the call guard keeps is loaded
     once, not twice; removes duplicate record loads; off by default; tested against the mechanism disabled; trk
     outputs unchanged in the simulator on both CPUs; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
-    Default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): on in the compiler (SIR_CLOCK_HOIST in sir::clock::settings; =0 turns it off; -fwcet-safe and -Os keep every loop). The off-by-default statements above record the state when it was approved.
+    Since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_HOIST defaults to on in sir::clock::settings, so it is
+    on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip);
+    =0 turns it off; -fwcet-safe and -Os keep every loop.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -6824,7 +6833,7 @@ requirements:
   - test
   verificationCriteria: crates/sir-smt/tests/clock_table.rs a_kept_word_is_loaded_once.
 - id: REQ-TC-951
-  title: The fast fire path of a bound clocked loop
+  title: The fast fire path of a bound clocked loop, off by default
   text: Where the kernel hook is enabled and the fast fire path is enabled, when the compiler builds the routine of a
     kernel's guard, the toolchain shall build the exact iteration and the guard shim by the fast fire path (REQ-TC-952
     to REQ-TC-956).
@@ -6837,7 +6846,9 @@ requirements:
     a sample of the bench's 433. sir::clock::fire (exact_fast), sir::clock::bind (exact_for), sharc-cc clockk
     (make), clockk_shim.
     AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): fast fire path off by default, outputs unchanged when off; measured trk fire 1155 -> 651 cycles on adsp-2146x.
-    Default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): on in the compiler (SIR_CLOCK_FAST_FIRE in sir::clock::settings; =0 turns it off; -fwcet-safe and -Os keep every loop). The off-by-default statements above record the state when it was approved.
+    Since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_FAST_FIRE defaults to on in sir::clock::settings, so it is
+    on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip);
+    =0 turns it off; -fwcet-safe and -Os keep every loop.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7163,7 +7174,7 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs slice_matches_the_interpreter; -O2, -O2 -ffast-math and
     -Os listings unchanged (the attribute is set nowhere else).
 - id: REQ-TC-937
-  title: Lazy counters and lazy latches of a bound clocked loop
+  title: Lazy counters and lazy latches of a bound clocked loop, off by default
   text: Where freezing of levels is enabled, counter deadlines are enabled and lazy counters are enabled, when the
     compiler plans the lanes of a clocked sample loop, the toolchain shall replace the deadline test of its stepping
     counters by a carried budget word, the least number of hot iterations over which every qualifying compare keeps its
@@ -7180,7 +7191,9 @@ requirements:
     deadline's isub and imin leave the hot body). Options considered: keep one counter as the iteration index and
     derive the others from it (no engine change; estimated about 83, since the deadline test stays in the loop).
     AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): lazy counters off by default (SIR_CLOCK_LAZY), listings identical when off; every change proved by SMT obligations; trk bound 85 -> 80, factory WCET lower.
-    Default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): on in the compiler (SIR_CLOCK_LAZY in sir::clock::settings; =0 turns it off; -fwcet-safe and -Os keep every loop). The off-by-default statements above record the state when it was approved.
+    Since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_LAZY defaults to on in sir::clock::settings, so it is
+    on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip);
+    =0 turns it off; -fwcet-safe and -Os keep every loop.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7339,25 +7352,30 @@ requirements:
   - inspection
   - test
   verificationCriteria: Inspection of crates/sir/src/clock/settings.rs and of the readers (no SIR_CLOCK* switch read
-    from the environment elsewhere); crates/sharc-cc/tests/clock_default.rs (the defaults bind the loop with no
-    variable set, SIR_CLOCK=0 turns the pass off).
+    from the environment elsewhere); crates/sharc-cc/tests/clock_default.rs (the pass off with no variable set,
+    SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 bind the loop with the remaining defaults).
 - id: REQ-TC-944
-  title: Clocked loops bound to kernels by default
-  text: When the compiler optimises a function that may be clocked, the toolchain shall clock each qualifying sample loop and bind it to a validated kernel of the engine with the exit guard,
-    forced and frozen levels, edge values hoisted, counter deadlines, lazy counters and latches and the fast fire
-    path, scheduled by the constructive core with chain-step addressing, leaving the loop as it
-    is when the engine gives no kernel or the gain decision refuses it.
+  title: The master switch of clocked loops bound to kernels, off by default (flip pending)
+  text: Where the clocking pass is enabled and the kernel hook is enabled, when the compiler optimises a function that may be
+    clocked, the toolchain shall clock each qualifying sample loop and bind it to a validated kernel of the engine
+    with the remaining defaults of the table of settings, leaving the loop as it is when the engine gives no kernel
+    or the gain decision refuses it.
   status: draft
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24. The
-    configuration trk was measured with (4.22): SIR_CLOCK, SIR_CLOCK_KERNEL, SIR_CLOCK_GUARD=exit,
-    SIR_CLOCK_FORCE (the freeze needs it), SIR_CLOCK_FREEZE, SIR_CLOCK_HOIST, SIR_CLOCK_DEADLINE, SIR_CLOCK_LAZY,
-    SIR_CLOCK_FAST_FIRE, SIR_CLOCK_CORE=2, SIR_CLOCK_CHAINS (SIR_CLOCK_SWING stays off until its kernels keep a
-    guard's CALL out of a SHARC+ loop's tail); the gain decision (SIR_CLOCK_GAIN, REQ-TC-949) stays
-    on, the record (SIR_CLOCK_RECORD), the PM bus (SIR_CLOCK_PM) and the exact times (SIR_CLOCK_EXACT) stay off. The
-    pipeline step is sir::clock::pipeline (sir::opt's clock step); sir::clock::clock_loops keeps the guarded form for
-    its callers (tests). Whole-program builds bind kernels as single-file builds do (sharc_cc::wp through
-    clockk::with). Without a kernel maker (the sir crate alone) every loop stays as it is. Measured trk: 4.24.
+    master switch is SIR_CLOCK with SIR_CLOCK_KERNEL; both are off by default, so a default build is today's build
+    (198 listings unchanged). The flip pending: setting both defaults to 1 in sir::clock::settings is the one-line
+    change, and it waits on a kernel that the gain decision keeps (trk's serial kernel is refused, II 292/364
+    against a plain loop of 163/173 cycles) and on the blockers of 4.24 (the engine's cold search of 146-291 s for
+    a refused kernel, the swing times' loop-tail CALL on SHARC+, the loose fire estimate). The remaining defaults
+    are the configuration trk was measured with (4.22), so SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 gives it:
+    SIR_CLOCK_GUARD=exit, SIR_CLOCK_FORCE (the freeze needs it), SIR_CLOCK_FREEZE, SIR_CLOCK_HOIST,
+    SIR_CLOCK_DEADLINE, SIR_CLOCK_LAZY, SIR_CLOCK_FAST_FIRE, SIR_CLOCK_CORE=2, SIR_CLOCK_CHAINS (SIR_CLOCK_SWING
+    stays off until its kernels keep a guard's CALL out of a SHARC+ loop's tail); the gain decision
+    (SIR_CLOCK_GAIN, REQ-TC-949) on, the record (SIR_CLOCK_RECORD), the PM bus (SIR_CLOCK_PM) and the exact times
+    (SIR_CLOCK_EXACT) off. The pipeline step is sir::clock::pipeline (sir::opt's clock step); sir::clock::clock_loops
+    keeps the guarded form for its callers (tests). Without a kernel maker (the sir crate alone) every loop stays
+    as it is. Measured trk: 4.24.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7366,9 +7384,11 @@ requirements:
   - FU-TC-CC
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-cc/tests/clock_default.rs the_default_clocks_and_wcet_safe_keeps_the_loop (the
-    band program's loop is bound with no setting given and computes the interpreter's words in the simulator, both
-    CPUs); trk in the simulator on both CPUs with the defaults (bench and held tone, hashes today's).
+  verificationCriteria: crates/sharc-cc/tests/clock_default.rs the_switch_clocks_and_wcet_safe_keeps_the_loop (with no
+    setting given the band program's listing is the listing with SIR_CLOCK=0; with SIR_CLOCK=1 SIR_CLOCK_KERNEL=1
+    its loop is bound, weighed, and computes the interpreter's words in the simulator, both CPUs); trk in the
+    simulator on both CPUs with SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 (bench and held tone, hashes today's); 198 listings
+    unchanged with no setting given.
 - id: REQ-TC-945
   title: No clocked loop in a WCET-safe or size-optimised function
   text: When the compiler optimises a function kept from clocking (WCET-safe, or optimised for size), the
@@ -7388,7 +7408,7 @@ requirements:
   - FU-TC-SIR
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-cc/tests/clock_default.rs the_default_clocks_and_wcet_safe_keeps_the_loop
+  verificationCriteria: crates/sharc-cc/tests/clock_default.rs the_switch_clocks_and_wcet_safe_keeps_the_loop
     (-fwcet-safe and -Os listings equal the listings without the pass on both CPUs).
 - id: REQ-TC-946
   title: The WCET-safe option of the compiler
@@ -7413,10 +7433,10 @@ requirements:
   - FU-TC-CFRONT
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-cc/tests/clock_default.rs the_default_clocks_and_wcet_safe_keeps_the_loop (the
-    band program's listing with -fwcet-safe equals its listing with SIR_CLOCK=0, -fno-wcet-safe gives the default's,
-    both CPUs); trk with -fwcet-safe on both CPUs, listing identical to the listing of the compiler before the
-    default changed.
+  verificationCriteria: crates/sharc-cc/tests/clock_default.rs the_switch_clocks_and_wcet_safe_keeps_the_loop (the
+    band program's listing with -fwcet-safe equals its listing with SIR_CLOCK=0, -fno-wcet-safe gives the clocked listing,
+    both CPUs); trk with -fwcet-safe on both CPUs, listing identical to the listing of the compiler without
+    the option.
 - id: REQ-TC-947
   title: The WCET-safe option through the build commands
   text: When a build command is given -fwcet-safe, the toolchain shall pass it to every compiler run of
@@ -7456,7 +7476,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: trk (a reserve of 256 words) with -fwcet-safe on both CPUs, listing identical to the listing of
-    the compiler before the default changed; -Os listings of the integration programs unchanged.
+    the compiler without the option; -Os listings of the integration programs unchanged.
 - id: REQ-TC-949
   title: A kernel kept only when its cost estimate beats the plain loop
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall keep the kernel only when the
@@ -7485,8 +7505,8 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: Unit tests of crates/sharc-cc/src/clockgain.rs (paths through listings, delayed jumps, no
-    bound for a fire with a loop or a call, the decision and its break-even rate); trk with the defaults on both
-    CPUs (the serial kernel refused, the listing today's) and with SIR_CLOCK_GAIN=0 (the kernel kept).
+    bound for a fire with a loop or a call, the decision and its break-even rate); trk with SIR_CLOCK=1
+    SIR_CLOCK_KERNEL=1 on both CPUs (the serial kernel refused, the listing today's) and with SIR_CLOCK_GAIN=0 (the kernel kept).
 - id: REQ-TC-950
   title: The rotation window of modify-register rotation chosen per function
   text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest
@@ -8811,7 +8831,9 @@ requirements:
     registers the emitter needs, by the steps of the post-modify chains, so solved times no longer fail at addressing
     (trk's record descriptions: no addressing miss on either CPU); tested with the count disabled; off by default and
     part of the cache key; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
-    Default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_CHAINS is on in the compiler (sir::clock::settings; =0 turns it off); the engine's own KSYN_CHAINS stays off by default.
+    Since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft): SIR_CLOCK_CHAINS defaults to on in sir::clock::settings, so it
+    is on whenever the pass and the kernel are (SIR_CLOCK=1 SIR_CLOCK_KERNEL=1, both off by default until the flip;
+    =0 turns it off); the engine's own KSYN_CHAINS stays off by default.
   realizes:
   - CAP-TC-COMPILE
   category: functional

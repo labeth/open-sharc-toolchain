@@ -19,8 +19,9 @@
 //! (`sir::clock::bind`); the routine gets that block's address from the kernel's frame.
 //! Nothing here is static (REQ-TC-861).
 //!
-//! On by default (docs/design/clocking.md 4.24); `sharc-cc -fwcet-safe` or `-Os` keeps every
-//! loop as it is. Every setting and its default is in `sir::clock::settings` (one table;
+//! Off by default: `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns it on (docs/design/clocking.md
+//! 4.24, the flip waits on a kernel that beats today's loop); `sharc-cc -fwcet-safe` or
+//! `-Os` keeps every loop as it is whatever the settings say. Every setting and its default is in `sir::clock::settings` (one table;
 //! a variable of the environment overrides its default, `=0` turns a stage off). The
 //! engine's: `SIR_CLOCK_ATTEMPTS` its attempts per II (default 40), `SIR_CLOCK_STAGES` the
 //! stages an iteration may span (3), `SIR_CLOCK_SPILLS` its spill rounds (0),
@@ -38,7 +39,7 @@
 //! `SIR_CLOCK_SWING=1` (off by default, clocking.md 4.24) takes the core's times from the
 //! swing scheduler (REQ-TC-911),
 //! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's code costs (the first check here and
-//! the driver's decision are on by default).
+//! the driver's decision are on whenever kernels are).
 //! `SIR_CLOCK_CACHE=FILE` keeps the engine's search cache (a file, not a setting).
 
 use sharc_isa::target::Cpu;

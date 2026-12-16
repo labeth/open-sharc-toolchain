@@ -9,13 +9,14 @@
 //! every-sample values and the guard; when the guard is false the hot values are stored,
 //! otherwise the original body runs. Outputs and state are bit-identical.
 //!
-//! The pass is on in the pipeline by default ([`pipeline`]; every setting and its default
-//! is in [`settings`], docs/design/clocking.md 4.24): a qualifying loop is bound to a
+//! The pass is off by default; `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns it on in the pipeline
+//! ([`pipeline`]; every setting and its default is in [`settings`], docs/design/clocking.md
+//! 4.24; the flip waits on a kernel that beats today's loop): a qualifying loop is bound to a
 //! synthesised kernel when a kernel maker is registered ([`set_kernel_maker`], `sharc-cc`
 //! registers one) and the maker gives one ([`bind`], section 4.7 of the design); every
 //! other loop stays as it is. A function that is `wcet_safe` (`sharc-cc -fwcet-safe`) or
-//! optimised for size is never clocked ([`enabled_for`]). `SIR_CLOCK=0` turns the pass
-//! off; `SIR_CLOCK_KERNEL=0` gives the guarded body of [`clock_loops`] instead of a
+//! optimised for size is never clocked ([`enabled_for`]). `SIR_CLOCK=1` with
+//! `SIR_CLOCK_KERNEL=0` gives the guarded body of [`clock_loops`] instead of a
 //! kernel (slower than the plain loop on today's backend, a measuring aid).
 //! `SIR_CLOCK_TRACE=1` reports what each loop was classified as. `SIR_CLOCK_FIRE=1` makes
 //! the kernel's guard fire on every iteration (the factory WCET). The fast fire path
@@ -79,7 +80,7 @@ use rates::{Rate, Rates};
 const ASSUMED_MIN: usize = 2;
 
 // TRLC-LINKS: REQ-TC-793, REQ-TC-943
-/// Whether the pipeline runs the pass (`SIR_CLOCK`, on by default).
+/// Whether the pipeline runs the pass (`SIR_CLOCK`, off by default until the flip, 4.24).
 pub fn enabled() -> bool {
     settings::on("SIR_CLOCK")
 }
@@ -100,8 +101,8 @@ pub fn wanted(m: &Module) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-943
-/// Whether the pipeline binds clocked loops to kernels (`SIR_CLOCK_KERNEL`, on by default,
-/// with `SIR_CLOCK`).
+/// Whether the pipeline binds clocked loops to kernels (`SIR_CLOCK_KERNEL`, with
+/// `SIR_CLOCK`; both off by default until the flip, 4.24).
 pub fn kernel_enabled() -> bool {
     enabled() && settings::on("SIR_CLOCK_KERNEL")
 }
