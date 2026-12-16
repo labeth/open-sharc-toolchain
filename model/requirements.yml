@@ -9235,18 +9235,6 @@ requirements:
     (tail 1) or 2 (tail 2, pre-merged sample), off by default; SIR_CLOCK_SKEW_LAZY=1 measures lazy plans. trk: ii
     bound 85 -> 83 (tail 1) / 81 (tail 2) without lazy counters, 80 -> 78 / 76 with them, both CPUs.
     AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): skew pairs off by default (SIR_CLOCK_SKEW), 192 listings identical, trk hashes today's; trk ii bound 80 -> 78 (tail 1) / 76 (tail 2) with lazy counters.
-- id: REQ-TC-974
-  title: What the compiler asks the kernel engine for, written for diagnosis
-  text: Where the kernel diagnosis is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall
-    write each kernel description it gives the kernel engine exactly as given, with the search budget, the cache key,
-    the result and whether the kernel is taken.
-  status: draft
-  notes: |-
-    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.23.
-    SIR_CLOCK_KSD_DIR=DIR (sharc-cc clockk_diag): every description clockk::synth hands the engine, the call guard's
-    keep and reads lists and the data-memory retry included, as DIR/<kernel>-<cpu>-<n>.ksd, and DIR/log.txt; the
-    engine's per-II miss log on standard error; the listing is the same as without it. The earlier SIR_CLOCK_KSD dump of the clocking pass (dump_ksd) is
-    the call form without the routine's lists, which the bound loop never asks for.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9270,22 +9258,6 @@ requirements:
     blocks: the bound block costs about 540 cycles a call more (tail 1), more than the pair saves; an engine epilogue
     running the last iteration without the ahead part is the open step.
     AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): skew pairs off by default (SIR_CLOCK_SKEW), 192 listings identical, trk hashes today's; trk ii bound 80 -> 78 (tail 1) / 76 (tail 2) with lazy counters.
-  - FU-TC-CC
-  verificationMethods:
-  - inspection
-  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.23); the listing equals the
-    one without it.
-- id: REQ-TC-975
-  title: A search cache key with the search's mode and policy
-  text: When the kernel engine searches for a schedule, the toolchain shall key its search cache by the constructive
-    core's mode, the spill rounds, the robust, pressure and rematerialisation settings and the search policy's version
-    as well as the description, the processor and the rest of the budget.
-  status: draft
-  notes: |-
-    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-KSYN (proposed); docs/design/ksyn.md 5.5. Rationale (an
-    independent review): the key left out the core mode and the spill budget and replay comes before the search, so a
-    record of a serial schedule could hide a better search under the same key. sharc-ksyn cache::key_policy,
-    search::SEARCH_POLICY (raised when a change to the search can give another schedule).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9306,22 +9278,6 @@ requirements:
     Drafted by agent lanes1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 4.23. trk:
     a fire costs 18 cycles more (adsp-2146x bench, exact function 832 -> 850).
     AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): skew pairs off by default (SIR_CLOCK_SKEW), 192 listings identical, trk hashes today's; trk ii bound 80 -> 78 (tail 1) / 76 (tail 2) with lazy counters.
-  - FU-TC-KSYN
-  verificationMethods:
-  - test
-  verificationCriteria: crates/sharc-ksyn/tests/search.rs cache_key_has_the_core_mode_and_spills.
-- id: REQ-TC-976
-  title: No kernel search for a program-memory part the program lacks
-  text: When the compiler binds a clocked loop to a kernel, the toolchain shall describe the kernel's record and tables
-    in data memory before the first search of a program whose reserve has no part in program memory.
-  status: draft
-  notes: |-
-    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.23. Root cause of
-    trk's serial call kernel inside the compiler: trk's reserve (trkr) has no part in program memory, so the kernel
-    the engine made for the description with the table on either bus (II 96 on adsp-2146x, 48 words in program
-    memory) could never be taken; the maker then asked again with the table on DM (bound 100) and the swing core found
-    nothing up to 140, so the serial schedule (294) stood. The first search is now skipped (half the compile time);
-    the data-memory search itself is REQ-TC-977. sharc-cc clockk::synth_parts.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9372,10 +9328,66 @@ requirements:
   - test
   verificationCriteria: crates/sir bind unit test resident_watch_words_classifies_all_sources;
     crates/sharc-cc/tests/clockk_skew.rs skew_stub_bind_verifies_fast_fire_and_dirty_snapshot (interpreter).
+- id: REQ-TC-974
+  title: What the compiler asks the kernel engine for, written for diagnosis
+  text: Where the kernel diagnosis is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall
+    write each kernel description it gives the kernel engine exactly as given, with the search budget, the cache key,
+    the result and whether the kernel is taken.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24.
+    SIR_CLOCK_KSD_DIR=DIR (sharc-cc clockk_diag): every description clockk::synth hands the engine, the call guard's
+    keep and reads lists and the data-memory retry included, as DIR/<kernel>-<cpu>-<n>.ksd, and DIR/log.txt; the
+    engine's per-II miss log on standard error; the listing is the same as without it. The earlier SIR_CLOCK_KSD dump of the clocking pass (dump_ksd) is
+    the call form without the routine's lists, which the bound loop never asks for.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
   - FU-TC-CC
   verificationMethods:
   - inspection
-  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.23) shows one request, on DM.
+  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.24); the listing equals the
+    one without it.
+- id: REQ-TC-975
+  title: A search cache key with the search's mode and policy
+  text: When the kernel engine searches for a schedule, the toolchain shall key its search cache by the constructive
+    core's mode, the spill rounds, the robust, pressure and rematerialisation settings and the search policy's version
+    as well as the description, the processor and the rest of the budget.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-KSYN (proposed); docs/design/ksyn.md 5.5. Rationale (an
+    independent review): the key left out the core mode and the spill budget and replay comes before the search, so a
+    record of a serial schedule could hide a better search under the same key. sharc-ksyn cache::key_policy,
+    search::SEARCH_POLICY (raised when a change to the search can give another schedule).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/search.rs cache_key_has_the_core_mode_and_spills.
+- id: REQ-TC-976
+  title: No kernel search for a program-memory part the program lacks
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall describe the kernel's record and tables
+    in data memory before the first search of a program whose reserve has no part in program memory.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. Root cause of
+    trk's serial call kernel inside the compiler: trk's reserve (trkr) has no part in program memory, so the kernel
+    the engine made for the description with the table on either bus (II 96 on adsp-2146x, 48 words in program
+    memory) could never be taken; the maker then asked again with the table on DM (bound 100) and the swing core found
+    nothing up to 140, so the serial schedule (294) stood. The first search is now skipped (half the compile time);
+    the data-memory search itself is REQ-TC-977. sharc-cc clockk::synth_parts.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - inspection
+  verificationCriteria: trk compile with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.24) shows one request, on DM.
 - id: REQ-TC-978
   title: An exit guard's branch out of the loop tail
   text: When the kernel engine schedules a kernel description, the toolchain shall keep the guard of an exit or tracked
@@ -9405,7 +9417,7 @@ requirements:
     program memory is no better than the engine's serial schedule, and take the kernel with the shorter iteration.
   status: draft
   notes: |-
-    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.23. On the
+    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.24. On the
     adsp-2156x trk's call description with the table on either bus has no swing schedule up to II 120 (serial
     375-380), while the same description with every access on DM schedules (II 116 with the swing addressing of
     REQ-TC-977). The second search runs only when the first ends serial. sharc-cc clockk::synth_parts, serial.
@@ -9416,7 +9428,7 @@ requirements:
   - FU-TC-CC
   verificationMethods:
   - inspection
-  verificationCriteria: trk compile on the adsp-2156x with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.23) shows the
+  verificationCriteria: trk compile on the adsp-2156x with SIR_CLOCK_KSD_DIR (docs/design/clocking.md 4.24) shows the
     second request and the kernel taken.
 - id: REQ-TC-919
   title: Exit-guard values past the guard under the swing times
@@ -9446,7 +9458,7 @@ requirements:
     addressing runs short of index registers.
   status: draft
   notes: |-
-    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/clocking.md 4.23, ksyn.md
+    Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/clocking.md 4.24, ksyn.md
     5.5; designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. trk's call
     description with the record and table on DM (bound 100) had no swing schedule (index registers short on DM):
     now II 107 (2146x) and 116 (2156x); with the table on either bus 96 -> 94 (2146x).

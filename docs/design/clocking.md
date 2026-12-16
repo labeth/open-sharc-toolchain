@@ -1356,6 +1356,7 @@ tail stay single (6 + 6, 3 + 3 statements); the two envelopes on words 24 and 21
 and 2 ALU statements if paired); the frozen levels' float flip tests and their fold (24 ALU, 13 multiplies before
 the guard, 4.19); 51 table loads against 32 PM accesses without stalls. With lazy counters the buses (70) are
 below compute (78); without them they tie at about 80.
+
 ### 4.24 Why trk's kernel stayed serial inside the compiler (REQ-TC-974..977, 2026-12-15)
 
 Agent ksyn25. The standalone swing results (ksyn.md 5.5: the lazy-counter call 95 on the adsp-2146x) were taken on the
