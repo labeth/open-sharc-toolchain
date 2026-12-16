@@ -227,7 +227,7 @@ fn max_consistent_pairs(cx: &Ctx, p: &Params) -> usize {
     if shared.is_empty() || shared.len() > EXACT_SHARED_MAX {
         return muls.len().min(alus.len());
     }
-    exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared), 0)
+    exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared, 0))
 }
 
 // TRLC-LINKS: REQ-TC-973
@@ -251,7 +251,7 @@ fn max_sound_consistent_pairs(cx: &Ctx, ii: i32, p: &Params) -> usize {
     let masks = feasible_split_masks(&costs, budget);
     masks
         .into_iter()
-        .map(|sm| exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared), sm))
+        .map(|sm| exact_max_pairs_split(cx, (&muls, &alus), (&units, &shared, sm)))
         .max()
         .unwrap_or(0)
 }
@@ -260,31 +260,7 @@ fn max_sound_consistent_pairs(cx: &Ctx, ii: i32, p: &Params) -> usize {
 /// Sound upper-bound free bus slots `(rem_dm, rem_pm, rem_tot)` at `ii`, matching
 /// `bound::accesses` and `bound::BusLoad::cycles` (`d <= avail`, `p <= pm_max`, `d + p <= avail + min(avail, cap)`).
 fn free_bus_budget(cx: &Ctx, ii: i32) -> BusBudget {
-    let mut dm = 0i32;
-    let mut pm = 0i32;
-    let mut any = 0i32;
-    let mut alone = 0i32;
-    for (o, op) in cx.g.ops.iter().enumerate() {
-        match op.kind {
-            Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => alone += 1,
-            Kind::Store { lane: Some(_), .. } | Kind::Load { via: true, .. } => alone += 2,
-            Kind::Load { obj, .. } | Kind::Store { obj, .. } => {
-                match cx.d.regions[cx.d.objs[obj].region].bus {
-                    DBus::Dm => dm += 1,
-                    DBus::Pm => pm += 1,
-                    DBus::Any => any += 1,
-                }
-            }
-            _ if matches!(
-                cx.unit(o),
-                Unit::Gather | Unit::Call | Unit::Sel | Unit::Move
-            ) =>
-            {
-                alone += 1;
-            }
-            _ => {}
-        }
-    }
+    let (dm, pm, any, alone) = count_bus_ops(cx);
     let avail = (ii - alone).max(0);
     let cap = (cx.m.pm().sets * cx.m.pm().ways) as i32;
     let pm_max = if avail <= cap {
@@ -298,6 +274,43 @@ fn free_bus_budget(cx: &Ctx, ii: i32) -> BusBudget {
         (pm_max - pm).max(0),
         (tot_max - dm - pm - any).max(0),
     )
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Count `(dm, pm, any, alone)` bus slot demands in `cx`, matching `bound::accesses`.
+fn count_bus_ops(cx: &Ctx) -> (i32, i32, i32, i32) {
+    let mut acc = (0i32, 0i32, 0i32, 0i32);
+    for o in 0..cx.g.ops.len() {
+        tally_bus_op(cx, o, &mut acc);
+    }
+    acc
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Add op `o`'s bus or whole-instruction slot demand to `(dm, pm, any, alone)`.
+fn tally_bus_op(cx: &Ctx, o: usize, acc: &mut (i32, i32, i32, i32)) {
+    match cx.g.ops[o].kind {
+        Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => acc.3 += 1,
+        Kind::Store { lane: Some(_), .. } | Kind::Load { via: true, .. } => acc.3 += 2,
+        Kind::Load { obj, .. } | Kind::Store { obj, .. } => tally_mem_bus(cx, obj, acc),
+        _ => {
+            let solo = matches!(
+                cx.unit(o),
+                Unit::Gather | Unit::Call | Unit::Sel | Unit::Move
+            );
+            acc.3 += i32::from(solo);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Increment the DM, PM, or Any counter in `acc` for plain memory access to `obj`.
+fn tally_mem_bus(cx: &Ctx, obj: usize, acc: &mut (i32, i32, i32, i32)) {
+    match cx.d.regions[cx.d.objs[obj].region].bus {
+        DBus::Dm => acc.0 += 1,
+        DBus::Pm => acc.1 += 1,
+        DBus::Any => acc.2 += 1,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-973
@@ -331,16 +344,20 @@ fn val_split_cost(cx: &Ctx, v: usize) -> SplitCost {
     if !has_renamable_mf {
         return SplitCost::Unsplittable;
     }
-    if let Stmt::Load { obj, .. } = cx.d.stmts[def] {
-        if !cx.d.scratch(obj) {
-            return match cx.d.regions[cx.d.objs[obj].region].bus {
-                DBus::Dm => SplitCost::Slot(1, 0, 1),
-                DBus::Pm => SplitCost::Slot(0, 1, 1),
-                DBus::Any => SplitCost::Slot(0, 0, 1),
-            };
-        }
+    match cx.d.stmts[def] {
+        Stmt::Load { obj, .. } if !cx.d.scratch(obj) => load_split_cost(cx.d, obj),
+        _ => SplitCost::Slot(0, 0, 2),
     }
-    SplitCost::Slot(0, 0, 2)
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Single-slot second-load split cost for a non-scratch load of `obj`.
+fn load_split_cost(d: &Desc, obj: usize) -> SplitCost {
+    match d.regions[d.objs[obj].region].bus {
+        DBus::Dm => SplitCost::Slot(1, 0, 1),
+        DBus::Pm => SplitCost::Slot(0, 1, 1),
+        DBus::Any => SplitCost::Slot(0, 0, 1),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-973
@@ -363,23 +380,9 @@ fn cheaper_split(a: SplitCost, b: SplitCost) -> SplitCost {
 /// Sound set of split bitmasks dominating every feasible split subset within `budget`
 /// (falls back to splitting all splittable units if maximal subsets exceed [`SPLIT_SUBSET_CAP`]).
 fn feasible_split_masks(costs: &[SplitCost], budget: BusBudget) -> Vec<u32> {
-    let mut free_mask = 0u32;
-    let mut paid: Vec<(usize, (i32, i32, i32))> = Vec::new();
-    let (mut sum_dm, mut sum_pm, mut sum_tot) = (0, 0, 0);
-    for (i, &c) in costs.iter().enumerate() {
-        match c {
-            SplitCost::Free => free_mask |= 1 << i,
-            SplitCost::Slot(d, p, t) => {
-                paid.push((i, (d, p, t)));
-                sum_dm += d;
-                sum_pm += p;
-                sum_tot += t;
-            }
-            SplitCost::Unsplittable => {}
-        }
-    }
+    let (free_mask, paid, sum) = collect_paid_splits(costs);
     let all_paid = paid.iter().fold(0u32, |m, &(i, _)| m | (1 << i));
-    if paid.is_empty() || (sum_dm <= budget.0 && sum_pm <= budget.1 && sum_tot <= budget.2) {
+    if paid.is_empty() || budget_covers(sum, budget) {
         return vec![free_mask | all_paid];
     }
     if budget.2 <= 0 {
@@ -389,10 +392,40 @@ fn feasible_split_masks(costs: &[SplitCost], budget: BusBudget) -> Vec<u32> {
     let mut overflow = false;
     enum_maximal_splits(&paid, (0, free_mask, budget), (&mut out, &mut overflow));
     if overflow || out.is_empty() {
-        vec![free_mask | all_paid]
-    } else {
-        out
+        return vec![free_mask | all_paid];
     }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Partition `costs` into `(free_mask, paid_entries, total_paid_cost)`.
+fn collect_paid_splits(costs: &[SplitCost]) -> (u32, Vec<(usize, BusBudget)>, BusBudget) {
+    let mut free_mask = 0u32;
+    let mut paid = Vec::new();
+    let mut sum = (0, 0, 0);
+    for (i, &c) in costs.iter().enumerate() {
+        match c {
+            SplitCost::Free => free_mask |= 1 << i,
+            SplitCost::Slot(d, p, t) => {
+                paid.push((i, (d, p, t)));
+                sum = (sum.0 + d, sum.1 + p, sum.2 + t);
+            }
+            SplitCost::Unsplittable => {}
+        }
+    }
+    (free_mask, paid, sum)
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Whether remaining bus budget `rem` covers required split slots `need`.
+fn budget_covers(need: BusBudget, rem: BusBudget) -> bool {
+    need.0 <= rem.0 && need.1 <= rem.1 && need.2 <= rem.2
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Subtract slot cost `cost` from remaining bus budget `rem`.
+fn sub_budget(rem: BusBudget, cost: BusBudget) -> BusBudget {
+    (rem.0 - cost.0, rem.1 - cost.1, rem.2 - cost.2)
 }
 
 // TRLC-LINKS: REQ-TC-973
@@ -401,33 +434,40 @@ fn feasible_split_masks(costs: &[SplitCost], budget: BusBudget) -> Vec<u32> {
 fn enum_maximal_splits(
     paid: &[(usize, BusBudget)],
     (idx, mask, rem): (usize, u32, BusBudget),
-    (out, overflow): (&mut Vec<u32>, &mut bool),
+    acc: (&mut Vec<u32>, &mut bool),
 ) {
-    if *overflow {
+    if *acc.1 {
         return;
     }
     if idx == paid.len() {
-        let can_add_more = paid.iter().any(|&(i, (d, p, t))| {
-            (mask & (1 << i)) == 0 && d <= rem.0 && p <= rem.1 && t <= rem.2
-        });
-        if !can_add_more {
-            out.push(mask);
-            if out.len() >= SPLIT_SUBSET_CAP {
-                *overflow = true;
-            }
-        }
+        record_maximal_split(paid, (mask, rem), acc);
         return;
     }
-    let (bit, (d, p, t)) = paid[idx];
-    if d <= rem.0 && p <= rem.1 && t <= rem.2 {
-        let next_rem = (rem.0 - d, rem.1 - p, rem.2 - t);
-        enum_maximal_splits(
-            paid,
-            (idx + 1, mask | (1 << bit), next_rem),
-            (out, overflow),
-        );
+    let (bit, cost) = paid[idx];
+    if budget_covers(cost, rem) {
+        let next = (idx + 1, mask | (1 << bit), sub_budget(rem, cost));
+        enum_maximal_splits(paid, next, (acc.0, acc.1));
     }
-    enum_maximal_splits(paid, (idx + 1, mask, rem), (out, overflow));
+    enum_maximal_splits(paid, (idx + 1, mask, rem), acc);
+}
+
+// TRLC-LINKS: REQ-TC-973
+/// Record `mask` if no unselected paid split fits in `rem`, flagging `overflow` at cap.
+fn record_maximal_split(
+    paid: &[(usize, BusBudget)],
+    (mask, rem): (u32, BusBudget),
+    (out, overflow): (&mut Vec<u32>, &mut bool),
+) {
+    let can_add = paid
+        .iter()
+        .any(|&(i, cost)| (mask & (1 << i)) == 0 && budget_covers(cost, rem));
+    if can_add {
+        return;
+    }
+    out.push(mask);
+    if out.len() >= SPLIT_SUBSET_CAP {
+        *overflow = true;
+    }
 }
 
 /// Eligible MF op lists and per-unit usage flags `(muls, alus, used_m, used_a)`.
@@ -481,8 +521,7 @@ fn op_eligible(cx: &Ctx, o: usize, (units, base_mask, apart): (&[usize], &[u16],
 fn exact_max_pairs_split(
     cx: &Ctx,
     (muls, alus): (&[usize], &[usize]),
-    (units, shared): (&[usize], &[usize]),
-    split_mask: u32,
+    (units, shared, split_mask): (&[usize], &[usize], u32),
 ) -> usize {
     let active: Vec<usize> = shared
         .iter()

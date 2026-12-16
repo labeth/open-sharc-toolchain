@@ -594,35 +594,65 @@ impl Fix {
         d: &Desc,
         (carry, full): (&Option<Carry>, &Full),
     ) -> bool {
-        let can_reload = !full.loads.is_empty() && self.rounds.len() < 5;
-        if can_reload {
-            let pick = crate::ims::swing::reload_fix::pick_full_reloads(
-                (cx, ii, &self.p),
-                (d, carry),
-                full,
-            );
-            if !pick.is_empty() {
-                self.rounds.push(pick);
-                return true;
-            }
-        }
-        let extra = crate::ims::swing::exit_fix::pick_extra_remat((cx, ii - 10, &self.p), d);
-        if !extra.is_empty() {
-            self.rounds.push(extra);
+        if self.try_early_full_reloads((cx, ii), (d, carry, full)) {
             return true;
         }
-        if full.loads.is_empty() && !self.has_scratch_spill() && self.rounds.len() < 4 {
-            let pick = crate::ims::swing::reload_fix::pick_full_reloads(
-                (cx, ii, &self.p),
-                (d, carry),
-                full,
-            );
-            if !pick.is_empty() {
-                self.rounds.push(pick);
-                return true;
-            }
+        let extra = crate::ims::swing::exit_fix::pick_extra_remat((cx, ii - 10, &self.p), d);
+        if self.push_non_empty(extra) {
+            return true;
+        }
+        if self.try_late_full_reloads((cx, ii), (d, carry, full)) {
+            return true;
         }
         self.spill(d, full)
+    }
+
+    // TRLC-LINKS: REQ-TC-917, REQ-TC-919
+    /// Try cutting peak-row `full.loads` with second loads before exit remat or scratch spills.
+    fn try_early_full_reloads(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        (d, carry, full): (&Desc, &Option<Carry>, &Full),
+    ) -> bool {
+        if full.loads.is_empty() || self.rounds.len() >= 5 {
+            return false;
+        }
+        self.push_full_reloads((cx, ii), (d, carry, full))
+    }
+
+    // TRLC-LINKS: REQ-TC-917, REQ-TC-919
+    /// Try second loads across hot/tight rows when `full.loads` is empty before any scratch spill.
+    fn try_late_full_reloads(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        (d, carry, full): (&Desc, &Option<Carry>, &Full),
+    ) -> bool {
+        if !full.loads.is_empty() || self.has_scratch_spill() || self.rounds.len() >= 4 {
+            return false;
+        }
+        self.push_full_reloads((cx, ii), (d, carry, full))
+    }
+
+    // TRLC-LINKS: REQ-TC-917, REQ-TC-919
+    /// Append `pick` as a new repair round if non-empty; return whether a round was added.
+    fn push_non_empty(&mut self, pick: Vec<Spill>) -> bool {
+        if pick.is_empty() {
+            return false;
+        }
+        self.rounds.push(pick);
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-917, REQ-TC-919
+    /// Try selecting and appending one round of `Why::Full` second loads under `Params::swing`.
+    fn push_full_reloads(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        (d, carry, full): (&Desc, &Option<Carry>, &Full),
+    ) -> bool {
+        let pick =
+            crate::ims::swing::reload_fix::pick_full_reloads((cx, ii, &self.p), (d, carry), full);
+        self.push_non_empty(pick)
     }
 
     // TRLC-LINKS: REQ-TC-919
@@ -932,20 +962,7 @@ enum RoundStep {
 /// Execute [`at_ii`] and also return the number of scheduling rounds (`judged` calls) actually
 /// run (`0` when the pre-round sound lower-bound prune skipped `ii`).
 pub(crate) fn run_at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<(Option<Hit>, usize), Capped> {
-    let init_rounds = if start.params.swing && !start.params.serial {
-        crate::ims::swing::exit_fix::plan(cx, ii, &start.params)
-    } else {
-        Vec::new()
-    };
-    if start.log && !init_rounds.is_empty() {
-        let rew = crate::spill::apply_rounds(cx.d, &init_rounds);
-        eprintln!(
-            "swing {ii}: exit-fix {} (cross {} -> {})",
-            crate::spill::text(&init_rounds),
-            crate::ims::swing::exit_fix::crossing_values(cx.d).len(),
-            crate::ims::swing::exit_fix::crossing_values(&rew).len(),
-        );
-    }
+    let init_rounds = init_swing_rounds(cx, ii, start);
     let mut st = AtIiState {
         fix: Fix {
             p: start.params.clone(),
@@ -968,6 +985,25 @@ pub(crate) fn run_at_ii(cx: &Ctx, ii: i32, start: &Start) -> Result<(Option<Hit>
         }
     }
     Ok((None, st.ran))
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Plan and optionally log deterministic initial exit-guard rewrite rounds under `Params::swing`.
+fn init_swing_rounds(cx: &Ctx, ii: i32, start: &Start) -> Vec<Vec<Spill>> {
+    if !start.params.swing || start.params.serial {
+        return Vec::new();
+    }
+    let init_rounds = crate::ims::swing::exit_fix::plan(cx, ii, &start.params);
+    if start.log && !init_rounds.is_empty() {
+        let rew = crate::spill::apply_rounds(cx.d, &init_rounds);
+        eprintln!(
+            "swing {ii}: exit-fix {} (cross {} -> {})",
+            crate::spill::text(&init_rounds),
+            crate::ims::swing::exit_fix::crossing_values(cx.d).len(),
+            crate::ims::swing::exit_fix::crossing_values(&rew).len(),
+        );
+    }
+    init_rounds
 }
 
 // TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-909, REQ-TC-973
@@ -1052,11 +1088,7 @@ fn swing_stalled(
     let Some(why) = gate.check((cx, d, ii), ex) else {
         return false;
     };
-    if matches!(miss, Miss::Registers(Why::Full(_)))
-        && !fix.has_scratch_spill()
-        && fix.rounds.len() < 10
-        && ex <= 64
-    {
+    if grant_first_full_reset(fix, miss, ex) {
         *gate = crate::ims::swing::prune::SwingGate::new();
         return false;
     }
@@ -1064,6 +1096,15 @@ fn swing_stalled(
         eprintln!("swing {ii}: early-stop ({why})");
     }
     true
+}
+
+// TRLC-LINKS: REQ-TC-973, REQ-TC-919
+/// Whether a first `Why::Full` miss before any scratch spill gets one stall-gate reset.
+fn grant_first_full_reset(fix: &Fix, miss: &Miss, ex: usize) -> bool {
+    if !matches!(miss, Miss::Registers(Why::Full(_))) || fix.has_scratch_spill() {
+        return false;
+    }
+    fix.rounds.len() < 10 && ex <= 64
 }
 
 // TRLC-LINKS: REQ-TC-911

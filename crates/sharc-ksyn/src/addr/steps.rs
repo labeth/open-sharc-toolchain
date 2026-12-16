@@ -24,6 +24,16 @@ impl Builder<'_> {
     // TRLC-LINKS: REQ-TC-908, REQ-TC-977
     /// The chains of the places the engine lays out (none without chain-step addressing).
     pub(super) fn laid_chains(&mut self) -> Result<(), String> {
+        for place in self.ordered_laid_places() {
+            self.laid_place_chains(place)?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-977
+    /// Distinct laid places appearing in `self.accs`, ordering `main`-chain blocks first under
+    /// `share_chains`.
+    fn ordered_laid_places(&self) -> Vec<Place> {
         let mut places: Vec<Place> = Vec::new();
         for a in &self.accs {
             if self.laid_place(a.place) && !places.contains(&a.place) {
@@ -33,18 +43,21 @@ impl Builder<'_> {
         if self.share_chains {
             places.sort_by_key(|&p| !self.accs.iter().any(|a| a.place == p && self.is_main(a)));
         }
-        for place in places {
-            let accs: Vec<Acc> = (self.accs.iter())
-                .filter(|a| a.place == place)
-                .copied()
-                .collect();
-            if self.share_chains {
-                self.laid_place_shared(place, accs)?;
-            } else {
-                self.laid_place_plain(place, accs)?;
-            }
+        places
+    }
+
+    // TRLC-LINKS: REQ-TC-908, REQ-TC-977
+    /// Build chain-step chains for one laid `place` using plain or shared addressing.
+    fn laid_place_chains(&mut self, place: Place) -> Result<(), String> {
+        let accs: Vec<Acc> = (self.accs.iter())
+            .filter(|a| a.place == place)
+            .copied()
+            .collect();
+        if self.share_chains {
+            self.laid_place_shared(place, accs)
+        } else {
+            self.laid_place_plain(place, accs)
         }
-        Ok(())
     }
 
     // TRLC-LINKS: REQ-TC-908
@@ -118,28 +131,33 @@ impl Builder<'_> {
         let (b_exact, b_riders): (Vec<Acc>, Vec<Acc>) =
             bcast.into_iter().partition(|a| a.reach == Reach::No);
         if b_exact.is_empty() {
-            let min_off = b_riders.iter().map(|a| a.off).min().unwrap_or(0);
-            let max_off = b_riders.iter().map(|a| a.off).max().unwrap_or(0);
-            if max_off - min_off < WINDOW {
-                self.riders(place, b_riders);
-                return;
-            }
-            if self
-                .exact_chains_shared_for(place, &b_riders, true)
-                .is_some()
-            {
-                return;
-            }
-            self.riders(place, b_riders);
+            self.bcast_riders_only(place, b_riders);
             return;
         }
         let first = self.exact_chains_shared_for(place, &b_exact, true);
-        if let Some(bc) = first {
-            if !b_riders.is_empty() && self.absorb_into_chain(bc, place, &b_riders) {
-                return;
-            }
+        let absorbed = first
+            .is_some_and(|bc| !b_riders.is_empty() && self.absorb_into_chain(bc, place, &b_riders));
+        if !absorbed {
+            self.riders(place, b_riders);
         }
-        self.riders(place, b_riders);
+    }
+
+    // TRLC-LINKS: REQ-TC-919, REQ-TC-977
+    /// Address rider-only broadcast accesses of `place` using one window if offsets span `< WINDOW`,
+    /// else a shared circular broadcast chain before falling back to windows.
+    fn bcast_riders_only(&mut self, place: Place, b_riders: Vec<Acc>) {
+        let min_off = b_riders.iter().map(|a| a.off).min().unwrap_or(0);
+        let max_off = b_riders.iter().map(|a| a.off).max().unwrap_or(0);
+        if max_off - min_off < WINDOW {
+            self.riders(place, b_riders);
+            return;
+        }
+        if self
+            .exact_chains_shared_for(place, &b_riders, true)
+            .is_none()
+        {
+            self.riders(place, b_riders);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-977
@@ -212,27 +230,37 @@ impl Builder<'_> {
         let mut rem: Vec<Acc> = cands.to_vec();
         loop {
             parts.sort_by_key(|&p| (self.acc(p).q, p));
-            let mut next_rem = Vec::with_capacity(rem.len());
-            let mut grew = false;
-            for a in rem {
-                let rides = a.reach != Reach::No
-                    && !parts.is_empty()
-                    && self.admits(&a, self.offset_over(&a, &parts));
-                if rides {
-                    next_rem.push(a);
-                    continue;
-                }
-                if a.cond {
-                    return None;
-                }
-                parts.push(a.part);
-                grew = true;
-            }
+            let (next_rem, grew) = self.absorb_pass(&mut parts, rem)?;
             rem = next_rem;
             if !grew {
                 return Some((parts, rem));
             }
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Run one pass separating `rem` into in-reach riders and newly absorbed post-modify `parts`.
+    fn absorb_pass(&self, parts: &mut Vec<usize>, rem: Vec<Acc>) -> Option<(Vec<Acc>, bool)> {
+        let mut next_rem = Vec::with_capacity(rem.len());
+        let mut grew = false;
+        for a in rem {
+            if self.acc_rides_parts(&a, parts) {
+                next_rem.push(a);
+                continue;
+            }
+            if a.cond {
+                return None;
+            }
+            parts.push(a.part);
+            grew = true;
+        }
+        Some((next_rem, grew))
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Whether non-`Reach::No` access `a` can ride by offset from sorted post-modify `parts`.
+    fn acc_rides_parts(&self, a: &Acc, parts: &[usize]) -> bool {
+        a.reach != Reach::No && !parts.is_empty() && self.admits(a, self.offset_over(a, parts))
     }
 
     // TRLC-LINKS: REQ-TC-977
@@ -287,7 +315,7 @@ impl Builder<'_> {
         if sorted.iter().all(|a| !a.cond) {
             if let Some(mods) = self.fit_chain_mods(&all_parts, len) {
                 self.mods = mods;
-                return Some(self.push_shared_chain(place, all_parts, sorted[0].off, (len, bcast)));
+                return Some(self.push_shared_chain(place, all_parts, (sorted[0].off, len, bcast)));
             }
         }
         let first = self.pack_exact_groups(place, &sorted, (len, bcast));
@@ -303,32 +331,30 @@ impl Builder<'_> {
         sorted: &[Acc],
         (len, bcast): (Option<i64>, bool),
     ) -> usize {
-        let mut groups: Vec<Vec<usize>> = Vec::new();
-        let mut words: Vec<i64> = Vec::new();
-        for a in sorted {
-            if let Some(idx) = words.iter().position(|&w| w == a.off) {
-                groups[idx].push(a.part);
-            } else {
-                words.push(a.off);
-                groups.push(vec![a.part]);
+        let groups = group_by_word(sorted);
+        let chains = self.merge_exact_groups(groups, len);
+        let mut first = 0usize;
+        for (idx, mut parts) in chains.into_iter().enumerate() {
+            parts.sort_by_key(|&p| (self.acc(p).q, p));
+            let start = self.acc(parts[0]).off;
+            let c = self.push_shared_chain(place, parts, (start, len, bcast));
+            if idx == 0 {
+                first = c;
             }
         }
+        first
+    }
+
+    // TRLC-LINKS: REQ-TC-977
+    /// Merge word-grouped exact access lists into shared circular chains while `self.mods` allows.
+    fn merge_exact_groups(&mut self, groups: Vec<Vec<usize>>, len: Option<i64>) -> Vec<Vec<usize>> {
         let mut chains: Vec<Vec<usize>> = Vec::new();
         for grp in groups {
             if !self.try_merge_group(&mut chains, &grp, len) {
                 chains.push(grp);
             }
         }
-        let mut first = 0usize;
-        for (idx, mut parts) in chains.into_iter().enumerate() {
-            parts.sort_by_key(|&p| (self.acc(p).q, p));
-            let start = self.acc(parts[0]).off;
-            let c = self.push_shared_chain(place, parts, start, (len, bcast));
-            if idx == 0 {
-                first = c;
-            }
-        }
-        first
+        chains
     }
 
     // TRLC-LINKS: REQ-TC-977
@@ -362,8 +388,7 @@ impl Builder<'_> {
         &mut self,
         place: Place,
         parts: Vec<usize>,
-        start: i64,
-        (len, bcast): (Option<i64>, bool),
+        (start, len, bcast): (i64, Option<i64>, bool),
     ) -> usize {
         let ireg = self.take_i(bcast, place);
         self.chains.push(Chain {
@@ -547,6 +572,22 @@ fn stretches(members: &[Acc], w: i64) -> Vec<Vec<Acc>> {
         }
     }
     out
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Group sorted `Reach::No` accesses by word offset, preserving first-seen word order.
+fn group_by_word(sorted: &[Acc]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut words: Vec<i64> = Vec::new();
+    for a in sorted {
+        if let Some(idx) = words.iter().position(|&w| w == a.off) {
+            groups[idx].push(a.part);
+        } else {
+            words.push(a.off);
+            groups.push(vec![a.part]);
+        }
+    }
+    groups
 }
 
 // TRLC-LINKS: REQ-TC-977

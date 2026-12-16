@@ -183,28 +183,35 @@ fn forward_post_guard_wave(s: &mut Ims, cone_rank: &[usize], opt_pref: Option<&[
         return;
     }
     let mut rem_mem = left.iter().filter(|&&o| is_mem_node(s.rows.cx, o)).count() as i32;
-    let limit = s.limit();
     let stage_end = ((tg / s.rows.ii) + 1) * s.rows.ii - 1;
-    for t in (tg + 1)..=limit {
+    for t in (tg + 1)..=s.limit() {
         if left.is_empty() {
             break;
         }
         let ready = post_ready_at(s, (g, t), (&left, cone_rank));
         let free_rows = (stage_end - t + 1).max(0).min(empty_mem_rows(&s.rows));
-        let mut took = Vec::new();
-        for &(urgent, _, _, _, _, lo, o) in &ready {
-            if place_post_op(s, (o, lo, t, urgent), (opt_pref, rem_mem, free_rows)) {
-                if is_mem_node(s.rows.cx, o) {
-                    rem_mem -= 1;
-                }
-                took.push(o);
-            }
-        }
-        if !took.is_empty() {
-            left.retain(|x| !took.contains(x));
-        }
+        let took = place_post_row(s, (t, free_rows, opt_pref), (&ready, &mut rem_mem));
+        left.retain(|x| !took.contains(x));
     }
     compact_pairs(s, opt_pref);
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Place ready post-guard ops at row `t`, updating remaining memory count and returning placed ops.
+fn place_post_row(
+    s: &mut Ims,
+    (t, free_rows, opt_pref): (i32, i32, Option<&[u16]>),
+    (ready, rem_mem): (&[PostReady], &mut i32),
+) -> Vec<usize> {
+    let mut took = Vec::new();
+    for &(urgent, _, _, _, _, lo, o) in ready {
+        if !place_post_op(s, (o, lo, t, urgent), (opt_pref, *rem_mem, free_rows)) {
+            continue;
+        }
+        *rem_mem -= i32::from(is_mem_node(s.rows.cx, o));
+        took.push(o);
+    }
+    took
 }
 
 /// Sort key for one ready post-guard node in [`forward_post_guard_wave`].
@@ -256,21 +263,30 @@ fn place_post_op(
     (o, lo, t, not_urgent): (usize, i32, i32, bool),
     (opt_pref, rem_mem, free_rows): (Option<&[u16]>, i32, i32),
 ) -> bool {
-    if is_packable(&s.rows, o, opt_pref) && !has_partner(&s.rows, o, t) {
-        let partner = (lo..t).rev().find(|&t2| {
-            has_partner(&s.rows, o, t2)
-                && pref_allows_row(&s.rows, (o, t2), opt_pref)
-                && s.rows.fits(o, t2)
-        });
-        if let Some(t2) = partner {
-            if s.rows.put(o, t2) {
-                return true;
-            }
-        }
+    if try_pack_post_earlier(s, (o, lo, t), opt_pref) {
+        return true;
     }
     let blocked = defer_table_off_rec(s, (o, t, !not_urgent), (rem_mem, free_rows))
         || !pref_allows_row(&s.rows, (o, t), opt_pref);
     !blocked && s.rows.put(o, t)
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Try packing post-guard op `o` onto an earlier partner row in `lo..t` when `t` has no partner.
+fn try_pack_post_earlier(
+    s: &mut Ims,
+    (o, lo, t): (usize, i32, i32),
+    opt_pref: Option<&[u16]>,
+) -> bool {
+    if !is_packable(&s.rows, o, opt_pref) || has_partner(&s.rows, o, t) {
+        return false;
+    }
+    let partner = (lo..t).rev().find(|&t2| {
+        has_partner(&s.rows, o, t2)
+            && pref_allows_row(&s.rows, (o, t2), opt_pref)
+            && s.rows.fits(o, t2)
+    });
+    partner.is_some_and(|t2| s.rows.put(o, t2))
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-914

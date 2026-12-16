@@ -370,22 +370,33 @@ pub(crate) fn bus_slack(cx: &Ctx, d: &Desc, ii: i32) -> (i32, i32) {
 fn count_bus_demand(cx: &Ctx, d: &Desc) -> (i32, i32, i32, Vec<i32>, i32) {
     let mut per_rg = vec![0i32; d.regions.len()];
     let mut alone = 0i32;
-    for (o, op) in cx.g.ops.iter().enumerate() {
-        match op.kind {
-            Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => alone += 1,
-            Kind::Store { lane: Some(_), .. } | Kind::Load { via: true, .. } => alone += 2,
-            Kind::Load { obj, .. } | Kind::Store { obj, .. } => {
-                per_rg[d.objs[obj].region] += 1;
-            }
-            _ => {
-                let solo = matches!(
-                    cx.unit(o),
-                    Unit::Gather | Unit::Call | Unit::Sel | Unit::Move
-                );
-                alone += i32::from(solo);
-            }
+    for o in 0..cx.g.ops.len() {
+        tally_op_access(cx, d, (o, &mut per_rg, &mut alone));
+    }
+    let (dm, pm, tab, whole) = classify_region_demand(d, &per_rg);
+    (dm, pm, tab, whole, alone)
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Tally one op `o`'s region access or whole-instruction (`alone`) slot demand.
+fn tally_op_access(cx: &Ctx, d: &Desc, (o, per_rg, alone): (usize, &mut [i32], &mut i32)) {
+    match cx.g.ops[o].kind {
+        Kind::Store { lane: Some(_), .. } if cx.tf_lane(o) => *alone += 1,
+        Kind::Store { lane: Some(_), .. } | Kind::Load { via: true, .. } => *alone += 2,
+        Kind::Load { obj, .. } | Kind::Store { obj, .. } => per_rg[d.objs[obj].region] += 1,
+        _ => {
+            let solo = matches!(
+                cx.unit(o),
+                Unit::Gather | Unit::Call | Unit::Sel | Unit::Move
+            );
+            *alone += i32::from(solo);
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Group non-empty region counts into `(dm, pm, flex_tab, flex_whole_per_region)`.
+fn classify_region_demand(d: &Desc, per_rg: &[i32]) -> (i32, i32, i32, Vec<i32>) {
     let (mut dm, mut pm, mut tab, mut whole) = (0, 0, 0, Vec::new());
     for (r, rg) in d.regions.iter().enumerate() {
         if per_rg[r] == 0 {
@@ -398,7 +409,7 @@ fn count_bus_demand(cx: &Ctx, d: &Desc) -> (i32, i32, i32, Vec<i32>, i32) {
             (DBus::Any, _) => whole.push(per_rg[r]),
         }
     }
-    (dm, pm, tab, whole, alone)
+    (dm, pm, tab, whole)
 }
 
 // TRLC-LINKS: REQ-TC-977
@@ -649,13 +660,7 @@ fn choose_full_pass(
         if pick.len() >= limit {
             break;
         }
-        let is_zero = zero_ireg_cost(rctx, c.val, *free_pm);
-        let allowed = if zero_only {
-            is_zero
-        } else {
-            !is_zero && (can_spend_dm_ireg(rctx) || table_absorbable(rctx, c.val))
-        };
-        if !allowed {
+        if !full_cand_allowed(rctx, (c.val, *free_pm, zero_only)) {
             continue;
         }
         let Some(direct) = best_split_direct(s, rctx.d, (c.val, crit)) else {
@@ -667,6 +672,16 @@ fn choose_full_pass(
         }
     }
     pick
+}
+
+// TRLC-LINKS: REQ-TC-917, REQ-TC-977
+/// Whether candidate loaded value `val` is eligible in a `zero_only` or paid `Why::Full` pass.
+fn full_cand_allowed(rctx: &ReloadCtx, (val, free_pm, zero_only): (usize, i32, bool)) -> bool {
+    let is_zero = zero_ireg_cost(rctx, val, free_pm);
+    if zero_only {
+        return is_zero;
+    }
+    !is_zero && (can_spend_dm_ireg(rctx) || table_absorbable(rctx, val))
 }
 
 // TRLC-LINKS: REQ-TC-917

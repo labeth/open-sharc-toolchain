@@ -458,34 +458,47 @@ fn nudge_consumers_and_move(
     (target, as_offender): (usize, bool),
     (ac, tier): (&AddrCtx, u8),
 ) -> bool {
-    if !repair::movable_node(&s.rows, target) {
-        return false;
-    }
-    let Some(t_old) = s.rows.t[target] else {
+    let Some((t_old, tight)) = movable_tight_consumers(s, target) else {
         return false;
     };
-    let tight = tight_consumers(s, target);
-    if tight.is_empty()
-        || tight.len() > 2
-        || !tight.iter().all(|&u| repair::movable_node(&s.rows, u))
-    {
-        return false;
-    }
     let saved = snapshot_all(&s.rows);
     if !shift_consumers_later(s, &tight, ac) {
         restore_all(s, saved);
         return false;
     }
-    let moved = if as_offender {
-        move_op_to_near(s, target, (ac, tier))
-    } else {
-        relocate_partner_mem(s, target, (ac, tier))
-    };
-    if moved && s.rows.t[target] != Some(t_old) {
+    if move_nudged_target(s, (target, as_offender), (ac, tier)) && s.rows.t[target] != Some(t_old) {
         return true;
     }
     restore_all(s, saved);
     false
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Return `(t_old, tight_consumers)` when movable `target` has 1–2 movable pinning consumers.
+fn movable_tight_consumers(s: &Ims, target: usize) -> Option<(i32, Vec<usize>)> {
+    if !repair::movable_node(&s.rows, target) {
+        return None;
+    }
+    let t_old = s.rows.t[target]?;
+    let tight = tight_consumers(s, target);
+    let ok = !tight.is_empty()
+        && tight.len() <= 2
+        && tight.iter().all(|&u| repair::movable_node(&s.rows, u));
+    ok.then_some((t_old, tight))
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Relocate nudged `target` either as a solo offender or as a partner memory op.
+fn move_nudged_target(
+    s: &mut Ims,
+    (target, as_offender): (usize, bool),
+    (ac, tier): (&AddrCtx, u8),
+) -> bool {
+    if as_offender {
+        move_op_to_near(s, target, (ac, tier))
+    } else {
+        relocate_partner_mem(s, target, (ac, tier))
+    }
 }
 
 // TRLC-LINKS: REQ-TC-914, REQ-TC-919
@@ -509,36 +522,44 @@ fn tight_consumers(s: &Ims, target: usize) -> Vec<usize> {
 /// Move each consumer `u` in `tight` to the farthest legal later row up to `+24` cycles within
 /// its window so the trapped producer's window opens past nearby hot rows.
 fn shift_consumers_later(s: &mut Ims, tight: &[usize], ac: &AddrCtx) -> bool {
-    for &u in tight {
-        let Some((old, claims)) = s.rows.snapshot(u) else {
-            return false;
-        };
-        let (_, uhi) = s.window(u);
-        let cap = uhi.min(old + 24);
-        if cap <= old {
-            return false;
-        }
-        let is_mem = matches!(s.rows.cx.unit(u), Unit::Mem | Unit::Via | Unit::Gather);
-        s.rows.take(u);
-        let mut placed = false;
-        for tu in (old + 1..=cap).rev() {
-            if (is_mem && row_has_hot(&s.rows, ac.laid.as_ref(), tu)) || !s.rows.fits(u, tu) {
-                continue;
-            }
-            if s.rows.put(u, tu) {
-                if s.edges_hold() {
-                    placed = true;
-                    break;
-                }
-                s.rows.take(u);
-            }
-        }
-        if !placed {
-            s.rows.restore(u, old, claims);
-            return false;
-        }
+    tight.iter().all(|&u| shift_one_consumer_later(s, u, ac))
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Move one consumer `u` to the farthest legal later row up to `+24` cycles within its window.
+fn shift_one_consumer_later(s: &mut Ims, u: usize, ac: &AddrCtx) -> bool {
+    let Some((old, claims)) = s.rows.snapshot(u) else {
+        return false;
+    };
+    let cap = s.window(u).1.min(old + 24);
+    if cap <= old {
+        return false;
     }
-    true
+    s.rows.take(u);
+    if try_put_consumer_later(s, (u, old, cap), ac) {
+        return true;
+    }
+    s.rows.restore(u, old, claims);
+    false
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Place taken consumer `u` at the latest legal row in `(old + 1..=cap)` avoiding hot rows for mems.
+fn try_put_consumer_later(s: &mut Ims, (u, old, cap): (usize, i32, i32), ac: &AddrCtx) -> bool {
+    let is_mem = matches!(s.rows.cx.unit(u), Unit::Mem | Unit::Via | Unit::Gather);
+    for tu in (old + 1..=cap).rev() {
+        if (is_mem && row_has_hot(&s.rows, ac.laid.as_ref(), tu)) || !s.rows.fits(u, tu) {
+            continue;
+        }
+        if !s.rows.put(u, tu) {
+            continue;
+        }
+        if s.edges_hold() {
+            return true;
+        }
+        s.rows.take(u);
+    }
+    false
 }
 
 // TRLC-LINKS: REQ-TC-977
@@ -596,15 +617,21 @@ fn clean_same_bus_main(
         return None;
     }
     let t2 = s.rows.t[m]?;
-    if t2 < lo1 || t2 > hi1 || s.rows.bus_at(m, t2) != Some(bus) {
-        return None;
-    }
-    let is_main = laid::obj_of(s.rows.cx, m).is_some_and(|obj| laid.main[obj]);
-    if !is_main || !other_side_clear(&s.rows, t2, bus) {
+    if t2 < lo1 || t2 > hi1 || !is_main_on_clean_row(&s.rows, (m, t2, bus), laid) {
         return None;
     }
     let (lo2, hi2) = s.window(m);
     (t1 >= lo2 && t1 <= hi2).then_some(((t2 - t1).abs(), m))
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Whether `m` is a `main`-chain op placed on `bus` at clean row `t2`.
+fn is_main_on_clean_row(r: &Rows, (m, t2, bus): (usize, i32, Bus), laid: &Laid) -> bool {
+    if r.bus_at(m, t2) != Some(bus) {
+        return false;
+    }
+    let is_main = laid::obj_of(r.cx, m).is_some_and(|obj| laid.main[obj]);
+    is_main && other_side_clear(r, t2, bus)
 }
 
 // TRLC-LINKS: REQ-TC-977
@@ -1097,25 +1124,38 @@ fn collect_bus_dests(
     out: &mut Vec<DestCand>,
 ) {
     let (lo, hi) = req.win;
-    let changed = bus != req.orig_bus;
     for t in lo..=hi {
-        if !changed && t == req.old {
-            continue;
-        }
-        if solo_only && !slot_allows_form(r.mrt.at(t), Access::Near) {
-            continue;
-        }
-        if !row_has_hot(r, laid, t) && r.plan_on(req.op, t, bus).is_some() {
-            out.push(DestCand {
-                dist: (t - req.old).abs(),
-                earlier: t < req.old,
-                tier: partner_row_tier(r, t, bus),
-                changed,
-                row: t,
-                bus,
-            });
+        if let Some(cand) = bus_dest_cand(r, (req, bus, laid, solo_only), t) {
+            out.push(cand);
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-919
+/// Build a [`DestCand`] for placing taken op `req.op` at `(t, bus)` if legal and non-hot.
+fn bus_dest_cand(
+    r: &Rows,
+    (req, bus, laid, solo_only): (PartnerReq, Bus, Option<&Laid>, bool),
+    t: i32,
+) -> Option<DestCand> {
+    let changed = bus != req.orig_bus;
+    if !changed && t == req.old {
+        return None;
+    }
+    if solo_only && !slot_allows_form(r.mrt.at(t), Access::Near) {
+        return None;
+    }
+    if row_has_hot(r, laid, t) || r.plan_on(req.op, t, bus).is_none() {
+        return None;
+    }
+    Some(DestCand {
+        dist: (t - req.old).abs(),
+        earlier: t < req.old,
+        tier: partner_row_tier(r, t, bus),
+        changed,
+        row: t,
+        bus,
+    })
 }
 
 // TRLC-LINKS: REQ-TC-914, REQ-TC-919
@@ -1123,7 +1163,7 @@ fn collect_bus_dests(
 /// `DM` at 0 extra DM index registers (`main` when `TAB` has a DM `main` chain or on PM miss;
 /// under `swing`, also hot `TAB_pm` ops onto solo DM rows when `TAB` already has a DM block).
 fn can_demote_tab_to_dm(r: &Rows, ac: &AddrCtx, (op, orig_bus): (usize, Bus)) -> bool {
-    if orig_bus != Bus::Pm || !r.p.chains || !wave::is_flex_table(r, op) {
+    if !is_pm_flex_table(r, op, orig_bus) {
         return false;
     }
     let Some(laid) = ac.laid.as_ref() else {
@@ -1134,6 +1174,12 @@ fn can_demote_tab_to_dm(r: &Rows, ac: &AddrCtx, (op, orig_bus): (usize, Bus)) ->
         return ac.bus == Bus::Pm || region_has_dm_main(r, laid, (ac.sched, op));
     }
     r.p.swing && ac.bus == Bus::Dm && region_has_dm_part(r, (ac.sched, op))
+}
+
+// TRLC-LINKS: REQ-TC-914
+/// Whether `op` is a chained flexible `Table` op currently placed on `PM`.
+fn is_pm_flex_table(r: &Rows, op: usize, orig_bus: Bus) -> bool {
+    orig_bus == Bus::Pm && r.p.chains && wave::is_flex_table(r, op)
 }
 
 // TRLC-LINKS: REQ-TC-919

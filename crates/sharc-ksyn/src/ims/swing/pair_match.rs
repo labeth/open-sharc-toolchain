@@ -773,9 +773,10 @@ fn prefilter_pair(s: &Ims, (m, a, off): (usize, usize, i32), b: &MatchBounds) ->
         return false;
     }
     let cx = s.rows.cx;
-    if pair_has_bad_anc(cx, (m, a, off))
-        || (off == 0 && (crosses_exit_guard(cx, m, a) || fresh_hazard_pair(cx, (m, a))))
-    {
+    if pair_has_bad_anc(cx, (m, a, off)) {
+        return false;
+    }
+    if off == 0 && (crosses_exit_guard(cx, m, a) || fresh_hazard_pair(cx, (m, a))) {
         return false;
     }
     pair_self_ok(&s.rows, (m, a))

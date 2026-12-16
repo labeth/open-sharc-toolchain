@@ -158,42 +158,45 @@ pub fn apply(d: &Desc, plan: &[Spill]) -> Desc {
     }
     let remat: Vec<usize> = plan.iter().filter(|s| s.remat).map(|s| s.val).collect();
     let mut out = d.clone();
-    let mut placed: Vec<Placed> = Vec::new();
-    for s in plan.iter().filter(|s| !s.remat) {
-        let Some(def) = def_stmt(d, s.val) else {
-            continue;
-        };
-        let reads: Vec<usize> = (def + 1..d.stmts.len())
-            .filter(|j| !s.direct.contains(j) && renamable(d, &d.stmts[*j], s.val))
-            .collect();
-        let Some(&first) = reads.first() else {
-            continue;
-        };
-        let region = scratch_region(&mut out);
-        let k = out.objs.iter().filter(|o| o.region == region).count();
-        out.objs.push(Obj {
-            region,
-            name: format!("s{k}"),
-            at: None,
-            x: None,
-            y: None,
-            int: false,
-        });
-        out.vals.push(format!("{}~r{k}", d.vals[s.val]));
-        placed.push(Placed {
-            val: s.val,
-            obj: out.objs.len() - 1,
-            reload: out.vals.len() - 1,
-            def,
-            first,
-            reads,
-        });
-    }
+    let placed: Vec<Placed> = plan
+        .iter()
+        .filter(|s| !s.remat)
+        .filter_map(|s| place_spill_one(d, &mut out, s))
+        .collect();
     out.stmts = stmts(d, &placed);
     if remat.is_empty() {
         return out;
     }
     crate::remat::apply(&out, &remat)
+}
+
+// TRLC-LINKS: REQ-TC-843
+/// Allocate scratch object and reload value for one non-remat spill `s`, if it has a renamable use.
+fn place_spill_one(d: &Desc, out: &mut Desc, s: &Spill) -> Option<Placed> {
+    let def = def_stmt(d, s.val)?;
+    let reads: Vec<usize> = (def + 1..d.stmts.len())
+        .filter(|j| !s.direct.contains(j) && renamable(d, &d.stmts[*j], s.val))
+        .collect();
+    let &first = reads.first()?;
+    let region = scratch_region(out);
+    let k = out.objs.iter().filter(|o| o.region == region).count();
+    out.objs.push(Obj {
+        region,
+        name: format!("s{k}"),
+        at: None,
+        x: None,
+        y: None,
+        int: false,
+    });
+    out.vals.push(format!("{}~r{k}", d.vals[s.val]));
+    Some(Placed {
+        val: s.val,
+        obj: out.objs.len() - 1,
+        reload: out.vals.len() - 1,
+        def,
+        first,
+        reads,
+    })
 }
 
 // TRLC-LINKS: REQ-TC-843
@@ -241,28 +244,33 @@ pub fn apply_rounds(d: &Desc, rounds: &[Vec<Spill>]) -> Desc {
 /// offered and not taken `oVAL..`; full remat `mVAL`; swing exit sink `sVAL`; swing
 /// partial-cut remat / post-guard load split `pVAL[:STOP..]`.
 pub fn text(rounds: &[Vec<Spill>]) -> String {
-    let spill = |s: &Spill| {
-        let mut t = s.val.to_string();
-        if s.remat {
-            if s.skip && !s.again {
-                return format!("s{t}");
-            }
-            if s.again && !s.skip {
-                t = format!("p{t}");
-            } else {
-                return format!("m{t}");
-            }
-        } else if s.again {
-            t = format!("{}{t}", if s.skip { 'o' } else { 'l' });
-        }
-        if !s.direct.is_empty() {
-            let d: Vec<String> = s.direct.iter().map(usize::to_string).collect();
-            t = format!("{t}:{}", d.join("."));
-        }
-        t
-    };
-    let round = |r: &Vec<Spill>| r.iter().map(spill).collect::<Vec<_>>().join(",");
+    let round = |r: &Vec<Spill>| r.iter().map(format_spill).collect::<Vec<_>>().join(",");
     rounds.iter().map(round).collect::<Vec<_>>().join("/")
+}
+
+// TRLC-LINKS: REQ-TC-843, REQ-TC-909, REQ-TC-919
+/// Encode one [`Spill`] entry as cache text.
+fn format_spill(s: &Spill) -> String {
+    let prefix = spill_prefix(s);
+    let base = format!("{prefix}{}", s.val);
+    if s.direct.is_empty() || matches!(prefix, "s" | "m") {
+        return base;
+    }
+    let d: Vec<String> = s.direct.iter().map(usize::to_string).collect();
+    format!("{base}:{}", d.join("."))
+}
+
+// TRLC-LINKS: REQ-TC-843, REQ-TC-909, REQ-TC-919
+/// Prefix tag of one [`Spill`] entry (`s`, `p`, `m`, `o`, `l`, or empty).
+fn spill_prefix(s: &Spill) -> &'static str {
+    match (s.remat, s.again, s.skip) {
+        (true, false, true) => "s",
+        (true, true, false) => "p",
+        (true, _, _) => "m",
+        (false, true, true) => "o",
+        (false, true, false) => "l",
+        (false, false, _) => "",
+    }
 }
 
 // TRLC-LINKS: REQ-TC-843, REQ-TC-909, REQ-TC-919

@@ -125,18 +125,20 @@ pub(crate) fn apply_sink(d: &Desc) -> Desc {
         return d.clone();
     }
     let mut stmts = Vec::with_capacity(d.stmts.len());
-    for (j, s) in d.stmts[..=g].iter().enumerate() {
-        if must[j] {
-            stmts.push(s.clone());
-        }
-    }
-    for (j, s) in d.stmts[..g].iter().enumerate() {
-        if !must[j] {
-            stmts.push(s.clone());
-        }
-    }
+    push_flagged_stmts(&d.stmts[..=g], (&must, true), &mut stmts);
+    push_flagged_stmts(&d.stmts[..g], (&must, false), &mut stmts);
     stmts.extend(d.stmts[g + 1..].iter().cloned());
     Desc { stmts, ..d.clone() }
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Append statements from `slice` whose corresponding entry in `flags` equals `want`.
+fn push_flagged_stmts(slice: &[Stmt], (flags, want): (&[bool], bool), out: &mut Vec<Stmt>) {
+    for (j, s) in slice.iter().enumerate() {
+        if flags[j] == want {
+            out.push(s.clone());
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-919
@@ -153,7 +155,7 @@ fn compute_must_before(d: &Desc, g: usize) -> Vec<bool> {
             def_of[v] = Some(j);
         }
     }
-    propagate_must_before(d, g, &def_of, &mut must);
+    propagate_must_before(d, (g, &def_of), &mut must);
     must
 }
 
@@ -176,24 +178,44 @@ fn sinkable_stmt(d: &Desc, j: usize, s: &Stmt) -> bool {
 
 // TRLC-LINKS: REQ-TC-919
 /// Backward data-dependence closure over `0..=g` for `must_before`.
-fn propagate_must_before(d: &Desc, g: usize, def_of: &[Option<usize>], must: &mut [bool]) {
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for j in (0..=g).rev() {
-            if !must[j] {
-                continue;
-            }
-            for v in check::stmt_uses(&d.stmts[j]) {
-                if let Some(p) = def_of.get(v).copied().flatten() {
-                    if p < g && !must[p] {
-                        must[p] = true;
-                        changed = true;
-                    }
-                }
-            }
+fn propagate_must_before(d: &Desc, (g, def_of): (usize, &[Option<usize>]), must: &mut [bool]) {
+    while propagate_must_pass(d, (g, def_of), must) {}
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Run one reverse pass marking pre-guard producers of every statement already in `must`.
+fn propagate_must_pass(
+    d: &Desc,
+    (g, def_of): (usize, &[Option<usize>]),
+    must: &mut [bool],
+) -> bool {
+    let mut changed = false;
+    for j in (0..=g).rev() {
+        if must[j] {
+            changed |= mark_stmt_deps(d, (j, g, def_of), must);
         }
     }
+    changed
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Mark pre-guard producers of values used by statement `j` into `must`; return if any changed.
+fn mark_stmt_deps(
+    d: &Desc,
+    (j, g, def_of): (usize, usize, &[Option<usize>]),
+    must: &mut [bool],
+) -> bool {
+    let mut changed = false;
+    for v in check::stmt_uses(&d.stmts[j]) {
+        let Some(p) = def_of.get(v).copied().flatten() else {
+            continue;
+        };
+        if p < g && !must[p] {
+            must[p] = true;
+            changed = true;
+        }
+    }
+    changed
 }
 
 // TRLC-LINKS: REQ-TC-919
@@ -225,21 +247,40 @@ pub(crate) fn crossing_values(d: &Desc) -> Vec<usize> {
     let Some(g) = exit_guard_index(d) else {
         return Vec::new();
     };
+    let pre = pre_guard_non_pinned(d, g);
+    collect_post_crossers(d, g, &pre)
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Boolean map of non-pinned values defined before exit guard `g`.
+fn pre_guard_non_pinned(d: &Desc, g: usize) -> Vec<bool> {
     let mut pre = vec![false; d.vals.len()];
     for s in &d.stmts[..g] {
-        for v in stmt_defs(s) {
-            if !d.is_pinned(v) {
-                pre[v] = true;
-            }
+        mark_non_pinned_defs(d, s, &mut pre);
+    }
+    pre
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Mark every non-pinned value defined by `s` in `pre`.
+fn mark_non_pinned_defs(d: &Desc, s: &Stmt, pre: &mut [bool]) {
+    for v in stmt_defs(s) {
+        if !d.is_pinned(v) {
+            pre[v] = true;
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Sorted distinct values in `pre` that are read by at least one statement after `g`.
+fn collect_post_crossers(d: &Desc, g: usize, pre: &[bool]) -> Vec<usize> {
     let mut cross = BTreeSet::new();
     for s in &d.stmts[g + 1..] {
-        for v in check::stmt_uses(s) {
-            if pre.get(v).copied().unwrap_or(false) {
-                cross.insert(v);
-            }
-        }
+        cross.extend(
+            check::stmt_uses(s)
+                .into_iter()
+                .filter(|&v| pre.get(v).copied().unwrap_or(false)),
+        );
     }
     cross.into_iter().collect()
 }
@@ -380,14 +421,13 @@ fn collect_partial_cone(
     let mut ops = Vec::new();
     let mut reload_leaves = BTreeMap::new();
     let mut todo = Vec::new();
-    if !push_cone_op(d, def, max_ops, (&mut ops, &mut todo)) {
+    if !push_cone_op(d, (def, max_ops), (&mut ops, &mut todo)) {
         return None;
     }
     while let Some((x, reader)) = todo.pop() {
         let ok = visit_cone_val(
             d,
-            (g, x, reader, before_idx, max_ops),
-            stops,
+            ((g, x, reader, before_idx, max_ops), stops),
             (&mut ops, &mut reload_leaves, &mut todo),
         );
         if !ok {
@@ -402,8 +442,7 @@ fn collect_partial_cone(
 /// Add pure single-destination non-`Sel` compute op `j` into `ops` and queue its operands.
 fn push_cone_op(
     d: &Desc,
-    j: usize,
-    max_ops: usize,
+    (j, max_ops): (usize, usize),
     (ops, todo): (&mut Vec<usize>, &mut Vec<(usize, usize)>),
 ) -> bool {
     if ops.contains(&j) {
@@ -430,13 +469,17 @@ type ConeVisit<'a> = (
     &'a mut Vec<(usize, usize)>,
 );
 
+/// Cone traversal query `(g, x, reader, before_idx, max_ops)`.
+type ConeValQuery = (usize, usize, usize, usize, usize);
+/// Cone load query `(g, x, obj, bcast, before_idx)`.
+type ConeLoadQuery = (usize, usize, usize, bool, usize);
+
 // TRLC-LINKS: REQ-TC-919
 /// Visit operand `x` of cone statement `reader`: stop at pins/invariants, reuse/emit post-guard
 /// `Table`/`Record` loads, stop at `stops`, or expand pure pre-guard `Stmt::Op`.
 fn visit_cone_val(
     d: &Desc,
-    (g, x, reader, before_idx, max_ops): (usize, usize, usize, usize, usize),
-    stops: &BTreeSet<usize>,
+    ((g, x, reader, before_idx, max_ops), stops): (ConeValQuery, &BTreeSet<usize>),
     (ops, reload_leaves, todo): ConeVisit<'_>,
 ) -> bool {
     if d.is_pinned(x) {
@@ -449,12 +492,12 @@ fn visit_cone_val(
         return false;
     }
     if let Stmt::Load { obj, bcast, .. } = d.stmts[p] {
-        return visit_cone_load(d, (g, x, obj, bcast, before_idx), stops, reload_leaves);
+        return visit_cone_load(d, ((g, x, obj, bcast, before_idx), stops), reload_leaves);
     }
     if stops.contains(&x) {
         return true;
     }
-    push_cone_op(d, p, max_ops, (ops, todo))
+    push_cone_op(d, (p, max_ops), (ops, todo))
 }
 
 // TRLC-LINKS: REQ-TC-919
@@ -463,8 +506,7 @@ fn visit_cone_val(
 /// load for reloadable `Table`/`Record` objects.
 fn visit_cone_load(
     d: &Desc,
-    (g, x, obj, bcast, before_idx): (usize, usize, usize, bool, usize),
-    stops: &BTreeSet<usize>,
+    ((g, x, obj, bcast, before_idx), stops): (ConeLoadQuery, &BTreeSet<usize>),
     reload_leaves: &mut BTreeMap<usize, (usize, bool, Option<usize>)>,
 ) -> bool {
     if reloadable_exit_obj(d, obj) {
@@ -509,7 +551,7 @@ fn apply_cone_remat(
     let cone = collect_partial_cone(d, (g, def, reads[0], MAX_PARTIAL_CONE), &stops)?;
     let mut out = d.clone();
     let (mut map, new_loads) = materialize_cone_loads(d, &mut out, &cone.reload_leaves);
-    let cloned_ops = materialize_cone_ops(d, &mut out, &cone.ops, &mut map);
+    let cloned_ops = materialize_cone_ops(d, &cone.ops, (&mut out, &mut map));
     let rep = *map.get(&s.val)?;
     let mut stmts = Vec::with_capacity(d.stmts.len() + new_loads.len() + cloned_ops.len());
     stmts.extend(d.stmts[..=g].iter().cloned());
@@ -560,9 +602,8 @@ fn materialize_cone_loads(
 /// Clone compute statements `ops` in topological order with fresh `~pK` destination values.
 fn materialize_cone_ops(
     d: &Desc,
-    out: &mut Desc,
     ops: &[usize],
-    map: &mut BTreeMap<usize, usize>,
+    (out, map): (&mut Desc, &mut BTreeMap<usize, usize>),
 ) -> Vec<Stmt> {
     let mut cloned = Vec::with_capacity(ops.len());
     for &j in ops {
@@ -614,7 +655,7 @@ fn is_dead_stmt(d: &Desc, s: &Stmt, stmts: &[Stmt]) -> bool {
 
 // TRLC-LINKS: REQ-TC-919
 /// Check that rewritten description `d` passes `check::check` and stays within `ii` on all bounds.
-fn bound_within(d: &Desc, cx: &Ctx, ii: i32, p: &Params) -> Option<i32> {
+fn bound_within(d: &Desc, (cx, ii, p): (&Ctx, i32, &Params)) -> Option<i32> {
     check::check(d).ok()?;
     let rcx = Ctx::rewritten(d, cx.orig, cx.m);
     let top = Bounds::of(&rcx, p.stages).top().ii;
@@ -635,7 +676,7 @@ pub(crate) fn plan(cx: &Ctx, ii: i32, p: &Params) -> Vec<Vec<Spill>> {
     let mut cur = cx.d.clone();
 
     let sunk = apply_sink(&cur);
-    if sunk.stmts != cur.stmts && bound_within(&sunk, cx, ii, p).is_some() {
+    if sunk.stmts != cur.stmts && bound_within(&sunk, (cx, ii, p)).is_some() {
         rounds.push(vec![sink_spill()]);
         cur = sunk;
     }
@@ -643,32 +684,48 @@ pub(crate) fn plan(cx: &Ctx, ii: i32, p: &Params) -> Vec<Vec<Spill>> {
         return rounds;
     }
 
-    let mut stage2 = Vec::new();
-    if crossing_values(&cur).len() > target {
-        split_crossing_loads(&mut cur, (cx, ii, p), &mut stage2);
-    }
-    while crossing_values(&cur).len() > target {
-        let Some(cand) = best_remat_move(&cur, cx, ii, p) else {
-            break;
-        };
-        cur = cand.next;
-        stage2.extend(cand.steps);
-    }
-    let small_cap = ii - 6;
-    while crossing_values(&cur).len() > comfort && small_cap > 0 {
-        let Some(cand) = best_remat_move(&cur, cx, small_cap, p) else {
-            break;
-        };
-        if cand.key.3 > 3 {
-            break;
-        }
-        cur = cand.next;
-        stage2.extend(cand.steps);
-    }
+    let stage2 = plan_stage2(&mut cur, (cx, ii, p), (target, comfort));
     if !stage2.is_empty() {
         rounds.push(stage2);
     }
     rounds
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Build Stage 2 post-guard load splits and greedy partial-cut remats down to `(target, comfort)`.
+fn plan_stage2(
+    cur: &mut Desc,
+    (cx, ii, p): (&Ctx, i32, &Params),
+    (target, comfort): (usize, usize),
+) -> Vec<Spill> {
+    let mut stage2 = Vec::new();
+    if crossing_values(cur).len() > target {
+        split_crossing_loads(cur, (cx, ii, p), &mut stage2);
+    }
+    run_remat_loop(cur, (cx, ii, p), (target, None, &mut stage2));
+    if ii - 6 > 0 {
+        run_remat_loop(cur, (cx, ii - 6, p), (comfort, Some(3), &mut stage2));
+    }
+    stage2
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Greedily apply the best remat/cut-shift moves while crossing count exceeds `goal`.
+fn run_remat_loop(
+    cur: &mut Desc,
+    tgt: (&Ctx, i32, &Params),
+    (goal, max_d_ops, out): (usize, Option<usize>, &mut Vec<Spill>),
+) {
+    while crossing_values(cur).len() > goal {
+        let Some(cand) = best_remat_move(cur, tgt) else {
+            break;
+        };
+        if max_d_ops.is_some_and(|cap| cand.key.3 > cap) {
+            break;
+        }
+        *cur = cand.next;
+        out.extend(cand.steps);
+    }
 }
 
 // TRLC-LINKS: REQ-TC-919
@@ -684,7 +741,7 @@ pub(crate) fn pick_extra_remat((cx, ii, p): (&Ctx, i32, &Params), d: &Desc) -> V
     if !picks.is_empty() {
         return picks;
     }
-    best_remat_move(&cur, cx, ii, p)
+    best_remat_move(&cur, (cx, ii, p))
         .filter(|c| c.key.3 <= 3)
         .map(|c| c.steps)
         .unwrap_or_default()
@@ -709,17 +766,20 @@ fn split_crossing_loads(cur: &mut Desc, (cx, ii, p): (&Ctx, i32, &Params), out: 
         let sp = partial_spill(v, Vec::new());
         let next = apply_partial_one(cur, &sp);
         let dropped = crossing_values(&next).len() < crossing_values(cur).len();
-        if dropped && bound_within(&next, cx, ii, p).is_some() {
+        if dropped && bound_within(&next, (cx, ii, p)).is_some() {
             *cur = next;
             out.push(sp);
         }
     }
 }
 
+/// Baseline metrics `(base_cross, base_ops, base_loads, tie)` for scoring a remat candidate.
+type CandBase = (usize, usize, usize, usize);
+
 // TRLC-LINKS: REQ-TC-919
 /// Evaluate all single-value partial-cut cones and shared-ancestor cut-shifts on `cur`, returning
 /// the lowest-overhead move per crossing value eliminated that keeps `Bounds::of <= ii`.
-fn best_remat_move(cur: &Desc, cx: &Ctx, ii: i32, p: &Params) -> Option<RematCand> {
+fn best_remat_move(cur: &Desc, tgt: (&Ctx, i32, &Params)) -> Option<RematCand> {
     let g = exit_guard_index(cur)?;
     let cross = crossing_values(cur);
     let base_cross = cross.len();
@@ -730,19 +790,15 @@ fn best_remat_move(cur: &Desc, cx: &Ctx, ii: i32, p: &Params) -> Option<RematCan
     for &v in &cross {
         let steps = vec![partial_spill(v, Vec::new())];
         consider_cand(
-            cur,
-            (cx, ii, p),
-            (base_cross, base_ops, base_loads, v),
-            steps,
+            (cur, tgt),
+            ((base_cross, base_ops, base_loads, v), steps),
             &mut best,
         );
     }
     for (u, steps) in shared_ancestor_shifts(cur, g, &cross) {
         consider_cand(
-            cur,
-            (cx, ii, p),
-            (base_cross, base_ops, base_loads, u),
-            steps,
+            (cur, tgt),
+            ((base_cross, base_ops, base_loads, u), steps),
             &mut best,
         );
     }
@@ -753,10 +809,8 @@ fn best_remat_move(cur: &Desc, cx: &Ctx, ii: i32, p: &Params) -> Option<RematCan
 /// Test candidate `steps` on `cur`, updating `best` when it strictly reduces crossing count,
 /// stays within `ii`, and improves the cost-per-crossing-eliminated key.
 fn consider_cand(
-    cur: &Desc,
-    (cx, ii, p): (&Ctx, i32, &Params),
-    (base_cross, base_ops, base_loads, tie): (usize, usize, usize, usize),
-    steps: Vec<Spill>,
+    (cur, tgt): (&Desc, (&Ctx, i32, &Params)),
+    ((base_cross, base_ops, base_loads, tie), steps): (CandBase, Vec<Spill>),
     best: &mut Option<RematCand>,
 ) {
     let next = apply_partial(cur, &steps);
@@ -764,7 +818,7 @@ fn consider_cand(
     if new_cross >= base_cross {
         return;
     }
-    let Some(bound) = bound_within(&next, cx, ii, p) else {
+    let Some(bound) = bound_within(&next, tgt) else {
         return;
     };
     let drop = base_cross - new_cross;
@@ -788,24 +842,13 @@ fn consider_cand(
 /// `>= 2` crossing computed values through small cones (`<= MAX_CUT_SHIFT_CONE` ops each).
 fn shared_ancestor_shifts(cur: &Desc, g: usize, cross: &[usize]) -> Vec<(usize, Vec<Spill>)> {
     let cross_set: BTreeSet<usize> = cross.iter().copied().collect();
-    let mut feeders: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for &v in cross {
-        let Some(def) = pre_guard_def(cur, g, v) else {
-            continue;
-        };
-        if !matches!(cur.stmts[def], Stmt::Op { .. }) {
-            continue;
-        }
-        for u in small_ancestors(cur, g, def, &cross_set) {
-            feeders.entry(u).or_default().push(v);
-        }
-    }
+    let feeders = collect_ancestor_feeders(cur, (g, cross), &cross_set);
     let mut shifts = Vec::new();
     for (u, children) in feeders {
         if children.len() < 2 {
             continue;
         }
-        let steps = build_shift_steps(cur, g, (u, &children), &cross_set);
+        let steps = build_shift_steps(cur, (g, u, &children), &cross_set);
         if steps.len() >= 2 {
             shifts.push((u, steps));
         }
@@ -814,8 +857,34 @@ fn shared_ancestor_shifts(cur: &Desc, g: usize, cross: &[usize]) -> Vec<(usize, 
 }
 
 // TRLC-LINKS: REQ-TC-919
+/// Map each small non-crossing pre-guard ancestor `u` to the crossing computed values it feeds.
+fn collect_ancestor_feeders(
+    cur: &Desc,
+    (g, cross): (usize, &[usize]),
+    cross_set: &BTreeSet<usize>,
+) -> BTreeMap<usize, Vec<usize>> {
+    let mut feeders: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &v in cross {
+        let Some(def) = pre_guard_def(cur, g, v) else {
+            continue;
+        };
+        if !matches!(cur.stmts[def], Stmt::Op { .. }) {
+            continue;
+        }
+        for u in small_ancestors(cur, (g, def), cross_set) {
+            feeders.entry(u).or_default().push(v);
+        }
+    }
+    feeders
+}
+
+// TRLC-LINKS: REQ-TC-919
 /// Non-crossing pre-guard computed/non-reloadable values within `MAX_CUT_SHIFT_CONE` ops above `def`.
-fn small_ancestors(d: &Desc, g: usize, def: usize, cross_set: &BTreeSet<usize>) -> BTreeSet<usize> {
+fn small_ancestors(
+    d: &Desc,
+    (g, def): (usize, usize),
+    cross_set: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
     let mut found = BTreeSet::new();
     let mut stack = vec![(def, 0usize)];
     let mut visited = BTreeSet::new();
@@ -823,29 +892,57 @@ fn small_ancestors(d: &Desc, g: usize, def: usize, cross_set: &BTreeSet<usize>) 
         if depth >= MAX_CUT_SHIFT_CONE || !visited.insert(j) {
             continue;
         }
-        let Stmt::Op { opc, dsts, srcs } = &d.stmts[j] else {
+        let Some(srcs) = pure_cone_srcs(d, j) else {
             continue;
         };
-        if matches!(opc, Opc::Sel { .. }) || dsts.len() != 1 || d.is_pinned(dsts[0]) {
-            continue;
-        }
-        for &x in srcs {
-            let Some(p) = pre_guard_def(d, g, x) else {
-                continue;
-            };
-            if p >= j || cross_set.contains(&x) {
-                continue;
-            }
-            if matches!(d.stmts[p], Stmt::Load { obj, .. } if reloadable_exit_obj(d, obj)) {
-                continue;
-            }
-            found.insert(x);
-            if matches!(d.stmts[p], Stmt::Op { .. }) {
-                stack.push((p, depth + 1));
-            }
-        }
+        expand_ancestor_srcs(
+            d,
+            ((g, j, depth), srcs),
+            (cross_set, &mut found, &mut stack),
+        );
     }
     found
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Source operands of statement `j` if it is a pure single-destination non-`Sel` compute op.
+fn pure_cone_srcs(d: &Desc, j: usize) -> Option<&[usize]> {
+    let Stmt::Op { opc, dsts, srcs } = &d.stmts[j] else {
+        return None;
+    };
+    let ok = !matches!(opc, Opc::Sel { .. }) && dsts.len() == 1 && !d.is_pinned(dsts[0]);
+    ok.then_some(srcs.as_slice())
+}
+
+/// Mutable accumulators for [`expand_ancestor_srcs`].
+type AncestorAcc<'a> = (
+    &'a BTreeSet<usize>,
+    &'a mut BTreeSet<usize>,
+    &'a mut Vec<(usize, usize)>,
+);
+
+// TRLC-LINKS: REQ-TC-919
+/// Record eligible pre-guard non-crossing operands of op `j` and push pure op producers onto `stack`.
+fn expand_ancestor_srcs(
+    d: &Desc,
+    ((g, j, depth), srcs): ((usize, usize, usize), &[usize]),
+    (cross_set, found, stack): AncestorAcc<'_>,
+) {
+    for &x in srcs {
+        let Some(p) = pre_guard_def(d, g, x) else {
+            continue;
+        };
+        if p >= j || cross_set.contains(&x) {
+            continue;
+        }
+        if matches!(d.stmts[p], Stmt::Load { obj, .. } if reloadable_exit_obj(d, obj)) {
+            continue;
+        }
+        found.insert(x);
+        if matches!(d.stmts[p], Stmt::Op { .. }) {
+            stack.push((p, depth + 1));
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-919
@@ -853,30 +950,39 @@ fn small_ancestors(d: &Desc, g: usize, def: usize, cross_set: &BTreeSet<usize>) 
 /// `(cross_set \ {c}) ∪ {u}` and encode them as `[p(c0):u, p(c1):u, ...]`.
 fn build_shift_steps(
     d: &Desc,
-    g: usize,
-    (u, children): (usize, &[usize]),
+    (g, u, children): (usize, usize, &[usize]),
     cross_set: &BTreeSet<usize>,
 ) -> Vec<Spill> {
     let mut steps = Vec::new();
     for &c in children {
-        let (Some(def), Some(reads)) =
-            (pre_guard_def(d, g, c), post_guard_renamable_reads(d, g, c))
-        else {
+        if !child_fits_cut_shift(d, (g, c, u), cross_set) {
             continue;
-        };
-        let mut stops = cross_set.clone();
-        stops.remove(&c);
-        stops.insert(u);
-        if collect_partial_cone(d, (g, def, reads[0], MAX_CUT_SHIFT_CONE), &stops).is_some() {
-            let extra = if steps.is_empty() {
-                vec![u]
-            } else {
-                Vec::new()
-            };
-            steps.push(partial_spill(c, extra));
         }
+        let extra = if steps.is_empty() {
+            vec![u]
+        } else {
+            Vec::new()
+        };
+        steps.push(partial_spill(c, extra));
     }
     steps
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Whether crossing child `c` has a valid `<= MAX_CUT_SHIFT_CONE` cone stopping at `(cross_set \ {c}) ∪ {u}`.
+fn child_fits_cut_shift(
+    d: &Desc,
+    (g, c, u): (usize, usize, usize),
+    cross_set: &BTreeSet<usize>,
+) -> bool {
+    let (Some(def), Some(reads)) = (pre_guard_def(d, g, c), post_guard_renamable_reads(d, g, c))
+    else {
+        return false;
+    };
+    let mut stops = cross_set.clone();
+    stops.remove(&c);
+    stops.insert(u);
+    collect_partial_cone(d, (g, def, reads[0], MAX_CUT_SHIFT_CONE), &stops).is_some()
 }
 
 // TRLC-LINKS: REQ-TC-919

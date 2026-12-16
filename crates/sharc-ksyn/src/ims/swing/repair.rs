@@ -253,10 +253,10 @@ fn try_augment_new_mem(
     (rows, max_cost): (&[i32], i32),
 ) -> bool {
     for bus in s.rows.buses(o) {
-        if let Some(chain) = find_mem_augment(s, (o, anchor, bus), (rows, max_cost)) {
-            if commit_mem_augment(s, bus, &chain) {
-                return true;
-            }
+        let committed = find_mem_augment(s, (o, anchor, bus), (rows, max_cost))
+            .is_some_and(|chain| commit_mem_augment(s, bus, &chain));
+        if committed {
+            return true;
         }
     }
     false
@@ -279,8 +279,7 @@ fn find_mem_augment(
     let mut heap: BinaryHeap<(Reverse<i32>, usize, usize)> = BinaryHeap::new();
     seed_augment_roots(
         s,
-        (o, anchor, bus, max_cost),
-        rows,
+        ((o, anchor, bus, max_cost), rows),
         (&mut dist, &mut parent, &mut heap),
     );
     let mut best: Option<(i32, usize, i32)> = None;
@@ -316,8 +315,7 @@ type AugState<'a> = (
 /// Seed Dijkstra with movable same-bus occupants on the top candidate rows of `o`.
 fn seed_augment_roots(
     s: &Ims,
-    (o, anchor, bus, max_cost): (usize, i32, crate::mrt::Bus, i32),
-    rows: &[i32],
+    ((o, anchor, bus, max_cost), rows): ((usize, i32, crate::mrt::Bus, i32), &[i32]),
     (dist, parent, heap): AugState<'_>,
 ) {
     for &t in rows.iter().take(10) {
@@ -360,7 +358,7 @@ fn direct_edge_between(s: &Ims, a: usize, b: usize) -> bool {
 
 // TRLC-LINKS: REQ-TC-977
 /// Non-negative lifetime penalty of shifting memory op `q` from `tq` to `tc`.
-fn mem_shift_cost(r: &Rows, q: usize, tq: i32, tc: i32) -> i32 {
+fn mem_shift_cost(r: &Rows, (q, tq, tc): (usize, i32, i32)) -> i32 {
     if r.is_load(q) {
         (tq - tc).max(0)
     } else {
@@ -389,19 +387,29 @@ fn best_free_step(
     let clean = mem_was_clean(&s.rows, q, tq);
     let mut best: Option<(i32, i32)> = None;
     for tc in lo.max(tq - MAX_AUG_SHIFT)..=hi.min(tq + MAX_AUG_SHIFT) {
-        if tc == tq || !s.rows.mrt.bus_free(tc, bus) {
-            continue;
+        let cap = best.map_or(limit, |b| b.0);
+        if let Some(nc) = free_step_cost(s, (q, tq, bus, clean), (tc, base_cost, cap)) {
+            best = Some((nc, tc));
         }
-        if clean && wave::shares_rec_tab(&s.rows, q, tc) {
-            continue;
-        }
-        let nc = base_cost + mem_shift_cost(&s.rows, q, tq, tc);
-        if nc >= best.map_or(limit, |b| b.0) || s.rows.plan_on(q, tc, bus).is_none() {
-            continue;
-        }
-        best = Some((nc, tc));
     }
     best
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Total shift cost if `q` can legally move from `tq` to free `bus` row `tc` strictly below `cap`.
+fn free_step_cost(
+    s: &Ims,
+    (q, tq, bus, clean): (usize, i32, crate::mrt::Bus, bool),
+    (tc, base_cost, cap): (i32, i32, i32),
+) -> Option<i32> {
+    if tc == tq || !s.rows.mrt.bus_free(tc, bus) {
+        return None;
+    }
+    if clean && wave::shares_rec_tab(&s.rows, q, tc) {
+        return None;
+    }
+    let nc = base_cost + mem_shift_cost(&s.rows, (q, tq, tc));
+    (nc < cap && s.rows.plan_on(q, tc, bus).is_some()).then_some(nc)
 }
 
 // TRLC-LINKS: REQ-TC-977
@@ -420,7 +428,7 @@ fn relax_augment_neighbors(
         if tc == tq || (clean && wave::shares_rec_tab(&s.rows, q, tc)) {
             continue;
         }
-        let nc = base_cost + mem_shift_cost(&s.rows, q, tq, tc);
+        let nc = base_cost + mem_shift_cost(&s.rows, (q, tq, tc));
         if nc >= limit {
             continue;
         }
@@ -507,34 +515,51 @@ fn pick_new_mem_row(r: &Rows, o: usize, rows: &[i32]) -> Option<i32> {
 /// Sink any newly inserted load (and sibling loads of the same object whose earlier uses moved
 /// away) as close as possible to its earliest reader so its live range stays minimal.
 fn sink_new_loads(s: &mut Ims, prev: &[Option<At>]) {
-    let n = s.rows.cx.g.ops.len();
-    let new_objs: BTreeSet<usize> = prev
-        .iter()
+    let new_objs = newly_loaded_objs(s, prev);
+    for (o, at) in prev.iter().enumerate().take(s.rows.cx.g.ops.len()) {
+        if should_sink_load(s, (o, at), &new_objs) {
+            sink_one_load(s, o);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Objects whose loads are newly inserted (unplaced in `prev`).
+fn newly_loaded_objs(s: &Ims, prev: &[Option<At>]) -> BTreeSet<usize> {
+    prev.iter()
         .enumerate()
-        .take(n)
+        .take(s.rows.cx.g.ops.len())
         .filter(|&(o, at)| at.is_none() && s.rows.is_node(o) && s.rows.is_load(o))
         .filter_map(|(o, _)| crate::laid::obj_of(s.rows.cx, o))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Whether load node `o` is either newly inserted or a sibling load of an object in `new_objs`.
+fn should_sink_load(s: &Ims, (o, at): (usize, &Option<At>), new_objs: &BTreeSet<usize>) -> bool {
+    if !s.rows.is_node(o) || !s.rows.is_load(o) {
+        return false;
+    }
+    at.is_none() || crate::laid::obj_of(s.rows.cx, o).is_some_and(|ob| new_objs.contains(&ob))
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977
+/// Move load `o` as late as possible toward its earliest reader, preferring unshared bus rows.
+fn sink_one_load(s: &mut Ims, o: usize) {
+    let Some(old) = s.rows.t[o] else {
+        return;
+    };
+    let hi = s.window(o).1;
+    if old >= hi {
+        return;
+    }
+    let safe: Vec<i32> = (old + 1..=hi)
+        .rev()
+        .filter(|&t| !wave::shares_rec_tab(&s.rows, o, t))
         .collect();
-    for (o, at) in prev.iter().enumerate().take(n) {
-        let sibling = crate::laid::obj_of(s.rows.cx, o).is_some_and(|ob| new_objs.contains(&ob));
-        if (at.is_some() && !sibling) || !s.rows.is_node(o) || !s.rows.is_load(o) {
-            continue;
-        }
-        let Some(old) = s.rows.t[o] else {
-            continue;
-        };
-        let hi = s.window(o).1;
-        if old >= hi {
-            continue;
-        }
-        let safe: Vec<i32> = (old + 1..=hi)
-            .rev()
-            .filter(|&t| !wave::shares_rec_tab(&s.rows, o, t))
-            .collect();
-        s.rows.move_first(o, safe);
-        if s.rows.t[o] == Some(old) {
-            s.rows.move_first(o, (old + 1..=hi).rev());
-        }
+    s.rows.move_first(o, safe);
+    if s.rows.t[o] == Some(old) {
+        s.rows.move_first(o, (old + 1..=hi).rev());
     }
 }
 

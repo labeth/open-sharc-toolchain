@@ -577,23 +577,32 @@ fn exit_swing_anchors(cx: &Ctx, ii: i32, p: &Params) -> Vec<Option<i32>> {
     let a_mid = ((a_pre + a_post) / 2).clamp(1, hi);
     let mut out = Vec::with_capacity(5);
     for a in [Some(a_mid), Some(a_pre), Some(a_post)] {
-        if !out.contains(&a) {
-            out.push(a);
-        }
+        push_unique_anchor(&mut out, a);
     }
     if p.stages >= 2 {
-        let a2 = Some(ii + a_mid);
-        if !out.contains(&a2) {
-            out.push(a2);
-        }
+        push_unique_anchor(&mut out, Some(ii + a_mid));
     }
     out.push(None);
     out
 }
 
 // TRLC-LINKS: REQ-TC-919
+/// Append guard anchor `a` to `out` if not already present.
+fn push_unique_anchor(out: &mut Vec<Option<i32>>, a: Option<i32>) {
+    if !out.contains(&a) {
+        out.push(a);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-919
 /// Estimate `(pre_guard_rows, post_guard_rows)` needed on each side of exit guard `g`.
 fn exit_half_demands(cx: &Ctx, g: usize) -> (i32, i32) {
+    (pre_guard_rows(cx, g), post_guard_rows(cx, g))
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Estimate rows needed before exit guard `g` from compute counts and critical latency depth.
+fn pre_guard_rows(cx: &Ctx, g: usize) -> i32 {
     let depth_g = exit_guard_depth(cx, g);
     let (mut pm, mut pa, mut pl) = (0i32, 0i32, 0i32);
     for o in 0..g {
@@ -605,21 +614,30 @@ fn exit_half_demands(cx: &Ctx, g: usize) -> (i32, i32) {
             _ => {}
         }
     }
-    let pre = (pm.max(pa) + pl + 2).max(depth_g + 1);
+    (pm.max(pa) + pl + 2).max(depth_g + 1)
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Estimate rows needed after exit guard `g` from post-guard compute and DM-only memory ops.
+fn post_guard_rows(cx: &Ctx, g: usize) -> i32 {
     let (mut qm, mut qa, mut qdm) = (0i32, 0i32, 0i32);
     for o in (g + 1)..cx.g.ops.len() {
         match cx.unit(o) {
             Unit::Mul => qm += 1,
             Unit::Alu => qa += 1,
-            Unit::Mem | Unit::Via | Unit::Gather => {
-                let dm_only = crate::rows::region_of(cx, o)
-                    .is_some_and(|r| cx.d.regions[r].bus == crate::desc::Bus::Dm);
-                qdm += i32::from(dm_only) + i32::from(cx.unit(o) != Unit::Mem);
-            }
+            Unit::Mem | Unit::Via | Unit::Gather => qdm += post_dm_weight(cx, o),
             _ => {}
         }
     }
-    (pre, qm.max(qa).max(qdm).max(1))
+    qm.max(qa).max(qdm).max(1)
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Post-guard DM-bus row weight of one memory/via/gather op `o`.
+fn post_dm_weight(cx: &Ctx, o: usize) -> i32 {
+    let dm_only =
+        crate::rows::region_of(cx, o).is_some_and(|r| cx.d.regions[r].bus == crate::desc::Bus::Dm);
+    i32::from(dm_only) + i32::from(cx.unit(o) != Unit::Mem)
 }
 
 // TRLC-LINKS: REQ-TC-919
@@ -627,14 +645,20 @@ fn exit_half_demands(cx: &Ctx, g: usize) -> (i32, i32) {
 fn exit_guard_depth(cx: &Ctx, g: usize) -> i32 {
     let mut d = vec![0i32; cx.g.ops.len()];
     for o in 0..=g {
-        for &ei in &cx.outs[o] {
-            let e = cx.g.edges[ei];
-            if e.dist == 0 && e.to > o && e.to <= g {
-                d[e.to] = d[e.to].max(d[o] + e.lat);
-            }
-        }
+        relax_guard_edges(cx, (o, g), &mut d);
     }
     d[g]
+}
+
+// TRLC-LINKS: REQ-TC-919
+/// Relax same-iteration outgoing edges of node `o` toward exit guard `g`.
+fn relax_guard_edges(cx: &Ctx, (o, g): (usize, usize), d: &mut [i32]) {
+    for &ei in &cx.outs[o] {
+        let e = cx.g.edges[ei];
+        if e.dist == 0 && e.to > o && e.to <= g {
+            d[e.to] = d[e.to].max(d[o] + e.lat);
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913, REQ-TC-977
@@ -644,27 +668,54 @@ fn exit_guard_depth(cx: &Ctx, g: usize) -> i32 {
 fn try_candidate<'c, 'a>(
     tgt: SwingTarget<'c, 'a>,
     anchors: &[Option<i32>],
-    (kind, margin, opt_pref): (OrderKind, i32, Option<&[u16]>),
+    cfg: (OrderKind, i32, Option<&[u16]>),
 ) -> Result<(Ims<'c, 'a>, EvalScore), String> {
     let mut note = String::from("swing: recurrence leaves a node no time");
     let mut best: Option<(Ims<'c, 'a>, EvalScore)> = None;
     for &anchor in anchors {
-        let Some(mut s) = make_ims(tgt, anchor, opt_pref) else {
-            continue;
+        let cand = match run_one_anchor(tgt, anchor, cfg) {
+            Ok(cand) => cand,
+            Err(msg) => {
+                note = msg.unwrap_or(note);
+                continue;
+            }
         };
-        let ord = order::compute(&s, kind);
-        if wave::run(&mut s, &ord, (opt_pref, margin)) {
-            let cand = finalize_candidate(s);
-            let good = cand.1 .2 <= CARRY_FAST_EXCESS;
-            if best.as_ref().is_none_or(|b| cand.1 < b.1) {
-                best = Some(cand);
-            }
-            if good {
-                break;
-            }
-            continue;
+        let good = cand.1 .2 <= CARRY_FAST_EXCESS;
+        update_best_candidate(&mut best, cand);
+        if good {
+            break;
         }
-        note = format!("anchor {anchor:?}: {}", wave::diagnose_fail(&s));
     }
     best.ok_or(note)
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-913, REQ-TC-977
+/// Run one cone-wave candidate at `anchor`; `Err(None)` if `Ims::new` rejected the anchor.
+fn run_one_anchor<'c, 'a>(
+    tgt: SwingTarget<'c, 'a>,
+    anchor: Option<i32>,
+    (kind, margin, opt_pref): (OrderKind, i32, Option<&[u16]>),
+) -> Result<(Ims<'c, 'a>, EvalScore), Option<String>> {
+    let Some(mut s) = make_ims(tgt, anchor, opt_pref) else {
+        return Err(None);
+    };
+    let ord = order::compute(&s, kind);
+    if wave::run(&mut s, &ord, (opt_pref, margin)) {
+        return Ok(finalize_candidate(s));
+    }
+    Err(Some(format!(
+        "anchor {anchor:?}: {}",
+        wave::diagnose_fail(&s)
+    )))
+}
+
+// TRLC-LINKS: REQ-TC-977
+/// Keep `cand` in `best` if `best` is empty or `cand` has a strictly better [`EvalScore`].
+fn update_best_candidate<'c, 'a>(
+    best: &mut Option<(Ims<'c, 'a>, EvalScore)>,
+    cand: (Ims<'c, 'a>, EvalScore),
+) {
+    if best.as_ref().is_none_or(|b| cand.1 < b.1) {
+        *best = Some(cand);
+    }
 }
