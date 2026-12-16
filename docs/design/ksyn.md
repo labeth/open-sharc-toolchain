@@ -141,7 +141,9 @@ maximum, `copy` a register copy. A select is a compare in the ALU field of one i
 clears AZ and AN, as sharc-cc does) and the conditional register transfer `IF cc Rd = Rc` as an instruction of its
 own in the next one; in SIMD each processing element tests its own flags. The transfer writes the register of the
 else operand `d`, so `d` must not be read after the select (the description copies it first) and the select's two
-choices differ. `fdiv` expands into eight op statements on values `q~s` .. `q~r2`, the sequence of sharc-cc's
+choices differ. The compared operands may be one value (REQ-TC-1014): `fsel.ne x x c d` takes `c` where `x` is a
+NaN, as `COMP(Fx, Fx)` clears AZ only then; with it the compiler's NaN-aware `fmax` / `fmin` expansions without
+`-ffast-math` reach the engine as they are. `fdiv` expands into eight op statements on values `q~s` .. `q~r2`, the sequence of sharc-cc's
 `arith_div_fast` (sir::arith::fdiv_fast), so it gives the compiler's bits; `two` holds 2.0 (a table entry or pin).
 
 A gather reads the word `K + i` of a stream region that does not move (`step=0`, e.g. an instance pointer):

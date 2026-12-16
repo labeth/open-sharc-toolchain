@@ -39,10 +39,11 @@ pub fn check(d: &Desc) -> R {
     check_once(d)
 }
 
-// TRLC-LINKS: REQ-TC-788
-/// Selects (loop statements only): the compared operands differ, the chosen ones differ, and
-/// the else operand is neither pinned nor read after the select (the select writes its
-/// register; copy it first otherwise).
+// TRLC-LINKS: REQ-TC-788, REQ-TC-1014
+/// Selects (loop statements only): the chosen operands differ, and the else operand is
+/// neither pinned nor read after the select (the select writes its register; copy it first
+/// otherwise). The compared operands may be one value: `fsel.ne x x c d` is the NaN test
+/// (`COMP(Fx, Fx)` leaves AZ clear only for a NaN).
 fn check_sels(d: &Desc) -> R {
     for (k, s) in d.stmts.iter().enumerate() {
         let Stmt::Op {
@@ -55,7 +56,7 @@ fn check_sels(d: &Desc) -> R {
         };
         if !sel_ok(d, k, srcs) {
             return fail(format!(
-                "select: distinct operands, and else value {} read last by the select (copy it)",
+                "select: distinct chosen operands, and else value {} read last by the select (copy it)",
                 d.vals[srcs[3]]
             ));
         }
@@ -270,7 +271,6 @@ fn sel_ok(d: &Desc, k: usize, srcs: &[usize]) -> bool {
     let e = srcs[3];
     let later = d.stmts[k + 1..].iter().any(|t| stmt_uses(t).contains(&e));
     let refused = [
-        srcs[0] == srcs[1],
         srcs[2] == srcs[3],
         later,
         d.is_pinned(e),

@@ -569,3 +569,59 @@ fn second_broadcast_region_reaches_both_lanes() {
         assert_eq!(got, want, "{cpu:?}");
     }
 }
+
+/// The compiler's NaN-aware maximum without `-ffast-math` (REQ-TC-1014): `m = a >= b ? a : b`,
+/// then `a` where `b` is a NaN and `b` where `a` is one, spelled as selects whose compared operands are one value
+/// (`fsel.ne x x`, the NaN test).
+const NAN_MAX: &str = "
+kernel nmax
+lanes 2
+region IN stream step=4 bus=dm
+region OUT stream step=2 bus=dm
+a = load IN@0
+b = load IN@2
+m0e = copy b
+m0 = fsel.ge a b a m0e
+m1e = copy m0
+m1 = fsel.ne b b a m1e
+m2e = copy m1
+m2 = fsel.ne a a b m2e
+store OUT@0 m2
+";
+
+// TRLC-LINKS: REQ-TC-1014
+/// [`NAN_MAX`]'s word for one lane by the description's meaning (IEEE compares: an
+/// unordered compare holds only for `ne`).
+fn nan_max(a: f32, b: f32) -> u32 {
+    let m0 = if a >= b { a } else { b };
+    let m1 = if b.is_nan() { a } else { m0 };
+    let m2 = if a.is_nan() { b } else { m1 };
+    m2.to_bits()
+}
+
+// TRLC-LINKS: REQ-TC-1014
+/// Selects that compare a value with itself test for a NaN on the machine as the
+/// description means, on both CPUs.
+#[test]
+fn self_compared_selects_test_for_nan() {
+    let pairs: [(f32, f32); 6] = [
+        (1.0, 2.0),
+        (f32::NAN, 2.0),
+        (-3.0, f32::NAN),
+        (f32::NAN, f32::NAN),
+        (-0.0, 0.0),
+        (5.5, -1.0),
+    ];
+    // two lanes an iteration: pairs (2k, 2k + 1) run as lane x and lane y
+    let words: Vec<u32> = pairs
+        .chunks(2)
+        .flat_map(|c| [c[0].0, c[1].0, c[0].1, c[1].1].map(f32::to_bits))
+        .collect();
+    let want: Vec<u32> = pairs.iter().map(|&(a, b)| nan_max(a, b)).collect();
+    let n = (pairs.len() / 2) as u32;
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let inputs: [(&str, &[u32]); 1] = [("_buf0", &words)];
+        let got = simulate((NAN_MAX, cpu), (&inputs, n), ("_buf1", 2 * n));
+        assert_eq!(got, want, "{cpu:?}");
+    }
+}
