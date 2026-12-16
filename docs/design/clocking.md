@@ -2033,7 +2033,8 @@ both settings on; hashes today's on every run: bench and every-fire 5e6318e4, he
 The bound block drops by 5.2-5.7 cycles a sample on every run; the kernel, shim and exact fires are unchanged, so
 every fire (the factory's worst case) drops too. The trace: "the kernel keeps 33 record words and 48 shadows from
 call to call". What is left of K on the 2146x bench against the hand asm (84.0): the kernel 103.3, the exact fires
-17.9, the bound block 7.7, the shim 3.9.
+17.9, the bound block 7.7, the shim 3.9. On main acc354c7 (the fifth swing round) K's bench with both settings
+on is 134.4 / 154.1 (kernel 102.3 / 119.5, bound block 7.7 / 7.8), hashes today's.
 
 **The defaults** (REQ-TC-1035, a proposal; the table is not changed here). The call guard with the record helps
 only with the swing times: without them (C) the kernel is the serial one and costs as much as the table's
