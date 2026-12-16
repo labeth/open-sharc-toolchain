@@ -7524,7 +7524,7 @@ requirements:
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall weigh a fire as the kernel's path from
     its guard back into its loop plus the guard's routine and the exact iteration each on the path that leaves the
     path of a fire without events at most once at its costliest place, the longest fire reported apart.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent gain1 on 2026-12-16 under ADR-TC-CLOCK-DEFAULT (proposed) and REQ-TC-949; docs/design/clocking.md
     4.27, crates/sharc-cc/src/clockgain.rs (first_order, reentry). To first order in rare, independent events a fire
@@ -7532,6 +7532,7 @@ requirements:
     costliest single departure from it. trk adsp-2146x: 928 instructions against 2101 before (longest paths and every
     kernel instruction outside its loop); measured 954 cycles in the exact function, 90 in the routine and about 52 in
     the kernel a fire on the bench.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; with the switch on the decision keeps trk's kernel (175.6/198.1 vs 192.0/205.9) and reports break-even, worst-fire and the rate source. The default rate (one fire per call) must be revisited before the default flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7547,12 +7548,13 @@ requirements:
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall weigh a call as the kernel's fewest
     instructions to and from its loop plus what the bound function's path around the kernel's call costs beyond the
     plain function's path around its loop, spread over the assumed samples a call.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent gain1 on 2026-12-16 under REQ-TC-949; docs/design/clocking.md 4.27. Before, a call was every
     kernel instruction outside its loop (trk 465) and the caller was not counted; the caller sets up the kernel's
     instance and record and copies them back (trk +560 instructions a call, about 490 cycles measured). The samples a
     call (SIR_CLOCK_BLOCK) is 32, the block of every Faust harness of the toolchain (was 16).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; with the switch on the decision keeps trk's kernel (175.6/198.1 vs 192.0/205.9) and reports break-even, worst-fire and the rate source. The default rate (one fire per call) must be revisited before the default flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7567,13 +7569,14 @@ requirements:
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall weigh fires at the rate given for that
     loop's function, else at the rate given for every loop, else at one fire a call of the assumed samples a call,
     reporting which rate and the break-even fire rate.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent gain1 on 2026-12-16 under REQ-TC-949; docs/design/clocking.md 4.27. The rate of a guard that reads
     the input is a property of the input, not of the code: the band program of the tests fires on about 0% to 95% of
     the samples of its patterns with the same code, so no static bound exists; horizons of counters give lower bounds
     only. One fire a call is the control-rate unit of a block-processing loop (controls are read once a call). Settings
     SIR_CLOCK_FIRE_RATES (func=rate,.. per mille), SIR_CLOCK_FIRE_RATE (per mille, default call).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; with the switch on the decision keeps trk's kernel (175.6/198.1 vs 192.0/205.9) and reports break-even, worst-fire and the rate source. The default rate (one fire per call) must be revisited before the default flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7587,12 +7590,13 @@ requirements:
   title: The gain decision reports the every-sample-fires cost and the plain loop's longest path
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall report the kernel's cost a sample when
     every sample fires, typical and longest, and the plain loop's longest path through an iteration.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent gain1 on 2026-12-16 under REQ-TC-949; docs/design/clocking.md 4.27. The decision itself compares
     with the plain loop's shortest path, so a kept kernel does not lose on any input at the assumed rate; the longest
     path shows what an input that keeps the plain loop on its long paths gains (trk's held tone), and the
     every-sample-fires cost what a guard that fires on most samples loses.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; with the switch on the decision keeps trk's kernel (175.6/198.1 vs 192.0/205.9) and reports break-even, worst-fire and the rate source. The default rate (one fire per call) must be revisited before the default flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
