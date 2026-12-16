@@ -9,11 +9,12 @@
 //! `b`'s, and every path from `a` reaches `b` before it leaves the iteration (no path back to `a`,
 //! to a loop end or out of the function avoids `b`). The operations that move are `b`'s pairing
 //! ([`super::Run::grow`]) with everything in `b` they depend on; they go, in their order, right
-//! before `a`'s last flag writer. Nothing on the way (the rest of `a` from there, every block
-//! between, the operations of `b` that stay) may define what they read, read or define what they
-//! define, store to a word they access or access a word they store (address spans,
-//! [`crate::addrspan`]), call, or depend on flags they would change. Each operation then reads
-//! and writes the same values and words as before: the code computes the same.
+//! before `a`'s last flag writer. Nothing on the way (the rest of `a`'s block from there, every
+//! block between, `b`'s block up to `b`, the operations of `b` that stay) may define what they
+//! read, read or define what they define, store to a word they access or access a word they
+//! store (address spans, [`crate::addrspan`]), call, or depend on flags they would change. Each
+//! operation then reads and writes the same values and words as before: the code computes the
+//! same.
 
 use super::deps::RunSpans;
 use super::Run;
@@ -188,8 +189,12 @@ fn plan(ctx: &Ctx, (a, b): (RunAt, RunAt)) -> Option<Move> {
     }
     let gap = always_reaches(g, ba, bb)?;
     let at = insertion(mf, a)?;
-    let mut common: Vec<usize> = (at..a.0 + a.1).collect();
+    // The code on the way: `a` from the insertion point to the end of its block (what follows
+    // the run there too), the blocks between, and `b`'s block up to the run (a call before
+    // `b` in its block, for example).
+    let mut common: Vec<usize> = (at..g.blocks[ba].1).collect();
     common.extend(gap.iter().flat_map(|k| g.blocks[*k].0..g.blocks[*k].1));
+    common.extend(g.blocks[bb].0..b.0);
     let bw = summary(mf, &common);
     // Only a run with lane work of its own takes more: the gain is one region instead of two.
     // Skip fusing two already-large runs whose combined work would exceed a single SIMD region

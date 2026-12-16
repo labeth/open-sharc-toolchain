@@ -2986,7 +2986,9 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc tests/slpfuse.rs (two band pairs with branchy bookkeeping between them in one region,
-    simulator words equal to the interpreter's at -O2 and -Os, strict translation validation), unit tests of fuse.rs
+    simulator words equal to the interpreter's at -O2 and -Os, strict translation validation; a call in the later run's
+    block ahead of it, which writes words the later run reads, keeps the work below it, simulator words equal to the
+    interpreter's on both processors), unit tests of fuse.rs
     (a diamond between the runs moves; a branch around the later run, an inner loop holding it or an entry path
     without the earlier run does not), and sharc-faust difftest --via both with no differing word.
 - id: REQ-TC-310
