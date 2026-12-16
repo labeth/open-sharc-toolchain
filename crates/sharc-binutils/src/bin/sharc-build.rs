@@ -19,7 +19,7 @@
 //!
 //! `-fwcet-safe` goes to every `sharc-cc` run (the C inputs and the Faust modules): no
 //! clocked loop, every loop keeps the worst case of the plain pipeline (docs/design/clocking.md
-//! 4.23). Firmware and factory builds whose timing budget is the worst case use it.
+//! 4.24). Firmware and factory builds whose timing budget is the worst case use it.
 //!
 //! `-lm` with `--nostdlib`: the link still goes through `sharc-cc` (`-nostdlib -lm`), which
 //! adds only the libm members the program calls (no crt0, no rt.c).

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! The clocking pipeline's default and the WCET-safe option (docs/design/clocking.md 4.23,
+//! The clocking pipeline's default and the WCET-safe option (docs/design/clocking.md 4.24,
 //! REQ-TC-944..946, REQ-TC-949): the driver binds the band program's loop to its kernel and
 //! weighs it against the plain loop. With the default bound on the fire rate (12.5%) the
 //! kernel does not pay (its break-even rate is about 8%), so the default listing is the

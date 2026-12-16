@@ -3043,6 +3043,7 @@ mod tests {
             rec_places: BTreeMap::new(),
             elapsed_word: None,
             asm: String::new(),
+            ii: 1,
         };
         let site = Site {
             cx: &cx,

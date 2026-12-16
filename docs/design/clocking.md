@@ -3,7 +3,7 @@
 Status: design for ADR-TC-CLOCK (proposed), stage S2 of the round-2 structural plan
 (rules X1-X4 of its design F). Owner of the code: `crates/sir/src/clock/`
 (unit FU-TC-SIR-OPT). Written before the code and kept current with it. On by default since 2026-12-15 (section
-4.23, ADR-TC-CLOCK-DEFAULT, proposed): every setting and its default is in `sir::clock::settings`; `sharc-cc
+4.24, ADR-TC-CLOCK-DEFAULT, proposed): every setting and its default is in `sir::clock::settings`; `sharc-cc
 -fwcet-safe` (firmware and factory builds) and `-Os` keep every loop as it was.
 
 ## 1. Purpose
@@ -412,7 +412,7 @@ What a kernel with a skew pair needs, none of it built:
 
 ### 4.7 Binding a loop to its kernel: the hook and the exact iteration (REQ-TC-833..836)
 
-`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` (both on by default since 2026-12-15, 4.23): instead of the guarded SIR form of section 1, a clocked loop is bound to a
+`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` (both on by default since 2026-12-15, 4.24): instead of the guarded SIR form of section 1, a clocked loop is bound to a
 kernel of its description (4.5). `sir::clock::bind` rewrites the function, `sharc_cc::clockk` asks the engine and
 writes the guard's routine. A loop without a kernel stays as it is (today's code, not the guarded form).
 
@@ -564,7 +564,7 @@ computes; it reads 38 hot values back from memory and needs 5 words as the itera
 
 ### 4.9 Rows of an active mode are forced, not tested (REQ-TC-860)
 
-Switch: `SIR_CLOCK_FORCE=1` (on by default since 2026-12-15, 4.23; `sir::clock::Guard::force` for a caller). The best hand kernel
+Switch: `SIR_CLOCK_FORCE=1` (on by default since 2026-12-15, 4.24; `sir::clock::Guard::force` for a caller). The best hand kernel
 has one difference test per lane where the clock pass had five: its level conditions (which hold for many
 samples in a row while a voice is live) are no hot tests at all. A word in the spare lane of the fold makes
 the guard fire on every sample of the live mode, and the routine evaluates the conditions exactly.
@@ -743,7 +743,7 @@ state in engine-owned paired records instead of lane stores to the instance (the
 
 ### 4.14 Frozen values: levels without a force (REQ-TC-867)
 
-Switch: `SIR_CLOCK_FREEZE=1` with `SIR_CLOCK_FORCE=1` (on by default since 2026-12-15, 4.23; `sir::clock::Guard::freeze` for a
+Switch: `SIR_CLOCK_FREEZE=1` with `SIR_CLOCK_FORCE=1` (on by default since 2026-12-15, 4.24; `sir::clock::Guard::freeze` for a
 caller). This is the frozen select of section 4 item 1, built in `sir::clock::freeze` on the mode-table form.
 
 **Which conditions.** Planning runs in rounds (`plan::plan`). The first round is the plan of 4.9; the rows its
@@ -1085,7 +1085,7 @@ description too: `fmax T35 T36`). The call guard's description loaded words 83, 
 words its routine needs (`keep`) and once for the tests (`kdesc::describe` made the kept loads first and did not
 record them).
 
-**Values that change at edges only** (`SIR_CLOCK_HOIST=1`, `sir::clock::Guard::hoist`; on by default since 2026-12-15, 4.23;
+**Values that change at edges only** (`SIR_CLOCK_HOIST=1`, `sir::clock::Guard::hoist`; on by default since 2026-12-15, 4.24;
 `sir::clock::hoist`). A stored or output value whose largest parts are built from constants, values from before the
 loop, words the hot path does not store and carried words has one value between two edges: such a part becomes a
 carried word, computed where the frozen words are (before the loop and after every exact iteration) and read as one
@@ -1132,7 +1132,7 @@ keeps, so a kept word a test loads is kept from that load.
 ### 4.20 Counter deadlines (REQ-TC-935, 2026-12-14)
 
 Designed and implemented by Gemini 4 Neon under the clocking agent's direction; reviewed, measured and integrated by
-the agent. With `SIR_CLOCK_DEADLINE=1` (`sir::clock::Guard::deadline`; on by default since 2026-12-15, 4.23; `sir::clock::deadline`), a
+the agent. With `SIR_CLOCK_DEADLINE=1` (`sir::clock::Guard::deadline`; on by default since 2026-12-15, 4.24; `sir::clock::deadline`), a
 guessed ordered float compare one of whose sides is `float(n)` of an `i32` counter whose hot next value is `n + 1`
 and whose other side `P` changes at edges only gets no flip test. At each edge the planner computes, per such
 compare, the number `J` of hot iterations in `[0, 2^24]` over which the compare keeps its guess: from
@@ -1176,7 +1176,7 @@ also stores every shadow word (115 cycles), runs each band's event block behind 
 event values twice. The PM-bus stores of 4.16 are gone since the instance is resident. The shim pushed five
 caller-saved DAG registers and the circular B, I, L registers through R0, two instructions each.
 
-**The fast fire path** (`SIR_CLOCK_FAST_FIRE=1`, `sir::clock::Guard::fast_fire`; on by default since 2026-12-15, 4.23;
+**The fast fire path** (`SIR_CLOCK_FAST_FIRE=1`, `sir::clock::Guard::fast_fire`; on by default since 2026-12-15, 4.24;
 `sir::clock::fire`, `sharc-cc` `clockk_shim`):
 
 - *The exact iteration from the equations* (REQ-TC-952, exit guard): the iteration is computed from the lifted,
@@ -1226,7 +1226,7 @@ the agent. This is the lazy form of section 2.3 (X4) and the step left open at t
 (4.20) trk's frozen descriptions still load, increment and store three counters every sample, test `K - n` and store
 the frozen latch's carried value (4.19); their only use in the hot path is the deadline test and their own stores.
 
-**The mechanism** (`SIR_CLOCK_LAZY=1`, `sir::clock::Guard::lazy`; on by default since 2026-12-15, 4.23; `sir::clock::lazy`):
+**The mechanism** (`SIR_CLOCK_LAZY=1`, `sir::clock::Guard::lazy`; on by default since 2026-12-15, 4.24; `sir::clock::lazy`):
 
 - *A budget instead of a deadline test.* The planner carries `D = min J` (the least number of hot iterations over
   which every counter compare keeps its guess, 4.20) as an integer table word, computed at the edges. The hot body
@@ -1565,8 +1565,8 @@ defaults become: the every-sample-fires cost of a kept kernel (trk 1088 / 1197) 
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
-- ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.23).
-- ADR-TC-CLOCK-DEFAULT: the pipeline on by default, `-fwcet-safe` for firmware and factory builds (4.23).
+- ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.24).
+- ADR-TC-CLOCK-DEFAULT: the pipeline on by default, `-fwcet-safe` for firmware and factory builds (4.24).
 - REQ-TC-790: lifting a qualifying loop body to equations and declining otherwise.
 - REQ-TC-791: rate classification and the exact change condition (X1).
 - REQ-TC-792: superset guard rows by weakening only, with a per-instance obligation (X2).
@@ -1639,7 +1639,7 @@ defaults become: the every-sample-fires cost of a kept kernel (trk 1088 / 1197) 
 | held tone | below today's compiler on the same simulator |
 | default | guard on by default only if held-tone trk <= today |
 
-Default (2026-12-15, section 4.23): the branch turns the pipeline on with the measured configuration and the gain
+Default (2026-12-15, section 4.24): the branch turns the pipeline on with the measured configuration and the gain
 decision on the emitted code; trk's serial kernel is refused, so its default listing is today's. The flip lands on
 main only with measured wins over today's code on short noise, long noise and the held tone on both CPUs (the hand gap
 reported apart); the 92 / 100 bench target is an interim target, not the condition for the flip. With the kernel kept
@@ -1649,7 +1649,7 @@ against 192.0 / 205.9). Firmware and factory builds give `-fwcet-safe`: their li
 ## 7. Status (2026-12-15)
 
 `sir::clock` is in the pipeline after the first `canon_loops` of the function stage, on by default since 2026-12-15
-(section 4.23): every setting and its default is in `sir::clock::settings`, `SIR_CLOCK=0` turns the pass off, and a
+(section 4.24): every setting and its default is in `sir::clock::settings`, `SIR_CLOCK=0` turns the pass off, and a
 function compiled with `-fwcet-safe` or `-Os` is never clocked. The entries below from before 2026-12-15 describe
 the pass when it was behind `SIR_CLOCK=1` and each stage was off by default.
 

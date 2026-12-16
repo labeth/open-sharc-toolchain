@@ -35,7 +35,7 @@ keeps them as written. `-fcircbuf` adds the masked-index idioms and the struct-p
 promotion (ADR-TC-CIRCBUF-IDIOMS).
 Clocked loops are on by default at `-O2`: an event-driven sample loop (a pitch tracker, a
 gate) is bound to a kernel of the kernel engine that runs the every-sample work and calls
-the exact iteration on the rare samples whose guard fires (docs/design/clocking.md 4.23;
+the exact iteration on the rare samples whose guard fires (docs/design/clocking.md 4.24;
 settings `SIR_CLOCK*`, `sir::clock::settings`), and kept only when its cost estimate on the
 emitted code beats the plain loop (a second compile; a note gives the break-even fire
 rate). Its average cost is lower, but its worst

@@ -39,9 +39,9 @@ thread_local! {
 pub(crate) fn skew_mode() -> u8 {
     SKEW_OVERRIDE.with(|c| {
         c.get()
-            .unwrap_or_else(|| match std::env::var("SIR_CLOCK_SKEW").as_deref() {
-                Ok("1") => 1,
-                Ok("2") => 2,
+            .unwrap_or_else(|| match super::settings::value("SIR_CLOCK_SKEW").as_str() {
+                "1" => 1,
+                "2" => 2,
                 _ => 0,
             })
     })
@@ -53,7 +53,7 @@ pub(crate) fn skew_mode() -> u8 {
 pub(crate) fn skew_lazy_on() -> bool {
     SKEW_LAZY_OVERRIDE.with(|c| {
         c.get()
-            .unwrap_or_else(|| std::env::var("SIR_CLOCK_SKEW_LAZY").is_ok_and(|v| v == "1"))
+            .unwrap_or_else(|| super::settings::on("SIR_CLOCK_SKEW_LAZY"))
     })
 }
 

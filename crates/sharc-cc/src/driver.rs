@@ -121,7 +121,7 @@ pub struct Opts {
     pub wcet_info: bool,
     /// `-fwcet-safe`: no transformation that lowers the average cost but raises the worst
     /// case above the plain pipeline's code: no loop is clocked, none bound to a kernel
-    /// (sir `FuncAttrs::wcet_safe`, docs/design/clocking.md 4.23). For factory and firmware
+    /// (sir `FuncAttrs::wcet_safe`, docs/design/clocking.md 4.24). For factory and firmware
     /// builds, whose timing budget is the worst case; `-fno-wcet-safe` undoes it. Off by
     /// default; it wins over the `SIR_CLOCK*` settings.
     pub wcet_safe: bool,

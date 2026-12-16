@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! The settings of the clocking pipeline and their defaults, in one table
-//! (docs/design/clocking.md 4.23, REQ-TC-943).
+//! (docs/design/clocking.md 4.24, REQ-TC-943).
 //!
 //! Every setting is an environment variable of the compiler's process; one that is not set
 //! has the default of [`SETTINGS`]. The defaults are the configuration trk was measured
 //! with (clocking.md 4.22): the pass on, bound to the kernel engine's constructive core
-//! with chain-step addressing (the swing times stay off, 4.23), the exit guard, levels
+//! with chain-step addressing (the swing times stay off, 4.24), the exit guard, levels
 //! forced and frozen, edge values hoisted, counter deadlines, lazy counters and the fast
 //! fire path. A variable set to `0` turns its stage off. The engine's budgets are efforts (attempts, stages,
 //! spill rounds), never times, so a kernel does not depend on the machine.
@@ -104,17 +104,17 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK_GAIN",
         "1",
-        "a kernel kept only when its cost estimate beats today's loop (4.23); 0: always",
+        "a kernel kept only when its cost estimate beats today's loop (4.24); 0: always",
     ),
     s(
         "SIR_CLOCK_FIRE_RATE",
         "125",
-        "the gain decision's bound on the fires a sample, per mille (4.23)",
+        "the gain decision's bound on the fires a sample, per mille (4.24)",
     ),
     s(
         "SIR_CLOCK_BLOCK",
         "16",
-        "the gain decision's samples a call of the kernel (4.23)",
+        "the gain decision's samples a call of the kernel (4.24)",
     ),
     s("SIR_CLOCK_ATTEMPTS", "40", "the engine's attempts a II"),
     s("SIR_CLOCK_STAGES", "3", "the stages an iteration may span"),
@@ -156,10 +156,20 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s("SIR_CLOCK_LEVELS", "0", "with the chains: level chains"),
     s(
+        "SIR_CLOCK_SKEW",
+        "0",
+        "skew pairs in the kernel description: 1 the tail-1 form, 2 the tail-2 form (4.23)",
+    ),
+    s(
+        "SIR_CLOCK_SKEW_LAZY",
+        "0",
+        "skew pairs also on plans with lazy words (a measurement setting, 4.23)",
+    ),
+    s(
         "SIR_CLOCK_SWING",
         "0",
         "the core's times from the swing scheduler (ksyn.md 5.5); off by default until its \
-         kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.23)",
+         kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.24)",
     ),
 ];
 

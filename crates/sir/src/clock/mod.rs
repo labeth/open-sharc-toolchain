@@ -10,7 +10,7 @@
 //! otherwise the original body runs. Outputs and state are bit-identical.
 //!
 //! The pass is on in the pipeline by default ([`pipeline`]; every setting and its default
-//! is in [`settings`], docs/design/clocking.md 4.23): a qualifying loop is bound to a
+//! is in [`settings`], docs/design/clocking.md 4.24): a qualifying loop is bound to a
 //! synthesised kernel when a kernel maker is registered ([`set_kernel_maker`], `sharc-cc`
 //! registers one) and the maker gives one ([`bind`], section 4.7 of the design); every
 //! other loop stays as it is. A function that is `wcet_safe` (`sharc-cc -fwcet-safe`) or

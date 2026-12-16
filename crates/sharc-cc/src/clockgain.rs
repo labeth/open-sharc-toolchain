@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! The gain decision of clocked loops (docs/design/clocking.md 4.23, REQ-TC-949): a loop
+//! The gain decision of clocked loops (docs/design/clocking.md 4.24, REQ-TC-949): a loop
 //! bound to a kernel keeps its kernel only when the kernel's cost estimate a sample is below
 //! a lower bound of the plain loop's, both read from the code the backend emitted.
 //!

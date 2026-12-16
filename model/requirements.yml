@@ -7321,7 +7321,7 @@ requirements:
     kernel engine's search in that table an effort, never a time.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.23.
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24.
     sir::clock::settings::SETTINGS (name, default, what) is the only place a default is written; sir::clock and
     sharc_cc::clockk read every SIR_CLOCK* switch and number through settings::value / on / not_off / number. A
     variable set to 0 turns its stage off. Diagnostics and files (SIR_CLOCK_TRACE, SIR_CLOCK_DUMP, SIR_CLOCK_KSD,
@@ -7349,7 +7349,7 @@ requirements:
     is when the engine gives no kernel or the gain decision refuses it.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.23. The
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24. The
     configuration trk was measured with (4.22): SIR_CLOCK, SIR_CLOCK_KERNEL, SIR_CLOCK_GUARD=exit,
     SIR_CLOCK_FORCE (the freeze needs it), SIR_CLOCK_FREEZE, SIR_CLOCK_HOIST, SIR_CLOCK_DEADLINE, SIR_CLOCK_LAZY,
     SIR_CLOCK_FAST_FIRE, SIR_CLOCK_CORE=2, SIR_CLOCK_CHAINS (SIR_CLOCK_SWING stays off until its kernels keep a
@@ -7358,7 +7358,7 @@ requirements:
     2026-12-16 is fixed), the PM bus (SIR_CLOCK_PM) and the exact times (SIR_CLOCK_EXACT) stay off. The
     pipeline step is sir::clock::pipeline (sir::opt's clock step); sir::clock::clock_loops keeps the guarded form for
     its callers (tests). Whole-program builds bind kernels as single-file builds do (sharc_cc::wp through
-    clockk::with). Without a kernel maker (the sir crate alone) every loop stays as it is. Measured trk: 4.23.
+    clockk::with). Without a kernel maker (the sir crate alone) every loop stays as it is. Measured trk: 4.24.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7376,7 +7376,7 @@ requirements:
     toolchain shall not clock or bind any loop of that function, whatever the settings of the clocking pipeline say.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.23.
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24.
     sir::FuncAttrs::wcet_safe (text form wcet_safe) and FuncAttrs::clock; sir::clock::enabled_for. The option wins
     over the environment: a developer's SIR_CLOCK=1 does not make a firmware build clocked. -Os keeps every
     code-growing transformation off (a kernel, its shim and its exact iteration grow the code), as it does for
@@ -7398,7 +7398,7 @@ requirements:
     -fno-wcet-safe follows it.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.23,
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24,
     crates/sharc-cc/README.md. The name follows the driver's conventions: -f for a code-generation choice with its
     -fno- form, in the family of -fwcet-info; it names the property a firmware build needs (its timing budget is the
     worst case, the every-sample-fires cost of a clocked loop, 4.15), not the mechanism, so a later transformation
@@ -7444,7 +7444,7 @@ requirements:
     module may be clocked.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.16 and 4.23.
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.16 and 4.24.
     sir::clock::wanted, sharc_cc::optimize_sir. The survey makes the reserve's init functions noinline (the next
     call stores the resident table words); without this rule a WCET-safe or -Os build of a Faust program with a
     reserve would still differ from today's in its init functions.
@@ -7466,7 +7466,7 @@ requirements:
     from the emitted code, reporting each term and the break-even fire rate.
   status: draft
   notes: |-
-    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.23,
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.24,
     crates/sharc-cc/src/clockgain.rs. Asked for by the coordinator after an independent review
     (second-opinion-path-forward.md section 4): the earlier check compared the II with the count of the loop's sir
     instructions (every path, before the backend), which let trk's serial kernel through (II 292 against 590,
