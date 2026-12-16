@@ -1153,3 +1153,19 @@ fn invalid_budget_descriptions_refused() {
         );
     }
 }
+
+// TRLC-LINKS: REQ-TC-820, REQ-TC-821
+/// An exit kernel whose first access after the guard on the record's chain is a lane-y
+/// store: the chain's place at the guard is that store's word (the pair's second), so after
+/// a fire the entry of the next iteration finds the chain where the steady body expects it.
+#[test]
+fn exit_lead_counts_a_lane_store_word() {
+    let text = common::EXIT.replace("store S.s n\n", "store S.s n lane=y\n");
+    assert_ne!(text, common::EXIT);
+    let d = ksd::parse(&text).expect("parses");
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let (s, k) = kernel(&cx);
+        validate::validate(&cx, &s, &k).expect("validates");
+    }
+}

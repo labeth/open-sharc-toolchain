@@ -345,9 +345,17 @@ impl Em<'_> {
         Some((wrap + sg - self.sigma(p)) * c.adv + self.part_off(p))
     }
 
-    // TRLC-LINKS: REQ-TC-781
-    /// The word offset of memory part `p` within its place.
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-821
+    /// The word offset of memory part `p` within its place: for a load or a store the word
+    /// the addressing gives it (a lane store's lane word included, as the steady body
+    /// addresses it), else its object's word.
     fn part_off(&self, p: usize) -> i64 {
+        if matches!(
+            self.cx.g.ops[self.s.parts[p].op].kind,
+            Kind::Load { .. } | Kind::Store { .. }
+        ) {
+            return self.a.word[p];
+        }
         let Some(o) = self.obj_of(p) else {
             return 0;
         };
