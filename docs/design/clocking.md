@@ -1542,20 +1542,20 @@ one run each; every hash today's: 5e6318e4 bench, 008d70a0 held tone):
 | build | bench | held tone | every sample fires | compile (cold) |
 |---|---|---|---|---|
 | main (before the change) | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | 24 s |
-| default (the gain decision keeps the plain loop) | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | the search (above) and one plain compile more; 104-161 s with the search cache |
+| default (the gain decision keeps the plain loop) | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | 291 s / 146 s (the search and one plain compile more) |
 | kernel kept (`SIR_CLOCK_GAIN=0`, II 292 / 364) | 355.1 / 430.4 (11 of 256 fire) | 363.8 / 439.2 (150 of 4096 fire) | 1087.6 / 1196.6 | 513-536 s / 240 s |
 | `-fwcet-safe` | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | 24 s |
 
 The default listing and the `-fwcet-safe` listings are byte for byte main's on both CPUs (`-fwcet-safe` also with
 `SIR_CLOCK=1` in the environment). The kernels are the engine's serial schedules (II 292 on the 2146x, 364 on the
-2156x), also after the swing scheduler's third round (main 9199095a: cold 1485 s / 1775 s on a loaded machine): the
-swing times give the dumped call-form description II 95 standalone, but not this one inside the compiler. A warm
+2156x), also with the swing times after their third round (main 9199095a, `SIR_CLOCK_SWING=1`: cold 1485 s / 1775 s
+on a loaded machine): the swing times give the dumped call-form description II 95 standalone, but not this one inside the compiler. A warm
 compile (`SIR_CLOCK_CACHE` replaying the search) gives the same listing.
 
 **What stands in the way of the default.** (1) A kernel that wins: trk's serial kernel is slower than today's loop
 even without fires, so the default build keeps today's loop after a full search. (2) Compile time: the default build
-of a program with a qualifying loop pays the search whether or not the kernel is kept (8 to 30 minutes cold for trk
-instead of 24 s, two compiles more for the decision); the effort budget or a cheaper first attempt must come down.
+of a program with a qualifying loop pays the search whether or not the kernel is kept (trk cold 291 s / 146 s with
+the defaults, 1485 s / 1775 s with the swing times, instead of 24 s); the effort budget or a cheaper first attempt must come down.
 (3) Measured wins over today's code on short noise, long noise and the held tone on both CPUs, the hand gap reported
 apart (section 6); the 92 / 100 bench target is an interim target, not the condition for the flip. (4) The fire
 estimate is loose (2115 against about 863 measured), so the decision refuses kernels that would win at trk's fire

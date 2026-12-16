@@ -2447,7 +2447,7 @@ decisions:
   - 'trk (sharc-bench, cycles a sample adsp-2146x / adsp-2156x, hashes today''s): main 192.0 / 205.9, held tone 517.9 /
     499.6. The engine gives the serial kernel (II 292 / 364); the gain decision refuses it (plain loop at least 163 /
     173 cycles), so the default listing is main''s. Kept (SIR_CLOCK_GAIN=0): bench 355.1 / 430.4, held tone 363.8 /
-    439.2, every sample firing 1087.6 / 1196.6. The default build still pays the search: 8 to 30 minutes cold
+    439.2, every sample firing 1087.6 / 1196.6. The default build still pays the search: 291 / 146 s cold
     against 24 s (docs/design/clocking.md 4.23).'
   - 'Firmware and factory builds must give -fwcet-safe (sharc-build -fwcet-safe); trk''s listing with it is the
     listing of the compiler before the change on both CPUs.'
