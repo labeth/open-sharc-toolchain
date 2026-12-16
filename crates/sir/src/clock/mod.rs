@@ -114,6 +114,34 @@ static MAKER: std::sync::OnceLock<KernelMaker> = std::sync::OnceLock::new();
 thread_local! {
     /// What the loops bound on this thread added, until the driver takes it.
     static ADDED: std::cell::RefCell<Added> = std::cell::RefCell::new(Added::default());
+    /// The kernels (their symbols) a driver's gain decision refused, by [`with_refused`].
+    static REFUSED: std::cell::RefCell<std::collections::BTreeSet<String>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// Runs `f` with the loops whose kernels are named in `kernels` (their symbols, as
+/// [`Bound::kernel`] gives them) kept as they are, without a search: a driver's compile
+/// after its gain decision refused them (sharc-cc `clockgain`).
+pub fn with_refused<T>(kernels: std::collections::BTreeSet<String>, f: impl FnOnce() -> T) -> T {
+    let prev = REFUSED.with(|r| r.replace(kernels));
+    struct Back(Option<std::collections::BTreeSet<String>>);
+    impl Drop for Back {
+        // TRLC-LINKS: REQ-TC-949
+        fn drop(&mut self) {
+            let prev = self.0.take().unwrap_or_default();
+            REFUSED.with(|r| r.replace(prev));
+        }
+    }
+    let _back = Back(Some(prev));
+    f()
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// Whether the kernel with base name `kernel` (without its underscore) was refused
+/// ([`with_refused`]).
+fn refused(kernel: &str) -> bool {
+    REFUSED.with(|r| r.borrow().contains(&format!("_{kernel}")))
 }
 
 // TRLC-LINKS: REQ-TC-834
@@ -273,9 +301,14 @@ fn bind_planned(
         fire: how.fire,
         old: (!how.exit).then(Vec::new),
         rest: None,
-        record: record_form(f, &how),
+        record: record_form(f, &how) && !plan.has_lazy(),
         buses: buses(f, &how),
     };
+    if record_form(f, &how) && plan.has_lazy() {
+        // The record form with lazy words gives wrong output (trk, 2026-12-16): declined
+        // until it is fixed; the kernel takes its words as pointers.
+        trace(f, lf.l.header, "no record form: the plan has lazy words");
+    }
     let params = f.blocks[lf.l.header].params.clone();
     let fast_fire = fast_fire_on(&how);
     let slice = fast_fire && slice_on(&how);
@@ -599,7 +632,7 @@ fn dump_ksd(f: &Function, header: usize, plan: &plan::Plan) {
         // The call form without the kept words (those need the routine's function).
         old: (settings::value("SIR_CLOCK_GUARD") != "exit").then(Vec::new),
         rest: None,
-        record: settings::on("SIR_CLOCK_RECORD"),
+        record: settings::on("SIR_CLOCK_RECORD") && !plan.has_lazy(),
         buses: buses(f, &Guard::default()),
     };
     match kdesc::describe(plan, &f.blocks[header].params, &opt) {

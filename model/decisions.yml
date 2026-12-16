@@ -2434,18 +2434,28 @@ decisions:
     case. Options for the option: -fno-clock (the mechanism), -mwcet (a target option), -fwcet-safe (the property).'
   decision: 'Every SIR_CLOCK* setting and its default in one table (sir::clock::settings); the defaults are the
     configuration trk was measured with (exit guard, forced and frozen levels, hoisting, counter deadlines, lazy
-    counters, the fast fire path, the engine''s core alone with swing times and chain-step addressing), the gain
-    check on; an environment variable overrides its default. A function whose attributes say wcet_safe or opt_size
+    counters, the fast fire path, the engine''s core alone with chain-step addressing; the swing times stay off until their kernels keep a guard''s CALL out of a SHARC+ loop''s tail); an
+    environment variable overrides its default. A bound kernel is kept only when its cost estimate on the emitted
+    code (II, its cost a call over 16 samples, a fire at a bound of 12.5% fires a sample) is below the fewest cycles
+    of the plain loop''s iteration, from a second compile without the pass; else the loop stays plain. A function whose attributes say wcet_safe or opt_size
     is never clocked, whatever the settings say. sharc-cc -fwcet-safe (and -fno-wcet-safe) makes every function
     wcet_safe: its output is the output without the pass. -f because it is a code-generation choice with a -fno-
     form, beside -fwcet-info; named for the property, so a later transformation whose worst case is above the
     plain code''s can join it without a change to firmware builds. sharc-build and sharc-faust pass it on.
     REQ-TC-943..948.'
   consequences:
-  - 'trk (sharc-bench, cycles a sample adsp-2146x / adsp-2156x, hashes today''s): main 192.0 / 205.9, held tone 517.9 / 499.6; the default binds the engine''s serial kernel (II 292 / 364, the gain check passes it): bench 355.1 / 430.4, held tone 363.8 / 439.2, every sample firing 1087.6 / 1196.6; cold compile 240-536 s against 24 s (docs/design/clocking.md 4.23).'
+  - 'trk (sharc-bench, cycles a sample adsp-2146x / adsp-2156x, hashes today''s): main 192.0 / 205.9, held tone 517.9 /
+    499.6. The engine gives the serial kernel (II 292 / 364); the gain decision refuses it (plain loop at least 163 /
+    173 cycles), so the default listing is main''s. Kept (SIR_CLOCK_GAIN=0): bench 355.1 / 430.4, held tone 363.8 /
+    439.2, every sample firing 1087.6 / 1196.6. The default build still pays the search: 8 to 30 minutes cold
+    against 24 s (docs/design/clocking.md 4.23).'
   - 'Firmware and factory builds must give -fwcet-safe (sharc-build -fwcet-safe); trk''s listing with it is the
     listing of the compiler before the change on both CPUs.'
-  - 'The gain check compares the II with the count of the loop''s sir instructions, not the cycles of its plain code, so it lets through a kernel that is slower than today''s loop (trk''s bench); the default should land on main only with a kernel that beats the plain loop, or a gain check in cycles, and a cold compile a user can wait for. The defaults are one table (sir::clock::settings), so that change is one line each.'
+  - 'The flip lands on main only with a kernel the decision keeps and measured wins over today''s code on short
+    noise, long noise and the held tone on both CPUs; the defaults are one table (sir::clock::settings), so changing
+    them is one line each.'
+  - 'The fire estimate is loose (trk 2115 against about 863 cycles measured), so the decision errs towards the
+    plain loop; whole-program builds do not clock until they can make the decision.'
   - 'The tests of one stage start from sir::clock::Guard::plain(), so they do not move with the defaults.'
 - id: ADR-TC-CI-SHARDS
   title: The tests built once with an optimised, fully checked profile and run in parallel shards

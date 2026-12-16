@@ -5,10 +5,10 @@
 //!
 //! Every setting is an environment variable of the compiler's process; one that is not set
 //! has the default of [`SETTINGS`]. The defaults are the configuration trk was measured
-//! with (clocking.md 4.22): the pass on, bound to the kernel engine's serial schedule with
-//! swing times and chain-step addressing, the exit guard, levels forced and frozen, edge
-//! values hoisted, counter deadlines, lazy counters and the fast fire path. A variable
-//! set to `0` turns its stage off. The engine's budgets are efforts (attempts, stages,
+//! with (clocking.md 4.22): the pass on, bound to the kernel engine's constructive core
+//! with chain-step addressing (the swing times stay off, 4.23), the exit guard, levels
+//! forced and frozen, edge values hoisted, counter deadlines, lazy counters and the fast
+//! fire path. A variable set to `0` turns its stage off. The engine's budgets are efforts (attempts, stages,
 //! spill rounds), never times, so a kernel does not depend on the machine.
 //!
 //! A function whose attributes say `wcet_safe` (`sharc-cc -fwcet-safe`) or `opt_size`
@@ -104,7 +104,17 @@ pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK_GAIN",
         "1",
-        "0: a kernel whatever today's estimate is",
+        "a kernel kept only when its cost estimate beats today's loop (4.23); 0: always",
+    ),
+    s(
+        "SIR_CLOCK_FIRE_RATE",
+        "125",
+        "the gain decision's bound on the fires a sample, per mille (4.23)",
+    ),
+    s(
+        "SIR_CLOCK_BLOCK",
+        "16",
+        "the gain decision's samples a call of the kernel (4.23)",
     ),
     s("SIR_CLOCK_ATTEMPTS", "40", "the engine's attempts a II"),
     s("SIR_CLOCK_STAGES", "3", "the stages an iteration may span"),
@@ -147,13 +157,45 @@ pub const SETTINGS: &[Setting] = &[
     s("SIR_CLOCK_LEVELS", "0", "with the chains: level chains"),
     s(
         "SIR_CLOCK_SWING",
-        "1",
-        "the core's times from the swing scheduler (ksyn.md 5.5)",
+        "0",
+        "the core's times from the swing scheduler (ksyn.md 5.5); off by default until its \
+         kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.23)",
     ),
 ];
 
+thread_local! {
+    /// Values set for this thread by [`with`], over the environment and the defaults.
+    static OVER: std::cell::RefCell<Vec<(&'static str, &'static str)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+// TRLC-LINKS: REQ-TC-943, REQ-TC-949
+/// Runs `f` with setting `name` at `value` on this thread, whatever the environment says
+/// (a driver's second compile without the pass, sharc-cc `clockgain`).
+///
+/// # Panics
+///
+/// When `name` is not in [`SETTINGS`].
+pub fn with<T>(name: &'static str, value: &'static str, f: impl FnOnce() -> T) -> T {
+    assert!(
+        SETTINGS.iter().any(|x| x.name == name),
+        "{name} is not a clocking setting"
+    );
+    OVER.with(|o| o.borrow_mut().push((name, value)));
+    struct Pop;
+    impl Drop for Pop {
+        // TRLC-LINKS: REQ-TC-943
+        fn drop(&mut self) {
+            OVER.with(|o| o.borrow_mut().pop());
+        }
+    }
+    let _pop = Pop;
+    f()
+}
+
 // TRLC-LINKS: REQ-TC-943
-/// The value of setting `name`: its environment variable, else its default.
+/// The value of setting `name`: a value [`with`] set on this thread, else its environment
+/// variable, else its default.
 ///
 /// # Panics
 ///
@@ -162,6 +204,10 @@ pub fn value(name: &str) -> String {
     let Some(d) = SETTINGS.iter().find(|x| x.name == name) else {
         panic!("{name} is not a clocking setting");
     };
+    let over = OVER.with(|o| o.borrow().iter().rev().find(|x| x.0 == name).map(|x| x.1));
+    if let Some(v) = over {
+        return v.to_string();
+    }
     std::env::var(name).unwrap_or_else(|_| d.default.to_string())
 }
 

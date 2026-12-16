@@ -36,7 +36,9 @@ promotion (ADR-TC-CIRCBUF-IDIOMS).
 Clocked loops are on by default at `-O2`: an event-driven sample loop (a pitch tracker, a
 gate) is bound to a kernel of the kernel engine that runs the every-sample work and calls
 the exact iteration on the rare samples whose guard fires (docs/design/clocking.md 4.23;
-settings `SIR_CLOCK*`, `sir::clock::settings`). Its average cost is lower, but its worst
+settings `SIR_CLOCK*`, `sir::clock::settings`), and kept only when its cost estimate on the
+emitted code beats the plain loop (a second compile; a note gives the break-even fire
+rate). Its average cost is lower, but its worst
 case, a fire on every sample, is above the plain loop's. **`-fwcet-safe`** keeps every loop
 as the plain pipeline compiles it (the listing of a build without the pass): use it for
 factory and firmware builds whose timing budget is the worst case; `-fno-wcet-safe` undoes

@@ -7345,16 +7345,17 @@ requirements:
   title: Clocked loops bound to kernels by default
   text: When the compiler optimises a function that may be clocked, the toolchain shall clock each qualifying sample loop and bind it to a validated kernel of the engine with the exit guard,
     forced and frozen levels, edge values hoisted, counter deadlines, lazy counters and latches and the fast fire
-    path, scheduled by the constructive core with swing times and chain-step addressing, leaving the loop as it
-    is when the engine gives no kernel or the kernel's iteration is not shorter than the estimate of the loop's
-    code without it.
+    path, scheduled by the constructive core with chain-step addressing, leaving the loop as it
+    is when the engine gives no kernel or the gain decision refuses it.
   status: draft
   notes: |-
     Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.23. The
     configuration trk was measured with (4.22): SIR_CLOCK, SIR_CLOCK_KERNEL, SIR_CLOCK_GUARD=exit,
     SIR_CLOCK_FORCE (the freeze needs it), SIR_CLOCK_FREEZE, SIR_CLOCK_HOIST, SIR_CLOCK_DEADLINE, SIR_CLOCK_LAZY,
-    SIR_CLOCK_FAST_FIRE, SIR_CLOCK_CORE=2, SIR_CLOCK_SWING, SIR_CLOCK_CHAINS; the gain check (SIR_CLOCK_GAIN) stays
-    on, the record (SIR_CLOCK_RECORD), the PM bus (SIR_CLOCK_PM) and the exact times (SIR_CLOCK_EXACT) stay off. The
+    SIR_CLOCK_FAST_FIRE, SIR_CLOCK_CORE=2, SIR_CLOCK_CHAINS (SIR_CLOCK_SWING stays off until its kernels keep a
+    guard's CALL out of a SHARC+ loop's tail); the gain decision (SIR_CLOCK_GAIN, REQ-TC-949) stays
+    on, the record (SIR_CLOCK_RECORD; declined for a plan with lazy words until the wrong trk output found on
+    2026-12-16 is fixed), the PM bus (SIR_CLOCK_PM) and the exact times (SIR_CLOCK_EXACT) stay off. The
     pipeline step is sir::clock::pipeline (sir::opt's clock step); sir::clock::clock_loops keeps the guarded form for
     its callers (tests). Whole-program builds bind kernels as single-file builds do (sharc_cc::wp through
     clockk::with). Without a kernel maker (the sir crate alone) every loop stays as it is. Measured trk: 4.23.
@@ -7457,6 +7458,36 @@ requirements:
   - test
   verificationCriteria: trk (a reserve of 256 words) with -fwcet-safe on both CPUs, listing identical to the listing of
     the compiler before the default changed; -Os listings of the integration programs unchanged.
+- id: REQ-TC-949
+  title: A kernel kept only when its cost estimate beats the plain loop
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall keep the kernel only when the
+    kernel's cycles an iteration, its cost a call over the assumed samples a call and the cost of a fire at the
+    assumed bound on the fire rate together are below the fewest cycles of an iteration of the plain loop, all read
+    from the emitted code, reporting each term and the break-even fire rate.
+  status: draft
+  notes: |-
+    Drafted by agent on1 on 2026-12-15 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.23,
+    crates/sharc-cc/src/clockgain.rs. Asked for by the coordinator after an independent review
+    (second-opinion-path-forward.md section 4): the earlier check compared the II with the count of the loop's sir
+    instructions (every path, before the backend), which let trk's serial kernel through (II 292 against 590,
+    while today's loop runs in about 190 cycles). A compilation that bound loops is compiled again without the pass;
+    the plain loop's bound is the shortest path through the plain function's one hardware loop (no such loop, or
+    several: no estimate, the loop stays plain); a call's cost is the kernel's instructions outside its loop; a fire
+    is that again plus the longest paths of the guard's routine and the exact iteration (a fire that loops or calls
+    has no bound: plain). Settings SIR_CLOCK_BLOCK (16 samples a call) and SIR_CLOCK_FIRE_RATE (125 per mille);
+    SIR_CLOCK_GAIN=0 keeps every kernel (measurements). The earlier check stays as a first filter. Whole-program
+    builds do not clock (the decision needs the driver's second compile).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-CC-DRIVER
+  verificationMethods:
+  - test
+  verificationCriteria: Unit tests of crates/sharc-cc/src/clockgain.rs (paths through listings, delayed jumps, no
+    bound for a fire with a loop or a call, the decision and its break-even rate); trk with the defaults on both
+    CPUs (the serial kernel refused, the listing today's) and with SIR_CLOCK_GAIN=0 (the kernel kept).
 - id: REQ-TC-950
   title: The rotation window of modify-register rotation chosen per function
   text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest
@@ -8897,8 +8928,9 @@ requirements:
     11-16 minutes, and iterative scheduling finds no times within 12 of the bound. A portfolio of orders (load-
     grouped, backward, split-aware, SMS swing) times 0.5-4 s per II. Setting KSYN_SWING=1 (Budget::swing,
     Params::swing, cache text ",s", cache key " swing"); off by default in the engine (KSYN_SWING); its twin in the
-    compiler, SIR_CLOCK_SWING (wired by b381e14d), is on by default since 2026-12-15 (REQ-TC-943, REQ-TC-944, draft;
-    sir::clock::settings, =0 turns it off). Options considered: see ADR-TC-KSYN-SWING.
+    compiler, SIR_CLOCK_SWING (wired by b381e14d), is off by default too (sir::clock::settings, REQ-TC-943, draft;
+    =1 turns it on): with it the lazy call-guard kernel of crates/sharc-cc/tests/clockk_sim.rs puts its guard's CALL
+    in the last instruction of the loop on the 2156x (sharc-as rejects it, PRM 4-41), found 2026-12-16. Options considered: see ADR-TC-KSYN-SWING.
     AI approved: Claude Opus 5.5 2026-12-15 (AI decides, RISK-TC-AI-DECIDES): swing times off by default (KSYN_SWING), 192 listings identical; emits validated kernels on the forced trk descriptions; far from the bound, kept for further work.
     Extended by agent ksyn23 on 2026-12-15 (designed and implemented with Gemini 4 Neon): pair units, the multiplies
     and ALU ops the packing bound pairs placed as one item; times found from trk_force_r_rec II 77 and the

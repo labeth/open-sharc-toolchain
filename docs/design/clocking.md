@@ -1454,14 +1454,23 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_LAZY` | off | on | lazy counters and latches (4.22) |
 | `SIR_CLOCK_FAST_FIRE` | off | on | the fast fire path (4.21) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
-| `SIR_CLOCK_SWING` | off | on | the core's times from the swing scheduler |
+| `SIR_CLOCK_SWING` | off | off | the core's times from the swing scheduler (off: below) |
 | `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
-| `SIR_CLOCK_GAIN` | on | on | a kernel only when its II is below the estimate of the loop's code |
+| `SIR_CLOCK_GAIN` | on (II against the loop's sir count) | on (cost decision on the emitted code, below) | a kernel only when it beats the plain loop |
+| `SIR_CLOCK_FIRE_RATE`, `SIR_CLOCK_BLOCK` | (new) | 125 per mille, 16 | the decision's bound on the fire rate, samples a call |
 | `SIR_CLOCK_RECORD`, `_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
 | `SIR_CLOCK_TABLE`, `_ATTEMPTS`, `_STAGES`, `_SPILLS`, `_MIN_II` | on, 40, 3, 0, 0 | the same | unchanged |
 
 This is the configuration trk was measured with in 4.22 (`SIR_CLOCK_FORCE=1` is in its scripts: frozen levels are
-told from edges by the force), with the engine's swing times and chain-step addressing, and with the gain check on.
+told from edges by the force), with the engine's chain-step addressing, and with the gain decision
+below.
+
+The swing times (`SIR_CLOCK_SWING`) stay off: with them the lazy call-guard kernel of `clockk_sim`
+(`lazy_counters_and_forced_fires_match_the_interpreter`, "lazy-call") puts its guard's `IF LE CALL` in the last
+instruction of the loop on the 2156x, which sharc-as rejects (PRM 4-41: a CALL among a SHARC+ loop's last five
+instructions); the engine's own tail rule (`Model::call_tail`) did not catch it (found 2026-12-16, main 9199095a;
+`SIR_CLOCK_CORE=0` or `SIR_CLOCK_SWING=0` pass, `SIR_CLOCK_CHAINS=0` does not change it). trk gets the serial kernel
+with or without them.
 
 **Where it runs** (REQ-TC-944, REQ-TC-945). `sir::opt`'s clock step calls `sir::clock::pipeline`: nothing for a
 function whose attributes say `wcet_safe` or `opt_size` (`FuncAttrs::clock`), whatever the settings say; else each
@@ -1473,6 +1482,11 @@ binds kernels as a single-file build does (`sharc_cc::wp` runs through `clockk::
 kernels' instances (4.16: the reserve's init functions made `noinline`) runs only when a function of the module may
 be clocked (`sir::clock::wanted`, REQ-TC-948); without that rule a WCET-safe build of a Faust program with a reserve
 differed from today's in its init functions.
+
+**Record and lazy words.** `SIR_CLOCK_RECORD=1` with lazy words gives wrong trk output on main (bench 914149c1,
+tone 12083ee8 instead of 5e6318e4, 008d70a0; found 2026-12-16). Until that is fixed the pipeline declines the
+combination: a plan with lazy words never takes the record form (`bind_planned`, `dump_ksd`; a trace line says so),
+whatever `SIR_CLOCK_RECORD` or `Guard::record` asks. The default has the record off anyway.
 
 **The option** (REQ-TC-946, REQ-TC-947). `sharc-cc -fwcet-safe` makes every function `wcet_safe` (`FuncAttrs`,
 text form `wcet_safe`; through `cfront::Options` for C and `sharc_cc::sirin` for `.sir`), so no loop is clocked and
@@ -1492,7 +1506,35 @@ listing with `SIR_CLOCK=0`; `-fno-wcet-safe` gives the default's (both CPUs). Th
 pass's first form, whatever the defaults) through `sir::clock::with_guard`; where they checked that an unset stage
 equals the stage off they now check that it equals the setting's value.
 
-**Listings.** @@IDENT@@
+**The gain decision** (REQ-TC-949, `crates/sharc-cc/src/clockgain.rs`). The first check (`clockk::accept`) compared
+the kernel's II with the count of the loop's sir instructions, every path before the backend: trk's serial kernel (II
+292) passed it against 590, while today's loop runs in about 190 cycles a sample (independent review, 2026-12-15).
+That check stays as a first filter; the decision is now made on the emitted code. A compilation through the driver
+(`driver::to_asm`) that bound loops is compiled a second time without the pass, and per bound loop:
+
+- `T`, the plain loop a sample, at least: the fewest instructions on a path through one iteration of the plain
+  function's one hardware loop (stalls only add). No hardware loop, or several: no estimate, the loop stays plain.
+- `B`, a call of the kernel besides its iterations, at most: its instructions outside its hardware loop, each once.
+- `F`, a fire, at most: `B` (the kernel enters its loop anew) plus the longest paths through the guard's routine and
+  the exact iteration. A fire that loops or calls another function: no estimate, the loop stays plain.
+- the kernel is kept when `II + B / n + p F < T`, `n` the samples a call (`SIR_CLOCK_BLOCK`, 16) and `p` the bound on
+  the fire rate (`SIR_CLOCK_FIRE_RATE`, 125 per mille). A note on standard error gives every term and the break-even
+  fire rate `(T - II - B / n) / F`. Refused loops are compiled plain (all refused: the second compile is the output).
+
+`SIR_CLOCK_GAIN=0` keeps every kernel (measurements). A whole-program build does not clock (`sharc_cc::wp` runs with
+`SIR_CLOCK=0`): the decision needs the driver's two compiles. The estimate is loose on the fire side (trk: `F` 2115
+against about 863 cycles measured a fire on the lazy build), so it errs towards the plain loop.
+
+trk (the serial kernels of this main): `T` 163 / 173, II 292 / 364, `B` 736 / 824, `F` 2115 / 2249: no break-even rate
+(the kernel is slower even without fires), the loop stays plain and the listing is main's on both CPUs. The band
+program of the tests (`clockk_bands`, "pm"): `T` 71 / 72, II 23 / 27, break-even 7.9% / 7.8%: plain at the default
+12.5%, kept at 1%.
+
+**Listings.** Of 198 listings (the sharc-bench kernels, the integration programs and trk, both CPUs, `-O2`,
+`-O2 -ffast-math` and `-Os`, against main 426b3a90), the pipeline on with every kernel kept changed 6, all trk's
+(`trk.sir` with `-O2 -ffast-math`, `trkr.sir` with `-O2` and `-O2 -ffast-math`); no `-Os` listing and no program
+without a qualifying loop changed (the survey runs only where a loop may be clocked). `-fwcet-safe` changed none of
+the 198. The sharc-bench golden hashes (`tests/golden_2146x.txt`) and budgets do not move.
 
 **trk** (frozen-level inputs, `--reserve 256`; cycles a sample adsp-2146x / adsp-2156x, sharc-bench `--fast`,
 one run each; every hash today's: 5e6318e4 bench, 008d70a0 held tone):
@@ -1500,25 +1542,26 @@ one run each; every hash today's: 5e6318e4 bench, 008d70a0 held tone):
 | build | bench | held tone | every sample fires | compile (cold) |
 |---|---|---|---|---|
 | main (before the change) | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | 24 s |
-| default (kernel bound, II 292 / 364) | 355.1 / 430.4 (11 of 256 fire) | 363.8 / 439.2 (150 of 4096 fire) | 1087.6 / 1196.6 | 513-536 s / 240 s |
+| default (the gain decision keeps the plain loop) | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | the search (above) and one plain compile more; 104-161 s with the search cache |
+| kernel kept (`SIR_CLOCK_GAIN=0`, II 292 / 364) | 355.1 / 430.4 (11 of 256 fire) | 363.8 / 439.2 (150 of 4096 fire) | 1087.6 / 1196.6 | 513-536 s / 240 s |
 | `-fwcet-safe` | 192.0 / 205.9 | 517.9 / 499.6 | (no guard) | 24 s |
 
-The `-fwcet-safe` listings are byte for byte main's on both CPUs, also with `SIR_CLOCK=1` in the environment. The
-kernels are the engine's serial schedules (II 292 on the 2146x, 364 on the 2156x): the swing times found no shorter
-one on this main, so the default build is the 4.22 build without the record. A warm compile (`SIR_CLOCK_CACHE`
-replaying the search) takes 27 s and gives the same listing. The cold compile times were taken with another agent's
-build on the machine (two runs on the 2146x: 513 s and 536 s).
+The default listing and the `-fwcet-safe` listings are byte for byte main's on both CPUs (`-fwcet-safe` also with
+`SIR_CLOCK=1` in the environment). The kernels are the engine's serial schedules (II 292 on the 2146x, 364 on the
+2156x), also after the swing scheduler's third round (main 9199095a: cold 1485 s / 1775 s on a loaded machine): the
+swing times give the dumped call-form description II 95 standalone, but not this one inside the compiler. A warm
+compile (`SIR_CLOCK_CACHE` replaying the search) gives the same listing.
 
-**What stands in the way of the default.** The gain check passed trk's kernel, and trk's bench got slower by 163 / 225 cycles a sample: the
-check compares the kernel's II with the count of the loop's sir instructions before the backend (about 590 for trk),
-not with the cycles of today's code (about 190), so it does not protect a loop whose plain code is good. Only the held
-tone is faster (by 154 / 60 cycles). Three things stand in the way: (1) the gain estimate should be the cycles of the
-plain loop (its listing's iteration, or the backend's estimate), so a default build is never slower than today's on
-an input like trk's bench; (2) the cold compile of a program with a qualifying loop takes 4 to 9 minutes instead of
-24 s, which a default build cannot ask of a user (the effort budget, or a cheaper first attempt, would have to come
-down); (3) the kernel's every-sample-fires cost (1088 / 1197) is 5.7 / 5.8 times the plain loop's, which is why
-firmware and factory builds must give `-fwcet-safe`. The option and the settings table do not depend on (1) and (2)
-and hold whatever the defaults become.
+**What stands in the way of the default.** (1) A kernel that wins: trk's serial kernel is slower than today's loop
+even without fires, so the default build keeps today's loop after a full search. (2) Compile time: the default build
+of a program with a qualifying loop pays the search whether or not the kernel is kept (8 to 30 minutes cold for trk
+instead of 24 s, two compiles more for the decision); the effort budget or a cheaper first attempt must come down.
+(3) Measured wins over today's code on short noise, long noise and the held tone on both CPUs, the hand gap reported
+apart (section 6); the 92 / 100 bench target is an interim target, not the condition for the flip. (4) The fire
+estimate is loose (2115 against about 863 measured), so the decision refuses kernels that would win at trk's fire
+rates (4%); a tighter `F` (the exact iteration's longest path through its compiled branches, the re-entry path of the
+kernel rather than all its code) widens what it keeps. Firmware and factory builds give `-fwcet-safe` whatever the
+defaults become: the every-sample-fires cost of a kept kernel (trk 1088 / 1197) is 5.7 / 5.8 times the plain loop's.
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
@@ -1581,11 +1624,12 @@ and hold whatever the defaults become.
 - REQ-TC-988: the split of a skewed iteration checked before binding (4.23).
 - REQ-TC-989: the resident table kept across the loop's own last iterations by a snapshot of the words it reads (4.23).
 - REQ-TC-943: every setting of the pipeline and its default in one table; efforts, never times (4.24).
-- REQ-TC-944: clocked loops bound to kernels by default, the measured configuration, the gain check on (4.24).
+- REQ-TC-944: clocked loops bound to kernels by default, the measured configuration, the gain decision on (4.24).
 - REQ-TC-945: no clocked loop in a WCET-safe or size-optimised function, whatever the settings say (4.24).
 - REQ-TC-946: the compiler option `-fwcet-safe` (and `-fno-wcet-safe`): today's code (4.24).
 - REQ-TC-947: `-fwcet-safe` through sharc-build and sharc-faust (4.24).
 - REQ-TC-948: the module's survey for clocking only when one of its functions may be clocked (4.24).
+- REQ-TC-949: a kernel kept only when its cost estimate on the emitted code beats the plain loop (4.24).
 
 ## 6. Gates (S2)
 
@@ -1595,10 +1639,12 @@ and hold whatever the defaults become.
 | held tone | below today's compiler on the same simulator |
 | default | guard on by default only if held-tone trk <= today |
 
-Default (2026-12-15, section 4.23): on by default with the measured configuration. The held-tone gate holds (363.8 /
-439.2 against 517.9 / 499.6); the bench gate does not (355.1 / 430.4 against 192.0 / 205.9, and the 92 / 100 target
-is open), and the gain check did not keep trk's kernel out (4.23, what stands in the way). Firmware and factory builds
-give `-fwcet-safe`: their listings are today's.
+Default (2026-12-15, section 4.23): the branch turns the pipeline on with the measured configuration and the gain
+decision on the emitted code; trk's serial kernel is refused, so its default listing is today's. The flip lands on
+main only with measured wins over today's code on short noise, long noise and the held tone on both CPUs (the hand gap
+reported apart); the 92 / 100 bench target is an interim target, not the condition for the flip. With the kernel kept
+(`SIR_CLOCK_GAIN=0`) the held tone is faster (363.8 / 439.2 against 517.9 / 499.6) and the bench slower (355.1 / 430.4
+against 192.0 / 205.9). Firmware and factory builds give `-fwcet-safe`: their listings are today's.
 
 ## 7. Status (2026-12-15)
 

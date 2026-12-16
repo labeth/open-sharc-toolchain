@@ -419,8 +419,9 @@ pub fn to_sir(units: &[Unit]) -> Result<Vec<Module>, String> {
         sir::verify_module(&m)
             .map_err(|e| format!("{}: internal error with imported functions: {}", u.input, e))?;
         let hk = hooks::Active::for_opts(&u.opts);
-        // Clocked loops get kernels for the unit's target, as in a single-file build.
-        crate::clockk::with(u.opts.cpu, || {
+        // No clocked loop in a whole-program build: the gain decision (crate::clockgain)
+        // needs the single-file driver's two compiles (docs/design/clocking.md 4.23).
+        sir::clock::settings::with("SIR_CLOCK", "0", || {
             sir::laneinterleave::with_wide_simd(!u.opts.cpu.has_dp(), || {
                 crate::optimize_sir(&mut m, &hk)
             })

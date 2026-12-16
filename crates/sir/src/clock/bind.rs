@@ -66,7 +66,11 @@ pub struct Request<'a> {
     /// The function the routine has to call with the C ABI: the kernel's pointers, in
     /// their order, as they are for the fired iteration.
     pub exact: &'a str,
-    /// Instructions of one iteration of the loop as it is (an estimate of today's cost).
+    /// The symbol of the function whose loop it is (its plain loop is the one a driver
+    /// compares the kernel with, sharc-cc `clockgain`).
+    pub func: &'a str,
+    /// Instructions of one iteration of the loop as it is (an early estimate of today's
+    /// cost: every path, before the backend).
     pub today: usize,
     /// The stack argument word of the kernel's call (docs/abi.md: word `k` is at
     /// `I6 + 1 + k` in the kernel) where the outside values of the exact iteration start;
@@ -116,6 +120,8 @@ pub struct Bound {
     pub elapsed_word: Option<u32>,
     /// File-scope assembly: the kernel, its blocks and the guard's routine.
     pub asm: String,
+    /// The kernel's initiation interval: cycles an iteration in its steady state.
+    pub ii: u32,
 }
 
 /// What binding adds to the module of the function.
@@ -2102,10 +2108,18 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     let probe = exact_for((f, &cx), (name, true, form), (&every_coef(&cx), fast))?;
     let env = !probe.handed.is_empty();
     let pm_room = super::resident::pm_room(f);
+    // A loop a driver's cost decision refused keeps its plain form (no search).
+    if super::refused(&names.kernel) {
+        return Err(
+            "kept as it is: the kernel does not beat the plain loop (the gain decision)".into(),
+        );
+    }
+    let func = f.name.clone();
     let req = Request {
         desc: job.desc,
         routine: &names.routine,
         exact: &names.exact,
+        func: &func,
         today: today(f, lf),
         env: env.then(|| env_word(job.desc.pointers.len())),
         reserve: super::resident::room(f),

@@ -436,8 +436,11 @@ pub fn to_sir(src: &str, name: &str, o: &Opts) -> Result<sir::Module, String> {
 // ENGMODEL-LINKS: STATE-CCD-CODEGEN, TR-CCD-ASM, TR-CCD-CODEGEN-FAILED, EVT-SM-CCD-ASM-READY
 /// Compiles one source (C, `.sir`) to assembly text.
 pub fn to_asm(src: &str, name: &str, o: &Opts) -> Result<String, String> {
-    let m = to_sir(src, name, o)?;
-    crate::compile_opts(&m, o).map_err(|e| format!("{}: {}", name, e))
+    // A loop bound to a kernel keeps it only when it beats the plain loop (REQ-TC-949).
+    crate::clockgain::gated(|| {
+        let m = to_sir(src, name, o)?;
+        crate::compile_opts(&m, o).map_err(|e| format!("{}: {}", name, e))
+    })
 }
 
 // TRLC-LINKS: REQ-TC-131

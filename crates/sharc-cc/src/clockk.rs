@@ -10,7 +10,9 @@
 //! no schedule, its emitter or validator fails, the kernel is no exit kernel without live
 //! registers, its instance needs program memory the program's instance has no room for (a
 //! front end's reserve there, docs/design/clocking.md 4.18), or its iteration is not
-//! shorter than the estimate of today's code.
+//! shorter than the first estimate of today's code (the loop's sir instructions); the
+//! driver then weighs every kernel kept against the plain loop's emitted code
+//! ([`crate::clockgain`], REQ-TC-949).
 //!
 //! The kernel's state is per call and per instance (docs/design/ksyn.md 5.6): its frame,
 //! and an instance block the bound function makes in its own frame for each call
@@ -33,8 +35,10 @@
 //! (REQ-TC-908), `SIR_CLOCK_CHOOSE=1` makes the core's register repairs choices of the exact
 //! times (second loads offered, values kept apart or not, REQ-TC-909), `SIR_CLOCK_LEVELS=1`
 //! with the chains walks the objects accessed more than once on level chains (REQ-TC-910),
-//! `SIR_CLOCK_SWING` (on) takes the core's times from the swing scheduler (REQ-TC-911),
-//! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's estimate is (the gain check is on).
+//! `SIR_CLOCK_SWING=1` (off by default, clocking.md 4.23) takes the core's times from the
+//! swing scheduler (REQ-TC-911),
+//! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's code costs (the first check here and
+//! the driver's decision are on by default).
 //! `SIR_CLOCK_CACHE=FILE` keeps the engine's search cache (a file, not a setting).
 
 use sharc_isa::target::Cpu;
@@ -51,6 +55,8 @@ thread_local! {
     /// The engine's wall-clock safety cap stopped a search of this compilation (its note):
     /// the compilation fails ([`take_capped`]), it never falls back to today's code.
     static CAPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The loops bound on this thread, until the driver takes them ([`take_bids`]).
+    static BIDS: std::cell::RefCell<Vec<Bid>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 // TRLC-LINKS: REQ-TC-898
@@ -78,7 +84,38 @@ pub fn with<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
 fn for_target(r: &Request) -> Result<Bound, String> {
     let cpu = CPU.with(|c| c.get()).unwrap_or_else(crate::target::cpu);
     let gain = settings::not_off("SIR_CLOCK_GAIN");
-    make(r, cpu, gain)
+    let b = make(r, cpu, gain)?;
+    BIDS.with(|v| {
+        v.borrow_mut().push(Bid {
+            func: r.func.to_string(),
+            kernel: b.kernel.clone(),
+            routine: r.routine.to_string(),
+            exact: r.exact.to_string(),
+            ii: b.ii,
+        })
+    });
+    Ok(b)
+}
+
+/// A loop the pipeline bound on this thread: what the driver's gain decision weighs
+/// (sharc-cc `clockgain`, docs/design/clocking.md 4.23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bid {
+    /// The symbol of the function whose loop it was.
+    pub func: String,
+    /// The kernel's symbol.
+    pub kernel: String,
+    /// The guard's routine and the exact iteration (symbols).
+    pub routine: String,
+    pub exact: String,
+    /// The kernel's initiation interval (cycles an iteration in its steady state).
+    pub ii: u32,
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// The loops bound on this thread since the last call (the driver's gain decision).
+pub fn take_bids() -> Vec<Bid> {
+    BIDS.with(|v| std::mem::take(&mut *v.borrow_mut()))
 }
 
 // TRLC-LINKS: REQ-TC-834
@@ -359,6 +396,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
         rec_places: rec,
         elapsed_word: k.elapsed_inst(),
         asm: format!("{}{shim}", k.asm),
+        ii: u32::try_from(ii).unwrap_or(u32::MAX),
     })
 }
 
