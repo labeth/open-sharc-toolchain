@@ -701,7 +701,11 @@ fn only_levels_are_forced() {
     sir::verify_module(&m).unwrap();
     let f = m.funcs.iter().find(|f| f.name == "f").unwrap();
     ASKED.with_borrow_mut(|a| a.clear());
-    let reports = plain(|| sir::clock::forced_reports(f));
+    // The unpruned table (`SIR_CLOCK_PRUNE=0`): pruning asks its own obligations, which this
+    // test does not count.
+    let reports = sir::clock::settings::with("SIR_CLOCK_PRUNE", "0", || {
+        plain(|| sir::clock::forced_reports(f))
+    });
     let [(tests, forced)] = reports.as_slice() else {
         panic!("one clocked loop: {reports:?}");
     };
