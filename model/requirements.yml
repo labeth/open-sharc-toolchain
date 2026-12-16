@@ -7354,8 +7354,7 @@ requirements:
     SIR_CLOCK_FORCE (the freeze needs it), SIR_CLOCK_FREEZE, SIR_CLOCK_HOIST, SIR_CLOCK_DEADLINE, SIR_CLOCK_LAZY,
     SIR_CLOCK_FAST_FIRE, SIR_CLOCK_CORE=2, SIR_CLOCK_CHAINS (SIR_CLOCK_SWING stays off until its kernels keep a
     guard's CALL out of a SHARC+ loop's tail); the gain decision (SIR_CLOCK_GAIN, REQ-TC-949) stays
-    on, the record (SIR_CLOCK_RECORD; declined for a plan with lazy words until the wrong trk output found on
-    2026-12-16 is fixed), the PM bus (SIR_CLOCK_PM) and the exact times (SIR_CLOCK_EXACT) stay off. The
+    on, the record (SIR_CLOCK_RECORD), the PM bus (SIR_CLOCK_PM) and the exact times (SIR_CLOCK_EXACT) stay off. The
     pipeline step is sir::clock::pipeline (sir::opt's clock step); sir::clock::clock_loops keeps the guarded form for
     its callers (tests). Whole-program builds bind kernels as single-file builds do (sharc_cc::wp through
     clockk::with). Without a kernel maker (the sir crate alone) every loop stays as it is. Measured trk: 4.24.

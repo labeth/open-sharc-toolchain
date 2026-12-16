@@ -1483,10 +1483,10 @@ kernels' instances (4.16: the reserve's init functions made `noinline`) runs onl
 be clocked (`sir::clock::wanted`, REQ-TC-948); without that rule a WCET-safe build of a Faust program with a reserve
 differed from today's in its init functions.
 
-**Record and lazy words.** `SIR_CLOCK_RECORD=1` with lazy words gives wrong trk output on main (bench 914149c1,
-tone 12083ee8 instead of 5e6318e4, 008d70a0; found 2026-12-16). Until that is fixed the pipeline declines the
-combination: a plan with lazy words never takes the record form (`bind_planned`, `dump_ksd`; a trace line says so),
-whatever `SIR_CLOCK_RECORD` or `Guard::record` asks. The default has the record off anyway.
+**Record and lazy words.** `SIR_CLOCK_RECORD=1` with lazy words gave wrong trk output (bench 914149c1, tone
+12083ee8 instead of 5e6318e4, 008d70a0; 2026-12-16): the fault was in sharc-cc's SIMD run fusion (`slpblock`, a call
+before the later run was not checked), fixed on main at 8c2d28b6. The record stays off by default (the measured
+configuration of 4.22 without the record).
 
 **The option** (REQ-TC-946, REQ-TC-947). `sharc-cc -fwcet-safe` makes every function `wcet_safe` (`FuncAttrs`,
 text form `wcet_safe`; through `cfront::Options` for C and `sharc_cc::sirin` for `.sir`), so no loop is clocked and

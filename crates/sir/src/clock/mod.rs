@@ -301,14 +301,9 @@ fn bind_planned(
         fire: how.fire,
         old: (!how.exit).then(Vec::new),
         rest: None,
-        record: record_form(f, &how) && !plan.has_lazy(),
+        record: record_form(f, &how),
         buses: buses(f, &how),
     };
-    if record_form(f, &how) && plan.has_lazy() {
-        // The record form with lazy words gives wrong output (trk, 2026-12-16): declined
-        // until it is fixed; the kernel takes its words as pointers.
-        trace(f, lf.l.header, "no record form: the plan has lazy words");
-    }
     let params = f.blocks[lf.l.header].params.clone();
     let fast_fire = fast_fire_on(&how);
     let slice = fast_fire && slice_on(&how);
@@ -632,7 +627,7 @@ fn dump_ksd(f: &Function, header: usize, plan: &plan::Plan) {
         // The call form without the kept words (those need the routine's function).
         old: (settings::value("SIR_CLOCK_GUARD") != "exit").then(Vec::new),
         rest: None,
-        record: settings::on("SIR_CLOCK_RECORD") && !plan.has_lazy(),
+        record: settings::on("SIR_CLOCK_RECORD"),
         buses: buses(f, &Guard::default()),
     };
     match kdesc::describe(plan, &f.blocks[header].params, &opt) {

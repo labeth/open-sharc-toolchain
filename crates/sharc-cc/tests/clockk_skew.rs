@@ -469,8 +469,7 @@ fn assert_mode2_ksd(tag: &str, m: &sir::Module, g_exit: Guard) {
 }
 
 // TRLC-LINKS: REQ-TC-832, REQ-TC-835
-/// Verifies lazy plans decline skew unless `SIR_CLOCK_SKEW_LAZY=1`, and that a lazy plan
-/// takes no record form even then (the record with lazy words is declined).
+/// Verifies lazy plans decline skew unless `SIR_CLOCK_SKEW_LAZY=1`.
 fn assert_lazy_skew_gating() {
     let mut lm = lazy_cascade_module();
     sir::clock::survey(&mut lm);
@@ -499,13 +498,10 @@ fn assert_lazy_skew_gating() {
         KernelDesc::with_skew_lazy(true, || sharc_cc::clockk::descriptions(&lm, g_lazy))
     });
     assert_eq!(lazy_skew_on.len(), 1);
-    // A plan with lazy words takes no record form (wrong trk output with both, 2026-12-16;
-    // docs/design/clocking.md 4.24), so there is no record object to skew: the lazy budget
-    // stays, and the description still checks.
     assert!(
-        !lazy_skew_on[0].contains("obj REC.")
+        lazy_skew_on[0].contains("obj REC.f0")
             && (lazy_skew_on[0].contains(" budget TAB.") || lazy_skew_on[0].contains(" elapsed")),
-        "a lazy plan takes no record form:\n{}",
+        "SIR_CLOCK_SKEW_LAZY=1 should emit lazy skewed KSD:\n{}",
         lazy_skew_on[0]
     );
     parse_and_check_ksd("lazy_skew_on", &lazy_skew_on[0]);
