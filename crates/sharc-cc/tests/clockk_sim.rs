@@ -1536,6 +1536,7 @@ struct SkewEmit {
 }
 
 impl SkewEmit {
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn new(next: u32) -> Self {
         Self {
             out: String::new(),
@@ -1543,6 +1544,7 @@ impl SkewEmit {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn def(&mut self, ty: &str, rhs: String) -> u32 {
         let v = self.next;
         self.next += 1;
@@ -1550,10 +1552,47 @@ impl SkewEmit {
         v
     }
 
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn store(&mut self, p: u32, v: u32) {
         self.out.push_str(&format!("  store %{p}, %{v}\n"));
     }
 
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    fn pole(&mut self, p_coef: u32, p_state: u32, input: u32) -> u32 {
+        let a = self.def("f32", format!("load %{p_coef}"));
+        let w = self.def("f32", format!("load %{p_state}"));
+        let m = self.def("f32", format!("mul %{a}, %{w}"));
+        let z = self.def("f32", format!("add %{m}, %{input}"));
+        self.store(p_state, z);
+        z
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    fn env(&mut self, p_env: u32, fdecay: u32, z: u32) -> u32 {
+        let e0 = self.def("f32", format!("load %{p_env}"));
+        let ed = self.def("f32", format!("mul %{fdecay}, %{e0}"));
+        let az = self.def("f32", format!("abs %{z}"));
+        let e = self.def("f32", format!("max %{az}, %{ed}"));
+        self.store(p_env, e);
+        e
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    fn hp_stage(&mut self, ptr: &[u32; 24], x: u32) -> u32 {
+        let a0 = self.def("f32", format!("load %{}", ptr[16]));
+        let w0 = self.def("f32", format!("load %{}", ptr[0]));
+        let m0 = self.def("f32", format!("mul %{a0}, %{w0}"));
+        let z0 = self.def("f32", format!("add %{m0}, %{x}"));
+        self.store(ptr[0], z0);
+        let b0 = self.def("f32", format!("load %{}", ptr[17]));
+        let c0w = self.def("f32", format!("load %{}", ptr[18]));
+        let t1 = self.def("f32", format!("mul %{b0}, %{z0}"));
+        let t2 = self.def("f32", format!("mul %{c0w}, %{w0}"));
+        let t3 = self.def("f32", format!("add %{t1}, %{t2}"));
+        self.def("f32", format!("sub %{x}, %{t3}"))
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn hyst(
         &mut self,
         (p_mode, p_latch): (u32, u32),
@@ -1580,16 +1619,8 @@ impl SkewEmit {
 }
 
 // TRLC-LINKS: REQ-TC-832, REQ-TC-835
-/// Self-contained tracker-like skew module: HP core (`w0`) -> HP tail shared unit (`hp_out`)
-/// -> skew partner E1 (`w10`) -> E2 (`w14`), paired bands A/B (`w2..w9`), hysteresis mode/latch
-/// (`w6..w9`, `w12..w13`), and a harness invoking `@step` across block sizes 0, 1, 2, 3, 4,
-/// 5, 24 and a post-24 call of 4 with quiet and firing samples (exercising fallback, `A(0)`,
-/// kernel `N - tail`, guard fires running `E(k) + A(k + 1)`, conditional dirty-word retention
-/// after quiet tail + invalidation after firing tail `in_long[23]`, and tail iterations).
-fn skew_sim_module() -> sir::Module {
-    let inst = skew_sim_inst();
-    let half = 0.5f32.to_bits();
-    let decay = 0.99f32.to_bits();
+/// Short and long input sample buffers (with firing spikes) for [`skew_sim_module`].
+fn skew_sim_inputs() -> (Vec<u32>, Vec<u32>) {
     let q = 0.1f32.to_bits();
     let mut in_short = vec![q; 5];
     in_short[2] = (-3.5f32).to_bits();
@@ -1599,70 +1630,35 @@ fn skew_sim_module() -> sir::Module {
     in_long[12] = (-4.5f32).to_bits();
     in_long[21] = 5.5f32.to_bits();
     in_long[23] = (-3.0f32).to_bits();
+    (in_short, in_long)
+}
 
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Builds `@step`'s prelude and loop body for [`skew_sim_module`], returning `(pre, body, c0, ind)`.
+fn skew_sim_step_body() -> (String, String, u32, u32) {
     let mut pre = SkewEmit::new(4);
     let c0 = pre.def("i32", "const 0".into());
     let c1 = pre.def("i32", "const 1".into());
     let f0 = pre.def("f32", "const 0".into());
-    let fhalf = pre.def("f32", format!("const {half}"));
-    let fdecay = pre.def("f32", format!("const {decay}"));
+    let fhalf = pre.def("f32", format!("const {}", 0.5f32.to_bits()));
+    let fdecay = pre.def("f32", format!("const {}", 0.99f32.to_bits()));
     let mut ptr = [0u32; 24];
     for (w, slot) in ptr.iter_mut().enumerate() {
         let k = pre.def("i32", format!("const {w}"));
         *slot = pre.def("ptr.dm", format!("ptradd %0, %{k}"));
     }
-
     let ind = pre.next;
-    let cond = ind + 1;
     let mut b = SkewEmit::new(ind + 2);
     let px = b.def("ptr.pm", format!("ptradd %2, %{ind}"));
     let x = b.def("f32", format!("load %{px}"));
-    let a0 = b.def("f32", format!("load %{}", ptr[16]));
-    let w0 = b.def("f32", format!("load %{}", ptr[0]));
-    let m0 = b.def("f32", format!("mul %{a0}, %{w0}"));
-    let z0 = b.def("f32", format!("add %{m0}, %{x}"));
-    b.store(ptr[0], z0);
-    let b0 = b.def("f32", format!("load %{}", ptr[17]));
-    let c0w = b.def("f32", format!("load %{}", ptr[18]));
-    let t1 = b.def("f32", format!("mul %{b0}, %{z0}"));
-    let t2 = b.def("f32", format!("mul %{c0w}, %{w0}"));
-    let t3 = b.def("f32", format!("add %{t1}, %{t2}"));
-    let hp = b.def("f32", format!("sub %{x}, %{t3}"));
-    let a1 = b.def("f32", format!("load %{}", ptr[19]));
-    let w10 = b.def("f32", format!("load %{}", ptr[10]));
-    let m1 = b.def("f32", format!("mul %{a1}, %{w10}"));
-    let z1 = b.def("f32", format!("add %{m1}, %{hp}"));
-    b.store(ptr[10], z1);
-    let a_a = b.def("f32", format!("load %{}", ptr[20]));
-    let wa = b.def("f32", format!("load %{}", ptr[2]));
-    let ma = b.def("f32", format!("mul %{a_a}, %{wa}"));
-    let za = b.def("f32", format!("add %{ma}, %{hp}"));
-    b.store(ptr[2], za);
-    let a_b = b.def("f32", format!("load %{}", ptr[21]));
-    let wb = b.def("f32", format!("load %{}", ptr[3]));
-    let mb = b.def("f32", format!("mul %{a_b}, %{wb}"));
-    let zb = b.def("f32", format!("add %{mb}, %{hp}"));
-    b.store(ptr[3], zb);
-    let e40 = b.def("f32", format!("load %{}", ptr[4]));
-    let e4d = b.def("f32", format!("mul %{fdecay}, %{e40}"));
-    let aza = b.def("f32", format!("abs %{za}"));
-    let ea = b.def("f32", format!("max %{aza}, %{e4d}"));
-    b.store(ptr[4], ea);
-    let e50 = b.def("f32", format!("load %{}", ptr[5]));
-    let e5d = b.def("f32", format!("mul %{fdecay}, %{e50}"));
-    let azb = b.def("f32", format!("abs %{zb}"));
-    let eb = b.def("f32", format!("max %{azb}, %{e5d}"));
-    b.store(ptr[5], eb);
-    let a2 = b.def("f32", format!("load %{}", ptr[22]));
-    let w14 = b.def("f32", format!("load %{}", ptr[14]));
-    let m2 = b.def("f32", format!("mul %{a2}, %{w14}"));
-    let z2 = b.def("f32", format!("add %{m2}, %{z1}"));
-    b.store(ptr[14], z2);
-    let e110 = b.def("f32", format!("load %{}", ptr[11]));
-    let e11d = b.def("f32", format!("mul %{fdecay}, %{e110}"));
-    let az2 = b.def("f32", format!("abs %{z2}"));
-    let e2 = b.def("f32", format!("max %{az2}, %{e11d}"));
-    b.store(ptr[11], e2);
+    let hp = b.hp_stage(&ptr, x);
+    let z1 = b.pole(ptr[19], ptr[10], hp);
+    let za = b.pole(ptr[20], ptr[2], hp);
+    let zb = b.pole(ptr[21], ptr[3], hp);
+    let ea = b.env(ptr[4], fdecay, za);
+    let eb = b.env(ptr[5], fdecay, zb);
+    let z2 = b.pole(ptr[22], ptr[14], z1);
+    let e2 = b.env(ptr[11], fdecay, z2);
     let la = b.hyst((ptr[6], ptr[8]), (za, ea), (c0, c1, f0, fhalf));
     let lb = b.hyst((ptr[7], ptr[9]), (zb, eb), (c0, c1, f0, fhalf));
     let le = b.hyst((ptr[12], ptr[13]), (z2, e2), (c0, c1, f0, fhalf));
@@ -1672,7 +1668,41 @@ fn skew_sim_module() -> sir::Module {
     b.store(po, s2);
     let ni = b.def("i32", format!("add %{ind}, %{c1}"));
     b.out.push_str(&format!("  br bb1(%{ni})\n"));
+    (pre.out, b.out, c0, ind)
+}
 
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// `@harness` SIR invoking `@step` across block sizes 0, 1, 2, 3, 4, 5, 24 and post-24 call of 4.
+fn skew_sim_harness() -> &'static str {
+    "func @harness() export {\n\
+     bb0():\n\
+       %0: ptr.dm = addr @inst\n\
+       %1: ptr.pm = addr @in_s\n\
+       %2: ptr.pm = addr @in_l\n\
+       %3: ptr.dm = addr @out0\n  %4: i32 = const 0\n  call @step(%0, %4, %1, %3)\n\
+       %5: ptr.dm = addr @out1\n  %6: i32 = const 1\n  call @step(%0, %6, %1, %5)\n\
+       %7: ptr.dm = addr @out2\n  %8: i32 = const 2\n  call @step(%0, %8, %1, %7)\n\
+       %9: ptr.dm = addr @out3\n  %10: i32 = const 3\n call @step(%0, %10, %1, %9)\n\
+       %11: ptr.dm = addr @out4\n %12: i32 = const 4\n call @step(%0, %12, %1, %11)\n\
+       %13: ptr.dm = addr @out5\n %14: i32 = const 5\n call @step(%0, %14, %1, %13)\n\
+       %15: ptr.dm = addr @out24\n %16: i32 = const 24\n call @step(%0, %16, %2, %15)\n\
+       %17: ptr.dm = addr @outp\n %18: i32 = const 4\n call @step(%0, %18, %1, %17)\n\
+       ret\n\
+     }\n"
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Self-contained tracker-like skew module: HP core (`w0`) -> HP tail shared unit (`hp_out`)
+/// -> skew partner E1 (`w10`) -> E2 (`w14`), paired bands A/B (`w2..w9`), hysteresis mode/latch
+/// (`w6..w9`, `w12..w13`), and a harness invoking `@step` across block sizes 0, 1, 2, 3, 4,
+/// 5, 24 and a post-24 call of 4 with quiet and firing samples (exercising fallback, `A(0)`,
+/// kernel `N - tail`, guard fires running `E(k) + A(k + 1)`, conditional dirty-word retention
+/// after quiet tail + invalidation after firing tail `in_long[23]`, and tail iterations).
+fn skew_sim_module() -> sir::Module {
+    let inst = skew_sim_inst();
+    let (in_short, in_long) = skew_sim_inputs();
+    let (pre, body, c0, ind) = skew_sim_step_body();
+    let cond = ind + 1;
     let text = format!(
         "global @inst: dm 160 = [{inst_s}]\n\
          global @in_s: pm 5 = [{in_s}]\n\
@@ -1689,27 +1719,11 @@ fn skew_sim_module() -> sir::Module {
          \x20 cbr %{cond}, bb2(), bb3()\n\
          bb2():\n\
          {body}\
-         bb3():\n  ret\n}}\n\
-         func @harness() export {{\n\
-         bb0():\n\
-           %0: ptr.dm = addr @inst\n\
-           %1: ptr.pm = addr @in_s\n\
-           %2: ptr.pm = addr @in_l\n\
-           %3: ptr.dm = addr @out0\n  %4: i32 = const 0\n  call @step(%0, %4, %1, %3)\n\
-           %5: ptr.dm = addr @out1\n  %6: i32 = const 1\n  call @step(%0, %6, %1, %5)\n\
-           %7: ptr.dm = addr @out2\n  %8: i32 = const 2\n  call @step(%0, %8, %1, %7)\n\
-           %9: ptr.dm = addr @out3\n  %10: i32 = const 3\n call @step(%0, %10, %1, %9)\n\
-           %11: ptr.dm = addr @out4\n %12: i32 = const 4\n call @step(%0, %12, %1, %11)\n\
-           %13: ptr.dm = addr @out5\n %14: i32 = const 5\n call @step(%0, %14, %1, %13)\n\
-           %15: ptr.dm = addr @out24\n %16: i32 = const 24\n call @step(%0, %16, %2, %15)\n\
-           %17: ptr.dm = addr @outp\n %18: i32 = const 4\n call @step(%0, %18, %1, %17)\n\
-           ret\n\
-         }}\n",
-        pre = pre.out,
-        body = b.out,
+         bb3():\n  ret\n}}\n{harness}",
         inst_s = fmt_sim_words(&inst),
         in_s = fmt_sim_words(&in_short),
         in_l = fmt_sim_words(&in_long),
+        harness = skew_sim_harness(),
     );
     let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
     sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));

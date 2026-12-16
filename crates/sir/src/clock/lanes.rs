@@ -796,30 +796,39 @@ impl Lanes {
         if ahead.is_empty() {
             return ahead;
         }
-        let eqs = self.eqs((&plan.dag, core_of));
-        let forbidden = non_ahead_roots(plan);
-        let partner_inputs = self.skew_partner_inputs(&plan.dag);
+        let ctx = AheadCtx {
+            plan,
+            eqs: self.eqs((&plan.dag, core_of)),
+            forbidden: non_ahead_roots(plan),
+            partner_inputs: self.skew_partner_inputs(&plan.dag),
+        };
         let singles: Vec<usize> = self
             .pairs
             .iter()
             .filter(|(u, y)| y.is_none() && !matches!(self.units[*u].kind, Kind::Core(..)))
             .map(|(u, _)| *u)
             .collect();
-        loop {
-            let mut grew = false;
-            for &u in &singles {
-                if ahead.contains(&u) {
-                    continue;
-                }
-                if self.can_join_ahead(plan, &eqs, (&ahead, &forbidden, &partner_inputs), u) {
-                    ahead.insert(u);
-                    grew = true;
-                }
-            }
-            if !grew {
-                return ahead;
+        while self.grow_ahead(&ctx, &singles, &mut ahead) {}
+        ahead
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
+    /// Adds every eligible single non-core unit in `singles` to `ahead`, returning whether
+    /// `ahead` grew.
+    fn grow_ahead(
+        &self,
+        ctx: &AheadCtx<'_>,
+        singles: &[usize],
+        ahead: &mut BTreeSet<usize>,
+    ) -> bool {
+        let mut grew = false;
+        for &u in singles {
+            if !ahead.contains(&u) && self.can_join_ahead(ctx, ahead, u) {
+                ahead.insert(u);
+                grew = true;
             }
         }
+        grew
     }
 
     // TRLC-LINKS: REQ-TC-832, REQ-TC-985
@@ -840,45 +849,24 @@ impl Lanes {
     /// Whether single non-core unit `u` may join the ahead set `ahead`: pure over `ahead`,
     /// streams and fixed values, touching no `forbidden` root or coefficient word, reading
     /// at least one ahead value, and feeding a skew partner (or shrinking the crossing cut).
-    fn can_join_ahead(
-        &self,
-        plan: &Plan,
-        eqs: &Eqs,
-        (ahead, forbidden, partner_inputs): (&BTreeSet<usize>, &BTreeSet<Id>, &BTreeSet<Id>),
-        u: usize,
-    ) -> bool {
-        let dag = eqs.dag;
+    fn can_join_ahead(&self, ctx: &AheadCtx<'_>, ahead: &BTreeSet<usize>, u: usize) -> bool {
         let ops = &self.units[u].ops;
-        if ops.is_empty() || ops.iter().any(|n| forbidden.contains(n)) {
+        if ops.is_empty() || ops.iter().any(|n| ctx.forbidden.contains(n)) {
             return false;
         }
-        if dag
+        if ctx
+            .eqs
+            .dag
             .cone(ops)
             .iter()
-            .any(|n| matches!(dag.node(*n), Node::Word(_)))
+            .any(|n| matches!(ctx.eqs.dag.node(*n), Node::Word(_)))
         {
             return false;
         }
-        let mut reads_ahead = false;
-        for &n in ops {
-            for &k in dag.kids(n) {
-                match dag.node(k) {
-                    Node::Op(..) if eqs.unit_of.get(&k) == Some(&u) => {}
-                    Node::Op(..) if eqs.unit_of.get(&k).is_some_and(|v| ahead.contains(v)) => {
-                        reads_ahead = true;
-                    }
-                    Node::Op(..) if !unit_op(dag, k) => {}
-                    Node::Prev(key) => match eqs.core_of.get(key) {
-                        Some(c) if ahead.contains(c) => reads_ahead = true,
-                        None if !plan.is_hot_stored(key) => {}
-                        _ => return false,
-                    },
-                    Node::Leaf(_) => {}
-                    _ => return false,
-                }
-            }
-        }
-        reads_ahead && ops.iter().any(|n| partner_inputs.contains(n))
+        let Some(reads_ahead) = ops_read_ahead(ctx, ahead, (u, ops)) else {
+            return false;
+        };
+        reads_ahead && ops.iter().any(|n| ctx.partner_inputs.contains(n))
     }
 
     // TRLC-LINKS: REQ-TC-832
@@ -903,6 +891,85 @@ impl Lanes {
         }
         self.pairs.extend(free.into_iter().map(|x| (x, None)));
         self.pairs.sort_unstable();
+    }
+}
+
+/// Context shared while growing [`Lanes::ahead_closure`].
+struct AheadCtx<'a> {
+    plan: &'a Plan,
+    eqs: Eqs<'a>,
+    forbidden: BTreeSet<Id>,
+    partner_inputs: BTreeSet<Id>,
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
+/// Checks every operand of `ops` in unit `u`: returns `None` if an operand disqualifies `u`
+/// from joining `ahead`, else whether at least one operand reads `ahead`.
+fn ops_read_ahead(
+    ctx: &AheadCtx<'_>,
+    ahead: &BTreeSet<usize>,
+    (u, ops): (usize, &[Id]),
+) -> Option<bool> {
+    let mut reads_ahead = false;
+    for &n in ops {
+        reads_ahead |= op_kids_read_ahead(ctx, ahead, (u, n))?;
+    }
+    Some(reads_ahead)
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
+/// Checks every operand of operation `n` in unit `u` against `ahead`.
+fn op_kids_read_ahead(
+    ctx: &AheadCtx<'_>,
+    ahead: &BTreeSet<usize>,
+    (u, n): (usize, Id),
+) -> Option<bool> {
+    let mut reads_ahead = false;
+    for &k in ctx.eqs.dag.kids(n) {
+        reads_ahead |= ahead_kid_state(ctx, ahead, (u, k))?;
+    }
+    Some(reads_ahead)
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
+/// Classifies one operand `k` of an operation in unit `u`: `None` if disallowed, `Some(true)`
+/// if it reads `ahead`, `Some(false)` if it is internal, fixed, or a stream/leaf.
+fn ahead_kid_state(
+    ctx: &AheadCtx<'_>,
+    ahead: &BTreeSet<usize>,
+    (u, k): (usize, Id),
+) -> Option<bool> {
+    match ctx.eqs.dag.node(k) {
+        Node::Op(..) => ahead_op_state(ctx, ahead, (u, k)),
+        Node::Prev(key) => ahead_prev_state(ctx, ahead, key),
+        Node::Leaf(_) => Some(false),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
+/// Classifies a `Node::Op` operand `k` of an operation in unit `u` for ahead eligibility.
+fn ahead_op_state(
+    ctx: &AheadCtx<'_>,
+    ahead: &BTreeSet<usize>,
+    (u, k): (usize, Id),
+) -> Option<bool> {
+    if ctx.eqs.unit_of.get(&k) == Some(&u) {
+        return Some(false);
+    }
+    if ctx.eqs.unit_of.get(&k).is_some_and(|v| ahead.contains(v)) {
+        return Some(true);
+    }
+    (!unit_op(ctx.eqs.dag, k)).then_some(false)
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
+/// Classifies a `Node::Prev(key)` operand for ahead-closure eligibility.
+fn ahead_prev_state(ctx: &AheadCtx<'_>, ahead: &BTreeSet<usize>, key: &Key) -> Option<bool> {
+    match ctx.eqs.core_of.get(key) {
+        Some(c) if ahead.contains(c) => Some(true),
+        None if !ctx.plan.is_hot_stored(key) => Some(false),
+        _ => None,
     }
 }
 

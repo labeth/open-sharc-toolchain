@@ -18,6 +18,7 @@ struct Emit {
 }
 
 impl Emit {
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn new(next: u32) -> Self {
         Self {
             out: String::new(),
@@ -25,6 +26,7 @@ impl Emit {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn def(&mut self, ty: &str, rhs: String) -> u32 {
         let v = self.next;
         self.next += 1;
@@ -32,10 +34,47 @@ impl Emit {
         v
     }
 
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn store(&mut self, p: u32, v: u32) {
         self.out.push_str(&format!("  store %{p}, %{v}\n"));
     }
 
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    fn pole(&mut self, p_coef: u32, p_state: u32, input: u32) -> u32 {
+        let a = self.def("f32", format!("load %{p_coef}"));
+        let w = self.def("f32", format!("load %{p_state}"));
+        let m = self.def("f32", format!("mul %{a}, %{w}"));
+        let z = self.def("f32", format!("add %{m}, %{input}"));
+        self.store(p_state, z);
+        z
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    fn env(&mut self, p_env: u32, fdecay: u32, z: u32) -> u32 {
+        let e0 = self.def("f32", format!("load %{p_env}"));
+        let ed = self.def("f32", format!("mul %{fdecay}, %{e0}"));
+        let az = self.def("f32", format!("abs %{z}"));
+        let e = self.def("f32", format!("max %{az}, %{ed}"));
+        self.store(p_env, e);
+        e
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    fn hp_stage(&mut self, ptr: &[u32], x: u32) -> u32 {
+        let a0 = self.def("f32", format!("load %{}", ptr[16]));
+        let w0 = self.def("f32", format!("load %{}", ptr[0]));
+        let m0 = self.def("f32", format!("mul %{a0}, %{w0}"));
+        let z0 = self.def("f32", format!("add %{m0}, %{x}"));
+        self.store(ptr[0], z0);
+        let b0 = self.def("f32", format!("load %{}", ptr[17]));
+        let c0w = self.def("f32", format!("load %{}", ptr[18]));
+        let t1 = self.def("f32", format!("mul %{b0}, %{z0}"));
+        let t2 = self.def("f32", format!("mul %{c0w}, %{w0}"));
+        let t3 = self.def("f32", format!("add %{t1}, %{t2}"));
+        self.def("f32", format!("sub %{x}, %{t3}"))
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
     fn hyst(
         &mut self,
         (p_mode, p_latch): (u32, u32),
@@ -61,6 +100,48 @@ impl Emit {
     }
 }
 
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Builds entry constants `(c0, c1, f0, fhalf, fdecay)` and `n_ptrs` instance word pointers.
+fn step_prelude(n_ptrs: usize) -> (Emit, [u32; 5], Vec<u32>) {
+    let half = 0.5f32.to_bits();
+    let decay = 0.99f32.to_bits();
+    let mut pre = Emit::new(4);
+    let c0 = pre.def("i32", "const 0".into());
+    let c1 = pre.def("i32", "const 1".into());
+    let f0 = pre.def("f32", "const 0".into());
+    let fhalf = pre.def("f32", format!("const {half}"));
+    let fdecay = pre.def("f32", format!("const {decay}"));
+    let mut ptr = Vec::with_capacity(n_ptrs);
+    for w in 0..n_ptrs {
+        let k = pre.def("i32", format!("const {w}"));
+        ptr.push(pre.def("ptr.dm", format!("ptradd %0, %{k}")));
+    }
+    (pre, [c0, c1, f0, fhalf, fdecay], ptr)
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Wraps prelude and body SIR into a verified single-loop `@step` module.
+fn build_step_module(ranges: &str, (pre, c0, ind): (&str, u32, u32), body: &str) -> sir::Module {
+    let cond = ind + 1;
+    let text = format!(
+        "global @d: dm 160\nglobal @x: pm 64\nglobal @y: dm 64\n\
+         func @step(ptr.dm noalias 160, i32, ptr.pm, ptr.dm) export \
+         {ranges} reserve %0 32 120 {{\n\
+         bb0(%0: ptr.dm, %1: i32, %2: ptr.pm, %3: ptr.dm):\n\
+         {pre}  br bb1(%{c0})\n\
+         bb1(%{ind}: i32):\n\
+         \x20 %{cond}: i1 = cmp.lt %{ind}, %1\n\
+         \x20 cbr %{cond}, bb2(), bb3()\n\
+         bb2():\n\
+         {body}\
+         bb3():\n  ret\n}}\n"
+    );
+    let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
+    m
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
 /// Tracker-like SIR module:
 /// - `w0`: HP core (`z0 = a0 * w0 + x`)
 /// - HP tail shared unit (`hp = x - (b0 * z0 + c0 * w0)`, pulled into `A` by `ahead_closure`)
@@ -71,71 +152,19 @@ impl Emit {
 /// - `w11`: E2 envelope; `w12`: E2 mode; `w13`: E2 latch
 /// - `w16..w22`: fixed unstored filter coefficients; reserve at `w32..w152`.
 fn trk_like_module() -> sir::Module {
-    let half = 0.5f32.to_bits();
-    let decay = 0.99f32.to_bits();
-    let mut pre = Emit::new(4);
-    let c0 = pre.def("i32", "const 0".into());
-    let c1 = pre.def("i32", "const 1".into());
-    let f0 = pre.def("f32", "const 0".into());
-    let fhalf = pre.def("f32", format!("const {half}"));
-    let fdecay = pre.def("f32", format!("const {decay}"));
-    let mut ptr = [0u32; 24];
-    for (w, slot) in ptr.iter_mut().enumerate() {
-        let k = pre.def("i32", format!("const {w}"));
-        *slot = pre.def("ptr.dm", format!("ptradd %0, %{k}"));
-    }
-
+    let (pre, [c0, c1, f0, fhalf, fdecay], ptr) = step_prelude(24);
     let ind = pre.next;
-    let cond = ind + 1;
     let mut b = Emit::new(ind + 2);
     let px = b.def("ptr.pm", format!("ptradd %2, %{ind}"));
     let x = b.def("f32", format!("load %{px}"));
-    let a0 = b.def("f32", format!("load %{}", ptr[16]));
-    let w0 = b.def("f32", format!("load %{}", ptr[0]));
-    let m0 = b.def("f32", format!("mul %{a0}, %{w0}"));
-    let z0 = b.def("f32", format!("add %{m0}, %{x}"));
-    b.store(ptr[0], z0);
-    let b0 = b.def("f32", format!("load %{}", ptr[17]));
-    let c0w = b.def("f32", format!("load %{}", ptr[18]));
-    let t1 = b.def("f32", format!("mul %{b0}, %{z0}"));
-    let t2 = b.def("f32", format!("mul %{c0w}, %{w0}"));
-    let t3 = b.def("f32", format!("add %{t1}, %{t2}"));
-    let hp = b.def("f32", format!("sub %{x}, %{t3}"));
-    let a1 = b.def("f32", format!("load %{}", ptr[19]));
-    let w1 = b.def("f32", format!("load %{}", ptr[10]));
-    let m1 = b.def("f32", format!("mul %{a1}, %{w1}"));
-    let z1 = b.def("f32", format!("add %{m1}, %{hp}"));
-    b.store(ptr[10], z1);
-    let a_a = b.def("f32", format!("load %{}", ptr[20]));
-    let wa = b.def("f32", format!("load %{}", ptr[2]));
-    let ma = b.def("f32", format!("mul %{a_a}, %{wa}"));
-    let za = b.def("f32", format!("add %{ma}, %{hp}"));
-    b.store(ptr[2], za);
-    let a_b = b.def("f32", format!("load %{}", ptr[21]));
-    let wb = b.def("f32", format!("load %{}", ptr[3]));
-    let mb = b.def("f32", format!("mul %{a_b}, %{wb}"));
-    let zb = b.def("f32", format!("add %{mb}, %{hp}"));
-    b.store(ptr[3], zb);
-    let e40 = b.def("f32", format!("load %{}", ptr[4]));
-    let e4d = b.def("f32", format!("mul %{fdecay}, %{e40}"));
-    let aza = b.def("f32", format!("abs %{za}"));
-    let ea = b.def("f32", format!("max %{aza}, %{e4d}"));
-    b.store(ptr[4], ea);
-    let e50 = b.def("f32", format!("load %{}", ptr[5]));
-    let e5d = b.def("f32", format!("mul %{fdecay}, %{e50}"));
-    let azb = b.def("f32", format!("abs %{zb}"));
-    let eb = b.def("f32", format!("max %{azb}, %{e5d}"));
-    b.store(ptr[5], eb);
-    let a2 = b.def("f32", format!("load %{}", ptr[22]));
-    let w14 = b.def("f32", format!("load %{}", ptr[14]));
-    let m2 = b.def("f32", format!("mul %{a2}, %{w14}"));
-    let z2 = b.def("f32", format!("add %{m2}, %{z1}"));
-    b.store(ptr[14], z2);
-    let e110 = b.def("f32", format!("load %{}", ptr[11]));
-    let e11d = b.def("f32", format!("mul %{fdecay}, %{e110}"));
-    let az2 = b.def("f32", format!("abs %{z2}"));
-    let e2 = b.def("f32", format!("max %{az2}, %{e11d}"));
-    b.store(ptr[11], e2);
+    let hp = b.hp_stage(&ptr, x);
+    let z1 = b.pole(ptr[19], ptr[10], hp);
+    let za = b.pole(ptr[20], ptr[2], hp);
+    let zb = b.pole(ptr[21], ptr[3], hp);
+    let ea = b.env(ptr[4], fdecay, za);
+    let eb = b.env(ptr[5], fdecay, zb);
+    let z2 = b.pole(ptr[22], ptr[14], z1);
+    let e2 = b.env(ptr[11], fdecay, z2);
     let la = b.hyst((ptr[6], ptr[8]), (za, ea), (c0, c1, f0, fhalf));
     let lb = b.hyst((ptr[7], ptr[9]), (zb, eb), (c0, c1, f0, fhalf));
     let le = b.hyst((ptr[12], ptr[13]), (z2, e2), (c0, c1, f0, fhalf));
@@ -145,76 +174,32 @@ fn trk_like_module() -> sir::Module {
     b.store(po, s2);
     let ni = b.def("i32", format!("add %{ind}, %{c1}"));
     b.out.push_str(&format!("  br bb1(%{ni})\n"));
-
-    let text = format!(
-        "global @d: dm 160\nglobal @x: pm 64\nglobal @y: dm 64\n\
-         func @step(ptr.dm noalias 160, i32, ptr.pm, ptr.dm) export \
-         range %0 6 2 0 1 range %0 12 1 0 1 reserve %0 32 120 {{\n\
-         bb0(%0: ptr.dm, %1: i32, %2: ptr.pm, %3: ptr.dm):\n\
-         {}  br bb1(%{c0})\n\
-         bb1(%{ind}: i32):\n\
-         \x20 %{cond}: i1 = cmp.lt %{ind}, %1\n\
-         \x20 cbr %{cond}, bb2(), bb3()\n\
-         bb2():\n\
-         {}\
-         bb3():\n  ret\n}}\n",
-        pre.out, b.out
-    );
-    let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
-    sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
-    m
+    build_step_module(
+        "range %0 6 2 0 1 range %0 12 1 0 1",
+        (&pre.out, c0, ind),
+        &b.out,
+    )
 }
 
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
 /// Tiny two-stage filter cascade (`w0` -> `w1`, skew pair) directly feeding two paired
 /// envelopes (`w2`, `w3`) and paired modes/latches (`w4..w7`, 2-test fold
 /// `@ob_d679a76130000c0e`). Input stream `@x` is in `pm`, keeping real `sharc-ksyn`
 /// synthesis + symbolic validation well under 1 minute even in debug builds.
 fn direct_cascade_module() -> sir::Module {
-    let half = 0.5f32.to_bits();
-    let decay = 0.99f32.to_bits();
-    let mut pre = Emit::new(4);
-    let c0 = pre.def("i32", "const 0".into());
-    let c1 = pre.def("i32", "const 1".into());
-    let f0 = pre.def("f32", "const 0".into());
-    let fhalf = pre.def("f32", format!("const {half}"));
-    let fdecay = pre.def("f32", format!("const {decay}"));
-    let mut ptr = [0u32; 14];
-    for (w, slot) in ptr.iter_mut().enumerate() {
-        let k = pre.def("i32", format!("const {w}"));
-        *slot = pre.def("ptr.dm", format!("ptradd %0, %{k}"));
-    }
-
+    let (pre, [c0, c1, f0, fhalf, fdecay], ptr) = step_prelude(14);
     let ind = pre.next;
-    let cond = ind + 1;
     let mut b = Emit::new(ind + 2);
     let px = b.def("ptr.pm", format!("ptradd %2, %{ind}"));
     let x = b.def("f32", format!("load %{px}"));
-    // Stage 1 (w0) -> Stage 2 (w1) skew pair (a0 = w10, a1 = w11).
-    let a0 = b.def("f32", format!("load %{}", ptr[10]));
-    let w0 = b.def("f32", format!("load %{}", ptr[0]));
-    let m0 = b.def("f32", format!("mul %{a0}, %{w0}"));
-    let z0 = b.def("f32", format!("add %{m0}, %{x}"));
-    b.store(ptr[0], z0);
-    let a1 = b.def("f32", format!("load %{}", ptr[11]));
-    let w1 = b.def("f32", format!("load %{}", ptr[1]));
-    let m1 = b.def("f32", format!("mul %{a1}, %{w1}"));
-    let z1 = b.def("f32", format!("add %{m1}, %{z0}"));
-    b.store(ptr[1], z1);
-    // Two scaled taps (w12, w13) + paired envelopes (w2, w3) + paired modes/latches (w4..w7).
+    let z0 = b.pole(ptr[10], ptr[0], x);
+    let z1 = b.pole(ptr[11], ptr[1], z0);
     let ga = b.def("f32", format!("load %{}", ptr[12]));
     let za = b.def("f32", format!("mul %{ga}, %{z1}"));
     let gb = b.def("f32", format!("load %{}", ptr[13]));
     let zb = b.def("f32", format!("mul %{gb}, %{z1}"));
-    let e20 = b.def("f32", format!("load %{}", ptr[2]));
-    let e2d = b.def("f32", format!("mul %{fdecay}, %{e20}"));
-    let aza = b.def("f32", format!("abs %{za}"));
-    let ea = b.def("f32", format!("max %{aza}, %{e2d}"));
-    b.store(ptr[2], ea);
-    let e30 = b.def("f32", format!("load %{}", ptr[3]));
-    let e3d = b.def("f32", format!("mul %{fdecay}, %{e30}"));
-    let azb = b.def("f32", format!("abs %{zb}"));
-    let eb = b.def("f32", format!("max %{azb}, %{e3d}"));
-    b.store(ptr[3], eb);
+    let ea = b.env(ptr[2], fdecay, za);
+    let eb = b.env(ptr[3], fdecay, zb);
     let la = b.hyst((ptr[4], ptr[6]), (za, ea), (c0, c1, f0, fhalf));
     let lb = b.hyst((ptr[5], ptr[7]), (zb, eb), (c0, c1, f0, fhalf));
     let sum = b.def("f32", format!("add %{la}, %{lb}"));
@@ -222,82 +207,73 @@ fn direct_cascade_module() -> sir::Module {
     b.store(po, sum);
     let ni = b.def("i32", format!("add %{ind}, %{c1}"));
     b.out.push_str(&format!("  br bb1(%{ni})\n"));
-
-    let text = format!(
-        "global @d: dm 160\nglobal @x: pm 64\nglobal @y: dm 64\n\
-         func @step(ptr.dm noalias 160, i32, ptr.pm, ptr.dm) export \
-         range %0 4 2 0 1 reserve %0 32 120 {{\n\
-         bb0(%0: ptr.dm, %1: i32, %2: ptr.pm, %3: ptr.dm):\n\
-         {}  br bb1(%{c0})\n\
-         bb1(%{ind}: i32):\n\
-         \x20 %{cond}: i1 = cmp.lt %{ind}, %1\n\
-         \x20 cbr %{cond}, bb2(), bb3()\n\
-         bb2():\n\
-         {}\
-         bb3():\n  ret\n}}\n",
-        pre.out, b.out
-    );
-    let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
-    sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
-    m
+    build_step_module("range %0 4 2 0 1", (&pre.out, c0, ind), &b.out)
 }
 
-/// Direct cascade feeding three lazy bands (exact proven counter/latch shape from
-/// `clockk_sim::lazy_sim_module`, so every obligation is in the committed ledger and
-/// `SIR_CLOCK_LAZY=1` produces `plan.has_lazy() == true`).
-fn lazy_cascade_module() -> sir::Module {
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Pointer-setup SIR instructions for `count` words of `%0` in [`lazy_cascade_module`].
+fn lazy_ptrs_sir(count: usize) -> String {
     let mut ptrs = String::new();
-    for w in 0..28usize {
+    for w in 0..count {
         let (kc, kp) = (10 + 2 * w, 11 + 2 * w);
         ptrs.push_str(&format!(
             "  %{kc}: i32 = const {w}\n  %{kp}: ptr.dm = ptradd %0, %{kc}\n"
         ));
     }
-    let mut bands = String::new();
-    for b in 0..3usize {
-        let v = |k: usize| 100 + 40 * b + k;
-        let p = |w: usize| 11 + 2 * (3 * w + b);
-        let (v0, v1, v2, v3, v4, v5, v6) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6));
-        let (v7, v8, v9, v10, v11, v12) = (v(7), v(8), v(9), v(10), v(11), v(12));
-        let (v13, v14, v15, v16, v17, v18) = (v(13), v(14), v(15), v(16), v(17), v(18));
-        let (v19, v20, v21, v22, v23, v24) = (v(19), v(20), v(21), v(22), v(23), v(24));
-        let (v25, v26, v27, v28, v29, v33) = (v(25), v(26), v(27), v(28), v(29), v(33));
-        let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
-        let (p4, p5, p6, p7) = (p(4), p(5), p(6), p(7));
-        let sum_in = if b == 0 {
-            "%84".to_string()
-        } else {
-            format!("%{}", 100 + 40 * (b - 1) + 33)
-        };
-        let out_store = if b == 2 {
-            format!(
-                "  %{}: ptr.dm = ptradd %3, %70\n  store %{}, %{v33}\n",
-                v(34),
-                v(34)
-            )
-        } else {
-            String::new()
-        };
-        bands.push_str(&format!(
-            "  %{v0}: f32 = load %{p0}\n  %{v1}: f32 = load %{p1}\n  %{v2}: f32 = mul %{v0}, %{v1}\n\
-             \x20 %{v3}: f32 = add %{v2}, %83\n  store %{p1}, %{v3}\n\
-             \x20 %{v4}: f32 = load %{p2}\n  %{v5}: f32 = mul %6, %{v4}\n  %{v6}: f32 = max %84, %{v5}\n\
-             \x20 store %{p2}, %{v6}\n  %{v7}: i32 = load %{p3}\n  %{v8}: i1 = cmp.eq %{v7}, %4\n\
-             \x20 %{v9}: i1 = cmp.ne %{v7}, %4\n  %{v10}: f32 = mul %7, %{v6}\n\
-             \x20 %{v11}: i1 = cmp.lt %{v3}, %{v10}\n  %{v12}: i1 = and %{v8}, %{v11}\n\
-             \x20 %{v13}: i1 = cmp.gt %{v3}, %8\n  %{v14}: i1 = and %{v9}, %{v13}\n\
-             \x20 %{v15}: i32 = select %{v12}, %5, %{v7}\n  %{v16}: i32 = select %{v14}, %4, %{v15}\n\
-             \x20 store %{p3}, %{v16}\n\
-             \x20 %{v17}: i32 = load %{p4}\n  %{v18}: i32 = add %{v17}, %5\n  %{v19}: i32 = conv %{v14}\n\
-             \x20 %{v20}: i32 = sub %5, %{v19}\n  %{v21}: i32 = mul %{v20}, %{v18}\n\
-             \x20 store %{p4}, %{v21}\n  %{v22}: f32 = load %{p5}\n  %{v23}: f32 = load %{p7}\n\
-             \x20 %{v24}: f32 = select %{v14}, %{v6}, %{v23}\n  store %{p7}, %{v24}\n\
-             \x20 %{v25}: f32 = conv %{v21}\n  %{v26}: i1 = cmp.lt %{v25}, %{v22}\n\
-             \x20 %{v27}: i1 = and %{v9}, %{v26}\n  %{v28}: f32 = load %{p6}\n\
-             \x20 %{v29}: f32 = select %{v27}, %{v24}, %{v28}\n  store %{p6}, %{v29}\n\
-             \x20 %{v33}: f32 = add {sum_in}, %{v29}\n{out_store}"
-        ));
-    }
+    ptrs
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// SIR body for one lazy band `b` (`0..3`) in [`lazy_cascade_module`].
+fn lazy_band_sir(b: usize) -> String {
+    let v = |k: usize| 100 + 40 * b + k;
+    let p = |w: usize| 11 + 2 * (3 * w + b);
+    let (v0, v1, v2, v3, v4, v5, v6) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6));
+    let (v7, v8, v9, v10, v11, v12) = (v(7), v(8), v(9), v(10), v(11), v(12));
+    let (v13, v14, v15, v16, v17, v18) = (v(13), v(14), v(15), v(16), v(17), v(18));
+    let (v19, v20, v21, v22, v23, v24) = (v(19), v(20), v(21), v(22), v(23), v(24));
+    let (v25, v26, v27, v28, v29, v33) = (v(25), v(26), v(27), v(28), v(29), v(33));
+    let (p0, p1, p2, p3, p4, p5, p6, p7) = (p(0), p(1), p(2), p(3), p(4), p(5), p(6), p(7));
+    let sum_in = match b {
+        0 => "%84".to_string(),
+        _ => format!("%{}", 100 + 40 * (b - 1) + 33),
+    };
+    let out_store = match b {
+        2 => format!(
+            "  %{}: ptr.dm = ptradd %3, %70\n  store %{}, %{v33}\n",
+            v(34),
+            v(34)
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "  %{v0}: f32 = load %{p0}\n  %{v1}: f32 = load %{p1}\n  %{v2}: f32 = mul %{v0}, %{v1}\n\
+         \x20 %{v3}: f32 = add %{v2}, %83\n  store %{p1}, %{v3}\n\
+         \x20 %{v4}: f32 = load %{p2}\n  %{v5}: f32 = mul %6, %{v4}\n  %{v6}: f32 = max %84, %{v5}\n\
+         \x20 store %{p2}, %{v6}\n  %{v7}: i32 = load %{p3}\n  %{v8}: i1 = cmp.eq %{v7}, %4\n\
+         \x20 %{v9}: i1 = cmp.ne %{v7}, %4\n  %{v10}: f32 = mul %7, %{v6}\n\
+         \x20 %{v11}: i1 = cmp.lt %{v3}, %{v10}\n  %{v12}: i1 = and %{v8}, %{v11}\n\
+         \x20 %{v13}: i1 = cmp.gt %{v3}, %8\n  %{v14}: i1 = and %{v9}, %{v13}\n\
+         \x20 %{v15}: i32 = select %{v12}, %5, %{v7}\n  %{v16}: i32 = select %{v14}, %4, %{v15}\n\
+         \x20 store %{p3}, %{v16}\n\
+         \x20 %{v17}: i32 = load %{p4}\n  %{v18}: i32 = add %{v17}, %5\n  %{v19}: i32 = conv %{v14}\n\
+         \x20 %{v20}: i32 = sub %5, %{v19}\n  %{v21}: i32 = mul %{v20}, %{v18}\n\
+         \x20 store %{p4}, %{v21}\n  %{v22}: f32 = load %{p5}\n  %{v23}: f32 = load %{p7}\n\
+         \x20 %{v24}: f32 = select %{v14}, %{v6}, %{v23}\n  store %{p7}, %{v24}\n\
+         \x20 %{v25}: f32 = conv %{v21}\n  %{v26}: i1 = cmp.lt %{v25}, %{v22}\n\
+         \x20 %{v27}: i1 = and %{v9}, %{v26}\n  %{v28}: f32 = load %{p6}\n\
+         \x20 %{v29}: f32 = select %{v27}, %{v24}, %{v28}\n  store %{p6}, %{v29}\n\
+         \x20 %{v33}: f32 = add {sum_in}, %{v29}\n{out_store}"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Direct cascade feeding three lazy bands (exact proven counter/latch shape from
+/// `clockk_sim::lazy_sim_module`, so every obligation is in the committed ledger and
+/// `SIR_CLOCK_LAZY=1` produces `plan.has_lazy() == true`).
+fn lazy_cascade_module() -> sir::Module {
+    let ptrs = lazy_ptrs_sir(28);
+    let bands: String = (0..3).map(lazy_band_sir).collect();
     // Two-stage cascade (w24 -> w26, coeffs w25, w27; ptrs %59/%61/%63/%65) ahead of bands.
     let cascade = "\
   %76: f32 = load %61\n  %77: f32 = load %59\n  %78: f32 = mul %76, %77\n\
@@ -320,6 +296,7 @@ fn lazy_cascade_module() -> sir::Module {
     m
 }
 
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
 fn exit_record_guard(fire: bool, fast_fire: Option<bool>) -> Guard {
     Guard {
         fire,
@@ -335,29 +312,24 @@ fn exit_record_guard(fire: bool, fast_fire: Option<bool>) -> Guard {
     }
 }
 
-/// Fast deterministic stub kernel maker (no `sharc-ksyn` search): lays out every `REC.*`
-/// object and `TAB.*` entry from `req.desc` in DM words of the reserve so binding, split
-/// proofs, fast-fire `A(k + 1)` emission, redirect, and conditional dirty-word snapshots can
-/// be tested and interpreted in milliseconds.
-fn stub_make(req: &Request) -> Result<Bound, String> {
-    let mut rec_places: BTreeMap<String, (u32, bool)> = BTreeMap::new();
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Assigns sequential 2-word DM slots for every `obj REC.*` line in `ksd`.
+fn stub_rec_places(ksd: &str) -> (BTreeMap<String, (u32, bool)>, u32) {
+    let mut rec_places = BTreeMap::new();
     let mut next_word = 0u32;
-    for line in req.desc.ksd.lines() {
+    for line in ksd.lines() {
         if let Some(name) = line.strip_prefix("obj REC.") {
             rec_places.insert(name.trim().to_string(), (next_word, false));
             next_word += 2;
         }
     }
-    let record: Vec<(u32, bool)> = req
-        .desc
-        .record
-        .iter()
-        .map(|(x, _)| rec_places[&format!("w{x}")])
-        .collect();
-    let int_tabs: std::collections::BTreeSet<String> = req
-        .desc
-        .ksd
-        .lines()
+    (rec_places, next_word)
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Names of integer `obj TAB.*` entries declared in `ksd`.
+fn stub_int_tabs(ksd: &str) -> std::collections::BTreeSet<String> {
+    ksd.lines()
         .filter_map(|l| {
             let rest = l.strip_prefix("obj TAB.")?;
             let (name, tail) = rest.split_once(' ')?;
@@ -365,24 +337,47 @@ fn stub_make(req: &Request) -> Result<Bound, String> {
                 .any(|t| t == "int")
                 .then(|| name.to_string())
         })
-        .collect();
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Lays out every `TAB.*` pair from `req.desc.table` starting at `*next_word`.
+fn stub_tables(req: &Request, next_word: &mut u32) -> Vec<TableWord> {
+    let int_tabs = stub_int_tabs(&req.desc.ksd);
     let mut tables = Vec::new();
     for (name, x, y) in &req.desc.table {
         let int = int_tabs.contains(name);
         tables.push(TableWord {
-            word: next_word,
+            word: *next_word,
             pm: false,
             value: Some(x.clone()),
             int,
         });
         tables.push(TableWord {
-            word: next_word + 1,
+            word: *next_word + 1,
             pm: false,
             value: Some(y.clone()),
             int,
         });
-        next_word += 2;
+        *next_word += 2;
     }
+    tables
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Fast deterministic stub kernel maker (no `sharc-ksyn` search): lays out every `REC.*`
+/// object and `TAB.*` entry from `req.desc` in DM words of the reserve so binding, split
+/// proofs, fast-fire `A(k + 1)` emission, redirect, and conditional dirty-word snapshots can
+/// be tested and interpreted in milliseconds.
+fn stub_make(req: &Request) -> Result<Bound, String> {
+    let (rec_places, mut next_word) = stub_rec_places(&req.desc.ksd);
+    let record: Vec<(u32, bool)> = req
+        .desc
+        .record
+        .iter()
+        .map(|(x, _)| rec_places[&format!("w{x}")])
+        .collect();
+    let tables = stub_tables(req, &mut next_word);
     let elapsed_word = req.desc.has_elapsed.then(|| {
         let w = next_word;
         next_word += 1;
@@ -406,88 +401,74 @@ fn stub_make(req: &Request) -> Result<Bound, String> {
 }
 
 // TRLC-LINKS: REQ-TC-832, REQ-TC-835
-/// Mode 1 (default tail-1, no `lane=y` record store) and mode 2 (tail-2 `REC.m0`) parse and
-/// pass `sharc-ksyn`'s checker; skew is off by default, stays unskewed on call guards, and
-/// declines lazy plans unless `SIR_CLOCK_SKEW_LAZY=1`.
-#[test]
-fn skew_descriptions_parse_and_check_in_ksyn() {
-    for (tag, mut m) in [
-        ("trk_like", trk_like_module()),
-        ("direct_cascade", direct_cascade_module()),
-    ] {
-        sir::clock::survey(&mut m);
-        let g_exit = exit_record_guard(false, None);
-        let off = KernelDesc::with_skew(false, || sharc_cc::clockk::descriptions(&m, g_exit));
-        let default = sharc_cc::clockk::descriptions(&m, g_exit);
-        assert_eq!(off, default, "{tag}: skew must be off by default");
-        assert_eq!(off.len(), 1);
-        assert!(
-            !off[0].contains("REC.f0") && !off[0].contains("REC.m0"),
-            "{tag}: unskewed must have no skew objects"
-        );
+/// Parses and checks `ksd` with `sharc-ksyn`.
+fn parse_and_check_ksd(tag: &str, ksd: &str) {
+    let parsed =
+        sharc_ksyn::ksd::parse(ksd).unwrap_or_else(|e| panic!("{tag}: ksd::parse: {e}\n{ksd}"));
+    sharc_ksyn::check::check(&parsed).unwrap_or_else(|e| panic!("{tag}: ksyn::check: {e}\n{ksd}"));
+}
 
-        // Call guard must stay byte-identical for both skew modes.
-        let mut g_call = g_exit;
-        g_call.exit = false;
-        let call_off = KernelDesc::with_skew(false, || sharc_cc::clockk::descriptions(&m, g_call));
-        for mode in [1u8, 2] {
-            let call_on =
-                KernelDesc::with_skew_mode(mode, || sharc_cc::clockk::descriptions(&m, g_call));
-            assert_eq!(
-                call_off, call_on,
-                "{tag} mode {mode}: call guard must stay unskewed"
-            );
-        }
-
-        // Mode 1 (default `SIR_CLOCK_SKEW=1`): tail-1, REC.f0, no REC.m0, no `lane=y` store.
-        let m1 = KernelDesc::with_skew(true, || sharc_cc::clockk::descriptions(&m, g_exit));
-        assert_eq!(m1.len(), 1, "{tag}: expected mode-1 skewed description");
-        let ksd1 = &m1[0];
-        assert!(
-            ksd1.contains("obj REC.f0"),
-            "{tag}: missing REC.f0:\n{ksd1}"
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Verifies skew is off by default and call-guard descriptions stay byte-identical under modes 1/2.
+fn assert_off_and_call_guard(tag: &str, m: &sir::Module, g_exit: Guard) {
+    let off = KernelDesc::with_skew(false, || sharc_cc::clockk::descriptions(m, g_exit));
+    let default = sharc_cc::clockk::descriptions(m, g_exit);
+    assert_eq!(off, default, "{tag}: skew must be off by default");
+    assert_eq!(off.len(), 1);
+    assert!(
+        !off[0].contains("REC.f0") && !off[0].contains("REC.m0"),
+        "{tag}: unskewed must have no skew objects"
+    );
+    let mut g_call = g_exit;
+    g_call.exit = false;
+    let call_off = KernelDesc::with_skew(false, || sharc_cc::clockk::descriptions(m, g_call));
+    for mode in [1u8, 2] {
+        let call_on =
+            KernelDesc::with_skew_mode(mode, || sharc_cc::clockk::descriptions(m, g_call));
+        assert_eq!(
+            call_off, call_on,
+            "{tag} mode {mode}: call guard must stay unskewed"
         );
-        assert!(
-            !ksd1.contains("obj REC.m0"),
-            "{tag}: mode 1 must not emit REC.m0:\n{ksd1}"
-        );
-        assert!(
-            !ksd1.contains("lane=y"),
-            "{tag}: mode 1 must not emit lane=y store:\n{ksd1}"
-        );
-        assert!(
-            !ksd1.contains("copy "),
-            "{tag}: mode 1 fresh S0@1 merge needs no copy:\n{ksd1}"
-        );
-        assert!(
-            ksd1.contains("fsel.ne "),
-            "{tag}: missing fsel.ne in mode 1:\n{ksd1}"
-        );
-        let parsed1 = sharc_ksyn::ksd::parse(ksd1)
-            .unwrap_or_else(|e| panic!("{tag} m1: ksd::parse: {e}\n{ksd1}"));
-        sharc_ksyn::check::check(&parsed1)
-            .unwrap_or_else(|e| panic!("{tag} m1: ksyn::check: {e}\n{ksd1}"));
-
-        // Mode 2 (`SIR_CLOCK_SKEW=2`): tail-2 pre-merged REC.m0 + S0@1 + lane=y.
-        let m2 = KernelDesc::with_skew_mode(2, || sharc_cc::clockk::descriptions(&m, g_exit));
-        assert_eq!(m2.len(), 1, "{tag}: expected mode-2 skewed description");
-        let ksd2 = &m2[0];
-        assert!(
-            ksd2.contains("obj REC.m0"),
-            "{tag}: missing REC.m0:\n{ksd2}"
-        );
-        assert!(ksd2.contains("load S0@1"), "{tag}: missing S0@1:\n{ksd2}");
-        assert!(
-            ksd2.contains("store REC.m0 ") && ksd2.contains(" lane=y"),
-            "{tag}: missing mixed REC.m0 stores:\n{ksd2}"
-        );
-        let parsed2 = sharc_ksyn::ksd::parse(ksd2)
-            .unwrap_or_else(|e| panic!("{tag} m2: ksd::parse: {e}\n{ksd2}"));
-        sharc_ksyn::check::check(&parsed2)
-            .unwrap_or_else(|e| panic!("{tag} m2: ksyn::check: {e}\n{ksd2}"));
     }
+}
 
-    // Lazy gating: plans with lazy counters/latches/budget decline skew unless SIR_CLOCK_SKEW_LAZY=1.
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Verifies mode-1 (tail-1, `REC.f0`, no `REC.m0`, no `lane=y`, no `copy`, `fsel.ne`) KSD.
+fn assert_mode1_ksd(tag: &str, m: &sir::Module, g_exit: Guard) {
+    let m1 = KernelDesc::with_skew(true, || sharc_cc::clockk::descriptions(m, g_exit));
+    assert_eq!(m1.len(), 1, "{tag}: expected mode-1 skewed description");
+    let ksd1 = &m1[0];
+    assert!(
+        ksd1.contains("obj REC.f0") && ksd1.contains("fsel.ne "),
+        "{tag}: missing REC.f0 or fsel.ne in mode 1:\n{ksd1}"
+    );
+    assert!(
+        !ksd1.contains("obj REC.m0") && !ksd1.contains("lane=y") && !ksd1.contains("copy "),
+        "{tag}: unexpected REC.m0 / lane=y / copy in mode 1:\n{ksd1}"
+    );
+    parse_and_check_ksd(&format!("{tag} m1"), ksd1);
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Verifies mode-2 (tail-2 pre-merged `REC.m0` + `S0@1` + `lane=y`) KSD.
+fn assert_mode2_ksd(tag: &str, m: &sir::Module, g_exit: Guard) {
+    let m2 = KernelDesc::with_skew_mode(2, || sharc_cc::clockk::descriptions(m, g_exit));
+    assert_eq!(m2.len(), 1, "{tag}: expected mode-2 skewed description");
+    let ksd2 = &m2[0];
+    assert!(
+        ksd2.contains("obj REC.m0") && ksd2.contains("load S0@1"),
+        "{tag}: missing REC.m0 or S0@1:\n{ksd2}"
+    );
+    assert!(
+        ksd2.contains("store REC.m0 ") && ksd2.contains(" lane=y"),
+        "{tag}: missing mixed REC.m0 stores:\n{ksd2}"
+    );
+    parse_and_check_ksd(&format!("{tag} m2"), ksd2);
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Verifies lazy plans decline skew unless `SIR_CLOCK_SKEW_LAZY=1`.
+fn assert_lazy_skew_gating() {
     let mut lm = lazy_cascade_module();
     sir::clock::survey(&mut lm);
     let g_lazy = Guard {
@@ -516,13 +497,119 @@ fn skew_descriptions_parse_and_check_in_ksyn() {
     assert_eq!(lazy_skew_on.len(), 1);
     assert!(
         lazy_skew_on[0].contains("obj REC.f0")
-            && (lazy_skew_on[0].contains(" budget TAB.")
-                || lazy_skew_on[0].contains(" elapsed")),
+            && (lazy_skew_on[0].contains(" budget TAB.") || lazy_skew_on[0].contains(" elapsed")),
         "SIR_CLOCK_SKEW_LAZY=1 should emit lazy skewed KSD:\n{}",
         lazy_skew_on[0]
     );
-    let parsed = sharc_ksyn::ksd::parse(&lazy_skew_on[0]).unwrap();
-    sharc_ksyn::check::check(&parsed).unwrap();
+    parse_and_check_ksd("lazy_skew_on", &lazy_skew_on[0]);
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+/// Mode 1 (default tail-1, no `lane=y` record store) and mode 2 (tail-2 `REC.m0`) parse and
+/// pass `sharc-ksyn`'s checker; skew is off by default, stays unskewed on call guards, and
+/// declines lazy plans unless `SIR_CLOCK_SKEW_LAZY=1`.
+#[test]
+fn skew_descriptions_parse_and_check_in_ksyn() {
+    let g_exit = exit_record_guard(false, None);
+    for (tag, mut m) in [
+        ("trk_like", trk_like_module()),
+        ("direct_cascade", direct_cascade_module()),
+    ] {
+        sir::clock::survey(&mut m);
+        assert_off_and_call_guard(tag, &m, g_exit);
+        assert_mode1_ksd(tag, &m, g_exit);
+        assert_mode2_ksd(tag, &m, g_exit);
+    }
+    assert_lazy_skew_gating();
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Compiles `m` at `-O2` for `cpu` and checks `sharc-as` assembles it cleanly.
+fn compile_and_assemble_stub(tag: &str, m: &sir::Module, cpu: Cpu) {
+    let opts = sharc_cc::driver::Opts {
+        cpu,
+        ..Default::default()
+    };
+    let asm = sharc_cc::compile_opts(m, &opts)
+        .unwrap_or_else(|e| panic!("{tag}: compile_opts: {e:?}\n{m}"));
+    let (obj, diag) = sharc_as::assemble_str(
+        "skew_stub.s",
+        &asm,
+        &sharc_as::Options {
+            cpu,
+            ..Default::default()
+        },
+    );
+    assert!(
+        obj.is_some() && diag.errors.is_empty(),
+        "{tag}: assemble failed: {:?}",
+        diag.errors
+    );
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Writes `samples` into PM starting at `x_addr`.
+fn write_pm_samples(it: &mut sir::Interp<'_>, x_addr: u32, samples: &[u32]) {
+    for (k, &v) in samples.iter().enumerate() {
+        it.mem(sir::Space::Pm).write(x_addr + k as u32, v);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Seeds instance coefficients in DM for [`verify_dirty_snapshot_in_interp`].
+fn seed_stub_instance(it: &mut sir::Interp<'_>, d_addr: u32) {
+    let mut inst = vec![0u32; 160];
+    for w in [16usize, 19, 20, 21, 22] {
+        inst[w] = 0.25f32.to_bits();
+    }
+    for (k, &v) in inst.iter().enumerate() {
+        it.mem(sir::Space::Dm).write(d_addr + k as u32, v);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
+/// Runs `@step` in `sir::Interp` with a no-op `_step_hot` hook to verify conditional
+/// dirty-word retention on quiet tails and invalidation on firing tails and fallbacks.
+fn verify_dirty_snapshot_in_interp(m: &sir::Module, dirty_off: usize) {
+    let mut it = sir::Interp::new(m);
+    it.hook("_step_hot", Box::new(|_, _, _| Ok(None)));
+    let (d_addr, x_addr, y_addr) = (
+        it.addr_of("d").unwrap(),
+        it.addr_of("x").unwrap(),
+        it.addr_of("y").unwrap(),
+    );
+    let (d_ptr, x_ptr, y_ptr) = (
+        sir::interp::Val::W(d_addr),
+        sir::interp::Val::W(x_addr),
+        sir::interp::Val::W(y_addr),
+    );
+    seed_stub_instance(&mut it, d_addr);
+    let quiet = vec![0.5f32.to_bits(); 8];
+    let mut fire_tail = quiet.clone();
+    fire_tail[3] = (-4.0f32).to_bits();
+
+    // Call 1 (N = 4, quiet tail): refill sets dirty = 1 and quiet tail keeps dirty == 1.
+    write_pm_samples(&mut it, x_addr, &quiet);
+    it.call("step", &[d_ptr, sir::interp::Val::W(4), x_ptr, y_ptr])
+        .unwrap();
+    assert_eq!(it.read_global("d", 160).unwrap()[dirty_off], 1);
+
+    // Call 2 (N = 4, firing tail): watched mode word flips -> clears dirty = 0.
+    write_pm_samples(&mut it, x_addr, &fire_tail);
+    it.call("step", &[d_ptr, sir::interp::Val::W(4), x_ptr, y_ptr])
+        .unwrap();
+    assert_eq!(it.read_global("d", 160).unwrap()[dirty_off], 0);
+
+    // Call 3 (N = 4, quiet tail again): refill sets dirty = 1 and quiet tail keeps 1.
+    write_pm_samples(&mut it, x_addr, &quiet);
+    it.call("step", &[d_ptr, sir::interp::Val::W(4), x_ptr, y_ptr])
+        .unwrap();
+    assert_eq!(it.read_global("d", 160).unwrap()[dirty_off], 1);
+
+    // Call 4 (N = 1, fallback path): `slow` clears dirty = 0.
+    it.call("step", &[d_ptr, sir::interp::Val::W(1), x_ptr, y_ptr])
+        .unwrap();
+    assert_eq!(it.read_global("d", 160).unwrap()[dirty_off], 0);
 }
 
 // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-869, REQ-TC-951
@@ -557,101 +644,9 @@ fn skew_stub_bind_verifies_fast_fire_and_dirty_snapshot() {
         let dirty_off = added.dirty[0] as usize;
         added.into_module(&mut m);
         sir::verify_module(&m).unwrap_or_else(|e| panic!("{tag}: verify: {e:?}\n{m}"));
-
-        // Compile & assemble `m1-fast` with full `-O2` backend (no simulator).
         if mode == 1 && ff == Some(true) {
-            let opts = sharc_cc::driver::Opts {
-                cpu,
-                ..Default::default()
-            };
-            let asm = sharc_cc::compile_opts(&m, &opts)
-                .unwrap_or_else(|e| panic!("{tag}: compile_opts: {e:?}\n{m}"));
-            let (obj, diag) = sharc_as::assemble_str(
-                "skew_stub.s",
-                &asm,
-                &sharc_as::Options {
-                    cpu,
-                    ..Default::default()
-                },
-            );
-            assert!(
-                obj.is_some() && diag.errors.is_empty(),
-                "{tag}: assemble failed: {:?}",
-                diag.errors
-            );
-        }
-
-        // Execute `@step` in `sir::Interp` with a no-op `_step_hot` hook to verify the
-        // conditional dirty-word snapshot on quiet vs firing tails.
-        if mode == 1 && ff == Some(true) {
-            let mut it = sir::Interp::new(&m);
-            it.hook("_step_hot", Box::new(|_, _, _| Ok(None)));
-            let d_addr = it.addr_of("d").unwrap();
-            let x_addr = it.addr_of("x").unwrap();
-            let y_addr = it.addr_of("y").unwrap();
-            let d_ptr = sir::interp::Val::W(d_addr);
-            let x_ptr = sir::interp::Val::W(x_addr);
-            let y_ptr = sir::interp::Val::W(y_addr);
-            // Seed coefficients and initial positive quiet samples (no mode flip on tail).
-            let mut inst = vec![0u32; 160];
-            inst[16] = 0.25f32.to_bits();
-            inst[19] = 0.25f32.to_bits();
-            inst[20] = 0.25f32.to_bits();
-            inst[21] = 0.25f32.to_bits();
-            inst[22] = 0.25f32.to_bits();
-            for (k, &v) in inst.iter().enumerate() {
-                it.mem(sir::Space::Dm).write(d_addr + k as u32, v);
-            }
-            let quiet = vec![0.5f32.to_bits(); 8];
-            for (k, &v) in quiet.iter().enumerate() {
-                it.mem(sir::Space::Pm).write(x_addr + k as u32, v);
-            }
-
-            // Call 1 (N = 4, quiet tail): dirty starts 0 -> refill sets dirty = 1 -> quiet tail
-            // keeps dirty == 1!
-            it.call("step", &[d_ptr, sir::interp::Val::W(4), x_ptr, y_ptr])
-                .unwrap();
-            let after_quiet = it.read_global("d", 160).unwrap();
-            assert_eq!(
-                after_quiet[dirty_off], 1,
-                "quiet tail iteration must keep resident dirty word set to 1"
-            );
-
-            // Call 2 (N = 4, last sample x[3] = -4.0 flips hysteresis mode 0 -> 1 in tail):
-            // dirty snapshot sees watched mode word changed -> clears dirty = 0!
-            let mut fire_tail = quiet.clone();
-            fire_tail[3] = (-4.0f32).to_bits();
-            for (k, &v) in fire_tail.iter().enumerate() {
-                it.mem(sir::Space::Pm).write(x_addr + k as u32, v);
-            }
-            it.call("step", &[d_ptr, sir::interp::Val::W(4), x_ptr, y_ptr])
-                .unwrap();
-            let after_fire = it.read_global("d", 160).unwrap();
-            assert_eq!(
-                after_fire[dirty_off], 0,
-                "firing tail iteration (mode flip) must clear resident dirty word to 0"
-            );
-
-            // Call 3 (N = 4, quiet tail again): refill runs (dirty 0 -> 1), quiet tail keeps 1.
-            for (k, &v) in quiet.iter().enumerate() {
-                it.mem(sir::Space::Pm).write(x_addr + k as u32, v);
-            }
-            it.call("step", &[d_ptr, sir::interp::Val::W(4), x_ptr, y_ptr])
-                .unwrap();
-            let after_refill = it.read_global("d", 160).unwrap();
-            assert_eq!(
-                after_refill[dirty_off], 1,
-                "quiet tail after refill must keep dirty == 1"
-            );
-
-            // Call 4 (N = 1, fallback path): `slow` clears dirty = 0.
-            it.call("step", &[d_ptr, sir::interp::Val::W(1), x_ptr, y_ptr])
-                .unwrap();
-            let after_fallback = it.read_global("d", 160).unwrap();
-            assert_eq!(
-                after_fallback[dirty_off], 0,
-                "short fallback block must clear dirty = 0"
-            );
+            compile_and_assemble_stub(tag, &m, cpu);
+            verify_dirty_snapshot_in_interp(&m, dirty_off);
         }
     }
 }

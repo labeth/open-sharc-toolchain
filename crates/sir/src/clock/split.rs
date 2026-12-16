@@ -139,30 +139,47 @@ impl Split {
     /// `skew.objs`, and any home ahead word C reads directly before A's store. Returns
     /// `None` if any ahead node differs from `lf`'s exact equations.
     pub(crate) fn for_skew(lf: &Lifted, skew: &super::kdesc::SkewDesc) -> Option<Split> {
-        let exact_nodes = lf.dag.len() as Id;
+        let exact = lf.dag.len() as Id;
         let mut stores = BTreeMap::new();
         let mut frame = BTreeSet::new();
         for aw in &skew.ahead_words {
-            if lf.next.get(&aw.home) != Some(&aw.next) || aw.next >= exact_nodes {
-                return None;
-            }
-            stores.insert(aw.home.clone(), aw.next);
-            frame.insert(aw.next);
+            insert_ahead_word(lf, aw, (&mut stores, &mut frame))?;
         }
-        for so in &skew.objs {
-            if so.x_node >= exact_nodes {
-                return None;
-            }
-            frame.insert(so.x_node);
-        }
-        for &r in &skew.kept_home_reads {
-            if r >= exact_nodes {
-                return None;
-            }
-            frame.insert(r);
-        }
+        insert_exact_nodes(skew.objs.iter().map(|o| o.x_node), exact, &mut frame)?;
+        insert_exact_nodes(skew.kept_home_reads.iter().copied(), exact, &mut frame)?;
         Some(Split { stores, frame })
     }
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
+/// Checks that ahead word `aw` matches `lf.next` within `lf.dag` and records it in `(stores, frame)`.
+fn insert_ahead_word(
+    lf: &Lifted,
+    aw: &super::kdesc::AheadWord,
+    out: (&mut BTreeMap<Key, Id>, &mut BTreeSet<Id>),
+) -> Option<()> {
+    if lf.next.get(&aw.home) != Some(&aw.next) || aw.next >= lf.dag.len() as Id {
+        return None;
+    }
+    out.0.insert(aw.home.clone(), aw.next);
+    out.1.insert(aw.next);
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
+/// Inserts every node in `nodes` into `frame`, returning `None` if any node lies outside `0..exact`.
+fn insert_exact_nodes(
+    nodes: impl IntoIterator<Item = Id>,
+    exact: Id,
+    frame: &mut BTreeSet<Id>,
+) -> Option<()> {
+    for n in nodes {
+        if n >= exact {
+            return None;
+        }
+        frame.insert(n);
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -171,21 +188,14 @@ mod tests {
     use crate::clock::{kdesc, lanes, lift, plan, rates};
     use crate::loopcopy::innermost_loops;
 
-    /// A trk-like loop: HP filter (`w0`) -> HP tail shared unit (`hp_out` reading `z0`,
-    /// `Prev(w0)` and `S0`) -> E1 (`w1`, same class as HP) -> E2 (`w2`, reading E1's `z1`)
-    /// plus a total envelope (`w3`, also reading `hp_out`), E2 envelope (`w4`), and
-    /// hysteresis mode/latch (`w6`/`w7`).
-    fn trk_like_sir() -> String {
-        let half = 0.5f32.to_bits();
-        let decay = 0.99f32.to_bits();
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
+    /// Entry block declarations and pointer setup for [`trk_like_sir`].
+    fn trk_like_entry(half: u32, decay: u32) -> String {
         format!(
-            "global @d: dm 160\n\
-             global @x: dm 64\n\
-             global @y: dm 64\n\
+            "global @d: dm 160\nglobal @x: dm 64\nglobal @y: dm 64\n\
              func @f(ptr.dm noalias 160, i32, ptr.dm, ptr.dm) export range %0 6 1 0 1 reserve %0 32 120 {{\n\
              bb0(%0: ptr.dm, %1: i32, %2: ptr.dm, %3: ptr.dm):\n\
-               %4: i32 = const 0\n\
-               %5: i32 = const 1\n\
+               %4: i32 = const 0\n  %5: i32 = const 1\n\
                %6: i32 = const 10\n  %7: ptr.dm = ptradd %0, %6\n\
                %8: i32 = const 11\n  %9: ptr.dm = ptradd %0, %8\n\
                %10: i32 = const 12\n %11: ptr.dm = ptradd %0, %10\n\
@@ -198,73 +208,56 @@ mod tests {
                %24: i32 = const 4\n  %25: ptr.dm = ptradd %0, %24\n\
                %26: i32 = const 6\n  %27: ptr.dm = ptradd %0, %26\n\
                %28: i32 = const 7\n  %29: ptr.dm = ptradd %0, %28\n\
-               %30: f32 = const 0\n\
-               %31: f32 = const {half}\n\
-               %32: f32 = const {decay}\n\
+               %30: f32 = const 0\n  %31: f32 = const {half}\n  %32: f32 = const {decay}\n\
                br bb1(%4)\n\
-             bb1(%40: i32):\n\
-               %41: i1 = cmp.lt %40, %1\n\
-               cbr %41, bb2(), bb3()\n\
-             bb2():\n\
-               %42: ptr.dm = ptradd %2, %40\n\
-               %43: f32 = load %42\n\
-               %44: f32 = load %7\n\
-               %45: f32 = load %17\n\
-               %46: f32 = mul %44, %45\n\
-               %47: f32 = add %46, %43\n\
-               store %17, %47\n\
-               %48: f32 = load %9\n\
-               %49: f32 = load %11\n\
-               %50: f32 = mul %48, %47\n\
-               %51: f32 = mul %49, %45\n\
-               %52: f32 = add %50, %51\n\
-               %53: f32 = sub %43, %52\n\
-               %54: f32 = load %13\n\
-               %55: f32 = load %19\n\
-               %56: f32 = mul %54, %55\n\
-               %57: f32 = add %56, %53\n\
-               store %19, %57\n\
-               %58: f32 = load %15\n\
-               %59: f32 = load %21\n\
-               %60: f32 = mul %58, %59\n\
-               %61: f32 = add %60, %57\n\
-               store %21, %61\n\
-               %62: f32 = load %23\n\
-               %63: f32 = mul %32, %62\n\
-               %64: f32 = abs %53\n\
-               %65: f32 = max %64, %63\n\
-               store %23, %65\n\
-               %66: f32 = load %25\n\
-               %67: f32 = mul %32, %66\n\
-               %68: f32 = abs %61\n\
-               %69: f32 = max %68, %67\n\
-               store %25, %69\n\
-               %70: i32 = load %27\n\
-               %71: i1 = cmp.ne %70, %4\n\
-               %72: i1 = cmp.eq %70, %4\n\
-               %73: f32 = mul %31, %69\n\
-               %74: i1 = cmp.lt %61, %73\n\
-               %75: i1 = cmp.gt %61, %30\n\
-               %76: i1 = and %72, %74\n\
-               %77: i1 = and %71, %75\n\
-               %78: i32 = select %76, %5, %70\n\
-               %79: i32 = select %77, %4, %78\n\
-               store %27, %79\n\
-               %80: f32 = load %29\n\
-               %81: f32 = select %76, %61, %80\n\
-               %82: f32 = select %77, %69, %81\n\
-               store %29, %82\n\
-               %83: f32 = add %82, %65\n\
-               %84: ptr.dm = ptradd %3, %40\n\
-               store %84, %83\n\
-               %85: i32 = add %40, %5\n\
-               br bb1(%85)\n\
-             bb3():\n\
-               ret\n\
-             }}\n"
+             bb1(%40: i32):\n  %41: i1 = cmp.lt %40, %1\n  cbr %41, bb2(), bb3()\n"
         )
     }
 
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
+    /// Filter cascade (`w0` HP -> `hp_out` -> `w1` E1 -> `w2` E2) and envelopes (`w3`, `w4`).
+    fn trk_like_filters() -> &'static str {
+        "bb2():\n\
+           %42: ptr.dm = ptradd %2, %40\n  %43: f32 = load %42\n\
+           %44: f32 = load %7\n  %45: f32 = load %17\n  %46: f32 = mul %44, %45\n\
+           %47: f32 = add %46, %43\n  store %17, %47\n\
+           %48: f32 = load %9\n  %49: f32 = load %11\n  %50: f32 = mul %48, %47\n\
+           %51: f32 = mul %49, %45\n  %52: f32 = add %50, %51\n  %53: f32 = sub %43, %52\n\
+           %54: f32 = load %13\n  %55: f32 = load %19\n  %56: f32 = mul %54, %55\n\
+           %57: f32 = add %56, %53\n  store %19, %57\n\
+           %58: f32 = load %15\n  %59: f32 = load %21\n  %60: f32 = mul %58, %59\n\
+           %61: f32 = add %60, %57\n  store %21, %61\n\
+           %62: f32 = load %23\n  %63: f32 = mul %32, %62\n  %64: f32 = abs %53\n\
+           %65: f32 = max %64, %63\n  store %23, %65\n\
+           %66: f32 = load %25\n  %67: f32 = mul %32, %66\n  %68: f32 = abs %61\n\
+           %69: f32 = max %68, %67\n  store %25, %69\n"
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
+    /// Hysteresis mode/latch (`w6`/`w7`), output store, loop latch and exit for [`trk_like_sir`].
+    fn trk_like_tail() -> &'static str {
+        "  %70: i32 = load %27\n  %71: i1 = cmp.ne %70, %4\n  %72: i1 = cmp.eq %70, %4\n\
+           %73: f32 = mul %31, %69\n  %74: i1 = cmp.lt %61, %73\n  %75: i1 = cmp.gt %61, %30\n\
+           %76: i1 = and %72, %74\n  %77: i1 = and %71, %75\n\
+           %78: i32 = select %76, %5, %70\n  %79: i32 = select %77, %4, %78\n  store %27, %79\n\
+           %80: f32 = load %29\n  %81: f32 = select %76, %61, %80\n\
+           %82: f32 = select %77, %69, %81\n  store %29, %82\n\
+           %83: f32 = add %82, %65\n  %84: ptr.dm = ptradd %3, %40\n  store %84, %83\n\
+           %85: i32 = add %40, %5\n  br bb1(%85)\nbb3():\n  ret\n}\n"
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
+    /// A trk-like loop: HP filter (`w0`) -> HP tail shared unit (`hp_out` reading `z0`,
+    /// `Prev(w0)` and `S0`) -> E1 (`w1`, same class as HP) -> E2 (`w2`, reading E1's `z1`)
+    /// plus a total envelope (`w3`, also reading `hp_out`), E2 envelope (`w4`), and
+    /// hysteresis mode/latch (`w6`/`w7`).
+    fn trk_like_sir() -> String {
+        let entry = trk_like_entry(0.5f32.to_bits(), 0.99f32.to_bits());
+        format!("{entry}{}{}", trk_like_filters(), trk_like_tail())
+    }
+
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
+    /// Lifts `src` and constructs its skew metadata for split unit tests.
     fn lift_and_skew(src: &str) -> (Lifted, kdesc::SkewDesc) {
         let m = crate::parse_module(src).unwrap();
         crate::verify_module(&m).unwrap();
