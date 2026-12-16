@@ -133,7 +133,7 @@ impl Split {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
     /// The split of `lf` for skewed kernel metadata `skew`: A computes each ahead core
     /// word's exact next value and hands C those next values, every crossing node in
     /// `skew.objs`, and any home ahead word C reads directly before A's store. Returns
@@ -313,7 +313,7 @@ mod tests {
         (lf, skew)
     }
 
-    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
     /// The split of trk-like equations (HP core + HP tail crossing node) holds by identity.
     #[test]
     fn trk_like_skew_split_holds() {
@@ -326,7 +326,7 @@ mod tests {
         assert!(split.holds(&lf));
     }
 
-    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
     /// Leaving a crossing value out of `frame` produces a non-trivial obligation that does
     /// not hold by identity (and fails without a prover discharging it).
     #[test]
@@ -344,7 +344,7 @@ mod tests {
         );
     }
 
-    // TRLC-LINKS: REQ-TC-832, REQ-TC-835
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
     /// `Split::for_skew` declines when an ahead word's next node differs from `lf.next`.
     #[test]
     fn split_for_skew_rejects_mismatched_next() {

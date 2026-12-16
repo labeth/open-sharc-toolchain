@@ -2088,7 +2088,7 @@ fn exact_for(
 // Skew-pair split proof, A(0) / A(k + 1) emission, and tail hand-off
 // ---------------------------------------------------------------------------
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-835
+// TRLC-LINKS: REQ-TC-832, REQ-TC-835, REQ-TC-988
 /// Checks that the iteration split (empty when unskewed, [`super::split::Split::for_skew`]
 /// when skewed) holds on `lf`.
 fn skew_split_holds(lf: &Lifted, skew: Option<&super::kdesc::SkewDesc>) -> R<()> {
@@ -2103,7 +2103,7 @@ fn skew_split_holds(lf: &Lifted, skew: Option<&super::kdesc::SkewDesc>) -> R<()>
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-986
 /// Emits A(`stream_off`) into `b`: evaluates the ahead cone on current home words and
 /// `stream_ptrs[s] + stream_off`, loads any next-next stream sample at `stream_off + 1`,
 /// and stores ahead words (`slot + 1`) and crossing/mixed objects into kernel instance `k`.
@@ -2182,7 +2182,7 @@ fn emit_ahead(
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-986, REQ-TC-987
 /// Defines any outside values read by A in `x` (so probes compute `handed` accurately), and
 /// after synthesis appends `A(k + 1)` to `after` in the exact-iteration function.
 fn emit_ahead_in_exact(x: &mut Exact, after: Block, k: Kernel) -> R<()> {
@@ -2211,7 +2211,7 @@ fn emit_ahead_in_exact(x: &mut Exact, after: Block, k: Kernel) -> R<()> {
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-951
+// TRLC-LINKS: REQ-TC-832, REQ-TC-951, REQ-TC-987
 /// Whether outside value `v` of `scope` is purely recomputable from `inst` and constants
 /// (mirrors [`Exact::again`]).
 fn outside_again(scope: &Scope, cx: &Cx, v: Value) -> bool {
@@ -2222,7 +2222,7 @@ fn outside_again(scope: &Scope, cx: &Cx, v: Value) -> bool {
     def.is_some_and(|i| i.args.iter().all(|a| outside_again(scope, cx, *a)))
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-951
+// TRLC-LINKS: REQ-TC-832, REQ-TC-951, REQ-TC-987
 /// Ensures outside value `v` is defined in block 0 of `r.func` (recomputing pure defs or
 /// loading from `env` and recording in `r.handed`), for fast-fire skewed routines.
 fn define_fast_outside(
@@ -2270,7 +2270,7 @@ fn define_fast_outside(
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-951
+// TRLC-LINKS: REQ-TC-832, REQ-TC-951, REQ-TC-987
 /// Appends `A(k + 1)` to the return path of a fast-fire routine built by
 /// [`super::fire::exact_fast`], ensuring any outside values needed by A are defined in
 /// block 0 (for both the pre-synthesis probe and final routine) and checking A reads no
@@ -2360,7 +2360,7 @@ enum DirtyCheck {
     },
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
 /// Address of instance word `off` (signed `i64` offset from `base`).
 fn word_at_i64(b: &mut Builder, base: Value, off: i64) -> Value {
     let k = b.push((Opcode::Const, Type::I32), Imm::Int(off), vec![]);
@@ -2376,7 +2376,7 @@ struct WatchEnv<'a> {
     tail: u32,
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
 /// Collects instance words read by DAG node `n` in a resident coefficient expression.
 /// Returns `None` if a word cannot be tracked statically as a 1-word instance offset.
 fn walk_dag_watch(
@@ -2440,7 +2440,7 @@ fn walk_dag_watch(
     }
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
 /// Collects instance words read by carried coefficient word `ix` (same cone [`Cx::fill`]
 /// evaluates via [`table::coef_value`]).
 fn walk_coef_watch(
@@ -2477,7 +2477,7 @@ fn walk_coef_watch(
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
 /// Instance words `(offset, expected_step)` that the resident table fill (`site.once` via
 /// [`Cx::fill`]) depends on and that the loop's own `tail` iterations can invalidate:
 ///
@@ -2550,7 +2550,7 @@ fn resident_watch_words(site: &Site, tail: u32) -> Option<Vec<(i64, i64)>> {
     Some(watch.into_iter().collect())
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
 /// Decides how the resident dirty word is maintained across `tail` loop iterations and,
 /// when watching words, allocates the snapshot buffer in block 0 of `b.f`.
 fn prepare_dirty_check(b: &mut Builder, site: &Site, tail: u32) -> DirtyCheck {
@@ -2577,7 +2577,7 @@ fn prepare_dirty_check(b: &mut Builder, site: &Site, tail: u32) -> DirtyCheck {
         b.f,
         site.cx.lf.l.header,
         &format!(
-            "skew: dirty snapshot watches {} instance word(s) across tail",
+            "skew: dirty snapshot watches {} instance word(s) across tail (offset, step): {words:?}",
             words.len()
         ),
     );
@@ -2593,7 +2593,7 @@ fn prepare_dirty_check(b: &mut Builder, site: &Site, tail: u32) -> DirtyCheck {
     DirtyCheck::Watch { dirty, snap, words }
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
 /// Post-call hand-off to the loop header: returns `bound` when `tail == 0`, else snapshots
 /// watched resident-fill words (or clears dirty when watching is unavailable) before the
 /// loop runs its own last `tail` iterations and returns `bound - tail`.
@@ -2635,7 +2635,7 @@ fn skew_tail(b: &mut Builder, site: &Site, tail: u32, check: &DirtyCheck) -> Val
     )
 }
 
-// TRLC-LINKS: REQ-TC-832, REQ-TC-869
+// TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
 /// Splits the loop header's exit edge when `check` is [`DirtyCheck::Watch`]: on the
 /// kernel path (`ok`), compares every watched instance word against its pre-tail snapshot
 /// (bitwise `i32` XOR-OR) and clears `dirty` only if at least one word differs.
@@ -2786,7 +2786,7 @@ mod tests {
         resident_watch_words(&site, tail)
     }
 
-    // TRLC-LINKS: REQ-TC-832, REQ-TC-869
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-869, REQ-TC-989
     /// `resident_watch_words` skips fixed words and hot-stored float-compare guess inputs,
     /// watches mode/held/latch words for exact equality (`step = 0`), watches stepping
     /// deadline counters for `+tail`, and returns `None` when lazy or undetermined.

@@ -510,18 +510,18 @@ fn skew_descriptions_parse_and_check_in_ksyn() {
         lazy_off, lazy_skew_default,
         "lazy plan must not skew without SIR_CLOCK_SKEW_LAZY=1"
     );
-    let lazy_skew_optin = KernelDesc::with_skew(true, || {
+    let lazy_skew_on = KernelDesc::with_skew(true, || {
         KernelDesc::with_skew_lazy(true, || sharc_cc::clockk::descriptions(&lm, g_lazy))
     });
-    assert_eq!(lazy_skew_optin.len(), 1);
+    assert_eq!(lazy_skew_on.len(), 1);
     assert!(
-        lazy_skew_optin[0].contains("obj REC.f0")
-            && (lazy_skew_optin[0].contains(" budget TAB.")
-                || lazy_skew_optin[0].contains(" elapsed")),
+        lazy_skew_on[0].contains("obj REC.f0")
+            && (lazy_skew_on[0].contains(" budget TAB.")
+                || lazy_skew_on[0].contains(" elapsed")),
         "SIR_CLOCK_SKEW_LAZY=1 should emit lazy skewed KSD:\n{}",
-        lazy_skew_optin[0]
+        lazy_skew_on[0]
     );
-    let parsed = sharc_ksyn::ksd::parse(&lazy_skew_optin[0]).unwrap();
+    let parsed = sharc_ksyn::ksd::parse(&lazy_skew_on[0]).unwrap();
     sharc_ksyn::check::check(&parsed).unwrap();
 }
 

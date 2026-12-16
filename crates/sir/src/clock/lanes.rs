@@ -782,7 +782,7 @@ impl Lanes {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// All units that run one iteration ahead when skew is active: every leading core in
     /// `self.ahead`, extended to a fixed point with single non-core units (carrying no test,
     /// output, deadline or coefficient word) whose operands lie solely in the ahead set,
@@ -822,7 +822,7 @@ impl Lanes {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Cone of operand nodes feeding every skew pair's partner unit (lane y in `self.pairs`).
     fn skew_partner_inputs(&self, dag: &Dag) -> BTreeSet<Id> {
         let roots: Vec<Id> = self
@@ -836,7 +836,7 @@ impl Lanes {
         dag.cone(&roots).into_iter().collect()
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Whether single non-core unit `u` may join the ahead set `ahead`: pure over `ahead`,
     /// streams and fixed values, touching no `forbidden` root or coefficient word, reading
     /// at least one ahead value, and feeding a skew partner (or shrinking the crossing cut).
@@ -906,7 +906,7 @@ impl Lanes {
     }
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Hot roots that must stay in iteration k (C): outputs, tests, deadlines, budgets and
 /// carried values.
 fn non_ahead_roots(plan: &Plan) -> BTreeSet<Id> {

@@ -33,7 +33,7 @@ thread_local! {
     static SKEW_LAZY_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Skew-pair mode: `0` off (default), `1` tail-1 form (no pre-merged `REC.mN`, no `lane=y`
 /// record store), `2` tail-2 pre-merged `REC.mN` form (`SIR_CLOCK_SKEW=1|2`).
 pub(crate) fn skew_mode() -> u8 {
@@ -47,7 +47,7 @@ pub(crate) fn skew_mode() -> u8 {
     })
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Whether skew pairs are permitted on plans with lazy counters/latches/budget: thread-local
 /// test override, else `SIR_CLOCK_SKEW_LAZY=1` (off by default; measurement setting only).
 pub(crate) fn skew_lazy_on() -> bool {
@@ -261,19 +261,20 @@ pub struct KernelDesc {
 }
 
 impl KernelDesc {
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Runs `f` with skew pairs forced to mode `1` (`on = true`, default tail-1 form) or
     /// `0` (`on = false`) on the current thread (test override for `SIR_CLOCK_SKEW`).
     pub fn with_skew<T>(on: bool, f: impl FnOnce() -> T) -> T {
         Self::with_skew_mode(u8::from(on), f)
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Runs `f` with skew-pair mode `mode` (`0` off, `1` tail-1, `2` tail-2 pre-merged)
     /// forced on the current thread.
     pub fn with_skew_mode<T>(mode: u8, f: impl FnOnce() -> T) -> T {
         struct Reset(Option<u8>);
         impl Drop for Reset {
+            // TRLC-LINKS: REQ-TC-985
             fn drop(&mut self) {
                 SKEW_OVERRIDE.with(|c| c.set(self.0));
             }
@@ -283,12 +284,13 @@ impl KernelDesc {
         f()
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Runs `f` with skew on lazy plans (`SIR_CLOCK_SKEW_LAZY`) forced on or off on the
     /// current thread.
     pub fn with_skew_lazy<T>(on: bool, f: impl FnOnce() -> T) -> T {
         struct Reset(Option<bool>);
         impl Drop for Reset {
+            // TRLC-LINKS: REQ-TC-985
             fn drop(&mut self) {
                 SKEW_LAZY_OVERRIDE.with(|c| c.set(self.0));
             }
@@ -298,13 +300,13 @@ impl KernelDesc {
         f()
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Whether this description uses skew pairs across iterations.
     pub fn is_skewed(&self) -> bool {
         self.skew.is_some()
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Tail iterations left for the loop (`0` when unskewed, `1` or `2` when skewed).
     pub fn skew_tail(&self) -> u32 {
         self.skew.as_ref().map_or(0, |s| s.tail)
@@ -539,7 +541,7 @@ impl Build<'_> {
         Ok(r)
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Pair load `(S[k], S[k + 1])` when both lanes of a skew pair read the same stream.
     fn skew_stream_pair(&mut self, n: Id) -> R<String> {
         if let Some(r) = self
@@ -560,7 +562,7 @@ impl Build<'_> {
         Ok(r)
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Cached `(T_lx, T_ref)` registers for `fsel.ne`: lane x compares unequal (`diff !=
     /// ref`), lane y compares equal (`ref == ref`). Reuses an already-loaded identical-lane
     /// finite float constant when one exists.
@@ -600,7 +602,7 @@ impl Build<'_> {
         pair
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Skew-specific resolution of `(a, b)`: crossing broadcasts, pre-merged `REC.mN` pair
     /// loads, ahead home reads, skew-pair word loads, partner lane-x broadcast via `fsel.ne`,
     /// and general mixed operands inside a skew pair. Returns `Ok(None)` when standard
@@ -699,7 +701,7 @@ impl Build<'_> {
         Ok(None)
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     fn set_in_skew_pair(&mut self, v: bool) -> bool {
         match &mut self.skew {
             Some(sk) => std::mem::replace(&mut sk.in_skew_pair, v),
@@ -707,7 +709,7 @@ impl Build<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Register holding ahead node `n` for iteration `k + 1` in lane y (lane x is ignored).
     fn value_ahead(&mut self, n: Id) -> R<String> {
         if let Some(r) = self
@@ -747,7 +749,7 @@ impl Build<'_> {
         Ok(r)
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Evaluates a non-core ahead closure operation `n` in lane y for iteration `k + 1`.
     fn ahead_op(&mut self, n: Id) -> R<String> {
         let Node::Op(i, kids) = self.dag.node(n).clone() else {
@@ -779,7 +781,7 @@ impl Build<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     fn ahead_select(&mut self, name: String, kids: &[Id]) -> R<String> {
         let Some(la) = self.dag.args_of(kids[0], Opcode::Cmp).map(|k| k.to_vec()) else {
             return Err("an ahead select whose condition is no compare".into());
@@ -805,7 +807,7 @@ impl Build<'_> {
         ))
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Evaluates every crossing node of A for iteration `k + 1` (in lane y) before the guard.
     fn skew_ahead_values(&mut self) -> R<Vec<(String, String, Option<usize>)>> {
         let objs: Vec<SkewObj> = match &self.skew {
@@ -820,7 +822,7 @@ impl Build<'_> {
         Ok(out)
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Emits post-guard next-next stream pair loads (`load S@1`) and private crossing stores
     /// (`store REC.mN x_reg swap`, plus `store REC.mN s_reg lane=y` for pre-merged objects).
     fn skew_post_stores(&mut self, priv_regs: &[(String, String, Option<usize>)]) {
@@ -1233,7 +1235,7 @@ impl Build<'_> {
         Some((x == w).then(|| ky.clone()))
     }
 
-    // TRLC-LINKS: REQ-TC-831, REQ-TC-832
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-985
     /// The store of word `k` with next value `next`: a pair store with its lane y word, a
     /// one-lane store of a single word, nothing for a lane y word. With skew, an ahead core
     /// word stores its loaded lane y value home via `swap`, and a partner word pair-stores
@@ -1319,7 +1321,7 @@ impl Build<'_> {
         )
     }
 
-    // TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-939
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-939, REQ-TC-985
     /// The description text and what the caller resolves.
     fn finish(self) -> R<KernelDesc> {
         let mut t = self.declarations();
@@ -1447,7 +1449,7 @@ fn rewritten(t: &(String, Ref, Ref, bool)) -> bool {
     moves(&t.1) || moves(&t.2)
 }
 
-// TRLC-LINKS: REQ-TC-831, REQ-TC-832
+// TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-985
 /// The nodes of the paired units of `lanes` (operations and own words) with their lanes.
 /// When `skew` is true, skew pairs `(a, b)` with `a` in `lanes.ahead` are oriented with
 /// partner `b` in lane x and leader `a` in lane y.
@@ -1473,13 +1475,13 @@ fn mates(
         .collect()
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Address child of a stream `Load` node, if `n` is one.
 fn stream_load_addr(dag: &Dag, n: Id) -> Option<Id> {
     dag.args_of(n, Opcode::Load).map(|k| k[0])
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// `(base, space)` when `addr` is `PtrAdd(Leaf(base), Leaf(ind))` with `base != ind`.
 fn stream_info(dag: &Dag, ind: Value, addr: Id) -> Option<(Value, Space)> {
     let leaf = |n: Id| match dag.node(n) {
@@ -1497,7 +1499,7 @@ fn stream_info(dag: &Dag, ind: Value, addr: Id) -> Option<(Value, Space)> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Matches every state word of each skew pair `(a, b)` one-to-one with `Node::Prev` and
 /// `plan.stores` entries, populating `(ahead_words, partner_words)`.
 fn match_skew_words(
@@ -1541,7 +1543,7 @@ fn match_skew_words(
     Ok((ahead_words, partner_words))
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Checks that `ahead_ops` are pure over ahead state, fixed values and read-only streams,
 /// and never carry tests, outputs, deadlines, budgets or carried values.
 fn check_ahead_ops(
@@ -1594,7 +1596,7 @@ fn check_ahead_ops(
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Crossing nodes of `ahead_ops` read by any non-ahead unit, store, output, test or deadline.
 fn crossing_nodes(
     plan: &Plan,
@@ -1636,7 +1638,7 @@ fn crossing_nodes(
     crossing
 }
 
-// TRLC-LINKS: REQ-TC-832
+// TRLC-LINKS: REQ-TC-832, REQ-TC-985
 /// Allocates `REC.mN` (when `pre_merge` is set, for `(crossing, read-only stream)` mixed
 /// operands of skew pairs) and `REC.fN` (for remaining crossing nodes) on `b`, returning
 /// `SkewBuild`.
@@ -1749,7 +1751,7 @@ fn prepare_skew(
     })
 }
 
-// TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-936, REQ-TC-939
+// TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-936, REQ-TC-939, REQ-TC-985
 /// Runs [`Build`] for `lanes` (with optional skew state) and returns the finished
 /// [`KernelDesc`].
 fn build_desc(
@@ -1825,7 +1827,7 @@ fn induction(plan: &Plan, params: &[Value]) -> R<Value> {
         .ok_or_else(|| "the carried value is no induction".into())
 }
 
-// TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-936, REQ-TC-939
+// TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-936, REQ-TC-939, REQ-TC-985
 /// The kernel description of the hot path of `plan` (its loop header has parameters
 /// `params`), or why there is none.
 pub(crate) fn describe(plan: &Plan, params: &[Value], opt: &Options) -> R<KernelDesc> {
@@ -1885,7 +1887,7 @@ mod tests {
         assert_eq!(as_record(t, &[(4, Some(5)), (9, None)], &[], "any"), any);
     }
 
-    // TRLC-LINKS: REQ-TC-832
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Thread-local overrides toggle skew modes (0/1/2) and lazy gate cleanly and restore.
     #[test]
     fn with_skew_overrides_and_restores() {
@@ -1906,7 +1908,7 @@ mod tests {
         assert_eq!(skew_lazy_on(), before_lazy);
     }
 
-    // TRLC-LINKS: REQ-TC-832, REQ-TC-900
+    // TRLC-LINKS: REQ-TC-832, REQ-TC-900, REQ-TC-985
     /// Extra skew record objects are declared in `REC` and `swap` / `lane=y` stores stay
     /// untouched when rewriting `INST@` to `REC.w`.
     #[test]
