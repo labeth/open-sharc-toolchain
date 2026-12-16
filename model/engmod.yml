@@ -513,6 +513,10 @@ publications:
   - REQ-TC-977
   - REQ-TC-978
   - REQ-TC-979
+  - REQ-TC-1000
+  - REQ-TC-1001
+  - REQ-TC-1002
+  - REQ-TC-1003
 inferenceHints:
   exclude:
   - target/**

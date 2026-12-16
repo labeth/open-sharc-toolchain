@@ -1463,7 +1463,7 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_SWING` | off | off | the core's times from the swing scheduler (off: below) |
 | `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
 | `SIR_CLOCK_GAIN` | on (II against the loop's sir count) | on (cost decision on the emitted code, below) | a kernel only when it beats the plain loop |
-| `SIR_CLOCK_FIRE_RATE`, `SIR_CLOCK_BLOCK` | (new) | 125 per mille, 16 | the decision's bound on the fire rate, samples a call |
+| `SIR_CLOCK_FIRE_RATE`, `SIR_CLOCK_FIRE_RATES`, `SIR_CLOCK_BLOCK` | (new) | `call` (one fire a call), none, 32 (4.27; were 125 per mille and 16) | the fire rate the decision assumes, per loop, samples a call |
 | `SIR_CLOCK_RECORD`, `_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
 | `SIR_CLOCK_TABLE`, `_ATTEMPTS`, `_STAGES`, `_SPILLS`, `_MIN_II` | on, 40, 3, 0, 0 | the same | unchanged |
 
@@ -1526,7 +1526,7 @@ That check stays as a first filter; the decision is now made on the emitted code
   the exact iteration. A fire that loops (a cycle of its control flow; a block placed out of line that jumps back
   to its join, as sliced fires have, is no loop) or calls another function: no estimate, the loop stays plain.
 - the kernel is kept when `II + B / n + p F < T`, `n` the samples a call (`SIR_CLOCK_BLOCK`, 16) and `p` the bound on
-  the fire rate (`SIR_CLOCK_FIRE_RATE`, 125 per mille). A note on standard error gives every term and the break-even
+  the fire rate (`SIR_CLOCK_FIRE_RATE`, 125 per mille; since 4.27 the terms, the rate and `n` are as 4.27 says). A note on standard error gives every term and the break-even
   fire rate `(T - II - B / n) / F`. Refused loops are compiled plain (all refused: the second compile is the output).
 
 `SIR_CLOCK_GAIN=0` keeps every kernel (measurements). A whole-program build does not clock (`sharc_cc::wp` runs with
@@ -1626,6 +1626,117 @@ the plain loop (break-even fire rate 1.9%), so trk keeps today's loop (192.0, 5e
 (`SIR_CLOCK_GAIN=0`, same kernel, same hash): the estimate's fire rate and fire cost are both above the measured
 ones.
 
+### 4.27 A gain decision that keeps the kernels that win (REQ-TC-1000..1003, drafts, 2026-12-16)
+
+Agent gain1. With ksyn25's kernels (4.26: II 94 / 107 on the adsp-2146x, 116 on the adsp-2156x) trk wins on the bench
+and on the held tone with the kernel kept (`SIR_CLOCK_GAIN=0`), but the decision of 4.25 refused it: it estimated a
+fire at 2101-2180 instructions (the longest paths, every slice's branch, and every kernel instruction outside its
+loop again) against about 1100 cycles measured, and assumed 12.5% fires a sample against 4.3% on the bench and 3.7%
+on the held tone. It also left out what the bound function costs around the kernel's call.
+
+**Where trk's cycles go** (simulator profiles, adsp-2146x `trkp` / adsp-2156x, bench, 256 samples in 8 calls of 32,
+11 fires; cycles):
+
+| part | 2146x | 2156x | the decision's term (instructions) |
+|---|---:|---:|---|
+| plain loop a sample (in the loop's code) | 181.6 (172.3 instructions) | 195.4 (182.2) | `T` 163 / 173 (shortest path) |
+| plain function a call outside its loop | 255 | 252 | |
+| bound function a call around the kernel's call | 788 | 818 | `C` +560 / +613 beyond the plain one |
+| kernel a call besides its iterations | 258 (207 instructions) | about 230 | `B` 229 / 222 (was 465 / 498) |
+| a fire: kernel's way back, routine, exact iteration | 52 + 90 + 954 (841 instructions) | about 55 + 88 + 990 | `F` 40 + 80 + 808 = 928 / 42 + 62 + 843 = 947 (was 2101 / 2180) |
+| the exact iteration's paths (instructions) | | | shortest 745, first order 808, longest 1556 (2146x) |
+
+On the held tone a fire is 1051 / 1066 cycles in the exact iteration (930 / 975 instructions): the bands in their
+mode recompute their levels on every fire.
+
+**The terms** (`crates/sharc-cc/src/clockgain.rs`, REQ-TC-1000, REQ-TC-1001), in instructions read from the two
+listings as before, `II` in cycles:
+
+- `F`, a typical fire (REQ-TC-1000): the kernel's fewest instructions from where its guard leaves the loop (a local
+  call, or a jump out of the body) back to its `DO`, plus the guard's routine and the exact iteration each *to first
+  order in the events*: the path of a fire in which no guarded group changed (the cheapest successor at every
+  branch) with the costliest single departure from it. Why: when the events are rare and independent a fire has one
+  cause, two at once are second order; the expected cost of a fire is then the no-event path plus a weighted mean of
+  the single events' costs, at most the costliest. The listing does not say which branches belong to one event (an
+  event can refill several groups), so the estimate is low when one event takes several departures or when bands in
+  their mode add work to every fire (trk's held tone: 930 against 808 instructions). The longest fire stays a
+  separate number in the note.
+- `B` and `C`, a call (REQ-TC-1001): the kernel's fewest instructions from its entry to its loop and from its loop's
+  end to a return (the budget's forced fires and a count of one take other paths); and what the bound function's
+  fewest-instruction path around the kernel's call costs beyond the plain function's path around its loop: the
+  instance and the record set up and copied back, 16-18 cycles a sample on trk that 4.25 did not count. A SHARC+
+  call (`JUMP _f (DB); ..; DM(I7, M7) = PC;`) is read as a call that comes back after its slots.
+- `T`, the plain loop's shortest path, unchanged: a lower bound, so a kept kernel does not lose on any input at the
+  assumed rate. Its longest path is reported (1014 / 1053 on trk): what an input that keeps the plain loop on its
+  long paths, as the held tone does (505 / 486 cycles a sample there), gains.
+- `n`, the samples a call: `SIR_CLOCK_BLOCK` is now 32, the block every Faust harness of the toolchain runs
+  (`BENCH_B`); it was 16.
+
+The kernel is kept when `II + (B + C) / n + p F < T`. The note gives every term, the rate and where it comes from,
+the break-even rate, the cost a sample when every sample fires (typical, and with the longest fire) and the plain
+loop's longest path (REQ-TC-1003).
+
+**The fire rate** (REQ-TC-1002). The three options considered:
+
+- *Derived statically from the guards.* Not sound for a guard that reads the input: the rate is a property of the
+  input, not of the code. The band program of the tests (`clockk_bands`, "pm") fires on none of the samples of its
+  quiet patterns, about half of those with an event at sample 32 and about 95% of those with an early event (its set
+  condition, the filter below half the envelope, and its clear condition, the filter above zero, overlap, so its mode
+  toggles on every sample while the envelope decays): 31 against 74 cycles a sample, then 310 against 74, with the
+  same code. Counter horizons give a lower bound on the rate (the budget's forced fires), not an upper one; hysteresis
+  widths bound the rate only for a guard over a smoothed value with a known slew, which the listing does not show.
+- *A conservative bound.* With no static bound the only safe bound is every sample, the WCET case that
+  `-fwcet-safe` covers; any lower "bound" is an assumption by another name.
+- *A per-loop rate from the user*, with a stated default. Chosen: `SIR_CLOCK_FIRE_RATES=func=rate,..` (per mille,
+  the function whose loop it is, with or without its `_`) for a loop whose rate is known (a profile: sharc-bench's
+  per-function counts give the exact iteration's entries a sample), else `SIR_CLOCK_FIRE_RATE` (per mille) for every
+  loop, else one fire a call, `1 / n` (3.1% at 32 samples). One fire a call is the control-rate unit of a
+  block-processing loop (its controls are read once a call), so the default asks: does a call with one event in it
+  beat the plain call? The decision answers for that assumption and says so; the note's break-even rate is what to
+  compare a measured rate with.
+
+The held/worst input does not override the decision: comparing with `T` already means the kernel wins on every
+input at the assumed rate, and a rule that kept a kernel for its held-input gain would keep one that loses on the
+bench. The held gain is reported instead.
+
+**trk** (`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` with ksyn25's search settings: call guard, swing times, record; the search
+replayed from its cache):
+
+| CPU, form | II | `B`, `C` | `F` | at 3.1% | `T` | break-even | measured break-even | decision |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 2146x `trkp` | 94 | 229, +560 | 928 | 148 | 163 | 4.8% | about 5.8% | kept |
+| 2146x `trkr` | 107 | 216, +561 | 921 | 160 | 163 | 3.4% | about 5.1% | kept |
+| 2156x `trkp`, `trkr` | 116 | 222, +613 | 947 | 172 | 173 | 3.3% | about 4.8% | kept |
+
+Every sample fires: 1047-1089 cycles a sample estimated (1112-1144 measured, 4.26). The estimate's break-even is
+below the measured one on all three (the plain loop's `T` is a lower bound, 163 / 173 against 172 / 182
+instructions run a sample on the bench), so it errs towards the plain loop: at the bench's measured 4.3% the decision
+would keep `trkp` on the 2146x and refuse the two kernels whose bench gain is smallest. The listings with the gain
+decision on are byte for byte the listings with `SIR_CLOCK_GAIN=0`. Cycles a sample (sharc-bench `--fast`, one run
+each; hashes today's: bench 5e6318e4, held tone 008d70a0):
+
+| build | 2146x `trkp` | 2146x `trkr` | 2156x `trkp` | 2156x `trkr` |
+|---|---:|---:|---:|---:|
+| today (switch off), bench / held tone | 192.0 / 517.9 | 192.0 / 517.9 | 205.9 / 499.6 | 205.9 / 499.6 |
+| switch on, gain decision on (kept), bench / held tone | 175.6 / 180.8 | 183.4 / 189.3 | 198.1 / 203.7 | 198.1 / 203.7 |
+
+Fires: 11 of 256 on the bench (4.3%), 150 of 4096 on the held tone (3.7%). The bench row "today" is the total a
+sample (4.26 gives 203.3 for the 2156x: the function's own cycles); the held tone is 2.5-2.9 times faster with the
+kernel.
+
+**The band program** (`clock_default.rs`): II 25 / 28, `B` 102 / 95, `C` +58 / +60, `F` 181 / 183, `T` 71 / 72,
+break-even 22.7% / 21.4%: kept at one fire a call and at 1%; with its patterns' rate given for its loop
+(`SIR_CLOCK_FIRE_RATES=f=500`) the listing is today's. So the band program is now refused for a documented reason:
+its patterns fire on about half their samples, which only the user (or a profile) can tell the compiler; at the
+default assumption its kernel is kept, and it does win on inputs whose guard is quiet (31 against 74 cycles a sample
+on its quiet patterns). Programs without a bound loop, or whose estimate fails (no single hardware loop, a fire that
+loops or calls), stay plain as before.
+
+**Known bias.** The terms count instructions; stalls add 5-10% to the plain loop, 12-25% to trk's fire paths and
+about 35% to the band program's (calls, loop pops and taken branches on short paths). The band program's fire is
+181 instructions estimated (211 a sample with every sample firing) against about 230 instructions and 310 cycles a sample measured when nearly every sample fires. A stall
+model over the listing (sharc_isa::machine's flow costs and hazards) would make both sides cycles; not done here.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
@@ -1693,6 +1804,10 @@ ones.
 - REQ-TC-947: `-fwcet-safe` through sharc-build and sharc-faust (4.25).
 - REQ-TC-948: the module's survey for clocking only when one of its functions may be clocked (4.25).
 - REQ-TC-949: a kernel kept only when its cost estimate on the emitted code beats the plain loop (4.25).
+- REQ-TC-1000: the gain decision weighs a typical fire (first order in the events), the worst one reported (4.27).
+- REQ-TC-1001: the gain decision weighs what a call costs in the kernel and its caller (4.27).
+- REQ-TC-1002: the fire rate of the gain decision is an assumption, per loop when given; one fire a call by default (4.27).
+- REQ-TC-1003: the gain decision reports the every-sample-fires cost and the plain loop's longest path (4.27).
 
 ## 6. Gates (S2)
 

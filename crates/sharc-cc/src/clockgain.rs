@@ -1,28 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! The gain decision of clocked loops (docs/design/clocking.md 4.25, REQ-TC-949): a loop
-//! bound to a kernel keeps its kernel only when the kernel's cost estimate a sample is below
-//! a lower bound of the plain loop's, both read from the code the backend emitted.
+//! The gain decision of clocked loops (docs/design/clocking.md 4.25 and 4.27, REQ-TC-949,
+//! REQ-TC-1000..1003): a loop bound to a kernel keeps its kernel only when the kernel's
+//! cost estimate a sample is below a lower bound of the plain loop's, both read from the
+//! code the backend emitted.
 //!
 //! A compilation that bound loops ([`crate::clockk::take_bids`]) is compiled a second time
-//! without the pass (`SIR_CLOCK=0`): its listing is the plain code. Per bound loop:
+//! without the pass (`SIR_CLOCK=0`): its listing is the plain code. Per bound loop, in
+//! instructions (an issue cycle each; stalls only add):
 //!
 //! - `T`, the plain loop's cycles a sample, at least: the fewest instructions on a path
-//!   through one iteration of the function's one hardware loop (stalls only add to it).
-//!   A function whose plain code has no hardware loop, or more than one, gives no `T`:
-//!   which loop was clocked is not clear, so the loop stays plain.
-//! - `B`, the kernel's cost a call besides its iterations, at most: its instructions outside
-//!   its hardware loop, each once.
-//! - `F`, the cost of a fire, at most: `B` again (the kernel enters its loop anew after a
-//!   fire) plus the longest path through the guard's routine and through the exact
-//!   iteration. A fire that runs a loop or calls a function gives no `F`.
+//!   through one iteration of the function's one hardware loop. A function whose plain code
+//!   has no hardware loop, or more than one, gives no `T`: which loop was clocked is not
+//!   clear, so the loop stays plain. The longest path is reported (an input that keeps the
+//!   plain loop on its long paths, as trk's held tone does).
+//! - `B`, the kernel's cost a call besides its iterations and fires: the fewest
+//!   instructions from its entry to its loop and from its loop's end to a return.
+//! - `C`, the bound function's cost a call around the kernel's call less the plain
+//!   function's around its loop (the instance and the record set up and copied back).
+//! - `F`, a typical fire: the kernel's way from its guard back into its loop, and the
+//!   guard's routine and the exact iteration each to first order in the events: the path a
+//!   fire takes when no guarded group changed (the cheapest successor at every branch)
+//!   with the costliest single departure from it ([`first_order`]). A fire that runs a loop
+//!   or calls a function gives no `F`. The worst fire (every instruction of the kernel
+//!   outside its loop, the routine's and the exact iteration's longest paths) is reported.
 //! - `II`, the kernel's cycles an iteration.
 //!
-//! The kernel is kept when `II + B / n + p F < T`, with `n` the samples a call
-//! (`SIR_CLOCK_BLOCK`) and `p` a bound on the fires a sample (`SIR_CLOCK_FIRE_RATE`, per
-//! mille); a note gives every term and the break-even fire rate `(T - II - B / n) / F`.
-//! Refused loops are compiled plain (when every loop is refused the second compile is the
-//! output); `SIR_CLOCK_GAIN=0` keeps every kernel, a setting for measurements.
+//! The kernel is kept when `II + (B + C) / n + p F < T`, with `n` the samples a call
+//! (`SIR_CLOCK_BLOCK`, 32) and `p` the fires a sample assumed: the loop's own rate
+//! (`SIR_CLOCK_FIRE_RATES=func=rate,..`, per mille), else `SIR_CLOCK_FIRE_RATE` (per
+//! mille), else one fire a call (`1 / n`). The rate is an assumption about the input, not
+//! a bound the code gives (4.27). A note gives every term, the break-even fire rate
+//! `(T - II - (B + C) / n) / F`, the cost when every sample fires and the plain loop's
+//! longest path. Refused loops are compiled plain (when every loop is refused the second
+//! compile is the output); `SIR_CLOCK_GAIN=0` keeps every kernel, a setting for
+//! measurements.
 
 use crate::clockk::{self, Bid};
 use sir::clock::settings;
@@ -152,7 +164,8 @@ fn successors(c: &Code) -> Vec<BTreeSet<usize>> {
     let mut succ = vec![BTreeSet::new(); n];
     let mut falls = vec![true; n];
     for (i, s) in c.ins.iter().enumerate() {
-        let (target, stop) = edges(c, i, flow(s));
+        let f = if jump_call(c, i) { Flow::Next } else { flow(s) };
+        let (target, stop) = edges(c, i, f);
         let target = target.filter(|(from, _)| *from < n);
         target.into_iter().for_each(|(from, t)| {
             succ[from].insert(t);
@@ -166,6 +179,30 @@ fn successors(c: &Code) -> Vec<BTreeSet<usize>> {
         succ[i].insert(i + 1);
     });
     succ
+}
+
+// TRLC-LINKS: REQ-TC-1001
+/// Whether instruction `i` of `c` is a call in the SHARC+ form: a delayed jump to a
+/// function whose second slot pushes the return address (`JUMP _f (DB); ..;
+/// DM(I7, M7) = PC;`); control comes back after the slots.
+fn jump_call(c: &Code, i: usize) -> bool {
+    let s = &c.ins[i];
+    let k = s
+        .find("JUMP ")
+        .filter(|&k| k == 0 || !s[..k].ends_with('C'));
+    let far = k.is_some_and(|k| !s[k + 5..].trim_start().starts_with(".L"));
+    let pushes = c
+        .ins
+        .get(i + 2)
+        .is_some_and(|t| t.replace(' ', "").ends_with("=PC;"));
+    far && s.contains("(DB)") && pushes
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// Whether instruction `i` of `c` calls a function (`CALL`, `CJUMP`, or [`jump_call`]).
+fn is_call(c: &Code, i: usize) -> bool {
+    let s = &c.ins[i];
+    s.contains("CALL") || s.contains("CJUMP") || jump_call(c, i)
 }
 
 // TRLC-LINKS: REQ-TC-949
@@ -225,45 +262,99 @@ fn shortest(succ: &[BTreeSet<usize>], (a, b): (usize, usize)) -> Option<u32> {
 
 // TRLC-LINKS: REQ-TC-949
 /// The plain loop's cycles a sample, at least: the fewest instructions through one
-/// iteration of the one hardware loop of `c`.
-fn plain_cost(c: &Code) -> Result<u32, String> {
-    let loops = do_loops(c);
-    let [body] = loops.as_slice() else {
-        return Err(format!(
-            "the plain code has {} hardware loops, so which one was clocked is not clear",
-            loops.len()
-        ));
-    };
-    shortest(&successors(c), *body).ok_or_else(|| "no path through the plain loop".into())
+/// iteration of the one hardware loop of `c`; and the most, when its body has no cycle
+/// (an input that keeps the loop on its long paths).
+fn plain_cost(c: &Code) -> Result<(u32, Option<u32>), String> {
+    let body = one_loop(c, "the plain code")?;
+    let succ = successors(c);
+    let least = shortest(&succ, body).ok_or("no path through the plain loop")?;
+    // The body alone, entered at its first instruction.
+    let (a, b) = body;
+    let inside: Vec<BTreeSet<usize>> = (a..=b)
+        .map(|x| {
+            succ[x]
+                .iter()
+                .filter(|y| (a..=b).contains(*y))
+                .map(|y| y - a)
+                .collect()
+        })
+        .collect();
+    Ok((least, dag_longest(&inside)))
 }
 
 // TRLC-LINKS: REQ-TC-949
-/// The longest path from the entry of `c`, in instructions; `Err` when its code has a
-/// loop or calls a function other than `counted` (whose cost the caller adds).
-fn longest(c: &Code, counted: &str) -> Result<u32, String> {
-    let calls = |s: &&String| s.contains("CALL") || s.contains("CJUMP");
-    let counted_call = |s: &&String| {
+/// The one hardware loop of `c` (`what` names the code in the error).
+fn one_loop(c: &Code, what: &str) -> Result<(usize, usize), String> {
+    match do_loops(c).as_slice() {
+        [body] => Ok(*body),
+        loops => Err(format!(
+            "{what} has {} hardware loops, so which one was clocked is not clear",
+            loops.len()
+        )),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1000
+/// Checks that the code of a fire, `c`, has no loop and calls no function other than
+/// `counted` (whose cost the caller adds); its flow when it has none.
+fn fire_flow(c: &Code, counted: &str) -> Result<Vec<BTreeSet<usize>>, String> {
+    let counted_call = |s: &String| {
         s.split([' ', ';'])
             .any(|w| !counted.is_empty() && w == counted)
     };
-    if let Some(s) = c.ins.iter().filter(calls).find(|s| !counted_call(s)) {
+    let mut calls = (0..c.ins.len())
+        .filter(|&i| is_call(c, i))
+        .map(|i| &c.ins[i]);
+    if let Some(s) = calls.find(|s| !counted_call(s)) {
         return Err(format!("it calls a function ({s})"));
     }
     if !do_loops(c).is_empty() {
         return Err("it runs a hardware loop".into());
     }
+    Ok(successors(c))
+}
+
+/// The paths of the code of a fire, in instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FirePaths {
+    /// To first order in the events: the longest path that leaves the cheapest way at
+    /// most once ([`first_order`]).
+    typical: u32,
+    /// The longest path (every branch the costly way).
+    longest: u32,
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1000
+/// The paths from the entry of `c` ([`FirePaths`]); `Err` when its code has a loop or
+/// calls a function other than `counted`.
+fn fire_paths(c: &Code, counted: &str) -> Result<FirePaths, String> {
+    let succ = fire_flow(c, counted)?;
     if c.ins.is_empty() {
-        return Ok(0);
+        return Ok(FirePaths {
+            typical: 0,
+            longest: 0,
+        });
     }
-    dag_longest(&successors(c)).ok_or_else(|| "it has a loop".into())
+    let order = topo(&succ).ok_or("it has a loop")?;
+    Ok(FirePaths {
+        typical: first_order(&succ, &order),
+        longest: dag_longest(&succ).ok_or("it has a loop")?,
+    })
 }
 
 // TRLC-LINKS: REQ-TC-949
-/// The longest path from instruction 0 through `succ`, each instruction one; `None` when
-/// a cycle is reachable from it. A jump back in the layout is no loop by itself (blocks
-/// placed out of line jump back to where they join).
-fn dag_longest(succ: &[BTreeSet<usize>]) -> Option<u32> {
-    // Kahn's order over the instructions reachable from the entry.
+/// The longest path from the entry of `c`, in instructions; `Err` when its code has a
+/// loop or calls a function other than `counted` (whose cost the caller adds).
+#[cfg(test)]
+fn longest(c: &Code, counted: &str) -> Result<u32, String> {
+    fire_paths(c, counted).map(|p| p.longest)
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// The instructions reachable from instruction 0 through `succ` in an order where each
+/// comes before its successors (Kahn's); `None` when a cycle is reachable. A jump back in
+/// the layout is no loop by itself (blocks placed out of line jump back to where they join).
+fn topo(succ: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
     let seen = reachable(succ);
     let mut preds = vec![0usize; succ.len()];
     succ.iter()
@@ -283,14 +374,48 @@ fn dag_longest(succ: &[BTreeSet<usize>]) -> Option<u32> {
             ready.extend((preds[y] == 0).then_some(y));
         }
     }
-    if order.len() < seen.iter().filter(|&&r| r).count() {
-        return None;
+    (order.len() == seen.iter().filter(|&&r| r).count()).then_some(order)
+}
+
+// TRLC-LINKS: REQ-TC-949
+/// The longest path from instruction 0 through `succ`, each instruction one; `None` when
+/// a cycle is reachable from it.
+fn dag_longest(succ: &[BTreeSet<usize>]) -> Option<u32> {
+    if succ.is_empty() {
+        return Some(0);
     }
+    let order = topo(succ)?;
     let mut best = vec![0u32; succ.len()];
     for &x in order.iter().rev() {
         best[x] = 1 + succ[x].iter().map(|&t| best[t]).max().unwrap_or(0);
     }
     Some(best[0])
+}
+
+// TRLC-LINKS: REQ-TC-1000
+/// The typical path of a fire, to first order in its events: from instruction 0 the
+/// longest path that takes a successor other than a cheapest one (from which the rest is
+/// shortest) at most once. The cheapest successors make the path of a fire in which no
+/// guarded group changes; a fire has a cause, and when the events are rare and
+/// independent a fire has one of them (two together are second order), so the typical
+/// fire is that path with the costliest single departure. `order` is [`topo`]'s.
+fn first_order(succ: &[BTreeSet<usize>], order: &[usize]) -> u32 {
+    let n = succ.len();
+    let (mut short, mut none, mut one) = (vec![0u32; n], vec![0u32; n], vec![0u32; n]);
+    for &x in order.iter().rev() {
+        let least = succ[x].iter().map(|&y| short[y]).min();
+        let Some(m) = least else {
+            (short[x], none[x], one[x]) = (1, 1, 1);
+            continue;
+        };
+        let (stay, leave): (Vec<usize>, Vec<usize>) = succ[x].iter().partition(|&&y| short[y] == m);
+        let most = |v: &[usize], of: &[u32]| v.iter().map(|&y| of[y]).max().unwrap_or(0);
+        let on = most(&stay, &one).max(most(&leave, &none));
+        short[x] = 1 + m;
+        none[x] = 1 + most(&stay, &none);
+        one[x] = 1 + on;
+    }
+    one[0]
 }
 
 // TRLC-LINKS: REQ-TC-949
@@ -307,38 +432,157 @@ fn reachable(succ: &[BTreeSet<usize>]) -> Vec<bool> {
     seen
 }
 
-// TRLC-LINKS: REQ-TC-949
-/// The kernel's instructions outside its hardware loop (each once): what a call costs
-/// besides its iterations, at most.
-fn call_cost(c: &Code) -> Result<u32, String> {
+// TRLC-LINKS: REQ-TC-1001
+/// The flow of `c` with the bodies of its hardware loops left out: a `DO` goes on to the
+/// instruction after its body. The paths through it are what a call costs besides the
+/// loops' iterations.
+fn collapsed(c: &Code) -> Vec<BTreeSet<usize>> {
+    let mut succ = successors(c);
     let loops = do_loops(c);
-    let [(a, b)] = loops.as_slice() else {
-        return Err(format!("the kernel has {} hardware loops", loops.len()));
-    };
-    Ok(u32::try_from(c.ins.len() - (b - a + 1)).unwrap_or(u32::MAX))
+    let inside = |y: &usize| loops.iter().any(|&(a, b)| (a..=b).contains(y));
+    for &(a, b) in &loops {
+        succ[a - 1] = BTreeSet::from([b + 1]);
+    }
+    for (x, s) in succ.iter_mut().enumerate() {
+        if inside(&x) {
+            s.clear();
+        } else {
+            s.retain(|y| !inside(y) && *y < c.ins.len());
+        }
+    }
+    succ
 }
 
-/// The terms of the decision for one kernel.
+// TRLC-LINKS: REQ-TC-1001
+/// The fewest instructions from each of `from` (each counted) to each instruction of
+/// `succ`; `None` where none reaches.
+fn distances(succ: &[BTreeSet<usize>], from: &[usize]) -> Vec<Option<u32>> {
+    let mut dist = vec![None; succ.len()];
+    let mut todo = std::collections::VecDeque::new();
+    for &f in from.iter().filter(|&&f| f < succ.len()) {
+        dist[f] = Some(1);
+        todo.push_back(f);
+    }
+    while let Some(x) = todo.pop_front() {
+        let d = dist[x].unwrap_or(0);
+        let new: Vec<usize> = succ[x]
+            .iter()
+            .copied()
+            .filter(|&y| dist[y].is_none())
+            .collect();
+        new.iter().for_each(|&y| dist[y] = Some(d + 1));
+        todo.extend(new);
+    }
+    dist
+}
+
+// TRLC-LINKS: REQ-TC-1001
+/// The fewest instructions of `succ` (a [`collapsed`] flow) on a path from its entry
+/// through instruction `via` to a return (an instruction without successors).
+fn through(succ: &[BTreeSet<usize>], via: usize) -> Option<u32> {
+    let to = distances(succ, &[0])[via]?;
+    let after = distances(succ, &[via]);
+    let ends = (0..succ.len()).filter(|&x| succ[x].is_empty());
+    let back = ends.filter_map(|x| after[x]).min()?;
+    Some(to + back - 1)
+}
+
+// TRLC-LINKS: REQ-TC-1001
+/// The kernel's cost a call besides its iterations and its fires: the fewest instructions
+/// from its entry to its loop and from its loop's end to a return (the budget's forced
+/// fires and a count of one take other paths); and the most, every instruction outside
+/// the loop once.
+fn call_cost(c: &Code) -> Result<(u32, u32), String> {
+    let (a, b) = one_loop(c, "the kernel")?;
+    let succ = collapsed(c);
+    let path = through(&succ, a - 1).ok_or("no path through the kernel's loop")?;
+    let all = u32::try_from(c.ins.len() - (b - a + 1)).unwrap_or(u32::MAX);
+    Ok((path, all))
+}
+
+// TRLC-LINKS: REQ-TC-1000
+/// The local label a `CALL` of instruction `s` goes to, if any.
+fn local_call(s: &str) -> Option<&str> {
+    let k = s.find("CALL ")?;
+    let target = s[k + 5..].trim_start();
+    let end = target.find([' ', ';', '(']).unwrap_or(target.len());
+    target.starts_with(".L").then(|| &target[..end])
+}
+
+// TRLC-LINKS: REQ-TC-1000
+/// What a fire costs in the kernel itself: the fewest instructions from where its guard
+/// leaves the loop (a local call or a jump out of the body) back to the loop's `DO`
+/// (the routine's call counted once; the routine is weighed apart).
+fn reentry(c: &Code) -> Result<u32, String> {
+    let (a, b) = one_loop(c, "the kernel")?;
+    let succ = successors(c);
+    let mut exits = BTreeSet::new();
+    for (s, next) in c.ins.iter().zip(&succ).take(b + 1).skip(a) {
+        let call = local_call(s).and_then(|l| c.labels.get(l));
+        exits.extend(call.copied());
+        exits.extend(
+            next.iter()
+                .filter(|y| !(a..=b).contains(*y) && **y != b + 1),
+        );
+    }
+    let from: Vec<usize> = exits.into_iter().collect();
+    let flow = collapsed(c);
+    let back = from
+        .iter()
+        .filter_map(|&t| distances(&flow, &[t])[a - 1])
+        .min();
+    back.ok_or_else(|| "no path from its guard back into its loop".into())
+}
+
+// TRLC-LINKS: REQ-TC-1001
+/// What the bound function `with` costs a call around its kernel's call (`kernel`)
+/// beyond what the plain function `plain` costs around its loop: each the fewest
+/// instructions from its entry to a return, the hardware loops left out. The instance
+/// and the record the bound function sets up and copies back are in it.
+fn caller_cost(with: &Code, kernel: &str, plain: &Code) -> Result<i64, String> {
+    let names = |s: &String| s.split([' ', ';']).any(|w| w == kernel);
+    let flow = collapsed(with);
+    let sites = (0..with.ins.len()).filter(|&x| is_call(with, x) && names(&with.ins[x]));
+    let bound = sites.filter_map(|x| through(&flow, x)).min();
+    let bound = bound.ok_or("no path through the kernel's call")?;
+    let (a, _) = one_loop(plain, "the plain code")?;
+    let plain = through(&collapsed(plain), a - 1).ok_or("no path through the plain loop")?;
+    Ok(i64::from(bound) - i64::from(plain))
+}
+
+/// The terms of the decision for one kernel, in instructions (an issue cycle each) but
+/// `ii`, which is cycles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Terms {
     /// The kernel's cycles an iteration.
     ii: u32,
-    /// A call besides its iterations, at most.
+    /// A call besides its iterations and fires: the kernel's path to and from its loop,
+    /// and every instruction outside its loop once.
     call: u32,
-    /// A fire, at most.
+    call_max: u32,
+    /// The bound function a call around the kernel's call, less the plain function's
+    /// around its loop.
+    caller: i64,
+    /// A fire, typical: the kernel's way back into its loop, the routine and the exact
+    /// iteration each to first order in the events ([`first_order`]).
     fire: u32,
-    /// The plain loop a sample, at least.
+    /// A fire, at most: every instruction of the kernel outside its loop, the routine's
+    /// and the exact iteration's longest paths.
+    fire_max: u32,
+    /// The plain loop a sample, at least, and at most (when its body has no cycle).
     plain: u32,
+    plain_max: Option<u32>,
 }
 
 impl Terms {
-    // TRLC-LINKS: REQ-TC-949
+    // TRLC-LINKS: REQ-TC-949, REQ-TC-1001
     /// The kernel's cycles a sample for `n` samples a call and `p` fires a sample.
     fn kernel(&self, n: u32, p: f64) -> f64 {
-        f64::from(self.ii) + f64::from(self.call) / f64::from(n.max(1)) + p * f64::from(self.fire)
+        let per_call = f64::from(self.call) + self.caller as f64;
+        f64::from(self.ii) + per_call / f64::from(n.max(1)) + p * f64::from(self.fire)
     }
 
-    // TRLC-LINKS: REQ-TC-949
+    // TRLC-LINKS: REQ-TC-949, REQ-TC-1002
     /// The fire rate at which the kernel costs what the plain loop does (`None`: above
     /// the plain loop even without fires).
     fn break_even(&self, n: u32) -> Option<f64> {
@@ -355,28 +599,57 @@ fn get<'a>(m: &'a BTreeMap<String, Code>, s: &str) -> Result<&'a Code, String> {
         .ok_or_else(|| format!("no code for {s}"))
 }
 
-// TRLC-LINKS: REQ-TC-949
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1000, REQ-TC-1001
 /// The terms for `bid` from the listing with kernels and the plain one.
 fn terms(
     bid: &Bid,
     with: &BTreeMap<String, Code>,
     plain: &BTreeMap<String, Code>,
 ) -> Result<Terms, String> {
-    let plain = plain_cost(get(plain, &bid.func)?)?;
-    let call = call_cost(get(with, &bid.kernel)?)?;
-    let routine =
-        longest(get(with, &bid.routine)?, &bid.exact).map_err(|e| format!("the routine: {e}"))?;
+    let (least, most) = plain_cost(get(plain, &bid.func)?)?;
+    let kernel = get(with, &bid.kernel)?;
+    let (call, call_max) = call_cost(kernel)?;
+    let back = reentry(kernel)?;
+    let caller = caller_cost(get(with, &bid.func)?, &bid.kernel, get(plain, &bid.func)?)?;
+    let routine = fire_paths(get(with, &bid.routine)?, &bid.exact)
+        .map_err(|e| format!("the routine: {e}"))?;
     let exact =
-        longest(get(with, &bid.exact)?, "").map_err(|e| format!("the exact iteration: {e}"))?;
+        fire_paths(get(with, &bid.exact)?, "").map_err(|e| format!("the exact iteration: {e}"))?;
     Ok(Terms {
         ii: bid.ii,
         call,
-        fire: call + routine + exact,
-        plain,
+        call_max,
+        caller,
+        fire: back + routine.typical + exact.typical,
+        fire_max: call_max + routine.longest + exact.longest,
+        plain: least,
+        plain_max: most,
     })
 }
 
-// TRLC-LINKS: REQ-TC-949
+// TRLC-LINKS: REQ-TC-1002
+/// The fires a sample the decision assumes for the loop of function `func` over `n`
+/// samples a call, and where the rate comes from: the loop's entry `func=rate` of
+/// `SIR_CLOCK_FIRE_RATES` (a list separated by commas, per mille; `func` with or without
+/// its leading `_`), else `SIR_CLOCK_FIRE_RATE` per mille, else (`call`, the default) one
+/// fire a call, `1 / n`.
+fn fire_rate(func: &str, n: u32) -> (f64, &'static str) {
+    let bare = func.strip_prefix('_').unwrap_or(func);
+    let list = settings::value("SIR_CLOCK_FIRE_RATES");
+    let own = list
+        .split(',')
+        .filter_map(|e| e.split_once('='))
+        .filter(|(f, _)| f.trim().strip_prefix('_').unwrap_or(f.trim()) == bare)
+        .find_map(|(_, r)| r.trim().parse::<u32>().ok());
+    let given = settings::value("SIR_CLOCK_FIRE_RATE").parse::<u32>().ok();
+    match (own, given) {
+        (Some(r), _) => (f64::from(r) / 1000.0, "the loop's"),
+        (None, Some(r)) => (f64::from(r) / 1000.0, "given"),
+        (None, None) => (1.0 / f64::from(n.max(1)), "one a call"),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1002, REQ-TC-1003
 /// Whether `bid` keeps its kernel, and the note that says why.
 fn decide(
     bid: &Bid,
@@ -384,8 +657,7 @@ fn decide(
     plain: &BTreeMap<String, Code>,
 ) -> (bool, String) {
     let n = settings::number("SIR_CLOCK_BLOCK");
-    let p_mille = settings::number("SIR_CLOCK_FIRE_RATE");
-    let p = f64::from(p_mille) / 1000.0;
+    let (p, source) = fire_rate(&bid.func, n);
     let t = match terms(bid, with, plain) {
         Ok(t) => t,
         Err(e) => {
@@ -404,12 +676,19 @@ fn decide(
         .break_even(n)
         .map_or("none".to_string(), |e| format!("{:.1}%", e * 100.0));
     let verdict = if keep { "kept" } else { "the loop stays plain" };
+    let every = t.kernel(n, 1.0);
+    let worst =
+        f64::from(t.ii) + f64::from(t.call_max) / f64::from(n.max(1)) + f64::from(t.fire_max);
+    let long = t.plain_max.map_or("unknown".to_string(), |m| m.to_string());
     let note = format!(
-        "kernel {}: II {} + a call {} over {n} samples + a fire {} at {:.1}% = {k:.0} cycles a \
-         sample, the plain loop at least {}; break-even fire rate {even}; {verdict}",
+        "kernel {}: II {} + a call {} and {:+} in the caller over {n} samples + a fire {} at \
+         {:.1}% ({source}) = {k:.0} cycles a sample, the plain loop at least {}; break-even \
+         fire rate {even}; {verdict} (every sample fires: {every:.0}, at most {worst:.0}; \
+         the plain loop at most {long})",
         bid.kernel,
         t.ii,
         t.call,
+        t.caller,
         t.fire,
         p * 100.0,
         t.plain
@@ -489,7 +768,8 @@ _g:
         assert_eq!(c.ins.len(), 12);
         assert_eq!(do_loops(c), vec![(2, 8)]);
         // Load, compare, the jump, the store: the three increments are skipped.
-        assert_eq!(plain_cost(c), Ok(4));
+        assert_eq!(plain_cost(c), Ok((4, Some(7))));
+        // The longest path: the three increments too.
         assert_eq!(f["_g"].ins, vec!["RTS;".to_string()]);
     }
 
@@ -527,20 +807,116 @@ _g:
         assert_eq!(longest(&f["_e"], ""), Ok(6));
     }
 
-    // TRLC-LINKS: REQ-TC-949
+    // TRLC-LINKS: REQ-TC-949, REQ-TC-1001
     #[test]
     fn the_decision_weighs_fires_and_calls() {
         let t = Terms {
             ii: 95,
-            call: 700,
+            call: 230,
+            call_max: 465,
+            caller: 470,
             fire: 900,
+            fire_max: 2100,
             plain: 163,
+            plain_max: Some(1000),
         };
-        // 95 + 700/16 + 0.125 * 900 = 251 > 163: plain; break-even (163 - 138.75) / 900.
-        assert!(t.kernel(16, 0.125) > 163.0);
+        // 95 + (230 + 470) / 16 + 0.125 * 900 = 251.25 > 163: plain; break-even
+        // (163 - 138.75) / 900.
+        assert!((t.kernel(16, 0.125) - 251.25).abs() < 1e-9);
         let e = t.break_even(16).unwrap();
         assert!((e - 0.026_944).abs() < 1e-4);
+        // Over 32 samples a call the caller's share halves: 95 + 21.875 = 116.875.
+        assert!((t.kernel(32, 0.0) - 116.875).abs() < 1e-9);
         let slow = Terms { ii: 292, ..t };
         assert_eq!(slow.break_even(16), None);
+    }
+
+    /// A kernel as the binder emits it: an entry with a rare forced path, the loop with
+    /// a guard that calls a local fire block, a drain, and the fire block that calls the
+    /// routine and goes back to the dispatch.
+    const KERNEL: &str = "\
+_k:
+    R0 = 1;
+.L_k_dispatch:
+    R1 = R0;
+    IF LT JUMP .L_k_forced;
+    R2 = 2;
+    LCNTR = R4, DO .L_k_end UNTIL LCE;
+    R5 = R5 + 1;
+    IF LE CALL .L_k_fire;
+.L_k_end: R6 = R6 + 1;
+    R7 = 7;
+.L_k_done:
+    RTS;
+.L_k_fire:
+    R4 = CURLCNTR;
+    CALL _k_cold;
+    POP LOOP, POP PCSTK;
+    JUMP .L_k_dispatch;
+.L_k_forced:
+    R8 = 8;
+    R9 = 9;
+    CALL _k_cold;
+    JUMP .L_k_done;
+";
+
+    // TRLC-LINKS: REQ-TC-1000, REQ-TC-1001
+    #[test]
+    fn a_call_takes_the_kernel_s_common_path_and_a_fire_its_way_back() {
+        let f = functions(KERNEL);
+        let k = &f["_k"];
+        // Entry, dispatch (R1, the test, R2, the DO), then R7 and the return; 15
+        // instructions outside the loop, each once.
+        assert_eq!(call_cost(k), Ok((7, 15)));
+        // The fire block (four) and the dispatch's four to the DO.
+        assert_eq!(reentry(k), Ok(8));
+    }
+
+    // TRLC-LINKS: REQ-TC-1000
+    #[test]
+    fn a_fire_to_first_order_leaves_the_cheapest_path_once() {
+        // Two groups: each tested, its work skipped when it did not change.
+        let f = functions(
+            "_e:\n    R0 = 1;\n    IF EQ JUMP .L_e_1;\n    R1 = 1;\n    R1 = 2;\n    R1 = 3;\n\
+             .L_e_1:\n    COMP(R2, R0);\n    IF EQ JUMP .L_e_2;\n    R3 = 1;\n    R3 = 2;\n\
+             .L_e_2:\n    RTS;\n",
+        );
+        let p = fire_paths(&f["_e"], "").unwrap();
+        // No group: R0, the jump, the compare, the jump, the return (5); the costlier
+        // group alone adds its three; both add five.
+        assert_eq!(
+            p,
+            FirePaths {
+                typical: 8,
+                longest: 10
+            }
+        );
+    }
+
+    // TRLC-LINKS: REQ-TC-1001
+    #[test]
+    fn a_sharc_plus_call_comes_back_after_its_slots() {
+        let f = functions(
+            "_f:\n    R0 = 1;\n    JUMP _k (DB);\n    DM(I7, M7) = R2;\n    DM(I7, M7) = PC;\n\
+             R1 = 2;\n    RTS;\n",
+        );
+        let c = &f["_f"];
+        assert!(jump_call(c, 1) && !jump_call(c, 5));
+        // Every instruction runs: the call returns to R1.
+        assert_eq!(through(&collapsed(c), 1), Some(6));
+        assert!(longest(c, "").is_err());
+        assert_eq!(longest(c, "_k"), Ok(6));
+    }
+
+    // TRLC-LINKS: REQ-TC-1001
+    #[test]
+    fn the_caller_s_share_is_its_path_around_the_call_less_the_plain_one() {
+        let with = functions(
+            "_f:\n    R0 = 1;\n    R1 = 2;\n    CJUMP _k (DB);\n    NOP;\n    NOP;\n    R2 = 3;\n    RTS;\n",
+        );
+        let plain = functions(PLAIN);
+        // Six around the call (the jump's slots run, R2, the return): seven instructions;
+        // the plain function: R0, the DO, then the return and its slots (one loop).
+        assert_eq!(caller_cost(&with["_f"], "_k", &plain["_f"]), Ok(7 - 5));
     }
 }

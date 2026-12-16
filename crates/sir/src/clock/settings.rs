@@ -120,13 +120,18 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_FIRE_RATE",
-        "125",
-        "the gain decision's bound on the fires a sample, per mille (4.25)",
+        "call",
+        "the fires a sample the gain decision assumes, per mille; `call`: one fire a call of SIR_CLOCK_BLOCK samples (4.27)",
+    ),
+    s(
+        "SIR_CLOCK_FIRE_RATES",
+        "",
+        "per loop: `func=rate,..` (per mille) over SIR_CLOCK_FIRE_RATE for the loop of `func` (4.27)",
     ),
     s(
         "SIR_CLOCK_BLOCK",
-        "16",
-        "the gain decision's samples a call of the kernel (4.25)",
+        "32",
+        "the gain decision's samples a call of the loop's function (4.27: the block of the Faust harnesses)",
     ),
     s("SIR_CLOCK_ATTEMPTS", "40", "the engine's attempts a II"),
     s("SIR_CLOCK_STAGES", "3", "the stages an iteration may span"),
