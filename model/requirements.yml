@@ -7610,12 +7610,13 @@ requirements:
   text: Where a profile run's build is asked for, when the compiler binds a clocked loop to a kernel, the toolchain shall
     keep the kernel and record the loop's function, kernel, guard routine and exact iteration and the key of the
     code the gain decision weighs.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
     crates/sharc-cc/src/clockprof.rs. A profile run has to take every kernel, so none is refused; the gain decision
     still compiles the plain code, since the key covers it. The record is read in process by the harness
     (clockprof::take_loops), and the note on standard error names the key for a harness out of process.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; trk with its bench profile keeps its kernel on both CPUs, the band program's busy profile refuses and quiet keeps; stale profiles ignored. The unprofiled default (SIR_CLOCK_UNPROFILED) is for the owner to settle before the flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7633,7 +7634,7 @@ requirements:
     routine and the exact iteration that the profile's line for the loop's function and the key of its code
     measured, unless a rate is given for that function or the run did not run the loop, reporting the measured
     counts.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
     crates/sharc-cc/src/clockprof.rs. The measured rate replaces the assumed one (REQ-TC-1002) between the rate
@@ -7645,6 +7646,7 @@ requirements:
     decision refuse three of trk's four kernels at the measured 4.3% although all four win; measured, trk's
     break-even is 5.8% / 4.8% / 4.8% and all four are kept (175.6 / 183.4 / 198.1 / 198.1 against 192.0 / 192.0 /
     205.9 / 205.9 cycles a sample on the bench).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; trk with its bench profile keeps its kernel on both CPUs, the band program's busy profile refuses and quiet keeps; stale profiles ignored. The unprofiled default (SIR_CLOCK_UNPROFILED) is for the owner to settle before the flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7661,12 +7663,13 @@ requirements:
   text: Where a clocking profile is given, when the compiler binds a clocked loop to a kernel, the toolchain shall ignore
     the profile's lines for the loop's function whose key is not the key of the loop's code, saying so in the loop's
     note.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
     crates/sharc-cc/src/clockprof.rs. The key is a 64-bit FNV-1a hash of the instruction texts of the plain
     function, the kernel and the guard's routine as the decision reads them, so a change of the source, the options,
     the kernel search or the compiler that changes the code the rate was measured on changes the key.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; trk with its bench profile keeps its kernel on both CPUs, the band program's busy profile refuses and quiet keeps; stale profiles ignored. The unprofiled default (SIR_CLOCK_UNPROFILED) is for the owner to settle before the flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7681,7 +7684,7 @@ requirements:
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall refuse the kernel of a loop for which no
     fire rate is given or measured and whose cost a sample with every sample firing is above a bound times the plain
     loop's (SIR_CLOCK_UNPROFILED, two by default, call for no bound).
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
     crates/sharc-cc/src/clockprof.rs. The fire rate of a guard that reads the input is a property of the input
@@ -7690,6 +7693,7 @@ requirements:
     to the bound, to first order. With two, both the band program (every sample firing about 3 times its plain loop)
     and trk (about 6.4 times) stay plain without a profile and are kept only with a profile that shows a rate below
     break-even. The owner decides the default before the flip (clocking.md 4.30 gives the options).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; trk with its bench profile keeps its kernel on both CPUs, the band program's busy profile refuses and quiet keeps; stale profiles ignored. The unprofiled default (SIR_CLOCK_UNPROFILED) is for the owner to settle before the flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7705,7 +7709,7 @@ requirements:
     guard's routine as fires, the entries to its kernel as calls and the cycles of the routine and the exact
     iteration from the program built for a profile run, and the iterations of its function's one hardware loop as
     samples and the cycles of its body from the program built without the pass, both run in the simulator.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
     crates/sharc-cc/src/clockprof.rs. The simulator counts executions and cycles by address (sharc-bench's
@@ -7713,6 +7717,7 @@ requirements:
     plain build because the decision's T is the plain loop's cost an iteration; a pipelined plain loop runs a few
     iterations fewer than samples, which errs towards the plain loop. A loop whose function has no single hardware
     loop in the plain build is left out with a note (the decision gives it no T either).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; trk with its bench profile keeps its kernel on both CPUs, the band program's busy profile refuses and quiet keeps; stale profiles ignored. The unprofiled default (SIR_CLOCK_UNPROFILED) is for the owner to settle before the flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7726,13 +7731,14 @@ requirements:
   title: One flow from the profile run to the final compile
   text: When sharc-bench runs a clocking profile run, the toolchain shall compile and measure the program with the profile
     the run wrote, in the same run.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
     crates/sharc-cc/src/clockprof.rs. sharc-bench --clock-profile-use FILE measures with a profile written before.
     sharc-build has no simulator; the profile run is sharc-bench's on a representative input, then sharc-build
     -fclock-profile-use=FILE builds the boot stream with it (sharc-build passes -fclock-profile-use and
     -fclock-profile-generate to every compile, as it passes -fwcet-safe).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; trk with its bench profile keeps its kernel on both CPUs, the band program's busy profile refuses and quiet keeps; stale profiles ignored. The unprofiled default (SIR_CLOCK_UNPROFILED) is for the owner to settle before the flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -7750,11 +7756,12 @@ requirements:
     profile as text lines of a function symbol, the key of its loop's code in 16 hexadecimal digits, samples, fires,
     optionally calls and optionally the plain loop's and the fires' cycles, skipping comment lines and adding up the
     lines of the same function and key.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
     crates/sharc-cc/src/clockprof.rs. Comment lines start with a hash sign. Adding up lets several runs (inputs) be
     concatenated into one profile, as for -fprofile-use (REQ-TC-391).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): master switch off, 192 listings identical; trk with its bench profile keeps its kernel on both CPUs, the band program's busy profile refuses and quiet keeps; stale profiles ignored. The unprofiled default (SIR_CLOCK_UNPROFILED) is for the owner to settle before the flip.
   realizes:
   - CAP-TC-COMPILE
   category: performance
