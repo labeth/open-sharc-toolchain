@@ -272,7 +272,7 @@ pub fn assign_swing(
         return Ok(None);
     }
     let mut s = build_assign_solver(units, lives);
-    if !add_clique_sym_break(&mut s, units, lives, ii) {
+    if !add_clique_sym_break(&mut s, units, (lives, ii)) {
         return Ok(None);
     }
     let effort = Effort {
@@ -328,11 +328,12 @@ fn pigeonhole_unsat(units: &[usize], lives: Lives<'_>, ii: i32) -> bool {
     let mut row_masks = Vec::with_capacity(units.len().min(32));
     for q in 0..ii.max(0) as usize {
         row_masks.clear();
-        for &u in units {
-            if cell_has(&lives.cells[u], q) {
-                row_masks.push(lives.mask[u]);
-            }
-        }
+        row_masks.extend(
+            units
+                .iter()
+                .filter(|&&u| cell_has(&lives.cells[u], q))
+                .map(|&u| lives.mask[u]),
+        );
         if row_masks_unsat(&row_masks) {
             return true;
         }
@@ -373,7 +374,7 @@ fn exceeds_subset_cap(row_masks: &[u16], m: u16) -> bool {
 /// (`false` if a class clique exceeds its class size, proving UNSAT). Every class consists of
 /// registers appearing identically in every unit's mask, so permuting registers within each
 /// class is a global automorphism of the colouring instance.
-fn add_clique_sym_break(s: &mut Solver, units: &[usize], lives: Lives<'_>, ii: i32) -> bool {
+fn add_clique_sym_break(s: &mut Solver, units: &[usize], (lives, ii): (Lives<'_>, i32)) -> bool {
     let Some(q_star) = fullest_row(units, lives, ii) else {
         return true;
     };
@@ -438,6 +439,27 @@ fn add_class_sym_break(
     (clique, cls): (&[usize], &[u8]),
 ) -> bool {
     let cmask = cls.iter().fold(0u16, |acc, &r| acc | (1 << r));
+    let (exact, other) = split_clique_by_class(clique, (units, mask), cmask);
+    if exact.len() > cls.len() {
+        return false;
+    }
+    fix_exact_units(s, &exact, cls);
+    let rem = &cls[exact.len()..];
+    for (j, &k) in other.iter().enumerate() {
+        for &r in rem.iter().skip(j + 1) {
+            s.add_clause(&[-color_var(k, r)]);
+        }
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Split `clique` into units whose mask equals `cmask` and units whose mask merely meets it.
+fn split_clique_by_class(
+    clique: &[usize],
+    (units, mask): (&[usize], &[u16]),
+    cmask: u16,
+) -> (Vec<usize>, Vec<usize>) {
     let mut exact = Vec::new();
     let mut other = Vec::new();
     for &k in clique {
@@ -448,22 +470,16 @@ fn add_class_sym_break(
             other.push(k);
         }
     }
-    if exact.len() > cls.len() {
-        return false;
-    }
+    (exact, other)
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Fix each exact-mask clique unit onto its own register `cls[idx]`, excluding the rest of `cls`.
+fn fix_exact_units(s: &mut Solver, exact: &[usize], cls: &[u8]) {
     for (idx, &k) in exact.iter().enumerate() {
         s.add_clause(&[color_var(k, cls[idx])]);
-        for &r in cls {
-            if r != cls[idx] {
-                s.add_clause(&[-color_var(k, r)]);
-            }
-        }
-    }
-    let rem = &cls[exact.len()..];
-    for (j, &k) in other.iter().enumerate() {
-        for &r in rem.iter().skip(j + 1) {
+        for &r in cls.iter().filter(|&&r| r != cls[idx]) {
             s.add_clause(&[-color_var(k, r)]);
         }
     }
-    true
 }

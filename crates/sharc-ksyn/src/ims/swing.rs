@@ -643,11 +643,12 @@ fn post_guard_depth(cx: &Ctx, g: usize) -> i32 {
     let n = cx.g.ops.len();
     let mut d = vec![0i32; n];
     for o in g..n {
-        for &ei in &cx.outs[o] {
-            let e = cx.g.edges[ei];
-            if e.dist == 0 && e.to > o {
-                d[e.to] = d[e.to].max(d[o] + e.lat);
-            }
+        let same_iter_later = cx.outs[o]
+            .iter()
+            .map(|&ei| cx.g.edges[ei])
+            .filter(|e| e.dist == 0 && e.to > o);
+        for e in same_iter_later {
+            d[e.to] = d[e.to].max(d[o] + e.lat);
         }
     }
     d[g + 1..].iter().copied().max().unwrap_or(0)

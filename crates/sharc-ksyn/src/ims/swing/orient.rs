@@ -763,20 +763,31 @@ fn dp_step_component(
 ) -> (Vec<usize>, Vec<Option<(usize, usize)>>) {
     let mut next = vec![usize::MAX; max_m + 1];
     let mut step = vec![None; max_m + 1];
-    for (lm0, &la0) in dp.iter().enumerate() {
-        if la0 == usize::MAX {
-            continue;
-        }
-        for (oi, &(dlm, dla, _)) in c_opts.iter().enumerate() {
-            let lm1 = lm0 + dlm;
-            let la1 = la0 + dla;
-            if lm1 <= max_m && la1 < next[lm1] {
-                next[lm1] = la1;
-                step[lm1] = Some((lm0, oi));
-            }
-        }
+    for (lm0, &la0) in dp.iter().enumerate().filter(|&(_, &la)| la != usize::MAX) {
+        relax_comp_options((&mut next, &mut step), (lm0, la0), c_opts);
     }
     (next, step)
+}
+
+/// One DP row under construction: `next[lost_m] = min_lost_a` with backpointers `step`.
+type DpStepRow<'r> = (&'r mut [usize], &'r mut [Option<(usize, usize)>]);
+
+// TRLC-LINKS: REQ-TC-1011
+/// Relax `next[lost_m]` (with backpointers `step`) from reachable state `(lm0, la0)` through
+/// each of `c_opts`, in order; `next.len()` is `max_m + 1`.
+fn relax_comp_options(
+    (next, step): DpStepRow<'_>,
+    (lm0, la0): (usize, usize),
+    c_opts: &[CompOption],
+) {
+    for (oi, &(dlm, dla, _)) in c_opts.iter().enumerate() {
+        let lm1 = lm0 + dlm;
+        let la1 = la0 + dla;
+        if lm1 < next.len() && la1 < next[lm1] {
+            next[lm1] = la1;
+            step[lm1] = Some((lm0, oi));
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1011

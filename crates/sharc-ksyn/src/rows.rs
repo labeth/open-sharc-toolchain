@@ -440,50 +440,81 @@ pub(crate) fn region_of(cx: &Ctx, o: usize) -> Option<usize> {
 /// index-register pressure by placing `bus=any` non-table regions (e.g. `KSPILL`) on PM when
 /// DM already hosts `>= 4` regions and PM has fewer regions and conflict-cache room.
 fn region_buses(cx: &Ctx, ii: i32, swing: bool) -> Vec<Option<Bus>> {
-    use crate::desc::Bus as DBus;
-    let n = cx.d.regions.len();
-    let mut count = vec![0i32; n];
+    let mut count = vec![0i32; cx.d.regions.len()];
     (0..cx.g.ops.len())
         .filter_map(|o| region_of(cx, o))
         .for_each(|r| count[r] += 1);
     let pm = cx.m.pm();
     let pm_cap = (pm.sets * pm.ways) as i32;
-    let mut room = [ii - 4, ii.min(pm_cap) - 2];
-    let mut out = vec![None; n];
+    let (mut out, mut tally, mut free) = fixed_region_buses(cx, &count, (ii, pm_cap));
+    free.sort_by_key(|&r| (std::cmp::Reverse(count[r]), r));
+    for r in free {
+        out[r] = Some(tally.place_free(count[r], swing));
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-873, REQ-TC-1012
+/// Remaining bus room (`[DM, PM]`) and the number of regions on each bus while placing regions.
+struct BusTally {
+    room: [i32; 2],
+    dm_regs: usize,
+    pm_regs: usize,
+}
+
+impl BusTally {
+    // TRLC-LINKS: REQ-TC-873, REQ-TC-1012
+    /// Place one `bus=any` non-table region of `count` accesses and return its bus.
+    fn place_free(&mut self, count: i32, swing: bool) -> Bus {
+        let pm_for_iregs = swing && self.dm_regs >= 4 && self.pm_regs < self.dm_regs;
+        let b = usize::from(self.room[1] >= count && (self.room[0] < count || pm_for_iregs));
+        self.room[b] -= count;
+        if b == 1 {
+            self.pm_regs += 1;
+        } else {
+            self.dm_regs += 1;
+        }
+        [Bus::Dm, Bus::Pm][b]
+    }
+}
+
+// TRLC-LINKS: REQ-TC-873, REQ-TC-1012
+/// Buses of the regions the description fixes, the tally after them, and the free
+/// (`bus=any`, not a table) regions still to place.
+fn fixed_region_buses(
+    cx: &Ctx,
+    count: &[i32],
+    (ii, pm_cap): (i32, i32),
+) -> (Vec<Option<Bus>>, BusTally, Vec<usize>) {
+    use crate::desc::Bus as DBus;
+    let mut out = vec![None; count.len()];
     let mut free: Vec<usize> = Vec::new();
-    let (mut dm_regs, mut pm_regs, mut any_tab) = (0usize, 0usize, 0i32);
+    let mut t = BusTally {
+        room: [ii - 4, ii.min(pm_cap) - 2],
+        dm_regs: 0,
+        pm_regs: 0,
+    };
+    let mut any_tab = 0i32;
     for (r, reg) in cx.d.regions.iter().enumerate() {
         match reg.bus {
             DBus::Dm => {
-                (out[r], room[0]) = (Some(Bus::Dm), room[0] - count[r]);
-                dm_regs += usize::from(count[r] > 0);
+                (out[r], t.room[0]) = (Some(Bus::Dm), t.room[0] - count[r]);
+                t.dm_regs += usize::from(count[r] > 0);
             }
             DBus::Pm => {
-                (out[r], room[1]) = (Some(Bus::Pm), room[1] - count[r]);
-                pm_regs += usize::from(count[r] > 0);
+                (out[r], t.room[1]) = (Some(Bus::Pm), t.room[1] - count[r]);
+                t.pm_regs += usize::from(count[r] > 0);
             }
             DBus::Any if reg.kind != RegionKind::Table => free.push(r),
             DBus::Any => {
-                room[0] -= count[r] / 2;
+                t.room[0] -= count[r] / 2;
                 any_tab += count[r];
             }
         }
     }
-    dm_regs += usize::from(any_tab > pm_cap);
-    pm_regs += usize::from(any_tab > 0);
-    free.sort_by_key(|&r| (std::cmp::Reverse(count[r]), r));
-    for r in free {
-        let pm_for_iregs = swing && dm_regs >= 4 && pm_regs < dm_regs;
-        let b = usize::from(room[1] >= count[r] && (room[0] < count[r] || pm_for_iregs));
-        room[b] -= count[r];
-        if b == 1 {
-            pm_regs += 1;
-        } else {
-            dm_regs += 1;
-        }
-        out[r] = Some([Bus::Dm, Bus::Pm][b]);
-    }
-    out
+    t.dm_regs += usize::from(any_tab > pm_cap);
+    t.pm_regs += usize::from(any_tab > 0);
+    (out, t, free)
 }
 
 impl<'c, 'a> Rows<'c, 'a> {

@@ -603,21 +603,33 @@ fn collect_components(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
         if vis[start] {
             continue;
         }
-        let mut comp = Vec::new();
-        let mut stack = vec![start];
-        vis[start] = true;
-        while let Some(u) = stack.pop() {
-            comp.push(u);
-            for &v in &adj[u] {
-                if !vis[v] {
-                    vis[v] = true;
-                    stack.push(v);
-                }
-            }
-        }
-        out.push(comp);
+        out.push(dfs_component(adj, start, &mut vis));
     }
     out
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// DFS from unvisited `start`, marking `vis`; returns the component in visit order.
+fn dfs_component(adj: &[Vec<usize>], start: usize, vis: &mut [bool]) -> Vec<usize> {
+    let mut comp = Vec::new();
+    let mut stack = vec![start];
+    vis[start] = true;
+    while let Some(u) = stack.pop() {
+        comp.push(u);
+        push_unvisited(&adj[u], vis, &mut stack);
+    }
+    comp
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Mark and push, in order, each neighbour in `nbrs` not yet visited.
+fn push_unvisited(nbrs: &[usize], vis: &mut [bool], stack: &mut Vec<usize>) {
+    for &v in nbrs {
+        if !vis[v] {
+            vis[v] = true;
+            stack.push(v);
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1013
@@ -667,15 +679,10 @@ fn ops_touching(cx: &Ctx, ops: &[usize], (units, c_units): (&[usize], &[usize]))
 /// Merge one component's Pareto options `(dlm, dla)` into 1D DP `dp[lost_m] = min_lost_a`.
 fn dp_merge_pareto(dp: &[usize], opts: &[(usize, usize)], max_m: usize) -> Vec<usize> {
     let mut next = vec![usize::MAX; max_m + 1];
-    for (lm0, &la0) in dp.iter().enumerate() {
-        if la0 == usize::MAX {
-            continue;
-        }
-        for &(dlm, dla) in opts {
+    for (lm0, &la0) in dp.iter().enumerate().filter(|&(_, &la)| la != usize::MAX) {
+        for &(dlm, dla) in opts.iter().filter(|&&(dlm, _)| lm0 + dlm <= max_m) {
             let lm1 = lm0 + dlm;
-            if lm1 <= max_m {
-                next[lm1] = next[lm1].min(la0 + dla);
-            }
+            next[lm1] = next[lm1].min(la0 + dla);
         }
     }
     next
@@ -764,15 +771,14 @@ fn comp_budget_pareto(
         .map(|&o| op_shared_unit_bits(cx, o, (units, &c_units)))
         .collect();
     let mut best = vec![vec![usize::MAX; cm.len() + 1]; cap + 1];
-    enum_comp_states(&c_costs, (&mb, &ab), (0, 0, 0, 0, cap), &mut best);
+    enum_comp_states((&c_costs, &mb, &ab), (0, 0, 0, 0, cap), &mut best);
     flatten_budget_table(&best)
 }
 
 // TRLC-LINKS: REQ-TC-1013
 /// Enumerate `(Mul-half, Alu-half, Split)` states for component units within slot budget `cap`.
 fn enum_comp_states(
-    costs: &[Option<usize>],
-    (mb, ab): (&[u32], &[u32]),
+    (costs, mb, ab): (&[Option<usize>], &[u32], &[u32]),
     (idx, spent, m_mask, a_mask, cap): (usize, usize, u32, u32, usize),
     best: &mut [Vec<usize>],
 ) {
@@ -784,22 +790,19 @@ fn enum_comp_states(
     }
     let bit = 1u32 << idx;
     enum_comp_states(
-        costs,
-        (mb, ab),
+        (costs, mb, ab),
         (idx + 1, spent, m_mask, a_mask | bit, cap),
         best,
     );
     enum_comp_states(
-        costs,
-        (mb, ab),
+        (costs, mb, ab),
         (idx + 1, spent, m_mask | bit, a_mask, cap),
         best,
     );
     if let Some(c) = costs[idx] {
         if spent + c <= cap {
             enum_comp_states(
-                costs,
-                (mb, ab),
+                (costs, mb, ab),
                 (idx + 1, spent + c, m_mask, a_mask, cap),
                 best,
             );
@@ -810,15 +813,15 @@ fn enum_comp_states(
 // TRLC-LINKS: REQ-TC-1013
 /// Flatten `best[spent][lm] = min_la` into reachable `(spent, lm, la)` triples.
 fn flatten_budget_table(best: &[Vec<usize>]) -> Vec<(usize, usize, usize)> {
-    let mut out = Vec::new();
-    for (t, row) in best.iter().enumerate() {
-        for (lm, &la) in row.iter().enumerate() {
-            if la != usize::MAX {
-                out.push((t, lm, la));
-            }
-        }
-    }
-    out
+    best.iter()
+        .enumerate()
+        .flat_map(|(t, row)| {
+            row.iter()
+                .enumerate()
+                .filter(|&(_, &la)| la != usize::MAX)
+                .map(move |(lm, &la)| (t, lm, la))
+        })
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-1013
@@ -830,19 +833,26 @@ fn dp_merge_budget(
 ) -> Vec<Vec<usize>> {
     let mut next = vec![vec![usize::MAX; max_m + 1]; cap + 1];
     for (t0, row) in dp.iter().enumerate() {
-        for (lm0, &la0) in row.iter().enumerate() {
-            if la0 == usize::MAX {
-                continue;
-            }
-            for &(dt, dlm, dla) in opts {
-                if t0 + dt <= cap && lm0 + dlm <= max_m {
-                    let cell = &mut next[t0 + dt][lm0 + dlm];
-                    *cell = (*cell).min(la0 + dla);
-                }
-            }
+        for (lm0, &la0) in row.iter().enumerate().filter(|&(_, &la)| la != usize::MAX) {
+            merge_budget_cell(&mut next, (t0, lm0, la0), (opts, cap, max_m));
         }
     }
     next
+}
+
+// TRLC-LINKS: REQ-TC-1013
+/// Relax `next` with every option `(dt, dlm, dla)` from reachable state `(t0, lm0, la0)`.
+fn merge_budget_cell(
+    next: &mut [Vec<usize>],
+    (t0, lm0, la0): (usize, usize, usize),
+    (opts, cap, max_m): (&[(usize, usize, usize)], usize, usize),
+) {
+    for &(dt, dlm, dla) in opts {
+        if t0 + dt <= cap && lm0 + dlm <= max_m {
+            let cell = &mut next[t0 + dt][lm0 + dlm];
+            *cell = (*cell).min(la0 + dla);
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-973

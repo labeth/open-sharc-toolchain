@@ -199,16 +199,30 @@ pub(crate) fn resolve(s: &mut Ims, report: &mut EvalReport, hints: &mut Vec<Opti
         ColorStatus::Unsat(core) => core,
         ColorStatus::Unknown => return try_greedy_escape(s, report, hints),
     };
-    let has_narrow = !core.pure_wrap && !core.narrowed.is_empty();
-    if has_narrow && orient::refine_hints_sat(s) {
-        *report = eval::evaluate(s);
-        *hints = s.rows.orient_hints();
+    if refine_narrow_core(s, &core, (report, hints)) {
         return true;
     }
     if run_fix_loop(s, (report, hints), core) {
         return true;
     }
     try_greedy_escape(s, report, hints)
+}
+
+// TRLC-LINKS: REQ-TC-918, REQ-TC-1011
+/// When the UNSAT `core` has narrowed units and is not purely wrap-induced, try a SAT
+/// orientation-hint refinement; on success refresh `report` and `hints`.
+fn refine_narrow_core(
+    s: &mut Ims,
+    core: &Core,
+    (report, hints): (&mut EvalReport, &mut Vec<Option<bool>>),
+) -> bool {
+    let has_narrow = !core.pure_wrap && !core.narrowed.is_empty();
+    if !has_narrow || !orient::refine_hints_sat(s) {
+        return false;
+    }
+    *report = eval::evaluate(s);
+    *hints = s.rows.orient_hints();
+    true
 }
 
 // TRLC-LINKS: REQ-TC-1011

@@ -622,15 +622,15 @@ fn clean_same_bus_main(
         return None;
     }
     let ii = s.rows.ii;
-    let nt1 = nearest_mod_in(t1, t2.rem_euclid(ii), (lo1, hi1), ii)?;
-    let nt2 = nearest_mod_in(t2, t1.rem_euclid(ii), s.window(m), ii)?;
+    let nt1 = nearest_mod_in((t1, t2.rem_euclid(ii)), (lo1, hi1), ii)?;
+    let nt2 = nearest_mod_in((t2, t1.rem_euclid(ii)), s.window(m), ii)?;
     let dist = (nt1 - t1).abs() + (nt2 - t2).abs();
     Some((dist, m, nt1, nt2))
 }
 
 // TRLC-LINKS: REQ-TC-1012
 /// Nearest cycle in `lo..=hi` congruent to `q (mod ii)` relative to `target`.
-fn nearest_mod_in(target: i32, q: i32, (lo, hi): (i32, i32), ii: i32) -> Option<i32> {
+fn nearest_mod_in((target, q): (i32, i32), (lo, hi): (i32, i32), ii: i32) -> Option<i32> {
     if lo > hi {
         return None;
     }
@@ -1100,7 +1100,7 @@ fn do_set_demote_move(
     let dm_rows: Vec<i32> = wave::nearest_rows(vt, vlo, vhi)
         .into_iter()
         .filter(|&d| {
-            !row_has_hot_for(&s.rows, Some(laid), d, ac.bus)
+            !row_has_hot_for(&s.rows, Some(laid), (d, ac.bus))
                 && s.rows.plan_on(v, d, Bus::Dm).is_some()
         })
         .take(4)
@@ -1563,7 +1563,13 @@ fn partner_is_kickable(r: &Rows, ac: &AddrCtx, (op, other): (usize, usize)) -> b
     let free_pm_scratch = ac.bus == Bus::Dm && is_pm_scratch_op(r, other);
     other != op
         && repair::movable_node(r, other)
-        && (!needs_solo(r, ac.laid.as_ref(), other) || free_pm_scratch)
+        && not_hot_or_free(r, ac, (other, free_pm_scratch))
+}
+
+// TRLC-LINKS: REQ-TC-914, REQ-TC-1012
+/// Whether `other` needs no solo row, or is a PM-fixed `Scratch` op freed for a DM repair.
+fn not_hot_or_free(r: &Rows, ac: &AddrCtx, (other, free_pm_scratch): (usize, bool)) -> bool {
+    !needs_solo(r, ac.laid.as_ref(), other) || free_pm_scratch
 }
 
 // TRLC-LINKS: REQ-TC-1012
@@ -1578,7 +1584,7 @@ fn is_pm_scratch_op(r: &Rows, op: usize) -> bool {
 // TRLC-LINKS: REQ-TC-1012
 /// Like [`row_has_hot`], except when repairing `Bus::Dm` a PM-fixed `Scratch` op does not block
 /// pairing a DM `main` access onto its row.
-fn row_has_hot_for(r: &Rows, laid_opt: Option<&Laid>, t: i32, bus: Bus) -> bool {
+fn row_has_hot_for(r: &Rows, laid_opt: Option<&Laid>, (t, bus): (i32, Bus)) -> bool {
     let sl = r.mrt.at(t);
     let dm_hot = sl.dm.is_some_and(|op| needs_solo(r, laid_opt, op));
     let pm_hot = sl.pm.is_some_and(|op| {

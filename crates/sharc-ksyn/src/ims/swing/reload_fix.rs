@@ -87,8 +87,7 @@ type RankedAgain = (usize, i32, usize, usize, Vec<usize>);
 pub(crate) fn pick_again_reloads(
     (cx, ii, p): (&Ctx, i32, &Params),
     (d, carry): (&Desc, &Option<Carry>),
-    vals: &[(usize, Vec<usize>)],
-    escalate: bool,
+    (vals, escalate): (&[(usize, Vec<usize>)], bool),
 ) -> Vec<Spill> {
     let mut slack = compute_bus_slack(cx, d, ii);
     let ims = rebuild_ims((cx, ii, p), carry);
@@ -97,27 +96,47 @@ pub(crate) fn pick_again_reloads(
     let limit = again_batch_limit(rep.as_ref());
     let (primary, fallback) =
         again_cut_passes(&rctx, (ims.as_ref(), rep.as_ref()), (vals, escalate));
-    for group in primary {
-        let pick = take_owned_batch(&rctx, &group, (limit, &mut slack));
-        if !pick.is_empty() {
-            return pick;
-        }
+    let pick = first_owned_batch(&rctx, primary, (limit, &mut slack));
+    if !pick.is_empty() {
+        return pick;
     }
-    if escalate {
-        if let Some((s, r)) = ims.as_ref().zip(rep.as_ref()) {
-            let tight = pick_tight_row_load(&rctx, (s, r), &mut slack);
-            if !tight.is_empty() {
-                return tight;
-            }
-        }
+    let tight = escalated_tight_load(&rctx, (ims.as_ref(), rep.as_ref()), (escalate, &mut slack));
+    if !tight.is_empty() {
+        return tight;
     }
-    for group in fallback {
-        let pick = take_owned_batch(&rctx, &group, (limit, &mut slack));
+    first_owned_batch(&rctx, fallback, (limit, &mut slack))
+}
+
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977, REQ-TC-1010, REQ-TC-1011
+/// The first non-empty batch claimed from the reload passes `groups`, in order (empty if none).
+fn first_owned_batch(
+    rctx: &ReloadCtx,
+    groups: Vec<Vec<AgainEntry>>,
+    (limit, slack): (usize, &mut BusSlack),
+) -> Vec<Spill> {
+    for group in groups {
+        let pick = take_owned_batch(rctx, &group, (limit, &mut *slack));
         if !pick.is_empty() {
             return pick;
         }
     }
     Vec::new()
+}
+
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977, REQ-TC-1010, REQ-TC-1011
+/// When `escalate` is set and a carried schedule was evaluated, cut one tight-row load.
+fn escalated_tight_load(
+    rctx: &ReloadCtx,
+    (ims, rep): (Option<&Ims>, Option<&EvalReport>),
+    (escalate, slack): (bool, &mut BusSlack),
+) -> Vec<Spill> {
+    if !escalate {
+        return Vec::new();
+    }
+    let Some((s, r)) = ims.zip(rep) else {
+        return Vec::new();
+    };
+    pick_tight_row_load(rctx, (s, r), slack)
 }
 
 // TRLC-LINKS: REQ-TC-1011
@@ -262,12 +281,13 @@ fn take_times_split_batch(
             continue;
         }
         let sp = make_again(val, direct.clone());
-        if take_bus_slot(rctx.d, &sp, slack) {
-            if paid {
-                paid_rg = Some(rg);
-            }
-            pick.push(sp);
+        if !take_bus_slot(rctx.d, &sp, slack) {
+            continue;
         }
+        if paid {
+            paid_rg = Some(rg);
+        }
+        pick.push(sp);
     }
     pick
 }
@@ -311,24 +331,33 @@ fn again_cut_passes(
     };
     let crit = crit_rows_of(rep);
     if crit.is_empty() {
-        return zero_excess_passes(rctx, (s, rep), vals, escalate);
+        return zero_excess_passes(rctx, (s, rep), (vals, escalate));
     }
     let (z_cut, p_cut, z_rest, p_rest) = split_again_by_crit(rctx, (s, &crit), vals);
-    let paid_first =
-        escalate && rep.file_excess > 0 && rep.file_excess <= SMALL_EXCESS_CAP && !p_cut.is_empty();
+    let paid_first = escalate && small_file_excess(rep) && !p_cut.is_empty();
     let primary = if paid_first {
         vec![p_cut, z_cut]
     } else {
         vec![z_cut, p_cut]
     };
-    let allow_rest =
-        rep.file_excess == 0 || rep.grp_excess > 0 || rep.file_excess > SMALL_EXCESS_CAP;
-    let fallback = if allow_rest {
+    let fallback = if rest_allowed(rep) {
         vec![z_rest, p_rest]
     } else {
         Vec::new()
     };
     (primary, fallback)
+}
+
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1010, REQ-TC-1011
+/// Whether the residual `file_excess` is small but non-zero (`1..=SMALL_EXCESS_CAP`).
+fn small_file_excess(rep: &EvalReport) -> bool {
+    rep.file_excess > 0 && rep.file_excess <= SMALL_EXCESS_CAP
+}
+
+// TRLC-LINKS: REQ-TC-977, REQ-TC-1010, REQ-TC-1011
+/// Whether non-cutting fallbacks may run: group excess remains or file excess is large or zero.
+fn rest_allowed(rep: &EvalReport) -> bool {
+    rep.file_excess == 0 || rep.grp_excess > 0 || rep.file_excess > SMALL_EXCESS_CAP
 }
 
 // TRLC-LINKS: REQ-TC-1011
@@ -338,8 +367,7 @@ fn again_cut_passes(
 fn zero_excess_passes(
     rctx: &ReloadCtx,
     (s, rep): (&Ims, &EvalReport),
-    vals: &[AgainEntry],
-    escalate: bool,
+    (vals, escalate): (&[AgainEntry], bool),
 ) -> (Vec<Vec<AgainEntry>>, Vec<Vec<AgainEntry>>) {
     if !escalate {
         return (legacy_again_passes(rctx, vals), Vec::new());
@@ -401,17 +429,14 @@ fn split_again_by_crit(
         if !is_zero && !paid_allowed(rctx, *val) {
             continue;
         }
-        if let Some((hits, gap, direct)) = best_split_scored(s, rctx.d, (*val, crit)) {
-            let item = (hits, gap, idx, *val, direct);
-            if is_zero {
-                z_cut.push(item);
-            } else {
-                p_cut.push(item);
-            }
-        } else if is_zero {
-            z_rest.push((*val, orig.clone()));
+        let (cut, rest) = if is_zero {
+            (&mut z_cut, &mut z_rest)
         } else {
-            p_rest.push((*val, orig.clone()));
+            (&mut p_cut, &mut p_rest)
+        };
+        match best_split_scored(s, rctx.d, (*val, crit)) {
+            Some((hits, gap, direct)) => cut.push((hits, gap, idx, *val, direct)),
+            None => rest.push((*val, orig.clone())),
         }
     }
     (sort_ranked(z_cut), sort_ranked(p_cut), z_rest, p_rest)
@@ -540,19 +565,23 @@ fn can_spill_scratch(rctx: &ReloadCtx, slack: BusSlack) -> bool {
     if slack.tot < 2 || (slack.dm < 2 && slack.pm < 2) {
         return false;
     }
+    if scratch_window_has_room(rctx) {
+        return true;
+    }
+    slack.tab_pm >= 2 || can_spend_dm_ireg(rctx) || can_spend_pm_ireg(rctx)
+}
+
+// TRLC-LINKS: REQ-TC-1010, REQ-TC-1011, REQ-TC-1012
+/// Whether the first `Scratch` region exists and its window fits one more hot object.
+fn scratch_window_has_room(rctx: &ReloadCtx) -> bool {
     let existing = rctx
         .d
         .regions
         .iter()
         .enumerate()
         .find(|(_, rg)| rg.kind == RegionKind::Scratch);
-    if let Some((rg_idx, _)) = existing {
-        let next_words = (rctx.laid.hot[rg_idx] + 1) as i64 * rctx.laid.w;
-        if next_words <= laid::WINDOW {
-            return true;
-        }
-    }
-    slack.tab_pm >= 2 || can_spend_dm_ireg(rctx) || can_spend_pm_ireg(rctx)
+    existing
+        .is_some_and(|(rg_idx, _)| (rctx.laid.hot[rg_idx] + 1) as i64 * rctx.laid.w <= laid::WINDOW)
 }
 
 // TRLC-LINKS: REQ-TC-1010

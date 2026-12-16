@@ -116,14 +116,10 @@ pub(super) fn patch_carry<'c, 'a>(
     (ii, p): (i32, &'c Params),
     prev: &[Option<At>],
 ) -> Option<(Ims<'c, 'a>, EvalScore)> {
-    for keep_forms in [true, false] {
-        for hops in 0..=2usize {
-            if let Some(got) = patch_at_hops((cx, ii, p), prev, (hops, keep_forms)) {
-                return Some(got);
-            }
-        }
-    }
-    None
+    [true, false]
+        .into_iter()
+        .flat_map(|keep_forms| (0..=2usize).map(move |hops| (hops, keep_forms)))
+        .find_map(|settings| patch_at_hops((cx, ii, p), prev, settings))
 }
 
 /// Maximum distance from a new load's/store's tightest edge to prefer a clean bus slot.
@@ -195,12 +191,8 @@ fn try_patch_mode<'c, 'a>(
 fn unplaced_carried_compute(r: &Rows, prev: &[Option<At>]) -> Vec<usize> {
     let n = r.cx.g.ops.len();
     (0..n)
-        .filter(|&o| {
-            r.is_node(o)
-                && r.t[o].is_none()
-                && prev[o].is_some()
-                && matches!(r.cx.unit(o), Unit::Mul | Unit::Alu)
-        })
+        .filter(|&o| r.is_node(o) && r.t[o].is_none())
+        .filter(|&o| prev[o].is_some() && matches!(r.cx.unit(o), Unit::Mul | Unit::Alu))
         .collect()
 }
 
@@ -277,30 +269,55 @@ fn place_new_mem_one(s: &mut Ims, o: usize, latest: bool) {
     } else {
         (lo..=hi).collect()
     };
-    let anchor = rows[0];
     let mut free = pick_new_mem_row(&s.rows, o, &rows);
-    let mut free_dist = free.map_or(i32::MAX, |t| (t - anchor).abs());
-    let is_plain_mem = s.rows.cx.unit(o) == Unit::Mem;
-    if is_plain_mem
-        && free_dist > NEW_MEM_TIGHT_DIST
-        && try_augment_new_mem(s, (o, anchor), (&rows, free_dist))
-    {
-        return;
-    }
-    if is_plain_mem
-        && free_dist > NEW_MEM_CLEAN_RADIUS
-        && free_bus_by_moving_flex(s, (o, &rows), (lo, hi, anchor, free_dist))
-    {
-        free = pick_new_mem_row(&s.rows, o, &rows);
-        free_dist = free.map_or(i32::MAX, |t| (t - anchor).abs());
-        if free_dist > NEW_MEM_TIGHT_DIST && try_augment_new_mem(s, (o, anchor), (&rows, free_dist))
-        {
+    if s.rows.cx.unit(o) == Unit::Mem {
+        let Some(after) = settle_plain_new_mem(s, (o, &rows, free), (lo, hi)) else {
             return;
-        }
+        };
+        free = after;
     }
     if let Some(t) = free {
         let _ = s.rows.put(o, t);
     }
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977, REQ-TC-1011, REQ-TC-1012
+/// For a plain memory op `o` whose nearest free row is `free` (`rows[0]` is the anchor): try an
+/// augmenting shift, else move a flexible op to the opposite bus and retry; `None` when `o` was
+/// placed by an augmenting shift, else the row to place it at.
+fn settle_plain_new_mem(
+    s: &mut Ims,
+    (o, rows, free): (usize, &[i32], Option<i32>),
+    (lo, hi): (i32, i32),
+) -> Option<Option<i32>> {
+    let anchor = rows[0];
+    let free_dist = new_mem_dist(free, anchor);
+    if augment_if_far(s, (o, anchor), (rows, free_dist)) {
+        return None;
+    }
+    if free_dist <= NEW_MEM_CLEAN_RADIUS
+        || !free_bus_by_moving_flex(s, (o, rows), (lo, hi, anchor, free_dist))
+    {
+        return Some(free);
+    }
+    let free = pick_new_mem_row(&s.rows, o, rows);
+    if augment_if_far(s, (o, anchor), (rows, new_mem_dist(free, anchor))) {
+        return None;
+    }
+    Some(free)
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977, REQ-TC-1011, REQ-TC-1012
+/// Distance of row `free` from `anchor` (`i32::MAX` when there is none).
+fn new_mem_dist(free: Option<i32>, anchor: i32) -> i32 {
+    free.map_or(i32::MAX, |t| (t - anchor).abs())
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-917, REQ-TC-977, REQ-TC-1011, REQ-TC-1012
+/// Try an augmenting same-bus shift for `o` only when its free row is farther than
+/// [`NEW_MEM_TIGHT_DIST`] from `anchor`.
+fn augment_if_far(s: &mut Ims, (o, anchor): (usize, i32), (rows, dist): (&[i32], i32)) -> bool {
+    dist > NEW_MEM_TIGHT_DIST && try_augment_new_mem(s, (o, anchor), (rows, dist))
 }
 
 // TRLC-LINKS: REQ-TC-1011, REQ-TC-1012
@@ -317,10 +334,12 @@ fn free_bus_by_moving_flex(
             crate::mrt::Bus::Pm => crate::mrt::Bus::Dm,
             crate::mrt::Bus::Dm => crate::mrt::Bus::Pm,
         };
-        for q in flex_ops_on_bus(s, need_bus, (lo, hi, anchor)) {
-            if try_move_flex_for(s, (o, rows, anchor, max_dist), (q, alt_bus)) {
-                return true;
-            }
+        let flex = flex_ops_on_bus(s, need_bus, (lo, hi, anchor));
+        if flex
+            .into_iter()
+            .any(|q| try_move_flex_for(s, (o, rows, anchor, max_dist), (q, alt_bus)))
+        {
+            return true;
         }
     }
     false
@@ -784,7 +803,7 @@ fn seed_pass(s: &mut Ims, prev: &[Option<At>], (want_apart, keep_forms): (bool, 
             continue;
         };
         if s.rows.is_node(o) && reads_apart_unit(&s.rows, o) == want_apart {
-            put_carried_op(s, o, a, keep_forms);
+            put_carried_op(s, (o, keep_forms), a);
         }
     }
 }
@@ -801,13 +820,9 @@ fn reads_apart_unit(r: &Rows, o: usize) -> bool {
 // TRLC-LINKS: REQ-TC-913, REQ-TC-914, REQ-TC-1012
 /// Place one carried node `o` at its previous `(t, bus, form)` if still legal under `s.rows`,
 /// preserving stronger carried access forms when `keep_forms` is set.
-fn put_carried_op(s: &mut Ims, o: usize, (t, bus, form): At, keep_forms: bool) {
-    if keep_forms {
-        if let Some(f) = form {
-            if f > s.rows.form_of(o) {
-                s.rows.set_form(o, f);
-            }
-        }
+fn put_carried_op(s: &mut Ims, (o, keep_forms): (usize, bool), (t, bus, form): At) {
+    if let Some(f) = form.filter(|&f| keep_forms && f > s.rows.form_of(o)) {
+        s.rows.set_form(o, f);
     }
     let ok = if s.rows.cx.unit(o) == Unit::Mem {
         s.rows.put_on(o, t, bus)
@@ -852,14 +867,19 @@ fn place_displaced_direct(s: &mut Ims, o: usize, t1: i32) -> bool {
     }
     let anchor = t1.clamp(lo, hi);
     if !reads_apart_unit(&s.rows, o) {
-        for t in repair_partner_rows(&s.rows, (o, anchor), (lo, hi)) {
-            if s.rows.put(o, t) && s.edges_hold() {
-                return true;
-            }
-            s.rows.take(o);
+        let rows = repair_partner_rows(&s.rows, (o, anchor), (lo, hi));
+        if put_first_holding(s, o, rows) {
+            return true;
         }
     }
-    for t in solo_compute_rows(&s.rows, anchor, (lo, hi)) {
+    let rows = solo_compute_rows(&s.rows, anchor, (lo, hi));
+    put_first_holding(s, o, rows)
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Put unplaced `o` at the first of `rows` where the edges hold (`false`, unplaced, if none).
+fn put_first_holding(s: &mut Ims, o: usize, rows: Vec<i32>) -> bool {
+    for t in rows {
         if s.rows.put(o, t) && s.edges_hold() {
             return true;
         }
@@ -1026,11 +1046,9 @@ fn try_packed_swap_unplaced(s: &mut Ims, o: usize, t1: i32) {
 /// [`SWAP_TRY_CAP`].
 fn packed_mod_cands(r: &Rows, (o, unit): (usize, Unit), (lo, hi): (i32, i32)) -> Vec<usize> {
     (0..r.cx.g.ops.len())
+        .filter(|&k| k != o && movable_node(r, k) && r.cx.unit(k) == unit)
         .filter(|&k| {
-            k != o
-                && movable_node(r, k)
-                && r.cx.unit(k) == unit
-                && partner_of(r, k).is_some()
+            partner_of(r, k).is_some()
                 && r.t[k].is_some_and(|t2| nearest_mod_in(t2, r.ii, (lo, hi)).is_some())
         })
         .take(SWAP_TRY_CAP)
@@ -1079,10 +1097,7 @@ fn packed_swap_apart_one(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool 
     };
     s.rows.take(o2);
     s.rows.take(p2);
-    let ok = s.rows.put(o, t2_o)
-        && s.rows.put(o2, t1_o2)
-        && s.edges_hold()
-        && place_displaced_direct(s, p2, tp);
+    let ok = s.rows.put(o, t2_o) && s.rows.put(o2, t1_o2) && settle_displaced(s, (p2, tp));
     if ok {
         return true;
     }
@@ -1092,6 +1107,12 @@ fn packed_swap_apart_one(s: &mut Ims, (o, t1): (usize, i32), o2: usize) -> bool 
     s.rows.restore(o2, t2, c2);
     s.rows.restore(p2, tp, cp);
     false
+}
+
+// TRLC-LINKS: REQ-TC-1011
+/// Whether the edges hold and displaced `p` then finds a solo/empty row near `t`.
+fn settle_displaced(s: &mut Ims, (p, t): (usize, i32)) -> bool {
+    s.edges_hold() && place_displaced_direct(s, p, t)
 }
 
 // TRLC-LINKS: REQ-TC-913
@@ -1318,16 +1339,8 @@ fn move_unpack_recorded(
     if allow_repair {
         rows.extend(repair_partner_rows(&s.rows, (o, old), win));
     }
-    let mut moved = false;
     s.rows.take(o);
-    for t in rows {
-        if s.rows.put(o, t) && s.edges_hold() {
-            moved = true;
-            break;
-        }
-        s.rows.take(o);
-    }
-    if !moved {
+    if !put_first_holding(s, o, rows) {
         s.rows.restore(o, old, claims);
         return false;
     }
@@ -1403,8 +1416,15 @@ fn try_unpack_op(s: &mut Ims, o: usize, st: &mut RepairState) -> bool {
         return false;
     };
     move_to_solo_row(s, partner, st)
-        || (st.report.file_excess <= 24 && move_to_repair_row(s, partner, st))
+        || repair_row_near_cap(s, partner, st)
         || move_to_solo_row(s, o, st)
+}
+
+// TRLC-LINKS: REQ-TC-913, REQ-TC-1011
+/// Re-pair `partner` onto a solo opposite-unit row only when near register capacity
+/// (`file_excess <= 24`).
+fn repair_row_near_cap(s: &mut Ims, partner: usize, st: &mut RepairState) -> bool {
+    st.report.file_excess <= 24 && move_to_repair_row(s, partner, st)
 }
 
 // TRLC-LINKS: REQ-TC-1011

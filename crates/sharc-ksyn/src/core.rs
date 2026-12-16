@@ -201,6 +201,12 @@ type Run<'r> = (&'r Params, &'r mut Option<Carry>);
 /// A `Why::Again` miss's values with the statements that keep the first load.
 type AgainVals = [(usize, Vec<usize>)];
 
+// TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-1010, REQ-TC-1011, REQ-TC-1012
+/// Whether a pure small `file_excess <= 8` has stalled for `stale >= 2` rounds.
+fn small_excess_stalled(stale: usize, excess: Option<(usize, usize)>) -> bool {
+    stale >= 2 && excess.is_some_and(|(ex, grp)| ex <= 8 && grp == 0)
+}
+
 // TRLC-LINKS: REQ-TC-895, REQ-TC-898
 /// The miss of an exact run that found no times, `spent` of its `effort` conflicts spent:
 /// the safety cap's, else the last register miss, else the times' note.
@@ -574,20 +580,32 @@ impl Fix {
             Miss::Registers(Why::Again(vals)) => self.swing_again((c, ii), d, (carry, vals, stale)),
             Miss::Registers(Why::Full(full)) => self.swing_full((c, ii), d, (carry, full)),
             Miss::Registers(Why::Apart(vals)) => {
-                let hot = crate::ims::swing::reload_fix::pick_hot_reloads(
-                    (c, ii, &self.p),
-                    (d, carry),
-                    stale > 0,
-                );
-                if self.push_non_empty(hot) {
-                    return true;
-                }
-                self.swing_apart_for((c, ii), carry, vals)
+                self.swing_apart_miss((c, ii), d, (carry, vals, stale))
             }
             Miss::Address(e) => self.swing_address((c, ii), (carry, e)),
             Miss::Times(_) => self.swing_times_split((c, ii), d),
             _ => self.repair(d, (None, miss)),
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-914, REQ-TC-916, REQ-TC-917, REQ-TC-1010, REQ-TC-1011
+    /// Repair a `Why::Apart` miss under `Params::swing`: hot-row reloads first, else add `apart`
+    /// values surgically.
+    fn swing_apart_miss(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        d: &Desc,
+        (carry, vals, stale): (&Option<Carry>, &[usize], usize),
+    ) -> bool {
+        let hot = crate::ims::swing::reload_fix::pick_hot_reloads(
+            (cx, ii, &self.p),
+            (d, carry),
+            stale > 0,
+        );
+        if self.push_non_empty(hot) {
+            return true;
+        }
+        self.swing_apart_for((cx, ii), carry, vals)
     }
 
     // TRLC-LINKS: REQ-TC-917, REQ-TC-919, REQ-TC-1010
@@ -764,15 +782,8 @@ impl Fix {
         (carry, vals, stale): (&Option<Carry>, &AgainVals, usize),
     ) -> bool {
         let excess = crate::ims::swing::prune::carry_excess(cx, (ii, &self.p), carry);
-        let try_spill_first = stale >= 2 && excess.is_some_and(|(ex, grp)| ex <= 8 && grp == 0);
-        if stale >= 1
-            && excess.is_some_and(|(ex, _)| ex > 8)
-            && crate::ims::swing::exit_fix::is_eligible_exit(d)
-            && self.push_non_empty(crate::ims::swing::exit_fix::pick_crossing_spill(
-                (cx, ii, &self.p),
-                d,
-            ))
-        {
+        let try_spill_first = small_excess_stalled(stale, excess);
+        if self.try_crossing_spill((cx, ii), d, (stale, excess)) {
             return true;
         }
         if try_spill_first && self.try_close_small_excess((cx, ii), (d, carry)) {
@@ -781,8 +792,7 @@ impl Fix {
         let pick = crate::ims::swing::reload_fix::pick_again_reloads(
             (cx, ii, &self.p),
             (d, carry),
-            vals,
-            stale > 0,
+            (vals, stale > 0),
         );
         if self.push_non_empty(pick) {
             return true;
@@ -790,6 +800,36 @@ impl Fix {
         if !try_spill_first && self.try_close_small_excess((cx, ii), (d, carry)) {
             return true;
         }
+        self.swing_again_last((cx, ii), carry, vals)
+    }
+
+    // TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-1010, REQ-TC-1011, REQ-TC-1012
+    /// Spill an extra crossing value on a stalled exit-guard kernel whose `file_excess` is large
+    /// (`> 8`) once `stale >= 1`.
+    fn try_crossing_spill(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        d: &Desc,
+        (stale, excess): (usize, Option<(usize, usize)>),
+    ) -> bool {
+        let large = stale >= 1 && excess.is_some_and(|(ex, _)| ex > 8);
+        if !large || !crate::ims::swing::exit_fix::is_eligible_exit(d) {
+            return false;
+        }
+        self.push_non_empty(crate::ims::swing::exit_fix::pick_crossing_spill(
+            (cx, ii, &self.p),
+            d,
+        ))
+    }
+
+    // TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-1010, REQ-TC-1011, REQ-TC-1012
+    /// Last resort of [`Fix::swing_again`]: add the values `apart`, else halve `gap`.
+    fn swing_again_last(
+        &mut self,
+        (cx, ii): (&Ctx, i32),
+        carry: &Option<Carry>,
+        vals: &AgainVals,
+    ) -> bool {
         let ids: Vec<usize> = vals.iter().map(|(v, _)| *v).collect();
         if self.swing_apart_for((cx, ii), carry, &ids) {
             return true;
