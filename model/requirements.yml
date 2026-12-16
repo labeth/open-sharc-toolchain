@@ -9333,13 +9333,14 @@ requirements:
   text: Where the kernel diagnosis is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall
     write each kernel description it gives the kernel engine exactly as given, with the search budget, the cache key,
     the result and whether the kernel is taken.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.26.
     SIR_CLOCK_KSD_DIR=DIR (sharc-cc clockk_diag): every description clockk::synth hands the engine, the call guard's
     keep and reads lists and the data-memory retry included, as DIR/<kernel>-<cpu>-<n>.ksd, and DIR/log.txt; the
     engine's per-II miss log on standard error; the listing is the same as without it. The earlier SIR_CLOCK_KSD dump of the clocking pass (dump_ksd) is
     the call form without the routine's lists, which the bound loop never asks for.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, trk hashes today's; trk kernel serial -> II 94/107 (2146x), 116 (2156x); bench 175.6 vs 192.0 with SIR_CLOCK_GAIN=0.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9354,12 +9355,13 @@ requirements:
   text: When the kernel engine searches for a schedule, the toolchain shall key its search cache by the constructive
     core's mode, the spill rounds, the robust, pressure and rematerialisation settings and the search policy's version
     as well as the description, the processor and the rest of the budget.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-KSYN (proposed); docs/design/ksyn.md 5.5. Rationale (an
     independent review): the key left out the core mode and the spill budget and replay comes before the search, so a
     record of a serial schedule could hide a better search under the same key. sharc-ksyn cache::key_policy,
     search::SEARCH_POLICY (raised when a change to the search can give another schedule).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, trk hashes today's; trk kernel serial -> II 94/107 (2146x), 116 (2156x); bench 175.6 vs 192.0 with SIR_CLOCK_GAIN=0.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9372,7 +9374,7 @@ requirements:
   title: No kernel search for a program-memory part the program lacks
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall describe the kernel's record and tables
     in data memory before the first search of a program whose reserve has no part in program memory.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.26. Root cause of
     trk's serial call kernel inside the compiler: trk's reserve (trkr) has no part in program memory, so the kernel
@@ -9380,6 +9382,7 @@ requirements:
     memory) could never be taken; the maker then asked again with the table on DM (bound 100) and the swing core found
     nothing up to 140, so the serial schedule (294) stood. The first search is now skipped (half the compile time);
     the data-memory search itself is REQ-TC-977. sharc-cc clockk::synth_parts.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, trk hashes today's; trk kernel serial -> II 94/107 (2146x), 116 (2156x); bench 175.6 vs 192.0 with SIR_CLOCK_GAIN=0.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9393,7 +9396,7 @@ requirements:
   text: When the kernel engine schedules a kernel description, the toolchain shall keep the guard of an exit or tracked
     guard out of the last instructions of the kernel's loop in which the assembler refuses a call or a branch in
     compiler output.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn25 on 2026-12-15 under ADR-TC-KSYN (proposed); docs/design/ksyn.md 5.5. Found on trk's call
     kernel with a budget (a tracked call guard) on the adsp-2156x: its serial schedule put the guard, `IF LE CALL` of
@@ -9405,6 +9408,7 @@ requirements:
     Also the witness on1 found (2026-12-16): crates/sharc-cc/tests/clockk_sim.rs
     lazy_counters_and_forced_fires_match_the_interpreter with SIR_CLOCK_CORE=2 SIR_CLOCK_SWING=1 put IF LE CALL last in
     the adsp-2156x loop on main 8c2d28b6 (sharc-as PRM 4-41); main with this change alone passes.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, trk hashes today's; trk kernel serial -> II 94/107 (2146x), 116 (2156x); bench 175.6 vs 192.0 with SIR_CLOCK_GAIN=0.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9418,12 +9422,13 @@ requirements:
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall also ask the kernel engine for the
     description with the record and tables in data memory where the kernel of the description that lets them use
     program memory is no better than the engine's serial schedule, and take the kernel with the shorter iteration.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.26. On the
     adsp-2156x trk's call description with the table on either bus has no swing schedule up to II 120 (serial
     375-380), while the same description with every access on DM schedules (II 116 with the swing addressing of
     REQ-TC-977). The second search runs only when the first ends serial. sharc-cc clockk::synth_parts, serial.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, trk hashes today's; trk kernel serial -> II 94/107 (2146x), 116 (2156x); bench 175.6 vs 192.0 with SIR_CLOCK_GAIN=0.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9438,13 +9443,14 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine searches for a schedule, the toolchain shall move the
     work of an exit-guard description whose values feed no statement up to the guard to after the guard as
     replayable rounds.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.5; designed and
     implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. ims/swing/exit_fix: pure work
     and unmodified loads read only after the guard are sunk (round s0); crossing unmodified loads are loaded again
     after the guard and small cones (at most 3 operations) rematerialised there (pVAL) while the bounds stay within
     the II. The lazy-counter exit: 22 values across the guard -> 9; no schedule -> II 122 (2146x), 129 (2156x).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, trk hashes today's; trk kernel serial -> II 94/107 (2146x), 116 (2156x); bench 175.6 vs 192.0 with SIR_CLOCK_GAIN=0.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -9459,12 +9465,13 @@ requirements:
   text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
     try addressing that shares an index register across the accesses of each laid-out block where the standard
     addressing runs short of index registers.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ksyn25 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/clocking.md 4.26, ksyn.md
     5.5; designed and implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. trk's call
     description with the record and table on DM (bound 100) had no swing schedule (index registers short on DM):
     now II 107 (2146x) and 116 (2156x); with the table on either bus 96 -> 94 (2146x).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default, 192 listings identical, trk hashes today's; trk kernel serial -> II 94/107 (2146x), 116 (2156x); bench 175.6 vs 192.0 with SIR_CLOCK_GAIN=0.
   realizes:
   - CAP-TC-COMPILE
   category: functional
