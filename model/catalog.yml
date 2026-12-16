@@ -444,6 +444,11 @@ catalog:
     definition: sharc-cc runs with SIR_CLOCK_LAZY=1 (or sir::clock::Guard::lazy), which takes the updates of a bound clocked
       loop's stepping counters and frozen latches out of its hot path and bounds the kernel's segments by a budget word
       (crates/sir/src/clock/lazy.rs).
+  - id: FEAT-CLOCK-SKEW
+    name: skew pairs are enabled
+    definition: sharc-cc runs with SIR_CLOCK_SKEW=1 or 2 (or sir::clock::KernelDesc::with_skew), which describes a bound
+      clocked loop's skew pair in the kernel with its leading units one iteration ahead (crates/sir/src/clock/kdesc.rs,
+      docs/design/clocking.md section 4.23).
   - id: FEAT-CLOCK-PROVER
     name: a prover of guard obligations is registered
     definition: The compiler has registered a prover of the clocking pass's guard obligations (sir::clock::set_prover).

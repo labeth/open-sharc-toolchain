@@ -8815,3 +8815,105 @@ requirements:
     exact_packing_floor_skips_infeasible_ii_with_zero_rounds, exact_packing_floor_tracks_second_loads,
     swing_gate_stops_stale_file_excess, swing_gate_preserves_zero_excess_and_apart_convergence;
     crates/sharc-ksyn/tests/swing.rs swing_prune_from_bound_matches_direct_start_both_cpus.
+- id: REQ-TC-985
+  title: The ahead closure of a skew pair in the kernel description
+  text: Where skew pairs are enabled, when the compiler describes a clocked sample loop as a kernel, the toolchain shall,
+    only for a record form with an exit guard, a lane plan with a skew pair and no lazy counters, describe the leading
+    unit and every single unit computed only from it, stream samples, constants and words the loop never stores one
+    iteration ahead in lane y of the partner in lane x, with the ahead words in record objects shared with the
+    partner's words and the partner's lane-x value given to a single unit only by an exact lane broadcast.
+  status: draft
+  notes: |-
+    Drafted by agent lanes1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 4.23;
+    designed and implemented by Gemini 4 Neon under the agent's direction, reviewed by the agent. SIR_CLOCK_SKEW=1
+    (tail 1) or 2 (tail 2, pre-merged sample), off by default; SIR_CLOCK_SKEW_LAZY=1 measures lazy plans. trk: ii
+    bound 85 -> 83 (tail 1) / 81 (tail 2) without lazy counters, 80 -> 78 / 76 with them, both CPUs.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_skew.rs skew_descriptions_parse_and_check_in_ksyn (both forms
+    parse and check; off, call guard and lazy plans byte-identical to the description without skew); crates/sir
+    kdesc unit tests with_skew_overrides_and_restores, as_record_declares_extra_skew_objects_and_keeps_swap.
+- id: REQ-TC-986
+  title: The ends of a skewed kernel
+  text: Where skew pairs are enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall, for a
+    kernel with a skew pair, run the ahead part of the first iteration before the call, call the kernel for the block's
+    iterations less the skew's tail and run the loop's own code for the last tail iterations, or run the loop alone
+    when the block is shorter than the kernel's least count plus the tail.
+  status: draft
+  notes: |-
+    Drafted by agent lanes1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 4.23.
+    No path reads a stream sample past the block: the kernel reads sample k + 1 after its guard. trk at 32-sample
+    blocks: the bound block costs about 540 cycles a call more (tail 1), more than the pair saves; an engine epilogue
+    running the last iteration without the ahead part is the open step.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs skewed_cascade_matches_the_interpreter (blocks of 0..5
+    and 24 samples, both CPUs, bit-identical to the interpreter); crates/sharc-cc/tests/clockk_skew.rs
+    skew_tiny_loop_synthesizes_and_assembles.
+- id: REQ-TC-987
+  title: A fire of a skewed kernel
+  text: Where skew pairs are enabled, when the compiler builds the routine of a kernel's guard, the toolchain shall, for
+    a kernel with a skew pair, build a routine that runs the exact iteration of the firing iteration k, or its fast
+    path, and then the ahead part of iteration k + 1 from the words the exact iteration left.
+  status: draft
+  notes: |-
+    Drafted by agent lanes1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 4.23. trk:
+    a fire costs 18 cycles more (adsp-2146x bench, exact function 832 -> 850).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs skewed_cascade_matches_the_interpreter (normal, every
+    sample firing and fast fire); crates/sharc-cc/tests/clockk_skew.rs
+    skew_stub_bind_verifies_fast_fire_and_dirty_snapshot.
+- id: REQ-TC-988
+  title: The split of a skewed iteration
+  text: Where skew pairs are enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall bind a
+    kernel with a skew pair only when the split of the exact iteration into the ahead part and the rest gives the exact
+    iteration's next words, outputs and carried values bit for bit, by identity or by a discharged obligation.
+  status: draft
+  notes: |-
+    Drafted by agent lanes1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md sections 4.7 and
+    4.23. Split::for_skew. trk holds by identity (every consumer of the high-pass reads it through n32).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir split unit tests trk_like_skew_split_holds, split_missing_crossing_value_does_not_hold,
+    split_for_skew_rejects_mismatched_next.
+- id: REQ-TC-989
+  title: The resident table across the loop's own last iterations
+  text: Where skew pairs are enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall, for a
+    kernel with a skew pair and a resident table, mark the table dirty after the loop's own last iterations unless the
+    instance words the table fill reads are known and each holds the value it held before them, or for a stepping
+    deadline counter that value plus the iterations run.
+  status: draft
+  notes: |-
+    Drafted by agent lanes1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md section 4.23. The
+    argument is over states: equal words give the state a run without a fire would give, for which the table is
+    valid. trk: 10 words watched; a fill every call cost about 530 instructions.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir bind unit test resident_watch_words_classifies_all_sources;
+    crates/sharc-cc/tests/clockk_skew.rs skew_stub_bind_verifies_fast_fire_and_dirty_snapshot (interpreter).

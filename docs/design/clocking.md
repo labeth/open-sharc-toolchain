@@ -1288,6 +1288,73 @@ Not chosen: keeping one counter as the iteration index and deriving the others f
 deadline test stays in the loop; estimated 83). Open: what stays above the forced description (75) is the four
 float flip tests of the levels (4.19).
 
+### 4.23 Skew pairs in the kernel description (REQ-TC-985..989, 2026-12-16)
+
+Designed and implemented by Gemini 4 Neon under the agent lanes1's direction; reviewed, measured and integrated by
+the agent. This builds what 4.6 left open: the description, the ends and the fire of a kernel with a skew pair.
+
+**The mechanism** (`SIR_CLOCK_SKEW=1`, off by default; record form and exit guard only; `kdesc.rs`, `lanes.rs`,
+`split.rs`, `bind.rs`):
+
+- *What runs ahead* (`Lanes::ahead_closure`). The leading unit of the pair and every single unit computed only from
+  it, stream samples, constants and words the loop never stores (trk: the input high-pass, unit 0, and the shared
+  tail of its output, n26..n32). No coefficient word, no word stored in the hot path, no counter.
+- *Lanes.* The partner (trk: band E's first stage) runs in lane x for iteration k, the closure in lane y for k + 1.
+  An ahead word shares a record object with a partner's home word (`REC.w198 = (w198(k), w15 ahead)`); the home
+  words are stored after the guard with `swap`. A single unit that reads the partner's lane-x value gets it by an
+  exact lane broadcast (`swap`, then `fsel.ne` on the lane test), not by a select per merge.
+- *The ends.* The bound block runs A(0) before the call, calls the kernel for N - 1 iterations and runs the loop's
+  own last iteration; a block shorter than two samples takes the loop. A fire in iteration k runs the exact
+  iteration and then A(k + 1) (also after the fast fire path). The kernel reads sample k + 1 in iteration k, after
+  the guard, so no path reads past the block; the overlap check covers the whole block as before.
+- *The split* (`Split::for_skew`): the closure writes the ahead words and hands its values to the rest; `holds`
+  proves that A then C is the exact iteration bit for bit. On trk every consumer of the high-pass reads it through
+  n32, so the split holds by identity (no obligation, no ledger entry).
+- *The resident table.* The loop's last iteration may change words the table fill reads. The bound block keeps a
+  snapshot of those words (10 on trk: mode, held and latch words) and marks the table dirty only if one differs
+  afterwards; a stepping deadline counter is compared with its value plus the iterations run. A word the fill reads
+  that cannot be found falls back to marking the table dirty.
+- *Lazy counters.* Declined for a plan with lazy counters (record form and lazy counters disagree on main already:
+  bench 914149c1, tone 12083ee8 without skew); `SIR_CLOCK_SKEW_LAZY=1` measures it anyway.
+- `SIR_CLOCK_SKEW=2`: the sample of iteration k + 2 pre-merged with the shared tail's output in a record word,
+  so the pair's first operand is one load (tail 2, two loop iterations at the end).
+
+**trk** (`sharc-ksyn` "ii bound", identical on both CPUs; statements mul / ALU / single / alone; buses):
+
+| description | no lazy counters | lazy (`SIR_CLOCK_SKEW_LAZY=1`) |
+|---|---:|---:|
+| record form, exit guard (today) | 85 (63 / 77 / 6 / 2; 78) | 80 (63 / 77 / 1 / 2; 68) |
+| skew, tail 1 | 83 (57 / 71 / 7 / 3; 80) | 78 (57 / 71 / 2 / 3; 70) |
+| skew, tail 2 (`SIR_CLOCK_SKEW=2`) | 81 (57 / 71 / 7 / 3; 81) | 76 (57 / 71 / 2 / 3; 71) |
+
+The pair saves 6 multiplies and 6 ALU statements; the broadcast costs one single-field statement and one alone.
+The swing times do not schedule trk's description, with or without skew (standalone `KSYN_SWING=1 KSYN_CHAINS=1`,
+lazy form, both CPUs: every II from the bound to the bound + 40 fails; the pair floor starts at 78 / 77 for tail 2
+against 83 / 82 today), so the engine falls back to the serial schedule: 308 -> 305 (adsp-2146x), 380 -> 378
+(adsp-2156x) cycles an iteration for tail 1 without lazy counters; 284 -> 264 and 355 -> 337 for tail 2 with them.
+
+Simulator, record form, no lazy counters, serial schedule, fast fire, cycles a sample adsp-2146x / adsp-2156x; every
+hash today's (5e6318e4, 008d70a0):
+
+| run | today | skew, tail 1 | skew, tail 2 |
+|---|---:|---:|---:|
+| bench (256) | 376.2 / 453.4 | 381.4 / 458.2 | 388.4 / - |
+| held tone (4096) | 385.2 / 462.2 | 389.4 / 465.9 | 396.2 / - |
+| kernel a sample (bench) | 310.8 / 383.5 | 298.2 / 369.1 | 291.4 / - |
+| bound block a sample (bench) | 24.7 / 26.5 | 41.6 / 45.0 | 55.5 / - |
+
+The kernel gets cheaper, the bound block costs more: about 540 cycles a call of 32 samples (A(0), the loop's own
+last iteration in compiled code, the snapshot) against about 400 saved in the kernel. A fire costs 18 cycles more
+(A(k + 1)). At the hand loop's II the same ends would cost about 17 cycles a sample, more than the pair saves, so a
+skew pair pays only when the last iteration runs inside the kernel: an epilogue pass that runs C(N - 1) without A's
+loads and stores (an engine change, not made here).
+
+What still separates the description from the hand loop (II 64 / 70): the second stage of band E and the shared
+tail stay single (6 + 6, 3 + 3 statements); the two envelopes on words 24 and 214 are not neighbours (1 multiply
+and 2 ALU statements if paired); the frozen levels' float flip tests and their fold (24 ALU, 13 multiplies before
+the guard, 4.19); 51 table loads against 32 PM accesses without stalls. With lazy counters the buses (70) are
+below compute (78); without them they tie at about 80.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default.
@@ -1342,6 +1409,11 @@ float flip tests of the levels (4.19).
 - REQ-TC-940: a kernel's segments bounded by its budget, forced fires and the elapsed word (4.22).
 - REQ-TC-941: validation of budgeted kernels with forced fires (4.22).
 - REQ-TC-942: the commit of lazy words at a fire and after the kernel's call (4.22).
+- REQ-TC-985: the ahead closure of a skew pair and its record objects in the kernel description (4.23).
+- REQ-TC-986: the ends of a skewed kernel: A(0), N - tail kernel iterations, the loop's own last iterations (4.23).
+- REQ-TC-987: a fire of a skewed kernel runs the exact iteration and then A(k + 1) (4.23).
+- REQ-TC-988: the split of a skewed iteration checked before binding (4.23).
+- REQ-TC-989: the resident table kept across the loop's own last iterations by a snapshot of the words it reads (4.23).
 
 ## 6. Gates (S2)
 
