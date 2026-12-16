@@ -2023,12 +2023,12 @@ both settings on; hashes today's on every run: bench and every-fire 5e6318e4, he
 | 2156x K bench | 161.1 (123.6 / 3.9 / 18.4 / 12.8) | 155.8 (7.4) |
 | 2156x K every fire | 492.3 | 486.9 (6.7) |
 | 2156x K held tone | 173.1 | 167.6 (4.4) |
-| 2156x C bench | MAIN2156C | 418.7 (7.4) |
-| 2156x C every fire | MAIN2156CF | 727.8 |
-| 2156x C held tone | MAIN2156CT | 430.0 |
+| 2156x C bench | 424.0 | 418.7 (7.4) |
+| 2156x C every fire | 733.2 | 727.8 |
+| 2156x C held tone | 435.7 | 430.0 |
 | 2156x D bench | 413.3 | 410.4 (7.3) |
 | 2156x D every fire | 896.0 | 893.8 |
-| 2156x D held tone | MAIN2156DT | 421.2 |
+| 2156x D held tone | 423.9 | 421.2 |
 
 The bound block drops by 5.2-5.7 cycles a sample on every run; the kernel, shim and exact fires are unchanged, so
 every fire (the factory's worst case) drops too. The trace: "the kernel keeps 33 record words and 48 shadows from
