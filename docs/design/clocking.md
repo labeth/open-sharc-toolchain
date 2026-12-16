@@ -1835,7 +1835,7 @@ main bcacaadc. After:
 a shared machine (two other agents building and measuring), so the compile times are upper bounds. The 2156x `trkp`
 compile now ends in one search: its either-bus form schedules (107), so the maker no longer asks for the DM form
 (REQ-TC-979). The 2146x `trkp` search takes longer per failing II (the round's repairs run more rounds below 92); a
-cached compile is unchanged (about 30-40 s, the replay). The kernel per sample falls with the II (102.3 against
+cached compile replays the kernel (36-71 s on the shared machine, the same assembly as cold). The kernel per sample falls with the II (102.3 against
 103.3 for 2 cycles of II on 2146x: the kernel loop is about half a sample's II per sample plus the always-fire work).
 
 **Without `-ffast-math`** (REQ-TC-1014). The description maker expands `fmax` / `fmin` into selects that test a value
