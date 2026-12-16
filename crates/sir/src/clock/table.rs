@@ -135,6 +135,9 @@ pub(crate) struct Facts<'a> {
     pub later: &'a BTreeMap<Id, Id>,
     /// Proved flip tests ([`flip`]): joined with the others.
     pub flips: Vec<KTest>,
+    /// With `SIR_CLOCK_PRUNE=1` ([`prune`]): of a node that reads a word as the iteration
+    /// finds it, the hot value the hot path stores into that word every iteration.
+    pub stored: Option<&'a dyn Fn(Id) -> Option<Id>>,
 }
 
 /// Where the instructions of a test or a coefficient go.
@@ -949,6 +952,7 @@ pub(crate) fn build(dag: &Dag, rows: &[Vec<Test>], facts: &Facts) -> (Vec<KTest>
         }
     }
     let (mut tests, left) = tests_of(dag, groups);
+    prune_all(dag, &mut tests, facts.stored);
     tests.extend(force);
     tests.extend(facts.flips.iter().cloned());
     let joined = tests.len() < 2 || proved(&join_obligation(dag, tests.len()));
@@ -986,4 +990,125 @@ fn by_compares(rows: &[Vec<Test>], facts: &Facts) -> (BTreeMap<Vec<Id>, ModeDnf>
             .insert(modes);
     }
     (by, rest)
+}
+
+// TRLC-LINKS: REQ-TC-1040
+/// The only variable of difference `d`, if it has one.
+fn only_var(d: &Diff) -> Option<Id> {
+    let of = |s: Side| match s {
+        Side::Scaled(_, n) | Side::Var(n) => Some(n),
+        Side::Word(_) => None,
+    };
+    match (of(d.p), of(d.q)) {
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (Some(a), Some(b)) if a == b => Some(a),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1040
+/// Test `t` with only the differences `keep` (by index), and only the coefficient words
+/// they use, renumbered in order.
+fn with_diffs(t: &KTest, keep: &[usize]) -> KTest {
+    let diffs: Vec<Diff> = keep.iter().map(|k| t.diffs[*k]).collect();
+    let words = |d: &Diff| {
+        let side = |s: Side| match s {
+            Side::Scaled(w, _) | Side::Word(w) => Some(w),
+            Side::Var(_) => None,
+        };
+        [side(d.p), side(d.q), d.offset]
+    };
+    let used: BTreeSet<usize> = diffs.iter().flat_map(words).flatten().collect();
+    let at: BTreeMap<usize, usize> = used.iter().enumerate().map(|(i, w)| (*w, i)).collect();
+    let side = |s: Side| match s {
+        Side::Scaled(w, n) => Side::Scaled(at[&w], n),
+        Side::Word(w) => Side::Word(at[&w]),
+        Side::Var(n) => Side::Var(n),
+    };
+    let diffs = diffs.iter().map(|d| Diff {
+        p: side(d.p),
+        q: side(d.q),
+        offset: d.offset.map(|w| at[&w]),
+    });
+    KTest {
+        coefs: used.iter().map(|w| t.coefs[*w].clone()).collect(),
+        diffs: diffs.collect(),
+        rows: t.rows.clone(),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1040
+/// The obligation of dropping difference `j` of test `t`, whose only variable `old` reads
+/// the word into which the hot path stores `v`: for any variables and mode words, "the
+/// rest of the test is above zero for an iteration (`v` its value there), and difference
+/// `j` is above zero in the next one (`old` is that `v`)". The coefficient words are the
+/// same in both: only an edge changes them.
+pub(crate) fn prune_obligation(dag: &Dag, (t, j): (&KTest, usize), (old, v): (Id, Id)) -> Function {
+    let mut ob = Ob::new(dag);
+    for x in vars(t) {
+        if !ob.val.contains_key(&x) {
+            ob.free(x);
+        }
+    }
+    let cv: Vec<Value> = t.coefs.iter().map(|c| coef_value(&mut ob, c)).collect();
+    let rest: Vec<Diff> = (0..t.diffs.len())
+        .filter(|k| *k != j)
+        .map(|k| t.diffs[k])
+        .collect();
+    let of = |diffs: Vec<Diff>| KTest {
+        coefs: t.coefs.clone(),
+        diffs,
+        rows: Vec::new(),
+    };
+    let before = test_value(&mut ob, &of(rest), &cv);
+    let quiet_before = quiet(&mut ob, &[before]);
+    let carried = ob.val[&v];
+    ob.val.insert(old, carried);
+    let after = test_value(&mut ob, &of(vec![t.diffs[j]]), &cv);
+    let quiet_after = quiet(&mut ob, &[after]);
+    let bad = ob.push(
+        (Opcode::And, Type::I1),
+        Imm::None,
+        vec![quiet_before, quiet_after],
+    );
+    ob.finish(bad)
+}
+
+// TRLC-LINKS: REQ-TC-1040
+/// `SIR_CLOCK_PRUNE=1`: drops from test `t` each difference whose only variable reads a
+/// word as the iteration finds it (`old`) when the hot path stores into that word a value
+/// `v` the rest of the test reads, and [`prune_obligation`] is discharged. A guard row
+/// with fewer compares is still a superset of the row (every row obligation is proved
+/// again); by the obligation, after a hot iteration the dropped difference is not above
+/// zero, so it could only have kept the guard quiet in the first hot iteration after an
+/// edge: the pruned guard fires there at most where the full one did not.
+fn prune(dag: &Dag, t: &mut KTest, stored: &dyn Fn(Id) -> Option<Id>) {
+    let mut j = t.diffs.len();
+    while j > 0 && t.diffs.len() > 1 {
+        j -= 1;
+        let Some(old) = only_var(&t.diffs[j]) else {
+            continue;
+        };
+        let Some(v) = stored(old).filter(|v| !matches!(dag.node(*v), Node::Word(_))) else {
+            continue;
+        };
+        let keep: Vec<usize> = (0..t.diffs.len()).filter(|k| *k != j).collect();
+        let rest = with_diffs(t, &keep);
+        let rest_vars = vars(&rest);
+        if !rest_vars.contains(&v) || rest_vars.contains(&old) {
+            continue;
+        }
+        if proved(&prune_obligation(dag, (&*t, j), (old, v))) && sound(dag, &rest) {
+            *t = rest;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1040
+/// [`prune`] on every test of `tests` when `stored` is given (`SIR_CLOCK_PRUNE=1`).
+fn prune_all(dag: &Dag, tests: &mut [KTest], stored: Option<&dyn Fn(Id) -> Option<Id>>) {
+    let Some(stored) = stored else { return };
+    for t in tests {
+        prune(dag, t, stored);
+    }
 }

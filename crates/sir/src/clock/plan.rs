@@ -329,12 +329,18 @@ fn table_form(
             Node::Op(i, _) => !matches!(i.op, Opcode::Div | Opcode::Rem | Opcode::Load),
         })
     };
+    let stored = |n: Id| match dag.node(n) {
+        Node::Prev(k) => stores.get(k).copied(),
+        _ => None,
+    };
+    let prune = super::settings::on("SIR_CLOCK_PRUNE");
     let facts = super::table::Facts {
         stable: &stable,
         fixed: &fixed,
         force: forcing(),
         later,
         flips,
+        stored: prune.then_some(&stored as &dyn Fn(Id) -> Option<Id>),
     };
     super::table::build(dag, &rows, &facts)
 }

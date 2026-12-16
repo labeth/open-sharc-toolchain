@@ -483,6 +483,16 @@ catalog:
     definition: sharc-cc runs with SIR_CLOCK_REST=1 and the fast fire path, which builds the routine of a bound kernel's
       call guard from the loop's equations when that routine is the shorter (crates/sir/src/clock/fire/whole.rs,
       docs/design/clocking.md section 4.28).
+  - id: FEAT-CLOCK-PRUNE
+    name: pruned compares are enabled
+    definition: sharc-cc runs with SIR_CLOCK_PRUNE=1, which drops from a clocked loop's difference test a compare of a
+      word's previous value where the hot iteration before implies it, by a proved obligation (crates/sir/src/clock/table.rs
+      prune, clocking.md 4.32).
+  - id: FEAT-CLOCK-PIN
+    name: pinned constants are enabled
+    definition: sharc-cc runs with SIR_CLOCK_PIN=1, which declares float constants read by many statements of a kernel
+      description as pinned registers instead of table loads (crates/sir/src/clock/kdesc.rs pin_constants, clocking.md
+      4.32).
   - id: FEAT-CLOCK-WATCH
     name: watched residency is enabled
     definition: sharc-cc runs with SIR_CLOCK_WATCH=1, which keeps across calls the table words that read shadows (by

@@ -1440,11 +1440,20 @@ impl Build<'_> {
         )
     }
 
+    // TRLC-LINKS: REQ-TC-831, REQ-TC-1041
+    /// The statements as text, with constants pinned under `SIR_CLOCK_PIN=1`.
+    fn body(&mut self) -> String {
+        if super::settings::on("SIR_CLOCK_PIN") {
+            pin_constants(&mut self.stmts, &self.tables);
+        }
+        self.stmts.join("\n")
+    }
+
     // TRLC-LINKS: REQ-TC-831, REQ-TC-832, REQ-TC-939, REQ-TC-985
     /// The description text and what the caller resolves.
-    fn finish(self) -> R<KernelDesc> {
+    fn finish(mut self) -> R<KernelDesc> {
         let mut t = self.declarations();
-        t += &self.stmts.join("\n");
+        t += &self.body();
         t.push('\n');
         let record = match self.opt.record {
             true => record_of(&self.objs).unwrap_or_default(),
@@ -1490,6 +1499,53 @@ impl Build<'_> {
             has_elapsed,
             skew,
         })
+    }
+}
+
+/// Registers a pinned constant takes, in order (the multiplier's second operand group).
+const PIN_REGS: [u8; 2] = [7, 6];
+/// Fewest statements that read a float constant for it to be pinned.
+const PIN_READERS: usize = 4;
+
+// TRLC-LINKS: REQ-TC-1041
+/// `SIR_CLOCK_PIN=1`: the loads of the float constants that are the same in both lanes and
+/// read by the most statements (at least [`PIN_READERS`], at most one per register of
+/// [`PIN_REGS`]) become `pin` declarations: the register holds the constant for the whole
+/// kernel and the engine sets it again after a call, so the constant takes no load and no
+/// value of the modulo schedule. The table entry stays (the caller fills it as before); its
+/// value is the pin's, bit for bit (the shortest text that reads back as the same float).
+fn pin_constants(stmts: &mut Vec<String>, tables: &[(String, Ref, Ref, bool)]) {
+    let constant = |obj: &str| {
+        let t = tables.iter().find(|t| t.0 == obj)?;
+        match (&t.1, &t.2, t.3) {
+            (Ref::Bits(a), Ref::Bits(b), false) if a == b => Some(f32::from_bits(*a)),
+            _ => None,
+        }
+    };
+    let mut found: Vec<(usize, usize, String, f32)> = Vec::new();
+    for (k, st) in stmts.iter().enumerate() {
+        let w: Vec<&str> = st.split_whitespace().collect();
+        let [name, "=", "load", obj] = w[..] else {
+            continue;
+        };
+        let Some(v) = obj.strip_prefix("TAB.").and_then(constant) else {
+            continue;
+        };
+        let reads = |s: &String| s.split_whitespace().skip(1).any(|x| x == name);
+        let n = stmts[k + 1..].iter().filter(|s| reads(s)).count();
+        if n >= PIN_READERS && v.is_finite() {
+            found.push((n, k, name.to_string(), v));
+        }
+    }
+    found.sort_by_key(|f| (std::cmp::Reverse(f.0), f.1));
+    found.truncate(PIN_REGS.len());
+    let mut at: Vec<usize> = found.iter().map(|f| f.1).collect();
+    at.sort_unstable();
+    for k in at.into_iter().rev() {
+        stmts.remove(k);
+    }
+    for (f, reg) in found.iter().zip(PIN_REGS).rev() {
+        stmts.insert(0, format!("pin {} r{reg} {:?}", f.2, f.3));
     }
 }
 
@@ -2266,5 +2322,52 @@ mod tests {
             got.contains("store REC.m0 a swap\nstore REC.m0 a lane=y\n"),
             "{got}"
         );
+    }
+
+    // TRLC-LINKS: REQ-TC-1041
+    /// The constant the same in both lanes and read by four statements is pinned with its
+    /// exact value; one read by three, one that differs by lane and an integer stay loads.
+    #[test]
+    fn constants_read_often_are_pinned() {
+        let two = Ref::Bits(2.0f32.to_bits());
+        let tables = vec![
+            ("t0".to_string(), two.clone(), two.clone(), false),
+            (
+                "t1".to_string(),
+                Ref::Bits(0x3fb6_db6e),
+                Ref::Bits(0x3fb6_db6e),
+                false,
+            ),
+            (
+                "t2".to_string(),
+                two.clone(),
+                Ref::Bits(1.0f32.to_bits()),
+                false,
+            ),
+            ("t3".to_string(), Ref::Int(7), Ref::Int(7), true),
+        ];
+        let mut stmts: Vec<String> = [
+            "a = load TAB.t0",
+            "b = load TAB.t1",
+            "c = load TAB.t2",
+            "d = load TAB.t3",
+            "x = fmul a b",
+            "y = fmul a x",
+            "z = fmul y a",
+            "w = fadd a b",
+            "v = fmul b c",
+            "u = fmul c c",
+            "q = fmul c u",
+            "r = fmul c q",
+        ]
+        .map(String::from)
+        .to_vec();
+        pin_constants(&mut stmts, &tables);
+        assert_eq!(stmts[0], "pin a r7 2.0");
+        assert!(!stmts.iter().any(|s| s == "a = load TAB.t0"));
+        for kept in ["b = load TAB.t1", "c = load TAB.t2", "d = load TAB.t3"] {
+            assert!(stmts.iter().any(|s| s == kept), "{kept}: {stmts:?}");
+        }
+        assert_eq!(stmts.iter().filter(|s| s.starts_with("pin")).count(), 1);
     }
 }

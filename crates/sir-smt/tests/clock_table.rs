@@ -276,6 +276,42 @@ fn rows_keep_every_compare() {
     same(&m, &c);
 }
 
+// TRLC-LINKS: REQ-TC-1040
+/// With `SIR_CLOCK_PRUNE=1` the crossing's compare of the sample before (`z' <= 0`, word 8,
+/// which the hot path stores `z` into) is dropped: the rest of the test is `z > 0` while
+/// armed, so after a quiet hot iteration `z' <= 0` holds again. One maximum is left (the
+/// envelope's), and the results are the original's.
+#[test]
+fn a_compare_of_the_sample_before_is_pruned() {
+    let (m, c) = sir::clock::settings::with("SIR_CLOCK_PRUNE", "1", || modules_of(&crossing()));
+    let text = c.to_string();
+    let f = c.funcs.iter().find(|f| f.name == "f").unwrap();
+    let hot = f
+        .blocks
+        .iter()
+        .find(|b| b.prob.is_some())
+        .expect("a hot block");
+    let count = |op: sir::Opcode| hot.insts.iter().filter(|i| i.op == op).count();
+    assert_eq!(count(sir::Opcode::Max), 1, "the envelope only:\n{text}");
+    same(&m, &c);
+}
+
+// TRLC-LINKS: REQ-TC-1040
+/// A compare of the sample before that a quiet iteration does not imply stays: with
+/// `z' >= 0` in the crossing row, a negative `z` (the rest quiet) leaves `z' >= 0` false,
+/// so the prune obligation is not discharged and the test keeps both differences.
+#[test]
+fn a_compare_the_iteration_does_not_imply_stays() {
+    let text = crossing().replace("%68: i1 = cmp.le %67, %31", "%68: i1 = cmp.ge %67, %31");
+    let (m, c) = sir::clock::settings::with("SIR_CLOCK_PRUNE", "1", || modules_of(&text));
+    let out = c.to_string();
+    let f = c.funcs.iter().find(|f| f.name == "f").unwrap();
+    let hot = f.blocks.iter().find(|b| b.prob.is_some());
+    let count = |op: sir::Opcode| hot.map_or(0, |b| b.insts.iter().filter(|i| i.op == op).count());
+    assert_ne!(count(sir::Opcode::Max), 1, "not pruned:\n{out}");
+    same(&m, &c);
+}
+
 // TRLC-LINKS: REQ-TC-796
 /// A coefficient with the wrong sign is refused: its obligation is in no ledger (that pair
 /// keeps its rows, the results are still the original's), and the solvers, when installed,

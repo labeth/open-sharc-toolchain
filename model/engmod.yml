@@ -534,6 +534,8 @@ publications:
   - REQ-TC-1012
   - REQ-TC-1013
   - REQ-TC-1014
+  - REQ-TC-1040
+  - REQ-TC-1041
 inferenceHints:
   exclude:
   - target/**

@@ -1960,6 +1960,77 @@ bound) trk stays plain: 192.0 / 205.9, today's listing. The kept listings with t
 with the kernel kept (same cycles and hashes). With only the rate measured (an earlier state of this work) the
 2146x `trkr` and both 2156x kernels were refused at 4.3% (estimated break-even 3.3-3.4%).
 
+### 4.32 trk's description against the hand-derived one (REQ-TC-1040, REQ-TC-1041, drafts, 2026-12-16)
+
+Agent desc1. The engine schedules G1's hand-derived trk description (ksyn.md 8) at II 63 / 78 but the compiler's call
+description (`SIR_CLOCK_KSD_DIR`, `trkp`, call guard, record, swing) at 92 / 107. Both bounds (`sharc-ksyn` "ii
+bound", the same on both CPUs): G1 54 (48 mul / 52 ALU / 0 single / 2 alone; buses 54, 84 accesses), the compiler's 80
+(63 / 77 / 1 / 2; buses 68, 94 accesses). The 25 multifunction ALU statements and 15 multiplies between them, by cause:
+
+| what | ALU | mul | why |
+|---|---:|---:|---|
+| the input high-pass (unit 0) single; G1 runs it one sample ahead in band E's first stage | 6 | 6 | skew pair (4.23), off: its ends cost more than it saves |
+| the envelopes of words 24 and 214 single; G1 pairs them through a pass-through lane of band E's second stage | 2 | 1 | not neighbours, and their inputs come from two single units (a gather) |
+| the crossing tests `max(a*z - b*e, z' - K)`; G1 `z*sgn - e*kk` | 6 | 0 | the row's second compare (4.19); **pruned below** |
+| the envelope level and the three shares (`s*E - t`, `s*p - s*q + off`), and `0.01 * E` | 7 | 8 | frozen levels (4.14); G1 has no level test: its rare routine fires while a level matters |
+| the fold over 7 tests a lane against 3 | 4 | 0 | follows from the tests |
+| the output `(float(i) + E) + clamp` against one add | 1 | 0 | the hot path keeps `float(i)`, which may be 1 |
+
+The 10 bus accesses: the level tests' 13 table words and the crossing tests' 3 against G1's sign and slope words, 2.0
+as a table word (G1 pins it to a register), the call guard's 3 kept words. The two remaining differences are not
+in the counts: G1 puts the state on PM and the scratch on DM, the compiler leaves both on either bus; and the
+envelope pairing, the skew pair and dropping the levels each need what the compiler cannot prove or pay for here
+(a gather costs what the pair saves; a forced level fires on every sample of a held tone, 4.13).
+
+**Pruned compares** (`SIR_CLOCK_PRUNE=1`, `table::prune`, REQ-TC-1040). A test's difference whose only variable is a
+word as the iteration finds it (`z' = fRec4[1]`), into which the hot path stores a value `v` the rest of the test
+reads (`z`), is dropped when the ledger discharges `table::prune_obligation`: for any variables, mode words and
+coefficient words, "the rest of the test is above zero with `v`, and the dropped difference is above zero in the next
+iteration with `old = v`" never holds. A row with fewer compares is still a superset of the row, so the guard stays
+sound whatever the obligation says, and every row obligation is proved again. The obligation bounds the cost: after a
+quiet hot iteration the dropped difference is not above zero, so the full test was the rest; only the first hot
+iteration after an edge can fire where the full guard did not. On trk the crossing row `z > 0 and z' <= 0` while
+armed: quiet means `z < 0`, so the next `z' <= 0`. Three tests lose their second difference and maximum (6 ALU
+statements, 3 table words): bound 80 -> 74. The fires are those of the full guard (below).
+
+**Pinned constants** (`SIR_CLOCK_PIN=1`, `kdesc::pin_constants`, REQ-TC-1041). A float constant that is the same in
+both lanes and read by at least four statements (at most two, `r7` then `r6`) is a `pin` instead of a table load:
+the engine sets it at the entry and again after the guard's call (ksyn.md 3.1), as G1 does for 2.0. trk: 2.0
+(six readers); one load fewer, one long value less for the colouring. Its table entry stays, so the binding is
+unchanged.
+
+**IIs** (first validated II inside the compiler, cold search; bound 80 -> 74 with pruning):
+
+| description | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| main | 92 | 107 |
+| pruned | 88 | 109 |
+| pruned and pinned | 86 | 104 |
+| G1 (hand) | 63 | 78 |
+
+Pruning alone is worse on the adsp-2156x (the search is not monotone in the description, ksyn.md 5.7).
+
+trk end to end (`trkp`, `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 SIR_CLOCK_GAIN=0`, call guard, record, swing; simulator,
+cycles a sample, one run each, main acc354c7 against this with `SIR_CLOCK_PRUNE=1 SIR_CLOCK_PIN=1`; every hash today's,
+5e6318e4 bench and every fire, 008d70a0 tone; the fires are the same, 11 of 256 and 150 of 4096):
+
+| trk | adsp-2146x main | pruned, pinned | adsp-2156x main | pruned, pinned |
+|---|---:|---:|---:|---:|
+| bench (256): total / kernel | 139.8 / 102.3 | 134.1 / 96.7 | 159.7 / 119.5 | 154.2 / 115.4 |
+| held tone (4096) | 151.5 | 145.9 | 170.7 | 165.7 |
+| every fire (256) | 524.1 | 492.7 | 544.1 | 530.8 |
+
+The fire cost is the same (exact iteration 414-418 / 436-442 cycles); every fire falls with the kernel's II and a
+shorter guard routine entry. Against the hand loop's best clean-room total (84.0 / 94.0) trk is 50 / 60 above: the
+kernel's II (86 / 104 against 64 / 70) and the 35-40 cycles a sample outside the kernel loop (4.28).
+
+**What is left.** On its own bound the engine is 12 / 30 above (86 / 104 against 74). Of the description's 20 ALU
+statements above G1, 13 are the frozen levels and their fold, the price of not firing while a level matters; a
+kernel per mode (one without the level tests while no level is on, the edge picking which) would take them out of
+the quiet modes, at the cost of a second search and a second binding. The skew pair needs the last iteration inside
+the kernel (4.23). The envelope pair needs a gather that costs what it saves while the shares read the total
+envelope in both lanes.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).

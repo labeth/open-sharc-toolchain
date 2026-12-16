@@ -9957,3 +9957,47 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/semantics.rs self_compared_selects_test_for_nan (simulator, both CPUs,
     NaN in either operand and both).
+- id: REQ-TC-1040
+  title: A test's compare of a word's previous value dropped where the iteration before implies it
+  text: Where pruned compares are enabled, when the compiler clocks a sample loop, the toolchain shall drop from a
+    difference test a difference whose only variable is a word as the iteration finds it, into which the hot path
+    stores a value the rest of the test reads, only where the ledger discharges the obligation that the rest of the
+    test above zero for that value and the dropped difference above zero in the next iteration never hold together
+    and every row obligation of the test without it.
+  status: draft
+  notes: |-
+    Drafted by agent desc1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.32
+    (SIR_CLOCK_PRUNE, sir clock::table::prune, prune_obligation). A row with fewer compares is still a superset of
+    the row, so the guard stays sound; the obligation bounds the cost: after a hot iteration the dropped difference
+    is not above zero, so the pruned guard can fire where the full one did not only in the first hot iteration
+    after an edge. trk: the crossing rows' `z' <= 0` (three tests, two ALU statements each); the description's
+    bound 80 -> 74 on both CPUs.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir-smt/tests/clock_table.rs a_compare_of_the_sample_before_is_pruned and
+    a_compare_the_iteration_does_not_imply_stays (interpreter against the original, the obligation refused).
+- id: REQ-TC-1041
+  title: Float constants read by many statements pinned in a kernel description
+  text: Where pinned constants are enabled, when the compiler describes a clocked sample loop as a kernel, the
+    toolchain shall declare at most two float constants that are the same in both lanes and read by at least four
+    statements as pinned registers set to the constant's exact value instead of table loads.
+  status: draft
+  notes: |-
+    Drafted by agent desc1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.32
+    (SIR_CLOCK_PIN, sir clock::kdesc::pin_constants). The hand-derived trk description (G1) pins 2.0 the same way.
+    The engine sets a pin at the kernel's entry and again after the guard's call (ksyn.md 3.1). The pin's text is
+    the shortest decimal that reads back as the same float.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs (bound loops against the interpreter with the setting on);
+    trk end to end on both CPUs, every fire on each sample, hashes of clocking off.

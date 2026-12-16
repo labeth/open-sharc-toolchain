@@ -204,6 +204,17 @@ pub const SETTINGS: &[Setting] = &[
         "skew pairs also on plans with lazy words (a measurement setting, 4.23)",
     ),
     s(
+        "SIR_CLOCK_PIN",
+        "0",
+        "float constants read by many statements pinned to registers in the kernel description (4.32)",
+    ),
+    s(
+        "SIR_CLOCK_PRUNE",
+        "0",
+        "a test's compare of a word's previous value dropped where the previous hot iteration \
+         implies it (4.32)",
+    ),
+    s(
         "SIR_CLOCK_SWING",
         "0",
         "the core's times from the swing scheduler (ksyn.md 5.5); off by default until its \
