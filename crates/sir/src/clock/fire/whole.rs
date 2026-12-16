@@ -9,7 +9,7 @@ use super::super::bind::{
 };
 use super::super::expr::{Dag, Id, Key, Node};
 use super::emit::{DagEmitter, EmitCache, OutsideDefs};
-use super::fill::fill_fast;
+use super::fill::{fill_fast, fill_sliced, SliceFillCtx};
 use super::plan::{
     partition_groups, promote_guarded_selects, specialize_dag, GuardGroup, PromotedEmit,
     PromotedSelect,
@@ -19,6 +19,7 @@ use super::sched::{
     UncondPlan,
 };
 use super::short::{plan_or_short, unwrap_or_root, OrEnv};
+use super::slice::{RecordedOr, SlicePlan};
 use super::{
     baddr, bkernel, bpart_word, bpush, bstore, guard_to_i1, is_computed_op, shadow_map_of,
     to_nonzero,
@@ -27,15 +28,31 @@ use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Planned DAG, staged groups, promoted selects, and WAR schedule for `exact_whole_fast`.
-struct WholePlan {
-    dag: Dag,
-    stages: Vec<Vec<GuardGroup>>,
+pub(super) struct WholePlan {
+    pub(super) dag: Dag,
+    pub(super) stages: Vec<Vec<GuardGroup>>,
     promoted: BTreeMap<Id, PromotedSelect>,
-    plan: UncondPlan,
+    pub(super) plan: UncondPlan,
     outs: Vec<(Inst, Id, Id)>,
+    pub(super) next: BTreeMap<Key, Id>,
     group_word_stage: BTreeMap<Key, (usize, usize)>,
     stop_base: BTreeSet<Id>,
     promoted_by_group: Vec<Vec<Vec<Id>>>,
+}
+
+// TRLC-LINKS: REQ-TC-952, REQ-TC-959
+/// Whether `cx`'s non-shadow next-state equations or stream outputs contain an integer
+/// `Div` or `Rem` (which forces fallback from `exact_whole_fast` to `exact_rest_fast`).
+pub(super) fn has_int_div_or_rem_cx(cx: &Cx) -> bool {
+    let shadow_map = shadow_map_of(cx.plan);
+    let raw_next: BTreeMap<Key, Id> = cx
+        .lf
+        .next
+        .iter()
+        .filter(|(k, _)| !shadow_map.contains_key(*k))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    has_int_div_or_rem(cx, &raw_next)
 }
 
 // TRLC-LINKS: REQ-TC-952
@@ -130,6 +147,7 @@ impl WholePlan {
             promoted,
             plan,
             outs,
+            next,
             group_word_stage,
             stop_base,
             promoted_by_group,
@@ -164,6 +182,7 @@ struct WholeState {
     empty_shadow: BTreeMap<Key, Key>,
     empty_post: BTreeMap<Key, Value>,
     promoted_slots: BTreeMap<Id, Value>,
+    recorded_ors: Vec<RecordedOr>,
 }
 
 /// Where in `WholeBuilder`'s staged emission un-fused lazy words must be committed before
@@ -422,6 +441,8 @@ struct WholeBuilder<'a> {
     elapsed_val: Option<Value>,
     step_val: Option<Value>,
     commit_pm: Option<Value>,
+    slice_plan: Option<SlicePlan>,
+    event_mask: Option<Value>,
 }
 
 /// Pending instance-word and promoted-slot stores accumulated for one guarded group SCC.
@@ -450,6 +471,7 @@ impl WholeState {
             empty_shadow: BTreeMap::new(),
             empty_post: BTreeMap::new(),
             promoted_slots,
+            recorded_ors: Vec::new(),
         }
     }
 }
@@ -517,6 +539,7 @@ impl<'a> WholeBuilder<'a> {
         let promoted_slots = Self::alloc_promoted_slots(&mut c, &mut outside.entry, &wp.promoted);
         let body_start = c.add_block();
         let lazy = LazyPlan::build(cx, wp);
+        let slice_plan = cx.slice.then(|| SlicePlan::build(cx, wp));
         Self {
             ir: WholeIr {
                 c,
@@ -535,6 +558,8 @@ impl<'a> WholeBuilder<'a> {
             elapsed_val: None,
             step_val: None,
             commit_pm: None,
+            slice_plan,
+            event_mask: None,
         }
     }
 
@@ -642,20 +667,20 @@ impl<'a> WholeBuilder<'a> {
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-942
+    // TRLC-LINKS: REQ-TC-942, REQ-TC-958
     /// Emits the body instructions of committing `unfused_counters` and `unfused_latches`
-    /// into `commit_blk`, using `el`, and branches to `cont_blk`.
+    /// into `commit_blk`, using `el`, and branches to `cont_blk` with `cont_args`.
     fn fill_unfused_commit_blk(
         &mut self,
         (commit_blk, cont_blk): (Block, Block),
-        el: Value,
+        (el, cont_args): (Value, Vec<Value>),
         tables: &[TableWord],
     ) -> R<()> {
         self.emit_unfused_counters(commit_blk, el);
         self.emit_unfused_latches(commit_blk, tables)?;
         self.ir.c.block_mut(commit_blk).term = Term::Br(Target {
             block: cont_blk,
-            args: Vec::new(),
+            args: cont_args,
         });
         Ok(())
     }
@@ -686,7 +711,7 @@ impl<'a> WholeBuilder<'a> {
             args: Vec::new(),
         };
         self.ir.c.block_mut(self.cur_blk).term = Term::CondBr(gt, br(commit_blk), br(cont_blk));
-        self.fill_unfused_commit_blk((commit_blk, cont_blk), el, tables)?;
+        self.fill_unfused_commit_blk((commit_blk, cont_blk), (el, Vec::new()), tables)?;
         self.cur_blk = cont_blk;
         Ok(())
     }
@@ -765,27 +790,64 @@ impl<'a> WholeBuilder<'a> {
         } else {
             &[]
         };
+        let slice = self.ir.cx.slice;
         let lazy_vals = self.elapsed_val.zip(self.step_val);
+        let mut rec = None;
         let mut em = self
             .ir
             .emitter(&self.state, &self.lazy.fused_counters, lazy_vals);
         if u < words.len() {
             let (ref k, n) = words[u];
-            let (v, nb) = em.emit_node_or_short(self.cur_blk, &mut self.base, n)?;
+            let (v, nb) = if slice {
+                let (v, nb, r) = em.emit_node_or_short_sliced(self.cur_blk, &mut self.base, n)?;
+                rec = r;
+                (v, nb)
+            } else {
+                em.emit_node_or_short(self.cur_blk, &mut self.base, n)?
+            };
             self.cur_blk = nb;
             out.stores.push((k.clone(), n, v));
         } else if u < words.len() + guards.len() {
             let gi = u - words.len();
             let gn = guards[gi].guard.node();
-            let (gv, nb) = em.emit_node_or_short(self.cur_blk, &mut self.base, gn)?;
+            let (gv, nb) = if slice {
+                let (v, nb, r) = em.emit_node_or_short_sliced(self.cur_blk, &mut self.base, gn)?;
+                rec = r;
+                (v, nb)
+            } else {
+                em.emit_node_or_short(self.cur_blk, &mut self.base, gn)?
+            };
             self.cur_blk = nb;
             guard_vals[gi] = Some(gv);
         } else {
             let (ref st, addr, val) = outs[u - words.len() - guards.len()];
             let av = em.emit_node(self.cur_blk, &mut self.base, addr)?;
-            let (vv, nb) = em.emit_node_or_short(self.cur_blk, &mut self.base, val)?;
+            let (vv, nb) = if slice {
+                let (v, nb, r) = em.emit_node_or_short_sliced(self.cur_blk, &mut self.base, val)?;
+                rec = r;
+                (v, nb)
+            } else {
+                em.emit_node_or_short(self.cur_blk, &mut self.base, val)?
+            };
             self.cur_blk = nb;
             out.outs.push((st.clone(), av, vv));
+        }
+        drop(em);
+        if let Some(mut r) = rec {
+            let written = self.written_from_stage(s);
+            if r.any_gate_nz
+                .as_ref()
+                .is_some_and(|(ks, _)| ks.iter().any(|k| written.contains(k)))
+            {
+                r.any_gate_nz = None;
+            }
+            if r.any_gate_raw
+                .as_ref()
+                .is_some_and(|(ks, _, _)| ks.iter().any(|k| written.contains(k)))
+            {
+                r.any_gate_raw = None;
+            }
+            self.state.recorded_ors.push(r);
         }
         Ok(())
     }
@@ -964,7 +1026,7 @@ impl<'a> WholeBuilder<'a> {
         acc
     }
 
-    // TRLC-LINKS: REQ-TC-952
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-958
     /// Wraps stage `s` guarded groups in a summary OR-guard bypassing to `stage_done`.
     fn emit_summary_guard(
         &mut self,
@@ -974,6 +1036,7 @@ impl<'a> WholeBuilder<'a> {
     ) {
         let any_i1 = self.emit_summary_any_i1(stage_guards, guard_vals);
         let check_0 = self.ir.c.add_block();
+        let done_args: Vec<Value> = self.event_mask.into_iter().collect();
         self.ir.c.block_mut(self.cur_blk).term = Term::CondBr(
             any_i1,
             Target {
@@ -982,7 +1045,7 @@ impl<'a> WholeBuilder<'a> {
             },
             Target {
                 block: stage_done,
-                args: Vec::new(),
+                args: done_args,
             },
         );
         self.cur_blk = check_0;
@@ -1087,10 +1150,14 @@ impl<'a> WholeBuilder<'a> {
         Ok(Some((el, step)))
     }
 
-    // TRLC-LINKS: REQ-TC-942
-    /// Emits the folded `elapsed > 0` else-arm commit block branching to `next_blk` and
-    /// returns its entry block.
-    fn emit_fold_else_blk(&mut self, next_blk: Block, tables: &[TableWord]) -> R<Block> {
+    // TRLC-LINKS: REQ-TC-942, REQ-TC-958
+    /// Emits the folded `elapsed > 0` else-arm commit block branching to `next_blk` with
+    /// `next_args` and returns its entry block.
+    fn emit_fold_else_blk(
+        &mut self,
+        (next_blk, next_args): (Block, Vec<Value>),
+        tables: &[TableWord],
+    ) -> R<Block> {
         let else_blk = self.ir.c.add_block();
         let commit_blk = self.ir.c.add_block();
         let el = match self.elapsed_val {
@@ -1117,31 +1184,44 @@ impl<'a> WholeBuilder<'a> {
             (Opcode::Cmp, Type::I1),
             (Imm::Cond(Cond::Gt), vec![el, zero]),
         );
-        let br = |block| Target {
-            block,
-            args: Vec::new(),
-        };
         self.ir.c.block_mut(else_blk).prob = Some(1);
-        self.ir.c.block_mut(else_blk).term = Term::CondBr(gt, br(commit_blk), br(next_blk));
-        self.fill_unfused_commit_blk((commit_blk, next_blk), el, tables)?;
+        self.ir.c.block_mut(else_blk).term = Term::CondBr(
+            gt,
+            Target {
+                block: commit_blk,
+                args: Vec::new(),
+            },
+            Target {
+                block: next_blk,
+                args: next_args.clone(),
+            },
+        );
+        self.fill_unfused_commit_blk((commit_blk, next_blk), (el, next_args), tables)?;
         Ok(else_blk)
     }
 
-    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942, REQ-TC-958
     /// Emits the branch and guarded body block for stage `s` group `idx`, optionally folding
-    /// the un-fused lazy commit into the group's else-arm (`fold_else`).
+    /// the un-fused lazy commit into the group's else-arm (`fold_else`), and threads
+    /// `event_mask` through block parameters when `SIR_CLOCK_SLICE=1`.
     fn emit_one_group(
         &mut self,
-        (s, idx, stage_done): (usize, usize, Block),
+        (s, idx, stage_done, done_em): (usize, usize, Block, Option<Value>),
         (guard_val, fold_else): (Value, Option<&[TableWord]>),
         (stage_val, stop_body): (&BTreeMap<Id, Value>, &BTreeSet<Id>),
     ) -> R<()> {
         let stage_guards = &self.wp.stages[s];
         let g = &stage_guards[idx];
-        let next_blk = if idx + 1 < stage_guards.len() {
-            self.ir.c.add_block()
+        let (next_blk, next_em) = if idx + 1 < stage_guards.len() {
+            let nb = self.ir.c.add_block();
+            let nem = self.event_mask.map(|_| {
+                let p = self.ir.c.new_value(Type::I32);
+                self.ir.c.block_mut(nb).params.push(p);
+                p
+            });
+            (nb, nem)
         } else {
-            stage_done
+            (stage_done, done_em)
         };
         let body_blk = self.ir.c.add_block();
         let cond_i1 = guard_to_i1(
@@ -1149,15 +1229,25 @@ impl<'a> WholeBuilder<'a> {
             (guard_val, self.wp.dag.ty(g.guard.node())),
             g.guard,
         );
-        let br = |block| Target {
-            block,
-            args: Vec::new(),
+        let pass_args: Vec<Value> = self.event_mask.into_iter().collect();
+        let false_target = match fold_else {
+            Some(tables) => Target {
+                block: self.emit_fold_else_blk((next_blk, pass_args), tables)?,
+                args: Vec::new(),
+            },
+            None => Target {
+                block: next_blk,
+                args: pass_args,
+            },
         };
-        let false_blk = match fold_else {
-            Some(tables) => self.emit_fold_else_blk(next_blk, tables)?,
-            None => next_blk,
-        };
-        self.ir.c.block_mut(self.cur_blk).term = Term::CondBr(cond_i1, br(body_blk), br(false_blk));
+        self.ir.c.block_mut(self.cur_blk).term = Term::CondBr(
+            cond_i1,
+            Target {
+                block: body_blk,
+                args: Vec::new(),
+            },
+            false_target,
+        );
         let group_lazy = self.group_lazy_vals(body_blk, (s, idx))?;
         let mut body_cache = EmitCache {
             vals: stage_val.clone(),
@@ -1172,8 +1262,34 @@ impl<'a> WholeBuilder<'a> {
         for gcomp in gcomps {
             self.emit_group_comp((body_blk, s, idx), (&mut body_cache, group_lazy), gcomp)?;
         }
-        self.ir.c.block_mut(body_blk).term = Term::Br(br(next_blk));
+        let body_args: Vec<Value> = match self.event_mask {
+            Some(em) => {
+                let bit = self.slice_plan.as_ref().and_then(|sp| sp.group_bit(s, idx));
+                let em_out = match bit {
+                    Some(b) => {
+                        let bc = bpush(
+                            (&mut self.ir.c, body_blk),
+                            (Opcode::Const, Type::I32),
+                            (Imm::Int(i64::from(b)), vec![]),
+                        );
+                        bpush(
+                            (&mut self.ir.c, body_blk),
+                            (Opcode::Or, Type::I32),
+                            (Imm::None, vec![em, bc]),
+                        )
+                    }
+                    None => em,
+                };
+                vec![em_out]
+            }
+            None => Vec::new(),
+        };
+        self.ir.c.block_mut(body_blk).term = Term::Br(Target {
+            block: next_blk,
+            args: body_args,
+        });
         self.cur_blk = next_blk;
+        self.event_mask = next_em;
         Ok(())
     }
 
@@ -1205,6 +1321,24 @@ impl<'a> WholeBuilder<'a> {
                 },
             );
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-958
+    /// Keys that may still be modified by stage `s`'s unconditional words or groups, later
+    /// stages, or lazy commits.
+    fn written_from_stage(&self, s: usize) -> BTreeSet<Key> {
+        let mut out = self.lazy.fused_counters.clone();
+        out.extend(self.lazy.unfused_counters.iter().cloned());
+        out.extend(self.lazy.unfused_latches.iter().map(|(k, _)| k.clone()));
+        for sg in &self.wp.stages[s..] {
+            for g in sg {
+                out.extend(g.words.iter().map(|w| w.key.clone()));
+            }
+        }
+        for words in &self.wp.plan.by_stage[s..] {
+            out.extend(words.iter().map(|(k, _)| k.clone()));
+        }
+        out
     }
 
     // TRLC-LINKS: REQ-TC-952
@@ -1306,35 +1440,61 @@ impl<'a> WholeBuilder<'a> {
         self.emit_stage_groups(s, &guard_vals, tables)
     }
 
-    // TRLC-LINKS: REQ-TC-952, REQ-TC-942
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-942, REQ-TC-958
     /// Emits pre-saves, promoted-slot zeros, summary guard, and all guarded groups of stage `s`.
+    /// Materializes `event_mask = 0` only at the end of stage 0 (and fresh inside `check_0`),
+    /// so zero event-mask live range crosses the hot block `B0`.
     fn emit_stage_groups(&mut self, s: usize, guard_vals: &[Value], tables: &[TableWord]) -> R<()> {
         let stage_guards = &self.wp.stages[s];
         for k in &self.wp.plan.stage_pre_saved[s] {
             self.save_key_prev(k)?;
         }
         self.init_promoted_slots(s);
+        let mut fresh_em_in_check = false;
+        if self.slice_plan.is_some() && self.event_mask.is_none() {
+            let em0 = bpush(
+                (&mut self.ir.c, self.cur_blk),
+                (Opcode::Const, Type::I32),
+                (Imm::Int(0), vec![]),
+            );
+            self.event_mask = Some(em0);
+            fresh_em_in_check = stage_guards.len() >= 2;
+        }
         let (stage_val, stop_body) = self.stage_body_env(stage_guards, guard_vals);
         let stage_done = self.ir.c.add_block();
+        let done_em = self.event_mask.map(|_| {
+            let p = self.ir.c.new_value(Type::I32);
+            self.ir.c.block_mut(stage_done).params.push(p);
+            p
+        });
         if stage_guards.len() >= 2 {
             self.emit_summary_guard(stage_guards, guard_vals, stage_done);
+            if fresh_em_in_check {
+                let em_chk = bpush(
+                    (&mut self.ir.c, self.cur_blk),
+                    (Opcode::Const, Type::I32),
+                    (Imm::Int(0), vec![]),
+                );
+                self.event_mask = Some(em_chk);
+            }
         }
         let fold = (self.lazy.fold_else_stage == Some(s)).then_some(tables);
         for (idx, &gv) in guard_vals.iter().enumerate() {
             self.emit_one_group(
-                (s, idx, stage_done),
+                (s, idx, stage_done, done_em),
                 (gv, fold.filter(|_| idx == 0)),
                 (&stage_val, &stop_body),
             )?;
         }
         self.cur_blk = stage_done;
+        self.event_mask = done_em;
         self.finish_stage(s, guard_vals);
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-952, REQ-TC-954, REQ-TC-942
-    /// Appends any deferred lazy commit and the demand-driven table refill, finalizes block 0
-    /// and signature, and returns the completed [`Routine`].
+    // TRLC-LINKS: REQ-TC-952, REQ-TC-954, REQ-TC-942, REQ-TC-958
+    /// Appends any deferred lazy commit and the demand-driven (or sliced) table refill,
+    /// finalizes block 0 and signature, and returns the completed [`Routine`].
     fn finish(mut self, env: bool, tables: &[TableWord]) -> R<Routine> {
         if self.lazy.commit_at == Some(CommitAt::Fill) {
             self.emit_unfused_commit(tables)?;
@@ -1343,13 +1503,44 @@ impl<'a> WholeBuilder<'a> {
         let kk = bkernel((&mut self.ir.c, self.cur_blk), (cx, self.kernel));
         let kernel_pm = kk.1.map(|p| p.0);
         let outside = &mut self.ir.outside;
-        fill_fast(
-            (&mut self.ir.c, self.cur_blk),
-            (cx, kk, tables),
-            (&self.state.post_vals, |c: &mut Function, v: Value| {
-                outside.define(c, v)
-            }),
-        )?;
+        if let Some(mut slice_plan) = self.slice_plan {
+            let event_mask = self.event_mask.unwrap_or_else(|| {
+                bpush(
+                    (&mut self.ir.c, self.cur_blk),
+                    (Opcode::Const, Type::I32),
+                    (Imm::Int(0), vec![]),
+                )
+            });
+            let mut stage_end_vals = self.base.vals.clone();
+            for rec in &self.state.recorded_ors {
+                stage_end_vals.entry(rec.root_id).or_insert(rec.res_val);
+                for &(tid, tval) in &rec.terms {
+                    stage_end_vals.entry(tid).or_insert(tval);
+                }
+            }
+            let mut sctx = SliceFillCtx {
+                post_vals: &self.state.post_vals,
+                stage_end_vals: &stage_end_vals,
+                stored_word: &self.state.stored_word,
+                recorded_ors: &self.state.recorded_ors,
+                slice_plan: &mut slice_plan,
+                event_mask,
+                step_val: self.step_val,
+            };
+            fill_sliced(
+                (&mut self.ir.c, self.cur_blk),
+                (cx, kk, tables),
+                (&mut sctx, |c: &mut Function, v: Value| outside.define(c, v)),
+            )?;
+        } else {
+            fill_fast(
+                (&mut self.ir.c, self.cur_blk),
+                (cx, kk, tables),
+                (&self.state.post_vals, |c: &mut Function, v: Value| {
+                    outside.define(c, v)
+                }),
+            )?;
+        }
         if !env && !self.ir.outside.handed.is_empty() {
             return Err("an outside value the table words bring in".into());
         }

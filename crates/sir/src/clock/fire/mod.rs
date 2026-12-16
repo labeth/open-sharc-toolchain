@@ -8,6 +8,7 @@
 //! shadow-promoted cloned-CFG routine (for call guards, [`Form::Rest`], and integer-div
 //! fallbacks), finishing with a demand-driven store-as-you-go table refill.
 
+mod budget;
 mod emit;
 mod fill;
 mod graph;
@@ -15,7 +16,17 @@ mod plan;
 mod rest;
 mod sched;
 mod short;
+mod slice;
 mod whole;
+
+pub(crate) use budget::{
+    advance_epoch_on_commit, extra_words as budget_extra_words, init_horizons,
+};
+pub use slice::{
+    assoc_or_obligation, comm_obligation, one_mul_obligation, select_nest_comm_obligation,
+    zero_absorb_obligation, zero_id_obligation, COMM_OPS, SELECT_COMM_TYS, ZERO_ABSORB_OPS,
+    ZERO_ID_OPS,
+};
 
 use super::bind::{push, Cx, Form, Head, Kernel, Routine, TableWord, R};
 use super::expr::{Dag, Id, Key};

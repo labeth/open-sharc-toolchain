@@ -109,6 +109,7 @@ fn asm_of(mut m: sir::Module, b: Build, cpu: Cpu) -> String {
             hoist: Some(matches!(b, Build::RecordHoist | Build::RecordDeadline)),
             deadline: Some(b == Build::RecordDeadline),
             fast_fire: None,
+            slice: None,
             lazy: None,
         };
         let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
@@ -480,6 +481,7 @@ fn ff_guard(
         hoist: Some(false),
         deadline: Some(false),
         fast_fire,
+        slice: None,
         lazy: None,
     }
 }
@@ -1125,6 +1127,7 @@ fn build_fast_fire_bench(cpu: Cpu, fast_fire: bool, fire: bool) -> (sir::Module,
         hoist: Some(false),
         deadline: Some(false),
         fast_fire: Some(fast_fire),
+        slice: None,
         lazy: None,
     };
     let bound = sharc_cc::clockk::bind_module(&mut m, cpu, how);
@@ -1458,6 +1461,7 @@ fn lazy_counters_and_forced_fires_on(cpu: Cpu) {
         hoist: Some(true),
         deadline: Some(true),
         fast_fire: Some(fast_fire),
+        slice: None,
         lazy,
     };
     // Verify off-by-default bit-identity on descriptions and on a bound non-lazy module.
@@ -1800,6 +1804,7 @@ fn skewed_cascade_on(cpu: Cpu) {
         deadline: Some(false),
         fast_fire,
         lazy: Some(false),
+        slice: Some(false),
     };
     let desc_off = sir::clock::KernelDesc::with_skew(false, || {
         sharc_cc::clockk::descriptions(&base, guard(false, None))
@@ -1837,5 +1842,136 @@ fn skewed_cascade_on(cpu: Cpu) {
             asm_with_guard(skew_sim_module(), guard(fire, ff), cpu)
         });
         run_skew_sim((cpu, tag), &asm, &want);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-982, REQ-TC-984
+/// End-to-end SHARC simulator test for sliced fast-fire (`Guard::slice = Some(true)` with
+/// exit guard, fast fire, and lazy where supported) on both CPUs: checks off-by-default
+/// byte-identity and unchanged `.ksd`, verifies bit-exact output and final state against
+/// the interpreter across the band program (no event and every event position, normal and
+/// always-fire), `lazy_sim_module` (non-resident, resident-record, and always-fire), and
+/// `fast_fire_bench_module` (frozen levels and `Or`-chains, normal and always-fire).
+#[test]
+fn slice_matches_the_interpreter() {
+    CPUS.into_iter().for_each(slice_matches_on);
+}
+
+// TRLC-LINKS: REQ-TC-957, REQ-TC-958, REQ-TC-959, REQ-TC-980, REQ-TC-981, REQ-TC-984
+/// [`slice_matches_the_interpreter`] on `cpu`.
+fn slice_matches_on(cpu: Cpu) {
+    let slice_guard =
+        |(fire, record, pm, lazy): (bool, bool, bool, bool), slice| sir::clock::Guard {
+            fire,
+            exit: true,
+            force: Some(lazy),
+            freeze: Some(lazy),
+            record: Some(record),
+            pm: Some(pm),
+            hoist: Some(lazy),
+            deadline: Some(lazy),
+            fast_fire: Some(true),
+            slice,
+            lazy: Some(lazy),
+        };
+    // Off-by-default byte-identity and unchanged kernel description.
+    let lazy_base = lazy_sim_module(false);
+    assert_eq!(
+        sharc_cc::clockk::descriptions(&lazy_base, slice_guard((false, false, false, true), None)),
+        sharc_cc::clockk::descriptions(
+            &lazy_base,
+            slice_guard((false, false, false, true), Some(true))
+        ),
+        "{cpu:?}: slice=true must not alter the kernel description"
+    );
+    let asm_none = asm_with_guard(
+        lazy_sim_module(true),
+        slice_guard((false, true, false, true), None),
+        cpu,
+    );
+    let asm_false = asm_with_guard(
+        lazy_sim_module(true),
+        slice_guard((false, true, false, true), Some(false)),
+        cpu,
+    );
+    assert_eq!(
+        asm_none, asm_false,
+        "{cpu:?}: slice=None must be byte-identical to slice=Some(false)"
+    );
+
+    // Band program: no event and events at every position (normal + always-fire).
+    for fire in [false, true] {
+        let asm = asm_with_guard(
+            module("pm"),
+            slice_guard((fire, false, false, false), Some(true)),
+            cpu,
+        );
+        let linked = simrun::build_for(&asm, "f", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+        for p in 0..EVENTS.len() {
+            assert_eq!(
+                got(&linked, BLOCK, p),
+                want("pm", BLOCK, p),
+                "slice band fire={fire} pattern={p} on {cpu:?}"
+            );
+        }
+    }
+
+    // Resident + record + PM-part band program.
+    for fire in [false, true] {
+        let asm = asm_with_guard(
+            pm_module(),
+            slice_guard((fire, true, true, false), Some(true)),
+            cpu,
+        );
+        let linked = simrun::build_for(&asm, "h", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+        for n in [2, BLOCK / 2 - 1] {
+            assert_eq!(
+                resident_got(&linked, n),
+                resident_want(n),
+                "slice pm fire={fire} n={n} on {cpu:?}"
+            );
+        }
+    }
+
+    // Multi-band lazy program (stepping counters, carried budget, frozen latches, consecutive calls).
+    let lazy_want = lazy_interp_want(&lazy_base);
+    let lazy_configs = [
+        ("slice-lazy-nonres", false, false, false),
+        ("slice-lazy-nonres-fire", false, false, true),
+        ("slice-lazy-resident", true, true, false),
+        ("slice-lazy-resident-fire", true, true, true),
+    ];
+    for (tag, res, rec, fire) in lazy_configs {
+        let asm = asm_with_guard(
+            lazy_sim_module(res),
+            slice_guard((fire, rec, false, true), Some(true)),
+            cpu,
+        );
+        run_lazy_sim((cpu, tag), &asm, &lazy_want);
+    }
+
+    // Frozen-level / Or-chain multi-band benchmark (normal + always-fire).
+    let bench_want = bench_interp_want(&fast_fire_bench_module());
+    for fire in [false, true] {
+        let how = sir::clock::Guard {
+            fire,
+            exit: true,
+            force: Some(true),
+            freeze: Some(true),
+            record: Some(false),
+            pm: Some(false),
+            hoist: Some(false),
+            deadline: Some(false),
+            fast_fire: Some(true),
+            slice: Some(true),
+            lazy: None,
+        };
+        let asm = asm_with_guard(fast_fire_bench_module(), how, cpu);
+        let tag = if fire {
+            "slice-bench-fire"
+        } else {
+            "slice-bench"
+        };
+        let _ = run_bench_sim((cpu, tag), &asm, &bench_want);
     }
 }

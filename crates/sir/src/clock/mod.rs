@@ -48,6 +48,11 @@ pub use bind::{Added, Bound, Maker, Request, TableWord};
 pub use deadline::{
     obligation as deadline_obligation, CmpKind as DeadlineCmp, ALL_KINDS as DEADLINE_KINDS,
 };
+pub use fire::{
+    assoc_or_obligation, comm_obligation, one_mul_obligation, select_nest_comm_obligation,
+    zero_absorb_obligation, zero_id_obligation, COMM_OPS, SELECT_COMM_TYS, ZERO_ABSORB_OPS,
+    ZERO_ID_OPS,
+};
 pub use fold::{
     deadline_obligation as fold_deadline_obligation,
     deadline_only_obligation as fold_deadline_only_obligation, obligation as fold_obligation, Fold,
@@ -55,8 +60,8 @@ pub use fold::{
 pub use kdesc::{Buses, KernelDesc, Options as KernelOptions, Place, Pointer, Ref, Touched};
 pub use lanes::LaneReport;
 pub use lazy::{
-    budget_min_obligation, budget_sub_obligation, counter_step_obligation, latch_obligation,
-    LATCH_KINDS,
+    budget_min_obligation, budget_sub_obligation, counter_step_obligation, epoch_sub_obligation,
+    horizon_step_obligation, latch_obligation, LATCH_KINDS,
 };
 pub use resident::{mark_inits, survey, survey_of, PmRoom, Survey, Writes};
 pub use residual::ResidualReport;
@@ -153,6 +158,10 @@ pub struct Guard {
     /// `Some`: whether the fast-fire exact iteration, table refill and guard shim are
     /// used, whatever the environment says (`SIR_CLOCK_FAST_FIRE=1`, off by default).
     pub fast_fire: Option<bool>,
+    /// `Some`: whether sliced fast-fire (static guarded table refill, incremental epoch
+    /// segment budget, no-event bypass, and per-lane level slicing) is used together with
+    /// `fast_fire`, whatever the environment says (`SIR_CLOCK_SLICE=1`, off by default).
+    pub slice: Option<bool>,
     /// `Some`: whether lazy counters, lazy latches and carried segment budgets are used
     /// (clocking.md sections 4.19-4.20), whatever the environment says (`SIR_CLOCK_LAZY=1`,
     /// off by default).
@@ -164,6 +173,13 @@ pub struct Guard {
 fn fast_fire_on(how: &Guard) -> bool {
     how.fast_fire
         .unwrap_or_else(|| std::env::var("SIR_CLOCK_FAST_FIRE").is_ok_and(|v| v == "1"))
+}
+
+// TRLC-LINKS: REQ-TC-957
+/// Whether the sliced fast-fire mechanism is enabled ([`Guard::slice`], `SIR_CLOCK_SLICE=1`).
+fn slice_on(how: &Guard) -> bool {
+    how.slice
+        .unwrap_or_else(|| std::env::var("SIR_CLOCK_SLICE").is_ok_and(|v| v == "1"))
 }
 
 // TRLC-LINKS: REQ-TC-931
@@ -225,12 +241,14 @@ fn bind_planned(
     };
     let params = f.blocks[lf.l.header].params.clone();
     let fast_fire = fast_fire_on(&how);
+    let slice = fast_fire && slice_on(&how);
     let job = |desc| bind::Job {
         lf,
         plan,
         desc,
         names: &names,
         fast_fire,
+        slice,
     };
     let first = kdesc::describe(plan, &params, &opt)?;
     let desc = match how.exit {
@@ -489,6 +507,7 @@ fn bind_in_pipeline(f: &mut Function, (lf, plan): (&lift::Lifted, &plan::Plan)) 
         hoist: None,
         deadline: None,
         fast_fire: None,
+        slice: None,
         lazy: None,
     };
     let mut make = |r: &Request| maker(r);

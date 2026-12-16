@@ -309,6 +309,7 @@ fn exit_record_guard(fire: bool, fast_fire: Option<bool>) -> Guard {
         deadline: Some(false),
         fast_fire,
         lazy: Some(false),
+        slice: Some(false),
     }
 }
 
@@ -482,6 +483,7 @@ fn assert_lazy_skew_gating() {
         deadline: Some(true),
         fast_fire: None,
         lazy: Some(true),
+        slice: Some(false),
     };
     let lazy_off = KernelDesc::with_skew(false, || sharc_cc::clockk::descriptions(&lm, g_lazy));
     let lazy_skew_default = KernelDesc::with_skew(true, || {

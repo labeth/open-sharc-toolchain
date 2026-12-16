@@ -183,6 +183,155 @@ pub fn budget_sub_obligation() -> Function {
     ob.finish(bad)
 }
 
+// TRLC-LINKS: REQ-TC-959
+/// Builds the common epoch/horizon range hypothesis `0 <= e <= d <= h <= 2^24` where
+/// `h = t - ep` in 32-bit wrapping arithmetic.
+fn epoch_hyp(ob: &mut Ob, (ep, t, d, e): (Value, Value, Value, Value)) -> (Value, Value) {
+    let zero = i32_c(ob, 0);
+    let big = i32_c(ob, BIG);
+    let h = iop(ob, Opcode::Sub, (t, ep));
+    let e_lo = cmp(ob, Cond::Ge, (e, zero));
+    let e_d = cmp(ob, Cond::Le, (e, d));
+    let d_h = cmp(ob, Cond::Le, (d, h));
+    let h_hi = cmp(ob, Cond::Le, (h, big));
+    let c1 = bop(ob, Opcode::And, (e_lo, e_d));
+    let c2 = bop(ob, Opcode::And, (d_h, h_hi));
+    (h, bop(ob, Opcode::And, (c1, c2)))
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Builds the counter-step preservation violation for advancing by `delta` with remaining
+/// horizon `h_new` inside original horizon `h`: `hyp && 1 <= k <= h_new && !(1 <= delta + k
+/// <= h && (c + delta) + k == c + (delta + k))`.
+fn step_range_bad(
+    ob: &mut Ob,
+    (c, h, delta, h_new, k): (Value, Value, Value, Value, Value),
+    hyp: Value,
+) -> Value {
+    let one = i32_c(ob, 1);
+    let k_lo = cmp(ob, Cond::Ge, (k, one));
+    let k_hi = cmp(ob, Cond::Le, (k, h_new));
+    let k_ok = bop(ob, Opcode::And, (k_lo, k_hi));
+    let step_hyp = bop(ob, Opcode::And, (hyp, k_ok));
+    let dk = iop(ob, Opcode::Add, (delta, k));
+    let dk_lo = cmp(ob, Cond::Ge, (dk, one));
+    let dk_hi = cmp(ob, Cond::Le, (dk, h));
+    let cd = iop(ob, Opcode::Add, (c, delta));
+    let lhs = iop(ob, Opcode::Add, (cd, k));
+    let rhs = iop(ob, Opcode::Add, (c, dk));
+    let eq = cmp(ob, Cond::Eq, (lhs, rhs));
+    let s1 = bop(ob, Opcode::And, (dk_lo, dk_hi));
+    let ok = bop(ob, Opcode::And, (s1, eq));
+    let not_ok = ob.push((Opcode::Not, Type::I1), Imm::None, vec![ok]);
+    bop(ob, Opcode::And, (step_hyp, not_ok))
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Proof obligation for advancing the per-instance epoch `E' = E + e` at call exit
+/// (`Site::commit`) without modifying stored horizon deadlines `T_i` (`h = T - E`):
+/// for all `i32` `(c, ep, t, d, e, k)`, `0 <= e <= d <= h <= 2^24` implies
+/// `h_new = t - (ep + e) == h - e`, `0 <= d - e <= h_new <= 2^24`, and `1 <= k <= h_new`
+/// implies `1 <= e + k <= h` and `(c + e) + k == c + (e + k)`. Discharged when UNSAT.
+pub fn epoch_sub_obligation() -> Function {
+    let dag = Dag::default();
+    let mut ob = Ob::new(&dag);
+    let (c, ep, t, d, e, k) = (
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+    );
+    let zero = i32_c(&mut ob, 0);
+    let big = i32_c(&mut ob, BIG);
+    let (h, hyp) = epoch_hyp(&mut ob, (ep, t, d, e));
+    let ep_new = iop(&mut ob, Opcode::Add, (ep, e));
+    let h_new = iop(&mut ob, Opcode::Sub, (t, ep_new));
+    let h_sub = iop(&mut ob, Opcode::Sub, (h, e));
+    let d_new = iop(&mut ob, Opcode::Sub, (d, e));
+    let eq_h = cmp(&mut ob, Cond::Eq, (h_new, h_sub));
+    let d_lo = cmp(&mut ob, Cond::Ge, (d_new, zero));
+    let d_h = cmp(&mut ob, Cond::Le, (d_new, h_new));
+    let h_hi = cmp(&mut ob, Cond::Le, (h_new, big));
+    let r1 = bop(&mut ob, Opcode::And, (eq_h, d_lo));
+    let r2 = bop(&mut ob, Opcode::And, (d_h, h_hi));
+    let rem_ok = bop(&mut ob, Opcode::And, (r1, r2));
+    let not_rem = ob.push((Opcode::Not, Type::I1), Imm::None, vec![rem_ok]);
+    let bad_rem = bop(&mut ob, Opcode::And, (hyp, not_rem));
+    let bad_step = step_range_bad(&mut ob, (c, h, e, h_new, k), hyp);
+    let bad = bop(&mut ob, Opcode::Or, (bad_rem, bad_step));
+    ob.finish(bad)
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Proof obligation for incremental per-horizon fire-time updates with epoch
+/// `E' = E + (e + 1)` (`step = e + 1`, `h = T - E`, `h_new = T - E'`, `d_new = D - step`):
+/// for all `i32` `(c, ep, t, d, e, k)`:
+/// 1. Under `0 <= e <= d <= h <= 2^24 && h_new > 0`: `1 <= step <= h` (fire step stays inside
+///    the proved horizon), `0 <= h_new <= 2^24`, `h_new == h - step`, and `1 <= k <= h_new`
+///    implies `1 <= step + k <= h` and `(c + step) + k == c + (step + k)`.
+/// 2. Under `0 <= e <= d <= h <= 2^24 && d_new > 0`: `h_new > 0` and
+///    `0 <= d_new <= h_new <= 2^24` (fast-path skip preserves every horizon and budget bound).
+/// 3. Recompute round-trip: `(ep_new + d) - ep_new == d` in 32-bit wrapping arithmetic.
+///
+/// Discharged when UNSAT.
+pub fn horizon_step_obligation() -> Function {
+    let dag = Dag::default();
+    let mut ob = Ob::new(&dag);
+    let (c, ep, t, d, e, k) = (
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+        ob.param(Type::I32),
+    );
+    let zero = i32_c(&mut ob, 0);
+    let one = i32_c(&mut ob, 1);
+    let big = i32_c(&mut ob, BIG);
+    let (h, hyp) = epoch_hyp(&mut ob, (ep, t, d, e));
+    let step = iop(&mut ob, Opcode::Add, (e, one));
+    let ep_new = iop(&mut ob, Opcode::Add, (ep, step));
+    let h_new = iop(&mut ob, Opcode::Sub, (t, ep_new));
+    let h_sub = iop(&mut ob, Opcode::Sub, (h, step));
+    let d_new = iop(&mut ob, Opcode::Sub, (d, step));
+
+    let keep_h = cmp(&mut ob, Cond::Gt, (h_new, zero));
+    let hyp_keep = bop(&mut ob, Opcode::And, (hyp, keep_h));
+    let st_lo = cmp(&mut ob, Cond::Ge, (step, one));
+    let st_hi = cmp(&mut ob, Cond::Le, (step, h));
+    let hn_lo = cmp(&mut ob, Cond::Ge, (h_new, zero));
+    let hn_hi = cmp(&mut ob, Cond::Le, (h_new, big));
+    let hn_eq = cmp(&mut ob, Cond::Eq, (h_new, h_sub));
+    let p1a = bop(&mut ob, Opcode::And, (st_lo, st_hi));
+    let p1b = bop(&mut ob, Opcode::And, (hn_lo, hn_hi));
+    let p1c = bop(&mut ob, Opcode::And, (p1a, p1b));
+    let p1_ok = bop(&mut ob, Opcode::And, (p1c, hn_eq));
+    let not_p1 = ob.push((Opcode::Not, Type::I1), Imm::None, vec![p1_ok]);
+    let bad_p1 = bop(&mut ob, Opcode::And, (hyp_keep, not_p1));
+    let bad_step = step_range_bad(&mut ob, (c, h, step, h_new, k), hyp_keep);
+
+    let keep_d = cmp(&mut ob, Cond::Gt, (d_new, zero));
+    let hyp_fast = bop(&mut ob, Opcode::And, (hyp, keep_d));
+    let d_lo = cmp(&mut ob, Cond::Ge, (d_new, zero));
+    let d_h = cmp(&mut ob, Cond::Le, (d_new, h_new));
+    let p2a = bop(&mut ob, Opcode::And, (keep_h, d_lo));
+    let p2b = bop(&mut ob, Opcode::And, (d_h, hn_hi));
+    let p2_ok = bop(&mut ob, Opcode::And, (p2a, p2b));
+    let not_p2 = ob.push((Opcode::Not, Type::I1), Imm::None, vec![p2_ok]);
+    let bad_p2 = bop(&mut ob, Opcode::And, (hyp_fast, not_p2));
+
+    let rt_sum = iop(&mut ob, Opcode::Add, (ep_new, d));
+    let rt_diff = iop(&mut ob, Opcode::Sub, (rt_sum, ep_new));
+    let bad_rt = cmp(&mut ob, Cond::Ne, (rt_diff, d));
+
+    let b1 = bop(&mut ob, Opcode::Or, (bad_p1, bad_step));
+    let b2 = bop(&mut ob, Opcode::Or, (bad_p2, bad_rt));
+    let bad = bop(&mut ob, Opcode::Or, (b1, b2));
+    ob.finish(bad)
+}
+
 // TRLC-LINKS: REQ-TC-938
 /// Bit-exact equality of two values of type `ty` (bitcasting `f32` to `i32` so NaNs and
 /// signed zeros are compared bit-for-bit).
@@ -255,6 +404,26 @@ pub(super) fn budget_proved() -> bool {
     let sub_ob = budget_sub_obligation();
     if !table::proved(&sub_ob) {
         unproved("budget_sub", &sub_ob);
+        return false;
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-959
+/// Whether the incremental epoch/horizon budget obligations (`budget_min`, `budget_sub`,
+/// `epoch_sub`, and `horizon_step`) are discharged in the proof ledger.
+pub(super) fn horizon_proved() -> bool {
+    if !budget_proved() {
+        return false;
+    }
+    let ep_ob = epoch_sub_obligation();
+    if !table::proved(&ep_ob) {
+        unproved("epoch_sub", &ep_ob);
+        return false;
+    }
+    let hs_ob = horizon_step_obligation();
+    if !table::proved(&hs_ob) {
+        unproved("horizon_step", &hs_ob);
         return false;
     }
     true

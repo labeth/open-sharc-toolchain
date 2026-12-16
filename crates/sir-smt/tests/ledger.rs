@@ -252,3 +252,40 @@ fn lazy_obligations_are_recorded() {
         );
     }
 }
+
+// TRLC-LINKS: REQ-TC-958, REQ-TC-959, REQ-TC-981, REQ-TC-797
+/// The sliced-fire algebraic simplification/canonicalization obligations and incremental
+/// epoch/horizon segment-budget obligations are in the build's ledgers. (In update mode
+/// this test proves and records them.)
+#[test]
+fn slice_and_horizon_obligations_are_recorded() {
+    for (name, f) in [
+        ("epoch_sub", sir::clock::epoch_sub_obligation()),
+        ("horizon_step", sir::clock::horizon_step_obligation()),
+        ("one_mul", sir::clock::one_mul_obligation()),
+        ("assoc_or", sir::clock::assoc_or_obligation()),
+    ] {
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "slice/horizon {name}: {v:?}");
+    }
+    for op in sir::clock::ZERO_ID_OPS {
+        let f = sir::clock::zero_id_obligation(op);
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "zero_id {op:?}: {v:?}");
+    }
+    for op in sir::clock::ZERO_ABSORB_OPS {
+        let f = sir::clock::zero_absorb_obligation(op);
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "zero_absorb {op:?}: {v:?}");
+    }
+    for op in sir::clock::COMM_OPS {
+        let f = sir::clock::comm_obligation(op);
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "comm {op:?}: {v:?}");
+    }
+    for ty in sir::clock::SELECT_COMM_TYS {
+        let f = sir::clock::select_nest_comm_obligation(ty);
+        let v = sir_smt::ledger::decide(&f, 60_000);
+        assert!(v.discharged(), "select_nest_comm {ty:?}: {v:?}");
+    }
+}

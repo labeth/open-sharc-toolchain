@@ -194,6 +194,11 @@ pub(super) struct Cx<'a> {
     skew: Option<&'a super::kdesc::SkewDesc>,
     /// All record objects placed by the engine, by object name without `REC.`.
     rec_places: BTreeMap<String, (u32, bool)>,
+    /// Whether sliced fast-fire (`SIR_CLOCK_SLICE=1`, with `fast_fire`) is enabled.
+    pub(super) slice: bool,
+    /// Offset (relative to `k`, in DM words) of the wrapping epoch word `E`, followed by
+    /// per-horizon deadline words `T_0..T_{m-1}` (`None` when incremental budget is inactive).
+    pub(super) horizon_base: Option<u32>,
 }
 
 /// How the loop counts: `for (ind = start; ind < bound; ind++)`.
@@ -365,6 +370,8 @@ impl<'a> Cx<'a> {
             elapsed_word: plan.has_lazy().then_some(0),
             skew: d.skew.as_ref(),
             rec_places: BTreeMap::new(),
+            slice: false,
+            horizon_base: None,
         })
     }
 
@@ -1509,7 +1516,10 @@ impl<'a> Site<'a> {
         let k = match cx.place {
             Some(base) => word_at(b, cx.inst, base),
             None => {
-                let words = Imm::Int(i64::from(bound.inst_words.max(1)));
+                let extra = cx
+                    .horizon_base
+                    .map_or(0, |_| super::fire::budget_extra_words(cx, Form::Whole));
+                let words = Imm::Int(i64::from(bound.inst_words.max(1) + extra));
                 b.push((Opcode::Stack, Type::Ptr(Space::Dm)), words, vec![])
             }
         };
@@ -1542,6 +1552,12 @@ impl<'a> Site<'a> {
     fn setup(&self, b: &mut Builder) -> R<Option<Value>> {
         let (cx, kk, bound) = (self.cx, self.k, self.bound);
         cx.fill(b, (kk, &self.each), true)?;
+        if let Some(hb) = cx
+            .horizon_base
+            .filter(|_| self.resident_budget_slots().is_empty())
+        {
+            super::fire::init_horizons(b, cx, kk, hb);
+        }
         let table: BTreeSet<(u32, bool)> = bound.tables.iter().map(|t| (t.word, t.pm)).collect();
         let dm = (0..bound.inst_words).filter(|w| *w > 0 || kk.1.is_none());
         let state = dm
@@ -1569,6 +1585,13 @@ impl<'a> Site<'a> {
             return Ok(None);
         };
         self.cx.fill(b, (self.k, &self.once), true)?;
+        if let Some(hb) = self
+            .cx
+            .horizon_base
+            .filter(|_| !self.resident_budget_slots().is_empty())
+        {
+            super::fire::init_horizons(b, self.cx, self.k, hb);
+        }
         let a = word_at(b, self.cx.inst, d);
         let one = b.push((Opcode::Const, Type::I32), Imm::Int(1), vec![]);
         b.store(a, one);
@@ -1669,6 +1692,9 @@ impl<'a> Site<'a> {
         emit_counter_commits(b, &cx.plan.lazy_counters, elapsed);
         emit_latch_commits(b, (cx, self.k, &self.bound.tables))?;
         self.decrement_budget(b, &res_budget, elapsed)?;
+        if let Some(hb) = cx.horizon_base.filter(|_| !res_budget.is_empty()) {
+            super::fire::advance_epoch_on_commit(b, self.k, hb, elapsed);
+        }
         let commit_insts = std::mem::replace(&mut b.insts, before);
         Ok(Some((gt, commit_insts)))
     }
@@ -1903,6 +1929,7 @@ pub(super) struct Job<'a> {
     pub desc: &'a KernelDesc,
     pub names: &'a Names,
     pub fast_fire: bool,
+    pub slice: bool,
 }
 
 // TRLC-LINKS: REQ-TC-839, REQ-TC-862
@@ -1950,15 +1977,29 @@ fn place_pm(
 fn reside(
     f: &Function,
     cx: &mut Cx,
-    (job, bound, reserve): (&Job, &Bound, Option<(u32, u32)>),
+    (job, bound, reserve, form): (&Job, &Bound, Option<(u32, u32)>, Form),
 ) -> R<(Vec<u32>, Vec<bool>)> {
     let lf = job.lf;
-    let base = super::resident::take(bound.inst_words + 1);
-    let base = base.ok_or("the kernel's instance does not fit the reserve")?;
+    let extra = super::fire::budget_extra_words(cx, form);
+    let (base, has_horizons) = match extra
+        .checked_add(bound.inst_words + 1)
+        .filter(|_| extra > 0)
+        .and_then(super::resident::take)
+    {
+        Some(base) => (base, true),
+        None => (
+            super::resident::take(bound.inst_words + 1)
+                .ok_or("the kernel's instance does not fit the reserve")?,
+            false,
+        ),
+    };
     if reserve.is_some_and(|r| r.0 != base) {
         return Err("the kernel's instance is not where the reserve said".into());
     }
     cx.place = Some(base);
+    if has_horizons {
+        cx.horizon_base = Some(bound.inst_words + 1);
+    }
     let dirty = vec![base + bound.inst_words];
     let lp = super::resident::Loop {
         f,
@@ -1993,13 +2034,18 @@ fn reside(
 /// Applies `bound`'s placement (residency, PM part, `elapsed_word`, and record mapping) to
 /// `cx`, returning `(dirty_words, resident_table_flags)`.
 fn configure_bound(
-    (f, job): (&Function, &Job),
+    (f, job, form): (&Function, &Job, Form),
     cx: &mut Cx,
     (bound, reserve, pm_room): (&Bound, Option<(u32, u32)>, Option<super::resident::PmRoom>),
 ) -> R<(Vec<u32>, Vec<bool>)> {
     let (dirty, resident) = match bound.resident {
-        true => reside(f, cx, (job, bound, reserve))?,
-        false => (Vec::new(), vec![false; bound.tables.len()]),
+        true => reside(f, cx, (job, bound, reserve, form))?,
+        false => {
+            if super::fire::budget_extra_words(cx, form) > 0 {
+                cx.horizon_base = Some(bound.inst_words.max(1));
+            }
+            (Vec::new(), vec![false; bound.tables.len()])
+        }
     };
     cx.pm = place_pm((f, job.lf), pm_room, (bound.pm_words, bound.resident))?;
     cx.elapsed_word = match cx.plan.has_lazy() {
@@ -2025,6 +2071,7 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     let (lf, names) = (job.lf, job.names);
     let mut cx = Cx::new(f, (lf, job.plan), job.desc)?;
     skew_split_holds(lf, job.desc.skew.as_ref())?;
+    cx.slice = job.slice;
     let name = names.exact.as_str();
     let form = match job.desc.after {
         true => Form::Rest(Some(&job.desc.old)),
@@ -2047,7 +2094,8 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         fast_fire: fast,
     };
     let bound = make(&req)?;
-    let (dirty, resident) = configure_bound((f, job), &mut cx, (&bound, req.reserve, pm_room))?;
+    let (dirty, resident) =
+        configure_bound((f, job, form), &mut cx, (&bound, req.reserve, pm_room))?;
     let mut cold = exact_for((&*f, &cx), (name, env, form), (&bound.tables, fast))?;
     if let (Some(base), false) = (cx.place, cx.record.is_empty()) {
         redirect(&mut cold.func, &cx, base)?;
@@ -2948,6 +2996,8 @@ mod tests {
             elapsed_word: None,
             skew: None,
             rec_places: BTreeMap::new(),
+            slice: false,
+            horizon_base: None,
         };
         let bound = Bound {
             kernel: "_k".into(),
