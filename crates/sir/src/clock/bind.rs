@@ -209,8 +209,16 @@ pub(super) struct Cx<'a> {
     /// Offset (relative to `k`, in DM words) of the wrapping epoch word `E`, followed by
     /// per-horizon deadline words `T_0..T_{m-1}` (`None` when incremental budget is inactive).
     pub(super) horizon_base: Option<u32>,
+    /// What the kernel keeps for the program between calls (clocking.md 4.31).
+    keep: Keep,
+}
+
+/// What a resident kernel keeps for the program between calls ([`plan_take_back`],
+/// clocking.md 4.31).
+#[derive(Clone, Debug, Default)]
+struct Keep {
     /// The record's words live in the kernel's instance from call to call
-    /// (`SIR_CLOCK_HOME`, clocking.md 4.31).
+    /// (`SIR_CLOCK_HOME`).
     home: bool,
     /// The shadows are not stored after every call (`SIR_CLOCK_LAZY_SHADOWS`).
     lazy_shadows: bool,
@@ -409,10 +417,7 @@ impl<'a> Cx<'a> {
             rec_places: BTreeMap::new(),
             fire: FireOpts::default(),
             horizon_base: None,
-            home: false,
-            lazy_shadows: false,
-            back: super::resident::TakeBack::default(),
-            spare: BTreeSet::new(),
+            keep: Keep::default(),
         })
     }
 
@@ -427,6 +432,12 @@ impl<'a> Cx<'a> {
     /// iteration may only read as `base + induction`.
     pub(super) fn special(&self, v: Value) -> bool {
         v == self.count.ind || self.base(v)
+    }
+
+    // TRLC-LINKS: REQ-TC-1030
+    /// The type of instance word `w`, if the loop reads or writes it.
+    fn word_type(&self, w: i64) -> Option<Type> {
+        self.lf.word_ty.get(&(Root::Val(self.inst), w)).copied()
     }
 
     // TRLC-LINKS: REQ-TC-833
@@ -1496,37 +1507,17 @@ fn rewrite(
     let tail_n = cx.skew.map_or(0, |s| s.tail);
     let ok = runs(f, cx, (&e, bound.min_count + tail_n))?;
     let mut b = Builder::outside(f, cx.lf, cx.plan);
-    if cx.home {
-        // Every word of the record is read and written where the kernel keeps it.
-        let base = i64::from(
-            cx.place
-                .ok_or("a record kept in an instance that is not resident")?,
-        );
-        let to = cx
-            .record
-            .iter()
-            .map(|(w, at, _)| (*w, base + i64::from(*at)));
-        b.moved = Some((cx.inst, to.collect()));
-    }
     let site = Site::new(&mut b, cx, (bound, resident))?;
     let test = site.setup(&mut b)?;
     let first = std::mem::take(&mut b.insts);
     let refill = site.refill(&mut b)?;
-    if cx.home {
-        // After the refill, which takes the record into the kernel's instance: the words
-        // stored on every call may read it there. The refill's values are in its own block.
-        b.forget();
-        site.prepare(&mut b)?;
-    }
     let (tys, elapsed) = site.call(&mut b, (&e, env))?;
     let commit = elapsed
         .map(|el| site.commit(&mut b, el))
         .transpose()?
         .flatten();
     let call = std::mem::take(&mut b.insts);
-    if !cx.lazy_shadows {
-        shadows(&mut b, cx);
-    }
+    shadows(&mut b, cx);
     let dirty_check = prepare_dirty_check(&mut b, &site, tail_n);
     let end_ind = skew_tail(&mut b, &site, (tail_n, &dirty_check));
     let tail = std::mem::take(&mut b.insts);
@@ -1542,33 +1533,40 @@ fn rewrite(
     let end = to(header, vec![end_ind]);
     wire_commit(f, (go, insts, tail), (commit, end));
     wire_dirty_check(f, cx, (ok, dirty_check));
-    let slow = match fallback {
-        // The fallback loop reads the program's words: it takes them back first when the
-        // kernel keeps them, which also marks the kernel dirty.
-        Some(_) if !cx.back.is_empty() => {
+    let slow = fallback_entry(f, cx, (fallback, start));
+    f.blocks[l.pre].term = Term::CondBr(ok, to(run, Vec::new()), slow);
+    Ok(tys)
+}
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-1032
+/// The entry of the fallback loop (which starts at `start`): its code `fallback`, if any.
+/// The fallback loop reads the program's words: when the kernel keeps words
+/// ([`Cx::keep`]), it takes them back first, which also marks the kernel dirty.
+fn fallback_entry(
+    f: &mut Function,
+    cx: &Cx,
+    (fallback, start): (Option<Vec<Inst>>, Target),
+) -> Target {
+    let to = |block: Block| Target {
+        block,
+        args: Vec::new(),
+    };
+    match fallback {
+        Some(_) if !cx.keep.back.is_empty() => {
             let (slow, take) = (f.add_block(), f.add_block());
-            let (test, kept) = cx.back.test(f, cx.inst);
-            put(
-                f,
-                slow,
-                (
-                    test,
-                    Term::CondBr(kept, to(take, Vec::new()), start.clone()),
-                ),
-            );
-            let code = cx.back.code(f, cx.inst);
+            let (test, kept) = cx.keep.back.test(f, cx.inst);
+            put(f, slow, (test, Term::CondBr(kept, to(take), start.clone())));
+            let code = cx.keep.back.code(f, cx.inst);
             put(f, take, (code, Term::Br(start)));
-            to(slow, Vec::new())
+            to(slow)
         }
         Some(insts) => {
             let slow = f.add_block();
             put(f, slow, (insts, Term::Br(start)));
-            to(slow, Vec::new())
+            to(slow)
         }
         None => start,
-    };
-    f.blocks[l.pre].term = Term::CondBr(ok, to(run, Vec::new()), slow);
-    Ok(tys)
+    }
 }
 
 /// Where and how the rewritten loop calls its kernel ([`rewrite`]).
@@ -1591,6 +1589,14 @@ impl<'a> Site<'a> {
     /// its part in program memory if it has one) and its table words, `resident` ones
     /// apart with [`Cx::place`].
     fn new(b: &mut Builder, cx: &'a Cx<'a>, (bound, resident): (&'a Bound, &[bool])) -> R<Self> {
+        if let (true, Some(base)) = (cx.keep.home, cx.place) {
+            // Every word of the record is read and written where the kernel keeps it.
+            let to = cx
+                .record
+                .iter()
+                .map(|r| (r.0, i64::from(base) + i64::from(r.1)));
+            b.moved = Some((cx.inst, to.collect()));
+        }
         let k = match cx.place {
             Some(base) => word_at(b, cx.inst, base),
             None => {
@@ -1602,7 +1608,7 @@ impl<'a> Site<'a> {
             }
         };
         let kk = cx.kernel(b, k);
-        if kk.1.is_some() && !(cx.home && cx.place.is_some()) {
+        if kk.1.is_some() && !(cx.keep.home && cx.place.is_some()) {
             // Word 0 of the DM part: the address of the part in program memory.
             let part = part_word(b, kk, (0, true))?;
             let a = word_at(b, k, 0);
@@ -1628,7 +1634,7 @@ impl<'a> Site<'a> {
     /// words of both parts zero, the record's words; the test whether the dirty word is
     /// zero, if any.
     fn setup(&self, b: &mut Builder) -> R<Option<Value>> {
-        if !self.cx.home {
+        if !self.cx.keep.home {
             self.prepare(b)?;
         }
         Ok(self.dirty_test(b))
@@ -1636,7 +1642,7 @@ impl<'a> Site<'a> {
 
     // TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-900, REQ-TC-930, REQ-TC-1009, REQ-TC-1030, REQ-TC-1034
     /// The stores before every call: the table words stored on every call, the other words
-    /// of both parts zero, the record's words (copied in; with [`Cx::home`] they are the
+    /// of both parts zero, the record's words (copied in; with [`Keep::home`] they are the
     /// kernel's own and neither cleared nor copied).
     fn prepare(&self, b: &mut Builder) -> R<()> {
         let (cx, kk, bound) = (self.cx, self.k, self.bound);
@@ -1647,18 +1653,7 @@ impl<'a> Site<'a> {
         {
             super::fire::init_horizons(b, cx, (kk, hb));
         }
-        let mut table: BTreeSet<(u32, bool)> =
-            bound.tables.iter().map(|t| (t.word, t.pm)).collect();
-        if cx.home || super::settings::on("SIR_CLOCK_COPYIN") {
-            // The record's words: the copy below stores every one of them, or they are the
-            // kernel's own.
-            table.extend(cx.record.iter().map(|(_, at, pm)| (*at, *pm)));
-        }
-        if cx.home {
-            // Lane y of a single-word object: nothing reads it (clocking.md 4.17), and the
-            // instance is the kernel's from call to call.
-            table.extend(&cx.spare);
-        }
+        let table = self.uncleared();
         let dm = (0..bound.inst_words).filter(|w| *w > 0 || kk.1.is_none());
         let state = dm
             .map(|w| (w, false))
@@ -1668,10 +1663,29 @@ impl<'a> Site<'a> {
             let a = part_word(b, kk, w)?;
             b.store(a, zero);
         }
-        if !cx.home {
+        if !cx.keep.home {
             copy(b, cx, (kk, true))?;
         }
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-833, REQ-TC-1009, REQ-TC-1030, REQ-TC-1034
+    /// The words of the kernel's instance that the stores before a call do not clear: the
+    /// table words; the record's words (the copy in stores every one of them, or they are
+    /// the kernel's own); with a kept record the lane y words of single-word objects
+    /// (nothing reads them, clocking.md 4.17, and the instance is the kernel's from call to
+    /// call).
+    fn uncleared(&self) -> BTreeSet<(u32, bool)> {
+        let (cx, bound) = (self.cx, self.bound);
+        let mut table: BTreeSet<(u32, bool)> =
+            bound.tables.iter().map(|t| (t.word, t.pm)).collect();
+        if cx.keep.home || super::settings::on("SIR_CLOCK_COPYIN") {
+            table.extend(cx.record.iter().map(|(_, at, pm)| (*at, *pm)));
+        }
+        if cx.keep.home {
+            table.extend(&cx.keep.spare);
+        }
+        table
     }
 
     // TRLC-LINKS: REQ-TC-869, REQ-TC-1008
@@ -1712,7 +1726,7 @@ impl<'a> Site<'a> {
         let Some(d) = self.dirty else {
             return Ok(None);
         };
-        if self.cx.home {
+        if self.cx.keep.home {
             // The program's words are the record's values: into the kernel's instance,
             // where it keeps them until they are taken back (clocking.md 4.31).
             let moved = b.moved.take();
@@ -1752,6 +1766,12 @@ impl<'a> Site<'a> {
     /// `elapsed` return value when the plan tracks elapsed / budget.
     fn call(&self, b: &mut Builder, (e, env): (&Entry, &[Value])) -> R<(Vec<Type>, Option<Value>)> {
         let cx = self.cx;
+        if cx.keep.home {
+            // After the refill, which takes the record into the kernel's instance: the words
+            // stored on every call may read it there. The refill's values are in its block.
+            b.forget();
+            self.prepare(b)?;
+        }
         let ptrs: Vec<Value> = e.ptrs.iter().map(|p| p.0).collect();
         let count = match cx.skew {
             Some(sk) => {
@@ -1788,7 +1808,7 @@ impl<'a> Site<'a> {
             imm: Imm::Sym(self.bound.kernel.clone(), 0),
             args,
         });
-        if !cx.home {
+        if !cx.keep.home {
             copy(b, cx, (self.k, false))?;
         }
         Ok((tys, elapsed))
@@ -1982,8 +2002,12 @@ fn add_inst(c: &mut Function, (p, ty): (Value, Type), off: Value) -> (Value, Ins
 }
 
 // TRLC-LINKS: REQ-TC-833
-/// Each shadow word of the loop of `cx` = its home word.
+/// Each shadow word of the loop of `cx` = its home word; none with lazy shadows
+/// ([`Keep::lazy_shadows`]).
 fn shadows(b: &mut Builder, cx: &Cx) {
+    if cx.keep.lazy_shadows {
+        return;
+    }
     for (shadow, home) in &cx.plan.shadows {
         let ty = cx.lf.word_ty[home];
         let (from, to) = (b.address(home), b.address(shadow));
@@ -2055,8 +2079,13 @@ impl Names {
 
 // TRLC-LINKS: REQ-TC-833, REQ-TC-942
 /// What the module gets for a bound loop: the exact iteration `cold`, the kernel (called
-/// with arguments of types `params` and return `ret`) as an external, the assembly.
-fn added(bound: Bound, (cold, params, ret): (Function, Vec<Type>, Option<Type>)) -> Added {
+/// with arguments of types `params` and return `ret`) as an external, the assembly, and
+/// what the `init` functions take back for it (`back`, when not empty).
+fn added(
+    bound: Bound,
+    (cold, params, ret): (Function, Vec<Type>, Option<Type>),
+    back: &super::resident::TakeBack,
+) -> Added {
     let sig = Sig {
         params,
         ret,
@@ -2069,7 +2098,10 @@ fn added(bound: Bound, (cold, params, ret): (Function, Vec<Type>, Option<Type>))
         externs,
         asm: vec![bound.asm],
         dirty: Vec::new(),
-        back: Vec::new(),
+        back: (!back.is_empty())
+            .then(|| back.clone())
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -2251,9 +2283,9 @@ fn trace_reasons(
 
 // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032, REQ-TC-1033
 /// Whether the record's words live in the kernel's instance from call to call
-/// ([`Cx::home`], `SIR_CLOCK_HOME`) and whether the shadows wait ([`Cx::lazy_shadows`],
+/// ([`Keep::home`], `SIR_CLOCK_HOME`) and whether the shadows wait ([`Keep::lazy_shadows`],
 /// `SIR_CLOCK_LAZY_SHADOWS`), and what the fallback loop and the `init` functions then
-/// take back ([`Cx::back`]; clocking.md 4.31). Both need the kernel's instance in the
+/// take back ([`Keep::back`]; clocking.md 4.31). Both need the kernel's instance in the
 /// reserve (its dirty word says whether the kernel keeps the words), no skew tail (the
 /// tail runs the loop on the program's words) and the words the loop's alone between
 /// `init` functions ([`super::resident::Loop::owned`]). A record kept in the kernel's
@@ -2261,12 +2293,9 @@ fn trace_reasons(
 /// words in again) and no part of it in program memory. A shadow that a table word
 /// stored on every call reads keeps its stores.
 fn plan_take_back((f, job): (&Function, &Job), cx: &mut Cx, (bound, resident): (&Bound, &[bool])) {
-    let Some(base) = cx.place else {
+    let Some(base) = cx.place.filter(|_| cx.skew.is_none()) else {
         return;
     };
-    if cx.skew.is_some() {
-        return;
-    }
     let lp = super::resident::Loop {
         f,
         lf: job.lf,
@@ -2274,60 +2303,84 @@ fn plan_take_back((f, job): (&Function, &Job), cx: &mut Cx, (bound, resident): (
         inst: cx.inst,
         facts: AddrFacts::new(f),
     };
-    let header = job.lf.l.header;
-    let ty = |cx: &Cx, w: i64| cx.lf.word_ty.get(&(Root::Val(cx.inst), w)).copied();
-    let record_ok = !cx.record.is_empty()
-        && cx.fire.watch.is_empty()
-        && cx.record.iter().all(|r| !r.2 && ty(cx, r.0).is_some());
-    if super::settings::on("SIR_CLOCK_HOME") && record_ok {
-        let words: BTreeSet<i64> = cx.record.iter().map(|r| r.0).collect();
-        match lp.owned(&words) {
-            Ok(()) => cx.home = true,
-            Err(why) => super::trace(f, header, &format!("the record is copied: {why}")),
-        }
+    let trace = |why: String| super::trace(f, job.lf.l.header, &why);
+    cx.keep.home = keeps_record(&lp, cx).map_err(trace).is_ok();
+    cx.keep.lazy_shadows = keeps_shadows(&lp, cx, (bound, resident))
+        .map_err(trace)
+        .is_ok();
+    cx.keep.back = take_back_of(cx, base + bound.inst_words, base);
+    if !cx.keep.back.is_empty() {
+        let (words, shadows) = (cx.keep.back.words.len(), cx.keep.back.shadows.len());
+        trace(format!(
+            "the kernel keeps {words} record words and {shadows} shadows from call to call"
+        ));
     }
+}
+
+// TRLC-LINKS: REQ-TC-1030, REQ-TC-1033
+/// Whether the record's words of `cx` may live in the kernel's instance ([`plan_take_back`]);
+/// `Err`: why not.
+fn keeps_record(lp: &super::resident::Loop, cx: &Cx) -> R<()> {
+    if !super::settings::on("SIR_CLOCK_HOME") || cx.record.is_empty() {
+        return Err("the record is copied: no record kept".into());
+    }
+    let dm = cx
+        .record
+        .iter()
+        .all(|r| !r.2 && cx.word_type(r.0).is_some());
+    if !dm || !cx.fire.watch.is_empty() {
+        return Err("the record is copied: a word in program memory or a watched word".into());
+    }
+    let words: BTreeSet<i64> = cx.record.iter().map(|r| r.0).collect();
+    lp.owned(&words)
+        .map_err(|why| format!("the record is copied: {why}"))
+}
+
+// TRLC-LINKS: REQ-TC-1031, REQ-TC-1033
+/// Whether the shadows of `cx` may wait for the code that reads them ([`plan_take_back`]):
+/// no table word stored on every call (`resident` false) reads one; `Err`: why not.
+fn keeps_shadows(
+    lp: &super::resident::Loop,
+    cx: &Cx,
+    (bound, resident): (&Bound, &[bool]),
+) -> R<()> {
     let shadows = &cx.plan.shadows;
-    let on_inst = |k: &Key| k.0 == Root::Val(cx.inst) && ty(cx, k.1).is_some();
-    let shadows_ok = !shadows.is_empty() && shadows.iter().all(|(s, h)| on_inst(s) && on_inst(h));
-    if super::settings::on("SIR_CLOCK_LAZY_SHADOWS") && shadows_ok {
-        let words: BTreeSet<i64> = shadows.iter().map(|(s, _)| s.1).collect();
-        let each = bound.tables.iter().zip(resident).filter(|t| !*t.1);
-        let read = each
-            .into_iter()
-            .any(|t| lp.reads_any(t.0.value.as_ref(), &words));
-        match (read, lp.owned(&words)) {
-            (false, Ok(())) => cx.lazy_shadows = true,
-            (true, _) => super::trace(f, header, "shadows stored: a table word reads one"),
-            (_, Err(why)) => super::trace(f, header, &format!("shadows stored: {why}")),
-        }
+    let on_inst = |k: &Key| k.0 == Root::Val(cx.inst) && cx.word_type(k.1).is_some();
+    let fine = shadows.iter().all(|(s, h)| on_inst(s) && on_inst(h));
+    if !super::settings::on("SIR_CLOCK_LAZY_SHADOWS") || shadows.is_empty() || !fine {
+        return Err("shadows stored: none to keep".into());
     }
+    let words: BTreeSet<i64> = shadows.iter().map(|(s, _)| s.1).collect();
+    let mut each = bound.tables.iter().zip(resident).filter(|t| !*t.1);
+    if each.any(|t| lp.reads_any(t.0.value.as_ref(), &words)) {
+        return Err("shadows stored: a table word reads one".into());
+    }
+    lp.owned(&words)
+        .map_err(|why| format!("shadows stored: {why}"))
+}
+
+// TRLC-LINKS: REQ-TC-1032
+/// What the fallback loop and the `init` functions take back for the kernel of `cx` at
+/// `base` in the program's instance, with its dirty word `dirty` ([`Keep::back`]).
+fn take_back_of(cx: &Cx, dirty: u32, base: u32) -> super::resident::TakeBack {
     let mut back = super::resident::TakeBack {
-        dirty: base + bound.inst_words,
+        dirty,
         ..Default::default()
     };
-    if cx.home {
+    if cx.keep.home {
         let at = |r: &(i64, u32, bool)| i64::from(base) + i64::from(r.1);
-        let words = cx
-            .record
-            .iter()
-            .filter_map(|r| Some((at(r), r.0, ty(cx, r.0)?)));
-        back.words = words.collect();
+        let words = cx.record.iter();
+        back.words = words
+            .filter_map(|r| Some((at(r), r.0, cx.word_type(r.0)?)))
+            .collect();
     }
-    if cx.lazy_shadows {
-        let pairs = shadows
-            .iter()
-            .filter_map(|(s, h)| Some((h.1, s.1, ty(cx, h.1)?)));
-        back.shadows = pairs.collect();
+    if cx.keep.lazy_shadows {
+        let pairs = cx.plan.shadows.iter();
+        back.shadows = pairs
+            .filter_map(|(s, h)| Some((h.1, s.1, cx.word_type(h.1)?)))
+            .collect();
     }
-    if cx.home || cx.lazy_shadows {
-        let note = format!(
-            "the kernel keeps {} record words and {} shadows from call to call",
-            back.words.len(),
-            back.shadows.len()
-        );
-        super::trace(f, header, &note);
-    }
-    cx.back = back;
+    back
 }
 
 // TRLC-LINKS: REQ-TC-869, REQ-TC-900, REQ-TC-930, REQ-TC-942
@@ -2362,8 +2415,9 @@ fn configure_bound(
     cx.record = words.flatten().collect();
     let single = job.desc.record.iter().zip(&bound.record);
     let single = single.filter(|((_, y), _)| y.is_none());
-    cx.spare = single.map(|(_, (at, pm))| (at + 1, *pm)).collect();
+    cx.keep.spare = single.map(|(_, (at, pm))| (at + 1, *pm)).collect();
     cx.rec_places = bound.rec_places.clone();
+    plan_take_back((f, job), cx, (bound, &resident));
     Ok((dirty, resident))
 }
 
@@ -2407,7 +2461,6 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     let bound = make(&req)?;
     let (dirty, resident) =
         configure_bound((f, job, form), &mut cx, (&bound, req.reserve, pm_room))?;
-    plan_take_back((f, job), &mut cx, (&bound, &resident));
     let mut cold = exact_for((&*f, &cx), (name, env, form), (&bound.tables, fast))?;
     if let (Some(base), false) = (cx.place, cx.record.is_empty()) {
         redirect(&mut cold.func, &cx, base)?;
@@ -2419,11 +2472,8 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
     }
     let params = rewrite(f, &cx, (&bound, &cold.handed, &resident))?;
     let ret = cx.plan.has_lazy().then_some(Type::I32);
-    let mut added = added(bound, (cold.func, params, ret));
+    let mut added = added(bound, (cold.func, params, ret), &cx.keep.back);
     added.dirty = dirty;
-    added
-        .back
-        .extend((!cx.back.is_empty()).then(|| cx.back.clone()));
     Ok(added)
 }
 
@@ -3292,11 +3342,10 @@ mod tests {
         (lf, plan): (&Lifted, &Plan),
         (once, tail): (Vec<TableWord>, u32),
     ) -> Option<Vec<(i64, i64)>> {
-        let inst = Value(0);
         let cx = Cx {
             lf,
             plan,
-            inst,
+            inst: Value(0),
             count: Count {
                 ind: Value(10),
                 start: Value(11),
@@ -3313,10 +3362,7 @@ mod tests {
             rec_places: BTreeMap::new(),
             fire: FireOpts::default(),
             horizon_base: None,
-            home: false,
-            lazy_shadows: false,
-            back: super::super::resident::TakeBack::default(),
-            spare: BTreeSet::new(),
+            keep: Keep::default(),
         };
         let bound = Bound {
             kernel: "_k".into(),

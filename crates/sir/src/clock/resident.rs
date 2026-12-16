@@ -506,28 +506,34 @@ impl Loop<'_> {
         if let Some(why) = other {
             return Err(why);
         }
-        let based = based_on(self.f, self.inst);
-        let outside = (0..self.f.blocks.len()).filter(|b| !self.lf.l.body.contains(b));
-        for i in outside.flat_map(|b| &self.f.blocks[b].insts) {
-            let touched = match i.op {
-                Opcode::Load if based.contains(&i.args[0]) => {
-                    let n = i64::from(i.ty.map_or(1, |t| t.words()));
-                    self.word(i.args[0])
-                        .is_none_or(|w| (w..w + n).any(|x| words.contains(&x)))
-                }
-                Opcode::Store if based.contains(&i.args[0]) => {
-                    let n = i64::from(self.f.ty(i.args[1]).words());
-                    self.word(i.args[0])
-                        .is_none_or(|w| (w..w + n).any(|x| words.contains(&x)))
-                }
-                Opcode::Call | Opcode::CallInd => i.args.iter().any(|a| based.contains(a)),
-                _ => false,
-            };
-            if touched {
-                return Err("the loop's function touches one outside the loop".to_string());
-            }
+        match self.touched_outside(words) {
+            true => Err("the loop's function touches one outside the loop".to_string()),
+            false => Ok(()),
         }
-        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-1033
+    /// Whether the loop's function loads or stores one of instance words `words` outside
+    /// the loop, at an address it cannot tell or passes the instance to a call there.
+    fn touched_outside(&self, words: &BTreeSet<i64>) -> bool {
+        let based = based_on(self.f, self.inst);
+        let hit = |a: Value, n: u32| {
+            let n = i64::from(n);
+            self.word(a)
+                .is_none_or(|w| (w..w + n).any(|x| words.contains(&x)))
+        };
+        let outside = (0..self.f.blocks.len()).filter(|b| !self.lf.l.body.contains(b));
+        let mut insts = outside.flat_map(|b| &self.f.blocks[b].insts);
+        insts.any(|i| match i.op {
+            Opcode::Load if based.contains(&i.args[0]) => {
+                hit(i.args[0], i.ty.map_or(1, |t| t.words()))
+            }
+            Opcode::Store if based.contains(&i.args[0]) => {
+                hit(i.args[0], self.f.ty(i.args[1]).words())
+            }
+            Opcode::Call | Opcode::CallInd => i.args.iter().any(|a| based.contains(a)),
+            _ => false,
+        })
     }
 
     // TRLC-LINKS: REQ-TC-869

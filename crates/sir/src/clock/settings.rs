@@ -42,9 +42,10 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
     }
 }
 
-// TRLC-LINKS: REQ-TC-943
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1035
 /// Every setting of the clocking pipeline with its default: the pass and its stages
-/// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it.
+/// (crate `sir`), then the kernel engine's search as `sharc-cc` asks for it. (REQ-TC-1035,
+/// a proposal: `SIR_CLOCK_GUARD=call`, `SIR_CLOCK_RECORD=1`, `SIR_CLOCK_SWING=1` here.)
 pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK",

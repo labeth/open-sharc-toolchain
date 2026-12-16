@@ -9788,7 +9788,7 @@ requirements:
   notes: |-
     Drafted by agent fire4 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.31. Nothing reads
     the lane y word of a single-word object (4.17); the environment writes the word that points to the part in
-    program memory before the first call and nothing writes it after (sir::PmReserve). sir::clock::bind (Cx::spare,
+    program memory before the first call and nothing writes it after (sir::PmReserve). sir::clock::bind (Keep::spare,
     Site::new, Site::prepare, Site::refill). trk: 9 of 12 cleared words and one store a call.
   realizes:
   - CAP-TC-COMPILE
@@ -9799,6 +9799,30 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs kept_words_match_the_interpreter and
     pm_parts_match_the_interpreter; trk output hashes on both CPUs.
+- id: REQ-TC-1035
+  title: The call guard, the record and the swing times by default (a proposal)
+  text: Where the clocking pass is enabled and the kernel hook is enabled, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall, unless the settings say otherwise, guard the kernel's fires by a call, lay out the
+    hot instance words as the record in the kernel's instance and take the core's times from the swing scheduler.
+  status: draft
+  notes: |-
+    Drafted by agent fire4 on 2026-12-16 under ADR-TC-CLOCK-DEFAULT (proposed); docs/design/clocking.md 4.31. A
+    proposal, not built: the table of settings (sir::clock::settings) still has SIR_CLOCK_GUARD, SIR_CLOCK_RECORD
+    and SIR_CLOCK_SWING at their old defaults. trk with the three on (config K) against the table's defaults, cycles
+    a sample, adsp-2146x / adsp-2156x: bench 135.3 / 155.8 against 334.8 / 410.4, every fire 478.1 / 486.9 against
+    785.6 / 893.8, held tone 146.8 / 167.6 against 346.0 / 421.2, output hashes unchanged. The swing times were off
+    for a CALL in a SHARC+ loop's last five instructions, which the engine's tail rule (REQ-TC-978) now keeps out;
+    clockk_sim passes with SIR_CLOCK_SWING=1. To be decided with the band and Faust suites and the cold compile
+    time under the three.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs with SIR_CLOCK_SWING=1; trk cycles and output hashes on
+    both CPUs with the three settings on.
 - id: REQ-TC-974
   title: What the compiler asks the kernel engine for, written for diagnosis
   text: Where the kernel diagnosis is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall

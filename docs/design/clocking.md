@@ -1462,6 +1462,8 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_REST` | (new) | on | a call guard's rest from the equations, the shorter routine taken (4.28; with the fast fire path) |
 | `SIR_CLOCK_WATCH` | (new) | on | resident table words read a shadow's home; words other code may change watched (4.28) |
 | `SIR_CLOCK_COPYIN` | (new) | on | the record's words not cleared before the copy in (4.28) |
+| `SIR_CLOCK_HOME` | (new) | on | the record's words kept in the kernel's instance from call to call (4.31) |
+| `SIR_CLOCK_LAZY_SHADOWS` | (new) | on | the shadows stored before the code that may read them, not after every call (4.31) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
 | `SIR_CLOCK_SWING` | off | off | the core's times from the swing scheduler (off: below) |
 | `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
@@ -1960,6 +1962,91 @@ bound) trk stays plain: 192.0 / 205.9, today's listing. The kept listings with t
 with the kernel kept (same cycles and hashes). With only the rate measured (an earlier state of this work) the
 2146x `trkr` and both 2156x kernels were refused at 4.3% (estimated break-even 3.3-3.4%).
 
+### 4.31 What a resident kernel keeps from call to call (REQ-TC-1030..1035, drafts, 2026-12-16)
+
+trk's clocked build with the call guard, the record and the swing times (config K: `SIR_CLOCK_GUARD=call`,
+`SIR_CLOCK_RECORD=1`, `SIR_CLOCK_SWING=1`, `SIR_CLOCK_GAIN=0`) paid 13.1 / 12.8 cycles a sample (2146x / 2156x) in
+the bound block around the kernel, beside the kernel (103.3 / 123.6), the exact fires (17.9 / 18.4) and the shim
+(3.9). Most of the bound block was the record: its 33 words copied into the kernel's instance before each call and
+back after it (about 200 cycles a call), and the 48 shadows stored after each call (37 cycles a call).
+
+**Kept words** (`SIR_CLOCK_HOME`, REQ-TC-1030, REQ-TC-1032..1034). The record's words live in the kernel's
+instance, not in the program's, while the dirty word is not zero: the refill copies them in, no call copies them
+back, and the exact function (redirected to the record, 4.17) and the stores before each call read them there
+(the bound block's addresses of a record word are moved to the kernel's word). The program's words are stale
+then. Who reads them first takes them back: the fallback loop's entry and each `init` function's entry (the
+functions of the reserve fact, which `mark_inits` already marks dirty at their returns) test the dirty word and,
+when it is not zero, copy the record back, store the shadows from their homes and zero the dirty word. Words are
+kept only when no other code than the loop and the `init` functions loads or stores them (`Loop::owned`: not
+escaped, not read or written by another function of the module (`Survey::reads`, new, and `by_fn`), not touched
+by the loop's function outside the loop, not reachable from a call there that gets the instance), all in data
+memory, with no watch (4.28); else the trace says "the record is copied: …". With the record kept, the stores
+before a call clear neither the record's words nor the lane y word of a single-word object (nothing reads it,
+4.17), and the part address word is stored by the refill only.
+
+**Lazy shadows** (`SIR_CLOCK_LAZY_SHADOWS`, REQ-TC-1031). A shadow (the home's value of the iteration before) is
+read by no code of the loop: it is stored where the words are taken back, not after every call. Under the same
+ownership rule, and only when no table word stored on every call reads a shadow (such a word reads it as itself,
+`sources_as(.., raw)`); else "shadows stored: …".
+
+**The contract** (the reserve fact, `sir::Reserve`). Code outside the module reads an instance word only through
+an address the module passes out; a harness that reads the state after running the loop calls an `init` function
+first (`clockk_sim`'s and `clockk_bands`' harnesses now do). A program built by the toolchain meets it: its
+`init` functions are its only entries that see the state.
+
+Not built: the fire's entry (88 / 82 cycles, of which the exact function's callee-saved registers are about 40)
+needs a shim that keeps the kernel's registers for the exact function (sharc-ksyn and the shim: another agent's
+work); the context words still cleared before each call (3 stores) need the kernel's reads of them. No rewrite law
+is new: the take-back is data flow (a copy and its inverse), checked by the interpreter in `clockk_sim`, not an
+algebraic rule; the sir-smt ledger is unchanged (11 passed).
+
+**Checks.** `kept_words_match_the_interpreter` (`clockk_sim`, both CPUs): the resident program with a record
+under six guards (fire on every sample or not; exit guard; fast fire), each with the four settings combinations,
+against the interpreter for 1, 2, 3 and `BLOCK / 2 - 1` samples a call; the listings with both on differ from both
+off. The rest of `clockk_sim` (also with `SIR_CLOCK_SWING=1`), `clockk_skew`, `clock_default`, the sir clock unit
+tests pass; the 192 listings of the identity check are today's (the master switch is off).
+
+**trk** (cycles a sample, `--fast`, ksyn25's kernels as in 4.27; "main" is main bcacaadc, "kept" this branch with
+both settings on; hashes today's on every run: bench and every-fire 5e6318e4, held tone 008d70a0):
+
+| CPU, config, input | main: total (kernel / shim / exact / bound block) | kept: total (bound block) |
+|---|---:|---:|
+| 2146x K bench | 140.7 (103.3 / 3.9 / 17.9 / 13.1) | 135.3 (7.7) |
+| 2146x K every fire | 483.6 (160.2 / 76.0 / 232.2 / 12.6) | 478.1 (7.2) |
+| 2146x K held tone | 152.4 (102.9 / 3.3 / 23.1 / 10.4) | 146.8 (4.7) |
+| 2146x C bench (call guard, record, no swing) | 338.7 (302.4 / 3.7 / 17.6 / 12.5) | 333.4 (7.2) |
+| 2146x C every fire | 650.9 | 645.5 |
+| 2146x C held tone | 350.6 | 345.1 |
+| 2146x D bench (the table's defaults) | 337.3 (295.9 / 1.7 / 27.8 / 9.5) | 334.8 (7.0) |
+| 2146x D every fire | 788.1 | 785.6 |
+| 2146x D held tone | 348.6 | 346.0 |
+| 2156x K bench | 161.1 (123.6 / 3.9 / 18.4 / 12.8) | 155.8 (7.4) |
+| 2156x K every fire | 492.3 | 486.9 (6.7) |
+| 2156x K held tone | 173.1 | 167.6 (4.4) |
+| 2156x C bench | MAIN2156C | 418.7 (7.4) |
+| 2156x C every fire | MAIN2156CF | 727.8 |
+| 2156x C held tone | MAIN2156CT | 430.0 |
+| 2156x D bench | 413.3 | 410.4 (7.3) |
+| 2156x D every fire | 896.0 | 893.8 |
+| 2156x D held tone | MAIN2156DT | 421.2 |
+
+The bound block drops by 5.2-5.7 cycles a sample on every run; the kernel, shim and exact fires are unchanged, so
+every fire (the factory's worst case) drops too. The trace: "the kernel keeps 33 record words and 48 shadows from
+call to call". What is left of K on the 2146x bench against the hand asm (84.0): the kernel 103.3, the exact fires
+17.9, the bound block 7.7, the shim 3.9.
+
+**The defaults** (REQ-TC-1035, a proposal; the table is not changed here). The call guard with the record helps
+only with the swing times: without them (C) the kernel is the serial one and costs as much as the table's
+defaults (D), with them (K) it is 2.4-2.9 times faster than D on every run and CPU above (bench 135.3 / 155.8
+against 334.8 / 410.4; every fire 478.1 / 486.9 against 785.6 / 893.8; held tone 146.8 / 167.6 against 346.0 /
+421.2). The swing times were off for one reason (above, 4.25): the lazy call-guard kernel's CALL in a SHARC+
+loop's last five instructions. With the engine's tail rule of eba86f0e (REQ-TC-978) that test passes with
+`SIR_CLOCK_SWING=1` on both CPUs, and so does all of `clockk_sim`. The proposal: `SIR_CLOCK_GUARD=call`,
+`SIR_CLOCK_RECORD=1` and `SIR_CLOCK_SWING=1` by default, with `SIR_CLOCK_HOME` and `SIR_CLOCK_LAZY_SHADOWS` on (as
+they are); to be decided with a run of the band and Faust suites under them and with the swing times' cold
+compile time measured on the main of the day (4.25 noted 1485 s / 1775 s on a loaded machine at 9199095a; the
+kernel cache replays a search).
+
 ### 4.32 trk's description against the hand-derived one (REQ-TC-1040, REQ-TC-1041, drafts, 2026-12-16)
 
 Agent desc1. The engine schedules G1's hand-derived trk description (ksyn.md 8) at II 63 / 78 but the compiler's call
@@ -2097,6 +2184,13 @@ envelope in both lanes.
 - REQ-TC-1007: resident table words that read a shadow read its home (4.28, `SIR_CLOCK_WATCH=1`).
 - REQ-TC-1008: table words that read words other code may change, resident under a watch (4.28).
 - REQ-TC-1009: the record's words not cleared before the copy in (4.28, `SIR_CLOCK_COPYIN=1`).
+- REQ-TC-1030: the record's words kept in a resident kernel's instance from call to call (4.31, `SIR_CLOCK_HOME=1`).
+- REQ-TC-1031: shadow words stored before the code that may read them, not after every call (4.31,
+  `SIR_CLOCK_LAZY_SHADOWS=1`).
+- REQ-TC-1032: the fallback loop and the `init` functions take kept words back first (4.31).
+- REQ-TC-1033: words kept only when no other code than the loop and the `init` functions touches them (4.31).
+- REQ-TC-1034: a kept instance's lane y words and part address not stored on every call (4.31).
+- REQ-TC-1035: the call guard, the record and the swing times by default (4.31, a proposal).
 - REQ-TC-943: every setting of the pipeline and its default in one table; efforts, never times (4.25).
 - REQ-TC-944: clocked loops bound to kernels by default, the measured configuration, the gain decision on (4.25).
 - REQ-TC-945: no clocked loop in a WCET-safe or size-optimised function, whatever the settings say (4.25).

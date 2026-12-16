@@ -2219,7 +2219,35 @@ fn kept_words_match_the_interpreter() {
 // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032, REQ-TC-1033, REQ-TC-1034
 /// [`kept_words_match_the_interpreter`] on `cpu`.
 fn kept_on(cpu: Cpu) {
-    let guard = |(fire, exit, fast): (bool, bool, bool)| sir::clock::Guard {
+    let hows = [false, true]
+        .into_iter()
+        .flat_map(|f| [(f, false, false), (f, false, true), (f, true, true)]);
+    let mut bad = Vec::new();
+    for how in hows {
+        let asm = KEPT_SETTINGS.map(|on| kept_asm(cpu, how, on));
+        assert_ne!(
+            asm[0], asm[1],
+            "{cpu:?} {how:?}: the kernel keeps the words"
+        );
+        for (on, a) in KEPT_SETTINGS.iter().zip(&asm) {
+            bad.extend(kept_check(cpu, (how, *on), a));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// `SIR_CLOCK_HOME` and `SIR_CLOCK_LAZY_SHADOWS` in [`kept_words_match_the_interpreter`].
+const KEPT_SETTINGS: [(&str, &str); 4] = [("1", "1"), ("0", "0"), ("1", "0"), ("0", "1")];
+
+// TRLC-LINKS: REQ-TC-1030, REQ-TC-1031
+/// The resident program on `cpu` with a record under guard `how` (fire on every sample,
+/// exit guard, fast fire) and the two settings `on`.
+fn kept_asm(
+    cpu: Cpu,
+    (fire, exit, fast): (bool, bool, bool),
+    on: (&'static str, &'static str),
+) -> String {
+    let guard = sir::clock::Guard {
         fire,
         exit,
         force: Some(false),
@@ -2232,31 +2260,17 @@ fn kept_on(cpu: Cpu) {
         slice: None,
         lazy: Some(false),
     };
-    let combos = [("1", "1"), ("0", "0"), ("1", "0"), ("0", "1")];
-    let mut bad = Vec::new();
-    for how in [false, true]
-        .into_iter()
-        .flat_map(|f| [(f, false, false), (f, false, true), (f, true, true)])
-    {
-        let build = |(home, lazy): (&'static str, &'static str)| {
-            let asm = || asm_with_guard(resident_module(), guard(how), cpu);
-            let lazy = || sir::clock::settings::with("SIR_CLOCK_LAZY_SHADOWS", lazy, asm);
-            sir::clock::settings::with("SIR_CLOCK_HOME", home, lazy)
-        };
-        let asm = combos.map(build);
-        assert_ne!(
-            asm[0], asm[1],
-            "{cpu:?} {how:?}: the kernel keeps the words"
-        );
-        for (on, a) in combos.iter().zip(&asm) {
-            let linked = simrun::build_for(a, "h", cpu).unwrap_or_else(|e| panic!("{e}\n{a}"));
-            for n in [1, 2, 3, BLOCK / 2 - 1] {
-                let tag = format!("kept {on:?} {how:?} n={n} on {cpu:?}");
-                let same = resident_got(&linked, n) == resident_want(n);
-                eprintln!("{tag}: {}", if same { "ok" } else { "DIFFERS" });
-                bad.extend((!same).then_some(tag));
-            }
-        }
-    }
-    assert!(bad.is_empty(), "{bad:#?}");
+    let asm = || asm_with_guard(resident_module(), guard, cpu);
+    let lazy = || sir::clock::settings::with("SIR_CLOCK_LAZY_SHADOWS", on.1, asm);
+    sir::clock::settings::with("SIR_CLOCK_HOME", on.0, lazy)
+}
+
+// TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032
+/// The runs of `asm` ([`kept_asm`]) on `cpu` that differ from the interpreter, by tag.
+fn kept_check(cpu: Cpu, (how, on): ((bool, bool, bool), (&str, &str)), asm: &str) -> Vec<String> {
+    let linked = simrun::build_for(asm, "h", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+    let runs = [1, 2, 3, BLOCK / 2 - 1].into_iter();
+    let bad = runs.filter(|n| resident_got(&linked, *n) != resident_want(*n));
+    bad.map(|n| format!("kept {on:?} {how:?} n={n} on {cpu:?}"))
+        .collect()
 }
