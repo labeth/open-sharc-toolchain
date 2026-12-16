@@ -9583,11 +9583,11 @@ requirements:
     crates/sharc-cc/tests/clockk_skew.rs skew_stub_bind_verifies_fast_fire_and_dirty_snapshot (interpreter).
 - id: REQ-TC-1005
   title: A call guard's rest built from the equations
-  text: Where the fast fire path and the rest from the equations are enabled, when the compiler builds the routine of
-    a kernel's call guard, the toolchain shall build the rest of the iteration from the loop's equations, reading
-    each value the hot iteration stored from the word it stored it to and each word it overwrote from the kept
-    registers or from a word that still holds it, and take it instead of the copy of the loop's blocks when it has
-    fewer instructions.
+  text: Where the fast fire path is enabled and the rest from the equations is enabled, when the compiler builds the
+    routine of a kernel's guard, the toolchain shall, for a call guard, build the rest of the iteration from the
+    loop's equations, reading each value the hot iteration stored from the word it stored it to and each word it
+    overwrote from the kept registers or from a word that still holds it, and take it instead of the copy of the
+    loop's blocks when it has fewer instructions.
   status: draft
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
@@ -9610,9 +9610,9 @@ requirements:
     record in program memory, lazy and bench programs, normal and always firing, both CPUs); trk output hashes.
 - id: REQ-TC-1006
   title: The rest of a call guard refilled by slices
-  text: Where the sliced fire and the rest from the equations are enabled, when the compiler builds the routine of a
-    kernel's call guard, the toolchain shall refill only the table words, coefficients and budget horizons whose
-    sources the fire may have changed, as for the exit guard.
+  text: Where the sliced fire is enabled and the rest from the equations is enabled, when the compiler builds the
+    routine of a kernel's guard, the toolchain shall, for a call guard's rest from the equations, refill only the table
+    words, coefficients and budget horizons whose sources the fire may have changed, as for the exit guard.
   status: draft
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. The call guard's
@@ -9629,9 +9629,9 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs call_rest_from_equations_matches_the_interpreter.
 - id: REQ-TC-1007
   title: Resident table words that read a shadow read its home
-  text: Where watched residency is enabled, when the compiler decides which table words of a bound kernel stay
-    across calls, the toolchain shall take a shadow word a table word reads as its home word, which the binding makes
-    equal to it after every call.
+  text: Where watched residency is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall
+    take a shadow word that a table word reads as its home word, which the binding makes equal to it after every
+    call, when it decides which table words stay across calls.
   status: draft
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting
@@ -9650,10 +9650,10 @@ requirements:
     trk output hashes on both CPUs.
 - id: REQ-TC-1008
   title: Table words watched for other code's writes
-  text: Where watched residency is enabled, when a table word of a bound kernel reads instance words that other code
-    may change, the toolchain shall keep the table word across calls, keep each such word's value at the last refill
-    in the kernel's reserve, and refill the table on a call where one of them differs, when the obligation of the
-    test is discharged.
+  text: Where watched residency is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall
+    keep across calls each table word that reads instance words other code may change, keep each such word's value
+    at the last refill in the kernel's reserve, and refill the table on a call where one of them differs, when the
+    obligation of the test is discharged.
   status: draft
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. The snapshot
@@ -9672,9 +9672,9 @@ requirements:
   verificationCriteria: crates/sir-smt/tests/ledger.rs watch_obligation_is_recorded; crates/sharc-cc/tests/clockk_sim.rs.
 - id: REQ-TC-1009
   title: The record's words not cleared before the copy in
-  text: Where the record form and the lean copy in are enabled, when the compiler emits the code that prepares a
-    kernel's instance for a call, the toolchain shall not clear the words of the record, which the copy in then
-    stores.
+  text: Where record words are asked for and the lean copy in is enabled, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall not clear the record's words of the kernel's instance before the copy in that stores
+    them.
   status: draft
   notes: |-
     Drafted by agent fire3 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.28. Setting

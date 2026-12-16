@@ -478,6 +478,19 @@ catalog:
     definition: sharc-cc runs with SIR_CLOCK_SLICE=1 (or sir::clock::Guard::slice) and the fast fire path, which refills
       in the routine of a bound kernel's exit guard only what the fire may have changed (crates/sir/src/clock/fire/slice.rs,
       budget.rs, fill.rs).
+  - id: FEAT-CLOCK-REST
+    name: the rest from the equations is enabled
+    definition: sharc-cc runs with SIR_CLOCK_REST=1 and the fast fire path, which builds the routine of a bound kernel's
+      call guard from the loop's equations when that routine is the shorter (crates/sir/src/clock/fire/whole.rs,
+      docs/design/clocking.md section 4.28).
+  - id: FEAT-CLOCK-WATCH
+    name: watched residency is enabled
+    definition: sharc-cc runs with SIR_CLOCK_WATCH=1, which keeps across calls the table words that read shadows (by
+      their homes) or words other code may change (watched) (crates/sir/src/clock/resident.rs, clocking.md 4.28).
+  - id: FEAT-CLOCK-COPYIN
+    name: the lean copy in is enabled
+    definition: sharc-cc runs with SIR_CLOCK_COPYIN=1, which does not clear the record's words of a kernel's instance
+      before the copy in stores them (crates/sir/src/clock/bind.rs, clocking.md 4.28).
   - id: FEAT-CLOCK-LAZY
     name: lazy counters are enabled
     definition: sharc-cc runs with SIR_CLOCK_LAZY=1 (or sir::clock::Guard::lazy), which takes the updates of a bound clocked
