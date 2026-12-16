@@ -548,3 +548,13 @@ catalog:
     name: conditional lane stores are enabled
     definition: sharc-ksyn runs with KSYN_TF=1 (sharc-cc with SIR_CLOCK_TF=1), which lets the constructive core
       store one lane of a value as one store conditional on the bit test flag.
+  - id: FEAT-KSYN-JOBS
+    name: several search jobs are set
+    definition: sharc-ksyn runs with KSYN_JOBS above 1 (sharc-cc with SIR_CLOCK_JOBS above 1, 4 by default), which lets
+      the constructive core search that many IIs at once on as many threads (crates/sharc-ksyn/src/sweep.rs,
+      docs/design/ksyn.md 5.8).
+  - id: FEAT-KSYN-EFFORT
+    name: an effort budget is set
+    definition: sharc-ksyn runs with KSYN_EFFORT above 0 (sharc-cc with SIR_CLOCK_EFFORT above 0, in millions of
+      steps), which bounds the constructive core's search by the engine steps it counts (crates/sharc-ksyn/src/effort.rs,
+      docs/design/ksyn.md 5.8).

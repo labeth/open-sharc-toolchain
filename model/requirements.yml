@@ -10313,3 +10313,153 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs modes_switch_and_match_the_interpreter.
+- id: REQ-TC-1060
+  title: The machine model's numbers read once by the kernel engine
+  text: When the kernel engine schedules a kernel description, the toolchain shall read each hazard's clearing
+    distance and the result and load latencies from the shared timing model once per target and give the same
+    numbers as the shared timing model.
+  status: draft
+  notes: |-
+    Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
+    model.rs (Model::clear_dist, result_lat, load_lat): the innermost loops of the swing scheduler asked the shared
+    model's stall table up to seven times per edge relaxation. Same numbers, so the same kernels (trk listings
+    identical on both CPUs; the engine's round log identical).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/model.rs numbers_read_once_are_the_shared_models (both CPUs, every
+    hazard).
+- id: REQ-TC-1061
+  title: The constructive core's IIs searched on several threads with the same kernel
+  text: Where several search jobs are set, when the kernel engine searches for a schedule, the toolchain shall run
+    the constructive core's IIs from the bound up on at most that many threads and take the lowest II with a
+    schedule, giving the same kernel at any job count.
+  status: draft
+  notes: |-
+    Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
+    sweep.rs (sweep, read), core.rs (rounds_at_ii, Watch), search.rs (Budget::jobs, core_iis); setting
+    SIR_CLOCK_JOBS (default 4), KSYN_JOBS for sharc-ksyn. The run of one II depends on the description, the settings
+    and the II alone; threads take IIs in increasing order and skip only IIs above one that settled, so every II
+    below the winner runs to its end, and runs above a settled II stop before their next round. Not in the cache
+    key.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/sweep.rs same_kernel_at_any_thread_count (the emission tests'
+    descriptions, both CPUs, one and three threads); crates/sharc-ksyn/src/sweep.rs
+    sweep_reads_what_one_at_a_time_finds; trk's listings on both CPUs identical to the one-thread search.
+- id: REQ-TC-1062
+  title: An effort budget for the constructive core's search
+  text: Where an effort budget is set, when the kernel engine searches for a schedule, the toolchain shall count the
+    constructive core's steps over the IIs in order from the bound and start no repair round once the budget is
+    spent, keeping the schedule found before that, else the serial schedule.
+  status: draft
+  notes: |-
+    Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
+    effort.rs (steps: placements, evictions priced, pair relaxations, half-consistency checks, colourings; per
+    thread), sweep.rs (read: a round counts only while the effort of the IIs below and of the II's rounds before it
+    leaves room), cache.rs (" effort N" in the key when set). An effort, never a time: the kernel does not depend on
+    the machine, its load or the job count. Setting SIR_CLOCK_EFFORT in millions of steps (default 6000, about 1.9
+    times trk's search on the adsp-2156x), KSYN_EFFORT for sharc-ksyn (default none).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/sweep.rs budget_reads_the_same_at_any_thread_count,
+    budget_keys_and_jobs_do_not; crates/sharc-ksyn/src/sweep.rs sweep_reads_what_one_at_a_time_finds (every budget
+    0..60 and none, one to eight threads, against a one-at-a-time reading).
+- id: REQ-TC-1063
+  title: The search's job count and effort budget in the clocking settings
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall take the constructive core's job count
+    and effort budget from the clocking settings table, with defaults of four jobs and an effort budget above the
+    effort of trk's searches on both CPUs.
+  status: draft
+  notes: |-
+    Drafted by agent ctime1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/ksyn.md 5.8. sir
+    clock::settings (SIR_CLOCK_JOBS 4, SIR_CLOCK_EFFORT 6000), sharc-cc clockk.rs (budget), clockk_diag.rs (the
+    request line logs jobs and effort). The master switch stays off, so a default build is today's.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: trk's cold compile on both CPUs with the table's defaults (II and listing as with no budget
+    and one job); the 192 listings of the identity check with the switches off.
+- id: REQ-TC-1064
+  title: The swing core's fixed facts computed once
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    compute the edge weights and static pair checks of a packed-pair matching once per matching, each matching once
+    per order, anchor and slack mode, and each compute's stall profile once per thread, giving the same schedule as
+    computing them at each use.
+  status: draft
+  notes: |-
+    Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
+    ims/swing/pair_match.rs (Fixed: edge weights, pair_self_ok and the offset-0 static checks per packable pair;
+    the schedule is not changed while a matching runs); ims/swing/pair.rs and swing.rs (Matched: the pair portfolio's
+    candidates that differ only in the placement mode share the matching, which reads the fresh schedule at the
+    anchor, the order and the slack mode alone); timing_plus.rs (compute_profile: a profile depends on the
+    operation, the packing and the CPU alone, and was assembled on every evaluation of a repair). With REQ-TC-1060
+    the swing core's rounds on trk run in about a third to half the time on one thread; the engine's round log is
+    identical.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs (swing kernels unchanged); trk's engine log and listings
+    identical to main's on both CPUs.
+- id: REQ-TC-1065
+  title: The search's effort in the kernel diagnosis
+  text: Where the kernel diagnosis is enabled, when the kernel engine searches for a schedule, the toolchain shall log
+    the constructive core's effort of each II read, the II at which the effort budget ran out if it did, and the
+    effort of the runs not read.
+  status: draft
+  notes: |-
+    Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
+    sweep.rs (Swept::text, the "sweep" line under KSYN_CLIMBLOG or SIR_CLOCK_KSD_DIR). Changes no result.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - inspection
+  verificationCriteria: trk's cold compile logs under SIR_CLOCK_KSD_DIR on both CPUs (docs/design/ksyn.md 5.8).
+- id: REQ-TC-1066
+  title: A clocked loop's cold compile within the time budget
+  text: Where the clocking pass is enabled and the kernel hook is enabled, when the compiler binds a clocked loop to a
+    kernel, the toolchain shall complete the kernel engine's search of trk's loop with an empty kernel cache and the
+    settings table's defaults in at most three minutes on the reference machine.
+  status: draft
+  notes: |-
+    Drafted by agent ctime1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/ksyn.md 5.8. The owner's budget
+    for default-on clocking is two to three minutes a clocked loop. Measured on the shared workstation (4 cores,
+    8 threads, other jobs running, so upper bounds): see ksyn.md 5.8.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  - FU-TC-CC
+  verificationMethods:
+  - analysis
+  verificationCriteria: trk's cold compile (trkp.sir, -O2 -ffast-math, empty kernel cache) on both CPUs, wall and
+    user time and the search's time from the SIR_CLOCK_KSD_DIR log (docs/design/ksyn.md 5.8).
