@@ -1232,6 +1232,87 @@ built; the description maker keeps the union description, so the cache key and k
 packing below 87 and role-group and wrap colouring at 16 live above it. The cold search time is spent mostly on
 failing IIs from the bound (2156x: 800 s to 107).
 
+### 5.8 The cold search's time (REQ-TC-1060..1066, drafts, 2026-12-16)
+
+Agent ctime1. The owner's budget for default-on clocking is two to three minutes of cold compile per clocked loop
+(clocking.md 4.31). None of this changes a kernel: the engine's round log and trk's listings are identical to
+main's on both CPUs, and with the clocking switch off the 192 listings of the identity check are too.
+
+**Where the time went** (main d501e0ff, one thread, trk's call description, `trkp.sir -O2 -ffast-math`, empty kernel
+cache; a sampling profile with `eu-stack` as perf is not open to users on the workstation). The search sweeps the II
+from the bound (74) up and runs up to 40 repair rounds at each; the first II with a schedule wins.
+
+| | adsp-2146x | adsp-2156x |
+|---|---|---|
+| cold compile, wall / user | 339 s / 337 s | 679 s / 675 s |
+| the search | 303 s | 651 s |
+| failing IIs, *Times* rounds (the pair packing) | 74-81, 268 s | 74-86, about 450 s |
+| failing IIs, *Registers* rounds | 81-85, 33 s | 87-103, about 200 s |
+| kernel II | 86 | 104 |
+
+The rest of the compile, about 37 s, is the compiler (the clocking pass and its exact functions: 43 s warm with a
+cached kernel, 20 s with clocking off). A *Times* round is 15-20 s: 70% in the pair matching
+(`pair_match::match_units`, its SPFA relaxations reading `edge_lat_eff` and the shared model's stall table up to seven
+times an edge), 20-35% in the pair placement (`PairSched::unit_cost`, `Rows::blockers`/`holders`,
+`orient::pair_ok_dynamic`/`half_ops_consistent`). A *Registers* round goes to the addressing repair's evaluations
+(`eval::evaluate`, which assembled a compute's stall profile on every call) and the same placement.
+
+**Mechanisms.**
+- *Facts computed once* (REQ-TC-1060, REQ-TC-1064). `Model` reads each hazard's clearing distance and the result and
+  load latencies from the shared timing model once (a unit test compares every hazard on both CPUs). A pair matching
+  computes each edge's weight at the II and each packable pair's static checks once (`pair_match::Fixed`; the
+  schedule does not change while it runs). The pair portfolio's candidates that differ only in the placement mode
+  share one matching (`pair::Matched`): the matching reads the fresh schedule at the anchor, the order and the slack
+  mode, never the placement mode. `timing_plus::compute_profile` keeps its answers per thread: a profile is a
+  function of the operation, the packing and the CPU. Each is the same function of the same inputs, so the same
+  schedule; one thread, the *Times* rounds take a third to half the time and the *Registers* rounds about half.
+- *The IIs on several threads* (REQ-TC-1061, `sweep.rs`). `SIR_CLOCK_JOBS` threads (4) take IIs in increasing order
+  from a counter. A run depends on the description, the settings and its II alone (no state crosses IIs), so it is
+  the run of the one-thread sweep. A run whose II is above one that settled (found a schedule, or was capped) stops
+  before its next round; no II below the lowest settled one is ever skipped or stopped, so every II the one-thread
+  sweep would run before its winner runs to its end, and the winner is the lowest II that settled: the one-thread
+  kernel. Not in the cache key. `sweep_reads_what_one_at_a_time_finds` checks the reading against a sequential
+  model for every budget and 1-8 threads; `tests/sweep.rs` the emission tests' descriptions on both CPUs.
+- *An effort budget* (REQ-TC-1062, `effort.rs`). Wall time would make the kernel depend on the machine and its
+  load, so the budget counts engine steps: placements, priced evictions, pair-matching relaxations, half-consistency
+  checks and colourings, per thread (5-6 million a second on one core). Each run records the effort at the start
+  of each round; the result is read in II order, and a round counts only while the effort of the IIs below and of
+  the II's earlier rounds leaves room. So the kernel is the one a one-thread search that stops starting rounds at
+  the budget would give, at any job count. When the budget is spent the search keeps what it found, else the serial
+  schedule (the cost below). In the cache key (" effort N") when set. `SIR_CLOCK_EFFORT` is in millions of steps;
+  its default 6000 is about twice trk's whole search on the adsp-2156x (2.9e9 steps), so trk does not reach it.
+- *The log* (REQ-TC-1065): under `SIR_CLOCK_KSD_DIR` the engine logs `sweep LB..=HI: effort N [ii:effort/rounds
+  ...]; budget spent at II x; spare S` (spare: the effort of the runs above the winner, thrown away).
+
+Considered and not built: searching from the top II down (the serial-length cap, 232/297, is far above the kernels,
+and the IIs just above a kernel are not cheaper to prove); a better lower bound (the misses below 81/87 are the
+heuristic pair packing, not a resource bound: no bound proves them empty); carrying repair state across IIs (the
+repair's choices are made at the II, and a kernel found from another II's state would not be the one-thread kernel).
+
+**Measured** (`SIR_CLOCK_JOBS` 4 and `SIR_CLOCK_EFFORT` 6000; the workstation is shared, 4 cores and 8 threads with a
+load of 3-6 from other work, so these are upper bounds, and user time grows with hyperthread contention):
+
+| trk, cold | adsp-2146x | adsp-2156x |
+|---|---|---|
+| main, one thread: wall / user / search | 339 / 337 / 303 s | 679 / 675 / 651 s |
+| this, one thread (`SIR_CLOCK_JOBS=1`, beside builds) | 223 / 221 / 173 s | 510 / 502 / 470 s |
+| this, defaults (two runs) | 90-114 / 213-275 / 55-75 s | 132-161 / 443-546 / 106-134 s |
+| kernel II, listing | 86, identical | 104, identical |
+| search effort | 1.69e9 steps | 2.88e9 steps |
+| with `SIR_CLOCK_MODES=1` (clocking.md 4.33), defaults | 165 / 400 s | 303 / 996 s |
+| the quiet kernel's search (main: 144 s / 429 s) | 34 s, II 75, 0.79e9 steps | 113 s, II 90, 1.77e9 steps |
+
+One thread gains 1.5x (adsp-2146x) and 1.3x (adsp-2156x), mostly in the *Times* rounds; the rest is the threads.
+Each search is within its own budget (the effort is per search), so a second search per loop (one kernel per mode)
+doubles neither the budget nor the bound on it. With modes the compile's own time outside the searches (about 70 s
+on the adsp-2146x with two kernels) is a larger share than the searches.
+
+**Open.** A search that fails every II spends the budget and then takes the serial schedule, about 140 s on trk's
+adsp-2146x description, all in sir-smt's SAT colouring; trk never gets there, but a loop that does is above the time
+budget. The non-search 37 s of the compile is the clocking pass's own. A smaller effort default would cap a loop's
+search near the budget on this machine (about 5e9 steps in three minutes at four threads), at the price of kernels
+that a longer search would find.
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:

@@ -10452,7 +10452,9 @@ requirements:
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/ksyn.md 5.8. The owner's budget
     for default-on clocking is two to three minutes a clocked loop. Measured on the shared workstation (4 cores,
-    8 threads, other jobs running, so upper bounds): see ksyn.md 5.8.
+    8 threads, other jobs running, so upper bounds; ksyn.md 5.8): trk's search 55-75 s (adsp-2146x) and 106-134 s
+    (adsp-2156x) against 303 s and 651 s on main, the cold compile 90-114 s and 132-161 s; with SIR_CLOCK_MODES=1
+    the quiet kernel's search 34 s and 113 s against 144 s and 429 s.
   realizes:
   - CAP-TC-COMPILE
   category: performance
