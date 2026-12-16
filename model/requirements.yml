@@ -10318,12 +10318,13 @@ requirements:
   text: When the kernel engine schedules a kernel description, the toolchain shall read each hazard's clearing
     distance and the result and load latencies from the shared timing model once per target and give the same
     numbers as the shared timing model.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
     model.rs (Model::clear_dist, result_lat, load_lat): the innermost loops of the swing scheduler asked the shared
     model's stall table up to seven times per edge relaxation. Same numbers, so the same kernels (trk listings
     identical on both CPUs; the engine's round log identical).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): same kernels and trk listings as main on both CPUs, deterministic at any job count; trk cold search 303/651 s -> 55-75/106-134 s; 192 listings identical with the switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10338,7 +10339,7 @@ requirements:
   text: Where several search jobs are set, when the kernel engine searches for a schedule, the toolchain shall run
     the constructive core's IIs from the bound up on at most that many threads and take the lowest II with a
     schedule, giving the same kernel at any job count.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
     sweep.rs (sweep, read), core.rs (rounds_at_ii, Watch), search.rs (Budget::jobs, core_iis); setting
@@ -10346,6 +10347,7 @@ requirements:
     and the II alone; threads take IIs in increasing order and skip only IIs above one that settled, so every II
     below the winner runs to its end, and runs above a settled II stop before their next round. Not in the cache
     key.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): same kernels and trk listings as main on both CPUs, deterministic at any job count; trk cold search 303/651 s -> 55-75/106-134 s; 192 listings identical with the switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10362,7 +10364,7 @@ requirements:
   text: Where an effort budget is set, when the kernel engine searches for a schedule, the toolchain shall count the
     constructive core's steps over the IIs in order from the bound and start no repair round once the budget is
     spent, keeping the schedule found before that, else the serial schedule.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
     effort.rs (steps: placements, evictions priced, pair relaxations, half-consistency checks, colourings; per
@@ -10370,6 +10372,7 @@ requirements:
     leaves room), cache.rs (" effort N" in the key when set). An effort, never a time: the kernel does not depend on
     the machine, its load or the job count. Setting SIR_CLOCK_EFFORT in millions of steps (default 6000, about 1.9
     times trk's search on the adsp-2156x), KSYN_EFFORT for sharc-ksyn (default none).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): same kernels and trk listings as main on both CPUs, deterministic at any job count; trk cold search 303/651 s -> 55-75/106-134 s; 192 listings identical with the switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10386,11 +10389,12 @@ requirements:
   text: When the compiler binds a clocked loop to a kernel, the toolchain shall take the constructive core's job count
     and effort budget from the clocking settings table, with defaults of four jobs and an effort budget above the
     effort of trk's searches on both CPUs.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/ksyn.md 5.8. sir
     clock::settings (SIR_CLOCK_JOBS 4, SIR_CLOCK_EFFORT 6000), sharc-cc clockk.rs (budget), clockk_diag.rs (the
     request line logs jobs and effort). The master switch stays off, so a default build is today's.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): same kernels and trk listings as main on both CPUs, deterministic at any job count; trk cold search 303/651 s -> 55-75/106-134 s; 192 listings identical with the switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10407,7 +10411,7 @@ requirements:
     compute the edge weights and static pair checks of a packed-pair matching once per matching, each matching once
     per order, anchor and slack mode, and each compute's stall profile once per thread, giving the same schedule as
     computing them at each use.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
     ims/swing/pair_match.rs (Fixed: edge weights, pair_self_ok and the offset-0 static checks per packable pair;
@@ -10417,6 +10421,7 @@ requirements:
     operation, the packing and the CPU alone, and was assembled on every evaluation of a repair). With REQ-TC-1060
     the swing core's rounds on trk run in about a third to half the time on one thread; the engine's round log is
     identical.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): same kernels and trk listings as main on both CPUs, deterministic at any job count; trk cold search 303/651 s -> 55-75/106-134 s; 192 listings identical with the switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10431,10 +10436,11 @@ requirements:
   text: Where the kernel diagnosis is enabled, when the kernel engine searches for a schedule, the toolchain shall log
     the constructive core's effort of each II read, the II at which the effort budget ran out if it did, and the
     effort of the runs not read.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.8. sharc-ksyn
     sweep.rs (Swept::text, the "sweep" line under KSYN_CLIMBLOG or SIR_CLOCK_KSD_DIR). Changes no result.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): same kernels and trk listings as main on both CPUs, deterministic at any job count; trk cold search 303/651 s -> 55-75/106-134 s; 192 listings identical with the switch off.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -10448,13 +10454,14 @@ requirements:
   text: Where the clocking pass is enabled and the kernel hook is enabled, when the compiler binds a clocked loop to a
     kernel, the toolchain shall complete the kernel engine's search of trk's loop with an empty kernel cache and the
     settings table's defaults in at most three minutes on the reference machine.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/ksyn.md 5.8. The owner's budget
     for default-on clocking is two to three minutes a clocked loop. Measured on the shared workstation (4 cores,
     8 threads, other jobs running, so upper bounds; ksyn.md 5.8): trk's search 55-75 s (adsp-2146x) and 106-134 s
     (adsp-2156x) against 303 s and 651 s on main, the cold compile 90-114 s and 132-161 s; with SIR_CLOCK_MODES=1
     the quiet kernel's search 34 s and 113 s against 144 s and 429 s.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): same kernels and trk listings as main on both CPUs, deterministic at any job count; trk cold search 303/651 s -> 55-75/106-134 s; 192 listings identical with the switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
