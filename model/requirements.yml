@@ -9844,3 +9844,23 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/swing.rs dm_only_shared_chains_schedule_and_replay.
+- id: REQ-TC-1014
+  title: Selects that compare a value with itself
+  text: When the kernel engine reads a kernel description, the toolchain shall accept a select whose two compared
+    operands are one value and emit it as the compare of that register with itself and the conditional copy.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN (proposed); docs/design/ksyn.md 3.2, 5.7. Without
+    -ffast-math the description maker expands fmax / fmin into NaN-aware selects (`fsel.ne x x c d`), which the
+    engine's check refused, so trk had no kernel. COMP(Fx, Fx) clears AZ only for a NaN, the meaning of `ne` on an
+    unordered compare (sir interp compare). trk without -ffast-math (2146x, trkp): II 119, bench 207.1 against 239.0
+    with clocking off, tone 211.7 against 592.7, hashes those of clocking off (5e6318e4, f5c634cf).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/semantics.rs self_compared_selects_test_for_nan (simulator, both CPUs,
+    NaN in either operand and both).
