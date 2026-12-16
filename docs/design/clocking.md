@@ -2,10 +2,12 @@
 
 Status: design for ADR-TC-CLOCK (proposed), stage S2 of the round-2 structural plan
 (rules X1-X4 of its design F). Owner of the code: `crates/sir/src/clock/`
-(unit FU-TC-SIR-OPT). Written before the code and kept current with it. Off by default (section 4.25,
-ADR-TC-CLOCK-DEFAULT, proposed): every setting and its default is in `sir::clock::settings`; the master switch
-`SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns on the measured configuration, and the flip of its default waits on a kernel
-that wins (4.25); `sharc-cc -fwcet-safe` (firmware and factory builds) and `-Os` keep every loop as it was.
+(unit FU-TC-SIR-OPT). Written before the code and kept current with it. On by default (sections 4.25 and 4.34,
+ADR-TC-CLOCK-DEFAULT): every setting and its default is in `sir::clock::settings`; the master switch (`SIR_CLOCK`,
+`SIR_CLOCK_KERNEL`) is on, a loop is bound to a kernel only when the gain decision keeps it (4.27), and without a
+clocking profile only when every sample firing costs at most twice the plain loop (4.30); kept words and lazy
+shadows (4.31) are off by default (4.34). `SIR_CLOCK=0` is the build without the pass; `sharc-cc -fwcet-safe`
+(firmware and factory builds) and `-Os` keep every loop as it was.
 
 ## 1. Purpose
 
@@ -1430,15 +1432,14 @@ by one: 158 cycles a fire of branches.
 Open: the hot iteration recomputed by the exit guard (313 cycles) is now half of a bench fire and wants the call
 guard's rest form or the kernel's own values; on the held tone, the per-band branches want branch-free selects.
 
-### 4.25 One master switch, off until a kernel wins, and the WCET-safe option (REQ-TC-943..949, 2026-12-15)
+### 4.25 One master switch and the WCET-safe option (REQ-TC-943..949, 2026-12-15; on by default since 4.34)
 
 The owner approved the design: the pipeline of 4.7-4.22 on by default for normal builds, and a compiler option that
 keeps today's loops for factory and firmware builds, whose timing budget is the worst case (a fire on every sample,
-4.15). The infrastructure is in; the flip is not (decision of 2026-12-16): no kernel wins yet, and with the pass on a
-build pays 146-291 s of search for a kernel the gain decision refuses. So the master switch, `SIR_CLOCK` with
-`SIR_CLOCK_KERNEL`, stays off by default and a default build is today's (198 listings unchanged); every other
-default is the measured configuration, so `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` gives it. The flip is the two defaults
-set to 1 in `sir::clock::settings`, once the blockers at the end of this section are gone.
+4.15). The infrastructure landed first with the master switch, `SIR_CLOCK` with `SIR_CLOCK_KERNEL`, off by default
+(decision of 2026-12-16: no kernel won yet); the flip, the two defaults set to 1 in `sir::clock::settings`, is done
+in 4.34 (the owner's decision), with kept words and lazy shadows off by default there. The text of this section
+below is as of the infrastructure, the master switch then off.
 
 **The settings in one table** (REQ-TC-943). `sir::clock::settings::SETTINGS` (crates/sir/src/clock/settings.rs) lists
 every `SIR_CLOCK*` setting with its default and what it does; `sir::clock` and `sharc_cc::clockk` read each one
@@ -1449,8 +1450,8 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 
 | setting | before | default now | what |
 |---|---|---|---|
-| `SIR_CLOCK` | off | off (on at the flip) | the pass in the pipeline; the master switch |
-| `SIR_CLOCK_KERNEL` | off | off (on at the flip) | clocked loops bound to kernels (4.7); without a kernel the loop stays as it is |
+| `SIR_CLOCK` | off | on (4.34) | the pass in the pipeline; the master switch |
+| `SIR_CLOCK_KERNEL` | off | on (4.34) | clocked loops bound to kernels (4.7); without a kernel the loop stays as it is |
 | `SIR_CLOCK_GUARD` | call | `call` (4.31; `exit` from 4.25 to 4.30) | the call guard (4.8); `exit` the exit guard (4.7) |
 | `SIR_CLOCK_FORCE` | off | on | rows of an active mode forced (4.9; the freeze needs it) |
 | `SIR_CLOCK_FREEZE` | off | on | frozen levels (4.14) |
@@ -1462,8 +1463,8 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_REST` | (new) | on | a call guard's rest from the equations, the shorter routine taken (4.28; with the fast fire path) |
 | `SIR_CLOCK_WATCH` | (new) | on | resident table words read a shadow's home; words other code may change watched (4.28) |
 | `SIR_CLOCK_COPYIN` | (new) | on | the record's words not cleared before the copy in (4.28) |
-| `SIR_CLOCK_HOME` | (new) | on | the record's words kept in the kernel's instance from call to call (4.31) |
-| `SIR_CLOCK_LAZY_SHADOWS` | (new) | on | the shadows stored before the code that may read them, not after every call (4.31) |
+| `SIR_CLOCK_HOME` | (new) | off (4.34; on from 4.31 to 4.33) | the record's words kept in the kernel's instance from call to call (4.31) |
+| `SIR_CLOCK_LAZY_SHADOWS` | (new) | off (4.34; on from 4.31 to 4.33) | the shadows stored before the code that may read them, not after every call (4.31) |
 | `SIR_CLOCK_MODES` | (new) | 0 | one kernel per mode: 1 a second kernel without the level tests for the calls that start with no mode on; 2 that kernel alone, a measuring setting (4.33) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
 | `SIR_CLOCK_PRUNE` | (new) | on (4.31) | a test's compare of a word's previous value dropped where the hot iteration before implies it (4.32) |
@@ -1572,7 +1573,8 @@ The listings with the switch on and the `-fwcet-safe` listings are byte for byte
 on a loaded machine): the swing times give the dumped call-form description II 95 standalone, but not this one inside the compiler. A warm
 compile (`SIR_CLOCK_CACHE` replaying the search) gives the same listing.
 
-**What stands in the way of the flip.** (1) A kernel that wins: trk's serial kernel is slower than today's loop
+**What stood in the way of the flip** (as of 2026-12-15; 4.27-4.33 answered (1), (4) and (5), and 4.34 says what
+is left). (1) A kernel that wins: trk's serial kernel is slower than today's loop
 even without fires, so a build with the switch on keeps today's loop after a full search. (2) Compile time: a build
 with the switch on of a program with a qualifying loop pays the search whether or not the kernel is kept (trk cold 291 s / 146 s with
 the defaults, 1485 s / 1775 s with the swing times, instead of 24 s); the effort budget or a cheaper first attempt must come down.
@@ -2047,9 +2049,10 @@ against 785.6 / 893.8; held tone 146.8 / 167.6 against 346.0 / 421.2). The swing
 (4.25): the lazy call-guard kernel's CALL in a SHARC+ loop's last five instructions. With the engine's tail rule of
 eba86f0e (REQ-TC-978) that test passes with `SIR_CLOCK_SWING=1` on both CPUs, and so does all of `clockk_sim`. So
 the table's defaults are now `SIR_CLOCK_GUARD=call`, `SIR_CLOCK_RECORD=1`, `SIR_CLOCK_SWING=1`, with
-`SIR_CLOCK_HOME` and `SIR_CLOCK_LAZY_SHADOWS` on, and 4.32's `SIR_CLOCK_PRUNE=1` and `SIR_CLOCK_PIN=1` (II 92 / 107
--> 86 / 104 on trk, same hashes). The master switch (`SIR_CLOCK`, `SIR_CLOCK_KERNEL`) stays off: a default build
-is today's, and the 192 listings of the identity check against main f6ae85cb are the same (0 of 192 differ). `sir-smt`'s
+`SIR_CLOCK_HOME` and `SIR_CLOCK_LAZY_SHADOWS` on (off again by default since 4.34: with the master switch on they
+would hand programs that read instance words outside the module stale values), and 4.32's `SIR_CLOCK_PRUNE=1` and
+`SIR_CLOCK_PIN=1` (II 92 / 107 -> 86 / 104 on trk, same hashes). The master switch (`SIR_CLOCK`,
+`SIR_CLOCK_KERNEL`) stayed off here (on since 4.34): a default build was today's, and the 192 listings of the identity check against main f6ae85cb are the same (0 of 192 differ). `sir-smt`'s
 `rows_keep_every_compare` now says `SIR_CLOCK_PRUNE=0` (it checks the unpruned row). With the call guard by default the gain
 decision (on by default) met its first call guard: its estimate of a fire in the kernel (`clockgain::reentry`, the
 way from the guard back to the loop's `DO`) knew only a guard that leaves the loop, so every call-guard kernel had
@@ -2262,7 +2265,7 @@ outputs and instance as the interpreter's. Unit tests: `modes::a_flip_test_is_ne
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
-- ADR-TC-CLOCK-DEFAULT: one master switch, off until a kernel wins (flip pending), `-fwcet-safe` for firmware and factory builds (4.25).
+- ADR-TC-CLOCK-DEFAULT: one master switch, on by default (the flip done, 4.34), `-fwcet-safe` for firmware and factory builds (4.25).
 - REQ-TC-790: lifting a qualifying loop body to equations and declining otherwise.
 - REQ-TC-791: rate classification and the exact change condition (X1).
 - REQ-TC-792: superset guard rows by weakening only, with a per-instance obligation (X2).
@@ -2333,7 +2336,8 @@ outputs and instance as the interpreter's. Unit tests: `modes::a_flip_test_is_ne
 - REQ-TC-1034: a kept instance's lane y words and part address not stored on every call (4.31).
 - REQ-TC-1035: the call guard, the record and the swing times by default (4.31, a proposal).
 - REQ-TC-943: every setting of the pipeline and its default in one table; efforts, never times (4.25).
-- REQ-TC-944: clocked loops bound to kernels by default, the measured configuration, the gain decision on (4.25).
+- REQ-TC-944: clocked loops bound to kernels by default, the measured configuration, the gain decision on (4.25, on
+  by default since 4.34).
 - REQ-TC-945: no clocked loop in a WCET-safe or size-optimised function, whatever the settings say (4.25).
 - REQ-TC-946: the compiler option `-fwcet-safe` (and `-fno-wcet-safe`): today's code (4.25).
 - REQ-TC-947: `-fwcet-safe` through sharc-build and sharc-faust (4.25).
@@ -2368,20 +2372,21 @@ outputs and instance as the interpreter's. Unit tests: `modes::a_flip_test_is_ne
 | held tone | below today's compiler on the same simulator |
 | default | guard on by default only if held-tone trk <= today |
 
-Default (2026-12-16, section 4.25): the pipeline stays off by default; `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns it on
-with the measured configuration and the gain decision on the emitted code, which refuses trk's serial kernel, so
-the listing stays today's even then. The flip lands on main only with measured wins over today's code on short noise, long noise and the held tone on both CPUs (the hand gap
-reported apart); the 92 / 100 bench target is an interim target, not the condition for the flip. With the kernel kept
-(`SIR_CLOCK_GAIN=0`) the held tone is faster (363.8 / 439.2 against 517.9 / 499.6) and the bench slower (355.1 / 430.4
-against 192.0 / 205.9). Firmware and factory builds give `-fwcet-safe`: their listings are today's.
+Default (section 4.34, the owner's decision): the pipeline is on by default, the gain decision on the emitted code
+(4.27) weighs each kernel, and without a clocking profile the unprofiled bound (4.30, `SIR_CLOCK_UNPROFILED=2`)
+refuses a kernel whose every-sample-fires cost is above twice the plain loop, so an unprofiled build loses at most
+about 2x on an unknown input (none is kept unprofiled today; trk stays plain). A profiled build
+(`-fclock-profile-use`) gets the measured decision and keeps trk's kernel where it wins. Kept words and lazy
+shadows are off by default (4.34). Firmware and factory builds give `-fwcet-safe`: their listings are today's.
+(Before 4.34 the pipeline was off by default and the flip waited on measured wins; the history is in 4.25.)
 
-## 7. Status (2026-12-15)
+## 7. Status (2026-12-16)
 
-`sir::clock` is in the pipeline after the first `canon_loops` of the function stage, off by default (section
-4.25): every setting and its default is in `sir::clock::settings`, `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns on the
-measured configuration (the flip of that default waits on a kernel that wins and the blockers of 4.25), and a
-function compiled with `-fwcet-safe` or `-Os` is never clocked. The entries below from before 2026-12-15 describe
-the pass when each stage was off by default as well.
+`sir::clock` is in the pipeline after the first `canon_loops` of the function stage, on by default (sections 4.25
+and 4.34): every setting and its default is in `sir::clock::settings`, a kernel is kept only when the gain decision
+keeps it (unprofiled: under the bound of 4.30), `SIR_CLOCK=0` gives the build without the pass, and a function
+compiled with `-fwcet-safe` or `-Os` is never clocked. The entries below from before 2026-12-15 describe the pass
+when each stage was off by default, and those before 4.34 the master switch off.
 
 - Faust trk: lifted (188 stored words: 100 held, 5 counters, 48 shadows, 35 tick), 105 assumptions, 31 rows. Hot
   block: 80 mul, 71 add/sub, 7 max, 6 abs, 11 float compares, 90 loads; fast block: 39 stores. This is the

@@ -19,8 +19,8 @@
 //! (`sir::clock::bind`); the routine gets that block's address from the kernel's frame.
 //! Nothing here is static (REQ-TC-861).
 //!
-//! Off by default: `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns it on (docs/design/clocking.md
-//! 4.25, the flip waits on a kernel that beats today's loop); `sharc-cc -fwcet-safe` or
+//! On by default (docs/design/clocking.md 4.25, 4.34; `SIR_CLOCK=0` turns it off), a kernel
+//! kept only when the gain decision keeps it; `sharc-cc -fwcet-safe` or
 //! `-Os` keeps every loop as it is whatever the settings say. Every setting and its default is in `sir::clock::settings` (one table;
 //! a variable of the environment overrides its default, `=0` turns a stage off). The
 //! engine's: `SIR_CLOCK_ATTEMPTS` its attempts per II (default 40), `SIR_CLOCK_STAGES` the

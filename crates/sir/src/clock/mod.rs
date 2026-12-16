@@ -9,9 +9,9 @@
 //! every-sample values and the guard; when the guard is false the hot values are stored,
 //! otherwise the original body runs. Outputs and state are bit-identical.
 //!
-//! The pass is off by default; `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` turns it on in the pipeline
-//! ([`pipeline`]; every setting and its default is in [`settings`], docs/design/clocking.md
-//! 4.25; the flip waits on a kernel that beats today's loop): a qualifying loop is bound to a
+//! The pass is on by default (`SIR_CLOCK=0` takes it out of the pipeline, [`pipeline`]; every
+//! setting and its default is in [`settings`], docs/design/clocking.md 4.25, 4.34): a
+//! qualifying loop is bound to a
 //! synthesised kernel when a kernel maker is registered ([`set_kernel_maker`], `sharc-cc`
 //! registers one) and the maker gives one ([`bind`], section 4.7 of the design); every
 //! other loop stays as it is. A function that is `wcet_safe` (`sharc-cc -fwcet-safe`) or
@@ -82,7 +82,7 @@ use rates::{Rate, Rates};
 const ASSUMED_MIN: usize = 2;
 
 // TRLC-LINKS: REQ-TC-793, REQ-TC-943
-/// Whether the pipeline runs the pass (`SIR_CLOCK`, off by default until the flip, 4.25).
+/// Whether the pipeline runs the pass (`SIR_CLOCK`, on by default since the flip, 4.34).
 pub fn enabled() -> bool {
     settings::on("SIR_CLOCK")
 }
@@ -104,7 +104,7 @@ pub fn wanted(m: &Module) -> bool {
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-943
 /// Whether the pipeline binds clocked loops to kernels (`SIR_CLOCK_KERNEL`, with
-/// `SIR_CLOCK`; both off by default until the flip, 4.25).
+/// `SIR_CLOCK`; both on by default since the flip, 4.34).
 pub fn kernel_enabled() -> bool {
     enabled() && settings::on("SIR_CLOCK_KERNEL")
 }

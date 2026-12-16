@@ -5,12 +5,13 @@
 //!
 //! Every setting is an environment variable of the compiler's process; one that is not set
 //! has the default of [`SETTINGS`]. The master switches `SIR_CLOCK` and `SIR_CLOCK_KERNEL`
-//! are off by default (the flip waits on a kernel that beats today's loop, clocking.md
-//! 4.25); every other default is the configuration trk was measured with (clocking.md
-//! 4.22), so `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` gives it: the pass bound to the kernel
-//! engine's constructive core with chain-step addressing (the swing times stay off, 4.25),
-//! the exit guard, levels forced and frozen, edge values hoisted, counter deadlines, lazy
-//! counters and the fast fire path. A variable set to `0` turns its stage off. The engine's
+//! are on by default (clocking.md 4.25, 4.34): a loop is bound to a kernel only when the
+//! gain decision keeps it (4.27), and without a clocking profile only when every sample
+//! firing costs at most `SIR_CLOCK_UNPROFILED` times the plain loop (4.30). Kept words
+//! and lazy shadows (`SIR_CLOCK_HOME`, `SIR_CLOCK_LAZY_SHADOWS`, 4.31) are off by default:
+//! they ask code outside the module to call an `init` function before it reads an
+//! instance word, which existing programs do not (4.34). A variable set to `0` turns its
+//! stage off; `SIR_CLOCK=0` gives the build without the pass. The engine's
 //! budgets are efforts (attempts, stages, spill rounds), never times, so a kernel does not
 //! depend on the machine.
 //!
@@ -50,13 +51,13 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
 pub const SETTINGS: &[Setting] = &[
     s(
         "SIR_CLOCK",
-        "0",
-        "the clocking pass in the pipeline (2); the master switch, off until a kernel wins (4.25)",
+        "1",
+        "the clocking pass in the pipeline (2); the master switch, on by default (4.25, 4.34)",
     ),
     s(
         "SIR_CLOCK_KERNEL",
-        "0",
-        "clocked loops bound to kernels (4.7)",
+        "1",
+        "clocked loops bound to kernels (4.7); on by default (4.34)",
     ),
     s(
         "SIR_CLOCK_GUARD",
@@ -117,15 +118,16 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_HOME",
-        "1",
+        "0",
         "the record's words kept in the kernel's instance from call to call: no copy in or \
-         back on a call; the fallback loop and the `init` functions take them back first (4.31)",
+         back on a call; the fallback loop and the `init` functions take them back first (4.31); \
+         off by default: code outside the module would read stale words (4.34)",
     ),
     s(
         "SIR_CLOCK_LAZY_SHADOWS",
-        "1",
+        "0",
         "shadows not stored after every call: the fallback loop and the `init` functions \
-         store them first (4.31)",
+         store them first (4.31); off by default, as `SIR_CLOCK_HOME` (4.34)",
     ),
     s(
         "SIR_CLOCK_PM",

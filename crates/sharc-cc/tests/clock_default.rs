@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
 //! The clocking pipeline's switch and the WCET-safe option (docs/design/clocking.md 4.25,
-//! REQ-TC-944..946, REQ-TC-949). By default the pass is off: the band program's listing is
-//! today's. With `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` (the rest of the settings at their
-//! defaults, the measured configuration) the driver binds its loop to a kernel and weighs
+//! REQ-TC-944..946, REQ-TC-949). By default the pass is on (4.34), as with
+//! `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1`; `SIR_CLOCK=0` is the build without it. The driver binds
+//! the band program's loop to a kernel and weighs
 //! it against the plain loop (4.27): with no rate given or measured the unprofiled bound
 //! (4.30) refuses it, since every sample firing would cost about three times the plain
 //! loop, and the listing stays today's; without the bound (`SIR_CLOCK_UNPROFILED=call`), at
@@ -69,22 +69,18 @@ fn the_switch_clocks_and_wcet_safe_keeps_the_loop() {
         (Cpu::Adsp2146x, "-mcpu=adsp-2146x"),
         (Cpu::Adsp2156x, "-mcpu=adsp-2156x"),
     ] {
-        // The default: the pass is off.
-        let today = listing(&["-O2", mcpu]);
-        let today_size = listing(&["-Os", mcpu]);
-        std::env::set_var("SIR_CLOCK", "0");
-        let off = listing(&["-O2", mcpu]);
-        // The switch on, the rest of the settings at their defaults.
-        std::env::set_var("SIR_CLOCK", "1");
-        std::env::set_var("SIR_CLOCK_KERNEL", "1");
+        // The default: the pass on, every setting at its default (as with
+        // SIR_CLOCK=1 SIR_CLOCK_KERNEL=1).
         let [on, call, busy, clocked] = weighed(mcpu);
         let safe = listing(&["-O2", "-fwcet-safe", mcpu]);
         let size = listing(&["-Os", mcpu]);
         let undone = listing(&["-O2", "-fwcet-safe", "-fno-wcet-safe", mcpu]);
-        for k in ["SIR_CLOCK", "SIR_CLOCK_KERNEL", "SIR_CLOCK_FIRE_RATE"] {
-            std::env::remove_var(k);
-        }
-        assert_eq!(today, off, "{cpu:?}: the pass is off by default");
+        std::env::remove_var("SIR_CLOCK_FIRE_RATE");
+        // Today's code: the pass off.
+        std::env::set_var("SIR_CLOCK", "0");
+        let today = listing(&["-O2", mcpu]);
+        let today_size = listing(&["-Os", mcpu]);
+        std::env::remove_var("SIR_CLOCK");
         // No rate given or measured: the unprofiled bound refuses the kernel. One fire a
         // call without the bound: the kernel pays; at the patterns' rate it does not.
         assert_eq!(
