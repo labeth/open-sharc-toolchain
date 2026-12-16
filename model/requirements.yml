@@ -10148,12 +10148,13 @@ requirements:
   text: Where one kernel per mode is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall bind a loop whose guard has level tests (the flip tests of frozen values) and no rows to a second kernel too,
     whose guard has the loop's other tests and, in place of the level tests, one forced test that fires while any mode
     a level test is needed in is on.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16 under ADR-TC-CLOCK (proposed); docs/design/clocking.md 4.33
     (SIR_CLOCK_MODES, sir clock::modes::quiet). The quiet kernel is sound in every mode: while a mode is on it fires
     on every sample, and the exact iteration runs. trk: the envelope level, the three shares and their fold leave the
     hot loop (II 86 -> 75 on the adsp-2146x).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10167,11 +10168,12 @@ requirements:
   title: A loop's modes taken from the cases of its level tests
   text: Where one kernel per mode is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall take the loop's modes as the union of the mode conditions under which a level test's coefficient words are
     not the inactive constant, binding one kernel when that union is empty or holds a condition that is always true.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16; docs/design/clocking.md 4.33 (sir clock::modes::need). The modes are
     integer words of the instance the freeze found a frozen value depending on (trk: the five valid flags of the
     latched periods); nothing is specific to one program.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10184,11 +10186,12 @@ requirements:
   title: Dropping a level test proved in the ledger
   text: Where one kernel per mode is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall bind the second kernel only where the ledger discharges, for each dropped level test, the obligation that the
     forced test does not hold its inactive value while a mode the dropped test is needed in is on.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16 under REQ-TC-797; docs/design/clocking.md 4.33
     (sir clock::modes::drop_obligation, crates/sir-smt/proofs/obligations.sir). The template for loops of 1 to 8
     modes is in the ledger; each loop's own obligations are recorded when it is compiled in update mode (trk: four).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10201,12 +10204,13 @@ requirements:
   title: The kernel a call runs chosen by the modes at the call's entry
   text: Where one kernel per mode is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall make a call of a loop with two kernels run the second kernel when the loop may run a kernel and no mode is
     on at the call's entry, and otherwise what the loop with one kernel runs.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16; docs/design/clocking.md 4.33 (sir clock::bind::modes_off, Alt). A mode
     that switches on inside a call makes the second kernel fire on every sample to the call's end (the forced test);
     the next call runs the first kernel. Each kernel's run path marks the other's instance dirty, so its next call
     refills it; a kernel that keeps words for the program between calls (REQ-TC-1030) has them taken back first.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10220,12 +10224,13 @@ requirements:
   title: The two kernels of a loop have their own instances and routines
   text: Where one kernel per mode is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall give the second kernel its own symbol, guard routine, exact iteration and kernel instance in the reserve after
     the first kernel's, not counting the first kernel's binding as code that changes the words its table words read.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16 under REQ-TC-861 and REQ-TC-869; docs/design/clocking.md 4.33 (the
     second kernel is `_<kernel>q`; sir clock::resident::Loop::sibling). trk: both kernels have every table word
     resident and keep 33 record words and 48 shadows (words 253.. and 358.., parts 0..52 and 52..96 in program
     memory).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10241,11 +10246,12 @@ requirements:
     keep the second kernel of a loop only with its first and only when its estimated cost is at most the first's at the
     same fire rate and with every sample firing, weighing both with the fires, calls and fire cycles of both kernels'
     profile lines added up.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16 under REQ-TC-1002 and REQ-TC-1021; docs/design/clocking.md 4.33
     (crates/sharc-cc/src/clockgain.rs pair, joined). Each kernel has its own profile key; the profile run counts its
     own routine, kernel and exact iteration.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10260,9 +10266,10 @@ requirements:
   text: The toolchain shall have a test that runs a clocked loop with two kernels on both processors over calls that
     start with its modes off and on and in which the modes switch on and off, and compares the outputs and the
     instance with the interpreter's.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16; docs/design/clocking.md 4.33.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10275,10 +10282,11 @@ requirements:
   title: A loop whose second kernel cannot be built keeps its first
   text: Where one kernel per mode is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall bind the loop as with one kernel per loop, with the preheader as the first binding left it, when its second
     kernel is not built, described, made or bound.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16; docs/design/clocking.md 4.33 (sir clock bind_planned; the note "one
     kernel: ..." under SIR_CLOCK_TRACE).
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10292,10 +10300,11 @@ requirements:
   title: The modes of a call tested with one compare where they are integer words
   text: Where one kernel per mode is enabled, when the compiler binds a clocked loop to a kernel, the toolchain shall test whether a loop's modes are on at a call's entry by the bitwise or of the mode words against zero when
     every mode is one integer word not zero.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent modes1 on 2026-12-16; docs/design/clocking.md 4.33 (sir clock::modes::modes_on). The or of
     integers is zero exactly when each is; trk's five valid flags cost one compare a call.
+    AI approved: Claude Opus 5.5 2026-12-16 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_MODES), 192 listings identical, mode-drop obligations in the ledger, modes switch test matches the interpreter on both CPUs; trk bench 128.7/148.7 -> 118.3/138.9; held tone +1.3/+2.1 and 2156x every-fire +2.4 still to fix before it joins the table defaults.
   realizes:
   - CAP-TC-COMPILE
   category: performance
