@@ -9844,6 +9844,94 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/swing.rs dm_only_shared_chains_schedule_and_replay.
+- id: REQ-TC-1010
+  title: Small register excesses closed under the swing times
+  text: Where the swing times are enabled, when the kernel engine searches for a schedule, the toolchain shall cut a
+    register excess at an initiation interval by a second load, a scratch spill or a rematerialisation that frees
+    the fullest rows while the excess still falls.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
+    implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. Found on trk's call
+    description with the table on either bus on the adsp-2156x: at II 107 the swing core reached 17 live values for
+    16 registers and stopped without cutting the long-lived table value T2_5, so the search ended serial (375).
+    Critical-row cuts of long loads, paid second loads and one budgeted scratch spill (ims/swing/reload_fix,
+    core::Fix::swing_again); the stall gate (prune::SwingGate) counts file and group excess. cc_call adsp-2156x:
+    serial 375 -> II 107.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/ims/swing/prune.rs swing_gate_never_stops_falling_excess; crates/sharc-ksyn/tests/swing.rs
+    (the swing tests, every kernel validated).
+- id: REQ-TC-1011
+  title: Bus and pairing repairs under the swing times
+  text: Where the swing times are enabled, when the kernel engine fixes the times of a core schedule, the toolchain
+    shall split a value read by packed multiplies and packed ALU operations by a second load in the bus slots that
+    table accesses on either bus leave free.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
+    implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. A per-II loss table of trk's
+    call description (adsp-2146x, bound 80, II 94) showed IIs 80-86 lost to pair packing (seven record values shared
+    by packed multiplies and ALU operations), 87-90 to register pressure from the tight packing, 91-93 to role-group
+    and wrap colouring with carried patches discarded. The hand-derived trk description (G1) lost 14 IIs to Times
+    and 22 to bus slack that counted the either-bus table on PM. ims/swing/reload_fix (BusSlack, pick_times_splits),
+    repair, pack_repair, orient (component DP of the pair floor above 16 shared units), ims (no est pumping of
+    repeatedly evicted loads). cc_call 94 -> 92 (adsp-2146x), G1 64 -> 63 / 91 -> 75, lazy call 95 -> 92,
+    trk_force_r_rec 87 -> 83 (adsp-2146x).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs (swing tests); docs/design/ksyn.md 5.7 measurements.
+- id: REQ-TC-1012
+  title: The exit form's registers and addressing under the swing times
+  text: Where the swing times are enabled, when the kernel engine schedules a kernel description, the toolchain shall
+    place the scratch region of an exit-guard kernel that may use either bus on the bus with index registers to spare.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
+    implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. The lazy-counter exit
+    description missed DM index registers at II 112-117 (scratch spills pinned to DM beside four other DM regions)
+    and its rematerialised cones added 7 ALU operations, 3 multiplies and 6 loads. rows::region_buses under swing,
+    ims/swing/exit_fix. lazy exit 122 -> 118 (adsp-2146x), 129 -> 128 (adsp-2156x).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs exit_guard_sink_and_remat_validates_over_16_crossing and the swing tests.
+- id: REQ-TC-1013
+  title: Proved refusals in the swing colouring
+  text: Where the swing times are enabled, when the kernel engine assigns the registers of a schedule, the toolchain
+    shall refuse a colouring without a solve only where a row's values confined to a register set outnumber its
+    registers.
+  status: draft
+  notes: |-
+    Drafted by agent ksyn26 on 2026-12-16 under ADR-TC-KSYN-SWING (proposed); docs/design/ksyn.md 5.7; designed and
+    implemented with Gemini 4 Neon under the agent's direction, reviewed by the agent. A Hall (pigeonhole) check per
+    modulo row over the union of the row's masks, the multifunction groups, the file halves and each unit's mask is
+    a necessary condition of a colouring; registers with the same membership in every unit's mask are
+    interchangeable, so fixing the units confined to one such class on the fullest row and ordering the rest by
+    value precedence keeps a colouring whenever one exists (colorsat::assign_swing). Search policy 4 in the cache
+    key under swing (policy 3 without). Verdicts equal the plain solve on 300 random instances.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/swing.rs swing_colouring_matches_plain_sat_verdicts.
 - id: REQ-TC-1014
   title: Selects that compare a value with itself
   text: When the kernel engine reads a kernel description, the toolchain shall accept a select whose two compared

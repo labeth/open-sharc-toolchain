@@ -1162,6 +1162,76 @@ or the guard's routine, may call it again) and several instances may run interle
   instruction: the frame is one memory block, where a DM and PM pair would conflict (the simulator's 2146x adds
   the cycle; the evaluators see no addresses), and two single moves cost what the pair and its conflict cost.
 
+### 5.7 The fifth swing round, and selects of a value with itself (REQ-TC-1010..1014, 2026-12-16)
+
+Agent ksyn26; the engine work designed and implemented with Gemini 4 Neon under the agent's direction (until both its
+quota and the fallback's ran out), reviewed, completed and measured by the agent. Everything but REQ-TC-1014 is under
+the swing times (`KSYN_SWING=1`, `SIR_CLOCK_SWING=1`); without them schedules, kernels and cache keys are unchanged
+(192 listings, and the cache key keeps policy 3 off swing). Under swing the search policy is 4 (REQ-TC-975).
+
+**Where the gap came from.** A loss table of trk's call description from its bound (adsp-2146x, bound 80, II 94),
+the first miss per II and round: 80-86 *Times*, the pair packing: seven record values are read by a packed multiply
+and two packed ALU operations, so without splitting them the consistent pairs stop at 60 of the 61-63 the II needs;
+87-90 *Registers* from the tight packing (24-37 live), with the addressing repair undoing the register repair; 91-93
+at 16-17 live, where a carried patch failed on an op kept apart from its partner and threw a 16/16 schedule away, and
+the zero-cost second loads never escalated to the long table value `T2_5` (val 10). The hand-derived description of
+the same loop (G1, section 8) is engine loss alone: the swing core gave 64 on the adsp-2146x but 91 on the adsp-2156x,
+14 IIs lost to *Times* (a load's readers pushed until their window closed) and 22 to a bus count that put every
+either-bus table access on PM, so no PM record reload ever fit.
+
+**Mechanisms.**
+- *Small excesses* (REQ-TC-1010, `ims/swing/reload_fix`, `core::Fix::swing_again`): a second load is ranked by the
+  critical rows it frees (a read-to-read cut frees only the rows past the load's latency), paid second loads and one
+  budgeted scratch spill are tried when the free ones stall, and the stall gate (`prune::SwingGate`, a heuristic)
+  counts file and group excess and never stops an II whose excess still falls.
+- *Bus slack and pairing* (REQ-TC-1011): the free bus slots count an either-bus table access on DM when that leaves
+  PM for a PM-only reload (`BusSlack`, with the PM index registers budgeted); a *Times* miss splits shared
+  multiply/ALU loads by second loads (`pick_times_splits`); the carried patch re-pairs a displaced op with a solo op
+  of the other unit or swaps it with a packed partner before it rebuilds; an op moved to free a bus row goes to a row
+  where it stays alone; a load evicted twice no longer pushes its readers' earliest times (`ims::delayed`,
+  `delay_readers`, swing only); the pair floor of REQ-TC-973 takes connected components by a DP above 16 shared
+  units (it was skipped there).
+- *The exit form* (REQ-TC-1012): a scratch region that may use either bus goes to PM when DM already carries four
+  regions' index registers (`rows::region_buses`, swing only); rematerialisation after the guard is capped at 1.5
+  operations a value taken off the guard, a scratch spill otherwise.
+- *Colouring* (REQ-TC-1013, `colorsat::assign_swing`): before the solve, a Hall check per modulo row (the values live
+  in a row meet pairwise; more of them confined to a register set than it holds, over the union of the row's masks,
+  each multifunction group and file half and each unit's own mask, is no colouring); then registers with the same
+  membership in every unit's mask are interchangeable, so on the fullest row the units confined to one class take
+  its registers in order and the others take them by value precedence. Both keep every verdict (300 random instances
+  against the plain solve, `tests/swing.rs`), so the search finds what it found, sooner.
+- *Selects of a value with itself* (REQ-TC-1014, not swing): `fsel.ne x x c d` is the NaN test (3.2).
+
+**Measured** (`sharc-ksyn`, `KSYN_CORE=2 KSYN_SWING=1 KSYN_CHAINS=1`, validated; first validated II, before -> after):
+
+| description | adsp-2146x | adsp-2156x |
+|---|---|---|
+| trk call, table on either bus (bound 80) | 94 -> 92 | serial 375 -> 107 |
+| trk call, record and table on DM (bound 100) | 107 -> 108 | 116 -> 116 |
+| lazy-counter exit (bound 80) | 122 -> 118 | 129 -> 128 |
+| lazy-counter call | 95 -> 92 | - |
+| trk_force_r_rec (bound 72) | 87 -> 83 | - |
+| G1, the hand-derived trk description (bound 54; hand loop 64 / 70) | 64 -> 63 | 91 -> 75 (78 from 75 with the final code) |
+
+Inside the compiler (clocking.md 4.29) the DM form is 108 on the adsp-2146x, one above before: an interim state of
+the round gave 104 there, the final one does not; the misses at 107 reach 16 live values twice and then diverge. The
+exit form is still 26 / 21 above the call form.
+
+**Not monotone in the description.** fire3 found (clocking.md 4.28) that a call description whose `reads` list is
+shorter (7 of 21 record objects, fewer residual order edges, more freedom) got II 100 where the longer one got 94.
+The swing core is a constructive heuristic: its anchors, cone orders and pair matching are built from the edges, so
+a removed edge changes the order in which every later choice is made, and a repair round that succeeded by luck on
+one order can fail on another; the DM form's 107 -> 108 here is the same effect across engine versions. Nothing in
+the search makes it monotone (a smaller II is not even monotone in the II itself). What would: a portfolio across
+equivalent descriptions (run the more constrained description too and take the shorter), which costs a second
+search; or, cheaper, a schedule of the constrained description is one of the freer one (every edge it keeps is
+in the other), so the engine could replay the constrained form's times as a seed of the freer one's search. Not
+built; the description maker keeps the union description, so the cache key and kernel are as before.
+
+**Open.** The gap to the bound is now 12 (2146x) and 27 (2156x) on the call form; the misses there are the pair
+packing below 87 and role-group and wrap colouring at 16 live above it. The cold search time is spent mostly on
+failing IIs from the bound (2156x: 800 s to 107).
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:

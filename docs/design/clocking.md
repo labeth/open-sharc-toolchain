@@ -1814,6 +1814,42 @@ With the union the description is the same as before, the cache key too, so the 
 adsp-2146x, 116 on the adsp-2156x). The engine's result is not monotone in the description's constraints; that is a
 matter for the engine (ksyn.md), noted here.
 
+### 4.29 trk's kernel with the fifth swing round, and without `-ffast-math` (REQ-TC-1010..1014, drafts, 2026-12-16)
+
+Agent ksyn26 (engine: ksyn.md 5.7). trk end to end, the settings of 4.28 (`trkp`: call guard, record, swing, lazy
+counters, `SIR_CLOCK_GAIN=0`, REST / WATCH / COPYIN on), on main bcacaadc with this branch; cycles a sample, one run
+each, cold compiles with an empty cache; every hash today's (5e6318e4 bench, 008d70a0 tone).
+
+| trk, call guard, gain check off | adsp-2146x before | after | adsp-2156x before | after |
+|---|---:|---:|---:|---:|
+| `trkp` (PM part): kernel II | 94 | 92 | 116 (DM form) | 107 (either bus) |
+| `trkp`: bench (256) total / kernel | 140.7 / 103.3 | 139.8 / 102.3 | 161.1 / 123.6 | 159.7 / 119.5 |
+| `trkp`: held tone (4096) | 152.4 | 151.5 | 173.1 | 170.7 |
+| `trkp`: cold compile | 251 s, one search | 404 s, one search | 1180 s, two searches | 837 s, one search |
+| `trkr` (no PM part, DM form): kernel II | 107 | 108 | 116 | 116 |
+| `trkr`: bench / tone | - | 149.3 / 161.4 | 161.1 / 173.1 | 161.1 / 173.1 |
+
+Before: 4.28's table for `trkp`, 4.26's IIs and compile times (main 1077c621, an idle machine); on the adsp-2156x
+`trkr` before is the kernel `trkp` took before (the same DM form, II 116); the adsp-2146x `trkr` was not measured on
+main bcacaadc. After:
+a shared machine (two other agents building and measuring), so the compile times are upper bounds. The 2156x `trkp`
+compile now ends in one search: its either-bus form schedules (107), so the maker no longer asks for the DM form
+(REQ-TC-979). The 2146x `trkp` search takes longer per failing II (the round's repairs run more rounds below 92); a
+cached compile is unchanged (about 30-40 s, the replay). The kernel per sample falls with the II (102.3 against
+103.3 for 2 cycles of II on 2146x: the kernel loop is about half a sample's II per sample plus the always-fire work).
+
+**Without `-ffast-math`** (REQ-TC-1014). The description maker expands `fmax` / `fmin` into selects that test a value
+against itself (`fsel.ne x x c d`, the NaN test), which the engine refused, so trk had no kernel without
+`-ffast-math` (ksyn25's `call-2146x-nofast`). The engine accepts them now (`COMP(Fx, Fx)` clears AZ only for a NaN,
+the meaning of `ne` on an unordered compare in `sir::interp::compare`). trk `trkp` on the adsp-2146x, `-O2`, the
+settings above (before the fifth round): II 119, compile 411 s; bench 207.1 against 239.0 with clocking off (same
+hash 5e6318e4), held tone 211.7 against 592.7 (same hash f5c634cf, the tone's hash without `-ffast-math`).
+
+**Still open.** The kernel is 102-120 of the 140-160 cycles a sample, at II 92 / 107 against the hand loop's 64 / 70
+and the description's bound 80 (78 / 76 with skew tails, 4.23). The engine is now 12 / 27 above the bound; the
+rest is the description (4.19, 4.23: the level tests, the unpaired envelope words, 51 table loads). The DM form lost
+one II on the adsp-2146x (107 -> 108), an outcome of the heuristic search (ksyn.md 5.7, not monotone).
+
 ### 4.30 A measured fire rate: clocking profiles (REQ-TC-1020..1026, drafts, 2026-12-16)
 
 Agent rate1. 4.27 weighs fires at an assumed rate, one fire a call by default. The band program of
