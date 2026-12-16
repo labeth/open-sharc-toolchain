@@ -11,6 +11,7 @@
 //!          -I dir, -D name[=value], -Os | -O2, -fno-unroll-loops, -fno-version-loops,
 //!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -fdouble64, -ffast-math,
 //!          -flong-double=40, -fwcet-safe,
+//!          -fclock-profile-generate, -fclock-profile-use=FILE (crate::clockprof),
 //!          --emit-sir,
 //!          -nostdlib, -lm (libm even with -nostdlib), -T memfile,
 //!          -Map file, -e entry,
@@ -34,6 +35,11 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
                                  default, SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 turn them on; their
                                  every-sample-fires cost is above the plain loop's). For
                                  factory and firmware builds. -fno-wcet-safe undoes it.
+  -fclock-profile-generate       a profile run's build: every clocked loop keeps its kernel
+                                 and its note names the key of its code
+  -fclock-profile-use=FILE       weigh each clocked loop at the fire rate a profile run
+                                 measured (sharc-bench --clock-profile-out; a line measured
+                                 on other code is ignored with a note)
   -fwcet-info                    also the constant loop counts in .wcet.loops
   -fcircbuf, -fno-wrapped-rings, -fno-index-spans, -fipa-ra, -fno-ipa-ra
   --emit-sir, --whole-program, --units FILE
@@ -140,6 +146,12 @@ pub struct Opts {
     pub profile: Option<crate::profile::Use>,
     /// `-Werror=profile`: a profile line naming a function this file lacks is an error.
     pub werror_profile: bool,
+    /// `-fclock-profile-use=FILE`: the fires and samples a profile run measured per clocked
+    /// loop, weighed by the gain decision (crate::clockprof, docs/design/clocking.md 4.30).
+    pub clock_profile: Option<crate::clockprof::Profile>,
+    /// `-fclock-profile-generate`: a profile run's build: every bound kernel kept, every
+    /// loop recorded with the key of its code (crate::clockprof).
+    pub clock_profile_generate: bool,
     /// Hook flags enabled with `-f<flag>` (registered hooks, crate::hooks) and disabled with
     /// `-fno-<flag>`.
     pub flags: std::collections::BTreeSet<String>,
@@ -220,6 +232,10 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
         o.ipa_ra = Some(a == "-fipa-ra")
     }),
     (&["-Werror=profile"], |o, _| o.werror_profile = true),
+    (
+        &["-fclock-profile-generate", "-fno-clock-profile-generate"],
+        |o, a| o.clock_profile_generate = a == "-fclock-profile-generate",
+    ),
     (&["--whole-program", "-fwhole-program"], |o, _| {
         o.whole_program = true
     }),
@@ -266,6 +282,7 @@ const VALUE_OPTS: &[(&str, fn(&mut Opts, String))] = &[
 #[allow(clippy::type_complexity)]
 const PREFIX_OPTS: &[(&str, fn(&mut Opts, &str) -> Result<(), String>)] = &[
     ("-fprofile-use=", opt_profile_use),
+    ("-fclock-profile-use=", opt_clock_profile_use),
     ("-fprofile-hot=", opt_profile_hot),
     ("-fprofile-hot-call=", opt_profile_hot_call),
     ("-fwhole-program-inline=", opt_wp_inline),
@@ -290,6 +307,17 @@ fn opt_profile_use(o: &mut Opts, s: &str) -> Result<(), String> {
     let u = profile_use(o);
     u.profile = p;
     u.loaded = true;
+    Ok(())
+}
+
+/// `-fclock-profile-use=FILE`: reads and parses the clocking profile.
+// TRLC-LINKS: REQ-TC-1021
+fn opt_clock_profile_use(o: &mut Opts, s: &str) -> Result<(), String> {
+    let path = &s["-fclock-profile-use=".len()..];
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read clock profile {}: {}", path, e))?;
+    let p = crate::clockprof::Profile::parse(&text).map_err(|e| format!("{}: {}", path, e))?;
+    o.clock_profile = Some(p);
     Ok(())
 }
 
@@ -438,7 +466,11 @@ pub fn to_sir(src: &str, name: &str, o: &Opts) -> Result<sir::Module, String> {
 /// Compiles one source (C, `.sir`) to assembly text.
 pub fn to_asm(src: &str, name: &str, o: &Opts) -> Result<String, String> {
     // A loop bound to a kernel keeps it only when it beats the plain loop (REQ-TC-949).
-    crate::clockgain::gated(|| {
+    let fb = crate::clockgain::Feedback {
+        profile: o.clock_profile.as_ref(),
+        generate: o.clock_profile_generate,
+    };
+    crate::clockgain::gated(fb, || {
         let m = to_sir(src, name, o)?;
         crate::compile_opts(&m, o).map_err(|e| format!("{}: {}", name, e))
     })

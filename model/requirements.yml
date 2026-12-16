@@ -7605,6 +7605,164 @@ requirements:
   verificationMethods:
   - inspection
   verificationCriteria: trk's note on both CPUs (docs/design/clocking.md 4.27).
+- id: REQ-TC-1020
+  title: A profile run's build keeps every clocked loop's kernel and names its code
+  text: Where a profile run's build is asked for, when the compiler binds a clocked loop to a kernel, the toolchain shall
+    keep the kernel and record the loop's function, kernel, guard routine and exact iteration and the key of the
+    code the gain decision weighs.
+  status: draft
+  notes: |-
+    Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
+    crates/sharc-cc/src/clockprof.rs. A profile run has to take every kernel, so none is refused; the gain decision
+    still compiles the plain code, since the key covers it. The record is read in process by the harness
+    (clockprof::take_loops), and the note on standard error names the key for a harness out of process.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-CC-DRIVER
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clock_profile.rs a_measured_rate_decides_the_band_program (one bound loop recorded, both
+    CPUs).
+- id: REQ-TC-1021
+  title: With a profile the gain decision weighs a clocked loop's measured fire rate, plain loop and fire
+  text: Where a clocking profile is given, when the compiler binds a clocked loop to a kernel, the toolchain shall weigh the
+    loop at the fires over the samples, the plain loop's cycles a sample and the cycles a fire of the guard's
+    routine and the exact iteration that the profile's line for the loop's function and the key of its code
+    measured, unless a rate is given for that function or the run did not run the loop, reporting the measured
+    counts.
+  status: draft
+  notes: |-
+    Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
+    crates/sharc-cc/src/clockprof.rs. The measured rate replaces the assumed one (REQ-TC-1002) between the rate
+    given for the loop (SIR_CLOCK_FIRE_RATES, a measurement override) and the rate given for every loop
+    (SIR_CLOCK_FIRE_RATE). Option names: -fclock-profile-use and -fclock-profile-generate mirror the compiler's
+    -fprofile-use and GCC's pair; a bare -fclock-profile would not say which side of the flow it is. A line from a
+    run that never ran the loop (no samples) is ignored with a note. The plain loop and the fire depend on the input
+    as the rate does, and 4.27's estimates of them (a lower bound in instructions, a first-order fire) made the
+    decision refuse three of trk's four kernels at the measured 4.3% although all four win; measured, trk's
+    break-even is 5.8% / 4.8% / 4.8% and all four are kept (175.6 / 183.4 / 198.1 / 198.1 against 192.0 / 192.0 /
+    205.9 / 205.9 cycles a sample on the bench).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-CC-DRIVER
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clock_profile.rs (the band program, a busy profile refuses the kernel and a quiet one keeps it
+    on either harness, both CPUs; the driver reads the file); unit tests of crates/sharc-cc/src/clockprof.rs; trk
+    with its bench profile on both CPUs (docs/design/clocking.md 4.30).
+- id: REQ-TC-1022
+  title: A stale clocking profile line is ignored with a note
+  text: Where a clocking profile is given, when the compiler binds a clocked loop to a kernel, the toolchain shall ignore
+    the profile's lines for the loop's function whose key is not the key of the loop's code, saying so in the loop's
+    note.
+  status: draft
+  notes: |-
+    Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
+    crates/sharc-cc/src/clockprof.rs. The key is a 64-bit FNV-1a hash of the instruction texts of the plain
+    function, the kernel and the guard's routine as the decision reads them, so a change of the source, the options,
+    the kernel search or the compiler that changes the code the rate was measured on changes the key.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clock_profile.rs (the busy profile with its key changed decides nothing); unit tests of
+    crates/sharc-cc/src/clockprof.rs (a profile adds up and finds stale lines; the key follows the code).
+- id: REQ-TC-1023
+  title: A kernel at the assumed fire rate is held to a bound on its every-sample-fires cost
+  text: When the compiler binds a clocked loop to a kernel, the toolchain shall refuse the kernel of a loop for which no
+    fire rate is given or measured and whose cost a sample with every sample firing is above a bound times the plain
+    loop's (SIR_CLOCK_UNPROFILED, two by default, call for no bound).
+  status: draft
+  notes: |-
+    Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
+    crates/sharc-cc/src/clockprof.rs. The fire rate of a guard that reads the input is a property of the input
+    (REQ-TC-1002), so a kernel kept at an assumed rate can lose without limit on an input that fires on most
+    samples; the band program costs 310 against 74 cycles a sample on its busy patterns. The bound limits that loss
+    to the bound, to first order. With two, both the band program (every sample firing about 3 times its plain loop)
+    and trk (about 6.4 times) stay plain without a profile and are kept only with a profile that shows a rate below
+    break-even. The owner decides the default before the flip (clocking.md 4.30 gives the options).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clock_default.rs (unprofiled the listing is today's; with SIR_CLOCK_UNPROFILED=call the kernel
+    is kept at one fire a call; both CPUs) and crates/sharc-cc/tests/clock_profile.rs.
+- id: REQ-TC-1024
+  title: sharc-bench measures a clocking profile in the simulator without changing the code
+  text: When sharc-bench runs a clocking profile run, the toolchain shall write for each clocked loop the entries to its
+    guard's routine as fires, the entries to its kernel as calls and the cycles of the routine and the exact
+    iteration from the program built for a profile run, and the iterations of its function's one hardware loop as
+    samples and the cycles of its body from the program built without the pass, both run in the simulator.
+  status: draft
+  notes: |-
+    Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
+    crates/sharc-cc/src/clockprof.rs. The simulator counts executions and cycles by address (sharc-bench's
+    histogram), so the code under test is not instrumented and the simulator is unchanged. Samples come from the
+    plain build because the decision's T is the plain loop's cost an iteration; a pipelined plain loop runs a few
+    iterations fewer than samples, which errs towards the plain loop. A loop whose function has no single hardware
+    loop in the plain build is left out with a note (the decision gives it no T either).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-BENCH
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clock_profile.rs (busy rate above 50%, quiet below 5%, both CPUs); trk's bench profile on both
+    CPUs (docs/design/clocking.md 4.30).
+- id: REQ-TC-1025
+  title: One flow from the profile run to the final compile
+  text: When sharc-bench runs a clocking profile run, the toolchain shall compile and measure the program with the profile
+    the run wrote, in the same run.
+  status: draft
+  notes: |-
+    Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
+    crates/sharc-cc/src/clockprof.rs. sharc-bench --clock-profile-use FILE measures with a profile written before.
+    sharc-build has no simulator; the profile run is sharc-bench's on a representative input, then sharc-build
+    -fclock-profile-use=FILE builds the boot stream with it (sharc-build passes -fclock-profile-use and
+    -fclock-profile-generate to every compile, as it passes -fwcet-safe).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-BENCH
+  - FU-TC-BINUTILS
+  verificationMethods:
+  - test
+  - inspection
+  verificationCriteria: trk with --clock-profile-out and --clock-profile-use on both CPUs (docs/design/clocking.md 4.30);
+    crates/sharc-binutils/src/bin/sharc-build.rs passes both options as it passes -fwcet-safe.
+- id: REQ-TC-1026
+  title: A clocking profile is a text file whose lines add up
+  text: Where a clocking profile is given, when the compiler binds a clocked loop to a kernel, the toolchain shall read the
+    profile as text lines of a function symbol, the key of its loop's code in 16 hexadecimal digits, samples, fires,
+    optionally calls and optionally the plain loop's and the fires' cycles, skipping comment lines and adding up the
+    lines of the same function and key.
+  status: draft
+  notes: |-
+    Drafted by agent rate1 on 2026-12-16 under REQ-TC-949 and REQ-TC-1002; docs/design/clocking.md 4.30,
+    crates/sharc-cc/src/clockprof.rs. Comment lines start with a hash sign. Adding up lets several runs (inputs) be
+    concatenated into one profile, as for -fprofile-use (REQ-TC-391).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: Unit tests of crates/sharc-cc/src/clockprof.rs (parse, add up, the text read back).
 - id: REQ-TC-950
   title: The rotation window of modify-register rotation chosen per function
   text: When the compiler allocates the registers of a function, the toolchain shall keep the allocation of lowest

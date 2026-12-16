@@ -290,6 +290,134 @@ pub fn run_sources(
     measure((&with_main(MAIN_INIT)?, &with_main(MAIN_RUN)?), words, hot)
 }
 
+// TRLC-LINKS: REQ-TC-1024
+/// A clocking profile run (sharc_cc::clockprof, docs/design/clocking.md 4.30) of the
+/// sources with `bench_run()`: the program built with `-fclock-profile-generate` (every
+/// clocked loop keeps its kernel) and without the pass, both run whole. For each loop the
+/// gain decision weighed: its fires, the entries to its guard's routine, its calls, the
+/// entries to its kernel, and the cycles of the routine and the exact iteration, in the
+/// first; its samples, the iterations of its function's one hardware loop, and the cycles of
+/// that loop's body, in the second (the loop whose cost an iteration is the decision's `T`).
+/// A loop whose function has no single hardware loop in the plain program is left out, with
+/// a note. The code under test is not changed: the simulator counts executions and cycles
+/// by address.
+pub fn clock_profile(
+    sources: &[(&str, &str)],
+    o: &sharc_cc::driver::Opts,
+) -> Result<sharc_cc::clockprof::Profile, String> {
+    let generate = sharc_cc::driver::Opts {
+        clock_profile_generate: true,
+        clock_profile: None,
+        ..o.clone()
+    };
+    sharc_cc::clockprof::take_loops();
+    let clocked = build_run(sources, &generate)?;
+    let loops = sharc_cc::clockprof::take_loops();
+    let plain = sir::clock::settings::with("SIR_CLOCK", "0", || build_run(sources, &generate))?;
+    let (k, p) = (exec(&clocked)?, exec(&plain)?);
+    if (k.code, p.code) != (7, 7) {
+        return Err(format!("crash: exit codes {} {}", k.code, p.code));
+    }
+    let mut prof = sharc_cc::clockprof::Profile::default();
+    for l in &loops {
+        let entries = |s: &str| {
+            let a = symbol(&clocked, s).ok_or_else(|| format!("no symbol {s}"))?;
+            Ok::<u64, String>(k.hist.get(&a).map_or(0, |c| c.0))
+        };
+        let (samples, plain_cycles) = match iterations((&plain, o.cpu), &p.hist, &l.func) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!(
+                    "sharc-bench: note: clock profile: {} left out ({e})",
+                    l.func
+                );
+                continue;
+            }
+        };
+        let fire_cycles = [&l.routine, &l.exact]
+            .iter()
+            .map(|f| function(&clocked, f).map(|r| cycles(&k.hist, r)))
+            .sum::<Result<u64, String>>()?;
+        let e = sharc_cc::clockprof::Entry {
+            samples,
+            fires: entries(&l.routine)?,
+            calls: entries(&l.kernel)?,
+            plain_cycles,
+            fire_cycles,
+        };
+        prof.add(&l.func, l.key, e);
+    }
+    Ok(prof)
+}
+
+// TRLC-LINKS: REQ-TC-1024
+/// The sources and the harness's `main` (`bench_init(); bench_run();`) compiled with `o`,
+/// linked.
+fn build_run(sources: &[(&str, &str)], o: &sharc_cc::driver::Opts) -> Result<Object, String> {
+    let mut objs = Vec::new();
+    for (src, name) in sources.iter().chain([&(MAIN_RUN, "main.c")]) {
+        objs.push((name.to_string(), compile_edited((name, src), o, &|_, a| a)?));
+    }
+    Ok(sharc_cc::driver::link(objs, o)?.exe)
+}
+
+// TRLC-LINKS: REQ-TC-1024
+/// The address of symbol `name` of `exe`.
+fn symbol(exe: &Object, name: &str) -> Option<u32> {
+    exe.symbols.iter().find(|s| s.name == name).map(|s| s.value)
+}
+
+// TRLC-LINKS: REQ-TC-1024
+/// The code addresses of function `func` of `exe`: from its symbol to the next code symbol.
+fn function(exe: &Object, func: &str) -> Result<std::ops::Range<u32>, String> {
+    let words = text_words(exe);
+    let start = symbol(exe, func).ok_or_else(|| format!("no symbol {func}"))?;
+    let next = exe
+        .symbols
+        .iter()
+        .map(|s| s.value)
+        .filter(|&v| v > start && words.contains_key(&v))
+        .min()
+        .unwrap_or(u32::MAX);
+    Ok(start..next)
+}
+
+// TRLC-LINKS: REQ-TC-1024
+/// The cycles `hist` counts at the addresses of `r`.
+fn cycles(hist: &Hist, r: std::ops::Range<u32>) -> u64 {
+    hist.iter()
+        .filter(|(pc, _)| r.contains(pc))
+        .map(|(_, c)| c.1)
+        .sum()
+}
+
+// TRLC-LINKS: REQ-TC-1024
+/// The iterations the one hardware loop of function `func` of `exe` ran (the executions of
+/// its last instruction in `hist`) and the cycles of its body, its code decoded for `cpu`
+/// (a SHARC+ `DO`'s offset has 23 bits and the loop mode above them); `Err` when the
+/// function's code has no `DO` or more than one.
+fn iterations(
+    (exe, cpu): (&Object, sharc_isa::target::Cpu),
+    hist: &Hist,
+    func: &str,
+) -> Result<(u64, u64), String> {
+    let words = text_words(exe);
+    let loops: Vec<(u32, u32)> = words
+        .range(function(exe, func)?)
+        .filter_map(|(&pc, &w)| {
+            let i = sharc_isa::target::decode(w, sharc_isa::Space::Isa, cpu).ok()?;
+            i.insn.loop_end(pc).map(|e| (pc + 1, e))
+        })
+        .collect();
+    match loops.as_slice() {
+        [(first, end)] => Ok((
+            hist.get(end).map_or(0, |c| c.0),
+            cycles(hist, *first..end + 1),
+        )),
+        e => Err(format!("{} hardware loops in its plain code", e.len())),
+    }
+}
+
 // TRLC-LINKS: REQ-TC-071
 /// One source compiled with `o` and `edit` applied to its assembly, assembled.
 fn compile_edited(

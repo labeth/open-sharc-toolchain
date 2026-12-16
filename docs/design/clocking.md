@@ -1464,6 +1464,7 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_CHAINS` | off | on | index registers by the chains' steps |
 | `SIR_CLOCK_GAIN` | on (II against the loop's sir count) | on (cost decision on the emitted code, below) | a kernel only when it beats the plain loop |
 | `SIR_CLOCK_FIRE_RATE`, `SIR_CLOCK_FIRE_RATES`, `SIR_CLOCK_BLOCK` | (new) | `call` (one fire a call), none, 32 (4.27; were 125 per mille and 16) | the fire rate the decision assumes, per loop, samples a call |
+| `SIR_CLOCK_UNPROFILED` | (new) | 2 | a kernel at the default rate kept only when every sample firing costs at most this many times the plain loop; `call`: no bound (4.30) |
 | `SIR_CLOCK_RECORD`, `_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
 | `SIR_CLOCK_TABLE`, `_ATTEMPTS`, `_STAGES`, `_SPILLS`, `_MIN_II` | on, 40, 3, 0, 0 | the same | unchanged |
 
@@ -1737,6 +1738,116 @@ about 35% to the band program's (calls, loop pops and taken branches on short pa
 181 instructions estimated (211 a sample with every sample firing) against about 230 instructions and 310 cycles a sample measured when nearly every sample fires. A stall
 model over the listing (sharc_isa::machine's flow costs and hazards) would make both sides cycles; not done here.
 
+### 4.30 A measured fire rate: clocking profiles (REQ-TC-1020..1026, drafts, 2026-12-16)
+
+Agent rate1. 4.27 weighs fires at an assumed rate, one fire a call by default. The band program of
+`clock_default.rs` shows why that is not enough to turn the pass on by default: at one fire a call its kernel is
+kept (break-even about 22%), and on its busy patterns it fires on up to about 95% of the samples and costs 310 against
+74 cycles a sample; on its quiet patterns it wins (31 against 74). trk's kernel is kept at the same assumption and
+wins (4.3% measured on the bench). The code alone cannot tell the two apart: the rate is a property of the input
+(4.27). So the rate is measured, like a profile for profile-guided optimisation.
+
+**The flow** (`crates/sharc-cc/src/clockprof.rs`, the driver, `sharc-bench`):
+
+1. `sharc-cc -fclock-profile-generate`: a profile run's build. The gain decision weighs every bound loop as usual
+   (its note is printed, with the key) but keeps every kernel, so the run takes each one, and records each loop: its
+   function, kernel, guard routine, exact iteration and the *key* of its code (REQ-TC-1020).
+2. The profile run (`sharc-bench ... --clock-profile-out FILE`, `sim::clock_profile`, REQ-TC-1024): the program
+   built that way and built without the pass (`SIR_CLOCK=0`) both run whole in the simulator. sharc-bench's
+   per-address histogram (executions and cycles) gives, per loop: *fires*, the entries to the guard's routine (the
+   budget's forced fires included); *calls*, the entries to the kernel; *fire cycles*, the cycles in the routine and
+   the exact iteration; and from the plain program *samples*, the iterations of the function's one hardware loop
+   (the executions of its last instruction), and *plain cycles*, the cycles of that loop's body. The code under test
+   is not instrumented and the simulator is not changed: counting entries by symbol needs neither. A function
+   without a single hardware loop in its plain code is left out with a note (the decision has no `T` for it either).
+   A pipelined plain loop would run a few iterations fewer than samples, which errs towards the plain loop.
+3. `sharc-cc -fclock-profile-use=FILE` (REQ-TC-1021): for a loop whose function has a line with the loop's key, the
+   rate is fires over samples, and the profile also replaces the terms of 4.27 that depend on the input: `T` by the
+   plain loop's measured cycles a sample, and the routine's and exact iteration's part of `F` by their measured
+   cycles a fire (the kernel's way back into its loop, `II`, `B` and `C` stay read from the listing). With
+   `--clock-profile-out` sharc-bench then compiles and measures with the profile it wrote, in the same run
+   (REQ-TC-1025); `--clock-profile-use FILE` measures with one written before. `sharc-build` passes
+   `-fclock-profile-use=FILE` and `-fclock-profile-generate` to every compile, as it passes `-fwcet-safe`: profile on
+   the simulator with sharc-bench, build the boot stream with sharc-build.
+
+Why the measured `T` and fire too, not only the rate: 4.27's `T` is a lower bound (the shortest path) and its fire a
+first-order estimate in instructions, so with only the rate measured the decision refused trk's kernel on three of
+the four CPU and form pairs at the measured 4.3% (break-even 3.3-3.4% estimated, about 4.8-5.8% measured) although it
+wins on all four (first run of this work: 2146x `trkr` refused at 4.3%, 192.0 against 183.4 kept). Both terms depend
+on the input as the rate does (the held tone's plain loop runs about 505 cycles a sample, the bench's about 182; the
+exact iteration 1051 against 954 cycles a fire), so with a profile they are measured on the same input. Without a
+profile the decision is 4.27's, with the bound below.
+
+**The profile file** (REQ-TC-1026):
+
+```text
+# sharc-clock-profile v1
+# function key samples fires calls plain-cycles fire-cycles
+_computetrk 73cfc44c70d82112 256 11 8 46490 11481
+```
+
+`#` lines are comments; lines with the same function and key add up, so profiles of several inputs can be
+concatenated (as for `-fprofile-use`). The last three columns are optional (`function key samples fires` is a valid
+line: the rate alone, with 4.27's `T` and fire).
+
+**Stale profiles** (REQ-TC-1022). The key is a 64-bit FNV-1a hash of the instruction texts the decision reads: the
+plain function, the kernel and the guard's routine. A change of the source, the options, the kernel search (cache)
+or the compiler that changes that code changes the key. A line for the function with another key is stale: ignored,
+the note says `stale profile line ignored: measured on other code`, and the loop is weighed as without a profile. A
+line from a run that never ran the loop (no samples) is ignored the same way.
+
+**Precedence.** `SIR_CLOCK_FIRE_RATES` for the loop (a measurement override), then the profile, then
+`SIR_CLOCK_FIRE_RATE` for every loop, then the default. The note names the source, for example `measured: 11 fires
+in 256 samples, 8 calls; the plain loop and a fire's routine and exact iteration in cycles measured`.
+
+**Naming.** `-fclock-profile-use=FILE` and `-fclock-profile-generate` mirror the compiler's `-fprofile-use=FILE`
+(the per-function cycle profile, `crate::profile`) and GCC's and Clang's `-fprofile-generate` / `-fprofile-use`
+pair. The suggested `-fclock-profile=FILE` would not say which side of the flow it is, and the generate side needs an
+option of its own (it changes the build: every kernel kept).
+
+**The default without a profile** (REQ-TC-1023; the owner decides before the flip). A rate that is neither given nor
+measured is an assumption, and a kernel kept on it can lose without limit on an input that fires on most samples.
+The options:
+
+| default (`SIR_CLOCK_UNPROFILED`) | band program, unprofiled | trk, unprofiled | worst loss on an unknown input | what clocks without a profile |
+|---|---|---|---|---|
+| `call`: one fire a call (4.27) | kept: 4.2x slower on busy input | kept (wins at 4.3%) | unbounded (every-sample-fires cost / `T`) | every kernel that wins at one fire a call |
+| a number `k`: also refuse when every sample firing costs more than `k` x `T` (chosen, `k` = 2) | plain (211 / 71 estimated, 3.0x) | plain (1047 / 163, 6.4x) | `k` x, to first order | only kernels with cheap fires (none today) |
+| refuse every unprofiled kernel (`k` at most 1) | plain | plain | none | nothing |
+
+Chosen default: `k` = 2. It keeps trk only with its profile (its every-sample-fires cost is 6.4 times its plain
+loop, so it never clearly wins unprofiled), refuses the band program on unprofiled input, and bounds what any kernel
+kept without a profile can lose. The cost: with the master switch on, a build without a profile clocks nothing today;
+clocking pays only in builds that profile (sharc-bench `--clock-profile-out`, or a profile kept with the sources and
+given to sharc-build), which is what a measured rate implies. `call` keeps 4.27's behaviour (trk and the band program
+kept unprofiled). The bound applies only at the default rate: a rate given for every loop (`SIR_CLOCK_FIRE_RATE`) or
+for the loop, or a measured one, is weighed as it is.
+
+**Tests.** `clock_profile.rs` (both CPUs): the band program with a harness over its busy patterns (events at samples
+0, 1, 2) and over its quiet one (no event), 32 samples a call; the profile runs measure 384 fires in 384 samples on the busy input and 1 in 128 on the quiet one (both CPUs): with the measured plain loop (75 cycles a sample) and fire (275-282 busy, 224-245 quiet) the kernel costs 308 / 312 a sample busy (310 measured in 4.27) and 32 / 35 quiet (31); the busy profile
+refuses the kernel and the quiet profile keeps it, each on either harness (the key is the loop's code, not the
+file); without a profile the bound refuses it, with `SIR_CLOCK_UNPROFILED=call` it is kept; the busy profile with its
+keys changed (stale) decides nothing; the driver reads the file. `clock_default.rs`: unprofiled, the listing is
+today's; with `call`, 4.27's checks. Unit tests in `clockprof.rs` (parse, add up, stale lines, the key).
+
+**trk** (ksyn25's kernels and search settings as in 4.27 with gain1's caches; `--clock-profile-out` on the bench,
+then the held tone with the bench's profile; `--fast`, cycles a sample, hashes today's: bench 5e6318e4, held tone
+008d70a0):
+
+| CPU, form | measured: rate, `T`, `F` (4.27's estimate) | kernel at the rate | break-even | decision | bench: today / kept with the profile | held tone: today / with the bench's profile |
+|---|---|---:|---:|---|---:|---:|
+| 2146x `trkp` | 11 / 256 = 4.3%, 182 (163), 1084 (928) | 165 | 5.8% (4.8%) | kept | 192.0 / 175.6 | 517.9 / 180.8 |
+| 2146x `trkr` | 4.3%, 182 (163), 1059 (921) | 177 | 4.8% (3.4%) | kept | 192.0 / 183.4 | 517.9 / 189.3 |
+| 2156x `trkp` | 4.3%, 196 (173), 1120 (947) | 190 | 4.8% (3.3%) | kept | 205.9 / 198.1 | 499.6 / 203.7 |
+| 2156x `trkr` | 4.3%, 196 (173), 1120 (947) | 190 | 4.8% (3.3%) | kept | 205.9 / 198.1 | 499.6 / 203.7 |
+
+The measured break-evens are 4.27's "measured break-even" column (about 5.8% / 5.1% / 4.8%). Each profile line is
+`_computetrk KEY 256 11 8 PLAIN FIRE` (plain-loop cycles 46490 / 50031, fire cycles 11481 / 11248 / 11854); the
+held tone, measured with the bench's profile, fires on 150 of 4096 samples (3.7%). Without a profile (the default
+bound) trk stays plain: 192.0 / 205.9, today's listing. The kept listings with the profile are the listings of 4.27
+with the kernel kept (same cycles and hashes). With only the rate measured (an earlier state of this work) the
+2146x `trkr` and both 2156x kernels were refused at 4.3% (estimated break-even 3.3-3.4%).
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
@@ -1808,6 +1919,13 @@ model over the listing (sharc_isa::machine's flow costs and hazards) would make 
 - REQ-TC-1001: the gain decision weighs what a call costs in the kernel and its caller (4.27).
 - REQ-TC-1002: the fire rate of the gain decision is an assumption, per loop when given; one fire a call by default (4.27).
 - REQ-TC-1003: the gain decision reports the every-sample-fires cost and the plain loop's longest path (4.27).
+- REQ-TC-1020: a profile run's build keeps every clocked loop's kernel and names its code (4.30).
+- REQ-TC-1021: with a profile, the gain decision weighs the measured fire rate, plain loop and fire (4.30).
+- REQ-TC-1022: a stale clocking profile line is ignored with a note (4.30).
+- REQ-TC-1023: a kernel at the assumed fire rate is held to a bound on its every-sample-fires cost (4.30).
+- REQ-TC-1024: sharc-bench measures a clocking profile in the simulator without changing the code (4.30).
+- REQ-TC-1025: one flow from the profile run to the final compile; sharc-build passes the options (4.30).
+- REQ-TC-1026: a clocking profile is a text file whose lines add up (4.30).
 
 ## 6. Gates (S2)
 

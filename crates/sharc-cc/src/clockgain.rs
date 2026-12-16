@@ -27,16 +27,24 @@
 //! - `II`, the kernel's cycles an iteration.
 //!
 //! The kernel is kept when `II + (B + C) / n + p F < T`, with `n` the samples a call
-//! (`SIR_CLOCK_BLOCK`, 32) and `p` the fires a sample assumed: the loop's own rate
-//! (`SIR_CLOCK_FIRE_RATES=func=rate,..`, per mille), else `SIR_CLOCK_FIRE_RATE` (per
-//! mille), else one fire a call (`1 / n`). The rate is an assumption about the input, not
-//! a bound the code gives (4.27). A note gives every term, the break-even fire rate
-//! `(T - II - (B + C) / n) / F`, the cost when every sample fires and the plain loop's
-//! longest path. Refused loops are compiled plain (when every loop is refused the second
-//! compile is the output); `SIR_CLOCK_GAIN=0` keeps every kernel, a setting for
-//! measurements.
+//! (`SIR_CLOCK_BLOCK`, 32) and `p` the fires a sample: the loop's own rate
+//! (`SIR_CLOCK_FIRE_RATES=func=rate,..`, per mille), else the rate a profile run measured
+//! (`-fclock-profile-use=FILE`, [`crate::clockprof`], 4.30) when the profile has a line with
+//! the key of the loop's code, else `SIR_CLOCK_FIRE_RATE` (per mille), else one fire a call
+//! (`1 / n`). With a measured rate the profile's cycles also replace the terms that depend on
+//! the input: `T` by the plain loop's measured cycles a sample, and the routine's and the
+//! exact iteration's part of `F` by their measured cycles a fire. A rate not measured is an assumption about the input, not a bound the code
+//! gives (4.27), so a loop at the default assumption is also held to the unprofiled bound
+//! (`SIR_CLOCK_UNPROFILED`, 4.30): with a number `k`, the kernel is refused when its cost
+//! with every sample firing is above `k` times the plain loop's (`call`: no bound). A note
+//! gives every term, the break-even fire rate `(T - II - (B + C) / n) / F`, the cost when
+//! every sample fires and the plain loop's longest path. Refused loops are compiled plain
+//! (when every loop is refused the second compile is the output); `SIR_CLOCK_GAIN=0` keeps
+//! every kernel, a setting for measurements; `-fclock-profile-generate` keeps every kernel
+//! for a profile run and records each loop for the harness ([`crate::clockprof::take_loops`]).
 
 use crate::clockk::{self, Bid};
+use crate::clockprof::{self, Entry, Found, Loop, Profile};
 use sir::clock::settings;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -566,6 +574,8 @@ struct Terms {
     /// A fire, typical: the kernel's way back into its loop, the routine and the exact
     /// iteration each to first order in the events ([`first_order`]).
     fire: u32,
+    /// The kernel's way back into its loop, a part of `fire`.
+    back: u32,
     /// A fire, at most: every instruction of the kernel outside its loop, the routine's
     /// and the exact iteration's longest paths.
     fire_max: u32,
@@ -575,6 +585,29 @@ struct Terms {
 }
 
 impl Terms {
+    // TRLC-LINKS: REQ-TC-1021
+    /// The terms with what profile line `e` measured on the input in place of the terms
+    /// that depend on it: the plain loop's cycles a sample for `plain`, and the routine's
+    /// and the exact iteration's cycles a fire with the kernel's way back for `fire` (when
+    /// the run measured them).
+    fn measured(self, e: &Entry) -> Terms {
+        let per = |c: u64, n: u64| u32::try_from(c.div_ceil(n.max(1))).unwrap_or(u32::MAX);
+        let plain = if e.plain_cycles > 0 {
+            per(e.plain_cycles, e.samples)
+        } else {
+            self.plain
+        };
+        let fire = match e.fires {
+            0 => self.fire,
+            f => self.back.saturating_add(per(e.fire_cycles, f)),
+        };
+        Terms {
+            fire,
+            plain,
+            ..self
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-949, REQ-TC-1001
     /// The kernel's cycles a sample for `n` samples a call and `p` fires a sample.
     fn kernel(&self, n: u32, p: f64) -> f64 {
@@ -621,68 +654,201 @@ fn terms(
         call_max,
         caller,
         fire: back + routine.typical + exact.typical,
+        back,
         fire_max: call_max + routine.longest + exact.longest,
         plain: least,
         plain_max: most,
     })
 }
 
-// TRLC-LINKS: REQ-TC-1002
-/// The fires a sample the decision assumes for the loop of function `func` over `n`
-/// samples a call, and where the rate comes from: the loop's entry `func=rate` of
-/// `SIR_CLOCK_FIRE_RATES` (a list separated by commas, per mille; `func` with or without
-/// its leading `_`), else `SIR_CLOCK_FIRE_RATE` per mille, else (`call`, the default) one
-/// fire a call, `1 / n`.
-fn fire_rate(func: &str, n: u32) -> (f64, &'static str) {
-    let bare = func.strip_prefix('_').unwrap_or(func);
-    let list = settings::value("SIR_CLOCK_FIRE_RATES");
-    let own = list
-        .split(',')
-        .filter_map(|e| e.split_once('='))
-        .filter(|(f, _)| f.trim().strip_prefix('_').unwrap_or(f.trim()) == bare)
-        .find_map(|(_, r)| r.trim().parse::<u32>().ok());
-    let given = settings::value("SIR_CLOCK_FIRE_RATE").parse::<u32>().ok();
-    match (own, given) {
-        (Some(r), _) => (f64::from(r) / 1000.0, "the loop's"),
-        (None, Some(r)) => (f64::from(r) / 1000.0, "given"),
-        (None, None) => (1.0 / f64::from(n.max(1)), "one a call"),
+/// What the gain decision is given besides the code: the clocking profile and whether the
+/// build is a profile run's (the driver's `-fclock-profile-use=FILE`,
+/// `-fclock-profile-generate`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Feedback<'a> {
+    pub profile: Option<&'a Profile>,
+    pub generate: bool,
+}
+
+/// The fires a sample the decision weighs for one loop, and where they come from.
+#[derive(Clone, Debug, PartialEq)]
+struct Rate {
+    p: f64,
+    /// The samples a call it is weighed over.
+    n: u32,
+    source: String,
+    /// The profile's line, when measured.
+    measured: Option<Entry>,
+    /// The default assumption (one fire a call), neither given nor measured: the
+    /// unprofiled bound applies.
+    unprofiled: bool,
+}
+
+// TRLC-LINKS: REQ-TC-1002, REQ-TC-1021, REQ-TC-1022
+/// The fires a sample the decision weighs for the loop of function `func` over `n` samples
+/// a call, `found` what the profile says about it (none without a profile or a key): the loop's entry `func=rate` of `SIR_CLOCK_FIRE_RATES` (a list
+/// separated by commas, per mille; `func` with or without its leading `_`), else the
+/// profile's measured rate for the function and key, else `SIR_CLOCK_FIRE_RATE` per mille,
+/// else (`call`, the default) one fire a call, `1 / n`. A profile line for the function with
+/// another key (stale), or from a run that did not run the loop, is ignored and said so.
+fn fire_rate(func: &str, n: u32, found: Option<Found>) -> Rate {
+    let rate = |p: f64, source: String, unprofiled: bool| Rate {
+        p,
+        n,
+        source,
+        measured: None,
+        unprofiled,
+    };
+    if let Some(r) = own_rate(func) {
+        return rate(f64::from(r) / 1000.0, "the loop's".into(), false);
+    }
+    let why = match found {
+        Some(Found::Measured(e)) => return measured_rate(e, n),
+        Some(Found::NotRun) => "; the profile run did not run the loop",
+        Some(Found::Stale) => "; stale profile line ignored: measured on other code",
+        Some(Found::Absent) => "; not in the profile",
+        None => "",
+    };
+    match settings::value("SIR_CLOCK_FIRE_RATE").parse::<u32>() {
+        Ok(r) => rate(f64::from(r) / 1000.0, format!("given{why}"), false),
+        Err(_) => rate(1.0 / f64::from(n.max(1)), format!("one a call{why}"), true),
     }
 }
 
-// TRLC-LINKS: REQ-TC-949, REQ-TC-1002, REQ-TC-1003
-/// Whether `bid` keeps its kernel, and the note that says why.
-fn decide(
+// TRLC-LINKS: REQ-TC-1002
+/// The rate `SIR_CLOCK_FIRE_RATES` gives the loop of function `func` (per mille; a list
+/// `func=rate,..` separated by commas, `func` with or without its leading `_`).
+fn own_rate(func: &str) -> Option<u32> {
+    let bare = func.strip_prefix('_').unwrap_or(func);
+    let list = settings::value("SIR_CLOCK_FIRE_RATES");
+    list.split(',')
+        .filter_map(|e| e.split_once('='))
+        .filter(|(f, _)| f.trim().strip_prefix('_').unwrap_or(f.trim()) == bare)
+        .find_map(|(_, r)| r.trim().parse::<u32>().ok())
+}
+
+// TRLC-LINKS: REQ-TC-1021
+/// The rate profile line `e` measured, over `n` samples a call.
+fn measured_rate(e: Entry, n: u32) -> Rate {
+    let cycles = match e.plain_cycles {
+        0 => "",
+        _ => "; the plain loop and a fire's routine and exact iteration in cycles measured",
+    };
+    Rate {
+        p: e.fires as f64 / e.samples as f64,
+        n,
+        source: format!(
+            "measured: {} fires in {} samples, {} calls{cycles}",
+            e.fires, e.samples, e.calls
+        ),
+        measured: Some(e),
+        unprofiled: false,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1023
+/// The unprofiled bound (`SIR_CLOCK_UNPROFILED`): a loop at the default rate (none given,
+/// none measured) keeps its kernel only when its cost with every sample firing is at most this
+/// many times the plain loop's; `None` (`call`) for no bound.
+fn unprofiled_bound() -> Option<f64> {
+    settings::value("SIR_CLOCK_UNPROFILED")
+        .parse::<f64>()
+        .ok()
+        .filter(|k| *k > 0.0)
+}
+
+// TRLC-LINKS: REQ-TC-1022
+/// The key of the code the decision weighs for `bid` ([`crate::clockprof::key`]): the plain
+/// function's, the kernel's and the guard routine's instructions.
+fn code_key(
     bid: &Bid,
     with: &BTreeMap<String, Code>,
     plain: &BTreeMap<String, Code>,
-) -> (bool, String) {
+) -> Option<u64> {
+    let plain = &get(plain, &bid.func).ok()?.ins;
+    let kernel = &get(with, &bid.kernel).ok()?.ins;
+    let routine = &get(with, &bid.routine).ok()?.ins;
+    Some(clockprof::key(&[plain, kernel, routine]))
+}
+
+/// The decision on one bound loop.
+struct Decision {
+    keep: bool,
+    note: String,
+    key: Option<u64>,
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1002, REQ-TC-1003, REQ-TC-1021, REQ-TC-1023
+/// Whether `bid` keeps its kernel, the note that says why, and the key of its code.
+fn decide(
+    bid: &Bid,
+    (with, plain): (&BTreeMap<String, Code>, &BTreeMap<String, Code>),
+    profile: Option<&Profile>,
+) -> Decision {
     let n = settings::number("SIR_CLOCK_BLOCK");
-    let (p, source) = fire_rate(&bid.func, n);
+    let key = code_key(bid, with, plain);
+    let found = profile.zip(key).map(|(p, k)| p.find(&bid.func, k));
+    let rate = fire_rate(&bid.func, n, found);
     let t = match terms(bid, with, plain) {
-        Ok(t) => t,
+        Ok(t) => rate.measured.map_or(t, |e| t.measured(&e)),
         Err(e) => {
-            return (
-                false,
-                format!(
+            return Decision {
+                keep: false,
+                note: format!(
                     "kernel {}: no cost estimate ({e}); the loop stays plain",
                     bid.kernel
                 ),
-            );
+                key,
+            };
         }
     };
+    let (keep, note) = weigh(bid, &t, &rate);
+    Decision { keep, note, key }
+}
+
+// TRLC-LINKS: REQ-TC-1023
+/// Whether the kernel with terms `t` beats the plain loop at `rate`, the unprofiled bound
+/// applied when `rate` is the default assumption; and the verdict's words.
+fn verdict(t: &Terms, rate: &Rate) -> (bool, String) {
+    let (k, every) = (t.kernel(rate.n, rate.p), t.kernel(rate.n, 1.0));
+    let plain = f64::from(t.plain);
+    let bound = unprofiled_bound().filter(|_| rate.unprofiled);
+    match bound.filter(|b| every > b * plain) {
+        Some(b) if k < plain => (
+            false,
+            format!(
+                "the loop stays plain: no measured rate, and every sample firing costs more \
+                 than {b} times the plain loop ({:.0})",
+                b * plain
+            ),
+        ),
+        _ if k < plain => (true, "kept".to_string()),
+        _ => (false, "the loop stays plain".to_string()),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1002, REQ-TC-1003, REQ-TC-1021
+/// Whether the kernel of `bid` with terms `t` keeps its loop at `rate` (over its samples a
+/// call), and the note that says why.
+fn weigh(bid: &Bid, t: &Terms, rate: &Rate) -> (bool, String) {
+    let (p, n) = (rate.p, rate.n);
     let k = t.kernel(n, p);
-    let keep = k < f64::from(t.plain);
+    let every = t.kernel(n, 1.0);
+    let (keep, verdict) = verdict(t, rate);
     let even = t
         .break_even(n)
         .map_or("none".to_string(), |e| format!("{:.1}%", e * 100.0));
-    let verdict = if keep { "kept" } else { "the loop stays plain" };
-    let every = t.kernel(n, 1.0);
     let worst =
         f64::from(t.ii) + f64::from(t.call_max) / f64::from(n.max(1)) + f64::from(t.fire_max);
     let long = t.plain_max.map_or("unknown".to_string(), |m| m.to_string());
+    let least = if rate.measured.is_some_and(|e| e.plain_cycles > 0) {
+        "measured"
+    } else {
+        "at least"
+    };
     let note = format!(
         "kernel {}: II {} + a call {} and {:+} in the caller over {n} samples + a fire {} at \
-         {:.1}% ({source}) = {k:.0} cycles a sample, the plain loop at least {}; break-even \
+         {:.1}% ({}) = {k:.0} cycles a sample, the plain loop {least} {}; break-even \
          fire rate {even}; {verdict} (every sample fires: {every:.0}, at most {worst:.0}; \
          the plain loop at most {long})",
         bid.kernel,
@@ -691,18 +857,24 @@ fn decide(
         t.caller,
         t.fire,
         p * 100.0,
+        rate.source,
         t.plain
     );
     (keep, note)
 }
 
-// TRLC-LINKS: REQ-TC-949
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1020
 /// Runs `compile` (the source to assembly, the pass as the settings say) under the gain
 /// decision: when it bound loops, compiles again without the pass and keeps each kernel only
-/// when its cost estimate beats the plain loop's (module docs); the assembly of the
-/// decision. A note on standard error per bound loop.
-pub fn gated(compile: impl Fn() -> Result<String, String>) -> Result<String, String> {
-    if !settings::not_off("SIR_CLOCK_GAIN") || !sir::clock::enabled() {
+/// when its cost estimate beats the plain loop's (module docs), at the rate `fb`'s profile
+/// measured where it has one; the assembly of the decision. A note on standard error per
+/// bound loop. With `fb.generate` every kernel is kept (a profile run's build) and every
+/// loop recorded ([`crate::clockprof::take_loops`]).
+pub fn gated(
+    fb: Feedback<'_>,
+    compile: impl Fn() -> Result<String, String>,
+) -> Result<String, String> {
+    if !weighs(fb) {
         return compile();
     }
     clockk::take_bids();
@@ -712,7 +884,7 @@ pub fn gated(compile: impl Fn() -> Result<String, String>) -> Result<String, Str
         return Ok(with);
     }
     let plain = settings::with("SIR_CLOCK", "0", &compile)?;
-    let refused = refusals(&bids, (&with, &plain));
+    let refused = refusals(&bids, (&with, &plain), fb);
     let out = match refused.len() {
         0 => Ok(with),
         k if k == bids.len() => Ok(plain),
@@ -722,15 +894,38 @@ pub fn gated(compile: impl Fn() -> Result<String, String>) -> Result<String, Str
     out
 }
 
-// TRLC-LINKS: REQ-TC-949
-/// The kernels of `bids` the decision refuses, with a note for each bid.
-fn refusals(bids: &[Bid], (with, plain): (&str, &str)) -> BTreeSet<String> {
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1020
+/// Whether the driver weighs bound loops: the pass on, and the decision on
+/// (`SIR_CLOCK_GAIN`) or the build a profile run's.
+fn weighs(fb: Feedback<'_>) -> bool {
+    (settings::not_off("SIR_CLOCK_GAIN") || fb.generate) && sir::clock::enabled()
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1020
+/// The kernels of `bids` the decision refuses, with a note for each bid (none in a profile
+/// run's build); each loop with a key recorded for a profile run
+/// ([`crate::clockprof::record`]).
+fn refusals(bids: &[Bid], (with, plain): (&str, &str), fb: Feedback<'_>) -> BTreeSet<String> {
     let (fw, fp) = (functions(with), functions(plain));
     let mut refused = BTreeSet::new();
     for b in bids {
-        let (keep, note) = decide(b, &fw, &fp);
-        eprintln!("sharc-cc: note: {note}");
-        if !keep {
+        let d = decide(b, (&fw, &fp), fb.profile);
+        let run = match (fb.generate, d.key) {
+            (true, Some(k)) => format!("; profile key {k:016x}, kept for the profile run"),
+            (true, None) => "; kept for the profile run".to_string(),
+            _ => String::new(),
+        };
+        eprintln!("sharc-cc: note: {}{run}", d.note);
+        if let Some(key) = d.key {
+            clockprof::record(Loop {
+                func: b.func.clone(),
+                kernel: b.kernel.clone(),
+                routine: b.routine.clone(),
+                exact: b.exact.clone(),
+                key,
+            });
+        }
+        if !d.keep && !fb.generate {
             refused.insert(b.kernel.clone());
         }
     }
@@ -816,6 +1011,7 @@ _g:
             call_max: 465,
             caller: 470,
             fire: 900,
+            back: 40,
             fire_max: 2100,
             plain: 163,
             plain_max: Some(1000),

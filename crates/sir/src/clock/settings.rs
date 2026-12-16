@@ -129,6 +129,12 @@ pub const SETTINGS: &[Setting] = &[
         "per loop: `func=rate,..` (per mille) over SIR_CLOCK_FIRE_RATE for the loop of `func` (4.27)",
     ),
     s(
+        "SIR_CLOCK_UNPROFILED",
+        "2",
+        "a kernel at the default rate (none given, none measured) kept only when every sample \
+         firing costs at most this many times the plain loop; `call`: no bound (4.30)",
+    ),
+    s(
         "SIR_CLOCK_BLOCK",
         "32",
         "the gain decision's samples a call of the loop's function (4.27: the block of the Faust harnesses)",

@@ -393,6 +393,11 @@ catalog:
     name: the clocking pass asks a question
     definition: The clocking pass asks a claim only to choose between two forms that each have their own proof
       obligation (such as "this row is an edge"), so that a no is an answer and not a fault (sir::clock::set_asker).
+  - id: EVT-CLOCK-PROFILE-RUN
+    name: sharc-bench runs a clocking profile run
+    definition: sharc-bench runs with --clock-profile-out FILE, which runs the program built with
+      -fclock-profile-generate and built without the clocking pass in the simulator and writes a clocking profile
+      (crates/sharc-bench/src/sim.rs clock_profile, docs/design/clocking.md 4.30).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled
@@ -416,6 +421,14 @@ catalog:
   - id: FEAT-PROFILE-USE
     name: a cycle profile is given
     definition: sharc-cc runs with -fprofile-use=FILE (a per-function cycle profile, "# sharc-profile v1").
+  - id: FEAT-CLOCK-PROFILE-USE
+    name: a clocking profile is given
+    definition: sharc-cc runs with -fclock-profile-use=FILE (the samples, fires and cycles a profile run measured per
+      clocked loop, "# sharc-clock-profile v1", crates/sharc-cc/src/clockprof.rs).
+  - id: FEAT-CLOCK-PROFILE-GENERATE
+    name: a profile run's build is asked for
+    definition: sharc-cc runs with -fclock-profile-generate (every bound kernel kept, every clocked loop recorded with
+      the key of its code, crates/sharc-cc/src/clockprof.rs).
   - id: FEAT-PAIR-LAYOUT
     name: the pair layout is enabled
     definition: sharc-cc runs with SIR_PAIR_LAYOUT=1, which lays out lane pairs of module-private state objects

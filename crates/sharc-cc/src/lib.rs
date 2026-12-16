@@ -16,6 +16,7 @@ pub mod clockgain;
 pub mod clockk;
 mod clockk_diag;
 mod clockk_shim;
+pub mod clockprof;
 pub mod cpool;
 pub mod cstream;
 pub mod dagdist;

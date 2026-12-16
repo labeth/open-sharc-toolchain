@@ -1,7 +1,8 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-BINUTILS
 //! `sharc-build -o OUT.ldr [-T mem] [-I dir] [-D name[=v]] [-g] [--ext-init FILE] [-e entry]
 //!  [--nostdlib [-lm]] [--keep DIR] [--strict-dag] [--faust-sir PATH | --faust-via c [--faust
-//!  PATH]] [--faust-header DIR] [--exact] [-fwcet-safe] inputs...`
+//!  PATH]] [--faust-header DIR] [--exact] [-fwcet-safe] [-fclock-profile-use=FILE]
+//!  [-fclock-profile-generate] inputs...`
 //!
 //! One command from sources to an SPI-slave boot stream: `.s`/`.asm` are assembled with
 //! sharc-as, `.c` compiled with the `sharc-cc` binary (`$SHARC_CC`, next to this program, or on
@@ -20,6 +21,11 @@
 //! `-fwcet-safe` goes to every `sharc-cc` run (the C inputs and the Faust modules): no
 //! clocked loop, every loop keeps the worst case of the plain pipeline (docs/design/clocking.md
 //! 4.25). Firmware and factory builds whose timing budget is the worst case use it.
+//!
+//! `-fclock-profile-use=FILE` and `-fclock-profile-generate` go to every `sharc-cc` run too
+//! (docs/design/clocking.md 4.30): the clocked loops weighed at the fire rates a profile run
+//! measured (`sharc-bench --clock-profile-out FILE` on a representative input), or every
+//! kernel kept for a profile run.
 //!
 //! `-lm` with `--nostdlib`: the link still goes through `sharc-cc` (`-nostdlib -lm`), which
 //! adds only the libm members the program calls (no crt0, no rt.c).
@@ -108,11 +114,20 @@ const USAGE: &str =
     "usage: sharc-build -o OUT.ldr [-T mem] [-I dir] [-D n[=v]] [-g] [--ext-init FILE] [-e entry]
          [--nostdlib [-lm]] [--keep DIR] [--strict-dag]
          [--faust-sir PATH | --faust-via c [--faust PATH]] [--faust-header DIR] [--exact]
-         [-fwcet-safe] inputs...
+         [-fwcet-safe] [-fclock-profile-use=FILE] [-fclock-profile-generate] inputs...
 inputs: .c, .s/.asm, .o/.elf, and Faust programs NAME.dsp (C code includes \"NAME.h\";
 --faust-header DIR, else the --keep directory, else OUT's directory; -O2 -ffast-math,
 --exact without fast math; docs/faust.md)
--fwcet-safe: sharc-cc keeps the worst case of every loop (no clocked loop; firmware builds)";
+-fwcet-safe: sharc-cc keeps the worst case of every loop (no clocked loop; firmware builds)
+-fclock-profile-use=FILE: clocked loops weighed at a profile run's measured fire rates
+(sharc-bench --clock-profile-out FILE); -fclock-profile-generate: a profile run's build";
+
+// TRLC-LINKS: REQ-TC-947, REQ-TC-1025
+/// Whether option `a` goes to every `sharc-cc` run as it is: `-fwcet-safe`,
+/// `-fclock-profile-generate`, `-fclock-profile-use=FILE`.
+fn passed_to_cc(a: &str) -> bool {
+    matches!(a, "-fwcet-safe" | "-fclock-profile-generate") || a.starts_with("-fclock-profile-use=")
+}
 
 /// The command line.
 #[derive(Default)]
@@ -183,7 +198,7 @@ impl Cli {
                 self.opts.debug = true;
                 self.cflags.push(a.to_string());
             }
-            "-fwcet-safe" => self.cflags.push(a.to_string()),
+            _ if passed_to_cc(a) => self.cflags.push(a.to_string()),
             _ => return false,
         }
         true
