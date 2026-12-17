@@ -842,12 +842,12 @@ fn joined(a: Option<Found>, b: Option<Found>) -> Option<Found> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1055
+// TRLC-LINKS: REQ-TC-1055, REQ-TC-1104
 /// The decision on the quiet kernel of a loop (its second kernel, clocking.md 4.33) whose
 /// first kernel was decided `first`: it runs only while the loop's modes are off, in place
 /// of the first, so it is kept when the first is and it costs no more than the first at
 /// the same rate (and with every sample firing). Either alone is weighed as before.
-fn pair(quiet: Decision, first: &Decision) -> Decision {
+fn pair(quiet: Decision, (first, leave): (&Decision, Option<f64>)) -> Decision {
     let (Some((tq, rate)), Some((tf, _))) = (&quiet.weighed, &first.weighed) else {
         return Decision {
             keep: false,
@@ -855,8 +855,9 @@ fn pair(quiet: Decision, first: &Decision) -> Decision {
         };
     };
     let (n, p) = (rate.n, rate.p);
-    let (kq, kf) = (tq.kernel(n, p), tf.kernel(n, p));
-    let (eq, ef) = (tq.kernel(n, 1.0), tf.kernel(n, 1.0));
+    let hand = leave.map_or(0.0, |r| hand_off(tf, (n, r)));
+    let (kq, kf) = (tq.kernel(n, p) + hand, tf.kernel(n, p));
+    let (eq, ef) = (tq.kernel(n, 1.0) + hand, tf.kernel(n, 1.0));
     let keep = first.keep && kq <= kf && eq <= ef;
     let why = match (first.keep, keep) {
         (false, _) => "refused with the loop's first kernel".to_string(),
@@ -864,14 +865,36 @@ fn pair(quiet: Decision, first: &Decision) -> Decision {
         (true, false) => "refused: it costs more than the loop's first kernel".into(),
     };
     let note = format!(
-        "{}; the quiet kernel {kq:.0} against the first {kf:.0} at the same rate (every \
-         sample fires: {eq:.0} against {ef:.0}): {why}",
+        "{}; the quiet kernel {kq:.0} (a hand-off {hand:.1}) against the first {kf:.0} at \
+         the same rate (every sample fires: {eq:.0} against {ef:.0}): {why}",
         quiet.note
     );
     Decision {
         keep,
         note,
         ..quiet
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1104
+/// The hand-off of a quiet kernel that leaves (clocking.md 4.36) a sample, at most: a
+/// switch needs one of its fires and happens once a call at most, so at `r` of its own
+/// fires a sample (at most one in each call of `n` samples), one more call of the first
+/// kernel (terms `tf`: its call and what the caller adds). The forced fires the hand-off
+/// saves after a switch are not in the quiet kernel's estimate, which counts the fires the
+/// profile measured (with the hand-off already).
+fn hand_off(tf: &Terms, (n, r): (u32, f64)) -> f64 {
+    let r = r.min(1.0 / f64::from(n.max(1)));
+    r * (f64::from(tf.call) + tf.caller as f64)
+}
+
+// TRLC-LINKS: REQ-TC-1104
+/// The fires a sample of a quiet kernel itself: its own profile line (`found`), else the
+/// rate its decision `d` weighed (the loop's).
+fn quiet_fires(found: Option<Found>, d: &Decision) -> f64 {
+    match found {
+        Some(Found::Measured(e)) if e.samples > 0 => e.fires as f64 / e.samples as f64,
+        _ => d.weighed.as_ref().map_or(1.0, |w| w.1.p),
     }
 }
 
@@ -1224,7 +1247,8 @@ fn decisions(
     for i in 0..bids.len() {
         let first = partner(bids, i).filter(|_| bids[i].pairs_with.is_some());
         if let Some(j) = first {
-            decided[i] = pair(decided[i].clone(), &decided[j]);
+            let leave = bids[i].leaves.then(|| quiet_fires(found(i), &decided[i]));
+            decided[i] = pair(decided[i].clone(), (&decided[j], leave));
         }
     }
     decided
@@ -1494,6 +1518,7 @@ _k:
         };
         let quiet = Terms { ii: 75, ..first };
         // Cheaper at the rate and when every sample fires: kept with its first only.
+        let pair = |q, f: &Decision| pair(q, (f, None));
         assert!(pair(decided(true, quiet), &decided(true, first)).keep);
         assert!(!pair(decided(true, quiet), &decided(false, first)).keep);
         // Its fires cost more: refused, though its II is lower.
@@ -1505,6 +1530,42 @@ _k:
             ..decided(true, quiet)
         };
         assert!(!pair(none, &decided(true, first)).keep);
+    }
+
+    // TRLC-LINKS: REQ-TC-1104
+    /// A quiet kernel that leaves pays a call of its first kernel at its own fire rate (at
+    /// most once a call): kept when it is rare, refused when it fires on every call.
+    #[test]
+    fn a_leaving_quiet_kernel_pays_its_hand_off() {
+        let first = Terms {
+            ii: 86,
+            call: 230,
+            call_max: 465,
+            caller: 470,
+            fire: 700,
+            back: 40,
+            fire_max: 2100,
+            plain: 190,
+            plain_max: Some(1000),
+        };
+        let rate = Rate {
+            p: 0.04,
+            n: 32,
+            source: "test".into(),
+            measured: None,
+            unprofiled: false,
+        };
+        let decided = |t: Terms| Decision {
+            keep: true,
+            note: String::new(),
+            key: None,
+            weighed: Some((t, rate.clone())),
+        };
+        let quiet = Terms { ii: 80, ..first };
+        assert!((hand_off(&first, (32, 0.004)) - 2.8).abs() < 1e-9);
+        assert!((hand_off(&first, (32, 1.0)) - 700.0 / 32.0).abs() < 1e-9);
+        assert!(pair(decided(quiet), (&decided(first), Some(0.004))).keep);
+        assert!(!pair(decided(quiet), (&decided(first), Some(0.5))).keep);
     }
 
     // TRLC-LINKS: REQ-TC-1055

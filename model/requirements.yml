@@ -10726,3 +10726,20 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs modes_hand_off_at_every_sample_and_match_the_interpreter
     (the mode on at every sample position 0..10 of a call, both CPUs, with and without a record); trk hashes
     5e6318e4 and 008d70a0 with SIR_CLOCK_MODES=1.
+- id: REQ-TC-1104
+  title: The gain decision charges a leaving quiet kernel its hand-off
+  text: When the gain decision weighs a quiet kernel that leaves, the toolchain shall add to its cost a sample a call of
+    the loop's first kernel at the quiet kernel's own fire rate, at most once a call.
+  status: draft
+  notes: |-
+    Drafted by agent handoff2 on 2026-12-17 under REQ-TC-1055; docs/design/clocking.md 4.36. crates/sharc-cc/src/
+    clockgain.rs hand_off, quiet_fires, pair. The forced fires the hand-off saves are not in the quiet kernel's estimate
+    (the profile measures its fires with the hand-off), so only the added call is charged.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/clockgain.rs a_leaving_quiet_kernel_pays_its_hand_off.

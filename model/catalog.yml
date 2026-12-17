@@ -422,6 +422,10 @@ catalog:
     name: a loop's quiet kernel returns with samples left
     definition: the quiet kernel of a loop with two kernels returns from a call with its left word above zero, having
       left after a fire that turned a mode on (docs/design/clocking.md 4.36).
+  - id: EVT-GAIN-QUIET-LEAVES
+    name: the gain decision weighs a quiet kernel that leaves
+    definition: sharc-cc's gain decision weighs the quiet kernel of a loop with two kernels whose guard declares leave
+      (docs/design/clocking.md 4.36).
   - id: EVT-CC-PROFILE-BESIDE
     name: the compiler compiles a source with a clocking profile beside it
     definition: sharc-cc (also through sharc-build) compiles a source X, X.clockprof exists, and none of

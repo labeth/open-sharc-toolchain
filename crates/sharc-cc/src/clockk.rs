@@ -262,6 +262,7 @@ fn for_target(r: &Request) -> Result<Bound, String> {
             exact: r.exact.to_string(),
             ii: b.ii,
             pairs_with: r.pairs_with.clone(),
+            leaves: b.left_word.is_some(),
         })
     });
     Ok(b)
@@ -283,6 +284,9 @@ pub struct Bid {
     /// For the second kernel of a loop (the quiet one, docs/design/clocking.md 4.33): the
     /// symbol of the loop's first kernel, with which it is weighed.
     pub pairs_with: Option<String>,
+    /// The kernel leaves when a mode turns on, and the loop goes on in its first kernel
+    /// (clocking.md 4.36): a hand-off, about a call of the first kernel.
+    pub leaves: bool,
 }
 
 // TRLC-LINKS: REQ-TC-949

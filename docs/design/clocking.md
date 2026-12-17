@@ -2426,6 +2426,9 @@ refill (docs/design/ksyn.md 3.6). The hand-off adds three things:
   first, as in 4.31. If fewer samples are left than its least count, the call goes to the fallback loop. Every path is
   exact from any start, so the resume needs no new proof. Each pass runs at least one sample, so it ends.
   A's refill is not duplicated: A's code is in the resume block once.
+- **The gain decision** (`clockgain::pair`, REQ-TC-1104) charges a leaving quiet kernel its hand-off: one more call of
+  the first kernel (its call and what the caller adds) at the quiet kernel's own measured fire rate. A switch needs a
+  fire, and there is at most one a call. The forced fires it saves are already absent from the measured fires.
 
 Tests:
 - crates/sharc-ksyn/tests/validate.rs: every course with the leave at every routine call (forced fires included),
@@ -2547,6 +2550,7 @@ Tests:
 - REQ-TC-1101: the kernel validator checks a leave at every fire of every course (4.36).
 - REQ-TC-1102: the quiet kernel leaves on its force word (4.36).
 - REQ-TC-1103: the loop resumes from the first sample the quiet kernel left (4.36).
+- REQ-TC-1104: the gain decision charges a leaving quiet kernel its hand-off (4.36).
 - REQ-TC-1105: the kernel search's cache key ignores the leave clause (4.36).
 
 ## 6. Gates (S2)
