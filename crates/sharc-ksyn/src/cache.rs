@@ -23,12 +23,12 @@ pub struct Record {
     pub spills: Vec<Vec<crate::spill::Spill>>,
 }
 
-// TRLC-LINKS: REQ-TC-782, REQ-TC-911
-/// The cache key of searching `cx` with budget `b`.
+// TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-1105
+/// The cache key of searching `cx` with budget `b` (the description without `leave`).
 pub fn key(cx: &Ctx, b: &Budget) -> u64 {
     let text = format!(
         "{}\n{:?}\nsharc-ksyn {}\n{} {} {} {} {} {} {:?}{}{}",
-        crate::ksd::print(cx.d),
+        crate::ksd::print(&cx.d.without_leave()),
         cx.m.cpu,
         env!("CARGO_PKG_VERSION"),
         b.attempts,

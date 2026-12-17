@@ -33,6 +33,7 @@ pub fn check(d: &Desc) -> R {
     check_residual(d)?;
     check_exit(d)?;
     check_track(d)?;
+    check_leave(d)?;
     check_scratch(d)?;
     check_used(d, &d.stmts)?;
     check_used(d, &d.once)?;
@@ -161,6 +162,31 @@ fn check_budget_obj(d: &Desc, obj: usize, writes: Option<&[usize]>) -> R {
     if writes.is_some_and(|ws| !ws.contains(&obj)) {
         return fail(format!(
             "guard budget {}: must be listed in writes",
+            d.obj_name(obj)
+        ));
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-1100
+/// `leave OBJ`: on a tracked guard only (its fire restarts at a sample boundary, so the
+/// kernel can leave there instead), and the object is a table word the routine writes
+/// (listed in `writes` when `writes` is given).
+fn check_leave(d: &Desc) -> R {
+    let Some(obj) = d.leave() else {
+        return Ok(());
+    };
+    if d.track() == Track::None {
+        return fail("guard leave: a tracked guard only (budget or elapsed)".into());
+    }
+    let writes = d.stmts.iter().find_map(|s| match s {
+        Stmt::Guard { writes, .. } => writes.clone(),
+        _ => None,
+    });
+    let table = d.regions[d.objs[obj].region].kind == RegionKind::Table;
+    if !table || writes.is_some_and(|ws| !ws.contains(&obj)) {
+        return fail(format!(
+            "guard leave {}: a table object the routine writes",
             d.obj_name(obj)
         ));
     }

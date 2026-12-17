@@ -35,6 +35,10 @@ pub struct Places {
     /// Budget values the routine writes back at each fire (excess fires reuse the last, or
     /// `count`).
     pub refill: Vec<u32>,
+    /// With `leave OBJ`: the fire (counted from 0, forced fires included) after which the
+    /// routine sets the word's bit 31 (`-1.0`); every other fire leaves it `+inf`
+    /// (REQ-TC-1101).
+    pub leave_at: Option<usize>,
 }
 
 /// The guard's operands in one iteration, per lane: the condition value, then the kept
@@ -63,6 +67,8 @@ pub struct Ref {
     pub fire_kept: Vec<Option<Vec<[V; 2]>>>,
     /// Elapsed hot iterations of the final segment (returned in R0 by tracked kernels).
     pub final_elapsed: u32,
+    /// The samples left when the kernel leaves on its `leave` word (0: it runs them all).
+    pub left: u32,
 }
 
 /// The values of one iteration, per lane.
@@ -94,6 +100,8 @@ struct TrackRun {
     elapsed: u32,
     budget_rem: Option<u32>,
     fire_ix: usize,
+    /// The samples left after a fire that sets the `leave` word.
+    left: Option<u32>,
 }
 
 // TRLC-LINKS: REQ-TC-784, REQ-TC-941
@@ -117,11 +125,16 @@ pub fn run(w: &mut World, (d, l): (&Desc, &Layout), p: &Places) -> Ref {
         elapsed: 0,
         budget_rem: d.budget().and(p.budget),
         fire_ix: 0,
+        left: None,
     };
     for n in 0..p.count {
         it.run_iter((w, &pins), n, &mut tr);
+        if tr.left.is_some() {
+            break;
+        }
     }
     it.out.final_elapsed = tr.elapsed;
+    it.out.left = tr.left.unwrap_or(0);
     it.out
 }
 
@@ -140,8 +153,9 @@ impl Interp<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-941
+    // TRLC-LINKS: REQ-TC-941, REQ-TC-1101
     /// Records `elapsed` and `kept` for a fired iteration, refills the budget when declared,
+    /// writes the `leave` word (set at fire `leave_at`: the call ends after this sample),
     /// and resets segment tracking in `tr`.
     fn record_fire(&mut self, tr: &mut TrackRun, kept: Option<Vec<[V; 2]>>) {
         self.out.fire_elapsed.push(tr.elapsed);
@@ -150,6 +164,13 @@ impl Interp<'_> {
             let next_b = self.next_budget(tr.fire_ix);
             self.refill_budget(bobj, next_b);
             tr.budget_rem = Some(next_b);
+        }
+        if let Some(lobj) = self.d.leave() {
+            let leave = self.p.leave_at == Some(tr.fire_ix);
+            self.refill_budget(lobj, if leave { 0xBF80_0000 } else { 0x7F80_0000 });
+            if leave {
+                tr.left = Some(self.p.count - self.at.n - 1);
+            }
         }
         tr.elapsed = 0;
         tr.fire_ix += 1;

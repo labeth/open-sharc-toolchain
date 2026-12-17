@@ -324,6 +324,10 @@ impl P {
                 out.reads = Some(self.obj_list(list)?);
                 Ok(2)
             }
+            ["leave", obj, ..] if out.leave.is_none() => {
+                out.leave = Some(self.objref(obj)?);
+                Ok(2)
+            }
             _ => self.err(GUARD_USAGE),
         }
     }
@@ -353,6 +357,7 @@ impl P {
             reads: parsed.reads,
             exit: *how == "exit",
             track: parsed.track,
+            leave: parsed.leave,
         });
         Ok(())
     }
@@ -721,7 +726,7 @@ fn stmt_text(d: &Desc, s: &Stmt) -> String {
 
 /// Usage string for `guard` syntax errors.
 const GUARD_USAGE: &str =
-    "guard call|exit SYM if le|lt|eq|ne on v [keep a,b] [writes OBJ,OBJ] [reads OBJ,OBJ] [budget OBJ | elapsed]";
+    "guard call|exit SYM if le|lt|eq|ne on v [keep a,b] [writes OBJ,OBJ] [reads OBJ,OBJ] [budget OBJ | elapsed] [leave OBJ]";
 
 /// Optional clauses parsed on a `guard` statement.
 #[derive(Default)]
@@ -730,6 +735,7 @@ struct GuardOpts {
     writes: Option<Vec<usize>>,
     reads: Option<Vec<usize>>,
     track: crate::desc::Track,
+    leave: Option<usize>,
 }
 
 // TRLC-LINKS: REQ-TC-780
@@ -764,6 +770,7 @@ fn guard_text(d: &Desc, s: &Stmt) -> String {
         reads,
         exit,
         track,
+        leave,
     } = s
     else {
         return String::new();
@@ -781,6 +788,9 @@ fn guard_text(d: &Desc, s: &Stmt) -> String {
     t += &objs_text(d, " writes", writes.as_deref());
     t += &objs_text(d, " reads", reads.as_deref());
     t += &track_text(d, *track);
+    if let Some(o) = leave {
+        t += &format!(" leave {}", obj_ref(d, *o));
+    }
     t
 }
 

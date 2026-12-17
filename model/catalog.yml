@@ -403,6 +403,17 @@ catalog:
     definition: sharc-bench measures a program whose profile run's build (-fclock-profile-generate) binds a clocked
       loop, with none of --clock-profile-out, --clock-profile-use and --no-clock-profile (docs/design/clocking.md
       4.35).
+  - id: EVT-KSYN-LEAVE-SET
+    name: a kernel's guard routine leaves bit 31 of the guard's leave word set
+    definition: the routine of a tracked kernel guard that declares leave TAB.OBJ returns from a fire with bit 31 of
+      that table word set (docs/design/ksyn.md 3.6).
+  - id: EVT-KSYN-VALIDATE-LEAVE
+    name: the kernel validator checks a kernel with a leave word
+    definition: sharc-ksyn validates a kernel whose guard declares leave TAB.OBJ (docs/design/ksyn.md 3.6).
+  - id: EVT-KSYN-KEY-LEAVE
+    name: the kernel search keys a kernel with a leave word
+    definition: sharc-ksyn computes the search cache key of a description whose guard declares leave TAB.OBJ
+      (docs/design/ksyn.md 3.6).
   - id: EVT-CC-PROFILE-BESIDE
     name: the compiler compiles a source with a clocking profile beside it
     definition: sharc-cc (also through sharc-build) compiles a source X, X.clockprof exists, and none of

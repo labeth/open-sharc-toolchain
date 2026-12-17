@@ -1169,3 +1169,104 @@ fn exit_lead_counts_a_lane_store_word() {
         validate::validate(&cx, &s, &k).expect("validates");
     }
 }
+
+/// The tracked kernels of [`budget_and_elapsed_kernels_validate`] with `leave C.q`: a
+/// table word the routine writes, whose bit 31 after a fire makes the kernel leave.
+fn leave_texts() -> [String; 3] {
+    let q = |t: &str, writes: &str| {
+        t.replace("obj C.h x=0.5f", "obj C.q x=1.0f y=1.0f\nobj C.h x=0.5f")
+            .replace(writes, &format!("{writes},C.q"))
+    };
+    [
+        q(BUDGET_EXIT, "writes C.k,C.h,C.b"),
+        q(BUDGET_CALL, "writes C.k,C.h,C.b,S.s"),
+        q(ELAPSED_EXIT, "writes C.k,C.h"),
+    ]
+    .map(|t| {
+        t.replace(" budget C.b\n", " budget C.b leave C.q\n")
+            .replace(" elapsed\n", " elapsed leave C.q\n")
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1100, REQ-TC-1101, REQ-TC-1105
+/// Tracked kernels with `leave` (exit and call guards, budget and elapsed, one and three
+/// stages, both CPUs) validate with the routine setting the leave word at every fire of
+/// every course (prologue, loop, epilogue, the one-iteration entry, forced fires); the
+/// description round-trips, and the search's cache key ignores `leave`.
+#[test]
+fn leave_kernels_validate_at_every_fire() {
+    for text in leave_texts() {
+        let d = ksd::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert!(d.leave().is_some(), "{text}");
+        assert_eq!(ksd::parse(&ksd::print(&d)).expect("reparses"), d);
+        let plain = d.without_leave();
+        let b = search::Budget::default();
+        let configs = [Cpu::Adsp2146x, Cpu::Adsp2156x].map(|c| [(c, 1), (c, 3)]);
+        for (cpu, stages) in configs.into_iter().flatten() {
+            let key = |d| sharc_ksyn::cache::key(&Ctx::new(d, Model::new(cpu)), &b);
+            assert_eq!(key(&d), key(&plain), "{} {cpu:?}: leave in the key", d.name);
+            check_tracked_kernel(&d, cpu, stages);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1101
+/// Mutations of the leave code are refused by validation on both CPUs: the test inverted
+/// (leaving on every fire), the `left` store dropped, `left` off by one, the iteration base
+/// advanced by the whole count.
+#[test]
+fn changed_leave_code_fails() {
+    let text = &leave_texts()[0];
+    let d = ksd::parse(text).expect("parses");
+    let mut tried = 0;
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let (s, k) = kernel(&cx);
+        validate::validate(&cx, &s, &k).expect("validates");
+        let left = k.left.expect("a left word");
+        let store = k
+            .asm
+            .lines()
+            .find(|l| l.contains(&format!("({left}, I")) && l.trim_end().ends_with("= R0;"))
+            .expect("the left store")
+            .to_string();
+        let edits = [
+            (
+                "IF LT JUMP .L_budexit_leave;".to_string(),
+                "IF GE JUMP .L_budexit_leave;".to_string(),
+            ),
+            (format!("{store}\n"), String::new()),
+            (format!("{store}\n"), format!("    R0 = R0 + 1;\n{store}\n")),
+            ("    R0 = R0 - R1;\n".to_string(), String::new()),
+        ];
+        for (from, to) in &edits {
+            let Some(off) = k.asm.find(from.as_str()) else {
+                continue;
+            };
+            tried += 1;
+            let mut bad = k.clone();
+            bad.asm = format!("{}{to}{}", &k.asm[..off], &k.asm[off + from.len()..]);
+            let r = validate::validate(&cx, &s, &bad);
+            assert!(r.is_err(), "{cpu:?}: {from:?} -> {to:?} passes");
+        }
+    }
+    assert!(tried >= 6, "{tried} leave mutation edits applied");
+}
+
+// TRLC-LINKS: REQ-TC-1100
+/// `leave` is refused on an untracked guard, on an object that is not a table word, on one
+/// the routine does not write, and twice.
+#[test]
+fn invalid_leave_descriptions_refused() {
+    let text = &leave_texts()[0];
+    let bad = [
+        text.replace(" budget C.b leave C.q", " leave C.q"),
+        text.replace("leave C.q", "leave S.s"),
+        text.replace("writes C.k,C.h,C.b,C.q", "writes C.k,C.h,C.b"),
+        text.replace("leave C.q", "leave C.q leave C.q"),
+    ];
+    for t in bad {
+        assert_ne!(&t, text);
+        assert!(ksd::parse(&t).is_err(), "accepted bad description:\n{t}");
+    }
+}

@@ -669,6 +669,10 @@ impl Em<'_> {
         self.push(format!("R0 = {}", self.ctx_word(CTX_BASE)));
         self.push(format!("R1 = {}", self.ctx_word(CTX_COUNT)));
         self.push("R0 = R0 + R1");
+        if let Some(left) = self.ctx.left {
+            self.push(format!("R1 = {}", self.ctx_word(left)));
+            self.push("R0 = R0 - R1");
+        }
         self.push(format!("{} = R0", self.ctx_word(CTX_BASE)));
         let circ: Vec<u8> = self
             .a

@@ -148,6 +148,9 @@ impl Em<'_> {
         if let Some(obj) = d.budget() {
             out += &format!("budget {}\n", d.obj_name(obj));
         }
+        if let (Some(obj), Some(w)) = (d.leave(), self.ctx.left) {
+            out += &format!("leave {} left inst {}\n", d.obj_name(obj), self.kept_at(w));
+        }
         out
     }
 

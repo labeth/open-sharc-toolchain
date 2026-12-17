@@ -10632,3 +10632,57 @@ requirements:
   - test
   verificationCriteria: crates/sharc-binutils/tests/build_cli.rs sharc_build_takes_the_profile_beside_a_source
     (-fwcet-safe builds with a malformed profile beside main.c); crates/sharc-cc/tests/clock_default.rs.
+- id: REQ-TC-1100
+  title: A tracked kernel guard may leave its kernel after a fire, on a word the routine writes
+  text: When a kernel's guard routine leaves bit 31 of the guard's leave word set, the toolchain shall make the kernel
+    return at the next sample boundary with the samples left in its left word and the iteration base advanced by the
+    samples run.
+  status: draft
+  notes: |-
+    Drafted by agent handoff2 on 2026-12-17 under REQ-TC-939 and REQ-TC-940; docs/design/ksyn.md 3.6 (leaving on a
+    fire), docs/design/clocking.md 4.36. crates/sharc-ksyn/src/emit_exit.rs leave_test, check.rs check_leave. The
+    leave test is on the fire path only: the loop body and the II do not change.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs leave_kernels_validate_at_every_fire,
+    invalid_leave_descriptions_refused.
+- id: REQ-TC-1101
+  title: The kernel validator checks a leave at every fire of every course
+  text: When the kernel validator checks a kernel with a leave word, the toolchain shall run every
+    validation course once more for each routine call, with that call setting the leave word, and compare the memory,
+    the left word, the iteration base and the returned count with the description's run that ends after that sample.
+  status: draft
+  notes: |-
+    Drafted by agent handoff2 on 2026-12-17 under REQ-TC-784 and REQ-TC-941; docs/design/ksyn.md 3.6.
+    crates/sharc-ksyn/src/validate.rs run_spec, symref.rs record_fire.
+  realizes:
+  - CAP-TC-COMPILE
+  category: safety
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs leave_kernels_validate_at_every_fire,
+    changed_leave_code_fails.
+- id: REQ-TC-1105
+  title: The kernel search's cache key ignores the guard's leave clause
+  text: When the kernel search keys a kernel with a leave word, the toolchain shall compute the cache key from the
+    description without the leave clause.
+  status: draft
+  notes: |-
+    Drafted by agent handoff2 on 2026-12-17 under REQ-TC-782; docs/design/ksyn.md 3.6. leave changes only the fire
+    code, so the cached schedule of the kernel without it replays and no cold search runs.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/validate.rs leave_kernels_validate_at_every_fire (the keys with and
+    without leave are equal).

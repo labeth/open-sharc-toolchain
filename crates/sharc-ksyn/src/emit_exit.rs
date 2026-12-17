@@ -145,6 +145,9 @@ impl Em<'_> {
         self.push(format!("R0 = {}", self.ctx_word(CTX_COUNT)));
         self.push("R1 = 0");
         self.push(format!("{} = R1", Self::elapsed_operand(tr)));
+        if let Some((_, left)) = tr.leave {
+            self.push(format!("{} = R1", dag_operand(left, tr.reg)));
+        }
         self.exit_label("dispatch");
         if let Some(b) = tr.budget {
             self.load_budget(tr, b);
@@ -163,12 +166,33 @@ impl Em<'_> {
         self.push(format!("{} = R0", self.ctx_word(CTX_LOOPS)));
     }
 
+    // TRLC-LINKS: REQ-TC-1100
+    /// At `next` (chains at the following iteration, the samples left in R0): when the
+    /// `leave` word's bit 31 is set, jump to `leave`, which stores R0 into `left` and
+    /// finishes the call through `done` with a zero segment.
+    fn leave_test(&mut self, tr: TrackState) {
+        let Some((word, _)) = tr.leave else {
+            return;
+        };
+        self.load_inst_word(tr, word);
+        self.push("R1 = PASS R1");
+        self.push(format!("IF LT JUMP {}", self.label("leave")));
+    }
+
     // TRLC-LINKS: REQ-TC-940
     /// Load the carried budget word described by `b` into `R1`, and zero into `R4`,
     /// preserving `R0` (`total_left`) and `I{tr.reg}` (holding the DM instance pointer)
     /// while respecting PGR 9-13.
     fn load_budget(&mut self, tr: TrackState, b: BudgetSlot) {
+        self.load_inst_word(tr, (b.bus, b.off));
+    }
+
+    // TRLC-LINKS: REQ-TC-940, REQ-TC-1100
+    /// Load the instance word `off` of part `bus` into `R1`, and zero into `R4`, preserving
+    /// `R0` and `I{tr.reg}` (holding the DM instance pointer) while respecting PGR 9-13.
+    fn load_inst_word(&mut self, tr: TrackState, (bus, off): (Bus, u32)) {
         let i = tr.reg;
+        let b = BudgetSlot { rem: 0, bus, off };
         if b.bus == Bus::Dm {
             self.push("R4 = 0");
             self.push(format!("R1 = {}", dag_operand(b.off, i)));
@@ -347,9 +371,15 @@ impl Em<'_> {
             self.push(format!("MODIFY(I{i}, {d})"));
         }
         if let Some(tr) = self.track {
+            self.leave_test(tr);
             self.push("R0 = PASS R0");
             self.push(format!("IF GT JUMP {}", self.label("dispatch")));
             self.push("R0 = 0");
+            if let Some((_, left)) = tr.leave {
+                self.exit_label("leave");
+                self.push(format!("{} = R0", dag_operand(left, tr.reg)));
+                self.push("R0 = 0");
+            }
             self.push(format!("{} = R0", self.ctx_word(tr.seg)));
             self.push(format!("JUMP {}", self.label("done")));
             return;

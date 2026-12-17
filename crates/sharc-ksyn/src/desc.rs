@@ -375,6 +375,9 @@ pub enum Stmt {
         exit: bool,
         /// Elapsed hot-iteration tracking and optional deadline budget word (REQ-TC-939).
         track: Track,
+        /// `leave OBJ`: after a fire, the kernel leaves at the sample boundary when the
+        /// word's bit 31 is set, the samples left in its `left` word (REQ-TC-1100).
+        leave: Option<usize>,
     },
 }
 
@@ -496,6 +499,28 @@ impl Desc {
             Track::Budget(o) => Some(o),
             _ => None,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1100
+    /// The table object whose bit 31, after a fire, makes the kernel leave (`leave OBJ`).
+    pub fn leave(&self) -> Option<usize> {
+        self.stmts.iter().find_map(|s| match s {
+            Stmt::Guard { leave, .. } => *leave,
+            _ => None,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-1105
+    /// The description without its `leave` clause (the search's cache key: `leave` changes
+    /// only the fire code, so the schedules of both replay).
+    pub fn without_leave(&self) -> Desc {
+        let mut d = self.clone();
+        for s in &mut d.stmts {
+            if let Stmt::Guard { leave, .. } = s {
+                *leave = None;
+            }
+        }
+        d
     }
 
     // TRLC-LINKS: REQ-TC-820, REQ-TC-939

@@ -85,6 +85,9 @@ pub struct Kernel {
     /// Index register held live across the kernel for tracked `elapsed` / `budget`
     /// accesses (`None` when not tracked, REQ-TC-940).
     pub track_i: Option<u8>,
+    /// The instance DM word holding the samples left when the kernel left on its `leave`
+    /// word (0 otherwise; `None` without `leave`, REQ-TC-1100).
+    pub left: Option<u32>,
     /// The kernel stores lanes conditionally on BTF (REQ-TC-902): its routine sets BTF again
     /// (PEx set, PEy clear) at its return.
     pub tf: bool,
@@ -231,6 +234,9 @@ pub struct CtxMap {
     /// Kept instance-DM elapsed hot iterations (`elapsed`, 2 words so SIMD fire stores stay
     /// inside it, REQ-TC-940).
     pub elapsed: Option<u32>,
+    /// Kept instance-DM samples left when the kernel leaves on its `leave` word (0 when it
+    /// does not leave, REQ-TC-1100).
+    pub left: Option<u32>,
     pub words: u32,
 }
 
@@ -249,9 +255,8 @@ impl CtxMap {
     /// Whether context word `w` is kept in the instance (iteration base, ring phases, and
     /// the 2-word `elapsed` slot of tracked guards).
     pub fn kept(&self, w: u32) -> bool {
-        w == CTX_BASE
-            || self.phase.iter().any(|p| p.1 == w)
-            || self.elapsed.is_some_and(|e| w == e || w == e + 1)
+        let tracked = self.elapsed.is_some_and(|e| w == e || w == e + 1) || self.left == Some(w);
+        w == CTX_BASE || self.phase.iter().any(|p| p.1 == w) || tracked
     }
 
     // TRLC-LINKS: REQ-TC-880
@@ -318,7 +323,14 @@ pub(crate) struct TrackState {
     pub fire_regs: [u8; 2],
     /// Budget-specific word and instance placement (`Some` iff `cx.d.budget().is_some()`).
     pub budget: Option<BudgetSlot>,
+    /// The `leave` word (bus, instance offset) and the instance DM word of `left`
+    /// (`Some` iff `cx.d.leave().is_some()`, REQ-TC-1100).
+    pub leave: Option<LeaveSlot>,
 }
+
+/// A `leave` guard's word (bus, instance offset) and the instance DM word of `left`
+/// (REQ-TC-1100).
+pub(crate) type LeaveSlot = ((Bus, u32), u32);
 
 /// The emitter's state.
 pub(crate) struct Em<'a> {
@@ -411,6 +423,7 @@ pub fn emit(cx: &Ctx, s: &Schedule) -> Result<Kernel, String> {
         exit: cx.d.exit_guard(),
         track: cx.d.track(),
         track_i: e.track.map(|t| t.reg),
+        left: e.track.and_then(|t| t.leave).map(|l| l.1),
         tf: e.tf_used(),
         spread: (e.stages.1 - e.stages.0) as u32,
         frame: e.frame_words(),
@@ -475,6 +488,10 @@ impl<'a> Em<'a> {
         }
         m.elapsed = Some(m.words);
         m.words += 2;
+        if d.leave().is_some() {
+            m.left = Some(m.words);
+            m.words += 1;
+        }
     }
 
     // TRLC-LINKS: REQ-TC-781, REQ-TC-940
@@ -638,7 +655,23 @@ impl<'a> Em<'a> {
             reg,
             fire_regs,
             budget,
+            leave: self.leave_slot()?,
         }))
+    }
+
+    // TRLC-LINKS: REQ-TC-1100
+    /// The `leave` word's bus and instance offset, and the instance DM word of `left`.
+    fn leave_slot(&self) -> Result<Option<LeaveSlot>, String> {
+        let Some(obj) = self.cx.d.leave() else {
+            return Ok(None);
+        };
+        let w = self.ctx.left.ok_or("leave guard missing left word")?;
+        let Home::Kept(k) = self.ctx.home(w) else {
+            return Err("left word is not kept in the instance".into());
+        };
+        let (bus, blk, word) = self.l.any(obj).ok_or("leave object not placed")?;
+        let blk_off = self.inst.blocks[blk].ok_or("leave object not in instance")?;
+        Ok(Some(((bus, blk_off + word), self.inst.kept + k)))
     }
 
     // TRLC-LINKS: REQ-TC-940

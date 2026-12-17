@@ -338,6 +338,21 @@ tracked `guard call` leaves the loop on a fire as an exit guard does. Table word
 block of their own. The validator adds courses with budgets 0, the count and one less, refills, and forced and guard
 fires from every site, and checks the elapsed word and the returned count (docs/design/clocking.md 4.22).
 
+**Leaving on a fire (REQ-TC-1100, REQ-TC-1101, REQ-TC-1105).** `guard ... leave TAB.OBJ` on a tracked guard (budget
+or elapsed), `OBJ` a table word among the guard's writes. A tracked fire already ends at a sample boundary: the
+routine ran the rest of sample n, and `next` has moved the chains to sample n+1. There the kernel loads the word
+(from the instance, DM or PM part), and when its bit 31 is set (a negative int, or a negative float such as `-1.0`)
+it stores the samples left (R0) into a kept instance word `left`, zeroes the segment and finishes through `done`.
+Otherwise it goes on to `dispatch` as before, and `left` stays 0. `done` advances the iteration base by the count less
+`left`, and the ring phases follow the chains. The contract has a line `leave TAB.OBJ left inst K`, and the kernel
+exposes `left` as `Kernel::left`. The caller resumes the samples left in another kernel (docs/design/clocking.md 4.36).
+The search's cache key prints the description without `leave`, so a kernel with it replays the schedule of the one
+without. The validator runs every course once more for each routine call (forced fires included), with that call
+setting the word to `-1.0` and every other one leaving `+inf`. It checks the memory as the description leaves it
+after the sample of that call, the `left` word, the iteration base and the returned R0 of 0. Mutations (inverted
+test, a dropped or wrong `left` store, the base advanced by the whole count) are refused
+(crates/sharc-ksyn/tests/validate.rs).
+
 ### 3.7 Residual guard calls (REQ-TC-858, REQ-TC-859)
 
 `guard call SYM if COND on v [keep ...] [writes OBJ,...] reads OBJ,...` is a residual call, the shape of a

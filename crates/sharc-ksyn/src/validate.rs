@@ -194,16 +194,8 @@ pub fn validate(cx: &Ctx, s: &Schedule, k: &Kernel) -> R<()> {
         p: Places::default(),
     };
     for sp in validation_specs(cx, k) {
-        c.p = c.places(sp.count);
-        c.p.fire = (0..sp.count).map(|n| sp.fired.contains(&n)).collect();
-        c.p.budget = sp.budget;
-        c.p.refill = sp.refill;
-        c.check().map_err(|e| {
-            format!(
-                "count {} fired {:?} budget {:?}: {e}",
-                sp.count, sp.fired, sp.budget
-            )
-        })?;
+        c.run_spec(&sp, None)?;
+        c.leave_runs(&sp)?;
     }
     Ok(())
 }
@@ -343,6 +335,45 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941, REQ-TC-1101
+    /// Check run `sp`, the routine setting the `leave` word at fire `leave_at`.
+    fn run_spec(&mut self, sp: &RunSpec, leave_at: Option<usize>) -> R<()> {
+        self.p = self.places(sp.count);
+        self.p.fire = (0..sp.count).map(|n| sp.fired.contains(&n)).collect();
+        self.p.budget = sp.budget;
+        self.p.refill = sp.refill.clone();
+        self.p.leave_at = leave_at;
+        self.check().map_err(|e| {
+            format!(
+                "count {} fired {:?} budget {:?} leave at fire {leave_at:?}: {e}",
+                sp.count, sp.fired, sp.budget
+            )
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-1101
+    /// With `leave`: run `sp` once more for each routine call, that call setting the word.
+    fn leave_runs(&mut self, sp: &RunSpec) -> R<()> {
+        if self.cx.d.leave().is_none() {
+            return Ok(());
+        }
+        for at in 0..self.fires() {
+            self.run_spec(sp, Some(at))?;
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-1101
+    /// The routine calls of the description's run of the current places (forced fires
+    /// included).
+    fn fires(&self) -> usize {
+        let mut w = World::default();
+        self.labels(&mut w);
+        symref::run(&mut w, (self.cx.orig, &self.k.layout), &self.p)
+            .fired
+            .len()
+    }
+
     // TRLC-LINKS: REQ-TC-784, REQ-TC-941
     /// Run both sides of one call and compare them.
     fn check(&self) -> R<()> {
@@ -359,7 +390,7 @@ impl Call<'_> {
         self.memory(&mut w, &mx.mem, &r.mem)?;
         self.guards(&mx, &r)?;
         self.routines(&mut w, &mx, &r)?;
-        self.context(&mx.mem)?;
+        self.context(&mx.mem, r.left)?;
         if self.cx.d.track() != Track::None {
             let got = mx.r[0][0];
             let want = V::C(r.final_elapsed);
@@ -763,12 +794,12 @@ impl Call<'_> {
 
     // TRLC-LINKS: REQ-TC-784
     /// Checks that every ring phase context word in `mem` advanced by the call's count.
-    fn check_ring_phases(&self, mem: &Mem) -> R<()> {
+    fn check_ring_phases(&self, mem: &Mem, run: u32) -> R<()> {
         for (r, w) in &self.k.ctx.phase {
             let RegionKind::Ring { len, step } = self.cx.d.regions[*r].kind else {
                 continue;
             };
-            let ph = i64::from(self.p.phases[r]) + i64::from(self.p.count) * i64::from(step);
+            let ph = i64::from(self.p.phases[r]) + i64::from(run) * i64::from(step);
             if mem.words.get(&self.ctx_addr(*w)).copied()
                 != Some(V::C(ph.rem_euclid(i64::from(len)) as u32))
             {
@@ -778,15 +809,19 @@ impl Call<'_> {
         Ok(())
     }
 
-    // TRLC-LINKS: REQ-TC-784, REQ-TC-941
-    /// The context block after the call: the iteration base advanced by the count, the
-    /// ring phases by the count's steps, and `k[elapsed]` zero on tracked kernels.
-    fn context(&self, mem: &Mem) -> R<()> {
+    // TRLC-LINKS: REQ-TC-784, REQ-TC-941, REQ-TC-1101
+    /// The context block after the call: the iteration base advanced by the samples run
+    /// (the count less `left`), the ring phases by their steps, `k[elapsed]` zero on tracked
+    /// kernels, and the `left` word.
+    fn context(&self, mem: &Mem, left: u32) -> R<()> {
         let word = |w: u32| mem.words.get(&self.ctx_addr(w)).copied();
-        if word(crate::emit::CTX_BASE) != Some(V::C(BASE + self.p.count)) {
-            return Err("the iteration base is not advanced by the count".into());
+        if word(crate::emit::CTX_BASE) != Some(V::C(BASE + self.p.count - left)) {
+            return Err("the iteration base is not advanced by the samples run".into());
         }
-        self.check_ring_phases(mem)?;
+        if (self.k.ctx.left).is_some_and(|w| word(w) != Some(V::C(left))) {
+            return Err(format!("the left word is not {left}"));
+        }
+        self.check_ring_phases(mem, self.p.count - left)?;
         if self.k.ctx.elapsed.is_some_and(|w| word(w) != Some(V::C(0))) {
             return Err("k[elapsed] is not zero at return".into());
         }
