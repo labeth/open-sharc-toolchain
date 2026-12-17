@@ -167,6 +167,12 @@ pub const SETTINGS: &[Setting] = &[
          firing costs at most this many times the plain loop; `call`: no bound (4.30)",
     ),
     s(
+        "SIR_CLOCK_PRESEARCH",
+        "1",
+        "the gain decision weighs what it can before the kernel search and skips the search of \
+         a loop it would refuse whatever kernel is found (4.35); 0: every loop searched first",
+    ),
+    s(
         "SIR_CLOCK_BLOCK",
         "32",
         "the gain decision's samples a call of the loop's function (4.27: the block of the Faust harnesses)",
@@ -336,9 +342,9 @@ mod tests {
         SETTINGS.iter().find(|x| x.name == name).unwrap().default
     }
 
-    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080
+    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092
     /// The flip (clocking.md 4.34): the master switch on, kept words and lazy shadows off,
-    /// the unprofiled bound at 2, one kernel a loop.
+    /// the unprofiled bound at 2, one kernel a loop; the decision before the search on (4.35).
     #[test]
     fn the_defaults_are_the_flip() {
         let want = [
@@ -348,6 +354,7 @@ mod tests {
             ("SIR_CLOCK_LAZY_SHADOWS", "0"),
             ("SIR_CLOCK_UNPROFILED", "2"),
             ("SIR_CLOCK_MODES", "0"),
+            ("SIR_CLOCK_PRESEARCH", "1"),
         ];
         for (name, value) in want {
             assert_eq!(default(name), value, "{name}");

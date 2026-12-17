@@ -60,6 +60,169 @@ thread_local! {
     static CAPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     /// The loops bound on this thread, until the driver takes them ([`take_bids`]).
     static BIDS: std::cell::RefCell<Vec<Bid>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Under [`deferring`]: the loops a kernel was asked for, none searched.
+    static ASKS: std::cell::RefCell<Option<Vec<Ask>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The search results of this process by the engine's cache key: a description searched
+/// again with the same budget (the driver's compile after its gain decision, a profile
+/// run's build and the build with its profile) is replayed, as from the cache file.
+static MEMO: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u64, sharc_ksyn::cache::Record>>,
+> = std::sync::OnceLock::new();
+
+// TRLC-LINKS: REQ-TC-1094
+/// The search result of this process with cache key `key`, if any.
+fn memo_get(key: u64) -> Option<sharc_ksyn::cache::Record> {
+    let m = MEMO.get()?.lock().ok()?;
+    m.get(&key).cloned()
+}
+
+// TRLC-LINKS: REQ-TC-1094
+/// Keeps the search result `r` with cache key `key` for the rest of the process.
+fn memo_put(key: u64, r: &sharc_ksyn::cache::Record) {
+    let m = MEMO.get_or_init(Default::default);
+    if let Ok(mut m) = m.lock() {
+        m.insert(key, r.clone());
+    }
+}
+
+/// A loop the pipeline asked a kernel for under [`deferring`]: what the gain decision can
+/// weigh before the search (sharc-cc `clockgain`, docs/design/clocking.md 4.35).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// The symbol of the function whose loop it is.
+    pub func: String,
+    /// The kernel's symbol.
+    pub kernel: String,
+    /// The exact iteration's symbol.
+    pub exact: String,
+    /// The kernel's instance may be in the program's (a front end's reserve): where it is
+    /// then depends on the kernel the search finds, and so does the exact iteration.
+    pub reserve: bool,
+    /// The loop's second kernel (the quiet one, clocking.md 4.33), weighed with its first.
+    pub paired: bool,
+    /// A lower bound of the II any search of its description finds (0: none known): the
+    /// engine's bound at the budget's stages, at most the serial schedule's length, the
+    /// least of the description's forms the search may take.
+    pub ii_floor: u32,
+    /// The estimate of today's code a kernel has to beat ([`Request::today`]).
+    pub today: usize,
+}
+
+// TRLC-LINKS: REQ-TC-1092
+/// Runs `f` (a compile) with every kernel request recorded and bound to a stand-in without
+/// a search ([`stand_in`]); what `f` returned and the requests. The compile's listing has
+/// each loop's exact iteration as a kernel's would be but for where the kernel's words are.
+pub fn deferring<T>(f: impl FnOnce() -> T) -> (T, Vec<Ask>) {
+    let prev = ASKS.with(|a| a.replace(Some(Vec::new())));
+    let r = f();
+    let asks = ASKS.with(|a| a.replace(prev)).unwrap_or_default();
+    (r, asks)
+}
+
+// TRLC-LINKS: REQ-TC-1092
+/// Under [`deferring`]: records request `r` and binds it to a stand-in ([`stand_in`]).
+fn deferred(r: &Request, cpu: Cpu) -> Option<Result<Bound, String>> {
+    ASKS.with(|a| a.borrow().is_some()).then(|| {
+        let name = r
+            .desc
+            .ksd
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("kernel "));
+        let ask = Ask {
+            func: r.func.to_string(),
+            kernel: format!("_{}", name.unwrap_or_default()),
+            exact: r.exact.to_string(),
+            reserve: r.reserve.is_some() || r.reserve_pm.is_some(),
+            paired: r.pairs_with.is_some(),
+            ii_floor: ii_floor(r, cpu),
+            today: r.today,
+        };
+        let b = stand_in(&ask.kernel, r);
+        ASKS.with(|a| a.borrow_mut().as_mut().map(|v| v.push(ask)));
+        Ok(b)
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1092
+/// A stand-in for the kernel `kernel` of request `r`, made without the engine: no code (its
+/// symbols stay undefined in a listing), no record, its instance outside the program's, the
+/// elapsed count (when tracked) in its first word and a word for each lane of each table
+/// object of the description after it, in data memory. A kernel the engine makes has the
+/// same table words, where its layout puts them; binding the loop to the stand-in gives the
+/// exact iteration such a kernel's would be but for those places.
+fn stand_in(kernel: &str, r: &Request) -> Bound {
+    let tables = stand_in_tables(&r.desc.ksd);
+    Bound {
+        kernel: kernel.to_string(),
+        inst_words: 1 + tables.len() as u32,
+        tables,
+        pm_words: 0,
+        min_count: 1,
+        resident: false,
+        record: Vec::new(),
+        rec_places: BTreeMap::new(),
+        elapsed_word: r.desc.has_elapsed.then_some(0),
+        asm: String::new(),
+        ii: 1,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1092
+/// The table words of [`stand_in`]: each lane of each object of description `text`'s table
+/// regions, from word 1 on (none when the text does not parse).
+fn stand_in_tables(text: &str) -> Vec<TableWord> {
+    let Ok(d) = ksd::parse(text) else {
+        return Vec::new();
+    };
+    let table = |o: &&sharc_ksyn::desc::Obj| {
+        d.regions[o.region].kind == sharc_ksyn::desc::RegionKind::Table
+    };
+    let mut out = Vec::new();
+    for o in d.objs.iter().filter(table) {
+        for e in [&o.x, &o.y].into_iter().take(usize::from(d.lanes)) {
+            out.push(TableWord {
+                word: 1 + out.len() as u32,
+                pm: false,
+                value: e.as_deref().and_then(Ref::parse),
+                int: o.int,
+            });
+        }
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1092
+/// A lower bound of the II [`make`] finds for request `r` on `cpu` (0: none): the least of
+/// the bounds of the forms [`synth_parts`] may search (the description as it is, with words
+/// in program memory, and with them in data memory). Each is the bound the search starts
+/// at (`SIR_CLOCK_MIN_II` included) and at most the serial schedule's length; with spill
+/// rounds (`SIR_CLOCK_SPILLS`) the description the engine schedules changes, so none.
+fn ii_floor(r: &Request, cpu: Cpu) -> u32 {
+    if setting("SIR_CLOCK_SPILLS") != 0 {
+        return 0;
+    }
+    let text = &r.desc.ksd;
+    let dm = DM_ONLY
+        .iter()
+        .fold(text.clone(), |t, (from, to)| t.replacen(from, to, 1));
+    let forms = match r.reserve_pm.is_some() {
+        true => vec![text.clone(), dm],
+        false => vec![dm],
+    };
+    let b = budget();
+    let floor = |t: &String| {
+        let desc = ksd::parse(t).ok()?;
+        let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF") != 0);
+        let cx = Ctx::new(&desc, model);
+        let lb = sharc_ksyn::bound::Bounds::of(&cx, b.stages).top().ii;
+        let lb = lb.max(1).max(b.min_ii);
+        let lb = sharc_ksyn::core::serial_length(&cx).map_or(lb, |s| lb.min(s));
+        u32::try_from(lb).ok()
+    };
+    forms.iter().map(floor).min().flatten().unwrap_or(0)
 }
 
 // TRLC-LINKS: REQ-TC-898
@@ -86,6 +249,9 @@ pub fn with<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
 /// The pipeline's maker: [`make`] for the target in effect.
 fn for_target(r: &Request) -> Result<Bound, String> {
     let cpu = CPU.with(|c| c.get()).unwrap_or_else(crate::target::cpu);
+    if let Some(b) = deferred(r, cpu) {
+        return b;
+    }
     let gain = settings::not_off("SIR_CLOCK_GAIN");
     let b = make(r, cpu, gain)?;
     BIDS.with(|v| {
@@ -226,11 +392,16 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
         let at = if r.spills.is_empty() { cx } else { &rcx };
         Some((sharc_ksyn::cache::replay(at, &r)?, r.spills))
     };
-    let record = cache
-        .as_deref()
-        .and_then(|c| sharc_ksyn::cache::get(c, key));
-    if let Some(s) = record.and_then(replay) {
-        return Ok(s);
+    let record = memo_get(key).or_else(|| {
+        cache
+            .as_deref()
+            .and_then(|c| sharc_ksyn::cache::get(c, key))
+    });
+    if let Some(r) = record {
+        memo_put(key, &r);
+        if let Some(s) = replay(r) {
+            return Ok(s);
+        }
     }
     let found = search::search_why(cx, b).map_err(|why| {
         if let Some(note) = &why.capped {
@@ -238,12 +409,13 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
         }
         why.to_string()
     })?;
+    let r = sharc_ksyn::cache::Record {
+        ii: found.sched.ii,
+        knobs: found.knobs.clone(),
+        spills: found.spills.clone(),
+    };
+    memo_put(key, &r);
     if let Some(c) = &cache {
-        let r = sharc_ksyn::cache::Record {
-            ii: found.sched.ii,
-            knobs: found.knobs.clone(),
-            spills: found.spills.clone(),
-        };
         let _ = sharc_ksyn::cache::put(c, key, &r);
     }
     Ok((found.sched, found.spills))

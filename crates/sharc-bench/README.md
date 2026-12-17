@@ -101,6 +101,7 @@ Environment variables:
 ```text
 sharc-bench FILE.c [--fast | --os] [--out N] [--hot N] [--asm] [--host] [--json] [--host-words]
                    [--sim A.c,B.sir [--check-facts]] [--cpu adsp-2156x]
+                   [--clock-profile-out FILE | --clock-profile-use FILE | --no-clock-profile]
 sharc-bench --all [--set O2,fast,Os] [--json]
 sharc-bench --update-budgets
 ```
@@ -120,3 +121,16 @@ sharc-bench --update-budgets
   clobbered register) stops at once with `crash: ...`, naming the branch that led there and the
   last instructions executed; an exit code other than main's is `crash: exit codes`.
 - A file that is identical to a harness kernel is also judged against its budget.
+- **Clocking profiles by default** (docs/design/clocking.md 4.30, 4.35). When the program
+  built for a profile run (`-fclock-profile-generate`) binds a clocked loop, sharc-bench first
+  runs it as a profile run on the same input (and the program built without the pass), then
+  compiles and measures with the profile it measured. Each source with a clocked loop gets
+  its lines in `SOURCE.clockprof` beside it (`--sim A.c,B.sir`: `B.sir.clockprof`), over the
+  lines of the same code already there; the lines of other code (the other processor's,
+  other options') are kept, so one file serves both CPUs. `sharc-cc` then compiles that
+  source with the file by itself, and `sharc-build` builds with it. A program without a
+  clocked loop is measured from the profile run's build (it is the default build), with
+  nothing written and no extra compile. `--clock-profile-out FILE` writes the whole profile
+  to FILE instead; `--clock-profile-use FILE` measures with a profile written before (no
+  profile run); `--no-clock-profile` measures without a profile (the unprofiled decision).
+  `--all` and `--update-budgets` measure without a profile.

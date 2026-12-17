@@ -144,6 +144,24 @@ impl Profile {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-1092
+    /// Whether the profile has a line for function `func` (with any key).
+    pub fn has_function(&self, func: &str) -> bool {
+        self.entries.keys().any(|(f, _)| f == func)
+    }
+
+    // TRLC-LINKS: REQ-TC-1090
+    /// This profile with the lines of `new` in place of its own with the same function and
+    /// key: a profile run's lines written over a file's, which keeps the lines of other code
+    /// (the other processor's, other options').
+    pub fn updated(&self, new: &Profile) -> Profile {
+        let mut p = self.clone();
+        for (k, e) in &new.entries {
+            p.entries.insert(k.clone(), *e);
+        }
+        p
+    }
+
     // TRLC-LINKS: REQ-TC-1021
     /// Adds a measured line.
     pub fn add(&mut self, func: &str, key: u64, e: Entry) {
@@ -206,6 +224,21 @@ pub struct Loop {
 thread_local! {
     /// The loops weighed on this thread since the last [`take_loops`].
     static LOOPS: RefCell<Vec<Loop>> = const { RefCell::new(Vec::new()) };
+    /// The kernels a profile run's build kept on this thread since the last [`take_kept`].
+    static KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// TRLC-LINKS: REQ-TC-1090
+/// Counts a kernel a profile run's build kept (`-fclock-profile-generate`).
+pub fn kept() {
+    KEPT.with(|k| k.set(k.get() + 1));
+}
+
+// TRLC-LINKS: REQ-TC-1090
+/// The kernels a profile run's build kept on this thread since the last call: none, and the
+/// build is the one without a profile (a harness then need not run or compile it again).
+pub fn take_kept() -> usize {
+    KEPT.with(|k| k.replace(0))
 }
 
 // TRLC-LINKS: REQ-TC-1020

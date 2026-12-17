@@ -11,7 +11,9 @@
 //!          -I dir, -D name[=value], -Os | -O2, -fno-unroll-loops, -fno-version-loops,
 //!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -fdouble64, -ffast-math,
 //!          -flong-double=40, -fwcet-safe,
-//!          -fclock-profile-generate, -fclock-profile-use=FILE (crate::clockprof),
+//!          -fclock-profile-generate, -fclock-profile-use=FILE, -fno-clock-profile
+//!          (crate::clockprof; a C or .sir input `X` is compiled with `X.clockprof` when that
+//!          file exists and neither -fclock-profile-use nor -fno-clock-profile is given),
 //!          --emit-sir,
 //!          -nostdlib, -lm (libm even with -nostdlib), -T memfile,
 //!          -Map file, -e entry,
@@ -31,15 +33,19 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
   -fno-modulo-sched              one code-growing transformation off each
   -ffast-math, -fdouble64, -flong-double=40
   -fwcet-safe                    keep the worst case of every loop: no clocked loop and no
-                                 kernel, whatever SIR_CLOCK* say (clocked loops are off by
-                                 default, SIR_CLOCK=1 SIR_CLOCK_KERNEL=1 turn them on; their
-                                 every-sample-fires cost is above the plain loop's). For
-                                 factory and firmware builds. -fno-wcet-safe undoes it.
+                                 kernel, whatever SIR_CLOCK* or a clocking profile say
+                                 (clocked loops are on by default, SIR_CLOCK=0 turns them
+                                 off; their every-sample-fires cost is above the plain
+                                 loop's). For factory and firmware builds. -fno-wcet-safe
+                                 undoes it.
   -fclock-profile-generate       a profile run's build: every clocked loop keeps its kernel
                                  and its note names the key of its code
   -fclock-profile-use=FILE       weigh each clocked loop at the fire rate a profile run
-                                 measured (sharc-bench --clock-profile-out; a line measured
-                                 on other code is ignored with a note)
+                                 measured (a line measured on other code is ignored with a
+                                 note). Without it a C or .sir input X uses X.clockprof
+                                 when that file exists (sharc-bench writes it), with a note
+  -fno-clock-profile             no clocking profile: X.clockprof and -fclock-profile-use
+                                 ignored (clocked loops weighed without a measured rate)
   -fwcet-info                    also the constant loop counts in .wcet.loops
   -fcircbuf, -fno-wrapped-rings, -fno-index-spans, -fipa-ra, -fno-ipa-ra
   --emit-sir, --whole-program, --units FILE
@@ -152,6 +158,9 @@ pub struct Opts {
     /// `-fclock-profile-generate`: a profile run's build: every bound kernel kept, every
     /// loop recorded with the key of its code (crate::clockprof).
     pub clock_profile_generate: bool,
+    /// `-fno-clock-profile`: no clocking profile, neither the one beside an input
+    /// ([`beside_profile`]) nor `-fclock-profile-use`.
+    pub no_clock_profile: bool,
     /// Hook flags enabled with `-f<flag>` (registered hooks, crate::hooks) and disabled with
     /// `-fno-<flag>`.
     pub flags: std::collections::BTreeSet<String>,
@@ -236,6 +245,9 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
         &["-fclock-profile-generate", "-fno-clock-profile-generate"],
         |o, a| o.clock_profile_generate = a == "-fclock-profile-generate",
     ),
+    (&["-fclock-profile", "-fno-clock-profile"], |o, a| {
+        o.no_clock_profile = a == "-fno-clock-profile"
+    }),
     (&["--whole-program", "-fwhole-program"], |o, _| {
         o.whole_program = true
     }),
@@ -467,13 +479,14 @@ pub fn to_sir(src: &str, name: &str, o: &Opts) -> Result<sir::Module, String> {
 pub fn to_asm(src: &str, name: &str, o: &Opts) -> Result<String, String> {
     // A loop bound to a kernel keeps it only when it beats the plain loop (REQ-TC-949).
     let fb = crate::clockgain::Feedback {
-        profile: o.clock_profile.as_ref(),
+        profile: o.clock_profile.as_ref().filter(|_| !o.no_clock_profile),
         generate: o.clock_profile_generate,
     };
-    crate::clockgain::gated(fb, || {
-        let m = to_sir(src, name, o)?;
-        crate::compile_opts(&m, o).map_err(|e| format!("{}: {}", name, e))
-    })
+    crate::clockgain::gated(
+        fb,
+        || to_sir(src, name, o),
+        |m| crate::compile_opts(m, o).map_err(|e| format!("{}: {}", name, e)),
+    )
 }
 
 // TRLC-LINKS: REQ-TC-131
@@ -628,9 +641,40 @@ pub fn input_object(path: &str, o: &Opts) -> Result<sharc_obj::Object, String> {
     let asm = if path.ends_with(".s") || path.ends_with(".asm") {
         src
     } else {
-        to_asm(&src, path, o)?
+        to_asm(&src, path, &*beside_profile(path, o)?)?
     };
     assemble(&asm, path, o)
+}
+
+// TRLC-LINKS: REQ-TC-1091
+/// The options for compiling the C or `.sir` input `path`: with the clocking profile
+/// `PATH.clockprof` beside it (sharc-bench writes it there, docs/design/clocking.md 4.35)
+/// when that file exists and the options name none (`-fclock-profile-use`), refuse one
+/// (`-fno-clock-profile`), or make a profile run's build or a WCET-safe one; a note says
+/// which profile is used.
+pub fn beside_profile<'a>(path: &str, o: &'a Opts) -> Result<std::borrow::Cow<'a, Opts>, String> {
+    let p = format!("{path}.clockprof");
+    if !reads_beside(o) || !Path::new(&p).is_file() {
+        return Ok(std::borrow::Cow::Borrowed(o));
+    }
+    let text =
+        std::fs::read_to_string(&p).map_err(|e| format!("cannot read clock profile {p}: {e}"))?;
+    let prof = crate::clockprof::Profile::parse(&text).map_err(|e| format!("{p}: {e}"))?;
+    eprintln!(
+        "sharc-cc: note: clock profile {p} (beside the source; -fno-clock-profile ignores it)"
+    );
+    Ok(std::borrow::Cow::Owned(Opts {
+        clock_profile: Some(prof),
+        ..o.clone()
+    }))
+}
+
+// TRLC-LINKS: REQ-TC-1091, REQ-TC-1095
+/// Whether a compile with options `o` reads a profile beside its source: no profile named
+/// or refused, not a profile run's build, not `-fwcet-safe`.
+fn reads_beside(o: &Opts) -> bool {
+    let chosen = o.clock_profile.is_some() || o.no_clock_profile;
+    !(chosen || o.clock_profile_generate || o.wcet_safe)
 }
 
 // TRLC-LINKS: REQ-TC-226, REQ-TC-227
@@ -712,7 +756,7 @@ fn compile_one(input: &str, o: &Opts) -> Result<(), String> {
         let m = to_sir(&src, input, o)?;
         write_file(&out("sir"), m.to_string())
     } else if o.asm_only {
-        let asm = to_asm(&src, input, o)?;
+        let asm = to_asm(&src, input, &*beside_profile(input, o)?)?;
         write_file(&out("s"), asm)
     } else {
         let obj = input_object(input, o)?;

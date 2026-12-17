@@ -2,7 +2,7 @@
 //! `sharc-build -o OUT.ldr [-T mem] [-I dir] [-D name[=v]] [-g] [--ext-init FILE] [-e entry]
 //!  [--nostdlib [-lm]] [--keep DIR] [--strict-dag] [--faust-sir PATH | --faust-via c [--faust
 //!  PATH]] [--faust-header DIR] [--exact] [-fwcet-safe] [-fclock-profile-use=FILE]
-//!  [-fclock-profile-generate] inputs...`
+//!  [-fno-clock-profile] [-fclock-profile-generate] inputs...`
 //!
 //! One command from sources to an SPI-slave boot stream: `.s`/`.asm` are assembled with
 //! sharc-as, `.c` compiled with the `sharc-cc` binary (`$SHARC_CC`, next to this program, or on
@@ -22,10 +22,16 @@
 //! clocked loop, every loop keeps the worst case of the plain pipeline (docs/design/clocking.md
 //! 4.25). Firmware and factory builds whose timing budget is the worst case use it.
 //!
-//! `-fclock-profile-use=FILE` and `-fclock-profile-generate` go to every `sharc-cc` run too
-//! (docs/design/clocking.md 4.30): the clocked loops weighed at the fire rates a profile run
-//! measured (`sharc-bench --clock-profile-out FILE` on a representative input), or every
-//! kernel kept for a profile run.
+//! Clocking profiles (docs/design/clocking.md 4.30, 4.35): the flow is to profile with
+//! `sharc-bench` on a representative input, then build. By default `sharc-bench` writes a
+//! module's profile beside it (`X.c.clockprof`, `X.sir.clockprof`), and `sharc-cc` compiles a
+//! C input `X.c` with `X.c.clockprof` when it exists, so a build of the same sources picks
+//! the profile up; a Faust program `NAME.dsp` is compiled with `NAME.dsp.clockprof` when it
+//! exists (its module is written to the build directory: put the profile sharc-bench wrote
+//! beside the module there). `-fclock-profile-use=FILE` (one profile for every run),
+//! `-fno-clock-profile` (none) and `-fclock-profile-generate` (every kernel kept, a profile
+//! run's build) go to every `sharc-cc` run. `-fwcet-safe` wins over all of them: no loop is
+//! clocked, whatever profile there is.
 //!
 //! `-lm` with `--nostdlib`: the link still goes through `sharc-cc` (`-nostdlib -lm`), which
 //! adds only the libm members the program calls (no crt0, no rt.c).
@@ -114,19 +120,42 @@ const USAGE: &str =
     "usage: sharc-build -o OUT.ldr [-T mem] [-I dir] [-D n[=v]] [-g] [--ext-init FILE] [-e entry]
          [--nostdlib [-lm]] [--keep DIR] [--strict-dag]
          [--faust-sir PATH | --faust-via c [--faust PATH]] [--faust-header DIR] [--exact]
-         [-fwcet-safe] [-fclock-profile-use=FILE] [-fclock-profile-generate] inputs...
+         [-fwcet-safe] [-fclock-profile-use=FILE] [-fno-clock-profile]
+         [-fclock-profile-generate] inputs...
 inputs: .c, .s/.asm, .o/.elf, and Faust programs NAME.dsp (C code includes \"NAME.h\";
 --faust-header DIR, else the --keep directory, else OUT's directory; -O2 -ffast-math,
 --exact without fast math; docs/faust.md)
--fwcet-safe: sharc-cc keeps the worst case of every loop (no clocked loop; firmware builds)
--fclock-profile-use=FILE: clocked loops weighed at a profile run's measured fire rates
-(sharc-bench --clock-profile-out FILE); -fclock-profile-generate: a profile run's build";
+-fwcet-safe: sharc-cc keeps the worst case of every loop (no clocked loop, whatever profile;
+firmware and factory builds)
+clocking profiles: profile with sharc-bench (it writes X.c.clockprof beside X.c), then build:
+X.c is compiled with X.c.clockprof and NAME.dsp with NAME.dsp.clockprof when they exist;
+-fclock-profile-use=FILE: that profile for every compile; -fno-clock-profile: none;
+-fclock-profile-generate: a profile run's build";
 
 // TRLC-LINKS: REQ-TC-947, REQ-TC-1025
 /// Whether option `a` goes to every `sharc-cc` run as it is: `-fwcet-safe`,
-/// `-fclock-profile-generate`, `-fclock-profile-use=FILE`.
+/// `-fclock-profile-generate`, `-fclock-profile-use=FILE`, `-fno-clock-profile`.
 fn passed_to_cc(a: &str) -> bool {
-    matches!(a, "-fwcet-safe" | "-fclock-profile-generate") || a.starts_with("-fclock-profile-use=")
+    matches!(
+        a,
+        "-fwcet-safe" | "-fclock-profile-generate" | "-fno-clock-profile"
+    ) || a.starts_with("-fclock-profile-use=")
+}
+
+// TRLC-LINKS: REQ-TC-1091
+/// The clocking profile of Faust program `dsp` for its module's compile: `DSP.clockprof`
+/// beside it when that file exists and no option names or refuses a profile (`sharc-cc`
+/// finds a C input's own; the module is written to the build directory, away from it).
+fn dsp_profile(dsp: &str, cflags: &[String]) -> Option<String> {
+    let named = cflags.iter().any(|f| {
+        f.starts_with("-fclock-profile-use=")
+            || matches!(
+                f.as_str(),
+                "-fno-clock-profile" | "-fclock-profile-generate"
+            )
+    });
+    let p = format!("{dsp}.clockprof");
+    (!named && Path::new(&p).is_file()).then(|| format!("-fclock-profile-use={p}"))
 }
 
 /// The command line.
@@ -335,14 +364,16 @@ impl Cli {
     }
 
     // TRLC-LINKS: REQ-TC-030, REQ-TC-055
-    /// Compiles a Faust module `src` into `o`: `-O2 -ffast-math` (`--exact`: `-O2`).
-    fn compile_faust(&self, src: &Path, o: &Path) {
+    /// Compiles a Faust module `src` of program `dsp` into `o`: `-O2 -ffast-math`
+    /// (`--exact`: `-O2`), with the program's clocking profile ([`dsp_profile`]).
+    fn compile_faust(&self, (dsp, src): (&str, &Path), o: &Path) {
         let mut c = Command::new(sharc_cc());
         c.arg("-c").arg(src).arg("-o").arg(o).arg("-O2");
         if !self.exact {
             c.arg("-ffast-math");
         }
         c.args(&self.cflags);
+        c.args(dsp_profile(dsp, &self.cflags));
         run_cc(c);
     }
 
@@ -360,7 +391,7 @@ impl Cli {
                 "s" | "S" | "asm" => self.assemble(p, &o),
                 "dsp" => {
                     have_c = true;
-                    self.compile_faust(faust[k].as_deref().unwrap_or(p), &o);
+                    self.compile_faust((f, faust[k].as_deref().unwrap_or(p)), &o);
                 }
                 "c" => {
                     have_c = true;

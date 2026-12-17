@@ -398,6 +398,29 @@ catalog:
     definition: sharc-bench runs with --clock-profile-out FILE, which runs the program built with
       -fclock-profile-generate and built without the clocking pass in the simulator and writes a clocking profile
       (crates/sharc-bench/src/sim.rs clock_profile, docs/design/clocking.md 4.30).
+  - id: EVT-BENCH-CLOCKED
+    name: sharc-bench measures a program with a clocked loop without a profile option
+    definition: sharc-bench measures a program whose profile run's build (-fclock-profile-generate) binds a clocked
+      loop, with none of --clock-profile-out, --clock-profile-use and --no-clock-profile (docs/design/clocking.md
+      4.35).
+  - id: EVT-CC-PROFILE-BESIDE
+    name: the compiler compiles a source with a clocking profile beside it
+    definition: sharc-cc (also through sharc-build) compiles a source X, X.clockprof exists, and none of
+      -fclock-profile-use, -fno-clock-profile, -fclock-profile-generate and -fwcet-safe is given (a Faust program
+      NAME.dsp in sharc-build, NAME.dsp.clockprof; docs/design/clocking.md 4.35).
+  - id: EVT-CLOCK-PRESEARCH
+    name: the clocking decision can refuse a bound loop before the kernel search
+    definition: The gain decision's lower bounds on a bound loop's costs (the kernel's initiation interval from its
+      description, the caller and the exact iteration bound to a stand-in) already refuse the loop
+      (crates/sharc-cc/src/clockgain.rs before_search, SIR_CLOCK_PRESEARCH on, docs/design/clocking.md 4.35).
+  - id: EVT-CLOCK-PRESEARCH-REFUSED
+    name: the clocking decision refuses a loop before the kernel search
+    definition: The gain decision refuses a bound loop from its lower bounds, without the engine's search for its
+      kernel (crates/sharc-cc/src/clockgain.rs before_search).
+  - id: EVT-CLOCK-SEARCH-AGAIN
+    name: a compile needs the same kernel description twice
+    definition: One sharc-cc process asks the engine for the kernel of a description it searched before (the driver
+      compiles a module with the kernels, then without the refused ones; crates/sharc-cc/src/clockk.rs schedule).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

@@ -46,7 +46,17 @@ as the plain pipeline compiles it (the listing of a build without the pass): use
 factory and firmware builds whose timing budget is the worst case, so they stay today's
 when the default flips; `-fno-wcet-safe` undoes
 it. `-Os` never clocks a loop. `sharc-build -fwcet-safe` and `sharc-faust --sharc-cc BIN
--fwcet-safe` pass it on. `sharc-cc --help` lists the options.
+-fwcet-safe` pass it on. **Clocking profiles** (clocking.md 4.30, 4.35): a C or `.sir`
+input `X` is compiled with the profile `X.clockprof` beside it when that file exists
+(`sharc-bench X ...` writes it by default; a note names the file), so the decision weighs
+the fire rate measured on the bench input; `-fclock-profile-use=FILE` names one instead and
+`-fno-clock-profile` uses none. A line measured on other code (another processor, other
+options, a changed source) is ignored with a note. `-fwcet-safe` wins over any profile.
+The decision weighs what it can before the kernel search and skips the search of a loop
+it would refuse whatever kernel was found (no single plain hardware loop, a kernel that
+cannot beat the plain loop or the unprofiled bound from a lower bound of its II), with
+the listing the search would have given (`SIR_CLOCK_PRESEARCH=0` searches every loop
+first). `sharc-cc --help` lists the options.
 Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
 
 ## Coverage

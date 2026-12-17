@@ -112,3 +112,35 @@ fn a_wild_jump_is_a_crash() {
         assert!(e.contains("_bench_run+"), "{}: {}", cpu, e);
     }
 }
+
+// TRLC-LINKS: REQ-TC-1090
+/// By default a program without a clocked loop is measured as it was built, nothing written
+/// beside it; `--no-clock-profile` gives the same; it excludes `--clock-profile-out`.
+#[test]
+fn a_program_without_a_clocked_loop_writes_no_profile() {
+    let dir = std::env::temp_dir().join(format!("sharc-bench-cli-prof-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("k.c"), KERNEL).unwrap();
+    let bench = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sharc-bench"))
+            .arg("k.c")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let by_default = bench(&["--json", "--out", "4"]);
+    assert!(
+        by_default.status.success(),
+        "{}",
+        String::from_utf8_lossy(&by_default.stderr)
+    );
+    assert!(!dir.join("k.c.clockprof").exists(), "nothing written");
+    let none = bench(&["--json", "--out", "4", "--no-clock-profile"]);
+    assert!(none.status.success());
+    assert_eq!(none.stdout, by_default.stdout, "the same measurement");
+    let both = bench(&["--no-clock-profile", "--clock-profile-out", "p.txt"]);
+    assert!(!both.status.success());
+    assert!(String::from_utf8_lossy(&both.stderr).contains("exclude each other"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

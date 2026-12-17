@@ -4,7 +4,7 @@
 //! ```text
 //! sharc-bench FILE.c [--fast | --os] [--out N] [--hot N] [--asm] [--host] [--json]
 //!             [--host-words] [--sim A.c,B.sir [--check-facts]] [--cpu adsp-2156x]
-//!             [--clock-profile-out FILE | --clock-profile-use FILE]
+//!             [--clock-profile-out FILE | --clock-profile-use FILE | --no-clock-profile]
 //! sharc-bench --all [--set O2,fast,Os] [--json]
 //! sharc-bench --update-budgets
 //! ```
@@ -17,10 +17,16 @@
 //! the x86 build stays FILE.c; `--check-facts` also runs them in the sir interpreter with the
 //! modules' promises checked and requires the simulator's words. `--cpu adsp-2156x` compiles
 //! for SHARC+ (`-mcpu=adsp-2156x`) and runs on the simulator's SHARC+ core (the x86 build is
-//! unchanged). `--clock-profile-out FILE` first runs the program as a clocking profile run
-//! (`sim::clock_profile`, docs/design/clocking.md 4.30), writes the profile to FILE, then
-//! compiles and measures with it (`-fclock-profile-use=FILE`); `--clock-profile-use FILE`
-//! measures with a profile written before. A file
+//! unchanged). A single file is measured with a clocking profile of the same run by
+//! default (docs/design/clocking.md 4.30, 4.35): when the program built for a profile run
+//! (`-fclock-profile-generate`) binds a clocked loop, it runs as a profile run
+//! (`sim::profile_sources`) and the sources are compiled and measured with the profile it
+//! measured; each source with a clocked loop gets its lines in `SOURCE.clockprof` beside it
+//! (the lines of other code there are kept), which `sharc-cc` and `sharc-build` then use. A
+//! program without one is measured as it was built, nothing written. `--clock-profile-out
+//! FILE` writes the whole profile to FILE instead; `--clock-profile-use FILE` measures with
+//! a profile written before (no profile run); `--no-clock-profile` measures without one.
+//! `--all` and `--update-budgets` measure without a profile. A file
 //! named like a harness kernel uses that kernel's oracles and budget. `--all` checks every
 //! kernel against every oracle and its budget. `--update-budgets` measures every kernel in
 //! every set, rewrites `budgets.toml` and the docs/perf.md table.
@@ -30,7 +36,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: sharc-bench FILE.c [--fast | --os] [--out N] [--hot N] [--asm] \
                      [--host] [--json] [--host-words] [--sim A.c,B.sir [--check-facts]] \
-                     [--cpu adsp-2156x] [--clock-profile-out FILE | --clock-profile-use FILE]\n       \
+                     [--cpu adsp-2156x] [--clock-profile-out FILE | --clock-profile-use FILE \
+                     | --no-clock-profile]\n       \
                      sharc-bench --all [--set O2,fast,Os] [--json]\n       \
                      sharc-bench --update-budgets";
 
@@ -39,9 +46,10 @@ struct Args {
     sim: Vec<String>,
     check_facts: bool,
     cpu: sharc_isa::target::Cpu,
-    /// `--clock-profile-out FILE`, `--clock-profile-use FILE`.
+    /// `--clock-profile-out FILE`, `--clock-profile-use FILE`, `--no-clock-profile`.
     clock_out: Option<String>,
     clock_use: Option<String>,
+    no_clock: bool,
     set: Set,
     sets: Vec<Set>,
     out: u32,
@@ -85,11 +93,13 @@ fn other_flag(a: &mut Args, x: &str) -> bool {
     true
 }
 
-// TRLC-LINKS: REQ-TC-150
-/// The flags of `--sim` runs (`--check-facts`).
+// TRLC-LINKS: REQ-TC-150, REQ-TC-1090
+/// The flags of `--sim` runs (`--check-facts`) and of the clocking profile
+/// (`--no-clock-profile`).
 fn sim_flag(a: &mut Args, x: &str) -> bool {
     a.check_facts |= x == "--check-facts";
-    x == "--check-facts"
+    a.no_clock |= x == "--no-clock-profile";
+    matches!(x, "--check-facts" | "--no-clock-profile")
 }
 
 // TRLC-LINKS: REQ-TC-071
@@ -142,10 +152,17 @@ fn parse_cpu(v: Option<String>) -> Result<sharc_isa::target::Cpu, String> {
 /// `--sim`: runs the listed sources (a harness and a `.sir` module) in the simulator; with
 /// `--check-facts` also in the sir interpreter with the promises checked, and in a bit-exact
 /// set the two must agree.
-fn run_sim_sources(a: &Args, o: &sharc_cc::driver::Opts) -> Result<sim::Run, String> {
+fn run_sim_sources(
+    a: &Args,
+    o: &sharc_cc::driver::Opts,
+    built: Option<&[(String, sharc_obj::Object)]>,
+) -> Result<sim::Run, String> {
     let srcs = read_sources(&a.sim)?;
     let refs: Vec<(&str, &str)> = srcs.iter().map(|(s, n)| (s.as_str(), n.as_str())).collect();
-    let r = sim::run_sources(&refs, (a.out, a.hot), (o, &|_, x| x))?;
+    let r = match built {
+        Some(objs) => sim::run_objects(objs, (a.out, a.hot), (o, &|_, x| x))?,
+        None => sim::run_sources(&refs, (a.out, a.hot), (o, &|_, x| x))?,
+    };
     if !a.check_facts {
         return Ok(r);
     }
@@ -181,6 +198,7 @@ fn parse() -> Result<Args, String> {
         cpu: sharc_isa::target::Cpu::Adsp2146x,
         clock_out: None,
         clock_use: None,
+        no_clock: false,
         set: Set::O2,
         sets: vec![Set::O2],
         out: 4,
@@ -364,46 +382,53 @@ fn print_text(a: &Args, (name, status): (&str, &str), r: &sim::Run) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1024, REQ-TC-1025
-/// The clocking profile of the measurement: `--clock-profile-use FILE` read, or
-/// `--clock-profile-out FILE` measured by a profile run of the program (the `--sim` sources
-/// when given, else the file) and written.
+// TRLC-LINKS: REQ-TC-1024, REQ-TC-1025, REQ-TC-1090
+/// The clocking profile of the measurement: `--clock-profile-use FILE` read; none with
+/// `--no-clock-profile`; else measured by a profile run of the program (the `--sim` sources
+/// when given, else the file `path`) and written to `--clock-profile-out FILE`, or by
+/// default each source's lines beside it ([`sim::profile_written`]). A program whose
+/// profile run's build binds no loop is measured without a profile, from that build's
+/// objects.
 fn clock_profile(
     a: &Args,
+    path: &str,
     (src, name): (&str, &str),
-) -> Result<Option<sharc_cc::clockprof::Profile>, String> {
+) -> Result<sim::Profiling, String> {
     let parse = |t: &str, f: &str| {
         sharc_cc::clockprof::Profile::parse(t).map_err(|e| format!("{}: {}", f, e))
     };
-    match (&a.clock_out, &a.clock_use) {
-        (Some(_), Some(_)) => {
-            Err("--clock-profile-out and --clock-profile-use exclude each other".into())
-        }
-        (None, Some(f)) => {
-            let t = std::fs::read_to_string(f).map_err(|e| format!("{}: {}", f, e))?;
-            parse(&t, f).map(Some)
-        }
-        (Some(f), None) => {
-            let srcs = if a.sim.is_empty() {
-                vec![(src.to_string(), name.to_string())]
-            } else {
-                read_sources(&a.sim)?
-            };
-            let refs: Vec<(&str, &str)> =
-                srcs.iter().map(|(s, n)| (s.as_str(), n.as_str())).collect();
-            let o = sharc_cc::driver::Opts {
-                cpu: a.cpu,
-                ..a.set.opts()
-            };
-            let p = sim::clock_profile(&refs, &o)?;
-            std::fs::write(f, p.text()).map_err(|e| format!("{}: {}", f, e))?;
-            Ok(Some(p))
-        }
-        (None, None) => Ok(None),
+    let given = [a.clock_out.is_some(), a.clock_use.is_some(), a.no_clock];
+    if given.iter().filter(|g| **g).count() > 1 {
+        return Err(
+            "--clock-profile-out, --clock-profile-use and --no-clock-profile exclude each other"
+                .into(),
+        );
     }
+    if let Some(f) = &a.clock_use {
+        let t = std::fs::read_to_string(f).map_err(|e| format!("{}: {}", f, e))?;
+        return Ok((Some(parse(&t, f)?), None));
+    }
+    if a.no_clock {
+        return Ok((None, None));
+    }
+    let (paths, srcs) = if a.sim.is_empty() {
+        (
+            vec![path.to_string()],
+            vec![(src.to_string(), name.to_string())],
+        )
+    } else {
+        (a.sim.clone(), read_sources(&a.sim)?)
+    };
+    let refs: Vec<(&str, &str)> = srcs.iter().map(|(s, n)| (s.as_str(), n.as_str())).collect();
+    let o = sharc_cc::driver::Opts {
+        cpu: a.cpu,
+        ..a.set.opts()
+    };
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    sim::profile_written((&refs, &paths), &o, a.clock_out.as_deref())
 }
 
-// TRLC-LINKS: REQ-TC-071
+// TRLC-LINKS: REQ-TC-071, REQ-TC-1090
 fn one(a: &Args, path: &str) -> Result<(), String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?;
     let name = std::path::Path::new(path)
@@ -411,18 +436,19 @@ fn one(a: &Args, path: &str) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .ok_or("bad file name")?
         .to_string();
+    let (profile, built) = clock_profile(a, path, (&src, &name))?;
     let o = sharc_cc::driver::Opts {
         cpu: a.cpu,
-        clock_profile: clock_profile(a, (&src, &name))?,
+        clock_profile: profile,
         ..a.set.opts()
     };
     if a.asm {
         write_asm((&src, &name), &o)?;
     }
-    let r = if a.sim.is_empty() {
-        sim::run((&src, &name), (a.out, a.hot), &o)?
-    } else {
-        run_sim_sources(a, &o)?
+    let r = match (a.sim.is_empty(), &built) {
+        (true, Some(objs)) => sim::run_objects(objs, (a.out, a.hot), (&o, &|_, x| x))?,
+        (true, None) => sim::run((&src, &name), (a.out, a.hot), &o)?,
+        (false, b) => run_sim_sources(a, &o, b.as_deref())?,
     };
     let status = status(a, (&src, &name), &r)?;
     if a.json {

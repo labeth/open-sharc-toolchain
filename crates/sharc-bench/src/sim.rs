@@ -281,13 +281,35 @@ pub fn run_sources(
     for (src, name) in sources {
         kernel.push((name.to_string(), compile_edited((name, src), o, edit)?));
     }
+    run_objects(&kernel, (words, hot), (o, edit))
+}
+
+// TRLC-LINKS: REQ-TC-071, REQ-TC-1090
+/// [`run_sources`] of sources already compiled (`kernel`, objects by name).
+pub fn run_objects(
+    kernel: &[(String, Object)],
+    (words, hot): (u32, usize),
+    (o, edit): (&sharc_cc::driver::Opts, AsmEdit),
+) -> Result<Run, String> {
     let with_main = |main: &str| -> Result<Object, String> {
         let m = compile_edited(("main.c", main), o, edit)?;
-        let mut objs = kernel.clone();
+        let mut objs = kernel.to_vec();
         objs.push(("main.c".to_string(), m));
         Ok(sharc_cc::driver::link(objs, o)?.exe)
     };
     measure((&with_main(MAIN_INIT)?, &with_main(MAIN_RUN)?), words, hot)
+}
+
+/// What a clocking profile run of several sources measured ([`profile_sources`]).
+#[derive(Debug, Default)]
+pub struct Profiled {
+    /// The profile of every loop.
+    pub profile: sharc_cc::clockprof::Profile,
+    /// The lines of each source's loops, in the sources' order.
+    pub by_source: Vec<sharc_cc::clockprof::Profile>,
+    /// When the profile run's build bound no loop: its objects (by name), which are the
+    /// build without a profile, so a measurement need not compile them again.
+    pub unbound: Option<Vec<(String, Object)>>,
 }
 
 // TRLC-LINKS: REQ-TC-1024
@@ -305,49 +327,167 @@ pub fn clock_profile(
     sources: &[(&str, &str)],
     o: &sharc_cc::driver::Opts,
 ) -> Result<sharc_cc::clockprof::Profile, String> {
+    Ok(profile_sources(sources, o)?.profile)
+}
+
+// TRLC-LINKS: REQ-TC-1024, REQ-TC-1090
+/// [`clock_profile`] with each source's lines apart. When the profile run's build binds no
+/// loop (no clocked loop the decision weighs), nothing is run: the profile is empty and the
+/// build's objects are returned ([`Profiled::unbound`]).
+pub fn profile_sources(
+    sources: &[(&str, &str)],
+    o: &sharc_cc::driver::Opts,
+) -> Result<Profiled, String> {
     let generate = sharc_cc::driver::Opts {
         clock_profile_generate: true,
         clock_profile: None,
         ..o.clone()
     };
-    sharc_cc::clockprof::take_loops();
-    let clocked = build_run(sources, &generate)?;
-    let loops = sharc_cc::clockprof::take_loops();
+    let (mut objs, owner) = generated(sources, &generate)?;
+    let mut out = Profiled {
+        by_source: vec![Default::default(); sources.len()],
+        ..Profiled::default()
+    };
+    if sharc_cc::clockprof::take_kept() == 0 {
+        out.unbound = Some(objs);
+        return Ok(out);
+    }
+    let main = compile_edited(("main.c", MAIN_RUN), &generate, &|_, a| a)?;
+    objs.push(("main.c".to_string(), main));
+    let clocked = sharc_cc::driver::link(objs, &generate)?.exe;
     let plain = sir::clock::settings::with("SIR_CLOCK", "0", || build_run(sources, &generate))?;
     let (k, p) = (exec(&clocked)?, exec(&plain)?);
     if (k.code, p.code) != (7, 7) {
         return Err(format!("crash: exit codes {} {}", k.code, p.code));
     }
-    let mut prof = sharc_cc::clockprof::Profile::default();
-    for l in &loops {
-        let entries = |s: &str| {
-            let a = symbol(&clocked, s).ok_or_else(|| format!("no symbol {s}"))?;
-            Ok::<u64, String>(k.hist.get(&a).map_or(0, |c| c.0))
+    for (l, at) in &owner {
+        let Some(e) = measured(l, ((&clocked, &k), (&plain, &p)), o.cpu)? else {
+            continue;
         };
-        let (samples, plain_cycles) = match iterations((&plain, o.cpu), &p.hist, &l.func) {
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!(
-                    "sharc-bench: note: clock profile: {} left out ({e})",
-                    l.func
-                );
-                continue;
-            }
-        };
-        let fire_cycles = [&l.routine, &l.exact]
-            .iter()
-            .map(|f| function(&clocked, f).map(|r| cycles(&k.hist, r)))
-            .sum::<Result<u64, String>>()?;
-        let e = sharc_cc::clockprof::Entry {
-            samples,
-            fires: entries(&l.routine)?,
-            calls: entries(&l.kernel)?,
-            plain_cycles,
-            fire_cycles,
-        };
-        prof.add(&l.func, l.key, e);
+        out.profile.add(&l.func, l.key, e);
+        out.by_source[*at].add(&l.func, l.key, e);
     }
-    Ok(prof)
+    Ok(out)
+}
+
+/// A profile run's objects of `sources` (built with options `generate`), and the loops
+/// the gain decision weighed in them, each with the index of its source.
+type Generated = (
+    Vec<(String, Object)>,
+    Vec<(sharc_cc::clockprof::Loop, usize)>,
+);
+
+// TRLC-LINKS: REQ-TC-1024, REQ-TC-1090
+/// The objects of `sources` built with `generate` (a profile run's options), and each
+/// loop the gain decision weighed with the source it is in; the count of kept kernels
+/// ([`sharc_cc::clockprof::take_kept`]) is the build's.
+fn generated(
+    sources: &[(&str, &str)],
+    generate: &sharc_cc::driver::Opts,
+) -> Result<Generated, String> {
+    sharc_cc::clockprof::take_loops();
+    sharc_cc::clockprof::take_kept();
+    let mut objs = Vec::new();
+    let mut owner = Vec::new();
+    for (k, (src, name)) in sources.iter().enumerate() {
+        objs.push((
+            name.to_string(),
+            compile_edited((name, src), generate, &|_, a| a)?,
+        ));
+        owner.extend(
+            sharc_cc::clockprof::take_loops()
+                .into_iter()
+                .map(|l| (l, k)),
+        );
+    }
+    Ok((objs, owner))
+}
+
+// TRLC-LINKS: REQ-TC-1024
+/// What the runs measured of loop `l`: `clocked` (the profile run's program, run as `k`)
+/// and `plain` (without the pass, run as `p`) on processor `cpu`. None, with a note, when
+/// its function has no single hardware loop in the plain program.
+fn measured(
+    l: &sharc_cc::clockprof::Loop,
+    ((clocked, k), (plain, p)): ((&Object, &Exec), (&Object, &Exec)),
+    cpu: sharc_isa::target::Cpu,
+) -> Result<Option<sharc_cc::clockprof::Entry>, String> {
+    let entries = |s: &str| {
+        let a = symbol(clocked, s).ok_or_else(|| format!("no symbol {s}"))?;
+        Ok::<u64, String>(k.hist.get(&a).map_or(0, |c| c.0))
+    };
+    let (samples, plain_cycles) = match iterations((plain, cpu), &p.hist, &l.func) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!(
+                "sharc-bench: note: clock profile: {} left out ({e})",
+                l.func
+            );
+            return Ok(None);
+        }
+    };
+    let fire_cycles = [&l.routine, &l.exact]
+        .iter()
+        .map(|f| function(clocked, f).map(|r| cycles(&k.hist, r)))
+        .sum::<Result<u64, String>>()?;
+    Ok(Some(sharc_cc::clockprof::Entry {
+        samples,
+        fires: entries(&l.routine)?,
+        calls: entries(&l.kernel)?,
+        plain_cycles,
+        fire_cycles,
+    }))
+}
+
+/// The clocking profile a measurement is compiled with, and the objects of the sources when
+/// the profile run built them as the measurement would (no loop bound, no profile).
+pub type Profiling = (
+    Option<sharc_cc::clockprof::Profile>,
+    Option<Vec<(String, Object)>>,
+);
+
+// TRLC-LINKS: REQ-TC-1090
+/// sharc-bench's profile run of `sources` (read from `paths`) before a measurement
+/// (docs/design/clocking.md 4.35): the profile to compile with, written to `out` when given
+/// ([`clock_profile`]'s whole profile), else each source's lines to `PATH.clockprof` beside
+/// it over the lines of the same code already there (the lines of other code, another
+/// processor's or other options', are kept), with a note. When the profile run's build binds
+/// no loop: no profile, nothing written beside the sources, and that build's objects.
+pub fn profile_written(
+    (sources, paths): (&[(&str, &str)], &[&str]),
+    o: &sharc_cc::driver::Opts,
+    out: Option<&str>,
+) -> Result<Profiling, String> {
+    let p = profile_sources(sources, o)?;
+    if let Some(f) = out {
+        std::fs::write(f, p.profile.text()).map_err(|e| format!("{}: {}", f, e))?;
+    }
+    if let Some(objs) = p.unbound {
+        return Ok((None, Some(objs)));
+    }
+    if out.is_none() {
+        write_beside(paths, &p.by_source)?;
+    }
+    Ok((Some(p.profile), None))
+}
+
+// TRLC-LINKS: REQ-TC-1090
+/// Writes each source's profile lines (`by_source`, in the order of `paths`) to
+/// `PATH.clockprof` over the lines of the same code already there; a note for each.
+fn write_beside(paths: &[&str], by_source: &[sharc_cc::clockprof::Profile]) -> Result<(), String> {
+    for (path, lines) in paths.iter().zip(by_source) {
+        if lines.is_empty() {
+            continue;
+        }
+        let f = format!("{path}.clockprof");
+        let old = match std::fs::read_to_string(&f) {
+            Ok(t) => sharc_cc::clockprof::Profile::parse(&t).map_err(|e| format!("{f}: {e}"))?,
+            Err(_) => Default::default(),
+        };
+        std::fs::write(&f, old.updated(lines).text()).map_err(|e| format!("{f}: {e}"))?;
+        eprintln!("sharc-bench: note: clock profile written to {f}");
+    }
+    Ok(())
 }
 
 // TRLC-LINKS: REQ-TC-1024

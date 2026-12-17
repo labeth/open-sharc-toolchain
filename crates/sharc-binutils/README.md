@@ -18,3 +18,10 @@ plus their load images.
 [--nostdlib] [--keep DIR] inputs...`: one command from `.s`/`.c`/`.o` to a verified SPI-slave
 boot stream (+ OUT.elf, OUT.map, size report). `.c` goes through the `sharc-cc` binary
 (`$SHARC_CC`, next to sharc-build, or PATH), which also links crt0 and libsharc-rt.
+Clocking profiles (docs/design/clocking.md 4.35): profile with `sharc-bench` on a
+representative input (it writes `X.c.clockprof` beside each source with a clocked loop),
+then build: `sharc-cc` compiles `X.c` with `X.c.clockprof`, and a Faust program `NAME.dsp`
+is compiled with `NAME.dsp.clockprof` when it exists. `-fclock-profile-use=FILE` (one
+profile for every compile), `-fno-clock-profile` (none) and `-fclock-profile-generate` go
+to every compile. Firmware and factory builds use `-fwcet-safe`, which wins over every
+profile: no loop is clocked.

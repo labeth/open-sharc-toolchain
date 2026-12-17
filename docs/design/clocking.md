@@ -2307,6 +2307,102 @@ upper bounds): trk (`trkp.sir`, `-O2 -ffast-math`, empty kernel cache, the defau
 beside the test suite) 294-373 s, of which the `-O2` compiles search for a kernel the estimate cannot weigh. A warm
 compile (`SIR_CLOCK_CACHE`) is seconds.
 
+### 4.35 Profiles by default, and the decision before the search (REQ-TC-1090..1095, drafts, 2026-12-17)
+
+Agent prof2, the owner's decision: a default measurement and a default build get the profiled decision of 4.30,
+and the compile does not search for a kernel the decision will refuse.
+
+**The flow.**
+
+1. `sharc-bench PROGRAM` (no profile option) builds the program as a profile run's build
+   (`-fclock-profile-generate`). When that build binds a clocked loop, it runs the program in the simulator on the
+   measured input, with the plain build beside it, and writes each module's lines to `MODULE.clockprof` beside the
+   module (`--sim A.c,B.sir`: `B.sir.clockprof`). Lines of the same function and key are replaced; other lines (the
+   other CPU's, other options') stay, so one file serves both CPUs. Then it compiles with the profile and measures
+   (REQ-TC-1090). A program with no clocked loop is measured from the profile run's build (it is the default
+   build); nothing is written and nothing is compiled again. `--clock-profile-out FILE` writes FILE instead,
+   `--clock-profile-use FILE` measures with a profile written before, and `--no-clock-profile` measures with the
+   unprofiled rule. These three exclude each other. `--all` and `--update-budgets` measure without a profile.
+2. `sharc-cc X` compiles with `X.clockprof` when it exists and no `-fclock-profile-use` or `-fno-clock-profile` is
+   given, and says `note: clock profile X.clockprof (beside the source; -fno-clock-profile ignores it)`
+   (REQ-TC-1091). A line whose key is not the loop's (an edited loop) is ignored with a note (REQ-TC-1022).
+3. `sharc-build` passes `-fclock-profile-use`, `-fclock-profile-generate`, `-fno-clock-profile` and `-fwcet-safe`
+   to every compile. A C input's profile is found by sharc-cc; a Faust program `NAME.dsp` is compiled with
+   `NAME.dsp.clockprof`. Firmware and factory builds use `-fwcet-safe`, which wins over every profile: no loop is
+   clocked (REQ-TC-1095).
+
+A profile run's build and `-fwcet-safe` never read a file beside the source.
+
+**The decision before the search** (REQ-TC-1092, REQ-TC-1093, `clockgain::gated`, setting `SIR_CLOCK_PRESEARCH`,
+default 1). Without it, the driver compiles with every bound loop's kernel searched, then compiles plain, then
+decides. trk.sir's loop was searched (II 290 / 360) and refused every time: 297 s / 206 s at `-O2` and
+369 s / 245 s at `-O2 -ffast-math` (adsp-2146x / adsp-2156x). Now the driver first compiles with each loop bound to
+a stand-in (`clockk::deferring`). The stand-in is the request's description with no search: no code, its table words
+from the description in data memory after the elapsed count. Then it compiles plain, and for each loop takes:
+
+- T, the plain loop's least path, and the plain function around its loop;
+- C, the bound function's cost around the call less the plain one's. This comes from the stand-in, whose instance
+  words are the fewest at the lowest offsets, so a kernel's caller is never cheaper;
+- the exact iteration's typical path. It is a kernel's own exact iteration but for where the kernel's words are;
+- II_min, the description's lower bound on the initiation interval (`sharc_ksyn::bound`, the same forms the
+  search tries), capped at today's instructions.
+
+The decision is refused before the search when any of these holds:
+
+- there is no cost estimate, or the exact iteration calls out or has a loop. This is what the decision after the
+  search refuses too;
+- II_min reaches today's instructions: no kernel. The other loops are then compiled as before, and when the build
+  without the refused loops is not the plain one (a reserve's init functions), the driver runs the full search;
+- II_min + C/n >= T: the kernel loses at any fire rate;
+- with no measured rate, II_min + C/n + exact > `SIR_CLOCK_UNPROFILED` x T: every sample firing costs more than the
+  bound. A loop the profile names is weighed after the search, with its measured rate.
+
+Each term is a lower bound on its counterpart after the search, so a loop refused before the search would have been
+refused after it, and the listing is the one the search gave. The loops the check does not refuse are searched and
+decided as before, with the refused ones left plain (`with_refused`). A search runs once a compile; the second
+compile reads it from memory (REQ-TC-1094). Paired loops (4.33) are not decided before the search. Note:
+`kernel _ckcomputetrk_1: before the search: II at least 105 and +730 in the caller at least over 32 samples = at
+least 128 cycles a sample at no fire, the plain loop at least 163; every sample firing at least 363 with the exact
+iteration's 235: the loop stays plain: no measured rate, and every sample firing costs more than 2 times the plain
+loop (326)`.
+
+**Listings.** With no profile beside a source, the identity check against main 94afcb40 (the sharc-bench kernels,
+the integration programs and trk; both CPUs; `-O2`, `-O2 -ffast-math`, `-Os`; no setting given) finds 0 of 192
+differing. The golden hashes, budgets and the ledger do not move. clock_beside.rs checks the band program, both
+CPUs. Its busy profile refuses the kernel and its quiet one keeps it. The file beside the source is picked up with
+the same listing. `-fno-clock-profile` and a stale file give the plain listing. A refusal before the search (bound
+0.1) runs no search and gives the listing of `SIR_CLOCK_PRESEARCH=0`. A kept kernel gives the same listing with the
+check on and off.
+
+**trk** (`trkp`, sharc-bench `--fast`, cycles a sample adsp-2146x / adsp-2156x, nothing set but the search cache;
+every hash today's: 5e6318e4 bench, 008d70a0 held tone):
+
+| sharc-bench run | bench | held tone | profile written |
+|---|---:|---:|---|
+| default (a profile run on the measured input) | 134.1 / 154.2 | 145.9 / 165.7 | fires 11 of 256 / 150 of 4096 |
+| `--clock-profile-use` the bench's profile | | 145.9 / 165.7 | (none) |
+| `--no-clock-profile` | 192.0 / 205.9 | | (none) |
+
+The default run gives the profiled numbers of 4.34 with no option: the bench 30% / 25% faster than main, the held
+tone 3.5 / 3.0 times. The bench's profile decides the held tone as its own does. The default run takes about
+160 s / 130 s with a warm search cache (the profile run's build, two simulator runs, the final compile, the
+measured run), against about 90 s / 70 s without a profile.
+
+**Compile time** (trk.sir, cold: no search cache, nothing set; main and the branch one after the other, on a
+shared 8-thread machine):
+
+| trk.sir | main 94afcb40 | this branch | listing |
+|---|---:|---:|---|
+| adsp-2146x `-O2` | 262 s | 70 s | the same (refused before the search: the exact iteration calls `__sharc_fdiv`) |
+| adsp-2146x `-O2 -ffast-math` | 309 s | 61 s | the same (refused before the search: every sample firing at least 363 > 326) |
+| adsp-2156x `-O2` | 208 s | 53 s | the same (as on the adsp-2146x) |
+| adsp-2156x `-O2 -ffast-math` | 211 s | 55 s | the same (every sample firing at least 365 > 346) |
+
+What is left is the compile with the stand-ins (about 23-26 s: the clocked function's back end, without a search)
+and the plain compile (about 15 s), against about 17 s for `SIR_CLOCK=0`. The four compiles ran one at a time at a
+load of 1.2-2.9; main's compiles for the identity check took 297 / 369 s (adsp-2146x) and 206 / 245 s
+(adsp-2156x). A loop the check does not refuse costs the stand-in compile on top of today's search.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
@@ -2409,6 +2505,12 @@ compile (`SIR_CLOCK_CACHE`) is seconds.
 - REQ-TC-1057: a loop whose second kernel cannot be built keeps its first (4.33).
 - REQ-TC-1058: the modes of a call tested with one compare where they are integer words (4.33).
 - REQ-TC-1080: a default build keeps no instance word of a bound loop out of the program's instance after a call (4.34).
+- REQ-TC-1090: sharc-bench measures a program with a clocked loop with the profile of its own input (4.35).
+- REQ-TC-1091: sharc-cc and sharc-build read the clocking profile beside a source (4.35).
+- REQ-TC-1092: the decision refuses a loop before the kernel search when no kernel can be kept (4.35).
+- REQ-TC-1093: a decision before the search gives the listing the search would (4.35).
+- REQ-TC-1094: a kernel search runs once a compile (4.35).
+- REQ-TC-1095: -fwcet-safe wins over every clocking profile (4.35).
 
 ## 6. Gates (S2)
 
@@ -2426,12 +2528,14 @@ about 2x on an unknown input (none is kept unprofiled today; trk stays plain). A
 shadows are off by default (4.34). Firmware and factory builds give `-fwcet-safe`: their listings are today's.
 (Before 4.34 the pipeline was off by default and the flip waited on measured wins; the history is in 4.25.)
 
-## 7. Status (2026-12-16)
+## 7. Status (2026-12-17)
 
 `sir::clock` is in the pipeline after the first `canon_loops` of the function stage, on by default (sections 4.25
 and 4.34): every setting and its default is in `sir::clock::settings`, a kernel is kept only when the gain decision
 keeps it (unprofiled: under the bound of 4.30), `SIR_CLOCK=0` gives the build without the pass, and a function
-compiled with `-fwcet-safe` or `-Os` is never clocked. The entries below from before 2026-12-15 describe the pass
+compiled with `-fwcet-safe` or `-Os` is never clocked. sharc-bench profiles by default and writes the profile beside
+each module, which sharc-cc and sharc-build then read, and a loop the decision cannot keep is refused before the
+kernel search (4.35). The entries below from before 2026-12-15 describe the pass
 when each stage was off by default, and those before 4.34 the master switch off.
 
 - Faust trk: lifted (188 stored words: 100 held, 5 counters, 48 shadows, 35 tick), 105 assumptions, 31 rows. Hot

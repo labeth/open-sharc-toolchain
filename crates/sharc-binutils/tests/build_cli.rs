@@ -102,3 +102,48 @@ fn sharc_build_map_is_deterministic() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// TRLC-LINKS: REQ-TC-1091, REQ-TC-1095
+/// A C input's clocking profile beside it (`X.c.clockprof`, sharc-bench writes it): the
+/// build reads it (a malformed one stops it, naming the file), `-fno-clock-profile` and
+/// `-fwcet-safe` build without it. Needs sharc-cc (`$SHARC_CC` or built in `target/`);
+/// without it the test says so and passes.
+#[test]
+fn sharc_build_takes_the_profile_beside_a_source() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cc = std::env::var_os("SHARC_CC")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            ["target/release/sharc-cc", "target/debug/sharc-cc"]
+                .iter()
+                .map(|b| root.join(b))
+                .find(|p| p.exists())
+        });
+    let Some(cc) = cc else {
+        eprintln!("skipped: needs sharc-cc (SHARC_CC)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("sharc-build-prof-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.c"), "int main(void) { return 0; }\n").unwrap();
+    std::fs::write(dir.join("main.c.clockprof"), "_f 00ab 1\n").unwrap();
+    let build = |flag: Option<&str>| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_sharc-build"));
+        c.current_dir(&dir).env("SHARC_CC", &cc);
+        c.args(["-o", "app.ldr"]).args(flag).arg("main.c");
+        c.output().unwrap()
+    };
+    let o = build(None);
+    assert!(!o.status.success(), "the profile beside main.c is read");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("main.c.clockprof: clock profile line 1"), "{e}");
+    for flag in ["-fno-clock-profile", "-fwcet-safe"] {
+        let o = build(Some(flag));
+        assert!(
+            o.status.success(),
+            "{flag}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

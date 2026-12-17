@@ -559,6 +559,12 @@ publications:
   - REQ-TC-1065
   - REQ-TC-1066
   - REQ-TC-1080
+  - REQ-TC-1090
+  - REQ-TC-1091
+  - REQ-TC-1092
+  - REQ-TC-1093
+  - REQ-TC-1094
+  - REQ-TC-1095
 inferenceHints:
   exclude:
   - target/**

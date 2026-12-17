@@ -558,9 +558,15 @@ fn caller_cost(with: &Code, kernel: &str, plain: &Code) -> Result<i64, String> {
     let sites = (0..with.ins.len()).filter(|&x| is_call(with, x) && names(&with.ins[x]));
     let bound = sites.filter_map(|x| through(&flow, x)).min();
     let bound = bound.ok_or("no path through the kernel's call")?;
+    Ok(i64::from(bound) - i64::from(plain_around(plain)?))
+}
+
+// TRLC-LINKS: REQ-TC-1001, REQ-TC-1092
+/// What the plain function `plain` costs a call around its loop: the fewest instructions
+/// from its entry through its one hardware loop to a return, the loop left out.
+fn plain_around(plain: &Code) -> Result<u32, String> {
     let (a, _) = one_loop(plain, "the plain code")?;
-    let plain = through(&collapsed(plain), a - 1).ok_or("no path through the plain loop")?;
-    Ok(i64::from(bound) - i64::from(plain))
+    through(&collapsed(plain), a - 1).ok_or_else(|| "no path through the plain loop".into())
 }
 
 /// The terms of the decision for one kernel, in instructions (an issue cycle each) but
@@ -926,35 +932,253 @@ fn weigh(bid: &Bid, t: &Terms, rate: &Rate) -> (bool, String) {
     (keep, note)
 }
 
-// TRLC-LINKS: REQ-TC-949, REQ-TC-1020
-/// Runs `compile` (the source to assembly, the pass as the settings say) under the gain
-/// decision: when it bound loops, compiles again without the pass and keeps each kernel only
-/// when its cost estimate beats the plain loop's (module docs), at the rate `fb`'s profile
-/// measured where it has one; the assembly of the decision. A note on standard error per
-/// bound loop. With `fb.generate` every kernel is kept (a profile run's build) and every
-/// loop recorded ([`crate::clockprof::take_loops`]).
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1020, REQ-TC-1092
+/// Runs the compile (`sir`, the source to its optimised module with the pass as the
+/// settings say, then `back`, the module to assembly) under the gain decision: when it
+/// bound loops, compiles again without the pass and keeps each kernel only when its cost
+/// estimate beats the plain loop's (module docs), at the rate `fb`'s profile measured where
+/// it has one; the assembly of the decision. A note on standard error per bound loop. With
+/// `fb.generate` every kernel is kept (a profile run's build) and every loop recorded
+/// ([`crate::clockprof::take_loops`]).
+///
+/// The decision first weighs what it can before any kernel search (docs/design/clocking.md
+/// 4.35, `SIR_CLOCK_PRESEARCH`): the module is compiled with the searches deferred, each
+/// loop bound to a stand-in for its kernel ([`clockk::deferring`]); when no loop asked for
+/// a kernel that compile is the output. Otherwise the plain compile comes
+/// next, and a loop the decision would refuse whatever kernel the search found
+/// ([`before_search`]) is kept as it is without a search. The
+/// assembly is the one the decision after the searches gives; where that depends on whether
+/// a skipped search would have found a kernel (every loop refused or without a kernel, and
+/// the build with nothing bound is not the plain one), the skipped loops are searched after
+/// all.
 pub fn gated(
     fb: Feedback<'_>,
-    compile: impl Fn() -> Result<String, String>,
+    sir: impl Fn() -> Result<sir::Module, String>,
+    back: impl Fn(&sir::Module) -> Result<String, String>,
 ) -> Result<String, String> {
+    let compile = || back(&sir()?);
     if !weighs(fb) {
         return compile();
     }
+    if fb.generate || !settings::not_off("SIR_CLOCK_PRESEARCH") {
+        return searched(fb, &compile, (None, &Early::default()));
+    }
     clockk::take_bids();
-    let with = compile()?;
+    let (m, asks) = clockk::deferring(&sir);
+    let m = m?;
+    if asks.is_empty() {
+        return back(&m);
+    }
+    let stood = back(&m)?;
+    let plain = settings::with("SIR_CLOCK", "0", compile)?;
+    let early = before_search(&asks, (&stood, &plain), fb.profile);
+    searched(fb, &compile, (Some(plain), &early))
+}
+
+/// The loops the decision settles before their search ([`before_search`]): the kernels
+/// (their symbols) it would refuse whatever the search found, those the search could not
+/// give ([`clockk::make`] refuses them), and the note of each.
+#[derive(Debug, Default)]
+struct Early {
+    refused: BTreeSet<String>,
+    none: BTreeSet<String>,
+    notes: Vec<String>,
+}
+
+impl Early {
+    // TRLC-LINKS: REQ-TC-1092
+    /// Every kernel whose search is skipped.
+    fn skipped(&self) -> BTreeSet<String> {
+        self.refused.union(&self.none).cloned().collect()
+    }
+}
+
+// TRLC-LINKS: REQ-TC-949, REQ-TC-1020, REQ-TC-1092
+/// The compile with the kernels of `early` skipped and the decision on the loops it bound
+/// against the plain compile (`plain`, when already made).
+/// Refused loops are compiled plain; when every bound loop is refused the plain compile is
+/// the output.
+fn searched(
+    fb: Feedback<'_>,
+    compile: &dyn Fn() -> Result<String, String>,
+    (plain, early): (Option<String>, &Early),
+) -> Result<String, String> {
+    let plain_of = |p: Option<String>| match p {
+        Some(p) => Ok(p),
+        None => settings::with("SIR_CLOCK", "0", compile),
+    };
+    clockk::take_bids();
+    let with = sir::clock::with_refused(early.skipped(), compile)?;
     let bids = clockk::take_bids();
     if bids.is_empty() {
-        return Ok(with);
+        if early.refused.is_empty() {
+            early
+                .notes
+                .iter()
+                .for_each(|n| eprintln!("sharc-cc: note: {n}"));
+            return Ok(with);
+        }
+        // Refused if found, else no kernel: the output is the plain compile or the one
+        // with nothing bound, which only the search tells apart when they differ.
+        let plain = plain_of(plain)?;
+        if with == plain {
+            early
+                .notes
+                .iter()
+                .for_each(|n| eprintln!("sharc-cc: note: {n}"));
+            return Ok(plain);
+        }
+        return searched(fb, compile, (Some(plain), &Early::default()));
     }
-    let plain = settings::with("SIR_CLOCK", "0", &compile)?;
-    let refused = refusals(&bids, (&with, &plain), fb);
-    let out = match refused.len() {
-        0 => Ok(with),
-        k if k == bids.len() => Ok(plain),
-        _ => sir::clock::with_refused(refused, &compile),
+    early
+        .notes
+        .iter()
+        .for_each(|n| eprintln!("sharc-cc: note: {n}"));
+    let plain = plain_of(plain)?;
+    let mut refused = refusals(&bids, (&with, &plain), fb);
+    let out = if refused.len() == bids.len() {
+        Ok(plain)
+    } else if refused.is_empty() {
+        Ok(with)
+    } else {
+        refused.extend(early.skipped());
+        sir::clock::with_refused(refused, compile)
     };
     clockk::take_bids();
     out
+}
+
+// TRLC-LINKS: REQ-TC-1092, REQ-TC-1093
+/// What the decision can settle of the loops `asks` before their searches, from the plain
+/// compile `plain`, the compile with the kernels' stand-ins `stood` ([`clockk::deferring`])
+/// and the profile. A loop has no cost estimate whatever kernel is found when its function's plain
+/// code gives no `T` or no cost around its loop (no single hardware loop), or when its
+/// exact iteration runs a loop or calls a function. A lower bound of the kernel's cost a
+/// sample (its II's bound, the bound function's set-up at least the plain function's cost
+/// around its loop less, the kernel's own cost a call and its way back at least nothing)
+/// at no fire that is at least `T` never beats the plain loop; at every sample firing
+/// (with the exact iteration's typical fire path) above the unprofiled bound times `T`
+/// (4.30), at the default rate, the bound refuses it. Both use the plain loop's `T` read
+/// from the listing, so neither applies to a loop whose function has a line in the profile
+/// (its `T` may be measured). A stand-in's exact iteration is a kernel's but for where the
+/// kernel's words are (the same instructions, other offsets), read only where the
+/// kernel's instance is outside the program's (no reserve), as every kernel's then is.
+/// A loop whose II bound is not below the estimate of today's code gets no kernel
+/// ([`clockk::make`]). A loop's second kernel is weighed with its first, after the search.
+fn before_search(
+    asks: &[clockk::Ask],
+    (stood, plain): (&str, &str),
+    profile: Option<&Profile>,
+) -> Early {
+    let fp = functions(plain);
+    let fs = functions(stood);
+    let n = settings::number("SIR_CLOCK_BLOCK");
+    let mut early = Early::default();
+    for a in asks.iter().filter(|a| !a.paired) {
+        let Some((refused, why)) = early_one(a, (&fs, &fp), (profile, n)) else {
+            continue;
+        };
+        let set = if refused {
+            &mut early.refused
+        } else {
+            &mut early.none
+        };
+        set.insert(a.kernel.clone());
+        early
+            .notes
+            .push(format!("kernel {}: before the search: {why}", a.kernel));
+    }
+    early
+}
+
+// TRLC-LINKS: REQ-TC-1092, REQ-TC-1093
+/// [`before_search`] of one loop: `Some((true, note))` refused whatever its kernel,
+/// `Some((false, note))` no kernel, `None` searched.
+fn early_one(
+    a: &clockk::Ask,
+    (fs, fp): (&BTreeMap<String, Code>, &BTreeMap<String, Code>),
+    (profile, n): (Option<&Profile>, u32),
+) -> Option<(bool, String)> {
+    let (t, caller, exact) = match least_terms(a, (fs, fp)) {
+        Ok(x) => x,
+        Err(e) => {
+            return Some((
+                true,
+                format!("no cost estimate ({e}); the loop stays plain"),
+            ))
+        }
+    };
+    if a.ii_floor == 0 {
+        return None;
+    }
+    if a.ii_floor as usize >= a.today {
+        let why = format!(
+            "no kernel: II at least {} against {} instructions today",
+            a.ii_floor, a.today
+        );
+        return Some((false, why));
+    }
+    if profile.is_some_and(|p| p.has_function(&a.func)) {
+        return None;
+    }
+    unwinnable(a, (t, caller, exact), n).map(|why| (true, why))
+}
+
+// TRLC-LINKS: REQ-TC-1092, REQ-TC-1093
+/// Why request `a`'s loop stays plain whatever kernel is found, from the lower bounds
+/// ([`least_terms`]: the plain loop `t`, the caller's `caller`, the exact iteration's
+/// `exact`) over `n` samples a call; `None` when they do not settle it.
+fn unwinnable(a: &clockk::Ask, (t, caller, exact): (u32, i64, u32), n: u32) -> Option<String> {
+    // A sample at no fire: II + (B + C) / n with B >= 0.
+    let least = f64::from(a.ii_floor) + caller as f64 / f64::from(n.max(1));
+    let plain = f64::from(t);
+    let head = format!(
+        "II at least {} and {caller:+} in the caller at least over {n} samples = at least \
+         {least:.0} cycles a sample at no fire, the plain loop at least {t}",
+        a.ii_floor
+    );
+    if least >= plain {
+        return Some(format!("{head}: the loop stays plain at any fire rate"));
+    }
+    let rate = fire_rate(&a.func, n, None);
+    let bound = unprofiled_bound().filter(|_| rate.unprofiled);
+    let every = least + f64::from(exact);
+    bound.filter(|b| every > b * plain).map(|b| {
+        format!(
+            "{head}; every sample firing at least {every:.0} with the exact iteration's \
+             {exact}: the loop stays plain: no measured rate, and every sample firing costs \
+             more than {b} times the plain loop ({:.0})",
+            b * plain
+        )
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1092
+/// The lower bounds [`early_one`] weighs for request `a`, from the build with stand-ins
+/// (`fs`) and the plain one (`fp`): the plain loop's least path `T`; the bound function's
+/// cost around the call less the plain one's around its loop (the stand-in's: its words
+/// the fewest, at the lowest offsets; at least minus the plain function's when the loop
+/// was not bound to it); and the exact iteration's typical path (0 when not bound). An
+/// error: no estimate (as the decision after the search has none).
+fn least_terms(
+    a: &clockk::Ask,
+    (fs, fp): (&BTreeMap<String, Code>, &BTreeMap<String, Code>),
+) -> Result<(u32, i64, u32), String> {
+    let pc = get(fp, &a.func)?;
+    let (t, around) = (plain_cost(pc)?.0, plain_around(pc)?);
+    let bound = |s: &str| fs.get(s).filter(|c| !c.ins.is_empty() && !a.reserve);
+    let exact = match bound(&a.exact) {
+        Some(c) => {
+            fire_paths(c, "")
+                .map_err(|e| format!("the exact iteration: {e}"))?
+                .typical
+        }
+        None => 0,
+    };
+    let caller = bound(&a.func)
+        .and_then(|w| caller_cost(w, &a.kernel, pc).ok())
+        .unwrap_or(-i64::from(around));
+    Ok((t, caller, exact))
 }
 
 // TRLC-LINKS: REQ-TC-949, REQ-TC-1020
@@ -1020,6 +1244,9 @@ fn partner(bids: &[Bid], i: usize) -> Option<usize> {
 // TRLC-LINKS: REQ-TC-949, REQ-TC-1020
 /// Prints the note of decision `d` on `b` and records its loop for a profile run.
 fn report(b: &Bid, d: &Decision, generate: bool) {
+    if generate {
+        clockprof::kept();
+    }
     let run = match (generate, d.key) {
         (true, Some(k)) => format!("; profile key {k:016x}, kept for the profile run"),
         (true, None) => "; kept for the profile run".to_string(),
