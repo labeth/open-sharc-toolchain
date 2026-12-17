@@ -2439,6 +2439,26 @@ Tests:
   call before it and an empty call after it; both CPUs, with and without a record. Outputs and instance (with the
   counter) match the interpreter's.
 
+Measured (trk, sharc-bench defaults: the profile run on the measured input, `--fast`; cycles a sample, 2146x / 2156x;
+hashes bench 5e6318e4, held tone 008d70a0 in every row):
+
+| | main (MODES=0) | MODES=1, the hand-off |
+|---|---:|---:|
+| bench (256) | 134.1 / 154.2 | 123.9 / 144.3 |
+| held tone (4096) | 145.9 / 165.7 | 145.5 / 166.2 |
+| every fire (`SIR_CLOCK_FIRE=1`, 256) | 192.0 / 205.9 | 192.0 / 205.9 |
+
+- With every sample firing, the gain decision keeps no kernel in either build, so that row is the plain loop.
+- On the tone the hand-off saves 14 forced fires (164 -> 150) and 1.2 c/s on the 2146x (gain off: 147.0 -> 145.8).
+- The two kernels' caller still costs about 1.4 c/s more a sample (the mode test and the second run test a call).
+  merge_pure (one value per pure instruction of the shared preheader) takes 14 instructions a call off the 2156x
+  path and 0.8 c/s off its bench, but not its tone.
+- **`SIR_CLOCK_MODES` stays 0.** The 2156x held tone is 0.5 c/s slower than main, and the rule is: faster bench on
+  both CPUs, a tone not slower, every fire not higher. Refusing the quiet kernel on the 2156x would keep its tone but
+  lose its bench gain, so that fails the rule too.
+- Next steps for the tone: the caller's per-call cost (the mode test, the dirty marks), and the first kernel's
+  dearer fires in the two-kernel build (4.33).
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
