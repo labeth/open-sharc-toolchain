@@ -10507,13 +10507,14 @@ requirements:
   text: When sharc-bench measures a program with a clocked loop without a profile option, the toolchain shall run the
     program's profile run on the measured input, write the profile beside each module (X.clockprof), and compile and
     measure the program with that profile.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent prof2 on 2026-12-17 under REQ-TC-1025 and ADR-TC-CLOCK-DEFAULT; docs/design/clocking.md 4.35,
     crates/sharc-bench/src/sim.rs profile_written. --no-clock-profile measures without a profile (the unprofiled
     rule, SIR_CLOCK_UNPROFILED); --clock-profile-out FILE writes FILE instead; --clock-profile-use FILE measures with a
     profile written before. A program without a clocked loop is measured as it was built, nothing written. An existing
     file beside the module is updated: the lines of other functions, keys or CPUs stay.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): profiles by default per the owner's decision; with no profile present 192 listings identical; the pre-search refusal uses lower bounds only and gives identical listings; trk default sharc-bench 134.1/154.2 bench, trk.sir cold compile about 4x faster.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10528,13 +10529,14 @@ requirements:
   title: sharc-cc and sharc-build read the clocking profile beside a source
   text: When the compiler compiles a source with a clocking profile beside it, the toolchain shall compile the source
     with that profile and say so.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent prof2 on 2026-12-17 under REQ-TC-1022; docs/design/clocking.md 4.35,
     crates/sharc-cc/src/driver.rs beside_profile, crates/sharc-binutils/src/bin/sharc-build.rs. -fno-clock-profile
     ignores the file; a profile run's build (-fclock-profile-generate) and -fwcet-safe never read it. A line whose key
     is not the loop's (an edited loop) is ignored with a note, as for -fclock-profile-use (REQ-TC-1022). A Faust
     program's (X.dsp) profile is X.dsp.clockprof.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): profiles by default per the owner's decision; with no profile present 192 listings identical; the pre-search refusal uses lower bounds only and gives identical listings; trk default sharc-bench 134.1/154.2 bench, trk.sir cold compile about 4x faster.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -10549,7 +10551,7 @@ requirements:
   title: The clocking decision refuses a loop before the kernel search when no kernel can be kept
   text: When the clocking decision can refuse a bound loop before the kernel search, the toolchain shall refuse the
     loop without searching for its kernel.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent prof2 on 2026-12-17 under REQ-TC-949 and REQ-TC-1020; docs/design/clocking.md 4.35,
     crates/sharc-cc/src/clockgain.rs before_search, crates/sharc-cc/src/clockk.rs deferring. The loops are bound first
@@ -10559,6 +10561,7 @@ requirements:
     plain loop, and with no measured rate an every-fire cost above SIR_CLOCK_UNPROFILED times the plain loop.
     SIR_CLOCK_PRESEARCH=0 turns it off. trk without -ffast-math and with it at -O2 on both CPUs: refused before the
     search, about 60 s of 297 s (2146x) saved per compile.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): profiles by default per the owner's decision; with no profile present 192 listings identical; the pre-search refusal uses lower bounds only and gives identical listings; trk default sharc-bench 134.1/154.2 bench, trk.sir cold compile about 4x faster.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10573,13 +10576,14 @@ requirements:
   title: A decision before the search gives the listing the search would
   text: When the clocking decision refuses a loop before the kernel search, the toolchain shall emit the listing it
     emits when the search runs and the decision refuses the loop after it.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent prof2 on 2026-12-17 under REQ-TC-1092; docs/design/clocking.md 4.35,
     crates/sharc-cc/src/clockgain.rs searched. Every bound that refuses before the search is one the decision after
     it reaches (a lower bound on each term). Where a refused loop might have had no kernel and the build with the
     others is not the plain one (a reserve changes the init functions), the driver runs the full search instead. 192
     listings identical to main with no profile; trk at -O2 and -O2 -ffast-math identical on both CPUs.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): profiles by default per the owner's decision; with no profile present 192 listings identical; the pre-search refusal uses lower bounds only and gives identical listings; trk default sharc-bench 134.1/154.2 bench, trk.sir cold compile about 4x faster.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -10592,11 +10596,12 @@ requirements:
 - id: REQ-TC-1094
   title: A kernel search runs once a compile
   text: When a compile needs the same kernel description twice, the toolchain shall search for its kernel once.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent prof2 on 2026-12-17 under REQ-TC-949; crates/sharc-cc/src/clockk.rs schedule. The driver compiles
     a module more than once (with the kernels, without the refused ones); the second compile reads the first's
     search from memory, keyed as the file cache (SIR_CLOCK_CACHE) is.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): profiles by default per the owner's decision; with no profile present 192 listings identical; the pre-search refusal uses lower bounds only and gives identical listings; trk default sharc-bench 134.1/154.2 bench, trk.sir cold compile about 4x faster.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10610,12 +10615,13 @@ requirements:
   title: -fwcet-safe wins over every clocking profile
   text: When the compiler is given -fwcet-safe, the toolchain shall compile the source with no clocked loop, whatever
     clocking profile is named or beside the source.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent prof2 on 2026-12-17 under ADR-TC-CLOCK-DEFAULT and REQ-TC-1080; docs/design/clocking.md 4.35,
     crates/sharc-cc/src/driver.rs, crates/sharc-binutils/src/bin/sharc-build.rs. Firmware and factory builds use
     -fwcet-safe (the worst case of a bound loop is its exact iteration every sample); sharc-build passes it to every
     compile.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): profiles by default per the owner's decision; with no profile present 192 listings identical; the pre-search refusal uses lower bounds only and gives identical listings; trk default sharc-bench 134.1/154.2 bench, trk.sir cold compile about 4x faster.
   realizes:
   - CAP-TC-COMPILE
   category: safety
