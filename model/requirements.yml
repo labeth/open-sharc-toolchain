@@ -10693,11 +10693,12 @@ requirements:
   title: The quiet kernel of a loop with two kernels leaves on its force word
   text: When the toolchain binds a loop to two kernels with the leave setting on, the toolchain shall give the quiet
     kernel's tracked guard the force coefficient's table word as its leave word.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent handoff2 on 2026-12-17 under REQ-TC-1050..1053; docs/design/clocking.md 4.36. crates/sir/src/clock
     modes.rs Quiet::force_word, kdesc.rs KernelDesc::with_leave, settings.rs SIR_CLOCK_LEAVE (default 1, only with
     SIR_CLOCK_MODES=1). The force word is -1.0 exactly while a mode is on, so the leave needs no new obligation.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): the hand-off from the quiet kernel acts only with SIR_CLOCK_MODES=1 (default 0); hand-off at every sample position matches the interpreter on both CPUs; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10711,11 +10712,12 @@ requirements:
   title: A loop resumes in the plan's kernel from the first sample its quiet kernel left
   text: When a loop's quiet kernel returns with samples left, the toolchain shall make the loop run those samples from
     the first of them, through the preheader's choice of kernel, with the outputs and the instance the loop gives.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent handoff2 on 2026-12-17 under REQ-TC-833 and REQ-TC-1053; docs/design/clocking.md 4.36.
     crates/sir/src/clock/mod.rs resume_block, bind.rs resume_test and wire_resume. The plan's kernel's code is in the
     resume block once (no duplicated refill).
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): the hand-off from the quiet kernel acts only with SIR_CLOCK_MODES=1 (default 0); hand-off at every sample position matches the interpreter on both CPUs; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10730,11 +10732,12 @@ requirements:
   title: The gain decision charges a leaving quiet kernel its hand-off
   text: When the gain decision weighs a quiet kernel that leaves, the toolchain shall add to its cost a sample a call of
     the loop's first kernel per hand-off, the hand-offs bounded by the fewer of its fires and the first kernel's calls.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent handoff2 on 2026-12-17 under REQ-TC-1055; docs/design/clocking.md 4.36. crates/sharc-cc/src/
     clockgain.rs hand_off, quiet_fires, pair. The forced fires the hand-off saves are not in the quiet kernel's estimate
     (the profile measures its fires with the hand-off), so only the added call is charged.
+    AI approved: Claude Opus 5.5 2026-12-17 (AI decides, RISK-TC-AI-DECIDES): the hand-off from the quiet kernel acts only with SIR_CLOCK_MODES=1 (default 0); hand-off at every sample position matches the interpreter on both CPUs; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
