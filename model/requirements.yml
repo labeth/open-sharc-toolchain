@@ -10729,7 +10729,7 @@ requirements:
 - id: REQ-TC-1104
   title: The gain decision charges a leaving quiet kernel its hand-off
   text: When the gain decision weighs a quiet kernel that leaves, the toolchain shall add to its cost a sample a call of
-    the loop's first kernel at the quiet kernel's own fire rate, at most once a call.
+    the loop's first kernel per hand-off, the hand-offs bounded by the fewer of its fires and the first kernel's calls.
   status: draft
   notes: |-
     Drafted by agent handoff2 on 2026-12-17 under REQ-TC-1055; docs/design/clocking.md 4.36. crates/sharc-cc/src/

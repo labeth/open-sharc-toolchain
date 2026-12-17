@@ -878,8 +878,8 @@ fn pair(quiet: Decision, (first, leave): (&Decision, Option<f64>)) -> Decision {
 
 // TRLC-LINKS: REQ-TC-1104
 /// The hand-off of a quiet kernel that leaves (clocking.md 4.36) a sample, at most: a
-/// switch needs one of its fires and happens once a call at most, so at `r` of its own
-/// fires a sample (at most one in each call of `n` samples), one more call of the first
+/// switch needs one of its fires and happens once a call at most, so at `r` hand-offs a
+/// sample ([`hand_offs`], at most one in each call of `n` samples), one more call of the first
 /// kernel (terms `tf`: its call and what the caller adds). The forced fires the hand-off
 /// saves after a switch are not in the quiet kernel's estimate, which counts the fires the
 /// profile measured (with the hand-off already).
@@ -889,11 +889,15 @@ fn hand_off(tf: &Terms, (n, r): (u32, f64)) -> f64 {
 }
 
 // TRLC-LINKS: REQ-TC-1104
-/// The fires a sample of a quiet kernel itself: its own profile line (`found`), else the
-/// rate its decision `d` weighed (the loop's).
-fn quiet_fires(found: Option<Found>, d: &Decision) -> f64 {
-    match found {
-        Some(Found::Measured(e)) if e.samples > 0 => e.fires as f64 / e.samples as f64,
+/// The hand-offs a sample of a quiet kernel, at most: each needs one of its fires and
+/// makes one call of the first kernel, so the fewer of its own fires and the first
+/// kernel's calls on the profile lines (`quiet`, `first`); without both lines the rate its
+/// decision `d` weighed (the loop's).
+fn hand_offs((quiet, first): (Option<Found>, Option<Found>), d: &Decision) -> f64 {
+    match (quiet, first) {
+        (Some(Found::Measured(q)), Some(Found::Measured(a))) if q.samples > 0 => {
+            q.fires.min(a.calls) as f64 / q.samples as f64
+        }
         _ => d.weighed.as_ref().map_or(1.0, |w| w.1.p),
     }
 }
@@ -1247,7 +1251,7 @@ fn decisions(
     for i in 0..bids.len() {
         let first = partner(bids, i).filter(|_| bids[i].pairs_with.is_some());
         if let Some(j) = first {
-            let leave = bids[i].leaves.then(|| quiet_fires(found(i), &decided[i]));
+            let leave = (bids[i].leaves).then(|| hand_offs((found(i), found(j)), &decided[i]));
             decided[i] = pair(decided[i].clone(), (&decided[j], leave));
         }
     }

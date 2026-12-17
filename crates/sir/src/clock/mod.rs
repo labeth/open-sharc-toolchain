@@ -330,6 +330,62 @@ fn bind_planned(
     Ok(added)
 }
 
+// TRLC-LINKS: REQ-TC-1053, REQ-TC-1103
+/// Merges the pure instructions block `b` computes twice (the two bindings of a loop each
+/// put their run test, pointers and count in its preheader, clocking.md 4.36): a later
+/// one with the same operation, immediate and operands as an earlier one is dropped, and
+/// its uses take the earlier one's value. Loads and stack slots stay.
+fn merge_pure(f: &mut Function, b: usize) {
+    let mut same: std::collections::BTreeMap<Value, Value> = Default::default();
+    let mut kept: Vec<Inst> = Vec::new();
+    for mut i in std::mem::take(&mut f.blocks[b].insts) {
+        i.args
+            .iter_mut()
+            .for_each(|a| *a = same.get(a).copied().unwrap_or(*a));
+        match (earlier(&kept, &i), i.result) {
+            (Some(e), Some(r)) => {
+                same.insert(r, e);
+            }
+            _ => kept.push(i),
+        }
+    }
+    f.blocks[b].insts = kept;
+    if !same.is_empty() {
+        substitute(f, &same);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1103
+/// The value of an instruction of `kept` that computes what pure instruction `i` does.
+fn earlier(kept: &[Inst], i: &Inst) -> Option<Value> {
+    let pure = !i.op.has_side_effects() && !matches!(i.op, Opcode::Load | Opcode::Stack);
+    let found = kept.iter().find(|k| k.result.is_some() && same_op(k, i));
+    found.filter(|_| pure && i.result.is_some())?.result
+}
+
+// TRLC-LINKS: REQ-TC-1103
+/// Every use in `f` of a value of `same` takes the value it maps to.
+fn substitute(f: &mut Function, same: &std::collections::BTreeMap<Value, Value>) {
+    let to = |v: &mut Value| *v = same.get(v).copied().unwrap_or(*v);
+    for blk in &mut f.blocks {
+        blk.insts
+            .iter_mut()
+            .for_each(|i| i.args.iter_mut().for_each(to));
+        if let Term::CondBr(c, ..) | Term::Switch(c, ..) | Term::Ret(Some(c)) = &mut blk.term {
+            to(c);
+        }
+        for t in blk.term.targets_mut() {
+            t.args.iter_mut().for_each(to);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1103
+/// Whether `a` and `b` compute the same value from the same operands.
+fn same_op(a: &Inst, b: &Inst) -> bool {
+    (a.op, a.ty, a.flags) == (b.op, b.ty, b.flags) && (&a.imm, &a.args) == (&b.imm, &b.args)
+}
+
 /// What the first binding of a loop left: the preheader's branch before it, the blocks
 /// before it, and the resume block ([`resume_block`]).
 type First = (Term, usize, Option<Block>);
@@ -357,6 +413,7 @@ fn bind_quiet(
     match bind_kernel(f, (lf, &q.plan, &quiet, Some(&alt)), (how, make)) {
         Ok(a) => {
             added.extend(a);
+            merge_pure(f, lf.l.pre);
             format!("a second kernel _{} while the modes are off", quiet.kernel)
         }
         Err(why) => {

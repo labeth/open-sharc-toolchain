@@ -2427,8 +2427,9 @@ refill (docs/design/ksyn.md 3.6). The hand-off adds three things:
   exact from any start, so the resume needs no new proof. Each pass runs at least one sample, so it ends.
   A's refill is not duplicated: A's code is in the resume block once.
 - **The gain decision** (`clockgain::pair`, REQ-TC-1104) charges a leaving quiet kernel its hand-off: one more call of
-  the first kernel (its call and what the caller adds) at the quiet kernel's own measured fire rate. A switch needs a
-  fire, and there is at most one a call. The forced fires it saves are already absent from the measured fires.
+  the first kernel (its call and what the caller adds) per hand-off. Each hand-off needs one of the quiet kernel's
+  fires and makes one call of the first kernel, so the profile bounds them by the fewer of the two (at most one a
+  call). The forced fires it saves are already absent from the measured fires.
 
 Tests:
 - crates/sharc-ksyn/tests/validate.rs: every course with the leave at every routine call (forced fires included),
