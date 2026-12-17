@@ -2403,6 +2403,38 @@ and the plain compile (about 15 s), against about 17 s for `SIR_CLOCK=0`. The fo
 load of 1.2-2.9; main's compiles for the identity check took 297 / 369 s (adsp-2146x) and 206 / 245 s
 (adsp-2156x). A loop the check does not refuse costs the stand-in compile on top of today's search.
 
+### 4.36 The hand-off: the quiet kernel leaves when a mode turns on (REQ-TC-1100..1106, drafts, 2026-12-17)
+
+With two kernels (4.33) a call that starts with the modes off runs the quiet kernel to its end, and a mode that
+turns on inside it costs a forced fire on every sample left (14 on the held tone). trk's quiet guard is a tracked
+call guard: a fire already ends at a sample boundary, with the routine having run the rest of the sample and the
+refill (docs/design/ksyn.md 3.6). The hand-off adds three things:
+
+- **The leave word.** The quiet plan's force coefficient (4.33) is `-1.0` exactly while a mode is on, and the routine
+  refills it for the next sample. `Quiet::force_word` exposes it. `KernelDesc::with_leave` adds `leave TAB.tN` for that
+  table word to a tracked guard without skew pairs. No obligation is added: the leave condition is the force's.
+  `SIR_CLOCK_LEAVE` (default 1) turns it on; it only matters with `SIR_CLOCK_MODES=1`. The search's cache key ignores
+  `leave`, so trk replays its cached schedules (no cold search).
+- **The resume block.** With the leave, `bind_planned` first puts a block between the preheader and the header. Its
+  parameter is the first sample, and it becomes the loop's preheader (`resume_block`). Both bindings compute from it
+  what they computed from the start: the run tests, the pointers and the count. `Count` accepts the parameter as
+  its start.
+- **The resume.** After the quiet kernel's call, commit and tail (record copy-back, shadows), the bound block loads
+  the kernel's `left` word (`Bound::left_word`). If it is above zero, it enters the resume block again with
+  `bound - left`, else it goes to the header as before. There the preheader's mode test sends the call to the plan's
+  kernel. That kernel is dirty after the quiet kernel's calls and refills; its other kernel's words are taken back
+  first, as in 4.31. If fewer samples are left than its least count, the call goes to the fallback loop. Every path is
+  exact from any start, so the resume needs no new proof. Each pass runs at least one sample, so it ends.
+  A's refill is not duplicated: A's code is in the resume block once.
+
+Tests:
+- crates/sharc-ksyn/tests/validate.rs: every course with the leave at every routine call (forced fires included),
+  plus mutations.
+- crates/sharc-cc/tests/clockk_sim.rs `modes_hand_off_at_every_sample_and_match_the_interpreter`: the modes loop
+  with a lazy counter (a tracked call guard), the mode turning on at every sample position 0..10 of a call, a first
+  call before it and an empty call after it; both CPUs, with and without a record. Outputs and instance (with the
+  counter) match the interpreter's.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
@@ -2511,6 +2543,11 @@ load of 1.2-2.9; main's compiles for the identity check took 297 / 369 s (adsp-2
 - REQ-TC-1093: a decision before the search gives the listing the search would (4.35).
 - REQ-TC-1094: a kernel search runs once a compile (4.35).
 - REQ-TC-1095: -fwcet-safe wins over every clocking profile (4.35).
+- REQ-TC-1100: a tracked kernel guard may leave its kernel after a fire (4.36, ksyn.md 3.6).
+- REQ-TC-1101: the kernel validator checks a leave at every fire of every course (4.36).
+- REQ-TC-1102: the quiet kernel leaves on its force word (4.36).
+- REQ-TC-1103: the loop resumes from the first sample the quiet kernel left (4.36).
+- REQ-TC-1105: the kernel search's cache key ignores the leave clause (4.36).
 
 ## 6. Gates (S2)
 

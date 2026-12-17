@@ -397,6 +397,7 @@ fn stub_make(req: &Request) -> Result<Bound, String> {
         record,
         rec_places,
         elapsed_word,
+        left_word: None,
         asm: ".global _step_hot;\n_step_hot:\n  RTS;\n".into(),
         ii: 1,
     })

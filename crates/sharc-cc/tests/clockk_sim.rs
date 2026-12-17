@@ -2282,6 +2282,13 @@ fn kept_check(cpu: Cpu, (how, on): ((bool, bool, bool), (&str, &str)), asm: &str
 /// and 0 samples over an input that is quiet, then loud with zero crossings (the mode switches
 /// on and off inside calls and between them), then quiet again.
 fn modes_module() -> sir::Module {
+    modes_module_of(&[5, 11, 16, 9, 3, 20], MODES_BODY)
+}
+
+// TRLC-LINKS: REQ-TC-1056, REQ-TC-1103
+/// [`modes_module`] with the harness's calls of `calls` samples (then one of none) and the
+/// loop `body`.
+fn modes_module_of(calls: &[u32], body: &str) -> sir::Module {
     let xs: Vec<u32> = (0..64)
         .map(|k: i32| {
             let x = match k {
@@ -2300,7 +2307,7 @@ fn modes_module() -> sir::Module {
          %2: ptr.dm = addr @y\n",
     );
     let (mut v, mut at) = (3, 0);
-    for n in [5, 11, 16, 9, 3, 20] {
+    for &n in calls {
         harness.push_str(&format!(
             "  %{a}: i32 = const {at}\n  %{x}: ptr.dm = ptradd %1, %{a}\n  \
              %{y}: ptr.dm = ptradd %2, %{a}\n  %{c}: i32 = const {n}\n  \
@@ -2324,7 +2331,7 @@ fn modes_module() -> sir::Module {
          range %0 4 1 0 1 reserve %0 32 120 {{\n{body}}}\n{harness}",
         inst = fmt_sim_words(&inst),
         xs = fmt_sim_words(&xs),
-        body = MODES_BODY,
+        body = body,
     );
     let m = sir::parse_module(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
     sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
@@ -2506,4 +2513,83 @@ fn modes_run(cpu: Cpu, (fire, record): (bool, bool), want: &[u32]) {
     let mut got: Vec<u32> = (0..64).map(|k| st.read_dm32(y + k).unwrap()).collect();
     got.extend((0..6).map(|k| st.read_dm32(d + k).unwrap()));
     assert_eq!(got, want, "{tag} on {cpu:?} diverged from the interpreter");
+}
+
+// TRLC-LINKS: REQ-TC-1102, REQ-TC-1103
+/// The hand-off (clocking.md 4.36, `SIR_CLOCK_LEAVE`) on both CPUs: a tracked call guard,
+/// the quiet kernel leaving at the fire that turns the mode on and the plan's kernel going
+/// on from the next sample. The harness calls the loop for `a` samples and then for the
+/// rest, `a` from 0 to 10, so the mode turns on at every sample position 0..10 of the
+/// second call (sample 10 of the input), the first call runs before it and a call with no
+/// sample after it; outputs and instance match the interpreter's, with and without a
+/// record.
+#[test]
+fn modes_hand_off_at_every_sample_and_match_the_interpreter() {
+    let samples = modes_seen(&modes_module()).1;
+    assert_eq!(
+        samples.iter().position(|w| *w == 1),
+        Some(10),
+        "{samples:?}"
+    );
+    let body = counted_body();
+    for a in 0..=10u32 {
+        let calls = [a, 64 - a];
+        let mut want = modes_want(&modes_module_of(&calls, &body));
+        want.push(64);
+        let runs = CPUS.into_iter().flat_map(|c| [(c, false), (c, true)]);
+        for (cpu, record) in runs {
+            modes_leave_run(cpu, (&calls, record), &want);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1102, REQ-TC-1103
+/// One run of [`modes_hand_off_at_every_sample_and_match_the_interpreter`].
+fn modes_leave_run(cpu: Cpu, (calls, record): (&[u32], bool), want: &[u32]) {
+    let mut m = modes_module_of(calls, &counted_body());
+    let how = sir::clock::Guard {
+        fire: false,
+        exit: false,
+        force: Some(true),
+        freeze: Some(true),
+        record: Some(record),
+        pm: Some(false),
+        hoist: Some(false),
+        deadline: Some(false),
+        fast_fire: Some(true),
+        slice: Some(true),
+        lazy: Some(true),
+    };
+    let bound = sir::clock::settings::with("SIR_CLOCK_MODES", "1", || {
+        sharc_cc::clockk::bind_module(&mut m, cpu, how)
+    });
+    assert_eq!(bound, 2, "two kernels on {cpu:?}\n{m}");
+    sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
+    let o = sharc_cc::driver::Opts {
+        cpu,
+        ..Default::default()
+    };
+    let asm = sharc_cc::compile_opts(&m, &o).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
+    assert!(
+        asm.contains("_ckf_1q_leave:"),
+        "the quiet kernel leaves on {cpu:?}"
+    );
+    let tag = format!("hand-off calls={calls:?} record={record}");
+    let linked = simrun::build_for(&asm, "harness", cpu).unwrap_or_else(|e| panic!("{e}\n{asm}"));
+    let (_, _, _, st) = simrun::run(&linked, &[], 0).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let (y, d) = (linked.sym("y"), linked.sym("d"));
+    let mut got: Vec<u32> = (0..64).map(|k| st.read_dm32(y + k).unwrap()).collect();
+    got.extend((0..7).map(|k| st.read_dm32(d + k).unwrap()));
+    assert_eq!(got, want, "{tag} on {cpu:?} diverged from the interpreter");
+}
+
+// TRLC-LINKS: REQ-TC-1103
+/// [`MODES_BODY`] with a sample counter in word 6 (a lazy counter: the guard tracks the
+/// samples since its last fire, so a fire ends at a sample boundary and may leave).
+fn counted_body() -> String {
+    let counter = "  %61: i32 = const 6\n  %62: ptr.dm = ptradd %0, %61\n  %63: i32 = load %62\n  \
+                   %64: i32 = add %63, %10\n  store %62, %64\n";
+    let at = "  %60: i32 = add %5, %10\n";
+    assert!(MODES_BODY.contains(at));
+    MODES_BODY.replace(at, &format!("{counter}{at}"))
 }

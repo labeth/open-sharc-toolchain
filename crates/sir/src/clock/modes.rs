@@ -46,6 +46,10 @@ pub(crate) struct Quiet {
     pub plan: Plan,
     /// The modes: the condition on the frozen words under which a level test is needed.
     pub on: ModeDnf,
+    /// The force's coefficient word: its bit 31 is set exactly while `on` holds (`-1.0`,
+    /// else `+inf`), so it is the quiet kernel's leave word (clocking.md 4.36, REQ-TC-1102)
+    /// and a leave needs no obligation beyond the force's own.
+    pub force_word: u32,
 }
 
 // TRLC-LINKS: REQ-TC-1050
@@ -127,6 +131,7 @@ pub(crate) fn quiet(plan: &Plan) -> Result<Quiet, String> {
     Ok(Quiet {
         plan: without(plan, first, force),
         on,
+        force_word: force_at(plan, first),
     })
 }
 
@@ -169,13 +174,20 @@ fn modes_of(plan: &Plan) -> Result<Modes, String> {
     Ok((first, needs, on))
 }
 
+// TRLC-LINKS: REQ-TC-1050, REQ-TC-1102
+/// The force's coefficient word in [`without`]: after the words and the kept tests' words.
+fn force_at(plan: &Plan, first: usize) -> u32 {
+    let kept = &plan.tests[..first];
+    plan.words.len() as u32 + kept.iter().map(|t| t.coefs.len() as u32).sum::<u32>()
+}
+
 // TRLC-LINKS: REQ-TC-1050
 /// `plan` with its tests from `first` on (the level tests) replaced by `force`; the
 /// force's coefficient word after the kept tests' words.
 fn without(plan: &Plan, first: usize, force: KTest) -> Plan {
     let mut dag = plan.dag.clone();
     let kept = &plan.tests[..first];
-    let at = plan.words.len() as u32 + kept.iter().map(|t| t.coefs.len() as u32).sum::<u32>();
+    let at = force_at(plan, first);
     let mut test_vals = plan.test_vals[..first].to_vec();
     test_vals.extend(table::test_nodes(
         &mut dag,

@@ -414,6 +414,14 @@ catalog:
     name: the kernel search keys a kernel with a leave word
     definition: sharc-ksyn computes the search cache key of a description whose guard declares leave TAB.OBJ
       (docs/design/ksyn.md 3.6).
+  - id: EVT-CLOCK-TWO-KERNELS-LEAVE
+    name: the toolchain binds a loop to two kernels with the leave setting on
+    definition: sir::clock binds a loop to its plan's kernel and its quiet kernel (SIR_CLOCK_MODES=1) with
+      SIR_CLOCK_LEAVE on (docs/design/clocking.md 4.36).
+  - id: EVT-CLOCK-QUIET-LEFT
+    name: a loop's quiet kernel returns with samples left
+    definition: the quiet kernel of a loop with two kernels returns from a call with its left word above zero, having
+      left after a fire that turned a mode on (docs/design/clocking.md 4.36).
   - id: EVT-CC-PROFILE-BESIDE
     name: the compiler compiles a source with a clocking profile beside it
     definition: sharc-cc (also through sharc-build) compiles a source X, X.clockprof exists, and none of

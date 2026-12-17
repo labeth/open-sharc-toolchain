@@ -245,6 +245,12 @@ pub const SETTINGS: &[Setting] = &[
          level is on at a call's entry (4.33); 2 that kernel alone (a measuring setting)",
     ),
     s(
+        "SIR_CLOCK_LEAVE",
+        "1",
+        "with SIR_CLOCK_MODES=1: the quiet kernel leaves after a fire that turns a mode on, \
+         and the loop goes on in the plan's kernel from the next sample (4.36)",
+    ),
+    s(
         "SIR_CLOCK_JOBS",
         "4",
         "the IIs the engine's core searches at once, on as many threads; the kernel is the same \
@@ -354,6 +360,7 @@ mod tests {
             ("SIR_CLOCK_LAZY_SHADOWS", "0"),
             ("SIR_CLOCK_UNPROFILED", "2"),
             ("SIR_CLOCK_MODES", "0"),
+            ("SIR_CLOCK_LEAVE", "1"),
             ("SIR_CLOCK_PRESEARCH", "1"),
         ];
         for (name, value) in want {

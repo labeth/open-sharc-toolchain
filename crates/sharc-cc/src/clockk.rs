@@ -164,6 +164,7 @@ fn stand_in(kernel: &str, r: &Request) -> Bound {
         record: Vec::new(),
         rec_places: BTreeMap::new(),
         elapsed_word: r.desc.has_elapsed.then_some(0),
+        left_word: None,
         asm: String::new(),
         ii: 1,
     }
@@ -650,6 +651,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
         record,
         rec_places: rec,
         elapsed_word: k.elapsed_inst(),
+        left_word: k.left,
         asm: format!("{}{shim}", k.asm),
         ii: u32::try_from(ii).unwrap_or(u32::MAX),
     })

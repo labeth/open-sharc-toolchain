@@ -261,6 +261,33 @@ pub struct KernelDesc {
 }
 
 impl KernelDesc {
+    // TRLC-LINKS: REQ-TC-1102
+    /// Adds `leave TAB.<name>` to the guard for the table entry whose lane x is coefficient
+    /// word `coef` (docs/design/ksyn.md 3.6, clocking.md 4.36): the kernel then returns after
+    /// a fire that leaves that word's bit 31 set. Only for a tracked guard without skew
+    /// pairs; whether it was added.
+    pub(crate) fn with_leave(&mut self, coef: u32) -> bool {
+        let entry = self.table.iter().find(|t| t.1 == Ref::Coef(coef));
+        let (Some((name, ..)), true, None) = (entry, self.has_elapsed, &self.skew) else {
+            return false;
+        };
+        let clause = format!(" leave TAB.{name}");
+        let mut added = false;
+        let lines: Vec<String> = (self.ksd.lines())
+            .map(|l| match l.starts_with("guard ") && !added {
+                true => {
+                    added = true;
+                    format!("{l}{clause}")
+                }
+                false => l.to_string(),
+            })
+            .collect();
+        if added {
+            self.ksd = lines.join("\n") + "\n";
+        }
+        added
+    }
+
     // TRLC-LINKS: REQ-TC-832, REQ-TC-985
     /// Runs `f` with skew pairs forced to mode `1` (`on = true`, default tail-1 form) or
     /// `0` (`on = false`) on the current thread (test override for `SIR_CLOCK_SKEW`).

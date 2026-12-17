@@ -306,42 +306,113 @@ fn bind_planned(
         let q = modes::quiet(plan)?;
         return bind_kernel(f, (lf, &q.plan, &names, None), (how, &mut *make));
     }
+    let quiet = (modes == 1).then(|| modes::quiet(plan));
+    let leave = settings::on("SIR_CLOCK_LEAVE") && matches!(quiet, Some(Ok(_)));
+    let (lf, resume) = match leave {
+        true => resume_block(f, lf),
+        false => (lf.clone(), None),
+    };
+    let lf = &lf;
     let enter = f.blocks[lf.l.pre].term.clone();
     let before = f.blocks.len();
     let mut added = bind_kernel(f, (lf, plan, &names, None), (how, &mut *make))?;
-    if modes == 0 {
+    let Some(quiet) = quiet else {
         return Ok(added);
-    }
-    let note = match modes::quiet(plan) {
+    };
+    let note = match quiet {
         Ok(q) => {
-            let other = bind::reopen(f, lf, enter.clone());
-            let sibling = (before..f.blocks.len()).collect();
-            let alt = bind::Alt {
-                on: q.on.clone(),
-                dirty: added.dirty.clone(),
-                other,
-                kernel: format!("_{}", names.kernel),
-                sibling,
-                back: added.back.first().cloned().unwrap_or_default(),
-            };
-            let quiet = names.quiet();
-            match bind_kernel(f, (lf, &q.plan, &quiet, Some(&alt)), (how, make)) {
-                Ok(a) => {
-                    added.extend(a);
-                    format!("a second kernel _{} while the modes are off", quiet.kernel)
-                }
-                Err(why) => {
-                    // Back to the first binding's preheader.
-                    let bound = f.blocks[other.0 as usize].term.clone();
-                    f.blocks[lf.l.pre].term = bound;
-                    format!("one kernel: the quiet kernel: {why}")
-                }
-            }
+            let first = (enter, before, resume);
+            bind_quiet(f, (lf, &q, &names), (first, &mut added, (how, make)))
         }
         Err(why) => format!("one kernel: {why}"),
     };
     trace(f, lf.l.header, &note);
     Ok(added)
+}
+
+/// What the first binding of a loop left: the preheader's branch before it, the blocks
+/// before it, and the resume block ([`resume_block`]).
+type First = (Term, usize, Option<Block>);
+
+// TRLC-LINKS: REQ-TC-1053, REQ-TC-1103
+/// Binds the quiet kernel `q` of the loop of `lf` beside the first binding (`first`,
+/// which added `added`); the note.
+fn bind_quiet(
+    f: &mut Function,
+    (lf, q, names): (&lift::Lifted, &modes::Quiet, &bind::Names),
+    ((enter, before, resume), added, (how, make)): (First, &mut Added, Bind),
+) -> String {
+    let other = bind::reopen(f, lf, enter);
+    let alt = bind::Alt {
+        on: q.on.clone(),
+        dirty: added.dirty.clone(),
+        other,
+        kernel: format!("_{}", names.kernel),
+        sibling: (before..f.blocks.len()).collect(),
+        back: added.back.first().cloned().unwrap_or_default(),
+        resume,
+        leave: resume.map(|_| q.force_word),
+    };
+    let quiet = names.quiet();
+    match bind_kernel(f, (lf, &q.plan, &quiet, Some(&alt)), (how, make)) {
+        Ok(a) => {
+            added.extend(a);
+            format!("a second kernel _{} while the modes are off", quiet.kernel)
+        }
+        Err(why) => {
+            // Back to the first binding's preheader.
+            let bound = f.blocks[other.0 as usize].term.clone();
+            f.blocks[lf.l.pre].term = bound;
+            format!("one kernel: the quiet kernel: {why}")
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1102
+/// `desc` with the leave word of the quiet kernel `alt` gives ([`bind::Alt::leave`]), when
+/// it has one: without one the kernel never leaves, and the resume is never taken.
+fn with_leave(
+    f: &mut Function,
+    (lf, alt): (&lift::Lifted, Option<&bind::Alt>),
+    mut desc: KernelDesc,
+) -> KernelDesc {
+    if let Some(coef) = alt.and_then(|a| a.leave) {
+        let note = match desc.with_leave(coef) {
+            true => "the quiet kernel leaves when a mode turns on",
+            false => "the quiet kernel has no leave word",
+        };
+        trace(f, lf.l.header, note);
+    }
+    desc
+}
+
+// TRLC-LINKS: REQ-TC-1103
+/// The resume block of a loop with two kernels (clocking.md 4.36): a block between the
+/// preheader and the header whose parameter is the first sample, which becomes the loop's
+/// preheader, so both bindings compute from it what they computed from the start, and the
+/// quiet kernel's binding enters it again at the first sample it left undone. `None` (the
+/// loop as it was) when the preheader does not branch to the header with the start alone.
+fn resume_block(f: &mut Function, lf: &lift::Lifted) -> (lift::Lifted, Option<Block>) {
+    let pre = lf.l.pre;
+    let Term::Br(enter) = f.blocks[pre].term.clone() else {
+        return (lf.clone(), None);
+    };
+    let [start] = enter.args[..] else {
+        return (lf.clone(), None);
+    };
+    let p = f.add_block();
+    let s = f.add_param(p, f.ty(start));
+    f.blocks[pre].term = Term::Br(Target {
+        block: p,
+        args: vec![start],
+    });
+    f.block_mut(p).term = Term::Br(Target {
+        block: enter.block,
+        args: vec![s],
+    });
+    let mut moved = lf.clone();
+    moved.l.pre = p.0 as usize;
+    (moved, Some(p))
 }
 
 // TRLC-LINKS: REQ-TC-833, REQ-TC-1053
@@ -386,6 +457,7 @@ fn bind_kernel(
             kdesc::describe(plan, &params, &opt)?
         }
     };
+    let desc = with_leave(f, (lf, alt), desc);
     let job = job(&desc);
     if let Some(path) = std::env::var_os("SIR_CLOCK_KSD").filter(|_| desc.after) {
         // The description as the engine gets it (with what the guard keeps).

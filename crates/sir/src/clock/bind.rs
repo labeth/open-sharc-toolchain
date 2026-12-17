@@ -121,6 +121,9 @@ pub struct Bound {
     /// The word of the kernel's instance (DM part) holding the elapsed hot-iteration count
     /// passed to the exact iteration (`None` when the description does not track elapsed).
     pub elapsed_word: Option<u32>,
+    /// The word of the kernel's instance (DM part) holding the samples it left undone when
+    /// it left on its `leave` word (0 otherwise; `None`: no `leave`, REQ-TC-1103).
+    pub left_word: Option<u32>,
     /// File-scope assembly: the kernel, its blocks and the guard's routine.
     pub asm: String,
     /// The kernel's initiation interval: cycles an iteration in its steady state.
@@ -236,7 +239,8 @@ struct Keep {
 #[derive(Clone, Copy)]
 pub(super) struct Count {
     pub(super) ind: Value,
-    /// The first value: a constant that is not negative.
+    /// The first value: a constant that is not negative, or the parameter of a resume
+    /// block (`from` -1, clocking.md 4.36).
     start: Value,
     from: i64,
     bound: Value,
@@ -296,6 +300,15 @@ impl Scope<'_> {
             return Err("the preheader does not end in a branch".into());
         };
         let start = enter.args[0];
+        if self.f.blocks[pre].params.contains(&start) {
+            // The resume block of a loop with two kernels (clocking.md 4.36): any start.
+            return Ok(Count {
+                ind,
+                start,
+                from: -1,
+                bound,
+            });
+        }
         let konst = self.def(start).filter(|i| i.op == Opcode::Const);
         match konst.map(|i| &i.imm) {
             Some(Imm::Int(n)) if *n >= 0 => Ok(Count {
@@ -1573,6 +1586,7 @@ fn rewrite(
     let dirty_check = prepare_dirty_check(&mut b, &site, tail_n);
     let end_ind = skew_tail(&mut b, &site, (tail_n, &dirty_check));
     let tail = std::mem::take(&mut b.insts);
+    let resume = resume_test(&mut b, &site, (alt, tail_n));
     let fallback = site.clear(&mut b);
     let to = |block: Block, args: Vec<Value>| Target { block, args };
     let header = Block(l.header as u32);
@@ -1586,12 +1600,56 @@ fn rewrite(
     let mut insts = std::mem::take(&mut f.block_mut(go).insts);
     insts.extend(call);
     let end = to(header, vec![end_ind]);
+    let end = wire_resume(f, resume, end);
     wire_commit(f, (go, insts, tail), (commit, end));
     wire_dirty_check(f, cx, (ok, dirty_check));
     let slow = fallback_entry(f, cx, (fallback, start));
     let enter = other_back(f, cx, (alt, run));
     f.blocks[l.pre].term = Term::CondBr(ok, to(enter, Vec::new()), slow);
     Ok(tys)
+}
+
+/// The resume after a call that left ([`resume_test`]): its code, whether samples are
+/// left, the first of them, and the resume block.
+type Resume = (Vec<Inst>, Value, Value, Block);
+
+// TRLC-LINKS: REQ-TC-1103
+/// With a resume block ([`Alt::resume`]) and a kernel that leaves ([`Bound::left_word`]),
+/// no skew tail: the code after the call that loads the samples left, tests them above
+/// zero and computes the first of them (`bound - left`).
+fn resume_test(b: &mut Builder, site: &Site, (alt, tail): (Option<&Alt>, u32)) -> Option<Resume> {
+    let p = alt.and_then(|a| a.resume).filter(|_| tail == 0)?;
+    let w = site.bound.left_word?;
+    let a = word_at(b, site.k.0, w);
+    let left = b.push((Opcode::Load, Type::I32), Imm::None, vec![a]);
+    let zero = b.push((Opcode::Const, Type::I32), Imm::Int(0), vec![]);
+    let more = b.push(
+        (Opcode::Cmp, Type::I1),
+        Imm::Cond(Cond::Gt),
+        vec![left, zero],
+    );
+    let next = (Opcode::Sub, Type::I32);
+    let at = b.push(next, Imm::None, vec![site.cx.count.bound, left]);
+    Some((std::mem::take(&mut b.insts), more, at, p))
+}
+
+// TRLC-LINKS: REQ-TC-1103
+/// The target after the call: `end`, or with [`resume_test`]'s code a block that enters
+/// the resume block at the first sample left when the kernel left, else `end`.
+fn wire_resume(f: &mut Function, resume: Option<Resume>, end: Target) -> Target {
+    let Some((insts, more, at, p)) = resume else {
+        return end;
+    };
+    let blk = f.add_block();
+    let again = Target {
+        block: p,
+        args: vec![at],
+    };
+    put(f, blk, (insts, Term::CondBr(more, again, end)));
+    Target {
+        block: blk,
+        args: Vec::new(),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-869, REQ-TC-1032
@@ -2202,6 +2260,12 @@ pub(super) struct Alt {
     pub back: super::resident::TakeBack,
     /// The blocks the other kernel's binding added ([`super::resident::Loop::sibling`]).
     pub sibling: BTreeSet<usize>,
+    /// The resume block (clocking.md 4.36): the loop's preheader end, with the first sample
+    /// as its parameter. When this kernel leaves with samples left, the loop enters it again
+    /// from the first sample not done, and the other kernel (the modes are on) runs them.
+    pub resume: Option<Block>,
+    /// This kernel's leave word: the force's coefficient word ([`super::modes::Quiet`]).
+    pub leave: Option<u32>,
 }
 
 // TRLC-LINKS: REQ-TC-1053
@@ -3476,19 +3540,7 @@ mod tests {
             horizon_base: None,
             keep: Keep::default(),
         };
-        let bound = Bound {
-            kernel: "_k".into(),
-            inst_words: 16,
-            tables: Vec::new(),
-            pm_words: 0,
-            min_count: 1,
-            resident: true,
-            record: Vec::new(),
-            rec_places: BTreeMap::new(),
-            elapsed_word: None,
-            asm: String::new(),
-            ii: 1,
-        };
+        let bound = watch_bound();
         let site = Site {
             cx: &cx,
             bound: &bound,
@@ -3498,6 +3550,24 @@ mod tests {
             once,
         };
         resident_watch_words(&site, tail)
+    }
+
+    /// The resident kernel of [`run_watch`].
+    fn watch_bound() -> Bound {
+        Bound {
+            kernel: "_k".into(),
+            inst_words: 16,
+            tables: Vec::new(),
+            pm_words: 0,
+            min_count: 1,
+            resident: true,
+            record: Vec::new(),
+            rec_places: BTreeMap::new(),
+            elapsed_word: None,
+            left_word: None,
+            asm: String::new(),
+            ii: 1,
+        }
     }
 
     /// Synthetic DAG and plan nodes for [`resident_watch_words_classifies_all_sources`].
