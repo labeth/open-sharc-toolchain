@@ -67,9 +67,8 @@ thread_local! {
 /// The search results of this process by the engine's cache key: a description searched
 /// again with the same budget (the driver's compile after its gain decision, a profile
 /// run's build and the build with its profile) is replayed, as from the cache file.
-static MEMO: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<u64, sharc_ksyn::cache::Record>>,
-> = std::sync::OnceLock::new();
+static MEMO: std::sync::OnceLock<std::sync::Mutex<BTreeMap<u64, sharc_ksyn::cache::Record>>> =
+    std::sync::OnceLock::new();
 
 // TRLC-LINKS: REQ-TC-1094
 /// The search result of this process with cache key `key`, if any.
