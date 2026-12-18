@@ -10750,10 +10750,11 @@ requirements:
   title: The kernel search plans second loads only under a setting that is off by default
   text: The toolchain shall plan a kernel's second loads only when SIR_CLOCK_REGP (KSYN_REGP for the engine's command)
     is nonzero with the swing times, its default being 0, with the kernel cache keyed on the setting.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent regp2 on 2026-12-18 under REQ-TC-911; docs/design/ksyn.md 5.9. crates/sharc-ksyn/src/rows.rs
     Params::regp (tag l), search.rs Budget::regp, cache.rs key. With the setting off the 192 listings are identical.
+    AI approved: Claude Opus 5.5 2026-12-18 (AI decides, RISK-TC-AI-DECIDES): planned second loads act only with SIR_CLOCK_REGP=1 (default 0); every emission-test kernel validates on both CPUs with it on, a mutated kernel is refused; 192 listings identical.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10768,11 +10769,12 @@ requirements:
   text: When the kernel search's pilot first misses an II's registers on a value needed again at least 32
     register-rows over the file with the setting of REQ-TC-1110 on, the toolchain shall take up to 16 free second loads
     at once, placing the ops afresh around them, again after a stall at most 3 times an II.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent regp2 on 2026-12-18 under REQ-TC-911 and REQ-TC-913; docs/design/ksyn.md 5.9.
     crates/sharc-ksyn/src/core.rs plan_due, refresh_due, planned; reload_fix.rs pick_again_reloads batch. trk's
     dumped description: II 86 / 102 against main's 86 / 104 (adsp-2146x / adsp-2156x).
+    AI approved: Claude Opus 5.5 2026-12-18 (AI decides, RISK-TC-AI-DECIDES): planned second loads act only with SIR_CLOCK_REGP=1 (default 0); every emission-test kernel validates on both CPUs with it on, a mutated kernel is refused; 192 listings identical.
   realizes:
   - CAP-TC-COMPILE
   category: performance
