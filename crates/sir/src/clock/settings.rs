@@ -275,6 +275,12 @@ pub const SETTINGS: &[Setting] = &[
         "with the swing times: planned second loads, every free one taken at once when the \
          pilot is far over the register file and the ops placed afresh (ksyn.md 5.9)",
     ),
+    s(
+        "SIR_CLOCK_UNPIN",
+        "0",
+        "also search each kernel's description with its pinned constants loaded from their \
+         table entries, and keep the kernel with the shorter iteration (clocking.md 4.38)",
+    ),
 ];
 
 thread_local! {

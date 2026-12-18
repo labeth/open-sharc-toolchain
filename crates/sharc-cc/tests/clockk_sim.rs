@@ -435,6 +435,23 @@ fn pruned_and_pinned_crossings_match_the_interpreter() {
         .for_each(|cpu| on(&|| a_test_reads_the_word_as_the_iteration_found_it_on(cpu)));
 }
 
+// TRLC-LINKS: REQ-TC-1131
+/// [`pruned_and_pinned_crossings_match_the_interpreter`] with the unpinned description
+/// searched too (`SIR_CLOCK_UNPIN=1`): every build still gives the interpreter's words,
+/// on both processors.
+#[test]
+fn unpinned_crossings_match_the_interpreter() {
+    let on = |f: &dyn Fn()| {
+        sir::clock::settings::with("SIR_CLOCK_PRUNE", "1", || {
+            sir::clock::settings::with("SIR_CLOCK_PIN", "1", || {
+                sir::clock::settings::with("SIR_CLOCK_UNPIN", "1", f)
+            })
+        })
+    };
+    CPUS.into_iter()
+        .for_each(|cpu| on(&|| a_test_reads_the_word_as_the_iteration_found_it_on(cpu)));
+}
+
 // TRLC-LINKS: REQ-TC-951, REQ-TC-956
 /// Compiles `m` with guard `how` on `cpu` (through `bind_module` + `compile_opts`),
 /// verifying SIR validity and no static binding blocks.

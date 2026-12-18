@@ -261,6 +261,35 @@ pub struct KernelDesc {
 }
 
 impl KernelDesc {
+    // TRLC-LINKS: REQ-TC-1130
+    /// The description with each pinned constant (REQ-TC-1041) loaded again from the table
+    /// entry the pin replaced: each `pin NAME rN CONST` line becomes `NAME = load TAB.<t>`,
+    /// `t` the first entry whose two lanes are the constant's bits. The two descriptions
+    /// compute the same values (the entry stays in the table either way). `None` when
+    /// nothing is pinned or a pin has no such entry.
+    pub fn unpinned(&self) -> Option<String> {
+        let entry = |c: &str| {
+            let bits = c.parse::<f32>().ok()?.to_bits();
+            let t = self
+                .table
+                .iter()
+                .find(|t| (&t.1, &t.2) == (&Ref::Bits(bits), &Ref::Bits(bits)))?;
+            Some(&t.0)
+        };
+        let mut pins = 0;
+        let mut out = String::with_capacity(self.ksd.len() + 64);
+        for l in self.ksd.lines() {
+            match l.split_whitespace().collect::<Vec<_>>()[..] {
+                ["pin", name, _, c] => {
+                    out += &format!("{name} = load TAB.{}\n", entry(c)?);
+                    pins += 1;
+                }
+                _ => out += &format!("{l}\n"),
+            }
+        }
+        (pins > 0).then_some(out)
+    }
+
     // TRLC-LINKS: REQ-TC-1102
     /// Adds `leave TAB.<name>` to the guard for the table entry whose lane x is coefficient
     /// word `coef` (docs/design/ksyn.md 3.6, clocking.md 4.36): the kernel then returns after
@@ -2396,5 +2425,60 @@ mod tests {
             assert!(stmts.iter().any(|s| s == kept), "{kept}: {stmts:?}");
         }
         assert_eq!(stmts.iter().filter(|s| s.starts_with("pin")).count(), 1);
+    }
+
+    /// A description of `ksd` with table entries `table` (nothing else set).
+    fn desc_with(ksd: &str, table: Vec<(String, Ref, Ref)>) -> KernelDesc {
+        KernelDesc {
+            ksd: ksd.to_string(),
+            pointers: Vec::new(),
+            table,
+            ops: 0,
+            after: false,
+            kept: Vec::new(),
+            old: BTreeMap::new(),
+            record: Vec::new(),
+            has_elapsed: false,
+            skew: None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1130
+    /// The unpinned description loads each pinned constant from the first table entry with
+    /// its bits in both lanes, where the pin stood; one without a pin has none.
+    #[test]
+    fn pins_load_their_entry_again() {
+        let two = Ref::Bits(2.0f32.to_bits());
+        let table = vec![
+            ("t0".to_string(), Ref::Bits(0), two.clone()),
+            ("t1".to_string(), two.clone(), two.clone()),
+            ("t2".to_string(), two.clone(), two),
+        ];
+        let pinned = "kernel k\nlanes 2\npin a r7 2.0\nb = load TAB.t0\nx = fmul a b\n";
+        let d = desc_with(pinned, table.clone());
+        let want = "kernel k\nlanes 2\na = load TAB.t1\nb = load TAB.t0\nx = fmul a b\n";
+        assert_eq!(d.unpinned().as_deref(), Some(want));
+        let plain = desc_with(want, table);
+        assert_eq!(plain.unpinned(), None);
+    }
+
+    // TRLC-LINKS: REQ-TC-1130
+    /// Mutation: a pin whose constant no entry holds in both lanes (one lane changed, or
+    /// the bits of another float) gives no unpinned description rather than a load of a
+    /// different value.
+    #[test]
+    fn a_pin_without_its_entry_stays() {
+        let two = Ref::Bits(2.0f32.to_bits());
+        let next = Ref::Bits(2.0f32.to_bits() + 1);
+        let pinned = "kernel k\nlanes 2\npin a r7 2.0\nx = fmul a a\n";
+        for table in [
+            vec![("t0".to_string(), two.clone(), next.clone())],
+            vec![("t0".to_string(), next.clone(), next)],
+            vec![("t0".to_string(), Ref::Int(2), Ref::Int(2))],
+        ] {
+            assert_eq!(desc_with(pinned, table).unpinned(), None);
+        }
+        let ok = vec![("t0".to_string(), two.clone(), two)];
+        assert!(desc_with(pinned, ok).unpinned().is_some());
     }
 }

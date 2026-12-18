@@ -10893,3 +10893,41 @@ requirements:
   - test
   verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip; trk measured with sharc-bench
     defaults on both CPUs (bench faster, held tone not slower, every fire not higher, hashes unchanged).
+- id: REQ-TC-1130
+  title: A kernel description's pinned constants can be loaded again from their table entries
+  text: The toolchain shall give for each kernel description with pinned constants the same description with each pin
+    replaced, where it stood, by a load of the first table entry holding the constant's bits in both lanes, and none
+    when a pin has no such entry.
+  status: draft
+  notes: |-
+    Drafted by agent quiet1 on 2026-12-18 under REQ-TC-1041; docs/design/clocking.md 4.38.
+    crates/sir/src/clock/kdesc.rs KernelDesc::unpinned. The table entry stays in either description, so the binding
+    and the setup code are the same.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/src/clock/kdesc.rs pins_load_their_entry_again, a_pin_without_its_entry_stays
+    (mutation).
+- id: REQ-TC-1131
+  title: The kernel of the unpinned description is kept when its iteration is shorter, under a setting off by default
+  text: When the compiler asks with SIR_CLOCK_UNPIN at 1 for the kernel of a description with pinned constants, the
+    toolchain shall also search the description of REQ-TC-1130 and keep its kernel when its iteration is shorter than
+    the pinned description's or the pinned one has none, SIR_CLOCK_UNPIN being 0 by default.
+  status: draft
+  notes: |-
+    Drafted by agent quiet1 on 2026-12-18 under REQ-TC-976 and REQ-TC-1041; docs/design/clocking.md 4.38.
+    crates/sharc-cc/src/clockk.rs with_unpinned. Each description is searched, cached and validated as its own; with
+    the setting off the 192 listings are identical. trk's quiet kernel on the adsp-2156x: II 90 -> 86.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs unpinned_crossings_match_the_interpreter; the 192-listing
+    identity check with the setting off shows 0 differing.

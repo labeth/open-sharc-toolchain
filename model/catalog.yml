@@ -419,6 +419,10 @@ catalog:
     name: the second trajectory of REQ-TC-1112 gives up away from its best states
     definition: on an II's second, scored trajectory, the stall gate fires or an addressing miss follows while the
       run is at none of the 4 states of least pre-colour register excess it keeps (docs/design/ksyn.md 5.9).
+  - id: EVT-CLOCK-UNPIN-ASK
+    name: the compiler asks with SIR_CLOCK_UNPIN at 1 for the kernel of a description with pinned constants
+    definition: clockk::make is called for a request whose kernel description has a pin line, with the setting
+      SIR_CLOCK_UNPIN set to 1 (docs/design/clocking.md 4.38).
   - id: EVT-KSYN-VALIDATE-LEAVE
     name: the kernel validator checks a kernel with a leave word
     definition: sharc-ksyn validates a kernel whose guard declares leave TAB.OBJ (docs/design/ksyn.md 3.6).

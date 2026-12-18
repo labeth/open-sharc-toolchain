@@ -2524,6 +2524,52 @@ without the variable: 2156x tone 165.3). The cold search of a second kernel adds
 loop (trk's 2156x quiet kernel: about 7 minutes cold, 4.33; under a second from the cache). Firmware and factory
 builds (`-fwcet-safe`) clock nothing, so their listings are unchanged.
 
+### 4.38 The quiet kernel's limiter, and the unpinned description (REQ-TC-1130, REQ-TC-1131, drafts, 2026-12-18)
+
+Agent quiet1, main b9f6ecf8. trk's quiet kernel (`_ckcomputetrk_1q`, the bench's kernel) is II 75 / 90 (adsp-2146x /
+adsp-2156x) on a bound of 64 (55 multifunction multiplies, 61 ALU operations, 1 single, 2 alone; buses 56;
+recurrence 29 / 53). The hand-derived description G1 (bound 54) gets 63 / 75 from the same engine: the engine's loss
+above its bound is about the same on both (11 / 26 against 9 / 21), so the quiet description's remaining op count
+(the high-pass in both lanes, the skew pair of 4.23; the envelope pair) and the adsp-2156x's own loss are the two
+gaps. The first miss of each II (`KSYN_CLIMBLOG`):
+
+| | adsp-2146x | adsp-2156x |
+|---|---|---|
+| *Times* (the pair packing) | 64-69 (70-71 with addressing) | 64-77 |
+| *Registers* | 72-74: 24-28 live values against 15 | 78-89: 28 -> 16 live from 78 to 84; from 86, 15 / 15 with no group excess and still no colouring |
+
+At 86-91 on the adsp-2156x the exact colouring's unsatisfiable cores are role-group cores, never circular-arc wrap:
+16-18 of 17-20 units narrowed to a role group, half of them computed values held 10-32 rows in a group of three or four
+registers. Probes (not kept): an exact colouring that chooses each packed commutative op's operand order with the
+registers never colours a miss of the greedy groups; dropping the groups of computed values (an upper bound for
+register copies) colours no II below 90 either; dropping those of loaded values colours one state at 86. Spill rounds
+4, the exact times (200000 conflicts an II: *Times* at every II tried) and an exact rewrite that re-reads the band
+outputs after their stores (85 / 97) do not help. The multiplier's second role group has three registers, as the pin
+of 2.0 (4.32) holds r7: the quiet description with 2.0 loaded instead gets 77 / **86**, trk's first kernel 88 / 109
+against 86 / 104. The engine is not monotone in the description (ksyn.md 5.7), and which form wins differs by
+kernel and CPU, so the compiler can search both and keep the shorter.
+
+**Mechanism** (`SIR_CLOCK_UNPIN=1`, off by default). `KernelDesc::unpinned` (REQ-TC-1130) gives the description with
+each pin replaced, where it stood, by a load of the first table entry holding the constant's bits in both lanes
+(none when a pin has no such entry); the entry is in the table either way, so the binding and the setup code are the
+same. `clockk::make` (REQ-TC-1131) also searches that description (its own search, cache record and validation, as
+the program-memory and data-memory forms of 4.26) and keeps its kernel when its iteration is shorter; a tie keeps the
+pinned one.
+
+trk (`sharc-bench`, the regp6 search caches, so each run also searches the unpinned descriptions cold; cycles a
+sample; hashes 5e6318e4 and 008d70a0 in every run):
+
+| | adsp-2146x main | `SIR_CLOCK_UNPIN=1` | adsp-2156x main | `SIR_CLOCK_UNPIN=1` |
+|---|---:|---:|---:|---:|
+| quiet kernel II / first kernel II | 75 / 86 | 75 / 86 | 90 / 104 | **86** / 104 |
+| bench (256) | 123.9 | 123.9 | 144.3 | **140.7** |
+| held tone (4096) | 145.3 | 145.3 | 165.3 | 164.9 |
+| every fire (`SIR_CLOCK_FIRE=1`, 256) | 192.0 | 192.0 | 205.9 | 205.9 |
+| bench run, wall (s) | 164 | 339 | 224 | 387 |
+
+Off by default: the adsp-2146x keeps its kernels (the bench is not faster there), and each kernel's cold search is
+done twice (about +80 s a kernel on the adsp-2156x). With the setting off the 192 listings are identical.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).

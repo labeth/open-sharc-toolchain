@@ -609,6 +609,30 @@ fn accept(k: &Kernel, ii: i32, (r, gain): (&Request, bool)) -> Result<(), String
     Ok(())
 }
 
+// TRLC-LINKS: REQ-TC-1130, REQ-TC-1131
+/// With `SIR_CLOCK_UNPIN=1`, the kernel of the description with its pinned constants
+/// loaded ([`sir::clock::KernelDesc::unpinned`], found by `synth`) when its iteration is
+/// shorter than `pinned`'s (or `pinned` has none): the engine is not monotone in the
+/// description (ksyn.md 5.7), and a pin takes a register of the multiplier's second role
+/// group for the whole kernel. Otherwise `pinned` as it is.
+fn with_unpinned(
+    r: &Request,
+    pinned: Result<Synth, String>,
+    synth: impl Fn(&str) -> Result<Synth, String>,
+) -> Result<Synth, String> {
+    let Some(text) = (setting("SIR_CLOCK_UNPIN") != 0)
+        .then(|| r.desc.unpinned())
+        .flatten()
+    else {
+        return pinned;
+    };
+    match (pinned, synth(&text)) {
+        (Ok(p), Ok(u)) => Ok(if u.1 < p.1 { u } else { p }),
+        (Err(_), Ok(u)) => Ok(u),
+        (pinned, _) => pinned,
+    }
+}
+
 // TRLC-LINKS: REQ-TC-834, REQ-TC-942
 /// The kernel for request `r` on `cpu`, with the routine of its guard; `gain`: only a
 /// kernel whose iteration is shorter than the estimate of today's code.
@@ -623,8 +647,10 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
             .is_some_and(|(_, w)| u64::from(k.inst.dm) < u64::from(w))
     };
     let in_pm = |k: &Kernel| r.reserve_pm.is_some_and(|w| k.inst.pm <= w);
-    let (k, ii, vals, rec) = synth_parts(text, (cpu, r.reserve_pm.is_some()), |k| {
-        in_dm(k) && in_pm(k)
+    let fits = |k: &Kernel| in_dm(k) && in_pm(k);
+    let pinned = synth_parts(text, (cpu, r.reserve_pm.is_some()), fits);
+    let (k, ii, vals, rec) = with_unpinned(r, pinned, |t| {
+        synth_parts(t, (cpu, r.reserve_pm.is_some()), fits)
     })?;
     let taken = accept(&k, ii, (r, gain));
     crate::clockk_diag::log(&format!("{name}: II {ii} taken {taken:?}"));
