@@ -78,6 +78,9 @@ struct FullCand {
 /// Ranked `Why::Again` candidate `(hits, gap, orig_idx, val, direct)`.
 type RankedAgain = (usize, i32, usize, usize, Vec<usize>);
 
+/// The values needed again with their readers.
+type AgainVals = [(usize, Vec<usize>)];
+
 // TRLC-LINKS: REQ-TC-916, REQ-TC-917, REQ-TC-977, REQ-TC-1010, REQ-TC-1011
 /// Select up to [`SWING_AGAIN_BATCH`] second loads for a `Why::Again` miss under `Params::swing`:
 /// re-computes each load's split cut to cross critical over-capacity rows (`hot_file_rows`, else
@@ -87,13 +90,13 @@ type RankedAgain = (usize, i32, usize, usize, Vec<usize>);
 pub(crate) fn pick_again_reloads(
     (cx, ii, p): (&Ctx, i32, &Params),
     (d, carry): (&Desc, &Option<Carry>),
-    (vals, escalate): (&[(usize, Vec<usize>)], bool),
+    (vals, escalate, batch): (&AgainVals, bool, Option<usize>),
 ) -> Vec<Spill> {
     let mut slack = compute_bus_slack(cx, d, ii);
     let ims = rebuild_ims((cx, ii, p), carry);
     let rep = ims.as_ref().map(eval::evaluate);
     let rctx = build_reload_ctx((cx, p), (d, ims.as_ref()), slack.tab_pm);
-    let limit = again_batch_limit(rep.as_ref());
+    let limit = batch.unwrap_or_else(|| again_batch_limit(rep.as_ref()));
     let (primary, fallback) =
         again_cut_passes(&rctx, (ims.as_ref(), rep.as_ref()), (vals, escalate));
     let pick = first_owned_batch(&rctx, primary, (limit, &mut slack));

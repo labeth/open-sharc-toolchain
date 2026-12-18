@@ -89,6 +89,10 @@ pub struct Params {
     /// consistency (REQ-TC-911, REQ-TC-912): replaces the exact SAT phase and iterative
     /// times in the core. Off by default.
     pub swing: bool,
+    /// With [`Params::swing`]: planned second loads (REQ-TC-1110, REQ-TC-1111): the first
+    /// `Why::Again` miss of an II on a pilot far over the register file takes every free
+    /// second load at once and places the ops afresh around them. Off by default.
+    pub regp: bool,
 }
 
 /// The default wall-clock safety cap of one SAT solve: far above what the effort budgets
@@ -121,6 +125,22 @@ impl Params {
         self.cap_ms.unwrap_or(CAP_MS)
     }
 
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-1110
+    /// The swing times' cache field: `,s`, and `,l` after it with [`Params::regp`].
+    fn swing_text(&self) -> &'static str {
+        match (self.swing, self.regp) {
+            (true, true) => ",s,l",
+            (true, false) => ",s",
+            _ => "",
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1110
+    /// Whether the search plans second loads: [`Params::regp`] with the swing times.
+    pub fn plans(&self) -> bool {
+        self.swing && self.regp
+    }
+
     // TRLC-LINKS: REQ-TC-878, REQ-TC-909, REQ-TC-910, REQ-TC-911
     /// The settings as a cache field: `alone,gap,serial,stages`, the values kept apart, the
     /// values loaded again (`rV`), the exact phase's effort (`eN`, when on), the pairs
@@ -140,7 +160,7 @@ impl Params {
             (true, false) => ",c",
             _ => "",
         };
-        let swing = if self.swing { ",s" } else { "" };
+        let swing = self.swing_text();
         let times = match self.times.is_empty() {
             true => String::new(),
             false => format!(",x{}", times_text(&self.times)),
@@ -179,6 +199,7 @@ impl Params {
             chains: flag("c"),
             levels: flag("v"),
             swing: flag("s"),
+            regp: flag("l"),
             times,
             choose: flag("o"),
             optional: Vec::new(),
@@ -228,7 +249,9 @@ fn opt_num(rest: &[&str], tag: char) -> Option<Option<u64>> {
 // TRLC-LINKS: REQ-TC-911
 /// Parse the unprefixed `apart` value indices from the trailing cache fields `rest`.
 fn parse_apart(rest: &[&str]) -> Option<BTreeSet<usize>> {
-    const TAGS: [char; 12] = ['r', 'e', 'p', 'w', 'x', 'c', 'o', 'g', 'h', 'f', 'v', 's'];
+    const TAGS: [char; 13] = [
+        'r', 'e', 'p', 'w', 'x', 'c', 'o', 'g', 'h', 'f', 'v', 's', 'l',
+    ];
     rest.iter()
         .filter(|x| !x.starts_with(TAGS))
         .map(|x| x.parse::<usize>().ok())

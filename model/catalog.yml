@@ -407,6 +407,10 @@ catalog:
     name: a kernel's guard routine leaves bit 31 of the guard's leave word set
     definition: the routine of a tracked kernel guard that declares leave TAB.OBJ returns from a fire with bit 31 of
       that table word set (docs/design/ksyn.md 3.6).
+  - id: EVT-KSYN-REGP-PLAN
+    name: the kernel search's pilot first misses an II's registers on a value needed again at least 32 register-rows over the file with the setting of REQ-TC-1110 on
+    definition: with SIR_CLOCK_REGP (KSYN_REGP) on, the first Why::Again register miss of an II whose pilot's file excess
+      is at least 32 register-rows (docs/design/ksyn.md 5.9).
   - id: EVT-KSYN-VALIDATE-LEAVE
     name: the kernel validator checks a kernel with a leave word
     definition: sharc-ksyn validates a kernel whose guard declares leave TAB.OBJ (docs/design/ksyn.md 3.6).

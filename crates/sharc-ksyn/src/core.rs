@@ -421,6 +421,9 @@ struct Fix {
     offers: Vec<Spill>,
     /// The values whose offered second load a later miss named again: taken for good.
     forced: std::collections::BTreeSet<usize>,
+    /// The most second loads the next `Why::Again` repair may take at once (`None`: the
+    /// repair's own limit); set for the planned second loads of REQ-TC-1111.
+    batch: Option<usize>,
 }
 
 impl Fix {
@@ -432,6 +435,7 @@ impl Fix {
             rounds: Vec::new(),
             offers: Vec::new(),
             forced: Default::default(),
+            batch: None,
         }
     }
 
@@ -803,7 +807,7 @@ impl Fix {
         let pick = crate::ims::swing::reload_fix::pick_again_reloads(
             (cx, ii, &self.p),
             (d, carry),
-            (vals, stale > 0),
+            (vals, stale > 0, self.batch),
         );
         if self.push_non_empty(pick) {
             return true;
@@ -1115,6 +1119,10 @@ struct AtIiState {
     carry: Option<Carry>,
     gate: crate::ims::swing::prune::SwingGate,
     ran: usize,
+    /// Whether this II's second loads were planned (REQ-TC-1111).
+    planned: bool,
+    /// Whether this II was placed afresh after a stall (REQ-TC-1111).
+    replans: usize,
 }
 
 /// Outcome of one repair round inside [`run_at_ii`].
@@ -1155,18 +1163,7 @@ pub(crate) struct Ran {
 /// thread's ([`crate::effort`]), so the run is the same on whichever thread it runs.
 pub(crate) fn rounds_at_ii(cx: &Ctx, start: &Start, (ii, watch): (i32, Option<&Watch>)) -> Ran {
     let begin = crate::effort::now();
-    let init_rounds = init_swing_rounds(cx, ii, start);
-    let mut st = AtIiState {
-        fix: Fix {
-            p: start.params.clone(),
-            rounds: init_rounds,
-            offers: Vec::new(),
-            forced: Default::default(),
-        },
-        carry: None,
-        gate: crate::ims::swing::prune::SwingGate::new(),
-        ran: 0,
-    };
+    let mut st = at_ii_state(cx, ii, start);
     let mut ran = Ran {
         hit: Ok(None),
         starts: Vec::new(),
@@ -1252,6 +1249,25 @@ fn run_at_ii_round(
     ))
 }
 
+// TRLC-LINKS: REQ-TC-874, REQ-TC-1111
+/// The state of a run at `ii` before its first round.
+fn at_ii_state(cx: &Ctx, ii: i32, start: &Start) -> AtIiState {
+    AtIiState {
+        fix: Fix {
+            p: start.params.clone(),
+            rounds: init_swing_rounds(cx, ii, start),
+            offers: Vec::new(),
+            forced: Default::default(),
+            batch: None,
+        },
+        carry: None,
+        gate: crate::ims::swing::prune::SwingGate::new(),
+        ran: 0,
+        planned: false,
+        replans: 0,
+    }
+}
+
 // TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-973, REQ-TC-1010
 /// Log a round miss, check the swing heuristic stall gate, and apply the next repair step.
 fn finish_round_miss(
@@ -1262,17 +1278,90 @@ fn finish_round_miss(
     if log {
         log_core_round((ii, round, ms), (&st.fix, &st.carry, miss));
     }
-    if swing_stalled(&mut st.gate, (c, ii), (&st.fix, &st.carry, miss, log)) {
+    let stalled = swing_stalled(&mut st.gate, (c, ii), (&st.fix, &st.carry, miss, log));
+    if stalled && !refresh_due(st, miss) {
         return RoundStep::Stop;
     }
+    let plan = stalled || plan_due(st, (c, ii), miss);
+    repair_step((cx, ii, base, d), (st, miss), (plan, stalled, log))
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-1111
+/// Apply the next repair step of a miss, taking up to [`PLAN_BATCH`] second loads at once
+/// when `plan`; a stalled II goes on only when its second loads were planned.
+fn repair_step(
+    (cx, ii, base, d): (&Ctx, i32, &Desc, &Desc),
+    (st, miss): (&mut AtIiState, &Miss),
+    (plan, stalled, log): (bool, bool, bool),
+) -> RoundStep {
     let stale = st.gate.stale_rounds();
-    if !st
+    let before = st.fix.rounds.len();
+    st.fix.batch = plan.then_some(PLAN_BATCH);
+    let fixed = st
         .fix
-        .repaired((cx, ii), (base, d), (&st.carry, miss, stale))
-    {
+        .repaired((cx, ii), (base, d), (&st.carry, miss, stale));
+    st.fix.batch = None;
+    if !fixed {
+        return RoundStep::Stop;
+    }
+    if plan && st.fix.rounds.len() > before {
+        planned(st, (ii, stalled, log));
+    } else if stalled {
         return RoundStep::Stop;
     }
     RoundStep::Next
+}
+
+/// The most second loads planned at once (REQ-TC-1111).
+const PLAN_BATCH: usize = 16;
+
+/// The pilot's least file excess (register-rows over the file) that plans the second loads
+/// (REQ-TC-1111): a pilot nearer the file is patched as before.
+const PLAN_EXCESS: usize = 32;
+
+// TRLC-LINKS: REQ-TC-1111
+/// Whether this miss plans the II's second loads: with [`Params::regp`], the first
+/// `Why::Again` miss of the II, on a pilot whose file excess is at least [`PLAN_EXCESS`].
+fn plan_due(st: &AtIiState, (cx, ii): (&Ctx, i32), miss: &Miss) -> bool {
+    if st.planned || !again_miss(st, miss) {
+        return false;
+    }
+    crate::ims::swing::prune::carry_excess(cx, (ii, &st.fix.p), &st.carry)
+        .is_some_and(|(file, _)| file >= PLAN_EXCESS)
+}
+
+// TRLC-LINKS: REQ-TC-1111
+/// Whether a stalled II plans its second loads again instead of stopping: with
+/// [`Params::regp`], after a first plan, at most [`REPLANS`] times an II, on a `Why::Again`
+/// miss.
+fn refresh_due(st: &AtIiState, miss: &Miss) -> bool {
+    st.planned && st.replans < REPLANS && again_miss(st, miss)
+}
+
+// TRLC-LINKS: REQ-TC-1111
+/// Whether `miss` is a `Why::Again` miss of a run that plans second loads
+/// ([`crate::rows::Params::plans`]).
+fn again_miss(st: &AtIiState, miss: &Miss) -> bool {
+    st.fix.p.plans() && matches!(miss, Miss::Registers(Why::Again(_)))
+}
+
+/// The times an II plans its second loads again after a stall (REQ-TC-1111).
+const REPLANS: usize = 3;
+
+// TRLC-LINKS: REQ-TC-1111
+/// The second loads are planned: the next run places the ops afresh around them instead of
+/// patching the pilot's times (after a stall: the stall gate starts again).
+fn planned(st: &mut AtIiState, (ii, stalled, log): (i32, bool, bool)) {
+    st.replans += usize::from(stalled);
+    if stalled {
+        st.gate = crate::ims::swing::prune::SwingGate::new();
+    }
+    st.planned = true;
+    st.carry = None;
+    if log {
+        let n = st.fix.rounds.last().map_or(0, Vec::len);
+        eprintln!("swing {ii}: planned {n} second load(s)");
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1011
@@ -1434,6 +1523,7 @@ pub fn serial(cx: &Ctx, log: bool) -> Result<Option<Hit>, Capped> {
         rounds: Vec::new(),
         offers: Vec::new(),
         forced: Default::default(),
+        batch: None,
     };
     for _ in 0..4 * REPAIRS {
         let d = fix.rewritten(cx);

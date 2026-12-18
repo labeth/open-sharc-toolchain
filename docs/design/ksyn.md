@@ -1328,6 +1328,29 @@ budget. The non-search 37 s of the compile is the clocking pass's own. A smaller
 search near the budget on this machine (about 5e9 steps in three minutes at four threads), at the price of kernels
 that a longer search would find.
 
+### 5.9 Planned second loads (REQ-TC-1110..1111, drafts, 2026-12-18)
+
+Agents regp1, regp2. trk's kernel is limited by registers, not by operations: the resource bound is 74 on both
+CPUs, but the search fails every II from 95 to 103 on the adsp-2156x and 85 on the adsp-2146x on registers (22-34
+live values against 15). The repair after a `Why::Again` miss takes a few second loads (a table or record value read
+again instead of held live) a round and patches the pilot's times; placing the ops afresh around the second loads is
+what the patched rounds miss (a probe that placed every round afresh took the adsp-2146x at 85 from 34 / 15 live to
+19 / 15).
+
+With `SIR_CLOCK_REGP=1` (`KSYN_REGP` for the engine; `Params::regp`, tag `l`, in the cache key), the first
+`Why::Again` miss of an II on a pilot at least 32 register-rows over the file takes every free second load (up to 16)
+at once, and the next round places afresh without the carried times. A pilot nearer the file is patched as before
+(planning it lost the adsp-2146x's 86). When the stall gate would stop, the II places afresh once more, at most 3
+times. Off by default.
+
+| trk, dumped description (run.sh settings) | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| main | 86 | 104 |
+| `KSYN_REGP=1` | 86 | 102 |
+
+Tried and dropped: counting live values per row in the backward cone wave and keeping ops that open more values than
+they close out of a row the file would overflow; every cone candidate scored worse or failed to place.
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:

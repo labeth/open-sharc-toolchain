@@ -112,6 +112,7 @@ fn budget(attempts: u32) -> search::Budget {
         choose: env("KSYN_CHOOSE", 0) != 0,
         levels: env("KSYN_LEVELS", 0) != 0,
         swing: env("KSYN_SWING", 0) != 0,
+        regp: env("KSYN_REGP", 0) != 0,
         jobs: env("KSYN_JOBS", 1).max(1) as u32,
         effort: env("KSYN_EFFORT", 0).max(0) as u64,
         cap_ms: None,

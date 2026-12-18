@@ -75,6 +75,9 @@ pub struct Budget {
     /// dynamic pair consistency (REQ-TC-911, REQ-TC-912, [`crate::rows::Params::swing`];
     /// default off).
     pub swing: bool,
+    /// With the swing times: planned second loads (REQ-TC-1110,
+    /// [`crate::rows::Params::regp`]; default off).
+    pub regp: bool,
     /// With the core: the IIs searched at once, on as many threads (REQ-TC-1061; 0 and 1: one
     /// at a time, the default). The kernel is the same at any count: each II's run depends on
     /// the II alone and the lowest II with a schedule wins. Not part of the cache key.
@@ -116,6 +119,7 @@ impl Default for Budget {
             choose: false,
             levels: false,
             swing: false,
+            regp: false,
             jobs: 1,
             effort: 0,
         }
@@ -783,6 +787,7 @@ fn core_params(b: &Budget) -> crate::rows::Params {
         choose: b.choose && exact,
         levels: b.levels && b.chains && chain_mode,
         swing: b.swing,
+        regp: b.regp,
         ..crate::core::params(b.stages, b.exact)
     }
 }

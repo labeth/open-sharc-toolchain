@@ -82,6 +82,9 @@ fn key_flags(cx: &Ctx, b: &Budget) -> String {
 /// Swing-mode cache key suffixes (when `b.exact > 0`, `chains`/`levels` are already emitted).
 fn key_swing_flags(b: &Budget, s: &mut String) {
     s.push_str(" swing");
+    if b.regp {
+        s.push_str(" regp");
+    }
     if b.exact == 0 && b.chains {
         s.push_str(" chains");
         if b.levels {

@@ -268,6 +268,12 @@ pub const SETTINGS: &[Setting] = &[
         "the core's times from the swing scheduler (ksyn.md 5.5); on by default since its \
          kernels keep a guard's CALL out of a SHARC+ loop's last five instructions (4.31)",
     ),
+    s(
+        "SIR_CLOCK_REGP",
+        "0",
+        "with the swing times: planned second loads, every free one taken at once when the \
+         pilot is far over the register file and the ops placed afresh (ksyn.md 5.9)",
+    ),
 ];
 
 thread_local! {
