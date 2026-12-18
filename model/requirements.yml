@@ -10898,11 +10898,12 @@ requirements:
   text: The toolchain shall give for each kernel description with pinned constants the same description with each pin
     replaced, where it stood, by a load of the first table entry holding the constant's bits in both lanes, and none
     when a pin has no such entry.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent quiet1 on 2026-12-18 under REQ-TC-1041; docs/design/clocking.md 4.38.
     crates/sir/src/clock/kdesc.rs KernelDesc::unpinned. The table entry stays in either description, so the binding
     and the setup code are the same.
+    AI approved: Claude Opus 5.5 2026-12-18 (AI decides, RISK-TC-AI-DECIDES): the unpinned second search acts only with SIR_CLOCK_UNPIN=1 (default 0); a pin without its entry stays (mutation test), unpinned crossings match the interpreter; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10917,11 +10918,12 @@ requirements:
   text: When the compiler asks with SIR_CLOCK_UNPIN at 1 for the kernel of a description with pinned constants, the
     toolchain shall also search the description of REQ-TC-1130 and keep its kernel when its iteration is shorter than
     the pinned description's or the pinned one has none, SIR_CLOCK_UNPIN being 0 by default.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent quiet1 on 2026-12-18 under REQ-TC-976 and REQ-TC-1041; docs/design/clocking.md 4.38.
     crates/sharc-cc/src/clockk.rs with_unpinned. Each description is searched, cached and validated as its own; with
     the setting off the 192 listings are identical. trk's quiet kernel on the adsp-2156x: II 90 -> 86.
+    AI approved: Claude Opus 5.5 2026-12-18 (AI decides, RISK-TC-AI-DECIDES): the unpinned second search acts only with SIR_CLOCK_UNPIN=1 (default 0); a pin without its entry stays (mutation test), unpinned crossings match the interpreter; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
