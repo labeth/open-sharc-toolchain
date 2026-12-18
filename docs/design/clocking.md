@@ -2459,6 +2459,61 @@ hashes bench 5e6318e4, held tone 008d70a0 in every row):
 - Next steps for the tone: the caller's per-call cost (the mode test, the dirty marks), and the first kernel's
   dearer fires in the two-kernel build (4.33).
 
+### 4.37 The caller of two kernels: the mode test first, the marks under the refill (REQ-TC-1121, REQ-TC-1122, drafts, 2026-12-18)
+
+Agent modes2. After 4.36 the 2156x held tone was 0.5 c/s slower with `SIR_CLOCK_MODES=1` than without it, and the
+caller `_computetrk` cost 12.0 against 10.6 c/s. The simulator's cycles by instruction (sharc-bench `--json`, trk on
+the tone, 2156x) put a call with a mode on at 373 cycles of the caller against main's 335:
+
+- the mode test and the conjunction `ok && !modes`: five loads, four ors, the not and the and, a taken branch (about
+  9 cycles);
+- the quiet kernel's fallback on the way to the plan's kernel: a store of 0 into its dirty word, the plan kernel's
+  run test again, a taken branch (about 8);
+- the resume block's join (4.36: the first sample a block parameter, so the pointers are added at run time): about 4
+  (the caller with `SIR_CLOCK_LEAVE=0` runs 11.3 against 11.5 c/s); a binding of its own for the resume would cost a
+  second copy of the plan kernel's call site, so it stays;
+- three more callee saves (I10, I11, M8) of the larger function: 6.
+
+Two changes, both only where a loop has two kernels (`SIR_CLOCK_MODES=1`):
+
+- **The mode test first** (`bind::dispatch`, REQ-TC-1121). The preheader branches on the mode test alone. A mode on
+  goes to the plan kernel's binding at once; with the modes off a block of its own tests the quiet kernel's run test,
+  whose fallback enters the plan kernel's binding as before. The choice is the same as with `ok && !modes`; a call with
+  a mode on tests nothing of the quiet kernel's.
+- **The marks under the refill** (`bind::mode_on_target`, `Added::fills`, REQ-TC-1122). Each kernel's calls change
+  words the other's resident table words are computed from, so 4.33 marked the other kernel dirty on every call (a
+  store of 0 into its dirty word). Now each kernel marks the other where it refills: in the block that stores its own
+  resident words when its dirty word is zero, before it sets that word to one. A kernel sets its dirty word only
+  there, so at most one of the two is set, and a kernel whose dirty word is set has had no call of the other since its
+  refill: its resident words are current. The plain loop changes the same words, so the way from the plan kernel's
+  binding to the plain loop clears the quiet kernel's word too (the quiet kernel's own fallback already did). A call
+  with a mode on goes from the mode test straight to the plan kernel's run test. Where a kernel keeps words for the
+  program between calls (4.31, `SIR_CLOCK_HOME=1`), the take-back of 4.33 stays as it was.
+
+Tests (`clockk_sim.rs`):
+- `modes_switch_and_match_the_interpreter` (the modes switch on and off inside calls and between them, over resident
+  table words in the program's instance, both CPUs, with and without a record and every sample firing) and
+  `modes_hand_off_at_every_sample_and_match_the_interpreter` pass.
+- `modes_mark_each_other_where_they_refill` (new): in the bound caller, on both CPUs, two dirty words, and every block
+  that sets one also clears the other. With the plan kernel's refills not clearing the quiet kernel's word (a
+  mutation) it fails; the simulator runs above still pass then, because no word the quiet kernel's table reads changes
+  in one of their plan kernel's calls.
+
+Measured (trk, sharc-bench defaults as in 4.36; cycles a sample, 2146x / 2156x; hashes bench 5e6318e4 and held tone
+008d70a0 in every run):
+
+| | main (MODES=0) | MODES=1 before (4.36) | MODES=1 now |
+|---|---:|---:|---:|
+| bench (256) | 134.1 / 154.2 | 123.9 / 144.3 | 123.9 / 144.3 |
+| held tone (4096) | 145.9 / 165.7 | 145.5 / 166.2 | 145.3 / 165.3 |
+| every fire (`SIR_CLOCK_FIRE=1`, 256) | 192.0 / 205.9 | 192.0 / 205.9 | 192.0 / 205.9 |
+
+- The caller on the 2156x tone: 12.0 -> 11.4 c/s (the mode test first alone: 11.5); a call with a mode on 373 -> 358
+  cycles.
+- Some cycles move with the code's addresses on the 2156x (its branch target buffer): the plan kernel's exact
+  iteration has the same listing in both builds and costs 670 -> 662 cycles a fire, `_bench_run` +7 cycles a call.
+- The quiet kernel's calls on the bench are not slower (the bench has no call with a mode on).
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).
@@ -2573,6 +2628,8 @@ hashes bench 5e6318e4, held tone 008d70a0 in every row):
 - REQ-TC-1103: the loop resumes from the first sample the quiet kernel left (4.36).
 - REQ-TC-1104: the gain decision charges a leaving quiet kernel its hand-off (4.36).
 - REQ-TC-1105: the kernel search's cache key ignores the leave clause (4.36).
+- REQ-TC-1121: the mode test of a loop with two kernels is a branch of its own (4.37).
+- REQ-TC-1122: the two kernels of a loop mark each other where they refill (4.37).
 
 ## 6. Gates (S2)
 

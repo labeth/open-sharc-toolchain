@@ -406,6 +406,7 @@ fn bind_quiet(
         kernel: format!("_{}", names.kernel),
         sibling: (before..f.blocks.len()).collect(),
         back: added.back.first().cloned().unwrap_or_default(),
+        fills: added.fills.clone(),
         resume,
         leave: resume.map(|_| q.force_word),
     };

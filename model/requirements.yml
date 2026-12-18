@@ -10828,3 +10828,45 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/regp.rs regp2_kernels_validate and changed_regp2_kernel_fails.
+- id: REQ-TC-1121
+  title: The mode test of a loop with two kernels is a branch of its own
+  text: When the toolchain binds a loop to two kernels, the toolchain shall branch from the preheader on the mode test
+    first, to the plan's kernel's binding when a mode is on, and only with the modes off on the quiet kernel's run
+    test.
+  status: draft
+  notes: |-
+    Drafted by agent modes2 on 2026-12-18 under REQ-TC-1053; docs/design/clocking.md 4.37. crates/sir/src/clock/bind.rs
+    modes_lit, dispatch. Before, the preheader computed the run test and not the modes as one value and its fallback
+    entered the plan's kernel's binding; a call with a mode on now tests nothing of the quiet kernel's. Only with
+    SIR_CLOCK_MODES=1.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs modes_switch_and_match_the_interpreter and
+    modes_hand_off_at_every_sample_and_match_the_interpreter (both CPUs, outputs and instance as the interpreter's);
+    trk hashes 5e6318e4 and 008d70a0 with SIR_CLOCK_MODES=1.
+- id: REQ-TC-1122
+  title: The two kernels of a loop mark each other where they refill
+  text: When neither kernel of a loop with two kernels keeps words for the program between calls, the toolchain shall
+    clear each kernel's dirty word where the other kernel refills its resident words and on the way from the plan's
+    kernel's binding to the plain loop, instead of on every call of the other kernel.
+  status: draft
+  notes: |-
+    Drafted by agent modes2 on 2026-12-18 under REQ-TC-869 and REQ-TC-1053; docs/design/clocking.md 4.37.
+    crates/sir/src/clock/bind.rs rewrite (other_dirty in the refill), mode_on_target, Added::fills, Alt::fills. Each
+    kernel sets its dirty word only where it refills, and clears the other's there, so at most one of the two is set; a
+    kernel whose dirty word is set ran after the other's last call, and its resident words are current.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs modes_switch_and_match_the_interpreter (the modes switch
+    on and off between calls over resident table words, both CPUs) and
+    modes_hand_off_at_every_sample_and_match_the_interpreter.

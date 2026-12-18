@@ -2515,6 +2515,88 @@ fn modes_run(cpu: Cpu, (fire, record): (bool, bool), want: &[u32]) {
     assert_eq!(got, want, "{tag} on {cpu:?} diverged from the interpreter");
 }
 
+// TRLC-LINKS: REQ-TC-1121, REQ-TC-1122
+/// The caller of two kernels (clocking.md 4.37) on both CPUs: each kernel sets its dirty word
+/// only where it refills, and clears the other's there, so at most one of the two is set; no
+/// path to a kernel stores into the other's dirty word on every call. A plan kernel's refill
+/// that did not clear the quiet kernel's word fails this test (the switching runs of
+/// [`modes_switch_and_match_the_interpreter`] need a word the quiet kernel's table reads to
+/// change in a plan kernel's call to see it).
+#[test]
+fn modes_mark_each_other_where_they_refill() {
+    for cpu in CPUS {
+        let mut m = modes_module();
+        let how = sir::clock::Guard {
+            fire: false,
+            exit: true,
+            force: Some(true),
+            freeze: Some(true),
+            record: Some(false),
+            pm: Some(false),
+            hoist: Some(false),
+            deadline: Some(false),
+            fast_fire: Some(false),
+            slice: Some(false),
+            lazy: Some(false),
+        };
+        let bound = sir::clock::settings::with("SIR_CLOCK_MODES", "1", || {
+            sharc_cc::clockk::bind_module(&mut m, cpu, how)
+        });
+        assert_eq!(bound, 2, "two kernels on {cpu:?}\n{m}");
+        let f = m.func("f").expect("the bound loop");
+        marks_each_other(f, cpu);
+    }
+}
+
+/// [`modes_mark_each_other_where_they_refill`]'s check of the bound caller `f` on `cpu`.
+fn marks_each_other(f: &sir::Function, cpu: Cpu) {
+    let marks = dirty_marks(f);
+    let set: std::collections::BTreeSet<i64> = marks
+        .iter()
+        .flat_map(|b| b.iter().filter(|w| w.1 == 1))
+        .map(|w| w.0)
+        .collect();
+    assert_eq!(set.len(), 2, "two dirty words on {cpu:?}: {marks:?}\n{f}");
+    for (k, b) in marks.iter().enumerate() {
+        let sets = b.iter().filter(|w| w.1 == 1).map(|w| w.0);
+        let pairs = sets.flat_map(|w| set.iter().filter(move |o| **o != w).map(move |o| (w, *o)));
+        for (w, o) in pairs {
+            assert!(
+                b.contains(&(o, 0)),
+                "bb{k} sets dirty word {w} and leaves {o} on {cpu:?}\n{f}"
+            );
+        }
+    }
+}
+
+/// The stores of the constants 0 and 1 into words `ptradd p, k` of each block of `f`:
+/// `(k, value)`.
+fn dirty_marks(f: &sir::Function) -> Vec<Vec<(i64, i64)>> {
+    let defs: std::collections::BTreeMap<sir::Value, &sir::Inst> = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(|i| Some((i.result?, i)))
+        .collect();
+    let konst = |v: &sir::Value| match defs.get(v) {
+        Some(i) if i.op == sir::Opcode::Const => match i.imm {
+            sir::Imm::Int(k) => Some(k),
+            _ => None,
+        },
+        _ => None,
+    };
+    let word = |v: &sir::Value| match defs.get(v) {
+        Some(i) if i.op == sir::Opcode::PtrAdd => konst(&i.args[1]),
+        _ => None,
+    };
+    let store = |i: &sir::Inst| match (i.op, &i.args[..]) {
+        (sir::Opcode::Store, [a, v]) => Some((word(a)?, konst(v).filter(|k| *k <= 1)?)),
+        _ => None,
+    };
+    let block = |b: &sir::BlockData| b.insts.iter().filter_map(store).collect();
+    f.blocks.iter().map(block).collect()
+}
+
 // TRLC-LINKS: REQ-TC-1102, REQ-TC-1103
 /// The hand-off (clocking.md 4.36, `SIR_CLOCK_LEAVE`) on both CPUs: a tracked call guard,
 /// the quiet kernel leaving at the fire that turns the mode on and the plan's kernel going

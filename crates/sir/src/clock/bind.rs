@@ -143,6 +143,9 @@ pub struct Added {
     /// The words those kernels keep for the program between calls: every `init` function
     /// takes them back first (clocking.md 4.31).
     pub back: Vec<super::resident::TakeBack>,
+    /// The blocks of the bound function that refill a kernel's resident words (its dirty
+    /// word was zero): a second kernel of the loop marks itself there (clocking.md 4.37).
+    pub fills: Vec<Block>,
 }
 
 impl Added {
@@ -155,6 +158,7 @@ impl Added {
         self.asm.extend(other.asm);
         self.dirty.extend(other.dirty);
         self.back.extend(other.back);
+        self.fills.extend(other.fills);
     }
 
     // TRLC-LINKS: REQ-TC-833
@@ -1449,18 +1453,51 @@ fn runs(f: &mut Function, cx: &Cx, (e, least): (&Entry, u32)) -> R<Value> {
     })
 }
 
-// TRLC-LINKS: REQ-TC-1053
-/// `ok` and the modes `on` off, for the mode words as they are at the end of the
+// TRLC-LINKS: REQ-TC-1053, REQ-TC-1121
+/// Whether one of the modes `on` is on, for the mode words as they are at the end of the
 /// preheader (computed there).
-fn modes_off(f: &mut Function, cx: &Cx, (ok, on): (Value, &table::ModeDnf)) -> Value {
+fn modes_lit(f: &mut Function, cx: &Cx, on: &table::ModeDnf) -> Value {
     let pre = cx.lf.l.pre;
     let mut b = Builder::outside(f, cx.lf, cx.plan);
     let lit = super::modes::modes_on(&mut b, on);
-    let off = b.push((Opcode::Not, Type::I1), Imm::None, vec![lit]);
-    let both = b.push((Opcode::And, Type::I1), Imm::None, vec![ok, off]);
     let insts = std::mem::take(&mut b.insts);
     f.blocks[pre].insts.extend(insts);
-    both
+    lit
+}
+
+// TRLC-LINKS: REQ-TC-1053, REQ-TC-1121
+/// `ok` and the mode test `lit` off (computed at the end of the preheader).
+fn and_off(f: &mut Function, cx: &Cx, (ok, lit): (Value, Value)) -> Value {
+    let mut at = At { f, b: cx.lf.l.pre };
+    let off = at.bit(Opcode::Not, vec![lit]);
+    at.bit(Opcode::And, vec![ok, off])
+}
+
+// TRLC-LINKS: REQ-TC-1053, REQ-TC-1121
+/// The preheader's branch to the kernel's run path `enter` when `ok`, else to `slow`. With
+/// another kernel (`on`: the mode test and where a mode on goes, [`mode_on_target`]) the
+/// conjunction `ok && !on` is two branches (clocking.md 4.37): a mode on goes to the other
+/// kernel's binding at once, so that path tests nothing of this kernel's.
+fn dispatch(
+    f: &mut Function,
+    (pre, ok, on): (usize, Value, Option<(Value, Target)>),
+    (enter, slow): (Target, Target),
+) -> Term {
+    let Some((lit, on_go)) = on else {
+        return Term::CondBr(ok, enter, slow);
+    };
+    let quiet = f.add_block();
+    put(f, quiet, (Vec::new(), Term::CondBr(ok, enter, slow)));
+    // The other kernel's path as the second target, which the layout puts next.
+    let off = At { f, b: pre }.bit(Opcode::Not, vec![lit]);
+    Term::CondBr(
+        off,
+        Target {
+            block: quiet,
+            args: Vec::new(),
+        },
+        on_go,
+    )
 }
 
 // TRLC-LINKS: REQ-TC-1053
@@ -1501,15 +1538,15 @@ type Code = (Vec<Inst>, Term);
 
 // TRLC-LINKS: REQ-TC-833, REQ-TC-869
 /// Wires the optional dirty-word refill branch from `run` and returns the block where the
-/// kernel call starts.
+/// kernel call starts, and the refill's block.
 fn wire_refill(
     f: &mut Function,
     (run, first): (Block, Vec<Inst>),
     (test, refill): (Option<Value>, Option<Vec<Inst>>),
-) -> Block {
+) -> (Block, Option<Block>) {
     let (Some(t), Some(insts)) = (test, refill) else {
         f.block_mut(run).insts = first;
-        return run;
+        return (run, None);
     };
     let to = |block: Block| Target {
         block,
@@ -1518,7 +1555,7 @@ fn wire_refill(
     let (fill, go) = (f.add_block(), f.add_block());
     put(f, run, (first, Term::CondBr(t, to(fill), to(go))));
     put(f, fill, (insts, Term::Br(to(go))));
-    go
+    (go, Some(fill))
 }
 
 // TRLC-LINKS: REQ-TC-833, REQ-TC-942
@@ -1549,7 +1586,7 @@ fn wire_commit(
     put(f, done_blk, (tail, Term::Br(end)));
 }
 
-// TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-942
+// TRLC-LINKS: REQ-TC-833, REQ-TC-869, REQ-TC-942, REQ-TC-1122
 /// Rewrites `f`: the preheader tests whether the kernel may run and enters a new block
 /// that makes the kernel's instance (state words zero, tables filled), calls the kernel for
 /// every iteration with the outside values `env` of the exact iteration behind its own
@@ -1564,18 +1601,15 @@ fn rewrite(
     f: &mut Function,
     cx: &Cx,
     (bound, env, resident, alt): (&Bound, &[Value], &[bool], Option<&Alt>),
-) -> R<Vec<Type>> {
+) -> R<(Vec<Type>, Option<Block>)> {
     let l = &cx.lf.l;
     let e = entry(f, cx);
     let tail_n = cx.skew.map_or(0, |s| s.tail);
     let ok = runs(f, cx, (&e, bound.min_count + tail_n))?;
-    let ok = alt.map_or(ok, |a| modes_off(f, cx, (ok, &a.on)));
+    let on = alt.map(|a| modes_lit(f, cx, &a.on));
     let mut b = Builder::outside(f, cx.lf, cx.plan);
-    other_dirty(&mut b, cx, alt);
     let site = Site::new(&mut b, cx, (bound, resident))?;
-    let test = site.setup(&mut b)?;
-    let first = std::mem::take(&mut b.insts);
-    let refill = site.refill(&mut b)?;
+    let (test, first, refill) = setup_and_refill(&mut b, &site, alt)?;
     let (tys, elapsed) = site.call(&mut b, (&e, env))?;
     let commit = elapsed
         .map(|el| site.commit(&mut b, el))
@@ -1588,6 +1622,9 @@ fn rewrite(
     let tail = std::mem::take(&mut b.insts);
     let resume = resume_test(&mut b, &site, (alt, tail_n));
     let fallback = site.clear(&mut b);
+    // This kernel's clears for the other kernel's refills and its way to the plain loop.
+    let n = alt.map_or(0, |a| a.fills.len() + 1);
+    let clears: Vec<Vec<Inst>> = (0..n).filter_map(|_| site.clear(&mut b)).collect();
     let to = |block: Block, args: Vec<Value>| Target { block, args };
     let header = Block(l.header as u32);
     // With another kernel: what the preheader did before this one.
@@ -1595,18 +1632,90 @@ fn rewrite(
         to(a.other, Vec::new())
     });
     let run = f.add_block();
-    let go = wire_refill(f, (run, first), (test, refill));
+    let (go, fill) = wire_refill(f, (run, first), (test, refill));
     // The call follows what the block has (the fill, when there is no dirty word).
     let mut insts = std::mem::take(&mut f.block_mut(go).insts);
     insts.extend(call);
     let end = to(header, vec![end_ind]);
     let end = wire_resume(f, resume, end);
     wire_commit(f, (go, insts, tail), (commit, end));
-    wire_dirty_check(f, cx, (ok, dirty_check));
+    let ran = match (on, &dirty_check) {
+        (Some(lit), DirtyCheck::Watch { .. }) => and_off(f, cx, (ok, lit)),
+        _ => ok,
+    };
+    wire_dirty_check(f, cx, (ran, dirty_check));
     let slow = fallback_entry(f, cx, (fallback, start));
     let enter = other_back(f, cx, (alt, run));
-    f.blocks[l.pre].term = Term::CondBr(ok, to(enter, Vec::new()), slow);
-    Ok(tys)
+    let on_go = on.map(|lit| (lit, mode_on_target(f, (clears, alt), slow.clone())));
+    f.blocks[l.pre].term = dispatch(f, (l.pre, ok, on_go), (to(enter, Vec::new()), slow));
+    Ok((tys, fill))
+}
+
+/// What [`setup_and_refill`] builds: the dirty test, the stores of every call, the refill.
+type Setup = (Option<Value>, Vec<Inst>, Option<Vec<Inst>>);
+
+// TRLC-LINKS: REQ-TC-869, REQ-TC-1053, REQ-TC-1122
+/// Before the call, built with `b`: the test whether `site`'s dirty word says refill, the
+/// stores of every call and the refill. The other kernel of the loop (`alt`) is marked
+/// dirty in the refill when this kernel has a dirty word (clocking.md 4.37), else on every
+/// call.
+fn setup_and_refill(b: &mut Builder, site: &Site, alt: Option<&Alt>) -> R<Setup> {
+    let cx = site.cx;
+    if site.dirty.is_none() {
+        other_dirty(b, cx, alt);
+    }
+    let test = site.setup(b)?;
+    let first = std::mem::take(&mut b.insts);
+    let refill = site.refill(b)?.map(|fill| {
+        other_dirty(b, cx, alt);
+        let mut marks = std::mem::take(&mut b.insts);
+        marks.extend(fill);
+        marks
+    });
+    Ok((test, first, refill))
+}
+
+// TRLC-LINKS: REQ-TC-1053, REQ-TC-1122
+/// Where a call with a mode on goes from the preheader of this kernel, the loop's second
+/// (`alt`): `slow`, this kernel's fallback entry (its dirty word cleared, then the other
+/// kernel's binding), or, when the other kernel refills in blocks of its own
+/// ([`Added::fills`]) and neither keeps words, straight to the other binding's end: this
+/// kernel's dirty word is then cleared in those refills and on the way from that end to
+/// the plain loop (clocking.md 4.37). Each kernel marks the other where it refills, so at
+/// most one of the two dirty words is set, and a kernel whose own is set runs after no call
+/// of the other one.
+fn mode_on_target(
+    f: &mut Function,
+    (mut clears, alt): (Vec<Vec<Inst>>, Option<&Alt>),
+    slow: Target,
+) -> Target {
+    let Some(a) = alt.filter(|a| a.back.is_empty() && !a.fills.is_empty()) else {
+        return slow;
+    };
+    let other = a.other.0 as usize;
+    let Term::CondBr(c, run, plain) = f.blocks[other].term.clone() else {
+        return slow;
+    };
+    if clears.len() != a.fills.len() + 1 {
+        return slow;
+    }
+    let marks = clears.remove(0);
+    for (&fill, mine) in a.fills.iter().zip(clears) {
+        let fill = &mut f.blocks[fill.0 as usize].insts;
+        let rest = std::mem::replace(fill, mine);
+        fill.extend(rest);
+    }
+    let clear = f.add_block();
+    put(f, clear, (marks, Term::Br(plain)));
+    let to_clear = Target {
+        block: clear,
+        args: Vec::new(),
+    };
+    f.blocks[other].term = Term::CondBr(c, run, to_clear);
+    Target {
+        block: a.other,
+        args: Vec::new(),
+    }
 }
 
 /// The resume after a call that left ([`resume_test`]): its code, whether samples are
@@ -2227,6 +2336,7 @@ fn added(
             .then(|| back.clone())
             .into_iter()
             .collect(),
+        fills: Vec::new(),
     }
 }
 
@@ -2258,6 +2368,9 @@ pub(super) struct Alt {
     pub kernel: String,
     /// What the other kernel keeps for the program between calls ([`other_back`]).
     pub back: super::resident::TakeBack,
+    /// The other kernel's refills ([`Added::fills`]): this kernel's dirty word is cleared
+    /// there instead of on every call of the other one (clocking.md 4.37).
+    pub fills: Vec<Block>,
     /// The blocks the other kernel's binding added ([`super::resident::Loop::sibling`]).
     pub sibling: BTreeSet<usize>,
     /// The resume block (clocking.md 4.36): the loop's preheader end, with the first sample
@@ -2631,10 +2744,11 @@ pub(super) fn bind(f: &mut Function, job: &Job, make: &mut Maker) -> R<Added> {
         configure_bound((f, job, form), &mut cx, (&bound, req.reserve, pm_room))?;
     let mut cold = exact_for((&*f, &cx), (name, env, form), (&bound.tables, fast))?;
     record_exact(f, &cx, &mut cold.func)?;
-    let params = rewrite(f, &cx, (&bound, &cold.handed, &resident, job.alt))?;
+    let (params, fill) = rewrite(f, &cx, (&bound, &cold.handed, &resident, job.alt))?;
     let ret = cx.plan.has_lazy().then_some(Type::I32);
     let mut added = added(bound, (cold.func, params, ret), &cx.keep.back);
     added.dirty = dirty;
+    added.fills.extend(fill);
     Ok(added)
 }
 

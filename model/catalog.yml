@@ -430,6 +430,15 @@ catalog:
     name: the toolchain binds a loop to two kernels with the leave setting on
     definition: sir::clock binds a loop to its plan's kernel and its quiet kernel (SIR_CLOCK_MODES=1) with
       SIR_CLOCK_LEAVE on (docs/design/clocking.md 4.36).
+  - id: EVT-CLOCK-TWO-KERNELS
+    name: the toolchain binds a loop to two kernels
+    definition: sir::clock binds a loop to its plan's kernel and its quiet kernel (SIR_CLOCK_MODES=1)
+      (docs/design/clocking.md 4.33, 4.37).
+  - id: EVT-CLOCK-TWO-KERNELS-NO-KEEP
+    name: neither kernel of a loop with two kernels keeps words for the program between calls
+    definition: sir::clock binds a loop to two kernels whose instances are in the program's instance with dirty words,
+      and neither keeps record words or shadows between calls (SIR_CLOCK_HOME off; docs/design/clocking.md 4.31,
+      4.37).
   - id: EVT-CLOCK-QUIET-LEFT
     name: a loop's quiet kernel returns with samples left
     definition: the quiet kernel of a loop with two kernels returns from a call with its left word above zero, having
