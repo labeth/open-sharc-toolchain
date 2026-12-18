@@ -91,8 +91,10 @@ pub struct Params {
     pub swing: bool,
     /// With [`Params::swing`]: planned second loads (REQ-TC-1110, REQ-TC-1111): the first
     /// `Why::Again` miss of an II on a pilot far over the register file takes every free
-    /// second load at once and places the ops afresh around them. Off by default.
-    pub regp: bool,
+    /// second load at once and places the ops afresh around them; level 2 (REQ-TC-1112,
+    /// REQ-TC-1113) then runs the IIs just below the one found on a second trajectory that
+    /// scores its second loads and goes back to its best states. 0: off (the default).
+    pub regp: u8,
 }
 
 /// The default wall-clock safety cap of one SAT solve: far above what the effort budgets
@@ -126,11 +128,13 @@ impl Params {
     }
 
     // TRLC-LINKS: REQ-TC-911, REQ-TC-1110
-    /// The swing times' cache field: `,s`, and `,l` after it with [`Params::regp`].
+    /// The swing times' cache field: `,s`, and `,l` (level 1) or `,l2` after it with
+    /// [`Params::regp`].
     fn swing_text(&self) -> &'static str {
         match (self.swing, self.regp) {
-            (true, true) => ",s,l",
-            (true, false) => ",s",
+            (true, 0) => ",s",
+            (true, 1) => ",s,l",
+            (true, _) => ",s,l2",
             _ => "",
         }
     }
@@ -138,7 +142,14 @@ impl Params {
     // TRLC-LINKS: REQ-TC-1110
     /// Whether the search plans second loads: [`Params::regp`] with the swing times.
     pub fn plans(&self) -> bool {
-        self.swing && self.regp
+        self.swing && self.regp > 0
+    }
+
+    // TRLC-LINKS: REQ-TC-1112
+    /// Whether the search runs a second, scored trajectory below the II found:
+    /// [`Params::regp`] level 2 with the swing times.
+    pub fn fresh_rounds(&self) -> bool {
+        self.swing && self.regp >= 2
     }
 
     // TRLC-LINKS: REQ-TC-878, REQ-TC-909, REQ-TC-910, REQ-TC-911
@@ -199,7 +210,7 @@ impl Params {
             chains: flag("c"),
             levels: flag("v"),
             swing: flag("s"),
-            regp: flag("l"),
+            regp: if flag("l2") { 2 } else { u8::from(flag("l")) },
             times,
             choose: flag("o"),
             optional: Vec::new(),

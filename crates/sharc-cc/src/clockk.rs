@@ -367,7 +367,7 @@ fn budget() -> search::Budget {
         choose: setting("SIR_CLOCK_CHOOSE") != 0,
         levels: setting("SIR_CLOCK_LEVELS") != 0,
         swing: setting("SIR_CLOCK_SWING") != 0,
-        regp: setting("SIR_CLOCK_REGP") != 0,
+        regp: setting("SIR_CLOCK_REGP").min(2) as u8,
         jobs: setting("SIR_CLOCK_JOBS").max(1),
         effort: u64::from(setting("SIR_CLOCK_EFFORT")) * EFFORT_UNIT,
         min_ii: setting("SIR_CLOCK_MIN_II") as i32,

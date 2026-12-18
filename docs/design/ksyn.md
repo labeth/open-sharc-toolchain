@@ -1328,7 +1328,7 @@ budget. The non-search 37 s of the compile is the clocking pass's own. A smaller
 search near the budget on this machine (about 5e9 steps in three minutes at four threads), at the price of kernels
 that a longer search would find.
 
-### 5.9 Planned second loads (REQ-TC-1110..1111, drafts, 2026-12-18)
+### 5.9 Planned second loads (REQ-TC-1110..1113, 2026-12-18)
 
 Agents regp1, regp2. trk's kernel is limited by registers, not by operations: the resource bound is 74 on both
 CPUs, but the search fails every II from 95 to 103 on the adsp-2156x and 85 on the adsp-2146x on registers (22-34
@@ -1350,6 +1350,33 @@ times. Off by default.
 
 Tried and dropped: counting live values per row in the backward cone wave and keeping ops that open more values than
 they close out of a row the file would overflow; every cone candidate scored worse or failed to place.
+
+**Level 2** (`SIR_CLOCK_REGP=2`, tag `l2`, drafts REQ-TC-1112..1113; agents regp3, regp4). Level 1's sweep runs
+first, unchanged; the 2 IIs just below the II it found (if any) are then swept again on a
+second trajectory, within an effort budget of their own (a whole sweep's for each II), so level 2 is never at a
+higher II than level 1. On that
+trajectory a `Why::Again` miss of a pilot at least 8 register-rows over the file is repaired by scoring: the repair's
+sets of second loads (at most 1, 4 and 16) are each placed patched and afresh, addressing repaired as the next round
+does it, and the set is taken whose addressing fits the index registers, then the least pre-colour excess (file,
+then groups), then fewest second loads. The trajectory keeps its 4 states of least excess; when the stall gate fires
+or an addressing miss follows away from them, it goes back to the least one with a repair left (at most 6 times),
+where it takes a repair not taken there before: a scored set, the second load of one missed value alone, or a
+scratch spill of a small excess.
+
+| trk, dumped description (run.sh settings) | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| `KSYN_REGP=1` | 86 (1m36) | 102 (5m45) |
+| `KSYN_REGP=2` | **85** (11m53) | **101** (14m12) |
+
+Both level-2 kernels validate (`--emit`; 85.00 cycles per iteration on the adsp-2146x). The second sweeps took
+84..85 and 100..101: 4.8e9 effort steps at the adsp-2146x's 85 (18 rounds), more than one sweep's budget of 6e9
+leaves after 84, hence a budget per II. The time is the scoring: each scored round places up to 16 sets twice.
+
+Scoring on every round of the first trajectory (agent regp3) lost the adsp-2156x's 102: the scored trajectory
+differs from level 1's where level 1 hits. Without the index registers in the score and the best states, the
+adsp-2146x at 85 ended on "out of index registers on Dm" after reaching 16 / 15 live; going back to the one best
+state found no other repair there (a single missed value), so the trajectory keeps 4 states and also tries each
+missed value alone and a scratch spill of a small excess, which takes the pilot to 0 over the file and schedules 85.
 
 ## 6. Validation and fallback
 

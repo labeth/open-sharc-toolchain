@@ -413,6 +413,7 @@ impl std::fmt::Debug for Start {
 }
 
 /// The settings and the description rewrites of a run, which the repairs grow.
+#[derive(Clone)]
 struct Fix {
     p: Params,
     rounds: Vec<Vec<Spill>>,
@@ -1123,6 +1124,27 @@ struct AtIiState {
     planned: bool,
     /// Whether this II was placed afresh after a stall (REQ-TC-1111).
     replans: usize,
+    /// Whether this is the II's second, scored trajectory (REQ-TC-1112).
+    second: bool,
+    /// The second trajectory's [`BESTS`] best states so far, least excess first
+    /// (REQ-TC-1113).
+    bests: Vec<Best>,
+    /// The times the second trajectory went back to one of its best states (REQ-TC-1113).
+    restores: usize,
+    /// The best state the run is at, if any: its next repair must differ from the ones taken
+    /// there before (REQ-TC-1113).
+    at: Option<usize>,
+}
+
+/// A state of a second trajectory at a low pre-colour register excess (REQ-TC-1113): the
+/// excess, the rewrites and the carried times, the repairs already taken from it, and whether
+/// no other repair is left there.
+struct Best {
+    ex: (usize, usize),
+    fix: Fix,
+    carry: Option<Carry>,
+    taken: Vec<Fix>,
+    spent: bool,
 }
 
 /// Outcome of one repair round inside [`run_at_ii`].
@@ -1162,8 +1184,33 @@ pub(crate) struct Ran {
 /// [`at_ii`] under `watch`: before each round the watch may stop the run. The effort is this
 /// thread's ([`crate::effort`]), so the run is the same on whichever thread it runs.
 pub(crate) fn rounds_at_ii(cx: &Ctx, start: &Start, (ii, watch): (i32, Option<&Watch>)) -> Ran {
+    rounds_from(cx, start, (ii, watch, at_ii_state(cx, ii, start)))
+}
+
+// TRLC-LINKS: REQ-TC-1112
+/// [`rounds_at_ii`] on the II's second, scored trajectory (with [`Params::fresh_rounds`]),
+/// for the IIs below the one the first trajectories found.
+pub(crate) fn scored_rounds_at_ii(
+    cx: &Ctx,
+    start: &Start,
+    (ii, watch): (i32, Option<&Watch>),
+) -> Ran {
+    let st = if start.params.fresh_rounds() {
+        second_state(cx, ii, start)
+    } else {
+        at_ii_state(cx, ii, start)
+    };
+    rounds_from(cx, start, (ii, watch, st))
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-1061, REQ-TC-1062, REQ-TC-1112
+/// The rounds of `ii` from state `st`.
+fn rounds_from(
+    cx: &Ctx,
+    start: &Start,
+    (ii, watch, mut st): (i32, Option<&Watch>, AtIiState),
+) -> Ran {
     let begin = crate::effort::now();
-    let mut st = at_ii_state(cx, ii, start);
     let mut ran = Ran {
         hit: Ok(None),
         starts: Vec::new(),
@@ -1196,6 +1243,17 @@ pub(crate) fn rounds_at_ii(cx: &Ctx, start: &Start, (ii, watch): (i32, Option<&W
     ran.spent = crate::effort::now().wrapping_sub(begin);
     ran.judged = st.ran;
     ran
+}
+
+// TRLC-LINKS: REQ-TC-1112
+/// The state of the II's second trajectory: as the first's start, scoring its second loads.
+fn second_state(cx: &Ctx, ii: i32, start: &Start) -> AtIiState {
+    if start.log {
+        eprintln!("swing {ii}: second trajectory (scored second loads)");
+    }
+    let mut st = at_ii_state(cx, ii, start);
+    st.second = true;
+    st
 }
 
 // TRLC-LINKS: REQ-TC-919
@@ -1265,10 +1323,14 @@ fn at_ii_state(cx: &Ctx, ii: i32, start: &Start) -> AtIiState {
         ran: 0,
         planned: false,
         replans: 0,
+        second: false,
+        bests: Vec::new(),
+        restores: 0,
+        at: None,
     }
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-973, REQ-TC-1010
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-973, REQ-TC-1010, REQ-TC-1113
 /// Log a round miss, check the swing heuristic stall gate, and apply the next repair step.
 fn finish_round_miss(
     (cx, c, base, d): (&Ctx, &Ctx, &Desc, &Desc),
@@ -1278,15 +1340,110 @@ fn finish_round_miss(
     if log {
         log_core_round((ii, round, ms), (&st.fix, &st.carry, miss));
     }
+    keep_best(st, (c, ii), miss);
     let stalled = swing_stalled(&mut st.gate, (c, ii), (&st.fix, &st.carry, miss, log));
+    if gave_up_away(st, (stalled, miss), (ii, log)) {
+        return RoundStep::Next;
+    }
     if stalled && !refresh_due(st, miss) {
         return RoundStep::Stop;
     }
     let plan = stalled || plan_due(st, (c, ii), miss);
-    repair_step((cx, ii, base, d), (st, miss), (plan, stalled, log))
+    let step = repair_step((cx, ii, base, d), (st, miss), (plan, stalled, log));
+    repaired_from_best(st, step, (ii, log))
 }
 
-// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-1111
+// TRLC-LINKS: REQ-TC-1113
+/// After the repair `step` of a run at one of its best states: the repair is noted as taken
+/// there; one taken there before, or none, leaves no repair there, and the run goes back to
+/// another best state (or stops).
+fn repaired_from_best(st: &mut AtIiState, step: RoundStep, (ii, log): (i32, bool)) -> RoundStep {
+    let Some(at) = st.at.take() else {
+        return step;
+    };
+    let b = &mut st.bests[at];
+    if matches!(step, RoundStep::Next) && !b.taken.iter().any(|f| same_fix(f, &st.fix)) {
+        b.taken.push(st.fix.clone());
+        return step;
+    }
+    b.spent = true;
+    if back_to_best(st, ii, log) {
+        RoundStep::Next
+    } else {
+        RoundStep::Stop
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1113
+/// Whether a run away from its best states that stalled or missed on addressing went back to
+/// one of them ([`back_to_best`]).
+fn gave_up_away(
+    st: &mut AtIiState,
+    (stalled, miss): (bool, &Miss),
+    (ii, log): (i32, bool),
+) -> bool {
+    let away = st.at.is_none() && (stalled || matches!(miss, Miss::Address(_)));
+    away && back_to_best(st, ii, log)
+}
+
+/// The times a second trajectory goes back to one of its best states (REQ-TC-1113).
+const RESTORES: usize = 6;
+
+/// The best states a second trajectory keeps (REQ-TC-1113).
+const BESTS: usize = 4;
+
+// TRLC-LINKS: REQ-TC-1113
+/// In a second trajectory, on a register miss away from its best states: keep the run's
+/// state among the [`BESTS`] best when its pre-colour excess (file, then groups) is below
+/// theirs.
+fn keep_best(st: &mut AtIiState, (cx, ii): (&Ctx, i32), miss: &Miss) {
+    if !st.second || st.at.is_some() || !matches!(miss, Miss::Registers(_)) {
+        return;
+    }
+    let Some(ex) = crate::ims::swing::prune::carry_excess(cx, (ii, &st.fix.p), &st.carry) else {
+        return;
+    };
+    let at = st.bests.partition_point(|b| b.ex <= ex);
+    if at >= BESTS {
+        return;
+    }
+    let best = Best {
+        ex,
+        fix: st.fix.clone(),
+        carry: st.carry.clone(),
+        taken: Vec::new(),
+        spent: false,
+    };
+    st.bests.insert(at, best);
+    st.bests.truncate(BESTS);
+    st.at = Some(at);
+}
+
+// TRLC-LINKS: REQ-TC-1113
+/// In a second trajectory that stalled or missed on addressing away from its best states, or
+/// whose best state has no other repair left: go back to the least-excess best state with
+/// repairs left (at most [`RESTORES`] times an II), whose next repair then differs from the
+/// ones taken there. `false` when it does not.
+fn back_to_best(st: &mut AtIiState, ii: i32, log: bool) -> bool {
+    if st.restores >= RESTORES {
+        return false;
+    }
+    let Some(at) = st.bests.iter().position(|b| !b.spent) else {
+        return false;
+    };
+    let best = &st.bests[at];
+    st.fix = best.fix.clone();
+    st.carry = best.carry.clone();
+    st.gate = crate::ims::swing::prune::SwingGate::new();
+    st.restores += 1;
+    st.at = Some(at);
+    if log {
+        eprintln!("swing {ii}: back to the best state {:?}", best.ex);
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-1111, REQ-TC-1112
 /// Apply the next repair step of a miss, taking up to [`PLAN_BATCH`] second loads at once
 /// when `plan`; a stalled II goes on only when its second loads were planned.
 fn repair_step(
@@ -1296,6 +1453,13 @@ fn repair_step(
 ) -> RoundStep {
     let stale = st.gate.stale_rounds();
     let before = st.fix.rounds.len();
+    if scored_repair((cx, ii, base, d), (st, miss), log) {
+        if stalled {
+            planned(st, (ii, stalled, log));
+        }
+        st.planned = true;
+        return RoundStep::Next;
+    }
     st.fix.batch = plan.then_some(PLAN_BATCH);
     let fixed = st
         .fix
@@ -1314,6 +1478,162 @@ fn repair_step(
 
 /// The most second loads planned at once (REQ-TC-1111).
 const PLAN_BATCH: usize = 16;
+
+/// The most second loads of the candidate sets [`scored_repair`] places (REQ-TC-1112): each
+/// set takes at most this many.
+const SCORED_BATCHES: [usize; 3] = [1, 4, PLAN_BATCH];
+
+/// The pilot's least file excess (register-rows over the file) whose second loads are scored
+/// (REQ-TC-1112): a pilot nearer the file is repaired as before.
+const SCORE_EXCESS: usize = 8;
+
+// TRLC-LINKS: REQ-TC-1112, REQ-TC-1113
+/// In a second trajectory ([`Params::fresh_rounds`]), on a `Why::Again` miss of a pilot at
+/// least [`SCORE_EXCESS`] over the file or at the trajectory's best state: the repair's
+/// candidate sets of second loads (at most each of [`SCORED_BATCHES`]; at the best state not
+/// one taken there before), each placed as the next round places it from the carried times
+/// and afresh, each scored by whether its addressing fits the index registers, then its
+/// pre-colour register excess (file, then groups), then fewer second loads; the best is taken,
+/// its carried times dropped when afresh. `false` (nothing taken) when no set qualifies.
+fn scored_repair(
+    (cx, ii, base, d): (&Ctx, i32, &Desc, &Desc),
+    (st, miss): (&mut AtIiState, &Miss),
+    log: bool,
+) -> bool {
+    if !scored_due(st, (cx, ii), miss) {
+        return false;
+    }
+    let sets = scored_sets((cx, ii, base, d), (st, miss));
+    let mut scored = scores((cx, ii), sets, &st.carry);
+    if scored.len() < if st.at.is_some() { 1 } else { 3 } {
+        return false;
+    }
+    let at = (0..scored.len()).min_by_key(|&i| scored[i].0).unwrap_or(0);
+    let (key, best) = scored.swap_remove(at);
+    if log {
+        eprintln!(
+            "swing {ii}: scored second loads {key:?} of {} set(s)",
+            scored.len() + 1
+        );
+    }
+    st.fix = best;
+    if key.4 {
+        st.carry = None;
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-1112, REQ-TC-1113
+/// Whether [`scored_repair`] scores `miss`: a `Why::Again` miss of a second trajectory at one
+/// of its best states, or of a pilot at least [`SCORE_EXCESS`] over the file.
+fn scored_due(st: &AtIiState, (cx, ii): (&Ctx, i32), miss: &Miss) -> bool {
+    if !st.second || !again_miss(st, miss) {
+        return false;
+    }
+    st.at.is_some()
+        || crate::ims::swing::prune::carry_excess(cx, (ii, &st.fix.p), &st.carry)
+            .is_some_and(|(file, _)| file >= SCORE_EXCESS)
+}
+
+// TRLC-LINKS: REQ-TC-1112, REQ-TC-1113
+/// The distinct repairs of `miss` [`scored_repair`] scores: at most each of
+/// [`SCORED_BATCHES`] second loads; at a best state also each missed value alone and a
+/// scratch spill of a small excess, none taken there before.
+fn scored_sets(
+    (cx, ii, base, d): (&Ctx, i32, &Desc, &Desc),
+    (st, miss): (&AtIiState, &Miss),
+) -> Vec<Fix> {
+    let taken: &[Fix] = st.at.map_or(&[], |i| &st.bests[i].taken);
+    let stale = st.gate.stale_rounds();
+    let mut tries: Vec<(Miss, usize)> = SCORED_BATCHES.iter().map(|&n| (miss.clone(), n)).collect();
+    if st.at.is_some() {
+        tries.extend(again_alone(miss).map(|m| (m, PLAN_BATCH)));
+    }
+    let mut sets: Vec<Fix> = Vec::new();
+    let mut add = |f: Fix| {
+        if !sets.iter().chain(taken).any(|g| same_fix(g, &f)) {
+            sets.push(f);
+        }
+    };
+    for (miss, limit) in tries {
+        let mut f = st.fix.clone();
+        f.batch = Some(limit);
+        let grew = f.repaired((cx, ii), (base, d), (&st.carry, &miss, stale))
+            && f.rounds.len() > st.fix.rounds.len();
+        f.batch = None;
+        grew.then(|| add(f));
+    }
+    if st.at.is_some() {
+        small_spill((cx, ii, base), st).map(add);
+    }
+    sets
+}
+
+// TRLC-LINKS: REQ-TC-1113
+/// The run's rewrites with a scratch spill of a small excess, if one is left.
+fn small_spill((cx, ii, base): (&Ctx, i32, &Desc), st: &AtIiState) -> Option<Fix> {
+    let mut f = st.fix.clone();
+    let rcx = Ctx::rewritten(base, cx.orig, cx.m);
+    let c = if f.rounds.is_empty() { cx } else { &rcx };
+    f.try_close_small_excess((c, ii), (base, &st.carry))
+        .then_some(f)
+}
+
+// TRLC-LINKS: REQ-TC-1112
+/// Each of `sets` placed from `carry` and afresh, with its [`Score`].
+fn scores((cx, ii): (&Ctx, i32), sets: Vec<Fix>, carry: &Option<Carry>) -> Vec<(Score, Fix)> {
+    let placed = |mut f: Fix, fresh: bool| {
+        let n = f.rounds.last().map_or(0, Vec::len);
+        let from = if fresh { &None } else { carry };
+        let (short, file, grp) = placed_excess((cx, ii), &mut f, from)?;
+        Some(((short, file, grp, n, fresh), f))
+    };
+    sets.into_iter()
+        .flat_map(|f| [(f.clone(), false), (f, true)])
+        .filter_map(|(f, fresh)| placed(f, fresh))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1113
+/// Each value of a `Why::Again` miss as a miss of its own.
+fn again_alone(miss: &Miss) -> impl Iterator<Item = Miss> + '_ {
+    let vals = match miss {
+        Miss::Registers(Why::Again(v)) if v.len() > 1 => v.as_slice(),
+        _ => &[],
+    };
+    vals.iter()
+        .map(|v| Miss::Registers(Why::Again(vec![v.clone()])))
+}
+
+/// A scored set of second loads (REQ-TC-1112): whether its addressing misses, file and group
+/// excess, the second loads, and whether it is placed afresh (lower is better).
+type Score = (bool, usize, usize, usize, bool);
+
+// TRLC-LINKS: REQ-TC-1112, REQ-TC-1113
+/// Whether two repairs rewrote and set the same.
+fn same_fix(a: &Fix, b: &Fix) -> bool {
+    a.rounds == b.rounds && a.p.apart == b.p.apart && a.p.gap == b.p.gap
+}
+
+// TRLC-LINKS: REQ-TC-1112
+/// `f`'s description placed at `ii` from `carry` (patched, or afresh when that scores better;
+/// see [`crate::ims::swing::build`]) and its addressing repaired as the next round does it:
+/// whether the addressing still misses (an index register short), and the pre-colour
+/// `(file, group)` register excess; `None` when it does not place.
+fn placed_excess(
+    (cx, ii): (&Ctx, i32),
+    f: &mut Fix,
+    carry: &Option<Carry>,
+) -> Option<(bool, usize, usize)> {
+    let base = f.rewritten(cx);
+    let d = f.candidate(&base);
+    let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
+    let mut s = crate::ims::swing::build(&rcx, (ii, &f.p), (carry.as_ref(), false)).ok()?;
+    let short = crate::ims::swing::addr_fix::ensure(&mut s, false).is_err();
+    s.split_loads();
+    let rep = crate::ims::swing::eval::evaluate(&s);
+    Some((short, rep.file_excess, rep.grp_excess))
+}
 
 /// The pilot's least file excess (register-rows over the file) that plans the second loads
 /// (REQ-TC-1111): a pilot nearer the file is patched as before.

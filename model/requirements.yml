@@ -10784,3 +10784,45 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/tests/regp.rs regp_kernels_validate (every kernel of the emission tests on
     both CPUs validates) and changed_regp_kernel_fails (a changed kernel is refused).
+- id: REQ-TC-1112
+  title: Level 2 of the planned second loads tries the IIs just below the one found on a second, scored trajectory
+  text: When the kernel search has found an II with the setting of REQ-TC-1110 at 2, the toolchain shall run the 2 IIs
+    just below it again on a second trajectory within an effort budget of its own per II, taking a schedule found
+    there, and on that trajectory repair a pilot at least 8 register-rows over the file by placing each candidate set
+    of second loads (at most 1, 4 or 16) patched and afresh and taking the set whose addressing fits the index
+    registers with the least pre-colour register excess.
+  status: draft
+  notes: |-
+    Drafted by agent regp4 on 2026-12-18 under REQ-TC-1110 and REQ-TC-1111; docs/design/ksyn.md 5.9.
+    crates/sharc-ksyn/src/search.rs core_iis, SCORED_SPAN; core.rs scored_rounds_at_ii, scored_repair,
+    placed_excess. Level 1's sweep runs first unchanged, so level 2 is never at a higher II. trk's dumped description:
+    II 85 / 101 against level 1's 86 / 102 (adsp-2146x / adsp-2156x), both kernels validated.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/regp.rs regp2_in_params_and_cache_key, regp2_kernels_validate (every
+    kernel of the emission tests on both CPUs validates, at an II no higher than level 1's) and
+    changed_regp2_kernel_fails (a changed kernel is refused).
+- id: REQ-TC-1113
+  title: The scored trajectory goes back to its best states
+  text: When the second trajectory of REQ-TC-1112 gives up away from its best states, the toolchain shall go back to
+    the least of its 4 states (rewrites and carried times) of least pre-colour register excess with a repair left, at
+    most 6 times an II, and take there a repair not taken there before (a scored set, a second load of one missed
+    value alone, or a scratch spill of a small excess).
+  status: draft
+  notes: |-
+    Drafted by agent regp4 on 2026-12-18 under REQ-TC-1112; docs/design/ksyn.md 5.9. crates/sharc-ksyn/src/core.rs
+    keep_best, back_to_best, Best, BESTS, RESTORES, again_alone. trk adsp-2146x at II 85 alone: the scored trajectory
+    reaches a pilot 0 register-rows over the file and schedules 85 (level 1: 19 / 15 live, no schedule).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/regp.rs regp2_kernels_validate and changed_regp2_kernel_fails.

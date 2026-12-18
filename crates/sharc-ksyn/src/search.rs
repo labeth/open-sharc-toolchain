@@ -76,8 +76,8 @@ pub struct Budget {
     /// default off).
     pub swing: bool,
     /// With the swing times: planned second loads (REQ-TC-1110,
-    /// [`crate::rows::Params::regp`]; default off).
-    pub regp: bool,
+    /// [`crate::rows::Params::regp`]: a level, 2 adds REQ-TC-1112; default 0, off).
+    pub regp: u8,
     /// With the core: the IIs searched at once, on as many threads (REQ-TC-1061; 0 and 1: one
     /// at a time, the default). The kernel is the same at any count: each II's run depends on
     /// the II alone and the lowest II with a schedule wins. Not part of the cache key.
@@ -119,7 +119,7 @@ impl Default for Budget {
             choose: false,
             levels: false,
             swing: false,
-            regp: false,
+            regp: 0,
             jobs: 1,
             effort: 0,
         }
@@ -751,10 +751,13 @@ fn seeded(cx: &Ctx, b: &Budget, (lb, top): (i32, i32)) -> Result<Found, Decline>
     }
 }
 
-// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909, REQ-TC-910, REQ-TC-1061, REQ-TC-1062
+// TRLC-LINKS: REQ-TC-878, REQ-TC-898, REQ-TC-909, REQ-TC-910, REQ-TC-1061, REQ-TC-1062, REQ-TC-1112
 /// The constructive core's schedule at the first II of `lb..=hi` where it has one; `Err`
 /// when the safety cap stopped it. The IIs run on [`Budget::jobs`] threads
-/// ([`crate::sweep`]) and are read in order from `lb`, within [`Budget::effort`].
+/// ([`crate::sweep`]) and are read in order from `lb`, within [`Budget::effort`]. With
+/// [`crate::rows::Params::fresh_rounds`], the [`SCORED_SPAN`] IIs just below the one found
+/// are swept again on their second, scored trajectories within a budget of their own,
+/// [`Budget::effort`] for each.
 fn core_iis(
     cx: &Ctx,
     b: &Budget,
@@ -771,8 +774,28 @@ fn core_iis(
     if b.log {
         eprintln!("sweep {lb}..={hi}: {}", swept.text());
     }
-    Ok(swept.hit?.map(|hit| core_found(cx, hit, "core")))
+    let Some(hit) = swept.hit? else {
+        return Ok(None);
+    };
+    let below = hit.sched.ii - 1;
+    if !start.params.fresh_rounds() || below < lb {
+        return Ok(Some(core_found(cx, hit, "core")));
+    }
+    let scored = |ii: i32, w: &crate::core::Watch| {
+        crate::core::scored_rounds_at_ii(cx, &start, (ii, Some(w)))
+    };
+    let from = lb.max(below + 1 - SCORED_SPAN);
+    let budget = budget.map(|e| e.saturating_mul(SCORED_SPAN as u64));
+    let again = crate::sweep::sweep((from, below), (b.jobs, budget), &scored);
+    if b.log {
+        eprintln!("sweep {from}..={below} scored: {}", again.text());
+    }
+    Ok(Some(core_found(cx, again.hit?.unwrap_or(hit), "core")))
 }
+
+/// The IIs just below the first sweep's that a second, scored sweep tries (REQ-TC-1112):
+/// the IIs further below missed further over the register file.
+const SCORED_SPAN: i32 = 2;
 
 // TRLC-LINKS: REQ-TC-898, REQ-TC-906, REQ-TC-908, REQ-TC-909, REQ-TC-910, REQ-TC-911, REQ-TC-914
 /// The core's settings of budget `b`: exact-only settings stay gated on `b.exact > 0`,
