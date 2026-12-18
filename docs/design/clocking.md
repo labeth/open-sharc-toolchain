@@ -1465,7 +1465,7 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_COPYIN` | (new) | on | the record's words not cleared before the copy in (4.28) |
 | `SIR_CLOCK_HOME` | (new) | off (4.34; on from 4.31 to 4.33) | the record's words kept in the kernel's instance from call to call (4.31) |
 | `SIR_CLOCK_LAZY_SHADOWS` | (new) | off (4.34; on from 4.31 to 4.33) | the shadows stored before the code that may read them, not after every call (4.31) |
-| `SIR_CLOCK_MODES` | (new) | 0 | one kernel per mode: 1 a second kernel without the level tests for the calls that start with no mode on; 2 that kernel alone, a measuring setting (4.33) |
+| `SIR_CLOCK_MODES` | (new) | 1 (4.37; 0 before) | one kernel per mode: 1 a second kernel without the level tests for the calls that start with no mode on; 2 that kernel alone, a measuring setting (4.33) |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
 | `SIR_CLOCK_PRUNE` | (new) | on (4.31) | a test's compare of a word's previous value dropped where the hot iteration before implies it (4.32) |
 | `SIR_CLOCK_PIN` | (new) | on (4.31) | float constants read by many statements pinned to registers in the kernel description (4.32) |
@@ -2459,7 +2459,7 @@ hashes bench 5e6318e4, held tone 008d70a0 in every row):
 - Next steps for the tone: the caller's per-call cost (the mode test, the dirty marks), and the first kernel's
   dearer fires in the two-kernel build (4.33).
 
-### 4.37 The caller of two kernels: the mode test first, the marks under the refill (REQ-TC-1121, REQ-TC-1122, drafts, 2026-12-18)
+### 4.37 The caller of two kernels: the mode test first, the marks under the refill (REQ-TC-1120..1122, 2026-12-18)
 
 Agent modes2. After 4.36 the 2156x held tone was 0.5 c/s slower with `SIR_CLOCK_MODES=1` than without it, and the
 caller `_computetrk` cost 12.0 against 10.6 c/s. The simulator's cycles by instruction (sharc-bench `--json`, trk on
@@ -2513,6 +2513,16 @@ Measured (trk, sharc-bench defaults as in 4.36; cycles a sample, 2146x / 2156x; 
 - Some cycles move with the code's addresses on the 2156x (its branch target buffer): the plan kernel's exact
   iteration has the same listing in both builds and costs 670 -> 662 cycles a fire, `_bench_run` +7 cycles a call.
 - The quiet kernel's calls on the bench are not slower (the bench has no call with a mode on).
+
+**`SIR_CLOCK_MODES` is 1 by default** (REQ-TC-1120). The rule of 4.36 holds on both CPUs: the bench is faster
+(-10.2 / -9.9 c/s), the held tone is not slower (-0.6 / -0.4) and every fire is not higher (equal; with every sample
+firing the gain decision keeps no kernel in either build). `SIR_CLOCK_MODES=0` gives the one-kernel build. A loop gets
+a second kernel only where it has level tests with a proved drop and the gain decision keeps both, so an unprofiled
+build keeps none, as before (4.34). The 192 listings of the identity check (no profile) are identical with the flip, so their outputs are
+too; trk with its profile gives bench 5e6318e4 and held tone 008d70a0 (the measurements above, and the default build
+without the variable: 2156x tone 165.3). The cold search of a second kernel adds to the compile time of such a
+loop (trk's 2156x quiet kernel: about 7 minutes cold, 4.33; under a second from the cache). Firmware and factory
+builds (`-fwcet-safe`) clock nothing, so their listings are unchanged.
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
@@ -2628,6 +2638,7 @@ Measured (trk, sharc-bench defaults as in 4.36; cycles a sample, 2146x / 2156x; 
 - REQ-TC-1103: the loop resumes from the first sample the quiet kernel left (4.36).
 - REQ-TC-1104: the gain decision charges a leaving quiet kernel its hand-off (4.36).
 - REQ-TC-1105: the kernel search's cache key ignores the leave clause (4.36).
+- REQ-TC-1120: a loop with level tests bound to two kernels by default (4.37).
 - REQ-TC-1121: the mode test of a loop with two kernels is a branch of its own (4.37).
 - REQ-TC-1122: the two kernels of a loop mark each other where they refill (4.37).
 
@@ -2644,7 +2655,9 @@ Default (section 4.34, the owner's decision): the pipeline is on by default, the
 refuses a kernel whose every-sample-fires cost is above twice the plain loop, so an unprofiled build loses at most
 about 2x on an unknown input (none is kept unprofiled today; trk stays plain). A profiled build
 (`-fclock-profile-use`) gets the measured decision and keeps trk's kernel where it wins. Kept words and lazy
-shadows are off by default (4.34). Firmware and factory builds give `-fwcet-safe`: their listings are today's.
+shadows are off by default (4.34). A loop with level tests gets a second kernel for the calls that start with no mode
+on (`SIR_CLOCK_MODES=1` by default since 4.37). Firmware and factory builds give `-fwcet-safe`: their listings are
+today's.
 (Before 4.34 the pipeline was off by default and the flip waited on measured wins; the history is in 4.25.)
 
 ## 7. Status (2026-12-17)

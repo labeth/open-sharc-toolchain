@@ -10872,3 +10872,23 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs modes_switch_and_match_the_interpreter (the modes switch
     on and off between calls over resident table words, both CPUs) and
     modes_hand_off_at_every_sample_and_match_the_interpreter.
+- id: REQ-TC-1120
+  title: A loop with level tests is bound to two kernels by default
+  text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take SIR_CLOCK_MODES as 1 when
+    it is not set, so that a clocked loop whose level tests can be dropped is bound to its plan's kernel and its quiet kernel, each kept only
+    when the gain decision keeps it.
+  status: draft
+  notes: |-
+    Drafted by agent modes2 on 2026-12-18 under REQ-TC-944 and REQ-TC-1050; docs/design/clocking.md 4.37.
+    crates/sir/src/clock/settings.rs. trk (sharc-bench defaults, 2146x / 2156x): bench 134.1 / 154.2 -> 123.9 / 144.3,
+    held tone 145.9 / 165.7 -> 145.3 / 165.3, every fire 192.0 / 205.9 equal; hashes 5e6318e4 and 008d70a0.
+    -fwcet-safe builds clock nothing; SIR_CLOCK_MODES=0 gives the one-kernel build.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip; trk measured with sharc-bench
+    defaults on both CPUs (bench faster, held tone not slower, every fire not higher, hashes unchanged).

@@ -240,9 +240,10 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_MODES",
-        "0",
+        "1",
         "one kernel per mode: 1 a second kernel without the level tests, run while no \
-         level is on at a call's entry (4.33); 2 that kernel alone (a measuring setting)",
+         level is on at a call's entry (4.33, the default since 4.37); 2 that kernel alone (a \
+         measuring setting)",
     ),
     s(
         "SIR_CLOCK_LEAVE",
@@ -354,9 +355,10 @@ mod tests {
         SETTINGS.iter().find(|x| x.name == name).unwrap().default
     }
 
-    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092
+    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092, REQ-TC-1120
     /// The flip (clocking.md 4.34): the master switch on, kept words and lazy shadows off,
-    /// the unprofiled bound at 2, one kernel a loop; the decision before the search on (4.35).
+    /// the unprofiled bound at 2; the decision before the search on (4.35); two kernels for a
+    /// loop with level tests (4.37).
     #[test]
     fn the_defaults_are_the_flip() {
         let want = [
@@ -365,7 +367,7 @@ mod tests {
             ("SIR_CLOCK_HOME", "0"),
             ("SIR_CLOCK_LAZY_SHADOWS", "0"),
             ("SIR_CLOCK_UNPROFILED", "2"),
-            ("SIR_CLOCK_MODES", "0"),
+            ("SIR_CLOCK_MODES", "1"),
             ("SIR_CLOCK_LEAVE", "1"),
             ("SIR_CLOCK_PRESEARCH", "1"),
         ];
