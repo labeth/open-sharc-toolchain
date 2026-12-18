@@ -1371,6 +1371,11 @@ scratch spill of a small excess.
 Both level-2 kernels validate (`--emit`; 85.00 cycles per iteration on the adsp-2146x). The second sweeps took
 84..85 and 100..101: 4.8e9 effort steps at the adsp-2146x's 85 (18 rounds), more than one sweep's budget of 6e9
 leaves after 84, hence a budget per II. The time is the scoring: each scored round places up to 16 sets twice.
+These placements run on the search's threads (`SIR_CLOCK_JOBS`, `KSYN_JOBS`) beside the II's own, and the effort they
+spend is counted on the II's thread, so the kernel and where the budget stops are the same at any thread count
+(agent regp5: the same sweeps, effort for effort). With 2 threads the run.sh times above fall to 7m34 / 10m11; in
+the trk e2e (`sharc-bench`, 4 threads, the level-1 search cached) the bench run took 427 s / 537 s against 745 s /
+668 s before, and 163 s / 132 s at level 0.
 
 Scoring on every round of the first trajectory (agent regp3) lost the adsp-2156x's 102: the scored trajectory
 differs from level 1's where level 1 hits. Without the index registers in the score and the best states, the

@@ -1126,6 +1126,8 @@ struct AtIiState {
     replans: usize,
     /// Whether this is the II's second, scored trajectory (REQ-TC-1112).
     second: bool,
+    /// The threads a second trajectory places its scored sets on (REQ-TC-1112).
+    width: usize,
     /// The second trajectory's [`BESTS`] best states so far, least excess first
     /// (REQ-TC-1113).
     bests: Vec<Best>,
@@ -1193,10 +1195,10 @@ pub(crate) fn rounds_at_ii(cx: &Ctx, start: &Start, (ii, watch): (i32, Option<&W
 pub(crate) fn scored_rounds_at_ii(
     cx: &Ctx,
     start: &Start,
-    (ii, watch): (i32, Option<&Watch>),
+    (ii, watch, width): (i32, Option<&Watch>, usize),
 ) -> Ran {
     let st = if start.params.fresh_rounds() {
-        second_state(cx, ii, start)
+        second_state(cx, (ii, width), start)
     } else {
         at_ii_state(cx, ii, start)
     };
@@ -1247,12 +1249,13 @@ fn rounds_from(
 
 // TRLC-LINKS: REQ-TC-1112
 /// The state of the II's second trajectory: as the first's start, scoring its second loads.
-fn second_state(cx: &Ctx, ii: i32, start: &Start) -> AtIiState {
+fn second_state(cx: &Ctx, (ii, width): (i32, usize), start: &Start) -> AtIiState {
     if start.log {
         eprintln!("swing {ii}: second trajectory (scored second loads)");
     }
     let mut st = at_ii_state(cx, ii, start);
     st.second = true;
+    st.width = width;
     st
 }
 
@@ -1324,6 +1327,7 @@ fn at_ii_state(cx: &Ctx, ii: i32, start: &Start) -> AtIiState {
         planned: false,
         replans: 0,
         second: false,
+        width: 1,
         bests: Vec::new(),
         restores: 0,
         at: None,
@@ -1504,7 +1508,7 @@ fn scored_repair(
         return false;
     }
     let sets = scored_sets((cx, ii, base, d), (st, miss));
-    let mut scored = scores((cx, ii), sets, &st.carry);
+    let mut scored = scores((cx, ii, st.width), sets, &st.carry);
     if scored.len() < if st.at.is_some() { 1 } else { 3 } {
         return false;
     }
@@ -1581,16 +1585,24 @@ fn small_spill((cx, ii, base): (&Ctx, i32, &Desc), st: &AtIiState) -> Option<Fix
 
 // TRLC-LINKS: REQ-TC-1112
 /// Each of `sets` placed from `carry` and afresh, with its [`Score`].
-fn scores((cx, ii): (&Ctx, i32), sets: Vec<Fix>, carry: &Option<Carry>) -> Vec<(Score, Fix)> {
-    let placed = |mut f: Fix, fresh: bool| {
+fn scores(
+    (cx, ii, width): (&Ctx, i32, usize),
+    sets: Vec<Fix>,
+    carry: &Option<Carry>,
+) -> Vec<(Score, Fix)> {
+    let placed = |(mut f, fresh): (Fix, bool)| {
         let n = f.rounds.last().map_or(0, Vec::len);
         let from = if fresh { &None } else { carry };
         let (short, file, grp) = placed_excess((cx, ii), &mut f, from)?;
         Some(((short, file, grp, n, fresh), f))
     };
-    sets.into_iter()
+    let tries: Vec<(Fix, bool)> = sets
+        .into_iter()
         .flat_map(|f| [(f.clone(), false), (f, true)])
-        .filter_map(|(f, fresh)| placed(f, fresh))
+        .collect();
+    crate::sweep::spread(tries, width, &placed)
+        .into_iter()
+        .flatten()
         .collect()
 }
 

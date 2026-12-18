@@ -782,7 +782,7 @@ fn core_iis(
         return Ok(Some(core_found(cx, hit, "core")));
     }
     let scored = |ii: i32, w: &crate::core::Watch| {
-        crate::core::scored_rounds_at_ii(cx, &start, (ii, Some(w)))
+        crate::core::scored_rounds_at_ii(cx, &start, (ii, Some(w), b.jobs as usize))
     };
     let from = lb.max(below + 1 - SCORED_SPAN);
     let budget = budget.map(|e| e.saturating_mul(SCORED_SPAN as u64));

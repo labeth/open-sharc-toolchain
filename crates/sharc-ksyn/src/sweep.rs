@@ -185,6 +185,56 @@ fn read(mut runs: BTreeMap<i32, Ran>, (lb, hi): (i32, i32), budget: Option<u64>)
     out
 }
 
+// TRLC-LINKS: REQ-TC-1062, REQ-TC-1112
+/// `f` of each of `items`, in order, on up to `width` threads (this one among them). The
+/// effort the other threads spend is counted on this one, so the caller's effort, and so where
+/// its budget stops it, is that of taking the items one at a time here.
+pub(crate) fn spread<T: Send, R: Send>(
+    items: Vec<T>,
+    width: usize,
+    f: &(dyn Fn(T) -> R + Sync),
+) -> Vec<R> {
+    let n = items.len();
+    let width = width.clamp(1, MAX_JOBS as usize).min(n);
+    if width <= 1 {
+        return items.into_iter().map(f).collect();
+    }
+    let queue: Mutex<std::vec::IntoIter<(usize, T)>> = Mutex::new(
+        items
+            .into_iter()
+            .enumerate()
+            .collect::<Vec<_>>()
+            .into_iter(),
+    );
+    let done: Mutex<Vec<Option<R>>> = Mutex::new((0..n).map(|_| None).collect());
+    let away = std::sync::atomic::AtomicU64::new(0);
+    let work = || loop {
+        let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+        let Some((i, t)) = next else {
+            break;
+        };
+        let r = f(t);
+        done.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
+    };
+    let elsewhere = || {
+        let begin = crate::effort::now();
+        work();
+        away.fetch_add(crate::effort::now().wrapping_sub(begin), Ordering::SeqCst);
+    };
+    std::thread::scope(|sc| {
+        for _ in 1..width {
+            // a thread that does not start leaves its items to the others
+            let _ = std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(sc, elsewhere);
+        }
+        work();
+    });
+    crate::effort::tick(away.into_inner());
+    let done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.into_iter().flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +340,24 @@ mod tests {
                 assert!(same, "budget {budget:?} jobs {jobs}: {}", got.spent);
             }
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1062, REQ-TC-1112
+    /// The spread results are in the items' order at any width, and the effort spent on the
+    /// other threads is counted on the caller's.
+    #[test]
+    fn spread_keeps_order_and_effort() {
+        let f = |n: u64| {
+            crate::effort::tick(n);
+            n * 2
+        };
+        let items: Vec<u64> = (1..=40).collect();
+        for width in [1, 2, 4, 64] {
+            let begin = crate::effort::now();
+            let out = spread(items.clone(), width, &f);
+            assert_eq!(out, items.iter().map(|n| n * 2).collect::<Vec<_>>());
+            assert_eq!(crate::effort::now() - begin, items.iter().sum::<u64>());
+        }
+        assert!(spread(Vec::<u64>::new(), 4, &f).is_empty());
     }
 }
