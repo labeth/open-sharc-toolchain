@@ -11172,7 +11172,7 @@ requirements:
   title: The unpinned second search is on by default on the adsp-2156x only
   text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take SIR_CLOCK_UNPIN as 1 for a
     kernel of the adsp-2156x and as 0 for a kernel of the adsp-2146x when it is not set.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent unpin2 on 2026-12-19 under REQ-TC-1131 and REQ-TC-943; docs/design/clocking.md 4.38.
     crates/sir/src/clock/settings.rs (a setting's own default on a CPU, read with value_on / number_on) and
@@ -11180,6 +11180,7 @@ requirements:
     lean call, 2156x): quiet kernel II 90 -> 86, bench 138.4 -> 135.0, held tone 160.4 -> 159.5, every fire 205.9
     equal; hashes 5e6318e4 and 008d70a0. On the adsp-2146x the unpinned kernels are never shorter (75 / 86 against 77 /
     88), so it keeps the single search and its listings stay identical.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): on the adsp-2156x trk's bench is faster (138.4 -> 135.0), the held tone is faster (160.4 -> 159.5) and every-fire is equal; the adsp-2146x keeps the single search and its 192 listings stay identical; the settings tests pass.
   realizes:
   - CAP-TC-COMPILE
   category: performance
