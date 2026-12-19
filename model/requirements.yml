@@ -10997,3 +10997,25 @@ requirements:
   - test
   verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip; trk measured with sharc-bench
     defaults on both CPUs (bench faster, held tone not slower, every fire not higher, hashes unchanged).
+- id: REQ-TC-1160
+  title: The section words of a cascade are grouped per symbol
+  text: When the optimiser interchanges a filter cascade, the toolchain shall treat every address of one symbol in the
+    section loop as one base, so that a section's load and store of the same state word are one group within that
+    section and need no run-time test against each other.
+  status: draft
+  notes: |-
+    Drafted by agent ichg1 on 2026-12-19 under REQ-TC-211; docs/perf.md, "Section-major cascades".
+    crates/sir/src/interchange.rs section_accesses. With one group per address value the natural form over global
+    arrays (st[s][0], c[s][3]) got a run-time test that compared the state's store words with its own load words, so
+    it never passed, and the facts of that test called the two groups disjoint: had it passed, promotion would have
+    kept the first sample's state (the copy forced to run gave wrong results for DF2 and TDF2).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/interchange_biquad.rs (DF2 and TDF2, S = 1, 4, 8, both CPUs, the
+    interchanged copy forced and not, equal to the interpreter bit for bit) and groups_per_value_are_wrong_results
+    (mutation).
