@@ -780,10 +780,68 @@ and state must be tested against the other channel's input, output, state and co
 (the state and coefficient arrays are globals that a pointer argument may point into). That
 is nine pairs, two compares and a taken branch each, about 110 cycles a call.
 
-Not done: pairing the two streams in SIMD lanes (the interleaved scratch form `zip.c`,
-4.71 / 5.72 at 256 samples) and a module-level proof that no pointer argument reaches a
-static array whose address is never taken, which would leave only the three
-output-against-input/output pairs to test.
+Pairing the two streams in SIMD lanes is the next section. Not done: a module-level proof
+that no pointer argument reaches a static array whose address is never taken, which would
+leave only the three output-against-input/output pairs to test.
+
+## Independent streams side by side in the two processing elements (`-fpair-streams`, off by default)
+
+The split above gives each channel of a joint stereo cascade a nest of its own, and the
+interchange then runs each nest section-major in one processing element. `sir::pairstreams`
+(REQ-TC-1240 to 1248) instead runs the two channels side by side, the left in PEx and the
+right in PEy, the form of the hand-written interleaved SIMD scratch (`zip.c`). It takes a
+nest the split divides into exactly two streams whose copies the interchange matches over
+the same samples and sections, with section bodies of the same operations in the same order
+(the coefficient and state words may differ), and replaces it by one section-major nest over
+a private 128-word stack buffer: per tile of up to 64 samples the left samples are copied to
+the even words and the right to the odd words, every section runs over the buffer (each
+sample loop holds both channels' bodies with their accesses at words 2j and 2j + 1, the shape
+the backend's lane pairing runs in SIMD), and the results are copied out. Every value is
+computed by the same operations from the same operands, and each section sees its samples in
+order (bit-exact).
+
+On SHARC+ two sections are also jammed one sample apart: one sample loop runs section t on
+sample j and section t + 1 on sample j - 1, whose input is section t's output of the
+iteration before, carried in a register of its own lane. That gives the scheduler two
+independent chains for the two-cycle compute latency. On the 2146x (one-cycle latency) one
+chain is already not the loop's bound, and two sections' twenty invariants of both lanes do
+not fit the sixteen registers: the jammed loop reloads its coefficients from the invariant
+pool every sample (14 instructions for four channel-sections, as many as two single-section
+loops) and pays a longer prologue, so the 2146x does not jam (measured 5.71 against 4.55
+cycles per channel-section at 256 samples).
+
+Legality: the split's run-time test (no store of one channel touches a word of the other;
+else the original nest), then per channel the interchange's test (at least one sample,
+1 <= sections < 2^20, the channel's section words, input, output and reloaded words
+pairwise disjoint where one is stored, the input equal to or disjoint from the output; else
+the two split copies). The proof goes to promotion as for the interchange, so each sample
+loop keeps both channels' state and coefficients in registers. The pairing runs first in
+`interchange_cascades`; with the option, `split_streams` leaves a nest the pairing may take
+whole, and complete unrolling keeps its section loops. `SIR_PAIR_STREAMS_DEBUG=1` prints why
+a nest is not paired. Test switches: `pair_streams_no_alias_test` (the per-channel pairs left
+out, the mutation `tests/pair_streams.rs` observes), `pair_streams_no_skew`.
+
+Experiment kit `biquads/` as above (four sections per channel; `mono.c` is the left channel
+of `split.c` alone), cycles per channel-section, outputs and state equal to the host:
+
+| N | CPU | joint, off | joint, `-fsplit-streams` | joint, `-fpair-streams` | `zip.c` | mono, off and on |
+|---:|---|---:|---:|---:|---:|---:|
+| 32 | 2146x | 14.92 | 7.56 | 6.80 | 6.21 | 7.90 |
+| 32 | 2156x | 13.41 | 9.54 | 8.47 | 7.24 | 9.81 |
+| 256 | 2146x | 14.22 | 5.32 | 4.55 | 4.71 | 5.36 |
+| 256 | 2156x | 12.61 | 7.30 | 5.66 | 5.72 | 7.33 |
+
+At 256 samples the joint nest now beats the hand-interleaved `zip.c` on both CPUs: its
+sample loop is the same SIMD loop (seven instructions per stereo section on the 2146x), and
+it copies a tile once in and once out instead of per call through the caller's arrays. At 32
+samples the run-time tests (the split's nine pairs and each channel's own) and the tile's
+prologue weigh more. ADI's hand SIMD biquad (2.5 per channel-section) keeps the multiplier busy
+every cycle: it loads the coefficients every sample over both data buses, which the
+compiler's invariant pool does over one, and the 2146x loop still carries two register
+copies of its recurrence. Mono (one stream) is unchanged; pairing its pipeline halves (the
+first and second half of the sections in the two lanes, one tile apart) is not done.
+Specialised copies (`ipcp`) that rebuild a pointer argument from a global are not paired:
+the interchange does not match their copies.
 
 ## SIMD loops at their bound, invariant pools (research compiler-ideas/simd X1, X2, X6)
 

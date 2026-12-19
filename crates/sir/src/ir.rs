@@ -570,6 +570,9 @@ pub struct FuncAttrs {
     /// `-fsplit-streams`: a loop nest that updates independent recurrences is split into one
     /// nest per stream before complete unrolling (crate::streams); off by default.
     pub split_streams: bool,
+    /// `-fpair-streams`: two independent, isomorphic recurrences of a loop nest run side by
+    /// side in the two processing elements, section-major (crate::pairstreams); off by default.
+    pub pair_streams: bool,
     /// `-fno-index-spans`: the loop memory passes do not use the value ranges of indexes
     /// (`sir::span`) to prove accesses disjoint (as before 2026-12; `-fcircbuf` keeps them).
     pub no_index_spans: bool,

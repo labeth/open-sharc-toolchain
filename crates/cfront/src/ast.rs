@@ -49,6 +49,8 @@ pub struct Target {
     pub circbuf: bool,
     /// `-fsplit-streams` (sir `split_streams`).
     pub split_streams: bool,
+    /// `-fpair-streams` (sir `pair_streams`).
+    pub pair_streams: bool,
     /// `-fno-index-spans` (sir `span`).
     pub no_index_spans: bool,
     /// `-fno-wrapped-rings` (sir `wrapped_rings` off without `-fcircbuf`).

@@ -649,7 +649,7 @@ fn unit_stream(l: &Lin) -> bool {
 
 // TRLC-LINKS: REQ-TC-211
 /// The nest with outer header `ho`, if the pass matches one; `g`: [`graph`] of `f`.
-fn find(f: &Function, g: Graph, ho: usize) -> Option<Nest> {
+pub(crate) fn find(f: &Function, g: Graph, ho: usize) -> Option<Nest> {
     let o = outer_loop(f, g, ho)?;
     let sh = nest_shape((f, g.0), ho, &o)?;
     let nest = [ho, o.pre, sh.hk]
@@ -831,21 +831,31 @@ impl Gen<'_> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-211
+// TRLC-LINKS: REQ-TC-211, REQ-TC-1247
 /// Section loops of nests the pass would match (their headers): complete unrolling leaves
 /// them alone.
 pub fn section_loops(f: &Function) -> BTreeSet<usize> {
     let (preds, idom) = graph(f);
-    (1..f.blocks.len())
+    let mut hk: BTreeSet<usize> = (1..f.blocks.len())
         .filter_map(|h| find(f, (&preds, &idom), h).map(|n| n.hk))
-        .collect()
+        .collect();
+    // Stereo nests that crate::pairstreams takes whole (`-fpair-streams`, REQ-TC-1247).
+    if crate::pairstreams::enabled(f) {
+        hk.extend(crate::pairstreams::section_loops(f));
+    }
+    hk
 }
 
-// TRLC-LINKS: REQ-TC-211
+// TRLC-LINKS: REQ-TC-211, REQ-TC-1247
 /// Interchanges every matching nest (at most 4 per function); see the module comment.
 pub fn interchange(f: &mut Function) -> Facts {
     let mut facts = Facts::default();
     let mut tried: BTreeSet<usize> = BTreeSet::new();
+    // Two independent streams of a nest side by side in PEx and PEy (`-fpair-streams`); the
+    // split copies it leaves as its fallback stay as they are.
+    if crate::pairstreams::enabled(f) {
+        tried.extend(crate::pairstreams::pair_streams(f, &mut facts));
+    }
     for _ in 0..4 {
         // The graph of the function as it is now (a transform changes it).
         let (preds, idom) = graph(f);
@@ -1141,7 +1151,7 @@ fn latch_chain(cx: &Cx, n: &Nest, (kb, latch): (&BlockData, &[Value])) -> Option
 }
 
 // TRLC-LINKS: REQ-TC-211
-fn plan(cx: &Cx, n: &Nest) -> Option<Plan> {
+pub(crate) fn plan(cx: &Cx, n: &Nest) -> Option<Plan> {
     let f = cx.f;
     let kb = f.blocks[n.hk].clone();
     let Term::Br(init) = &f.blocks[n.pre].term else {

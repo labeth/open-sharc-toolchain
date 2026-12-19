@@ -2950,6 +2950,7 @@ fn cfront_options(o: &driver::Opts) -> cfront::Options {
         no_pipeline: o.no_pipeline,
         circbuf: o.circbuf,
         split_streams: o.split_streams,
+        pair_streams: o.pair_streams,
         no_index_spans: o.no_index_spans,
         no_wrapped_rings: o.no_wrapped_rings,
         wcet_safe: o.wcet_safe,

@@ -180,7 +180,7 @@ impl SmCheck<'_> {
 
 // TRLC-LINKS: REQ-TC-570
 /// Extracts the normalized [`SecModel`] from a sample-major section body.
-fn sample_major_sec(
+pub(crate) fn sample_major_sec(
     cx: &Cx,
     (n, p): (&Nest, &Plan),
     (x_param, x_ty): (Value, Type),
@@ -435,7 +435,7 @@ fn guard_section_count(
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn copy_mapped(g: &mut Gen, x: &Inst, vmap: &mut BTreeMap<Value, Value>) {
+pub(crate) fn copy_mapped(g: &mut Gen, x: &Inst, vmap: &mut BTreeMap<Value, Value>) {
     let mut y = x.clone();
     for a in &mut y.args {
         *a = mapped(*a, vmap);
@@ -480,7 +480,7 @@ fn wf_span_pairs(
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn collect_pairs(
+pub(crate) fn collect_pairs(
     f: &Function,
     (spans, wspans): (&[SpanEntry], &[SpanEntry]),
     (inp, out): (SpanEntry, SpanEntry),
@@ -506,7 +506,11 @@ fn collect_pairs(
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn stream_span(g: &mut Gen, l: Lin, (i0, n1, stored): (Value, Value, bool)) -> (Value, Span) {
+pub(crate) fn stream_span(
+    g: &mut Gen,
+    l: Lin,
+    (i0, n1, stored): (Value, Value, bool),
+) -> (Value, Span) {
     let b = l.base.unwrap();
     let c = g.int(l.off);
     let off = g.op((Type::I32, Opcode::Add, Imm::None), vec![i0, c]);
@@ -516,7 +520,11 @@ fn stream_span(g: &mut Gen, l: Lin, (i0, n1, stored): (Value, Value, bool)) -> (
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn sec_addrs(g: &mut Gen, sec: &SecModel, gp: &[Value]) -> BTreeMap<(usize, i64), Value> {
+pub(crate) fn sec_addrs(
+    g: &mut Gen,
+    sec: &SecModel,
+    gp: &[Value],
+) -> BTreeMap<(usize, i64), Value> {
     let mut out = BTreeMap::new();
     let slots = sec
         .load_slot
@@ -555,7 +563,7 @@ fn store_states(
 
 // TRLC-LINKS: REQ-TC-570
 /// Emits one copy of `sec.body` for input `x_val` and state values `st_vals`.
-fn emit_sec_body(
+pub(crate) fn emit_sec_body(
     g: &mut Gen,
     (sec, base_map, addrs): (&SecModel, &BTreeMap<Value, Value>, &AddrMap),
     (x_val, st_vals): (Value, &[Value]),
@@ -595,7 +603,7 @@ fn emit_sec_inst(
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn step_gp(g: &mut Gen, (groups, gp): (&[Group], &[Value]), steps: i64) -> Vec<Value> {
+pub(crate) fn step_gp(g: &mut Gen, (groups, gp): (&[Group], &[Value]), steps: i64) -> Vec<Value> {
     groups
         .iter()
         .zip(gp)
@@ -703,7 +711,7 @@ struct WfPtrs {
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn tgt(b: usize, args: Vec<Value>) -> Target {
+pub(crate) fn tgt(b: usize, args: Vec<Value>) -> Target {
     Target {
         block: Block(b as u32),
         args,
@@ -711,7 +719,7 @@ fn tgt(b: usize, args: Vec<Value>) -> Target {
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn push_blk(f: &mut Function, (params, insts): (Vec<Value>, Vec<Inst>), term: Term) {
+pub(crate) fn push_blk(f: &mut Function, (params, insts): (Vec<Value>, Vec<Inst>), term: Term) {
     f.blocks.push(BlockData {
         params,
         insts,

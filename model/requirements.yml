@@ -11376,3 +11376,183 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/split_streams.rs independent_channels_split_and_are_bit_exact (the
     split and then the interchange change biquad_block on both CPUs).
+- id: REQ-TC-1240
+  title: Pairing independent streams is an option, off by default
+  text: When the compiler optimises a sir module, the toolchain shall run the pairing of independent streams only on the
+    functions compiled with -fpair-streams for speed with loop versioning and SIMD, so that without the option every
+    listing is unchanged.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs enabled, the function attribute
+    pair_streams (cfront, sharc-cc driver and sirin, sharc-bench SHARC_BENCH_PAIR_STREAMS=1). Off by default until
+    it is measured on more than the stereo fixtures.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs off_by_default; the 192-listing identity check shows 0 differing listings
+    with the option off.
+- id: REQ-TC-1241
+  title: Two streams of a nest that are the same computation are paired
+  text: When the optimiser pairs the streams of a loop nest, the toolchain shall take only a nest that the split of
+    independent recurrences divides into exactly two streams whose copies are cascades the section-major interchange
+    matches, over the same samples and the same number of sections, with section bodies of the same operations,
+    types and operand kinds in the same order.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs candidate, pairing, same_body;
+    crates/sir/src/streams.rs split_trial. The words each stream reads (coefficients, state) may differ.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs stereo_channels_pair_and_are_bit_exact and coupled_channels_are_declined.
+- id: REQ-TC-1242
+  title: A paired nest runs under the split's test and each stream's interchange test
+  text: When the optimiser pairs the streams of a loop nest, the toolchain shall run the paired nest only after the
+    split's run-time test (no store of one stream touches a word of the other; else the original nest) and a test
+    per stream as the section-major interchange's (at least one sample, 1 <= sections < 2^20, the stream's section
+    words, input, output and reloaded words pairwise disjoint where one is stored, the input equal to or disjoint
+    from the output; else the two split copies).
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs build_guard, lane_pairs,
+    place_guard, marked as a Disjoint guard for sharc-wcet. Test switch pair_streams_no_alias_test leaves the per-
+    stream pairs out.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs overlapping_channels_take_a_fallback (a channel's output one word on its
+    input and channels that meet equal the interpreter; with the per-stream pairs left out the first is observed
+    wrong).
+- id: REQ-TC-1243
+  title: A paired nest runs section-major over an interleaved buffer
+  text: When the optimiser pairs the streams of a loop nest, the toolchain shall process the samples in tiles of at most
+    64, copy the tile's samples of the first stream to the even words and of the second to the odd words of a
+    private 128-word stack buffer, run every section over the buffer, and copy the results out to each stream's
+    output.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs tile_blocks, copy_in, section_head,
+    sample_loop, copy_out. The section's sample loop holds both streams' bodies with their accesses at words 2j and
+    2j + 1, the shape the backend's lane pairing (sharc-cc slp) runs in PEx and PEy.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs stereo_channels_pair_and_are_bit_exact (150 samples, three tiles, a tail,
+    one sample and none).
+- id: REQ-TC-1244
+  title: The paired nest computes bit-identical results
+  text: When the optimiser pairs the streams of a loop nest, the toolchain shall compute every value of each stream by
+    the same operations from the same operands, and each section's samples in their original order, as in the
+    source.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs emit, sec_pair
+    (wavefront::emit_sec_body of each stream's own section model). No reassociation.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs stereo_channels_pair_and_are_bit_exact (outputs and final state against
+    the interpreter, both CPUs, under the test and forced).
+- id: REQ-TC-1245
+  title: The paired nest's test is handed to promotion
+  text: When the optimiser pairs the streams of a loop nest, the toolchain shall record the new loops as already guarded
+    and, for the sample loops, every section word pointer as disjoint from the buffer pointers and, where either is
+    stored, from every other section word pointer, so that promotion keeps the sections' state and coefficients in
+    registers.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs record_facts (interchange::Facts).
+    Across the streams by the split's test, within one by the stream's test.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs stereo_channels_pair_and_are_bit_exact.
+- id: REQ-TC-1246
+  title: Two sections are jammed one sample apart on SHARC+
+  text: When the optimiser pairs the streams of a loop nest, the toolchain shall, for a SHARC+ target, run each two
+    sections t and t + 1 that remain in one sample loop whose iteration runs section t on sample j and section t + 1 on
+    the sample before (the output of section t of the iteration before, carried in registers in its own lane), with
+    section t on the first sample before the loop and section t + 1 on the last sample after it, and a last odd section
+    alone.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs skew, skewed_loop. Two independent
+    chains per iteration for the two-cycle compute latency of SHARC+; every section still sees its samples in order.
+    Not on the 2146x: its one-cycle latency leaves one chain off the loop's bound, and two sections' invariants of
+    both lanes do not fit its registers (measured slower). Test switch pair_streams_no_skew turns it off.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs stereo_channels_pair_and_are_bit_exact with 4, 3 and 1 sections.
+- id: REQ-TC-1247
+  title: The joint nest reaches the pairing whole
+  text: When the compiler optimises a sir module, the toolchain shall, in the functions compiled with -fpair-streams,
+    keep the section loops of a nest the pairing may take from complete unrolling, leave that nest unsplit by
+    split_streams, and pair it first in interchange_cascades.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/interchange.rs section_loops, interchange;
+    crates/sir/src/streams.rs split_one; crates/sir/src/pairstreams.rs pairable, section_loops, pair_streams. The
+    split copies left as the fallback are not interchanged again. A symbol's address that licm moved out of a nest
+    is the symbol for the stream analysis (streams.rs Cx::aff).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs stereo_channels_pair_and_are_bit_exact (interchange_cascades and not
+    split_streams change biquad_block).
+- id: REQ-TC-1248
+  title: Why a nest is not paired can be printed
+  text: When the optimiser pairs the streams of a loop nest, the toolchain shall print on standard error, with
+    SIR_PAIR_STREAMS_DEBUG=1 set, the reason for each nest it declines.
+  status: draft
+  notes: |-
+    Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
+    side by side in the two processing elements". crates/sir/src/pairstreams.rs fail.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/pair_streams.rs coupled_channels_are_declined.

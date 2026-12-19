@@ -601,6 +601,15 @@ publications:
   - REQ-TC-1225
   - REQ-TC-1226
   - REQ-TC-1227
+  - REQ-TC-1240
+  - REQ-TC-1241
+  - REQ-TC-1242
+  - REQ-TC-1243
+  - REQ-TC-1244
+  - REQ-TC-1245
+  - REQ-TC-1246
+  - REQ-TC-1247
+  - REQ-TC-1248
 inferenceHints:
   exclude:
   - target/**

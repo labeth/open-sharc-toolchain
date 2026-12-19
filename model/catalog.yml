@@ -246,6 +246,9 @@ catalog:
   - id: EVT-OPT-SPLIT-STREAMS
     name: the optimiser splits a loop nest into streams
     definition: split_streams replaces a loop nest that updates independent recurrences by one copy of the nest per recurrence.
+  - id: EVT-OPT-PAIR-STREAMS
+    name: the optimiser pairs the streams of a loop nest
+    definition: pair_streams replaces a loop nest that updates two independent recurrences of the same computation by one section-major nest that runs them side by side in the two processing elements.
   - id: EVT-OPT-VERSION
     name: the optimiser versions a loop
     definition: version_loops or version_loop_bounds puts a run-time test before a copy of a loop.

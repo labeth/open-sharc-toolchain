@@ -50,6 +50,8 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
   -fcircbuf, -fno-wrapped-rings, -fno-index-spans, -fipa-ra, -fno-ipa-ra
   -fsplit-streams                independent recurrences of a loop nest in nests of their own
                                  (off by default)
+  -fpair-streams                 two independent recurrences of a loop nest side by side in
+                                 the two processing elements (off by default)
   --emit-sir, --whole-program, --units FILE
 ";
 
@@ -128,6 +130,11 @@ pub struct Opts {
     /// channels, a filter bank) becomes one nest per stream, under a run-time test where the
     /// streams' memory is not disjoint by construction (sir `split_streams`); off by default.
     pub split_streams: bool,
+    /// `-fpair-streams`: two independent recurrences of a loop nest that are the same
+    /// computation (a stereo cascade with its own coefficients per channel) run side by side,
+    /// one per processing element, section-major over an interleaved buffer, under a run-time
+    /// test (sir `pair_streams`); off by default.
+    pub pair_streams: bool,
     /// `-fno-index-spans`: the loop memory passes ignore index value ranges (sir `span`:
     /// masks, remainders, clamps) and prove ring buffers disjoint from struct fields only
     /// with `-fcircbuf`, as before 2026-12 (owner decision D6 pending).
@@ -232,6 +239,9 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
     (&["-fcircbuf"], |o, _| o.circbuf = true),
     (&["-fsplit-streams", "-fno-split-streams"], |o, a| {
         o.split_streams = a == "-fsplit-streams"
+    }),
+    (&["-fpair-streams", "-fno-pair-streams"], |o, a| {
+        o.pair_streams = a == "-fpair-streams"
     }),
     (&["-fwrapped-rings", "-fno-wrapped-rings"], |o, a| {
         o.no_wrapped_rings = a.starts_with("-fno-")

@@ -59,6 +59,7 @@ pub mod negmul;
 mod noalias;
 pub mod opt;
 pub mod pairlayout;
+mod pairstreams;
 pub mod reassoc;
 mod region;
 mod rejoin;

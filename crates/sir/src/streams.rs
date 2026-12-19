@@ -379,6 +379,11 @@ impl<'a> Cx<'a> {
             return Some(Aff::int(*c));
         }
         if !self.inside(v) {
+            // A symbol's address that licm moved out of the nest is still the symbol: one
+            // base per symbol, whichever copy of its address an access uses.
+            if let Some(x) = self.inst(v).filter(|x| x.op == Opcode::Addr) {
+                return self.aff_inst(x, depth);
+            }
             return self.invariant(v);
         }
         if let Some((h, init, step)) = self.iv(v) {
@@ -1334,9 +1339,10 @@ fn prune(f: &mut Function, (set, entry): (&BTreeSet<usize>, usize)) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1220, REQ-TC-1226
+// TRLC-LINKS: REQ-TC-1220, REQ-TC-1226, REQ-TC-1247
 /// Splits the first nest not in `tried` that the analysis accepts and whose copies the
-/// interchange then matches; returns whether it split one.
+/// interchange then matches; returns whether it split one. A nest that
+/// [`crate::pairstreams`] takes is left to it (with `-fpair-streams`).
 fn split_one(f: &mut Function, tried: &mut BTreeSet<usize>) -> bool {
     let idom = idoms(f);
     let preds = f.preds();
@@ -1348,6 +1354,9 @@ fn split_one(f: &mut Function, tried: &mut BTreeSet<usize>) -> bool {
             continue;
         };
         tried.insert(h);
+        if crate::pairstreams::enabled(f) && crate::pairstreams::pairable(f, h) {
+            continue;
+        }
         let Some(p) = analyse(f, l, (&preds, &idom)) else {
             continue;
         };
@@ -1384,4 +1393,30 @@ pub fn split_streams(f: &mut Function) -> bool {
         changed = true;
     }
     changed
+}
+
+/// A nest split on a copy of the function, for [`crate::pairstreams`].
+pub(crate) struct Trial {
+    /// The function with the nest split (the original nest is the run-time test's fallback).
+    pub(crate) f: Function,
+    /// The blocks of each stream's copy, in stream order.
+    pub(crate) copies: Vec<BTreeSet<usize>>,
+    /// The headers of the original nest's inner loops.
+    pub(crate) inner: Vec<usize>,
+}
+
+// TRLC-LINKS: REQ-TC-1241
+/// The nest headed by `h` split into its streams on a copy of `f`, if the analysis accepts
+/// it (whatever the interchange makes of the copies).
+pub(crate) fn split_trial(f: &Function, h: usize) -> Option<Trial> {
+    let l = loopcopy::nest_at(f, h)?;
+    let p = analyse(f, l, (&f.preds(), &idoms(f)))?;
+    let inner = p.loops.keys().copied().filter(|x| *x != h).collect();
+    let mut trial = f.clone();
+    let copies = transform(&mut trial, &p);
+    Some(Trial {
+        f: trial,
+        copies,
+        inner,
+    })
 }
