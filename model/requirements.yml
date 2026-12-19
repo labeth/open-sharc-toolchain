@@ -11225,11 +11225,12 @@ requirements:
   title: Splitting independent recurrences is an option, off by default
   text: When the compiler optimises a sir module, the toolchain shall run split_streams only on the functions compiled
     with -fsplit-streams for speed with loop versioning, so that without the option every listing is unchanged.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211; docs/perf.md, "Independent recurrences in nests of their
     own". crates/sir/src/streams.rs, the function attribute split_streams (cfront, sharc-cc driver and sirin,
     sharc-bench SHARC_BENCH_SPLIT_STREAMS=1). Off by default until it is measured on more than the stereo fixtures.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11245,9 +11246,10 @@ requirements:
     with a store of the nest's values, block parameters and stores, joined by operand, carried-value and same-base
     memory dependences, leaving out the values every copy may recompute (pure operations on induction variables and
     invariants, loads of words no store through the same base may reach).
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs shared, edges, analyse.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11262,12 +11264,13 @@ requirements:
   text: When the optimiser splits a loop nest into streams, the toolchain shall describe every load and store address
     as a base (a global symbol or a pointer from before the nest) plus invariant integers and constant multiples of
     the iteration numbers of the nest's counted loops.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs Aff, Cx::aff, span. A counted
     loop tests k < K on a step-1 i32 counter whose start and bound are constants or values from before the nest; an
     access after a loop sees its final iteration number, an access in its body 0..T-1. Coefficients up to 2^10 and
     offsets up to 2^20, trip counts below 2^20, so no span computed at run time wraps.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11282,10 +11285,11 @@ requirements:
   text: When the optimiser splits a loop nest into streams, the toolchain shall prove every store of one stream disjoint from every
     access another stream makes, statically (different symbols or objects, or constant ranges through one base) or by
     a run-time test in front of the copies.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs regions, crosses, disjoint.
     Spans are merged per base, symbolic part, kind and streams before the pairs are formed.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11301,11 +11305,12 @@ requirements:
   text: When the optimiser splits a loop nest into streams, the toolchain shall guard copies whose disjointness is not
     static by a run-time test that runs them only when every trip count a span depends on is in 1..2^20 and every
     tested pair of spans is disjoint, and the unchanged nest otherwise.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs build_guard (the pair tests of
     crate::interchange), marked as a Disjoint guard for sharc-wcet. Test switch split_streams_no_alias_test leaves the
     test out (the mutation of the overlap test).
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11319,10 +11324,11 @@ requirements:
   text: When the optimiser splits a loop nest into streams, the toolchain shall emit one copy of the nest per stream in stream order,
     each keeping its own stream's stores and the operations they need in their original order, so that every value is
     computed by the same operations from the same operands as before.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs transform, prune (removes dead
     cycles through loop parameters that dce and remove_dead_params keep); crate::loopcopy copy_body.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11338,10 +11344,11 @@ requirements:
     call, volatile access, integer division or other effect, no value used after it, no branch that depends on a
     stream, every address of the form of REQ-TC-1222, two to eight streams, and copies that are all cascades the
     section-major interchange matches.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs effects_ok, analyse,
     split_streams (the trial copy checked with interchange::section_loops). SIR_SPLIT_STREAMS_DEBUG=1 prints why.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11354,11 +11361,12 @@ requirements:
   title: The split runs before complete unrolling
   text: When the compiler optimises a sir module, the toolchain shall run split_streams after the first cleanup and
     before complete unrolling, so that the section loops of the copies are kept for the interchange.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent split1 on 2026-12-19 under REQ-TC-211 and ADR-TC-SECTION-MAJOR. crates/sir/src/opt.rs
     split_streams; unroll_small_loops skips the section loops of the copies (interchange::section_loops) and fully
     unrolls the original nest kept as the fallback.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fsplit-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest compiles within 1% of hand-split loops at N=256 (5.32 / 7.30 against 14.22 / 12.61 cycles per channel-section), outputs and state bit-identical, overlapping calls take the original nest and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
