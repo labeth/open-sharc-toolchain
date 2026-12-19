@@ -2705,7 +2705,9 @@ fn lean_fires_match_the_interpreter() {
     lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
     for cpu in CPUS {
         lean(&|| lazy_counters_and_forced_fires_on(cpu));
-        let off = modes_leave_asm(cpu, (&[3, 61], true));
+        let off = sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "0", || {
+            modes_leave_asm(cpu, (&[3, 61], true))
+        });
         let on = sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "1", || {
             modes_leave_asm(cpu, (&[3, 61], true))
         });
