@@ -773,6 +773,16 @@ pub struct Form<'c, 'a> {
     pub prior: Prior,
 }
 
+impl std::fmt::Debug for Form<'_, '_> {
+    // TRLC-LINKS: REQ-TC-1271
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Form")
+            .field("b", &self.b)
+            .field("prior", &self.prior)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What is known of a form's search before a race.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prior {
