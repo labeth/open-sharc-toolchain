@@ -9,7 +9,7 @@ kernel/O2/chorus.c	2a3fa76dcc620622
 kernel/O2/comp_db.c	991cd28f2abe92dc
 kernel/O2/comp_db_fast.c	4628584f95a85d4d
 kernel/O2/conv_cmac.c	d69f2f613b4a9c71
-kernel/O2/eq_setup.c	8e6a015e98573d47
+kernel/O2/eq_setup.c	516e8165af221f83
 kernel/O2/faust_comp.c	5ad9dde4486e75f0
 kernel/O2/faust_eqchain.c	e90dcf61a0956984
 kernel/O2/faust_schroeder.c	cb113eef32b78338
@@ -71,7 +71,7 @@ kernel/fast/chorus.c	c550170212447410
 kernel/fast/comp_db.c	991cd28f2abe92dc
 kernel/fast/comp_db_fast.c	4628584f95a85d4d
 kernel/fast/conv_cmac.c	d69f2f613b4a9c71
-kernel/fast/eq_setup.c	a52c39beb958b6d1
+kernel/fast/eq_setup.c	53e75a0eeed4c566
 kernel/fast/faust_comp.c	afb743dcaada7f33
 kernel/fast/faust_eqchain.c	16c342a05d120f39
 kernel/fast/faust_schroeder.c	cb113eef32b78338
