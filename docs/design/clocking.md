@@ -2570,7 +2570,7 @@ sample; hashes 5e6318e4 and 008d70a0 in every run):
 Off by default: the adsp-2146x keeps its kernels (the bench is not faster there), and each kernel's cold search is
 done twice (about +80 s a kernel on the adsp-2156x). With the setting off the 192 listings are identical.
 
-### 4.39 The lean fire: saves only where the routine writes (REQ-TC-1150, REQ-TC-1151, drafts, 2026-12-19)
+### 4.39 The lean fire: saves only where the routine writes (REQ-TC-1150..1152, drafts, 2026-12-19)
 
 Agent fire5, main 49e27405. On the adsp-2146x bench trk's quiet kernel fires 11 times in 256 samples, at about 607
 cycles a fire (2156x: 671): the kernel's fire code and restart about 69, the shim 80 (2156x: 113), the exact
@@ -2586,7 +2586,7 @@ protects anything for trk:
   I4, I12 (its return) and I13; B0, I0, B1, I1, B4, B12 and M4 were saved for nothing, and the routine never uses I0
   or I1, so L0 and L1 need not be zeroed.
 
-**Mechanism** (`SIR_CLOCK_LEAN_FIRE=1`, off by default; with the fast fire path, 4.21):
+**Mechanism** (`SIR_CLOCK_LEAN_FIRE`, on by default since REQ-TC-1152; with the fast fire path, 4.21):
 
 - *Scratch data registers* (REQ-TC-1150). `clockk::scratch_routine` gives the callee-saved data registers the
   kernel's frame saves (`Kernel::saves`) when the kernel exits on its fire, none otherwise; `Bound::scratch` carries
@@ -2621,6 +2621,10 @@ With every sample firing the gain decision keeps no kernel, so that row is the p
 adsp-2156x held tone the plan kernel's routine runs 17 fewer instructions a fire but its branches stall 24 cycles more
 (the code moved; the branch target buffer, 4.37), so the tone gains 0.6 there against the bench's 2.6. The search
 is not touched: the kernels and the compile time are today's.
+
+**On by default** (REQ-TC-1152): the bench is faster on both CPUs (-2.2 / -2.6), the held tone not slower (-2.1 /
+-0.6), every fire equal, the compile time the same. `SIR_CLOCK_LEAN_FIRE=0` gives the shims and routines of before.
+The 192 listings of the identity check (no profile, no kernel) are the same.
 
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 

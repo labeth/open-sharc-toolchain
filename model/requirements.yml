@@ -10977,3 +10977,22 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs lean_fires_match_the_interpreter; crates/sharc-cc/src/clockk_shim.rs
     unit tests a_mark_keeps_what_the_routine_writes, a_length_stays_where_the_routine_uses_its_index and
     an_unknown_routine_keeps_every_save (mutation).
+- id: REQ-TC-1152
+  title: The lean fire is on by default
+  text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take SIR_CLOCK_LEAN_FIRE as 1
+    when it is not set.
+  status: draft
+  notes: |-
+    Drafted by agent fire5 on 2026-12-19 under REQ-TC-1150 and REQ-TC-1151; docs/design/clocking.md 4.39.
+    crates/sir/src/clock/settings.rs. trk (sharc-bench defaults, 2146x / 2156x): bench 123.9 / 144.3 -> 121.7 / 141.7,
+    held tone 145.3 / 165.3 -> 143.2 / 164.7, every fire 192.0 / 205.9 equal; hashes 5e6318e4 and 008d70a0. The search
+    is not touched, so the compile time is the same. -fwcet-safe builds clock nothing.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip; trk measured with sharc-bench
+    defaults on both CPUs (bench faster, held tone not slower, every fire not higher, hashes unchanged).

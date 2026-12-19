@@ -283,7 +283,7 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_LEAN_FIRE",
-        "0",
+        "1",
         "with the fast fire path: a re-entering kernel's exact iteration keeps no callee-saved \
          data register, and the guard's shim saves a DAG register only where the compiled \
          routine writes it (clocking.md 4.39)",
@@ -368,10 +368,10 @@ mod tests {
         SETTINGS.iter().find(|x| x.name == name).unwrap().default
     }
 
-    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092, REQ-TC-1120
+    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092, REQ-TC-1120, REQ-TC-1152
     /// The flip (clocking.md 4.34): the master switch on, kept words and lazy shadows off,
     /// the unprofiled bound at 2; the decision before the search on (4.35); two kernels for a
-    /// loop with level tests (4.37).
+    /// loop with level tests (4.37); the lean fire (4.39).
     #[test]
     fn the_defaults_are_the_flip() {
         let want = [
@@ -383,6 +383,7 @@ mod tests {
             ("SIR_CLOCK_MODES", "1"),
             ("SIR_CLOCK_LEAVE", "1"),
             ("SIR_CLOCK_PRESEARCH", "1"),
+            ("SIR_CLOCK_LEAN_FIRE", "1"),
         ];
         for (name, value) in want {
             assert_eq!(default(name), value, "{name}");
