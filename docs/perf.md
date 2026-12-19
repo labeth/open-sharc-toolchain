@@ -670,6 +670,9 @@ the first such address met plus the offset difference, so the state of one secti
 group and its load and store a recurrence within the section.
 `crates/sharc-cc/tests/interchange_biquad.rs` runs DF2 and TDF2 with S = 1, 4 and 8 on both
 CPUs, with the run-time test and with the interchanged copy forced, against the interpreter.
+On SHARC+ the wavefront pairing (REQ-TC-570) takes the matched nest first; its run-time test
+needs two sections, so a constant single section (S = 1) now gets the plain interchange
+instead (REQ-TC-1161), which the pairing's test would otherwise always send to the original nest.
 
 Pass order (agreed with the sibling plan's unrolling and if-conversion work):
 `licm` -> `interchange_cascades` -> `version_loops` -> `promote_loop_memory` -> ... ->

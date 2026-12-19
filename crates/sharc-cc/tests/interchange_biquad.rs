@@ -187,3 +187,26 @@ fn groups_per_value_are_wrong_results() {
     }
     assert_ne!(got, want, "one group per address value not observable");
 }
+
+/// The `stack` buffers of `biquad_block` once optimised for the ADSP-2156x: the wavefront
+/// pairing's tile buffer.
+fn wavefront_buffers(src: &str) -> usize {
+    let o = Opts {
+        cpu: Cpu::Adsp2156x,
+        ..Default::default()
+    };
+    let mut m = sharc_cc::c_lower(src, "bq.c", &o).unwrap();
+    sharc_cc::target::with(o.cpu, || sir::opt::optimize_observed(&mut m, None));
+    let f = m.func("_biquad_block").unwrap();
+    let insts = f.blocks.iter().flat_map(|b| &b.insts);
+    insts.filter(|i| i.op == sir::Opcode::Stack).count()
+}
+
+/// A constant single section goes to the plain interchange: the wavefront pairing needs two
+/// sections, and its run-time test would always send one to the original nest.
+// TRLC-LINKS: REQ-TC-1161
+#[test]
+fn one_section_is_not_paired() {
+    assert_eq!(wavefront_buffers(&source(false, 1)), 0, "S = 1 paired");
+    assert!(wavefront_buffers(&source(false, 4)) > 0, "S = 4 not paired");
+}

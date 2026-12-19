@@ -10999,3 +10999,21 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/interchange_biquad.rs (DF2 and TDF2, S = 1, 4, 8, both CPUs, the
     interchanged copy forced and not, equal to the interpreter bit for bit) and groups_per_value_are_wrong_results
     (mutation).
+- id: REQ-TC-1161
+  title: A cascade with a constant single section is interchanged without wavefront pairing
+  text: When the optimiser interchanges a filter cascade, the toolchain shall build the plain section-major nest of
+    REQ-TC-211, not the wavefront pairing of REQ-TC-570, for a cascade whose section count is a constant below two.
+  status: draft
+  notes: |-
+    Drafted by agent ichg1 on 2026-12-19 under REQ-TC-211 and REQ-TC-570; docs/perf.md, "Section-major cascades".
+    crates/sir/src/wavefront.rs sample_major_cascade. The pairing's run-time test sends fewer than two sections to
+    the original nest, so with S = 1 the interchange was dead code on the adsp-2156x.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/interchange_biquad.rs one_section_is_not_paired, and the S = 1 cases
+    of df2_cascades_are_bit_exact and tdf2_cascades_are_bit_exact on the adsp-2156x.
