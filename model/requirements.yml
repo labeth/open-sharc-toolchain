@@ -11565,3 +11565,23 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-cc/tests/pair_streams.rs coupled_channels_are_declined.
+- id: REQ-TC-1270
+  title: The kernel search can print where its time and effort go, per II and per phase
+  text: When a kernel search runs with KSYN_PHASES on, the toolchain shall print to standard error, for each sweep of
+    the search, the calls, wall time and effort of each phase of each II read, of the runs not read and in all, without
+    changing any kernel.
+  status: draft
+  notes: |-
+    Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1062 and REQ-TC-1065; docs/design/ksyn.md 5.11.
+    crates/sharc-ksyn/src/phase.rs (per-thread tallies, read only for the summary), core.rs Ran::phases, sweep.rs
+    Swept::print_phases, descent.rs. The phases nest (inclusive times); the calls and the effort do not depend on the
+    machine.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/phase.rs phases_add_and_print; trk's kernels and cache records are the
+    same with KSYN_PHASES=1 as without (docs/design/ksyn.md 5.11).

@@ -75,7 +75,7 @@ pub(crate) fn build<'c, 'a>(
 ) -> Result<Ims<'c, 'a>, String> {
     let tgt = (cx, ii, p);
     let is_rewrite = carry.is_some_and(|c| c.aligned(&cx.d.stmts).iter().any(Option::is_none));
-    let patched = try_carry(tgt, carry, log);
+    let patched = crate::phase::time(crate::phase::Phase::Carry, || try_carry(tgt, carry, log));
     if carry_good_enough(&patched, p.apart.is_empty() || is_rewrite) {
         return Ok(patched.expect("checked").0);
     }
@@ -327,11 +327,14 @@ fn try_pair_candidate<'c, 'a>(
             continue;
         };
         let ord = order::compute(&s, kind);
-        if pair::run(
-            &mut s,
-            (opt_pref, mode, high_slack),
-            (&ord, (kind, anchor), memo),
-        ) {
+        let placed = crate::phase::time(crate::phase::Phase::PairPlace, || {
+            pair::run(
+                &mut s,
+                (opt_pref, mode, high_slack),
+                (&ord, (kind, anchor), memo),
+            )
+        });
+        if placed {
             return Ok(finalize_candidate(s));
         }
         note = format!("pair anchor {anchor:?}: {}", wave::diagnose_fail(&s));
@@ -421,7 +424,7 @@ fn pick_repaired<'c, 'a>(
     if eval::fits_color_bounds(raw_sc) && color_fix::is_colorable(&top[0].0) {
         return top.into_iter().next().expect("non-empty top");
     }
-    let (s, sc) = repair_candidates(top);
+    let (s, sc) = crate::phase::time(crate::phase::Phase::PlaceRepair, || repair_candidates(top));
     if log {
         eprintln!("swing {ii}: repair {raw_sc:?} -> {sc:?}");
     }
@@ -480,7 +483,9 @@ fn try_evict_anchor<'c, 'a>(
         let Some(mut s) = make_ims(tgt, anchor, opt_pref) else {
             continue;
         };
-        if wave::run_evict_only(&mut s, backward) {
+        if crate::phase::time(crate::phase::Phase::Evict, || {
+            wave::run_evict_only(&mut s, backward)
+        }) {
             return Ok(finalize_candidate(s));
         }
         note = Some(format!(
@@ -731,7 +736,9 @@ fn run_one_anchor<'c, 'a>(
         return Err(None);
     };
     let ord = order::compute(&s, kind);
-    if wave::run(&mut s, &ord, (opt_pref, margin)) {
+    if crate::phase::time(crate::phase::Phase::Wave, || {
+        wave::run(&mut s, &ord, (opt_pref, margin))
+    }) {
         return Ok(finalize_candidate(s));
     }
     Err(Some(format!(

@@ -28,14 +28,14 @@ pub(crate) struct Descent {
 /// The II descent from `hit` (the sweep's schedule) as far as `how` allows: a schedule found
 /// becomes the best and the descent goes on below it. The best schedule found, `hit` when
 /// none below it.
-pub(crate) fn descend(cx: &Ctx, start: &Start, (hit, how): (Hit, &Descent)) -> Hit {
+pub(crate) fn descend(cx: &Ctx, start: &Start, (hit, how, who): (Hit, &Descent, &str)) -> Hit {
     let never = || false;
     let watch = Watch {
         cap: how.effort.unwrap_or(u64::MAX),
         settled: &never,
     };
     let mut best = hit;
-    while let Some(lower) = below(cx, start, (&best, how, &watch)) {
+    while let Some(lower) = below((cx, start), (&best, how, &watch), who) {
         best = lower;
     }
     best
@@ -44,7 +44,11 @@ pub(crate) fn descend(cx: &Ctx, start: &Start, (hit, how): (Hit, &Descent)) -> H
 // TRLC-LINKS: REQ-TC-1200
 /// The first schedule of the IIs from `best`'s II less 1 down to less `how.depth` (not below
 /// `how.lb`), each seeded from `best`; `None` when none has one.
-fn below(cx: &Ctx, start: &Start, (best, how, watch): (&Hit, &Descent, &Watch)) -> Option<Hit> {
+fn below(
+    (cx, start): (&Ctx, &Start),
+    (best, how, watch): (&Hit, &Descent, &Watch),
+    who: &str,
+) -> Option<Hit> {
     let at = best.sched.ii;
     let d = crate::spill::apply_rounds(cx.d, &best.spills);
     let rcx = Ctx::rewritten(&d, cx.orig, cx.m);
@@ -60,6 +64,14 @@ fn below(cx: &Ctx, start: &Start, (best, how, watch): (&Hit, &Descent, &Watch)) 
         let ran = seeded_rounds_at_ii(cx, start, (ii, Some(watch), from));
         if start.log {
             eprintln!("descent {at} -> {ii}: {}", ran_text(&ran));
+        }
+        if crate::phase::on() {
+            eprintln!(
+                "phases {who} descent ii {ii}: effort {:.3e} rounds {} | {}",
+                ran.spent as f64,
+                ran.starts.len(),
+                ran.phases.text()
+            );
         }
         if let Ok(Some(h)) = ran.hit {
             return Some(h);

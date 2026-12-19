@@ -32,6 +32,7 @@ pub mod laid;
 pub mod layout;
 pub mod model;
 pub mod mrt;
+mod phase;
 mod place;
 mod place_gather;
 mod place_mem;

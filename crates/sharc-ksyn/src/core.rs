@@ -126,9 +126,14 @@ fn fast_first(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Option<Resul
 /// `layout` + `addr::addressing` model before colouring, records the placements in `carry`
 /// for cache replay (`Params::times`), splits loads, and colours.
 fn swing_first(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Result<Schedule, Miss> {
-    let mut s =
-        crate::ims::swing::build(cx, (ii, p), (carry.as_ref(), log)).map_err(Miss::Times)?;
-    let addr_err = crate::ims::swing::addr_fix::ensure(&mut s, log).err();
+    let mut s = crate::phase::time(crate::phase::Phase::Place, || {
+        crate::ims::swing::build(cx, (ii, p), (carry.as_ref(), log))
+    })
+    .map_err(Miss::Times)?;
+    let addr_err = crate::phase::time(crate::phase::Phase::AddrFix, || {
+        crate::ims::swing::addr_fix::ensure(&mut s, log)
+    })
+    .err();
     *carry = Some(s.carry_placed());
     if let Some(e) = addr_err {
         return Err(Miss::Address(e));
@@ -322,6 +327,18 @@ fn times<'c, 'a>(
 /// the kernel validates against the description.
 fn judged(cx: &Ctx, (ii, log): (i32, bool), (p, carry): Run) -> Result<Schedule, Miss> {
     let s = build_from(cx, (ii, log), (p, carry))?;
+    crate::phase::time(crate::phase::Phase::Judge, || {
+        judge(cx, (ii, p), (&*carry, s))
+    })
+}
+
+// TRLC-LINKS: REQ-TC-877, REQ-TC-783, REQ-TC-909
+/// The judges of [`judged`] on schedule `s`.
+fn judge(
+    cx: &Ctx,
+    (ii, p): (i32, &Params),
+    (carry, s): (&Option<Carry>, Schedule),
+) -> Result<Schedule, Miss> {
     let skipped = carry.as_ref().map_or(&[][..], Carry::skipped);
     let (real, rcx);
     let cx = if skipped.is_empty() {
@@ -1180,6 +1197,8 @@ pub(crate) struct Ran {
     pub spent: u64,
     pub cut: bool,
     pub judged: usize,
+    /// Where the run's time and effort went (`KSYN_PHASES`; empty when off).
+    pub phases: crate::phase::Phases,
 }
 
 // TRLC-LINKS: REQ-TC-874, REQ-TC-877, REQ-TC-898, REQ-TC-1061, REQ-TC-1062
@@ -1213,12 +1232,14 @@ fn rounds_from(
     (ii, watch, mut st): (i32, Option<&Watch>, AtIiState),
 ) -> Ran {
     let begin = crate::effort::now();
+    let _ = crate::phase::take();
     let mut ran = Ran {
         hit: Ok(None),
         starts: Vec::new(),
         spent: 0,
         cut: false,
         judged: 0,
+        phases: Default::default(),
     };
     for round in 0..REPAIRS {
         let used = crate::effort::now().wrapping_sub(begin);
@@ -1227,7 +1248,10 @@ fn rounds_from(
             break;
         }
         ran.starts.push(used);
-        match run_at_ii_round(cx, (ii, round, start.log), &mut st) {
+        let step = crate::phase::time(crate::phase::Phase::Round, || {
+            run_at_ii_round(cx, (ii, round, start.log), &mut st)
+        });
+        match step {
             Ok(RoundStep::Hit(hit)) => {
                 let (sched, base) = *hit;
                 let fix = std::mem::replace(&mut st.fix, Fix::empty());
@@ -1244,6 +1268,7 @@ fn rounds_from(
     }
     ran.spent = crate::effort::now().wrapping_sub(begin);
     ran.judged = st.ran;
+    ran.phases = crate::phase::take();
     ran
 }
 
@@ -1378,7 +1403,9 @@ fn finish_round_miss(
         return RoundStep::Stop;
     }
     let plan = stalled || plan_due(st, (c, ii), miss);
-    let step = repair_step((cx, ii, base, d), (st, miss), (plan, stalled, log));
+    let step = crate::phase::time(crate::phase::Phase::Repair, || {
+        repair_step((cx, ii, base, d), (st, miss), (plan, stalled, log))
+    });
     repaired_from_best(st, step, (ii, log))
 }
 

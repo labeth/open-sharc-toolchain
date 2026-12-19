@@ -1446,6 +1446,21 @@ both CPUs validates with it, at an II no higher than without), `descent_lowers_t
 `descent::tests::retimed_scales_the_times` (a schedule placed again at twice its II lands every node at twice its
 time; dropping the scale fails it).
 
+### 5.11 The cold search's time, again: the forms raced (REQ-TC-1270..1279, drafts, 2026-12-19)
+
+Agent ctime2. The owner's goal is every clocked loop in under three minutes of cold compile, without a cycle lost;
+trk's loop took about 5.3 minutes on the adsp-2156x (four searches: the plan and the quiet kernel, each pinned and
+unpinned, 4.38) and 3.5 on the adsp-2146x. Every change here keeps the kernels: the same cache records and the same
+kernel text for trk's descriptions on both CPUs and for the engine's test descriptions.
+
+**The per-phase summary** (REQ-TC-1270, `phase.rs`). With `KSYN_PHASES=1` (off by default) each sweep prints, to
+standard error, a line per II read: `phases <kernel> <cpu> <key> sweep ii N: effort E rounds R | <phase>
+calls/seconds/effort ...`, a line for the spare runs and the total; the descent prints a line per seeded run. The
+phases are the round, the placement (`place`, with `carry`, `wave`, `pair_place`, `evict` and `place_repair`
+inside it), `pair_match`, `eval`, `addr_fix`, `color` with `sat` inside it (and the SAT conflicts), `judge` and
+`repair`. Phases nest, so a phase's time includes the phases it calls. The counters are per thread and only read
+for the summary; the calls and the effort do not depend on the machine, only the times do.
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:

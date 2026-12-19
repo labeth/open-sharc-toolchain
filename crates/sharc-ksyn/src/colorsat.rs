@@ -71,7 +71,9 @@ pub fn assign(
         conflicts: EFFORT,
         cap_ms,
     };
-    let m = match s.solve(&[], effort) {
+    let solved = crate::phase::time(crate::phase::Phase::Sat, || s.solve(&[], effort));
+    crate::phase::conflicts(s.spent());
+    let m = match solved {
         Sat::Model(m) => m,
         Sat::Capped => {
             return Err(format!(
@@ -116,7 +118,9 @@ pub fn diagnose(
         conflicts: effort,
         cap_ms,
     };
-    match s.solve(&both, lim) {
+    let solved = crate::phase::time(crate::phase::Phase::Sat, || s.solve(&both, lim));
+    crate::phase::conflicts(s.spent());
+    match solved {
         Sat::Model(m) => Ok(extract_model(units, lives.mask, (full, &m))),
         Sat::Capped => Err(cap_err(cap_ms)),
         Sat::Unknown => Ok(Diag::Unknown),
@@ -279,7 +283,9 @@ pub fn assign_swing(
         conflicts: EFFORT,
         cap_ms,
     };
-    let m = match s.solve(&[], effort) {
+    let solved = crate::phase::time(crate::phase::Phase::Sat, || s.solve(&[], effort));
+    crate::phase::conflicts(s.spent());
+    let m = match solved {
         Sat::Model(m) => m,
         Sat::Capped => return Err(cap_err(cap_ms)),
         Sat::Unsat | Sat::Unknown => return Ok(None),

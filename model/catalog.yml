@@ -491,6 +491,10 @@ catalog:
     name: a compile needs the same kernel description twice
     definition: One sharc-cc process asks the engine for the kernel of a description it searched before (the driver
       compiles a module with the kernels, then without the refused ones; crates/sharc-cc/src/clockk.rs schedule).
+  - id: EVT-KSYN-PHASES
+    name: a kernel search runs with KSYN_PHASES on
+    definition: sharc-ksyn searches a description (through sharc-cc or its own command) with the environment variable
+      KSYN_PHASES set to a value other than 0 (docs/design/ksyn.md 5.11).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

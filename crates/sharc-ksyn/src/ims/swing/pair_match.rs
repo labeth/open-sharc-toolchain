@@ -131,7 +131,13 @@ const SOFT_LOSS_CAP: i32 = 2;
 /// distance and local slack loss: when `high_slack` is true starts with height-aligned
 /// min-degree matching (`mode 2`) for maximum scheduling freedom, else tries cone-local
 /// slack-preserving matching (`mode 0..=2`) + BFS augmenting paths.
-pub(super) fn match_units(
+pub(super) fn match_units(s: &Ims, prefs: (&[u16], &[usize], bool)) -> Vec<PairUnit> {
+    crate::phase::time(crate::phase::Phase::PairMatch, || matched_units(s, prefs))
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-912, REQ-TC-970, REQ-TC-973
+/// [`match_units`] uncounted.
+fn matched_units(
     s: &Ims,
     (opt_pref, cone_rank, high_slack): (&[u16], &[usize], bool),
 ) -> Vec<PairUnit> {

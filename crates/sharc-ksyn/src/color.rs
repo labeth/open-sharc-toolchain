@@ -75,6 +75,12 @@ struct Color<'s, 'c, 'a> {
 // TRLC-LINKS: REQ-TC-876
 /// The registers of the times `s`, as a schedule, or why there are none.
 pub fn color(s: &Ims) -> Result<Schedule, Why> {
+    crate::phase::time(crate::phase::Phase::Color, || colored(s))
+}
+
+// TRLC-LINKS: REQ-TC-876
+/// [`color`] uncounted.
+fn colored(s: &Ims) -> Result<Schedule, Why> {
     let n = s.rows.cx.g.ops.len();
     crate::effort::tick(n as u64);
     let mut c = Color {

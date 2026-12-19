@@ -91,6 +91,12 @@ struct State<'s, 'c, 'a> {
 // TRLC-LINKS: REQ-TC-913
 /// Evaluate exact cyclic file and MF-group pressure of `s` (matching `crate::color`).
 pub(crate) fn evaluate(s: &Ims) -> EvalReport {
+    crate::phase::time(crate::phase::Phase::Eval, || evaluated(s))
+}
+
+// TRLC-LINKS: REQ-TC-913
+/// [`evaluate`] uncounted.
+fn evaluated(s: &Ims) -> EvalReport {
     let mut st = State {
         s,
         inst: Vec::new(),

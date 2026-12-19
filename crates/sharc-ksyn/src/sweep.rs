@@ -37,6 +37,10 @@ pub(crate) struct Swept {
     pub spent_at: Option<i32>,
     /// The effort of runs not read (IIs above the result, run on other threads).
     pub spare: u64,
+    /// Where the time and effort of each II read went, and of the runs not read
+    /// (`KSYN_PHASES`, [`crate::phase`]; empty when off).
+    pub phases: Vec<(i32, crate::phase::Phases)>,
+    pub spare_phases: crate::phase::Phases,
 }
 
 impl Swept {
@@ -57,6 +61,35 @@ impl Swept {
             iis.join(" "),
             self.spare
         )
+    }
+
+    // TRLC-LINKS: REQ-TC-1270
+    /// With `KSYN_PHASES`, the per-phase summary of the sweep `what` of search `who` on
+    /// standard error: a line per II read, one for the spare runs, and the total.
+    pub(crate) fn print_phases(&self, (who, what): (&str, &str)) {
+        if !crate::phase::on() {
+            return;
+        }
+        let mut all = crate::phase::Phases::default();
+        for ((ii, e, n), (_, p)) in self.iis.iter().zip(&self.phases) {
+            eprintln!(
+                "phases {who} {what} ii {ii}: effort {:.3e} rounds {n} | {}",
+                *e as f64,
+                p.text()
+            );
+            all.add(p);
+        }
+        eprintln!(
+            "phases {who} {what} spare: effort {:.3e} | {}",
+            self.spare as f64,
+            self.spare_phases.text()
+        );
+        all.add(&self.spare_phases);
+        eprintln!(
+            "phases {who} {what} total: effort {:.3e} | {}",
+            (self.spent + self.spare) as f64,
+            all.text()
+        );
     }
 }
 
@@ -162,6 +195,8 @@ fn read(mut runs: BTreeMap<i32, Ran>, (lb, hi): (i32, i32), budget: Option<u64>)
         spent: 0,
         spent_at: None,
         spare: 0,
+        phases: Vec::new(),
+        spare_phases: Default::default(),
     };
     for ii in lb..=hi {
         let Some(r) = runs.remove(&ii) else {
@@ -170,6 +205,7 @@ fn read(mut runs: BTreeMap<i32, Ran>, (lb, hi): (i32, i32), budget: Option<u64>)
         let room = budget.map_or(u64::MAX, |b| b.saturating_sub(out.spent));
         let counted = r.starts.iter().take_while(|&&s| s < room).count();
         out.iis.push((ii, r.spent, r.starts.len()));
+        out.phases.push((ii, r.phases.clone()));
         if counted < r.starts.len() || r.cut {
             out.spent_at = Some(ii);
             out.spent += r.starts.get(counted).copied().unwrap_or(r.spent);
@@ -182,6 +218,7 @@ fn read(mut runs: BTreeMap<i32, Ran>, (lb, hi): (i32, i32), budget: Option<u64>)
         }
     }
     out.spare = runs.values().map(|r| r.spent).sum();
+    runs.values().for_each(|r| out.spare_phases.add(&r.phases));
     out
 }
 
@@ -208,6 +245,7 @@ pub(crate) fn spread<T: Send, R: Send>(
     );
     let done: Mutex<Vec<Option<R>>> = Mutex::new((0..n).map(|_| None).collect());
     let away = std::sync::atomic::AtomicU64::new(0);
+    let phases = Mutex::new(crate::phase::Phases::default());
     let work = || loop {
         let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
         let Some((i, t)) = next else {
@@ -220,6 +258,8 @@ pub(crate) fn spread<T: Send, R: Send>(
         let begin = crate::effort::now();
         work();
         away.fetch_add(crate::effort::now().wrapping_sub(begin), Ordering::SeqCst);
+        let mine = crate::phase::take();
+        phases.lock().unwrap_or_else(|e| e.into_inner()).add(&mine);
     };
     std::thread::scope(|sc| {
         for _ in 1..width {
@@ -231,6 +271,7 @@ pub(crate) fn spread<T: Send, R: Send>(
         work();
     });
     crate::effort::tick(away.into_inner());
+    crate::phase::merge(&phases.into_inner().unwrap_or_else(|e| e.into_inner()));
     let done = done.into_inner().unwrap_or_else(|e| e.into_inner());
     done.into_iter().flatten().collect()
 }
@@ -250,6 +291,7 @@ mod tests {
             spent: 0,
             cut: false,
             judged: 0,
+            phases: Default::default(),
         };
         for &n in steps {
             if ran.spent >= w.cap || (w.settled)() {

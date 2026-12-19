@@ -776,38 +776,84 @@ fn core_iis(
     let run =
         |ii: i32, w: &crate::core::Watch| crate::core::rounds_at_ii(cx, &start, (ii, Some(w)));
     let swept = crate::sweep::sweep((lb, hi), (b.jobs, budget), &run);
+    after_sweep((cx, b, &start), ((lb, hi), swept))
+}
+
+// TRLC-LINKS: REQ-TC-1061, REQ-TC-1065, REQ-TC-1112, REQ-TC-1200, REQ-TC-1270
+/// The core's schedule from its sweep `swept` of the IIs `lb..=hi`: logged, then with the
+/// descent and the scored sweep below it when the settings ask for them.
+fn after_sweep(
+    (cx, b, start): (&Ctx, &Budget, &crate::core::Start),
+    ((lb, hi), swept): ((i32, i32), crate::sweep::Swept),
+) -> Result<Option<Found>, crate::core::Capped> {
     if b.log {
         eprintln!("sweep {lb}..={hi}: {}", swept.text());
     }
+    let who = if crate::phase::on() {
+        phase_who(cx, b)
+    } else {
+        String::new()
+    };
+    swept.print_phases((&who, "sweep"));
     let Some(hit) = swept.hit? else {
         return Ok(None);
     };
-    let hit = match b.descent {
-        0 => hit,
-        depth if start.params.swing => {
-            let how = crate::descent::Descent {
-                lb,
-                depth: depth as i32,
-                effort: budget,
-            };
-            crate::descent::descend(cx, &start, (hit, &how))
-        }
-        _ => hit,
+    let hit = descended((cx, b, start), (lb, hit, &who));
+    scored_below((cx, b, start), (lb, hit, &who))
+}
+
+// TRLC-LINKS: REQ-TC-1200
+/// With the descent on (and the swing times), the best schedule of the descent from the
+/// sweep's `hit`; else `hit`.
+fn descended(
+    (cx, b, start): (&Ctx, &Budget, &crate::core::Start),
+    (lb, hit, who): (i32, crate::core::Hit, &str),
+) -> crate::core::Hit {
+    if b.descent == 0 || !start.params.swing {
+        return hit;
+    }
+    let how = crate::descent::Descent {
+        lb,
+        depth: b.descent as i32,
+        effort: (b.effort > 0).then_some(b.effort),
     };
+    crate::descent::descend(cx, start, (hit, &how, who))
+}
+
+// TRLC-LINKS: REQ-TC-1112, REQ-TC-1270
+/// With [`crate::rows::Params::fresh_rounds`], the scored sweep of the [`SCORED_SPAN`] IIs
+/// below `hit`, its schedule if it has one; else `hit`'s.
+fn scored_below(
+    (cx, b, start): (&Ctx, &Budget, &crate::core::Start),
+    (lb, hit, who): (i32, crate::core::Hit, &str),
+) -> Result<Option<Found>, crate::core::Capped> {
     let below = hit.sched.ii - 1;
     if !start.params.fresh_rounds() || below < lb {
         return Ok(Some(core_found(cx, hit, "core")));
     }
     let scored = |ii: i32, w: &crate::core::Watch| {
-        crate::core::scored_rounds_at_ii(cx, &start, (ii, Some(w), b.jobs as usize))
+        crate::core::scored_rounds_at_ii(cx, start, (ii, Some(w), b.jobs as usize))
     };
     let from = lb.max(below + 1 - SCORED_SPAN);
-    let budget = budget.map(|e| e.saturating_mul(SCORED_SPAN as u64));
+    let budget = (b.effort > 0).then(|| b.effort.saturating_mul(SCORED_SPAN as u64));
     let again = crate::sweep::sweep((from, below), (b.jobs, budget), &scored);
     if b.log {
         eprintln!("sweep {from}..={below} scored: {}", again.text());
     }
+    again.print_phases((who, "scored"));
     Ok(Some(core_found(cx, again.hit?.unwrap_or(hit), "core")))
+}
+
+// TRLC-LINKS: REQ-TC-1270
+/// The search's name in the per-phase summary: the kernel, the CPU and the cache key (which
+/// tells a description's forms apart).
+fn phase_who(cx: &Ctx, b: &Budget) -> String {
+    format!(
+        "{} {:?} {:016x}",
+        cx.d.name,
+        cx.m.cpu,
+        crate::cache::key(cx, b)
+    )
 }
 
 /// The IIs just below the first sweep's that a second, scored sweep tries (REQ-TC-1112):
