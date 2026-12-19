@@ -11,7 +11,7 @@ mod clockk_bands;
 mod simrun;
 use clockk_bands::{cross_module, want_of, wide_got, wide_module, wide_want};
 use clockk_bands::{got, module, pair_got, pair_module, pair_want, want, BANDS, BLOCK, EVENTS};
-use clockk_bands::{pm_module, resident_want_of};
+use clockk_bands::{open_module, pm_module, resident_want_of, writer_module};
 use clockk_bands::{resident_got, resident_module, resident_want, watched_module, RESERVE};
 use sharc_isa::target::Cpu;
 use sir::interp::Val;
@@ -2259,12 +2259,17 @@ const KEPT_SETTINGS: [(&str, &str); 4] = [("1", "1"), ("0", "0"), ("1", "0"), ("
 // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031
 /// The resident program on `cpu` with a record under guard `how` (fire on every sample,
 /// exit guard, fast fire) and the two settings `on`.
-fn kept_asm(
-    cpu: Cpu,
-    (fire, exit, fast): (bool, bool, bool),
-    on: (&'static str, &'static str),
-) -> String {
-    let guard = sir::clock::Guard {
+fn kept_asm(cpu: Cpu, how: (bool, bool, bool), on: (&'static str, &'static str)) -> String {
+    let asm = || asm_with_guard(resident_module(), kept_guard(how), cpu);
+    let lazy = || sir::clock::settings::with("SIR_CLOCK_LAZY_SHADOWS", on.1, asm);
+    sir::clock::settings::with("SIR_CLOCK_HOME", on.0, lazy)
+}
+
+// TRLC-LINKS: REQ-TC-1030, REQ-TC-1170
+/// The guard of [`kept_asm`]: a record, firing on every sample when `fire`, the exit guard
+/// when `exit`, the fast fire when `fast`.
+fn kept_guard((fire, exit, fast): (bool, bool, bool)) -> sir::clock::Guard {
+    sir::clock::Guard {
         fire,
         exit,
         force: Some(false),
@@ -2276,10 +2281,7 @@ fn kept_asm(
         fast_fire: Some(fast),
         slice: None,
         lazy: Some(false),
-    };
-    let asm = || asm_with_guard(resident_module(), guard, cpu);
-    let lazy = || sir::clock::settings::with("SIR_CLOCK_LAZY_SHADOWS", on.1, asm);
-    sir::clock::settings::with("SIR_CLOCK_HOME", on.0, lazy)
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1030, REQ-TC-1031, REQ-TC-1032
@@ -2782,4 +2784,86 @@ fn modes_leave_asm(cpu: Cpu, (calls, record): (&[u32], bool)) -> String {
         ..Default::default()
     };
     sharc_cc::compile_opts(&m, &o).unwrap_or_else(|e| panic!("{e:?}\n{m}"))
+}
+
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
+/// Records written through (`SIR_CLOCK_WRITE_THROUGH=1`, clocking.md 4.40) on both CPUs: the
+/// kernel keeps its record in its instance from call to call, copies it in where it refills
+/// and copies back after every call the words the loop stores. Against the interpreter: the
+/// quiet kernel's hand-off at every sample position 0..10 of a call and the two kernels that
+/// switch inside calls and between them (each refill marks the other kernel, so neither
+/// keeps a record the other's calls changed; the harness reads the instance with no `init`
+/// call), the lazy counters' forced fires (exit and call guards, with and without the fast
+/// fire path and a record), and the resident program (two instances in turn, an `init`
+/// function between calls, a call that takes the fallback loop) under the call and the exit
+/// guard, the copied and the fast fire, firing as proved and on every sample, read through an
+/// `init` function and without one ([`open_module`]); the listing differs from the setting's
+/// off. Where a function that is not an `init` function writes words of the hot path
+/// ([`writer_module`]) the listing is the setting's off (a kernel that kept its record there
+/// would miss the writes: the mutation this catches).
+#[test]
+fn written_through_records_match_the_interpreter() {
+    CPUS.into_iter().for_each(through_on);
+    let on = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_WRITE_THROUGH", "1", f);
+    on(&modes_hand_off_at_every_sample_and_match_the_interpreter);
+    on(&modes_switch_and_match_the_interpreter);
+    for cpu in CPUS {
+        on(&|| lazy_counters_and_forced_fires_on(cpu));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
+/// The resident programs of [`written_through_records_match_the_interpreter`] on `cpu`.
+fn through_on(cpu: Cpu) {
+    let mut bad = Vec::new();
+    for how in kept_hows() {
+        let ms = [
+            ("resident", resident_module()),
+            ("open", open_module()),
+            ("writer", writer_module()),
+        ];
+        for (name, m) in ms {
+            bad.extend(through_case(cpu, how, (name, &m)));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The guards of the resident runs: fire on every sample or not; the call guard copied, the
+/// call guard fast, the exit guard fast.
+fn kept_hows() -> impl Iterator<Item = (bool, bool, bool)> {
+    [false, true]
+        .into_iter()
+        .flat_map(|f| [(f, false, false), (f, false, true), (f, true, true)])
+}
+
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
+/// One program `m` of [`through_on`] under guard `how`: the listing with the setting differs
+/// from the one without it unless the program is the writer, and the runs that differ from
+/// the interpreter, by tag.
+fn through_case(cpu: Cpu, how: (bool, bool, bool), (name, m): (&str, &sir::Module)) -> Vec<String> {
+    let asm = ["1", "0"].map(|on| {
+        sir::clock::settings::with("SIR_CLOCK_WRITE_THROUGH", on, || {
+            asm_with_guard(m.clone(), kept_guard(how), cpu)
+        })
+    });
+    // Another function writes the hot path's words: the record is copied in on every call,
+    // as without the setting.
+    let kept = name != "writer";
+    assert_eq!(
+        asm[0] != asm[1],
+        kept,
+        "{cpu:?} {how:?} {name}: the record is kept: {kept}"
+    );
+    resident_runs(&asm[0], (cpu, m), &format!("through {name} {how:?}"))
+}
+
+// TRLC-LINKS: REQ-TC-1170
+/// The runs of `asm`, a listing of resident program `m` on `cpu`, that differ from the
+/// interpreter's words, by tag.
+fn resident_runs(asm: &str, (cpu, m): (Cpu, &sir::Module), tag: &str) -> Vec<String> {
+    let linked = simrun::build_for(asm, "h", cpu).unwrap_or_else(|e| panic!("{e}"));
+    let runs = [1, 2, 3, BLOCK / 2 - 1].into_iter();
+    let bad = runs.filter(|n| resident_got(&linked, *n) != resident_want_of(m, *n));
+    bad.map(|n| format!("{tag} n={n} on {cpu:?}")).collect()
 }

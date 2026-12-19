@@ -57,7 +57,7 @@ impl Writes {
     }
 
     // TRLC-LINKS: REQ-TC-869
-    fn has(&self, w: i64) -> bool {
+    pub(super) fn has(&self, w: i64) -> bool {
         self.all || self.words.contains(&w)
     }
 

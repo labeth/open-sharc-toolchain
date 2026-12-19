@@ -427,6 +427,44 @@ pub fn watched_module() -> sir::Module {
     sir::parse_module(&t).unwrap_or_else(|e| panic!("{e}"))
 }
 
+// TRLC-LINKS: REQ-TC-1170
+/// [`resident_module`] whose `s` is not an `init` function: the words are read after the
+/// calls with no `init` function first, as a program that does not follow the reserve
+/// fact's contract of docs/design/clocking.md 4.31 reads them. A kernel that writes its
+/// record through (4.40) leaves them current.
+pub fn open_module() -> sir::Module {
+    let t = resident_text(0);
+    let at = t.rfind(" export init reserve").expect("s");
+    let t = format!(
+        "{} export reserve{}",
+        &t[..at],
+        &t[at + " export init reserve".len()..]
+    );
+    sir::parse_module(&t).unwrap_or_else(|e| panic!("{e}"))
+}
+
+// TRLC-LINKS: REQ-TC-1170
+/// [`watched_module`] whose `i` (not an `init` function) also sets each band's words
+/// `BANDS..3 * BANDS` (the filters' states) to its coefficient: another function than the
+/// loop and the `init` functions changes words of the hot path, so a kernel copies its
+/// record in on every call (docs/design/clocking.md 4.40).
+pub fn writer_module() -> sir::Module {
+    let t = resident_text(0).replacen(" export init reserve", " export reserve", 1);
+    let stores: String = (BANDS..3 * BANDS)
+        .map(|w| {
+            format!(
+                "  %{0}: i32 = const {w}\n  %{1}: ptr.dm = ptradd %0, %{0}\n  store %{1}, %1\n",
+                100 + 2 * w,
+                101 + 2 * w
+            )
+        })
+        .collect();
+    let at = "  store %5, %1\n  ret\n";
+    assert!(t.contains(at), "i's last store");
+    let t = t.replacen(at, &format!("  store %5, %1\n{stores}  ret\n"), 1);
+    sir::parse_module(&t).unwrap_or_else(|e| panic!("{e}"))
+}
+
 // TRLC-LINKS: REQ-TC-869, REQ-TC-930
 /// [`resident_module`], with a part of `pm` words in program memory when `pm > 0`.
 fn resident_module_with(pm: usize) -> sir::Module {

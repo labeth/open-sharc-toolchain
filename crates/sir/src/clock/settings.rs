@@ -124,6 +124,13 @@ pub const SETTINGS: &[Setting] = &[
          off by default: code outside the module would read stale words (4.34)",
     ),
     s(
+        "SIR_CLOCK_WRITE_THROUGH",
+        "0",
+        "the record's words kept in the kernel's instance from call to call and written \
+         through: copied in where the kernel refills, the ones the loop stores copied back \
+         after every call, so the program's words stay current (4.40)",
+    ),
+    s(
         "SIR_CLOCK_LAZY_SHADOWS",
         "0",
         "shadows not stored after every call: the fallback loop and the `init` functions \

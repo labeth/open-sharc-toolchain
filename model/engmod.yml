@@ -585,6 +585,9 @@ publications:
   - REQ-TC-1152
   - REQ-TC-1160
   - REQ-TC-1161
+  - REQ-TC-1170
+  - REQ-TC-1171
+  - REQ-TC-1172
 inferenceHints:
   exclude:
   - target/**

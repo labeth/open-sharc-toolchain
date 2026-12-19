@@ -2626,6 +2626,54 @@ is not touched: the kernels and the compile time are today's.
 -0.6), every fire equal, the compile time the same. `SIR_CLOCK_LEAN_FIRE=0` gives the shims and routines of before.
 The 192 listings of the identity check (no profile, no kernel) are the same.
 
+### 4.40 A record kept and written through (REQ-TC-1170..1172, drafts, 2026-12-19)
+
+Agent call1, main 16dd98b4. With the lean fire (4.39) trk's quiet kernel is called 8 times in 256 samples on the
+bench, and a call of `_computetrk` costs about 425 cycles outside the kernel (13.3 c/s). The largest part is the
+record (4.17): its 33 words copied into the kernel's instance before every call (about 52 cycles), back after it
+(about 45), and the shadows stored from the homes the copy back just stored (about 70). Kept words (4.31,
+`SIR_CLOCK_HOME`) remove all three: trk's bench 121.7 / 141.7 -> 116.6 / 137.1 with `SIR_CLOCK_HOME=1
+SIR_CLOCK_LAZY_SHADOWS=1`. They stay off by default because code outside the module would read stale words (4.34).
+
+**Written through** (`SIR_CLOCK_WRITE_THROUGH=1`, off by default; `bind.rs` `keeps_through`, `Keep::through`). The
+record stays in the kernel's instance from call to call, as with kept words, but the program's words stay current:
+
+- the copy in is in the refill, the block that runs when the dirty word is zero (before the first call, after an
+  `init` function, the fallback loop or the loop's other kernel, 4.37) or a watched word changed (4.28); the stores
+  before each call no longer clear or copy the record's words (REQ-TC-1170);
+- after every call the words the loop's body stores are copied back (`copy_back_stored`, REQ-TC-1171): the kernel
+  and the exact iteration store only what the loop stores, so a record word the loop never stores holds what the
+  refill copied in, in both instances;
+- each shadow whose home is such a word is stored from the value the copy back loaded (`fused_shadow`,
+  REQ-TC-1172): one load for the home and the shadow, where the backend reloaded the home it had just stored.
+
+No take-back is needed, so the rule is the residency rule of 4.16 for writes alone (`Loop::foreign`): no other
+function stores a record word or passes out its address, the loop's function stores none outside the loop (its
+shadows among those stores) and gives the instance to no call there, and no lazy commit (4.22) stores one; reads by
+any code are fine. Else the trace says "the record is copied in on every call: ...". Not with a skew tail (the tail
+runs the loop on the program's words after the call), as kept words. With `SIR_CLOCK_HOME=1` kept words win.
+
+Tests: `clockk_sim` `written_through_records_match_the_interpreter`: with the setting, the quiet kernel's hand-off at
+every sample position 0..10 of a call and the two kernels that switch modes inside calls and between them (each
+kernel's refill marks the other, so neither keeps a record the other's calls changed; the harness reads the instance
+with no `init` call), the lazy counters' forced fires (exit and call guards, fast fire or not, record or not), and the
+resident program (two instances in turn, an `init` function between calls, a call that takes the fallback loop) under
+six guards, read through an `init` function and, in `open_module`, without one, against the interpreter on both
+CPUs; the listings differ from the setting's off. In `writer_module` a function that is not an `init` function writes
+words of the hot path: the listing is the setting's off (with the check of `foreign` removed, the mutation, it is not).
+
+trk (sharc-bench defaults with `SIR_CLOCK_LEAN_FIRE=1`, `--fast`; cycles a sample; hash 5e6318e4 in every run; the
+trace: "the kernel keeps its record of 33 words, 33 written through after each call"):
+
+| bench (256) | adsp-2146x | `_computetrk` | adsp-2156x | `_computetrk` |
+|---|---:|---:|---:|---:|
+| lean fire | 121.7 | 13.3 | 141.7 | 13.3 |
+| and `SIR_CLOCK_WRITE_THROUGH=1`, without the fused shadows | 119.9 | 11.5 | 140.3 | 11.9 |
+| and the fused shadows | 119.2 | 10.9 | 139.3 | 11.0 |
+| kept words and lazy shadows instead (4.31; the bound with the contract) | 116.6 | 8.2 | 137.1 | 8.8 |
+
+The kernels, the routines and the search are not touched: the compile time is today's.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).

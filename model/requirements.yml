@@ -11039,3 +11039,62 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/interchange_biquad.rs one_section_is_not_paired, and the S = 1 cases
     of df2_cascades_are_bit_exact and tdf2_cascades_are_bit_exact on the adsp-2156x.
+- id: REQ-TC-1170
+  title: A kernel's record kept from call to call and written through, under a setting off by default
+  text: Where the instance states a reserve and record words are asked for, when the compiler binds a loop's kernel
+    with SIR_CLOCK_WRITE_THROUGH at 1, the toolchain shall keep the record's words in the kernel's instance from call to call,
+    copying them in only where the kernel refills and copying them back after every call, when no code but the loop and
+    the init functions writes them, SIR_CLOCK_WRITE_THROUGH being 0 by default.
+  status: draft
+  notes: |-
+    Drafted by agent call1 on 2026-12-19 under REQ-TC-1030; docs/design/clocking.md 4.40.
+    crates/sir/src/clock/bind.rs keeps_through, Keep::through, Site::prepare, Site::refill, Site::uncleared.
+    Unlike the kept words of REQ-TC-1030 the program's words are current after every call, so code outside the module
+    may read them with no init call first (no take-back). A refill (the dirty word zero: before the first call, after
+    an init function, the fallback loop or the loop's other kernel, or a watched word changed) copies the words in
+    again. Not with a skew tail, or where another function, a passed-out address, the loop's function outside the loop,
+    a shadow or a lazy commit writes a record word (resident::Loop::foreign).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs written_through_records_match_the_interpreter (both CPUs,
+    the writer module the mutation case); the 192-listing identity check with the setting off shows 0 differing.
+- id: REQ-TC-1171
+  title: A written-through record copies back only the words the loop stores
+  text: When the compiler binds a loop's kernel with SIR_CLOCK_WRITE_THROUGH at 1, the toolchain shall copy back after
+    each call of a kernel that keeps its record from call to call only the record words that the loop's body stores.
+  status: draft
+  notes: |-
+    Drafted by agent call1 on 2026-12-19 under REQ-TC-1170; docs/design/clocking.md 4.40.
+    crates/sir/src/clock/bind.rs copy_back_stored, Cx::stored. The kernel and the exact iteration store only what the
+    loop stores, so a word the loop never stores holds what the refill copied in, in both instances.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs written_through_records_match_the_interpreter (both CPUs).
+- id: REQ-TC-1172
+  title: Shadows of a written-through record stored with its copy back
+  text: When the compiler binds a loop's kernel with SIR_CLOCK_WRITE_THROUGH at 1, the toolchain shall store each shadow
+    of a kernel that keeps its record from call to call, whose home is a record word the loop stores and which no lazy
+    commit stores, from the value the copy back stores into the home, unless the shadows wait for their readers.
+  status: draft
+  notes: |-
+    Drafted by agent call1 on 2026-12-19 under REQ-TC-1170; docs/design/clocking.md 4.40.
+    crates/sir/src/clock/bind.rs fused_shadow, copy_back_stored, shadows. The commits store no record word under
+    REQ-TC-1170, so the home's value at the copy back is its value after the commits; one load serves both stores.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs written_through_records_match_the_interpreter (both CPUs).

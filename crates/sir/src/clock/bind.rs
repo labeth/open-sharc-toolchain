@@ -235,6 +235,11 @@ struct Keep {
     home: bool,
     /// The shadows are not stored after every call (`SIR_CLOCK_LAZY_SHADOWS`).
     lazy_shadows: bool,
+    /// The record's words stay in the kernel's instance from call to call and are written
+    /// through: copied in where the kernel refills, copied back (those the loop stores)
+    /// after every call, so the program's words are always current
+    /// (`SIR_CLOCK_WRITE_THROUGH`, clocking.md 4.40).
+    through: bool,
     /// What the fallback loop and the `init` functions take back first: with `home` the
     /// record's words, with `lazy_shadows` the shadows.
     back: super::resident::TakeBack,
@@ -461,6 +466,21 @@ impl<'a> Cx<'a> {
     /// The type of instance word `w`, if the loop reads or writes it.
     fn word_type(&self, w: i64) -> Option<Type> {
         self.lf.word_ty.get(&(Root::Val(self.inst), w)).copied()
+    }
+
+    // TRLC-LINKS: REQ-TC-1171
+    /// Whether the loop's body stores instance word `w`: a record word it never stores
+    /// holds in the kernel's instance what was copied in (the kernel and the exact
+    /// iteration store only what the loop stores).
+    fn stored(&self, w: i64) -> bool {
+        self.lf.next.contains_key(&(Root::Val(self.inst), w))
+    }
+
+    // TRLC-LINKS: REQ-TC-1171, REQ-TC-1172
+    /// Whether instance word `w` is a record word that a kernel writing its record through
+    /// copies back after every call ([`copy_back_stored`]).
+    fn copied_back(&self, w: i64) -> bool {
+        self.record.iter().any(|r| r.0 == w) && self.stored(w)
     }
 
     // TRLC-LINKS: REQ-TC-833
@@ -1889,7 +1909,7 @@ impl<'a> Site<'a> {
             let a = part_word(b, kk, w)?;
             b.store(a, zero);
         }
-        if !cx.keep.home {
+        if !cx.keep.home && !cx.keep.through {
             copy(b, cx, (kk, true))?;
         }
         Ok(())
@@ -1905,10 +1925,11 @@ impl<'a> Site<'a> {
         let (cx, bound) = (self.cx, self.bound);
         let mut table: BTreeSet<(u32, bool)> =
             bound.tables.iter().map(|t| (t.word, t.pm)).collect();
-        if cx.keep.home || super::settings::on("SIR_CLOCK_COPYIN") {
+        let kept = cx.keep.home || cx.keep.through;
+        if kept || super::settings::on("SIR_CLOCK_COPYIN") {
             table.extend(cx.record.iter().map(|(_, at, pm)| (*at, *pm)));
         }
-        if cx.keep.home {
+        if kept {
             table.extend(&cx.keep.spare);
         }
         table
@@ -1965,6 +1986,11 @@ impl<'a> Site<'a> {
                 let a = word_at(b, k, 0);
                 b.store(a, part);
             }
+        }
+        if self.cx.keep.through {
+            // The program's words are current: into the kernel's instance, where they stay
+            // until the next refill; every call writes the stored ones back.
+            copy(b, self.cx, (self.k, true))?;
         }
         self.cx.fill(b, (self.k, &self.once), true)?;
         if let Some(hb) = self
@@ -2034,7 +2060,9 @@ impl<'a> Site<'a> {
             imm: Imm::Sym(self.bound.kernel.clone(), 0),
             args,
         });
-        if !cx.keep.home {
+        if cx.keep.through {
+            copy_back_stored(b, cx, self.k)?;
+        } else if !cx.keep.home {
             copy(b, cx, (self.k, false))?;
         }
         Ok((tys, elapsed))
@@ -2119,6 +2147,49 @@ fn copy(b: &mut Builder, cx: &Cx, (k, into): (Kernel, bool)) -> R<()> {
         b.store(to, v);
     }
     Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-1171, REQ-TC-1172
+/// The record's words of `cx` that the loop stores ([`Cx::stored`]) copied back from the
+/// kernel's instance at `k` into the program's, after a call of a kernel that keeps its
+/// record ([`Keep::through`]); each shadow of such a word stored from the same value
+/// ([`fused_shadow`]).
+fn copy_back_stored(b: &mut Builder, cx: &Cx, k: Kernel) -> R<()> {
+    for (w, at, pm) in cx.record.iter().filter(|r| cx.stored(r.0)) {
+        let key: Key = (Root::Val(cx.inst), *w);
+        let ty = cx.lf.word_ty[&key];
+        let (home, own) = (b.address(&key), part_word(b, k, (*at, *pm))?);
+        let v = b.push((Opcode::Load, ty), Imm::None, vec![own]);
+        b.store(home, v);
+        let shadows = cx.plan.shadows.iter().filter(|(_, h)| *h == key);
+        for (shadow, _) in shadows.filter(|s| fused_shadow(cx, s)) {
+            let to = b.address(shadow);
+            b.store(to, v);
+        }
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-1172
+/// Whether shadow `(shadow, home)` of `cx` is stored where the record is copied back
+/// ([`copy_back_stored`]) and not after the commits ([`shadows`]): the kernel writes its
+/// record through, the shadows are stored after every call (not lazy), the home is a record
+/// word the loop stores, and no lazy commit stores the shadow (the commits store no record
+/// word, [`keeps_through`]), so the home's value then is the one after the commits.
+fn fused_shadow(cx: &Cx, (shadow, home): &(Key, Key)) -> bool {
+    if !cx.keep.through || cx.keep.lazy_shadows {
+        return false;
+    }
+    let copied = home.0 == Root::Val(cx.inst) && cx.copied_back(home.1);
+    copied && !committed(cx).contains(shadow)
+}
+
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1172
+/// The words the lazy commits of `cx` store after a call: its lazy counters and latches.
+fn committed(cx: &Cx) -> BTreeSet<Key> {
+    let latches = cx.plan.lazy_latches.iter().map(|(k, _)| k);
+    let words = cx.plan.lazy_counters.iter().chain(latches);
+    words.cloned().collect()
 }
 
 // TRLC-LINKS: REQ-TC-900
@@ -2229,12 +2300,14 @@ fn add_inst(c: &mut Function, (p, ty): (Value, Type), off: Value) -> (Value, Ins
 
 // TRLC-LINKS: REQ-TC-833
 /// Each shadow word of the loop of `cx` = its home word; none with lazy shadows
-/// ([`Keep::lazy_shadows`]).
+/// ([`Keep::lazy_shadows`]), and none stored where the record is copied back
+/// ([`fused_shadow`]).
 fn shadows(b: &mut Builder, cx: &Cx) {
     if cx.keep.lazy_shadows {
         return;
     }
-    for (shadow, home) in &cx.plan.shadows {
+    let rest = cx.plan.shadows.iter().filter(|s| !fused_shadow(cx, s));
+    for (shadow, home) in rest {
         let ty = cx.lf.word_ty[home];
         let (from, to) = (b.address(home), b.address(shadow));
         let v = b.push((Opcode::Load, ty), Imm::None, vec![from]);
@@ -2590,6 +2663,14 @@ fn plan_take_back((f, job): (&Function, &Job), cx: &mut Cx, (bound, resident): (
     };
     let trace = |why: String| super::trace(f, job.lf.l.header, &why);
     cx.keep.home = keeps_record(&lp, cx).map_err(trace).is_ok();
+    cx.keep.through = !cx.keep.home && keeps_through(&lp, cx).map_err(trace).is_ok();
+    if cx.keep.through {
+        let back = cx.record.iter().filter(|r| cx.stored(r.0)).count();
+        trace(format!(
+            "the kernel keeps its record of {} words, {back} written through after each call",
+            cx.record.len()
+        ));
+    }
     cx.keep.lazy_shadows = keeps_shadows(&lp, cx, (bound, resident))
         .map_err(trace)
         .is_ok();
@@ -2619,6 +2700,35 @@ fn keeps_record(lp: &super::resident::Loop, cx: &Cx) -> R<()> {
     let words: BTreeSet<i64> = cx.record.iter().map(|r| r.0).collect();
     lp.owned(&words)
         .map_err(|why| format!("the record is copied: {why}"))
+}
+
+// TRLC-LINKS: REQ-TC-1170
+/// Whether the record's words of `cx` may stay in the kernel's instance from call to call,
+/// written through to the program's ([`Keep::through`], clocking.md 4.40): only the loop
+/// (its kernel and exact iteration) and the `init` functions change them. No other
+/// function stores one or passes out its address, the loop's function stores none outside
+/// the loop (the binding's shadows and lazy commits among those stores) and gives the
+/// instance to no call there. Other code may read them: the program's words are current
+/// after every call. A refill (the dirty word zero: before the first call, after an `init`
+/// function, the fallback loop or the loop's other kernel; or a watched word changed)
+/// copies them in again. `Err`: why not.
+fn keeps_through(lp: &super::resident::Loop, cx: &Cx) -> R<()> {
+    if !super::settings::on("SIR_CLOCK_WRITE_THROUGH") || cx.record.is_empty() {
+        return Err("the record is copied in on every call: not written through".into());
+    }
+    if cx.record.iter().any(|r| cx.word_type(r.0).is_none()) {
+        return Err("the record is copied in on every call: a word of no known type".into());
+    }
+    let foreign = lp.foreign();
+    let committed = committed(cx);
+    let other = |w: &i64| foreign.has(*w) || committed.contains(&(Root::Val(cx.inst), *w));
+    match cx.record.iter().find(|r| other(&r.0)) {
+        Some(r) => Err(format!(
+            "the record is copied in on every call: other code may change word {}",
+            r.0
+        )),
+        None => Ok(()),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1031, REQ-TC-1033
