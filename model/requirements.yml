@@ -11198,7 +11198,7 @@ requirements:
     core again at each of the SIR_CLOCK_DESCENT IIs below the best kernel so far, seeded with that kernel's times placed
     again at the lower II in their own order, keep a kernel found there as the best and go on below it, the setting's
     default being 0 and the kernel cache keyed on it.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent mve1 on 2026-12-19 under REQ-TC-911 and REQ-TC-913; docs/design/ksyn.md 5.10,
     docs/design/clocking.md 4.42. crates/sharc-ksyn/src/descent.rs (descend, seed, retimed), core.rs
@@ -11210,6 +11210,7 @@ requirements:
     trk (sharc-bench defaults, adsp-2146x / adsp-2156x with SIR_CLOCK_UNPIN=1, SIR_CLOCK_DESCENT=2): quiet kernel II
     75 / 86 -> 74 / 85, plan kernel 86 / 104 -> 86 / 101; bench 118.5 / 135.0 -> 117.7 / 133.7, held tone 139.3 /
     159.5 -> 139.2 / 157.0; hashes 5e6318e4 and 008d70a0. Up to about 1.5 more minutes a kernel's search.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (SIR_CLOCK_DESCENT=0) with 0 of 192 listings differing; on, trk's quiet kernel II falls 75 -> 74 / 86 -> 85 and the bench 118.5 -> 117.7 / 135.0 -> 133.7 with hashes unchanged; the descent kernels validate and are never above the sweep's II.
   realizes:
   - CAP-TC-COMPILE
   category: performance
