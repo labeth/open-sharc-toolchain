@@ -142,6 +142,7 @@ fn apart_units(units: &[usize], apart: &BTreeSet<usize>) -> Vec<bool> {
 }
 
 /// Compact forward-star undirected graph (avoids per-vertex heap allocations in hot checks).
+#[derive(Default)]
 struct FlatGraph {
     head: Vec<usize>,
     to: Vec<usize>,
@@ -150,13 +151,12 @@ struct FlatGraph {
 
 impl FlatGraph {
     // TRLC-LINKS: REQ-TC-912
-    /// Allocate an empty graph over `nv` vertices and space for `2 * edges` directed arcs.
-    fn new(nv: usize, edges: usize) -> Self {
-        Self {
-            head: vec![usize::MAX; nv],
-            to: Vec::with_capacity(edges * 2),
-            next: Vec::with_capacity(edges * 2),
-        }
+    /// Empty the graph, over `nv` vertices (its buffers kept).
+    fn reset(&mut self, nv: usize) {
+        self.head.clear();
+        self.head.resize(nv, usize::MAX);
+        self.to.clear();
+        self.next.clear();
     }
 
     // TRLC-LINKS: REQ-TC-912
@@ -177,8 +177,7 @@ impl FlatGraph {
 /// All ops currently in packed `(mul, alu)` instructions of `mrt`, plus optional `extra`.
 fn packed_ops(mrt: &Mrt, extra: Option<(usize, usize)>) -> Vec<usize> {
     let mut ops = Vec::with_capacity(mrt.ii as usize);
-    for q in 0..mrt.ii {
-        let s = mrt.at(q);
+    for s in mrt.rows() {
         if let (Some(m), Some(a)) = (s.mul, s.alu) {
             ops.push(m);
             ops.push(a);
@@ -205,8 +204,8 @@ fn apply_fixed(
     cx: &Ctx,
     ops: &[usize],
     (units, mask): (&[usize], &mut [u16]),
-) -> Option<Vec<usize>> {
-    let mut comm = Vec::with_capacity(ops.len());
+    comm: &mut Vec<usize>,
+) -> Option<()> {
     for &o in ops {
         let roles = cx.roles[o].as_ref()?;
         if is_comm_pair(cx, o) {
@@ -217,7 +216,7 @@ fn apply_fixed(
             narrow_op(cx, o, (units, mask))?;
         }
     }
-    Some(comm)
+    Some(())
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -276,14 +275,12 @@ fn seed_unit_color(
 
 // TRLC-LINKS: REQ-TC-912
 /// Build the flat opposite-role graph and pre-colors for commutative packed ops `comm`.
-fn build_comm_graph(
+fn fill_comm_graph(
     cx: &Ctx,
     comm: &[usize],
     (units, mask): (&[usize], &[u16]),
-) -> Option<(FlatGraph, Vec<Option<u8>>, Vec<usize>)> {
-    let nv = units.len();
-    let mut fg = FlatGraph::new(nv, comm.len());
-    let (mut color, mut touched) = (vec![None; nv], Vec::with_capacity(comm.len() * 2));
+    (fg, color, touched): (&mut FlatGraph, &mut [Option<u8>], &mut Vec<usize>),
+) -> Option<()> {
     for &o in comm {
         let srcs = &cx.g.ops[o].srcs;
         let (u0, u1) = (units[srcs[0]], units[srcs[1]]);
@@ -293,24 +290,21 @@ fn build_comm_graph(
         fg.add_edge(u0, u1);
         let roles = cx.roles[o].as_ref()?;
         let (g0, g1) = (cx.m.group(roles[0]), cx.m.group(roles[1]));
-        seed_unit_color(u0, (mask[u0], g0, g1), (&mut color, &mut touched))?;
-        seed_unit_color(u1, (mask[u1], g0, g1), (&mut color, &mut touched))?;
+        seed_unit_color(u0, (mask[u0], g0, g1), (color, touched))?;
+        seed_unit_color(u1, (mask[u1], g0, g1), (color, touched))?;
     }
-    Some((fg, color, touched))
+    Some(())
 }
 
 // TRLC-LINKS: REQ-TC-912
 /// Flood-fill 2-coloring from `start` (already colored); returns `false` on any conflict.
-fn flood_color(
-    fg: &FlatGraph,
-    (color, vis): (&mut [Option<u8>], &mut [bool]),
-    start: usize,
-) -> bool {
-    let mut stack = vec![start];
+fn flood_color(fg: &FlatGraph, ((color, vis), stack): FloodState<'_>, start: usize) -> bool {
+    stack.clear();
+    stack.push(start);
     vis[start] = true;
     while let Some(u) = stack.pop() {
         let want = 1 - color[u].unwrap_or(0);
-        if !flood_neighbors(fg, (u, want), ((color, vis), &mut stack)) {
+        if !flood_neighbors(fg, (u, want), ((color, vis), stack)) {
             return false;
         }
     }
@@ -358,7 +352,7 @@ fn visit_neighbor(
 /// only; `true`: remaining free vertices seeded with color `0`).
 fn flood_pass(
     (fg, touched): (&FlatGraph, &[usize]),
-    (color, vis): (&mut [Option<u8>], &mut [bool]),
+    ((color, vis), stack): FloodState<'_>,
     seed_free: bool,
 ) -> bool {
     for &u in touched {
@@ -366,7 +360,7 @@ fn flood_pass(
             continue;
         }
         color[u] = color[u].or(Some(0));
-        if !flood_color(fg, (color, vis), u) {
+        if !flood_color(fg, ((color, vis), stack), u) {
             return false;
         }
     }
@@ -374,40 +368,83 @@ fn flood_pass(
 }
 
 // TRLC-LINKS: REQ-TC-912
-/// Exact O(V + E) 2-coloring check for one half's commutative ops `comm` respecting pre-colors.
-fn comm_two_colorable(cx: &Ctx, comm: &[usize], (units, mask): (&[usize], &[u16])) -> bool {
-    let Some((fg, mut color, touched)) = build_comm_graph(cx, comm, (units, mask)) else {
-        return false;
-    };
-    let mut vis = vec![false; units.len()];
-    flood_pass((&fg, &touched), (&mut color, &mut vis), false)
-        && flood_pass((&fg, &touched), (&mut color, &mut vis), true)
-}
-
-// TRLC-LINKS: REQ-TC-912
 /// Check whether one MF half's set of packed `ops` is globally role-consistent under `r`.
 pub(super) fn half_ops_consistent(r: &Rows, ops: &[usize]) -> bool {
     crate::effort::tick(ops.len() as u64);
-    let mut mask = r.base_mask.clone();
-    let Some(comm) = apply_fixed(r.cx, ops, (&r.val_units, &mut mask)) else {
+    let mut b = HALF_SCRATCH.with(|s| s.take());
+    b.mask.clear();
+    b.mask.extend_from_slice(&r.base_mask);
+    b.comm.clear();
+    let ok = apply_fixed(r.cx, ops, (&r.val_units, &mut b.mask), &mut b.comm).is_some()
+        && comm_two_colorable_in(r.cx, &mut b, &r.val_units);
+    HALF_SCRATCH.with(|s| s.set(b));
+    ok
+}
+
+// TRLC-LINKS: REQ-TC-912
+/// Exact O(V + E) 2-coloring check for one half's commutative ops `b.comm` respecting the
+/// pre-colours of `b.mask`, in the buffers of `b`.
+fn comm_two_colorable_in(cx: &Ctx, b: &mut HalfScratch, units: &[usize]) -> bool {
+    let nv = units.len();
+    b.graph.reset(nv);
+    b.color.clear();
+    b.color.resize(nv, None);
+    b.touched.clear();
+    let built = fill_comm_graph(
+        cx,
+        &b.comm,
+        (units, &b.mask),
+        (&mut b.graph, &mut b.color, &mut b.touched),
+    );
+    if built.is_none() {
         return false;
-    };
-    comm_two_colorable(r.cx, &comm, (&r.val_units, &mask))
+    }
+    b.vis.clear();
+    b.vis.resize(nv, false);
+    let (fg, touched) = (&b.graph, &b.touched[..]);
+    let (color, vis, stack) = (&mut b.color, &mut b.vis, &mut b.stack);
+    flood_pass((fg, touched), ((color, vis), stack), false)
+        && flood_pass((fg, touched), ((color, vis), stack), true)
 }
 
 // TRLC-LINKS: REQ-TC-912
 /// Check consistency of one MF half (`0`: Mul, `1`: Alu) with `extra` added to `r.mrt`.
 fn half_consistent(r: &Rows, half: usize, extra: usize) -> bool {
-    let mut ops = Vec::with_capacity(r.mrt.ii as usize);
     let pick = |m: usize, a: usize| if half == 0 { m } else { a };
-    for q in 0..r.mrt.ii {
-        let s = r.mrt.at(q);
-        if let (Some(m), Some(a)) = (s.mul, s.alu) {
-            ops.push(pick(m, a));
+    HALF_OPS.with(|ops| {
+        let mut ops = ops.take();
+        ops.clear();
+        for s in r.mrt.rows() {
+            if let (Some(m), Some(a)) = (s.mul, s.alu) {
+                ops.push(pick(m, a));
+            }
         }
-    }
-    ops.push(extra);
-    half_ops_consistent(r, &ops)
+        ops.push(extra);
+        let ok = half_ops_consistent(r, &ops);
+        HALF_OPS.with(|o| o.replace(ops));
+        ok
+    })
+}
+
+thread_local! {
+    /// [`half_consistent`]'s list of a half's packed ops, kept between calls (no allocation in
+    /// the placement's hottest check).
+    static HALF_OPS: std::cell::Cell<Vec<usize>> = const { std::cell::Cell::new(Vec::new()) };
+    /// [`half_ops_consistent`]'s buffers, kept between calls.
+    static HALF_SCRATCH: std::cell::Cell<HalfScratch> = std::cell::Cell::new(HalfScratch::default());
+}
+
+/// The buffers of one [`half_ops_consistent`] check: the units' register masks, the
+/// commutative ops, the opposite-role graph, the colours and the visited units.
+#[derive(Default)]
+struct HalfScratch {
+    mask: Vec<u16>,
+    comm: Vec<usize>,
+    graph: FlatGraph,
+    color: Vec<Option<u8>>,
+    touched: Vec<usize>,
+    vis: Vec<bool>,
+    stack: Vec<usize>,
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -508,8 +545,7 @@ pub(super) fn pair_self_ok(r: &Rows, (m, a): (usize, usize)) -> bool {
 /// conflict with `(m, a)`, else `Some((m_shared_in_mul, a_shared_in_alu))`.
 fn scan_mrt_sharing(r: &Rows, (m, a): (usize, usize)) -> Option<(bool, bool)> {
     let (mut m_sh, mut a_sh) = (false, false);
-    for q in 0..r.mrt.ii {
-        let s = r.mrt.at(q);
+    for s in r.mrt.rows() {
         let (Some(pm), Some(pa)) = (s.mul, s.alu) else {
             continue;
         };

@@ -122,6 +122,7 @@ impl Mrt {
         self
     }
     // TRLC-LINKS: REQ-TC-781
+    #[inline]
     pub fn at(&self, t: i32) -> &Slot {
         &self.slots[self.index(t)]
     }
@@ -131,9 +132,21 @@ impl Mrt {
         &mut self.slots[i]
     }
     // TRLC-LINKS: REQ-TC-781
+    #[inline]
     fn index(&self, t: i32) -> usize {
+        // Most times are already a row: no division for them (the hot path of the placement).
+        if (t as u32 as usize) < self.slots.len() {
+            return t as usize;
+        }
         let t = if t < 0 { t.rem_euclid(self.ii) } else { t };
         t.rem_euclid(self.slots.len() as i32) as usize
+    }
+    // TRLC-LINKS: REQ-TC-781
+    /// The rows of the loop body, times 0 to II - 1 (the slack rows of [`Mrt::with_slack`]
+    /// left out), as [`Mrt::at`] gives them.
+    #[inline]
+    pub fn rows(&self) -> &[Slot] {
+        &self.slots[..self.ii as usize]
     }
     // TRLC-LINKS: REQ-TC-781, REQ-TC-783
     /// The conflict-cache set of the fetch a PM access at schedule time `t` conflicts with.
