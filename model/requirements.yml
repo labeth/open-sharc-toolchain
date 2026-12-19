@@ -11045,7 +11045,7 @@ requirements:
     with SIR_CLOCK_WRITE_THROUGH at 1, the toolchain shall keep the record's words in the kernel's instance from call to call,
     copying them in only where the kernel refills and copying them back after every call, when no code but the loop and
     the init functions writes them, SIR_CLOCK_WRITE_THROUGH being 0 by default.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent call1 on 2026-12-19 under REQ-TC-1030; docs/design/clocking.md 4.40.
     crates/sir/src/clock/bind.rs keeps_through, Keep::through, Site::prepare, Site::refill, Site::uncleared.
@@ -11054,6 +11054,7 @@ requirements:
     an init function, the fallback loop or the loop's other kernel, or a watched word changed) copies the words in
     again. Not with a skew tail, or where another function, a passed-out address, the loop's function outside the loop,
     a shadow or a lazy commit writes a record word (resident::Loop::foreign).
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): write-through records and the lean kernel call act only with their settings on (default 0 here); hand-off, mode switching, forced fires and the resident program match the interpreter on both CPUs, mutations refused; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11067,11 +11068,12 @@ requirements:
   title: A written-through record copies back only the words the loop stores
   text: When the compiler binds a loop's kernel with SIR_CLOCK_WRITE_THROUGH at 1, the toolchain shall copy back after
     each call of a kernel that keeps its record from call to call only the record words that the loop's body stores.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent call1 on 2026-12-19 under REQ-TC-1170; docs/design/clocking.md 4.40.
     crates/sir/src/clock/bind.rs copy_back_stored, Cx::stored. The kernel and the exact iteration store only what the
     loop stores, so a word the loop never stores holds what the refill copied in, in both instances.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): write-through records and the lean kernel call act only with their settings on (default 0 here); hand-off, mode switching, forced fires and the resident program match the interpreter on both CPUs, mutations refused; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11085,11 +11087,12 @@ requirements:
   text: When the compiler binds a loop's kernel with SIR_CLOCK_WRITE_THROUGH at 1, the toolchain shall store each shadow
     of a kernel that keeps its record from call to call, whose home is a record word the loop stores and which no lazy
     commit stores, from the value the copy back stores into the home, unless the shadows wait for their readers.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent call1 on 2026-12-19 under REQ-TC-1170; docs/design/clocking.md 4.40.
     crates/sir/src/clock/bind.rs fused_shadow, copy_back_stored, shadows. The commits store no record word under
     REQ-TC-1170, so the home's value at the copy back is its value after the commits; one load serves both stores.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): write-through records and the lean kernel call act only with their settings on (default 0 here); hand-off, mode switching, forced fires and the resident program match the interpreter on both CPUs, mutations refused; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11103,7 +11106,7 @@ requirements:
   text: When the compiler binds a kernel with SIR_CLOCK_LEAN_CALL at 1, the toolchain shall emit the kernel without the
     save and restores of a callee-saved register that the frame of every function of the module that calls the kernel
     saves and that is not live after any of its calls of the kernel, SIR_CLOCK_LEAN_CALL being 0 by default.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent call1 on 2026-12-19 under REQ-TC-1150; docs/design/clocking.md 4.41.
     crates/sharc-cc/src/clockk_call.rs mark, trim; crates/sharc-cc/src/clockk.rs make; crates/sharc-cc/src/emit.rs
@@ -11111,6 +11114,7 @@ requirements:
     naming the register and the kernel; the module's emission drops or keeps them once every function is finished. A
     line stays when no call of the kernel is in the module or a caller has inline or verbatim assembly or is an
     interrupt handler.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): write-through records and the lean kernel call act only with their settings on (default 0 here); hand-off, mode switching, forced fires and the resident program match the interpreter on both CPUs, mutations refused; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
