@@ -19,16 +19,23 @@
 //! (`-Os`) is never clocked, whatever the settings say ([`super::enabled_for`],
 //! REQ-TC-945).
 //!
+//! A setting may have its own default on a CPU ([`Setting::cpu`], REQ-TC-1180): code that
+//! knows the CPU it compiles for reads it with [`value_on`] or [`number_on`].
+//!
 //! Diagnostics and files are not settings of the code and are not in the table:
 //! `SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`.
+
+use sharc_isa::target::Cpu;
 
 /// One setting: its variable, its default and what it does.
 #[derive(Clone, Copy, Debug)]
 pub struct Setting {
     /// The environment variable.
     pub name: &'static str,
-    /// The value when the variable is not set.
+    /// The value when the variable is not set (on a CPU of [`Setting::cpu`], that CPU's).
     pub default: &'static str,
+    /// The defaults on particular CPUs, over [`Setting::default`] (REQ-TC-1180).
+    pub cpu: &'static [(Cpu, &'static str)],
     /// What the setting does (with the section of docs/design/clocking.md, or of ksyn.md).
     pub what: &'static str,
 }
@@ -39,7 +46,17 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
     Setting {
         name,
         default,
+        cpu: &[],
         what,
+    }
+}
+
+impl Setting {
+    // TRLC-LINKS: REQ-TC-1180
+    /// The value when the variable is not set, on `cpu` when one is given.
+    pub fn default_on(&self, cpu: Option<Cpu>) -> &'static str {
+        let own = cpu.and_then(|c| self.cpu.iter().find(|x| x.0 == c));
+        own.map_or(self.default, |x| x.1)
     }
 }
 
@@ -282,12 +299,16 @@ pub const SETTINGS: &[Setting] = &[
         "with the swing times: planned second loads, every free one taken at once when the \
          pilot is far over the register file and the ops placed afresh (ksyn.md 5.9)",
     ),
-    s(
-        "SIR_CLOCK_UNPIN",
-        "0",
-        "also search each kernel's description with its pinned constants loaded from their \
-         table entries, and keep the kernel with the shorter iteration (clocking.md 4.38)",
-    ),
+    Setting {
+        cpu: &[(Cpu::Adsp2156x, "1")],
+        ..s(
+            "SIR_CLOCK_UNPIN",
+            "0",
+            "also search each kernel's description with its pinned constants loaded from their \
+             table entries, and keep the kernel with the shorter iteration (clocking.md 4.38); \
+             on by default on the adsp-2156x only (REQ-TC-1180)",
+        )
+    },
     s(
         "SIR_CLOCK_LEAN_FIRE",
         "1",
@@ -335,12 +356,29 @@ pub fn with<T>(name: &'static str, value: &'static str, f: impl FnOnce() -> T) -
 
 // TRLC-LINKS: REQ-TC-943
 /// The value of setting `name`: a value [`with`] set on this thread, else its environment
-/// variable, else its default.
+/// variable, else its default (the one of no particular CPU: see [`value_on`]).
 ///
 /// # Panics
 ///
 /// When `name` is not in [`SETTINGS`] (a programming error: every setting has a default).
 pub fn value(name: &str) -> String {
+    value_in(name, None)
+}
+
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1180
+/// The value of setting `name` when compiling for `cpu`: as [`value`], with the default
+/// of `cpu` where the table gives one.
+///
+/// # Panics
+///
+/// When `name` is not in [`SETTINGS`].
+pub fn value_on(name: &str, cpu: Cpu) -> String {
+    value_in(name, Some(cpu))
+}
+
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1180
+/// The value of setting `name`, with the default of `cpu` if one is given.
+fn value_in(name: &str, cpu: Option<Cpu>) -> String {
     let Some(d) = SETTINGS.iter().find(|x| x.name == name) else {
         panic!("{name} is not a clocking setting");
     };
@@ -348,7 +386,7 @@ pub fn value(name: &str) -> String {
     if let Some(v) = over {
         return v.to_string();
     }
-    std::env::var(name).unwrap_or_else(|_| d.default.to_string())
+    std::env::var(name).unwrap_or_else(|_| d.default_on(cpu).to_string())
 }
 
 // TRLC-LINKS: REQ-TC-943
@@ -367,9 +405,22 @@ pub fn not_off(name: &str) -> bool {
 // TRLC-LINKS: REQ-TC-943
 /// Number `name`: its value, else its default when the value is not a number.
 pub fn number(name: &str) -> u32 {
+    number_in(name, None)
+}
+
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1180
+/// Number `name` when compiling for `cpu`: as [`number`], with the default of `cpu`
+/// where the table gives one.
+pub fn number_on(name: &str, cpu: Cpu) -> u32 {
+    number_in(name, Some(cpu))
+}
+
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1180
+/// Number `name`, with the default of `cpu` if one is given.
+fn number_in(name: &str, cpu: Option<Cpu>) -> u32 {
     let d = SETTINGS.iter().find(|x| x.name == name);
-    let default = d.and_then(|d| d.default.parse().ok()).unwrap_or(0);
-    value(name).parse().unwrap_or(default)
+    let default = d.and_then(|d| d.default_on(cpu).parse().ok()).unwrap_or(0);
+    value_in(name, cpu).parse().unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -402,6 +453,43 @@ mod tests {
         ];
         for (name, value) in want {
             assert_eq!(default(name), value, "{name}");
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1180
+    /// The unpinned second search is on by default on the adsp-2156x only (clocking.md 4.38).
+    #[test]
+    fn unpin_is_on_by_default_on_the_2156x_only() {
+        let x = SETTINGS
+            .iter()
+            .find(|x| x.name == "SIR_CLOCK_UNPIN")
+            .unwrap();
+        assert_eq!(x.default_on(Some(Cpu::Adsp2156x)), "1");
+        assert_eq!(x.default_on(Some(Cpu::Adsp2146x)), "0");
+        assert_eq!(x.default_on(None), "0");
+    }
+
+    // TRLC-LINKS: REQ-TC-1180
+    /// A CPU's default gives way to a value set (here on the thread, as the environment),
+    /// and a setting without CPU defaults reads the same on every CPU.
+    #[test]
+    fn a_cpu_default_gives_way_to_a_set_value() {
+        for cpu in Cpu::ALL {
+            with("SIR_CLOCK_UNPIN", "0", || {
+                assert_eq!(number_on("SIR_CLOCK_UNPIN", cpu), 0);
+            });
+            with("SIR_CLOCK_UNPIN", "1", || {
+                assert_eq!(value_on("SIR_CLOCK_UNPIN", cpu), "1");
+            });
+            assert_eq!(
+                value_on("SIR_CLOCK_LEAN_CALL", cpu),
+                value("SIR_CLOCK_LEAN_CALL")
+            );
+        }
+        if std::env::var_os("SIR_CLOCK_UNPIN").is_none() {
+            assert_eq!(number_on("SIR_CLOCK_UNPIN", Cpu::Adsp2156x), 1);
+            assert_eq!(number_on("SIR_CLOCK_UNPIN", Cpu::Adsp2146x), 0);
+            assert_eq!(number("SIR_CLOCK_UNPIN"), 0);
         }
     }
 }

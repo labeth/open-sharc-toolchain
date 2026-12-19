@@ -11168,3 +11168,26 @@ requirements:
   - test
   verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip; trk measured with sharc-bench
     defaults on both CPUs (bench faster, held tone not slower, every fire not higher, hashes unchanged).
+- id: REQ-TC-1180
+  title: The unpinned second search is on by default on the adsp-2156x only
+  text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take SIR_CLOCK_UNPIN as 1 for a
+    kernel of the adsp-2156x and as 0 for a kernel of the adsp-2146x when it is not set.
+  status: draft
+  notes: |-
+    Drafted by agent unpin2 on 2026-12-19 under REQ-TC-1131 and REQ-TC-943; docs/design/clocking.md 4.38.
+    crates/sir/src/clock/settings.rs (a setting's own default on a CPU, read with value_on / number_on) and
+    crates/sharc-cc/src/clockk.rs with_unpinned. trk (sharc-bench defaults with the lean fire, write-through and the
+    lean call, 2156x): quiet kernel II 90 -> 86, bench 138.4 -> 135.0, held tone 160.4 -> 159.5, every fire 205.9
+    equal; hashes 5e6318e4 and 008d70a0. On the adsp-2146x the unpinned kernels are never shorter (75 / 86 against 77 /
+    88), so it keeps the single search and its listings stay identical.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/src/clock/settings.rs unpin_is_on_by_default_on_the_2156x_only and
+    a_cpu_default_gives_way_to_a_set_value; the 192-listing identity check shows 0 differing adsp-2146x listings; trk
+    measured with sharc-bench defaults on the adsp-2156x (bench faster, held tone not slower, every fire not higher,
+    hashes unchanged).

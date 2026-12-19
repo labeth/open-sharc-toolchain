@@ -1443,7 +1443,9 @@ below is as of the infrastructure, the master switch then off.
 
 **The settings in one table** (REQ-TC-943). `sir::clock::settings::SETTINGS` (crates/sir/src/clock/settings.rs) lists
 every `SIR_CLOCK*` setting with its default and what it does; `sir::clock` and `sharc_cc::clockk` read each one
-through `settings::value`, `on`, `not_off` or `number`, and no default is written anywhere else. A variable of the
+through `settings::value`, `on`, `not_off` or `number`, and no default is written anywhere else. A setting may have
+its own default on a CPU (`Setting::cpu`, REQ-TC-1180, so far `SIR_CLOCK_UNPIN` alone, 4.38); code that knows the CPU
+it compiles for reads it with `settings::value_on` or `number_on`. A variable of the
 environment overrides its default; `=0` turns a stage off. The engine's budget stays an effort (attempts, stages,
 spill rounds, the core), never a time, so a kernel does not depend on the machine. Diagnostics and files
 (`SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`) are not in the table.
@@ -2524,7 +2526,7 @@ without the variable: 2156x tone 165.3). The cold search of a second kernel adds
 loop (trk's 2156x quiet kernel: about 7 minutes cold, 4.33; under a second from the cache). Firmware and factory
 builds (`-fwcet-safe`) clock nothing, so their listings are unchanged.
 
-### 4.38 The quiet kernel's limiter, and the unpinned description (REQ-TC-1130, REQ-TC-1131, drafts, 2026-12-18)
+### 4.38 The quiet kernel's limiter, and the unpinned description (REQ-TC-1130, REQ-TC-1131, 2026-12-18; REQ-TC-1180, draft, 2026-12-19)
 
 Agent quiet1, main b9f6ecf8. trk's quiet kernel (`_ckcomputetrk_1q`, the bench's kernel) is II 75 / 90 (adsp-2146x /
 adsp-2156x) on a bound of 64 (55 multifunction multiplies, 61 ALU operations, 1 single, 2 alone; buses 56;
@@ -2569,6 +2571,28 @@ sample; hashes 5e6318e4 and 008d70a0 in every run):
 
 Off by default: the adsp-2146x keeps its kernels (the bench is not faster there), and each kernel's cold search is
 done twice (about +80 s a kernel on the adsp-2156x). With the setting off the 192 listings are identical.
+
+**On by default on the adsp-2156x only** (REQ-TC-1180, agent unpin2, 2026-12-19). Measured again with today's
+defaults (the lean fire, the written-through record, the lean call, MODES; the call1 search caches; cycles a sample;
+hashes 5e6318e4 and 008d70a0 in every run):
+
+| | adsp-2146x `SIR_CLOCK_UNPIN=0` | `=1` | adsp-2156x `SIR_CLOCK_UNPIN=0` | `=1` |
+|---|---:|---:|---:|---:|
+| quiet kernel II / first kernel II (pinned; unpinned) | 75 / 86 | 75 / 86 (77 / 88) | 90 / 104 | **86** / 104 (86 / 109) |
+| bench (256) | 118.5 | 118.5 | 138.4 | **135.0** |
+| held tone (4096) | 139.3 | 139.3 | 160.4 | **159.5** |
+| every fire (`SIR_CLOCK_FIRE=1`, 256) | 192.0 | 192.0 | 205.9 | 205.9 |
+
+The cost is the second search: with trk's four adsp-2156x records taken out of the cache (an otherwise idle machine,
+`SIR_CLOCK_JOBS=4`), the first kernel's search took 83.6 s pinned and 128.8 s unpinned, the quiet kernel's 62.9 s and
+44.0 s: about +173 s for trk's loop, +86 s a kernel on average, the worst kernel about two minutes. A cached kernel
+costs nothing more (each form has its own cache record).
+
+So `SIR_CLOCK_UNPIN` has its own default on a CPU (4.25): 1 on the adsp-2156x, 0 on the adsp-2146x, where the
+unpinned kernels are never shorter and the second search would only cost time. `clockk::with_unpinned` reads it with
+`settings::number_on` for the CPU of the kernel; a value set in the environment still wins on both CPUs. The adsp-2146x
+listings are identical; so are all 192 listings (none of them makes a kernel without a profile). `SIR_CLOCK_UNPIN=0` gives the single
+search on the adsp-2156x.
 
 ### 4.39 The lean fire: saves only where the routine writes (REQ-TC-1150..1152, drafts, 2026-12-19)
 

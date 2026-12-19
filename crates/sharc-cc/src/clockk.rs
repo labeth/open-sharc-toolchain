@@ -610,18 +610,18 @@ fn accept(k: &Kernel, ii: i32, (r, gain): (&Request, bool)) -> Result<(), String
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-1130, REQ-TC-1131
-/// With `SIR_CLOCK_UNPIN=1`, the kernel of the description with its pinned constants
+// TRLC-LINKS: REQ-TC-1130, REQ-TC-1131, REQ-TC-1180
+/// With `SIR_CLOCK_UNPIN=1` (on `cpu`: by default on the adsp-2156x only), the kernel of the description with its pinned constants
 /// loaded ([`sir::clock::KernelDesc::unpinned`], found by `synth`) when its iteration is
 /// shorter than `pinned`'s (or `pinned` has none): the engine is not monotone in the
 /// description (ksyn.md 5.7), and a pin takes a register of the multiplier's second role
 /// group for the whole kernel. Otherwise `pinned` as it is.
 fn with_unpinned(
-    r: &Request,
+    (r, cpu): (&Request, Cpu),
     pinned: Result<Synth, String>,
     synth: impl Fn(&str) -> Result<Synth, String>,
 ) -> Result<Synth, String> {
-    let Some(text) = (setting("SIR_CLOCK_UNPIN") != 0)
+    let Some(text) = (settings::number_on("SIR_CLOCK_UNPIN", cpu) != 0)
         .then(|| r.desc.unpinned())
         .flatten()
     else {
@@ -652,7 +652,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     let in_pm = |k: &Kernel| r.reserve_pm.is_some_and(|w| k.inst.pm <= w);
     let fits = |k: &Kernel| in_dm(k) && in_pm(k);
     let pinned = synth_parts(text, (cpu, r.reserve_pm.is_some()), fits);
-    let (k, ii, vals, rec) = with_unpinned(r, pinned, |t| {
+    let (k, ii, vals, rec) = with_unpinned((r, cpu), pinned, |t| {
         synth_parts(t, (cpu, r.reserve_pm.is_some()), fits)
     })?;
     let taken = accept(&k, ii, (r, gain));
