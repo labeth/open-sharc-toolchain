@@ -10938,12 +10938,13 @@ requirements:
   text: When the compiler binds a kernel's fire with SIR_CLOCK_LEAN_FIRE at 1, the toolchain shall compile the exact
     iteration of a guard that enters its kernel again after the call without saving or restoring the callee-saved data
     registers that the kernel's own frame saves, SIR_CLOCK_LEAN_FIRE being 0 by default.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire5 on 2026-12-18 under REQ-TC-956; docs/design/clocking.md 4.39.
     crates/sharc-cc/src/clockk.rs scratch_routine, crates/sharc-cc/src/frame.rs saved_regs, sir FuncAttrs::fire_scratch.
     Such a kernel holds nothing in a data register across the call (emit.rs call_regs: live 0) and sets its pins again
     where it enters; its frame restores the saved registers for its caller on every way out.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): the lean fire acts only with SIR_CLOCK_LEAN_FIRE=1 (default 0); an unknown routine keeps every save (mutation test); lean fires match the interpreter on both CPUs; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -10959,12 +10960,13 @@ requirements:
     without the save and restore of a DAG register that the kernel holds across the call where the finished exact
     iteration, a function of the same module without calls, inline assembly or indirect jumps other than its return,
     writes neither that register nor, for a circular buffer's index register, its base register.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent fire5 on 2026-12-18 under REQ-TC-956; docs/design/clocking.md 4.39.
     crates/sharc-cc/src/clockk_shim.rs marked, marked_use, touches, trim; crates/sharc-cc/src/emit.rs emit_file_asm. The shim's
     lines carry a comment naming the registers and the routine; the module's emission drops or keeps them once every
     function is finished. A callee-saved index register is kept by the routine itself; its base register is not.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): the lean fire acts only with SIR_CLOCK_LEAN_FIRE=1 (default 0); an unknown routine keeps every save (mutation test); lean fires match the interpreter on both CPUs; 192 listings identical; trk hashes unchanged.
   realizes:
   - CAP-TC-COMPILE
   category: performance
