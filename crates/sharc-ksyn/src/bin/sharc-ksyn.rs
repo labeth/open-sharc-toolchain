@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-KSYN
 //! `sharc-ksyn [--cpu CPU] [--attempts N] [-o REPORT] [--emit PREFIX] [--cache FILE]
-//! DESC.ksd`: run the engine on a description.
+//! [--race FORM.ksd]... DESC.ksd`: run the engine on a description; with `--race`, on the
+//! description and its other forms as one race (docs/design/ksyn.md 5.11), the kernel with the
+//! shortest iteration kept (the description's on a tie, then the earlier form's).
 
 use sharc_isa::target::Cpu;
 use sharc_ksyn::sched::Schedule;
@@ -16,6 +18,8 @@ struct Args {
     out: Option<String>,
     emit: Option<String>,
     cache: Option<String>,
+    /// The other forms raced with the description (`--race`, in order).
+    race: Vec<String>,
 }
 
 impl Args {
@@ -40,12 +44,14 @@ fn parse_args() -> Args {
         out: None,
         emit: None,
         cache: None,
+        race: Vec::new(),
     };
     let mut it = args.iter();
     while let Some(x) = it.next() {
         match x.as_str() {
             "--cpu" => a.cpu = cpu_arg(it.next()),
             "-o" | "--emit" | "--cache" => *a.path(x) = it.next().cloned(),
+            "--race" => a.race.extend(it.next().cloned()),
             "--attempts" => {
                 a.attempts = it.next().and_then(|n| n.parse().ok()).unwrap_or(a.attempts)
             }
@@ -136,17 +142,32 @@ fn main() {
         "ii bound {}",
         sharc_ksyn::bound::Bounds::of(&cx, stages).text()
     );
+    if !a.race.is_empty() {
+        return raced(&a, model);
+    }
     let Some((sched, spills)) = schedule(&cx, &a) else {
         eprintln!("no schedule");
         return;
     };
-    let rd = spill::apply_rounds(&d, &spills);
+    show(&a, (&d, &cx), (sched, spills));
+}
+
+// TRLC-LINKS: REQ-TC-782
+/// Print the schedule `sched` of description `d` (context `cx`, with the spill rounds
+/// `spills`), and write the report and the kernel the options ask for.
+fn show(
+    a: &Args,
+    (d, cx): (&sharc_ksyn::desc::Desc, &Ctx),
+    (sched, spills): (Schedule, Vec<Vec<Spill>>),
+) {
+    let model = cx.m;
+    let rd = spill::apply_rounds(d, &spills);
     let rcx;
     let cx = if spills.is_empty() {
-        &cx
+        cx
     } else {
         eprintln!("spills {}", spill::text(&spills));
-        rcx = Ctx::rewritten(&rd, &d, model);
+        rcx = Ctx::rewritten(&rd, d, model);
         &rcx
     };
     print_table(cx, &sched);
@@ -156,6 +177,107 @@ fn main() {
     if let Some(p) = &a.emit {
         write_kernel(cx, &sched, p);
     }
+}
+
+/// A schedule and the spill rounds of the description it schedules.
+type Scheduled = (Schedule, Vec<Vec<Spill>>);
+
+// TRLC-LINKS: REQ-TC-1271, REQ-TC-1272
+/// The description and its `--race` forms as one race (`search::race_why`, `KSYN_JOBS`
+/// threads): a line per form (its II, or that the race beat it, or that the cache had it),
+/// the records and beaten forms written to the cache, and the kept kernel shown as without
+/// `--race`.
+fn raced(a: &Args, model: Model) {
+    use sharc_ksyn::cache;
+    let files: Vec<&String> = std::iter::once(&a.file).chain(&a.race).collect();
+    let read = |f: &&String| {
+        let text = std::fs::read_to_string(f).expect("read description");
+        ksd::parse(&text).unwrap_or_else(|e| panic!("{f}: {e}"))
+    };
+    let descs: Vec<sharc_ksyn::desc::Desc> = files.iter().map(read).collect();
+    let cxs: Vec<Ctx> = descs.iter().map(|d| Ctx::new(d, model)).collect();
+    let b = budget(a.attempts);
+    let file = a.cache.as_ref().map(std::path::Path::new);
+    let keys: Vec<u64> = cxs.iter().map(|cx| cache::key(cx, &b)).collect();
+    let known: Vec<Option<Scheduled>> = cxs
+        .iter()
+        .zip(&keys)
+        .map(|(cx, &key)| {
+            let r = cache::get(file?, key)?;
+            Some((replay(cx, &r)?, r.spills))
+        })
+        .collect();
+    let prior = |(k, &key): (&Option<Scheduled>, &u64)| match k {
+        Some((s, _)) => search::Prior::Found(s.ii),
+        None => file
+            .and_then(|f| cache::get_above(f, key))
+            .map_or(search::Prior::None, search::Prior::Above),
+    };
+    let forms: Vec<search::Form> = cxs
+        .iter()
+        .zip(known.iter().zip(&keys).map(prior))
+        .map(|(cx, prior)| search::Form {
+            cx,
+            b: b.clone(),
+            prior,
+        })
+        .collect();
+    let out = search::race_why(&forms, b.jobs);
+    let mut best: Option<(i32, usize, Schedule, Vec<Vec<Spill>>)> = None;
+    for (k, (o, kn)) in out.into_iter().zip(known).enumerate() {
+        let got = match (o, kn) {
+            (search::Raced::Known, Some((s, sp))) => {
+                eprintln!(
+                    "form {k} ({}): ii {} replayed from the cache",
+                    files[k], s.ii
+                );
+                Some((s, sp))
+            }
+            (search::Raced::Searched(f), _) => match *f {
+                Ok(f) => {
+                    eprintln!(
+                        "form {k} ({}): ii {} layer {}",
+                        files[k], f.sched.ii, f.layer
+                    );
+                    if let Some(file) = file {
+                        let r = cache::Record {
+                            ii: f.sched.ii,
+                            knobs: f.knobs.clone(),
+                            spills: f.spills.clone(),
+                        };
+                        cache::put(file, keys[k], &r).expect("write cache");
+                    }
+                    Some((f.sched, f.spills))
+                }
+                Err(d) => {
+                    eprintln!("form {k} ({}): declined: {d}", files[k]);
+                    None
+                }
+            },
+            (search::Raced::Beaten(ii), _) => {
+                eprintln!(
+                    "form {k} ({}): beaten (no schedule below II {ii})",
+                    files[k]
+                );
+                if let Some(file) = file {
+                    cache::put_above(file, keys[k], ii).expect("write cache");
+                }
+                None
+            }
+            (search::Raced::Known, None) => None,
+        };
+        if let Some((s, sp)) = got {
+            if best.as_ref().is_none_or(|b| s.ii < b.0) {
+                best = Some((s.ii, k, s, sp));
+            }
+        }
+    }
+    let Some((_, k, s, sp)) = best else {
+        eprintln!("no schedule");
+        return;
+    };
+    eprintln!("kept form {k} ({})", files[k]);
+    show(a, (&descs[k], &cxs[k]), (s, sp));
 }
 
 // TRLC-LINKS: REQ-TC-782, REQ-TC-843

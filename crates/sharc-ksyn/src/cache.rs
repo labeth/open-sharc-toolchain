@@ -171,6 +171,30 @@ pub fn put(path: &Path, key: u64, r: &Record) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+// TRLC-LINKS: REQ-TC-1272
+/// What cache file `path` records of a form a race beat under `key` (a line `KEY above II`):
+/// its core's sweep has no schedule below the II.
+pub fn get_above(path: &Path, key: u64) -> Option<i32> {
+    records(path)
+        .remove(&key)?
+        .strip_prefix("above ")?
+        .parse()
+        .ok()
+}
+
+// TRLC-LINKS: REQ-TC-1272
+/// Records in cache file `path` that the form with `key` has no schedule in its core's sweep
+/// below `ii`; a search's record of the key is kept (it says more).
+pub fn put_above(path: &Path, key: u64, ii: i32) -> std::io::Result<()> {
+    let mut all = records(path);
+    if all.get(&key).is_some_and(|v| !v.starts_with("above ")) {
+        return Ok(());
+    }
+    all.insert(key, format!("above {ii}"));
+    let text: String = all.iter().map(|(k, v)| format!("{k:016x} {v}\n")).collect();
+    std::fs::write(path, text)
+}
+
 // TRLC-LINKS: REQ-TC-782
 /// The schedule record `r` gives for `cx` (the description with the record's spill
 /// rounds, [`crate::prep::Ctx::rewritten`]).

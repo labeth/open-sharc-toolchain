@@ -70,6 +70,32 @@ thread_local! {
 static MEMO: std::sync::OnceLock<std::sync::Mutex<BTreeMap<u64, sharc_ksyn::cache::Record>>> =
     std::sync::OnceLock::new();
 
+/// The forms of this process a race beat, by the engine's cache key: their core's sweep has
+/// no schedule below the II (REQ-TC-1272), as in the cache file.
+static ABOVE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<u64, i32>>> =
+    std::sync::OnceLock::new();
+
+// TRLC-LINKS: REQ-TC-1272
+/// What this process or the cache file `cache` knows of the form with cache key `key` that a
+/// race beat: the II below which its core's sweep has no schedule.
+fn above_get(key: u64, cache: Option<&std::path::Path>) -> Option<i32> {
+    let mine = ABOVE.get().and_then(|m| m.lock().ok()?.get(&key).copied());
+    mine.or_else(|| sharc_ksyn::cache::get_above(cache?, key))
+}
+
+// TRLC-LINKS: REQ-TC-1272
+/// Keeps that a race beat the form with cache key `key` below II `ii`, for this process and
+/// in the cache file `cache`.
+fn above_put(key: u64, ii: i32, cache: Option<&std::path::Path>) {
+    let m = ABOVE.get_or_init(Default::default);
+    if let Ok(mut m) = m.lock() {
+        m.insert(key, ii);
+    }
+    if let Some(c) = cache {
+        let _ = sharc_ksyn::cache::put_above(c, key, ii);
+    }
+}
+
 // TRLC-LINKS: REQ-TC-1094
 /// The search result of this process with cache key `key`, if any.
 fn memo_get(key: u64) -> Option<sharc_ksyn::cache::Record> {
@@ -391,26 +417,47 @@ type Scheduled = (
 /// The schedule of `cx` within budget `b`: replayed from the cache file if it has one,
 /// else searched (and recorded).
 fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
-    let cache = std::env::var_os("SIR_CLOCK_CACHE").map(std::path::PathBuf::from);
+    let cache = cache_file();
     let key = sharc_ksyn::cache::key(cx, &b);
-    let replay = |r: sharc_ksyn::cache::Record| {
-        let rd = sharc_ksyn::spill::apply_rounds(cx.d, &r.spills);
-        let rcx = Ctx::rewritten(&rd, cx.orig, cx.m);
-        let at = if r.spills.is_empty() { cx } else { &rcx };
-        Some((sharc_ksyn::cache::replay(at, &r)?, r.spills))
-    };
-    let record = memo_get(key).or_else(|| {
-        cache
-            .as_deref()
-            .and_then(|c| sharc_ksyn::cache::get(c, key))
-    });
-    if let Some(r) = record {
-        memo_put(key, &r);
-        if let Some(s) = replay(r) {
-            return Ok(s);
-        }
+    if let Some((_, s)) = recorded(cx, key, cache.as_deref()) {
+        return Ok(s);
     }
-    let found = search::search_why(cx, b).map_err(|why| {
+    found(key, cache.as_deref(), search::search_why(cx, b))
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// The cache file of `SIR_CLOCK_CACHE` (none when unset).
+fn cache_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("SIR_CLOCK_CACHE").map(std::path::PathBuf::from)
+}
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-1094
+/// The search result of `cx` with cache key `key` this process or the cache file `cache` has,
+/// with the schedule it replays (none when there is none or it no longer replays).
+fn recorded(
+    cx: &Ctx,
+    key: u64,
+    cache: Option<&std::path::Path>,
+) -> Option<(sharc_ksyn::cache::Record, Scheduled)> {
+    let r = memo_get(key).or_else(|| sharc_ksyn::cache::get(cache?, key))?;
+    memo_put(key, &r);
+    let rd = sharc_ksyn::spill::apply_rounds(cx.d, &r.spills);
+    let rcx = Ctx::rewritten(&rd, cx.orig, cx.m);
+    let at = if r.spills.is_empty() { cx } else { &rcx };
+    let sched = sharc_ksyn::cache::replay(at, &r)?;
+    let spills = r.spills.clone();
+    Some((r, (sched, spills)))
+}
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-898, REQ-TC-1094
+/// The schedule of search result `got` (cache key `key`), recorded for this process and in
+/// the cache file `cache`; why there is none (the safety cap's stop noted for the compile).
+fn found(
+    key: u64,
+    cache: Option<&std::path::Path>,
+    got: Result<search::Found, search::Decline>,
+) -> Result<Scheduled, String> {
+    let found = got.map_err(|why| {
         if let Some(note) = &why.capped {
             CAPPED.with(|c| c.borrow_mut().get_or_insert_with(|| note.clone()).clone());
         }
@@ -422,10 +469,61 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
         spills: found.spills.clone(),
     };
     memo_put(key, &r);
-    if let Some(c) = &cache {
+    if let Some(c) = cache {
         let _ = sharc_ksyn::cache::put(c, key, &r);
     }
     Ok((found.sched, found.spills))
+}
+
+/// What a race gives for a form: its schedule or why there is none, `None` when the race beat it.
+type RacedSchedule = Option<Result<Scheduled, String>>;
+
+// TRLC-LINKS: REQ-TC-1271, REQ-TC-1272
+/// The schedules of `cxs`, forms of one kernel of which the lowest II wins and the earlier on a
+/// tie, within budget `b`: replayed where this process or the cache file has a record, the
+/// others searched as one race (`search::race_why`) on `SIR_CLOCK_JOBS` threads. `None` for a
+/// form the race beat: whatever its search gives, it loses to a form the race searched or
+/// replayed.
+fn schedule_raced(cxs: &[&Ctx], b: &search::Budget) -> Vec<RacedSchedule> {
+    let cache = cache_file();
+    let keys: Vec<u64> = cxs.iter().map(|cx| sharc_ksyn::cache::key(cx, b)).collect();
+    let known: Vec<Option<(sharc_ksyn::cache::Record, Scheduled)>> = cxs
+        .iter()
+        .zip(&keys)
+        .map(|(cx, &key)| recorded(cx, key, cache.as_deref()))
+        .collect();
+    let prior = |(k, key): (&Option<(sharc_ksyn::cache::Record, Scheduled)>, &u64)| match k {
+        Some((r, _)) => search::Prior::Found(r.ii),
+        None => above_get(*key, cache.as_deref()).map_or(search::Prior::None, search::Prior::Above),
+    };
+    let priors: Vec<search::Prior> = known.iter().zip(&keys).map(prior).collect();
+    let forms: Vec<search::Form> = cxs
+        .iter()
+        .zip(&priors)
+        .map(|(cx, &prior)| search::Form {
+            cx,
+            b: b.clone(),
+            prior,
+        })
+        .collect();
+    let raced = match priors.iter().all(|p| matches!(p, search::Prior::Found(_))) {
+        true => Vec::new(),
+        false => search::race_why(&forms, b.jobs),
+    };
+    let mut raced = raced.into_iter();
+    let out = known.into_iter().zip(keys).map(|(k, key)| {
+        let r = raced.next();
+        match (k, r) {
+            (Some((_, s)), _) => Some(Ok(s)),
+            (None, Some(search::Raced::Searched(got))) => Some(found(key, cache.as_deref(), *got)),
+            (None, Some(search::Raced::Beaten(ii))) => {
+                above_put(key, ii, cache.as_deref());
+                None
+            }
+            (None, _) => Some(Err("the race lost the form".into())),
+        }
+    });
+    out.collect()
 }
 
 // TRLC-LINKS: REQ-TC-834
@@ -451,8 +549,16 @@ fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
 // TRLC-LINKS: REQ-TC-834
 /// [`synth`] of the parsed description `desc` in context `cx` with budget `b`.
 fn synth_of(desc: &sharc_ksyn::desc::Desc, cx: &Ctx, b: search::Budget) -> Result<Synth, String> {
+    emitted((desc, cx), schedule(cx, b)?)
+}
+
+// TRLC-LINKS: REQ-TC-834
+/// The validated kernel of the parsed description `desc` (context `cx`) from its schedule.
+fn emitted(
+    (desc, cx): (&sharc_ksyn::desc::Desc, &Ctx),
+    (sched, spills): Scheduled,
+) -> Result<Synth, String> {
     let model = cx.m;
-    let (sched, spills) = schedule(cx, b)?;
     // The description the engine scheduled (with its spills); the kernel is validated
     // against the one it was given.
     let rd = sharc_ksyn::spill::apply_rounds(desc, &spills);
@@ -550,14 +656,121 @@ fn synth_parts(
 // TRLC-LINKS: REQ-TC-976
 /// The kernel of description `text` with the record and the table in data memory.
 fn synth_dm(text: &str, cpu: Cpu) -> Result<Synth, String> {
-    let dm = DM_ONLY
+    dm_only(synth(&dm_text(text), cpu))
+}
+
+// TRLC-LINKS: REQ-TC-976
+/// Description `text` with the record and the table in data memory.
+fn dm_text(text: &str) -> String {
+    DM_ONLY
         .iter()
-        .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1));
-    let found = synth(&dm, cpu)?;
+        .fold(text.to_string(), |t, (from, to)| t.replacen(from, to, 1))
+}
+
+// TRLC-LINKS: REQ-TC-976
+/// Kernel `found` of a description in data memory, refused when its instance still needs
+/// program memory.
+fn dm_only(found: Result<Synth, String>) -> Result<Synth, String> {
+    let found = found?;
     match found.0.inst.pm {
         0 => Ok(found),
         _ => Err("the kernel's instance needs program memory".into()),
     }
+}
+
+// TRLC-LINKS: REQ-TC-1130, REQ-TC-1131, REQ-TC-1180, REQ-TC-1271
+/// The forms of request `r`'s kernel on `cpu` the compiler searches, the preferred first:
+/// its description, and with `SIR_CLOCK_UNPIN=1` (on `cpu`) the description with its pinned
+/// constants loaded ([`sir::clock::KernelDesc::unpinned`]).
+fn forms(r: &Request, cpu: Cpu) -> Vec<String> {
+    let mut out = vec![r.desc.ksd.clone()];
+    if settings::number_on("SIR_CLOCK_UNPIN", cpu) != 0 {
+        out.extend(r.desc.unpinned());
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-976, REQ-TC-1131, REQ-TC-1271, REQ-TC-1273
+/// The kernel of the forms `texts` of one kernel with their words in data memory: the one
+/// with the shortest iteration, the earlier on a tie, as their kernels one at a time
+/// ([`synth_dm`]) give. Their searches race ([`synth_raced`]); a form the race beat loses to a
+/// form with a kernel, unless a form the race searched has none (its emission or validation
+/// failed, say), when the beaten forms are searched alone (REQ-TC-1273).
+fn synth_forms(texts: &[String], cpu: Cpu) -> Result<Synth, String> {
+    if texts.len() == 1 {
+        return synth_dm(&texts[0], cpu);
+    }
+    let dm: Vec<String> = texts.iter().map(|t| dm_text(t)).collect();
+    let raced: Vec<Option<Result<Synth, String>>> = synth_raced(&dm, cpu)
+        .into_iter()
+        .map(|r| r.map(dm_only))
+        .collect();
+    let failed = raced.iter().flatten().any(Result::is_err);
+    let alone = |(r, t): (Option<Result<Synth, String>>, &String)| match r {
+        Some(r) => r,
+        None if failed => synth_dm(t, cpu),
+        None => Err("a form the race beat".into()),
+    };
+    shortest(raced.into_iter().zip(texts).map(alone).collect())
+}
+
+// TRLC-LINKS: REQ-TC-1131, REQ-TC-1271
+/// The kernel of `found` with the shortest iteration, the earlier on a tie; the first error
+/// when none has one.
+fn shortest(found: Vec<Result<Synth, String>>) -> Result<Synth, String> {
+    let mut best: Option<Synth> = None;
+    let mut first_err: Option<String> = None;
+    for f in found {
+        match f {
+            Ok(s) if best.as_ref().is_none_or(|b| s.1 < b.1) => best = Some(s),
+            Ok(_) => {}
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    best.ok_or_else(|| first_err.unwrap_or_default())
+}
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-974, REQ-TC-1271
+/// The validated kernels of the descriptions `texts` (forms of one kernel, the first preferred
+/// on a tie) on `cpu`, their schedules raced ([`schedule_raced`]); `None` for a form the race
+/// beat.
+fn synth_raced(texts: &[String], cpu: Cpu) -> Vec<Option<Result<Synth, String>>> {
+    let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF") != 0);
+    let parse = |t: &String| ksd::parse(t).map_err(|e| format!("description: {e}"));
+    let descs: Vec<Result<sharc_ksyn::desc::Desc, String>> = texts.iter().map(parse).collect();
+    let cxs: Vec<Option<Ctx>> = descs
+        .iter()
+        .map(|d| d.as_ref().ok().map(|d| Ctx::new(d, model)))
+        .collect();
+    let mut b = budget();
+    b.log |= crate::clockk_diag::on();
+    let request =
+        |(t, cx): (&String, &Option<Ctx>)| crate::clockk_diag::request(t, (cpu, cx.as_ref()?, &b));
+    let files: Vec<Option<String>> = texts.iter().zip(&cxs).map(request).collect();
+    let at = std::time::Instant::now();
+    let parsed: Vec<&Ctx> = cxs.iter().flatten().collect();
+    let mut scheds = schedule_raced(&parsed, &b).into_iter();
+    let emit = |(d, cx): (&Result<sharc_ksyn::desc::Desc, String>, &Option<Ctx>)| match (d, cx) {
+        (Ok(d), Some(cx)) => scheds
+            .next()
+            .flatten()
+            .map(|s| s.and_then(|s| emitted((d, cx), s))),
+        (Err(e), _) => Some(Err(e.clone())),
+        (Ok(_), None) => Some(Err("description".into())),
+    };
+    let out: Vec<Option<Result<Synth, String>>> = descs.iter().zip(&cxs).map(emit).collect();
+    for (file, o) in files.iter().zip(&out) {
+        let how = match o {
+            None => "beaten by the race".to_string(),
+            Some(r) => format!("{:?}", r.as_ref().map(|s| format!("II {}", s.1))),
+        };
+        if let Some(file) = file {
+            crate::clockk_diag::log(&format!("{file}: {how} in {:.1?} (raced)", at.elapsed()));
+        }
+    }
+    out
 }
 
 // TRLC-LINKS: REQ-TC-976, REQ-TC-979
@@ -652,10 +865,13 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     };
     let in_pm = |k: &Kernel| r.reserve_pm.is_some_and(|w| k.inst.pm <= w);
     let fits = |k: &Kernel| in_dm(k) && in_pm(k);
-    let pinned = synth_parts(text, (cpu, r.reserve_pm.is_some()), fits);
-    let (k, ii, vals, rec) = with_unpinned((r, cpu), pinned, |t| {
-        synth_parts(t, (cpu, r.reserve_pm.is_some()), fits)
-    })?;
+    let (k, ii, vals, rec) = match r.reserve_pm.is_some() {
+        true => {
+            let pinned = synth_parts(text, (cpu, true), fits);
+            with_unpinned((r, cpu), pinned, |t| synth_parts(t, (cpu, true), fits))?
+        }
+        false => synth_forms(&forms(r, cpu), cpu)?,
+    };
     let taken = accept(&k, ii, (r, gain));
     crate::clockk_diag::log(&format!("{name}: II {ii} taken {taken:?}"));
     taken?;

@@ -690,35 +690,220 @@ impl std::fmt::Display for Decline {
 // TRLC-LINKS: REQ-TC-782, REQ-TC-840, REQ-TC-847
 /// [`search`], or why it found nothing.
 pub fn search_why(cx: &Ctx, b: Budget) -> Result<Found, Decline> {
-    let bounds = crate::bound::Bounds::of(cx, b.stages);
-    let lb = bounds.top().ii.max(1).max(b.min_ii);
-    let top = lb + b.ii_span;
-    let core = if b.robust { b.core } else { 0 };
-    // the core runs only up to the serial length: above it the serial schedule is better
-    let cap = (core > 0)
-        .then(|| crate::core::serial_length(cx))
-        .flatten()
-        .map_or(top, |len| top.min(len));
-    let capped = |c: crate::core::Capped| Decline {
-        capped: Some(c.0),
-        ..no_core(&bounds, (lb, top))
+    let p = Plan::of(cx, &b);
+    let made = match p.core {
+        0 => Ok(None),
+        _ => core_iis(cx, &b, (p.lb, p.cap)),
     };
-    let made = match core {
-        0 => None,
-        _ => core_iis(cx, &b, (lb, cap)).map_err(capped)?,
-    };
-    let top = made.as_ref().map_or(top, |f| f.sched.ii - 1);
-    let last = |b: &Budget| match made {
-        Some(f) => Ok(Some(f)),
-        None => serial(cx, b),
-    };
-    if core == 2 || top < lb {
-        let got = last(&b).map_err(capped)?;
-        return got.ok_or_else(|| no_core(&bounds, (lb, top)));
+    p.finish(cx, &b, made)
+}
+
+/// The IIs of a search: its bounds, the IIs from the bound, the constructive core's mode and
+/// the last II its core runs.
+struct Plan {
+    bounds: crate::bound::Bounds,
+    lb: i32,
+    top: i32,
+    core: u8,
+    /// The core runs only up to the serial length: above it the serial schedule is better.
+    cap: i32,
+}
+
+impl Plan {
+    // TRLC-LINKS: REQ-TC-782, REQ-TC-878
+    /// The plan of searching `cx` with budget `b`.
+    fn of(cx: &Ctx, b: &Budget) -> Plan {
+        let bounds = crate::bound::Bounds::of(cx, b.stages);
+        let lb = bounds.top().ii.max(1).max(b.min_ii);
+        let top = lb + b.ii_span;
+        let core = if b.robust { b.core } else { 0 };
+        let cap = (core > 0)
+            .then(|| crate::core::serial_length(cx))
+            .flatten()
+            .map_or(top, |len| top.min(len));
+        Plan {
+            bounds,
+            lb,
+            top,
+            core,
+            cap,
+        }
     }
-    match seeded(cx, &b, (lb, top)) {
-        Ok(f) => Ok(f),
-        Err(d) => last(&b).map_err(capped)?.ok_or(d),
+
+    // TRLC-LINKS: REQ-TC-898
+    /// The decline of a search the safety cap stopped.
+    fn capped(&self, c: crate::core::Capped) -> Decline {
+        Decline {
+            capped: Some(c.0),
+            ..no_core(&self.bounds, (self.lb, self.top))
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-782, REQ-TC-840, REQ-TC-847, REQ-TC-878
+    /// The search's result from what its core `made`: that, else (the core alone) the serial
+    /// schedule, else the seeded search below it.
+    fn finish(
+        &self,
+        cx: &Ctx,
+        b: &Budget,
+        made: Result<Option<Found>, crate::core::Capped>,
+    ) -> Result<Found, Decline> {
+        let made = made.map_err(|c| self.capped(c))?;
+        let top = made.as_ref().map_or(self.top, |f| f.sched.ii - 1);
+        let last = |b: &Budget| match made {
+            Some(f) => Ok(Some(f)),
+            None => serial(cx, b),
+        };
+        if self.core == 2 || top < self.lb {
+            let got = last(b).map_err(|c| self.capped(c))?;
+            return got.ok_or_else(|| no_core(&self.bounds, (self.lb, top)));
+        }
+        match seeded(cx, b, (self.lb, top)) {
+            Ok(f) => Ok(f),
+            Err(d) => last(b).map_err(|c| self.capped(c))?.ok_or(d),
+        }
+    }
+}
+
+/// A form of a loop's kernel in a race (REQ-TC-1271): the description as the search sees it,
+/// the budget, and what an earlier search of it left.
+pub struct Form<'c, 'a> {
+    pub cx: &'c Ctx<'a>,
+    pub b: Budget,
+    pub prior: Prior,
+}
+
+/// What is known of a form's search before a race.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prior {
+    /// Nothing: the form is searched.
+    None,
+    /// The II of its result (a record of the cache): it is not searched, and it caps the
+    /// others as its search would.
+    Found(i32),
+    /// An earlier race found that its core's sweep has no schedule below this II
+    /// (REQ-TC-1272): when the race caps it there or lower, it is beaten without a run.
+    Above(i32),
+}
+
+/// What a race gives for a form.
+#[derive(Debug)]
+pub enum Raced {
+    /// The form's search: what [`search_why`] gives for it.
+    Searched(Box<Result<Found, Decline>>),
+    /// The form loses whatever its search would give: an earlier form's result is at most as
+    /// low, or a later form's lower (REQ-TC-1271). Its core's sweep has no schedule below the
+    /// II (a [`Prior::Above`] for the next race).
+    Beaten(i32),
+    /// The form's result was known ([`Prior::Found`]).
+    Known,
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// Whether a search with budget `b` can race: the constructive core alone (the default), its
+/// result the core's sweep's, lowered by the steps after it, else the serial schedule.
+fn raceable(b: &Budget) -> bool {
+    b.robust && b.core == 2
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// How far below its sweep's schedule the result of a search with budget `b` may go: the
+/// scored sweep's span with [`crate::rows::Params::fresh_rounds`], any distance with the
+/// descent (`None`: never capped).
+fn reach(b: &Budget, start: &crate::core::Start) -> Option<i32> {
+    if b.descent > 0 && start.params.swing {
+        return None;
+    }
+    Some(if start.params.fresh_rounds() {
+        SCORED_SPAN
+    } else {
+        0
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// The searches of `forms`, forms of one loop's kernel of which the lowest II wins and the
+/// earlier on a tie, as one race on a pool of `jobs` threads ([`crate::sweep::race`]): the
+/// IIs of all forms in increasing order; once a form's sweep has a schedule at II `w`, the
+/// IIs of another form that could only give a result losing to `w` are not run. A form that
+/// could win is searched as [`search_why`] searches it alone; a form that cannot is
+/// [`Raced::Beaten`]. So the form a caller keeps by that rule, and its kernel, are those of the
+/// searches one at a time. Forms whose search is not the core's alone are searched one at a
+/// time, without caps.
+pub fn race_why(forms: &[Form], jobs: u32) -> Vec<Raced> {
+    if !forms.iter().all(|f| raceable(&f.b)) {
+        return forms.iter().map(alone).collect();
+    }
+    let plans: Vec<Plan> = forms.iter().map(|f| Plan::of(f.cx, &f.b)).collect();
+    let starts: Vec<crate::core::Start> = forms.iter().map(|f| core_start(&f.b)).collect();
+    let runs: Vec<_> = forms
+        .iter()
+        .zip(&starts)
+        .map(|(f, start)| {
+            move |ii: i32, w: &crate::core::Watch| {
+                crate::core::rounds_at_ii(f.cx, start, (ii, Some(w)))
+            }
+        })
+        .collect();
+    let lanes = forms
+        .iter()
+        .zip(&plans)
+        .zip(&starts)
+        .zip(&runs)
+        .map(|(((f, p), start), run)| crate::sweep::Lane {
+            iis: (p.lb, p.cap),
+            budget: (f.b.effort > 0).then_some(f.b.effort),
+            entry: match f.prior {
+                Prior::Found(ii) => crate::sweep::Entry::Known(ii),
+                _ => crate::sweep::Entry::Run(run),
+            },
+            reach: reach(&f.b, start),
+            above: match f.prior {
+                Prior::Above(ii) => Some(ii),
+                _ => None,
+            },
+        })
+        .collect();
+    let raced = crate::sweep::race(lanes, jobs);
+    let items: Vec<_> = (0..forms.len()).zip(raced).collect();
+    let finish = |(k, r): (usize, crate::sweep::Raced)| {
+        let (f, p) = (&forms[k], &plans[k]);
+        match r {
+            crate::sweep::Raced::Known => Raced::Known,
+            crate::sweep::Raced::Beaten(s, ii) => {
+                if f.b.log {
+                    eprintln!(
+                        "sweep {}..={}: beaten below {ii}: {}",
+                        p.lb,
+                        p.cap,
+                        s.text()
+                    );
+                }
+                let who = if crate::phase::on() {
+                    phase_who(f.cx, &f.b)
+                } else {
+                    String::new()
+                };
+                s.print_phases((&who, "beaten"));
+                Raced::Beaten(ii)
+            }
+            crate::sweep::Raced::Read(s) => {
+                let made = after_sweep((f.cx, &f.b, &starts[k]), ((p.lb, p.cap), s));
+                Raced::Searched(Box::new(p.finish(f.cx, &f.b, made)))
+            }
+        }
+    };
+    // the steps after each form's sweep (the descent, the scored sweep, the serial schedule)
+    // on threads of their own: each depends on its form alone
+    crate::sweep::apart(items, &finish)
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// Form `f` searched alone (a race that cannot cap it).
+fn alone(f: &Form) -> Raced {
+    match f.prior {
+        Prior::Found(_) => Raced::Known,
+        _ => Raced::Searched(Box::new(search_why(f.cx, f.b.clone()))),
     }
 }
 
@@ -768,15 +953,21 @@ fn core_iis(
     b: &Budget,
     (lb, hi): (i32, i32),
 ) -> Result<Option<Found>, crate::core::Capped> {
-    let start = crate::core::Start {
-        params: core_params(b),
-        log: b.log,
-    };
+    let start = core_start(b);
     let budget = (b.effort > 0).then_some(b.effort);
     let run =
         |ii: i32, w: &crate::core::Watch| crate::core::rounds_at_ii(cx, &start, (ii, Some(w)));
     let swept = crate::sweep::sweep((lb, hi), (b.jobs, budget), &run);
     after_sweep((cx, b, &start), ((lb, hi), swept))
+}
+
+// TRLC-LINKS: REQ-TC-878, REQ-TC-1271
+/// Where the core's runs of a search with budget `b` start: its settings and its log.
+fn core_start(b: &Budget) -> crate::core::Start {
+    crate::core::Start {
+        params: core_params(b),
+        log: b.log,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1061, REQ-TC-1065, REQ-TC-1112, REQ-TC-1200, REQ-TC-1270

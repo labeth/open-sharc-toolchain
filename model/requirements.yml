@@ -11585,6 +11585,68 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/src/phase.rs phases_add_and_print; trk's kernels and cache records are the
     same with KSYN_PHASES=1 as without (docs/design/ksyn.md 5.11).
+- id: REQ-TC-1271
+  title: The forms of a kernel are searched as one race that gives the kernel the forms one at a time give
+  text: When the compiler searches the forms of a kernel, the toolchain shall search them as one race on a shared pool of
+    threads, in the order of II and then of form, leaving out each II at or above the lowest a form before it has
+    found and each II above the lowest any form has found, and keep the kernel the forms searched one at a time give.
+  status: draft
+  notes: |-
+    Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1061, REQ-TC-1131 and REQ-TC-1180; docs/design/ksyn.md 5.11.
+    crates/sharc-ksyn/src/sweep.rs race, search.rs race_why; crates/sharc-cc/src/clockk.rs synth_forms,
+    schedule_raced. The forms are a kernel's description and its unpinned description, with the instance in data
+    memory (a kernel without a reserve in program memory). A form the race leaves out loses to the best form one at
+    a time, so it is not searched; a form it searches gets the run of its own search, so its schedule, record and
+    kernel are those of its search alone. The scored sweep's reach (REQ-TC-1112) widens a form's cap; with the
+    descent (REQ-TC-1200) no form is capped.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/race.rs races_keep_the_searches_alone and
+    races_keep_the_searches_alone_with_budgets_and_steps; trk's kernels and cache records the same as before
+    (docs/design/ksyn.md 5.11).
+- id: REQ-TC-1272
+  title: A form a race beat is kept as beaten in the cache
+  text: When a race of a kernel's forms beats a form, the toolchain shall record in the cache that the form's sweep has
+    no schedule below the II that beat it, which a later race takes as the form's result.
+  status: draft
+  notes: |-
+    Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1271 and REQ-TC-1094; docs/design/ksyn.md 5.11.
+    crates/sharc-ksyn/src/cache.rs get_above, put_above (a line KEY above II, never over a search's record);
+    crates/sharc-cc/src/clockk.rs above_get, above_put. A warm compile then searches nothing a cold one searched.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/race.rs races_keep_the_searches_alone (races again with the beaten
+    forms' records).
+- id: REQ-TC-1273
+  title: A form a race beat is searched alone when a searched form gives no kernel
+  text: When a race of a kernel's forms beats a form, the toolchain shall search that form alone in case any form the
+    race searched gives no kernel.
+  status: draft
+  notes: |-
+    Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1271; docs/design/ksyn.md 5.11.
+    crates/sharc-cc/src/clockk.rs synth_forms. A searched form's schedule may still give no kernel (its emission,
+    validation or instance may fail); a form beaten by it would then have been the kernel one at a time.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - inspection
+  verificationCriteria: crates/sharc-cc/src/clockk.rs synth_forms searches every beaten form alone when a raced form
+    gives an error.
 - id: REQ-TC-1276
   title: The kernel cache's key names the engine by a hash of its sources
   text: When the kernel search computes a cache key, the toolchain shall include a hash of the sources of the engine and

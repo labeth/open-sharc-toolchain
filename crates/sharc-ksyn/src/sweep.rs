@@ -111,16 +111,101 @@ pub(crate) fn sweep(
     (jobs, budget): (u32, Option<u64>),
     run: &RunAt,
 ) -> Swept {
-    let shared = Shared {
-        hi,
-        cap: budget.unwrap_or(u64::MAX),
-        next: AtomicI32::new(lb),
-        low: AtomicI32::new(i32::MAX),
-        runs: Mutex::new(BTreeMap::new()),
+    let lane = Lane {
+        iis: (lb, hi),
+        budget,
+        entry: Entry::Run(run),
+        reach: None,
+        above: None,
     };
-    let work = || shared.work(run);
-    let span = u32::try_from(hi - lb + 1).unwrap_or(1).max(1);
+    match race(vec![lane], jobs).pop() {
+        Some(Raced::Read(s)) => s,
+        // one lane is never beaten (nothing caps it) nor known
+        _ => read(BTreeMap::new(), (lb, hi), budget),
+    }
+}
+
+/// What a lane of a race runs: its IIs, or nothing when its search's result is known.
+pub(crate) enum Entry<'r> {
+    /// The run of one II.
+    Run(&'r RunAt<'r>),
+    /// The II of the search's result, known before the race (a record of the cache).
+    Known(i32),
+}
+
+/// One search's sweep in a race (REQ-TC-1271): its IIs, its effort budget, its runs, how far
+/// below its sweep's II the search's result may go, and below which II its sweep is known to
+/// settle nothing.
+pub(crate) struct Lane<'r> {
+    pub iis: (i32, i32),
+    pub budget: Option<u64>,
+    pub entry: Entry<'r>,
+    /// How far below the II its sweep settles at the search's result may go (the steps after
+    /// the sweep); `None`: any distance (the lane is never capped).
+    pub reach: Option<i32>,
+    /// The sweep is known to settle nothing below this II (a record of an earlier race).
+    pub above: Option<i32>,
+}
+
+/// What a race gives for a lane.
+pub(crate) enum Raced {
+    /// The lane's sweep, read as [`sweep`] reads it: the same as a sweep of the lane alone.
+    Read(Swept),
+    /// The lane's search cannot give a result that beats the race's best: its sweep settled
+    /// nothing below the cap the others' results put on it (the IIs it read are those below
+    /// it). Its sweep settles nothing below [`Raced::Beaten`]'s II.
+    Beaten(Swept, i32),
+    /// The lane's result was known ([`Entry::Known`]).
+    Known,
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// The cap a lane `i` (`reach` below its sweep's II) gets from a search `k`'s result at II
+/// `w`: the IIs of its sweep that could still give a result that beats `w`, the earlier lane
+/// winning a tie (the result of the lane alone is the lower II, then the earlier lane's).
+pub(crate) fn cap_from((i, reach): (usize, i32), (k, w): (usize, i32)) -> i32 {
+    w.saturating_add(i32::from(i < k)).saturating_add(reach)
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// The sweeps of `lanes` (searches of a loop's forms, the earlier preferred on a tie) on one
+/// pool of up to `jobs` threads. Threads take the IIs of all lanes in increasing order (the
+/// earlier lane first on the same II); once a lane's sweep is read to a schedule at II `w`
+/// (or its result is known, [`Entry::Known`]), every other lane with a reach is capped at
+/// [`cap_from`]: its IIs from there are not started and its runs there stop before their next
+/// round. A lane read to a result below its cap gives what its sweep alone gives; a lane that
+/// settled nothing below its cap is [`Raced::Beaten`]: its search's result, whatever it is,
+/// loses to the lane that capped it.
+pub(crate) fn race(lanes: Vec<Lane>, jobs: u32) -> Vec<Raced> {
+    let pool = Pool {
+        lane: lanes
+            .iter()
+            .map(|_| LaneState {
+                low: AtomicI32::new(i32::MAX),
+                cap: AtomicI32::new(i32::MAX),
+            })
+            .collect(),
+        book: Mutex::new(Book {
+            next: lanes.iter().map(|l| l.iis.0).collect(),
+            runs: lanes.iter().map(|_| BTreeMap::new()).collect(),
+            read_to: lanes.iter().map(|_| false).collect(),
+        }),
+        lanes: &lanes,
+    };
+    for (k, l) in lanes.iter().enumerate() {
+        if let Entry::Known(w) = l.entry {
+            pool.publish(k, w);
+        }
+    }
+    let span: i64 = lanes
+        .iter()
+        .filter(|l| matches!(l.entry, Entry::Run(_)))
+        .map(|l| i64::from(l.iis.1) - i64::from(l.iis.0) + 1)
+        .filter(|&n| n > 0)
+        .sum();
+    let span = u32::try_from(span).unwrap_or(u32::MAX).max(1);
     let threads = jobs.clamp(1, MAX_JOBS).min(span);
+    let work = || pool.work();
     if threads == 1 {
         work();
     } else {
@@ -137,52 +222,162 @@ pub(crate) fn sweep(
             (0..failed).for_each(|_| work());
         });
     }
-    let runs = shared.runs.into_inner().unwrap_or_else(|e| e.into_inner());
-    read(runs, (lb, hi), budget)
+    let caps: Vec<i32> = pool
+        .lane
+        .iter()
+        .map(|s| s.cap.load(Ordering::SeqCst))
+        .collect();
+    let book = pool.book.into_inner().unwrap_or_else(|e| e.into_inner());
+    lanes
+        .iter()
+        .zip(book.runs)
+        .zip(caps)
+        .map(|((l, runs), cap)| outcome(l, runs, cap))
+        .collect()
 }
 
-/// What a sweep's threads share.
-struct Shared {
-    /// The last II.
-    hi: i32,
-    /// The effort a run may spend.
-    cap: u64,
-    /// The next II to run.
-    next: AtomicI32,
+// TRLC-LINKS: REQ-TC-1271
+/// Lane `l`'s outcome from its runs `runs` and its cap `cap` at the race's end.
+fn outcome(l: &Lane, runs: BTreeMap<i32, Ran>, cap: i32) -> Raced {
+    if matches!(l.entry, Entry::Known(_)) {
+        return Raced::Known;
+    }
+    let (lb, hi) = l.iis;
+    if cap > hi {
+        return Raced::Read(read(runs, (lb, hi), l.budget));
+    }
+    let s = read(runs, (lb, cap.saturating_sub(1)), l.budget);
+    // an earlier race's record: nothing below its II, so nothing below the cap (the runs
+    // below it may have been stopped once that was known)
+    if l.above.is_some_and(|a| cap <= a) {
+        return Raced::Beaten(s, cap);
+    }
+    match matches!(s.hit, Ok(None)) && s.spent_at.is_none() {
+        true => Raced::Beaten(s, cap),
+        false => Raced::Read(s),
+    }
+}
+
+/// What a race's threads share.
+struct Pool<'l, 'r> {
+    lanes: &'l [Lane<'r>],
+    /// Per lane, read without the book's lock (the watches of its runs).
+    lane: Vec<LaneState>,
+    book: Mutex<Book>,
+}
+
+/// What the runs of a lane read without a lock.
+struct LaneState {
     /// The lowest II whose run settled.
     low: AtomicI32,
-    /// The runs by II.
-    runs: Mutex<BTreeMap<i32, Ran>>,
+    /// No II of the lane from here is needed ([`cap_from`]).
+    cap: AtomicI32,
 }
 
-impl Shared {
-    // TRLC-LINKS: REQ-TC-1061
-    /// The next II to run: none past the last or above an II that settled.
-    fn claim(&self) -> Option<i32> {
-        let ii = self.next.fetch_add(1, Ordering::SeqCst);
-        (ii <= self.hi && ii <= self.low.load(Ordering::SeqCst)).then_some(ii)
+/// What the race's threads change under one lock.
+struct Book {
+    /// The next II of each lane.
+    next: Vec<i32>,
+    /// The runs of each lane by II.
+    runs: Vec<BTreeMap<i32, Ran>>,
+    /// Whether each lane's sweep has been read to a schedule (and capped the others).
+    read_to: Vec<bool>,
+}
+
+impl Pool<'_, '_> {
+    // TRLC-LINKS: REQ-TC-1271
+    /// Whether no II of lane `k` at or above `ii` is needed: its cap, or an earlier race's
+    /// record that its sweep settles nothing below a cap at least as high.
+    fn needless(&self, k: usize, ii: i32) -> bool {
+        let cap = self.lane[k].cap.load(Ordering::SeqCst);
+        ii >= cap || self.lanes[k].above.is_some_and(|a| cap <= a)
     }
 
-    // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062
+    // TRLC-LINKS: REQ-TC-1061, REQ-TC-1271
+    /// The next II to run and its lane: the lowest II any lane may still start (the earlier
+    /// lane on a tie); none past a lane's last II, above an II of it that settled, or needless.
+    fn claim(&self) -> Option<(i32, usize)> {
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        let open = |k: usize| {
+            let ii = book.next[k];
+            let l = &self.lanes[k];
+            let ok = matches!(l.entry, Entry::Run(_))
+                && ii <= l.iis.1
+                && ii <= self.lane[k].low.load(Ordering::SeqCst)
+                && !self.needless(k, ii);
+            ok.then_some((ii, k))
+        };
+        let pick = (0..self.lanes.len()).filter_map(open).min();
+        if let Some((_, k)) = pick {
+            book.next[k] += 1;
+        }
+        pick
+    }
+
+    // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062, REQ-TC-1271
     /// Run IIs in increasing order until none is left; a run stops before a round once an II
-    /// below it settled.
-    fn work(&self, run: &RunAt) {
-        while let Some(ii) = self.claim() {
-            let settled = || self.low.load(Ordering::SeqCst) < ii;
+    /// of its lane below it settled or its II is needless.
+    fn work(&self) {
+        while let Some((ii, k)) = self.claim() {
+            let Entry::Run(run) = self.lanes[k].entry else {
+                continue;
+            };
+            let settled = || self.lane[k].low.load(Ordering::SeqCst) < ii || self.needless(k, ii);
             let watch = Watch {
-                cap: self.cap,
+                cap: self.lanes[k].budget.unwrap_or(u64::MAX),
                 settled: &settled,
             };
             let r = run(ii, &watch);
             if settles(&r) {
-                self.low.fetch_min(ii, Ordering::SeqCst);
+                self.lane[k].low.fetch_min(ii, Ordering::SeqCst);
             }
-            self.runs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(ii, r);
+            let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+            book.runs[k].insert(ii, r);
+            if book.read_to[k] {
+                continue;
+            }
+            let cap = self.lane[k].cap.load(Ordering::SeqCst);
+            if let Some(w) = read_to(&book.runs[k], &self.lanes[k], cap) {
+                book.read_to[k] = true;
+                drop(book);
+                self.publish(k, w);
+            }
         }
     }
+
+    // TRLC-LINKS: REQ-TC-1271
+    /// Caps every other lane with a reach by lane `k`'s result at II `w`.
+    fn publish(&self, k: usize, w: i32) {
+        for (i, l) in self.lanes.iter().enumerate().filter(|&(i, _)| i != k) {
+            if let Some(reach) = l.reach {
+                let cap = cap_from((i, reach), (k, w));
+                self.lane[i].cap.fetch_min(cap, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1062, REQ-TC-1271
+/// The II of the schedule lane `l`'s runs `runs` are read to below its cap `cap`, as [`read`]
+/// reads them; none while a run below is missing, or when the budget or the safety cap stop
+/// the reading first.
+fn read_to(runs: &BTreeMap<i32, Ran>, l: &Lane, cap: i32) -> Option<i32> {
+    let mut spent = 0u64;
+    for ii in l.iis.0..=l.iis.1.min(cap.saturating_sub(1)) {
+        let r = runs.get(&ii)?;
+        let room = l.budget.map_or(u64::MAX, |b| b.saturating_sub(spent));
+        let counted = r.starts.iter().take_while(|&&s| s < room).count();
+        if counted < r.starts.len() || r.cut {
+            return None;
+        }
+        spent += r.spent;
+        match &r.hit {
+            Ok(None) => {}
+            Ok(Some(_)) => return Some(ii),
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062
@@ -220,6 +415,50 @@ fn read(mut runs: BTreeMap<i32, Ran>, (lb, hi): (i32, i32), budget: Option<u64>)
     out.spare = runs.values().map(|r| r.spent).sum();
     runs.values().for_each(|r| out.spare_phases.add(&r.phases));
     out
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// `f` of each of `items`, in order, each on a thread of its own (this one among them). Each
+/// call's effort is its own thread's: nothing is counted on this one.
+pub(crate) fn apart<T: Send, R: Send>(items: Vec<T>, f: &(dyn Fn(T) -> R + Sync)) -> Vec<R> {
+    each(items, |n| n, f)
+}
+
+// TRLC-LINKS: REQ-TC-1062, REQ-TC-1112, REQ-TC-1271
+/// `f` of each of `items`, in order, on up to `width(items.len())` threads (this one among
+/// them); a thread that does not start leaves its items to the others. The effort of each
+/// thread stays its own.
+fn each<T: Send, R: Send>(
+    items: Vec<T>,
+    width: fn(usize) -> usize,
+    f: &(dyn Fn(T) -> R + Sync),
+) -> Vec<R> {
+    let n = items.len();
+    let width = width(n).clamp(1, MAX_JOBS as usize).min(n);
+    if width <= 1 {
+        return items.into_iter().map(f).collect();
+    }
+    let queue = Mutex::new(items.into_iter().enumerate());
+    let done: Mutex<Vec<Option<R>>> = Mutex::new((0..n).map(|_| None).collect());
+    let work = || loop {
+        let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+        let Some((i, t)) = next else {
+            break;
+        };
+        let r = f(t);
+        done.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
+    };
+    std::thread::scope(|sc| {
+        for _ in 1..width {
+            // a thread that does not start leaves its items to the others
+            let _ = std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(sc, work);
+        }
+        work();
+    });
+    let done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.into_iter().flatten().collect()
 }
 
 // TRLC-LINKS: REQ-TC-1062, REQ-TC-1112
@@ -380,6 +619,97 @@ mod tests {
                 assert_eq!(ii, want.0, "budget {budget:?} jobs {jobs}");
                 let same = want.0.is_none() || got.spent == want.1;
                 assert!(same, "budget {budget:?} jobs {jobs}: {}", got.spent);
+            }
+        }
+    }
+
+    /// The result of a lane alone in [`races_keep_what_each_search_alone_finds`]: the II of its
+    /// sweep's schedule, else its "serial schedule" one past its last II.
+    fn alone(table: &[(Vec<u64>, bool)], budget: Option<u64>) -> i32 {
+        sequential(table, budget)
+            .0
+            .unwrap_or(10 + table.len() as i32)
+    }
+
+    // TRLC-LINKS: REQ-TC-1271
+    /// At any thread count, budget and reach, a race of two lanes reads each lane that could
+    /// win as the lane alone, and a lane it reports beaten loses to the best lane read: the
+    /// pair's result (the lower II, the earlier lane on a tie) is the one of the searches one
+    /// at a time. A known result caps the other lane the same way.
+    #[test]
+    fn races_keep_what_each_search_alone_finds() {
+        let a: Vec<(Vec<u64>, bool)> = vec![
+            (vec![5, 7], false),
+            (vec![30], false),
+            (vec![1, 1, 1, 1], false),
+            (vec![9, 2], true),
+            (vec![3], true),
+            (vec![100], false),
+        ];
+        let b: Vec<(Vec<u64>, bool)> = vec![
+            (vec![4], false),
+            (vec![2, 2], true),
+            (vec![50], false),
+            (vec![8], true),
+            (vec![1], true),
+            (vec![1], false),
+        ];
+        let c: Vec<(Vec<u64>, bool)> = vec![(vec![3], false); 6];
+        let tables = [&a, &b, &c];
+        for (x, y) in [(0, 1), (1, 0), (0, 2), (2, 0), (2, 1)] {
+            let (tx, ty) = (tables[x], tables[y]);
+            let hi = 10 + tx.len() as i32 - 1;
+            let run = |t: &'static [(Vec<u64>, bool)]| {
+                move |ii: i32, w: &Watch| {
+                    let (steps, hit) = &t[(ii - 10) as usize];
+                    fake(ii, (steps, *hit), w)
+                }
+            };
+            let (tx, ty): (&'static [_], &'static [_]) = (
+                Box::leak(tx.clone().into_boxed_slice()),
+                Box::leak(ty.clone().into_boxed_slice()),
+            );
+            let (rx, ry) = (run(tx), run(ty));
+            for budget in (0..60).step_by(3).map(Some).chain([None]) {
+                let want = [alone(tx, budget), alone(ty, budget)];
+                let best = if want[1] < want[0] { 1 } else { 0 };
+                for (jobs, reach) in [1, 2, 3, 8].into_iter().flat_map(|j| [(j, 0), (j, 1)]) {
+                    for known in [false, true] {
+                        let lane = |k: usize| Lane {
+                            iis: (10, hi),
+                            budget,
+                            entry: match (known && k == best, k) {
+                                (true, _) => Entry::Known(want[k]),
+                                (false, 0) => Entry::Run(&rx),
+                                (false, _) => Entry::Run(&ry),
+                            },
+                            reach: Some(reach),
+                            above: None,
+                        };
+                        let out = race(vec![lane(0), lane(1)], jobs);
+                        for (k, o) in out.iter().enumerate() {
+                            let at = format!("{x}/{y} budget {budget:?} jobs {jobs} reach {reach} known {known} lane {k}");
+                            match o {
+                                Raced::Read(s) => {
+                                    let got = s
+                                        .hit
+                                        .as_ref()
+                                        .ok()
+                                        .and_then(|h| h.as_ref().map(|h| h.sched.ii));
+                                    let seq = sequential(if k == 0 { tx } else { ty }, budget).0;
+                                    assert_eq!(got, seq, "{at}");
+                                }
+                                Raced::Beaten(_, _) => {
+                                    assert_ne!(k, best, "{at}");
+                                    // its result, less its reach, cannot beat the best
+                                    let w = want[k] - reach;
+                                    assert!((w, k) > (want[best], best), "{at}");
+                                }
+                                Raced::Known => assert!(known && k == best, "{at}"),
+                            }
+                        }
+                    }
+                }
             }
         }
     }

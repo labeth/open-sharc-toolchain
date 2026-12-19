@@ -557,6 +557,8 @@ pub fn descriptions() -> Vec<String> {
 
 // TRLC-LINKS: REQ-TC-783, REQ-TC-784
 /// The errors of `f` on each of `texts` for each CPU.
+// not used by tests/race.rs
+#[allow(dead_code)]
 pub fn failures(texts: &[String], f: impl Fn(&str, Cpu) -> Result<(), String>) -> Vec<String> {
     let cpus = [Cpu::Adsp2146x, Cpu::Adsp2156x];
     texts

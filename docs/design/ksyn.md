@@ -1461,6 +1461,49 @@ inside it), `pair_match`, `eval`, `addr_fix`, `color` with `sat` inside it (and 
 `repair`. Phases nest, so a phase's time includes the phases it calls. The counters are per thread and only read
 for the summary; the calls and the effort do not depend on the machine, only the times do.
 
+**Where the time goes** (`KSYN_PHASES=1`, one thread, the compiler's settings, trk's descriptions as `sharc-cc`
+dumps them; a shared machine with a load of 6 to 11, so the wall times are upper bounds; the effort is the
+machine's own):
+
+| trk description | II | effort (1e9 steps) | wall, 1 thread |
+|---|---:|---:|---:|
+| adsp-2156x plan, pinned | 104 | 2.88 | 757 s |
+| adsp-2156x plan, unpinned | 109 | 3.35 | 967 s |
+| adsp-2156x quiet, pinned | 90 | 1.78 | 588 s |
+| adsp-2156x quiet, unpinned | 86 | 1.58 | 332 s |
+| adsp-2146x plan | 86 | 1.69 | 333 s |
+| adsp-2146x quiet | 75 | 0.79 | 189 s |
+
+The placement is 94% of a run (the quiet kernel, unpinned: `place` 387 of 410 s; inside it the pair-unit
+candidates 194 s, of which the pair matching 42 s, the cone waves 135 s, the eviction fallbacks 52 s), the
+addressing repair 20 s, the evaluator 7 s; the colouring, its SAT solves (7 solves, under a second) and the judges
+are negligible, so neither bounding nor counting the SAT colouring's conflicts would change the time. Per II the
+*Times* IIs just above the bound cost most (2156x quiet: 68-71 at 0.12-0.21e9 steps each, the IIs near the winner
+0.03-0.05e9), so the IIs a race can leave out above a form's rival are few and cheap: the plan kernel's unpinned
+IIs 104-109 are 0.09e9 of its 3.35e9, the quiet kernel's pinned IIs 87-90 0.14e9 of 1.78e9, together 2.4% of the
+loop's 9.6e9 steps.
+
+**The forms raced** (REQ-TC-1271..1273, `sweep::race`, `search::race_why`, `clockk::synth_forms`). A kernel with
+its instance in data memory (no reserve in program memory) has up to two forms, its description and, with
+`SIR_CLOCK_UNPIN=1`, its unpinned one; the compiler searched them one after the other, each on `SIR_CLOCK_JOBS`
+threads, and kept the shorter (the description's on a tie). Now one race searches them: each form's sweep is a lane,
+and the pool's threads take the next (II, form) in that order from the lanes still open, so both forms' IIs are in
+flight together and a thread never idles while a form's slow II runs. When a lane's read in II order concludes with
+a hit at II w (all its IIs below w read), the lanes after it are capped at w and those before it at w + 1 (a later
+form wins only below, an earlier one also on a tie), and a lane's IIs at or above its cap are left out. With the
+scored sweep (`KSYN_REGP=2`) the cap is that much higher (the sweep reads on past its hit, REQ-TC-1112); with the
+descent (`SIR_CLOCK_DESCENT>0`) no lane is capped (it starts from the best schedule of each form). A form whose cap
+cuts its read short, with no hit below, is *beaten*: whatever its search alone finds is at or above its rival's, so
+it loses. Every other form gets the runs of its own search (each run depends only on its form, II and seed, 5.8),
+read in its own budget the way its search alone reads them, and finishes as its search alone (the descent, the
+scored sweep, the spill rounds, the fallbacks), so its schedule and cache record are its search alone's; the
+finishes run one form a thread. The form kept and its kernel are therefore the ones of the searches one at a time.
+A beaten form is recorded in the cache as `KEY above II` (never over a search's record of the key), and a warm race
+takes it as the form's result, a found form's record as a cap from the start (REQ-TC-1272). The compiler's emission,
+validation and instance check of a searched form may still fail; then the beaten forms are searched alone, as they
+were before (REQ-TC-1273). A kernel with a reserve in program memory (four forms, PM and DM) keeps the sequential
+order for now. `sharc-ksyn --race FORM.ksd DESC.ksd` races a description with its other forms for measurement.
+
 **The engine's hash in the cache key** (REQ-TC-1276, `build.rs`, `cache::ENGINE`). The key named the engine by the
 crate's version, which no engine change raises: a warm cache replayed a record of an older engine, so a warm and a
 cold compile could give different kernels. The key now carries an FNV-1a 64 hash, made at build time, of the sources
