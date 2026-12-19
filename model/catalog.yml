@@ -515,6 +515,22 @@ catalog:
     name: the kernel search checks a packed pair again before its reservation table changes
     definition: the swing placement asks whether a multiply and an ALU op may pack (pair_ok_dynamic) a second time
       with the reservation table unchanged since the first (docs/design/ksyn.md 5.11).
+  - id: EVT-KSYN-PAIR-SAME-PACKED
+    name: the kernel search checks a packed pair again while its reservation table holds the same packed pairs
+    definition: the swing placement asks whether a multiply and an ALU op may pack (pair_ok_dynamic) again while the
+      reservation table's packed pairs, in row order, are those of an earlier asking (docs/design/ksyn.md 5.12).
+  - id: EVT-KSYN-PAIR-CANDIDATE
+    name: the kernel search's pair matching tries a candidate pair
+    definition: the swing pair matching relaxes its bounds with a candidate (multiply, ALU op) pair
+      (try_relax_add; docs/design/ksyn.md 5.12).
+  - id: EVT-KSYN-FIXED-FACT
+    name: the kernel search reads a fact that its description fixes
+    definition: the kernel search reads the effective edge weights of a pair-unit scheduler, the heights of the
+      description at an II, or the value units of a table (docs/design/ksyn.md 5.12).
+  - id: EVT-KSYN-HALF-CHECK
+    name: the kernel search checks a packed half whose commutative ops have one pair of role groups
+    definition: the swing placement checks the role consistency of a multiplier or ALU half's packed ops with one op
+      added, and the half's commutative ops all have the same two role groups (docs/design/ksyn.md 5.12).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

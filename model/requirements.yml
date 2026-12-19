@@ -11805,9 +11805,8 @@ requirements:
     without the setting); 0 of 192 listings differ with the setting off.
 - id: REQ-TC-1300
   title: A packed pair checked again while the packed instructions are the same is not checked again
-  text: When the kernel search checks a packed pair while its reservation table holds the same packed instructions as at
-    an earlier check of that pair, the toolchain shall give the earlier check's answer and count the earlier check's
-    effort without checking again.
+  text: When the kernel search checks a packed pair again while its reservation table holds the same packed pairs,
+    the toolchain shall give the earlier check's answer and count the earlier check's effort without checking again.
   status: draft
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-912, REQ-TC-1062 and REQ-TC-1277; docs/design/ksyn.md 5.12.
@@ -11829,8 +11828,7 @@ requirements:
 - id: REQ-TC-1301
   title: The pair matching relaxes a candidate pair in place
   text: When the kernel search's pair matching tries a candidate pair, the toolchain shall relax the matching's bounds in
-    place, with the same steps in the same order and the same effort as on a copy of the bounds, and shall restore the
-    bounds the candidate changed when the candidate fails.
+    place with the same steps and effort as on a copy and restore the bounds the candidate changed if it fails.
   status: draft
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-911, REQ-TC-970 and REQ-TC-1062; docs/design/ksyn.md 5.12.
@@ -11848,9 +11846,8 @@ requirements:
     effort as before (docs/design/ksyn.md 5.12).
 - id: REQ-TC-1302
   title: The kernel search reads fixed facts of a description once
-  text: When the kernel search needs the effective edge weights of a pair-unit scheduler, the heights of a description at
-    an initiation interval, or the value units of a table, the toolchain shall compute them once per scheduler,
-    description and interval, or table, and give the same values as computed each time.
+  text: When the kernel search reads a fact that its description fixes, the toolchain shall compute the fact once per
+    scheduler, description or table and give the value it computed each time.
   status: draft
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-970, REQ-TC-781 and REQ-TC-912; docs/design/ksyn.md 5.12.
@@ -11868,9 +11865,8 @@ requirements:
     effort as before (docs/design/ksyn.md 5.12).
 - id: REQ-TC-1303
   title: A half's packed-op check is kept per multiset of its ops
-  text: When the kernel search checks the role consistency of a multiplier or ALU half's packed ops with one op added,
-    and the half's commutative ops all have one pair of role groups, the toolchain shall give the answer of an earlier
-    check of the same multiset of the half's ops and the same added op, counting the same effort.
+  text: When the kernel search checks a packed half whose commutative ops have one pair of role groups, the toolchain
+    shall give the answer and effort of an earlier check of the same multiset of the half's ops with the same added op.
   status: draft
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-912, REQ-TC-1062 and REQ-TC-1300; docs/design/ksyn.md 5.12.
