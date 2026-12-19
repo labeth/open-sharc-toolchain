@@ -10937,7 +10937,7 @@ requirements:
   title: A re-entering kernel's fire routine keeps no data register its kernel saves, under the SIR_CLOCK_LEAN_FIRE setting
   text: When the compiler binds a kernel's fire with SIR_CLOCK_LEAN_FIRE at 1, the toolchain shall compile the exact
     iteration of a guard that enters its kernel again after the call without saving or restoring the callee-saved data
-    registers that the kernel's own frame saves, SIR_CLOCK_LEAN_FIRE being 0 by default.
+    registers that the kernel's own frame saves.
   status: approved
   notes: |-
     Drafted by agent fire5 on 2026-12-18 under REQ-TC-956; docs/design/clocking.md 4.39.
