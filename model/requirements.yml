@@ -11715,3 +11715,26 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/src/cache.rs key_carries_the_engine_hash; a changed source of the engine
     gives another key (docs/design/ksyn.md 5.11).
+- id: REQ-TC-1280
+  title: Filled effect-latency slots of SIMD toggles
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_MODE_FILL at 1, move a DAG MODIFY of
+    an index register other than I6 and I7 from the straight-line code next to a SIMD region's MODE1 PEYEN write of a
+    function in internal memory into that write's effect-latency slot in place of its NOP when no instruction it passes
+    depends on it, the estimated DAG and result stalls of the code around do not grow and no more PM-bus conflicts miss
+    the instruction cache.
+  status: draft
+  notes: |-
+    Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: SIMD toggle NOPs).
+    crates/sharc-cc/src/modefill.rs; mir.rs emits a filled toggle without its NOP, mirsim lets the slot run with the old
+    mode, loopcheck checks the slot. A MODIFY does the same in either mode (PGR 6-26; sharc-as rules H4-H6), so an
+    interrupt that lets it run with the new mode changes nothing; loopcheck rejects a filled slot whose instruction is
+    not such a MODIFY. Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-FINISH
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mode_fill.rs (the simulator's outputs equal the interpreter's on both CPUs
+    with and without the setting; the listing has a filled toggle); 0 of 192 listings differ with the setting off.

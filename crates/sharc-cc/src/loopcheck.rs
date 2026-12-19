@@ -206,6 +206,7 @@ fn check_mode_latency(mf: &MFunc) -> Result<(), String> {
         )
     };
     for k in 0..mf.insts.len() {
+        filled_slot(mf, k)?;
         if !writes_mode(&mf.insts[k]) {
             continue;
         }
@@ -219,6 +220,27 @@ fn check_mode_latency(mf: &MFunc) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-1280
+/// A SIMD toggle without its NOP (crate::modefill::FILLED) must be followed by an
+/// instruction that behaves the same in either mode (crate::modefill::mode_free).
+fn filled_slot(mf: &MFunc, k: usize) -> Result<(), String> {
+    let bits = match &mf.insts[k] {
+        MI::SimdOn(_, e) | MI::SimdOff(e) if e & crate::modefill::FILLED != 0 => {
+            crate::mir::PEYEN | (e & !crate::modefill::FILLED)
+        }
+        _ => return Ok(()),
+    };
+    let next = mf.insts[k + 1..].iter().find(|m| !pseudo(m));
+    match next {
+        Some(m) if crate::modefill::mode_free(m, bits) && !mf.external_code => Ok(()),
+        m => Err(format!(
+            "{}: `{}` fills the effect-latency slot of a SIMD toggle but depends on the mode (PGR A-31)",
+            mf.name,
+            m.map_or("the end".to_string(), |m| m.asm(&mf.name))
+        )),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-222

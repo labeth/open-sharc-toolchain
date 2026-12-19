@@ -57,6 +57,17 @@ pub fn with_early<T>(on: bool, f: impl FnOnce() -> T) -> T {
     r
 }
 
+// TRLC-LINKS: REQ-TC-096, REQ-TC-1280
+/// The length of the run of simple instructions at `k`, and the run reordered as [`run`]
+/// would ([`reorder`]); crate::modefill uses it after it fills a toggle's slot.
+pub(crate) fn reorder_at(mf: &mut MFunc, k: usize) -> usize {
+    let n = mf.insts[k..].iter().take_while(|mi| simple(mi)).count();
+    if std::env::var_os("SHARC_CC_NO_DAGDIST").is_none() {
+        reorder(mf, (k, n), EARLY.with(std::cell::Cell::get));
+    }
+    n
+}
+
 // TRLC-LINKS: REQ-TC-096
 /// Reorders the run `insts[k..k + n]` in place when that removes stall cycles (`early`:
 /// the better of the plain and the [`schedule_with`] order). The instructions just before
@@ -279,6 +290,12 @@ fn touch(mi: &MI) -> Touch {
         writes: FLAG_ALL.map(|g| p.iter().any(|m| flags_written(m).contains(&g))),
         reads: FLAG_ALL.map(|g| p.iter().any(|m| flag_read(m) == Some(g))),
     }
+}
+
+// TRLC-LINKS: REQ-TC-096, REQ-TC-1280
+/// Whether instruction `b` must stay after instruction `a` ([`depends`]).
+pub(crate) fn dependent(a: &MI, b: &MI) -> bool {
+    depends(&touch(a), &touch(b))
 }
 
 // TRLC-LINKS: REQ-TC-096

@@ -36,6 +36,7 @@ pub mod loopcheck;
 pub mod mfpair;
 pub mod mir;
 pub mod mirsim;
+pub mod modefill;
 pub mod pairspill;
 pub mod peep;
 pub mod peep_proven;
@@ -1722,6 +1723,8 @@ fn finish_passes_fresh(
         .map_err(Unsupported)?;
     hk.mir_stage("return_address", &mut mf, frame::hoist_return_address)
         .map_err(Unsupported)?;
+    // Not a hook stage: the MIR validator's SIMD model knows no filled toggles.
+    modefill::run(&mut mf);
     finish_checks(&mut mf)?;
     Ok(mf)
 }

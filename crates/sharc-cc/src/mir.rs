@@ -4,6 +4,7 @@
 //! One [`MI`] is one assembly instruction (later passes may pack several into a
 //! multifunction instruction). Syntax follows PGR chapters 9 and 11.
 
+use crate::modefill::FILLED;
 use sir::arith::MulFmt;
 use std::fmt::{self, Write};
 
@@ -908,12 +909,27 @@ fn multi_asm(v: &[MI], func: &str) -> String {
 }
 
 /// The start of a SIMD region as assembly: the PEy copies, then the MODE1 write and its NOP.
-// TRLC-LINKS: REQ-TC-053
+// TRLC-LINKS: REQ-TC-053, REQ-TC-1280
 fn simd_on_asm(rs: &[(Reg, Reg)], extra: u32) -> String {
     let mut v = s_copies_asm(rs);
-    v.push(format!("BIT SET MODE1 0x{:X}", PEYEN | extra));
-    v.push("NOP".into());
+    v.push(format!("BIT SET MODE1 0x{:X}", PEYEN | (extra & !FILLED)));
+    v.extend(latency_nop(extra));
     v.join(";\n    ")
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-1280
+/// The end of a SIMD region as assembly: the MODE1 write and its NOP.
+fn simd_off_asm(extra: u32) -> String {
+    let mut v = vec![format!("BIT CLR MODE1 0x{:X}", PEYEN | (extra & !FILLED))];
+    v.extend(latency_nop(extra));
+    v.join(";\n    ")
+}
+
+// TRLC-LINKS: REQ-TC-1280
+/// The NOP of a SIMD toggle's effect latency, unless the next instruction fills the slot
+/// ([`crate::modefill::FILLED`]).
+fn latency_nop(extra: u32) -> Option<String> {
+    (extra & FILLED == 0).then(|| "NOP".to_string())
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-697
@@ -1105,7 +1121,7 @@ impl MI {
             MI::Use(_) | MI::Def(_) => String::new(),
             MI::SimdOn(rs, extra) => simd_on_asm(rs, *extra),
             MI::ToS(rs) => s_copies_asm(rs).join(";\n    "),
-            MI::SimdOff(extra) => format!("BIT CLR MODE1 0x{:X};\n    NOP", PEYEN | extra),
+            MI::SimdOff(extra) => simd_off_asm(*extra),
             MI::FromS(..) | MI::Swap(..) => self.s_transfer_asm(),
             _ => self.pseudo_asm(),
         }

@@ -1196,3 +1196,41 @@ Largest SHARC+ schedule gains: faust_schroeder -38.1 %, fir_cab -31.7 %, fir128 
 faust_string -20.9 %, wn1x1 -19.8 %. Slower: wavenet_layers +1.8 %, wn1x1_pair +1.5 %,
 node_mix +0.5 %, fir_cab_pm +0.1 %. The 2146x production target and its golden output are
 unchanged (golden_2146x).
+
+## Small code-generation items (off by default, 2026-12-19)
+
+General mechanisms against inefficiencies that a Faust rotary speaker showed next to its
+hand-written assembly, each behind its own setting and off by default (with them off, 0 of
+192 listings differ).
+
+- **Filled SIMD toggles** (`SHARC_CC_MODE_FILL=1`, crate `modefill`, REQ-TC-1280). A SIMD
+  region starts `BIT SET MODE1 PEYEN; NOP` and ends `BIT CLR MODE1 PEYEN; NOP`, because the
+  instruction after a MODE1 write still runs in the old mode (PGR A-31). A DAG `MODIFY` of an
+  index register other than I6/I7 does the same in either mode (PGR 6-26, sharc-as H4-H6),
+  even when an interrupt between the two lets it run in the new mode. So the nearest such
+  `MODIFY` before or after the toggle can take the NOP's place if nothing it passes depends
+  on it. The run after the slot is then reordered again (crate::dagdist). The fill is kept
+  only if the DAG and result stalls around it do not grow and no more PM-bus conflicts miss
+  the instruction cache. The toggle is marked filled and emitted without its NOP. The final
+  check (crate::loopcheck) requires a mode-free instruction after a filled toggle. Code that
+  runs from external memory is left alone (two instructions of effect latency there).
+
+Rotary (Faust, `-O2 -ffast-math`, outputs bit-identical, hash a038b3a2): cycles per sample of
+the compute function on the adsp-2146x / adsp-2156x, and the number of the 192 identity
+listings that change with the setting:
+
+| setting | cycles per sample | listings changed |
+|---|---|---|
+| none (main) | 542.5 / 582.6 | 0 |
+| `SHARC_CC_MODE_FILL=1` | 545.6 / 584.8 | 13 |
+
+Filled toggles shorten rotary's loops by 2 / 1 instructions (2146x 540 / 504 -> 538 / 503,
+2156x 572 / 533 -> 571 / 532), but the simulator charges more than that saves. On the 2146x,
+five PM-bus loads of the steady loop miss the instruction cache on every iteration (about
+1100 stall cycles more per run): the NOP's word is gone, so the code after it moves up.
+The compiler's cache estimate (crate::lib `pm_cached`) sees no new miss there, probably
+because it places each conflict by the loop's static instruction positions and the loop
+has inner jumps. Before the cache check was added, a fourth fill cost 548.3 cycles per
+sample. On the 2156x, the PM loads after a fill stall where the compiler's DAG and result
+stall estimate expects none. So the setting stays off until both estimates match the
+simulator for code like this.

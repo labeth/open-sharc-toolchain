@@ -1526,10 +1526,15 @@ impl<'a> Sim<'a> {
     // TRLC-LINKS: REQ-TC-052
     fn simd_on(&mut self, rs: &[(Reg, Reg)], extra: u32) {
         self.s_copies(rs);
+        let filled = extra & crate::modefill::FILLED != 0;
+        let extra = extra & !crate::modefill::FILLED;
         let v = self.reg_read(Reg::Sys(Sys::Mode1)) | crate::mir::PEYEN | extra;
         self.reg_write(Reg::Sys(Sys::Mode1), v);
-        // The expansion's NOP covers the effect latency.
-        self.mode_now();
+        // The expansion's NOP covers the effect latency; a filled toggle's next instruction
+        // runs with the old mode (crate::modefill).
+        if !filled {
+            self.mode_now();
+        }
     }
 
     /// `Sd = Rs` for each `(d, s)` of `rs` ([`MI::SimdOn`], [`MI::ToS`]).
@@ -1657,9 +1662,12 @@ impl<'a> Sim<'a> {
     fn exec_simd(&mut self, mi: &MI, pc: usize) -> Result<(), Stop> {
         match mi {
             MI::SimdOff(extra) => {
+                let filled = extra & crate::modefill::FILLED != 0;
                 let v = self.reg_read(Reg::Sys(Sys::Mode1)) & !(crate::mir::PEYEN | extra);
-                self.reg_write(Reg::Sys(Sys::Mode1), v);
-                self.mode_now();
+                self.reg_write(Reg::Sys(Sys::Mode1), v & !crate::modefill::FILLED);
+                if !filled {
+                    self.mode_now();
+                }
             }
             MI::Nop | MI::Use(_) => {}
             // DAG operations happen once (PGR 6-26); the swap is mode independent (PGR 9-22).
