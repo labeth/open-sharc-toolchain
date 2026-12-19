@@ -297,9 +297,9 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_LEAN_CALL",
-        "0",
+        "1",
         "a kernel does not save a callee-saved register that every caller's frame saves and \
-         no caller needs after the call (clocking.md 4.41)",
+         no caller needs after the call (clocking.md 4.41); on by default (REQ-TC-1175)",
     ),
 ];
 
@@ -381,7 +381,7 @@ mod tests {
         SETTINGS.iter().find(|x| x.name == name).unwrap().default
     }
 
-    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092, REQ-TC-1120, REQ-TC-1152, REQ-TC-1174
+    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092, REQ-TC-1120, REQ-TC-1152, REQ-TC-1174, REQ-TC-1175
     /// The flip (clocking.md 4.34): the master switch on, kept words and lazy shadows off,
     /// the unprofiled bound at 2; the decision before the search on (4.35); two kernels for a
     /// loop with level tests (4.37); the lean fire (4.39).
@@ -398,6 +398,7 @@ mod tests {
             ("SIR_CLOCK_PRESEARCH", "1"),
             ("SIR_CLOCK_LEAN_FIRE", "1"),
             ("SIR_CLOCK_WRITE_THROUGH", "1"),
+            ("SIR_CLOCK_LEAN_CALL", "1"),
         ];
         for (name, value) in want {
             assert_eq!(default(name), value, "{name}");

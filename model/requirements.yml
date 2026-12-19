@@ -11146,3 +11146,23 @@ requirements:
   - test
   verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip; trk measured with sharc-bench
     defaults on both CPUs (bench faster, held tone not slower, every fire not higher, hashes unchanged).
+- id: REQ-TC-1175
+  title: The lean kernel call is on by default
+  text: When the compiler reads a setting of the clocking pipeline, the toolchain shall take SIR_CLOCK_LEAN_CALL as 1
+    when it is not set.
+  status: draft
+  notes: |-
+    Drafted by agent call1 on 2026-12-19 under REQ-TC-1173; docs/design/clocking.md 4.41.
+    crates/sir/src/clock/settings.rs. trk (sharc-bench defaults with the lean fire and the written-through record,
+    2146x / 2156x): bench 119.2 / 139.3 -> 118.5 / 138.4, held tone 140.5 / 161.9 -> 139.3 / 160.4, every fire 192.0 /
+    205.9 equal; hashes 5e6318e4 and 008d70a0. Only emission changes, so the compile time is the same. -fwcet-safe
+    builds clock nothing.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/src/clock/settings.rs the_defaults_are_the_flip; trk measured with sharc-bench
+    defaults on both CPUs (bench faster, held tone not slower, every fire not higher, hashes unchanged).

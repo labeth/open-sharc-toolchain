@@ -2707,6 +2707,10 @@ trk (sharc-bench defaults with `SIR_CLOCK_LEAN_FIRE=1 SIR_CLOCK_WRITE_THROUGH=1`
 kernel keeps 9 of its 21 saves on the adsp-2146x (R3, I8, I14, I0, I2, M0..M3: live after the call, or not saved by
 `_computetrk`); bench 119.2 / 139.3 -> 118.5 / 138.4 (kernel 84.7 / 102.3 -> 83.9 / 101.3 c/s).
 
+**On by default** (REQ-TC-1175): the bench is faster on both CPUs (above), the held tone too (140.5 / 161.9 -> 139.3 /
+160.4; hash 008d70a0), every fire equal (192.0 / 205.9), the compile time the same (only the emission changes).
+`SIR_CLOCK_LEAN_CALL=0` gives the kernels' full frames.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).

@@ -2901,7 +2901,9 @@ fn lean_calls_match_the_interpreter() {
 /// The listing checks of [`lean_calls_match_the_interpreter`] on `cpu`: no mark left, and the
 /// quiet kernel of the hand-off program saves fewer registers in its frame.
 fn lean_call_listing(cpu: Cpu) {
-    let off = modes_leave_asm(cpu, (&[3, 61], true));
+    let off = sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "0", || {
+        modes_leave_asm(cpu, (&[3, 61], true))
+    });
     let on = sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", || {
         modes_leave_asm(cpu, (&[3, 61], true))
     });
