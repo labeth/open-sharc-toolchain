@@ -11738,3 +11738,23 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/mode_fill.rs (the simulator's outputs equal the interpreter's on both CPUs
     with and without the setting; the listing has a filled toggle); 0 of 192 listings differ with the setting off.
+- id: REQ-TC-1281
+  title: Post-modify folding past other pointer steps
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_POSTMOD_PAST at 1, fold a zero-offset
+    load or store through an index register into a post-modify access with the step of a later in-place MODIFY of that
+    register also when MODIFYs of other index registers lie between them.
+  status: draft
+  notes: |-
+    Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: post-modify output stores).
+    crates/sharc-cc/src/peep.rs find_post_modify; the scan still stops at anything else that touches the register, a
+    branch, a label or raw code. Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-FINISH
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/postmod_past.rs (the simulator's outputs equal the interpreter's on both
+    CPUs with and without the setting; with it the stores post-modify and steps go); 0 of 192 listings differ with the
+    setting off.

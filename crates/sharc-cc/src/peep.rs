@@ -346,26 +346,40 @@ fn touches_reg(mi: &MI, ix: Reg) -> bool {
     d.contains(&ix) || u.contains(&ix)
 }
 
-// TRLC-LINKS: REQ-TC-053
+// TRLC-LINKS: REQ-TC-053, REQ-TC-1281
 /// Finds the first live `MODIFY` after `start` before anything else stops the scan or touches
-/// `ix`, returning `(index, step)` when it folds into a post-modify of `ix`.
+/// `ix` (with [`past_other_modifies`], the first that steps `ix`), returning `(index, step)`
+/// when it folds into a post-modify of `ix`.
 fn find_post_modify(
     insts: &[MI],
     kill: &[bool],
     (start, ix): (usize, Reg),
 ) -> Option<(usize, i32)> {
-    for (j, mi) in insts.iter().enumerate().skip(start) {
-        if kill[j] {
-            continue;
-        }
-        if matches!(mi, MI::Modify(..)) {
-            return post_modify_step(mi, ix).map(|c| (j, c));
-        }
-        if ends_post_modify_scan(mi) || touches_reg(mi, ix) {
-            return None;
+    let past = past_other_modifies();
+    for (j, mi) in insts
+        .iter()
+        .enumerate()
+        .skip(start)
+        .filter(|(j, _)| !kill[*j])
+    {
+        let step = matches!(mi, MI::Modify(..)).then(|| post_modify_step(mi, ix));
+        match step {
+            Some(Some(c)) => return Some((j, c)),
+            Some(None) if !past => return None,
+            _ if ends_post_modify_scan(mi) || touches_reg(mi, ix) => return None,
+            _ => {}
         }
     }
     None
+}
+
+// TRLC-LINKS: REQ-TC-1281
+/// Whether the post-modify scan goes on past a `MODIFY` of another index register
+/// (`SHARC_CC_POSTMOD_PAST=1`; off by default): a loop's pointer steps are often adjacent
+/// (`MODIFY(I8, 1); MODIFY(I9, 1); MODIFY(I10, 1)`), and each touches only its own
+/// registers, which [`touches_reg`] still checks.
+fn past_other_modifies() -> bool {
+    std::env::var_os("SHARC_CC_POSTMOD_PAST").is_some_and(|v| v == "1")
 }
 
 // TRLC-LINKS: REQ-TC-053
