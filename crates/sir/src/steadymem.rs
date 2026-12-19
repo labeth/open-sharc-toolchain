@@ -56,19 +56,52 @@ enum Src {
 /// afterwards, as after [`crate::unswitch::unswitch_loops`].
 // TRLC-LINKS: REQ-TC-694
 pub(crate) fn version_steady_words(f: &mut Function, assume: &Assumed) -> Vec<Copied> {
+    version_with(f, assume, crate::unswitch::reentry_on())
+}
+
+/// [`version_steady_words`], with the original loop going over to the copy once the words
+/// hold their constants if `reenter` ([`reenter`]).
+// TRLC-LINKS: REQ-TC-694, REQ-TC-1283
+fn version_with(f: &mut Function, assume: &Assumed, reenter: bool) -> Vec<Copied> {
     if f.attrs.opt_size || f.attrs.no_version || off_by_env() {
         return Vec::new();
     }
     let mut copied = Vec::new();
-    for l in loopcopy::innermost_loops(f) {
-        if loopcopy::size(f, &l) * 2 > cap() {
+    let small = loopcopy::innermost_loops(f)
+        .into_iter()
+        .filter(|l| loopcopy::size(f, l) * 2 <= cap());
+    for l in small.collect::<Vec<_>>() {
+        let Some(plan) = best_set(f, (&l, assume)) else {
             continue;
-        }
-        if let Some(plan) = best_set(f, (&l, assume)) {
-            copied.push(apply(f, l, &plan));
-        }
+        };
+        let reenter = reenter && settles(f, &l, &plan.set);
+        copied.push(apply(f, (l, reenter), &plan));
     }
     copied
+}
+
+/// Every word of `set` is stored in a block that every iteration of `l` runs (one that
+/// dominates each latch), so the words reach their constants after a few iterations (as many
+/// as the longest chain of copies between them; Faust's pulse: one) and a test of them at
+/// the back edge soon sends the loop to its steady copy.
+// TRLC-LINKS: REQ-TC-1283
+fn settles(f: &Function, l: &Loop, set: &BTreeMap<Key, Word>) -> bool {
+    let idom = crate::verify::idoms(f);
+    let facts = AddrFacts::new(f);
+    let latches = loopcopy::latches(f, l);
+    let every = |b: usize| {
+        latches
+            .iter()
+            .all(|x| crate::verify::dominates(&idom, Block(b as u32), Block(*x as u32)))
+    };
+    set.keys().all(|key| {
+        l.body.iter().filter(|b| every(**b)).any(|b| {
+            f.blocks[*b]
+                .insts
+                .iter()
+                .any(|i| i.op == Opcode::Store && facts.key_of(i.args[0]) == *key)
+        })
+    })
 }
 
 /// `SIR_STEADY_MEM=0` turns the pass off (A/B measurements).
@@ -382,10 +415,13 @@ fn entry_test(
 /// the values loaded before it for the words of `plan.hoist`. Returns the copy for
 /// [`crate::opt`]'s fact inheritance.
 // TRLC-LINKS: REQ-TC-694
-fn apply(f: &mut Function, mut l: Loop, plan: &Plan) -> Copied {
+fn apply(f: &mut Function, (mut l, reenter_on): (Loop, bool), plan: &Plan) -> Copied {
     let copy = loopcopy::copy_loop(f, &mut l);
     let (test, mut repl) = entry_test(f, l.pre, &plan.set);
-    let (p1, _) = loopcopy::branch_to_copy(f, (&l, &copy), test);
+    let (mut p1, _) = loopcopy::branch_to_copy(f, (&l, &copy), test);
+    if reenter_on {
+        p1 = reenter(f, (&l, copy.blocks[&l.header]), (p1, &plan.set));
+    }
     for (key, w) in &plan.hoist {
         repl.insert(key.clone(), push_load(f, p1, (w.addr, w.ty)));
     }
@@ -406,6 +442,39 @@ fn apply(f: &mut Function, mut l: Loop, plan: &Plan) -> Copied {
     }
     let cl = copy.as_loop(&l, p1);
     (l.header, cl.header, copy.vals)
+}
+
+/// Re-entry: the copy (header `ch`, entered from `p1`) gets a preheader `E(params): br
+/// ch(params)` that `p1` branches to, and every back edge `latch -> header(args)` of the
+/// original loop `l` goes through a test `D(params)` of the words of `set` (the entry test
+/// again, on memory as the iteration left it): `cbr test, E(params), header(params)`. So the
+/// original loop runs only while the words still differ (Faust's first-sample pulse: the first
+/// iteration of the first call, not the whole first block) and the rest of the trip runs in
+/// the copy. Exact for the same reason as the entry test: the copy is entered, at whatever
+/// iteration, only when every word holds its constant. The original loop gets a second exit
+/// (to `E`) and its back edges a test; it runs only until the words settle ([`settles`]).
+/// Returns `E`, the copy's new single entry, which takes the loads of the read-only words.
+// TRLC-LINKS: REQ-TC-1283
+fn reenter(
+    f: &mut Function,
+    (l, ch): (&Loop, usize),
+    (p1, set): (usize, &BTreeMap<Key, Word>),
+) -> usize {
+    let e = loopcopy::copy_entry(f, p1, ch);
+    let to = |b: usize, args: &[Value]| Target {
+        block: Block(b as u32),
+        args: args.to_vec(),
+    };
+    for lb in loopcopy::latches(f, l) {
+        let tys: Vec<Type> = f.blocks[l.header].params.iter().map(|v| f.ty(*v)).collect();
+        let xs: Vec<Value> = tys.into_iter().map(|t| f.new_value(t)).collect();
+        let d = f.add_block().0 as usize;
+        f.blocks[d].params = xs.clone();
+        let (test, _) = entry_test(f, d, set);
+        f.blocks[d].term = Term::CondBr(test, to(e, &xs), to(l.header, &xs));
+        loopcopy::retarget(f, lb, (l.header, d));
+    }
+    e
 }
 
 #[cfg(test)]
@@ -460,15 +529,31 @@ bb3():
         )
     }
 
+    /// [`pulse`] with the pulse copied before it is set (`t = a[0]; ...; a[0] = 1; ...;
+    /// a[1] = t`): from `a[0] = 0` the words hold their constants only after two iterations.
+    fn late_pulse() -> String {
+        pulse(false)
+            .replace(
+                "  store %0, %3\n  %10: i32",
+                "  %19: i32 = load %0\n  store %0, %3\n  %10: i32",
+            )
+            .replace("  %19: i32 = load %0\n  store %5, %19", "  store %5, %19")
+    }
+
     /// Versions `@f` of `src`, compares it with the original for every pulse state and trip
     /// count, and returns the number of copies made.
     fn check(src: &str) -> usize {
+        check_with(src, false)
+    }
+
+    /// [`check`] with re-entry ([`super::reenter`]) on or off.
+    fn check_with(src: &str, reenter: bool) -> usize {
         let m0 = crate::parse_module(src).unwrap();
         let mut m1 = m0.clone();
-        let n = super::version_steady_words(&mut m1.funcs[0], &Default::default()).len();
+        let n = super::version_with(&mut m1.funcs[0], &Default::default(), reenter).len();
         crate::verify_module(&m1).unwrap_or_else(|e| panic!("{e}\n{m1}"));
         for (p0, p1) in [(0, 0), (1, 1), (1, 0), (0, 1), (1, 5)] {
-            for trips in [0, 1, 4] {
+            for trips in [0, 1, 2, 4] {
                 let run = |m: &crate::Module| {
                     let mut it = crate::Interp::new(m);
                     let a = it.addr_of("a").unwrap();
@@ -503,5 +588,37 @@ bb3():
         let mut m = crate::parse_module(&pulse(false)).unwrap();
         m.funcs[0].attrs.opt_size = true;
         assert!(super::version_steady_words(&mut m.funcs[0], &Default::default()).is_empty());
+    }
+
+    /// Back edges of the original loop that test the words and enter the copy.
+    fn reentries(src: &str) -> usize {
+        let mut m = crate::parse_module(src).unwrap();
+        let f = &mut m.funcs[0];
+        super::version_with(f, &Default::default(), true);
+        let tests_words = |b: &crate::ir::BlockData| {
+            b.insts.iter().any(|i| i.op == crate::Opcode::Load)
+                && matches!(b.term, crate::Term::CondBr(..))
+                && b.insts.len() <= 8
+        };
+        let preds = f.preds();
+        (0..f.blocks.len())
+            .filter(|b| tests_words(&f.blocks[*b]) && preds[*b].len() == 1)
+            .filter(|b| preds[*b][0].0 as usize != 0)
+            .count()
+    }
+
+    // TRLC-LINKS: REQ-TC-1283
+    #[test]
+    fn reentry_agrees_with_the_original() {
+        assert_eq!(check_with(&pulse(false), true), 1);
+        assert_ne!(late_pulse(), pulse(false));
+        assert_eq!(check_with(&late_pulse(), true), 1);
+        assert_eq!(check(&late_pulse()), 1);
+    }
+
+    // TRLC-LINKS: REQ-TC-1283
+    #[test]
+    fn reentry_tests_the_back_edge() {
+        assert_eq!(reentries(&pulse(false)), 1);
     }
 }

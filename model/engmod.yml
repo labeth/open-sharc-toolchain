@@ -620,6 +620,7 @@ publications:
   - REQ-TC-1280
   - REQ-TC-1281
   - REQ-TC-1282
+  - REQ-TC-1283
 inferenceHints:
   exclude:
   - target/**

@@ -11778,3 +11778,24 @@ requirements:
   verificationCriteria: sir tests/reassoc.rs shared_offsets_agree_and_save_a_step and
     a_single_chain_or_other_offsets_are_not_shared; crates/sharc-cc/tests/share_offsets.rs (the simulator's outputs
     equal the interpreter's on both CPUs with and without the setting); 0 of 192 listings differ with the setting off.
+- id: REQ-TC-1283
+  title: Steady copies entered after the first iterations
+  text: When the optimiser versions a loop, the toolchain shall, with SIR_STEADY_REENTRY at 1, branch from the back
+    edges of the original loop into the steady copy, directly for a parameter that every latch sets to the constant, and
+    after a test that the words hold their constants for memory words that every iteration stores.
+  status: draft
+  notes: |-
+    Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: steady entry after the first sample).
+    crates/sir/src/unswitch.rs version, crates/sir/src/steadymem.rs reenter, loopcopy copy_entry. Exact for the reasons
+    of REQ-TC-177 and REQ-TC-694: the copy is entered only when its assumption holds. Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: sir --lib steadymem::tests reentry_agrees_with_the_original (every pulse state and trip count, a
+    pulse that settles after two iterations; a re-entry without the test fails it) and reentry_tests_the_back_edge;
+    crates/sharc-cc/tests/steady_reentry.rs (the simulator's outputs equal the interpreter's on both CPUs with and
+    without the setting); 0 of 192 listings differ with the setting off.

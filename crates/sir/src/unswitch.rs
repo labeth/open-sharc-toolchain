@@ -14,6 +14,11 @@
 //! conditional jump per call (not taken 1 cycle, taken 4 with the aborted fetches, PGR 4-16,
 //! 4-115) against a conditional move per select and iteration (PGR 4-91). Design:
 //! research compiler-ideas/selects/DESIGN.md section 4.1; decision ADR-TC-UNSWITCH-SINK.
+//!
+//! Re-entry (`SIR_STEADY_REENTRY=1`, off by default; docs/perf.md): the original loop of a
+//! steady-state copy branches back into the copy instead of to its own header, since every
+//! latch passes `K`. The original then runs at most one iteration (Faust: the first sample of
+//! the first call) and the rest of the trip runs in the copy.
 
 use crate::ir::*;
 use crate::loopcopy::{self, Loop, LoopCopy};
@@ -226,9 +231,11 @@ fn apply(f: &mut Function, l: Loop, picked: &[Cand]) -> Vec<Copied> {
     let mut loops: Vec<(Loop, BTreeMap<Value, Value>)> = vec![(l, BTreeMap::new())];
     for c in picked {
         let mut next = Vec::new();
+        // Re-entry only for the last split: no copy of the original is made after it.
+        let reenter = reentry_on() && matches!(c, Cand::Steady(..)) && Some(c) == picked.last();
         for (mut lp, vm) in loops {
             let cc = rename(*c, &vm);
-            let (copy, cl) = version(f, &mut lp, cc);
+            let (copy, cl) = version(f, (&mut lp, reenter), cc);
             copied.push((lp.header, cl.header, copy.vals.clone()));
             let mut cvm = vm.clone();
             cvm.extend(copy.vals);
@@ -268,7 +275,7 @@ pub(crate) fn push_const(f: &mut Function, b: usize, (t, n): (Type, i64)) -> Val
 /// by its constant (and for a condition, the original gets `false`). Returns the copy and
 /// its loop; `l` gets its new preheader.
 // TRLC-LINKS: REQ-TC-177
-fn version(f: &mut Function, l: &mut Loop, c: Cand) -> (LoopCopy, Loop) {
+fn version(f: &mut Function, (l, reenter): (&mut Loop, bool), c: Cand) -> (LoopCopy, Loop) {
     let copy = loopcopy::copy_loop(f, l);
     let pre = l.pre;
     let (test, known, in_copy) = match c {
@@ -288,10 +295,24 @@ fn version(f: &mut Function, l: &mut Loop, c: Cand) -> (LoopCopy, Loop) {
         let kf = push_const(f, pre, (Type::I1, 0));
         replace_in(f, (l, v), kf);
     }
-    let (p1, p0) = loopcopy::branch_to_copy(f, (l, &copy), test);
+    let (mut p1, p0) = loopcopy::branch_to_copy(f, (l, &copy), test);
+    if reenter {
+        // Every latch passes the constant (`latch_const`): from the second iteration on the
+        // copy's assumption holds, so the original runs at most one iteration.
+        p1 = loopcopy::copy_entry(f, p1, copy.blocks[&l.header]);
+        loopcopy::retarget_back_edges(f, l, p1);
+    }
     let cl = copy.as_loop(l, p1);
     l.pre = p0;
     (copy, cl)
+}
+
+/// `SIR_STEADY_REENTRY=1` sends the original loop of a steady copy to the copy once the
+/// assumption holds (the original's back edges go to the copy's entry; for memory words,
+/// crate::steadymem; off by default).
+// TRLC-LINKS: REQ-TC-1283
+pub(crate) fn reentry_on() -> bool {
+    std::env::var("SIR_STEADY_REENTRY").is_ok_and(|v| v == "1")
 }
 
 /// `cmp.eq a, b` at the end of block `b`.

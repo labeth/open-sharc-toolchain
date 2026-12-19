@@ -1227,6 +1227,14 @@ hand-written assembly, each behind its own setting and off by default (with them
   right before the first chain, in the block that dominates all of them. Placed at `x`'s
   definition it lengthened live ranges and cost spills (+2 / +3 instructions in rotary's
   steady loop). The rewrite is exact in wrapping arithmetic.
+- **Steady copies entered after the first iterations** (`SIR_STEADY_REENTRY=1`, sir
+  `unswitch` and `steadymem`, REQ-TC-1283). A loop can be versioned on a steady state: a
+  header parameter that every latch sets to one constant, or memory words that every
+  iteration stores one constant to. Until now its general copy ran the whole first call. Now
+  the general copy's back edges go to the steady copy. For a parameter they go there
+  directly, since it holds the constant after one iteration. For memory they go after a test
+  of the words, and only when every word is stored in a block that dominates each latch, so
+  the words settle. The general copy then runs only Faust's first sample.
 
 Rotary (Faust, `-O2 -ffast-math`, outputs bit-identical, hash a038b3a2): cycles per sample of
 the compute function on the adsp-2146x / adsp-2156x, and the number of the 192 identity
@@ -1238,6 +1246,10 @@ listings that change with the setting:
 | `SHARC_CC_MODE_FILL=1` | 545.6 / 584.8 | 13 |
 | `SHARC_CC_POSTMOD_PAST=1` | 540.4 / 585.4 | 93 |
 | `SIR_SHARE_OFFSETS=1` | 541.2 / 580.9 | 12 |
+| `SIR_STEADY_REENTRY=1` | 557.9 / 577.8 | 8 |
+| all four | 545.0 / 576.9 | - |
+| all but re-entry | 537.2 / 586.9 | - |
+| post-modify and shared offsets | 539.3 / 580.9 | - |
 
 Filled toggles shorten rotary's loops by 2 / 1 instructions (2146x 540 / 504 -> 538 / 503,
 2156x 572 / 533 -> 571 / 532), but the simulator charges more than that saves. On the 2146x,
@@ -1249,8 +1261,22 @@ has inner jumps. Before the cache check was added, a fourth fill cost 548.3 cycl
 sample. On the 2156x, the PM loads after a fill stall where the compiler's DAG and result
 stall estimate expects none. So the setting stays off until both estimates match the
 simulator for code like this.
+
 Post-modify stores save two instructions in rotary's steady loop on the 2146x
 (540 / 504 -> 538 / 502). On the 2156x the allocator then picks another variant, whose
 steady loop is one instruction longer (533 -> 534), and the result is +2.8.
-Rotary's steady loop shrinks from 504 to 500 instructions on the 2146x and from 533 to 532
-on the 2156x.
+
+Shared offsets shrink rotary's steady loop from 504 to 500 instructions on the 2146x and
+from 533 to 532 on the 2156x.
+
+Re-entry shortens the first call of rotary and gives the 2156x -4.8 cycles per sample. On
+the 2146x, the allocation-variant cost model picks the struct-stream variant once the
+general copy is no longer a DO loop (12531 against 12781 estimated). Its steady loop is
+12 instructions longer (516 against 504), and the result is +15.4. The SIR of both steady
+loops is the same, so the loss comes from that variant choice.
+
+Together the effects do not add up, because each setting shifts the allocator's variant
+choice and the code layout. With all four on, the 2156x gains 5.7 cycles per sample and
+the 2146x loses 2.5. Without re-entry, the 2146x gains 5.3 and the 2156x loses 4.3.
+Post-modify and shared offsets alone give -3.2 / -1.7. Every run gives the same
+outputs.

@@ -411,3 +411,57 @@ pub(crate) fn branch_to_copy(
     f.blocks[l.pre].term = Term::CondBr(test, t(p1), t(p0));
     (p1, p0)
 }
+
+/// A new single entry `E(params): br header(params)` for the copy headed by `ch`, which its
+/// preheader `p1` (`br ch(args)`) now branches to; other blocks may branch to `E` too and the
+/// copy keeps one entry block. Returns `E`.
+// TRLC-LINKS: REQ-TC-1283
+pub(crate) fn copy_entry(f: &mut Function, p1: usize, ch: usize) -> usize {
+    let tys: Vec<Type> = f.blocks[ch].params.iter().map(|v| f.ty(*v)).collect();
+    let ys: Vec<Value> = tys.into_iter().map(|t| f.new_value(t)).collect();
+    let e = jump_block(
+        f,
+        ys.clone(),
+        Target {
+            block: Block(ch as u32),
+            args: ys,
+        },
+    );
+    for t in f.blocks[p1].term.targets_mut() {
+        t.block = Block(e as u32);
+    }
+    e
+}
+
+/// The blocks of `l` that branch back to its header.
+// TRLC-LINKS: REQ-TC-1283
+pub(crate) fn latches(f: &Function, l: &Loop) -> Vec<usize> {
+    l.body
+        .iter()
+        .copied()
+        .filter(|b| {
+            f.blocks[*b]
+                .term
+                .targets()
+                .iter()
+                .any(|t| t.block.0 as usize == l.header)
+        })
+        .collect()
+}
+
+/// Points every back edge `latch -> header(args)` of `l` at `to(args)`.
+// TRLC-LINKS: REQ-TC-1283
+pub(crate) fn retarget_back_edges(f: &mut Function, l: &Loop, to: usize) {
+    for lb in latches(f, l) {
+        retarget(f, lb, (l.header, to));
+    }
+}
+
+/// Points the branches of block `b` to `from` at `to`, with the same arguments.
+// TRLC-LINKS: REQ-TC-1283
+pub(crate) fn retarget(f: &mut Function, b: usize, (from, to): (usize, usize)) {
+    let targets = f.blocks[b].term.targets_mut().into_iter();
+    for t in targets.filter(|t| t.block.0 as usize == from) {
+        t.block = Block(to as u32);
+    }
+}
