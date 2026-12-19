@@ -65,6 +65,18 @@ pub(crate) struct HalfStates {
     scratch: Vec<usize>,
 }
 
+// TRLC-LINKS: REQ-TC-1303
+/// Whether the commutative ops among `ops` all have one pair of role groups.
+fn one_group_pair(cx: &Ctx, ops: &[usize]) -> bool {
+    let groups = |o: &usize| {
+        let roles = cx.roles[*o].as_ref().filter(|_| is_comm_pair(cx, *o))?;
+        Some((cx.m.group(roles[0]), cx.m.group(roles[1])))
+    };
+    let mut all = ops.iter().filter_map(groups);
+    let first = all.next();
+    all.all(|g| Some(g) == first)
+}
+
 /// The most multisets and answers [`HalfStates`] keeps before it starts again.
 const HALF_STATES: usize = 1 << 14;
 const HALF_ANSWERS: usize = 1 << 20;
@@ -76,16 +88,9 @@ impl HalfStates {
     /// could then decide a unit's colour).
     fn find(&mut self, cx: &Ctx, ops: impl Iterator<Item = usize>) -> Option<(u32, u32)> {
         self.scratch.clear();
-        let mut groups = None;
-        for o in ops {
-            if is_comm_pair(cx, o) {
-                let roles = cx.roles[o].as_ref()?;
-                let g = (cx.m.group(roles[0]), cx.m.group(roles[1]));
-                if *groups.get_or_insert(g) != g {
-                    return None;
-                }
-            }
-            self.scratch.push(o);
+        self.scratch.extend(ops);
+        if !one_group_pair(cx, &self.scratch) {
+            return None;
         }
         self.scratch.sort_unstable();
         if let Some(&id) = self.ids.get(&self.scratch[..]) {
@@ -141,13 +146,11 @@ impl PairMemo {
         for (half, set) in self.units.iter_mut().enumerate() {
             set.clear();
             set.resize(words, 0);
-            for &(m, a) in &self.packed {
-                let o = if half == 0 { m } else { a };
-                for &v in &r.cx.g.ops[o].srcs {
-                    let u = r.val_units[v];
-                    set[u / 64] |= 1 << (u % 64);
-                }
-            }
+            let pick = |&(m, a): &(usize, usize)| if half == 0 { m } else { a };
+            self.packed
+                .iter()
+                .map(pick)
+                .for_each(|o| mark_units(r, o, set));
         }
     }
 
@@ -233,6 +236,15 @@ impl PairMemo {
             return false;
         }
         !self.shares(r, 1, a) || self.half(r, 1, a)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1300
+/// Set the bits of op `o`'s operand units in `set`.
+fn mark_units(r: &Rows, o: usize, set: &mut [u64]) {
+    for &v in &r.cx.g.ops[o].srcs {
+        let u = r.val_units[v];
+        set[u / 64] |= 1 << (u % 64);
     }
 }
 

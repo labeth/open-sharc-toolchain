@@ -1026,12 +1026,12 @@ impl MatchState {
 /// `slack_floor > 0`) collapsing any node's slack below its per-node target floor.
 fn try_relax_add(
     s: &Ims,
-    (b, orig, used_a): (&mut MatchBounds, &[i32], &[bool]),
-    (m, a, off, slack_floor): (usize, usize, i32, i32),
+    (b, orig, _used_a): (&mut MatchBounds, &[i32], &[bool]),
+    cand: (usize, usize, i32, i32),
 ) -> bool {
     RELAX.with(|cell| {
         let mut x = cell.take();
-        let ok = relax_in(s, (b, orig, used_a), (m, a, off, slack_floor), &mut x);
+        let ok = relax_in(s, (b, &mut x), (orig, cand));
         x.finish(b, ok);
         cell.set(x);
         ok
@@ -1039,13 +1039,13 @@ fn try_relax_add(
 }
 
 // TRLC-LINKS: REQ-TC-911, REQ-TC-970, REQ-TC-1301
-/// [`try_relax_add`]'s relaxation in the buffers `x`, which keep each changed op's bounds
-/// before the change: the same steps, in the same order, as on a copy of the bounds.
+/// [`try_relax_add`]'s relaxation of candidate `(m, a, off, slack_floor)` in the buffers `x`,
+/// which keep each changed op's bounds before the change: the same steps, in the same order,
+/// as on a copy of the bounds.
 fn relax_in(
     s: &Ims,
-    (b, orig, used_a): (&mut MatchBounds, &[i32], &[bool]),
-    (m, a, off, slack_floor): (usize, usize, i32, i32),
-    x: &mut Relax,
+    (b, x): (&mut MatchBounds, &mut Relax),
+    (orig, (m, a, off, slack_floor)): (&[i32], (usize, usize, i32, i32)),
 ) -> bool {
     let MatchBounds {
         est,
@@ -1055,25 +1055,44 @@ fn relax_in(
         fixed,
     } = b;
     x.begin(est.len());
+    if !tie_pair((est, lst), (m, a, off), x) {
+        return false;
+    }
+    let arcs = (&**fixed, &pair_out[..], &pair_in[..]);
+    let relaxed = spfa_est((arcs, (m, a, off)), (est, lst), x).is_some()
+        && spfa_lst((arcs, (m, a, off)), (est, lst), x).is_some();
+    relaxed && floors_hold((s, fixed, est, lst), x, (orig, slack_floor))
+}
+
+// TRLC-LINKS: REQ-TC-970, REQ-TC-1301
+/// After a relaxation: no node's slack crushed below its floor (`slack_floor > 0`) and, unless
+/// `slack_floor < 0`, the EDF density test holds.
+fn floors_hold(
+    (s, fixed, est, lst): (&Ims, &Fixed, &[i32], &[i32]),
+    x: &mut Relax,
+    (orig, slack_floor): (&[i32], i32),
+) -> bool {
+    if slack_floor > 0 && slack_crushed(&s.rows, (&x.old, orig, est, lst), slack_floor) {
+        return false;
+    }
+    slack_floor < 0 || edf_feasible(fixed, (est, lst), &mut x.edf)
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-1301
+/// Bind `t[a] == t[m] + off` on the bounds of `m` and `a` themselves (kept in `x` first);
+/// whether both stay non-empty.
+fn tie_pair(
+    (est, lst): (&mut [i32], &mut [i32]),
+    (m, a, off): (usize, usize, i32),
+    x: &mut Relax,
+) -> bool {
     x.save((m, est[m], lst[m]));
     x.save((a, est[a], lst[a]));
     est[a] = est[a].max(est[m] + off);
     est[m] = est[m].max(est[a] - off);
     lst[m] = lst[m].min(lst[a] - off);
     lst[a] = lst[a].min(lst[m] + off);
-    if est[m] > lst[m] || est[a] > lst[a] {
-        return false;
-    }
-    let arcs = (&**fixed, &pair_out[..], &pair_in[..]);
-    if spfa_est(arcs, (m, a, off), (est, lst), x).is_none()
-        || spfa_lst(arcs, (m, a, off), (est, lst), x).is_none()
-    {
-        return false;
-    }
-    if slack_floor > 0 && slack_crushed(&s.rows, (&x.old, orig, est, lst), slack_floor) {
-        return false;
-    }
-    slack_floor < 0 || edf_feasible(fixed, (est, lst), (used_a, a), &mut x.edf)
+    est[m] <= lst[m] && est[a] <= lst[a]
 }
 
 thread_local! {
@@ -1181,7 +1200,6 @@ impl Relax {
 fn edf_feasible(
     fixed: &Fixed,
     (est, lst): (&[i32], &[i32]),
-    (_used_a, _new_a): (&[bool], usize),
     (mul_ivs, alu_ivs, starts): &mut (Vec<u64>, Vec<u64>, Vec<i32>),
 ) -> bool {
     mul_ivs.clear();
@@ -1289,8 +1307,7 @@ type Arcs<'b> = (&'b Fixed, &'b [Vec<(usize, i32)>], &'b [Vec<(usize, i32)>]);
 // TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Forward SPFA propagating `est` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
 fn spfa_est(
-    arcs: Arcs<'_>,
-    extra: (usize, usize, i32),
+    (arcs, extra): (Arcs<'_>, (usize, usize, i32)),
     (est, lst): (&mut [i32], &[i32]),
     x: &mut Relax,
 ) -> Option<()> {
@@ -1344,8 +1361,7 @@ fn relax_est_one(
 // TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Backward SPFA propagating `lst` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
 fn spfa_lst(
-    arcs: Arcs<'_>,
-    extra: (usize, usize, i32),
+    (arcs, extra): (Arcs<'_>, (usize, usize, i32)),
     (est, lst): (&[i32], &mut [i32]),
     x: &mut Relax,
 ) -> Option<()> {
