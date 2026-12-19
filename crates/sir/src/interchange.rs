@@ -25,7 +25,10 @@
 //! * shape: straight-line blocks; the section loop's trip count `T = K - k0` and every value
 //!   except the carried `x` are the same for every sample (they depend neither on `i` nor on
 //!   `x`); its memory accesses are at affine addresses `base + a * t + c` of the section
-//!   number `t` (pointer induction variables `c += 5`, or `c[k].b0` indexing);
+//!   number `t` (pointer induction variables `c += 5`, or `c[k].b0` indexing); every
+//!   address of one symbol (`addr @st` however many copies of it the body uses) is one
+//!   base, so a state word's load and store are one group: the same word read and written
+//!   in its own section is the section's recurrence, not an overlap between sections;
 //! * the words section `t` stores are touched by no other section (per base the accessed
 //!   offsets fit in one step `a`); then every word's accesses keep their order;
 //! * run time: `n - i0 >= 1` and `1 <= T < 2^20`; the spans of the bases that the sections
@@ -914,8 +917,9 @@ fn section_ivs(
     ivs
 }
 
-// TRLC-LINKS: REQ-TC-211
-/// The body's loads and stores with their addresses as `base + step * t + offset`.
+// TRLC-LINKS: REQ-TC-211, REQ-TC-1160
+/// The body's loads and stores with their addresses as `base + step * t + offset`; the
+/// addresses of one symbol share one base.
 fn section_accesses(
     cx: &Cx,
     n: &Nest,
@@ -935,12 +939,36 @@ fn section_accesses(
             off: 0,
         })
     };
+    // One base per symbol: every `addr @sym+off` of the accesses is `rep + (off - rep_off)`
+    // for the first one met, so the words of one array are one group whichever copy of its
+    // address an access uses (else a load group and a store group of the same words would
+    // need a run-time test that can never pass).
+    let mut reps: BTreeMap<String, (Value, i64)> = BTreeMap::new();
+    // Test switch `interchange_group_per_value`: one group per address value, as before
+    // REQ-TC-1160 (with its run-time test left out, the state is not carried).
+    let split = crate::opt::inject::on("interchange_group_per_value");
+    let mut canon = |l: Lin| {
+        let Some(Inst {
+            op: Opcode::Addr,
+            imm: Imm::Sym(s, off),
+            ..
+        }) = l.base.and_then(|b| cx.inst(b)).filter(|_| !split)
+        else {
+            return l;
+        };
+        let (rep, rep_off) = *reps.entry(s.clone()).or_insert((l.base.unwrap(), *off));
+        Lin {
+            base: Some(rep),
+            t: l.t,
+            off: l.off + off - rep_off,
+        }
+    };
     let mut accs = Vec::new();
     for (b, j, x) in body_copy(f, n) {
         let Some((addr, words, store)) = access_of(f, &x) else {
             continue;
         };
-        let mut leaf = |w: Value| ivs.get(&w).copied().or_else(|| inv_ptr(w));
+        let mut leaf = |w: Value| ivs.get(&w).copied().or_else(|| inv_ptr(w)).map(&mut canon);
         let lin = lin(cx, (addr, 0), &mut leaf).or_else(|| fail("section address"))?;
         if lin.base.is_none() {
             return fail("absolute address");

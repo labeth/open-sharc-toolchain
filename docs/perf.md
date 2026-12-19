@@ -660,6 +660,17 @@ where one of them is stored, and the input equal to or disjoint from the output.
 proves is handed to `promote_loop_memory` (the versioning assumptions), so no second test
 per section is needed.
 
+The bases are per symbol (REQ-TC-1160): the natural form `st[s][0]`, `c[s][3]` over global
+arrays reaches the pass with one `addr @st` per access, and with one group per address
+value the load group and the store group of the same state words needed a run-time test
+that never passed (about 400 instructions of dead interchanged code per function). Worse,
+the facts of that test called the two groups disjoint, so had the test passed, promotion
+would have kept the first sample's state for the whole block. `addr @sym+off` now maps to
+the first such address met plus the offset difference, so the state of one section is one
+group and its load and store a recurrence within the section.
+`crates/sharc-cc/tests/interchange_biquad.rs` runs DF2 and TDF2 with S = 1, 4 and 8 on both
+CPUs, with the run-time test and with the interchanged copy forced, against the interpreter.
+
 Pass order (agreed with the sibling plan's unrolling and if-conversion work):
 `licm` -> `interchange_cascades` -> `version_loops` -> `promote_loop_memory` -> ... ->
 `jam_outer_pairs`. `unroll_small_loops` runs before `licm` and skips the section loop of
