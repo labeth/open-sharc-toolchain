@@ -125,10 +125,10 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_WRITE_THROUGH",
-        "0",
+        "1",
         "the record's words kept in the kernel's instance from call to call and written \
          through: copied in where the kernel refills, the ones the loop stores copied back \
-         after every call, so the program's words stay current (4.40)",
+         after every call, so the program's words stay current (4.40); on by default (REQ-TC-1174)",
     ),
     s(
         "SIR_CLOCK_LAZY_SHADOWS",
@@ -381,7 +381,7 @@ mod tests {
         SETTINGS.iter().find(|x| x.name == name).unwrap().default
     }
 
-    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092, REQ-TC-1120, REQ-TC-1152
+    // TRLC-LINKS: REQ-TC-944, REQ-TC-1080, REQ-TC-1092, REQ-TC-1120, REQ-TC-1152, REQ-TC-1174
     /// The flip (clocking.md 4.34): the master switch on, kept words and lazy shadows off,
     /// the unprofiled bound at 2; the decision before the search on (4.35); two kernels for a
     /// loop with level tests (4.37); the lean fire (4.39).
@@ -397,6 +397,7 @@ mod tests {
             ("SIR_CLOCK_LEAVE", "1"),
             ("SIR_CLOCK_PRESEARCH", "1"),
             ("SIR_CLOCK_LEAN_FIRE", "1"),
+            ("SIR_CLOCK_WRITE_THROUGH", "1"),
         ];
         for (name, value) in want {
             assert_eq!(default(name), value, "{name}");

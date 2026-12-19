@@ -2674,6 +2674,11 @@ trace: "the kernel keeps its record of 33 words, 33 written through after each c
 
 The kernels, the routines and the search are not touched: the compile time is today's.
 
+**On by default** (REQ-TC-1174): with the lean fire on, the bench is faster on both CPUs (121.7 / 141.7 -> 119.2 /
+139.3), the held tone too (143.2 / 164.7 -> 140.5 / 161.9; hash 008d70a0), every fire equal (192.0 / 205.9: the gain
+decision keeps no kernel there), the compile time the same. Unlike kept words it asks nothing of code outside the
+module. `SIR_CLOCK_WRITE_THROUGH=0` gives the copy in and back of every call.
+
 ### 4.41 The lean kernel call: saves its callers make and need nothing of (REQ-TC-1173, draft, 2026-12-19)
 
 Agent call1. A kernel saves the callee-saved registers it writes in its frame and restores them on every way out, as
