@@ -201,8 +201,7 @@ fn is_comm_pair(cx: &Ctx, o: usize) -> bool {
 /// Apply fixed (non-commutative or unary) role masks and coarse half-masks for commutative
 /// ops; returns `None` on an empty register mask, else the commutative ops to resolve.
 fn apply_fixed(
-    cx: &Ctx,
-    ops: &[usize],
+    (cx, ops): (&Ctx, &[usize]),
     (units, mask): (&[usize], &mut [u16]),
     comm: &mut Vec<usize>,
 ) -> Option<()> {
@@ -276,8 +275,7 @@ fn seed_unit_color(
 // TRLC-LINKS: REQ-TC-912
 /// Build the flat opposite-role graph and pre-colors for commutative packed ops `comm`.
 fn fill_comm_graph(
-    cx: &Ctx,
-    comm: &[usize],
+    (cx, comm): (&Ctx, &[usize]),
     (units, mask): (&[usize], &[u16]),
     (fg, color, touched): (&mut FlatGraph, &mut [Option<u8>], &mut Vec<usize>),
 ) -> Option<()> {
@@ -375,7 +373,7 @@ pub(super) fn half_ops_consistent(r: &Rows, ops: &[usize]) -> bool {
     b.mask.clear();
     b.mask.extend_from_slice(&r.base_mask);
     b.comm.clear();
-    let ok = apply_fixed(r.cx, ops, (&r.val_units, &mut b.mask), &mut b.comm).is_some()
+    let ok = apply_fixed((r.cx, ops), (&r.val_units, &mut b.mask), &mut b.comm).is_some()
         && comm_two_colorable_in(r.cx, &mut b, &r.val_units);
     HALF_SCRATCH.with(|s| s.set(b));
     ok
@@ -391,8 +389,7 @@ fn comm_two_colorable_in(cx: &Ctx, b: &mut HalfScratch, units: &[usize]) -> bool
     b.color.resize(nv, None);
     b.touched.clear();
     let built = fill_comm_graph(
-        cx,
-        &b.comm,
+        (cx, &b.comm),
         (units, &b.mask),
         (&mut b.graph, &mut b.color, &mut b.touched),
     );

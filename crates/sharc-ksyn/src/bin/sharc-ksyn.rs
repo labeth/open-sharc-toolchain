@@ -223,61 +223,60 @@ fn raced(a: &Args, model: Model) {
         })
         .collect();
     let out = search::race_why(&forms, b.jobs);
-    let mut best: Option<(i32, usize, Schedule, Vec<Vec<Spill>>)> = None;
-    for (k, (o, kn)) in out.into_iter().zip(known).enumerate() {
-        let got = match (o, kn) {
-            (search::Raced::Known, Some((s, sp))) => {
-                eprintln!(
-                    "form {k} ({}): ii {} replayed from the cache",
-                    files[k], s.ii
-                );
-                Some((s, sp))
-            }
-            (search::Raced::Searched(f), _) => match *f {
-                Ok(f) => {
-                    eprintln!(
-                        "form {k} ({}): ii {} layer {}",
-                        files[k], f.sched.ii, f.layer
-                    );
-                    if let Some(file) = file {
-                        let r = cache::Record {
-                            ii: f.sched.ii,
-                            knobs: f.knobs.clone(),
-                            spills: f.spills.clone(),
-                        };
-                        cache::put(file, keys[k], &r).expect("write cache");
-                    }
-                    Some((f.sched, f.spills))
-                }
-                Err(d) => {
-                    eprintln!("form {k} ({}): declined: {d}", files[k]);
-                    None
-                }
-            },
-            (search::Raced::Beaten(ii), _) => {
-                eprintln!(
-                    "form {k} ({}): beaten (no schedule below II {ii})",
-                    files[k]
-                );
-                if let Some(file) = file {
-                    cache::put_above(file, keys[k], ii).expect("write cache");
-                }
-                None
-            }
-            (search::Raced::Known, None) => None,
-        };
-        if let Some((s, sp)) = got {
-            if best.as_ref().is_none_or(|b| s.ii < b.0) {
-                best = Some((s.ii, k, s, sp));
-            }
+    let got = out.into_iter().zip(known).enumerate();
+    let got = got.map(|(k, (o, kn))| taken((k, files[k]), (o, kn), (file, keys[k])));
+    let mut best: Option<(usize, Scheduled)> = None;
+    for (k, g) in got.enumerate() {
+        let Some((s, sp)) = g else { continue };
+        if best.as_ref().is_none_or(|b| s.ii < b.1 .0.ii) {
+            best = Some((k, (s, sp)));
         }
     }
-    let Some((_, k, s, sp)) = best else {
+    let Some((k, (s, sp))) = best else {
         eprintln!("no schedule");
         return;
     };
     eprintln!("kept form {k} ({})", files[k]);
     show(a, (&descs[k], &cxs[k]), (s, sp));
+}
+
+// TRLC-LINKS: REQ-TC-1271, REQ-TC-1272
+/// Form `k` (file `name`)'s schedule from its race outcome `o` (`known`: its cache record's),
+/// a line printed for it and its record or beaten mark written to the cache `file` under
+/// `key`; none when it has none.
+fn taken(
+    (k, name): (usize, &str),
+    (o, known): (search::Raced, Option<Scheduled>),
+    (file, key): (Option<&std::path::Path>, u64),
+) -> Option<Scheduled> {
+    use sharc_ksyn::cache;
+    match (o, known) {
+        (search::Raced::Known, Some((s, sp))) => {
+            eprintln!("form {k} ({name}): ii {} replayed from the cache", s.ii);
+            Some((s, sp))
+        }
+        (search::Raced::Known, None) => None,
+        (search::Raced::Searched(f), _) => {
+            let f = (*f)
+                .map_err(|d| eprintln!("form {k} ({name}): declined: {d}"))
+                .ok()?;
+            eprintln!("form {k} ({name}): ii {} layer {}", f.sched.ii, f.layer);
+            let r = cache::Record {
+                ii: f.sched.ii,
+                knobs: f.knobs.clone(),
+                spills: f.spills.clone(),
+            };
+            file.into_iter()
+                .for_each(|c| cache::put(c, key, &r).expect("write cache"));
+            Some((f.sched, f.spills))
+        }
+        (search::Raced::Beaten(ii), _) => {
+            eprintln!("form {k} ({name}): beaten (no schedule below II {ii})");
+            file.into_iter()
+                .for_each(|c| cache::put_above(c, key, ii).expect("write cache"));
+            None
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-782, REQ-TC-843

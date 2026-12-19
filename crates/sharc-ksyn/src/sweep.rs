@@ -177,7 +177,31 @@ pub(crate) fn cap_from((i, reach): (usize, i32), (k, w): (usize, i32)) -> i32 {
 /// settled nothing below its cap is [`Raced::Beaten`]: its search's result, whatever it is,
 /// loses to the lane that capped it.
 pub(crate) fn race(lanes: Vec<Lane>, jobs: u32) -> Vec<Raced> {
-    let pool = Pool {
+    let pool = pool_of(&lanes);
+    for (k, l) in lanes.iter().enumerate() {
+        if let Entry::Known(w) = l.entry {
+            pool.publish(k, w);
+        }
+    }
+    run_pool(&pool, threads_for(&lanes, jobs));
+    let caps: Vec<i32> = pool
+        .lane
+        .iter()
+        .map(|s| s.cap.load(Ordering::SeqCst))
+        .collect();
+    let book = pool.book.into_inner().unwrap_or_else(|e| e.into_inner());
+    lanes
+        .iter()
+        .zip(book.runs)
+        .zip(caps)
+        .map(|((l, runs), cap)| outcome(l, runs, cap))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1271
+/// The race's pool over `lanes`: nothing run, no cap.
+fn pool_of<'p, 'r>(lanes: &'p [Lane<'r>]) -> Pool<'p, 'r> {
+    Pool {
         lane: lanes
             .iter()
             .map(|_| LaneState {
@@ -190,13 +214,13 @@ pub(crate) fn race(lanes: Vec<Lane>, jobs: u32) -> Vec<Raced> {
             runs: lanes.iter().map(|_| BTreeMap::new()).collect(),
             read_to: lanes.iter().map(|_| false).collect(),
         }),
-        lanes: &lanes,
-    };
-    for (k, l) in lanes.iter().enumerate() {
-        if let Entry::Known(w) = l.entry {
-            pool.publish(k, w);
-        }
+        lanes,
     }
+}
+
+// TRLC-LINKS: REQ-TC-1061, REQ-TC-1271
+/// The threads a race of `lanes` takes with `jobs`: no more than it has IIs to run.
+fn threads_for(lanes: &[Lane], jobs: u32) -> u32 {
     let span: i64 = lanes
         .iter()
         .filter(|l| matches!(l.entry, Entry::Run(_)))
@@ -204,7 +228,12 @@ pub(crate) fn race(lanes: Vec<Lane>, jobs: u32) -> Vec<Raced> {
         .filter(|&n| n > 0)
         .sum();
     let span = u32::try_from(span).unwrap_or(u32::MAX).max(1);
-    let threads = jobs.clamp(1, MAX_JOBS).min(span);
+    jobs.clamp(1, MAX_JOBS).min(span)
+}
+
+// TRLC-LINKS: REQ-TC-1061, REQ-TC-1271
+/// `pool`'s work on `threads` threads (on this one when none can be started).
+fn run_pool(pool: &Pool, threads: u32) {
     let work = || pool.work();
     if threads == 1 {
         work();
@@ -222,18 +251,6 @@ pub(crate) fn race(lanes: Vec<Lane>, jobs: u32) -> Vec<Raced> {
             (0..failed).for_each(|_| work());
         });
     }
-    let caps: Vec<i32> = pool
-        .lane
-        .iter()
-        .map(|s| s.cap.load(Ordering::SeqCst))
-        .collect();
-    let book = pool.book.into_inner().unwrap_or_else(|e| e.into_inner());
-    lanes
-        .iter()
-        .zip(book.runs)
-        .zip(caps)
-        .map(|((l, runs), cap)| outcome(l, runs, cap))
-        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-1271
@@ -301,11 +318,9 @@ impl Pool<'_, '_> {
         let open = |k: usize| {
             let ii = book.next[k];
             let l = &self.lanes[k];
-            let ok = matches!(l.entry, Entry::Run(_))
-                && ii <= l.iis.1
-                && ii <= self.lane[k].low.load(Ordering::SeqCst)
-                && !self.needless(k, ii);
-            ok.then_some((ii, k))
+            let runs = matches!(l.entry, Entry::Run(_)) && ii <= l.iis.1;
+            let wanted = ii <= self.lane[k].low.load(Ordering::SeqCst) && !self.needless(k, ii);
+            (runs && wanted).then_some((ii, k))
         };
         let pick = (0..self.lanes.len()).filter_map(open).min();
         if let Some((_, k)) = pick {
@@ -657,60 +672,89 @@ mod tests {
         let c: Vec<(Vec<u64>, bool)> = vec![(vec![3], false); 6];
         let tables = [&a, &b, &c];
         for (x, y) in [(0, 1), (1, 0), (0, 2), (2, 0), (2, 1)] {
-            let (tx, ty) = (tables[x], tables[y]);
-            let hi = 10 + tx.len() as i32 - 1;
-            let run = |t: &'static [(Vec<u64>, bool)]| {
-                move |ii: i32, w: &Watch| {
-                    let (steps, hit) = &t[(ii - 10) as usize];
-                    fake(ii, (steps, *hit), w)
-                }
+            let leak = |t: &Vec<(Vec<u64>, bool)>| -> &'static [(Vec<u64>, bool)] {
+                Box::leak(t.clone().into_boxed_slice())
             };
-            let (tx, ty): (&'static [_], &'static [_]) = (
-                Box::leak(tx.clone().into_boxed_slice()),
-                Box::leak(ty.clone().into_boxed_slice()),
-            );
-            let (rx, ry) = (run(tx), run(ty));
+            let pair = (leak(tables[x]), leak(tables[y]));
+            let settings = [1, 2, 3, 8]
+                .into_iter()
+                .flat_map(|j| [(j, 0), (j, 1)])
+                .flat_map(|(j, r)| [(j, r, false), (j, r, true)]);
             for budget in (0..60).step_by(3).map(Some).chain([None]) {
-                let want = [alone(tx, budget), alone(ty, budget)];
-                let best = if want[1] < want[0] { 1 } else { 0 };
-                for (jobs, reach) in [1, 2, 3, 8].into_iter().flat_map(|j| [(j, 0), (j, 1)]) {
-                    for known in [false, true] {
-                        let lane = |k: usize| Lane {
-                            iis: (10, hi),
-                            budget,
-                            entry: match (known && k == best, k) {
-                                (true, _) => Entry::Known(want[k]),
-                                (false, 0) => Entry::Run(&rx),
-                                (false, _) => Entry::Run(&ry),
-                            },
-                            reach: Some(reach),
-                            above: None,
-                        };
-                        let out = race(vec![lane(0), lane(1)], jobs);
-                        for (k, o) in out.iter().enumerate() {
-                            let at = format!("{x}/{y} budget {budget:?} jobs {jobs} reach {reach} known {known} lane {k}");
-                            match o {
-                                Raced::Read(s) => {
-                                    let got = s
-                                        .hit
-                                        .as_ref()
-                                        .ok()
-                                        .and_then(|h| h.as_ref().map(|h| h.sched.ii));
-                                    let seq = sequential(if k == 0 { tx } else { ty }, budget).0;
-                                    assert_eq!(got, seq, "{at}");
-                                }
-                                Raced::Beaten(_, _) => {
-                                    assert_ne!(k, best, "{at}");
-                                    // its result, less its reach, cannot beat the best
-                                    let w = want[k] - reach;
-                                    assert!((w, k) > (want[best], best), "{at}");
-                                }
-                                Raced::Known => assert!(known && k == best, "{at}"),
-                            }
-                        }
-                    }
-                }
+                settings
+                    .clone()
+                    .for_each(|s| race_like_alone((pair, budget), s, &format!("{x}/{y}")));
             }
+        }
+    }
+
+    /// A lane of the fake searches: table `t` from II 10.
+    type Table = &'static [(Vec<u64>, bool)];
+
+    // TRLC-LINKS: REQ-TC-1271
+    /// [`races_keep_what_each_search_alone_finds`] for the lanes `pair` within `budget`, on
+    /// `jobs` threads with `reach`, the best lane's result `known` or not.
+    fn race_like_alone(
+        (pair, budget): ((Table, Table), Option<u64>),
+        (jobs, reach, known): (u32, i32, bool),
+        name: &str,
+    ) {
+        let hi = 10 + pair.0.len() as i32 - 1;
+        let run = |t: Table| {
+            move |ii: i32, w: &Watch| {
+                let (steps, hit) = &t[(ii - 10) as usize];
+                fake(ii, (steps, *hit), w)
+            }
+        };
+        let (rx, ry) = (run(pair.0), run(pair.1));
+        let want = [alone(pair.0, budget), alone(pair.1, budget)];
+        let best = usize::from(want[1] < want[0]);
+        let lane = |k: usize| Lane {
+            iis: (10, hi),
+            budget,
+            entry: match (known && k == best, k) {
+                (true, _) => Entry::Known(want[k]),
+                (false, 0) => Entry::Run(&rx),
+                (false, _) => Entry::Run(&ry),
+            },
+            reach: Some(reach),
+            above: None,
+        };
+        let out = race(vec![lane(0), lane(1)], jobs);
+        for (k, o) in out.iter().enumerate() {
+            let at = format!(
+                "{name} budget {budget:?} jobs {jobs} reach {reach} known {known} lane {k}"
+            );
+            let table = if k == 0 { pair.0 } else { pair.1 };
+            let wins = (k == best).then_some(known);
+            let lane = ((want[k] - reach, k), (want[best], best, wins));
+            check_lane((o, (table, budget)), lane, &at);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1271
+    /// Lane `k`'s outcome `o` (its table and budget `alone`): read, the lane alone's result;
+    /// beaten, a result (`w`, less its reach) that cannot beat the best lane's; known, only
+    /// the best lane's, when it was known (`wins`: `Some(known)` for the best lane).
+    fn check_lane(
+        (o, alone): (&Raced, (Table, Option<u64>)),
+        ((w, k), (top, best, wins)): ((i32, usize), (i32, usize, Option<bool>)),
+        at: &str,
+    ) {
+        match o {
+            Raced::Read(s) => {
+                let got = s
+                    .hit
+                    .as_ref()
+                    .ok()
+                    .and_then(|h| h.as_ref().map(|h| h.sched.ii));
+                assert_eq!(got, sequential(alone.0, alone.1).0, "{at}");
+            }
+            Raced::Beaten(_, _) => {
+                assert_ne!(k, best, "{at}");
+                assert!((w, k) > (top, best), "{at}");
+            }
+            Raced::Known => assert_eq!(wins, Some(true), "{at}"),
         }
     }
 
