@@ -784,6 +784,9 @@ pub enum Prior {
     /// An earlier race found that its core's sweep has no schedule below this II
     /// (REQ-TC-1272): when the race caps it there or lower, it is beaten without a run.
     Above(i32),
+    /// Nothing, and the form is searched whole: no rival caps it (a caller whose choice
+    /// among the forms is not the lowest II alone, REQ-TC-1278).
+    Whole,
 }
 
 /// What a race gives for a form.
@@ -857,7 +860,10 @@ pub fn race_why(forms: &[Form], jobs: u32) -> Vec<Raced> {
                 Prior::Found(ii) => crate::sweep::Entry::Known(ii),
                 _ => crate::sweep::Entry::Run(run),
             },
-            reach: reach(&f.b, start),
+            reach: match f.prior {
+                Prior::Whole => None,
+                _ => reach(&f.b, start),
+            },
             above: match f.prior {
                 Prior::Above(ii) => Some(ii),
                 _ => None,

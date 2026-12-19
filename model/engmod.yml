@@ -616,6 +616,7 @@ publications:
   - REQ-TC-1273
   - REQ-TC-1276
   - REQ-TC-1277
+  - REQ-TC-1278
 inferenceHints:
   exclude:
   - target/**

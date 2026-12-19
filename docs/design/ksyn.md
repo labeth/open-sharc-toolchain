@@ -1501,8 +1501,11 @@ finishes run one form a thread. The form kept and its kernel are therefore the o
 A beaten form is recorded in the cache as `KEY above II` (never over a search's record of the key), and a warm race
 takes it as the form's result, a found form's record as a cap from the start (REQ-TC-1272). The compiler's emission,
 validation and instance check of a searched form may still fail; then the beaten forms are searched alone, as they
-were before (REQ-TC-1273). A kernel with a reserve in program memory (four forms, PM and DM) keeps the sequential
-order for now. `sharc-ksyn --race FORM.ksd DESC.ksd` races a description with its other forms for measurement.
+were before (REQ-TC-1273). A kernel with a reserve in program memory (trk's on both CPUs) cannot be capped: a form whose
+program-memory kernel does not fit the reserve, or is no better than the serial schedule, goes on to its
+data-memory form, whose II a cap would hide. Its forms are raced *whole* (REQ-TC-1278, `Prior::Whole`: no
+cap), so the pool only packs the two searches (no thread idles at the end of the first while the second
+waits), and each form's kernel goes through the program-memory rules (`parts_from`) as before. `sharc-ksyn --race FORM.ksd DESC.ksd` races a description with its other forms for measurement.
 
 **The placement's hot checks, cheaper** (REQ-TC-1277, `mrt.rs`, `orient.rs`). The profile (`eu-stack` samples of
 the quiet kernel's unpinned search, one thread) put half the time in `Rows::blockers` and `Rows::holders`, and 38%

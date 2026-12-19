@@ -503,6 +503,10 @@ catalog:
     name: the compiler searches the forms of a kernel
     definition: sharc-cc searches a kernel's description and its other forms (the unpinned one, SIR_CLOCK_UNPIN=1) for
       one loop, or sharc-ksyn searches a description with --race (docs/design/ksyn.md 5.11).
+  - id: EVT-KSYN-RACE-PM
+    name: the compiler searches the forms of a kernel whose instance may have a part in program memory
+    definition: sharc-cc searches a kernel's description and its unpinned form for one loop whose program has a
+      reserve in program memory for the kernel's instance (docs/design/ksyn.md 5.11).
   - id: EVT-KSYN-BEATEN
     name: a race of a kernel's forms beats a form
     definition: the race of a kernel's forms leaves out every II of a form below its rival's II (docs/design/ksyn.md

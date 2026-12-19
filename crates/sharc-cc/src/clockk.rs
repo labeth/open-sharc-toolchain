@@ -481,10 +481,10 @@ type RacedSchedule = Option<Result<Scheduled, String>>;
 // TRLC-LINKS: REQ-TC-1271, REQ-TC-1272
 /// The schedules of `cxs`, forms of one kernel of which the lowest II wins and the earlier on a
 /// tie, within budget `b`: replayed where this process or the cache file has a record, the
-/// others searched as one race (`search::race_why`) on `SIR_CLOCK_JOBS` threads. `None` for a
-/// form the race beat: whatever its search gives, it loses to a form the race searched or
-/// replayed.
-fn schedule_raced(cxs: &[&Ctx], b: &search::Budget) -> Vec<RacedSchedule> {
+/// others searched as one race (`search::race_why`) on `SIR_CLOCK_JOBS` threads, each whole
+/// with `whole` (REQ-TC-1278). `None` for a form the race beat: whatever its search gives, it
+/// loses to a form the race searched or replayed.
+fn schedule_raced(cxs: &[&Ctx], (b, whole): (&search::Budget, bool)) -> Vec<RacedSchedule> {
     let cache = cache_file();
     let keys: Vec<u64> = cxs.iter().map(|cx| sharc_ksyn::cache::key(cx, b)).collect();
     let known: Vec<Option<(sharc_ksyn::cache::Record, Scheduled)>> = cxs
@@ -494,6 +494,7 @@ fn schedule_raced(cxs: &[&Ctx], b: &search::Budget) -> Vec<RacedSchedule> {
         .collect();
     let prior = |(k, key): (&Option<(sharc_ksyn::cache::Record, Scheduled)>, &u64)| match k {
         Some((r, _)) => search::Prior::Found(r.ii),
+        None if whole => search::Prior::Whole,
         None => above_get(*key, cache.as_deref()).map_or(search::Prior::None, search::Prior::Above),
     };
     let priors: Vec<search::Prior> = known.iter().zip(&keys).map(prior).collect();
@@ -641,7 +642,21 @@ fn synth_parts(
     (cpu, pm): (Cpu, bool),
     fits: impl Fn(&Kernel) -> bool,
 ) -> Result<Synth, String> {
-    let kept = match pm.then(|| synth_pm(text, cpu, fits)).transpose()?.flatten() {
+    match pm {
+        true => parts_from(text, (cpu, synth(text, cpu)), fits),
+        false => synth_dm(text, cpu),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-976, REQ-TC-1278
+/// [`synth_parts`] of description `text` with words in either memory, from `found`, its
+/// kernel as it is (the program-memory form's).
+fn parts_from(
+    text: &str,
+    (cpu, found): (Cpu, Result<Synth, String>),
+    fits: impl Fn(&Kernel) -> bool,
+) -> Result<Synth, String> {
+    let kept = match pm_kept(text, (cpu, found?), fits) {
         Some(Ok(found)) => return Ok(found),
         kept => kept.and_then(Result::err),
     };
@@ -690,6 +705,35 @@ fn forms(r: &Request, cpu: Cpu) -> Vec<String> {
     out
 }
 
+// TRLC-LINKS: REQ-TC-930, REQ-TC-1131, REQ-TC-1271
+/// The kernel of request `r` on `cpu`: with a reserve in program memory, of its forms
+/// ([`forms`]) with their words in either memory where `fits` takes the instance
+/// ([`parts_from`]), their searches raced whole, the unpinned one's kept only when shorter
+/// ([`unpinned_or`]); else of its forms in data memory, raced ([`synth_forms`]).
+fn kernel_of(
+    (r, cpu): (&Request, Cpu),
+    fits: impl Fn(&Kernel) -> bool + Copy,
+) -> Result<Synth, String> {
+    let texts = forms(r, cpu);
+    if r.reserve_pm.is_none() {
+        return synth_forms(&texts, cpu);
+    }
+    if texts.len() == 1 {
+        return synth_parts(&texts[0], (cpu, true), fits);
+    }
+    // Searched whole (REQ-TC-1278): a form whose program-memory kernel does not fit or is no
+    // better than the serial schedule goes on to its data-memory form, which a cap would hide.
+    let raced = synth_raced(&texts, (cpu, true)).into_iter();
+    let found = raced.map(|f| f.unwrap_or_else(|| Err("the race lost the form".into())));
+    let mut parts = texts
+        .iter()
+        .zip(found)
+        .map(|(t, f)| parts_from(t, (cpu, f), fits));
+    let pinned = parts.next().unwrap_or_else(|| Err("no form".into()));
+    let unpinned = parts.next().unwrap_or_else(|| Err("no form".into()));
+    unpinned_or(pinned, unpinned)
+}
+
 // TRLC-LINKS: REQ-TC-976, REQ-TC-1131, REQ-TC-1271, REQ-TC-1273
 /// The kernel of the forms `texts` of one kernel with their words in data memory: the one
 /// with the shortest iteration, the earlier on a tie, as their kernels one at a time
@@ -701,7 +745,7 @@ fn synth_forms(texts: &[String], cpu: Cpu) -> Result<Synth, String> {
         return synth_dm(&texts[0], cpu);
     }
     let dm: Vec<String> = texts.iter().map(|t| dm_text(t)).collect();
-    let raced: Vec<Option<Result<Synth, String>>> = synth_raced(&dm, cpu)
+    let raced: Vec<Option<Result<Synth, String>>> = synth_raced(&dm, (cpu, false))
         .into_iter()
         .map(|r| r.map(dm_only))
         .collect();
@@ -734,9 +778,9 @@ fn shortest(found: Vec<Result<Synth, String>>) -> Result<Synth, String> {
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-974, REQ-TC-1271
 /// The validated kernels of the descriptions `texts` (forms of one kernel, the first preferred
-/// on a tie) on `cpu`, their schedules raced ([`schedule_raced`]); `None` for a form the race
-/// beat.
-fn synth_raced(texts: &[String], cpu: Cpu) -> Vec<Option<Result<Synth, String>>> {
+/// on a tie) on `cpu`, their schedules raced ([`schedule_raced`], each whole with `whole`);
+/// `None` for a form the race beat.
+fn synth_raced(texts: &[String], (cpu, whole): (Cpu, bool)) -> Vec<Option<Result<Synth, String>>> {
     let model = Model::new(cpu).with_tf(setting("SIR_CLOCK_TF") != 0);
     let parse = |t: &String| ksd::parse(t).map_err(|e| format!("description: {e}"));
     let descs: Vec<Result<sharc_ksyn::desc::Desc, String>> = texts.iter().map(parse).collect();
@@ -751,7 +795,7 @@ fn synth_raced(texts: &[String], cpu: Cpu) -> Vec<Option<Result<Synth, String>>>
     let files: Vec<Option<String>> = texts.iter().zip(&cxs).map(request).collect();
     let at = std::time::Instant::now();
     let parsed: Vec<&Ctx> = cxs.iter().flatten().collect();
-    let mut scheds = schedule_raced(&parsed, &b).into_iter();
+    let mut scheds = schedule_raced(&parsed, (&b, whole)).into_iter();
     let emit = |(d, cx): (&Result<sharc_ksyn::desc::Desc, String>, &Option<Ctx>)| match (d, cx) {
         (Ok(d), Some(cx)) => scheds
             .next()
@@ -774,23 +818,22 @@ fn synth_raced(texts: &[String], cpu: Cpu) -> Vec<Option<Result<Synth, String>>>
 }
 
 // TRLC-LINKS: REQ-TC-976, REQ-TC-979
-/// The kernel of description `text` with words in program memory where `fits` them:
+/// Kernel `found` of description `text` with words in program memory where `fits` them:
 /// `Ok` to take as it is, `Err` to compare with the data-memory form's (no better than
 /// the serial schedule), `None` when it cannot be taken.
-fn synth_pm(
+fn pm_kept(
     text: &str,
-    cpu: Cpu,
+    (cpu, found): (Cpu, Synth),
     fits: impl Fn(&Kernel) -> bool,
-) -> Result<Option<Result<Synth, Synth>>, String> {
-    let found = synth(text, cpu)?;
+) -> Option<Result<Synth, Synth>> {
     if found.0.inst.pm != 0 && !fits(&found.0) {
-        return Ok(None);
+        return None;
     }
     let dm = DM_ONLY.iter().any(|(from, _)| text.contains(from));
-    Ok(Some(match dm && serial(text, cpu, found.1) {
+    Some(match dm && serial(text, cpu, found.1) {
         true => Err(found),
         false => Ok(found),
-    }))
+    })
 }
 
 // TRLC-LINKS: REQ-TC-979
@@ -824,24 +867,14 @@ fn accept(k: &Kernel, ii: i32, (r, gain): (&Request, bool)) -> Result<(), String
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-1130, REQ-TC-1131, REQ-TC-1180
-/// With `SIR_CLOCK_UNPIN=1` (on `cpu`: by default on the adsp-2156x only), the kernel of the description with its pinned constants
-/// loaded ([`sir::clock::KernelDesc::unpinned`], found by `synth`) when its iteration is
-/// shorter than `pinned`'s (or `pinned` has none): the engine is not monotone in the
-/// description (ksyn.md 5.7), and a pin takes a register of the multiplier's second role
-/// group for the whole kernel. Otherwise `pinned` as it is.
-fn with_unpinned(
-    (r, cpu): (&Request, Cpu),
+// TRLC-LINKS: REQ-TC-1131
+/// The kernel of the pinned description's `pinned` and the unpinned one's `unpinned`: the
+/// unpinned one only when it is shorter, or the pinned one has none.
+fn unpinned_or(
     pinned: Result<Synth, String>,
-    synth: impl Fn(&str) -> Result<Synth, String>,
+    unpinned: Result<Synth, String>,
 ) -> Result<Synth, String> {
-    let Some(text) = (settings::number_on("SIR_CLOCK_UNPIN", cpu) != 0)
-        .then(|| r.desc.unpinned())
-        .flatten()
-    else {
-        return pinned;
-    };
-    match (pinned, synth(&text)) {
+    match (pinned, unpinned) {
         (Ok(p), Ok(u)) => Ok(if u.1 < p.1 { u } else { p }),
         (Err(_), Ok(u)) => Ok(u),
         (pinned, _) => pinned,
@@ -865,13 +898,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     };
     let in_pm = |k: &Kernel| r.reserve_pm.is_some_and(|w| k.inst.pm <= w);
     let fits = |k: &Kernel| in_dm(k) && in_pm(k);
-    let (k, ii, vals, rec) = match r.reserve_pm.is_some() {
-        true => {
-            let pinned = synth_parts(text, (cpu, true), fits);
-            with_unpinned((r, cpu), pinned, |t| synth_parts(t, (cpu, true), fits))?
-        }
-        false => synth_forms(&forms(r, cpu), cpu)?,
-    };
+    let (k, ii, vals, rec) = kernel_of((r, cpu), fits)?;
     let taken = accept(&k, ii, (r, gain));
     crate::clockk_diag::log(&format!("{name}: II {ii} taken {taken:?}"));
     taken?;

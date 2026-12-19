@@ -11668,6 +11668,27 @@ requirements:
   verificationCriteria: crates/sharc-ksyn tests (the same kernels as before at every thread count and budget,
     tests/sweep.rs, tests/race.rs); trk's six descriptions give the same kernel, cache record and per-II effort as
     before (docs/design/ksyn.md 5.11).
+- id: REQ-TC-1278
+  title: The forms of a kernel with a reserve in program memory are searched whole on one pool
+  text: When the compiler searches the forms of a kernel whose instance may have a part in program memory, the toolchain
+    shall search each form whole, on one shared pool of threads, and keep the kernel the forms searched one at a time
+    give.
+  status: draft
+  notes: |-
+    Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1271, REQ-TC-976 and REQ-TC-1131; docs/design/ksyn.md 5.11.
+    crates/sharc-ksyn/src/search.rs Prior::Whole; crates/sharc-cc/src/clockk.rs kernel_of, parts_from, unpinned_or.
+    A form's program-memory kernel that does not fit, or is no better than the serial schedule, leads to its
+    data-memory form, whose II the race cannot know, so no form is capped; the pool only packs the two searches.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/race.rs (every form searched whole gives its search alone); trk's
+    kernels, cache records and e2e results the same as before on both CPUs (docs/design/ksyn.md 5.11).
 - id: REQ-TC-1276
   title: The kernel cache's key names the engine by a hash of its sources
   text: When the kernel search computes a cache key, the toolchain shall include a hash of the sources of the engine and
