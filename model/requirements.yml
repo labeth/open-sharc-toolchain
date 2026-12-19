@@ -11807,7 +11807,7 @@ requirements:
   title: A packed pair checked again while the packed instructions are the same is not checked again
   text: When the kernel search checks a packed pair again while its reservation table holds the same packed pairs,
     the toolchain shall give the earlier check's answer and count the earlier check's effort without checking again.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-912, REQ-TC-1062 and REQ-TC-1277; docs/design/ksyn.md 5.12.
     crates/sharc-ksyn/src/ims/swing/packed.rs PairMemo (follow, check, shares) and pair_ok_kept; src/rows.rs
@@ -11815,6 +11815,7 @@ requirements:
     tables, so the memo of a table generation (REQ-TC-1277) becomes a memo of a packed set; the shared operand units
     of the packed ops are a bit per unit. With debug assertions every answer is compared with the check itself,
     answer and effort.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work (round 2): 0 of 192 listings differ; all six trk descriptions give the same II, per-II effort, cache record (apart from the key) and kernel files; a debug build cross-checks every kept pair answer against pair_ok_dynamic; trk cold loop search -33% on the adsp-2156x (375 s to 252 s on a loaded machine), -16% on the adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11829,12 +11830,13 @@ requirements:
   title: The pair matching relaxes a candidate pair in place
   text: When the kernel search's pair matching tries a candidate pair, the toolchain shall relax the matching's bounds in
     place with the same steps and effort as on a copy and restore the bounds the candidate changed if it fails.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-911, REQ-TC-970 and REQ-TC-1062; docs/design/ksyn.md 5.12.
     crates/sharc-ksyn/src/ims/swing/pair_match.rs try_relax_add, relax_in, Relax (kept bounds, queue and visit
     counts per thread), Fixed's flat edge arrays and EDF halves, edf_key. The slack test reads the kept bounds of the
     changed ops only (an unchanged op keeps its slack).
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work (round 2): 0 of 192 listings differ; all six trk descriptions give the same II, per-II effort, cache record (apart from the key) and kernel files; a debug build cross-checks every kept pair answer against pair_ok_dynamic; trk cold loop search -33% on the adsp-2156x (375 s to 252 s on a loaded machine), -16% on the adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11848,12 +11850,13 @@ requirements:
   title: The kernel search reads fixed facts of a description once
   text: When the kernel search reads a fact that its description fixes, the toolchain shall compute the fact once per
     scheduler, description or table and give the value it computed each time.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-970, REQ-TC-781 and REQ-TC-912; docs/design/ksyn.md 5.12.
     crates/sharc-ksyn/src/ims/swing/pair.rs PairSched::eff_w and op_window_eff (one pass: the effective latency is
     never below the latency); src/prep.rs Ctx::heights_ii (kept per II); src/ims/swing/orient.rs build_orient_state
     (the Rows' value units), live_unit_rows (sorted vectors), last_read_time.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work (round 2): 0 of 192 listings differ; all six trk descriptions give the same II, per-II effort, cache record (apart from the key) and kernel files; a debug build cross-checks every kept pair answer against pair_ok_dynamic; trk cold loop search -33% on the adsp-2156x (375 s to 252 s on a loaded machine), -16% on the adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11867,13 +11870,14 @@ requirements:
   title: A half's packed-op check is kept per multiset of its ops
   text: When the kernel search checks a packed half whose commutative ops have one pair of role groups, the toolchain
     shall give the answer and effort of an earlier check of the same multiset of the half's ops with the same added op.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime3 on 2026-12-19 under REQ-TC-912, REQ-TC-1062 and REQ-TC-1300; docs/design/ksyn.md 5.12.
     crates/sharc-ksyn/src/ims/swing/packed.rs HalfStates (shared by the clones of a Rows, emptied with a new epoch
     past its bounds), PairMemo::state_of and half. With one pair of role groups the check does not depend on the
     order of the ops (intersected masks, the same colour seeds, an exact two-colouring); otherwise the answer is kept
     per packed set only.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work (round 2): 0 of 192 listings differ; all six trk descriptions give the same II, per-II effort, cache record (apart from the key) and kernel files; a debug build cross-checks every kept pair answer against pair_ok_dynamic; trk cold loop search -33% on the adsp-2156x (375 s to 252 s on a loaded machine), -16% on the adsp-2146x.
   realizes:
   - CAP-TC-COMPILE
   category: performance
