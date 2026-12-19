@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-KSYN
 //! The search cache (docs/design/ksyn.md section 5): the key is an FNV-1a 64 hash of the
-//! canonical description text, the CPU, the engine version and the budget; the record is the
+//! canonical description text, the CPU, the engine's hash ([`ENGINE`]) and the budget; the record is the
 //! II and the knobs of the attempt that made the schedule, so a hit replays one attempt
 //! instead of the search. A cache file holds one record per line; a record that no longer
 //! replays is ignored (the caller searches and stores again).
@@ -23,14 +23,26 @@ pub struct Record {
     pub spills: Vec<Vec<crate::spill::Spill>>,
 }
 
-// TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-1105
+/// The engine's hash (REQ-TC-1276): FNV-1a 64 of the sources of this crate and of every crate
+/// it links by path, and of the workspace's `Cargo.lock`, made by `build.rs`. In the key in
+/// place of the crate's version, which an engine change need not raise: a record of another
+/// engine is never replayed, so a warm cache gives what a cold search gives.
+pub const ENGINE: &str = env!("KSYN_ENGINE_HASH");
+
+// TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-1105, REQ-TC-1276
 /// The cache key of searching `cx` with budget `b` (the description without `leave`).
 pub fn key(cx: &Ctx, b: &Budget) -> u64 {
+    key_of(cx, b, ENGINE)
+}
+
+// TRLC-LINKS: REQ-TC-782, REQ-TC-911, REQ-TC-1105, REQ-TC-1276
+/// [`key`] for the engine whose hash is `engine`.
+fn key_of(cx: &Ctx, b: &Budget, engine: &str) -> u64 {
     let text = format!(
         "{}\n{:?}\nsharc-ksyn {}\n{} {} {} {} {} {} {:?}{}{}",
         crate::ksd::print(&cx.d.without_leave()),
         cx.m.cpu,
-        env!("CARGO_PKG_VERSION"),
+        engine,
         b.attempts,
         b.ii_span,
         b.seed,
@@ -295,5 +307,26 @@ mod tests {
         assert!(key_policy(&off).ends_with(" policy 3"));
         assert_eq!(search::SEARCH_POLICY, 4);
         assert!(key_policy(&on).ends_with(" policy 4"));
+    }
+
+    // TRLC-LINKS: REQ-TC-1276
+    /// The key names the engine by its hash, not by the crate's version: another engine (a
+    /// changed source) gives another key, so its records miss the cache.
+    #[test]
+    fn key_carries_the_engine_hash() {
+        assert_eq!(ENGINE.len(), 16, "{ENGINE}");
+        assert!(ENGINE.bytes().all(|c| c.is_ascii_hexdigit()), "{ENGINE}");
+        assert_ne!(ENGINE, env!("CARGO_PKG_VERSION"));
+        let d = crate::ksd::parse(
+            "kernel k\nlanes 1\nregion IO stream step=1 bus=dm\nu = load IO@0\nstore IO@0 u\n",
+        )
+        .expect("parses");
+        let cx = Ctx::new(
+            &d,
+            crate::model::Model::new(sharc_isa::target::Cpu::Adsp2156x),
+        );
+        let b = Budget::default();
+        assert_eq!(key(&cx, &b), key_of(&cx, &b, ENGINE));
+        assert_ne!(key_of(&cx, &b, ENGINE), key_of(&cx, &b, "0000000000000000"));
     }
 }

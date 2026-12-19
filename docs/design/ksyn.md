@@ -588,7 +588,7 @@ instructions before the gather (`ready_vi` adds the lead for loaded values as `d
 the spilled gather kernels found it.
 
 **Cache** (`cache`): the key is an FNV-1a 64 hash of the canonical description text (`ksd::print`), the CPU,
-the engine version and the budget (the machine model is versioned with the engine). The record is the II and the
+the engine's hash (`cache::ENGINE`, REQ-TC-1276, 5.11) and the budget. The record is the II and the
 knobs of the attempt that made the schedule, one text line per key in the cache file (`--cache FILE`); with a hit
 the engine replays that one attempt (G1 kernel: 0.58 s searched, 0.03 s replayed, the same text). A record that
 does not parse or no longer replays is ignored and the search runs and stores again. The budget in the key includes the
@@ -1460,6 +1460,14 @@ phases are the round, the placement (`place`, with `carry`, `wave`, `pair_place`
 inside it), `pair_match`, `eval`, `addr_fix`, `color` with `sat` inside it (and the SAT conflicts), `judge` and
 `repair`. Phases nest, so a phase's time includes the phases it calls. The counters are per thread and only read
 for the summary; the calls and the effort do not depend on the machine, only the times do.
+
+**The engine's hash in the cache key** (REQ-TC-1276, `build.rs`, `cache::ENGINE`). The key named the engine by the
+crate's version, which no engine change raises: a warm cache replayed a record of an older engine, so a warm and a
+cold compile could give different kernels. The key now carries an FNV-1a 64 hash, made at build time, of the sources
+of `sharc-ksyn` and of every crate it links by path (its `[dependencies]`, followed: the machine model of
+`sharc-isa`, `sir-smt` and the rest) and of the workspace's `Cargo.lock` (the SAT solver's version). Any change to
+them misses the cache, even one that changes no kernel; that costs a cold search once. `SEARCH_POLICY` stays for
+the records of a cache file kept across a deliberate policy change.
 
 ## 6. Validation and fallback
 

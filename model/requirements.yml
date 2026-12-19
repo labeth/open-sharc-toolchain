@@ -11585,3 +11585,22 @@ requirements:
   - test
   verificationCriteria: crates/sharc-ksyn/src/phase.rs phases_add_and_print; trk's kernels and cache records are the
     same with KSYN_PHASES=1 as without (docs/design/ksyn.md 5.11).
+- id: REQ-TC-1276
+  title: The kernel cache's key names the engine by a hash of its sources
+  text: When the kernel search computes a cache key, the toolchain shall include a hash of the sources of the engine and
+    of every crate it links by path and of the workspace's Cargo.lock, made when the engine is built.
+  status: draft
+  notes: |-
+    Drafted by agent ctime2 on 2026-12-19 under REQ-TC-782 and REQ-TC-975; docs/design/ksyn.md 5 (Cache) and 5.11.
+    crates/sharc-ksyn/build.rs (KSYN_ENGINE_HASH), src/cache.rs ENGINE and key. The key had the crate's version,
+    which no engine change raises: a warm cache could replay a record of an older engine, so a warm and a cold
+    compile could give different kernels.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/src/cache.rs key_carries_the_engine_hash; a changed source of the engine
+    gives another key (docs/design/ksyn.md 5.11).

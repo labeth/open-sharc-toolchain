@@ -495,6 +495,10 @@ catalog:
     name: a kernel search runs with KSYN_PHASES on
     definition: sharc-ksyn searches a description (through sharc-cc or its own command) with the environment variable
       KSYN_PHASES set to a value other than 0 (docs/design/ksyn.md 5.11).
+  - id: EVT-KSYN-KEY
+    name: the kernel search computes a cache key
+    definition: sharc-ksyn computes the search cache key of a description and a budget (crates/sharc-ksyn/src/cache.rs
+      key; docs/design/ksyn.md 5).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled
