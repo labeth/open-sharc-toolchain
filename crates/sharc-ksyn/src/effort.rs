@@ -25,3 +25,14 @@ pub(crate) fn tick(n: u64) {
 pub fn now() -> u64 {
     SPENT.with(Cell::get)
 }
+
+// TRLC-LINKS: REQ-TC-1062, REQ-TC-1300
+/// Run `f` without counting its effort (a cross-check of a kept answer against the check
+/// itself, in test builds: the run's count stays what it is without the cross-check).
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn untracked<T>(f: impl FnOnce() -> T) -> T {
+    let before = now();
+    let out = f();
+    SPENT.with(|s| s.set(before));
+    out
+}

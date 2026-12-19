@@ -34,6 +34,8 @@ pub struct Ctx<'a> {
     pub pulled: Vec<f64>,
     /// Ancestors of each op over same-iteration edges (bit sets).
     pub anc: Vec<Vec<u64>>,
+    /// [`Ctx::heights_ii`] of each II asked, kept (the description does not change).
+    heights_at: std::sync::Mutex<Vec<(i32, Option<Vec<i32>>)>>,
 }
 
 /// Its name only: the state is large and holds references to shared data.
@@ -145,6 +147,7 @@ impl<'a> Ctx<'a> {
             pm_ops,
             pulled: Vec::new(),
             anc: Vec::new(),
+            heights_at: Default::default(),
         };
         c.anc = c.ancestors();
         c.pulled = c.pull_order();
@@ -253,13 +256,24 @@ impl<'a> Ctx<'a> {
         self.anc[o][u / 64] >> (u % 64) & 1 != 0
     }
 
-    // TRLC-LINKS: REQ-TC-781
+    // TRLC-LINKS: REQ-TC-781, REQ-TC-1302
     /// Heights at initiation interval `ii`: every edge, loop-carried ones less `ii` per
-    /// iteration of distance. `None` when a recurrence does not fit in `ii`.
+    /// iteration of distance. `None` when a recurrence does not fit in `ii`. Computed once per
+    /// II and kept.
     pub fn heights_ii(&self, ii: i32) -> Option<Vec<i32>> {
+        let kept =
+            |at: &[(i32, Option<Vec<i32>>)]| at.iter().find(|k| k.0 == ii).map(|k| k.1.clone());
+        if let Some(h) = kept(&self.heights_at.lock().unwrap_or_else(|e| e.into_inner())) {
+            return h;
+        }
         let n = self.g.ops.len();
         let mut h = self.height.clone();
-        (0..=n).any(|_| !self.relax(&mut h, ii)).then_some(h)
+        let h = (0..=n).any(|_| !self.relax(&mut h, ii)).then_some(h);
+        let mut at = self.heights_at.lock().unwrap_or_else(|e| e.into_inner());
+        if kept(&at).is_none() {
+            at.push((ii, h.clone()));
+        }
+        h
     }
 
     // TRLC-LINKS: REQ-TC-781

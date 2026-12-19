@@ -1528,6 +1528,63 @@ of `sharc-ksyn` and of every crate it links by path (its `[dependencies]`, follo
 them misses the cache, even one that changes no kernel; that costs a cold search once. `SEARCH_POLICY` stays for
 the records of a cache file kept across a deliberate policy change.
 
+### 5.12 The cold search's time, a third time: the placement's checks kept and its relaxation in place (REQ-TC-1300..1303, drafts, 2026-12-19)
+
+Agent ctime3. After 5.11 trk's loop was about 3.4 minutes of cold compile on the adsp-2156x (projected from the
+owner's 5.3 minutes) and 2.3 on the adsp-2146x; the goal is under three on both. Every change here is a cheaper way
+to the same answer: each check answers as before and counts the effort it counted before (5.8, REQ-TC-1062), so
+every budget, cap, kernel and cache record stays what it was. Profiled with `eu-stack` samples of one-thread runs
+of trk's descriptions (the quiet kernel unpinned and the plan kernel unpinned on the adsp-2156x): after 5.11 the
+packed-pair check (`pair_ok_kept`) was about a quarter of the time, of which two thirds the two-colouring of a
+half; the pair matching's relaxation `try_relax_add` 14-20%; the windows of the pair units (`op_window_eff`)
+about 12%; the orientation's live rows, the heights at an II and the allocations most of the rest.
+
+**The packed-pair check kept per packed set** (REQ-TC-1300, `ims/swing/packed.rs`). The check
+(`pair_ok_dynamic`) reads of the table only its packed instructions (the rows with both a multiply and an ALU
+op), and otherwise the `Rows`' fixed tables. The memo of 5.11 was kept per *generation* of the table, renewed by
+every change; it is now kept per *packed set*, the packed pairs in row order: when the generation changes the
+memo reads the packed pairs again and keeps its answers when they are the same (a load placed, an unpacked op
+moved). It also keeps the operand units of the packed multiplies and ALU ops, a bit each, so the scan of the
+rows for a shared unit (`scan_mrt_sharing`) becomes a look-up per operand. Each answer counts the effort the
+check counts; in a build with debug assertions every answer, kept or not, is compared with the check itself,
+answer and effort (`effort::untracked`), and the searches of trk's descriptions ran with the comparison on.
+
+**A half's two-colouring kept per multiset** (REQ-TC-1303). The placement takes an op out and puts it back
+many times, so the packed set goes back and forth between a few sets; a half's check (its packed ops and one op
+added) misses the per-set memo three times in four. A half's check does not depend on the order of its ops when
+its commutative ops all have one pair of role groups: the masks narrow by intersection, every op seeds a unit's
+colour the same way (from the unit's final mask and the one pair of groups), and the flood two-colouring is
+exact. So such a half's answer is kept per *multiset* of its ops (sorted) and the added op, in `HalfStates`,
+shared by the clones of a `Rows` (they share its fixed tables, and the check does not read the `optMF`
+partition); a half with commutative ops of different groups keeps the per-set memo. The table of multisets
+starts again past 16384 multisets or a million answers (only time is lost).
+
+**The pair matching's relaxation in place** (REQ-TC-1301, `ims/swing/pair_match.rs`). Each candidate pair
+cloned the matching's bounds and allocated the SPFA's queue and counters twice. The relaxation now runs on the
+bounds themselves, keeps each op's bounds before its first change (`Relax::old`) and puts them back when the
+candidate fails; the queue and counters are kept per thread (a counter's pass number instead of clearing). The
+steps are the same in the same order (so the same effort, one step per op taken from the queue); the slack test
+reads the kept bounds of the changed ops (an op not changed keeps its slack). The edges are read from flat
+arrays of `(head, weight)` per op made once per matching, in the order of `Ims::outs` and `Ims::ins`. The EDF
+density test gathers each op's halves from a table made once per matching and sorts intervals as single
+numbers that order as `(deadline, start)` did.
+
+**Cheaper reads of fixed facts** (REQ-TC-1302). A pair unit's window (`PairSched::op_window_eff`) asked
+`edge_lat_eff` of every edge in and out of the op, each time; the effective weights (`edge_lat_eff - dist ·
+ii`) are read once per pair-unit scheduler, and one pass gives the window: the effective latency is never below
+the latency, so the plain window's bound is never the tighter one. The heights at an II (`Ctx::heights_ii`) are
+computed once per II and kept in the `Ctx`. The orientation's live rows per unit are sorted vectors instead of
+B-tree sets, the last read time is a maximum instead of a sorted list, and the value units come from the `Rows`'
+cached table.
+
+**Measured** (one thread, the compiler's settings, base and branch side by side on a shared machine; user
+time). See the report of agent ctime3 for the table of all six descriptions; every one gives the same II, the
+same cache record apart from the key, the same per-II effort and the same kernel files.
+
+**Not done.** Searching the plan kernel and the quiet kernel on one pool with a speculative quiet description:
+the pool's packing gained 2-4% in 5.11 and the four threads are busy through most of each search, so the gain
+is at the tails, against a speculation that crosses the clocking pipeline.
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:

@@ -50,6 +50,31 @@ struct Fixed {
     self_ok: Vec<bool>,
     same0: Vec<bool>,
     alus: usize,
+    /// The edges out of each op as `(head, weight)`, in `Ims::outs` order, flat: op `u`'s are
+    /// `outs[out_at[u]..out_at[u + 1]]` (REQ-TC-1301); the edges into each op the same way.
+    outs: Vec<(usize, i32)>,
+    out_at: Vec<usize>,
+    ins: Vec<(usize, i32)>,
+    in_at: Vec<usize>,
+    /// Per op, the compute halves [`edf_feasible`] counts it in (bit 0: Mul, bit 1: Alu).
+    edf_halves: Vec<u8>,
+}
+
+// TRLC-LINKS: REQ-TC-1301
+/// The edge lists `lists` (edge numbers per op) flat, each edge as `arc(edge)`, with each op's
+/// start: op `u`'s arcs are `arcs[at[u]..at[u + 1]]`, in its list's order.
+fn flat_arcs(
+    lists: &[Vec<usize>],
+    arc: &dyn Fn(usize) -> (usize, i32),
+) -> (Vec<(usize, i32)>, Vec<usize>) {
+    let mut at = Vec::with_capacity(lists.len() + 1);
+    let mut arcs = Vec::with_capacity(lists.iter().map(Vec::len).sum());
+    for list in lists {
+        at.push(arcs.len());
+        arcs.extend(list.iter().map(|&ei| arc(ei)));
+    }
+    at.push(arcs.len());
+    (arcs, at)
 }
 
 impl Fixed {
@@ -58,9 +83,12 @@ impl Fixed {
     fn new(s: &Ims, (muls, alus): (&[usize], &[usize])) -> Fixed {
         let n = s.rows.cx.g.ops.len();
         let ii = s.rows.ii;
-        let w = (0..s.edges.len())
+        let w: Vec<i32> = (0..s.edges.len())
             .map(|ei| edge_lat_eff(s, ei) - s.edges[ei].dist as i32 * ii)
             .collect();
+        let (outs, out_at) = flat_arcs(&s.outs, &|ei| (s.edges[ei].to, w[ei]));
+        let (ins, in_at) = flat_arcs(&s.ins, &|ei| (s.edges[ei].from, w[ei]));
+        let edf_halves = (0..n).map(|o| edf_halves(&s.rows, o)).collect();
         let (mut mi, mut ai) = (vec![None; n], vec![None; n]);
         muls.iter().enumerate().for_each(|(k, &m)| mi[m] = Some(k));
         alus.iter().enumerate().for_each(|(k, &a)| ai[a] = Some(k));
@@ -83,7 +111,26 @@ impl Fixed {
             self_ok,
             same0,
             alus: alus.len(),
+            outs,
+            out_at,
+            ins,
+            in_at,
+            edf_halves,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1301
+    /// The edges out of op `u`, `(head, weight)`.
+    #[inline]
+    fn outs(&self, u: usize) -> &[(usize, i32)] {
+        &self.outs[self.out_at[u]..self.out_at[u + 1]]
+    }
+
+    // TRLC-LINKS: REQ-TC-1301
+    /// The edges into op `v`, `(tail, weight)`.
+    #[inline]
+    fn ins(&self, v: usize) -> &[(usize, i32)] {
+        &self.ins[self.in_at[v]..self.in_at[v + 1]]
     }
 
     // TRLC-LINKS: REQ-TC-1064
@@ -206,8 +253,8 @@ fn run_match_strategy(
 type MatchOps<'a> = (&'a [usize], &'a [usize], &'a [usize]);
 /// BFS queue entries `(mul, via_alu, depth)` for augmenting-path matching.
 type BfsQueue = VecDeque<(usize, Option<usize>, usize)>;
-/// List of `[lo, hi]` intervals for EDF feasibility checking.
-type IvList = Vec<(i32, i32)>;
+/// An op's bounds `(op, est, lst)` before a candidate pair changed them.
+type Saved = (usize, i32, i32);
 
 // TRLC-LINKS: REQ-TC-970
 /// Run graduated same-stage matching passes for strategy `mode` up to `cap` pairs.
@@ -889,15 +936,13 @@ fn commit_match(
     if !halves_allow_pair(&s.rows, (&st.chosen_m, &st.chosen_a), (m, a)) {
         return false;
     }
-    let Some((est, lst)) = try_relax_add(
+    if !try_relax_add(
         s,
-        (&st.bounds, &st.orig_slack, &st.used_a),
+        (&mut st.bounds, &st.orig_slack, &st.used_a),
         (m, a, off, slack_floor),
-    ) else {
+    ) {
         return false;
-    };
-    st.bounds.est = est;
-    st.bounds.lst = lst;
+    }
     st.bounds.add_edge((m, a), off);
     st.chosen_m.push(m);
     st.chosen_a.push(a);
@@ -975,91 +1020,238 @@ impl MatchState {
     }
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-970
-/// Incrementally relax `(est, lst)` with candidate equality `t[a] == t[m] + off` via SPFA;
-/// returns `None` on cycle, `est > lst`, or (when `slack_floor > 0`) collapsing any node's
-/// slack below its per-node target floor.
+// TRLC-LINKS: REQ-TC-911, REQ-TC-970, REQ-TC-1301
+/// Incrementally relax `b`'s `(est, lst)` with candidate equality `t[a] == t[m] + off` via
+/// SPFA, in place; fails, with `b` as it was, on cycle, `est > lst`, or (when
+/// `slack_floor > 0`) collapsing any node's slack below its per-node target floor.
 fn try_relax_add(
     s: &Ims,
-    (b, orig, used_a): (&MatchBounds, &[i32], &[bool]),
+    (b, orig, used_a): (&mut MatchBounds, &[i32], &[bool]),
     (m, a, off, slack_floor): (usize, usize, i32, i32),
-) -> Option<(Vec<i32>, Vec<i32>)> {
-    let mut est = b.est.clone();
-    let mut lst = b.lst.clone();
+) -> bool {
+    RELAX.with(|cell| {
+        let mut x = cell.take();
+        let ok = relax_in(s, (b, orig, used_a), (m, a, off, slack_floor), &mut x);
+        x.finish(b, ok);
+        cell.set(x);
+        ok
+    })
+}
+
+// TRLC-LINKS: REQ-TC-911, REQ-TC-970, REQ-TC-1301
+/// [`try_relax_add`]'s relaxation in the buffers `x`, which keep each changed op's bounds
+/// before the change: the same steps, in the same order, as on a copy of the bounds.
+fn relax_in(
+    s: &Ims,
+    (b, orig, used_a): (&mut MatchBounds, &[i32], &[bool]),
+    (m, a, off, slack_floor): (usize, usize, i32, i32),
+    x: &mut Relax,
+) -> bool {
+    let MatchBounds {
+        est,
+        lst,
+        pair_out,
+        pair_in,
+        fixed,
+    } = b;
+    x.begin(est.len());
+    x.save((m, est[m], lst[m]));
+    x.save((a, est[a], lst[a]));
     est[a] = est[a].max(est[m] + off);
     est[m] = est[m].max(est[a] - off);
     lst[m] = lst[m].min(lst[a] - off);
     lst[a] = lst[a].min(lst[m] + off);
     if est[m] > lst[m] || est[a] > lst[a] {
-        return None;
+        return false;
     }
-    spfa_est((s, b), (m, a, off), (&mut est, &lst))?;
-    spfa_lst((s, b), (m, a, off), (&est, &mut lst))?;
-    if slack_floor > 0 && slack_crushed(&s.rows, (b, orig, &est, &lst), slack_floor) {
-        return None;
+    let arcs = (&**fixed, &pair_out[..], &pair_in[..]);
+    if spfa_est(arcs, (m, a, off), (est, lst), x).is_none()
+        || spfa_lst(arcs, (m, a, off), (est, lst), x).is_none()
+    {
+        return false;
     }
-    if slack_floor >= 0 && !edf_feasible(s, (&est, &lst), (used_a, a)) {
-        return None;
+    if slack_floor > 0 && slack_crushed(&s.rows, (&x.old, orig, est, lst), slack_floor) {
+        return false;
     }
-    Some((est, lst))
+    slack_floor < 0 || edf_feasible(fixed, (est, lst), (used_a, a), &mut x.edf)
 }
 
-// TRLC-LINKS: REQ-TC-970
-/// Necessary EDF / Hall interval-density feasibility condition on both compute halves:
-/// neither `Mul ∪ Solo` nor `Alu ∪ Solo` may have more ops constrained to any `[a, d]`
-/// interval than `d - a + 1` available cycles (prevents 2-cycle SHARC+ overload).
-fn edf_feasible(
-    s: &Ims,
-    (est, lst): (&[i32], &[i32]),
-    (_used_a, _new_a): (&[bool], usize),
-) -> bool {
-    let mut mul_ivs = Vec::new();
-    let mut alu_ivs = Vec::new();
-    for o in 0..est.len() {
-        push_edf_node(&s.rows, (o, est[o], lst[o]), (&mut mul_ivs, &mut alu_ivs));
-    }
-    edf_half_ok(&mut mul_ivs) && edf_half_ok(&mut alu_ivs)
+thread_local! {
+    /// [`try_relax_add`]'s buffers, kept between candidates.
+    static RELAX: std::cell::Cell<Relax> = std::cell::Cell::new(Relax::default());
 }
 
-// TRLC-LINKS: REQ-TC-970
-/// Append compute node `o`'s `[lo, hi]` interval into the `Mul` and/or `Alu` half lists.
-fn push_edf_node(
-    r: &Rows,
-    (o, lo, hi): (usize, i32, i32),
-    (mul_ivs, alu_ivs): (&mut IvList, &mut IvList),
-) {
-    if !r.is_node(o) || r.is_load(o) || matches!(r.cx.g.ops[o].kind, Kind::Store { .. }) {
-        return;
+/// The buffers of [`try_relax_add`]: the SPFA queue, each op's place in it and its visits in
+/// the current pass, and the bounds of each op the candidate changed, before the change.
+#[derive(Debug, Default)]
+struct Relax {
+    q: VecDeque<usize>,
+    in_q: Vec<bool>,
+    /// Per op: the pass of its count, and the count (an older pass's count is 0).
+    vis: Vec<(u32, usize)>,
+    pass: u32,
+    /// `(op, est, lst)` before the candidate changed them, once per op.
+    old: Vec<Saved>,
+    saved: Vec<bool>,
+    /// [`edf_feasible`]'s interval lists of the two halves and its starts.
+    edf: (Vec<u64>, Vec<u64>, Vec<i32>),
+}
+
+impl Relax {
+    // TRLC-LINKS: REQ-TC-1301
+    /// Ready for a candidate over `n` ops.
+    fn begin(&mut self, n: usize) {
+        if self.in_q.len() != n {
+            *self = Relax {
+                in_q: vec![false; n],
+                vis: vec![(0, 0); n],
+                saved: vec![false; n],
+                ..Relax::default()
+            };
+        }
     }
-    match r.cx.unit(o) {
-        Unit::Call => {}
-        Unit::Mul => mul_ivs.push((lo, hi)),
-        Unit::Alu => alu_ivs.push((lo, hi)),
-        _ => {
-            mul_ivs.push((lo, hi));
-            alu_ivs.push((lo, hi));
+
+    // TRLC-LINKS: REQ-TC-1301
+    /// Keep op `v`'s bounds `(est, lst)` before the candidate's first change of them.
+    #[inline]
+    fn save(&mut self, (v, e, l): Saved) {
+        if !self.saved[v] {
+            self.saved[v] = true;
+            self.old.push((v, e, l));
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1301
+    /// Start a pass seeded with `m` and `a` (no visits counted, an empty queue).
+    fn seed(&mut self, (m, a): (usize, usize)) {
+        while let Some(v) = self.q.pop_front() {
+            self.in_q[v] = false;
+        }
+        self.pass = self.pass.wrapping_add(1);
+        if self.pass == 0 {
+            self.vis.iter_mut().for_each(|c| *c = (0, 0));
+            self.pass = 1;
+        }
+        self.q.push_back(m);
+        self.in_q[m] = true;
+        if a != m {
+            self.q.push_back(a);
+            self.in_q[a] = true;
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-911, REQ-TC-1301
+    /// Enqueue `v` after a relaxation step, failing on `est > lst` (`!ok`) or more than `n`
+    /// visits (a cycle).
+    #[inline]
+    fn push(&mut self, v: usize, ok: bool) -> Option<()> {
+        if !ok {
+            return None;
+        }
+        if !self.in_q[v] {
+            let c = &mut self.vis[v];
+            *c = (self.pass, if c.0 == self.pass { c.1 + 1 } else { 1 });
+            if c.1 > self.in_q.len() {
+                return None;
+            }
+            self.in_q[v] = true;
+            self.q.push_back(v);
+        }
+        Some(())
+    }
+
+    // TRLC-LINKS: REQ-TC-1301
+    /// End a candidate: keep the bounds (`ok`) or put back those it changed.
+    fn finish(&mut self, b: &mut MatchBounds, ok: bool) {
+        for (v, e, l) in self.old.drain(..) {
+            self.saved[v] = false;
+            if !ok {
+                b.est[v] = e;
+                b.lst[v] = l;
+            }
         }
     }
 }
 
-// TRLC-LINKS: REQ-TC-970
-/// Verify EDF interval density (`cnt([a, d]) <= d - a + 1`) on one mutually-exclusive op set.
-fn edf_half_ok(ivs: &mut [(i32, i32)]) -> bool {
+// TRLC-LINKS: REQ-TC-970, REQ-TC-1301
+/// Necessary EDF / Hall interval-density feasibility condition on both compute halves:
+/// neither `Mul ∪ Solo` nor `Alu ∪ Solo` may have more ops constrained to any `[a, d]`
+/// interval than `d - a + 1` available cycles (prevents 2-cycle SHARC+ overload); each op's
+/// halves read from `fixed`, in the buffers `bufs`.
+fn edf_feasible(
+    fixed: &Fixed,
+    (est, lst): (&[i32], &[i32]),
+    (_used_a, _new_a): (&[bool], usize),
+    (mul_ivs, alu_ivs, starts): &mut (Vec<u64>, Vec<u64>, Vec<i32>),
+) -> bool {
+    mul_ivs.clear();
+    alu_ivs.clear();
+    for (o, &halves) in fixed.edf_halves.iter().enumerate() {
+        let iv = edf_key(est[o], lst[o]);
+        if halves & 1 != 0 {
+            mul_ivs.push(iv);
+        }
+        if halves & 2 != 0 {
+            alu_ivs.push(iv);
+        }
+    }
+    edf_half_ok(mul_ivs, starts) && edf_half_ok(alu_ivs, starts)
+}
+
+// TRLC-LINKS: REQ-TC-970, REQ-TC-1301
+/// The compute halves [`edf_feasible`] counts node `o` in (bit 0: Mul, bit 1: Alu): none for
+/// a load, a store, the guard call or a folded op; a multiply or ALU op its half; any other
+/// compute (a select, a solo op) both.
+fn edf_halves(r: &Rows, o: usize) -> u8 {
+    if !r.is_node(o) || r.is_load(o) || matches!(r.cx.g.ops[o].kind, Kind::Store { .. }) {
+        return 0;
+    }
+    match r.cx.unit(o) {
+        Unit::Call => 0,
+        Unit::Mul => 1,
+        Unit::Alu => 2,
+        _ => 3,
+    }
+}
+
+/// The sign bit: an `i32` with it flipped orders as a `u32` the way the `i32` orders.
+const SIGN: u32 = 1 << 31;
+
+// TRLC-LINKS: REQ-TC-1301
+/// The interval `[e, l]` as one number that orders as `(l, e)` does.
+#[inline]
+fn edf_key(e: i32, l: i32) -> u64 {
+    (u64::from(l as u32 ^ SIGN) << 32) | u64::from(e as u32 ^ SIGN)
+}
+
+// TRLC-LINKS: REQ-TC-1301
+/// The interval `(e, l)` of an [`edf_key`].
+#[inline]
+fn edf_iv(k: u64) -> (i32, i32) {
+    ((k as u32 ^ SIGN) as i32, ((k >> 32) as u32 ^ SIGN) as i32)
+}
+
+// TRLC-LINKS: REQ-TC-970, REQ-TC-1301
+/// Verify EDF interval density (`cnt([a, d]) <= d - a + 1`) on one mutually-exclusive op set
+/// (as [`edf_key`]s; `starts`: a buffer).
+fn edf_half_ok(ivs: &mut [u64], starts: &mut Vec<i32>) -> bool {
     if ivs.len() <= 2 {
         return true;
     }
-    ivs.sort_unstable_by_key(|&(e, l)| (l, e));
-    let mut starts: Vec<i32> = ivs.iter().map(|&(e, _)| e).collect();
+    ivs.sort_unstable();
+    starts.clear();
+    starts.extend(ivs.iter().map(|&k| edf_iv(k).0));
     starts.sort_unstable();
     starts.dedup();
-    starts.into_iter().all(|a| edf_from_start(ivs, a))
+    starts.iter().all(|&a| edf_from_start(ivs, a))
 }
 
-// TRLC-LINKS: REQ-TC-970
+// TRLC-LINKS: REQ-TC-970, REQ-TC-1301
 /// Verify `cnt([a, l]) <= l - a + 1` for every deadline `l` starting at or after `a`.
-fn edf_from_start(ivs: &[(i32, i32)], a: i32) -> bool {
+fn edf_from_start(ivs: &[u64], a: i32) -> bool {
     let mut cnt = 0i32;
-    for &(e, l) in ivs {
+    for &k in ivs {
+        let (e, l) = edf_iv(k);
         if e < a {
             continue;
         }
@@ -1071,164 +1263,135 @@ fn edf_from_start(ivs: &[(i32, i32)], a: i32) -> bool {
     true
 }
 
-// TRLC-LINKS: REQ-TC-970
+// TRLC-LINKS: REQ-TC-970, REQ-TC-1301
 /// Whether relaxing `(est, lst)` dropped any node's slack below its target floor (keeping
-/// guarded loads above a safe bus-contention slack floor on 2-cycle latency targets).
+/// guarded loads above a safe bus-contention slack floor on 2-cycle latency targets); `old`
+/// holds the bounds before the relaxation of every node it changed.
 fn slack_crushed(
     r: &Rows,
-    (b, orig, est, lst): (&MatchBounds, &[i32], &[i32], &[i32]),
+    (old, orig, est, lst): (&[Saved], &[i32], &[i32], &[i32]),
     floor: i32,
 ) -> bool {
-    (0..est.len()).any(|v| {
+    old.iter().any(|&(v, e0, l0)| {
         if !r.is_node(v) {
             return false;
         }
         let target = floor.min((orig[v] / 2).max(2));
-        let old_sl = b.lst[v] - b.est[v];
+        let old_sl = l0 - e0;
         let new_sl = lst[v] - est[v];
         old_sl >= target && new_sl < target
     })
 }
 
-/// SPFA queue, membership flag, and per-node visit count.
-type SpfaState = (VecDeque<usize>, Vec<bool>, Vec<usize>);
+/// The arcs of a matching: the fixed edges and the pair equalities chosen so far.
+type Arcs<'b> = (&'b Fixed, &'b [Vec<(usize, i32)>], &'b [Vec<(usize, i32)>]);
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Forward SPFA propagating `est` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
 fn spfa_est(
-    (s, b): (&Ims, &MatchBounds),
+    arcs: Arcs<'_>,
     extra: (usize, usize, i32),
     (est, lst): (&mut [i32], &[i32]),
+    x: &mut Relax,
 ) -> Option<()> {
-    let mut sp = init_spfa(est.len(), (extra.0, extra.1));
-    while let Some(u) = sp.0.pop_front() {
+    x.seed((extra.0, extra.1));
+    while let Some(u) = x.q.pop_front() {
         crate::effort::tick(1);
-        sp.1[u] = false;
-        relax_est_node((s, b), (u, extra), (est, lst, &mut sp))?;
+        x.in_q[u] = false;
+        relax_est_node(arcs, (u, extra), (est, lst, x))?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Relax all outgoing static, paired, and `extra` arcs of node `u` without allocation.
 fn relax_est_node(
-    (s, b): (&Ims, &MatchBounds),
+    (fixed, pair_out, _): Arcs<'_>,
     (u, (m, a, off)): (usize, (usize, usize, i32)),
-    (est, lst, sp): (&mut [i32], &[i32], &mut SpfaState),
+    (est, lst, x): (&mut [i32], &[i32], &mut Relax),
 ) -> Option<()> {
     let eu = est[u];
-    for &ei in &s.outs[u] {
-        relax_est_one(eu, (s.edges[ei].to, b.fixed.w[ei]), (est, lst, sp))?;
+    for &arc in fixed.outs(u) {
+        relax_est_one(eu, arc, (est, lst, x))?;
     }
-    for &arc in &b.pair_out[u] {
-        relax_est_one(eu, arc, (est, lst, sp))?;
+    for &arc in &pair_out[u] {
+        relax_est_one(eu, arc, (est, lst, x))?;
     }
     if u == m {
-        relax_est_one(eu, (a, off), (est, lst, sp))?;
+        relax_est_one(eu, (a, off), (est, lst, x))?;
     } else if u == a {
-        relax_est_one(eu, (m, -off), (est, lst, sp))?;
+        relax_est_one(eu, (m, -off), (est, lst, x))?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Relax a single outgoing arc `(v, w)` from `eu` during forward SPFA.
+#[inline]
 fn relax_est_one(
     eu: i32,
     (v, w): (usize, i32),
-    (est, lst, sp): (&mut [i32], &[i32], &mut SpfaState),
+    (est, lst, x): (&mut [i32], &[i32], &mut Relax),
 ) -> Option<()> {
     if eu + w > est[v] {
+        x.save((v, est[v], lst[v]));
         est[v] = eu + w;
-        push_spfa(v, est[v] <= lst[v], (&mut sp.0, &mut sp.1, &mut sp.2))?;
+        x.push(v, est[v] <= lst[v])?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Backward SPFA propagating `lst` updates seeded at `{m, a}`; `None` on cycle or `est > lst`.
 fn spfa_lst(
-    (s, b): (&Ims, &MatchBounds),
+    arcs: Arcs<'_>,
     extra: (usize, usize, i32),
     (est, lst): (&[i32], &mut [i32]),
+    x: &mut Relax,
 ) -> Option<()> {
-    let mut sp = init_spfa(lst.len(), (extra.0, extra.1));
-    while let Some(v) = sp.0.pop_front() {
+    x.seed((extra.0, extra.1));
+    while let Some(v) = x.q.pop_front() {
         crate::effort::tick(1);
-        sp.1[v] = false;
-        relax_lst_node((s, b), (v, extra), (est, lst, &mut sp))?;
+        x.in_q[v] = false;
+        relax_lst_node(arcs, (v, extra), (est, lst, x))?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Relax all incoming static, paired, and `extra` arcs of node `v` without allocation.
 fn relax_lst_node(
-    (s, b): (&Ims, &MatchBounds),
+    (fixed, _, pair_in): Arcs<'_>,
     (v, (m, a, off)): (usize, (usize, usize, i32)),
-    (est, lst, sp): (&[i32], &mut [i32], &mut SpfaState),
+    (est, lst, x): (&[i32], &mut [i32], &mut Relax),
 ) -> Option<()> {
     let lv = lst[v];
-    for &ei in &s.ins[v] {
-        relax_lst_one(lv, (s.edges[ei].from, b.fixed.w[ei]), (est, lst, sp))?;
+    for &arc in fixed.ins(v) {
+        relax_lst_one(lv, arc, (est, lst, x))?;
     }
-    for &arc in &b.pair_in[v] {
-        relax_lst_one(lv, arc, (est, lst, sp))?;
+    for &arc in &pair_in[v] {
+        relax_lst_one(lv, arc, (est, lst, x))?;
     }
     if v == a {
-        relax_lst_one(lv, (m, off), (est, lst, sp))?;
+        relax_lst_one(lv, (m, off), (est, lst, x))?;
     } else if v == m {
-        relax_lst_one(lv, (a, -off), (est, lst, sp))?;
+        relax_lst_one(lv, (a, -off), (est, lst, x))?;
     }
     Some(())
 }
 
-// TRLC-LINKS: REQ-TC-911, REQ-TC-973
+// TRLC-LINKS: REQ-TC-911, REQ-TC-973, REQ-TC-1301
 /// Relax a single incoming arc `(u, w)` into `lv` during backward SPFA.
+#[inline]
 fn relax_lst_one(
     lv: i32,
     (u, w): (usize, i32),
-    (est, lst, sp): (&[i32], &mut [i32], &mut SpfaState),
+    (est, lst, x): (&[i32], &mut [i32], &mut Relax),
 ) -> Option<()> {
     if lv - w < lst[u] {
+        x.save((u, est[u], lst[u]));
         lst[u] = lv - w;
-        push_spfa(u, est[u] <= lst[u], (&mut sp.0, &mut sp.1, &mut sp.2))?;
-    }
-    Some(())
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Seed SPFA queue and tracking buffers with endpoints `(m, a)`.
-fn init_spfa(n: usize, (m, a): (usize, usize)) -> (VecDeque<usize>, Vec<bool>, Vec<usize>) {
-    let mut q = VecDeque::with_capacity(n);
-    let mut in_q = vec![false; n];
-    let vis = vec![0usize; n];
-    q.push_back(m);
-    in_q[m] = true;
-    if a != m {
-        q.push_back(a);
-        in_q[a] = true;
-    }
-    (q, in_q, vis)
-}
-
-// TRLC-LINKS: REQ-TC-911
-/// Enqueue `v` in SPFA after a relaxation step, failing on `est > lst` or `> n` visits (cycle).
-fn push_spfa(
-    v: usize,
-    ok: bool,
-    (q, in_q, vis): (&mut VecDeque<usize>, &mut [bool], &mut [usize]),
-) -> Option<()> {
-    if !ok {
-        return None;
-    }
-    if !in_q[v] {
-        vis[v] += 1;
-        if vis[v] > in_q.len() {
-            return None;
-        }
-        in_q[v] = true;
-        q.push_back(v);
+        x.push(u, est[u] <= lst[u])?;
     }
     Some(())
 }
@@ -1297,9 +1460,9 @@ fn rebuild_bounds((s, fixed): (&Ims, Rc<Fixed>), pairs: &[PairUnit]) -> Option<M
     let empty_i: Vec<i32> = Vec::new();
     let mut used_a = vec![false; s.rows.cx.g.ops.len()];
     for p in pairs {
-        let (est, lst) = try_relax_add(s, (&b, &empty_i, &used_a), (p.mul, p.alu, p.offset, -1))?;
-        b.est = est;
-        b.lst = lst;
+        if !try_relax_add(s, (&mut b, &empty_i, &used_a), (p.mul, p.alu, p.offset, -1)) {
+            return None;
+        }
         b.add_edge((p.mul, p.alu), p.offset);
         used_a[p.alu] = true;
     }

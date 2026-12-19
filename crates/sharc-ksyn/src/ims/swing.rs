@@ -12,6 +12,7 @@ pub(crate) mod exit_fix;
 mod order;
 pub(crate) mod orient;
 pub(crate) mod pack_repair;
+pub(crate) mod packed;
 mod pair;
 mod pair_live;
 mod pair_match;

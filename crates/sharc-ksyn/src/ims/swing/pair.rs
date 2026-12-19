@@ -49,6 +49,9 @@ struct PairSched<'i, 'c, 'a> {
     live: LiveTracker,
     budget: usize,
     stuck: Option<usize>,
+    /// Per edge, its effective latency less its distance in instructions (`edge_lat_eff(e) -
+    /// e.dist * ii`), when the `MulOperandsFresh` clear distance raises some (else empty).
+    eff_w: Vec<i32>,
 }
 
 /// Outcome of one composite pair-unit scheduling attempt.
@@ -201,6 +204,14 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         }
         let rank = build_unit_ranks(s, (&leader, &partner), (&est, &lst));
         let live = LiveTracker::new(s);
+        let fresh = s.rows.cx.m.clear_dist(Hazard::MulOperandsFresh) > s.rows.cx.m.result_lat();
+        let eff_w = if fresh {
+            (0..s.edges.len())
+                .map(|ei| edge_lat_eff(s, ei) - s.edges[ei].dist as i32 * s.rows.ii)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             s,
             partner,
@@ -212,6 +223,7 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
             live,
             budget: 0,
             stuck: None,
+            eff_w,
         }
     }
 
@@ -239,39 +251,24 @@ impl<'i, 'c, 'a> PairSched<'i, 'c, 'a> {
         (lo, hi)
     }
 
-    // TRLC-LINKS: REQ-TC-970
-    /// Dynamic `[lo, hi]` window of node `o` using `edge_lat_eff` (`MulOperandsFresh` safe).
+    // TRLC-LINKS: REQ-TC-970, REQ-TC-1302
+    /// Dynamic `[lo, hi]` window of node `o` using `edge_lat_eff` (`MulOperandsFresh` safe):
+    /// [`Ims::window`] with each edge's effective latency, which is never below its latency,
+    /// read once per scheduler (`eff_w`).
     fn op_window_eff(&self, o: usize) -> (i32, i32) {
-        let (lo, hi) = self.s.window(o);
-        let cd = self.s.rows.cx.m.clear_dist(Hazard::MulOperandsFresh);
-        if cd <= self.s.rows.cx.m.result_lat() {
-            return (lo, hi);
+        if self.eff_w.is_empty() {
+            return self.s.window(o);
         }
-        (self.eff_in_lo(o, lo), self.eff_out_hi(o, hi))
-    }
-
-    // TRLC-LINKS: REQ-TC-970
-    /// Raise lower bound `lo` across placed incoming edges using `edge_lat_eff`.
-    fn eff_in_lo(&self, o: usize, mut lo: i32) -> i32 {
-        for &ei in &self.s.ins[o] {
-            let e = self.s.edges[ei];
-            if let Some(tp) = self.s.rows.t[e.from] {
-                lo = lo.max(tp + edge_lat_eff(self.s, ei) - e.dist as i32 * self.s.rows.ii);
-            }
-        }
-        lo
-    }
-
-    // TRLC-LINKS: REQ-TC-970
-    /// Lower upper bound `hi` across placed outgoing edges using `edge_lat_eff`.
-    fn eff_out_hi(&self, o: usize, mut hi: i32) -> i32 {
-        for &ei in &self.s.outs[o] {
-            let e = self.s.edges[ei];
-            if let Some(tw) = self.s.rows.t[e.to] {
-                hi = hi.min(tw - edge_lat_eff(self.s, ei) + e.dist as i32 * self.s.rows.ii);
-            }
-        }
-        hi
+        let (s, t) = (&*self.s, &self.s.rows.t);
+        let lo = s.ins[o]
+            .iter()
+            .filter_map(|&ei| Some(t[s.edges[ei].from]? + self.eff_w[ei]))
+            .fold(s.est[o], i32::max);
+        let hi = s.outs[o]
+            .iter()
+            .filter_map(|&ei| Some(t[s.edges[ei].to]? - self.eff_w[ei]))
+            .fold(s.lst[o], i32::min);
+        (lo, hi)
     }
 
     // TRLC-LINKS: REQ-TC-911

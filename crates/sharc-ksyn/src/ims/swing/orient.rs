@@ -192,7 +192,7 @@ fn packed_ops(mrt: &Mrt, extra: Option<(usize, usize)>) -> Vec<usize> {
 
 // TRLC-LINKS: REQ-TC-912
 /// Whether packed op `o` has two commutative multifunction operands.
-fn is_comm_pair(cx: &Ctx, o: usize) -> bool {
+pub(super) fn is_comm_pair(cx: &Ctx, o: usize) -> bool {
     let two = cx.roles[o].as_ref().is_some_and(|r| r.len() == 2);
     two && commutes(&cx.g.ops[o].kind)
 }
@@ -404,6 +404,7 @@ fn comm_two_colorable_in(cx: &Ctx, b: &mut HalfScratch, units: &[usize]) -> bool
         && flood_pass((fg, touched), ((color, vis), stack), true)
 }
 
+#[cfg(any(test, debug_assertions))]
 // TRLC-LINKS: REQ-TC-912
 /// Check consistency of one MF half (`0`: Mul, `1`: Alu) with `extra` added to `r.mrt`.
 fn half_consistent(r: &Rows, half: usize, extra: usize) -> bool {
@@ -423,10 +424,14 @@ fn half_consistent(r: &Rows, half: usize, extra: usize) -> bool {
     })
 }
 
+#[cfg(any(test, debug_assertions))]
 thread_local! {
     /// [`half_consistent`]'s list of a half's packed ops, kept between calls (no allocation in
     /// the placement's hottest check).
     static HALF_OPS: std::cell::Cell<Vec<usize>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+thread_local! {
     /// [`half_ops_consistent`]'s buffers, kept between calls.
     static HALF_SCRATCH: std::cell::Cell<HalfScratch> = std::cell::Cell::new(HalfScratch::default());
 }
@@ -537,6 +542,7 @@ pub(super) fn pair_self_ok(r: &Rows, (m, a): (usize, usize)) -> bool {
     op_fits_base(r, m) && op_fits_base(r, a) && !ops_share_unit(r, m, a)
 }
 
+#[cfg(any(test, debug_assertions))]
 // TRLC-LINKS: REQ-TC-912
 /// Scan packed pairs in `r.mrt` with zero heap allocations: `None` on any cross-half unit
 /// conflict with `(m, a)`, else `Some((m_shared_in_mul, a_shared_in_alu))`.
@@ -555,6 +561,7 @@ fn scan_mrt_sharing(r: &Rows, (m, a): (usize, usize)) -> Option<(bool, bool)> {
     Some((m_sh, a_sh))
 }
 
+#[cfg(any(test, debug_assertions))]
 // TRLC-LINKS: REQ-TC-912
 /// Dynamic packed-pair check under `KSYN_SWING`: fast zero-allocation check against `base_mask`
 /// and `r.mrt`, running flat O(V + E) 2-coloring only on halves with shared operand units.
@@ -569,75 +576,6 @@ pub(crate) fn pair_ok_dynamic(r: &Rows, (m, a): (usize, usize)) -> bool {
         return false;
     }
     !a_sh || half_consistent(r, 1, a)
-}
-
-/// The packed-pair checks ([`pair_ok_dynamic`]) of one generation of a table
-/// ([`crate::mrt::Mrt::generation`]): per pair, the answer and the effort it took.
-#[derive(Clone, Debug)]
-pub(crate) struct PairMemo {
-    generation: u64,
-    kept: std::collections::HashMap<(usize, usize), (bool, u64), PairHashing>,
-}
-
-impl Default for PairMemo {
-    // TRLC-LINKS: REQ-TC-1277
-    /// No checks kept (of no generation).
-    fn default() -> Self {
-        PairMemo {
-            generation: u64::MAX,
-            kept: Default::default(),
-        }
-    }
-}
-
-/// The hashing of [`PairMemo`]'s pairs: a multiply-rotate of the two op numbers (no keys
-/// from outside, so no need for a keyed hash).
-type PairHashing = std::hash::BuildHasherDefault<PairHash>;
-
-/// [`PairHashing`]'s hasher.
-#[derive(Default)]
-pub(crate) struct PairHash(u64);
-
-impl std::hash::Hasher for PairHash {
-    // TRLC-LINKS: REQ-TC-1277
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    // TRLC-LINKS: REQ-TC-1277
-    fn write(&mut self, bytes: &[u8]) {
-        bytes.iter().for_each(|&b| self.write_u64(u64::from(b)));
-    }
-    // TRLC-LINKS: REQ-TC-1277
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
-    // TRLC-LINKS: REQ-TC-1277
-    fn write_usize(&mut self, n: usize) {
-        self.write_u64(n as u64);
-    }
-}
-
-// TRLC-LINKS: REQ-TC-912, REQ-TC-1277
-/// [`pair_ok_dynamic`], kept for the table's generation: a pair checked again before the
-/// table changes gets the same answer and counts the same effort (REQ-TC-1062), without the
-/// check.
-pub(crate) fn pair_ok_kept(r: &Rows, (m, a): (usize, usize)) -> bool {
-    let generation = r.mrt.generation();
-    {
-        let mut memo = r.pair_memo.borrow_mut();
-        if memo.generation != generation {
-            memo.generation = generation;
-            memo.kept.clear();
-        } else if let Some(&(ok, effort)) = memo.kept.get(&(m, a)) {
-            crate::effort::tick(effort);
-            return ok;
-        }
-    }
-    let begin = crate::effort::now();
-    let ok = pair_ok_dynamic(r, (m, a));
-    let effort = crate::effort::now().wrapping_sub(begin);
-    r.pair_memo.borrow_mut().kept.insert((m, a), (ok, effort));
-    ok
 }
 
 // TRLC-LINKS: REQ-TC-912
@@ -1249,12 +1187,16 @@ fn comp_touches(c: &Comp, hot: &BTreeSet<usize>) -> bool {
     c.side[0].iter().chain(&c.side[1]).any(|u| hot.contains(u))
 }
 
-// TRLC-LINKS: REQ-TC-912, REQ-TC-918
+// TRLC-LINKS: REQ-TC-912, REQ-TC-918, REQ-TC-1302
 /// Build balanced free/locked MF group assignment state for all packed ops in `s`.
 fn build_orient_state(s: &Ims) -> OrientState {
     let cx = s.rows.cx;
     let ii = s.rows.ii as usize;
-    let units = val_units(cx);
+    let units = if s.rows.val_units.is_empty() {
+        val_units(cx)
+    } else {
+        s.rows.val_units.clone()
+    };
     let unit_rows = live_unit_rows(s, &units);
     let ops = packed_ops(&s.rows.mrt, None);
     let (fixed_g, half_of, adj) = build_bipartite(cx, &ops, &units);
@@ -1277,28 +1219,31 @@ fn build_orient_state(s: &Ims) -> OrientState {
     }
 }
 
-// TRLC-LINKS: REQ-TC-912
-/// Per-unit cyclic live rows used to balance free commutative MF components.
+// TRLC-LINKS: REQ-TC-912, REQ-TC-1302
+/// Per-unit cyclic live rows used to balance free commutative MF components (each unit's
+/// rows sorted, once each).
 fn live_unit_rows(s: &Ims, units: &[usize]) -> Vec<Vec<usize>> {
-    let mut by_u: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); units.len()];
+    let mut by_u: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
     if s.loads.is_empty() {
         collect_simulated_lives(s, units, &mut by_u);
     } else {
         collect_actual_lives(s, units, &mut by_u);
     }
-    by_u.into_iter()
-        .map(|set| set.into_iter().collect())
-        .collect()
+    for rows in &mut by_u {
+        rows.sort_unstable();
+        rows.dedup();
+    }
+    by_u
 }
 
 // TRLC-LINKS: REQ-TC-912
 /// Accumulate live intervals for all placed non-load producers into `by_u`.
-fn collect_nonload_lives(r: &Rows, units: &[usize], by_u: &mut [BTreeSet<usize>]) {
+fn collect_nonload_lives(r: &Rows, units: &[usize], by_u: &mut [Vec<usize>]) {
     for (v, &u) in units.iter().enumerate().take(r.cx.g.prod.len()) {
         let Some((_, w)) = prod_write_time(r, v).filter(|&(p, _)| !r.is_load(p)) else {
             continue;
         };
-        if let Some(&e) = sorted_read_times(r, v).last() {
+        if let Some(e) = last_read_time(r, v) {
             record_span((r.ii, u), (w, e), by_u);
         }
     }
@@ -1306,7 +1251,7 @@ fn collect_nonload_lives(r: &Rows, units: &[usize], by_u: &mut [BTreeSet<usize>]
 
 // TRLC-LINKS: REQ-TC-912
 /// Accumulate live intervals before `split_loads` using exact `eval::simulate_loads`.
-fn collect_simulated_lives(s: &Ims, units: &[usize], by_u: &mut [BTreeSet<usize>]) {
+fn collect_simulated_lives(s: &Ims, units: &[usize], by_u: &mut [Vec<usize>]) {
     let r = &s.rows;
     collect_nonload_lives(r, units, by_u);
     for (l, t, _, uses) in eval::simulate_loads(s) {
@@ -1326,7 +1271,7 @@ fn prod_write_time(r: &Rows, v: usize) -> Option<(usize, i32)> {
 
 // TRLC-LINKS: REQ-TC-912
 /// Accumulate live intervals from actual `s.loads` plus non-load producers.
-fn collect_actual_lives(s: &Ims, units: &[usize], by_u: &mut [BTreeSet<usize>]) {
+fn collect_actual_lives(s: &Ims, units: &[usize], by_u: &mut [Vec<usize>]) {
     let r = &s.rows;
     collect_nonload_lives(r, units, by_u);
     for l in &s.loads {
@@ -1336,29 +1281,27 @@ fn collect_actual_lives(s: &Ims, units: &[usize], by_u: &mut [BTreeSet<usize>]) 
     }
 }
 
-// TRLC-LINKS: REQ-TC-912
-/// Sorted read times of value `v` in `r`.
-fn sorted_read_times(r: &Rows, v: usize) -> Vec<i32> {
-    let mut times: Vec<i32> = r.cx.g.uses[v]
+// TRLC-LINKS: REQ-TC-912, REQ-TC-1302
+/// The last read time of value `v` in `r`, if a reader is placed.
+fn last_read_time(r: &Rows, v: usize) -> Option<i32> {
+    r.cx.g.uses[v]
         .iter()
         .filter_map(|&(u, pos)| {
             let (un, uo) = r.node_of(u);
             r.t[un].map(|tu| tu + uo - early(r, u, pos))
         })
-        .collect();
-    times.sort_unstable();
-    times
+        .max()
 }
 
 // TRLC-LINKS: REQ-TC-912
 /// Add cyclic rows `(w + 1)..=min(e, w + ii)` for unit `u` to `by_u`.
-fn record_span((ii, u): (i32, usize), (w, e): (i32, i32), by_u: &mut [BTreeSet<usize>]) {
+fn record_span((ii, u): (i32, usize), (w, e): (i32, i32), by_u: &mut [Vec<usize>]) {
     if e <= w {
         return;
     }
     for tau in w + 1..=e.min(w + ii) {
         let q = tau.rem_euclid(ii) as usize;
-        by_u[u].insert(q);
+        by_u[u].push(q);
     }
 }
 
