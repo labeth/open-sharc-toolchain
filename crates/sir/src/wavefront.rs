@@ -109,11 +109,18 @@ pub(crate) fn interchange_section_major(f: &mut Function, facts: &mut Facts) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-570
+// TRLC-LINKS: REQ-TC-570, REQ-TC-1161
 /// Builds a [`Cascade`] from a sample-major [`Nest`] and [`Plan`] if eligible for wavefront.
 fn sample_major_cascade(cx: &Cx, (n, p): (&Nest, &Plan)) -> Option<(Cascade, BoundSrc)> {
     if !p.groups.iter().any(|g| g.store) {
         return None;
+    }
+    // A constant section count below two never passes the pairing's run-time test: the
+    // plain interchange serves it instead (REQ-TC-1161).
+    if let Bound::Val(v) = n.bound {
+        if cx.consts.get(&v).is_some_and(|k| k - n.k0 < 2) {
+            return None;
+        }
     }
     let x_param = p.kb.params[n.xp];
     let x_ty = cx.f.ty(x_param);
