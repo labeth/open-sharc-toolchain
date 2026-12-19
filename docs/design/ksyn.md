@@ -1577,9 +1577,26 @@ computed once per II and kept in the `Ctx`. The orientation's live rows per unit
 B-tree sets, the last read time is a maximum instead of a sorted list, and the value units come from the `Rows`'
 cached table.
 
-**Measured** (one thread, the compiler's settings, base and branch side by side on a shared machine; user
-time). See the report of agent ctime3 for the table of all six descriptions; every one gives the same II, the
-same cache record apart from the key, the same per-II effort and the same kernel files.
+**Measured** (trk's six descriptions, one thread each, the compiler's settings, main and branch side by side
+on a shared machine of 4 cores and 8 threads with a load of 4 to 7 from other runs; user time, two rounds):
+
+| description | main | branch | change |
+|---|---:|---:|---:|
+| adsp-2146x quiet | 108 / 102 s | 72 / 70 s | -34% / -31% |
+| adsp-2146x plan | 176 / 163 s | 109 / 118 s | -38% / -27% |
+| adsp-2156x quiet, unpinned | 182 / 181 s | 124 / 121 s | -32% / -33% |
+| adsp-2156x quiet, pinned | 231 / 208 s | 176 / 179 s | -24% / -14% |
+| adsp-2156x plan, pinned | 333 / 279 s | 236 / 237 s | -29% / -15% |
+| adsp-2156x plan, unpinned | 443 / 360 s | 364 / 367 s | -18% / +2% |
+
+The branch's times repeat within 1-8%, main's by up to 20% (it allocates and copies much more, so it suffers
+more from its neighbours). The plan kernel's unpinned search gains least: a fifth of it is the pair matching's
+relaxation itself (the SPFA's steps, which the effort counts and which stay). Every description gives the same
+II, the same cache record apart from the key, the same per-II effort and the same kernel files. In the cold
+compile of trk's bench (`SIR_CLOCK_JOBS` 4, back to back, load 3 to 7) the adsp-2156x loop's searches took
+252 s (plan 178 s, quiet 74 s) against main's 375 s (249 s, 126 s), -33%; the adsp-2146x loop 59 s against
+70 s. On the owner's quieter machine, where 5.11 projected 3.4 minutes for the adsp-2156x loop, a third less
+is about 2.3 minutes.
 
 **Not done.** Searching the plan kernel and the quiet kernel on one pool with a speculative quiet description:
 the pool's packing gained 2-4% in 5.11 and the four threads are busy through most of each search, so the gain
