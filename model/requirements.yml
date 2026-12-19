@@ -11040,11 +11040,11 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/interchange_biquad.rs one_section_is_not_paired, and the S = 1 cases
     of df2_cascades_are_bit_exact and tdf2_cascades_are_bit_exact on the adsp-2156x.
 - id: REQ-TC-1170
-  title: A kernel's record kept from call to call and written through, under a setting off by default
+  title: A kernel's record kept from call to call and written through, under the SIR_CLOCK_WRITE_THROUGH setting
   text: Where the instance states a reserve and record words are asked for, when the compiler binds a loop's kernel
     with SIR_CLOCK_WRITE_THROUGH at 1, the toolchain shall keep the record's words in the kernel's instance from call to call,
     copying them in only where the kernel refills and copying them back after every call, when no code but the loop and
-    the init functions writes them, SIR_CLOCK_WRITE_THROUGH being 0 by default.
+    the init functions writes them.
   status: approved
   notes: |-
     Drafted by agent call1 on 2026-12-19 under REQ-TC-1030; docs/design/clocking.md 4.40.
@@ -11102,10 +11102,10 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs written_through_records_match_the_interpreter (both CPUs).
 - id: REQ-TC-1173
-  title: A kernel leaves to its callers the saves they do and the registers they do not need, under a setting off by default
+  title: A kernel leaves to its callers the saves they do and the registers they do not need, under the SIR_CLOCK_LEAN_CALL setting
   text: When the compiler binds a kernel with SIR_CLOCK_LEAN_CALL at 1, the toolchain shall emit the kernel without the
     save and restores of a callee-saved register that the frame of every function of the module that calls the kernel
-    saves and that is not live after any of its calls of the kernel, SIR_CLOCK_LEAN_CALL being 0 by default.
+    saves and that is not live after any of its calls of the kernel.
   status: approved
   notes: |-
     Drafted by agent call1 on 2026-12-19 under REQ-TC-1150; docs/design/clocking.md 4.41.
