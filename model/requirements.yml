@@ -11722,13 +11722,14 @@ requirements:
     function in internal memory into that write's effect-latency slot in place of its NOP when no instruction it passes
     depends on it, the estimated DAG and result stalls of the code around do not grow and no more PM-bus conflicts miss
     the instruction cache.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: SIMD toggle NOPs).
     crates/sharc-cc/src/modefill.rs; mir.rs emits a filled toggle without its NOP, mirsim lets the slot run with the old
     mode, loopcheck checks the slot. A MODIFY does the same in either mode (PGR 6-26; sharc-as rules H4-H6), so an
     interrupt that lets it run with the new mode changes nothing; loopcheck rejects a filled slot whose instruction is
     not such a MODIFY. Off by default.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (SHARC_CC_MODE_FILL, SHARC_CC_POSTMOD_PAST, SIR_SHARE_OFFSETS, SIR_STEADY_REENTRY) with 0 of 192 listings differing; on, each passes its interpreter-vs-simulator tests on both CPUs and catches a mutation, the changed bench kernels pass the kernels oracle, and tape_echo, trk and flanger stay bit-identical; rotary comp moves by -5 to +15 c/s per item, so none is a default.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11743,11 +11744,12 @@ requirements:
   text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_POSTMOD_PAST at 1, fold a zero-offset
     load or store through an index register into a post-modify access with the step of a later in-place MODIFY of that
     register also when MODIFYs of other index registers lie between them.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: post-modify output stores).
     crates/sharc-cc/src/peep.rs find_post_modify; the scan still stops at anything else that touches the register, a
     branch, a label or raw code. Off by default.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (SHARC_CC_MODE_FILL, SHARC_CC_POSTMOD_PAST, SIR_SHARE_OFFSETS, SIR_STEADY_REENTRY) with 0 of 192 listings differing; on, each passes its interpreter-vs-simulator tests on both CPUs and catches a mutation, the changed bench kernels pass the kernels oracle, and tape_echo, trk and flanger stay bit-identical; rotary comp moves by -5 to +15 c/s per item, so none is a default.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11763,11 +11765,12 @@ requirements:
   text: When the optimiser cleans up a function, the toolchain shall, with SIR_SHARE_OFFSETS at 1, rewrite two or more
     wrapping 32-bit chains (x - y) + c with the same x and constant c, each inner subtraction used only by its chain, as
     one x + c placed right before the first chain in the block that dominates them all and one subtraction per chain.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: IOTA - 1 shared across tap groups).
     crates/sir/src/reassoc.rs share_offsets, after delay_taps. Exact in wrapping arithmetic (as REQ-TC-235). Off by
     default.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (SHARC_CC_MODE_FILL, SHARC_CC_POSTMOD_PAST, SIR_SHARE_OFFSETS, SIR_STEADY_REENTRY) with 0 of 192 listings differing; on, each passes its interpreter-vs-simulator tests on both CPUs and catches a mutation, the changed bench kernels pass the kernels oracle, and tape_echo, trk and flanger stay bit-identical; rotary comp moves by -5 to +15 c/s per item, so none is a default.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11783,11 +11786,12 @@ requirements:
   text: When the optimiser versions a loop, the toolchain shall, with SIR_STEADY_REENTRY at 1, branch from the back
     edges of the original loop into the steady copy, directly for a parameter that every latch sets to the constant, and
     after a test that the words hold their constants for memory words that every iteration stores.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: steady entry after the first sample).
     crates/sir/src/unswitch.rs version, crates/sir/src/steadymem.rs reenter, loopcopy copy_entry. Exact for the reasons
     of REQ-TC-177 and REQ-TC-694: the copy is entered only when its assumption holds. Off by default.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (SHARC_CC_MODE_FILL, SHARC_CC_POSTMOD_PAST, SIR_SHARE_OFFSETS, SIR_STEADY_REENTRY) with 0 of 192 listings differing; on, each passes its interpreter-vs-simulator tests on both CPUs and catches a mutation, the changed bench kernels pass the kernels oracle, and tape_echo, trk and flanger stay bit-identical; rotary comp moves by -5 to +15 c/s per item, so none is a default.
   realizes:
   - CAP-TC-COMPILE
   category: performance
