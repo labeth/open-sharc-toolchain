@@ -87,6 +87,9 @@ fn key_swing_flags(b: &Budget, s: &mut String) {
         1 => s.push_str(" regp"),
         _ => s.push_str(" regp2"),
     }
+    if b.descent > 0 {
+        s.push_str(&format!(" descent {}", b.descent));
+    }
     if b.exact == 0 && b.chains {
         s.push_str(" chains");
         if b.levels {

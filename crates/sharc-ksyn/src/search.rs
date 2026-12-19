@@ -78,6 +78,10 @@ pub struct Budget {
     /// With the swing times: planned second loads (REQ-TC-1110,
     /// [`crate::rows::Params::regp`]: a level, 2 adds REQ-TC-1112; default 0, off).
     pub regp: u8,
+    /// With the swing times: the II descent (REQ-TC-1200, docs/design/ksyn.md 5.10): after
+    /// the sweep, at most this many IIs below the best schedule so far are run again, seeded
+    /// with its times placed again at the lower II (0, the default: off).
+    pub descent: u32,
     /// With the core: the IIs searched at once, on as many threads (REQ-TC-1061; 0 and 1: one
     /// at a time, the default). The kernel is the same at any count: each II's run depends on
     /// the II alone and the lowest II with a schedule wins. Not part of the cache key.
@@ -120,6 +124,7 @@ impl Default for Budget {
             levels: false,
             swing: false,
             regp: 0,
+            descent: 0,
             jobs: 1,
             effort: 0,
         }
@@ -776,6 +781,18 @@ fn core_iis(
     }
     let Some(hit) = swept.hit? else {
         return Ok(None);
+    };
+    let hit = match b.descent {
+        0 => hit,
+        depth if start.params.swing => {
+            let how = crate::descent::Descent {
+                lb,
+                depth: depth as i32,
+                effort: budget,
+            };
+            crate::descent::descend(cx, &start, (hit, &how))
+        }
+        _ => hit,
     };
     let below = hit.sched.ii - 1;
     if !start.params.fresh_rounds() || below < lb {

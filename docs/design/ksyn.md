@@ -1383,6 +1383,69 @@ adsp-2146x at 85 ended on "out of index registers on Dm" after reaching 16 / 15 
 state found no other repair there (a single missed value), so the trajectory keeps 4 states and also tries each
 missed value alone and a scratch spill of a small excess, which takes the pilot to 0 over the file and schedules 85.
 
+### 5.10 The II descent (REQ-TC-1200, draft, 2026-12-19)
+
+Agent mve1. **What holds trk's quiet kernel above its bound, measured first** (`_ckcomputetrk_1q`, the description
+`sharc-cc` dumps, run.sh settings: core 2, swing, chains, 3 stages, 40 attempts, effort 6e9, `KSYN_CLIMBLOG`). The
+bound is 64 on both CPUs (55 multifunction multiplies, 61 multifunction ALU ops, 1 single-field op, 2 instructions
+alone; buses 56 / 57, recurrence 29 / 53, critical path 30 / 55 cycles within 3 stages). The sweep finds 75 on the
+adsp-2146x and 86 on the adsp-2156x (unpinned description):
+
+| IIs | adsp-2146x | adsp-2156x |
+|---|---|---|
+| no times (the swing and iterative placements fail: windows empty, packed pairs refused, hazard rows) | 64-69 | 64-77 |
+| times, registers short (fullest row against the file; role groups about twice over) | 70-74: 24-35 / 15 | 78-85: 20-32 / 16 |
+| how those IIs end | second-load repairs stall or run out of DM index registers | second-load repairs stall |
+| found | 75 (15 / 15 at once) | 86 |
+
+- Not modulo variable expansion: a value lives at most II cycles (`ims` reach edges, 5.5). With that rule relaxed to
+  2 II (a measurement build) the sweep misses the same IIs for the same reasons and the times at 70-74 hold as many
+  values (32 / 15 at 70); on the adsp-2156x the first times come at 77 instead of 78, and no II below 86 colours.
+  Expansion would let a value outlive II; trk's values are short of registers, not of II.
+- Not the search's limits: 4 times the effort and attempts, 4 stages, or the seeded search below the core
+  (`KSYN_CORE=1`) give 75. The exact times (`KSYN_EXACT=300000`, `KSYN_WARM=1`, no swing) find no times at 64-71
+  in about 90 s an II.
+- Not recurrences, buses or the critical path (their bounds are 53-57 and below).
+- The placement at a tighter II: the times the sweep finds at 75 hold about 750 register-rows live (10 a row on
+  average, 15 at the fullest), the fresh placements at 70-74 1000 to 1500 (the record words of each band read early
+  and late, w198..w208, live 30-56 cycles; the shared coefficients T12, T14, T20 live 20-34). The second-load
+  repairs take those back a few at a time and stall.
+
+**Mechanism** (`descent`, `SIR_CLOCK_DESCENT=N`, `KSYN_DESCENT` for the engine, `Budget::descent`, ` descent N` in
+the cache key only when on; off by default). With the swing times, once the core's sweep has a schedule at II `I`,
+the IIs `I-1` down to `I-N` (not below the bound) run again, each seeded from it: its times are placed again at the
+lower II (`retimed`) in their own order, the nodes that take whole instructions (the guard, transfers) first, each at
+its old time scaled to the new II around a pivot, at the first row with room within one II and its window from the
+placed nodes, on its old bus when it can; what is left goes to iterative modulo scheduling. Six seeds are tried
+(from the latest node down, then from the earliest up; pivots the schedule's first time, its middle and its last),
+the first that places every node with every edge kept is the carry (`Carry::seeded`) the II's first round patches
+(the swing's carry patch, 5.5), with the hit's rewrites (second loads) and settings; the rounds after it repair as
+the sweep's do (`core::seeded_rounds_at_ii`), within the search's effort per II. A schedule found becomes the best
+and the descent goes on below it; it stops when none of the `N` IIs below the best has one. The seeded run is
+sequential and counts effort, so the kernel is the same at any thread count; a cache record keeps the times
+(`Params::times`) and replays like any swing record. The scored sweep of REQ-TC-1112 (level 2) runs after it.
+
+A first form cut the schedule's emptiest row (or the row breaking fewest edges) and patched the rest: the patch could
+not place the ops of the cut row, the guard's block or the PM accesses whose fetch-conflict sets moved, so it never
+held; placing every node again in order is what keeps the found schedule's lifetimes.
+
+| II, run.sh settings, `KSYN_DESCENT=2` | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| trk quiet kernel (`_ckcomputetrk_1q`), sweep -> descent | 75 -> **74** | 86 -> **85** (unpinned) |
+| trk plan kernel (`_ckcomputetrk_1`), sweep -> descent | 86 -> 86 | 104 -> **101** |
+| run time, quiet kernel (2 threads) | 46 s -> 50 s | 90 s -> 93 s |
+| run time, plan kernel (2 threads, a loaded machine) | 2m47 -> 2m46 | 8m18 -> 9m39 |
+
+On generated descriptions (`common::crowded` 1-12, `random` 7-18, `scattered` 1-8; both CPUs) the descent is never
+above the sweep and lowers 17 of 64 (`random 7`: 12 -> 10 and 17 -> 14). Below the II it reaches, the seeds stop
+placing: the nodes near the iteration's start meet their loop-carried predecessors (the stores of the iteration
+before) and the iterative scheduling of the rest runs out of its budget.
+
+Tests (`tests/descent.rs`): `descent_in_cache_key`, `descent_kernels_validate` (every emission-test description on
+both CPUs validates with it, at an II no higher than without), `descent_lowers_the_ii`, `changed_descent_kernel_fails`;
+`descent::tests::retimed_scales_the_times` (a schedule placed again at twice its II lands every node at twice its
+time; dropping the scale fails it).
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:
@@ -1482,7 +1545,8 @@ hashes 5e6318e4 (short), 33cb0aaf (long) and 008d70a0 (held tone) on both CPUs. 
 ## 10. Open points
 
 - The modulo schedule needs no rotating registers: lifetimes over II are split by moves or spills; unrolling by 2
-  (modulo variable expansion) is a later search move.
+  (modulo variable expansion) is a later search move. Measured on trk's quiet kernel (5.10) it would not lower the
+  II: its values are short of registers, not of II.
 - Register-carried recurrences (a value kept in a register across iterations) are part of the contract
   (`carry v = init OBJ next w`) but the first version routes recurrences through records.
 - SHARC+ WCET: sharc-wcet analyses the 2146x only (`sharc_wcet::machine`); its branch cost already takes the

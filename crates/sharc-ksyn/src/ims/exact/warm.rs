@@ -77,6 +77,18 @@ pub(crate) fn align(old: &[Stmt], new: &[Stmt]) -> Vec<Option<usize>> {
 }
 
 impl Carry {
+    // TRLC-LINKS: REQ-TC-1200
+    /// Times given for statements `stmts` (one entry per statement, a seed of the II
+    /// descent): no register bounds and no second loads left out.
+    pub(crate) fn seeded(stmts: Vec<Stmt>, times: Vec<Option<At>>) -> Carry {
+        Carry {
+            stmts,
+            times,
+            bounded: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-906, REQ-TC-909
     /// Where each op of the run was (a cache record's [`crate::rows::Params::times`]), in the
     /// description the run's choices realize (the second loads it left out dropped).

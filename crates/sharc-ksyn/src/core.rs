@@ -1247,6 +1247,31 @@ fn rounds_from(
     ran
 }
 
+/// Where a seeded run starts (the II descent, REQ-TC-1200): the rewrites and settings of a
+/// schedule found at a higher II, and the times its first round patches.
+pub(crate) struct Seed {
+    pub rounds: Vec<Vec<Spill>>,
+    pub params: Params,
+    pub carry: Carry,
+}
+
+// TRLC-LINKS: REQ-TC-1200
+/// [`rounds_at_ii`] from `seed` instead of from nothing.
+pub(crate) fn seeded_rounds_at_ii(
+    cx: &Ctx,
+    start: &Start,
+    (ii, watch, seed): (i32, Option<&Watch>, Seed),
+) -> Ran {
+    let mut st = at_ii_state(cx, ii, start);
+    st.fix.rounds = seed.rounds;
+    st.fix.p = Params {
+        times: Vec::new(),
+        ..seed.params
+    };
+    st.carry = Some(seed.carry);
+    rounds_from(cx, start, (ii, watch, st))
+}
+
 // TRLC-LINKS: REQ-TC-1112
 /// The state of the II's second trajectory: as the first's start, scoring its second loads.
 fn second_state(cx: &Ctx, (ii, width): (i32, usize), start: &Start) -> AtIiState {

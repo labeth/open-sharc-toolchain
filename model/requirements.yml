@@ -11192,3 +11192,31 @@ requirements:
     a_cpu_default_gives_way_to_a_set_value; the 192-listing identity check shows 0 differing adsp-2146x listings; trk
     measured with sharc-bench defaults on the adsp-2156x (bench faster, held tone not slower, every fire not higher,
     hashes unchanged).
+- id: REQ-TC-1200
+  title: The kernel search descends below its first II from the times it found, under a setting that is off by default
+  text: When the kernel search's sweep has found a kernel with SIR_CLOCK_DESCENT above 0, the toolchain shall run the
+    core again at each of the SIR_CLOCK_DESCENT IIs below the best kernel so far, seeded with that kernel's times placed
+    again at the lower II in their own order, keep a kernel found there as the best and go on below it, the setting's
+    default being 0 and the kernel cache keyed on it.
+  status: draft
+  notes: |-
+    Drafted by agent mve1 on 2026-12-19 under REQ-TC-911 and REQ-TC-913; docs/design/ksyn.md 5.10,
+    docs/design/clocking.md 4.42. crates/sharc-ksyn/src/descent.rs (descend, seed, retimed), core.rs
+    seeded_rounds_at_ii, search.rs Budget::descent, cache.rs key; sharc-cc clockk.rs budget; sir settings.rs.
+    Measured before building: modulo variable expansion (values living longer than II) does not hold trk's quiet
+    kernel above its bound (64): with the reach rule relaxed to 2 II the sweep misses the same IIs for the same
+    reasons. What holds it is the fresh placement at a tighter II (24-35 values live against 15 registers at II 70-74
+    on the adsp-2146x; 750 register-rows live at the II 75 it finds, 1000-1500 below it).
+    trk (sharc-bench defaults, adsp-2146x / adsp-2156x with SIR_CLOCK_UNPIN=1, SIR_CLOCK_DESCENT=2): quiet kernel II
+    75 / 86 -> 74 / 85, plan kernel 86 / 104 -> 86 / 101; bench 118.5 / 135.0 -> 117.7 / 133.7, held tone 139.3 /
+    159.5 -> 139.2 / 157.0; hashes 5e6318e4 and 008d70a0. Up to about 1.5 more minutes a kernel's search.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn/tests/descent.rs descent_in_cache_key, descent_kernels_validate,
+    descent_lowers_the_ii, changed_descent_kernel_fails; the 192-listing identity check with the setting off shows 0
+    differing.

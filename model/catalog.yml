@@ -435,6 +435,10 @@ catalog:
     name: the compiler binds a kernel with SIR_CLOCK_LEAN_CALL at 1
     definition: clockk::make is called for a request with the setting SIR_CLOCK_LEAN_CALL set to 1
       (docs/design/clocking.md 4.41).
+  - id: EVT-KSYN-DESCENT
+    name: the kernel search's sweep has found a kernel with SIR_CLOCK_DESCENT above 0
+    definition: with the swing times and SIR_CLOCK_DESCENT (KSYN_DESCENT) above 0, the constructive core's sweep over
+      the IIs from the bound ends with a schedule (docs/design/ksyn.md 5.10).
   - id: EVT-KSYN-VALIDATE-LEAVE
     name: the kernel validator checks a kernel with a leave word
     definition: sharc-ksyn validates a kernel whose guard declares leave TAB.OBJ (docs/design/ksyn.md 3.6).

@@ -2735,6 +2735,35 @@ kernel keeps 9 of its 21 saves on the adsp-2146x (R3, I8, I14, I0, I2, M0..M3: l
 160.4; hash 008d70a0), every fire equal (192.0 / 205.9), the compile time the same (only the emission changes).
 `SIR_CLOCK_LEAN_CALL=0` gives the kernels' full frames.
 
+### 4.42 The II descent: the kernel search tries below its first schedule from its own times (REQ-TC-1200, draft, 2026-12-19)
+
+Agent mve1. The task was the quiet kernel's II (75 on the adsp-2146x, 86 on the adsp-2156x unpinned, against hand
+assembly's 64 / 70 and a resource bound of 64), with rotating registers (modulo variable expansion) the candidate.
+Measured first (ksyn.md 5.10): the IIs from 70 to 74 (78 to 85) get times but no registers, 24-35 values live
+against 15; relaxing the rule that a value lives at most II cycles changes neither the IIs that fail nor why, so
+expansion would not lower the II. Neither do more effort, attempts, stages or the exact times. What differs between
+the II found and the ones below is the placement: the sweep's fresh placements at a tighter II hold 1.3 to 2 times
+the register-rows its schedule at 75 does.
+
+**Mechanism** (`SIR_CLOCK_DESCENT=N`, off by default; `KSYN_DESCENT` for the engine; ksyn.md 5.10). After the core's
+sweep has a kernel, the N IIs below it run again, seeded with the kernel's own times placed again at the lower II in
+their order, the rest of the II's rounds repairing as the sweep's do; a kernel found is the new best and the descent
+goes on below it. In the cache key when on.
+
+| trk, sharc-bench defaults (`--fast`) | adsp-2146x | adsp-2156x (`SIR_CLOCK_UNPIN=1`) |
+|---|---:|---:|
+| quiet kernel II, off -> `SIR_CLOCK_DESCENT=2` | 75 -> **74** | 86 -> **85** |
+| plan kernel II | 86 -> 86 | 104 -> **101** |
+| bench c/s (hash 5e6318e4) | 118.5 -> **117.7** | 135.0 -> **133.7** |
+| held tone c/s (hash 008d70a0) | 139.3 -> 139.2 | 159.5 -> **157.0** |
+| kernel search (`sharc-ksyn`, 2 threads), quiet kernel | 46 s -> 50 s | 90 s -> 93 s |
+| kernel search, plan kernel (a loaded machine) | 2m47 -> 2m46 | 8m18 -> 9m39 |
+
+Off by default (a draft requirement): the gain is 1 to 3 cycles an II, about 1 cycle a sample in the bench, for up
+to about 1.5 more minutes a kernel. Hand assembly's 64 / 70 stays out of reach: the rest of the gap is the
+description (the hand kernel has fewer operations: 52 ALU ops and 48 multiplies against the description's 61 and
+55) and registers.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).

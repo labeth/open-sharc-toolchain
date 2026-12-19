@@ -299,6 +299,13 @@ pub const SETTINGS: &[Setting] = &[
         "with the swing times: planned second loads, every free one taken at once when the \
          pilot is far over the register file and the ops placed afresh (ksyn.md 5.9)",
     ),
+    s(
+        "SIR_CLOCK_DESCENT",
+        "0",
+        "with the swing times: the II descent, the IIs below the best schedule run again seeded \
+         with its times placed again at the lower II, at most this many below it at a time \
+         (ksyn.md 5.10, clocking.md 4.42); 0 off",
+    ),
     Setting {
         cpu: &[(Cpu::Adsp2156x, "1")],
         ..s(
