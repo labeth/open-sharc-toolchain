@@ -10982,13 +10982,14 @@ requirements:
   text: When the optimiser interchanges a filter cascade, the toolchain shall treat every address of one symbol in the
     section loop as one base, so that a section's load and store of the same state word are one group within that
     section and need no run-time test against each other.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ichg1 on 2026-12-19 under REQ-TC-211; docs/perf.md, "Section-major cascades".
     crates/sir/src/interchange.rs section_accesses. With one group per address value the natural form over global
     arrays (st[s][0], c[s][3]) got a run-time test that compared the state's store words with its own load words, so
     it never passed, and the facts of that test called the two groups disjoint: had it passed, promotion would have
     kept the first sample's state (the copy forced to run gave wrong results for DF2 and TDF2).
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): the forced interchanged copies of DF2 and TDF2 (S=1/4/8, both CPUs) match the interpreter bit for bit, a per-value grouping mutation is refused; only the 4 eq_setup listings change, with identical outputs in simulation.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11003,11 +11004,12 @@ requirements:
   title: A cascade with a constant single section is interchanged without wavefront pairing
   text: When the optimiser interchanges a filter cascade, the toolchain shall build the plain section-major nest of
     REQ-TC-211, not the wavefront pairing of REQ-TC-570, for a cascade whose section count is a constant below two.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ichg1 on 2026-12-19 under REQ-TC-211 and REQ-TC-570; docs/perf.md, "Section-major cascades".
     crates/sir/src/wavefront.rs sample_major_cascade. The pairing's run-time test sends fewer than two sections to
     the original nest, so with S = 1 the interchange was dead code on the adsp-2156x.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): the forced interchanged copies of DF2 and TDF2 (S=1/4/8, both CPUs) match the interpreter bit for bit, a per-value grouping mutation is refused; only the 4 eq_setup listings change, with identical outputs in simulation.
   realizes:
   - CAP-TC-COMPILE
   category: performance
