@@ -1715,6 +1715,10 @@ pub struct MFunc {
     /// Acyclic cold-out-of-line layout from [`sir::FuncAttrs::cold_out_of_line`]: branch
     /// layout preserves the false-edge fall-through trace without loop-exit rotation.
     pub cold_out_of_line: bool,
+    /// A kernel fire's routine: the callee-saved data registers (one bit per number) that
+    /// are scratch ([`sir::FuncAttrs::fire_scratch`], REQ-TC-1150); the frame saves none of
+    /// them.
+    pub fire_scratch: u16,
     pub insts: Vec<MI>,
     /// Class of each virtual register.
     pub vclass: Vec<Class>,

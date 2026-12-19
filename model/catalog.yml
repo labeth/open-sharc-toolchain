@@ -423,6 +423,10 @@ catalog:
     name: the compiler asks with SIR_CLOCK_UNPIN at 1 for the kernel of a description with pinned constants
     definition: clockk::make is called for a request whose kernel description has a pin line, with the setting
       SIR_CLOCK_UNPIN set to 1 (docs/design/clocking.md 4.38).
+  - id: EVT-CLOCK-LEAN-FIRE
+    name: the compiler binds a kernel's fire with SIR_CLOCK_LEAN_FIRE at 1
+    definition: clockk::make is called for a request with the fast fire path, with the setting SIR_CLOCK_LEAN_FIRE set
+      to 1 (docs/design/clocking.md 4.39).
   - id: EVT-KSYN-VALIDATE-LEAVE
     name: the kernel validator checks a kernel with a leave word
     definition: sharc-ksyn validates a kernel whose guard declares leave TAB.OBJ (docs/design/ksyn.md 3.6).

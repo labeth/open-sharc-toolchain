@@ -2570,6 +2570,58 @@ sample; hashes 5e6318e4 and 008d70a0 in every run):
 Off by default: the adsp-2146x keeps its kernels (the bench is not faster there), and each kernel's cold search is
 done twice (about +80 s a kernel on the adsp-2156x). With the setting off the 192 listings are identical.
 
+### 4.39 The lean fire: saves only where the routine writes (REQ-TC-1150, REQ-TC-1151, drafts, 2026-12-19)
+
+Agent fire5, main 49e27405. On the adsp-2146x bench trk's quiet kernel fires 11 times in 256 samples, at about 607
+cycles a fire (2156x: 671): the kernel's fire code and restart about 69, the shim 80 (2156x: 113), the exact
+routine 459 (492). Of the routine's 459, 28 were its prologue and epilogue: the ten callee-saved data registers. Of
+the shim's 80, the saves of ten DAG registers (seven DAG1 registers through R0) and four circular lengths. Neither
+protects anything for trk:
+
+- A guard that exits on its fire (an exit or tracked guard, `Kernel::exits_on_fire`) holds nothing in a data register
+  across the call (`call_regs`: live 0); the kernel enters again and sets its pins there. Its own frame already saved
+  the callee-saved data registers for its caller, and restores them on every way out.
+- The shim saved every caller-saved DAG register the kernel names, and the base and index of each circular buffer,
+  because the routine is compiled later: the shim did not know which of them the routine writes. trk's routine writes
+  I4, I12 (its return) and I13; B0, I0, B1, I1, B4, B12 and M4 were saved for nothing, and the routine never uses I0
+  or I1, so L0 and L1 need not be zeroed.
+
+**Mechanism** (`SIR_CLOCK_LEAN_FIRE=1`, off by default; with the fast fire path, 4.21):
+
+- *Scratch data registers* (REQ-TC-1150). `clockk::scratch_routine` gives the callee-saved data registers the
+  kernel's frame saves (`Kernel::saves`) when the kernel exits on its fire, none otherwise; `Bound::scratch` carries
+  them to the routine's `FuncAttrs::fire_scratch`, and the frame pass (`frame::saved_regs`) does not save those.
+- *The shim trimmed to the routine* (REQ-TC-1151). Each DAG save and restore of the shim carries a comment
+  `//@w REGS ROUTINE`, each circular length `//@u I<c> ROUTINE`. When the module is emitted every function is
+  finished, and `clockk_shim::trim` drops a `w` line when the routine writes none of its registers and a `u` line when
+  it neither reads nor writes the index register; else the line is kept without its comment. A circular buffer's
+  index register is guarded by its base register too (writing B loads I); a callee-saved index register by its base
+  alone, since the routine keeps it itself. Where the routine's registers are not known (a call, whose callee may
+  write B registers; inline or verbatim assembly; an indirect jump other than the return; a routine not in the module)
+  every line stays. The assembly is valid with the comments, so nothing else needs to read them.
+
+Tests: `clockk_sim` `lean_fires_match_the_interpreter` (with the setting: the quiet kernel's hand-off at every sample
+position 0..10 of a call, with and without a record, and the lazy counters' forced fires under exit and call guards,
+with and without fast fire and a record, against the interpreter, both CPUs; the lean listing has no comment left,
+a shorter shim and no routine save of a register the kernel saves); `clockk_shim` unit tests
+`a_mark_keeps_what_the_routine_writes`, `a_length_stays_where_the_routine_uses_its_index`,
+`an_unknown_routine_keeps_every_save` (a `touches` that skips a call, the mutation, fails it).
+
+trk (sharc-bench defaults: the profile run on the measured input, `--fast`; cycles a sample; hashes bench 5e6318e4 and
+held tone 008d70a0 in every run):
+
+| | adsp-2146x main | `SIR_CLOCK_LEAN_FIRE=1` | adsp-2156x main | `SIR_CLOCK_LEAN_FIRE=1` |
+|---|---:|---:|---:|---:|
+| bench (256) | 123.9 | 121.7 | 144.3 | 141.7 |
+| a bench fire: shim + routine | 80 + 459 | 50 + 441 | 113 + 492 | 67 + 476 |
+| held tone (4096) | 145.3 | 143.2 | 165.3 | 164.7 |
+| every fire (`SIR_CLOCK_FIRE=1`, 256) | 192.0 | 192.0 | 205.9 | 205.9 |
+
+With every sample firing the gain decision keeps no kernel, so that row is the plain loop in both builds. On the
+adsp-2156x held tone the plan kernel's routine runs 17 fewer instructions a fire but its branches stall 24 cycles more
+(the code moved; the branch target buffer, 4.37), so the tone gains 0.6 there against the bench's 2.6. The search
+is not touched: the kernels and the compile time are today's.
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).

@@ -67,7 +67,7 @@ impl<'a> Emitter<'a> {
         for f in funcs {
             self.emit_function(f);
         }
-        self.emit_file_asm();
+        self.emit_file_asm(funcs);
         emit_wcet_loops(&mut self.s, &self.wcet_entries);
         emit_wcet_guards(&mut self.s, &self.guard_recs);
     }
@@ -152,13 +152,14 @@ impl<'a> Emitter<'a> {
         true
     }
 
-    // TRLC-LINKS: REQ-TC-052
-    fn emit_file_asm(&mut self) {
-        // File-scope assembly, verbatim.
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-1151
+    fn emit_file_asm(&mut self, funcs: &[MFunc]) {
+        // File-scope assembly, verbatim but for a lean fire shim's saves (REQ-TC-1151).
         if self.cur_sec != ".text" && !self.m.asm.is_empty() {
             let _ = writeln!(self.s, "    .section .text;");
         }
-        for l in self.m.asm.iter().flat_map(|a| a.lines()) {
+        let lines = self.m.asm.iter().flat_map(|a| a.lines());
+        for l in lines.filter_map(|l| crate::clockk_shim::trim(l, funcs)) {
             let _ = writeln!(self.s, "{}", l);
         }
     }

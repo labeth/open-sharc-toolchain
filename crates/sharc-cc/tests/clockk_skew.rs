@@ -400,6 +400,7 @@ fn stub_make(req: &Request) -> Result<Bound, String> {
         left_word: None,
         asm: ".global _step_hot;\n_step_hot:\n  RTS;\n".into(),
         ii: 1,
+        scratch: 0,
     })
 }
 

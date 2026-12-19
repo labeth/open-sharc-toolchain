@@ -2692,3 +2692,92 @@ fn counted_body() -> String {
     assert!(MODES_BODY.contains(at));
     MODES_BODY.replace(at, &format!("{counter}{at}"))
 }
+
+// TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
+/// The lean fire (`SIR_CLOCK_LEAN_FIRE=1`, clocking.md 4.39) on both CPUs: the tracked quiet
+/// kernel that hands off at every sample position of a call, and the lazy counters' kernels
+/// with their forced fires (exit and call guards, with and without the fast fire path and a
+/// record), give the interpreter's words; in the lean listing the quiet kernel's routine
+/// saves none of the data registers its kernel saves, and its shim keeps fewer saves.
+#[test]
+fn lean_fires_match_the_interpreter() {
+    let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "1", f);
+    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
+    for cpu in CPUS {
+        lean(&|| lazy_counters_and_forced_fires_on(cpu));
+        let off = modes_leave_asm(cpu, (&[3, 61], true));
+        let on = sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "1", || {
+            modes_leave_asm(cpu, (&[3, 61], true))
+        });
+        lean_listing_shrinks(cpu, &off, &on);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
+/// The checks of [`lean_fires_match_the_interpreter`] on listing `on` (lean) against `off`.
+fn lean_listing_shrinks(cpu: Cpu, off: &str, on: &str) {
+    assert!(
+        !on.contains(" //@"),
+        "{cpu:?}: a mark left in the listing\n{on}"
+    );
+    let (shim_off, shim_on) = (
+        func_insts(off, "_ckf_1q_cold"),
+        func_insts(on, "_ckf_1q_cold"),
+    );
+    assert!(
+        shim_on.len() < shim_off.len(),
+        "{cpu:?}: the lean shim keeps every save\n{}",
+        shim_on.join("\n")
+    );
+    // The data registers function `sym` of `asm` saves in its frame.
+    let saves = |asm: &str, sym: &str| -> Vec<String> {
+        let data = |t: &String| {
+            let r = t.split(", I6) = ").nth(1)?;
+            (t.starts_with("DM(-") && r.starts_with('R') && r[1..].parse::<u8>().is_ok())
+                .then(|| r.to_string())
+        };
+        func_insts(asm, sym).iter().filter_map(data).collect()
+    };
+    let kernel = saves(on, "_ckf_1q");
+    let both = |asm: &str| -> Vec<String> {
+        let r = saves(asm, "_ckf_1q_exact");
+        r.into_iter().filter(|x| kernel.contains(x)).collect()
+    };
+    assert_eq!(
+        both(on),
+        Vec::<String>::new(),
+        "{cpu:?}: the lean routine saves the kernel's\n{on}"
+    );
+    assert!(
+        func_insts(on, "_ckf_1q_exact").len() <= func_insts(off, "_ckf_1q_exact").len(),
+        "{cpu:?}: the lean routine is longer"
+    );
+}
+
+// TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
+/// The listing of [`modes_leave_run`]'s module for calls `calls`.
+fn modes_leave_asm(cpu: Cpu, (calls, record): (&[u32], bool)) -> String {
+    let mut m = modes_module_of(calls, &counted_body());
+    let how = sir::clock::Guard {
+        fire: false,
+        exit: false,
+        force: Some(true),
+        freeze: Some(true),
+        record: Some(record),
+        pm: Some(false),
+        hoist: Some(false),
+        deadline: Some(false),
+        fast_fire: Some(true),
+        slice: Some(true),
+        lazy: Some(true),
+    };
+    let bound = sir::clock::settings::with("SIR_CLOCK_MODES", "1", || {
+        sharc_cc::clockk::bind_module(&mut m, cpu, how)
+    });
+    assert_eq!(bound, 2, "two kernels on {cpu:?}\n{m}");
+    let o = sharc_cc::driver::Opts {
+        cpu,
+        ..Default::default()
+    };
+    sharc_cc::compile_opts(&m, &o).unwrap_or_else(|e| panic!("{e:?}\n{m}"))
+}

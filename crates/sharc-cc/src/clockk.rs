@@ -167,6 +167,7 @@ fn stand_in(kernel: &str, r: &Request) -> Bound {
         left_word: None,
         asm: String::new(),
         ii: 1,
+        scratch: 0,
     }
 }
 
@@ -667,8 +668,9 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     if !record.is_empty() && !resident {
         return Err("a record whose kernel's instance is not in the program's".into());
     }
+    let lean = r.fast_fire && setting("SIR_CLOCK_LEAN_FIRE") != 0;
     let shim = match r.fast_fire {
-        true => crate::clockk_shim::shim_fast(&k, (r, resident), &vals)?,
+        true => crate::clockk_shim::shim_fast(&k, (r, resident, lean), &vals)?,
         false => shim(&k, (r, resident), &vals)?,
     };
     Ok(Bound {
@@ -685,7 +687,23 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
         left_word: k.left,
         asm: format!("{}{shim}", k.asm),
         ii: u32::try_from(ii).unwrap_or(u32::MAX),
+        scratch: if lean { scratch_routine(&k) } else { 0 },
     })
+}
+
+/// The callee-saved data registers of the C ABI (docs/abi.md), one bit per number.
+const CALLEE_SAVED_DATA: u16 = 0b1110_1110_1110_1000;
+
+// TRLC-LINKS: REQ-TC-1150
+/// The callee-saved data registers kernel `k`'s guard routine may use without saving them:
+/// those the kernel's own frame saves for its caller, when the kernel enters again after the
+/// call (an exit or tracked guard), so that it holds nothing in a data register across it
+/// (its pins are set again where it enters); none otherwise.
+pub(crate) fn scratch_routine(k: &Kernel) -> u16 {
+    match k.exits_on_fire() && k.live == 0 {
+        true => k.saves[0] & CALLEE_SAVED_DATA,
+        false => 0,
+    }
 }
 
 /// The DAG registers a C function may change (docs/abi.md, Registers): the kernel keeps

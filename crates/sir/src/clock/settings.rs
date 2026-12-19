@@ -281,6 +281,13 @@ pub const SETTINGS: &[Setting] = &[
         "also search each kernel's description with its pinned constants loaded from their \
          table entries, and keep the kernel with the shorter iteration (clocking.md 4.38)",
     ),
+    s(
+        "SIR_CLOCK_LEAN_FIRE",
+        "0",
+        "with the fast fire path: a re-entering kernel's exact iteration keeps no callee-saved \
+         data register, and the guard's shim saves a DAG register only where the compiled \
+         routine writes it (clocking.md 4.39)",
+    ),
 ];
 
 thread_local! {

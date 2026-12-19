@@ -671,7 +671,10 @@ fn saved_regs(mf: &MFunc, used: &BTreeSet<Reg>, has_calls: bool) -> Vec<Reg> {
     } else if mf.interrupt {
         isr_saved_regs(used, has_calls)
     } else {
-        used.iter().copied().filter(|r| callee_saved(*r)).collect()
+        // A fire's routine does not keep its scratch data registers (REQ-TC-1150).
+        let scratch = |r: &Reg| matches!(r, Reg::R(n) if mf.fire_scratch >> n & 1 != 0);
+        let kept = |r: &Reg| callee_saved(*r) && !scratch(r);
+        used.iter().copied().filter(kept).collect()
     }
 }
 

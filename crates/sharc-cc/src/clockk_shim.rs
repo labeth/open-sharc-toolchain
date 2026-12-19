@@ -9,6 +9,7 @@
 //! frame reservation and argument setup.
 
 use crate::clockk::{arguments, kept, mode_bits, Argument, ARG_REGS, CALLER_SAVED_DAG};
+use crate::mir::{MFunc, Reg, Sys, MI};
 use sharc_ksyn::emit::Kernel;
 use sir::clock::Request;
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,12 +179,19 @@ struct ShimPlan {
     dag1: Vec<DagSlot>,
     dag2: Vec<DagSlot>,
     pm_ptr: Option<&'static str>,
+    /// `SIR_CLOCK_LEAN_FIRE=1` (REQ-TC-1151): the routine whose writes decide, at the
+    /// module's emission, which DAG saves stay ([`trim`]).
+    lean: Option<String>,
 }
 
 impl ShimPlan {
     // TRLC-LINKS: REQ-TC-956, REQ-TC-942
     /// Computes the stack layout, saved DAG register partition, and arguments for `k`.
-    fn build(k: &Kernel, (r, resident): (&Request, bool), vals: &[String]) -> Result<Self, String> {
+    fn build(
+        k: &Kernel,
+        (r, resident, lean): (&Request, bool, bool),
+        vals: &[String],
+    ) -> Result<Self, String> {
         let circ = circular_lens(&k.asm);
         let dag = collect_saved_dag(k, &circ);
         let lanes = |n: u8| [format!("R{n}"), format!("S{n}")];
@@ -220,7 +228,36 @@ impl ShimPlan {
             dag1,
             dag2,
             pm_ptr,
+            lean: lean.then(|| r.exact.to_string()),
         })
+    }
+
+    // TRLC-LINKS: REQ-TC-1151
+    /// Line `l`, which saves or restores DAG register `reg`, with the mark that keeps it only
+    /// where the routine may write `reg` (or, for a circular buffer's `I`, its `B`) when the
+    /// shim is lean; `l` itself otherwise. An `L` register is the shim's own write: no mark.
+    fn marked(&self, l: String, reg: &str) -> String {
+        let Some(routine) = &self.lean else { return l };
+        let n = reg.get(1..).and_then(|n| n.parse::<u8>().ok());
+        let circ = n.is_some_and(|n| self.circ.contains_key(&n));
+        let guard = match (reg.as_bytes()[0], n) {
+            (b'L', _) => return l,
+            (b'I', Some(n)) if circ && CALLER_SAVED_DAG.contains(&reg) => format!("{reg},B{n}"),
+            (b'I', Some(n)) if circ => format!("B{n}"),
+            _ => reg.to_string(),
+        };
+        format!("{l}{MARK}{guard} {routine}")
+    }
+
+    // TRLC-LINKS: REQ-TC-1151
+    /// Line `l`, which sets circular length register `L{c}` for the routine or back for the
+    /// kernel, with the mark that keeps it only where the routine reads or writes `I{c}` when
+    /// the shim is lean; `l` itself otherwise.
+    fn marked_use(&self, l: String, c: u8) -> String {
+        match &self.lean {
+            Some(routine) => format!("{l}{MARK_USE}I{c} {routine}"),
+            None => l,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-956
@@ -253,16 +290,14 @@ impl ShimPlan {
         lines.extend(
             self.dag2
                 .iter()
-                .map(|(slot, reg)| format!("DM({slot}, I7) = {reg}")),
+                .map(|(slot, reg)| self.marked(format!("DM({slot}, I7) = {reg}"), reg)),
         );
         if self.pm_ptr.is_none() {
-            lines.extend(
-                self.dag1.iter().flat_map(|(slot, reg)| {
-                    [format!("R0 = {reg}"), format!("DM({slot}, I7) = R0")]
-                }),
-            );
+            lines.extend(self.dag1.iter().flat_map(|(slot, reg)| {
+                [format!("R0 = {reg}"), format!("DM({slot}, I7) = R0")].map(|l| self.marked(l, reg))
+            }));
         }
-        lines.extend(self.circ.keys().map(|c| format!("L{c} = 0")));
+        lines.extend((self.circ.keys()).map(|&c| self.marked_use(format!("L{c} = 0"), c)));
     }
 
     // TRLC-LINKS: REQ-TC-956
@@ -278,7 +313,7 @@ impl ShimPlan {
         let Some(ip) = self.pm_ptr else { return };
         for (slot, reg) in &self.dag1 {
             let off_old = (*slot as i64) - (self.total as i64);
-            lines.push(format!("PM({off_old}, {ip}) = {reg}"));
+            lines.push(self.marked(format!("PM({off_old}, {ip}) = {reg}"), reg));
         }
     }
 
@@ -288,7 +323,7 @@ impl ShimPlan {
         lines.extend(
             self.circ
                 .iter()
-                .filter_map(|(&c, &len)| len.map(|v| format!("L{c} = {v}"))),
+                .filter_map(|(&c, &len)| len.map(|v| self.marked_use(format!("L{c} = {v}"), c))),
         );
     }
 
@@ -304,7 +339,7 @@ impl ShimPlan {
         lines.extend(
             dag2_back
                 .iter()
-                .map(|(slot, reg)| format!("{reg} = DM({slot}, I7)")),
+                .map(|(slot, reg)| self.marked(format!("{reg} = DM({slot}, I7)"), reg)),
         );
         let live_base = self.live_base();
         lines.extend(
@@ -317,7 +352,7 @@ impl ShimPlan {
         lines.extend(
             dag1_back
                 .iter()
-                .map(|(slot, reg)| format!("{reg} = PM({slot}, {ip})")),
+                .map(|(slot, reg)| self.marked(format!("{reg} = PM({slot}, {ip})"), reg)),
         );
     }
 
@@ -331,13 +366,11 @@ impl ShimPlan {
         lines.extend(
             dag2_back
                 .iter()
-                .map(|(slot, reg)| format!("{reg} = DM({slot}, I7)")),
+                .map(|(slot, reg)| self.marked(format!("{reg} = DM({slot}, I7)"), reg)),
         );
-        lines.extend(
-            dag1_back
-                .iter()
-                .flat_map(|(slot, reg)| [format!("R0 = DM({slot}, I7)"), format!("{reg} = R0")]),
-        );
+        lines.extend(dag1_back.iter().flat_map(|(slot, reg)| {
+            [format!("R0 = DM({slot}, I7)"), format!("{reg} = R0")].map(|l| self.marked(l, reg))
+        }));
         self.emit_const_lens(lines);
         let live_base = self.live_base();
         lines.extend(
@@ -370,10 +403,10 @@ impl ShimPlan {
 /// reservation and argument loads, and saves/restores DAG2 registers directly via `I7`.
 pub(crate) fn shim_fast(
     k: &Kernel,
-    (r, resident): (&Request, bool),
+    (r, resident, lean): (&Request, bool, bool),
     vals: &[String],
 ) -> Result<String, String> {
-    let plan = ShimPlan::build(k, (r, resident), vals)?;
+    let plan = ShimPlan::build(k, (r, resident, lean), vals)?;
     let bits = mode_bits(&k.asm);
     let mut lines: Vec<String> = bits
         .iter()
@@ -390,6 +423,159 @@ pub(crate) fn shim_fast(
     lines.push("RTS (DB)".into());
     lines.push(bits.map_or("NOP".into(), |b| format!("BIT SET MODE1 {b}")));
     lines.push("NOP".into());
-    let body: String = lines.iter().map(|l| format!("    {l};\n")).collect();
+    let body: String = lines
+        .iter()
+        .map(|l| match l.split_once(" //@") {
+            Some((code, mark)) => format!("    {code}; //@{mark}\n"),
+            None => format!("    {l};\n"),
+        })
+        .collect();
     Ok(format!(".section .text\n{}:\n{body}", r.routine))
+}
+
+/// The comment that marks a lean shim's line (REQ-TC-1151): `//@w REGS ROUTINE`, the line
+/// kept only where routine `ROUTINE` may write one of the comma-separated `REGS`.
+const MARK: &str = " //@w ";
+
+/// As [`MARK`], for a line kept only where the routine may read or write one of `REGS`.
+const MARK_USE: &str = " //@u ";
+
+// TRLC-LINKS: REQ-TC-1151
+/// Every register the finished function `mf` may write (its return's I12 included), and
+/// with `reads` every one it may read too; `None` when that is not known: a call (its
+/// callee may write `B` registers, which the per-callee sets of `-fipa-ra` do not track), an
+/// indirect jump other than the return, an `RTI`, inline or verbatim assembly, or a register
+/// left virtual.
+fn touches(mf: &MFunc, reads: bool) -> Option<BTreeSet<Reg>> {
+    let mut s = BTreeSet::new();
+    mf.insts.iter().try_for_each(|mi| scan(mi, reads, &mut s))?;
+    Some(s)
+}
+
+// TRLC-LINKS: REQ-TC-1151
+/// Adds what `mi` writes (and with `reads` reads) to `s` ([`touches`]); `None` when that
+/// is not known.
+fn scan(mi: &MI, reads: bool, s: &mut BTreeSet<Reg>) -> Option<()> {
+    match mi {
+        MI::Raw(_) | MI::Asm(_) | MI::Call(_) | MI::CallInd(_) | MI::Rti => None,
+        MI::JumpInd(Reg::M(14), Reg::I(12), _) => {
+            s.extend([Reg::M(14), Reg::I(12)].into_iter().filter(|_| reads));
+            Some(())
+        }
+        MI::JumpInd(..) => None,
+        MI::Ret => {
+            s.insert(Reg::I(12));
+            Some(())
+        }
+        MI::Multi(v) => v.iter().try_for_each(|p| scan(p, reads, s)),
+        m => add_regs(m, reads, s),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1151
+/// Adds the registers `m` defines (and with `reads` uses) to `s`; `None` if one is virtual.
+fn add_regs(m: &MI, reads: bool, s: &mut BTreeSet<Reg>) -> Option<()> {
+    let (d, u) = m.defs_uses();
+    let u = u.into_iter().filter(|_| reads);
+    let regs: Vec<Reg> = d.into_iter().chain(u).collect();
+    if regs.iter().any(|r| matches!(r, Reg::V(_))) {
+        return None;
+    }
+    s.extend(regs);
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-1151
+/// The DAG register named `n` (`I`, `M`, `B` or `L` and its number).
+fn dag_reg(n: &str) -> Option<Reg> {
+    let k = n.get(1..)?.parse::<u8>().ok()?;
+    match n.as_bytes().first()? {
+        b'I' => Some(Reg::I(k)),
+        b'M' => Some(Reg::M(k)),
+        b'B' => Some(Reg::Sys(Sys::B(k))),
+        b'L' => Some(Reg::Sys(Sys::L(k))),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1151
+/// File-scope assembly line `l` as emitted with the module's finished functions `funcs`: a
+/// lean shim's marked save or restore is dropped when the routine it calls is one of
+/// `funcs` and writes none of the line's registers (the kernel's value stays where it is
+/// across the call), a marked circular length when the routine neither reads nor writes
+/// the index register; else the line is kept without its mark. Any other line is `l`.
+pub(crate) fn trim<'a>(l: &'a str, funcs: &[MFunc]) -> Option<&'a str> {
+    let (code, mark, reads) = match (l.split_once(MARK), l.split_once(MARK_USE)) {
+        (Some((code, mark)), _) => (code, mark, false),
+        (None, Some((code, mark))) => (code, mark, true),
+        (None, None) => return Some(l),
+    };
+    let (regs, routine) = mark.split_once(' ').unwrap_or((mark, ""));
+    let written = funcs
+        .iter()
+        .find(|f| f.name == routine.trim())
+        .and_then(|f| touches(f, reads));
+    let keep = written.is_none_or(|w| {
+        regs.split(',')
+            .any(|r| dag_reg(r).is_none_or(|r| w.contains(&r)))
+    });
+    keep.then_some(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A finished routine `_r` that writes I4 (from R0) and returns.
+    fn routine(extra: Vec<MI>) -> MFunc {
+        let mut insts = vec![MI::Mov(None, Reg::I(4), Reg::R(0))];
+        insts.extend(extra);
+        insts.push(MI::Ret);
+        MFunc {
+            name: "_r".into(),
+            insts,
+            ..Default::default()
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1151
+    /// A marked save stays where the routine writes one of its registers (I4; the return's
+    /// I12) and goes where it writes none (B0, M4, a circular I0 whose B0 it leaves); an
+    /// unmarked line is kept as it is, a kept one loses its mark.
+    #[test]
+    fn a_mark_keeps_what_the_routine_writes() {
+        let f = [routine(Vec::new())];
+        let line = |regs: &str| format!("    DM(3, I7) = R0;{MARK}{regs} _r");
+        let kept = Some("    DM(3, I7) = R0;");
+        let cases = [("I4,B4", kept), ("I12", kept), ("B0", None), ("M4", None)];
+        for (regs, want) in cases {
+            assert_eq!(trim(&line(regs), &f), want, "{regs}");
+        }
+        assert_eq!(trim("    L0 = 0;", &f), Some("    L0 = 0;"));
+    }
+
+    // TRLC-LINKS: REQ-TC-1151
+    /// A circular length stays where the routine uses the index register (I4) and goes
+    /// where it does not (I0).
+    #[test]
+    fn a_length_stays_where_the_routine_uses_its_index() {
+        let f = [routine(Vec::new())];
+        let len = |c: u8| format!("    L{c} = 0;{MARK_USE}I{c} _r");
+        assert_eq!(trim(&len(4), &f), Some("    L4 = 0;"));
+        assert_eq!(trim(&len(0), &f), None);
+    }
+
+    // TRLC-LINKS: REQ-TC-1151
+    /// Every marked save stays when the routine's writes are not known: it calls, it has
+    /// verbatim assembly, or it is not among the module's functions. Trimming these too (the
+    /// mutation of [`touches`] that skips a call) would drop saves a callee may need.
+    #[test]
+    fn an_unknown_routine_keeps_every_save() {
+        let line = format!("    DM(3, I7) = R0;{MARK}B0 _r");
+        let kept = Some("    DM(3, I7) = R0;");
+        for extra in [MI::Call("_g".into()), MI::Raw("B0 = I0".into())] {
+            assert_eq!(trim(&line, &[routine(vec![extra])]), kept);
+        }
+        assert_eq!(trim(&line, &[]), kept);
+    }
 }

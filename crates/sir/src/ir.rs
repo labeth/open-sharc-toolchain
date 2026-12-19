@@ -615,6 +615,11 @@ pub struct FuncAttrs {
     /// so false-edge traces fall straight through without taken jumps (`SIR_CLOCK_SLICE=1`,
     /// REQ-TC-984). Not part of the text form.
     pub cold_out_of_line: bool,
+    /// The callee-saved data registers (one bit per number) that the routine of a kernel's
+    /// fire may use without saving them (`SIR_CLOCK_LEAN_FIRE=1`, REQ-TC-1150): the kernel
+    /// enters again after the call, so it holds nothing in them across it, and its own frame
+    /// saved them for its caller (docs/design/clocking.md 4.39). Not part of the text form.
+    pub fire_scratch: u16,
 }
 
 /// `reserve %k OFF WORDS` on pointer parameter `k` (a front end's instance contract,

@@ -128,6 +128,9 @@ pub struct Bound {
     pub asm: String,
     /// The kernel's initiation interval: cycles an iteration in its steady state.
     pub ii: u32,
+    /// The callee-saved data registers the guard's exact iteration may use without saving
+    /// them ([`crate::FuncAttrs::fire_scratch`], REQ-TC-1150).
+    pub scratch: u16,
 }
 
 /// What binding adds to the module of the function.
@@ -2326,6 +2329,8 @@ fn added(
         variadic: false,
     };
     let externs = vec![Extern::Func(bound.kernel.clone(), sig)];
+    let mut cold = cold;
+    cold.attrs.fire_scratch = bound.scratch;
     Added {
         funcs: vec![cold],
         globals: Vec::new(),
@@ -3681,6 +3686,7 @@ mod tests {
             left_word: None,
             asm: String::new(),
             ii: 1,
+            scratch: 0,
         }
     }
 
