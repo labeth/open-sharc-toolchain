@@ -260,6 +260,7 @@ struct Cx<'a> {
 }
 
 /// The instructions of `blocks`: (block, position, instruction).
+// TRLC-LINKS: REQ-TC-1221
 fn insts_in<'f>(
     f: &'f Function,
     blocks: impl IntoIterator<Item = usize> + 'f,
@@ -274,6 +275,7 @@ fn insts_in<'f>(
 }
 
 /// The block parameters of `blocks`: (block, position, parameter).
+// TRLC-LINKS: REQ-TC-1221
 fn params_in<'f>(
     f: &'f Function,
     blocks: impl IntoIterator<Item = usize> + 'f,
@@ -288,6 +290,7 @@ fn params_in<'f>(
 }
 
 /// The values the branches of `srcs` pass to parameter `k` of block `pb`.
+// TRLC-LINKS: REQ-TC-1221
 fn passed(f: &Function, srcs: &[usize], (pb, k): (usize, usize)) -> Vec<Value> {
     srcs.iter()
         .flat_map(|s| f.blocks[*s].term.targets())
@@ -297,6 +300,7 @@ fn passed(f: &Function, srcs: &[usize], (pb, k): (usize, usize)) -> Vec<Value> {
 }
 
 /// The branch condition of a block, if it has one.
+// TRLC-LINKS: REQ-TC-1221
 fn cond_of(b: &BlockData) -> Option<Value> {
     match &b.term {
         Term::CondBr(c, ..) | Term::Switch(c, ..) => Some(*c),
