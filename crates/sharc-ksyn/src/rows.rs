@@ -363,6 +363,9 @@ pub struct Rows<'c, 'a> {
     pub(crate) apart_unit: Vec<bool>,
     /// Hard `optMF` Mul/Alu half partition enforced in `pair_ok_dynamic` when non-empty.
     pub(crate) opt_pref: Vec<u16>,
+    /// The packed-pair checks of the table's current generation under `Params::swing`
+    /// (REQ-TC-1277).
+    pub(crate) pair_memo: std::cell::RefCell<crate::ims::swing::orient::PairMemo>,
 }
 
 /// Its name only: the state is large and holds references to shared data.
@@ -576,6 +579,7 @@ impl<'c, 'a> Rows<'c, 'a> {
             base_mask,
             apart_unit,
             opt_pref: Vec::new(),
+            pair_memo: Default::default(),
         };
         if p.chains && p.levels {
             let hot: Vec<usize> = p.hot.iter().copied().collect();
@@ -867,7 +871,7 @@ impl<'c, 'a> Rows<'c, 'a> {
             return true;
         };
         if self.p.swing {
-            return crate::ims::swing::orient::pair_ok_dynamic(self, (m, a));
+            return crate::ims::swing::orient::pair_ok_kept(self, (m, a));
         }
         self.pair_ok_as((m, a), &|v| v)
     }
@@ -913,6 +917,7 @@ impl<'c, 'a> Rows<'c, 'a> {
     /// Set the hard `optMF` Mul/Alu half partition enforced by `pair_ok_dynamic` under swing.
     pub(crate) fn set_opt_pref(&mut self, pref: Vec<u16>) {
         self.opt_pref = pref;
+        self.pair_memo = Default::default();
     }
 
     // TRLC-LINKS: REQ-TC-873, REQ-TC-909

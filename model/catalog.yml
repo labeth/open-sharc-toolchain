@@ -507,6 +507,10 @@ catalog:
     name: a race of a kernel's forms beats a form
     definition: the race of a kernel's forms leaves out every II of a form below its rival's II (docs/design/ksyn.md
       5.11).
+  - id: EVT-KSYN-PAIR-AGAIN
+    name: the kernel search checks a packed pair again before its reservation table changes
+    definition: the swing placement asks whether a multiply and an ALU op may pack (pair_ok_dynamic) a second time
+      with the reservation table unchanged since the first (docs/design/ksyn.md 5.11).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

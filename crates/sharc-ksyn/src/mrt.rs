@@ -93,6 +93,27 @@ pub struct Mrt {
     rotation: i32,
     /// PM accesses per conflict set.
     sets: Vec<u32>,
+    /// The table's generation: a number no other table of the process has had, renewed by
+    /// every change ([`Mrt::at_mut`]); a clone shares it until either changes.
+    generation: u64,
+}
+
+thread_local! {
+    /// The next generation of a table on this thread: the thread's number in the high bits.
+    static NEXT_GENERATION: std::cell::Cell<u64> = std::cell::Cell::new({
+        static THREADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 40
+    });
+}
+
+// TRLC-LINKS: REQ-TC-1277
+/// A generation no table of the process has had.
+fn fresh_generation() -> u64 {
+    NEXT_GENERATION.with(|n| {
+        let g = n.get();
+        n.set(g + 1);
+        g
+    })
 }
 
 impl Mrt {
@@ -110,6 +131,7 @@ impl Mrt {
             pm,
             rotation,
             sets: vec![0; pm.sets as usize],
+            generation: fresh_generation(),
         }
     }
     // TRLC-LINKS: REQ-TC-782
@@ -128,6 +150,7 @@ impl Mrt {
     }
     // TRLC-LINKS: REQ-TC-781
     pub fn at_mut(&mut self, t: i32) -> &mut Slot {
+        self.generation = fresh_generation();
         let i = self.index(t);
         &mut self.slots[i]
     }
@@ -140,6 +163,11 @@ impl Mrt {
         }
         let t = if t < 0 { t.rem_euclid(self.ii) } else { t };
         t.rem_euclid(self.slots.len() as i32) as usize
+    }
+    // TRLC-LINKS: REQ-TC-1277
+    /// The table's generation: equal for two readings only when nothing changed between them.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
     // TRLC-LINKS: REQ-TC-781
     /// The rows of the loop body, times 0 to II - 1 (the slack rows of [`Mrt::with_slack`]

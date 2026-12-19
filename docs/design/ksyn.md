@@ -1504,6 +1504,19 @@ validation and instance check of a searched form may still fail; then the beaten
 were before (REQ-TC-1273). A kernel with a reserve in program memory (four forms, PM and DM) keeps the sequential
 order for now. `sharc-ksyn --race FORM.ksd DESC.ksd` races a description with its other forms for measurement.
 
+**The placement's hot checks, cheaper** (REQ-TC-1277, `mrt.rs`, `orient.rs`). The profile (`eu-stack` samples of
+the quiet kernel's unpinned search, one thread) put half the time in `Rows::blockers` and `Rows::holders`, and 38%
+in the packed-pair check `pair_ok_dynamic` under them (its scan of the packed rows and the two-colouring of a
+half), with allocation (`malloc`/`free`) at 10% and `Mrt::at`'s two divisions at 11%. Three changes, none of which
+changes a result or the effort counted: `Mrt::at` takes a time that is already a row without dividing, and the
+scans of the packed rows walk the rows (`Mrt::rows`); the two-colouring of a half keeps its buffers per thread (no
+allocation); and the check of a pair is kept per *generation* of the table (`Mrt::generation`, renewed by every
+change and unique in the process): a pair checked again before the table changes gets the kept answer and counts
+the kept effort (the check reads only the table and the fixed tables of the `Rows`, whose memo a new optMF
+partition empties). On the adsp-2146x quiet description (one thread, side by side, same load) the user time went
+from 139 s to 123 s with the first two and to 107 s with the third, with the same kernel, cache record and per-II
+effort.
+
 **The engine's hash in the cache key** (REQ-TC-1276, `build.rs`, `cache::ENGINE`). The key named the engine by the
 crate's version, which no engine change raises: a warm cache replayed a record of an older engine, so a warm and a
 cold compile could give different kernels. The key now carries an FNV-1a 64 hash, made at build time, of the sources

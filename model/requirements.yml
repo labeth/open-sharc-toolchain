@@ -11647,6 +11647,27 @@ requirements:
   - inspection
   verificationCriteria: crates/sharc-cc/src/clockk.rs synth_forms searches every beaten form alone when a raced form
     gives an error.
+- id: REQ-TC-1277
+  title: A packed pair checked again before the table changes is not checked again
+  text: When the kernel search checks a packed pair again before its reservation table changes, the toolchain shall give
+    the first check's answer and count the first check's effort without checking again.
+  status: draft
+  notes: |-
+    Drafted by agent ctime2 on 2026-12-19 under REQ-TC-912 and REQ-TC-1062; docs/design/ksyn.md 5.11.
+    crates/sharc-ksyn/src/mrt.rs Mrt::generation (renewed by every change, unique in the process),
+    src/ims/swing/orient.rs PairMemo and pair_ok_kept, src/rows.rs Rows::pair_memo (emptied with a new optMF
+    partition). The check reads only the table and the Rows' fixed tables. Counting the same effort keeps every budget,
+    cap and kernel what it was.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-KSYN
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ksyn tests (the same kernels as before at every thread count and budget,
+    tests/sweep.rs, tests/race.rs); trk's six descriptions give the same kernel, cache record and per-II effort as
+    before (docs/design/ksyn.md 5.11).
 - id: REQ-TC-1276
   title: The kernel cache's key names the engine by a hash of its sources
   text: When the kernel search computes a cache key, the toolchain shall include a hash of the sources of the engine and

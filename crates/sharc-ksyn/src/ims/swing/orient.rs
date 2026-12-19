@@ -574,6 +574,75 @@ pub(crate) fn pair_ok_dynamic(r: &Rows, (m, a): (usize, usize)) -> bool {
     !a_sh || half_consistent(r, 1, a)
 }
 
+/// The packed-pair checks ([`pair_ok_dynamic`]) of one generation of a table
+/// ([`crate::mrt::Mrt::generation`]): per pair, the answer and the effort it took.
+#[derive(Clone, Debug)]
+pub(crate) struct PairMemo {
+    generation: u64,
+    kept: std::collections::HashMap<(usize, usize), (bool, u64), PairHashing>,
+}
+
+impl Default for PairMemo {
+    // TRLC-LINKS: REQ-TC-1277
+    /// No checks kept (of no generation).
+    fn default() -> Self {
+        PairMemo {
+            generation: u64::MAX,
+            kept: Default::default(),
+        }
+    }
+}
+
+/// The hashing of [`PairMemo`]'s pairs: a multiply-rotate of the two op numbers (no keys
+/// from outside, so no need for a keyed hash).
+type PairHashing = std::hash::BuildHasherDefault<PairHash>;
+
+/// [`PairHashing`]'s hasher.
+#[derive(Default)]
+pub(crate) struct PairHash(u64);
+
+impl std::hash::Hasher for PairHash {
+    // TRLC-LINKS: REQ-TC-1277
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    // TRLC-LINKS: REQ-TC-1277
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_u64(u64::from(b)));
+    }
+    // TRLC-LINKS: REQ-TC-1277
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    // TRLC-LINKS: REQ-TC-1277
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-912, REQ-TC-1277
+/// [`pair_ok_dynamic`], kept for the table's generation: a pair checked again before the
+/// table changes gets the same answer and counts the same effort (REQ-TC-1062), without the
+/// check.
+pub(crate) fn pair_ok_kept(r: &Rows, (m, a): (usize, usize)) -> bool {
+    let generation = r.mrt.generation();
+    {
+        let mut memo = r.pair_memo.borrow_mut();
+        if memo.generation != generation {
+            memo.generation = generation;
+            memo.kept.clear();
+        } else if let Some(&(ok, effort)) = memo.kept.get(&(m, a)) {
+            crate::effort::tick(effort);
+            return ok;
+        }
+    }
+    let begin = crate::effort::now();
+    let ok = pair_ok_dynamic(r, (m, a));
+    let effort = crate::effort::now().wrapping_sub(begin);
+    r.pair_memo.borrow_mut().kept.insert((m, a), (ok, effort));
+    ok
+}
+
 // TRLC-LINKS: REQ-TC-912
 /// Whether op `o` admits an orientation consistent with coarse/fine register mask table `pref`.
 pub(crate) fn fits_pref(cx: &Ctx, o: usize, pref: &[u16]) -> bool {
