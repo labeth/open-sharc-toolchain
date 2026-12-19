@@ -11570,12 +11570,13 @@ requirements:
   text: When a kernel search runs with KSYN_PHASES on, the toolchain shall print to standard error, for each sweep of
     the search, the calls, wall time and effort of each phase of each II read, of the runs not read and in all, without
     changing any kernel.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1062 and REQ-TC-1065; docs/design/ksyn.md 5.11.
     crates/sharc-ksyn/src/phase.rs (per-thread tallies, read only for the summary), core.rs Ran::phases, sweep.rs
     Swept::print_phases, descent.rs. The phases nest (inclusive times); the calls and the effort do not depend on the
     machine.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work: 0 of 192 listings differ; all six trk descriptions give the same II, cache record (apart from the key), per-II effort and kernel files; search CPU time falls 30-43% (trk loop -33% on the adsp-2156x, -35% on the adsp-2146x); tests/race.rs shows each searched form gives its search alone.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11590,7 +11591,7 @@ requirements:
   text: When the compiler searches the forms of a kernel, the toolchain shall search them as one race on a shared pool of
     threads, in the order of II and then of form, leaving out each II at or above the lowest a form before it has
     found and each II above the lowest any form has found, and keep the kernel the forms searched one at a time give.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1061, REQ-TC-1131 and REQ-TC-1180; docs/design/ksyn.md 5.11.
     crates/sharc-ksyn/src/sweep.rs race, search.rs race_why; crates/sharc-cc/src/clockk.rs synth_forms,
@@ -11599,6 +11600,7 @@ requirements:
     a time, so it is not searched; a form it searches gets the run of its own search, so its schedule, record and
     kernel are those of its search alone. The scored sweep's reach (REQ-TC-1112) widens a form's cap; with the
     descent (REQ-TC-1200) no form is capped.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work: 0 of 192 listings differ; all six trk descriptions give the same II, cache record (apart from the key), per-II effort and kernel files; search CPU time falls 30-43% (trk loop -33% on the adsp-2156x, -35% on the adsp-2146x); tests/race.rs shows each searched form gives its search alone.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11614,11 +11616,12 @@ requirements:
   title: A form a race beat is kept as beaten in the cache
   text: When a race of a kernel's forms beats a form, the toolchain shall record in the cache that the form's sweep has
     no schedule below the II that beat it, which a later race takes as the form's result.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1271 and REQ-TC-1094; docs/design/ksyn.md 5.11.
     crates/sharc-ksyn/src/cache.rs get_above, put_above (a line KEY above II, never over a search's record);
     crates/sharc-cc/src/clockk.rs above_get, above_put. A warm compile then searches nothing a cold one searched.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work: 0 of 192 listings differ; all six trk descriptions give the same II, cache record (apart from the key), per-II effort and kernel files; search CPU time falls 30-43% (trk loop -33% on the adsp-2156x, -35% on the adsp-2146x); tests/race.rs shows each searched form gives its search alone.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11633,11 +11636,12 @@ requirements:
   title: A form a race beat is searched alone when a searched form gives no kernel
   text: When a race of a kernel's forms beats a form, the toolchain shall search that form alone in case any form the
     race searched gives no kernel.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1271; docs/design/ksyn.md 5.11.
     crates/sharc-cc/src/clockk.rs synth_forms. A searched form's schedule may still give no kernel (its emission,
     validation or instance may fail); a form beaten by it would then have been the kernel one at a time.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work: 0 of 192 listings differ; all six trk descriptions give the same II, cache record (apart from the key), per-II effort and kernel files; search CPU time falls 30-43% (trk loop -33% on the adsp-2156x, -35% on the adsp-2146x); tests/race.rs shows each searched form gives its search alone.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11651,13 +11655,14 @@ requirements:
   title: A packed pair checked again before the table changes is not checked again
   text: When the kernel search checks a packed pair again before its reservation table changes, the toolchain shall give
     the first check's answer and count the first check's effort without checking again.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime2 on 2026-12-19 under REQ-TC-912 and REQ-TC-1062; docs/design/ksyn.md 5.11.
     crates/sharc-ksyn/src/mrt.rs Mrt::generation (renewed by every change, unique in the process),
     src/ims/swing/orient.rs PairMemo and pair_ok_kept, src/rows.rs Rows::pair_memo (emptied with a new optMF
     partition). The check reads only the table and the Rows' fixed tables. Counting the same effort keeps every budget,
     cap and kernel what it was.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work: 0 of 192 listings differ; all six trk descriptions give the same II, cache record (apart from the key), per-II effort and kernel files; search CPU time falls 30-43% (trk loop -33% on the adsp-2156x, -35% on the adsp-2146x); tests/race.rs shows each searched form gives its search alone.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11673,12 +11678,13 @@ requirements:
   text: When the compiler searches the forms of a kernel whose instance may have a part in program memory, the toolchain
     shall search each form whole, on one shared pool of threads, and keep the kernel the forms searched one at a time
     give.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime2 on 2026-12-19 under REQ-TC-1271, REQ-TC-976 and REQ-TC-1131; docs/design/ksyn.md 5.11.
     crates/sharc-ksyn/src/search.rs Prior::Whole; crates/sharc-cc/src/clockk.rs kernel_of, parts_from, unpinned_or.
     A form's program-memory kernel that does not fit, or is no better than the serial schedule, leads to its
     data-memory form, whose II the race cannot know, so no form is capped; the pool only packs the two searches.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work: 0 of 192 listings differ; all six trk descriptions give the same II, cache record (apart from the key), per-II effort and kernel files; search CPU time falls 30-43% (trk loop -33% on the adsp-2156x, -35% on the adsp-2146x); tests/race.rs shows each searched form gives its search alone.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11693,12 +11699,13 @@ requirements:
   title: The kernel cache's key names the engine by a hash of its sources
   text: When the kernel search computes a cache key, the toolchain shall include a hash of the sources of the engine and
     of every crate it links by path and of the workspace's Cargo.lock, made when the engine is built.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime2 on 2026-12-19 under REQ-TC-782 and REQ-TC-975; docs/design/ksyn.md 5 (Cache) and 5.11.
     crates/sharc-ksyn/build.rs (KSYN_ENGINE_HASH), src/cache.rs ENGINE and key. The key had the crate's version,
     which no engine change raises: a warm cache could replay a record of an older engine, so a warm and a cold
     compile could give different kernels.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): kernel-identical compile-speed work: 0 of 192 listings differ; all six trk descriptions give the same II, cache record (apart from the key), per-II effort and kernel files; search CPU time falls 30-43% (trk loop -33% on the adsp-2156x, -35% on the adsp-2146x); tests/race.rs shows each searched form gives its search alone.
   realizes:
   - CAP-TC-COMPILE
   category: functional
