@@ -11381,12 +11381,13 @@ requirements:
   text: When the compiler optimises a sir module, the toolchain shall run the pairing of independent streams only on the
     functions compiled with -fpair-streams for speed with loop versioning and SIMD, so that without the option every
     listing is unchanged.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs enabled, the function attribute
     pair_streams (cfront, sharc-cc driver and sirin, sharc-bench SHARC_BENCH_PAIR_STREAMS=1). Off by default until
     it is measured on more than the stereo fixtures.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -11402,11 +11403,12 @@ requirements:
     independent recurrences divides into exactly two streams whose copies are cascades the section-major interchange
     matches, over the same samples and the same number of sections, with section bodies of the same operations,
     types and operand kinds in the same order.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs candidate, pairing, same_body;
     crates/sir/src/streams.rs split_trial. The words each stream reads (coefficients, state) may differ.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11422,12 +11424,13 @@ requirements:
     per stream as the section-major interchange's (at least one sample, 1 <= sections < 2^20, the stream's section
     words, input, output and reloaded words pairwise disjoint where one is stored, the input equal to or disjoint
     from the output; else the two split copies).
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs build_guard, lane_pairs,
     place_guard, marked as a Disjoint guard for sharc-wcet. Test switch pair_streams_no_alias_test leaves the per-
     stream pairs out.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11444,12 +11447,13 @@ requirements:
     64, copy the tile's samples of the first stream to the even words and of the second to the odd words of a
     private 128-word stack buffer, run every section over the buffer, and copy the results out to each stream's
     output.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs tile_blocks, copy_in, section_head,
     sample_loop, copy_out. The section's sample loop holds both streams' bodies with their accesses at words 2j and
     2j + 1, the shape the backend's lane pairing (sharc-cc slp) runs in PEx and PEy.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11464,11 +11468,12 @@ requirements:
   text: When the optimiser pairs the streams of a loop nest, the toolchain shall compute every value of each stream by
     the same operations from the same operands, and each section's samples in their original order, as in the
     source.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs emit, sec_pair
     (wavefront::emit_sec_body of each stream's own section model). No reassociation.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11484,11 +11489,12 @@ requirements:
     and, for the sample loops, every section word pointer as disjoint from the buffer pointers and, where either is
     stored, from every other section word pointer, so that promotion keeps the sections' state and coefficients in
     registers.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs record_facts (interchange::Facts).
     Across the streams by the split's test, within one by the stream's test.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11504,13 +11510,14 @@ requirements:
     the sample before (the output of section t of the iteration before, carried in registers in its own lane), with
     section t on the first sample before the loop and section t + 1 on the last sample after it, and a last odd section
     alone.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs skew, skewed_loop. Two independent
     chains per iteration for the two-cycle compute latency of SHARC+; every section still sees its samples in order.
     Not on the 2146x: its one-cycle latency leaves one chain off the loop's bound, and two sections' invariants of
     both lanes do not fit its registers (measured slower). Test switch pair_streams_no_skew turns it off.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11524,13 +11531,14 @@ requirements:
   text: When the compiler optimises a sir module, the toolchain shall, in the functions compiled with -fpair-streams,
     keep the section loops of a nest the pairing may take from complete unrolling, leave that nest unsplit by
     split_streams, and pair it first in interchange_cascades.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/interchange.rs section_loops, interchange;
     crates/sir/src/streams.rs split_one; crates/sir/src/pairstreams.rs pairable, section_loops, pair_streams. The
     split copies left as the fallback are not interchanged again. A symbol's address that licm moved out of a nest
     is the symbol for the stream analysis (streams.rs Cx::aff).
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -11544,10 +11552,11 @@ requirements:
   title: Why a nest is not paired can be printed
   text: When the optimiser pairs the streams of a loop nest, the toolchain shall print on standard error, with
     SIR_PAIR_STREAMS_DEBUG=1 set, the reason for each nest it declines.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent biqsimd1 on 2026-12-19 under REQ-TC-211 and REQ-TC-1220; docs/perf.md, "Independent streams
     side by side in the two processing elements". crates/sir/src/pairstreams.rs fail.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): off by default (-fpair-streams) with 0 of 192 listings differing; on, a joint stereo biquad nest runs at 4.55 / 5.66 cycles per channel-section at N=256 (split 5.32 / 7.30, hand-written SIMD C 4.71 / 5.72), every result bit-identical to the host, overlaps fall back and the mutation test catches a missing check.
   realizes:
   - CAP-TC-COMPILE
   category: functional
