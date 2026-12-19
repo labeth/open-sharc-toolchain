@@ -48,6 +48,8 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
                                  ignored (clocked loops weighed without a measured rate)
   -fwcet-info                    also the constant loop counts in .wcet.loops
   -fcircbuf, -fno-wrapped-rings, -fno-index-spans, -fipa-ra, -fno-ipa-ra
+  -fsplit-streams                independent recurrences of a loop nest in nests of their own
+                                 (off by default)
   --emit-sir, --whole-program, --units FILE
 ";
 
@@ -122,6 +124,10 @@ pub struct Opts {
     /// `-fcircbuf`: ring-buffer idioms to `circ` values (sir `ring_idioms`, `wrapped_rings`)
     /// in DAG circular buffers; off by default (ADR-TC-CIRCBUF-IDIOMS).
     pub circbuf: bool,
+    /// `-fsplit-streams`: a loop nest that updates several independent recurrences (stereo
+    /// channels, a filter bank) becomes one nest per stream, under a run-time test where the
+    /// streams' memory is not disjoint by construction (sir `split_streams`); off by default.
+    pub split_streams: bool,
     /// `-fno-index-spans`: the loop memory passes ignore index value ranges (sir `span`:
     /// masks, remainders, clamps) and prove ring buffers disjoint from struct fields only
     /// with `-fcircbuf`, as before 2026-12 (owner decision D6 pending).
@@ -224,6 +230,9 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
         o.wcet_safe = a == "-fwcet-safe"
     }),
     (&["-fcircbuf"], |o, _| o.circbuf = true),
+    (&["-fsplit-streams", "-fno-split-streams"], |o, a| {
+        o.split_streams = a == "-fsplit-streams"
+    }),
     (&["-fwrapped-rings", "-fno-wrapped-rings"], |o, a| {
         o.no_wrapped_rings = a.starts_with("-fno-")
     }),

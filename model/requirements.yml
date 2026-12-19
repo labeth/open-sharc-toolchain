@@ -11221,3 +11221,150 @@ requirements:
   verificationCriteria: crates/sharc-ksyn/tests/descent.rs descent_in_cache_key, descent_kernels_validate,
     descent_lowers_the_ii, changed_descent_kernel_fails; the 192-listing identity check with the setting off shows 0
     differing.
+- id: REQ-TC-1220
+  title: Splitting independent recurrences is an option, off by default
+  text: When the compiler optimises a sir module, the toolchain shall run split_streams only on the functions compiled
+    with -fsplit-streams for speed with loop versioning, so that without the option every listing is unchanged.
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211; docs/perf.md, "Independent recurrences in nests of their
+    own". crates/sir/src/streams.rs, the function attribute split_streams (cfront, sharc-cc driver and sirin,
+    sharc-bench SHARC_BENCH_SPLIT_STREAMS=1). Off by default until it is measured on more than the stereo fixtures.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs off_by_default; the 192-listing identity check shows 0
+    differing listings with the option off.
+- id: REQ-TC-1221
+  title: The streams of a nest are the connected parts of its dependence graph that store
+  text: When the optimiser splits a loop nest into streams, the toolchain shall take as one stream each connected group
+    with a store of the nest's values, block parameters and stores, joined by operand, carried-value and same-base
+    memory dependences, leaving out the values every copy may recompute (pure operations on induction variables and
+    invariants, loads of words no store through the same base may reach).
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs shared, edges, analyse.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs independent_channels_split_and_are_bit_exact and
+    coupled_channels_and_calls_are_declined (channels coupled through a value stay one stream).
+- id: REQ-TC-1222
+  title: The addresses of a split nest are affine in its counted loops
+  text: When the optimiser splits a loop nest into streams, the toolchain shall describe every load and store address
+    as a base (a global symbol or a pointer from before the nest) plus invariant integers and constant multiples of
+    the iteration numbers of the nest's counted loops.
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs Aff, Cx::aff, span. A counted
+    loop tests k < K on a step-1 i32 counter whose start and bound are constants or values from before the nest; an
+    access after a loop sees its final iteration number, an access in its body 0..T-1. Coefficients up to 2^10 and
+    offsets up to 2^20, trip counts below 2^20, so no span computed at run time wraps.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs independent_channels_split_and_are_bit_exact (adjacent
+    outputs, a tail, one sample and none against the interpreter on both CPUs).
+- id: REQ-TC-1223
+  title: Streams are split only where their memory is disjoint
+  text: When the optimiser splits a loop nest into streams, the toolchain shall prove every store of one stream disjoint from every
+    access another stream makes, statically (different symbols or objects, or constant ranges through one base) or by
+    a run-time test in front of the copies.
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs regions, crosses, disjoint.
+    Spans are merged per base, symbolic part, kind and streams before the pairs are formed.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs overlapping_channels_take_the_original_nest (an output
+    over the other channel's input and partly overlapping outputs equal the interpreter; with the test left out both
+    are observed wrong).
+- id: REQ-TC-1224
+  title: The run-time test of a split nest falls back to the unchanged nest
+  text: When the optimiser splits a loop nest into streams, the toolchain shall guard copies whose disjointness is not
+    static by a run-time test that runs them only when every trip count a span depends on is in 1..2^20 and every
+    tested pair of spans is disjoint, and the unchanged nest otherwise.
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs build_guard (the pair tests of
+    crate::interchange), marked as a Disjoint guard for sharc-wcet. Test switch split_streams_no_alias_test leaves the
+    test out (the mutation of the overlap test).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs overlapping_channels_take_the_original_nest.
+- id: REQ-TC-1225
+  title: The copies of a split nest compute bit-identical results
+  text: When the optimiser splits a loop nest into streams, the toolchain shall emit one copy of the nest per stream in stream order,
+    each keeping its own stream's stores and the operations they need in their original order, so that every value is
+    computed by the same operations from the same operands as before.
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs transform, prune (removes dead
+    cycles through loop parameters that dce and remove_dead_params keep); crate::loopcopy copy_body.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs independent_channels_split_and_are_bit_exact (the copies
+    forced and under the test, both CPUs, against the interpreter).
+- id: REQ-TC-1226
+  title: Nests the split would not serve are left alone
+  text: When the optimiser splits a loop nest into streams, the toolchain shall take only a nest with an inner loop, no
+    call, volatile access, integer division or other effect, no value used after it, no branch that depends on a
+    stream, every address of the form of REQ-TC-1222, two to eight streams, and copies that are all cascades the
+    section-major interchange matches.
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211. crates/sir/src/streams.rs effects_ok, analyse,
+    split_streams (the trial copy checked with interchange::section_loops). SIR_SPLIT_STREAMS_DEBUG=1 prints why.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-MEMOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs coupled_channels_and_calls_are_declined.
+- id: REQ-TC-1227
+  title: The split runs before complete unrolling
+  text: When the compiler optimises a sir module, the toolchain shall run split_streams after the first cleanup and
+    before complete unrolling, so that the section loops of the copies are kept for the interchange.
+  status: draft
+  notes: |-
+    Drafted by agent split1 on 2026-12-19 under REQ-TC-211 and ADR-TC-SECTION-MAJOR. crates/sir/src/opt.rs
+    split_streams; unroll_small_loops skips the section loops of the copies (interchange::section_loops) and fully
+    unrolls the original nest kept as the fallback.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/split_streams.rs independent_channels_split_and_are_bit_exact (the
+    split and then the interchange change biquad_block on both CPUs).

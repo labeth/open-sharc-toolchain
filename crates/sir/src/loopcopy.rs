@@ -109,7 +109,7 @@ fn shaped_at(
 
 /// The blocks that reach a latch without passing the header, and the header.
 // TRLC-LINKS: REQ-TC-177, REQ-TC-178
-fn body_of(preds: &[Vec<Block>], h: usize, latches: &[usize]) -> BTreeSet<usize> {
+pub(crate) fn body_of(preds: &[Vec<Block>], h: usize, latches: &[usize]) -> BTreeSet<usize> {
     let mut body: BTreeSet<usize> = latches.iter().copied().collect();
     body.insert(h);
     let mut work: Vec<usize> = latches.iter().copied().filter(|l| *l != h).collect();
@@ -332,6 +332,29 @@ pub(crate) fn copy_loop(f: &mut Function, l: &mut Loop) -> LoopCopy {
         vals,
         exit: cstub,
     }
+}
+
+/// A copy of the blocks `body` with fresh values, appended to `f` and not entered: branches
+/// inside `body` go to the copies, branches out of it to the same blocks as before.
+/// Returns the block map from the original to the copy.
+// TRLC-LINKS: REQ-TC-1225
+pub(crate) fn copy_body(f: &mut Function, body: &BTreeSet<usize>) -> BTreeMap<usize, usize> {
+    let defs: Vec<Value> = defined_in(f, body).into_iter().collect();
+    let vals: BTreeMap<Value, Value> = defs
+        .into_iter()
+        .map(|v| (v, f.new_value(f.ty(v))))
+        .collect();
+    let base = f.blocks.len();
+    let blocks: BTreeMap<usize, usize> = body
+        .iter()
+        .enumerate()
+        .map(|(n, b)| (*b, base + n))
+        .collect();
+    for b in body {
+        let nb = copy_block(&f.blocks[*b], &vals, &blocks);
+        f.blocks.push(nb);
+    }
+    blocks
 }
 
 /// Block `b` with values renamed by `vals` and branch targets inside the copy by `blocks`.

@@ -95,6 +95,9 @@ pub struct Options {
     pub no_pipeline: bool,
     /// `-fcircbuf`: ring idioms to circular buffers (sir `ring_idioms`).
     pub circbuf: bool,
+    /// `-fsplit-streams`: independent recurrences of a loop nest in nests of their own (sir
+    /// `split_streams`).
+    pub split_streams: bool,
     /// `-fno-index-spans`: no index value ranges in the loop memory passes (sir `span`).
     pub no_index_spans: bool,
     /// `-fno-wrapped-rings`: wrapped ring positions stay as written (sir `wrapped_rings`).
@@ -170,6 +173,7 @@ fn parse_impl(src: &str, file: &str, opts: &Options) -> Result<ast::TranslationU
         no_simd: opts.no_simd,
         no_pipeline: opts.no_pipeline,
         circbuf: opts.circbuf,
+        split_streams: opts.split_streams,
         no_index_spans: opts.no_index_spans,
         no_wrapped_rings: opts.no_wrapped_rings,
         wcet_safe: opts.wcet_safe,

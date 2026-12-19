@@ -414,6 +414,7 @@ fn set_fn_attrs(attrs: &mut sir::FuncAttrs, fsym: &Symbol, t: &Target) {
     attrs.no_simd = t.no_simd;
     attrs.no_pipeline = t.no_pipeline;
     attrs.circbuf = t.circbuf && !attrs.opt_size;
+    attrs.split_streams = t.split_streams && !attrs.opt_size;
     attrs.no_index_spans = t.no_index_spans;
     attrs.no_wrapped_rings = t.no_wrapped_rings;
     attrs.wcet_safe = t.wcet_safe;

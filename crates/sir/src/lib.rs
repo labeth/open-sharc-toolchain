@@ -66,6 +66,7 @@ pub mod ring;
 pub mod sink;
 mod span;
 mod steadymem;
+pub mod streams;
 pub mod text;
 pub mod unroll;
 pub mod unswitch;

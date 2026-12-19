@@ -104,6 +104,7 @@ fn set_attrs(a: &mut FuncAttrs, o: &Opts) {
     a.no_pipeline |= o.no_pipeline;
     a.wcet_safe |= o.wcet_safe;
     a.circbuf |= o.circbuf && !a.opt_size;
+    a.split_streams |= o.split_streams && !a.opt_size;
 }
 
 // TRLC-LINKS: REQ-TC-151

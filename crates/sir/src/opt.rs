@@ -38,7 +38,7 @@ pub use version::version_loop_bounds;
 
 pub(crate) use iv::linear;
 pub(crate) use mem::Root;
-pub(crate) use promote::{distinct_objects, loop_mem, object_of, AddrFacts, LoopMem};
+pub(crate) use promote::{distinct_objects, loop_mem, object_of, AddrFacts, LoopMem, Obj};
 pub(crate) use util::{apply_subst, const_of, def_of};
 pub(crate) use version::Assumed;
 
@@ -257,10 +257,25 @@ impl Steps<'_> {
         self.run(f, "canon_loops", crate::canon::canon_loops);
     }
 
+    // TRLC-LINKS: REQ-TC-1220, REQ-TC-1227
+    /// Independent recurrences of a loop nest in nests of their own (`-fsplit-streams`, off
+    /// by default; crate::streams), before complete unrolling would take their section loop.
+    fn split_streams(&mut self, f: &mut Function) {
+        if !(f.attrs.split_streams && f.attrs.version()) {
+            return;
+        }
+        if self.run(f, "split_streams", crate::streams::split_streams) {
+            self.run(f, "remove_unreachable", remove_unreachable);
+            self.run(f, "dce", dce);
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-200, REQ-TC-209
     // ENGMODEL-LINKS: STATE-SIROPT-LOOPS
-    /// Complete unrolling and the cleanup after it.
+    /// Complete unrolling (after the split of independent recurrences, whose section loops it
+    /// keeps) and the cleanup after it.
     fn unroll(&mut self, f: &mut Function) {
+        self.split_streams(f);
         let small = f.attrs.unroll() && self.run(f, "unroll_small_loops", unroll_small_loops);
         // Nested and multi-block loops with constant trips, outer loops first.
         let full = f.attrs.unroll() && self.run(f, "full_unroll", crate::unroll::full_unroll);

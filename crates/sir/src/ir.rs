@@ -567,6 +567,9 @@ pub struct FuncAttrs {
     /// Ring-buffer idioms become `circ` values (`-fcircbuf`, crate::ring), until the backend
     /// keeps them in DAG registers by default.
     pub circbuf: bool,
+    /// `-fsplit-streams`: a loop nest that updates independent recurrences is split into one
+    /// nest per stream before complete unrolling (crate::streams); off by default.
+    pub split_streams: bool,
     /// `-fno-index-spans`: the loop memory passes do not use the value ranges of indexes
     /// (`sir::span`) to prove accesses disjoint (as before 2026-12; `-fcircbuf` keeps them).
     pub no_index_spans: bool,

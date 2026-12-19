@@ -243,6 +243,9 @@ catalog:
   - id: EVT-OPT-INTERCHANGE
     name: the optimiser interchanges a filter cascade
     definition: interchange_cascades turns a sample loop around a section loop into a section loop around a sample loop.
+  - id: EVT-OPT-SPLIT-STREAMS
+    name: the optimiser splits a loop nest into streams
+    definition: split_streams replaces a loop nest that updates independent recurrences by one copy of the nest per recurrence.
   - id: EVT-OPT-VERSION
     name: the optimiser versions a loop
     definition: version_loops or version_loop_bounds puts a run-time test before a copy of a loop.

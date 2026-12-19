@@ -47,6 +47,8 @@ pub struct Target {
     pub no_pipeline: bool,
     /// `-fcircbuf` (sir `ring_idioms`).
     pub circbuf: bool,
+    /// `-fsplit-streams` (sir `split_streams`).
+    pub split_streams: bool,
     /// `-fno-index-spans` (sir `span`).
     pub no_index_spans: bool,
     /// `-fno-wrapped-rings` (sir `wrapped_rings` off without `-fcircbuf`).

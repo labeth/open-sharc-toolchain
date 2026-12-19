@@ -593,6 +593,14 @@ publications:
   - REQ-TC-1175
   - REQ-TC-1180
   - REQ-TC-1200
+  - REQ-TC-1220
+  - REQ-TC-1221
+  - REQ-TC-1222
+  - REQ-TC-1223
+  - REQ-TC-1224
+  - REQ-TC-1225
+  - REQ-TC-1226
+  - REQ-TC-1227
 inferenceHints:
   exclude:
   - target/**

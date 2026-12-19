@@ -729,6 +729,62 @@ Parked (plan steps S7, S13, S5):
   `tests/swap.rs`). No sharc-bench kernel is a planar stereo recurrence; the research
   kernels `bq1_mono.c` and `op_mono.c` are the measure (expected 1.8-2x).
 
+## Independent recurrences in nests of their own (`-fsplit-streams`, off by default)
+
+The interchange above matches a nest that carries one value through its sections. A stereo
+cascade written with both channels in one sample-major nest (`l` and `r` through one section
+loop, `st`/`c` and `stR`/`cR` per channel), or a bank of filters run side by side, carries
+several, so it stayed sample-major: every section's state and coefficients reloaded for
+every sample, 14.2 / 12.6 cycles per channel-section on the 2146x / 2156x against
+5.3 / 7.3 for the same channels written as two nests. `sir::streams` (pass `split_streams`,
+REQ-TC-1220 to 1227) splits such a nest into one nest per independent recurrence, and the
+copies are then interchanged (and paired on SHARC+) like the hand-split source.
+
+The pass builds a dependence graph of the nest: its values and block parameters (so the
+recurrences carried in registers are edges), its stores, and memory, where two accesses
+through one base (a pointer from before the nest, or one global symbol) are one dependence
+unless their constant word ranges are apart. Values every copy may recompute are left out:
+pure arithmetic on induction variables and invariants, and loads of words no store through
+the same base reaches (coefficients). The connected groups with a store are the streams;
+each copy of the nest keeps one stream's stores, in stream order, and what they need, so
+every value is computed by the same operations from the same operands (bit-exact).
+
+That is the original program when no store of one stream touches a word another stream
+reads or writes. Every address must be `base + invariants + c * t` over the iteration
+numbers `t` of the nest's counted loops (`for (k = k0; k < K; k++)` with `k0`, `K`
+invariant), so each access has one span over the whole run; pairs are disjoint by symbol,
+object or constant range, or tested at run time in front of the copies (trip counts in
+`1..2^20`, then two compares per pair), with the unchanged nest as the fallback. Declined:
+calls, volatile accesses, integer division, values used after the nest, a branch that
+depends on a stream, one stream or more than eight, and nests whose copies the interchange
+would not match (`interchange::section_loops` on a trial copy), so the split is never an end
+in itself. It runs after the first cleanup and before complete unrolling, which skips the
+copies' section loops and unrolls the original nest kept as the fallback.
+
+Experiment kit `biquads/` (four TDF2 sections per channel, different coefficients per
+channel, two calls carrying the state, outputs and state equal to the host): cycles per
+channel-section, the measured region divided by 16 N.
+
+| N | CPU | joint, off | joint, `-fsplit-streams` | split by hand (`split.c`) | interleaved SIMD scratch (`zip.c`) |
+|---:|---|---:|---:|---:|---:|
+| 32 | 2146x | 14.92 | 7.56 | 7.13 | 6.21 |
+| 32 | 2156x | 13.41 | 9.54 | 9.15 | 7.24 |
+| 256 | 2146x | 14.22 | 5.32 | 5.27 | 4.71 |
+| 256 | 2156x | 12.61 | 7.30 | 7.26 | 5.72 |
+
+At 256 samples the split joint nest is within 1 % of the hand split on both CPUs (the
+copies' sample loops are allocated a little differently inside the larger function: one on
+the 2156x has one bundle more than in `split.c`). At 32 samples it pays a run-time test that
+the hand split does not have: `biquad_block` takes four pointers, so each channel's output
+and state must be tested against the other channel's input, output, state and coefficients
+(the state and coefficient arrays are globals that a pointer argument may point into). That
+is nine pairs, two compares and a taken branch each, about 110 cycles a call.
+
+Not done: pairing the two streams in SIMD lanes (the interleaved scratch form `zip.c`,
+4.71 / 5.72 at 256 samples) and a module-level proof that no pointer argument reaches a
+static array whose address is never taken, which would leave only the three
+output-against-input/output pairs to test.
+
 ## SIMD loops at their bound, invariant pools (research compiler-ideas/simd X1, X2, X6)
 
 - **Strides of SIMD regions**: the dependence test now knows the M registers the code before

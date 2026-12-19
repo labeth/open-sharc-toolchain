@@ -370,7 +370,8 @@ impl Set {
     // TRLC-LINKS: REQ-TC-071
     /// Compiler options of this set (`SHARC_BENCH_CIRCBUF=1`: with `-fcircbuf`, to measure
     /// the DAG circular buffers against the default, ADR-TC-CIRCBUF;
-    /// `SHARC_BENCH_NO_INDEX_SPANS=1`: with `-fno-index-spans`; `SHARC_BENCH_WCET_SAFE=1`:
+    /// `SHARC_BENCH_NO_INDEX_SPANS=1`: with `-fno-index-spans`; `SHARC_BENCH_SPLIT_STREAMS=1`:
+    /// with `-fsplit-streams`; `SHARC_BENCH_WCET_SAFE=1`:
     /// with `-fwcet-safe`, the build of firmware whose budget is the worst case).
     pub fn opts(self) -> sharc_cc::driver::Opts {
         let knob = |name: &str| std::env::var_os(name).is_some_and(|v| v != "0");
@@ -378,6 +379,7 @@ impl Set {
             fast_math: self == Set::Fast,
             opt_size: self == Set::Os,
             circbuf: knob("SHARC_BENCH_CIRCBUF"),
+            split_streams: knob("SHARC_BENCH_SPLIT_STREAMS"),
             no_index_spans: knob("SHARC_BENCH_NO_INDEX_SPANS"),
             wcet_safe: knob("SHARC_BENCH_WCET_SAFE"),
             ..Default::default()
