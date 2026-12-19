@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-MEMOPT
+//! Design: docs/perf.md, "Independent recurrences in nests of their own" (loop distribution by
+//! the connected parts of the dependence graph, as in Allen and Kennedy's loop distribution).
+//!
 //! Splitting a loop nest that updates several independent recurrences into one nest per
 //! recurrence (`-fsplit-streams`, pass `split_streams`, off by default): a stereo cascade
 //! written with both channels in one sample-major nest,
