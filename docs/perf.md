@@ -1220,6 +1220,13 @@ hand-written assembly, each behind its own setting and off by default (with them
   adjacent (`MODIFY(I8, 1); MODIFY(I9, 1)`), so only the first store folded. The scan now
   passes a `MODIFY` of another register. It still stops at anything that touches `Ix`, at a
   branch, at a label and at raw code.
+- **Shared tap offsets** (`SIR_SHARE_OFFSETS=1`, sir `reassoc::share_offsets`, right after
+  `delay_taps`, REQ-TC-1282). The delay-line taps of one write position compute
+  `((x - y) + c) & mask`, with the same `x` and `c` for a whole group. Two or more such
+  wrapping chains become one `s = x + c` and one `s - y` per chain. The `s = x + c` goes
+  right before the first chain, in the block that dominates all of them. Placed at `x`'s
+  definition it lengthened live ranges and cost spills (+2 / +3 instructions in rotary's
+  steady loop). The rewrite is exact in wrapping arithmetic.
 
 Rotary (Faust, `-O2 -ffast-math`, outputs bit-identical, hash a038b3a2): cycles per sample of
 the compute function on the adsp-2146x / adsp-2156x, and the number of the 192 identity
@@ -1230,6 +1237,7 @@ listings that change with the setting:
 | none (main) | 542.5 / 582.6 | 0 |
 | `SHARC_CC_MODE_FILL=1` | 545.6 / 584.8 | 13 |
 | `SHARC_CC_POSTMOD_PAST=1` | 540.4 / 585.4 | 93 |
+| `SIR_SHARE_OFFSETS=1` | 541.2 / 580.9 | 12 |
 
 Filled toggles shorten rotary's loops by 2 / 1 instructions (2146x 540 / 504 -> 538 / 503,
 2156x 572 / 533 -> 571 / 532), but the simulator charges more than that saves. On the 2146x,
@@ -1244,3 +1252,5 @@ simulator for code like this.
 Post-modify stores save two instructions in rotary's steady loop on the 2146x
 (540 / 504 -> 538 / 502). On the 2156x the allocator then picks another variant, whose
 steady loop is one instruction longer (533 -> 534), and the result is +2.8.
+Rotary's steady loop shrinks from 504 to 500 instructions on the 2146x and from 533 to 532
+on the 2156x.

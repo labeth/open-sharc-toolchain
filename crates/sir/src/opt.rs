@@ -480,8 +480,9 @@ impl Steps<'_> {
             self.run(f, "ring_idioms", crate::ring::ring_idioms);
         }
         // Delay-line taps of the promoted positions: masked indices without inner masks,
-        // mirrored lines read from one anchor (ADR-TC-DELAYTAP-MIRROR).
-        if self.run(f, "delay_taps", crate::ring::delay_taps) {
+        // mirrored lines read from one anchor (ADR-TC-DELAYTAP-MIRROR); with
+        // `SIR_SHARE_OFFSETS=1`, one `x + c` for the taps `(x - y) + c` of one position.
+        if self.run(f, "delay_taps", crate::reassoc::delay_taps_shared) {
             self.run(f, "dce", dce);
         }
         // Diamonds whose arms loaded words that promotion moved into registers.

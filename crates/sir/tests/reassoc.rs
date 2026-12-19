@@ -102,3 +102,74 @@ fn saturating_shared_and_single_steps_left_alone() {
         assert!(!sir::reassoc::combine_offsets(&mut m.funcs[0]), "{body}");
     }
 }
+
+/// `f(x, y, z) = a * b + a` for `a = (x - y) + c`, `b = (x - z) + c`, with `c = 3` (`add`) or
+/// `-5` (`sub 5`); not symmetric in the sign of `a` and `b`.
+fn shared_src(step: &str) -> String {
+    format!(
+        "func @f(i32, i32, i32) -> i32 export {{
+bb0(%0: i32, %1: i32, %2: i32):
+  %3: i32 = const 3
+  %4: i32 = const 5
+  %5: i32 = sub %0, %1
+  %6: i32 = {step}
+  %7: i32 = sub %0, %2
+  %8: i32 = {}
+  %9: i32 = mul %6, %8
+  %10: i32 = add %9, %6
+  ret %10
+}}
+",
+        step.replace("%5", "%7")
+    )
+}
+
+// TRLC-LINKS: REQ-TC-1282
+#[test]
+fn shared_offsets_agree_and_save_a_step() {
+    let vals = [
+        0u32,
+        1,
+        3,
+        5,
+        0x7FFF_FFFD,
+        0x8000_0002,
+        0xFFFF_FFFB,
+        u32::MAX,
+    ];
+    for step in ["add %5, %3", "sub %5, %4", "add %3, %5"] {
+        let m0 = sir::parse_module(&shared_src(step)).unwrap();
+        let mut m1 = m0.clone();
+        assert!(sir::reassoc::share_offsets(&mut m1.funcs[0]), "{step}");
+        sir::opt::dce(&mut m1.funcs[0]);
+        sir::verify_module(&m1).unwrap_or_else(|e| panic!("{step}: {e}\n{m1}"));
+        let steps = |m: &sir::Module| {
+            m.funcs[0].blocks[0]
+                .insts
+                .iter()
+                .filter(|i| matches!(i.op, Opcode::Add | Opcode::Sub))
+                .count()
+        };
+        assert_eq!(steps(&m1) + 1, steps(&m0), "{step}\n{m1}");
+        let run = |m: &sir::Module, a: [u32; 3]| {
+            format!("{:?}", sir::Interp::new(m).call("f", &a.map(Val::W)))
+        };
+        let pairs = vals.iter().flat_map(|x| vals.iter().map(move |y| (*x, *y)));
+        for (x, y) in pairs {
+            let a = [x, y, y.wrapping_mul(7) ^ x];
+            assert_eq!(run(&m0, a), run(&m1, a), "{step} {a:?}\n{m1}");
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1282
+#[test]
+fn a_single_chain_or_other_offsets_are_not_shared() {
+    let single =
+        shared_src("add %5, %3").replace("  %9: i32 = mul %6, %8", "  %9: i32 = mul %6, %7");
+    let apart = shared_src("add %5, %3").replace("%8: i32 = add %7, %3", "%8: i32 = add %7, %4");
+    for src in [single, apart] {
+        let mut m = sir::parse_module(&src).unwrap();
+        assert!(!sir::reassoc::share_offsets(&mut m.funcs[0]), "{src}");
+    }
+}

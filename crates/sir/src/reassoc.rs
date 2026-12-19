@@ -14,8 +14,16 @@
 //! alone. The combined constant goes into the entry block, where it dominates every use and
 //! stays loop-invariant. A chain whose constants cancel forwards `x`.
 
+//!
+//! Shared offsets ([`share_offsets`], `SIR_SHARE_OFFSETS=1`, off by default): `(x - y) + c`
+//! becomes `(x + c) - y` when two or more such chains have the same `x` and `c` (Faust's
+//! delay-line taps `(IOTA - t1 - 1) & m`, `(IOTA - t2 - 1) & m`): `x + c` is computed once,
+//! right before the first of them in the block that dominates them all, and each chain is one
+//! `sub`. Exact by the same wrapping arithmetic.
+
 use crate::ir::*;
 use crate::opt::{const_of, def_of};
+use crate::verify::{dominates, idoms};
 use std::collections::BTreeMap;
 
 /// One side of a chain: `x + c` with the signed constant `c` (a `sub` negates it).
@@ -165,4 +173,155 @@ fn rewrite(
     i.op = Opcode::Add;
     i.args = vec![l.x, c];
     Some(ci)
+}
+
+// TRLC-LINKS: REQ-TC-1282
+/// Whether [`share_offsets`] runs (`SIR_SHARE_OFFSETS=1`; off by default).
+pub fn share_on() -> bool {
+    std::env::var("SIR_SHARE_OFFSETS").is_ok_and(|v| v == "1")
+}
+
+// TRLC-LINKS: REQ-TC-360, REQ-TC-1282
+/// crate::ring::delay_taps, then with [`share_on`] dead code removal and [`share_offsets`];
+/// true if either changed `f`.
+pub fn delay_taps_shared(f: &mut Function) -> bool {
+    let taps = crate::ring::delay_taps(f);
+    if !share_on() {
+        return taps;
+    }
+    if taps {
+        crate::opt::dce(f);
+    }
+    share_offsets(f) || taps
+}
+
+/// A chain `(x - y) + c` at `(block, index)` of type `t`: the value `x` and constant `c` it
+/// shares with others, and `y`.
+struct Shared {
+    at: (usize, usize),
+    t: Type,
+    x: Value,
+    c: i64,
+    y: Value,
+}
+
+// TRLC-LINKS: REQ-TC-1282
+/// Instruction `i` as `(x - y) + c` whose inner `sub x, y` (both not constants, same type,
+/// wrapping) has no other use.
+fn shared(
+    f: &Function,
+    (at, i): ((usize, usize), &Inst),
+    uses: &BTreeMap<Value, usize>,
+) -> Option<Shared> {
+    let outer = lin(f, i)?;
+    if uses.get(&outer.x) != Some(&1) {
+        return None;
+    }
+    let (b, k) = def_of(f, outer.x)?;
+    let inner = &f.blocks[b].insts[k];
+    if inner.op != Opcode::Sub || !wrapping(inner) || inner.ty != i.ty {
+        return None;
+    }
+    let (x, y) = (inner.args[0], inner.args[1]);
+    let vars = const_of(f, x).is_none() && const_of(f, y).is_none();
+    vars.then(|| Shared {
+        at,
+        t: i.ty.unwrap_or(Type::I32),
+        x,
+        c: wrap32(i.ty.unwrap_or(Type::I32), outer.c),
+        y,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1282
+/// The nearest block that dominates both `a` and `b`.
+fn common_dominator(idom: &[Option<Block>], a: usize, b: usize) -> usize {
+    let mut d = Block(a as u32);
+    while !dominates(idom, d, Block(b as u32)) {
+        d = idom[d.0 as usize].unwrap_or(Block(0));
+    }
+    d.0 as usize
+}
+
+// TRLC-LINKS: REQ-TC-1282
+/// Where `x + c` goes for the chains at `at` (block, index): in their nearest common
+/// dominator, right before the first chain there, or at its end. As late as that, `x + c`
+/// takes over `x`'s register from the first chain on instead of living beside it (`x`
+/// dominates the chains, so it dominates that block too, and is defined before the point).
+fn share_point(f: &Function, idom: &[Option<Block>], at: &[(usize, usize)]) -> (usize, usize) {
+    let b = at[1..]
+        .iter()
+        .fold(at[0].0, |d, c| common_dominator(idom, d, c.0));
+    let first = at.iter().filter(|c| c.0 == b).map(|c| c.1).min();
+    (b, first.unwrap_or(f.blocks[b].insts.len()))
+}
+
+// TRLC-LINKS: REQ-TC-1282
+/// Shares the `x + c` of chains `(x - y) + c` with the same `x` and `c` (module doc); true if
+/// any changed. The inner `sub`s die (`dce`).
+pub fn share_offsets(f: &mut Function) -> bool {
+    let groups = share_groups(f);
+    if groups.is_empty() {
+        return false;
+    }
+    let idom = idoms(f);
+    let mut consts = Vec::new();
+    let mut adds: Vec<((usize, usize), Inst)> = groups
+        .into_iter()
+        .map(|((x, c), chains)| {
+            let at = share_point(f, &idom, &chains.iter().map(|s| s.at).collect::<Vec<_>>());
+            let (add, ki) = share_group(f, (x, c), &chains);
+            consts.push(ki);
+            (at, add)
+        })
+        .collect();
+    adds.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for ((b, k), add) in adds {
+        f.blocks[b].insts.insert(k, add);
+    }
+    f.blocks[0].insts.splice(0..0, consts);
+    true
+}
+
+// TRLC-LINKS: REQ-TC-1282
+/// The chains of `f` by shared `(x, c)`, groups of two or more.
+fn share_groups(f: &Function) -> BTreeMap<(Value, i64), Vec<Shared>> {
+    let uses = use_counts(f);
+    // `x`'s type is the chain's (the inner `sub` has the outer step's type).
+    let mut groups: BTreeMap<(Value, i64), Vec<Shared>> = BTreeMap::new();
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let found = blk
+            .insts
+            .iter()
+            .enumerate()
+            .filter_map(|(k, i)| shared(f, ((b, k), i), &uses));
+        for s in found {
+            groups.entry((s.x, s.c)).or_default().push(s);
+        }
+    }
+    groups.retain(|_, v| v.len() >= 2);
+    groups
+}
+
+// TRLC-LINKS: REQ-TC-1282
+/// Rewrites `chains` to `sum - y`; returns the `sum = x + c` to insert and the constant's
+/// definition.
+fn share_group(f: &mut Function, (x, c): (Value, i64), chains: &[Shared]) -> (Inst, Inst) {
+    let t = chains[0].t;
+    let (kc, ki) = konst(f, t, c);
+    let sum = f.new_value(t);
+    for s in chains {
+        let i = &mut f.blocks[s.at.0].insts[s.at.1];
+        i.op = Opcode::Sub;
+        i.args = vec![sum, s.y];
+    }
+    let add = Inst {
+        result: Some(sum),
+        ty: Some(t),
+        op: Opcode::Add,
+        flags: Flags::default(),
+        imm: Imm::None,
+        args: vec![x, kc],
+    };
+    (add, ki)
 }

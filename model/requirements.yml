@@ -11758,3 +11758,23 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/postmod_past.rs (the simulator's outputs equal the interpreter's on both
     CPUs with and without the setting; with it the stores post-modify and steps go); 0 of 192 listings differ with the
     setting off.
+- id: REQ-TC-1282
+  title: Shared offsets of delay-line taps
+  text: When the optimiser cleans up a function, the toolchain shall, with SIR_SHARE_OFFSETS at 1, rewrite two or more
+    wrapping 32-bit chains (x - y) + c with the same x and constant c, each inner subtraction used only by its chain, as
+    one x + c placed right before the first chain in the block that dominates them all and one subtraction per chain.
+  status: draft
+  notes: |-
+    Drafted by agent rot3 on 2026-12-19 (research rot2 report, small item: IOTA - 1 shared across tap groups).
+    crates/sir/src/reassoc.rs share_offsets, after delay_taps. Exact in wrapping arithmetic (as REQ-TC-235). Off by
+    default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-LOOPOPT
+  verificationMethods:
+  - test
+  verificationCriteria: sir tests/reassoc.rs shared_offsets_agree_and_save_a_step and
+    a_single_chain_or_other_offsets_are_not_shared; crates/sharc-cc/tests/share_offsets.rs (the simulator's outputs
+    equal the interpreter's on both CPUs with and without the setting); 0 of 192 listings differ with the setting off.
