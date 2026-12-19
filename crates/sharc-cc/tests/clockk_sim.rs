@@ -2858,7 +2858,7 @@ fn through_case(cpu: Cpu, how: (bool, bool, bool), (name, m): (&str, &sir::Modul
     resident_runs(&asm[0], (cpu, m), &format!("through {name} {how:?}"))
 }
 
-// TRLC-LINKS: REQ-TC-1170
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1173
 /// The runs of `asm`, a listing of resident program `m` on `cpu`, that differ from the
 /// interpreter's words, by tag.
 fn resident_runs(asm: &str, (cpu, m): (Cpu, &sir::Module), tag: &str) -> Vec<String> {
@@ -2866,4 +2866,55 @@ fn resident_runs(asm: &str, (cpu, m): (Cpu, &sir::Module), tag: &str) -> Vec<Str
     let runs = [1, 2, 3, BLOCK / 2 - 1].into_iter();
     let bad = runs.filter(|n| resident_got(&linked, *n) != resident_want_of(m, *n));
     bad.map(|n| format!("{tag} n={n} on {cpu:?}")).collect()
+}
+
+// TRLC-LINKS: REQ-TC-1173
+/// The lean kernel call (`SIR_CLOCK_LEAN_CALL=1`, clocking.md 4.41) on both CPUs: a kernel
+/// does not save the callee-saved registers its caller's frame saves and does not need
+/// after the call. Against the interpreter: the quiet kernel's hand-off at every sample
+/// position 0..10 of a call, the two kernels that switch inside calls and between them, the
+/// lazy counters' forced fires (exit and call guards, with and without the fast fire path
+/// and a record), and the resident program under the call and the exit guard, the copied and
+/// the fast fire, firing as proved and on every sample. In the lean listing no mark is left
+/// and the quiet kernel saves fewer registers.
+#[test]
+fn lean_calls_match_the_interpreter() {
+    CPUS.into_iter().for_each(lean_call_listing);
+    let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", f);
+    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
+    lean(&modes_switch_and_match_the_interpreter);
+    for cpu in CPUS {
+        lean(&|| lazy_counters_and_forced_fires_on(cpu));
+        let m = resident_module();
+        let asm = |how| {
+            sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", || {
+                asm_with_guard(m.clone(), kept_guard(how), cpu)
+            })
+        };
+        let runs = kept_hows().map(|how| resident_runs(&asm(how), (cpu, &m), &format!("{how:?}")));
+        let bad: Vec<String> = runs.flatten().collect();
+        assert!(bad.is_empty(), "lean call: {bad:#?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1173
+/// The listing checks of [`lean_calls_match_the_interpreter`] on `cpu`: no mark left, and the
+/// quiet kernel of the hand-off program saves fewer registers in its frame.
+fn lean_call_listing(cpu: Cpu) {
+    let off = modes_leave_asm(cpu, (&[3, 61], true));
+    let on = sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", || {
+        modes_leave_asm(cpu, (&[3, 61], true))
+    });
+    assert!(
+        !on.contains(" //@"),
+        "{cpu:?}: a mark left in the listing\n{on}"
+    );
+    let saves = |asm: &str| {
+        let frame = |t: &&String| t.contains(", I6) = ") || t.contains(", I12) = ");
+        func_insts(asm, "_ckf_1q").iter().filter(frame).count()
+    };
+    assert!(
+        saves(&on) < saves(&off),
+        "{cpu:?}: the lean kernel saves as much\n{on}"
+    );
 }

@@ -11098,3 +11098,27 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs written_through_records_match_the_interpreter (both CPUs).
+- id: REQ-TC-1173
+  title: A kernel leaves to its callers the saves they do and the registers they do not need, under a setting off by default
+  text: When the compiler binds a kernel with SIR_CLOCK_LEAN_CALL at 1, the toolchain shall emit the kernel without the
+    save and restores of a callee-saved register that the frame of every function of the module that calls the kernel
+    saves and that is not live after any of its calls of the kernel, SIR_CLOCK_LEAN_CALL being 0 by default.
+  status: draft
+  notes: |-
+    Drafted by agent call1 on 2026-12-19 under REQ-TC-1150; docs/design/clocking.md 4.41.
+    crates/sharc-cc/src/clockk_call.rs mark, trim; crates/sharc-cc/src/clockk.rs make; crates/sharc-cc/src/emit.rs
+    emit_file_asm; crates/sharc-cc/src/frame.rs finish (MFunc::frame_saves). The kernel's frame lines carry a comment
+    naming the register and the kernel; the module's emission drops or keeps them once every function is finished. A
+    line stays when no call of the kernel is in the module or a caller has inline or verbatim assembly or is an
+    interrupt handler.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/clockk_sim.rs lean_calls_match_the_interpreter; crates/sharc-cc/src/clockk_call.rs
+    unit tests the_save_area_alone_is_marked, a_save_goes_where_the_caller_saves_and_needs_nothing (mutation, a trim
+    that ignores liveness fails it) and an_unknown_caller_keeps_every_save; the 192-listing identity check with the
+    setting off shows 0 differing.

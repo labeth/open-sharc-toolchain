@@ -14,6 +14,7 @@ pub mod carried;
 pub mod circ;
 pub mod clockgain;
 pub mod clockk;
+mod clockk_call;
 mod clockk_diag;
 mod clockk_shim;
 pub mod clockprof;

@@ -634,9 +634,11 @@ fn with_unpinned(
     }
 }
 
-// TRLC-LINKS: REQ-TC-834, REQ-TC-942
+// TRLC-LINKS: REQ-TC-834, REQ-TC-942, REQ-TC-1173
 /// The kernel for request `r` on `cpu`, with the routine of its guard; `gain`: only a
-/// kernel whose iteration is shorter than the estimate of today's code.
+/// kernel whose iteration is shorter than the estimate of today's code. With
+/// `SIR_CLOCK_LEAN_CALL=1` its frame's saves and restores carry the marks of the lean call
+/// (crate::clockk_call).
 pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
     let text = &r.desc.ksd;
     let name = text.lines().next().and_then(|l| l.strip_prefix("kernel "));
@@ -673,6 +675,10 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
         true => crate::clockk_shim::shim_fast(&k, (r, resident, lean), &vals)?,
         false => shim(&k, (r, resident), &vals)?,
     };
+    let asm = match setting("SIR_CLOCK_LEAN_CALL") != 0 {
+        true => crate::clockk_call::mark(&k.asm, &format!("_{name}"), k.frame_ctx),
+        false => k.asm.clone(),
+    };
     Ok(Bound {
         kernel: format!("_{name}"),
         inst_words: k.inst.dm,
@@ -685,7 +691,7 @@ pub fn make(r: &Request, cpu: Cpu, gain: bool) -> Result<Bound, String> {
         rec_places: rec,
         elapsed_word: k.elapsed_inst(),
         left_word: k.left,
-        asm: format!("{}{shim}", k.asm),
+        asm: format!("{asm}{shim}"),
         ii: u32::try_from(ii).unwrap_or(u32::MAX),
         scratch: if lean { scratch_routine(&k) } else { 0 },
     })

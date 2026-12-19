@@ -152,13 +152,15 @@ impl<'a> Emitter<'a> {
         true
     }
 
-    // TRLC-LINKS: REQ-TC-052, REQ-TC-1151
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-1151, REQ-TC-1173
     fn emit_file_asm(&mut self, funcs: &[MFunc]) {
-        // File-scope assembly, verbatim but for a lean fire shim's saves (REQ-TC-1151).
+        // File-scope assembly, verbatim but for a lean fire shim's saves (REQ-TC-1151) and a
+        // lean kernel call's (REQ-TC-1173).
         if self.cur_sec != ".text" && !self.m.asm.is_empty() {
             let _ = writeln!(self.s, "    .section .text;");
         }
         let lines = self.m.asm.iter().flat_map(|a| a.lines());
+        let lines = lines.filter_map(|l| crate::clockk_call::trim(l, funcs));
         for l in lines.filter_map(|l| crate::clockk_shim::trim(l, funcs)) {
             let _ = writeln!(self.s, "{}", l);
         }

@@ -2674,6 +2674,34 @@ trace: "the kernel keeps its record of 33 words, 33 written through after each c
 
 The kernels, the routines and the search are not touched: the compile time is today's.
 
+### 4.41 The lean kernel call: saves its callers make and need nothing of (REQ-TC-1173, draft, 2026-12-19)
+
+Agent call1. A kernel saves the callee-saved registers it writes in its frame and restores them on every way out, as
+any C function does, and so does the bound loop's function that calls it: trk's quiet kernel saves 21 registers on
+each call, 16 of which `_computetrk` saves too. The kernel is the compiler's own leaf, called from its binding only,
+so whether one of its saves protects anything is known once the module's functions are finished.
+
+**Mechanism** (`SIR_CLOCK_LEAN_CALL=1`, off by default; `crates/sharc-cc/src/clockk_call.rs`). When the kernel is
+made (`clockk::make`) each save and restore line of its frame (a callee-saved register to or from frame words
+`0..frame_ctx`, `DM(-2-j, I6)` or `PM(-2-j, I12)`) gets a comment `//@s REG KERNEL`. When the module is emitted
+(`emit_file_asm`, beside the lean fire's trim of 4.39) a marked line goes when every call of the kernel is in one of
+the module's finished functions (at least one), each such caller's frame saves the register (`MFunc::frame_saves`,
+set by `frame::finish`; it restores it for its own caller on every way out), has no inline or verbatim assembly and
+is no interrupt handler, and the register is not live after any of its calls of the kernel (`slp_tv::live_after`
+over the finished code). Else the line stays without its comment. Nothing before emission changes: the caller's
+allocation, the kernel's schedule and its search are today's. A fire's routine whose scratch registers are the
+kernel's saves (4.39) clobbers them inside the call, which the dead-after-the-call rule already allows.
+
+Tests: `clockk_call` unit tests `the_save_area_alone_is_marked`, `a_save_goes_where_the_caller_saves_and_needs_nothing`
+(a trim that ignores liveness, the mutation, fails it), `an_unknown_caller_keeps_every_save`; `clockk_sim`
+`lean_calls_match_the_interpreter` (with the setting: no mark left and fewer kernel saves in the hand-off program's
+listing; the hand-off at every sample position 0..10, the two kernels switching modes, the lazy counters' forced
+fires and the resident program under six guards against the interpreter, both CPUs).
+
+trk (sharc-bench defaults with `SIR_CLOCK_LEAN_FIRE=1 SIR_CLOCK_WRITE_THROUGH=1`, `--fast`; hash 5e6318e4): the quiet
+kernel keeps 9 of its 21 saves on the adsp-2146x (R3, I8, I14, I0, I2, M0..M3: live after the call, or not saved by
+`_computetrk`); bench 119.2 / 139.3 -> 118.5 / 138.4 (kernel 84.7 / 102.3 -> 83.9 / 101.3 c/s).
+
 ## 5. Requirements and decision (drafts, `model/`, status proposed)
 
 - ADR-TC-CLOCK: clocked sample bodies (lifted equations, superset guard, exact cold path), off by default (before 4.25).

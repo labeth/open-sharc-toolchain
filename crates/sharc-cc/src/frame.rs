@@ -1046,6 +1046,7 @@ pub fn finish(mf: &mut MFunc, used: &BTreeSet<Reg>) {
         .iter()
         .any(|m| matches!(m, MI::Call(_) | MI::CallInd(_)));
     let sv = plan_saves(mf, used, has_calls);
+    mf.frame_saves = sv.saved.clone();
     let nsaved = sv.words();
     // Hot slots first in the two imm6 windows, or creation order (plan_frame).
     let layout = plan_frame(mf, nsaved);

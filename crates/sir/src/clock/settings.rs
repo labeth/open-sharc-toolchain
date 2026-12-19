@@ -295,6 +295,12 @@ pub const SETTINGS: &[Setting] = &[
          data register, and the guard's shim saves a DAG register only where the compiled \
          routine writes it (clocking.md 4.39)",
     ),
+    s(
+        "SIR_CLOCK_LEAN_CALL",
+        "0",
+        "a kernel does not save a callee-saved register that every caller's frame saves and \
+         no caller needs after the call (clocking.md 4.41)",
+    ),
 ];
 
 thread_local! {

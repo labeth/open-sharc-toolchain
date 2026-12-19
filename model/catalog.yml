@@ -431,6 +431,10 @@ catalog:
     name: the compiler binds a loop's kernel with SIR_CLOCK_WRITE_THROUGH at 1
     definition: sir::clock::bind binds a clocked loop to a kernel whose instance is in the program's instance, with the
       setting SIR_CLOCK_WRITE_THROUGH set to 1 (docs/design/clocking.md 4.40).
+  - id: EVT-CLOCK-LEAN-CALL
+    name: the compiler binds a kernel with SIR_CLOCK_LEAN_CALL at 1
+    definition: clockk::make is called for a request with the setting SIR_CLOCK_LEAN_CALL set to 1
+      (docs/design/clocking.md 4.41).
   - id: EVT-KSYN-VALIDATE-LEAVE
     name: the kernel validator checks a kernel with a leave word
     definition: sharc-ksyn validates a kernel whose guard declares leave TAB.OBJ (docs/design/ksyn.md 3.6).

@@ -1719,6 +1719,10 @@ pub struct MFunc {
     /// are scratch ([`sir::FuncAttrs::fire_scratch`], REQ-TC-1150); the frame saves none of
     /// them.
     pub fire_scratch: u16,
+    /// The callee-saved registers the frame saves and restores on every way out, set by
+    /// [`crate::frame::finish`] (empty before): the lean kernel call reads them
+    /// (crate::clockk_call, REQ-TC-1173).
+    pub frame_saves: Vec<Reg>,
     pub insts: Vec<MI>,
     /// Class of each virtual register.
     pub vclass: Vec<Class>,
