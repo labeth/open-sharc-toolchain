@@ -1447,3 +1447,89 @@ oracles passing on both CPUs): 2146x 62 of 93 runs changed, sum 7383194 to 73593
 the code is 1296 instructions shorter, but two PM-bus loads of a 1024-pass loop now stall
 a cycle each, which the cache estimate predicts as hits. The budgets and the table above
 were re-accepted with the defaults, including the two stack counts explained above.
+
+## Repeated immediates along the control flow, loop hints in the estimate (agent cost3, 2026-12-20)
+
+Rotary against its target (526.3 / 565.0 comp cycles per sample) after the cost2 defaults
+(534.5 / 573.0). Survey first: research note survey-regalloc-spill-2026-12-20.md (GCC IRA/LRA
+and post-reload CSE, LLVM's greedy allocator with region splitting and spill placement by
+block frequency).
+
+Where the cycles are (simulator `--hot`, cycles per pass of the steady loop): 2146x 496
+instructions + 24.2 stalls (224 passes, the general copy runs the other 32 at 554.7), 2156x
+531 + 30.2 (255 passes; with re-entry the general copy runs one sample). The steady loops
+load 97 / 124 constant-pool words and make 50 / 88 stack accesses a pass; most of those
+share an instruction with a computation, so they cost cycles only through the scheduling
+freedom and the memory slots they take.
+
+- **Repeated immediates along the control flow** (`SHARC_CC_IMM_FLOW=1`, REQ-TC-1350). The
+  allocator recreates a constant at each use, and cpool's `drop_repeated_immediates` dropped
+  a repeat only in straight-line code: it forgot every register at a label and at every
+  multifunction instruction, so in rotary's steady loop a pool word was loaded into a
+  register that already held it (2146x 7, 2156x 4 such loads a pass, two of them alone in
+  their instruction). The setting runs the same removal as a forward must-analysis over the
+  allocator's control-flow graph, as GCC's post-reload CSE does. `SHARC_CC_IMM_REUSE=1`
+  also drops a load whose value another data register holds, when its readers up to the
+  register's next write in the block can read that one (a multifunction instruction only
+  from the same operand group).
+- **Loop hints in the estimate** (`SIR_LOOP_TRIPS=1`, REQ-TC-1351). Every loop counted ten
+  passes in the cycle estimate that picks between finished variants. With re-entry the
+  general copy runs one sample of a run but weighed as much as the steady copy, and with the
+  filled-in immediates on the 2156x the estimate took a variant whose general copy was 7
+  cycles a pass cheaper and whose steady loop was 13 dearer (581.7 against 573.0; the estimate
+  itself was right per pass for both). sir now hints a steady copy's entry test as taken seven
+  times in eight (a Faust DSP's general copy runs on its first call; above the cold threshold,
+  so the cold-code passes leave it alone) and the re-entry test as taken 999 times in 1000,
+  and `sir::freq::loop_hints` turns back-edge shares into expected trips (`1 / (1 - P)`, Wu
+  and Larus 1994, LLVM BlockFrequencyInfo) and entry edges into the share of runs that enter
+  a loop. Only the estimate (`regalloc::estimate_frequencies`) uses them: in the allocator's
+  own frequencies the same weights gave the steady copy a worse allocation (2146x with
+  re-entry 550.0 against 544.1, 2156x 578.9 against 573.0), as cost1 and cost2 found.
+
+Rotary comp cycles per sample (outputs bit-identical, a038b3a2):
+
+| setting | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| target | 526.3 | 565.0 |
+| defaults (cost2) | 534.5 | 573.0 |
+| `SHARC_CC_IMM_FLOW=1` | 530.6 | 581.7 |
+| `SIR_LOOP_TRIPS=1` | 534.5 | 573.0 |
+| both | **530.6** | 571.9 |
+| both and `SHARC_CC_IMM_REUSE=1` | 531.8 | **570.1** |
+| re-entry on the 2146x, both | 543.2 | - |
+
+The kernels with both settings (`bench --all`, -O2, -O2 -ffast-math and -Os, 93 runs per
+CPU, every oracle passes; base the cost2 defaults):
+
+| | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| kernels changed | 14 | 20 |
+| sum of cycles | 3166577 -> 3165615 | 4036471 -> 4032383 |
+| best | shaper_os2 -O2 -0.80% | faust_string fast -0.76% |
+| worst | nam_layer -O2 +0.67% | shaper_os4 fast +0.01% |
+
+trk with both settings (cycles per sample, outputs unchanged, 5e6318e4 / 008d70a0): 2146x
+bench 118.5 -> 118.5, tone 139.3 -> 139.2; 2156x bench 135.0 -> 134.9, tone 159.5 -> 159.4.
+With `SHARC_CC_IMM_REUSE=1` as well the 2156x is 135.0 and 159.7: tone gets slower, so
+reuse stays off although it brings rotary on the 2156x to 570.1. With all settings off, 192
+of 192 listings of the identity set match the cost2 defaults byte for byte.
+
+nam_layer -O2 on the 2146x (145127 -> 146096) is the instruction cache, not the immediates:
+the variant with fewer loads issues 560 fewer instructions, but a 768-pass inner loop
+(`F8 = F2 * F4, DM(I1, M6) = R1, R0 = PM(I11, M14)` and its neighbours) now misses on its
+PM-bus conflicts, 1.9 cycles a pass the estimate puts at 0 (it counts them as cached).
+The cause is not pinned down: either the estimate's placement of the loop (instruction
+offsets before the late passes) or its two-way LRU model of the sets. Checking the cache
+verdict on the final layout (lead 3 of this round) is the next step; with the settings off
+nothing changes.
+
+- **Fix-up calls in the estimate** (`SHARC_CC_COST_FIXUP=1`, REQ-TC-1352). The simulator
+  stalls a division fix-up's `IF GE CALL` right after a compute as it does a conditional
+  jump (PGR 4-115); the estimate did not, 4 cycles a pass in nam_layer's 256-pass loop (1024
+  of its 2097-cycle error). No rotary or nam_layer choice changes with it.
+
+Not done: allocating the 2146x re-entry loop as one loop with two entries (re-entry stays
+9-13 cycles worse there with every setting; the steady loop itself gets 7 instructions
+longer and the cause is not found), and the redundant stack reloads (the survey's
+post-reload CSE extended to memory slots, and rematerialisation of pool loads into free
+memory slots).
