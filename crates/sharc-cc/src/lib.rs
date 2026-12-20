@@ -2083,7 +2083,7 @@ pub(crate) struct CostRow {
     /// A PM-bus conflict the instruction cache does not hold ([`pm_cached`]).
     pub pm: u64,
     /// The first misses of a PM-bus conflict the cache holds, once per entry of its loop,
-    /// weighted (`SHARC_CC_PM_ENTRY` only, [`pm_first_misses`]).
+    /// weighted (`SHARC_CC_PM_ENTRY` only, [`scope_first_misses`]).
     pub first: u64,
     /// DAG register write-to-use stalls charged to the writer ([`dag_stall`]).
     pub dag: u64,
@@ -2108,9 +2108,10 @@ pub(crate) struct CostRow {
 /// The terms of [`ordered_cost`] per instruction (markers left out), in order.
 pub(crate) fn cost_rows(mf: &MFunc) -> Vec<CostRow> {
     let freq = regalloc::estimate_frequencies(mf);
-    let cached = pm_cached(mf);
+    let scopes = pm_scopes(mf);
+    let cached = &scopes.cached;
     let first = if pm_entry() {
-        pm_first_misses(mf, &freq)
+        scope_first_misses(mf, &scopes, &freq)
     } else {
         vec![0; mf.insts.len()]
     };
@@ -2465,19 +2466,27 @@ fn pm_scopes(mf: &MFunc) -> PmScopes {
     loops.sort_by_key(|(_, b)| std::cmp::Reverse(b.len()));
     let mut seen = vec![false; mf.insts.len()];
     let mut open = vec![false; mf.insts.len()];
+    let mut fetches = std::collections::BTreeMap::new();
+    let scoped = pm_entry();
     for (l, (_, blocks)) in loops.iter().enumerate().rev() {
         let mut range: Vec<usize> = blocks
             .iter()
             .flat_map(|b| g.blocks[*b].0..g.blocks[*b].1)
             .collect();
         range.sort_unstable();
-        for (k, hit) in loop_pm_cached(mf, &range) {
+        let verdicts = loop_pm_cached(mf, &range);
+        let held = if scoped {
+            loop_pm_scoped(mf, &range, &mut fetches)
+        } else {
+            verdicts.clone()
+        };
+        for ((k, hit), (_, keeps)) in verdicts.into_iter().zip(held) {
             if !seen[k] {
                 seen[k] = true;
                 cached[k] = hit;
                 open[k] = hit;
             }
-            open[k] &= hit;
+            open[k] &= keeps;
             if open[k] {
                 scope[k] = Some(l);
             }
@@ -2493,19 +2502,25 @@ fn pm_scopes(mf: &MFunc) -> PmScopes {
 
 // TRLC-LINKS: REQ-TC-1370
 /// Whether a PM-bus conflict the instruction cache holds in a loop still counts its first
-/// miss on each entry of that loop (`SHARC_CC_PM_ENTRY=1`, [`pm_first_misses`]).
+/// miss on each entry of that loop (`SHARC_CC_PM_ENTRY=1`, [`scope_first_misses`]).
 pub(crate) fn pm_entry() -> bool {
     sir::clock::settings::switch_on("SHARC_CC_PM_ENTRY")
 }
 
 // TRLC-LINKS: REQ-TC-1370
-/// Per instruction, weighted: the misses of a PM-bus conflict that [`pm_cached`] holds, one
-/// per entry of the outermost loop it stays cached in (`freq`: [`regalloc::estimate_frequencies`];
-/// entries: regalloc::loop_entries). A short inner loop whose sets the code around it loads
-/// again misses on every entry; counted as never missing, a three-pass loop's conflicts
-/// were a third of their cost.
+/// [`scope_first_misses`] of `mf` (tests).
+#[cfg(test)]
 fn pm_first_misses(mf: &MFunc, freq: &[u64]) -> Vec<u64> {
-    let p = pm_scopes(mf);
+    scope_first_misses(mf, &pm_scopes(mf), freq)
+}
+
+// TRLC-LINKS: REQ-TC-1370
+/// Per instruction, weighted: the misses of a PM-bus conflict that [`pm_cached`] holds, one
+/// per entry of the outermost loop it stays cached in (`p`: [`pm_scopes`] of `mf`; `freq`:
+/// [`regalloc::estimate_frequencies`]; entries: regalloc::loop_entries). A short inner loop
+/// whose sets the code around it loads again misses on every entry; counted as never
+/// missing, a three-pass loop's conflicts were a third of their cost.
+fn scope_first_misses(mf: &MFunc, p: &PmScopes, freq: &[u64]) -> Vec<u64> {
     let entries = regalloc::loop_entries(mf, (&p.g, &p.loops), freq);
     (0..mf.insts.len())
         .map(|k| match p.scope[k] {
@@ -2521,6 +2536,25 @@ fn pm_first_misses(mf: &MFunc, freq: &[u64]) -> Vec<u64> {
 /// whose conflicting fetch follows the loop back, near the end of a contiguous loop it is at
 /// the loop's top (crate::costsim::fetch_after).
 fn loop_pm_cached(mf: &MFunc, range: &[usize]) -> Vec<(usize, bool)> {
+    let (calls, pm) = loop_pm_fetches(mf, range);
+    use sharc_isa::icache;
+    let c = target::machine().pm_conflict();
+    let fills: Vec<u32> = pm.iter().map(|p| p.1).collect();
+    let hit = |a: u32| {
+        if calls {
+            pm.len() <= icache::capacity(c)
+        } else {
+            icache::persistent(c, &fills, a)
+        }
+    };
+    pm.iter().map(|(k, a)| (*k, hit(*a))).collect()
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-330, REQ-TC-1315, REQ-TC-1370
+/// Whether the loop made of the instructions `range` (in order) calls, and its PM-bus
+/// accesses with the word offset of the fetch each conflicts with there
+/// ([`loop_pm_cached`]).
+fn loop_pm_fetches(mf: &MFunc, range: &[usize]) -> (bool, Vec<(usize, u32)>) {
     let calls = range
         .iter()
         .any(|k| matches!(mf.insts[*k], mir::MI::Call(_) | mir::MI::CallInd(_)));
@@ -2537,21 +2571,48 @@ fn loop_pm_cached(mf: &MFunc, range: &[usize]) -> Vec<(usize, bool)> {
         Some(words) => costsim::fetch_after(words, at[k], c.distance),
         None => icache::conflict_fetch(c, at[k]),
     };
-    let pm: Vec<(usize, u32)> = range
+    let pm = range
         .iter()
         .copied()
         .filter(|k| is_pm_access(&mf.insts[*k]))
         .map(|k| (k, fetch(k)))
         .collect();
-    let fills: Vec<u32> = pm.iter().map(|p| p.1).collect();
-    let hit = |a: u32| {
+    (calls, pm)
+}
+
+// TRLC-LINKS: REQ-TC-1370
+/// The verdicts of the loop `range` for the persistence scope ([`pm_scopes`]): each access
+/// with every fetch it conflicts with in this loop and in the loops inside it (`fetches`,
+/// added to). Where the conflicting fetch follows the executed path (SHARC+), an access near
+/// an inner loop's end fetches the inner loop's top on its passes and the code after the
+/// loop on its last one: both load the cache, so the enclosing loop counts both.
+fn loop_pm_scoped(
+    mf: &MFunc,
+    range: &[usize],
+    fetches: &mut std::collections::BTreeMap<usize, std::collections::BTreeSet<u32>>,
+) -> Vec<(usize, bool)> {
+    use sharc_isa::icache;
+    let c = target::machine().pm_conflict();
+    let (calls, pm) = loop_pm_fetches(mf, range);
+    for (k, a) in &pm {
+        fetches.entry(*k).or_default().insert(*a);
+    }
+    let fills: Vec<u32> = pm
+        .iter()
+        .flat_map(|(k, _)| fetches[k].iter().copied())
+        .collect::<std::collections::BTreeSet<u32>>()
+        .into_iter()
+        .collect();
+    let hit = |k: usize| {
         if calls {
             pm.len() <= icache::capacity(c)
         } else {
-            icache::persistent(c, &fills, a)
+            fetches[&k]
+                .iter()
+                .all(|a| icache::persistent(c, &fills, *a))
         }
     };
-    pm.iter().map(|(k, a)| (*k, hit(*a))).collect()
+    pm.iter().map(|(k, _)| (*k, hit(*k))).collect()
 }
 
 // TRLC-LINKS: REQ-TC-330, REQ-TC-335
