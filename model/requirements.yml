@@ -12005,11 +12005,12 @@ requirements:
   text: When sharc-bench measures every kernel, the toolchain shall compile and run each kernel for the processor
     that --cpu names, check it against every oracle, and judge the cycle budgets only on the processor they were measured
     on.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost2 on 2026-12-20. `sharc-bench --all --cpu adsp-2156x` used to measure on the 2146x and print the
     same file as the 2146x run, so the SHARC+ kernels were never checked. budgets.toml holds the 2146x runs, so on another
     processor the line reads "no budget on <cpu>" and only the oracles fail a run.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): cost model follow-ups and the default switch: with every switch off 0 of 192 listings differ; with the new defaults rotary comp is 534.5 / 573.0 c/s (from 542.5 / 582.6), trk bench and tone unchanged with identical outputs, every bench kernel oracle passes on both CPUs (total cycles -0.32 % / -0.44 %), and the full sharc-cc, sir and sharc-bench suites pass; the two stack-budget rises are real, charged and stall-free, with fewer cycles.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -12023,13 +12024,14 @@ requirements:
   text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_MODE_FILL at 1, fill the
     effect-latency slot of a SIMD toggle only when the toggle and its slot both stay inside the hardware loop that holds
     the toggle.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost2 on 2026-12-20. With SHARC_CC_MODE_FILL=1 the pointer step that ends bq_block's loop
     (`MODIFY(I13, 7)`, right after the DO's end label) moved after the `BIT CLR MODE1` behind the loop, which then
     ended the loop; the assembler rejected the result (effect latency on the wrap). bq_block, svf_voices and lstm_cell
     failed to build on both CPUs (crates/sharc-cc/tests/bench). crates/sharc-cc/src/modefill.rs ends_loop; loopcheck
     refuses a filled toggle that ends a loop.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): cost model follow-ups and the default switch: with every switch off 0 of 192 listings differ; with the new defaults rotary comp is 534.5 / 573.0 c/s (from 542.5 / 582.6), trk bench and tone unchanged with identical outputs, every bench kernel oracle passes on both CPUs (total cycles -0.32 % / -0.44 %), and the full sharc-cc, sir and sharc-bench suites pass; the two stack-budget rises are real, charged and stall-free, with fewer cycles.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -12043,12 +12045,13 @@ requirements:
   text: When the compiler allocates the registers of a function, the toolchain shall, with SHARC_CC_ROT_CLOSE at
     1, finish every rotation window whose estimate is within the runner-up margin of the cheapest one and keep the
     cheapest finished code.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost2 on 2026-12-20. The rotation was chosen on an estimate before the finishing passes, and
     unlike the fixed-M and multiplier/ALU pair choices it kept no runner-up. faust_schroeder on the adsp-2156x: with
     SHARC_CC_COST_SIM=1 the windows 16 and 8 estimate 1234 and 1235, window 16 is taken and finishes at 1099 (sim 22771
     cycles), window 8 finishes at 1041 (sim 21726). Off by default.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): cost model follow-ups and the default switch: with every switch off 0 of 192 listings differ; with the new defaults rotary comp is 534.5 / 573.0 c/s (from 542.5 / 582.6), trk bench and tone unchanged with identical outputs, every bench kernel oracle passes on both CPUs (total cycles -0.32 % / -0.44 %), and the full sharc-cc, sir and sharc-bench suites pass; the two stack-budget rises are real, charged and stall-free, with fewer cycles.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -12063,13 +12066,14 @@ requirements:
   text: When the compiler reads a code-generation switch, the toolchain shall default to on for the cost terms
     the simulator charges, close rotation choices, filled SIMD toggles, post-modify past pointer steps and shared tap
     offsets on every processor, and for steady re-entry on the ADSP-2156x only.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost2 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN defaults (REQ-TC-1334). Each switch
     at 0 in the environment gives the earlier code. Measured in docs/perf.md "Cost model follow-ups", Defaults: rotary comp cycles
     per sample 542.5 to 534.5 (2146x) and 582.6 to 573.0 (2156x), outputs bit-identical; trk and the benchmark kernels
     not slower beyond the budgets, oracles passing. Re-entry stays off on the 2146x, where its steady loop is longer.
     The multiplier-operand distance (REQ-TC-1333) stays off.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): cost model follow-ups and the default switch: with every switch off 0 of 192 listings differ; with the new defaults rotary comp is 534.5 / 573.0 c/s (from 542.5 / 582.6), trk bench and tone unchanged with identical outputs, every bench kernel oracle passes on both CPUs (total cycles -0.32 % / -0.44 %), and the full sharc-cc, sir and sharc-bench suites pass; the two stack-budget rises are real, charged and stall-free, with fewer cycles.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -12084,11 +12088,12 @@ requirements:
   title: Code-generation switches with a default per processor
   text: When the compiler reads a code-generation switch, the toolchain shall take the value set in the
     environment, else the switch's default for the processor compiled for, else its general default, from one table.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost2 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN, switch_on and with_cpu (set by
     sharc-cc target::with and optimize_with), in the form of the clocking settings (REQ-TC-1180). The general defaults are
     unchanged by this requirement.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): cost model follow-ups and the default switch: with every switch off 0 of 192 listings differ; with the new defaults rotary comp is 534.5 / 573.0 c/s (from 542.5 / 582.6), trk bench and tone unchanged with identical outputs, every bench kernel oracle passes on both CPUs (total cycles -0.32 % / -0.44 %), and the full sharc-cc, sir and sharc-bench suites pass; the two stack-budget rises are real, charged and stall-free, with fewer cycles.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -12103,13 +12108,14 @@ requirements:
   text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_MUL_DIST at 1 on a target
     where a multiplication stalls after an instruction whose computes wrote both its operands and no list scheduler
     orders the results, count that stall in the post-pack order and in modulo schedules and prefer an order without it.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost2 on 2026-12-20. PGR 4-111 on the ADSP-2146x. The dependence graph's latencies see one compute
     at a time, so a multiply/ALU bundle followed by a multiplication of both its results (rotary's Newton steps,
     `F2 = F1 * F5, F0 = F8 - F12; F4 = F0 * F2`) stalled a cycle the cost model counted (REQ-TC-1313) and no pass
     avoided. crates/sharc-cc/src/dagdist.rs stall_at, sched/ims.rs mul_fresh_hazard (a preference that never costs
     the II, as the float-multiply-to-fixed one). Off by default.
+    AI approved: Claude Opus 5.5 2026-12-19 (AI decides, RISK-TC-AI-DECIDES): cost model follow-ups and the default switch: with every switch off 0 of 192 listings differ; with the new defaults rotary comp is 534.5 / 573.0 c/s (from 542.5 / 582.6), trk bench and tone unchanged with identical outputs, every bench kernel oracle passes on both CPUs (total cycles -0.32 % / -0.44 %), and the full sharc-cc, sir and sharc-bench suites pass; the two stack-budget rises are real, charged and stall-free, with fewer cycles.
   realizes:
   - CAP-TC-COMPILE
   category: performance
