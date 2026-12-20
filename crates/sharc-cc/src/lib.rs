@@ -2459,13 +2459,10 @@ struct PmScopes {
 /// while the cache holds it in each.
 fn pm_scopes(mf: &MFunc) -> PmScopes {
     let g = regalloc::cfg(mf);
-    let mut cached = vec![false; mf.insts.len()];
-    let mut scope = vec![None; mf.insts.len()];
+    let mut st = ScopeWalk::new(mf.insts.len());
     let mut loops = regalloc::natural_loops(&g);
     // Outer loops first; visited from the last, so the innermost verdict comes first.
     loops.sort_by_key(|(_, b)| std::cmp::Reverse(b.len()));
-    let mut seen = vec![false; mf.insts.len()];
-    let mut open = vec![false; mf.insts.len()];
     let mut fetches = std::collections::BTreeMap::new();
     let scoped = pm_entry();
     let at = word_offsets(mf);
@@ -2483,22 +2480,51 @@ fn pm_scopes(mf: &MFunc) -> PmScopes {
             verdicts.clone()
         };
         for ((k, hit), (_, keeps)) in verdicts.into_iter().zip(held) {
-            if !seen[k] {
-                seen[k] = true;
-                cached[k] = hit;
-                open[k] = hit;
-            }
-            open[k] &= keeps;
-            if open[k] {
-                scope[k] = Some(l);
-            }
+            st.note(k, l, (hit, keeps));
         }
     }
     PmScopes {
-        cached,
-        scope,
+        cached: st.cached,
+        scope: st.scope,
         g,
         loops,
+    }
+}
+
+/// The walk of [`pm_scopes`] over the loops from the inside out.
+struct ScopeWalk {
+    cached: Vec<bool>,
+    scope: Vec<Option<usize>>,
+    seen: Vec<bool>,
+    open: Vec<bool>,
+}
+
+impl ScopeWalk {
+    // TRLC-LINKS: REQ-TC-1370
+    /// Nothing seen yet, for a function of `n` instructions.
+    fn new(n: usize) -> ScopeWalk {
+        ScopeWalk {
+            cached: vec![false; n],
+            scope: vec![None; n],
+            seen: vec![false; n],
+            open: vec![false; n],
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1370
+    /// Access `k` in loop `l`: the cache holds it there (`hit`, the innermost loop's is the
+    /// verdict) and keeps it with the fetches of the loops inside (`keeps`); the scope grows
+    /// while every loop so far keeps it.
+    fn note(&mut self, k: usize, l: usize, (hit, keeps): (bool, bool)) {
+        if !self.seen[k] {
+            self.seen[k] = true;
+            self.cached[k] = hit;
+            self.open[k] = hit;
+        }
+        self.open[k] &= keeps;
+        if self.open[k] {
+            self.scope[k] = Some(l);
+        }
     }
 }
 
