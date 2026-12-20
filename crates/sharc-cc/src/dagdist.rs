@@ -387,11 +387,11 @@ mod tests {
     #[test]
     fn a_multiplication_moves_away_from_its_fresh_operands() {
         let f = Reg::R;
-        let op = |o, d, x, y| MI::Comp(None, Comp::Op2(o, f(d), f(x), f(y)));
+        let op = |o, [d, x, y]: [u8; 3]| MI::Comp(None, Comp::Op2(o, f(d), f(x), f(y)));
         let ops = vec![
-            MI::Multi(vec![op(Op2::FMul, 2, 1, 5), op(Op2::FSub, 0, 8, 12)]),
-            op(Op2::FMul, 4, 0, 2),
-            op(Op2::FAdd, 9, 10, 11),
+            MI::Multi(vec![op(Op2::FMul, [2, 1, 5]), op(Op2::FSub, [0, 8, 12])]),
+            op(Op2::FMul, [4, 0, 2]),
+            op(Op2::FAdd, [9, 10, 11]),
         ];
         let run_with = |cpu, on: &'static str| {
             crate::target::with(cpu, || {
