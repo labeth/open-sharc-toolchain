@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
 //! Filled SIMD toggles: the effect-latency slot after `BIT SET/CLR MODE1 PEYEN` holds an
-//! instruction instead of a NOP (`SHARC_CC_MODE_FILL=1`, off by default).
+//! instruction instead of a NOP (`SHARC_CC_MODE_FILL`, on by default; `0` turns it off).
 //! Design: docs/perf.md, "Filled SIMD toggles".
 //!
 //! The instruction right after a MODE1 write still runs with the old mode (one instruction of
@@ -39,8 +39,8 @@ const REACH: usize = 6;
 /// Instructions of context on each side for the stall estimate.
 const CONTEXT: usize = 8;
 
-// TRLC-LINKS: REQ-TC-1280
-/// Whether toggles are filled (`SHARC_CC_MODE_FILL=1`; off by default).
+// TRLC-LINKS: REQ-TC-1280, REQ-TC-1335
+/// Whether toggles are filled (`SHARC_CC_MODE_FILL`; on by default, REQ-TC-1335).
 pub fn enabled() -> bool {
     sir::clock::settings::switch_on("SHARC_CC_MODE_FILL")
 }

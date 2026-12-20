@@ -337,14 +337,14 @@ pub const SETTINGS: &[Setting] = &[
 pub const CODEGEN: &[Setting] = &[
     s(
         "SHARC_CC_COST_SIM",
-        "0",
+        "1",
         "the cost estimate counts what the simulator charges: issued words, mode writes, \
          whole-instruction hazards, taken branches, the SHARC+ conflicting fetch \
          (docs/perf.md, REQ-TC-1311)",
     ),
     s(
         "SHARC_CC_ROT_CLOSE",
-        "0",
+        "1",
         "close rotation choices are finished both ways (REQ-TC-1332)",
     ),
     s(
@@ -355,24 +355,28 @@ pub const CODEGEN: &[Setting] = &[
     ),
     s(
         "SHARC_CC_MODE_FILL",
-        "0",
+        "1",
         "a DAG MODIFY fills the slot after a SIMD toggle (REQ-TC-1280)",
     ),
     s(
         "SHARC_CC_POSTMOD_PAST",
-        "0",
+        "1",
         "post-modify folding past other pointer steps (REQ-TC-1281)",
     ),
     s(
         "SIR_SHARE_OFFSETS",
-        "0",
+        "1",
         "delay-line taps of one write position share `x + c` (REQ-TC-1282)",
     ),
-    s(
-        "SIR_STEADY_REENTRY",
-        "0",
-        "a steady-state copy is entered after the first iterations (REQ-TC-1283)",
-    ),
+    Setting {
+        cpu: &[(Cpu::Adsp2156x, "1")],
+        ..s(
+            "SIR_STEADY_REENTRY",
+            "0",
+            "a steady-state copy is entered after the first iterations (REQ-TC-1283); on by \
+             default on the adsp-2156x only (REQ-TC-1335)",
+        )
+    },
 ];
 
 // TRLC-LINKS: REQ-TC-943, REQ-TC-1334
@@ -534,6 +538,32 @@ mod tests {
         for (name, value) in want {
             assert_eq!(default(name), value, "{name}");
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1335
+    /// The code-generation defaults: the cost terms the simulator charges, close rotation
+    /// choices, filled toggles, post-modify past pointer steps and shared offsets on every
+    /// CPU, steady re-entry on the adsp-2156x only, the multiplier-operand distance off.
+    #[test]
+    fn the_codegen_defaults() {
+        let at = |name: &str, cpu| {
+            let d = CODEGEN.iter().find(|x| x.name == name).unwrap();
+            d.default_on(Some(cpu))
+        };
+        for cpu in Cpu::ALL {
+            for name in [
+                "SHARC_CC_COST_SIM",
+                "SHARC_CC_ROT_CLOSE",
+                "SHARC_CC_MODE_FILL",
+                "SHARC_CC_POSTMOD_PAST",
+                "SIR_SHARE_OFFSETS",
+            ] {
+                assert_eq!(at(name, cpu), "1", "{name} {cpu:?}");
+            }
+            assert_eq!(at("SHARC_CC_MUL_DIST", cpu), "0", "{cpu:?}");
+        }
+        assert_eq!(at("SIR_STEADY_REENTRY", Cpu::Adsp2156x), "1");
+        assert_eq!(at("SIR_STEADY_REENTRY", Cpu::Adsp2146x), "0");
     }
 
     // TRLC-LINKS: REQ-TC-1334

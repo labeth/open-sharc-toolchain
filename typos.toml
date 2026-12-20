@@ -15,6 +15,10 @@ extend-exclude = [
     "node_modules/",
 ]
 
+[default]
+# the code hashes of crates/sharc-bench/budgets.toml (FNV-1a, hex)
+extend-ignore-re = ['code = "[0-9a-f]{16}"']
+
 [default.extend-words]
 # kernel description names in measurements (realk_call_comb_bcak)
 bcak = "bcak"

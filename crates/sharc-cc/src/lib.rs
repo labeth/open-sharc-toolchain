@@ -1414,9 +1414,9 @@ fn press_clearly_cheaper(pressed: u64, plain: u64) -> bool {
     u128::from(pressed) * u128::from(1000 + PRESS_MARGIN_PERMILLE) < u128::from(plain) * 1000
 }
 
-// TRLC-LINKS: REQ-TC-1332
+// TRLC-LINKS: REQ-TC-1332, REQ-TC-1335
 /// Whether a close rotation choice keeps the other allocation as a runner-up
-/// (`SHARC_CC_ROT_CLOSE=1`; off by default).
+/// (`SHARC_CC_ROT_CLOSE`; on by default, REQ-TC-1335).
 fn rot_runners_up() -> bool {
     sir::clock::settings::switch_on("SHARC_CC_ROT_CLOSE")
 }
@@ -2423,9 +2423,9 @@ fn emitted_words(m: &mir::MI, func: &str) -> u32 {
     (text.matches(';').count() as u32).max(1)
 }
 
-// TRLC-LINKS: REQ-TC-1311
+// TRLC-LINKS: REQ-TC-1311, REQ-TC-1335
 /// Whether the cost model counts what the simulator charges and the plain model leaves out
-/// (`SHARC_CC_COST_SIM=1`, off by default; crate::costsim).
+/// (`SHARC_CC_COST_SIM`, on by default, REQ-TC-1335; crate::costsim).
 pub(crate) fn cost_sim() -> bool {
     costsim::forced() || sir::clock::settings::switch_on("SHARC_CC_COST_SIM")
 }

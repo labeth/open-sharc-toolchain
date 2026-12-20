@@ -74,36 +74,36 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 <!-- bench:begin -->
 | kernel | file | -O2 cycles | per inner-loop unit | -O2 stack accesses | -ffast-math cycles | -Os cycles |
 |---|---|---|---|---|---|---|
-| biquad cascade (struct), 32 samples x 8 sections | `biquad_cascade.c` | 1 590 | 6.2 per section | 46 | 1 590 | 6 979 |
-| bq_block (locals), 8 filters x 32 samples | `bq_block.c` | 1 623 | 6.3 per sample | 27 | 1 623 | 3 309 |
-| SVF tick, 16 voices x 32 samples | `svf_voices.c` | 6 527 | 12.7 per voice-sample | 27 | 6 527 | 40 484 |
-| FIR float, 32 samples x 512 taps | `fir_cab.c` | 17 116 | 1.0 per tap | 17 | 17 122 | 34 270 |
-| FIR float, 32 samples x 512 taps, coefficients in PM | `fir_cab_pm.c` | 8 924 | 0.5 per tap | 17 | 8 930 | 17 920 |
-| graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 8 825 | 11.5 per node-sample | 37 | 7 250 | 17 104 |
-| LSTM H=16, 32 samples | `lstm_cell.c` | 183 596 | 5.3 per gate MAC | 4 651 | 166 228 | 439 134 |
-| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 470 932 | 3.5 per MAC | 21 803 | 437 205 | 1 910 134 |
-| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 266 | 7.9 per bin-partition | 46 | 17 266 | 31 869 |
+| biquad cascade (struct), 32 samples x 8 sections | `biquad_cascade.c` | 1 574 | 6.1 per section | 46 | 1 574 | 6 978 |
+| bq_block (locals), 8 filters x 32 samples | `bq_block.c` | 1 622 | 6.3 per sample | 27 | 1 622 | 3 309 |
+| SVF tick, 16 voices x 32 samples | `svf_voices.c` | 6 526 | 12.7 per voice-sample | 27 | 6 526 | 39 460 |
+| FIR float, 32 samples x 512 taps | `fir_cab.c` | 17 116 | 1.0 per tap | 17 | 17 122 | 34 238 |
+| FIR float, 32 samples x 512 taps, coefficients in PM | `fir_cab_pm.c` | 8 924 | 0.5 per tap | 17 | 8 930 | 17 888 |
+| graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 8 825 | 11.5 per node-sample | 37 | 7 182 | 17 104 |
+| LSTM H=16, 32 samples | `lstm_cell.c` | 183 564 | 5.3 per gate MAC | 4 651 | 165 780 | 438 590 |
+| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 468 788 | 3.5 per MAC | 21 803 | 431 061 | 1 906 096 |
+| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 265 | 7.9 per bin-partition | 46 | 17 265 | 31 869 |
 | WaveNet residual 1x1 alone, C=16, 32 frames | `wn1x1.c` | 22 792 | 2.8 per MAC | 15 | 22 792 | 22 817 |
-| WaveNet 1x1, two channels per pass in C, paired weights in PM | `wn1x1_pair.c` | 11 725 | 1.4 per MAC | 19 | 11 725 | 13 561 |
+| WaveNet 1x1, two channels per pass in C, paired weights in PM | `wn1x1_pair.c` | 11 469 | 1.4 per MAC | 19 | 11 469 | 13 561 |
 | WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 806 | 1.4 per MAC | 32 | 11 806 | 22 815 |
-| FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 264 | 2.2 per tap | 21 | 42 861 | 72 397 |
-| chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 274 | 32.3 per sample | 231 | 8 274 | 10 249 |
-| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 769 | 256.9 per sample | 2 999 | 40 588 | 91 827 |
-| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 122 096 | 476.9 per sample | 6 575 | 73 398 | 171 203 |
-| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 146 668 | 572.9 per sample | 11 789 | 100 207 | 283 934 |
-| FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 821 | 175.1 per sample | 263 | 44 821 | 123 316 |
-| piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 782 | 105.4 per string-sample | 26 653 | 323 782 | 447 245 |
-| piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 878 | 116 430 |
-| waveshaper 2x oversampled, tanhf (libm), 8 x 32 samples | `shaper_tanh.c` | 69 073 | 134.9 per tanh | 6 477 | 69 073 | 79 216 |
-| waveshaper 2x oversampled, tanhf_fast, 8 x 32 samples | `shaper_tanh_fast.c` | 79 215 | 154.7 per tanh | 10 823 | 79 215 | 126 556 |
-| compressor, dB gain computer by log10f / expf (libm), 8 x 32 samples | `comp_db.c` | 37 394 | 146.1 per sample | 3 417 | 37 394 | 37 882 |
-| compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 271 | 59.7 per sample | 27 | 15 271 | 38 903 |
+| FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 256 | 2.2 per tap | 21 | 42 853 | 72 141 |
+| chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 266 | 32.3 per sample | 231 | 8 266 | 10 241 |
+| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 761 | 256.9 per sample | 2 999 | 40 324 | 91 571 |
+| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 122 088 | 476.9 per sample | 6 575 | 73 118 | 170 947 |
+| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 145 127 | 566.9 per sample | 11 789 | 101 225 | 281 374 |
+| FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 802 | 175.0 per sample | 263 | 44 802 | 123 308 |
+| piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 779 | 105.4 per string-sample | 26 653 | 323 779 | 447 245 |
+| piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 446 | 116 422 |
+| waveshaper 2x oversampled, tanhf (libm), 8 x 32 samples | `shaper_tanh.c` | 68 817 | 134.4 per tanh | 6 477 | 68 817 | 78 960 |
+| waveshaper 2x oversampled, tanhf_fast, 8 x 32 samples | `shaper_tanh_fast.c` | 78 951 | 154.2 per tanh | 10 823 | 78 951 | 126 300 |
+| compressor, dB gain computer by log10f / expf (libm), 8 x 32 samples | `comp_db.c` | 36 882 | 144.1 per sample | 3 417 | 36 882 | 37 370 |
+| compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 271 | 59.7 per sample | 27 | 15 271 | 38 391 |
 | 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 121 090 | 236.5 per voice-sample | 15 423 | 121 090 | 129 497 |
-| 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 803 | 93.4 per voice-sample | 1 747 | 47 803 | 108 333 |
-| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 86 635 | 1353.7 per section set-up | 6 547 | 59 013 | 104 920 |
-| Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 31 876 |
+| 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 795 | 93.3 per voice-sample | 1 747 | 47 795 | 108 333 |
+| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 74 691 | 1167.0 per section set-up | 6 767 | 47 269 | 104 912 |
+| Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 32 084 |
 | Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 147 | 86.5 per sample | 5 054 | 22 147 | 29 591 |
-| Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 70 085 | 273.8 per sample | 7 116 | 68 348 | 85 917 |
+| Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 70 067 | 273.7 per sample | 7 129 | 68 308 | 85 661 |
 | Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 637 | 22.0 per sample | 558 | 5 637 | 13 047 |
 <!-- bench:end -->
 
@@ -1415,3 +1415,27 @@ rotary's gap (target 526.3 / 565.0 comp cycles per sample).
   expects them, and the variant the compiler takes is the multiply-fused one, not the
   struct-stream one (interleave estimates 13043 against 12863 there; forced, it is also 508).
   That is the allocation of a loop with two entries.
+
+**Defaults** (REQ-TC-1335). The simulator's terms, close rotation choices, filled toggles,
+post-modify past pointer steps and shared offsets are on for both CPUs; steady re-entry is on
+for the adsp-2156x only; the multiplier-operand distance stays off. Any of them at `0` in
+the environment gives the earlier code. Rotary comp cycles per sample (outputs bit-identical,
+a038b3a2):
+
+| | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| target (hand assembly) | 526.3 | 565.0 |
+| before | 542.5 | 582.6 |
+| defaults | **534.5** | **573.0** |
+| defaults with re-entry on the 2146x | 544.1 | - |
+| defaults without re-entry on the 2156x | - | 578.3 |
+
+trk is unchanged on both CPUs (bench 118.5 / 135.0, held tone 139.3 / 159.5, outputs
+5e6318e4 / 008d70a0). Benchmark kernels, against the earlier defaults (all three flag sets,
+oracles passing on both CPUs): 2146x 62 of 93 runs changed, sum 7383194 to 7359336 (-0.32 %);
+2156x 43 changed, sum 7361639 to 7329530 (-0.44 %). The largest losses: 2146x
+`nam_layer -ffast-math` +1.0 % and `faust_schroeder -Os` +0.65 %; 2156x `shaper_os2 -O2`
++0.67 % and `eq_setup -Os` +0.62 %. nam_layer's comes from post-modify past pointer steps:
+the code is 1296 instructions shorter, but two PM-bus loads of a 1024-pass loop now stall
+a cycle each, which the cache estimate predicts as hits. The budgets and the table above
+were re-accepted with the defaults, including the two stack counts explained above.
