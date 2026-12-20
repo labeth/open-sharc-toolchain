@@ -18,6 +18,8 @@ mod clockk_call;
 mod clockk_diag;
 mod clockk_shim;
 pub mod clockprof;
+mod costdump;
+mod costsim;
 pub mod cpool;
 pub mod cstream;
 pub mod dagdist;
@@ -1920,29 +1922,18 @@ pub(crate) fn ordered_cost(mf: &MFunc) -> u64 {
     cost_parts(mf).iter().sum()
 }
 
-// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-331, REQ-TC-469
-/// The parts of [`ordered_cost`]: weighted instructions, uncached PM-bus accesses, stalls.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-331, REQ-TC-469, REQ-TC-1311
+/// The parts of [`ordered_cost`]: weighted instructions (words with [`cost_sim`]), uncached
+/// PM-bus accesses, stalls (with [`cost_sim`] also mode writes, branch and compute hazards and
+/// taken branches, crate::costsim).
 fn cost_parts(mf: &MFunc) -> [u64; 3] {
-    let freq = regalloc::frequencies(mf);
-    let cached = pm_cached(mf);
-    let same_block = slotfill::same_block_pairs(mf);
-    let idx: Vec<usize> = (0..mf.insts.len())
-        .filter(|k| !is_marker(&mf.insts[*k]))
-        .collect();
-    let block_conflict = target::machine().extra(sharc_isa::machine::Extra::DmPmSameBlock) as u64;
+    let rows = cost_rows(mf);
     let (mut insts, mut pms, mut stalls) = (0u64, 0u64, 0u64);
-    for (n, &k) in idx.iter().enumerate() {
-        let pm = !cached[k] && is_pm_access(&mf.insts[k]);
-        insts += freq[k];
-        pms += freq[k] * pm as u64;
-        let next = |d: usize| idx.get(n + d).map(|j| &mf.insts[*j]);
-        let window: Vec<_> = (1..=dag_window()).map(next).collect();
-        stalls += dag_stall(&mf.insts[k], &window) * freq[k];
-        stalls += freq[k] * same_block[k] as u64 * block_conflict;
-        stalls +=
-            result_stalls(mf, &idx[n.saturating_sub(result_window())..n], &mf.insts[k]) * freq[k];
+    for r in &rows {
+        insts += r.freq * r.words;
+        pms += r.freq * r.pm;
+        stalls += r.freq * (r.dag + r.block + r.result + r.extra) + r.wrap + r.flow;
     }
-    stalls += loop_wrap_stalls(mf, &freq);
     if std::env::var_os("SHARC_CC_COST_TRACE").is_some() {
         eprintln!(
             "cost {}: {} = {insts} + PM {pms} + DAG {stalls}",
@@ -1951,6 +1942,81 @@ fn cost_parts(mf: &MFunc) -> [u64; 3] {
         );
     }
     [insts, pms, stalls]
+}
+
+/// One instruction's terms in [`ordered_cost`]: its estimated executions and the cycles
+/// each execution adds beyond its issue cycle, by cause (`wrap`: already weighted).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CostRow {
+    /// The instruction's index in the function.
+    pub k: usize,
+    /// Its estimated executions (regalloc::frequencies).
+    pub freq: u64,
+    /// A PM-bus conflict the instruction cache does not hold ([`pm_cached`]).
+    pub pm: u64,
+    /// DAG register write-to-use stalls charged to the writer ([`dag_stall`]).
+    pub dag: u64,
+    /// A DM and a PM access into one memory block (slotfill::same_block_pairs).
+    pub block: u64,
+    /// Result stalls behind the instructions before it ([`result_stalls`]).
+    pub result: u64,
+    /// Result stalls across a hardware loop's back edge, weighted ([`loop_wrap_stalls`]).
+    pub wrap: u64,
+    /// The instruction words it issues (1 unless [`cost_sim`]: then a SIMD toggle's NOP and
+    /// the words of a sequence count, crate::costsim).
+    pub words: u64,
+    /// Cycles beyond issue of a mode write or a status stack operation, and the stall of a
+    /// conditional branch behind the compute that sets its condition ([`cost_sim`] only).
+    pub extra: u64,
+    /// Cycles lost to taken branches, weighted by the estimated taken executions
+    /// ([`cost_sim`] only).
+    pub flow: u64,
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-331, REQ-TC-469, REQ-TC-1310
+/// The terms of [`ordered_cost`] per instruction (markers left out), in order.
+pub(crate) fn cost_rows(mf: &MFunc) -> Vec<CostRow> {
+    let freq = regalloc::frequencies(mf);
+    let cached = pm_cached(mf);
+    let same_block = slotfill::same_block_pairs(mf);
+    let wrap = loop_wrap_stalls(mf, &freq);
+    let idx: Vec<usize> = (0..mf.insts.len())
+        .filter(|k| !is_marker(&mf.insts[*k]))
+        .collect();
+    let sim = cost_sim();
+    let flows = if sim {
+        costsim::flow_costs(mf, &freq)
+    } else {
+        Default::default()
+    };
+    let block_conflict = target::machine().extra(sharc_isa::machine::Extra::DmPmSameBlock) as u64;
+    let mut rows = Vec::with_capacity(idx.len());
+    for (n, &k) in idx.iter().enumerate() {
+        let next = |d: usize| idx.get(n + d).map(|j| &mf.insts[*j]);
+        let window: Vec<_> = (1..=dag_window()).map(next).collect();
+        rows.push(CostRow {
+            k,
+            freq: freq[k],
+            pm: u64::from(!cached[k] && is_pm_access(&mf.insts[k])),
+            dag: dag_stall(&mf.insts[k], &window),
+            block: same_block[k] as u64 * block_conflict,
+            result: row_result_stalls(mf, (&idx, n), sim),
+            wrap: wrap.get(&k).copied().unwrap_or(0),
+            words: if sim {
+                u64::from(emitted_words(&mf.insts[k], &mf.name))
+            } else {
+                1
+            },
+            extra: if sim {
+                let prev = n.checked_sub(1).map(|p| &mf.insts[idx[p]]);
+                costsim::extra(&mf.insts[k], prev)
+            } else {
+                0
+            },
+            flow: flows.get(&k).copied().unwrap_or(0),
+        });
+    }
+    rows
 }
 
 // TRLC-LINKS: REQ-TC-053
@@ -1967,12 +2033,28 @@ fn finished_size(mf: &MFunc, used: &std::collections::BTreeSet<mir::Reg>) -> u64
     }
 }
 
-// TRLC-LINKS: REQ-TC-501
-/// SHARC+ only (with crate::postsched): the stall cycles of `m` from computation results of
-/// the instructions just before it (`prev`, indices in order; two-cycle results, PRM table
-/// 4-36). The 2146x estimate stays as it was (its results are ready in the next instruction).
+// TRLC-LINKS: REQ-TC-501, REQ-TC-1313
+/// The result stalls of instruction `idx[n]` ([`result_stalls`]); with `sim` ([`cost_sim`]) at
+/// least the multiplier-operand stall of a multifunction instruction before it
+/// (crate::costsim::mul_fresh).
+fn row_result_stalls(mf: &MFunc, (idx, n): (&[usize], usize), sim: bool) -> u64 {
+    let prev = &idx[n.saturating_sub(result_window())..n];
+    let m = &mf.insts[idx[n]];
+    let r = result_stalls(mf, prev, m);
+    if !sim {
+        return r;
+    }
+    let p: Vec<&mir::MI> = prev.iter().map(|k| &mf.insts[*k]).collect();
+    r.max(costsim::mul_fresh(&p, m))
+}
+
+// TRLC-LINKS: REQ-TC-501, REQ-TC-1313
+/// SHARC+ only (with crate::postsched), or any target with [`cost_sim`]: the stall cycles of
+/// `m` from computation results of the instructions just before it (`prev`, indices in
+/// order; two-cycle results, PRM table 4-36; on the 2146x fresh multiplier operands). The
+/// plain 2146x estimate stays as it was.
 fn result_stalls(mf: &MFunc, prev: &[usize], m: &mir::MI) -> u64 {
-    if !postsched::enabled() {
+    if !postsched::enabled() && !cost_sim() {
         return 0;
     }
     let at = |(d, k): (usize, &usize)| {
@@ -2011,15 +2093,16 @@ fn wrap_stall_delta(wrap: u64, lin: u64, freq: u64) -> u64 {
     wrap.saturating_sub(lin) * freq
 }
 
-// TRLC-LINKS: REQ-TC-501
-/// SHARC+ (with crate::postsched): the result stalls of the first instructions of each
+// TRLC-LINKS: REQ-TC-501, REQ-TC-1313
+/// SHARC+ (with crate::postsched) or [`cost_sim`]: the result stalls of the first instructions of each
 /// hardware loop body behind the last ones of the previous pass, weighted by the body's
-/// executions ([`result_stalls`] sees only the instructions before the loop there).
-fn loop_wrap_stalls(mf: &MFunc, freq: &[u64]) -> u64 {
-    if !postsched::enabled() {
-        return 0;
+/// executions ([`result_stalls`] sees only the instructions before the loop there), by
+/// instruction.
+fn loop_wrap_stalls(mf: &MFunc, freq: &[u64]) -> std::collections::BTreeMap<usize, u64> {
+    let mut total = std::collections::BTreeMap::new();
+    if !postsched::enabled() && !cost_sim() {
+        return total;
     }
-    let mut total = 0;
     for (d, mi) in mf.insts.iter().enumerate() {
         let mir::MI::Do(_, end) = mi else { continue };
         let Some(body) = loop_body(mf, d, *end) else {
@@ -2033,7 +2116,7 @@ fn loop_wrap_stalls(mf: &MFunc, freq: &[u64]) -> u64 {
             let prev = &prev[prev.len().saturating_sub(w)..];
             let wrap = result_stalls(mf, prev, &mf.insts[k]);
             let lin = result_stalls(mf, &body[..j], &mf.insts[k]);
-            total += wrap_stall_delta(wrap, lin, freq[k]);
+            *total.entry(k).or_insert(0) += wrap_stall_delta(wrap, lin, freq[k]);
         }
     }
     total
@@ -2041,7 +2124,7 @@ fn loop_wrap_stalls(mf: &MFunc, freq: &[u64]) -> u64 {
 
 // TRLC-LINKS: REQ-TC-052
 /// Whether `m` emits no instruction (a label, line or liveness marker).
-fn is_marker(m: &mir::MI) -> bool {
+pub(crate) fn is_marker(m: &mir::MI) -> bool {
     matches!(
         m,
         mir::MI::Label(_) | mir::MI::Loc(..) | mir::MI::Use(_) | mir::MI::Def(_)
@@ -2050,7 +2133,7 @@ fn is_marker(m: &mir::MI) -> bool {
 
 // TRLC-LINKS: REQ-TC-052
 /// The instructions of a machine instruction (the parts of a bundle).
-fn mi_parts(m: &mir::MI) -> &[mir::MI] {
+pub(crate) fn mi_parts(m: &mir::MI) -> &[mir::MI] {
     match m {
         mir::MI::Multi(v) => v,
         m => std::slice::from_ref(m),
@@ -2233,9 +2316,11 @@ pub(crate) fn pm_cached(mf: &MFunc) -> Vec<bool> {
     cached
 }
 
-// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-330
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-330, REQ-TC-1315
 /// The PM-bus accesses of the loop made of the instructions `range` (in order) and whether
-/// the instruction cache holds their conflicts ([`pm_cached`]).
+/// the instruction cache holds their conflicts ([`pm_cached`]); with [`cost_sim`], on a target
+/// whose conflicting fetch follows the loop back, near the end of a contiguous loop it is at
+/// the loop's top (crate::costsim::fetch_after).
 fn loop_pm_cached(mf: &MFunc, range: &[usize]) -> Vec<(usize, bool)> {
     let calls = range
         .iter()
@@ -2246,11 +2331,18 @@ fn loop_pm_cached(mf: &MFunc, range: &[usize]) -> Vec<(usize, bool)> {
     use sharc_isa::icache;
     let c = target::machine().pm_conflict();
     let at = word_offsets(mf);
+    let cyclic = (cost_sim() && c.follows_loop)
+        .then(|| costsim::loop_words(mf, range, &at))
+        .flatten();
+    let fetch = |k: usize| match &cyclic {
+        Some(words) => costsim::fetch_after(words, at[k], c.distance),
+        None => icache::conflict_fetch(c, at[k]),
+    };
     let pm: Vec<(usize, u32)> = range
         .iter()
         .copied()
         .filter(|k| is_pm_access(&mf.insts[*k]))
-        .map(|k| (k, icache::conflict_fetch(c, at[k])))
+        .map(|k| (k, fetch(k)))
         .collect();
     let fills: Vec<u32> = pm.iter().map(|p| p.1).collect();
     let hit = |a: u32| {
@@ -2276,13 +2368,24 @@ pub(crate) fn word_offsets(mf: &MFunc) -> Vec<u32> {
     at
 }
 
-// TRLC-LINKS: REQ-TC-330, REQ-TC-335
-/// The instruction words `m` emits.
+// TRLC-LINKS: REQ-TC-330, REQ-TC-335, REQ-TC-1312
+/// The instruction words `m` emits (with [`cost_sim`]: each statement of its text).
 fn emitted_words(m: &mir::MI, func: &str) -> u32 {
     if is_marker(m) || matches!(m, mir::MI::LoopEnd(_)) {
         return 0;
     }
-    (m.asm(func).matches(';').count() as u32).max(1)
+    let text = m.asm(func);
+    if cost_sim() {
+        return costsim::words(&text);
+    }
+    (text.matches(';').count() as u32).max(1)
+}
+
+// TRLC-LINKS: REQ-TC-1311
+/// Whether the cost model counts what the simulator charges and the plain model leaves out
+/// (`SHARC_CC_COST_SIM=1`, off by default; crate::costsim).
+pub(crate) fn cost_sim() -> bool {
+    costsim::forced() || std::env::var_os("SHARC_CC_COST_SIM").is_some_and(|v| v == "1")
 }
 
 // TRLC-LINKS: REQ-TC-053

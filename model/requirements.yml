@@ -11888,3 +11888,109 @@ requirements:
   verificationCriteria: crates/sharc-ksyn tests and trk's descriptions searched with debug assertions (each kept answer
     equal to the check's in row order); trk's six descriptions give the same kernel, cache record and per-II effort as
     before (docs/design/ksyn.md 5.12).
+- id: REQ-TC-1310
+  title: The cost estimate per emitted instruction for comparison with the simulator
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_COST_DUMP naming a file, append the
+    estimated executions and the cost model's terms of every instruction with its word offset, as the settings have them
+    and with the simulator-matched terms, without changing its output.
+  status: draft
+  notes: |-
+    Drafted by agent cost1 on 2026-12-20 (cost model against the simulator).
+    crates/sharc-cc/src/costdump.rs, lib cost_rows. The measurement behind docs/perf.md "Cost model against the
+    simulator": the simulator's cycles per address (sharc-bench --hot) against the estimate, by group of equal counts.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: cost_parts sums cost_rows (the plain estimate is unchanged, 0 of 192 listings differ); the dump
+    of rotary aligns with the simulator's addresses.
+- id: REQ-TC-1311
+  title: A cost model that counts what the simulator charges
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_COST_SIM at 1, add to its cycle
+    estimate the terms of REQ-TC-1312 to REQ-TC-1315, taking every constant from the target's timing model.
+  status: draft
+  notes: |-
+    Drafted by agent cost1 on 2026-12-20 (cost model against the simulator).
+    crates/sharc-cc/src/costsim.rs, lib cost_sim. Off by default. Rotary's estimate error against the simulator: 2146x
+    -1.97 % to +0.19 % of the function's cycles, 2156x -1.00 % to +0.45 %.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: 0 of 192 listings differ with the setting off; costsim unit tests.
+- id: REQ-TC-1312
+  title: Estimates count the words an instruction issues
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_COST_SIM at 1, count in its cost
+    estimate and its word offsets every word an instruction emits, the NOP of a SIMD toggle and each instruction of a
+    sequence included.
+  status: draft
+  notes: |-
+    Drafted by agent cost1 on 2026-12-20. A SIMD toggle counted one word but emits two, so every PM-bus access after a
+    SIMD region was placed one word early per toggle in the instruction-cache estimate (pm_cached); rotary's steady loop
+    was off by up to 10 words.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: costsim::tests words_count_statements; the cost dump's word offsets equal the simulator's.
+- id: REQ-TC-1313
+  title: Estimates count mode writes and whole-instruction compute hazards
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_COST_SIM at 1, add to its cost
+    estimate the cycles of mode writes and status stack operations, the stall of a conditional branch right after a
+    compute, the stall of a fixed-point compute after a floating-point multiply, and the multiplier-operand stall when
+    the computes of one multifunction instruction wrote both operands.
+  status: draft
+  notes: |-
+    Drafted by agent cost1 on 2026-12-20. PGR 4-111, 4-115, 4-118, A-2; sharc_isa::machine Extra and Hazard.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: costsim::tests hazards_of_whole_instructions (a multifunction instruction's two computes count
+    together; a float multiply before a fixed-point AND stalls, before a float add not).
+- id: REQ-TC-1314
+  title: Estimates count taken branches
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_COST_SIM at 1, add to its cost
+    estimate the cycles taken jumps lose, counting an unconditional or backward jump taken, a forward conditional jump
+    taken half the time, and no jump inside a loop on a target with a branch predictor.
+  status: draft
+  notes: |-
+    Drafted by agent cost1 on 2026-12-20. sharc_isa::machine flow_cost and predictor; on SHARC+ the simulator's BTB
+    predicts rotary's loop branches after their first passes.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: rotary's cost dump against the simulator on both CPUs (docs/perf.md table).
+- id: REQ-TC-1315
+  title: The SHARC+ conflicting fetch follows the loop back
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_COST_SIM at 1 on a target whose PM-bus
+    conflict follows the executed path, take the conflicting fetch of an access near a contiguous loop's end at the
+    loop's top in its instruction-cache estimate.
+  status: draft
+  notes: |-
+    Drafted by agent cost1 on 2026-12-20. PRM 4-48 (n+5 on the executed path). Rotary on the 2156x: an access four words
+    before the loop end fills the set of the loop's second word, which made a two-entry set three and missed every pass.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: costsim::tests fetch_wraps_to_the_loop_top.

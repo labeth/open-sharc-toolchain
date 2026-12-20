@@ -74,6 +74,7 @@ impl<'a> Emitter<'a> {
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-223
     fn emit_function(&mut self, f: &MFunc) {
+        crate::costdump::dump(f);
         self.switch_code_section(f);
         self.emit_function_header(f);
         let (entries, do_labels) = wcet::loops(f, self.wcet_info);

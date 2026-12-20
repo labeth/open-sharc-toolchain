@@ -1280,3 +1280,89 @@ choice and the code layout. With all four on, the 2156x gains 5.7 cycles per sam
 the 2146x loses 2.5. Without re-entry, the 2146x gains 5.3 and the 2156x loses 4.3.
 Post-modify and shared offsets alone give -3.2 / -1.7. Every run gives the same
 outputs.
+
+## Cost model against the simulator (`SHARC_CC_COST_SIM=1`, off by default, 2026-12-20)
+
+The compiler chooses between allocation variants, stream variants, slot fills and finish
+orders by its cycle estimate (crate::lib `ordered_cost`). Several settings that shorten
+rotary's loop did not lower its cycles because that estimate disagreed with the simulator.
+Survey: research note survey-cost-model-2026-12-19.md (GCC DFA, LLVM SchedModel and
+llvm-mca, I-cache placement, iterative compilation): on an in-order single-issue machine the
+estimate is one cycle per issued word plus stalls plus front-end effects, so the errors are
+missing terms, and the way to find them is per-address validation against an exact oracle.
+
+**Measurement.** `SHARC_CC_COST_DUMP=<file>` (crate::costdump, REQ-TC-1310) appends, for each
+emitted function, every instruction's word offset, its estimated executions and the terms of
+the estimate, both as the settings have them and with the terms below. The simulator's
+`sharc-bench --hot` profile gives the cycles and counts per address. Weighting the estimate
+per execution with the simulator's counts leaves only the cycles beyond one per instruction
+to compare. Rotary's `_computerotary` (main, `-O2 -ffast-math`), cycles beyond issue:
+
+| | simulator | plain estimate | with the terms |
+|---|---:|---:|---:|
+| adsp-2146x, whole function | 9011 | 6280 (-1.97 % of its cycles) | 9281 (+0.19 %) |
+| adsp-2146x, steady loop, per pass | 32.2 | 24.0 | 33.5 |
+| adsp-2156x, whole function | 11474 | 9976 (-1.00 %) | 12148 (+0.45 %) |
+| adsp-2156x, steady loop, per pass | 45.0 | 38.0 | 48.0 |
+
+Summed over groups of equal counts, the absolute error falls from 2731 to 482 cycles
+(2146x) and from 2330 to 722 (2156x). What the plain estimate got wrong:
+
+- **Word offsets** (REQ-TC-1312). `emitted_words` counted the `;` between statements, so
+  a SIMD toggle with its NOP was one word, and every PM-bus access after a SIMD region sat one
+  word early per toggle in the instruction-cache estimate (`pm_cached`): up to ten words in
+  rotary's steady loop. This is why the rot3 agent's filled toggles looked free to the
+  compiler while five loads missed the cache: the cache estimate was right in principle but
+  computed on the wrong addresses. The NOPs and the S copies were not counted as cycles
+  either.
+- **Mode writes and whole-instruction hazards** (REQ-TC-1313), from sharc_isa::machine: the
+  SIMD toggle's extra cycle (2146x), a conditional branch right after a compute (PGR 4-115),
+  a fixed-point compute after a float multiply (PGR 4-118), and the multiplier-operand stall
+  when the two computes of one multifunction instruction wrote both operands (PGR 4-111; the
+  scheduler's latency looks at one compute at a time). The 2146x estimate had no result
+  stalls at all.
+- **Taken branches** (REQ-TC-1314): sharc_isa::machine `flow_cost`, an unconditional or
+  backward jump taken, a forward conditional one half the time. On SHARC+ the branch
+  predictor learns a loop's branches, so jumps inside loops cost nothing there.
+- **SHARC+ conflicting fetch** (REQ-TC-1315): the fetch five words after a PM-bus access
+  follows the executed path, so near a hardware loop's end it is at the loop's top. Rotary's
+  2156x steady loop had a two-entry set that was really three, missing every pass.
+- **Frequencies** (not changed): every loop counts ten passes. Rotary's general copy (the
+  first call's 32 samples) weighs as much as the steady copy (224); with re-entry it runs one
+  sample and still weighs ten. A probability hint on steady-state version branches with a
+  loop-entry factor in `regalloc::frequencies` was tried. It changed rotary's default code on
+  neither CPU and made every re-entry combination on the 2156x slower (re-entry 581.9, with
+  shared offsets 578.9, all four 588.7), so it was dropped. The re-entry choice on the 2156x
+  is the one the frequencies still get wrong: re-entry's general copy runs once, and with
+  both copies weighed ten the compiler picks an allocation 3.1 cycles per sample slower
+  than the plain model's, which the new terms rank 30 estimate units cheaper.
+
+Every constant comes from the target's timing model in sharc-isa, which the simulator
+charges from too; no simulator code is used.
+
+**Choices.** With the setting, rotary's default code is unchanged on both CPUs (identical
+listings). With the small code-generation items of the previous section the choices change
+(comp cycles per sample, outputs bit-identical, hash a038b3a2):
+
+| setting | 2146x plain | 2146x with `SHARC_CC_COST_SIM=1` | 2156x plain | 2156x with |
+|---|---:|---:|---:|---:|
+| none | 542.5 | 542.5 | 582.6 | 582.6 |
+| `SHARC_CC_MODE_FILL=1` | 545.6 | 542.2 | 584.8 | 582.6 |
+| `SHARC_CC_POSTMOD_PAST=1` | 540.4 | 540.4 | 585.4 | 582.7 |
+| `SIR_SHARE_OFFSETS=1` | 541.2 | 538.9 | 580.9 | 580.9 |
+| `SIR_STEADY_REENTRY=1` | 557.9 | 557.9 | 577.8 | 580.9 |
+| fill, post-modify, shared offsets | 537.2 | **534.5** | 586.9 | 578.3 |
+| post-modify, shared offsets | 539.3 | 536.9 | 580.9 | 580.9 |
+| fill, shared offsets | - | 536.4 | - | - |
+| shared offsets, re-entry | - | - | - | **573.0** |
+| all four | 545.0 | 544.1 | 576.9 | 573.0 |
+
+The filled toggles no longer cost cycles: with the right word offsets the fill's cache check
+refuses the fills that made PM loads miss (2156x: none kept, the code is main's). Post-modify
+on the 2156x no longer picks the longer variant. With the new model, fill + post-modify +
+shared offsets is the best setting that is the same on both CPUs: -8.0 / -4.3 cycles per
+sample. trk (bench 118.5 / 135.0, held tone 139.3 / 159.5) is unchanged, outputs
+bit-identical, with the new model alone and with those three items. Re-entry still costs
+the 2146x 15 cycles: its steady loop is 516 instructions with every allocation tried (the
+struct-stream variant the compiler takes, 516; without struct streams, 547), so that is the
+allocation, not the choice.
