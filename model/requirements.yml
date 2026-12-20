@@ -12002,9 +12002,9 @@ requirements:
   verificationCriteria: costsim::tests fetch_wraps_to_the_loop_top.
 - id: REQ-TC-1330
   title: The kernel benchmark runs on the processor asked for
-  text: When sharc-bench measures every kernel with a processor given, the toolchain shall compile each kernel for and run
-    it on that processor, check it against every oracle, and judge the cycle budgets only on the processor they were
-    measured on.
+  text: When sharc-bench measures every kernel, the toolchain shall compile and run each kernel for the processor
+    that --cpu names, check it against every oracle, and judge the cycle budgets only on the processor they were measured
+    on.
   status: draft
   notes: |-
     Drafted by agent cost2 on 2026-12-20. `sharc-bench --all --cpu adsp-2156x` used to measure on the 2146x and print the
@@ -12020,8 +12020,9 @@ requirements:
   verificationCriteria: sharc-bench tests/cli.rs all_kernels_honour_the_cpu_option.
 - id: REQ-TC-1331
   title: A filled SIMD toggle keeps a hardware loop's last instruction in the loop
-  text: When the compiler fills the effect-latency slot of a SIMD toggle, the toggle shall not take the last instruction
-    of a hardware loop into its slot, and a filled toggle shall not end a hardware loop.
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_MODE_FILL at 1, fill the
+    effect-latency slot of a SIMD toggle only when the toggle and its slot both stay inside the hardware loop that holds
+    the toggle.
   status: draft
   notes: |-
     Drafted by agent cost2 on 2026-12-20. With SHARC_CC_MODE_FILL=1 the pointer step that ends bq_block's loop
@@ -12039,9 +12040,9 @@ requirements:
   verificationCriteria: sharc-cc tests/mode_fill.rs a_loop_keeps_its_last_instruction (fails without the fix).
 - id: REQ-TC-1332
   title: Close rotation choices are decided on finished code
-  text: When the compiler chooses whether and in which window to rotate modify registers, the toolchain shall, with
-    SHARC_CC_ROT_CLOSE at 1, finish every rotation choice whose estimate is within the runner-up margin of the chosen
-    one and keep the cheapest finished code.
+  text: When the compiler allocates the registers of a function, the toolchain shall, with SHARC_CC_ROT_CLOSE at
+    1, finish every rotation window whose estimate is within the runner-up margin of the cheapest one and keep the
+    cheapest finished code.
   status: draft
   notes: |-
     Drafted by agent cost2 on 2026-12-20. The rotation was chosen on an estimate before the finishing passes, and
@@ -12059,10 +12060,8 @@ requirements:
     listings differ with the setting off.
 - id: REQ-TC-1334
   title: Code-generation switches with a default per processor
-  text: When the compiler reads one of its code-generation switches (the cost terms the simulator charges, close
-    rotation choices, multiplier-operand distance, filled SIMD toggles, post-modify past pointer steps, shared tap
-    offsets, steady re-entry), the toolchain shall take the value set in the environment, else the switch's default for
-    the processor it compiles for, else its general default, from one table.
+  text: When the compiler reads a code-generation switch, the toolchain shall take the value set in the
+    environment, else the switch's default for the processor compiled for, else its general default, from one table.
   status: draft
   notes: |-
     Drafted by agent cost2 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN, switch_on and with_cpu (set by
@@ -12079,9 +12078,9 @@ requirements:
   verificationCriteria: sir clock::settings tests a_codegen_switch_reads_the_table; 0 of 192 listings differ.
 - id: REQ-TC-1333
   title: Multiplications kept away from the instruction that wrote both operands
-  text: When the compiler orders the instructions of a straight-line run after packing, or schedules a loop body
-    modulo, the toolchain shall, with SHARC_CC_MUL_DIST at 1 on a target where a multiplication stalls after an
-    instruction whose computes wrote both its operands, count that stall and prefer an order without it.
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_MUL_DIST at 1 on a target
+    where a multiplication stalls after an instruction whose computes wrote both its operands and no list scheduler
+    orders the results, count that stall in the post-pack order and in modulo schedules and prefer an order without it.
   status: draft
   notes: |-
     Drafted by agent cost2 on 2026-12-20. PGR 4-111 on the ADSP-2146x. The dependence graph's latencies see one compute

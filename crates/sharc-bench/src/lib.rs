@@ -681,10 +681,9 @@ pub fn parallel<T: Sync, R: Send>(
         .collect()
 }
 
-// TRLC-LINKS: REQ-TC-071
+// TRLC-LINKS: REQ-TC-071, REQ-TC-1330
 /// The kernels `SHARC_BENCH_ONLY=a.c,b.c` (or the older `SHARC_CC_BENCH_ONLY`) names, else
 /// all of them.
-// TRLC-LINKS: REQ-TC-071, REQ-TC-1330
 pub fn selected() -> Vec<&'static Kernel> {
     let only = std::env::var("SHARC_BENCH_ONLY")
         .or_else(|_| std::env::var("SHARC_CC_BENCH_ONLY"))
@@ -698,6 +697,7 @@ pub fn selected() -> Vec<&'static Kernel> {
         .collect()
 }
 
+// TRLC-LINKS: REQ-TC-071
 /// Worker threads: `SHARC_BENCH_THREADS`, else the available parallelism.
 pub fn threads() -> usize {
     std::env::var("SHARC_BENCH_THREADS")

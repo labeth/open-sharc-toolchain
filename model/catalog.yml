@@ -356,6 +356,14 @@ catalog:
   - id: EVT-CLOCK
     name: the compiler clocks a sample loop
     definition: The clocking pass (crates/sir/src/clock, SIR_CLOCK=1) lifts, classifies and guards a sample loop.
+  - id: EVT-CC-SWITCH
+    name: the compiler reads a code-generation switch
+    definition: sharc-cc or sir reads one of the code-generation switches of sir::clock::settings CODEGEN (its environment
+      variable, its default for the processor compiled for, or its general default).
+  - id: EVT-BENCH-ALL
+    name: sharc-bench measures every kernel
+    definition: sharc-bench runs with --all (optionally --cpu, --set), which builds and runs every benchmark kernel in the
+      simulator and checks it against its oracles and budgets (crates/sharc-bench/src/main.rs all).
   - id: EVT-CLOCK-SETTING
     name: the compiler reads a setting of the clocking pipeline
     definition: sir::clock or sharc_cc::clockk reads a SIR_CLOCK* setting (sir::clock::settings, its environment variable
