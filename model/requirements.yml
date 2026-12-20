@@ -12037,3 +12037,23 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc tests/mode_fill.rs a_loop_keeps_its_last_instruction (fails without the fix).
+- id: REQ-TC-1332
+  title: Close rotation choices are decided on finished code
+  text: When the compiler chooses whether and in which window to rotate modify registers, the toolchain shall, with
+    SHARC_CC_ROT_CLOSE at 1, finish every rotation choice whose estimate is within the runner-up margin of the chosen
+    one and keep the cheapest finished code.
+  status: draft
+  notes: |-
+    Drafted by agent cost2 on 2026-12-20. The rotation was chosen on an estimate before the finishing passes, and
+    unlike the fixed-M and multiplier/ALU pair choices it kept no runner-up. faust_schroeder on the adsp-2156x: with
+    SHARC_CC_COST_SIM=1 the windows 16 and 8 estimate 1234 and 1235, window 16 is taken and finishes at 1099 (sim 22771
+    cycles), window 8 finishes at 1041 (sim 21726). Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: faust_schroeder on the adsp-2156x with SHARC_CC_COST_SIM=1 is no slower than without; 0 of 192
+    listings differ with the setting off.

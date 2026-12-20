@@ -400,6 +400,14 @@ impl<'a> FnCompiler<'a> {
                 Err(e) if hooks::is_finding(&e.0) => return Err(e),
                 Err(_) => continue,
             };
+            if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
+                eprintln!(
+                    "runner-up {}: {} vs {}",
+                    a.base.name,
+                    ordered_cost(&alt.0 .0),
+                    ordered_cost(&best.0 .0)
+                );
+            }
             if ordered_cost(&alt.0 .0) < ordered_cost(&best.0 .0) {
                 best = alt;
             }
@@ -784,11 +792,12 @@ impl<'a> FnCompiler<'a> {
         first: Allocated,
     ) -> Result<Vec<Allocated>, Unsupported> {
         let first = self.steered_variant(f, first)?;
-        let first = self.rotated_variant(f, first)?;
         let mut out = Vec::new();
-        for a in self.fixed_m_variant(f, first)? {
-            let a = self.paired_variant(f, a)?;
-            out.extend(self.mf_paired_variant(f, a)?);
+        for r in self.rotated_variants(f, first)? {
+            for a in self.fixed_m_variant(f, r)? {
+                let a = self.paired_variant(f, a)?;
+                out.extend(self.mf_paired_variant(f, a)?);
+            }
         }
         Ok(out)
     }
@@ -903,9 +912,23 @@ impl<'a> FnCompiler<'a> {
     /// tried and the cheapest estimate kept (the widest on a tie): a wider window can take
     /// one more callee-saved register without a stall less in the loop.
     fn rotated_variant(&self, f: &sir::Function, cur: Allocated) -> Result<Allocated, Unsupported> {
+        let mut v = self.rotated_variants(f, cur)?;
+        Ok(v.swap_remove(0))
+    }
+
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-950, REQ-TC-1332
+    /// [`FnCompiler::rotated_variant`]'s choice first; with [`rot_runners_up`] followed by the
+    /// other allocation when the estimates are close ([`Choice::runners_up`]) and by the other
+    /// rotation windows estimated as close to the chosen one: the rotation is chosen on an
+    /// estimate before the later passes, so only the finished code can tell.
+    fn rotated_variants(
+        &self,
+        f: &sir::Function,
+        cur: Allocated,
+    ) -> Result<Vec<Allocated>, Unsupported> {
         let ctx = replay_ctx(&cur.base) ^ u64::from(cur.steered);
         if replayed("rot", ctx) == Some(false) {
-            return Ok(cur);
+            return Ok(vec![cur]);
         }
         // A callee-saved register the rotation adds costs its save and restore per call
         // (a DAG1 one through R2, frame::save_restore_cost).
@@ -915,7 +938,8 @@ impl<'a> FnCompiler<'a> {
                 .map(|r| frame::save_restore_cost(*r))
                 .sum()
         };
-        let mut best: Option<(u64, usize, (MFunc, std::collections::BTreeSet<mir::Reg>))> = None;
+        let mut tried: Vec<(u64, usize, (MFunc, std::collections::BTreeSet<mir::Reg>))> =
+            Vec::new();
         for window in regalloc::ROTATE_WINDOWS {
             let Some(a) = self.rotated_with(f, &cur, window)? else {
                 continue;
@@ -924,32 +948,43 @@ impl<'a> FnCompiler<'a> {
             if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
                 eprintln!("rotation window {window} {}: {c}", f.name);
             }
-            if best.as_ref().is_none_or(|b| c < b.0) {
-                best = Some((c, window, a));
-            }
+            tried.push((c, window, a));
         }
-        let Some((cost, window, (mf, used))) = best else {
-            return Ok(cur);
+        // The cheapest, the widest window on a tie (the first of ROTATE_WINDOWS).
+        let Some(at) = (0..tried.len()).min_by_key(|i| (tried[*i].0, *i)) else {
+            return Ok(vec![cur]);
         };
+        let (cost, window, (mf, used)) = tried.swap_remove(at);
         let c = (cost, best_size(&cur.mf));
-        let taken = Choice {
+        let choice = Choice {
             kind: "rot",
             name: &f.name,
             cost: c,
             est: c.0 < c.1,
             ctx: Some(ctx),
-        }
-        .taken();
-        Ok(if taken {
-            Allocated {
+        };
+        let rotated =
+            |window: usize, (mf, used): (MFunc, std::collections::BTreeSet<mir::Reg>)| Allocated {
+                base: cur.base.clone(),
                 mf,
                 used,
                 rotated: Some(window),
-                ..cur
-            }
-        } else {
-            cur
-        })
+                steered: cur.steered,
+            };
+        let alt = rotated(window, (mf, used));
+        if !rot_runners_up() {
+            return Ok(vec![if choice.taken() { alt } else { cur }]);
+        }
+        // The other windows whose estimate is as close: their finished code can differ more
+        // than the estimates do.
+        let others: Vec<Allocated> = tried
+            .into_iter()
+            .filter(|t| estimates_close(t.0, cost))
+            .map(|(_, w, a)| rotated(w, a))
+            .collect();
+        let mut out = choice.runners_up(alt, cur);
+        out.extend(others);
+        Ok(out)
     }
 
     // TRLC-LINKS: REQ-TC-096, REQ-TC-950
@@ -1377,6 +1412,13 @@ const PRESS_MARGIN_PERMILLE: u64 = 3;
 /// [`PRESS_MARGIN_PERMILLE`] cheaper than `plain` (interleaved order).
 fn press_clearly_cheaper(pressed: u64, plain: u64) -> bool {
     u128::from(pressed) * u128::from(1000 + PRESS_MARGIN_PERMILLE) < u128::from(plain) * 1000
+}
+
+// TRLC-LINKS: REQ-TC-1332
+/// Whether a close rotation choice keeps the other allocation as a runner-up
+/// (`SHARC_CC_ROT_CLOSE=1`; off by default).
+fn rot_runners_up() -> bool {
+    std::env::var_os("SHARC_CC_ROT_CLOSE").is_some_and(|v| v == "1")
 }
 
 // TRLC-LINKS: REQ-TC-220, REQ-TC-175
