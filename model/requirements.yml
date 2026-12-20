@@ -12058,6 +12058,28 @@ requirements:
   - test
   verificationCriteria: faust_schroeder on the adsp-2156x with SHARC_CC_COST_SIM=1 is no slower than without; 0 of 192
     listings differ with the setting off.
+- id: REQ-TC-1335
+  title: The simulator's cost terms and the small code-generation items on by default
+  text: When the compiler reads a code-generation switch, the toolchain shall default to on for the cost terms
+    the simulator charges, close rotation choices, filled SIMD toggles, post-modify past pointer steps and shared tap
+    offsets on every processor, and for steady re-entry on the ADSP-2156x only.
+  status: draft
+  notes: |-
+    Drafted by agent cost2 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN defaults (REQ-TC-1334). Each switch
+    at 0 in the environment gives the earlier code. Measured in docs/perf.md "Cost model follow-ups", Defaults: rotary comp cycles
+    per sample 542.5 to 534.5 (2146x) and 582.6 to 573.0 (2156x), outputs bit-identical; trk and the benchmark kernels
+    not slower beyond the budgets, oracles passing. Re-entry stays off on the 2146x, where its steady loop is longer.
+    The multiplier-operand distance (REQ-TC-1333) stays off.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sir clock::settings tests the_codegen_defaults; sharc-bench budgets and oracles on the default
+    processor; rotary and trk outputs bit-identical with the defaults.
 - id: REQ-TC-1334
   title: Code-generation switches with a default per processor
   text: When the compiler reads a code-generation switch, the toolchain shall take the value set in the

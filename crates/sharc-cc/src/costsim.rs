@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
 //! The terms the simulator charges that the plain cost model (crate::ordered_cost) leaves out,
-//! with `SHARC_CC_COST_SIM=1` (off by default): the words a sequence issues (a SIMD toggle's
+//! with `SHARC_CC_COST_SIM` (on by default; `0` gives the plain model): the words a sequence issues (a SIMD toggle's
 //! NOP, the S copies before it, a SHARC+ call), mode-write cycles, the stall of a conditional
 //! branch right behind a compute, and the cycles taken branches lose. Every constant comes
 //! from the target's timing model (sharc_isa::machine), which the simulator charges too.

@@ -15,7 +15,7 @@
 //! stays loop-invariant. A chain whose constants cancel forwards `x`.
 
 //!
-//! Shared offsets ([`share_offsets`], `SIR_SHARE_OFFSETS=1`, off by default): `(x - y) + c`
+//! Shared offsets ([`share_offsets`], `SIR_SHARE_OFFSETS`, on by default): `(x - y) + c`
 //! becomes `(x + c) - y` when two or more such chains have the same `x` and `c` (Faust's
 //! delay-line taps `(IOTA - t1 - 1) & m`, `(IOTA - t2 - 1) & m`): `x + c` is computed once,
 //! right before the first of them in the block that dominates them all, and each chain is one
@@ -175,8 +175,8 @@ fn rewrite(
     Some(ci)
 }
 
-// TRLC-LINKS: REQ-TC-1282
-/// Whether [`share_offsets`] runs (`SIR_SHARE_OFFSETS=1`; off by default).
+// TRLC-LINKS: REQ-TC-1282, REQ-TC-1335
+/// Whether [`share_offsets`] runs (`SIR_SHARE_OFFSETS`; on by default, REQ-TC-1335).
 pub fn share_on() -> bool {
     crate::clock::settings::switch_on("SIR_SHARE_OFFSETS")
 }

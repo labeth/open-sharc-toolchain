@@ -15,7 +15,7 @@
 //! 4-115) against a conditional move per select and iteration (PGR 4-91). Design:
 //! research compiler-ideas/selects/DESIGN.md section 4.1; decision ADR-TC-UNSWITCH-SINK.
 //!
-//! Re-entry (`SIR_STEADY_REENTRY=1`, off by default; docs/perf.md): the original loop of a
+//! Re-entry (`SIR_STEADY_REENTRY`, on by default on the adsp-2156x only; docs/perf.md): the original loop of a
 //! steady-state copy branches back into the copy instead of to its own header, since every
 //! latch passes `K`. The original then runs at most one iteration (Faust: the first sample of
 //! the first call) and the rest of the trip runs in the copy.
@@ -309,8 +309,8 @@ fn version(f: &mut Function, (l, reenter): (&mut Loop, bool), c: Cand) -> (LoopC
 
 /// `SIR_STEADY_REENTRY=1` sends the original loop of a steady copy to the copy once the
 /// assumption holds (the original's back edges go to the copy's entry; for memory words,
-/// crate::steadymem; off by default).
-// TRLC-LINKS: REQ-TC-1283
+/// crate::steadymem; on by default on the adsp-2156x only, REQ-TC-1335).
+// TRLC-LINKS: REQ-TC-1283, REQ-TC-1335
 pub(crate) fn reentry_on() -> bool {
     crate::clock::settings::switch_on("SIR_STEADY_REENTRY")
 }

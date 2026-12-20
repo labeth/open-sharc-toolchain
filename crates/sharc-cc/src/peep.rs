@@ -373,10 +373,10 @@ fn find_post_modify(
     None
 }
 
-// TRLC-LINKS: REQ-TC-1281
+// TRLC-LINKS: REQ-TC-1281, REQ-TC-1335
 /// Whether the post-modify scan goes on past a `MODIFY` of another index register
-/// (`SHARC_CC_POSTMOD_PAST=1`; off by default): a loop's pointer steps are often adjacent
-/// (`MODIFY(I8, 1); MODIFY(I9, 1); MODIFY(I10, 1)`), and each touches only its own
+/// (`SHARC_CC_POSTMOD_PAST`; on by default, REQ-TC-1335): a loop's pointer steps are often
+/// adjacent (`MODIFY(I8, 1); MODIFY(I9, 1); MODIFY(I10, 1)`), and each touches only its own
 /// registers, which [`touches_reg`] still checks.
 fn past_other_modifies() -> bool {
     sir::clock::settings::switch_on("SHARC_CC_POSTMOD_PAST")
