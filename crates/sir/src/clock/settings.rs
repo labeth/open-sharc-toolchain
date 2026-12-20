@@ -384,6 +384,12 @@ pub const CODEGEN: &[Setting] = &[
          holds once per entry of the outermost loop that holds it (REQ-TC-1370)",
     ),
     s(
+        "SHARC_CC_WINDOW_LOOP",
+        "0",
+        "an index window may take a register other code of the function uses when its loop \
+         leaves it free (REQ-TC-1371)",
+    ),
+    s(
         "SHARC_CC_MODE_FILL",
         "1",
         "a DAG MODIFY fills the slot after a SIMD toggle (REQ-TC-1280)",

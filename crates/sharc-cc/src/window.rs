@@ -175,8 +175,39 @@ impl Choice<'_> {
             other.iter().any(|k| lp.insts.binary_search(k).is_ok())
         };
         let busy = |r: &Reg| taken.iter().any(|(o, w)| w.0 == *r && overlaps(*o));
-        self.regs.iter().copied().find(|r| kind_ok(r) && !busy(r))
+        let held = if loop_local() {
+            held_in_loop(self.mf, lp)
+        } else {
+            BTreeSet::new()
+        };
+        self.regs
+            .iter()
+            .copied()
+            .find(|r| kind_ok(r) && !busy(r) && !held.contains(r))
     }
+}
+
+// TRLC-LINKS: REQ-TC-1371
+/// Whether a window may take an index register that other code of the function names, when
+/// the loop leaves it free (`SHARC_CC_WINDOW_LOOP=1`): named by no instruction of the loop and
+/// dead after its DO, so no value lives across the loop in it (crate::sstream's rule for its
+/// registers). Without it a window takes only registers the whole function leaves unnamed: a
+/// steady loop entered from a general copy that the allocator gave those registers got fewer
+/// windows than the same loop alone.
+pub(crate) fn loop_local() -> bool {
+    sir::clock::settings::switch_on("SHARC_CC_WINDOW_LOOP")
+}
+
+// TRLC-LINKS: REQ-TC-1371
+/// The registers loop `lp` holds: those its instructions name and those live after its DO.
+fn held_in_loop(mf: &MFunc, lp: &Loop) -> BTreeSet<Reg> {
+    let mut held = crate::slp_tv::live_after(mf, lp.at);
+    for k in std::iter::once(lp.at).chain(lp.insts.iter().copied()) {
+        let (d, u) = mf.insts[k].defs_uses();
+        held.extend(d);
+        held.extend(u);
+    }
+    held
 }
 
 // TRLC-LINKS: REQ-TC-334
@@ -199,16 +230,22 @@ fn parts(mi: &MI) -> &[MI] {
     }
 }
 
-// TRLC-LINKS: REQ-TC-334
+// TRLC-LINKS: REQ-TC-334, REQ-TC-1371
 /// Allocatable index registers that no instruction of `mf` names and that are not in
-/// `used` (I1/I9 excluded where SIMD broadcast loads use them implicitly).
+/// `used` (I1/I9 excluded where SIMD broadcast loads use them implicitly); with
+/// [`loop_local`] every allocatable one but the allocator's reserved one, each loop then
+/// leaving out those it holds ([`held_in_loop`]).
 fn spare_regs(mf: &MFunc, used: &BTreeSet<Reg>) -> Vec<Reg> {
-    let mut named: BTreeSet<Reg> = used.clone();
-    for mi in &mf.insts {
-        let (d, u) = mi.defs_uses();
-        named.extend(d);
-        named.extend(u);
+    let mut named: BTreeSet<Reg> = BTreeSet::new();
+    if !loop_local() {
+        named.extend(used.iter().copied());
+        for mi in &mf.insts {
+            let (d, u) = mi.defs_uses();
+            named.extend(d);
+            named.extend(u);
+        }
     }
+    named.extend(crate::regalloc::reserved());
     let broadcast = mf
         .insts
         .iter()
@@ -381,5 +418,44 @@ mod tests {
         let mut stepped = body;
         stepped.push(MI::Modify(Reg::I(4), Reg::I(4), 1));
         assert!(wanted(&func(stepped), &BTreeSet::new()).is_empty());
+    }
+
+    // TRLC-LINKS: REQ-TC-1371
+    /// With `SHARC_CC_WINDOW_LOOP=1` a window takes a register that code before the loop uses
+    /// and leaves dead at the DO; without it, only one the function never names. A register
+    /// whose value lives across the loop is never taken.
+    #[test]
+    fn a_window_takes_a_register_its_loop_leaves_free() {
+        let at = |o: i32| Addr::Off(Reg::I(4), o);
+        let body = vec![
+            MI::Ld(Reg::R(2), false, at(100)),
+            MI::St(Reg::R(2), false, at(101)),
+            MI::Ld(Reg::R(3), false, at(102)),
+        ];
+        let named: Vec<Reg> = [0, 1, 2, 3, 5].map(Reg::I).to_vec();
+        let func = |after: Vec<MI>| MFunc {
+            insts: [
+                named
+                    .iter()
+                    .map(|r| MI::Ld(Reg::R(4), false, Addr::Off(*r, 0)))
+                    .collect(),
+                vec![MI::Do(Reg::R(0), 1)],
+                body.clone(),
+                vec![MI::LoopEnd(1)],
+                after,
+                vec![MI::Ret],
+            ]
+            .concat(),
+            ..Default::default()
+        };
+        let local = |mf: &MFunc| {
+            sir::clock::settings::with("SHARC_CC_WINDOW_LOOP", "1", || wanted(mf, &BTreeSet::new()))
+        };
+        let dead = func(Vec::new());
+        assert!(wanted(&dead, &BTreeSet::new()).is_empty());
+        assert_eq!(local(&dead), vec![Reg::I(0)]);
+        // I0 read after the loop: its value lives across it, so the window takes I1.
+        let live = func(vec![MI::Ld(Reg::R(5), false, Addr::Off(Reg::I(0), 1))]);
+        assert_eq!(local(&live), vec![Reg::I(1)]);
     }
 }
