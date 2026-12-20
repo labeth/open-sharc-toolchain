@@ -12131,13 +12131,14 @@ requirements:
     path to it, and, with SHARC_CC_IMM_REUSE also at 1, remove an immediate load whose value another data register
     holds on every path when every reader of the loaded register before its next write in the same block can read
     that register instead.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost3 on 2026-12-20. The straight-line removal (REQ-TC-314) forgets every register at a label and
     at a multifunction instruction, so constants the allocator rematerialises at each use stayed loaded twice across
     the branches of rotary's steady loop and around its multiply/ALU pairs. A forward must-analysis over the
     allocator's control-flow graph (GCC's post-reload CSE, survey-regalloc-spill-2026-12-20.md) finds them.
     crates/sharc-cc/src/cpool.rs drop_repeated_immediates_flow, reuse_holder. Off by default.
+    AI approved: Claude Opus 5.5 2026-12-20 (AI decides, RISK-TC-AI-DECIDES): off-by-default cost-model work: 0 of 192 listings differ with the settings off; rotary output a038b3a2 unchanged in every measured run; trk outputs 5e6318e4 / 008d70a0 unchanged; sharc-bench oracles pass on both CPUs.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -12153,7 +12154,7 @@ requirements:
     each loop in the cycle estimate that chooses between the allocation variants by the expected trips and the entry
     share that its branch hints give, with a steady-state copy's entry test hinted as taken seven times in eight and
     its re-entry test as taken 999 times in 1000.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost3 on 2026-12-20. Every loop counted ten passes, so rotary's general copy, which with steady
     re-entry runs one sample of a run, weighed as much as the steady copy that runs all the others: the estimate
@@ -12163,6 +12164,7 @@ requirements:
     same weights changed the allocation of the steady copy and made it slower (2146x 550.0 against 544.1, 2156x
     578.9 against 573.0). crates/sir/src/freq.rs loop_hints, unswitch.rs and steadymem.rs hints,
     crates/sharc-cc/src/regalloc/cfg.rs estimate_frequencies. Off by default.
+    AI approved: Claude Opus 5.5 2026-12-20 (AI decides, RISK-TC-AI-DECIDES): off-by-default cost-model work: 0 of 192 listings differ with the settings off; rotary output a038b3a2 unchanged in every measured run; trk outputs 5e6318e4 / 008d70a0 unchanged; sharc-bench oracles pass on both CPUs.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -12178,12 +12180,13 @@ requirements:
   text: When the compiler allocates the registers of a function, the toolchain shall, with SHARC_CC_COST_FIXUP at 1,
     count in the cycle estimate the stall of a division or square-root fix-up's conditional call that follows a
     compute, as it counts that of a conditional jump.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost3 on 2026-12-20. PGR 4-115 applies to every conditional branch; the simulator charges it for
     `IF GE CALL .L_f_fxdiv_..` too. nam_layer -O2's 256-pass loop has four such calls: the estimate was 4 cycles a
     pass short (1024 of its 2097-cycle error against the simulator). crates/sharc-cc/src/costsim.rs branch_stall,
     fixup_calls. No rotary or nam_layer choice changes with it. Off by default.
+    AI approved: Claude Opus 5.5 2026-12-20 (AI decides, RISK-TC-AI-DECIDES): off-by-default cost-model work: 0 of 192 listings differ with the settings off; rotary output a038b3a2 unchanged in every measured run; trk outputs 5e6318e4 / 008d70a0 unchanged; sharc-bench oracles pass on both CPUs.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -12198,7 +12201,7 @@ requirements:
   text: When the compiler allocates the registers of a function, the toolchain shall, with SHARC_CC_PM_ENTRY at 1, count
     for each PM-bus data access whose conflicting fetch the instruction cache holds one miss per estimated entry of the
     outermost loop, from the access's innermost loop outwards, in each of which the cache holds it.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost4 on 2026-12-20. The estimate counted a conflict the cache holds in a loop as never missing.
     Persistence (Ferdinand and Wilhelm) only says it misses at most once per entry of that loop: nam_layer -O2 on the
@@ -12207,6 +12210,7 @@ requirements:
     the compiler took that variant (+0.67 %). The verdict was taken on the final word offsets; the model, not the
     layout, was wrong. crates/sharc-cc/src/lib.rs pm_scopes, pm_first_misses; regalloc/cfg.rs loop_entries. Off by
     default.
+    AI approved: Claude Opus 5.5 2026-12-20 (AI decides, RISK-TC-AI-DECIDES): off-by-default cost-model work: 0 of 192 listings differ with the settings off; rotary output a038b3a2 unchanged in every measured run; trk outputs 5e6318e4 / 008d70a0 unchanged; sharc-bench oracles pass on both CPUs.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -12221,7 +12225,7 @@ requirements:
   text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_WINDOW_LOOP at 1, also give a DO loop
     an index window in an index register that other code of the function names, provided that no instruction of the
     loop names it and it is dead after the loop's DO.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost4 on 2026-12-20. A window register had to be unnamed in the whole function. With steady
     re-entry on the ADSP-2146x, rotary's general copy is no longer a DO loop and the allocator gives its tap pointers
@@ -12229,6 +12233,7 @@ requirements:
     instruction of their own (steady loop 505 instructions against 493 without re-entry; with the setting 483).
     The rule is crate::sstream's for its stream registers. crates/sharc-cc/src/window.rs loop_local, held_in_loop.
     Off by default.
+    AI approved: Claude Opus 5.5 2026-12-20 (AI decides, RISK-TC-AI-DECIDES): off-by-default cost-model work: 0 of 192 listings differ with the settings off; rotary output a038b3a2 unchanged in every measured run; trk outputs 5e6318e4 / 008d70a0 unchanged; sharc-bench oracles pass on both CPUs.
   realizes:
   - CAP-TC-COMPILE
   category: performance
