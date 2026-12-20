@@ -12195,7 +12195,7 @@ requirements:
     setting off.
 - id: REQ-TC-1370
   title: A cached PM-bus conflict misses once per entry of its loop
-  text: When the compiler estimates the cycles of a function, the toolchain shall, with SHARC_CC_PM_ENTRY at 1, count
+  text: When the compiler allocates the registers of a function, the toolchain shall, with SHARC_CC_PM_ENTRY at 1, count
     for each PM-bus data access whose conflicting fetch the instruction cache holds one miss per estimated entry of the
     outermost loop, from the access's innermost loop outwards, in each of which the cache holds it.
   status: draft
@@ -12218,9 +12218,9 @@ requirements:
     with the setting off.
 - id: REQ-TC-1371
   title: Index windows take registers their loop leaves free
-  text: When the compiler gives a DO loop index windows, the toolchain shall, with SHARC_CC_WINDOW_LOOP at 1, also use
-    an index register that other code of the function names, provided that no instruction of the loop names it and it
-    is dead after the loop's DO.
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_WINDOW_LOOP at 1, also give a DO loop
+    an index window in an index register that other code of the function names, provided that no instruction of the
+    loop names it and it is dead after the loop's DO.
   status: draft
   notes: |-
     Drafted by agent cost4 on 2026-12-20. A window register had to be unnamed in the whole function. With steady
