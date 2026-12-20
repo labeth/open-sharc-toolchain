@@ -57,40 +57,50 @@ pub fn block_freq(f: &Function) -> Vec<u16> {
 /// [`block_freq`] drops when it starts every header at 1000.
 pub fn loop_hints(f: &Function) -> Vec<Option<LoopHint>> {
     let n = f.blocks.len();
-    let mut out = vec![None; n];
     if !f.blocks.iter().any(|b| b.prob.is_some()) || crate::facts::fact_off("prob") {
-        return out;
+        return vec![None; n];
     }
-    let freq = block_freq(f);
     let idom = idoms(f);
-    // In millionths of an iteration of the loop, or of a run of its context.
-    let mut back = vec![0u64; n];
-    let mut entry = vec![0u64; n];
-    for (b, bd) in f.blocks.iter().enumerate() {
-        for (s, p) in edges(bd) {
-            let w = u64::from(freq[b]) * u64::from(p);
-            if dominates(&idom, Block(s as u32), Block(b as u32)) {
-                back[s] += w;
-            } else {
-                entry[s] += w;
-            }
-        }
-    }
+    let (back, entry) = header_masses(f, &idom);
     let headers = loop_headers(f, &idom);
-    for h in (0..n).filter(|h| headers[*h]) {
-        let trips = (back[h] < 999_000).then(|| {
-            let t = 1_000_000.0 / (1_000_000 - back[h]) as f64;
-            (t.round() as u32).clamp(1, 1000)
-        });
-        let share = (entry[h] / 1000).min(1000) as u16;
-        if trips.is_some() || share < 1000 {
-            out[h] = Some(LoopHint {
-                trips,
-                entry: share,
-            });
+    (0..n)
+        .map(|h| headers[h].then(|| hint_of(back[h], entry[h])).flatten())
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1351
+/// Per block, in millionths: the mass that reaches it over back edges (of an iteration of
+/// its loop) and over other edges (of a run of its context), from [`block_freq`] times each
+/// edge's share.
+fn header_masses(f: &Function, idom: &[Option<Block>]) -> (Vec<u64>, Vec<u64>) {
+    let freq = block_freq(f);
+    let mut back = vec![0u64; f.blocks.len()];
+    let mut entry = vec![0u64; f.blocks.len()];
+    let all = f.blocks.iter().enumerate();
+    for (b, s, p) in all.flat_map(|(b, bd)| edges(bd).into_iter().map(move |(s, p)| (b, s, p))) {
+        let w = u64::from(freq[b]) * u64::from(p);
+        if dominates(idom, Block(s as u32), Block(b as u32)) {
+            back[s] += w;
+        } else {
+            entry[s] += w;
         }
     }
-    out
+    (back, entry)
+}
+
+// TRLC-LINKS: REQ-TC-1351
+/// The [`LoopHint`] of a header with back-edge mass `back` and entry mass `entry`
+/// (millionths), when it says anything.
+fn hint_of(back: u64, entry: u64) -> Option<LoopHint> {
+    let trips = (back < 999_000).then(|| {
+        let t = 1_000_000.0 / (1_000_000 - back) as f64;
+        (t.round() as u32).clamp(1, 1000)
+    });
+    let share = (entry / 1000).min(1000) as u16;
+    (trips.is_some() || share < 1000).then_some(LoopHint {
+        trips,
+        entry: share,
+    })
 }
 
 /// A loop's expected trips and entry share from the `prob` hints ([`loop_hints`]).

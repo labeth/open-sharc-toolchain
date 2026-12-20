@@ -176,36 +176,66 @@ pub fn drop_repeated_immediates_flow(mf: &mut MFunc) -> usize {
     if g.blocks.is_empty() {
         return 0;
     }
-    let (at, _) = crate::simd::simd_states(mf);
-    let sisd: Vec<bool> = (0..mf.insts.len())
-        .map(|k| at[k] == Some(false) && !matches!(mf.insts[k], MI::SimdOn(..) | MI::SimdOff(_)))
-        .collect();
+    let sisd = sisd_flags(mf);
     let held_in = held_at_block_starts(mf, &g, &sisd);
     let reuse = sir::clock::settings::switch_on("SHARC_CC_IMM_REUSE");
     let mut drop = vec![false; mf.insts.len()];
     let mut renames: Vec<(usize, Reg, Reg)> = Vec::new();
-    for (b, &(s, e)) in g.blocks.iter().enumerate() {
-        let mut held = held_in[b].clone().unwrap_or_default();
-        for k in s..e {
-            if sisd[k] && holds_already(&held, &mf.insts[k]) {
-                drop[k] = true;
-                continue;
-            }
-            if let Some((r, q, users)) = reuse
-                .then(|| reuse_holder(mf, (&held, &sisd), (k, e)))
-                .flatten()
-            {
-                drop[k] = true;
-                held.remove(&r);
-                renames.extend(users.into_iter().map(|j| (j, r, q)));
-                continue;
-            }
-            step_held(&mut held, &mf.insts[k], sisd[k]);
-        }
+    for (b, &span) in g.blocks.iter().enumerate() {
+        let held = held_in[b].clone().unwrap_or_default();
+        let found = drops_in_block(mf, (held, &sisd, reuse), span);
+        found.0.iter().for_each(|k| drop[*k] = true);
+        renames.extend(found.1);
     }
     for (j, r, q) in renames {
         mf.insts[j].map_regs(&mut |x, def| if !def && x == r { q } else { x });
     }
+    remove_marked(mf, &drop)
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// Per instruction of `mf`: whether it runs in SISD mode on every path to it and is no mode
+/// toggle (crate::simd::simd_states).
+fn sisd_flags(mf: &MFunc) -> Vec<bool> {
+    let (at, _) = crate::simd::simd_states(mf);
+    (0..mf.insts.len())
+        .map(|k| at[k] == Some(false) && !matches!(mf.insts[k], MI::SimdOn(..) | MI::SimdOff(_)))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// The immediate loads of the block `(s, e)` that [`drop_repeated_immediates_flow`] removes,
+/// given what is `held` at its start, and with `reuse` the readers that read another holder
+/// instead: `(instruction, from, to)`.
+type BlockDrops = (Vec<usize>, Vec<(usize, Reg, Reg)>);
+fn drops_in_block(
+    mf: &MFunc,
+    (mut held, sisd, reuse): (BTreeMap<Reg, u32>, &[bool], bool),
+    (s, e): (usize, usize),
+) -> BlockDrops {
+    let mut out: BlockDrops = (Vec::new(), Vec::new());
+    for k in s..e {
+        if sisd[k] && holds_already(&held, &mf.insts[k]) {
+            out.0.push(k);
+            continue;
+        }
+        let holder = reuse
+            .then(|| reuse_holder(mf, (&held, sisd), (k, e)))
+            .flatten();
+        let Some((r, q, users)) = holder else {
+            step_held(&mut held, &mf.insts[k], sisd[k]);
+            continue;
+        };
+        out.0.push(k);
+        held.remove(&r);
+        out.1.extend(users.into_iter().map(|j| (j, r, q)));
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// Removes the instructions of `mf` marked in `drop`; returns how many.
+fn remove_marked(mf: &mut MFunc, drop: &[bool]) -> usize {
     let before = mf.insts.len();
     let mut k = 0;
     mf.insts.retain(|_| {
@@ -227,43 +257,68 @@ fn reuse_holder(
     (held, sisd): (&BTreeMap<Reg, u32>, &[bool]),
     (k, end): (usize, usize),
 ) -> Option<(Reg, Reg, Vec<usize>)> {
-    let MI::Li(r @ Reg::R(rn), Imm::Num(v)) = mf.insts[k] else {
+    let MI::Li(r @ Reg::R(_), Imm::Num(v)) = mf.insts[k] else {
         return None;
     };
-    if !sisd[k] {
-        return None;
-    }
-    let q = held
-        .iter()
-        .find(|(x, y)| **y == v && **x != r)
+    let q = sisd[k]
+        .then(|| held.iter().find(|(x, y)| **y == v && **x != r))
+        .flatten()
         .map(|(x, _)| *x)?;
-    let Reg::R(qn) = q else {
-        return None;
-    };
     let mut users = Vec::new();
     for (j, (mi, &plain_mode)) in mf.insts.iter().zip(sisd).enumerate().take(end).skip(k + 1) {
-        if !plain_mode || !flow_plain(mi) || matches!(mi, MI::Label(_)) {
-            return None;
-        }
-        let (d, u) = mi.defs_uses();
-        let reads = u.contains(&r);
-        if reads {
-            if d.contains(&r) || (matches!(mi, MI::Multi(_)) && rn / 4 != qn / 4) {
-                return None;
-            }
-            users.push(j);
-        }
-        if d.contains(&q) {
-            return None;
-        }
-        if d.contains(&r) {
-            return (!users.is_empty()).then_some((r, q, users));
-        }
-        if matches!(mi, MI::Jump(..)) {
-            return None;
+        match reuse_step(mi, plain_mode, (r, q)) {
+            Reuse::Abort => return None,
+            Reuse::Pass => {}
+            Reuse::Read => users.push(j),
+            Reuse::Ends => return (!users.is_empty()).then_some((r, q, users)),
         }
     }
     None
+}
+
+/// What one instruction after a reusable `Rr = k` means to [`reuse_holder`].
+enum Reuse {
+    /// The readers cannot all move to the holder.
+    Abort,
+    /// It neither reads nor writes `Rr`.
+    Pass,
+    /// It reads `Rr` and can read the holder instead.
+    Read,
+    /// It writes `Rr` without reading it: the readers end before it.
+    Ends,
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// [`Reuse`] of `mi` (in SISD mode on every path when `plain_mode`) for moving the readers of
+/// `r` to its holder `q`.
+fn reuse_step(mi: &MI, plain_mode: bool, (r, q): (Reg, Reg)) -> Reuse {
+    if !plain_mode || reuse_blocked(mi, (r, q)) {
+        return Reuse::Abort;
+    }
+    let (d, u) = mi.defs_uses();
+    match (u.contains(&r), d.contains(&r)) {
+        (true, _) => Reuse::Read,
+        (false, true) => Reuse::Ends,
+        _ if matches!(mi, MI::Jump(..)) => Reuse::Abort,
+        _ => Reuse::Pass,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// Whether `mi` keeps the readers of `r` from moving to its holder `q`: it is not plain, is a
+/// label, writes `q`, reads and writes `r`, or is a multifunction instruction that reads `r`
+/// with `q` in another operand group.
+fn reuse_blocked(mi: &MI, (r, q): (Reg, Reg)) -> bool {
+    if !flow_plain(mi) || matches!(mi, MI::Label(_)) {
+        return true;
+    }
+    let (d, u) = mi.defs_uses();
+    if !u.contains(&r) {
+        return d.contains(&q);
+    }
+    let other_group = matches!((r, q), (Reg::R(a), Reg::R(b)) if a / 4 != b / 4);
+    let split_multi = matches!(mi, MI::Multi(_)) && other_group;
+    split_multi || d.contains(&q) || d.contains(&r)
 }
 
 // TRLC-LINKS: REQ-TC-1350
@@ -283,26 +338,30 @@ fn held_at_block_starts(
             let Some(mut held) = held_in[b].clone() else {
                 continue;
             };
-            for (mi, &on) in mf.insts[s..e].iter().zip(&sisd[s..e]) {
-                step_held(&mut held, mi, on);
-            }
-            for &t in &g.succs[b] {
-                let next = match &held_in[t] {
-                    None => held.clone(),
-                    Some(prev) => prev
-                        .iter()
-                        .filter(|(r, v)| held.get(r) == Some(*v))
-                        .map(|(r, v)| (*r, *v))
-                        .collect(),
-                };
-                if held_in[t].as_ref() != Some(&next) {
-                    held_in[t] = Some(next);
-                    changed = true;
-                }
-            }
+            let block = mf.insts[s..e].iter().zip(&sisd[s..e]);
+            block.for_each(|(mi, &on)| step_held(&mut held, mi, on));
+            let succs = g.succs[b].iter();
+            changed |= succs.fold(false, |c, &t| meet_into(&mut held_in[t], &held) | c);
         }
     }
     held_in
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// Meets `held` into what a block start knows (`slot`; `None`: nothing yet); whether that
+/// changed.
+fn meet_into(slot: &mut Option<BTreeMap<Reg, u32>>, held: &BTreeMap<Reg, u32>) -> bool {
+    let next: BTreeMap<Reg, u32> = match slot {
+        None => held.clone(),
+        Some(prev) => prev
+            .iter()
+            .filter(|(r, v)| held.get(r) == Some(*v))
+            .map(|(r, v)| (*r, *v))
+            .collect(),
+    };
+    let changed = slot.as_ref() != Some(&next);
+    *slot = Some(next);
+    changed
 }
 
 // TRLC-LINKS: REQ-TC-1350

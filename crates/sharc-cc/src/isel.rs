@@ -213,10 +213,9 @@ fn block_labels(s: &mut Sel) {
         keep.then(|| s.mf.label_freq.insert(l, fr));
     }
     if keep && sir::clock::settings::switch_on("SIR_LOOP_TRIPS") {
-        for (b, h) in sir::freq::loop_hints(s.f).into_iter().enumerate() {
-            if let Some(h) = h {
-                s.mf.loop_hints.insert(s.labels[b], h);
-            }
+        let hints = sir::freq::loop_hints(s.f).into_iter().enumerate();
+        for (b, h) in hints.filter_map(|(b, h)| Some((b, h?))) {
+            s.mf.loop_hints.insert(s.labels[b], h);
         }
     }
 }
