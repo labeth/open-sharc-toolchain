@@ -354,6 +354,18 @@ pub const CODEGEN: &[Setting] = &[
          instruction that wrote both its operands (REQ-TC-1333)",
     ),
     s(
+        "SHARC_CC_IMM_FLOW",
+        "0",
+        "a repeated immediate load is dropped when its register holds the value on every path \
+         to it, not only in straight-line code (REQ-TC-1350)",
+    ),
+    s(
+        "SHARC_CC_IMM_REUSE",
+        "0",
+        "with SHARC_CC_IMM_FLOW, an immediate load whose value another data register holds \
+         goes, and its readers read that register (REQ-TC-1350)",
+    ),
+    s(
         "SHARC_CC_MODE_FILL",
         "1",
         "a DAG MODIFY fills the slot after a SIMD toggle (REQ-TC-1280)",

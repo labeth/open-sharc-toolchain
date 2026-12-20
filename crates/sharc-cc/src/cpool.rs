@@ -162,6 +162,191 @@ pub fn drop_repeated_immediates(mf: &mut MFunc) -> usize {
     before - mf.insts.len()
 }
 
+// TRLC-LINKS: REQ-TC-1350
+/// [`drop_repeated_immediates`] along the control flow (`SHARC_CC_IMM_FLOW=1`): an `Rn = k`
+/// goes when `Rn` holds `k` on every path to it, joins and loop back edges included (a
+/// forward must-analysis over crate::regalloc::cfg, as GCC's post-reload CSE does over
+/// extended blocks). The straight-line version forgets everything at a label, so a constant
+/// rematerialised on both sides of a branch inside a loop, or at the top of a loop that sets
+/// it before its back edge and never changes it, was loaded again. SIMD code, and code whose
+/// mode is not known along every path, forgets every register as before. Returns how many it
+/// removed.
+pub fn drop_repeated_immediates_flow(mf: &mut MFunc) -> usize {
+    let g = crate::regalloc::cfg(mf);
+    if g.blocks.is_empty() {
+        return 0;
+    }
+    let (at, _) = crate::simd::simd_states(mf);
+    let sisd: Vec<bool> = (0..mf.insts.len())
+        .map(|k| at[k] == Some(false) && !matches!(mf.insts[k], MI::SimdOn(..) | MI::SimdOff(_)))
+        .collect();
+    let held_in = held_at_block_starts(mf, &g, &sisd);
+    let reuse = sir::clock::settings::switch_on("SHARC_CC_IMM_REUSE");
+    let mut drop = vec![false; mf.insts.len()];
+    let mut renames: Vec<(usize, Reg, Reg)> = Vec::new();
+    for (b, &(s, e)) in g.blocks.iter().enumerate() {
+        let mut held = held_in[b].clone().unwrap_or_default();
+        for k in s..e {
+            if sisd[k] && holds_already(&held, &mf.insts[k]) {
+                drop[k] = true;
+                continue;
+            }
+            if let Some((r, q, users)) = reuse
+                .then(|| reuse_holder(mf, (&held, &sisd), (k, e)))
+                .flatten()
+            {
+                drop[k] = true;
+                held.remove(&r);
+                renames.extend(users.into_iter().map(|j| (j, r, q)));
+                continue;
+            }
+            step_held(&mut held, &mf.insts[k], sisd[k]);
+        }
+    }
+    for (j, r, q) in renames {
+        mf.insts[j].map_regs(&mut |x, def| if !def && x == r { q } else { x });
+    }
+    let before = mf.insts.len();
+    let mut k = 0;
+    mf.insts.retain(|_| {
+        k += 1;
+        !drop[k - 1]
+    });
+    before - mf.insts.len()
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// With `SHARC_CC_IMM_REUSE=1`, for an `Rr = k` at `k` whose value another data register `Rq`
+/// holds (`held`): `(Rr, Rq, users)` when every reader of this `Rr` can read `Rq` instead,
+/// so the load goes. The readers must lie before a write of `Rr` in the same block (`end`
+/// exclusive), in plain SISD instructions that do not write `Rr` or `Rq` before that; a
+/// multifunction instruction reads `Rq` only from `Rr`'s operand group (PGR 9-6). Ending at
+/// a write of `Rr` in the block leaves what the later blocks know unchanged.
+fn reuse_holder(
+    mf: &MFunc,
+    (held, sisd): (&BTreeMap<Reg, u32>, &[bool]),
+    (k, end): (usize, usize),
+) -> Option<(Reg, Reg, Vec<usize>)> {
+    let MI::Li(r @ Reg::R(rn), Imm::Num(v)) = mf.insts[k] else {
+        return None;
+    };
+    if !sisd[k] {
+        return None;
+    }
+    let q = held
+        .iter()
+        .find(|(x, y)| **y == v && **x != r)
+        .map(|(x, _)| *x)?;
+    let Reg::R(qn) = q else {
+        return None;
+    };
+    let mut users = Vec::new();
+    for (j, (mi, &plain_mode)) in mf.insts.iter().zip(sisd).enumerate().take(end).skip(k + 1) {
+        if !plain_mode || !flow_plain(mi) || matches!(mi, MI::Label(_)) {
+            return None;
+        }
+        let (d, u) = mi.defs_uses();
+        let reads = u.contains(&r);
+        if reads {
+            if d.contains(&r) || (matches!(mi, MI::Multi(_)) && rn / 4 != qn / 4) {
+                return None;
+            }
+            users.push(j);
+        }
+        if d.contains(&q) {
+            return None;
+        }
+        if d.contains(&r) {
+            return (!users.is_empty()).then_some((r, q, users));
+        }
+        if matches!(mi, MI::Jump(..)) {
+            return None;
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// The data registers known to hold an immediate at the start of each block of `g` on every
+/// path from the entry (`None`: not reached).
+fn held_at_block_starts(
+    mf: &MFunc,
+    g: &crate::regalloc::Cfg,
+    sisd: &[bool],
+) -> Vec<Option<BTreeMap<Reg, u32>>> {
+    let mut held_in: Vec<Option<BTreeMap<Reg, u32>>> = vec![None; g.blocks.len()];
+    held_in[0] = Some(BTreeMap::new());
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (b, &(s, e)) in g.blocks.iter().enumerate() {
+            let Some(mut held) = held_in[b].clone() else {
+                continue;
+            };
+            for (mi, &on) in mf.insts[s..e].iter().zip(&sisd[s..e]) {
+                step_held(&mut held, mi, on);
+            }
+            for &t in &g.succs[b] {
+                let next = match &held_in[t] {
+                    None => held.clone(),
+                    Some(prev) => prev
+                        .iter()
+                        .filter(|(r, v)| held.get(r) == Some(*v))
+                        .map(|(r, v)| (*r, *v))
+                        .collect(),
+                };
+                if held_in[t].as_ref() != Some(&next) {
+                    held_in[t] = Some(next);
+                    changed = true;
+                }
+            }
+        }
+    }
+    held_in
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// What [`drop_repeated_immediates_flow`] knows after `mi` (known SISD when `sisd`): labels
+/// and the DO instruction keep what is held (the control flow joins at block starts), and so
+/// does a multifunction instruction of plain parts (it writes the registers it defines);
+/// anything else not plain, and any SIMD code, forgets every register.
+fn step_held(held: &mut BTreeMap<Reg, u32>, mi: &MI, sisd: bool) {
+    if !sisd || !flow_plain(mi) {
+        held.clear();
+        return;
+    }
+    for d in mi.defs_uses().0 {
+        held.remove(&d);
+    }
+    if let MI::Li(r @ Reg::R(_), Imm::Num(v)) = mi {
+        held.insert(*r, *v);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1350
+/// Whether [`step_held`] can follow `mi` by its definitions alone.
+fn flow_plain(mi: &MI) -> bool {
+    if let MI::Multi(v) = mi {
+        return v.iter().all(flow_plain);
+    }
+    matches!(
+        mi,
+        MI::Comp(..)
+            | MI::Mov(..)
+            | MI::Li(..)
+            | MI::Ld(..)
+            | MI::St(..)
+            | MI::Modify(..)
+            | MI::ModifyM(..)
+            | MI::Jump(..)
+            | MI::Nop
+            | MI::Loc(..)
+            | MI::LoopEnd(_)
+            | MI::Label(_)
+            | MI::Do(..)
+    )
+}
+
 // ENGMODEL-LINKS: TR-IMM-DROP, TR-IMM-KEEP, EVT-SM-IMM-LOAD
 // TRLC-LINKS: REQ-TC-314
 /// `mi` is `Rn = k` with `Rn` known to hold `k`.
@@ -237,7 +422,11 @@ pub fn pool(mf: &mut MFunc, sym: &str) -> Option<Pool> {
         return None;
     }
     if std::env::var("SHARC_CC_DROP_IMM").map_or(true, |v| v != "0") {
-        drop_repeated_immediates(mf);
+        if sir::clock::settings::switch_on("SHARC_CC_IMM_FLOW") {
+            drop_repeated_immediates_flow(mf);
+        } else {
+            drop_repeated_immediates(mf);
+        }
     }
     let cands = candidates(mf);
     let simd_cands = simd_candidates(mf);
@@ -565,6 +754,86 @@ mod tests {
         assert_eq!(drop_repeated_immediates(&mut mf), 1);
         let left = mf.insts.iter().filter(|m| **m == li()).count();
         assert_eq!(left, 6);
+    }
+
+    /// Along the control flow, `R4 = 7` goes when every path brings 7 in R4: through a
+    /// multifunction instruction, after a join whose sides both load it, and at a loop's top
+    /// when nothing in the loop changes R4. It stays where one path lacks it (the loop back
+    /// edge after a write of R4) and after a call.
+    // TRLC-LINKS: REQ-TC-1350
+    #[test]
+    fn repeated_immediates_are_dropped_along_the_control_flow() {
+        let li = || MI::Li(Reg::R(4), Imm::Num(7));
+        let fadd = MI::Comp(None, Comp::Op2(Op2::FAdd, Reg::R(9), Reg::R(9), Reg::R(8)));
+        let insts = vec![
+            li(),
+            MI::Multi(vec![fmul(), fadd]),
+            li(), // dropped: a multifunction instruction that leaves R4
+            MI::Jump(Some(Cc::Eq), 2, false),
+            fmul(),
+            MI::Label(2),
+            li(), // dropped: both ways into label 2 hold 7
+            MI::Label(3),
+            li(), // dropped: the loop keeps 7 in R4
+            fmul(),
+            MI::Jump(Some(Cc::Ne), 3, false),
+            MI::Label(4),
+            li(), // stays: the back edge below writes R4 first
+            MI::Mov(None, Reg::R(4), Reg::R(5)),
+            MI::Jump(Some(Cc::Ne), 4, false),
+            MI::Call("g".into()),
+            li(), // stays: the call may change it
+            MI::Ret,
+        ];
+        let mut mf = MFunc {
+            name: "f".into(),
+            insts,
+            ..Default::default()
+        };
+        let mut plain = mf.clone();
+        assert_eq!(drop_repeated_immediates(&mut plain), 0);
+        assert_eq!(drop_repeated_immediates_flow(&mut mf), 3);
+        let left = mf.insts.iter().filter(|m| **m == li()).count();
+        assert_eq!(left, 3);
+    }
+
+    /// With `SHARC_CC_IMM_REUSE=1`, `R8 = 7` goes while R4 holds 7 and its reader reads R4;
+    /// `R12 = 7` stays when a multifunction instruction reads it (R4 is in another operand
+    /// group), and `R9 = 7` stays when its register is not written again in the block.
+    // TRLC-LINKS: REQ-TC-1350
+    #[test]
+    fn a_held_immediate_is_read_from_its_holder() {
+        let fadd = |d: u8, a: u8, b: u8| {
+            MI::Comp(None, Comp::Op2(Op2::FAdd, Reg::R(d), Reg::R(a), Reg::R(b)))
+        };
+        let insts = vec![
+            MI::Li(Reg::R(4), Imm::Num(7)),
+            fmul(),
+            MI::Li(Reg::R(8), Imm::Num(7)),
+            fadd(9, 9, 8),
+            MI::Li(Reg::R(8), Imm::Num(3)),
+            MI::Li(Reg::R(12), Imm::Num(7)),
+            MI::Multi(vec![fmul(), fadd(13, 13, 12)]),
+            MI::Li(Reg::R(12), Imm::Num(3)),
+            MI::Li(Reg::R(9), Imm::Num(7)),
+            fadd(10, 10, 9),
+            MI::Ret,
+        ];
+        let mf = MFunc {
+            name: "f".into(),
+            insts,
+            ..Default::default()
+        };
+        let mut off = mf.clone();
+        assert_eq!(drop_repeated_immediates_flow(&mut off), 0);
+        let mut on = mf.clone();
+        let n = sir::clock::settings::with("SHARC_CC_IMM_REUSE", "1", || {
+            drop_repeated_immediates_flow(&mut on)
+        });
+        assert_eq!(n, 1);
+        assert_eq!(on.insts[2], fadd(9, 9, 4));
+        assert!(on.insts.contains(&MI::Li(Reg::R(12), Imm::Num(7))));
+        assert!(on.insts.contains(&MI::Li(Reg::R(9), Imm::Num(7))));
     }
 
     // TRLC-LINKS: REQ-TC-053, REQ-TC-141
