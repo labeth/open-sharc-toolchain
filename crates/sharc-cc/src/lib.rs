@@ -17,6 +17,7 @@ pub mod clockk;
 mod clockk_call;
 mod clockk_diag;
 mod clockk_shim;
+mod clockk_spec;
 pub mod clockprof;
 mod costdump;
 mod costsim;

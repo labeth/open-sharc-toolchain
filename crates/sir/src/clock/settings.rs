@@ -282,6 +282,12 @@ pub const SETTINGS: &[Setting] = &[
          at any count (ksyn.md 5.8)",
     ),
     s(
+        "SIR_CLOCK_AHEAD",
+        "1",
+        "a loop's quiet kernel searched ahead, on the threads its first kernel's search leaves \
+         free; the kernel is the same either way (ksyn.md 5.13)",
+    ),
+    s(
         "SIR_CLOCK_EFFORT",
         "6000",
         "the core's effort budget over the IIs from the bound, in millions of engine steps (0: \

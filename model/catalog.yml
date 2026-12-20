@@ -539,6 +539,18 @@ catalog:
     name: the kernel search checks a packed half whose commutative ops have one pair of role groups
     definition: the swing placement checks the role consistency of a multiplier or ALU half's packed ops with one op
       added, and the half's commutative ops all have the same two role groups (docs/design/ksyn.md 5.12).
+  - id: EVT-KSYN-POOL-IDLE
+    name: a thread of a kernel search's pool has no II left to search while a search waits for a free thread
+    definition: a sweep thread of sharc-ksyn finds no II left to claim while a search was handed to
+      sharc_ksyn::idle::when_idle (docs/design/ksyn.md 5.13).
+  - id: EVT-KSYN-DIAG-AGAIN
+    name: the kernel search diagnoses a register colouring with the lives of an earlier diagnosis on the same thread
+    definition: the swing colouring asks the SAT diagnosis (colorsat::diagnose) for units, life rows, masks, register set
+      and conflict budget it asked for before on the same thread (docs/design/ksyn.md 5.13).
+  - id: EVT-CLOCK-TWO-KERNELS
+    name: the compiler binds a loop with two kernels
+    definition: sir's clocking binds a loop whose plan has a quiet kernel (SIR_CLOCK_MODES=1, clocking.md 4.33) with a
+      driver's kernel prefetch registered (docs/design/ksyn.md 5.13).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

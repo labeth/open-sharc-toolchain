@@ -215,6 +215,7 @@ fn pool_of<'p, 'r>(lanes: &'p [Lane<'r>]) -> Pool<'p, 'r> {
             read_to: lanes.iter().map(|_| false).collect(),
         }),
         lanes,
+        stop: crate::idle::stop_flag(),
     }
 }
 
@@ -234,7 +235,16 @@ fn threads_for(lanes: &[Lane], jobs: u32) -> u32 {
 // TRLC-LINKS: REQ-TC-1061, REQ-TC-1271
 /// `pool`'s work on `threads` threads (on this one when none can be started).
 fn run_pool(pool: &Pool, threads: u32) {
-    let work = || pool.work();
+    let work = || match &pool.stop {
+        None => {
+            pool.work();
+            crate::idle::foreground_ends();
+        }
+        Some(stop) => pool.work_behind(threads, stop),
+    };
+    if pool.stop.is_none() {
+        crate::idle::foreground_begins(threads);
+    }
     if threads == 1 {
         work();
     } else {
@@ -281,6 +291,8 @@ struct Pool<'l, 'r> {
     /// Per lane, read without the book's lock (the watches of its runs).
     lane: Vec<LaneState>,
     book: Mutex<Book>,
+    /// A background pool's stop flag ([`crate::idle::in_background`]); none in the foreground.
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// What the runs of a lane read without a lock.
@@ -312,8 +324,12 @@ impl Pool<'_, '_> {
 
     // TRLC-LINKS: REQ-TC-1061, REQ-TC-1271
     /// The next II to run and its lane: the lowest II any lane may still start (the earlier
-    /// lane on a tie); none past a lane's last II, above an II of it that settled, or needless.
+    /// lane on a tie); none past a lane's last II, above an II of it that settled, or needless,
+    /// and none once a background pool is told to stop.
     fn claim(&self) -> Option<(i32, usize)> {
+        if self.stopped() {
+            return None;
+        }
         let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
         let open = |k: usize| {
             let ii = book.next[k];
@@ -334,30 +350,60 @@ impl Pool<'_, '_> {
     /// of its lane below it settled or its II is needless.
     fn work(&self) {
         while let Some((ii, k)) = self.claim() {
-            let Entry::Run(run) = self.lanes[k].entry else {
-                continue;
-            };
-            let settled = || self.lane[k].low.load(Ordering::SeqCst) < ii || self.needless(k, ii);
-            let watch = Watch {
-                cap: self.lanes[k].budget.unwrap_or(u64::MAX),
-                settled: &settled,
-            };
-            let r = run(ii, &watch);
-            if settles(&r) {
-                self.lane[k].low.fetch_min(ii, Ordering::SeqCst);
+            self.run_claimed((ii, k));
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1380
+    /// [`Pool::work`] of a background pool of `jobs` threads: an II only while a thread of
+    /// search is free ([`crate::idle::background_enters`]); nothing once `stop` is set.
+    fn work_behind(&self, jobs: u32, stop: &std::sync::atomic::AtomicBool) {
+        while crate::idle::background_enters(jobs, stop) {
+            let claimed = self.claim();
+            if let Some(c) = claimed {
+                self.run_claimed(c);
             }
-            let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
-            book.runs[k].insert(ii, r);
-            if book.read_to[k] {
-                continue;
-            }
-            let cap = self.lane[k].cap.load(Ordering::SeqCst);
-            if let Some(w) = read_to(&book.runs[k], &self.lanes[k], cap) {
-                book.read_to[k] = true;
-                drop(book);
-                self.publish(k, w);
+            crate::idle::background_leaves();
+            if claimed.is_none() {
+                break;
             }
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1061, REQ-TC-1062, REQ-TC-1271
+    /// The run of claimed II `ii` of lane `k`, kept in the book and read.
+    fn run_claimed(&self, (ii, k): (i32, usize)) {
+        let Entry::Run(run) = self.lanes[k].entry else {
+            return;
+        };
+        let settled = || {
+            self.lane[k].low.load(Ordering::SeqCst) < ii || self.needless(k, ii) || self.stopped()
+        };
+        let watch = Watch {
+            cap: self.lanes[k].budget.unwrap_or(u64::MAX),
+            settled: &settled,
+        };
+        let r = run(ii, &watch);
+        if settles(&r) {
+            self.lane[k].low.fetch_min(ii, Ordering::SeqCst);
+        }
+        let mut book = self.book.lock().unwrap_or_else(|e| e.into_inner());
+        book.runs[k].insert(ii, r);
+        if book.read_to[k] {
+            return;
+        }
+        let cap = self.lane[k].cap.load(Ordering::SeqCst);
+        if let Some(w) = read_to(&book.runs[k], &self.lanes[k], cap) {
+            book.read_to[k] = true;
+            drop(book);
+            self.publish(k, w);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1380
+    /// Whether this is a background pool that was told to stop.
+    fn stopped(&self) -> bool {
+        self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))
     }
 
     // TRLC-LINKS: REQ-TC-1271

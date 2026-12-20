@@ -44,6 +44,7 @@
 //! the driver's decision are on whenever kernels are).
 //! `SIR_CLOCK_CACHE=FILE` keeps the engine's search cache (a file, not a setting).
 
+use crate::clockk_spec::{Mode, Out};
 use sharc_isa::target::Cpu;
 use sharc_ksyn::emit::Kernel;
 use sharc_ksyn::{ksd, model::Model, prep::Ctx, search};
@@ -265,6 +266,9 @@ pub fn take_capped() -> Option<String> {
 pub fn with<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
     if sir::clock::kernel_enabled() {
         sir::clock::set_kernel_maker(for_target);
+        if settings::not_off("SIR_CLOCK_AHEAD") {
+            sir::clock::set_kernel_prefetch((prefetch, prefetch_end));
+        }
     }
     let prev = CPU.with(|c| c.replace(Some(cpu)));
     let r = f();
@@ -422,7 +426,12 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
     if let Some((_, s)) = recorded(cx, key, cache.as_deref()) {
         return Ok(s);
     }
-    found(key, cache.as_deref(), search::search_why(cx, b))
+    let ahead = crate::clockk_spec::take(&[cx], (Mode::Single, &[key], &[]));
+    let got = match ahead {
+        Some(Out::Single(got)) => *got,
+        _ => search::search_why(cx, b),
+    };
+    found(key, cache.as_deref(), got)
 }
 
 // TRLC-LINKS: REQ-TC-834
@@ -486,18 +495,7 @@ type RacedSchedule = Option<Result<Scheduled, String>>;
 /// loses to a form the race searched or replayed.
 fn schedule_raced(cxs: &[&Ctx], (b, whole): (&search::Budget, bool)) -> Vec<RacedSchedule> {
     let cache = cache_file();
-    let keys: Vec<u64> = cxs.iter().map(|cx| sharc_ksyn::cache::key(cx, b)).collect();
-    let known: Vec<Option<(sharc_ksyn::cache::Record, Scheduled)>> = cxs
-        .iter()
-        .zip(&keys)
-        .map(|(cx, &key)| recorded(cx, key, cache.as_deref()))
-        .collect();
-    let prior = |(k, key): (&Option<(sharc_ksyn::cache::Record, Scheduled)>, &u64)| match k {
-        Some((r, _)) => search::Prior::Found(r.ii),
-        None if whole => search::Prior::Whole,
-        None => above_get(*key, cache.as_deref()).map_or(search::Prior::None, search::Prior::Above),
-    };
-    let priors: Vec<search::Prior> = known.iter().zip(&keys).map(prior).collect();
+    let (keys, known, priors) = knowledge(cxs, (b, whole));
     let forms: Vec<search::Form> = cxs
         .iter()
         .zip(&priors)
@@ -507,9 +505,13 @@ fn schedule_raced(cxs: &[&Ctx], (b, whole): (&search::Budget, bool)) -> Vec<Race
             prior,
         })
         .collect();
+    let ahead = || crate::clockk_spec::take(cxs, (Mode::Raced(whole), &keys, &priors));
     let raced = match priors.iter().all(|p| matches!(p, search::Prior::Found(_))) {
         true => Vec::new(),
-        false => search::race_why(&forms, b.jobs),
+        false => match ahead() {
+            Some(Out::Raced(raced)) => raced,
+            _ => search::race_why(&forms, b.jobs),
+        },
     };
     let mut raced = raced.into_iter();
     let out = known.into_iter().zip(keys).map(|(k, key)| {
@@ -525,6 +527,104 @@ fn schedule_raced(cxs: &[&Ctx], (b, whole): (&search::Budget, bool)) -> Vec<Race
         }
     });
     out.collect()
+}
+
+/// What a race of forms knows before it runs: each form's cache key, its record (with the
+/// schedule it replays) and its prior.
+type Knowledge = (
+    Vec<u64>,
+    Vec<Option<(sharc_ksyn::cache::Record, Scheduled)>>,
+    Vec<search::Prior>,
+);
+
+// TRLC-LINKS: REQ-TC-1271, REQ-TC-1272, REQ-TC-1382
+/// What this process and the cache file know of the forms `cxs` within budget `b`, raced each
+/// whole with `whole` ([`schedule_raced`]).
+fn knowledge(cxs: &[&Ctx], (b, whole): (&search::Budget, bool)) -> Knowledge {
+    let cache = cache_file();
+    let keys: Vec<u64> = cxs.iter().map(|cx| sharc_ksyn::cache::key(cx, b)).collect();
+    let known: Vec<Option<(sharc_ksyn::cache::Record, Scheduled)>> = cxs
+        .iter()
+        .zip(&keys)
+        .map(|(cx, &key)| recorded(cx, key, cache.as_deref()))
+        .collect();
+    let prior = |(k, key): (&Option<(sharc_ksyn::cache::Record, Scheduled)>, &u64)| match k {
+        Some((r, _)) => search::Prior::Found(r.ii),
+        None if whole => search::Prior::Whole,
+        None => above_get(*key, cache.as_deref()).map_or(search::Prior::None, search::Prior::Above),
+    };
+    let priors: Vec<search::Prior> = known.iter().zip(&keys).map(prior).collect();
+    (keys, known, priors)
+}
+
+// TRLC-LINKS: REQ-TC-1382
+/// Makes the search for request `r` (the quiet kernel of a loop whose first kernel is about to
+/// be searched, docs/design/ksyn.md 5.13) ready to run ahead, as [`make`] would search it: not
+/// under [`deferring`], nor when everything it would search is known.
+pub fn prefetch(r: &Request) {
+    if ASKS.with(|a| a.borrow().is_some()) {
+        return;
+    }
+    let cpu = CPU.with(|c| c.get()).unwrap_or_else(crate::target::cpu);
+    if let Some(plan) = ahead_plan(r, cpu) {
+        crate::clockk_spec::ahead(plan);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1382
+/// Stops the searches ahead no request took ([`prefetch`]).
+pub fn prefetch_end() {
+    crate::clockk_spec::end();
+}
+
+// TRLC-LINKS: REQ-TC-1382
+/// The search [`kernel_of`] starts for request `r` on `cpu`: the descriptions it searches
+/// first and how (its forms raced, or one description), with their keys and priors; none when
+/// nothing is left to search.
+fn ahead_plan(r: &Request, cpu: Cpu) -> Option<crate::clockk_spec::Plan> {
+    let forms = forms(r, cpu);
+    let (texts, mode) = match (r.reserve_pm.is_some(), forms.len()) {
+        (_, 0) => return None,
+        (false, 1) => (vec![dm_text(&forms[0])], Mode::Single),
+        (true, 1) => (forms, Mode::Single),
+        (false, _) => (
+            forms.iter().map(|t| dm_text(t)).collect(),
+            Mode::Raced(false),
+        ),
+        (true, _) => (forms, Mode::Raced(true)),
+    };
+    let tf = setting("SIR_CLOCK_TF") != 0;
+    let model = Model::new(cpu).with_tf(tf);
+    let descs: Vec<sharc_ksyn::desc::Desc> = texts
+        .iter()
+        .map(|t| ksd::parse(t).ok())
+        .collect::<Option<_>>()?;
+    let cxs: Vec<Ctx> = descs.iter().map(|d| Ctx::new(d, model)).collect();
+    let refs: Vec<&Ctx> = cxs.iter().collect();
+    let mut b = budget();
+    b.log |= crate::clockk_diag::on();
+    let (keys, known, priors) = match mode {
+        Mode::Single => knowledge(&refs, (&b, true)),
+        Mode::Raced(whole) => knowledge(&refs, (&b, whole)),
+    };
+    if known.iter().all(Option::is_some) {
+        return None;
+    }
+    let priors = match mode {
+        Mode::Single => Vec::new(),
+        Mode::Raced(_) => priors,
+    };
+    let shown: Vec<String> = keys.iter().map(|k| format!("{k:016x}")).collect();
+    crate::clockk_diag::log(&format!("ahead: {mode:?} keys {}", shown.join(" ")));
+    Some(crate::clockk_spec::Plan {
+        texts,
+        cpu,
+        tf,
+        b,
+        mode,
+        keys,
+        priors,
+    })
 }
 
 // TRLC-LINKS: REQ-TC-834

@@ -114,6 +114,19 @@ pub type KernelMaker = fn(&Request) -> Result<Bound, String>;
 
 static MAKER: std::sync::OnceLock<KernelMaker> = std::sync::OnceLock::new();
 
+/// What a driver does with a kernel request before it comes (docs/design/ksyn.md 5.13): make
+/// its search ready to run ahead, and stop the searches ahead no request took.
+pub type KernelPrefetch = (fn(&Request), fn());
+
+static PREFETCH: std::sync::OnceLock<KernelPrefetch> = std::sync::OnceLock::new();
+
+// TRLC-LINKS: REQ-TC-1382
+/// Registers the driver's kernel prefetch (once per process; later calls are ignored): the
+/// pipeline hands it a loop's quiet kernel request before it searches the loop's first kernel.
+pub fn set_kernel_prefetch(p: KernelPrefetch) {
+    let _ = PREFETCH.set(p);
+}
+
 thread_local! {
     /// What the loops bound on this thread added, until the driver takes it.
     static ADDED: std::cell::RefCell<Added> = std::cell::RefCell::new(Added::default());
@@ -313,6 +326,10 @@ fn bind_planned(
         false => (lf.clone(), None),
     };
     let lf = &lf;
+    let _ahead = match &quiet {
+        Some(Ok(q)) => prefetch_quiet(f, (lf, q, &names, resume), &how),
+        _ => None,
+    };
     let enter = f.blocks[lf.l.pre].term.clone();
     let before = f.blocks.len();
     let mut added = bind_kernel(f, (lf, plan, &names, None), (how, &mut *make))?;
@@ -328,6 +345,51 @@ fn bind_planned(
     };
     trace(f, lf.l.header, &note);
     Ok(added)
+}
+
+/// Stops the searches ahead of a loop when its binding ends ([`KernelPrefetch`]).
+struct Ahead(fn());
+
+impl Drop for Ahead {
+    // TRLC-LINKS: REQ-TC-1382
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1382
+/// Hands the driver's prefetch ([`set_kernel_prefetch`]) the request of the quiet kernel `q`
+/// of the loop of `lf` as its binding will ask for it after the first kernel's (its
+/// description from the function as it is now, before the first binding); what stops the
+/// searches ahead when dropped. Nothing when no prefetch is registered, the gain decision
+/// refused the quiet kernel, or its description fails.
+fn prefetch_quiet(
+    f: &Function,
+    (lf, q, names, resume): (&lift::Lifted, &modes::Quiet, &bind::Names, Option<Block>),
+    how: &Guard,
+) -> Option<Ahead> {
+    let (start, end) = *PREFETCH.get()?;
+    let quiet = names.quiet();
+    if refused(&quiet.kernel) {
+        return None;
+    }
+    let leave = resume.map(|_| q.force_word);
+    let (desc, _) = describe_kernel(f, (lf, &q.plan, &quiet, leave), how).ok()?;
+    let func = f.name.clone();
+    let req = Request {
+        desc: &desc,
+        routine: &quiet.routine,
+        exact: &quiet.exact,
+        func: &func,
+        today: 0,
+        env: None,
+        reserve: resident::room(f),
+        reserve_pm: resident::pm_room(f).map(|r| r.words),
+        fast_fire: fast_fire_on(how),
+        pairs_with: Some(format!("_{}", names.kernel)),
+    };
+    start(&req);
+    Some(Ahead(end))
 }
 
 // TRLC-LINKS: REQ-TC-1053, REQ-TC-1103
@@ -426,24 +488,6 @@ fn bind_quiet(
     }
 }
 
-// TRLC-LINKS: REQ-TC-1102
-/// `desc` with the leave word of the quiet kernel `alt` gives ([`bind::Alt::leave`]), when
-/// it has one: without one the kernel never leaves, and the resume is never taken.
-fn with_leave(
-    f: &mut Function,
-    (lf, alt): (&lift::Lifted, Option<&bind::Alt>),
-    mut desc: KernelDesc,
-) -> KernelDesc {
-    if let Some(coef) = alt.and_then(|a| a.leave) {
-        let note = match desc.with_leave(coef) {
-            true => "the quiet kernel leaves when a mode turns on",
-            false => "the quiet kernel has no leave word",
-        };
-        trace(f, lf.l.header, note);
-    }
-    desc
-}
-
 // TRLC-LINKS: REQ-TC-1103
 /// The resume block of a loop with two kernels (clocking.md 4.36): a block between the
 /// preheader and the header whose parameter is the first sample, which becomes the loop's
@@ -481,6 +525,55 @@ fn bind_kernel(
     (lf, plan, names, alt): (&lift::Lifted, &plan::Plan, &bind::Names, Option<&bind::Alt>),
     (how, make): Bind,
 ) -> Result<Added, String> {
+    let leave = alt.and_then(|a| a.leave);
+    let (desc, kept) = describe_kernel(f, (lf, plan, names, leave), &how)?;
+    if leave.is_some() {
+        let note = match kept {
+            true => "the quiet kernel leaves when a mode turns on",
+            false => "the quiet kernel has no leave word",
+        };
+        trace(f, lf.l.header, note);
+    }
+    let fast_fire = fast_fire_on(&how);
+    let slice = fast_fire && slice_on(&how);
+    let rest_eq = fast_fire && settings::on("SIR_CLOCK_REST");
+    let job = bind::Job {
+        lf,
+        plan,
+        desc: &desc,
+        names,
+        fast_fire,
+        slice,
+        rest_eq,
+        alt,
+    };
+    if let Some(path) = std::env::var_os("SIR_CLOCK_KSD").filter(|_| desc.after) {
+        // The description as the engine gets it (with what the guard keeps).
+        let _ = std::fs::write(path, &desc.ksd);
+    }
+    if desc.after {
+        let kept = format!("the guard keeps {:?} for words {:?}", desc.kept, desc.old);
+        trace(f, lf.l.header, &kept);
+    }
+    let added = bind::bind(f, &job, make)?;
+    trace(
+        f,
+        lf.l.header,
+        &format!("bound to kernel _{}", names.kernel),
+    );
+    Ok(added)
+}
+
+// TRLC-LINKS: REQ-TC-833, REQ-TC-1053, REQ-TC-1102, REQ-TC-1382
+/// The description of the kernel of `plan` for the loop of `lf` in `f` with the names `names`
+/// (with what a call guard keeps), with the leave word `leave` when the kernel has one, and
+/// whether it kept that word ([`KernelDesc::with_leave`]). `f` is not changed.
+fn describe_kernel(
+    f: &Function,
+    (lf, plan, names, leave): (&lift::Lifted, &plan::Plan, &bind::Names, Option<u32>),
+    how: &Guard,
+) -> Result<(KernelDesc, bool), String> {
+    let how = *how;
     let mut opt = KernelOptions {
         name: names.kernel.clone(),
         routine: names.routine.clone(),
@@ -502,7 +595,7 @@ fn bind_kernel(
         fast_fire,
         slice,
         rest_eq,
-        alt,
+        alt: None,
     };
     let first = kdesc::describe(plan, &params, &opt)?;
     let desc = match how.exit {
@@ -515,23 +608,9 @@ fn bind_kernel(
             kdesc::describe(plan, &params, &opt)?
         }
     };
-    let desc = with_leave(f, (lf, alt), desc);
-    let job = job(&desc);
-    if let Some(path) = std::env::var_os("SIR_CLOCK_KSD").filter(|_| desc.after) {
-        // The description as the engine gets it (with what the guard keeps).
-        let _ = std::fs::write(path, &desc.ksd);
-    }
-    if desc.after {
-        let kept = format!("the guard keeps {:?} for words {:?}", desc.kept, desc.old);
-        trace(f, lf.l.header, &kept);
-    }
-    let added = bind::bind(f, &job, make)?;
-    trace(
-        f,
-        lf.l.header,
-        &format!("bound to kernel _{}", names.kernel),
-    );
-    Ok(added)
+    let mut desc = desc;
+    let kept = leave.is_some_and(|coef| desc.with_leave(coef));
+    Ok((desc, kept))
 }
 
 // TRLC-LINKS: REQ-TC-835

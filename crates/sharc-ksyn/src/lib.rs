@@ -25,6 +25,7 @@ mod emit_frame;
 mod emit_loop;
 mod emit_once;
 mod emit_ptr;
+pub mod idle;
 pub mod ims;
 pub mod ir;
 pub mod ksd;
