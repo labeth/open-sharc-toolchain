@@ -331,6 +331,76 @@ pub const SETTINGS: &[Setting] = &[
     ),
 ];
 
+/// Switches of code generation outside the clocking pipeline whose defaults may differ per
+/// CPU, in the same form (REQ-TC-1334): read with [`switch_on`], which takes the CPU of
+/// [`with_cpu`]. Each is on at `1`.
+pub const CODEGEN: &[Setting] = &[
+    s(
+        "SHARC_CC_COST_SIM",
+        "0",
+        "the cost estimate counts what the simulator charges: issued words, mode writes, \
+         whole-instruction hazards, taken branches, the SHARC+ conflicting fetch \
+         (docs/perf.md, REQ-TC-1311)",
+    ),
+    s(
+        "SHARC_CC_ROT_CLOSE",
+        "0",
+        "close rotation choices are finished both ways (REQ-TC-1332)",
+    ),
+    s(
+        "SHARC_CC_MODE_FILL",
+        "0",
+        "a DAG MODIFY fills the slot after a SIMD toggle (REQ-TC-1280)",
+    ),
+    s(
+        "SHARC_CC_POSTMOD_PAST",
+        "0",
+        "post-modify folding past other pointer steps (REQ-TC-1281)",
+    ),
+    s(
+        "SIR_SHARE_OFFSETS",
+        "0",
+        "delay-line taps of one write position share `x + c` (REQ-TC-1282)",
+    ),
+    s(
+        "SIR_STEADY_REENTRY",
+        "0",
+        "a steady-state copy is entered after the first iterations (REQ-TC-1283)",
+    ),
+];
+
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1334
+/// The setting `name` of [`SETTINGS`] or [`CODEGEN`].
+fn find(name: &str) -> Option<&'static Setting> {
+    SETTINGS.iter().chain(CODEGEN).find(|x| x.name == name)
+}
+
+thread_local! {
+    /// The CPU of the compilation on this thread ([`with_cpu`]).
+    static CPU: std::cell::Cell<Option<Cpu>> = const { std::cell::Cell::new(None) };
+}
+
+// TRLC-LINKS: REQ-TC-1334
+/// Runs `f` compiling for `cpu` on this thread: [`switch_on`] takes its defaults (sharc-cc
+/// sets it with its target).
+pub fn with_cpu<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
+    let old = CPU.with(|c| c.replace(Some(cpu)));
+    let r = f();
+    CPU.with(|c| c.set(old));
+    r
+}
+
+// TRLC-LINKS: REQ-TC-1334
+/// Whether switch `name` ([`SETTINGS`] or [`CODEGEN`]) is on, `1`, for the CPU of
+/// [`with_cpu`] (its default when the variable is not set).
+///
+/// # Panics
+///
+/// When `name` is in neither table.
+pub fn switch_on(name: &str) -> bool {
+    value_in(name, CPU.with(std::cell::Cell::get)) == "1"
+}
+
 thread_local! {
     /// Values set for this thread by [`with`], over the environment and the defaults.
     static OVER: std::cell::RefCell<Vec<(&'static str, &'static str)>> =
@@ -343,12 +413,9 @@ thread_local! {
 ///
 /// # Panics
 ///
-/// When `name` is not in [`SETTINGS`].
+/// When `name` is not in [`SETTINGS`] or [`CODEGEN`].
 pub fn with<T>(name: &'static str, value: &'static str, f: impl FnOnce() -> T) -> T {
-    assert!(
-        SETTINGS.iter().any(|x| x.name == name),
-        "{name} is not a clocking setting"
-    );
+    assert!(find(name).is_some(), "{name} is not a setting");
     OVER.with(|o| o.borrow_mut().push((name, value)));
     struct Pop;
     impl Drop for Pop {
@@ -367,7 +434,7 @@ pub fn with<T>(name: &'static str, value: &'static str, f: impl FnOnce() -> T) -
 ///
 /// # Panics
 ///
-/// When `name` is not in [`SETTINGS`] (a programming error: every setting has a default).
+/// When `name` is not in [`SETTINGS`] or [`CODEGEN`] (a programming error: every setting has a default).
 pub fn value(name: &str) -> String {
     value_in(name, None)
 }
@@ -378,7 +445,7 @@ pub fn value(name: &str) -> String {
 ///
 /// # Panics
 ///
-/// When `name` is not in [`SETTINGS`].
+/// When `name` is not in [`SETTINGS`] or [`CODEGEN`].
 pub fn value_on(name: &str, cpu: Cpu) -> String {
     value_in(name, Some(cpu))
 }
@@ -386,8 +453,8 @@ pub fn value_on(name: &str, cpu: Cpu) -> String {
 // TRLC-LINKS: REQ-TC-943, REQ-TC-1180
 /// The value of setting `name`, with the default of `cpu` if one is given.
 fn value_in(name: &str, cpu: Option<Cpu>) -> String {
-    let Some(d) = SETTINGS.iter().find(|x| x.name == name) else {
-        panic!("{name} is not a clocking setting");
+    let Some(d) = find(name) else {
+        panic!("{name} is not a setting");
     };
     let over = OVER.with(|o| o.borrow().iter().rev().find(|x| x.0 == name).map(|x| x.1));
     if let Some(v) = over {
@@ -425,7 +492,7 @@ pub fn number_on(name: &str, cpu: Cpu) -> u32 {
 // TRLC-LINKS: REQ-TC-943, REQ-TC-1180
 /// Number `name`, with the default of `cpu` if one is given.
 fn number_in(name: &str, cpu: Option<Cpu>) -> u32 {
-    let d = SETTINGS.iter().find(|x| x.name == name);
+    let d = find(name);
     let default = d.and_then(|d| d.default_on(cpu).parse().ok()).unwrap_or(0);
     value_in(name, cpu).parse().unwrap_or(default)
 }
@@ -461,6 +528,26 @@ mod tests {
         for (name, value) in want {
             assert_eq!(default(name), value, "{name}");
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1334
+    /// A code-generation switch reads its table default, gives way to a set value on this
+    /// thread, and takes the CPU of `with_cpu`.
+    #[test]
+    fn a_codegen_switch_reads_the_table() {
+        let name = "SHARC_CC_ROT_CLOSE";
+        let d = CODEGEN.iter().find(|x| x.name == name).unwrap();
+        if std::env::var_os(name).is_none() {
+            for cpu in Cpu::ALL {
+                let want = d.default_on(Some(cpu)) == "1";
+                assert_eq!(with_cpu(cpu, || switch_on(name)), want, "{cpu:?}");
+            }
+        }
+        with(name, "1", || assert!(switch_on(name)));
+        with(name, "0", || assert!(!switch_on(name)));
+        assert!(CODEGEN
+            .iter()
+            .all(|x| !SETTINGS.iter().any(|y| y.name == x.name)));
     }
 
     // TRLC-LINKS: REQ-TC-1180

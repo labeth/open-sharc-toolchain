@@ -1418,7 +1418,7 @@ fn press_clearly_cheaper(pressed: u64, plain: u64) -> bool {
 /// Whether a close rotation choice keeps the other allocation as a runner-up
 /// (`SHARC_CC_ROT_CLOSE=1`; off by default).
 fn rot_runners_up() -> bool {
-    std::env::var_os("SHARC_CC_ROT_CLOSE").is_some_and(|v| v == "1")
+    sir::clock::settings::switch_on("SHARC_CC_ROT_CLOSE")
 }
 
 // TRLC-LINKS: REQ-TC-220, REQ-TC-175
@@ -2427,7 +2427,7 @@ fn emitted_words(m: &mir::MI, func: &str) -> u32 {
 /// Whether the cost model counts what the simulator charges and the plain model leaves out
 /// (`SHARC_CC_COST_SIM=1`, off by default; crate::costsim).
 pub(crate) fn cost_sim() -> bool {
-    costsim::forced() || std::env::var_os("SHARC_CC_COST_SIM").is_some_and(|v| v == "1")
+    costsim::forced() || sir::clock::settings::switch_on("SHARC_CC_COST_SIM")
 }
 
 // TRLC-LINKS: REQ-TC-053
@@ -2987,12 +2987,14 @@ fn clock_question(f: &sir::Function) -> bool {
     v.discharged()
 }
 
-// TRLC-LINKS: REQ-TC-200, REQ-TC-203
+// TRLC-LINKS: REQ-TC-200, REQ-TC-203, REQ-TC-1334
 /// `sir::opt::optimize` with the hooks: observers see every pass, and the
-/// [`hooks::Point::AfterSirOpt`] passes run after it.
+/// [`hooks::Point::AfterSirOpt`] passes run after it (with the settings' defaults of the CPU).
 pub fn optimize_with(m: &mut Module, o: &driver::Opts, hk: &hooks::Active) -> Result<(), String> {
-    clockk::with(o.cpu, || {
-        sir::laneinterleave::with_wide_simd(!o.cpu.has_dp(), || optimize_sir(m, hk))
+    sir::clock::settings::with_cpu(o.cpu, || {
+        clockk::with(o.cpu, || {
+            sir::laneinterleave::with_wide_simd(!o.cpu.has_dp(), || optimize_sir(m, hk))
+        })
     })?;
     hk.run_ir(hooks::Point::AfterSirOpt, m, o)
 }

@@ -11,9 +11,10 @@ thread_local! {
     static CPU: Cell<Cpu> = const { Cell::new(Cpu::Adsp2146x) };
 }
 
-// TRLC-LINKS: REQ-TC-094
+// TRLC-LINKS: REQ-TC-094, REQ-TC-1334
 /// Runs `f` with `cpu` as the target of this thread, its `double` model (sir::dpplus)
-/// included, so interpretation and constant folding compute what the target computes.
+/// included, so interpretation and constant folding compute what the target computes, and
+/// the settings' defaults of `cpu` (sir::clock::settings::with_cpu).
 pub fn with<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
     let model = if cpu.has_dp() {
         sir::dpplus::DoubleModel::SharcPlus
@@ -21,7 +22,7 @@ pub fn with<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
         sir::dpplus::DoubleModel::Ieee
     };
     let prev = CPU.with(|c| c.replace(cpu));
-    let r = sir::dpplus::with_model(model, f);
+    let r = sir::clock::settings::with_cpu(cpu, || sir::dpplus::with_model(model, f));
     CPU.with(|c| c.set(prev));
     r
 }

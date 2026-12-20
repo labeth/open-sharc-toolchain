@@ -379,7 +379,7 @@ fn find_post_modify(
 /// (`MODIFY(I8, 1); MODIFY(I9, 1); MODIFY(I10, 1)`), and each touches only its own
 /// registers, which [`touches_reg`] still checks.
 fn past_other_modifies() -> bool {
-    std::env::var_os("SHARC_CC_POSTMOD_PAST").is_some_and(|v| v == "1")
+    sir::clock::settings::switch_on("SHARC_CC_POSTMOD_PAST")
 }
 
 // TRLC-LINKS: REQ-TC-053

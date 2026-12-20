@@ -42,7 +42,7 @@ const CONTEXT: usize = 8;
 // TRLC-LINKS: REQ-TC-1280
 /// Whether toggles are filled (`SHARC_CC_MODE_FILL=1`; off by default).
 pub fn enabled() -> bool {
-    std::env::var_os("SHARC_CC_MODE_FILL").is_some_and(|v| v == "1")
+    sir::clock::settings::switch_on("SHARC_CC_MODE_FILL")
 }
 
 // TRLC-LINKS: REQ-TC-1280

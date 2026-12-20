@@ -178,7 +178,7 @@ fn rewrite(
 // TRLC-LINKS: REQ-TC-1282
 /// Whether [`share_offsets`] runs (`SIR_SHARE_OFFSETS=1`; off by default).
 pub fn share_on() -> bool {
-    std::env::var("SIR_SHARE_OFFSETS").is_ok_and(|v| v == "1")
+    crate::clock::settings::switch_on("SIR_SHARE_OFFSETS")
 }
 
 // TRLC-LINKS: REQ-TC-360, REQ-TC-1282

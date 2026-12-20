@@ -312,7 +312,7 @@ fn version(f: &mut Function, (l, reenter): (&mut Loop, bool), c: Cand) -> (LoopC
 /// crate::steadymem; off by default).
 // TRLC-LINKS: REQ-TC-1283
 pub(crate) fn reentry_on() -> bool {
-    std::env::var("SIR_STEADY_REENTRY").is_ok_and(|v| v == "1")
+    crate::clock::settings::switch_on("SIR_STEADY_REENTRY")
 }
 
 /// `cmp.eq a, b` at the end of block `b`.

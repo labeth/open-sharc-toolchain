@@ -12057,3 +12057,23 @@ requirements:
   - test
   verificationCriteria: faust_schroeder on the adsp-2156x with SHARC_CC_COST_SIM=1 is no slower than without; 0 of 192
     listings differ with the setting off.
+- id: REQ-TC-1334
+  title: Code-generation switches with a default per processor
+  text: When the compiler reads one of its code-generation switches (the cost terms the simulator charges, close
+    rotation choices, multiplier-operand distance, filled SIMD toggles, post-modify past pointer steps, shared tap
+    offsets, steady re-entry), the toolchain shall take the value set in the environment, else the switch's default for
+    the processor it compiles for, else its general default, from one table.
+  status: draft
+  notes: |-
+    Drafted by agent cost2 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN, switch_on and with_cpu (set by
+    sharc-cc target::with and optimize_with), in the form of the clocking settings (REQ-TC-1180). The general defaults are
+    unchanged by this requirement.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sir clock::settings tests a_codegen_switch_reads_the_table; 0 of 192 listings differ.
