@@ -203,8 +203,36 @@ struct Allocated {
     rotated: Option<usize>,
 }
 
+/// An allocation: the code and the registers it uses.
+type Alloc = (MFunc, std::collections::BTreeSet<mir::Reg>);
+
+// TRLC-LINKS: REQ-TC-220, REQ-TC-1332
+/// `cands` without those whose code an earlier one has ([`Allocated::same_code`]).
+fn distinct(cands: Vec<Allocated>) -> Vec<Allocated> {
+    let mut out: Vec<Allocated> = Vec::new();
+    for a in cands {
+        if !out.iter().any(|o| o.same_code(&a)) {
+            out.push(a);
+        }
+    }
+    out
+}
+
 impl Allocated {
-    // TRLC-LINKS: REQ-TC-220
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-1332
+    /// The allocation `(mf, used)` of this one's selection with modify registers rotated
+    /// within `window`.
+    fn rotated_to(&self, window: usize, (mf, used): Alloc) -> Allocated {
+        Allocated {
+            base: self.base.clone(),
+            mf,
+            used,
+            rotated: Some(window),
+            steered: self.steered,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-220, REQ-TC-1332
     /// Whether `other` has the same code to finish: its selection, its allocation and the
     /// registers it uses, every field of them ([`FnCompiler::finish_allocated`] reads no
     /// other; steering and rotation are only how the allocation came about).
@@ -811,12 +839,11 @@ impl<'a> FnCompiler<'a> {
         first: Allocated,
     ) -> Result<Vec<Allocated>, Unsupported> {
         let first = self.steered_variant(f, first)?;
+        let first = self.rotated_variant(f, first)?;
         let mut out = Vec::new();
-        for r in self.rotated_variants(f, first)? {
-            for a in self.fixed_m_variant(f, r)? {
-                let a = self.paired_variant(f, a)?;
-                out.extend(self.mf_paired_variant(f, a)?);
-            }
+        for a in self.fixed_m_variant(f, first)? {
+            let a = self.paired_variant(f, a)?;
+            out.extend(self.mf_paired_variant(f, a)?);
         }
         Ok(out)
     }
@@ -923,57 +950,27 @@ impl<'a> FnCompiler<'a> {
         })
     }
 
-    // TRLC-LINKS: REQ-TC-096, REQ-TC-950
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-950, REQ-TC-1332
     /// `cur`, or the allocation of its code with modify registers rotated
     /// (regalloc::with_m_rotation) when that is estimated faster ([`best_size`], which
     /// prices DAG write-use stalls, plus the saves of the callee-saved registers it adds),
     /// for code with allocatable M registers. Each window of regalloc::ROTATE_WINDOWS is
     /// tried and the cheapest estimate kept (the widest on a tie): a wider window can take
-    /// one more callee-saved register without a stall less in the loop.
+    /// one more callee-saved register without a stall less in the loop. With
+    /// [`rot_runners_up`], when the estimates are close ([`Choice::close`], or another window
+    /// as close to the cheapest), the finished code decides ([`FnCompiler::finished_rotation`]):
+    /// the rotation is chosen before the later passes, which can change the order.
     fn rotated_variant(&self, f: &sir::Function, cur: Allocated) -> Result<Allocated, Unsupported> {
-        let mut v = self.rotated_variants(f, cur)?;
-        Ok(v.swap_remove(0))
-    }
-
-    // TRLC-LINKS: REQ-TC-096, REQ-TC-950, REQ-TC-1332
-    /// [`FnCompiler::rotated_variant`]'s choice first; with [`rot_runners_up`] followed by the
-    /// other allocation when the estimates are close ([`Choice::runners_up`]) and by the other
-    /// rotation windows estimated as close to the chosen one: the rotation is chosen on an
-    /// estimate before the later passes, so only the finished code can tell.
-    fn rotated_variants(
-        &self,
-        f: &sir::Function,
-        cur: Allocated,
-    ) -> Result<Vec<Allocated>, Unsupported> {
         let ctx = replay_ctx(&cur.base) ^ u64::from(cur.steered);
         if replayed("rot", ctx) == Some(false) {
-            return Ok(vec![cur]);
+            return Ok(cur);
         }
-        // A callee-saved register the rotation adds costs its save and restore per call
-        // (a DAG1 one through R2, frame::save_restore_cost).
-        let saves = |used: &std::collections::BTreeSet<mir::Reg>| -> u64 {
-            used.difference(&cur.used)
-                .filter(|r| !regalloc::caller_saved(**r))
-                .map(|r| frame::save_restore_cost(*r))
-                .sum()
-        };
-        let mut tried: Vec<(u64, usize, (MFunc, std::collections::BTreeSet<mir::Reg>))> =
-            Vec::new();
-        for window in regalloc::ROTATE_WINDOWS {
-            let Some(a) = self.rotated_with(f, &cur, window)? else {
-                continue;
-            };
-            let c = best_size(&a.0) + saves(&a.1);
-            if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
-                eprintln!("rotation window {window} {}: {c}", f.name);
-            }
-            tried.push((c, window, a));
-        }
+        let mut tried = self.rotation_windows(f, &cur)?;
         // The cheapest, the widest window on a tie (the first of ROTATE_WINDOWS).
         let Some(at) = (0..tried.len()).min_by_key(|i| (tried[*i].0, *i)) else {
-            return Ok(vec![cur]);
+            return Ok(cur);
         };
-        let (cost, window, (mf, used)) = tried.swap_remove(at);
+        let (cost, window, a) = tried.swap_remove(at);
         let c = (cost, best_size(&cur.mf));
         let choice = Choice {
             kind: "rot",
@@ -982,28 +979,98 @@ impl<'a> FnCompiler<'a> {
             est: c.0 < c.1,
             ctx: Some(ctx),
         };
-        let rotated =
-            |window: usize, (mf, used): (MFunc, std::collections::BTreeSet<mir::Reg>)| Allocated {
-                base: cur.base.clone(),
-                mf,
-                used,
-                rotated: Some(window),
-                steered: cur.steered,
-            };
-        let alt = rotated(window, (mf, used));
+        let alt = cur.rotated_to(window, a);
         if !rot_runners_up() {
-            return Ok(vec![if choice.taken() { alt } else { cur }]);
+            return Ok(if choice.taken() { alt } else { cur });
         }
         // The other windows whose estimate is as close: their finished code can differ more
         // than the estimates do.
         let others: Vec<Allocated> = tried
             .into_iter()
             .filter(|t| estimates_close(t.0, cost))
-            .map(|(_, w, a)| rotated(w, a))
+            .map(|(_, w, a)| cur.rotated_to(w, a))
             .collect();
-        let mut out = choice.runners_up(alt, cur);
-        out.extend(others);
-        Ok(out)
+        let mut cands = choice.runners_up(alt, cur);
+        cands.extend(others);
+        self.finished_rotation(cands)
+    }
+
+    // TRLC-LINKS: REQ-TC-096, REQ-TC-950
+    /// Each window of regalloc::ROTATE_WINDOWS that rotates something in `cur`'s code
+    /// ([`FnCompiler::rotated_with`]): its estimate ([`best_size`] plus the save and restore
+    /// per call of each callee-saved register the rotation adds, a DAG1 one through R2,
+    /// frame::save_restore_cost), the window and the allocation.
+    fn rotation_windows(
+        &self,
+        f: &sir::Function,
+        cur: &Allocated,
+    ) -> Result<Vec<(u64, usize, Alloc)>, Unsupported> {
+        let saves = |used: &std::collections::BTreeSet<mir::Reg>| -> u64 {
+            used.difference(&cur.used)
+                .filter(|r| !regalloc::caller_saved(**r))
+                .map(|r| frame::save_restore_cost(*r))
+                .sum()
+        };
+        let mut tried = Vec::new();
+        for window in regalloc::ROTATE_WINDOWS {
+            let Some(a) = self.rotated_with(f, cur, window)? else {
+                continue;
+            };
+            let c = best_size(&a.0) + saves(&a.1);
+            if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
+                eprintln!("rotation window {window} {}: {c}", f.name);
+            }
+            tried.push((c, window, a));
+        }
+        Ok(tried)
+    }
+
+    // TRLC-LINKS: REQ-TC-1332
+    /// The first of `cands` (the estimate's choice) or a close one whose code finishes
+    /// clearly cheaper ([`FnCompiler::plain_finished_cost`] beyond [`estimates_close`]: one
+    /// finish each, without the stream variants of [`FnCompiler::finish_allocated`], which
+    /// follow on the one kept, so a smaller difference is not one the finished code shows;
+    /// rotary's 2156x tie, 13931 against 13933, sent the later choices 5.9 cycles a sample
+    /// slower). One allocation goes on to the later variants: finishing every close
+    /// rotation with all of them multiplied a function's allocations. A candidate with the
+    /// same code as an earlier one ([`distinct`]) or whose finishing fails is left out,
+    /// unless the failure is an observer's finding.
+    fn finished_rotation(&self, cands: Vec<Allocated>) -> Result<Allocated, Unsupported> {
+        let mut it = distinct(cands).into_iter();
+        let first = it
+            .next()
+            .ok_or_else(|| Unsupported("no allocation".into()))?;
+        let rest: Vec<Allocated> = it.collect();
+        if rest.is_empty() {
+            return Ok(first);
+        }
+        let mut best = (self.plain_finished_cost(&first)?.unwrap_or(u64::MAX), first);
+        for a in rest {
+            let Some(c) = self.plain_finished_cost(&a)? else {
+                continue;
+            };
+            if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
+                eprintln!("rotation runner-up {}: {c} vs {}", a.base.name, best.0);
+            }
+            if c < best.0 && !estimates_close(c, best.0) {
+                best = (c, a);
+            }
+        }
+        Ok(best.1)
+    }
+
+    // TRLC-LINKS: REQ-TC-1332
+    /// [`ordered_cost`] of `a` finished (its constant pool, finish_function) without the
+    /// stream variants; None when finishing fails, an error when the failure is an
+    /// observer's finding.
+    fn plain_finished_cost(&self, a: &Allocated) -> Result<Option<u64>, Unsupported> {
+        let (mut mf, mut used) = (a.mf.clone(), a.used.clone());
+        constant_pool(&mut mf, &mut used);
+        match finish_function(self.hk, mf, &used) {
+            Ok(done) => Ok(Some(ordered_cost(&done))),
+            Err(e) if hooks::is_finding(&e.0) => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 
     // TRLC-LINKS: REQ-TC-096, REQ-TC-950

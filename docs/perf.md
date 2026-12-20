@@ -1386,8 +1386,16 @@ rotary's gap (target 526.3 / 565.0 comp cycles per sample).
   simulator's terms the Schroeder reverb's two windows were one unit apart before the finish
   passes (1234 / 1235) and 58 apart after them (1099 / 1041), so the 2156x took the worse one
   (+4.8 %). With the setting, every window whose estimate is within the runner-up margin is
-  finished, and the finished code decides (as for the other variants' runners-up).
-  Rotary's compile time: +0.6 s of 28 s (2146x), +0.8 s of 27 s (2156x).
+  finished once (finish_function, without the stream variants); one whose finished code
+  is cheaper beyond the same margin replaces the estimate's choice, and only that
+  allocation goes on to the later variant choices (rotary's 2156x tie, 13931 against
+  13933 finished, keeps the estimate's choice; a version taking any cheaper one sent the
+  later choices 5.9 cycles a sample slower). A first version passed every close
+  window on as a runner-up: each went through the hard-wired-M and multiplier/ALU searches
+  and was finished with all stream variants, which made the clocking tests
+  (clockk_sim `lean_calls`, `written_through`) 65 % slower and over CI's limit; decided
+  where it is made, the setting adds 3 % there (`lean_calls` 678 s without it, 698 s with
+  it, 1190 s with the first version; release build, one thread).
 - **Multiplier-operand distance** (`SHARC_CC_MUL_DIST=1`, REQ-TC-1333, off). The post-pack
   reorder and the modulo scheduler count PGR 4-111's stall. It removes 6 of 19 such pairs from
   rotary's 2146x listing (the rest are in cold code) without changing its cycles. On SHARC+
