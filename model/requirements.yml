@@ -12018,3 +12018,22 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-bench tests/cli.rs all_kernels_honour_the_cpu_option.
+- id: REQ-TC-1331
+  title: A filled SIMD toggle keeps a hardware loop's last instruction in the loop
+  text: When the compiler fills the effect-latency slot of a SIMD toggle, the toggle shall not take the last instruction
+    of a hardware loop into its slot, and a filled toggle shall not end a hardware loop.
+  status: draft
+  notes: |-
+    Drafted by agent cost2 on 2026-12-20. With SHARC_CC_MODE_FILL=1 the pointer step that ends bq_block's loop
+    (`MODIFY(I13, 7)`, right after the DO's end label) moved after the `BIT CLR MODE1` behind the loop, which then
+    ended the loop; the assembler rejected the result (effect latency on the wrap). bq_block, svf_voices and lstm_cell
+    failed to build on both CPUs (crates/sharc-cc/tests/bench). crates/sharc-cc/src/modefill.rs ends_loop; loopcheck
+    refuses a filled toggle that ends a loop.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc tests/mode_fill.rs a_loop_keeps_its_last_instruction (fails without the fix).

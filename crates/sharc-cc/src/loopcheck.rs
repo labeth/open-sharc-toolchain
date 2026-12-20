@@ -222,9 +222,10 @@ fn check_mode_latency(mf: &MFunc) -> Result<(), String> {
     Ok(())
 }
 
-// TRLC-LINKS: REQ-TC-1280
+// TRLC-LINKS: REQ-TC-1280, REQ-TC-1331
 /// A SIMD toggle without its NOP (crate::modefill::FILLED) must be followed by an
-/// instruction that behaves the same in either mode (crate::modefill::mode_free).
+/// instruction that behaves the same in either mode (crate::modefill::mode_free), and must
+/// not end a hardware loop.
 fn filled_slot(mf: &MFunc, k: usize) -> Result<(), String> {
     let bits = match &mf.insts[k] {
         MI::SimdOn(_, e) | MI::SimdOff(e) if e & crate::modefill::FILLED != 0 => {
@@ -232,6 +233,13 @@ fn filled_slot(mf: &MFunc, k: usize) -> Result<(), String> {
         }
         _ => return Ok(()),
     };
+    if crate::modefill::ends_loop(mf, k) {
+        return Err(format!(
+            "{}: a filled SIMD toggle ends a hardware loop: the loop's first instruction would \
+             run in its slot (PGR A-31)",
+            mf.name
+        ));
+    }
     let next = mf.insts[k + 1..].iter().find(|m| !pseudo(m));
     match next {
         Some(m) if crate::modefill::mode_free(m, bits) && !mf.external_code => Ok(()),

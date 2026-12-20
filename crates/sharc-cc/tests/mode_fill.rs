@@ -12,6 +12,11 @@ use sharc_isa::target::Cpu;
 /// The listing, the simulator's outputs and its cycles, compiled for `cpu` with the setting
 /// `on`.
 fn build(k: &sharc_bench::Kernel, cpu: Cpu, on: bool) -> (String, Vec<u32>, u64) {
+    // The tests of this file run on threads of one process, which share the environment.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _env = ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::env::set_var("SHARC_CC_MODE_FILL", if on { "1" } else { "0" });
     let o = Opts {
         cpu,
@@ -46,5 +51,22 @@ fn filled_toggles_agree_and_save_cycles() {
         assert_eq!(sharc_bench::first_diff(&want, &got), None, "{cpu:?} on");
         assert!(filled(&fill) > 0, "{cpu:?}");
         assert!(c1 <= c0, "{cpu:?}: {c0} -> {c1} cycles");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1331
+/// Kernels whose SIMD toggles follow a hardware loop's last instruction (`bq_block`: a
+/// pointer step ends the loop right before `BIT CLR MODE1`): that instruction stays in the
+/// loop, so the code assembles and the simulator's outputs equal the interpreter's on both
+/// CPUs with the setting.
+#[test]
+fn a_loop_keeps_its_last_instruction() {
+    for file in ["bq_block.c", "svf_voices.c", "lstm_cell.c"] {
+        let k = sharc_bench::kernel(file).unwrap();
+        let want = sharc_bench::interp((k.src, k.file), k.out, (false, false)).unwrap();
+        for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+            let (_, got, _) = build(k, cpu, true);
+            assert_eq!(sharc_bench::first_diff(&want, &got), None, "{file} {cpu:?}");
+        }
     }
 }

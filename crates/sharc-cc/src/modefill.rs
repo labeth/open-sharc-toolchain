@@ -16,14 +16,15 @@
 //! BDCST1 or BDCST9 ([`mode_free`]). Toggles that change other bits are left alone.
 //!
 //! The nearest such instruction of the straight-line run before the toggle (or after it)
-//! moves into the slot when no instruction it passes depends on it ([`crate::dagdist`]'s
-//! dependences), the DAG and result stalls of the code around do not grow and no more PM-bus
-//! conflicts miss the instruction cache (the NOP's word goes, so the code after the toggle
-//! moves up; crate::lib `pm_cached`, weighted by executions): the toggle then takes one cycle
-//! less. The toggle is marked [`FILLED`]; it is emitted without its NOP, and
-//! the final check (crate::loopcheck) requires the instruction after it to be mode free. Not
-//! in code that runs from external memory (two instructions of effect latency there, PGR
-//! table A-11).
+//! moves into the slot, never the last instruction of a hardware loop (it would leave the
+//! loop) and never into the slot of a toggle that ends a loop ([`ends_loop`]), when no
+//! instruction it passes depends on it ([`crate::dagdist`]'s dependences), the DAG and result
+//! stalls of the code around do not grow and no more PM-bus conflicts miss the instruction
+//! cache (the NOP's word goes, so the code after the toggle moves up; crate::lib `pm_cached`,
+//! weighted by executions): the toggle then takes one cycle less. The toggle is marked
+//! [`FILLED`]; it is emitted without its NOP, and the final check (crate::loopcheck) requires
+//! the instruction after it to be mode free and the toggle not to end a loop. Not in code that
+//! runs from external memory (two instructions of effect latency there, PGR table A-11).
 
 use crate::mir::{MFunc, Reg, BDCST1, BDCST9, MI, PEYEN};
 
@@ -88,6 +89,10 @@ pub fn run(mf: &mut MFunc) {
 /// Fills the slot of the toggle at `k` (changing `bits`) if a candidate pays; returns the
 /// toggle's index afterwards.
 fn fill(mf: &mut MFunc, (k, bits): (usize, u32)) -> usize {
+    if ends_loop(mf, k) {
+        // The slot would be the loop's first instruction on the way back.
+        return k;
+    }
     let cands: Vec<usize> = before(mf, (k, bits))
         .into_iter()
         .chain(after(mf, (k, bits)))
@@ -151,7 +156,7 @@ fn before(mf: &MFunc, (k, bits): (usize, u32)) -> Vec<usize> {
     let mut j = k;
     while j > 0 && k - j < REACH {
         j -= 1;
-        if stops(mf, j) {
+        if stops(mf, j) || ends_loop(mf, j) {
             break;
         }
         let free = (j + 1..k).all(|p| !crate::dagdist::dependent(&mf.insts[j], &mf.insts[p]));
@@ -160,6 +165,27 @@ fn before(mf: &MFunc, (k, bits): (usize, u32)) -> Vec<usize> {
         }
     }
     out
+}
+
+// TRLC-LINKS: REQ-TC-1280, REQ-TC-1331
+/// Whether the instruction at `k` is the last one of a finished hardware loop: the end label
+/// of a DO (crate::peep::finish_loops) stands right before it. Moved past a toggle after it,
+/// it would leave the loop.
+pub(crate) fn ends_loop(mf: &MFunc, k: usize) -> bool {
+    let labels = mf.insts[..k]
+        .iter()
+        .rev()
+        .take_while(|m| crate::is_marker(m))
+        .filter_map(|m| match m {
+            MI::Label(l) => Some(*l),
+            _ => None,
+        });
+    let is_end = |l: u32| {
+        mf.insts
+            .iter()
+            .any(|m| matches!(m, MI::Do(_, x) if *x == l))
+    };
+    labels.into_iter().any(is_end)
 }
 
 // TRLC-LINKS: REQ-TC-1280
