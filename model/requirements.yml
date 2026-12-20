@@ -12125,3 +12125,71 @@ requirements:
   - test
   verificationCriteria: sharc-cc dagdist tests a_multiplication_moves_away_from_its_fresh_operands; 0 of 192 listings
     differ with the setting off.
+- id: REQ-TC-1350
+  title: Repeated immediates dropped along the control flow
+  text: When the compiler finishes a function, the toolchain shall, with SHARC_CC_IMM_FLOW at 1, remove an immediate load in SISD code whose data register holds the same value on every
+    path to it, and, with SHARC_CC_IMM_REUSE also at 1, remove an immediate load whose value another data register
+    holds on every path when every reader of the loaded register before its next write in the same block can read
+    that register instead.
+  status: draft
+  notes: |-
+    Drafted by agent cost3 on 2026-12-20. The straight-line removal (REQ-TC-314) forgets every register at a label and
+    at a multifunction instruction, so constants the allocator rematerialises at each use stayed loaded twice across
+    the branches of rotary's steady loop and around its multiply/ALU pairs. A forward must-analysis over the
+    allocator's control-flow graph (GCC's post-reload CSE, survey-regalloc-spill-2026-12-20.md) finds them.
+    crates/sharc-cc/src/cpool.rs drop_repeated_immediates_flow, reuse_holder. Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc cpool tests repeated_immediates_are_dropped_along_the_control_flow and
+    a_held_immediate_is_read_from_its_holder; 0 of 192 listings differ with the settings off.
+- id: REQ-TC-1351
+  title: Loop hints in the cycle estimate
+  text: When the compiler allocates the registers of a function, the toolchain shall, with SIR_LOOP_TRIPS at 1, weigh
+    each loop in the cycle estimate that chooses between the allocation variants by the expected trips and the entry
+    share that its branch hints give, with a steady-state copy's entry test hinted as taken seven times in eight and
+    its re-entry test as taken 999 times in 1000.
+  status: draft
+  notes: |-
+    Drafted by agent cost3 on 2026-12-20. Every loop counted ten passes, so rotary's general copy, which with steady
+    re-entry runs one sample of a run, weighed as much as the steady copy that runs all the others: the estimate
+    picked a variant whose general copy was cheaper and whose steady loop was slower (2156x with
+    SHARC_CC_IMM_FLOW: 581.7 against 573.0 c/s). The trip count is 1 / (1 - P) for a back-edge share P (Wu and
+    Larus 1994, LLVM BlockFrequencyInfo). Only the estimate takes the hints: in the allocator's own frequencies the
+    same weights changed the allocation of the steady copy and made it slower (2146x 550.0 against 544.1, 2156x
+    578.9 against 573.0). crates/sir/src/freq.rs loop_hints, unswitch.rs and steadymem.rs hints,
+    crates/sharc-cc/src/regalloc/cfg.rs estimate_frequencies. Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-SIR-OPT
+  verificationMethods:
+  - test
+  verificationCriteria: sir freq tests a_rare_back_edge_gives_the_expected_trips; 0 of 192 listings differ with the
+    setting off.
+- id: REQ-TC-1352
+  title: A fix-up's conditional call counted as a conditional branch
+  text: When the compiler allocates the registers of a function, the toolchain shall, with SHARC_CC_COST_FIXUP at 1,
+    count in the cycle estimate the stall of a division or square-root fix-up's conditional call that follows a
+    compute, as it counts that of a conditional jump.
+  status: draft
+  notes: |-
+    Drafted by agent cost3 on 2026-12-20. PGR 4-115 applies to every conditional branch; the simulator charges it for
+    `IF GE CALL .L_f_fxdiv_..` too. nam_layer -O2's 256-pass loop has four such calls: the estimate was 4 cycles a
+    pass short (1024 of its 2097-cycle error against the simulator). crates/sharc-cc/src/costsim.rs branch_stall,
+    fixup_calls. No rotary or nam_layer choice changes with it. Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc costsim test a_fixup_call_after_a_compute_stalls; 0 of 192 listings differ with the
+    setting off.
