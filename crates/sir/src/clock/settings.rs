@@ -354,6 +354,12 @@ pub const CODEGEN: &[Setting] = &[
          instruction that wrote both its operands (REQ-TC-1333)",
     ),
     s(
+        "SIR_LOOP_TRIPS",
+        "0",
+        "the cycle estimate counts a loop's expected trips and entry share from the branch \
+         hints; steady copies' entry and re-entry tests get such hints (REQ-TC-1351)",
+    ),
+    s(
         "SHARC_CC_IMM_FLOW",
         "0",
         "a repeated immediate load is dropped when its register holds the value on every path \

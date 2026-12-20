@@ -2101,10 +2101,10 @@ pub(crate) struct CostRow {
     pub flow: u64,
 }
 
-// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-331, REQ-TC-469, REQ-TC-1310
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-331, REQ-TC-469, REQ-TC-1310, REQ-TC-1351
 /// The terms of [`ordered_cost`] per instruction (markers left out), in order.
 pub(crate) fn cost_rows(mf: &MFunc) -> Vec<CostRow> {
-    let freq = regalloc::frequencies(mf);
+    let freq = regalloc::estimate_frequencies(mf);
     let cached = pm_cached(mf);
     let same_block = slotfill::same_block_pairs(mf);
     let wrap = loop_wrap_stalls(mf, &freq);

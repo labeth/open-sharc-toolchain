@@ -1785,6 +1785,11 @@ pub struct MFunc {
     /// of its loop (`sir::freq`, from the producer's `cbr.pN`; 1000 without hints): the
     /// allocator's spill weights and the execution estimates count cold code that much less.
     pub label_freq: std::collections::BTreeMap<u32, u16>,
+    /// What the producer's hints say about a loop, at the label of its header block
+    /// (`sir::freq::loop_hints`, with `SIR_LOOP_TRIPS`): its expected trips when its back
+    /// edges are rare, and the thousandths of its context's runs that enter it. The cycle
+    /// estimate counts these (crate::regalloc::estimate_frequencies).
+    pub loop_hints: std::collections::BTreeMap<u32, sir::freq::LoopHint>,
     /// The function runs from external memory (a `.exttext*` section): MODE1 changes have two
     /// instructions of effect latency there (PGR table A-11, sharc-as hazards).
     pub external_code: bool,

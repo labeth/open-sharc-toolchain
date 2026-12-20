@@ -202,15 +202,22 @@ pub fn with_fixed_m<T>(fixed: bool, f: impl FnOnce() -> T) -> T {
     r
 }
 
-// TRLC-LINKS: REQ-TC-438
+// TRLC-LINKS: REQ-TC-438, REQ-TC-1351
 /// A label per sir block, with the block's frequency (sir::freq) for the allocator unless
-/// `SIR_NO_FACTS` has `prob_ra`.
+/// `SIR_NO_FACTS` has `prob_ra`, and what the hints say about each loop (`SIR_LOOP_TRIPS`).
 fn block_labels(s: &mut Sel) {
     let keep = !sir::facts::fact_off("prob_ra");
     for fr in sir::freq::block_freq(s.f) {
         let l = s.mf.new_label();
         s.labels.push(l);
         keep.then(|| s.mf.label_freq.insert(l, fr));
+    }
+    if keep && sir::clock::settings::switch_on("SIR_LOOP_TRIPS") {
+        for (b, h) in sir::freq::loop_hints(s.f).into_iter().enumerate() {
+            if let Some(h) = h {
+                s.mf.loop_hints.insert(s.labels[b], h);
+            }
+        }
     }
 }
 

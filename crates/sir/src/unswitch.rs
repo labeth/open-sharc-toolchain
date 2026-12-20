@@ -24,6 +24,12 @@ use crate::ir::*;
 use crate::loopcopy::{self, Loop, LoopCopy};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The share, in thousandths, of the runs that take a steady-state copy (`SIR_LOOP_TRIPS`):
+/// the general copy runs until the state settles, which for a Faust DSP is its first call.
+/// Seven of eight leaves the general copy above crate::freq::COLD, so the passes for cold
+/// code leave it as it is.
+pub(crate) const STEADY_PROB: u16 = 875;
+
 /// Largest number of conditions one loop is unswitched on.
 pub const MAX_CONDITIONS: usize = 2;
 /// Largest number of SIR instructions of all copies of one loop together.
@@ -296,6 +302,9 @@ fn version(f: &mut Function, (l, reenter): (&mut Loop, bool), c: Cand) -> (LoopC
         replace_in(f, (l, v), kf);
     }
     let (mut p1, p0) = loopcopy::branch_to_copy(f, (l, &copy), test);
+    if matches!(c, Cand::Steady(..)) && crate::clock::settings::switch_on("SIR_LOOP_TRIPS") {
+        f.blocks[pre].prob = Some(STEADY_PROB);
+    }
     if reenter {
         // Every latch passes the constant (`latch_const`): from the second iteration on the
         // copy's assumption holds, so the original runs at most one iteration.

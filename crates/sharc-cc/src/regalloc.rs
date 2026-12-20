@@ -26,8 +26,8 @@ mod split;
 
 use cfg::tracked;
 pub use cfg::{
-    cfg, cold_blocks, frequencies, frequencies_scaled, loop_depths, natural_loops, segments,
-    terminator, Cfg,
+    cfg, cold_blocks, estimate_frequencies, frequencies, frequencies_scaled, loop_depths,
+    natural_loops, segments, terminator, Cfg,
 };
 pub use coalesce::{coalesce, interferes};
 pub(crate) use flex::m_rotation_enabled;

@@ -43,6 +43,65 @@ pub fn block_freq(f: &Function) -> Vec<u16> {
     freq.into_iter().map(|x| x as u16).collect()
 }
 
+// TRLC-LINKS: REQ-TC-1351
+/// What the `prob` hints say about each loop of `f`, at its header block (`None` elsewhere,
+/// and for loops the hints say nothing about): its expected trips per entry when its back
+/// edges are rare (`None`: unknown), and the share of its enclosing context's runs, in
+/// thousandths, that enter it.
+///
+/// With `P` the share of an iteration that goes back to the header (each back edge's block
+/// frequency times the share its `cbr` gives that edge), a loop runs `1 / (1 - P)` times per
+/// entry, as block frequency estimators derive a loop's scale from its back-edge probability
+/// (Wu and Larus 1994; LLVM BlockFrequencyInfo). The entry share is the sum over the edges
+/// from outside the loop of their block's frequency times the edge's share, which
+/// [`block_freq`] drops when it starts every header at 1000.
+pub fn loop_hints(f: &Function) -> Vec<Option<LoopHint>> {
+    let n = f.blocks.len();
+    let mut out = vec![None; n];
+    if !f.blocks.iter().any(|b| b.prob.is_some()) || crate::facts::fact_off("prob") {
+        return out;
+    }
+    let freq = block_freq(f);
+    let idom = idoms(f);
+    // In millionths of an iteration of the loop, or of a run of its context.
+    let mut back = vec![0u64; n];
+    let mut entry = vec![0u64; n];
+    for (b, bd) in f.blocks.iter().enumerate() {
+        for (s, p) in edges(bd) {
+            let w = u64::from(freq[b]) * u64::from(p);
+            if dominates(&idom, Block(s as u32), Block(b as u32)) {
+                back[s] += w;
+            } else {
+                entry[s] += w;
+            }
+        }
+    }
+    let headers = loop_headers(f, &idom);
+    for h in (0..n).filter(|h| headers[*h]) {
+        let trips = (back[h] < 999_000).then(|| {
+            let t = 1_000_000.0 / (1_000_000 - back[h]) as f64;
+            (t.round() as u32).clamp(1, 1000)
+        });
+        let share = (entry[h] / 1000).min(1000) as u16;
+        if trips.is_some() || share < 1000 {
+            out[h] = Some(LoopHint {
+                trips,
+                entry: share,
+            });
+        }
+    }
+    out
+}
+
+/// A loop's expected trips and entry share from the `prob` hints ([`loop_hints`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopHint {
+    /// Expected trips per entry, when the back edges are rare.
+    pub trips: Option<u32>,
+    /// Thousandths of the enclosing context's runs that enter the loop.
+    pub entry: u16,
+}
+
 // TRLC-LINKS: REQ-TC-437, REQ-TC-438
 /// The edges of block `b` that are not back edges, with the thousandths of `b`'s frequency
 /// each one receives.
@@ -272,4 +331,51 @@ fn defs(f: &Function) -> Defs<'_> {
         .flat_map(|b| b.insts.iter())
         .filter_map(|i| i.result.map(|r| (r, i)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// A loop entered seven times in eight whose way back is taken once in a thousand, and a
+    /// plain counted loop after it: the first runs once per entry and counts 875 thousandths
+    /// of the runs; the hints say nothing about the second.
+    // TRLC-LINKS: REQ-TC-1351
+    #[test]
+    fn a_rare_back_edge_gives_the_expected_trips() {
+        let src = "func @f(i32) -> i32 export {
+bb0(%0: i32):
+  %1: i32 = const 0
+  %2: i1 = cmp.lt %1, %0
+  cbr.p875 %2, bb1(%1), bb2(%1)
+bb1(%3: i32):
+  %4: i32 = const 1
+  %5: i32 = add %3, %4
+  %6: i1 = cmp.lt %5, %0
+  cbr.p999 %6, bb2(%5), bb1(%5)
+bb2(%7: i32):
+  %8: i32 = const 1
+  %9: i32 = add %7, %8
+  %10: i1 = cmp.lt %9, %0
+  cbr %10, bb2(%9), bb3()
+bb3():
+  ret %1
+}
+";
+        let m = crate::parse_module(src).unwrap();
+        let f = m.func("f").unwrap();
+        let h = super::loop_hints(f);
+        assert_eq!(
+            h[1],
+            Some(super::LoopHint {
+                trips: Some(1),
+                entry: 875
+            })
+        );
+        assert_eq!(h[2], None);
+        assert_eq!(h[0], None);
+        let plain = crate::parse_module(&src.replace("cbr.p875", "cbr").replace("cbr.p999", "cbr"))
+            .unwrap();
+        assert!(super::loop_hints(plain.func("f").unwrap())
+            .iter()
+            .all(Option::is_none));
+    }
 }

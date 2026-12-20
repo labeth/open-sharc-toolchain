@@ -471,6 +471,25 @@ pub fn loop_depths(mf: &MFunc) -> Vec<u32> {
 /// Trips of the hardware loop whose body starts at instruction `s`, when its count is a
 /// constant (`LCNTR = n` from `Rc = n`): None for other loops.
 fn known_trips(mf: &MFunc, s: usize) -> Option<u64> {
+    do_trips(mf, s)
+}
+
+// TRLC-LINKS: REQ-TC-1351
+/// What the producer's hints say about the loop whose header block starts at `s`
+/// ([`MFunc::loop_hints`], at one of the block's labels).
+fn loop_hint(mf: &MFunc, s: usize) -> Option<sir::freq::LoopHint> {
+    mf.insts[s..]
+        .iter()
+        .take_while(|m| matches!(m, MI::Label(_) | MI::Loc(..)))
+        .find_map(|m| match m {
+            MI::Label(l) => mf.loop_hints.get(l).copied(),
+            _ => None,
+        })
+}
+
+// TRLC-LINKS: REQ-TC-465
+/// The constant trip count of the DO loop whose body starts at `s`.
+fn do_trips(mf: &MFunc, s: usize) -> Option<u64> {
     let before = mf.insts[..s]
         .iter()
         .rev()
@@ -500,7 +519,17 @@ fn known_trips(mf: &MFunc, s: usize) -> Option<u64> {
 /// Blocks only a cold guard fallback or a pipelined loop's trip-count fallback reaches
 /// ([`cold_blocks`]) count 1/16 of that.
 pub fn frequencies(mf: &MFunc) -> Vec<u64> {
-    block_frequencies(mf, false)
+    block_frequencies(mf, (false, false))
+}
+
+// TRLC-LINKS: REQ-TC-1351
+/// [`frequencies`] for the cycle estimate that chooses between finished variants (crate::lib
+/// `cost_rows`): a loop whose back edges the producer marks rare counts its expected trips,
+/// and a loop that only some runs enter counts that share ([`MFunc::loop_hints`]). The
+/// allocator's own choices keep [`frequencies`]: counting such a loop once there changed the
+/// allocation of the loops around it, not only the choice.
+pub fn estimate_frequencies(mf: &MFunc) -> Vec<u64> {
+    block_frequencies(mf, (false, true))
 }
 
 // TRLC-LINKS: REQ-TC-218, REQ-TC-465, REQ-TC-553
@@ -508,16 +537,29 @@ pub fn frequencies(mf: &MFunc) -> Vec<u64> {
 /// their exact `1 / COLD_SHARE` share relative to warm non-loop instructions (instead of
 /// rounding `1 / COLD_SHARE` back up to `1`).
 pub fn frequencies_scaled(mf: &MFunc) -> Vec<u64> {
-    block_frequencies(mf, true)
+    block_frequencies(mf, (true, false))
 }
 
-// TRLC-LINKS: REQ-TC-218, REQ-TC-465, REQ-TC-553
-fn block_frequencies(mf: &MFunc, scale: bool) -> Vec<u64> {
+// TRLC-LINKS: REQ-TC-218, REQ-TC-465, REQ-TC-553, REQ-TC-1351
+fn block_frequencies(mf: &MFunc, (scale, hinted): (bool, bool)) -> Vec<u64> {
     let g = cfg(mf);
     let loops = natural_loops(&g);
+    let hints: Vec<Option<sir::freq::LoopHint>> = loops
+        .iter()
+        .map(|(h, _)| hinted.then(|| loop_hint(mf, g.blocks[*h].0)).flatten())
+        .collect();
     let trips: Vec<u64> = loops
         .iter()
-        .map(|(h, _)| known_trips(mf, g.blocks[*h].0).unwrap_or(10))
+        .zip(&hints)
+        .map(|((h, _), hint)| {
+            known_trips(mf, g.blocks[*h].0)
+                .or_else(|| hint.and_then(|x| x.trips).map(u64::from))
+                .unwrap_or(10)
+        })
+        .collect();
+    let entry: Vec<f64> = hints
+        .iter()
+        .map(|h| h.map_or(1.0, |x| f64::from(x.entry) / 1000.0))
         .collect();
     let base = if scale { COLD_SHARE } else { 1 };
     let mut f = vec![base; mf.insts.len()];
@@ -531,7 +573,14 @@ fn block_frequencies(mf: &MFunc, scale: bool) -> Vec<u64> {
             .take(4)
             .map(|(_, t)| *t)
             .product();
-        let k = fac.get(*s).copied().unwrap_or(1.0);
+        let shares: f64 = loops
+            .iter()
+            .zip(&entry)
+            .filter(|(l, _)| l.1.contains(&bi))
+            .take(4)
+            .map(|(_, e)| *e)
+            .product();
+        let k = fac.get(*s).copied().unwrap_or(1.0) * shares;
         let v = block_freq_value((w, k), cold.contains(&bi), scale);
         f[*s..*e].fill(v);
     }

@@ -419,6 +419,9 @@ fn apply(f: &mut Function, (mut l, reenter_on): (Loop, bool), plan: &Plan) -> Co
     let copy = loopcopy::copy_loop(f, &mut l);
     let (test, mut repl) = entry_test(f, l.pre, &plan.set);
     let (mut p1, _) = loopcopy::branch_to_copy(f, (&l, &copy), test);
+    if crate::clock::settings::switch_on("SIR_LOOP_TRIPS") {
+        f.blocks[l.pre].prob = Some(crate::unswitch::STEADY_PROB);
+    }
     if reenter_on {
         p1 = reenter(f, (&l, copy.blocks[&l.header]), (p1, &plan.set));
     }
@@ -443,6 +446,10 @@ fn apply(f: &mut Function, (mut l, reenter_on): (Loop, bool), plan: &Plan) -> Co
     let cl = copy.as_loop(&l, p1);
     (l.header, cl.header, copy.vals)
 }
+
+/// The share, in thousandths, of the re-entry test's way into the steady copy
+/// (`SIR_LOOP_TRIPS`).
+const REENTER_PROB: u16 = 999;
 
 /// Re-entry: the copy (header `ch`, entered from `p1`) gets a preheader `E(params): br
 /// ch(params)` that `p1` branches to, and every back edge `latch -> header(args)` of the
@@ -472,6 +479,11 @@ fn reenter(
         f.blocks[d].params = xs.clone();
         let (test, _) = entry_test(f, d, set);
         f.blocks[d].term = Term::CondBr(test, to(e, &xs), to(l.header, &xs));
+        if crate::clock::settings::switch_on("SIR_LOOP_TRIPS") {
+            // The words hold their constants after every iteration unless another store
+            // aliases them: the way back to the original loop is rare (crate::freq::loop_trips).
+            f.blocks[d].prob = Some(REENTER_PROB);
+        }
         loopcopy::retarget(f, lb, (l.header, d));
     }
     e
