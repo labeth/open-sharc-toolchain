@@ -1533,3 +1533,84 @@ Not done: allocating the 2146x re-entry loop as one loop with two entries (re-en
 longer and the cause is not found), and the redundant stack reloads (the survey's
 post-reload CSE extended to memory slots, and rematerialisation of pool loads into free
 memory slots).
+
+## First misses of cached PM conflicts, loop-local window registers (agent cost4, 2026-12-20)
+
+Rotary against its target (526.3 / 565.0 comp cycles per sample) after the cost2 defaults with
+`SHARC_CC_IMM_FLOW=1` and `SIR_LOOP_TRIPS=1` (530.6 / 571.9).
+
+- **First misses of cached PM-bus conflicts** (`SHARC_CC_PM_ENTRY=1`, REQ-TC-1370). The
+  nam_layer -O2 loss of the previous section (2146x, 145127 -> 146096) was not the layout: the
+  cost dump, taken on the emitted code, has the right word offsets and still calls the inner
+  loop's conflicts cached. The model was wrong. Persistence (Ferdinand and Wilhelm, the
+  `sharc_isa::icache::persistent` test) only says that an access misses at most once per
+  *entry* of the loop that holds it, and the estimate counted that as never. nam_layer's inner
+  loop runs three passes per entry, 256 entries, and the outer loop loads its sets again, so
+  each of its five conflicts missed on every entry (256 x 3 = 768 cycles against an estimate
+  of 0). The setting takes an access's loops from the inside out while the cache holds it in
+  each, and charges one miss per estimated entry of the outermost one (entries: the header's
+  estimated executions over the loop's trips, `regalloc::loop_entries`). On SHARC+ the
+  conflicting fetch follows the executed path, so an access near an inner loop's end fetches
+  the loop's top on its passes and the code after the loop on its last one; both load the
+  cache, and the enclosing loop's test counts both (without that, shaper_os4 -O2 on the 2156x
+  took a variant whose inner conflicts missed on every entry, +2.1 %; with it +0.2 %). In
+  rotary the cached conflicts of the steady loop do miss about once per call, as the model
+  now says; no choice changes on the 2146x, and on the 2156x one variant moves (571.9 ->
+  571.8).
+- **Loop-local window registers** (`SHARC_CC_WINDOW_LOOP=1`, REQ-TC-1371). Why re-entry made the
+  2146x steady loop longer (lead 2 of cost2 and cost3): an index window (crate::window) took
+  only registers that no instruction of the *function* names. With re-entry the general
+  copy is no longer a DO loop; the allocator gives its tap pointers I1, so the steady loop
+  lost a window (two instead of three) and twelve state accesses through I0 with offsets
+  outside six bits went into instructions of their own (steady loop 505 instructions against
+  493 without re-entry). It was neither the choice nor the allocation of the two-entry loop.
+  With the setting a window may take a register that no instruction of its loop names and
+  that is dead after its DO, the rule crate::sstream already uses for its stream registers:
+  the re-entered steady loop is 483 instructions, ten fewer than without re-entry, and the
+  general copy runs one sample instead of the first call's 32.
+
+Where rotary's spill and reload cycles are (steady loop, simulator `--hot`, per pass): most
+stack and pool accesses share an instruction with a computation. Those that issue alone are
+6 pool loads, 2 slot loads, 1 slot store, 4 immediates and 1 move on the 2146x (about 12 c/s),
+and 12 pool loads, 6 slot loads, 4 slot stores and 5 immediates on the 2156x (about 27 c/s).
+Redundant reloads of a slot or pool word that a register still holds are 0-2 per pass on the
+2146x and 1 same-register and 3 other-register slot reloads on the 2156x (13 pool words in
+another register, which `SHARC_CC_IMM_REUSE` covers). So post-reload CSE over slots has little
+to gain here. Only 5 instructions of the 2146x steady loop are on a path that never runs, so
+splitting live ranges around cold paths has nothing to work on either. What the 2156x spends
+is spread through the loop: 88 slot accesses a pass against 50 on the 2146x, 120 pool loads
+against 93, 36 multiply/ALU pairs against 71, and 23 cycles a pass of two-cycle result
+stalls. The list scheduler that SHARC+ needs (without it the estimate is 679 against 567
+a pass) leaves more values live than the 16 data registers hold. The next step there is a
+pressure-aware SHARC+ schedule or region splitting by frequency (survey item 4), not a slot
+CSE.
+
+Rotary comp cycles per sample (outputs bit-identical, a038b3a2; base: the cost2 defaults with
+`SHARC_CC_IMM_FLOW=1` and `SIR_LOOP_TRIPS=1`):
+
+| setting | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| target | 526.3 | 565.0 |
+| base | 530.6 | 571.9 |
+| `SHARC_CC_PM_ENTRY=1` | 530.6 (same code) | 571.8 |
+| `SHARC_CC_WINDOW_LOOP=1` | 530.6 (same code) | 571.9 (same code) |
+| re-entry (`SIR_STEADY_REENTRY=1`) on the 2146x | 543.2 | (on by default) |
+| re-entry and `SHARC_CC_WINDOW_LOOP=1` | **507.8** | - |
+| all three | **507.8** | 571.8 |
+| cost2 defaults, re-entry and `SHARC_CC_WINDOW_LOOP=1` | 511.6 | - |
+
+Benchmark kernels (`bench --all`, -O2, -O2 -ffast-math and -Os, 93 runs per CPU, every oracle
+passes) with all three against the base: 2146x 5 runs changed, all faster (nam_layer -O2
+-0.66 %, -O2 -ffast-math -0.50 %, fdn8 -Os -0.20 %, faust_eqchain -0.14 %); 2156x 12 changed,
+sum +0.007 %, worst eq_setup -O2 -ffast-math +0.97 % and shaper_os4 -O2 +0.18 % (both from
+`SHARC_CC_PM_ENTRY`), best faust_eqchain -0.13 %.
+
+trk (cycles per sample, outputs 5e6318e4 / 008d70a0 unchanged, each run with a fresh clock
+profile): 2146x bench 118.5 -> 118.6, held tone 139.2 -> 139.2; 2156x bench 135.0 -> 135.0,
+held tone 159.4 -> 159.9. `SHARC_CC_PM_ENTRY` and re-entry change nothing in trk. With
+`SHARC_CC_WINDOW_LOOP` `_computetrk` takes one window more: its own cycles stay the same, but
+it is one word longer, and every function after it moves by a word. The clocked kernels
+behind it are then slower with the same code (2146x `_ckcomputetrk_1q` +16 cycles in 256
+samples; 2156x `_ckcomputetrk_1_exact` +1188 and `_computetrk` +747 in the held tone). That
+is placement in the instruction cache across functions, which the estimate does not see
+because it works per function.
