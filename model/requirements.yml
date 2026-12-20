@@ -12193,3 +12193,48 @@ requirements:
   - test
   verificationCriteria: sharc-cc costsim test a_fixup_call_after_a_compute_stalls; 0 of 192 listings differ with the
     setting off.
+- id: REQ-TC-1370
+  title: A cached PM-bus conflict misses once per entry of its loop
+  text: When the compiler estimates the cycles of a function, the toolchain shall, with SHARC_CC_PM_ENTRY at 1, count
+    for each PM-bus data access whose conflicting fetch the instruction cache holds one miss per estimated entry of the
+    outermost loop, from the access's innermost loop outwards, in each of which the cache holds it.
+  status: draft
+  notes: |-
+    Drafted by agent cost4 on 2026-12-20. The estimate counted a conflict the cache holds in a loop as never missing.
+    Persistence (Ferdinand and Wilhelm) only says it misses at most once per entry of that loop: nam_layer -O2 on the
+    ADSP-2146x has a three-pass inner loop entered 256 times whose sets the outer loop loads again, so each of its
+    conflicts missed on every entry (256 cycles each, 768 in all against an estimate of 0), and with SHARC_CC_IMM_FLOW
+    the compiler took that variant (+0.67 %). The verdict was taken on the final word offsets; the model, not the
+    layout, was wrong. crates/sharc-cc/src/lib.rs pm_scopes, pm_first_misses; regalloc/cfg.rs loop_entries. Off by
+    default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc lib test a_cached_conflict_misses_once_per_entry_of_its_loop; 0 of 192 listings differ
+    with the setting off.
+- id: REQ-TC-1371
+  title: Index windows take registers their loop leaves free
+  text: When the compiler gives a DO loop index windows, the toolchain shall, with SHARC_CC_WINDOW_LOOP at 1, also use
+    an index register that other code of the function names, provided that no instruction of the loop names it and it
+    is dead after the loop's DO.
+  status: draft
+  notes: |-
+    Drafted by agent cost4 on 2026-12-20. A window register had to be unnamed in the whole function. With steady
+    re-entry on the ADSP-2146x, rotary's general copy is no longer a DO loop and the allocator gives its tap pointers
+    I1; the steady loop then got two windows instead of three, and twelve more of its state accesses needed an
+    instruction of their own (steady loop 505 instructions against 493 without re-entry; with the setting 483).
+    The rule is crate::sstream's for its stream registers. crates/sharc-cc/src/window.rs loop_local, held_in_loop.
+    Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc window test a_window_takes_a_register_its_loop_leaves_free; 0 of 192 listings differ
+    with the setting off.
