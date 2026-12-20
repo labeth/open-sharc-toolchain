@@ -1366,3 +1366,52 @@ bit-identical, with the new model alone and with those three items. Re-entry sti
 the 2146x 15 cycles: its steady loop is 516 instructions with every allocation tried (the
 struct-stream variant the compiler takes, 516; without struct streams, 547), so that is the
 allocation, not the choice.
+
+## Cost model follow-ups (agent cost2, 2026-12-20)
+
+What it took to make the cost model of the previous section the default, and what is left of
+rotary's gap (target 526.3 / 565.0 comp cycles per sample).
+
+- **`sharc-bench --all --cpu`** (REQ-TC-1330). `--all` measured every kernel on the default
+  CPU whatever `--cpu` said; the 2156x numbers of earlier comparisons were 2146x numbers.
+  Budgets are kept for the default CPU only, so another CPU reports "no budget" and does not
+  fail.
+- **Filled toggles at a loop's end** (REQ-TC-1331). With `SHARC_CC_MODE_FILL=1` a
+  `MODIFY` could move into the slot of a toggle that was the last instruction of a hardware
+  loop, which put the loop's end label before the toggle and left the `NOP` slot outside the
+  loop (assembler: "compute or data move 1 instruction(s) after a MODE1 change"; biquad
+  block, SVF voices, LSTM cell). Such a toggle is no longer filled, and loopcheck refuses it.
+- **Close rotation choices** (`SHARC_CC_ROT_CLOSE=1`, REQ-TC-1332). The rotation variant
+  tried the windows of regalloc::ROTATE_WINDOWS and kept the cheaper estimate. With the
+  simulator's terms the Schroeder reverb's two windows were one unit apart before the finish
+  passes (1234 / 1235) and 58 apart after them (1099 / 1041), so the 2156x took the worse one
+  (+4.8 %). With the setting, every window whose estimate is within the runner-up margin is
+  finished, and the finished code decides (as for the other variants' runners-up).
+  Rotary's compile time: +0.6 s of 28 s (2146x), +0.8 s of 27 s (2156x).
+- **Multiplier-operand distance** (`SHARC_CC_MUL_DIST=1`, REQ-TC-1333, off). The post-pack
+  reorder and the modulo scheduler count PGR 4-111's stall. It removes 6 of 19 such pairs from
+  rotary's 2146x listing (the rest are in cold code) without changing its cycles. On SHARC+
+  the stall is a result latency that the list scheduler already sees; counting it there too
+  made rotary 1.2 cycles slower, so it does not act where crate::postsched runs.
+- **One settings table** (REQ-TC-1334). The code-generation switches read
+  sir::clock::settings CODEGEN, which can hold a default per CPU (`Setting::cpu`); the
+  environment still overrides.
+- **Stack budgets with the simulator's terms.** `node_mix -ffast-math` (31 to 103 stack
+  accesses) and `piano_longit -ffast-math` (172 to 243) take the LRU allocation. node_mix
+  reloads two constants that the register file cannot keep, three loads per pass over 24
+  passes, each in an instruction that issues anyway: the estimate says 68 cycles fewer, the
+  simulator 68 (7250 to 7182). piano_longit's `_longit_process` saves and restores five more
+  callee-saved registers over its 8 calls (80 accesses, no stall) for a loop that is
+  432 cycles shorter in all (72878 to 72446). Each access is counted, and no instruction
+  stalls on one, so the budgets are re-accepted rather than the choice blocked.
+- **Loop frequencies** (not changed). Every loop still counts ten passes. An exact-trip
+  experiment that counted the general copy of a re-entered loop once made rotary's 2146x
+  slower (550.0 against 544.1): with the general copy cheap, the allocator gave the steady
+  copy the registers of the general one's spill code. A useful weighting needs the steady copy's
+  share of the trips from the version structure, not only fewer passes for the other copy.
+- **Re-entry on the 2146x** (not changed). With all of the above, re-entry's steady loop is
+  508 instructions against 501 without it (52 stack accesses against 50). The general
+  copy's back edges enter the steady copy, so its values must sit where the steady copy
+  expects them, and the variant the compiler takes is the multiply-fused one, not the
+  struct-stream one (interleave estimates 13043 against 12863 there; forced, it is also 508).
+  That is the allocation of a loop with two entries.
