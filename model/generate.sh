@@ -15,8 +15,9 @@ engdoc --model model/engmod.yml --code-root "$root" --out "$out/ARCHITECTURE.ado
 # (ARCHITECTURE.adoc, rendered by engdoc, has the composed views).
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cp -r model/*.yml model/*.json model/cue.mod "$tmp/"
+if [ -d model/requirements ]; then cp -r model/requirements "$tmp/"; fi
 python3 - "$tmp" <<'PY'
-import sys, yaml, os, re
+import sys, yaml, os, re, glob
 d = sys.argv[1]
 # YAML 1.2 booleans only, as the engine reads them: the transition key `on` stays a string
 class Loader(yaml.SafeLoader): pass
@@ -30,9 +31,12 @@ a = load("architecture.yml"); a["architecture"].pop("composition", None); save("
 b = load("behavior.yml")
 b["behavior"]["relationships"] = [r for r in b["behavior"]["relationships"] if "::" not in r["to"] + r["from"]]
 save("behavior.yml", b)
-q = load("requirements.yml")
-for r in q["requirements"]: r.pop("sourceRefs", None)
-save("requirements.yml", q)
+for p in m["documents"]["requirements"]:   # every requirements file the manifest names
+    for f in sorted(glob.glob(os.path.join(d, p))):
+        n = os.path.relpath(f, d)
+        q = load(n)
+        for r in q.get("requirements") or []: r.pop("sourceRefs", None)
+        save(n, q)
 PY
 rm -rf "$out/views"
 engview --model "$tmp/engmod.yml" --out-dir "$out/views"

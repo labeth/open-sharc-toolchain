@@ -1,0 +1,7 @@
+# New requirements go in a file of their own in this directory (documents.requirements in
+# engmod.yml reads requirements.yml and requirements/*.yml as one document), one file per
+# change or topic, named after it (e.g. requirements/loop-hints.yml), so that branches do not
+# append to the same file. Each file starts with schemaVersion and a requirements: list.
+# This file stays: the glob must match at least one file.
+schemaVersion: 3
+requirements: []

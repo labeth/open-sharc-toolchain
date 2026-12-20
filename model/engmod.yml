@@ -10,7 +10,7 @@ module:
   kind: system
 documents:
   catalog: [catalog.yml]
-  requirements: [requirements.yml]
+  requirements: [requirements.yml, requirements/*.yml]
   architecture: [architecture.yml]
   behavior: [behavior.yml]
   assurance: [assurance.yml]
