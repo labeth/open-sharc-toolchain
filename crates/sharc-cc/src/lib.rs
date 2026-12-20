@@ -204,6 +204,16 @@ struct Allocated {
 }
 
 impl Allocated {
+    // TRLC-LINKS: REQ-TC-220
+    /// Whether `other` has the same code to finish: its selection, its allocation and the
+    /// registers it uses, every field of them ([`FnCompiler::finish_allocated`] reads no
+    /// other; steering and rotation are only how the allocation came about).
+    fn same_code(&self, other: &Allocated) -> bool {
+        self.used == other.used
+            && self.mf.insts == other.mf.insts
+            && format!("{:?}", (&self.mf, &self.base)) == format!("{:?}", (&other.mf, &other.base))
+    }
+
     // TRLC-LINKS: REQ-TC-096, REQ-TC-175
     /// The allocator settings of the variant, for a choice's place ([`replay_ctx`]).
     fn variant_bits(&self) -> u64 {
@@ -384,7 +394,9 @@ impl<'a> FnCompiler<'a> {
     /// close) finished with its stream variants ([`FnCompiler::finish_allocated`]): the
     /// cheapest ([`ordered_cost`]; the first on a tie) and the index register its struct
     /// stream lacks, if any (`stream_register_short`). A failing runner-up is left out,
-    /// unless the failure is an observer's finding.
+    /// unless the failure is an observer's finding; so is one whose allocation an earlier
+    /// candidate already has ([`Allocated::same_code`]: finishing it again gives the same
+    /// code, and in clocked code a function is finished many times).
     fn finish_cheapest(
         &self,
         cands: Vec<Allocated>,
@@ -394,8 +406,15 @@ impl<'a> FnCompiler<'a> {
             .next()
             .ok_or_else(|| Unsupported("no allocation".into()))?;
         let mut best = self.finish_allocated(&first)?;
+        let mut seen = vec![first];
         for a in it {
-            let alt = match self.finish_allocated(&a) {
+            if seen.iter().any(|s| s.same_code(&a)) {
+                continue;
+            }
+            let alt = self.finish_allocated(&a);
+            seen.push(a);
+            let a = seen.last().expect("just pushed");
+            let alt = match alt {
                 Ok(v) => v,
                 Err(e) if hooks::is_finding(&e.0) => return Err(e),
                 Err(_) => continue,
