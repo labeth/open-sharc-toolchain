@@ -12243,3 +12243,28 @@ requirements:
   - test
   verificationCriteria: sharc-cc window test a_window_takes_a_register_its_loop_leaves_free; 0 of 192 listings differ
     with the setting off.
+- id: REQ-TC-1353
+  title: Control-flow immediates and loop hints in the estimate on by default
+  text: When the compiler reads a code-generation switch, the toolchain shall default to on for dropping repeated
+    immediate loads along the control flow and for counting the loop hints in the cycle estimate on every processor,
+    and to off for reusing an immediate across registers and for counting fix-up calls as conditional branches.
+  status: draft
+  notes: |-
+    Drafted by agent cost3 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN defaults (REQ-TC-1334):
+    SHARC_CC_IMM_FLOW (REQ-TC-1350) and SIR_LOOP_TRIPS (REQ-TC-1351) at 1. Each at 0 in the environment gives the
+    earlier code. Measured in docs/perf.md "Repeated immediates along the control flow, loop hints in the estimate",
+    Defaults: rotary comp
+    cycles per sample 534.5 to 530.6 (2146x) and 573.0 to 571.9 (2156x), output bit-identical; trk bench and held
+    tone not slower, outputs bit-identical; every benchmark oracle passes on both processors. IMM_FLOW alone makes the
+    2156x slower (581.7): the two go on together. SHARC_CC_IMM_REUSE stays off (trk held tone on the 2156x slower);
+    SHARC_CC_COST_FIXUP (REQ-TC-1352) stays off (no rotary or trk choice changes with it).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sir clock::settings test the_immediate_and_loop_trip_defaults; sharc-bench budgets and oracles
+    on the default processor; rotary and trk outputs bit-identical with the defaults.

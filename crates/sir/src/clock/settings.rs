@@ -355,15 +355,16 @@ pub const CODEGEN: &[Setting] = &[
     ),
     s(
         "SIR_LOOP_TRIPS",
-        "0",
+        "1",
         "the cycle estimate counts a loop's expected trips and entry share from the branch \
-         hints; steady copies' entry and re-entry tests get such hints (REQ-TC-1351)",
+         hints; steady copies' entry and re-entry tests get such hints (REQ-TC-1351); on by \
+         default (REQ-TC-1353)",
     ),
     s(
         "SHARC_CC_IMM_FLOW",
-        "0",
+        "1",
         "a repeated immediate load is dropped when its register holds the value on every path \
-         to it, not only in straight-line code (REQ-TC-1350)",
+         to it, not only in straight-line code (REQ-TC-1350); on by default (REQ-TC-1353)",
     ),
     s(
         "SHARC_CC_IMM_REUSE",
@@ -600,6 +601,22 @@ mod tests {
         }
         assert_eq!(at("SIR_STEADY_REENTRY", Cpu::Adsp2156x), "1");
         assert_eq!(at("SIR_STEADY_REENTRY", Cpu::Adsp2146x), "0");
+    }
+
+    // TRLC-LINKS: REQ-TC-1353
+    /// The control-flow immediates and the loop hints in the estimate are on on every CPU;
+    /// immediate reuse across registers stays off.
+    #[test]
+    fn the_immediate_and_loop_trip_defaults() {
+        let at = |name: &str, cpu| {
+            let d = CODEGEN.iter().find(|x| x.name == name).unwrap();
+            d.default_on(Some(cpu))
+        };
+        for cpu in Cpu::ALL {
+            assert_eq!(at("SHARC_CC_IMM_FLOW", cpu), "1", "{cpu:?}");
+            assert_eq!(at("SIR_LOOP_TRIPS", cpu), "1", "{cpu:?}");
+            assert_eq!(at("SHARC_CC_IMM_REUSE", cpu), "0", "{cpu:?}");
+        }
     }
 
     // TRLC-LINKS: REQ-TC-1334

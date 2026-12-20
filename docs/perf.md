@@ -81,16 +81,16 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | FIR float, 32 samples x 512 taps, coefficients in PM | `fir_cab_pm.c` | 8 924 | 0.5 per tap | 17 | 8 930 | 17 888 |
 | graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 8 825 | 11.5 per node-sample | 37 | 7 182 | 17 104 |
 | LSTM H=16, 32 samples | `lstm_cell.c` | 183 564 | 5.3 per gate MAC | 4 651 | 165 780 | 438 590 |
-| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 468 788 | 3.5 per MAC | 21 803 | 431 061 | 1 906 096 |
-| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 265 | 7.9 per bin-partition | 46 | 17 265 | 31 869 |
+| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 468 788 | 3.5 per MAC | 21 803 | 430 933 | 1 905 971 |
+| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 264 | 7.9 per bin-partition | 46 | 17 264 | 31 868 |
 | WaveNet residual 1x1 alone, C=16, 32 frames | `wn1x1.c` | 22 792 | 2.8 per MAC | 15 | 22 792 | 22 817 |
 | WaveNet 1x1, two channels per pass in C, paired weights in PM | `wn1x1_pair.c` | 11 469 | 1.4 per MAC | 19 | 11 469 | 13 561 |
 | WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 806 | 1.4 per MAC | 32 | 11 806 | 22 815 |
 | FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 256 | 2.2 per tap | 21 | 42 853 | 72 141 |
 | chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 266 | 32.3 per sample | 231 | 8 266 | 10 241 |
-| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 761 | 256.9 per sample | 2 999 | 40 324 | 91 571 |
+| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 236 | 254.8 per sample | 2 735 | 40 324 | 91 571 |
 | waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 122 088 | 476.9 per sample | 6 575 | 73 118 | 170 947 |
-| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 145 127 | 566.9 per sample | 11 789 | 101 225 | 281 374 |
+| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 146 096 | 570.7 per sample | 9 717 | 99 679 | 281 374 |
 | FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 802 | 175.0 per sample | 263 | 44 802 | 123 308 |
 | piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 779 | 105.4 per string-sample | 26 653 | 323 779 | 447 245 |
 | piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 446 | 116 422 |
@@ -100,10 +100,10 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 271 | 59.7 per sample | 27 | 15 271 | 38 391 |
 | 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 121 090 | 236.5 per voice-sample | 15 423 | 121 090 | 129 497 |
 | 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 795 | 93.3 per voice-sample | 1 747 | 47 795 | 108 333 |
-| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 74 691 | 1167.0 per section set-up | 6 767 | 47 269 | 104 912 |
+| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 74 567 | 1165.1 per section set-up | 6 767 | 47 145 | 104 788 |
 | Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 32 084 |
 | Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 147 | 86.5 per sample | 5 054 | 22 147 | 29 591 |
-| Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 70 067 | 273.7 per sample | 7 129 | 68 308 | 85 661 |
+| Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 69 797 | 272.6 per sample | 7 129 | 68 038 | 85 391 |
 | Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 637 | 22.0 per sample | 558 | 5 637 | 13 047 |
 <!-- bench:end -->
 
@@ -1614,3 +1614,34 @@ behind it are then slower with the same code (2146x `_ckcomputetrk_1q` +16 cycle
 samples; 2156x `_ckcomputetrk_1_exact` +1188 and `_computetrk` +747 in the held tone). That
 is placement in the instruction cache across functions, which the estimate does not see
 because it works per function.
+
+**Defaults** (REQ-TC-1353). `SHARC_CC_IMM_FLOW` and `SIR_LOOP_TRIPS` are on for both CPUs;
+`SHARC_CC_IMM_REUSE` and `SHARC_CC_COST_FIXUP` stay off. Either at `0` in the environment
+gives the earlier code. Measured on the cost2 defaults (main d466797e), outputs bit-identical:
+
+| | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| rotary comp, before | 534.5 | 573.0 |
+| rotary comp, defaults | **530.6** | **571.9** |
+| trk bench, before -> defaults | 118.5 -> 118.5 | 135.0 -> 134.9 |
+| trk held tone, before -> defaults | 139.3 -> 139.2 | 159.5 -> 159.4 |
+
+`SHARC_CC_IMM_FLOW` alone makes the 2156x slower (581.7): it is the loop hints that keep
+the variant choice right, so the two go on together. `SHARC_CC_COST_FIXUP` changes no
+rotary or trk choice and stays off. Benchmark kernels against main (all three flag sets,
+every oracle passes on both CPUs): 2146x 14 of 93 runs changed, all-run sum 8799267 to
+8796727 (-0.03 %); 2156x 20 changed, 10705940 to 10702332 (-0.03 %). The only losses:
+2146x `nam_layer -O2` +0.67 % (the instruction cache verdict described above) and 2156x
+`shaper_os4 -ffast-math` +0.01 %. The budgets and the table above were re-accepted with the
+defaults; four stack counts fell (`shaper_os2 -O2` 2999 to 2735, `nam_layer -O2` 11789 to
+9717, `nam_layer -ffast-math` 5829 to 5573, `eq_setup -ffast-math` 4279 to 3895), none rose.
+
+Compile time: the two slowest clockk_sim tests take a quarter longer with the defaults
+(CPU seconds, release, one thread: `lean_calls_match_the_interpreter` 685 to 863,
+`written_through_records_match_the_interpreter` 706 to 879; with `SHARC_CC_IMM_FLOW=0`
+647, with `SIR_LOOP_TRIPS=0` 867). It is not the analysis itself (cpool is under 1 % of
+the samples) but the least-recently-freed probe (`lru_verdict`): the immediates dropped
+along the control flow bring two of the test's four `f` programs from +1.37 % and +1.28 %
+(far: allocation order only) to +0.94 % and +0.87 %, inside `LRU_MARGIN_PERMILLE`, so
+`f` is compiled both ways (`modes_hand_off_at_every_sample_and_match_the_interpreter` 452
+to 650 s).

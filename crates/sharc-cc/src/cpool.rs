@@ -162,8 +162,9 @@ pub fn drop_repeated_immediates(mf: &mut MFunc) -> usize {
     before - mf.insts.len()
 }
 
-// TRLC-LINKS: REQ-TC-1350
-/// [`drop_repeated_immediates`] along the control flow (`SHARC_CC_IMM_FLOW=1`): an `Rn = k`
+// TRLC-LINKS: REQ-TC-1350, REQ-TC-1353
+/// [`drop_repeated_immediates`] along the control flow (`SHARC_CC_IMM_FLOW`, on by default,
+/// REQ-TC-1353; `0` gives the straight-line version): an `Rn = k`
 /// goes when `Rn` holds `k` on every path to it, joins and loop back edges included (a
 /// forward must-analysis over crate::regalloc::cfg, as GCC's post-reload CSE does over
 /// extended blocks). The straight-line version forgets everything at a label, so a constant
