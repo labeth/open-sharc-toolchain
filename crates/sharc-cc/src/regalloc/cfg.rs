@@ -544,19 +544,8 @@ pub fn frequencies_scaled(mf: &MFunc) -> Vec<u64> {
 fn block_frequencies(mf: &MFunc, (scale, hinted): (bool, bool)) -> Vec<u64> {
     let g = cfg(mf);
     let loops = natural_loops(&g);
-    let hints: Vec<Option<sir::freq::LoopHint>> = loops
-        .iter()
-        .map(|(h, _)| hinted.then(|| loop_hint(mf, g.blocks[*h].0)).flatten())
-        .collect();
-    let trips: Vec<u64> = loops
-        .iter()
-        .zip(&hints)
-        .map(|((h, _), hint)| {
-            known_trips(mf, g.blocks[*h].0)
-                .or_else(|| hint.and_then(|x| x.trips).map(u64::from))
-                .unwrap_or(10)
-        })
-        .collect();
+    let hints = loop_hints(mf, (&g, &loops), hinted);
+    let trips = hinted_trips(mf, (&g, &loops), &hints);
     let entry: Vec<f64> = hints
         .iter()
         .map(|h| h.map_or(1.0, |x| f64::from(x.entry) / 1000.0))
@@ -585,6 +574,56 @@ fn block_frequencies(mf: &MFunc, (scale, hinted): (bool, bool)) -> Vec<u64> {
         f[*s..*e].fill(v);
     }
     f
+}
+
+// TRLC-LINKS: REQ-TC-1351
+/// The producer's hints of each loop of `loops` (none unless `hinted`).
+fn loop_hints(
+    mf: &MFunc,
+    (g, loops): (&Cfg, &[(usize, BTreeSet<usize>)]),
+    hinted: bool,
+) -> Vec<Option<sir::freq::LoopHint>> {
+    loops
+        .iter()
+        .map(|(h, _)| hinted.then(|| loop_hint(mf, g.blocks[*h].0)).flatten())
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-465, REQ-TC-1351
+/// The passes per entry each loop of `loops` counts with: its constant trip count, else its
+/// hinted trips, else 10.
+fn hinted_trips(
+    mf: &MFunc,
+    (g, loops): (&Cfg, &[(usize, BTreeSet<usize>)]),
+    hints: &[Option<sir::freq::LoopHint>],
+) -> Vec<u64> {
+    loops
+        .iter()
+        .zip(hints)
+        .map(|((h, _), hint)| {
+            known_trips(mf, g.blocks[*h].0)
+                .or_else(|| hint.and_then(|x| x.trips).map(u64::from))
+                .unwrap_or(10)
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1370
+/// The estimated entries of each loop of `loops` (natural loops of `g`), on the scale of
+/// [`estimate_frequencies`] (`freq`): its header's executions over the passes it counts per
+/// entry, at least one.
+pub fn loop_entries(
+    mf: &MFunc,
+    (g, loops): (&Cfg, &[(usize, BTreeSet<usize>)]),
+    freq: &[u64],
+) -> Vec<u64> {
+    let hints = loop_hints(mf, (g, loops), true);
+    let trips = hinted_trips(mf, (g, loops), &hints);
+    loops
+        .iter()
+        .zip(trips)
+        .map(|((h, _), t)| (freq[g.blocks[*h].0] / t.max(1)).max(1))
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-218, REQ-TC-465, REQ-TC-553

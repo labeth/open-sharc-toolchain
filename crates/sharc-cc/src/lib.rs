@@ -2059,7 +2059,7 @@ fn cost_parts(mf: &MFunc) -> [u64; 3] {
     let (mut insts, mut pms, mut stalls) = (0u64, 0u64, 0u64);
     for r in &rows {
         insts += r.freq * r.words;
-        pms += r.freq * r.pm;
+        pms += r.freq * r.pm + r.first;
         stalls += r.freq * (r.dag + r.block + r.result + r.extra) + r.wrap + r.flow;
     }
     if std::env::var_os("SHARC_CC_COST_TRACE").is_some() {
@@ -2082,6 +2082,9 @@ pub(crate) struct CostRow {
     pub freq: u64,
     /// A PM-bus conflict the instruction cache does not hold ([`pm_cached`]).
     pub pm: u64,
+    /// The first misses of a PM-bus conflict the cache holds, once per entry of its loop,
+    /// weighted (`SHARC_CC_PM_ENTRY` only, [`pm_first_misses`]).
+    pub first: u64,
     /// DAG register write-to-use stalls charged to the writer ([`dag_stall`]).
     pub dag: u64,
     /// A DM and a PM access into one memory block (slotfill::same_block_pairs).
@@ -2101,11 +2104,16 @@ pub(crate) struct CostRow {
     pub flow: u64,
 }
 
-// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-331, REQ-TC-469, REQ-TC-1310, REQ-TC-1351
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-331, REQ-TC-469, REQ-TC-1310, REQ-TC-1351, REQ-TC-1370
 /// The terms of [`ordered_cost`] per instruction (markers left out), in order.
 pub(crate) fn cost_rows(mf: &MFunc) -> Vec<CostRow> {
     let freq = regalloc::estimate_frequencies(mf);
     let cached = pm_cached(mf);
+    let first = if pm_entry() {
+        pm_first_misses(mf, &freq)
+    } else {
+        vec![0; mf.insts.len()]
+    };
     let same_block = slotfill::same_block_pairs(mf);
     let wrap = loop_wrap_stalls(mf, &freq);
     let idx: Vec<usize> = (0..mf.insts.len())
@@ -2126,6 +2134,7 @@ pub(crate) fn cost_rows(mf: &MFunc) -> Vec<CostRow> {
             k,
             freq: freq[k],
             pm: u64::from(!cached[k] && is_pm_access(&mf.insts[k])),
+            first: first[k],
             dag: dag_stall(&mf.insts[k], &window),
             block: same_block[k] as u64 * block_conflict,
             result: row_result_stalls(mf, (&idx, n), sim),
@@ -2426,22 +2435,84 @@ pub(crate) fn dag_stall_at(m: &mir::MI, x: &mir::MI, d: usize) -> u64 {
 /// (whose callees use the cache too) only at most 32 such instructions in all count as
 /// cached. An instruction counts by its innermost loop.
 pub(crate) fn pm_cached(mf: &MFunc) -> Vec<bool> {
+    pm_scopes(mf).cached
+}
+
+/// Per instruction the verdict of [`pm_cached`] and, for a cached PM-bus access, the loop it
+/// stays cached in ([`pm_scopes`]).
+struct PmScopes {
+    /// The verdict of [`pm_cached`].
+    cached: Vec<bool>,
+    /// The outermost loop (an index into `loops`) whose every loop from the access's innermost
+    /// one out holds it: its conflict misses once per entry of that loop.
+    scope: Vec<Option<usize>>,
+    /// The function's control-flow graph.
+    g: regalloc::Cfg,
+    /// Its natural loops.
+    loops: Vec<(usize, std::collections::BTreeSet<usize>)>,
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-1370
+/// [`pm_cached`] and the persistence scope of each cached PM-bus access (Ferdinand and
+/// Wilhelm's persistence analysis by loop level): its loops are taken from the inside out
+/// while the cache holds it in each.
+fn pm_scopes(mf: &MFunc) -> PmScopes {
     let g = regalloc::cfg(mf);
     let mut cached = vec![false; mf.insts.len()];
+    let mut scope = vec![None; mf.insts.len()];
     let mut loops = regalloc::natural_loops(&g);
-    // Outer loops first, so an inner loop's verdict overrides.
+    // Outer loops first; visited from the last, so the innermost verdict comes first.
     loops.sort_by_key(|(_, b)| std::cmp::Reverse(b.len()));
-    for (_, blocks) in &loops {
+    let mut seen = vec![false; mf.insts.len()];
+    let mut open = vec![false; mf.insts.len()];
+    for (l, (_, blocks)) in loops.iter().enumerate().rev() {
         let mut range: Vec<usize> = blocks
             .iter()
             .flat_map(|b| g.blocks[*b].0..g.blocks[*b].1)
             .collect();
         range.sort_unstable();
         for (k, hit) in loop_pm_cached(mf, &range) {
-            cached[k] = hit;
+            if !seen[k] {
+                seen[k] = true;
+                cached[k] = hit;
+                open[k] = hit;
+            }
+            open[k] &= hit;
+            if open[k] {
+                scope[k] = Some(l);
+            }
         }
     }
-    cached
+    PmScopes {
+        cached,
+        scope,
+        g,
+        loops,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1370
+/// Whether a PM-bus conflict the instruction cache holds in a loop still counts its first
+/// miss on each entry of that loop (`SHARC_CC_PM_ENTRY=1`, [`pm_first_misses`]).
+pub(crate) fn pm_entry() -> bool {
+    sir::clock::settings::switch_on("SHARC_CC_PM_ENTRY")
+}
+
+// TRLC-LINKS: REQ-TC-1370
+/// Per instruction, weighted: the misses of a PM-bus conflict that [`pm_cached`] holds, one
+/// per entry of the outermost loop it stays cached in (`freq`: [`regalloc::estimate_frequencies`];
+/// entries: regalloc::loop_entries). A short inner loop whose sets the code around it loads
+/// again misses on every entry; counted as never missing, a three-pass loop's conflicts
+/// were a third of their cost.
+fn pm_first_misses(mf: &MFunc, freq: &[u64]) -> Vec<u64> {
+    let p = pm_scopes(mf);
+    let entries = regalloc::loop_entries(mf, (&p.g, &p.loops), freq);
+    (0..mf.insts.len())
+        .map(|k| match p.scope[k] {
+            Some(l) if p.cached[k] && is_pm_access(&mf.insts[k]) => entries[l],
+            _ => 0,
+        })
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-330, REQ-TC-1315
@@ -3257,6 +3328,43 @@ fn apply_profile(
 mod tests {
     use super::*;
     use mir::{Addr, Reg, MI};
+
+    // TRLC-LINKS: REQ-TC-1370
+    /// A PM-bus conflict that a three-pass inner loop holds, but whose set the outer loop loads
+    /// twice more, misses once per entry of the inner loop (the outer loop's ten passes); with
+    /// the outer loop holding it too, once per entry of the outer loop.
+    #[test]
+    fn a_cached_conflict_misses_once_per_entry_of_its_loop() {
+        let pm = |r: u8| MI::Ld(Reg::R(r), true, Addr::Off(Reg::I(8), 0));
+        let nops = |n: usize| vec![MI::Nop; n];
+        // Words: outer DO 0, A 1 (fetch 3), inner DO 32, B 33 (fetch 35), C 49 (fetch 51).
+        let func = |c: MI| MFunc {
+            insts: [
+                vec![MI::Do(Reg::R(0), 1), pm(1)],
+                nops(29),
+                vec![MI::Li(Reg::R(2), mir::Imm::Num(3)), MI::Do(Reg::R(2), 2)],
+                vec![pm(3), MI::Nop, MI::LoopEnd(2)],
+                nops(14),
+                vec![c, MI::Nop, MI::LoopEnd(1), MI::Ret],
+            ]
+            .concat(),
+            ..Default::default()
+        };
+        let b = 33;
+        target::with(sharc_isa::target::Cpu::Adsp2146x, || {
+            let mf = func(pm(4));
+            let freq = regalloc::estimate_frequencies(&mf);
+            assert_eq!((freq[1], freq[b]), (10, 30));
+            let cached = pm_cached(&mf);
+            assert!(cached[b] && !cached[1]);
+            let first = pm_first_misses(&mf, &freq);
+            assert_eq!((first[b], first[1]), (10, 0));
+            // Without C the outer loop holds B too: one miss per entry of the outer loop.
+            let mf = func(MI::Nop);
+            let first = pm_first_misses(&mf, &regalloc::estimate_frequencies(&mf));
+            assert_eq!((first[b], first[1]), (1, 1));
+        });
+    }
 
     // TRLC-LINKS: REQ-TC-052
     /// A first allocation in least-recently-freed order is finished when estimated faster,

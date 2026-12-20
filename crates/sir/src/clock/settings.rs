@@ -378,6 +378,12 @@ pub const CODEGEN: &[Setting] = &[
          conditional branch it is (REQ-TC-1352)",
     ),
     s(
+        "SHARC_CC_PM_ENTRY",
+        "0",
+        "the cycle estimate counts the first miss of a PM-bus conflict the instruction cache \
+         holds once per entry of the outermost loop that holds it (REQ-TC-1370)",
+    ),
+    s(
         "SHARC_CC_MODE_FILL",
         "1",
         "a DAG MODIFY fills the slot after a SIMD toggle (REQ-TC-1280)",

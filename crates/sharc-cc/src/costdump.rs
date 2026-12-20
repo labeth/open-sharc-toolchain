@@ -8,12 +8,12 @@
 use crate::mir::MFunc;
 use std::io::Write;
 
-// TRLC-LINKS: REQ-TC-1310
+// TRLC-LINKS: REQ-TC-1310, REQ-TC-1370
 /// Appends the estimate of `mf` (as emitted) to the file `SHARC_CC_COST_DUMP` names: a line
 /// `F <name>`, then per instruction its word offset in the function, its estimated
 /// executions, the terms of [`crate::cost_rows`] as the setting has them, the same with
-/// crate::costsim's terms (words, extra, flow; the word offset as they count it) and its
-/// first assembly line.
+/// crate::costsim's terms (words, extra, flow; the word offset as they count it), the weighted
+/// first misses of cached PM-bus conflicts (`SHARC_CC_PM_ENTRY`) and its first assembly line.
 pub(crate) fn dump(mf: &MFunc) {
     let Some(path) = std::env::var_os("SHARC_CC_COST_DUMP") else {
         return;
@@ -26,7 +26,7 @@ pub(crate) fn dump(mf: &MFunc) {
         let text = mf.insts[r.k].asm(&mf.name);
         let first = text.lines().next().unwrap_or("").trim();
         s.push_str(&format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} | {first}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} | {first}\n",
             at[r.k],
             r.freq,
             r.pm,
@@ -41,7 +41,8 @@ pub(crate) fn dump(mf: &MFunc) {
             q.wrap,
             q.words,
             q.extra,
-            q.flow
+            q.flow,
+            r.first
         ));
     }
     let file = std::fs::OpenOptions::new()
