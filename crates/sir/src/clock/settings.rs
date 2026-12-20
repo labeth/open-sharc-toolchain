@@ -372,6 +372,12 @@ pub const CODEGEN: &[Setting] = &[
          goes, and its readers read that register (REQ-TC-1350)",
     ),
     s(
+        "SHARC_CC_COST_FIXUP",
+        "0",
+        "the cycle estimate counts a division fix-up's conditional call behind a compute as the \
+         conditional branch it is (REQ-TC-1352)",
+    ),
+    s(
         "SHARC_CC_MODE_FILL",
         "1",
         "a DAG MODIFY fills the slot after a SIMD toggle (REQ-TC-1280)",

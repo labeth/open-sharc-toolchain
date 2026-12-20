@@ -68,15 +68,24 @@ fn mode_extra(m: &MI) -> u32 {
 /// The stall of a conditional jump `m` right after the compute `prev`
 /// ([`Hazard::CondBranchAfterCompute`]).
 fn branch_stall(m: &MI, prev: Option<&MI>) -> u32 {
-    let cond = crate::mi_parts(m)
-        .iter()
-        .any(|p| matches!(p, MI::Jump(Some(_), ..)));
+    let cond = crate::mi_parts(m).iter().any(|p| {
+        matches!(p, MI::Jump(Some(_), ..))
+            || (fixup_calls() && matches!(p, MI::Comp(_, Comp::Fixup(..))))
+    });
     let after_compute = prev.is_some_and(|x| computes(x).next().is_some());
     if cond && after_compute {
         crate::target::machine().stall(Hazard::CondBranchAfterCompute, 1)
     } else {
         0
     }
+}
+
+// TRLC-LINKS: REQ-TC-1352
+/// Whether a division or square-root fix-up's conditional call (`IF cc CALL`, Comp::Fixup)
+/// counts as the conditional branch it is (`SHARC_CC_COST_FIXUP=1`): behind a compute it
+/// stalls like a conditional jump (PGR 4-115).
+fn fixup_calls() -> bool {
+    sir::clock::settings::switch_on("SHARC_CC_COST_FIXUP")
 }
 
 // TRLC-LINKS: REQ-TC-1313
@@ -305,6 +314,30 @@ mod tests {
             let next = MI::Comp(None, Comp::Op2(Op2::FMul, R(10), R(0), R(2)));
             assert_eq!(mul_fresh(&[&multi], &next), 1);
             assert_eq!(mul_fresh(&[&multi, &fadd], &next), 0);
+        });
+    }
+
+    // TRLC-LINKS: REQ-TC-1352
+    /// A division fix-up's conditional call right after a compute stalls like a conditional
+    /// jump, with `SHARC_CC_COST_FIXUP=1`.
+    #[test]
+    fn a_fixup_call_after_a_compute_stalls() {
+        use crate::mir::{Cc, Fixup, Reg::R};
+        crate::target::with(sharc_isa::target::Cpu::Adsp2146x, || {
+            let and = MI::Comp(None, Comp::Op2(Op2::And, R(4), R(5), R(6)));
+            let call = MI::Comp(
+                Some(Cc::Ge),
+                Comp::Fixup(Fixup::Div, R(7), vec![R(10), R(11), R(6)]),
+            );
+            let jump = MI::Jump(Some(Cc::Ge), 1, false);
+            let stall = extra(&jump, Some(&and));
+            assert!(stall > 0);
+            sir::clock::settings::with("SHARC_CC_COST_FIXUP", "0", || {
+                assert_eq!(extra(&call, Some(&and)), 0);
+            });
+            sir::clock::settings::with("SHARC_CC_COST_FIXUP", "1", || {
+                assert_eq!(extra(&call, Some(&and)), stall);
+            });
         });
     }
 
