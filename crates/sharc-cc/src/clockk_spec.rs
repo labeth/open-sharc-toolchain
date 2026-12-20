@@ -144,37 +144,53 @@ pub(crate) fn take(
     (mode, keys, priors): (Mode, &[u64], &[search::Prior]),
 ) -> Option<Out> {
     let texts: Vec<String> = cxs.iter().map(|cx| ksd::print(cx.d)).collect();
-    let spec = SPECS.with(|s| {
-        let mut s = s.borrow_mut();
-        let at = s.iter().position(|p| {
-            p.mode == mode && p.keys == keys && p.priors == priors && same_texts(&p.texts, &texts)
-        })?;
-        Some(s.remove(at))
-    });
-    let Some(spec) = spec else {
-        let pending = SPECS.with(|s| s.borrow().len());
-        if pending > 0 {
+    let Some(spec) = matching((mode, keys, priors), &texts) else {
+        if SPECS.with(|s| !s.borrow().is_empty()) {
             crate::clockk_diag::log("ahead: not this request");
         }
         return None;
     };
     let at = std::time::Instant::now();
-    let mut st = spec.state.0.lock().unwrap_or_else(|e| e.into_inner());
+    let out = outcome(&spec.state)?;
+    let how = if out.is_some() { "taken" } else { "stopped" };
+    crate::clockk_diag::log(&format!("ahead: {how} after {:.1?}", at.elapsed()));
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1382
+/// This thread's search ahead run as `mode` with `keys` and `priors` on descriptions `texts`,
+/// taken out of the list.
+fn matching(
+    (mode, keys, priors): (Mode, &[u64], &[search::Prior]),
+    texts: &[String],
+) -> Option<Spec> {
+    SPECS.with(|s| {
+        let mut s = s.borrow_mut();
+        let same = |p: &Spec| p.mode == mode && p.keys == keys && p.priors == priors;
+        let at = s
+            .iter()
+            .position(|p| same(p) && same_texts(&p.texts, texts))?;
+        Some(s.remove(at))
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1382
+/// What a search ahead in `state` gives: none when it had not started (it never does then);
+/// else its result once it ends, none when it was stopped.
+fn outcome(state: &Shared) -> Option<Option<Out>> {
+    let mut st = state.0.lock().unwrap_or_else(|e| e.into_inner());
     if matches!(*st, State::Pending) {
         *st = State::Dropped;
         crate::clockk_diag::log("ahead: not started, searched now");
         return None;
     }
     while matches!(*st, State::Running) {
-        st = spec.state.1.wait(st).unwrap_or_else(|e| e.into_inner());
+        st = state.1.wait(st).unwrap_or_else(|e| e.into_inner());
     }
-    let out = match std::mem::replace(&mut *st, State::Dropped) {
-        State::Done(out) => Some(out),
-        _ => None,
-    };
-    let how = if out.is_some() { "taken" } else { "stopped" };
-    crate::clockk_diag::log(&format!("ahead: {how} after {:.1?}", at.elapsed()));
-    out
+    match std::mem::replace(&mut *st, State::Dropped) {
+        State::Done(out) => Some(Some(out)),
+        _ => Some(None),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1382

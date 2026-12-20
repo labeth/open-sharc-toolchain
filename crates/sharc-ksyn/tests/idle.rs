@@ -72,17 +72,19 @@ fn a_search_behind_another_gives_its_own_kernel() {
         .collect();
     for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
         for (a, b) in &pairs {
-            let alone = (found(a, cpu, 1), found(b, cpu, 1));
-            for jobs in [1, 3] {
-                let got = behind(a, b, (cpu, jobs));
-                assert_eq!(
-                    got,
-                    alone,
-                    "{cpu:?} at {jobs} threads: {}",
-                    b.lines().next().unwrap_or("")
-                );
-            }
+            behind_alone(a, b, cpu);
         }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1380
+/// [`a_search_behind_another_gives_its_own_kernel`] for one pair on `cpu`.
+fn behind_alone(a: &str, b: &str, cpu: Cpu) {
+    let alone = (found(a, cpu, 1), found(b, cpu, 1));
+    for jobs in [1, 3] {
+        let got = behind(a, b, (cpu, jobs));
+        let first = b.lines().next().unwrap_or("");
+        assert_eq!(got, alone, "{cpu:?} at {jobs} threads: {first}");
     }
 }
 

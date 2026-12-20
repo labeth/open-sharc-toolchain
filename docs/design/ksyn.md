@@ -1602,6 +1602,48 @@ is about 2.3 minutes.
 the pool's packing gained 2-4% in 5.11 and the four threads are busy through most of each search, so the gain
 is at the tails, against a speculation that crosses the clocking pipeline.
 
+### 5.13 The cold search's time, a fourth time: the quiet kernel ahead and the colouring diagnosis kept (REQ-TC-1380..1382, drafts, 2026-12-20)
+
+Agent ctime4. After 5.12 trk's loop on the adsp-2156x is four searches, one after the other in two races: the
+plan kernel's pinned and unpinned forms (II 104 and 109), then the quiet kernel's (II 90 and 86), about 225 s cold
+on a lightly loaded machine (plan 175 s, quiet 49 s). A sample of the race's processor use showed four threads
+busy for most of the plan race and then one thread for its last 30 s (the unpinned form's II 103, 23 rounds one
+after the other), with the quiet search waiting for the plan kernel's binding. Every change here leaves every
+kernel, cache record and per-II effort as it was.
+
+**The colouring diagnosis kept** (REQ-TC-1381, `colorsat.rs` `diagnose`). The repair rounds of an II ask the SAT
+diagnosis of a register colouring again and again with the same lives: on trk's unpinned plan description 508 asks
+of 126 different ones, at II 103 469 of 118. The answer is a function of the units, each unit's life rows and
+register mask, the register set and the conflict budget (the solver is deterministic), so a thread keeps its
+answers by exactly these and gives them again; an answer the wall-clock safety cap stopped is never kept. The
+diagnosis counts no search effort, so the budget reads the same. A build with debug assertions solves again and
+compares. At II 103 a round takes 15 s instead of 31 s.
+
+**Searches in the background** (REQ-TC-1380, `idle.rs`, `sweep.rs`). A search handed to `idle::when_idle` starts
+when a thread of a foreground pool finds no II left to take; it runs under `idle::in_background`, whose pools take
+an II only while the foreground's threads still taking IIs and the background's running ones are fewer than the job
+count, so the processor sees no more threads of search than `SIR_CLOCK_JOBS`. A stop flag, read before each II and
+between an II's rounds, ends it. The per-II runs are pure (5.8), so a search in the background gives the result it
+gives alone, at any thread count (`tests/idle.rs`).
+
+**The quiet kernel searched ahead** (REQ-TC-1382, `sir::clock` `prefetch_quiet`, sharc-cc `clockk_spec.rs`). The
+quiet kernel's description does not depend on the plan kernel's binding: sir describes it before the plan kernel's
+search (`describe_kernel`, factored out of `bind_kernel`) and hands the request to the driver's prefetch
+(`set_kernel_prefetch`). sharc-cc works out the search the request will start (its forms, raced whole or not, their
+cache keys and priors, as `kernel_of` and `schedule_raced` do) and hands it to `when_idle`: it fills the plan race's
+tail. When the real request comes, a search ahead with the same descriptions, mode, keys and priors gives its
+result (waited for when it runs) and the request goes on as if it had searched; one that differs, or one that has
+not started, searches as before (a not-started search never starts). The search ahead is stopped when the loop's
+binding ends. Not under the cost decision's deferring, nor when every form is known (the second compile of a
+process). `SIR_CLOCK_AHEAD=0` turns it off; `SIR_CLOCK_KSD_DIR` logs whether it was taken.
+
+**Measured**: see the table below (filled in at hand-back).
+
+**Not done.** The rest of the time is the constant factor of the placement and the pair matching (the SPFA steps,
+which the effort counts), the address repair's trial evaluations (42% of which repeat, but an evaluation reads the
+whole schedule), and allocation (10-15%). More threads than four gain 12-16% on a machine with two threads per core;
+the default stays 4.
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:

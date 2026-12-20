@@ -578,21 +578,29 @@ pub fn prefetch_end() {
 }
 
 // TRLC-LINKS: REQ-TC-1382
+/// The descriptions [`kernel_of`] searches first for request `r` on `cpu` and how: its forms
+/// in data memory raced, those of a program-memory reserve raced whole, or one description.
+fn searched_first(r: &Request, cpu: Cpu) -> Option<(Vec<String>, Mode)> {
+    let forms = forms(r, cpu);
+    let pm = r.reserve_pm.is_some();
+    let texts = match pm {
+        true => forms,
+        false => forms.iter().map(|t| dm_text(t)).collect(),
+    };
+    let mode = match texts.len() {
+        0 => return None,
+        1 => Mode::Single,
+        _ => Mode::Raced(pm),
+    };
+    Some((texts, mode))
+}
+
+// TRLC-LINKS: REQ-TC-1382
 /// The search [`kernel_of`] starts for request `r` on `cpu`: the descriptions it searches
 /// first and how (its forms raced, or one description), with their keys and priors; none when
 /// nothing is left to search.
 fn ahead_plan(r: &Request, cpu: Cpu) -> Option<crate::clockk_spec::Plan> {
-    let forms = forms(r, cpu);
-    let (texts, mode) = match (r.reserve_pm.is_some(), forms.len()) {
-        (_, 0) => return None,
-        (false, 1) => (vec![dm_text(&forms[0])], Mode::Single),
-        (true, 1) => (forms, Mode::Single),
-        (false, _) => (
-            forms.iter().map(|t| dm_text(t)).collect(),
-            Mode::Raced(false),
-        ),
-        (true, _) => (forms, Mode::Raced(true)),
-    };
+    let (texts, mode) = searched_first(r, cpu)?;
     let tf = setting("SIR_CLOCK_TF") != 0;
     let model = Model::new(cpu).with_tf(tf);
     let descs: Vec<sharc_ksyn::desc::Desc> = texts
@@ -603,16 +611,15 @@ fn ahead_plan(r: &Request, cpu: Cpu) -> Option<crate::clockk_spec::Plan> {
     let refs: Vec<&Ctx> = cxs.iter().collect();
     let mut b = budget();
     b.log |= crate::clockk_diag::on();
-    let (keys, known, priors) = match mode {
-        Mode::Single => knowledge(&refs, (&b, true)),
-        Mode::Raced(whole) => knowledge(&refs, (&b, whole)),
-    };
+    let whole = mode != Mode::Raced(false);
+    let (keys, known, priors) = knowledge(&refs, (&b, whole));
     if known.iter().all(Option::is_some) {
         return None;
     }
-    let priors = match mode {
-        Mode::Single => Vec::new(),
-        Mode::Raced(_) => priors,
+    let priors = if mode == Mode::Single {
+        Vec::new()
+    } else {
+        priors
     };
     let shown: Vec<String> = keys.iter().map(|k| format!("{k:016x}")).collect();
     crate::clockk_diag::log(&format!("ahead: {mode:?} keys {}", shown.join(" ")));

@@ -1468,6 +1468,7 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_HOME` | (new) | off (4.34; on from 4.31 to 4.33) | the record's words kept in the kernel's instance from call to call (4.31) |
 | `SIR_CLOCK_LAZY_SHADOWS` | (new) | off (4.34; on from 4.31 to 4.33) | the shadows stored before the code that may read them, not after every call (4.31) |
 | `SIR_CLOCK_MODES` | (new) | 1 (4.37; 0 before) | one kernel per mode: 1 a second kernel without the level tests for the calls that start with no mode on; 2 that kernel alone, a measuring setting (4.33) |
+| `SIR_CLOCK_AHEAD` | (new) | on | the quiet kernel's search started ahead, on the threads the first kernel's search leaves (ksyn.md 5.13); the kernels are the same either way |
 | `SIR_CLOCK_CORE` | 0 | 2 | the engine's constructive core alone (ksyn.md 5.5) |
 | `SIR_CLOCK_PRUNE` | (new) | on (4.31) | a test's compare of a word's previous value dropped where the hot iteration before implies it (4.32) |
 | `SIR_CLOCK_PIN` | (new) | on (4.31) | float constants read by many statements pinned to registers in the kernel description (4.32) |
