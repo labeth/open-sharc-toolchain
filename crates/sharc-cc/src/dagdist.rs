@@ -12,7 +12,10 @@
 //! instruction of the next [`WINDOW`] that does not stall goes first. Dependences
 //! ([`deps`]): registers, memory (a store keeps its order with every access) and flag
 //! groups. Running after the packer keeps a packed `compute, M4 = R` from closing the gap
-//! again.
+//! again. With `SHARC_CC_MUL_DIST=1` ([`mul_dist`]) a multiplication whose two operands the
+//! computes of the instruction right before it wrote counts as a stall too (ADSP-2146x,
+//! PGR 4-111: a packed `F2 = F1 * F5, F0 = F8 - F12` then `F4 = F0 * F2`), so independent
+//! work moves between them.
 
 use crate::mir::{MFunc, Reg, MI};
 
@@ -118,7 +121,8 @@ fn fall_through_before(prev: &[MI]) -> Vec<MI> {
 }
 
 // TRLC-LINKS: REQ-TC-096, REQ-TC-095
-/// Stall cycles of `ops` in this order ([`crate::dag_stall`]).
+/// Stall cycles of `ops` in this order ([`crate::dag_stall`]; with [`mul_dist`] also the
+/// multiplier-operand stalls, [`stall_at`]).
 pub(crate) fn stalls<'a>(ops: impl Iterator<Item = &'a MI>) -> u64 {
     let v: Vec<&MI> = ops.collect();
     (0..v.len())
@@ -126,9 +130,36 @@ pub(crate) fn stalls<'a>(ops: impl Iterator<Item = &'a MI>) -> u64 {
             let next: Vec<_> = (1..=crate::dag_window())
                 .map(|d| v.get(j + d).copied())
                 .collect();
-            crate::dag_stall(v[j], &next)
+            let mul: u64 = next
+                .iter()
+                .enumerate()
+                .filter(|_| mul_dist() && !crate::postsched::enabled())
+                .filter_map(|(d, x)| Some(crate::costsim::mul_fresh_at(v[j], (*x)?, d + 1)))
+                .sum();
+            crate::dag_stall(v[j], &next) + mul
         })
         .sum()
+}
+
+// TRLC-LINKS: REQ-TC-096, REQ-TC-1333
+/// Stall cycles of `x` issued `d` instructions after `p`: a DAG register write used to
+/// address (crate::dag_stall_at) and, with [`mul_dist`], a multiplier whose two operands the
+/// computes of `p` wrote (crate::costsim::mul_fresh_at; PGR 4-111). Not with crate::postsched
+/// (SHARC+): there every result stall is its business, and this order sees none of the others.
+fn stall_at(p: &MI, x: &MI, d: usize) -> u64 {
+    let mul = if mul_dist() && !crate::postsched::enabled() {
+        crate::costsim::mul_fresh_at(p, x, d)
+    } else {
+        0
+    };
+    crate::dag_stall_at(p, x, d) + mul
+}
+
+// TRLC-LINKS: REQ-TC-1333
+/// Whether the reordering also keeps a multiplication away from the instruction that wrote
+/// both its operands (`SHARC_CC_MUL_DIST=1`; off by default).
+pub(crate) fn mul_dist() -> bool {
+    sir::clock::settings::switch_on("SHARC_CC_MUL_DIST")
 }
 
 // TRLC-LINKS: REQ-TC-096, REQ-TC-095
@@ -209,7 +240,7 @@ impl Placing<'_> {
                 .map(|j| &self.before[j]),
         };
         (1..=crate::dag_window())
-            .map(|d| last(d).map_or(0, |p| crate::dag_stall_at(p, &self.ops[k], d)))
+            .map(|d| last(d).map_or(0, |p| stall_at(p, &self.ops[k], d)))
             .max()
             .unwrap_or(0)
     }
@@ -348,6 +379,38 @@ fn deps(ops: &[MI]) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
     use crate::mir::{Addr, Comp, Op2, Reg};
+
+    // TRLC-LINKS: REQ-TC-1333
+    /// A Newton step packed as `F2 = F1 * F5, F0 = F8 - F12` and then `F4 = F0 * F2`: with
+    /// the setting on the 2146x an independent operation goes between them (PGR 4-111); off,
+    /// or on SHARC+, the order stays.
+    #[test]
+    fn a_multiplication_moves_away_from_its_fresh_operands() {
+        let f = Reg::R;
+        let op = |o, d, x, y| MI::Comp(None, Comp::Op2(o, f(d), f(x), f(y)));
+        let ops = vec![
+            MI::Multi(vec![op(Op2::FMul, 2, 1, 5), op(Op2::FSub, 0, 8, 12)]),
+            op(Op2::FMul, 4, 0, 2),
+            op(Op2::FAdd, 9, 10, 11),
+        ];
+        let run_with = |cpu, on: &'static str| {
+            crate::target::with(cpu, || {
+                sir::clock::settings::with("SHARC_CC_MUL_DIST", on, || {
+                    let mut mf = MFunc {
+                        insts: ops.clone(),
+                        ..Default::default()
+                    };
+                    run(&mut mf);
+                    mf.insts
+                })
+            })
+        };
+        use sharc_isa::target::Cpu;
+        let moved = vec![ops[0].clone(), ops[2].clone(), ops[1].clone()];
+        assert_eq!(run_with(Cpu::Adsp2146x, "1"), moved);
+        assert_eq!(run_with(Cpu::Adsp2146x, "0"), ops);
+        assert_eq!(run_with(Cpu::Adsp2156x, "1"), ops);
+    }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-096
     /// After a call's linkage (the callee's RFRAME reloads I6 and I7) a frame load moves

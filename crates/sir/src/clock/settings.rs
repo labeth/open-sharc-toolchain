@@ -348,6 +348,12 @@ pub const CODEGEN: &[Setting] = &[
         "close rotation choices are finished both ways (REQ-TC-1332)",
     ),
     s(
+        "SHARC_CC_MUL_DIST",
+        "0",
+        "the post-pack reorder and the modulo scheduler keep a multiplication away from the \
+         instruction that wrote both its operands (REQ-TC-1333)",
+    ),
+    s(
         "SHARC_CC_MODE_FILL",
         "0",
         "a DAG MODIFY fills the slot after a SIMD toggle (REQ-TC-1280)",

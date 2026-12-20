@@ -170,23 +170,26 @@ fn mul_operands(m: &MI) -> Option<(Reg, Reg)> {
 /// instruction `d` before it (`prev`, the nearest last; [`Hazard::MulOperandsFresh`]): the
 /// computes of a multifunction instruction count together, as on the machine (PGR 4-111).
 pub(crate) fn mul_fresh(prev: &[&MI], m: &MI) -> u64 {
-    let Some((x, y)) = mul_operands(m) else {
-        return 0;
-    };
-    let mach = crate::target::machine();
     prev.iter()
         .rev()
         .enumerate()
-        .map(|(d, p)| {
-            let dst = compute_dsts(p);
-            if dst.contains(&x) && dst.contains(&y) {
-                u64::from(mach.stall(Hazard::MulOperandsFresh, d as u32 + 1))
-            } else {
-                0
-            }
-        })
+        .map(|(d, p)| mul_fresh_at(p, m, d + 1))
         .max()
         .unwrap_or(0)
+}
+
+// TRLC-LINKS: REQ-TC-1313, REQ-TC-1333
+/// The stall of `m` issued `d` instructions after `p` when the computes of `p` wrote both
+/// of its multiplier operands ([`Hazard::MulOperandsFresh`]; none on a target without it).
+pub(crate) fn mul_fresh_at(p: &MI, m: &MI, d: usize) -> u64 {
+    let Some((x, y)) = mul_operands(m) else {
+        return 0;
+    };
+    let dst = compute_dsts(p);
+    if !(dst.contains(&x) && dst.contains(&y)) {
+        return 0;
+    }
+    u64::from(crate::target::machine().stall(Hazard::MulOperandsFresh, d as u32))
 }
 
 // TRLC-LINKS: REQ-TC-1314

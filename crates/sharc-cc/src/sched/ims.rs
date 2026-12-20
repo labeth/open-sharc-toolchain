@@ -48,6 +48,17 @@ fn fmul_fixed_stalls() -> bool {
     crate::target::machine().stall(sharc_isa::machine::Hazard::FmulToFixed, 1) > 0
 }
 
+// TRLC-LINKS: REQ-TC-1333
+/// With `SHARC_CC_MUL_DIST=1` (crate::dagdist::mul_dist), on a target where a multiplication
+/// stalls after the instruction that wrote both its operands (the ADSP-2146x, PGR 4-111) and
+/// whose edges carry no two-cycle results (not with crate::postsched).
+fn mul_fresh_stalls() -> bool {
+    use sharc_isa::machine::Hazard;
+    crate::dagdist::mul_dist()
+        && !crate::postsched::enabled()
+        && crate::target::machine().stall(Hazard::MulOperandsFresh, 1) > 0
+}
+
 // TRLC-LINKS: REQ-TC-095
 /// `mi` multiplies floats.
 fn is_fmul(mi: &MI) -> bool {
@@ -326,8 +337,11 @@ impl<'a> SchedCtx<'a> {
     /// before a fixed-point computation, at `c` or next to it (cyclically: the last kernel
     /// instruction precedes the first), on a target where that stalls (the ADSP-2146x, PGR
     /// 4-118; `dk_noise`: one stall a pass from `env * dec` in the last instruction before
-    /// the first `LSHIFT`).
+    /// the first `LSHIFT`); or [`Self::mul_fresh_hazard`].
     fn fmul_fixed_hazard(&self, t: &[Option<i32>], c: i32) -> bool {
+        if self.mul_fresh_hazard(t, c) {
+            return true;
+        }
         if !fmul_fixed_stalls() {
             return false;
         }
@@ -339,6 +353,32 @@ impl<'a> SchedCtx<'a> {
         fm && self.slot_kind(t, c + 1).1
     }
 
+    // TRLC-LINKS: REQ-TC-1333
+    /// With [`mul_fresh_stalls`] and `t` placing an operation at `c`: a kernel instruction
+    /// next to `c`'s (cyclically) or `c`'s own multiplies two registers that the computes of
+    /// the instruction before it wrote (PGR 4-111; the latencies of the dependence graph see
+    /// one compute at a time, sched::stall_lat).
+    fn mul_fresh_hazard(&self, t: &[Option<i32>], c: i32) -> bool {
+        if !mul_fresh_stalls() {
+            return false;
+        }
+        let bundle = |c: i32| {
+            let parts: Vec<MI> = self
+                .slot_members(t, c)
+                .into_iter()
+                .map(|m| self.ops[m].mi.clone())
+                .collect();
+            MI::Multi(parts)
+        };
+        let (before, at, after) = (bundle(c - 1), bundle(c), bundle(c + 1));
+        let fresh = |p: &MI, m: &MI| {
+            crate::mi_parts(m)
+                .iter()
+                .any(|y| crate::costsim::mul_fresh_at(p, y, 1) > 0)
+        };
+        fresh(&before, &at) || fresh(&at, &after)
+    }
+
     // TRLC-LINKS: REQ-TC-053, REQ-TC-095
     /// Whether operation `o` is placed preferring a slot without a float-multiply-to-fixed
     /// stall: a float multiply, while the preference is on. Fixed-point readers are placed
@@ -346,7 +386,8 @@ impl<'a> SchedCtx<'a> {
     /// otherwise folds into its index-register copy (an application's NAM kernel: `I2 = PM(..)` split
     /// into a load and a copy, WCET +1).
     fn stall_prone(&self, o: usize) -> bool {
-        self.calm && is_fmul(&self.ops[o].mi)
+        let comp = mul_fresh_stalls() && matches!(self.ops[o].mi, MI::Comp(..));
+        self.calm && (is_fmul(&self.ops[o].mi) || comp)
     }
 
     // TRLC-LINKS: REQ-TC-053, REQ-TC-623
@@ -594,9 +635,22 @@ pub(super) fn slot_order(
 // TRLC-LINKS: REQ-TC-053, REQ-TC-095
 /// Whether [`schedule`] tries the float-multiply-to-fixed preference for `ops`: the target
 /// stalls there, `ops` hold a float multiply and a fixed-point reader, and
-/// `SHARC_CC_FMUL_CALM` is not `0`.
+/// `SHARC_CC_FMUL_CALM` is not `0`; or, with [`mul_fresh_stalls`], `ops` multiply (the
+/// preference then also avoids fresh multiplier operands, [`SchedCtx::mul_fresh_hazard`]).
 fn prefers_calm(ops: &[Op]) -> bool {
     let has = |p: fn(&MI) -> bool| ops.iter().any(|o| p(&o.mi));
+    let muls = |m: &MI| {
+        matches!(
+            m,
+            MI::Comp(
+                _,
+                Comp::Op2(Op2::Mul(..) | Op2::FMul, ..) | Comp::MrMul(..) | Comp::MrMac(..)
+            )
+        )
+    };
+    if mul_fresh_stalls() && has(muls) {
+        return true;
+    }
     if std::env::var_os("SHARC_CC_FMUL_CALM").is_some_and(|v| v == "0") || !fmul_fixed_stalls() {
         return false;
     }

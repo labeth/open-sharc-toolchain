@@ -12077,3 +12077,24 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sir clock::settings tests a_codegen_switch_reads_the_table; 0 of 192 listings differ.
+- id: REQ-TC-1333
+  title: Multiplications kept away from the instruction that wrote both operands
+  text: When the compiler orders the instructions of a straight-line run after packing, or schedules a loop body
+    modulo, the toolchain shall, with SHARC_CC_MUL_DIST at 1 on a target where a multiplication stalls after an
+    instruction whose computes wrote both its operands, count that stall and prefer an order without it.
+  status: draft
+  notes: |-
+    Drafted by agent cost2 on 2026-12-20. PGR 4-111 on the ADSP-2146x. The dependence graph's latencies see one compute
+    at a time, so a multiply/ALU bundle followed by a multiplication of both its results (rotary's Newton steps,
+    `F2 = F1 * F5, F0 = F8 - F12; F4 = F0 * F2`) stalled a cycle the cost model counted (REQ-TC-1313) and no pass
+    avoided. crates/sharc-cc/src/dagdist.rs stall_at, sched/ims.rs mul_fresh_hazard (a preference that never costs
+    the II, as the float-multiply-to-fixed one). Off by default.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc dagdist tests a_multiplication_moves_away_from_its_fresh_operands; 0 of 192 listings
+    differ with the setting off.
