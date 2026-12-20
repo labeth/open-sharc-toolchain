@@ -102,11 +102,79 @@ fn meeting(units: &[usize], cells: &[Vec<u64>]) -> Vec<(usize, usize)> {
     pairs.filter(|&(a, b)| meet(a, b)).collect()
 }
 
-// TRLC-LINKS: REQ-TC-918
+// TRLC-LINKS: REQ-TC-918, REQ-TC-1381
 /// Exact incremental colouring diagnosis with assumption-based UNSAT-core extraction:
 /// returns `Diag::Sat` with an assignment, `Diag::Unsat(core)` separating pure circular-arc
 /// wrap (`pure_wrap = true`) from role-group/Hall blockage (`narrowed`), or `Diag::Unknown`.
+/// The solver's answer is a function of its clauses and its conflict budget, so a thread keeps
+/// each answer (not a stop by the wall-clock cap) and gives it again for the same input.
 pub fn diagnose(
+    units: &[usize],
+    lives: Lives<'_>,
+    (full, effort, cap_ms): (u16, u64, u64),
+) -> Result<Diag, String> {
+    let key = DiagKey::of(units, lives, (full, effort));
+    if let Some(kept) = DIAGS.with(|d| d.borrow().get(&key).cloned()) {
+        #[cfg(debug_assertions)]
+        if let Ok(fresh) = diagnosed(units, lives, (full, effort, cap_ms)) {
+            debug_assert_eq!(fresh, kept, "a kept colouring diagnosis differs");
+        }
+        return Ok(kept);
+    }
+    let got = diagnosed(units, lives, (full, effort, cap_ms))?;
+    DIAGS.with(|d| {
+        let mut d = d.borrow_mut();
+        if d.len() >= DIAGS_KEPT {
+            d.clear();
+        }
+        d.insert(key, got.clone());
+    });
+    Ok(got)
+}
+
+/// The diagnoses a thread keeps at most; past it, it starts again (only time is lost).
+const DIAGS_KEPT: usize = 4096;
+
+thread_local! {
+    /// [`diagnose`]'s answers on this thread, by everything the diagnosis reads.
+    static DIAGS: std::cell::RefCell<std::collections::BTreeMap<DiagKey, Diag>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Everything a [`diagnose`] reads but the safety cap: the units in order, each one's rows
+/// and mask, the full register set and the effort.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DiagKey {
+    units: Vec<usize>,
+    cells: Vec<u64>,
+    mask: Vec<u16>,
+    full: u16,
+    effort: u64,
+}
+
+impl DiagKey {
+    // TRLC-LINKS: REQ-TC-1381
+    /// The key of a diagnosis of `units` with `lives`, `full` and `effort`; each unit's rows
+    /// follow its count of words, so no two lists of rows give one key.
+    fn of(units: &[usize], lives: Lives<'_>, (full, effort): (u16, u64)) -> DiagKey {
+        let mut cells = Vec::new();
+        for &u in units {
+            cells.push(lives.cells[u].len() as u64);
+            cells.extend_from_slice(&lives.cells[u]);
+        }
+        DiagKey {
+            units: units.to_vec(),
+            cells,
+            mask: units.iter().map(|&u| lives.mask[u]).collect(),
+            full,
+            effort,
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-918
+/// [`diagnose`] without the kept answers: a solve of its own.
+fn diagnosed(
     units: &[usize],
     lives: Lives<'_>,
     (full, effort, cap_ms): (u16, u64, u64),
