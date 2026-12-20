@@ -1,7 +1,7 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-BENCH
 //! The `sharc-bench FILE` options sharc-faust difftest relies on: `--host-words` reports
 //! the x86 build's words next to the simulator's, `SHARC_BENCH_MAX_STEPS` bounds a run,
-//! `--cpu` selects the processor and a wild jump is reported as a crash.
+//! `--cpu` selects the processor (for `--all` too) and a wild jump is reported as a crash.
 
 use std::process::Command;
 
@@ -143,4 +143,30 @@ fn a_program_without_a_clocked_loop_writes_no_profile() {
     assert!(!both.status.success());
     assert!(String::from_utf8_lossy(&both.stderr).contains("exclude each other"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// TRLC-LINKS: REQ-TC-1330
+/// `--all --cpu adsp-2156x` measures the kernels on SHARC+: other cycles than the default
+/// processor's run, oracles passed, and no budget verdict (the budgets are the 2146x's).
+#[test]
+fn all_kernels_honour_the_cpu_option() {
+    let all = |cpu: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_sharc-bench"))
+            .args(["--all", "--json", "--set", "O2", "--cpu", cpu])
+            .env("SHARC_BENCH_ONLY", "biquad_cascade.c")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let classic = all("adsp-2146x");
+    let plus = all("adsp-2156x");
+    let cycles = |s: &str| {
+        let at = s.find("\"cycles\":").expect(s) + "\"cycles\":".len();
+        s[at..].split(',').next().unwrap().to_string()
+    };
+    assert_eq!(classic.lines().count(), 1, "{}", classic);
+    assert_ne!(cycles(&classic), cycles(&plus), "{} / {}", classic, plus);
+    assert!(plus.contains("no budget on adsp-2156x"), "{}", plus);
+    assert!(!classic.contains("no budget"), "{}", classic);
 }

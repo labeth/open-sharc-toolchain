@@ -601,13 +601,20 @@ pub struct Measured {
 /// `-ffast-math`) and, for bit-exact sets and `k.host`, the x86 build bit for bit.
 // TRLC-LINKS: REQ-TC-071, REQ-TC-070
 pub fn check(k: &Kernel, set: Set) -> Result<Measured, String> {
+    check_on(k, set, sharc_isa::target::Cpu::default())
+}
+
+/// [`check`] compiled for and run on `cpu` (`sharc-bench --all --cpu`).
+// TRLC-LINKS: REQ-TC-071, REQ-TC-070, REQ-TC-1330
+pub fn check_on(k: &Kernel, set: Set, cpu: sharc_isa::target::Cpu) -> Result<Measured, String> {
     let fast = set == Set::Fast;
     let want = interp((k.src, k.file), k.out, (false, fast))?;
     let want_opt = interp((k.src, k.file), k.out, (true, fast))?;
     if let Some(d) = first_diff(&want, &want_opt) {
         return Err(format!("interp unopt vs opt: {}", d));
     }
-    let run = sim::run((k.src, k.file), (k.out, 0), &set.opts())?;
+    let o = sharc_cc::driver::Opts { cpu, ..set.opts() };
+    let run = sim::run((k.src, k.file), (k.out, 0), &o)?;
     if set.bit_exact() {
         check_exact(k, &want, &run.out)?;
     } else {
@@ -675,6 +682,22 @@ pub fn parallel<T: Sync, R: Send>(
 }
 
 // TRLC-LINKS: REQ-TC-071
+/// The kernels `SHARC_BENCH_ONLY=a.c,b.c` (or the older `SHARC_CC_BENCH_ONLY`) names, else
+/// all of them.
+// TRLC-LINKS: REQ-TC-071, REQ-TC-1330
+pub fn selected() -> Vec<&'static Kernel> {
+    let only = std::env::var("SHARC_BENCH_ONLY")
+        .or_else(|_| std::env::var("SHARC_CC_BENCH_ONLY"))
+        .ok();
+    KERNELS
+        .iter()
+        .filter(|k| {
+            only.as_ref()
+                .is_none_or(|o| o.split(',').any(|f| f == k.file))
+        })
+        .collect()
+}
+
 /// Worker threads: `SHARC_BENCH_THREADS`, else the available parallelism.
 pub fn threads() -> usize {
     std::env::var("SHARC_BENCH_THREADS")

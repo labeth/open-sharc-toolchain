@@ -12000,3 +12000,21 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: costsim::tests fetch_wraps_to_the_loop_top.
+- id: REQ-TC-1330
+  title: The kernel benchmark runs on the processor asked for
+  text: When sharc-bench measures every kernel with a processor given, the toolchain shall compile each kernel for and run
+    it on that processor, check it against every oracle, and judge the cycle budgets only on the processor they were
+    measured on.
+  status: draft
+  notes: |-
+    Drafted by agent cost2 on 2026-12-20. `sharc-bench --all --cpu adsp-2156x` used to measure on the 2146x and print the
+    same file as the 2146x run, so the SHARC+ kernels were never checked. budgets.toml holds the 2146x runs, so on another
+    processor the line reads "no budget on <cpu>" and only the oracles fail a run.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-BENCH
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-bench tests/cli.rs all_kernels_honour_the_cpu_option.

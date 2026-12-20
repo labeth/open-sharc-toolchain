@@ -5,7 +5,7 @@
 //! sharc-bench FILE.c [--fast | --os] [--out N] [--hot N] [--asm] [--host] [--json]
 //!             [--host-words] [--sim A.c,B.sir [--check-facts]] [--cpu adsp-2156x]
 //!             [--clock-profile-out FILE | --clock-profile-use FILE | --no-clock-profile]
-//! sharc-bench --all [--set O2,fast,Os] [--json]
+//! sharc-bench --all [--set O2,fast,Os] [--json] [--cpu adsp-2156x]
 //! sharc-bench --update-budgets
 //! ```
 //!
@@ -28,17 +28,19 @@
 //! a profile written before (no profile run); `--no-clock-profile` measures without one.
 //! `--all` and `--update-budgets` measure without a profile. A file
 //! named like a harness kernel uses that kernel's oracles and budget. `--all` checks every
-//! kernel against every oracle and its budget. `--update-budgets` measures every kernel in
-//! every set, rewrites `budgets.toml` and the docs/perf.md table.
+//! kernel against every oracle and its budget (`SHARC_BENCH_ONLY=a.c,b.c`: only these). With
+//! `--cpu` it compiles for and runs on that processor; the budgets hold the default
+//! processor's runs, so there only the oracles judge. `--update-budgets` measures every kernel
+//! in every set on the default processor, rewrites `budgets.toml` and the docs/perf.md table.
 
-use sharc_bench::{budget, check, host, kernel, parallel, sim, threads, Set, KERNELS};
+use sharc_bench::{budget, check_on, host, kernel, parallel, sim, threads, Set, KERNELS};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: sharc-bench FILE.c [--fast | --os] [--out N] [--hot N] [--asm] \
                      [--host] [--json] [--host-words] [--sim A.c,B.sir [--check-facts]] \
                      [--cpu adsp-2156x] [--clock-profile-out FILE | --clock-profile-use FILE \
                      | --no-clock-profile]\n       \
-                     sharc-bench --all [--set O2,fast,Os] [--json]\n       \
+                     sharc-bench --all [--set O2,fast,Os] [--json] [--cpu adsp-2156x]\n       \
                      sharc-bench --update-budgets";
 
 struct Args {
@@ -467,12 +469,15 @@ fn load_budgets() -> Result<budget::Budgets, String> {
 
 // TRLC-LINKS: REQ-TC-071
 /// Every kernel in every set of `sets`: (set, file, result).
-fn measure_all(sets: &[Set]) -> Vec<(Set, &'static str, Result<sharc_bench::Measured, String>)> {
+fn measure_all(
+    (kernels, sets): (&[&'static sharc_bench::Kernel], &[Set]),
+    cpu: sharc_isa::target::Cpu,
+) -> Vec<(Set, &'static str, Result<sharc_bench::Measured, String>)> {
     let jobs: Vec<(Set, &sharc_bench::Kernel)> = sets
         .iter()
-        .flat_map(|s| KERNELS.iter().map(move |k| (*s, k)))
+        .flat_map(|s| kernels.iter().map(move |k| (*s, *k)))
         .collect();
-    let res = parallel(&jobs, threads(), |(s, k)| check(k, *s));
+    let res = parallel(&jobs, threads(), |(s, k)| check_on(k, *s, cpu));
     jobs.iter()
         .zip(res)
         .map(|((s, k), r)| (*s, k.file, r))
@@ -502,7 +507,13 @@ fn measured_line(
     (set, file): (Set, &str),
     (m, budgets): (&sharc_bench::Measured, &budget::Budgets),
 ) -> (String, bool) {
-    let (v, failed) = verdict(budgets, (set, file), m);
+    let (v, failed) = if a.cpu == sharc_isa::target::Cpu::default() {
+        verdict(budgets, (set, file), m)
+    } else {
+        // budgets.toml holds the default processor's runs; on another one the oracles
+        // still decide.
+        (format!("no budget on {}", a.cpu.name()), false)
+    };
     let line = if a.json {
         format!(
             "{{\"set\":\"{}\",\"file\":{},\"cycles\":{},\"stack\":{},\"status\":{}}}",
@@ -544,7 +555,8 @@ fn failed_line(a: &Args, (set, file): (Set, &str), e: &str) -> String {
 fn all(a: &Args) -> Result<(), String> {
     let budgets = load_budgets()?;
     let mut fails = 0;
-    for (set, file, r) in measure_all(&a.sets) {
+    let kernels = sharc_bench::selected();
+    for (set, file, r) in measure_all((&kernels, &a.sets), a.cpu) {
         let (line, failed) = match r {
             Ok(m) => measured_line(a, (set, file), (&m, &budgets)),
             Err(e) => (failed_line(a, (set, file), &e), true),
@@ -562,7 +574,9 @@ fn all(a: &Args) -> Result<(), String> {
 fn update() -> Result<(), String> {
     let mut b = budget::Budgets::default();
     let mut errs = Vec::new();
-    for (set, file, r) in measure_all(&Set::ALL) {
+    let kernels: Vec<_> = KERNELS.iter().collect();
+    let cpu = sharc_isa::target::Cpu::default();
+    for (set, file, r) in measure_all((&kernels, &Set::ALL), cpu) {
         match r {
             Ok(m) => {
                 eprintln!(

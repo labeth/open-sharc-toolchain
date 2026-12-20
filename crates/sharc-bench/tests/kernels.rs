@@ -9,23 +9,10 @@
 //! `-- --nocapture`.
 
 use sharc_bench::budget::{self, Budgets};
-use sharc_bench::{check, parallel, threads, Kernel, Measured, Set, KERNELS};
+use sharc_bench::{check, parallel, selected, threads, Kernel, Measured, Set};
 
 fn budgets() -> Budgets {
     Budgets::parse(include_str!("../budgets.toml")).expect("budgets.toml")
-}
-
-fn selected() -> Vec<&'static Kernel> {
-    let only = std::env::var("SHARC_BENCH_ONLY")
-        .or_else(|_| std::env::var("SHARC_CC_BENCH_ONLY"))
-        .ok();
-    KERNELS
-        .iter()
-        .filter(|k| {
-            only.as_ref()
-                .is_none_or(|o| o.split(',').any(|f| f == k.file))
-        })
-        .collect()
 }
 
 fn run_sets(sets: &[Set]) {
