@@ -12248,7 +12248,7 @@ requirements:
   text: When the compiler reads a code-generation switch, the toolchain shall default to on for dropping repeated
     immediate loads along the control flow and for counting the loop hints in the cycle estimate on every processor,
     and to off for reusing an immediate across registers and for counting fix-up calls as conditional branches.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost3 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN defaults (REQ-TC-1334):
     SHARC_CC_IMM_FLOW (REQ-TC-1350) and SIR_LOOP_TRIPS (REQ-TC-1351) at 1. Each at 0 in the environment gives the
@@ -12258,6 +12258,7 @@ requirements:
     tone not slower, outputs bit-identical; every benchmark oracle passes on both processors. IMM_FLOW alone makes the
     2156x slower (581.7): the two go on together. SHARC_CC_IMM_REUSE stays off (trk held tone on the 2156x slower);
     SHARC_CC_COST_FIXUP (REQ-TC-1352) stays off (no rotary or trk choice changes with it).
+    AI approved: Claude Opus 5.5 2026-12-20 (AI decides, RISK-TC-AI-DECIDES): default switch measured: rotary 534.5/573.0 to 530.6/571.9 c/s with output bit-identical, trk bench and tone not slower with outputs bit-identical, bench --all sums -0.03% on both CPUs with every oracle passing; the two slow clockk_sim tests rise about 25% (863/879 s against a 1500 s limit) through the register-order probe compiling a close function both ways, accepted and handed to compile-time work.
   realizes:
   - CAP-TC-COMPILE
   category: functional
