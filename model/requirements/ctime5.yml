@@ -5,7 +5,7 @@ requirements:
   text: When the compiler compiles a translation unit, the toolchain shall compile the functions of its module on up to
     SIR_CLOCK_JOBS threads, counted against the threads of the kernel search, and give the assembly it gives with the
     functions compiled one after another on one thread.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime5 on 2026-12-21 under REQ-TC-052 and REQ-TC-232; docs/design/ksyn.md 5.14.
     crates/sharc-cc/src/par.rs (map, Settings, Tally) and lib.rs compile_apart. Each function's compile starts from its
@@ -16,6 +16,7 @@ requirements:
     Only without machine-IR passes and observers (they see functions in module order); not with -fipa-ra (callees
     first). SHARC_CC_PAR_FUNCS=0 compiles on one thread. Each worker counts against SIR_CLOCK_JOBS while it compiles
     (sharc_ksyn::idle::working), so a search in the background takes no new II then.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ against main 540aa1da; one thread and four threads give the same assembly (tests/par_funcs.rs); trk and rotary objects identical cold, warm and at 8 threads on both CPUs; trk 2156x cold 578 to 461 s and 2146x cold 402 to 261 s at load 11-14; each part has its own switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -32,7 +33,7 @@ requirements:
     kernel's search in the background, give the later request for the kernel that search's result when its
     descriptions, budget, mode and priors are those of the request, and stop the search when the decision's compiles
     end without such a request.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime5 on 2026-12-21 under REQ-TC-1092, REQ-TC-1380 and REQ-TC-1382; docs/design/ksyn.md 5.14,
     clocking.md 4.35. crates/sharc-cc/src/clockk.rs deferred and with_early, clockk_spec.rs early and end_early,
@@ -42,6 +43,7 @@ requirements:
     finds. A request that differs searches as before. The search a request waits for goes first among the background
     searches (sharc_ksyn::idle::urgent), and the quiet kernel's search ahead (REQ-TC-1382) is not listed again when an
     early search is the same. SIR_CLOCK_EARLY=0 turns it off.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ against main 540aa1da; one thread and four threads give the same assembly (tests/par_funcs.rs); trk and rotary objects identical cold, warm and at 8 threads on both CPUs; trk 2156x cold 578 to 461 s and 2146x cold 402 to 261 s at load 11-14; each part has its own switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -56,7 +58,7 @@ requirements:
   text: When the compiler finds a function's two register orders close, the toolchain shall compile the second order
     on a thread of its own while a place among SIR_CLOCK_JOBS is free, and give the code and the noted choices it gives
     with the second order compiled after the first.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime5 on 2026-12-21 under REQ-TC-052, REQ-TC-220 and REQ-TC-1390; docs/design/ksyn.md 5.14.
     crates/sharc-cc/src/orders.rs; lib.rs compile_both_orders, probe_lru (close_found), stream_hint and set_stream_hint,
@@ -66,6 +68,7 @@ requirements:
     again after the first; else its trials, notes, hint, pressure-order note and counters are taken after the first's
     in order. No second thread with a search seed, machine-IR passes or observers, below 400 sir instructions, or
     with SHARC_CC_PAR_ORDERS=0.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ against main 540aa1da; one thread and four threads give the same assembly (tests/par_funcs.rs); trk and rotary objects identical cold, warm and at 8 threads on both CPUs; trk 2156x cold 578 to 461 s and 2146x cold 402 to 261 s at load 11-14; each part has its own switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -81,12 +84,13 @@ requirements:
   text: When the compiler's gain decision asks for a kernel in its first compile, the toolchain shall compile the
     module with the stand-ins and the module without the clocking pass on two threads, and give the decision and the
     assembly it gives with the two compiled one after the other.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime5 on 2026-12-21 under REQ-TC-1092 and REQ-TC-1390; docs/design/clocking.md 4.35, ksyn.md
     5.14. crates/sharc-cc/src/par.rs beside, clockgain.rs gated. The two compiles read only the source and the settings;
     the second runs with a copy of the thread's settings, its counters are added after the first's, and the stand-ins'
     error comes first as before. With SHARC_CC_PAR_FUNCS=0 or one thread they run one after the other.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ against main 540aa1da; one thread and four threads give the same assembly (tests/par_funcs.rs); trk and rotary objects identical cold, warm and at 8 threads on both CPUs; trk 2156x cold 578 to 461 s and 2146x cold 402 to 261 s at load 11-14; each part has its own switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -100,7 +104,7 @@ requirements:
   text: When the compiler finds a function's close rotation choices, the toolchain shall finish the candidates on the
     free places among SIR_CLOCK_JOBS for a function of 400 machine instructions and more, and give the choice it gives
     with the candidates finished one after another.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime5 on 2026-12-21 under REQ-TC-1332 and REQ-TC-1390; docs/design/ksyn.md 5.14.
     crates/sharc-cc/src/par.rs trials; lib.rs finished_rotation (the close rotations' plain finishes) and
@@ -108,6 +112,7 @@ requirements:
     candidate and the settings alone; the costs are taken in the candidates' order, so the first observer finding and
     the tie-breaks are those of one thread. Not with machine-IR passes or observers or with a search seed (then each
     finish runs when it is asked for, as before), below 400 instructions, or with SHARC_CC_PAR_TRIALS=0.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ against main 540aa1da; one thread and four threads give the same assembly (tests/par_funcs.rs); trk and rotary objects identical cold, warm and at 8 threads on both CPUs; trk 2156x cold 578 to 461 s and 2146x cold 402 to 261 s at load 11-14; each part has its own switch off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
