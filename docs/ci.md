@@ -83,6 +83,9 @@ A tag `v*` (or a manual dispatch naming a tag) runs the release workflow, with
   `contents: write`; `gh release create <tag>` with the archive and `SHA256SUMS`, the notes
   from `docs/releases/<tag>.md`.
 
+A dispatch without `publish` is the dry run to make before tagging: it needs no tag, builds the
+commit it was dispatched on and stops after **build**.
+
 The tools need no files of the source tree at run time: the run-time library, the built-in C
 headers, the memory descriptions and the boot kernel are compiled into them, and `sharc-build`
 runs the `sharc-cc` next to itself. To release: write `docs/releases/<tag>.md`, set the
