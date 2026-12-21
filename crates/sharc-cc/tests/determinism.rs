@@ -67,7 +67,9 @@ fn sources(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn compile(src: &Path, out: &Path, extra: &[&str]) -> Vec<u8> {
+    // No kernel cache: each compile searches (and writes nothing of the user's).
     let st = Command::new(env!("CARGO_BIN_EXE_sharc-cc"))
+        .env("SIR_CLOCK_CACHE", "0")
         .arg("-c")
         .args(extra)
         .arg("-I")

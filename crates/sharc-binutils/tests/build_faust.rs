@@ -45,6 +45,7 @@ fn sharc_build_takes_a_faust_program() {
             .current_dir(&dir)
             .env("FAUST_SIR", &fs)
             .env("SHARC_CC", &cc)
+            .env("SIR_CLOCK_CACHE", "0")
             .args(["-o", "app.ldr", "main.c", dsp])
             .output()
             .unwrap()

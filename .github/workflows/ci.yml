@@ -18,6 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
+  SIR_CLOCK_CACHE: '0'            # no kernel search cache: every compile searches cold (REQ-TC-1400)
   RUST_VERSION: '1.94.0'          # bump together with the local toolchain
   NIGHTLY: nightly-2026-11-26     # Miri and cargo-fuzz only (docs/static-analysis.md)
   EMG_COMMIT: 891b76b6c99d10c8eb357b32c7745c11f603ba13   # engineering-model-go v0.20.0

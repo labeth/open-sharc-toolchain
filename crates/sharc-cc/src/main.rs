@@ -13,6 +13,8 @@ use std::process::ExitCode;
 // ENGMODEL-LINKS: SM-TC-CC-DRIVER, STATE-CCD-FAILED, EVT-SM-CCD-FAILED
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The command keeps the kernel searches per user (REQ-TC-1400); the library does not.
+    sharc_cc::clockk::default_cache_on();
     match sharc_cc::driver::run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

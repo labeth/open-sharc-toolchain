@@ -106,7 +106,7 @@ fn sharc_build_map_is_deterministic() {
 // TRLC-LINKS: REQ-TC-1091, REQ-TC-1095
 /// A C input's clocking profile beside it (`X.c.clockprof`, sharc-bench writes it): the
 /// build reads it (a malformed one stops it, naming the file), `-fno-clock-profile` and
-/// `-fwcet-safe` build without it. Needs sharc-cc (`$SHARC_CC` or built in `target/`);
+/// `-fwcet-safe` build without it; `-fno-kernel-cache` reaches sharc-cc. Needs sharc-cc (`$SHARC_CC` or built in `target/`);
 /// without it the test says so and passes.
 #[test]
 fn sharc_build_takes_the_profile_beside_a_source() {
@@ -127,21 +127,27 @@ fn sharc_build_takes_the_profile_beside_a_source() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("main.c"), "int main(void) { return 0; }\n").unwrap();
     std::fs::write(dir.join("main.c.clockprof"), "_f 00ab 1\n").unwrap();
-    let build = |flag: Option<&str>| {
+    let build = |flags: &[&str]| {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_sharc-build"));
         c.current_dir(&dir).env("SHARC_CC", &cc);
-        c.args(["-o", "app.ldr"]).args(flag).arg("main.c");
+        // no kernel cache: the build stays cold and writes nothing of the user's
+        c.env("SIR_CLOCK_CACHE", "0");
+        c.args(["-o", "app.ldr"]).args(flags).arg("main.c");
         c.output().unwrap()
     };
-    let o = build(None);
+    let o = build(&[]);
     assert!(!o.status.success(), "the profile beside main.c is read");
     let e = String::from_utf8_lossy(&o.stderr);
     assert!(e.contains("main.c.clockprof: clock profile line 1"), "{e}");
-    for flag in ["-fno-clock-profile", "-fwcet-safe"] {
-        let o = build(Some(flag));
+    for flags in [
+        &["-fno-clock-profile"][..],
+        &["-fwcet-safe"],
+        &["-fno-clock-profile", "-fno-kernel-cache"],
+    ] {
+        let o = build(flags);
         assert!(
             o.status.success(),
-            "{flag}: {}",
+            "{flags:?}: {}",
             String::from_utf8_lossy(&o.stderr)
         );
     }

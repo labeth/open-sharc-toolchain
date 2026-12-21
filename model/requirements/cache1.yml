@@ -1,0 +1,32 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1400
+  title: The sharc-cc command keeps its kernel searches in a per-user cache that changes no output
+  text: When the sharc-cc command asks for a clocked loop's kernel with no kernel cache file chosen, the toolchain
+    shall keep the kernel search's result in a per-user cache file, appended under a lock with a check per record,
+    replay a record of that file only when its check, key and replay hold, and compile as without a cache when the file
+    cannot be written.
+  status: draft
+  notes: |-
+    Drafted by agent cache1 on 2026-12-21 under REQ-TC-782, REQ-TC-834 and REQ-TC-1276; docs/design/clocking.md 4.25
+    (the kernel search cache), docs/design/ksyn.md 5 (Cache). crates/sharc-ksyn/src/cache.rs (the line form with the
+    engine's hash and a check, append under FILE.lock, the reader's index of lines read, compaction past CAP = 32 MiB
+    to this engine's records, oldest dropped); crates/sharc-cc/src/clockk.rs (cache_file: -fkernel-cache=FILE or
+    -fno-kernel-cache, then SIR_CLOCK_CACHE=FILE or 0, then $XDG_CACHE_HOME/sharc-cc/ksyn-cache when the command's
+    main made it the default with default_cache_on), driver.rs (the options), main.rs; sharc-build passes both options.
+    The library's default stays no cache, so sharc-bench and the in-process tests write no user file; CI sets
+    SIR_CLOCK_CACHE=0. A hit replays the attempt a search of the same key recorded, so a warm compile gives the cold
+    compile's kernel byte for byte.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-KSYN
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/kernel_cache.rs a_warm_cache_gives_the_cold_listing (cold, per-user
+    default, warm, named file, damaged file and read-only cache directory give one listing; -fno-kernel-cache and
+    SIR_CLOCK_CACHE=0 write no file); crates/sharc-ksyn/tests/cache_file.rs concurrent_writers_keep_every_record;
+    crates/sharc-ksyn/src/cache.rs damaged_lines_are_misses, a_search_record_wins_over_a_beaten_mark,
+    the_cap_compacts_oldest_first.

@@ -23,7 +23,8 @@
 //! knows the CPU it compiles for reads it with [`value_on`] or [`number_on`].
 //!
 //! Diagnostics and files are not settings of the code and are not in the table:
-//! `SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`.
+//! `SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`
+//! (the kernel search cache file, `0` none; sharc-cc's `clockk`).
 
 use sharc_isa::target::Cpu;
 

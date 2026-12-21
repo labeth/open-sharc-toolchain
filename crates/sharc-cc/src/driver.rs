@@ -11,6 +11,7 @@
 //!          -I dir, -D name[=value], -Os | -O2, -fno-unroll-loops, -fno-version-loops,
 //!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -fdouble64, -ffast-math,
 //!          -flong-double=40, -fwcet-safe,
+//!          -fkernel-cache=FILE, -fno-kernel-cache (the kernel search cache, crate::clockk),
 //!          -fclock-profile-generate, -fclock-profile-use=FILE, -fno-clock-profile
 //!          (crate::clockprof; a C or .sir input `X` is compiled with `X.clockprof` when that
 //!          file exists and neither -fclock-profile-use nor -fno-clock-profile is given),
@@ -47,6 +48,11 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
   -fno-clock-profile             no clocking profile: X.clockprof and -fclock-profile-use
                                  ignored (clocked loops weighed without a measured rate)
   -fwcet-info                    also the constant loop counts in .wcet.loops
+  -fkernel-cache=FILE            the kernel search cache in FILE; -fno-kernel-cache none.
+                                 By default the clocked loops' kernel searches are kept per
+                                 user ($XDG_CACHE_HOME or ~/.cache, sharc-cc/ksyn-cache), so
+                                 a rebuild replays them; SIR_CLOCK_CACHE=FILE names another
+                                 file, SIR_CLOCK_CACHE=0 none. The code is the same either way
   -fcircbuf, -fno-wrapped-rings, -fno-index-spans, -fipa-ra, -fno-ipa-ra
   -fsplit-streams                independent recurrences of a loop nest in nests of their own
                                  (off by default)
@@ -199,6 +205,10 @@ pub struct Opts {
     /// exit); by default the assembler marks the loops that may run F1-active `(F)`
     /// (sharc_as::loops rule F, PRM 4-37).
     pub no_f1_loops: bool,
+    /// `-fkernel-cache=FILE` (`Some(Some(FILE))`) or `-fno-kernel-cache` (`Some(None)`): the
+    /// kernel search cache of the `sharc-cc` command over `SIR_CLOCK_CACHE` and the
+    /// per-user default (crate::clockk, docs/design/clocking.md 4.25).
+    pub kernel_cache: Option<Option<String>>,
 }
 
 impl Opts {
@@ -271,6 +281,7 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
         o.whole_program = true
     }),
     (&["-fno-whole-program"], |o, _| o.whole_program = false),
+    (&["-fno-kernel-cache"], |o, _| o.kernel_cache = Some(None)),
     (&["-O", "-O0", "-O1", "-O2", "-O3"], |o, _| {
         o.opt_size = false
     }),
@@ -318,6 +329,7 @@ const PREFIX_OPTS: &[(&str, fn(&mut Opts, &str) -> Result<(), String>)] = &[
     ("-fprofile-hot-call=", opt_profile_hot_call),
     ("-fwhole-program-inline=", opt_wp_inline),
     ("-fsearch-seed=", opt_search_seed),
+    ("-fkernel-cache=", opt_kernel_cache),
 ];
 
 /// The number after `prefix` in argument `s`; the error names it as `what`.
@@ -372,6 +384,17 @@ fn opt_profile_hot_call(o: &mut Opts, s: &str) -> Result<(), String> {
 // TRLC-LINKS: REQ-TC-226
 fn opt_wp_inline(o: &mut Opts, s: &str) -> Result<(), String> {
     o.wp_inline_max = Some(num_after(s, "-fwhole-program-inline=", "number")?);
+    Ok(())
+}
+
+/// `-fkernel-cache=FILE`: the kernel search cache file.
+// TRLC-LINKS: REQ-TC-1400
+fn opt_kernel_cache(o: &mut Opts, s: &str) -> Result<(), String> {
+    let file = &s["-fkernel-cache=".len()..];
+    if file.is_empty() {
+        return Err("-fkernel-cache= needs a file".into());
+    }
+    o.kernel_cache = Some(Some(file.to_string()));
     Ok(())
 }
 
@@ -828,6 +851,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let o = parse_args(args)?;
+    if let Some(c) = &o.kernel_cache {
+        crate::clockk::choose_cache(c.as_ref().map(Into::into));
+    }
     if o.whole_program {
         return run_whole_program(args, &o);
     }

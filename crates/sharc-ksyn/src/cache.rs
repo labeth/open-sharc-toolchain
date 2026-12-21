@@ -3,11 +3,17 @@
 //! The search cache (docs/design/ksyn.md section 5): the key is an FNV-1a 64 hash of the
 //! canonical description text, the CPU, the engine's hash ([`ENGINE`]) and the budget; the record is the
 //! II and the knobs of the attempt that made the schedule, so a hit replays one attempt
-//! instead of the search. A cache file holds one record per line; a record that no longer
-//! replays is ignored (the caller searches and stores again).
+//! instead of the search. A cache file holds one record per line, appended under a lock and
+//! checked by a hash of its own, with the engine's hash so that the records of other engines
+//! can be dropped when the file passes [`CAP`] (REQ-TC-1400). A line that does not check, a
+//! torn last line among them, is skipped; a record that no longer replays is ignored (the
+//! caller searches and stores again).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::prep::Ctx;
 use crate::rng::fnv;
@@ -129,22 +135,125 @@ fn key_exact_flags(b: &Budget, s: &mut String) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-782
-/// The records of cache file `path` (none when it does not exist or does not parse).
-fn records(path: &Path) -> BTreeMap<u64, String> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| {
-            let (k, rest) = l.split_once(' ')?;
-            Some((u64::from_str_radix(k, 16).ok()?, rest.to_string()))
-        })
-        .collect()
+// TRLC-LINKS: REQ-TC-1400
+/// The size past which an append compacts a cache file ([`put`]): the records of other
+/// engines are dropped, then the oldest, until the file is at most half of it.
+pub const CAP: u64 = 32 << 20;
+
+/// What a cache file holds of a key: the search's record (the II and the knobs, as text) and
+/// the II below which a race found the form beaten.
+#[derive(Clone, Default)]
+struct Entry {
+    search: Option<String>,
+    above: Option<i32>,
+}
+
+/// What this process has read of a cache file: which file it was (device and inode where the
+/// platform has them), how many bytes of it (whole lines) and the entries of this engine.
+#[derive(Default)]
+struct Index {
+    id: Option<(u64, u64)>,
+    len: u64,
+    entries: BTreeMap<u64, Entry>,
+}
+
+/// The cache files this process has read, by path.
+static INDEX: OnceLock<Mutex<BTreeMap<PathBuf, Index>>> = OnceLock::new();
+
+// TRLC-LINKS: REQ-TC-1400
+/// The device and inode of a file, where the platform has them.
+fn file_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// The check of a cache line: FNV-1a 64 of its key, engine and value.
+fn check(head: &str, value: &str) -> u64 {
+    fnv(format!("{head} {value}").as_bytes())
+}
+
+// TRLC-LINKS: REQ-TC-782, REQ-TC-1400
+/// One line of a cache file: `KEY ENGINE CHECK VALUE` and a newline, the key and the check in
+/// 16 hex digits, the engine's hash ([`ENGINE`]) so that compaction can drop the records of
+/// other engines, and the check ([`check`]) so that a torn or damaged line is never read.
+fn line(key: u64, engine: &str, value: &str) -> String {
+    let head = format!("{key:016x} {engine}");
+    format!("{head} {:016x} {value}\n", check(&head, value))
+}
+
+// TRLC-LINKS: REQ-TC-782, REQ-TC-1400
+/// The key, engine and value of cache line `l` (without its newline); none when it does not
+/// parse or its check does not match.
+fn parse_line(l: &str) -> Option<(u64, &str, &str)> {
+    let (k, rest) = l.split_once(' ')?;
+    let (engine, rest) = rest.split_once(' ')?;
+    let (c, value) = rest.split_once(' ')?;
+    let key = u64::from_str_radix(k, 16).ok()?;
+    let ok = k.len() == 16
+        && u64::from_str_radix(c, 16).ok()? == check(&l[..k.len() + 1 + engine.len()], value);
+    ok.then_some((key, engine, value))
+}
+
+impl Index {
+    // TRLC-LINKS: REQ-TC-1400
+    /// Reads the cache lines `text` into the index: the lines of this engine whose check
+    /// matches, a later line of a key and kind over an earlier one.
+    fn add(&mut self, text: &str) {
+        for (key, engine, value) in text.lines().filter_map(parse_line) {
+            if engine != ENGINE {
+                continue;
+            }
+            let e = self.entries.entry(key).or_default();
+            match value.strip_prefix("above ") {
+                Some(ii) => e.above = ii.parse().ok().or(e.above),
+                None => e.search = Some(value.to_string()),
+            }
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-782, REQ-TC-1400
+/// What cache file `path` holds of `key` (none when the file does not exist or cannot be
+/// read). The whole lines other writers appended since this process last read the file are
+/// read first; the file is read again from the start when it is another file or shorter
+/// (compacted). The last line may be one a writer is still writing: it is read once whole.
+fn entry(path: &Path, key: u64) -> Option<Entry> {
+    let mut f = File::open(path).ok()?;
+    let m = f.metadata().ok()?;
+    let mut all = INDEX.get_or_init(Default::default).lock().ok()?;
+    let ix = all.entry(path.to_path_buf()).or_default();
+    let id = file_id(&m);
+    if ix.id != id || m.len() < ix.len {
+        *ix = Index {
+            id,
+            ..Index::default()
+        };
+    }
+    if m.len() > ix.len {
+        f.seek(SeekFrom::Start(ix.len)).ok()?;
+        let mut buf = Vec::new();
+        f.take(m.len() - ix.len).read_to_end(&mut buf).ok()?;
+        if let Some(end) = buf.iter().rposition(|&b| b == b'\n') {
+            ix.add(&String::from_utf8_lossy(&buf[..=end]));
+            ix.len += end as u64 + 1;
+        }
+    }
+    ix.entries.get(&key).cloned()
 }
 
 // TRLC-LINKS: REQ-TC-782
 /// The record of `key` in cache file `path`.
 pub fn get(path: &Path, key: u64) -> Option<Record> {
-    let line = records(path).remove(&key)?;
+    let line = entry(path, key)?.search?;
     let (ii, knobs) = line.split_once(' ')?;
     let spills = knobs
         .split(';')
@@ -157,42 +266,127 @@ pub fn get(path: &Path, key: u64) -> Option<Record> {
     })
 }
 
-// TRLC-LINKS: REQ-TC-782
-/// Store `r` under `key` in cache file `path` (replacing an older record of the key).
+// TRLC-LINKS: REQ-TC-782, REQ-TC-1400
+/// Stores `r` under `key` in cache file `path` (a later record of a key is read over an
+/// earlier one). Appends one line under the file's lock ([`append`]), so builds that write
+/// the file at once, threads or processes, lose no record.
 pub fn put(path: &Path, key: u64, r: &Record) -> std::io::Result<()> {
-    let mut all = records(path);
     let spills = if r.spills.is_empty() {
         String::new()
     } else {
         format!(";spills={}", crate::spill::text(&r.spills))
     };
-    all.insert(key, format!("{} {}{spills}", r.ii, knobs_text(&r.knobs)));
-    let text: String = all.iter().map(|(k, v)| format!("{k:016x} {v}\n")).collect();
-    std::fs::write(path, text)
+    let value = format!("{} {}{spills}", r.ii, knobs_text(&r.knobs));
+    append(path, &line(key, ENGINE, &value), CAP)
 }
 
 // TRLC-LINKS: REQ-TC-1272
-/// What cache file `path` records of a form a race beat under `key` (a line `KEY above II`):
-/// its core's sweep has no schedule below the II.
+/// What cache file `path` records of a form a race beat under `key` (a line `above II`):
+/// its core's sweep has no schedule below the II. None when the file has a search's record
+/// of the key (it says more).
 pub fn get_above(path: &Path, key: u64) -> Option<i32> {
-    records(path)
-        .remove(&key)?
-        .strip_prefix("above ")?
-        .parse()
-        .ok()
+    let e = entry(path, key)?;
+    e.search.is_none().then_some(e.above)?
 }
 
-// TRLC-LINKS: REQ-TC-1272
+// TRLC-LINKS: REQ-TC-1272, REQ-TC-1400
 /// Records in cache file `path` that the form with `key` has no schedule in its core's sweep
-/// below `ii`; a search's record of the key is kept (it says more).
+/// below `ii`; a search's record of the key is kept (it says more, and is read first).
 pub fn put_above(path: &Path, key: u64, ii: i32) -> std::io::Result<()> {
-    let mut all = records(path);
-    if all.get(&key).is_some_and(|v| !v.starts_with("above ")) {
+    if entry(path, key).is_some_and(|e| e.search.is_some()) {
         return Ok(());
     }
-    all.insert(key, format!("above {ii}"));
-    let text: String = all.iter().map(|(k, v)| format!("{k:016x} {v}\n")).collect();
-    std::fs::write(path, text)
+    append(path, &line(key, ENGINE, &format!("above {ii}")), CAP)
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// `path` with `suffix` after its file name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// Appends cache line `text` to the cache file `path`, holding the file's lock (`PATH.lock`,
+/// an advisory lock of a file made beside it and kept). A last line a writer left torn is
+/// ended first, so the new line reads whole; a file the line would take past `cap` is
+/// compacted ([`compact`]).
+fn append(path: &Path, text: &str, cap: u64) -> std::io::Result<()> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(beside(path, ".lock"))?;
+    lock.lock()?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    let len = f.metadata()?.len();
+    let mut out = String::new();
+    if len > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            out.push('\n');
+        }
+    }
+    out.push_str(text);
+    if len + out.len() as u64 > cap {
+        return compact(path, &mut f, (text, cap));
+    }
+    f.write_all(out.as_bytes())
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// Rewrites cache file `path` (open as `f`, its lock held) with line `text` after its lines:
+/// the lines [`kept`] keeps, the oldest dropped until the file is at most half `cap`. Written
+/// beside the file and renamed over it, so a reader reads the old file or the new one whole.
+fn compact(path: &Path, f: &mut File, (text, cap): (&str, u64)) -> std::io::Result<()> {
+    let mut old = Vec::new();
+    f.seek(SeekFrom::Start(0))?;
+    f.read_to_end(&mut old)?;
+    let old = String::from_utf8_lossy(&old);
+    let kept = kept(old.lines().chain(text.lines()));
+    let mut size: u64 = kept.iter().map(|l| l.len() as u64 + 1).sum();
+    let mut from = 0;
+    while size > cap / 2 && from + 1 < kept.len() {
+        size -= kept[from].len() as u64 + 1;
+        from += 1;
+    }
+    let out: String = kept[from..].iter().map(|l| format!("{l}\n")).collect();
+    let tmp = beside(path, ".tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, path)
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// The cache lines of `lines` a compaction keeps, in their order: the lines of this engine
+/// whose check matches, the last of each key and kind, and no beaten mark of a key a
+/// search's record has.
+fn kept<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut searched = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut kept: Vec<&str> = Vec::new();
+    for l in lines.rev() {
+        let Some((key, engine, value)) = parse_line(l) else {
+            continue;
+        };
+        let above = value.starts_with("above ");
+        let shadowed = above && searched.contains(&key);
+        if engine != ENGINE || shadowed || !seen.insert((key, above)) {
+            continue;
+        }
+        if !above {
+            searched.insert(key);
+        }
+        kept.push(l);
+    }
+    kept.reverse();
+    kept
 }
 
 // TRLC-LINKS: REQ-TC-782
@@ -352,5 +546,93 @@ mod tests {
         let b = Budget::default();
         assert_eq!(key(&cx, &b), key_of(&cx, &b, ENGINE));
         assert_ne!(key_of(&cx, &b, ENGINE), key_of(&cx, &b, "0000000000000000"));
+    }
+
+    /// A fresh cache file path of the test `name` (in the system's temporary directory).
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ksyn-cache-unit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let p = dir.join(name);
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    // TRLC-LINKS: REQ-TC-1400
+    /// A line reads back only with its check: a changed value, a torn line or another line
+    /// form is skipped, and a torn last line is ended before the next append.
+    #[test]
+    fn damaged_lines_are_misses() {
+        let l = line(7, ENGINE, "above 5");
+        assert_eq!(parse_line(l.trim_end()), Some((7, ENGINE, "above 5")));
+        assert_eq!(
+            parse_line(&l.trim_end().replace("above 5", "above 4")),
+            None
+        );
+        assert_eq!(parse_line(&l[..l.len() - 3]), None);
+        assert_eq!(parse_line("0000000000000007 above 5"), None);
+        let p = scratch("damaged");
+        let good = line(1, ENGINE, "above 9");
+        std::fs::write(&p, format!("garbage\n{good}{}", &good[..20])).expect("write");
+        assert_eq!(get_above(&p, 1), Some(9));
+        assert_eq!(get_above(&p, 2), None);
+        put_above(&p, 2, 3).expect("append");
+        assert_eq!(get_above(&p, 2), Some(3));
+        assert_eq!(get_above(&p, 1), Some(9));
+        let text = std::fs::read_to_string(&p).expect("read");
+        assert!(text.ends_with('\n') && text.lines().count() == 4, "{text}");
+    }
+
+    // TRLC-LINKS: REQ-TC-1272, REQ-TC-1400
+    /// A search's record of a key is read over a beaten mark, whichever came first, and a
+    /// beaten mark is not written over it; a line of another engine is never read.
+    #[test]
+    fn a_search_record_wins_over_a_beaten_mark() {
+        let p = scratch("wins");
+        let knobs = "window=1;prog_w=0.0;noise=;rotation=0;pm_first=0;reach=0;share=;best_fit=0;\
+                     stages=1;press=0;keep=0;pull=0;strict=0;min_room=0;pre=0;chunk=0;\
+                     chunk_noise=;slack=0;single=0;short=0";
+        assert!(parse_knobs(knobs).is_some());
+        let value = |ii: i32| format!("{ii} {knobs}");
+        append(&p, &line(3, ENGINE, "above 6"), CAP).expect("append");
+        append(&p, &line(3, ENGINE, &value(6)), CAP).expect("append");
+        put_above(&p, 3, 7).expect("append");
+        assert_eq!(get(&p, 3).map(|r| r.ii), Some(6));
+        assert_eq!(get_above(&p, 3), None);
+        append(&p, &line(4, "0000000000000000", &value(2)), CAP).expect("append");
+        assert!(get(&p, 4).is_none());
+    }
+
+    // TRLC-LINKS: REQ-TC-1400
+    /// A file the next line would take past the cap is rewritten: the lines of other engines
+    /// and the damaged ones dropped, then the oldest, to at most half the cap, the newest kept.
+    #[test]
+    fn the_cap_compacts_oldest_first() {
+        let p = scratch("cap");
+        let cap = 4096;
+        append(&p, &line(1000, "0000000000000000", "above 1"), cap).expect("append");
+        OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .and_then(|mut f| f.write_all(b"torn"))
+            .expect("tear");
+        for k in 0..200u64 {
+            append(&p, &line(k, ENGINE, &format!("above {k}")), cap).expect("append");
+            let len = std::fs::metadata(&p).expect("meta").len();
+            assert!(len <= cap, "{len}");
+        }
+        assert_eq!(get_above(&p, 199), Some(199));
+        assert_eq!(get_above(&p, 0), None);
+        let text = std::fs::read_to_string(&p).expect("read");
+        assert!(text
+            .lines()
+            .all(|l| parse_line(l).is_some_and(|(_, e, _)| e == ENGINE)));
+        let first = parse_line(text.lines().next().expect("a line"))
+            .expect("parses")
+            .0;
+        let keys: Vec<u64> = text
+            .lines()
+            .filter_map(|l| Some(parse_line(l)?.0))
+            .collect();
+        assert_eq!(keys, (first..200).collect::<Vec<u64>>());
     }
 }

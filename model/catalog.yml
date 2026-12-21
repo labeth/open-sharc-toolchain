@@ -560,6 +560,11 @@ catalog:
     name: the kernel search diagnoses a register colouring with the lives of an earlier diagnosis on the same thread
     definition: the swing colouring asks the SAT diagnosis (colorsat::diagnose) for units, life rows, masks, register set
       and conflict budget it asked for before on the same thread (docs/design/ksyn.md 5.13).
+  - id: EVT-CC-KERNEL-CACHE-DEFAULT
+    name: the sharc-cc command asks for a clocked loop's kernel with no kernel cache file chosen
+    definition: the sharc-cc command (its main) asks the kernel engine for a clocked loop's kernel while neither
+      -fkernel-cache=FILE, -fno-kernel-cache nor SIR_CLOCK_CACHE chooses the kernel search cache
+      (crates/sharc-cc/src/clockk.rs cache_file; docs/design/clocking.md 4.25).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

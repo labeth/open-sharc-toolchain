@@ -1448,7 +1448,8 @@ its own default on a CPU (`Setting::cpu`, REQ-TC-1180, so far `SIR_CLOCK_UNPIN` 
 it compiles for reads it with `settings::value_on` or `number_on`. A variable of the
 environment overrides its default; `=0` turns a stage off. The engine's budget stays an effort (attempts, stages,
 spill rounds, the core), never a time, so a kernel does not depend on the machine. Diagnostics and files
-(`SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`) are not in the table.
+(`SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`) are not in the table;
+`SIR_CLOCK_CACHE` names the kernel search cache file (`0` none; the per-user file without it, below).
 
 | setting | before | default now | what |
 |---|---|---|---|
@@ -1519,6 +1520,30 @@ case is above the plain code's joins it without a change to firmware builds; `-m
 (`-mcpu`, `-mno-f1-loops`). `sharc-build -fwcet-safe` passes it to every compile (C and Faust modules),
 `sharc-faust --sharc-cc BIN -fwcet-safe` to its compile, `SHARC_BENCH_WCET_SAFE=1` to sharc-bench's.
 `sharc-cc --help` lists it.
+
+**The kernel search cache** (REQ-TC-1400, 2026-12-21). The `sharc-cc` command keeps the engine's search results
+(ksyn.md 5, `sharc_ksyn::cache`) per user by default, so a rebuild whose clocked loops did not change replays each
+kernel's one attempt instead of searching (trk on the adsp-2156x: minutes cold, the replay seconds). The file is
+`$XDG_CACHE_HOME/sharc-cc/ksyn-cache` (`$HOME/.cache/sharc-cc/ksyn-cache` without it; `$HOME/Library/Caches` on
+macOS, `%LOCALAPPDATA%` on Windows), its directory made when missing. The choice, first match wins:
+`-fkernel-cache=FILE` (that file) or `-fno-kernel-cache` (none) on the command line; `SIR_CLOCK_CACHE=FILE` (that
+file) or `SIR_CLOCK_CACHE=0` or empty (none); else the per-user file. The default is the command's
+(`clockk::default_cache_on` in its `main`), not the library's: tools and tests that compile in their own process
+(sharc-bench, the sharc-cc tests) use a cache only when `SIR_CLOCK_CACHE` names one, CI sets `SIR_CLOCK_CACHE=0` for
+the whole workflow, and the tests that run the command set it too, so their compiles stay cold and never write a
+user's file. `sharc-build` passes both options to every compile.
+
+A hit gives the kernel the search gives, byte for byte: the key holds the description, the CPU, the budget and the
+engine's hash (REQ-TC-1276), each line carries a check (a line that does not check, a torn or damaged one, is a
+miss), and the record is replayed and validated before use (a record that does not replay is a miss and the search
+runs and stores again). Builds that write the file at once (`make -j`, the threads of one compile) append whole lines
+under the file's lock (`FILE.lock` beside it, kept); a file the next line would take past 32 MiB is rewritten
+with only this engine's records, oldest dropped first, to half of that, and renamed over the old one. A cache that
+cannot be made or written (a read-only home, CI) leaves the build as without one; under `SIR_CLOCK_TRACE` one line
+says why. Tests: sharc-cc `tests/kernel_cache.rs` (cold, default, warm, named, damaged and read-only give one
+listing; the opt-outs write nothing), sharc-ksyn `tests/cache_file.rs` (four processes and four threads append
+together, no record lost) and the unit tests of `cache.rs` (damaged lines, the search record over a beaten mark,
+compaction).
 
 **Tests.** `crates/sharc-cc/tests/clock_default.rs`: with no setting in the environment the band program's listing
 is the listing with `SIR_CLOCK=0`; with `SIR_CLOCK=1 SIR_CLOCK_KERNEL=1` it is weighed and stays plain at the default

@@ -589,13 +589,23 @@ the spilled gather kernels found it.
 
 **Cache** (`cache`): the key is an FNV-1a 64 hash of the canonical description text (`ksd::print`), the CPU,
 the engine's hash (`cache::ENGINE`, REQ-TC-1276, 5.11) and the budget. The record is the II and the
-knobs of the attempt that made the schedule, one text line per key in the cache file (`--cache FILE`); with a hit
+knobs of the attempt that made the schedule, one text line per record in the cache file (`--cache FILE`;
+`sharc-cc` keeps one per user by default, clocking.md 4.25); with a hit
 the engine replays that one attempt (G1 kernel: 0.58 s searched, 0.03 s replayed, the same text). A record that
 does not parse or no longer replays is ignored and the search runs and stores again. The budget in the key includes the
 constructive core's mode, the spill rounds, the robust, pressure and rematerialisation settings and
 `search::SEARCH_POLICY`, a version raised whenever a change to the search can give another schedule for the same
 description and budget (REQ-TC-975, 2026-12-15): before that a record of the serial schedule could be replayed for
 a search that would now do better.
+
+The file (REQ-TC-1400) is append-only: a line is `KEY ENGINE CHECK VALUE`, the key and the check (FNV-1a 64 of
+the key, engine and value) in 16 hex digits and the engine's hash, so that a torn or damaged line never reads and
+the records of other engines can be dropped. A later line of a key is read over an earlier one, and a search's
+record over a beaten mark (5.11) whatever their order. Writers append one whole line each under an advisory lock of
+`FILE.lock` (kept beside the file; a torn last line is ended first), so processes and threads writing at once lose
+nothing; a reader keeps what it has read and reads only the lines appended since. A file the next line would take
+past `cache::CAP` (32 MiB) is rewritten under the lock with only this engine's records, the oldest dropped to half
+of it, and renamed over the old file.
 
 
 ### 5.3 Register pressure in placement (REQ-TC-844..846)

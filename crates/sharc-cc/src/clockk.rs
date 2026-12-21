@@ -42,7 +42,9 @@
 //! in millions of engine steps (REQ-TC-1062, ksyn.md 5.8),
 //! `SIR_CLOCK_GAIN=0` takes a kernel whatever today's code costs (the first check here and
 //! the driver's decision are on whenever kernels are).
-//! `SIR_CLOCK_CACHE=FILE` keeps the engine's search cache (a file, not a setting).
+//! The engine's search cache (a file, not a setting, REQ-TC-1400): `-fkernel-cache=FILE` or
+//! `SIR_CLOCK_CACHE=FILE` names it, `-fno-kernel-cache` or `SIR_CLOCK_CACHE=0` turns it off;
+//! the `sharc-cc` command keeps it per user by default ([`default_cache_on`]).
 
 use crate::clockk_spec::{Mode, Out};
 use sharc_isa::target::Cpu;
@@ -93,7 +95,9 @@ fn above_put(key: u64, ii: i32, cache: Option<&std::path::Path>) {
         m.insert(key, ii);
     }
     if let Some(c) = cache {
-        let _ = sharc_ksyn::cache::put_above(c, key, ii);
+        if let Err(e) = sharc_ksyn::cache::put_above(c, key, ii) {
+            cache_note(c, &e);
+        }
     }
 }
 
@@ -454,10 +458,94 @@ fn schedule(cx: &Ctx, b: search::Budget) -> Result<Scheduled, String> {
     found(key, cache.as_deref(), got)
 }
 
-// TRLC-LINKS: REQ-TC-834
-/// The cache file of `SIR_CLOCK_CACHE` (none when unset).
+/// The kernel cache the command line chose (`-fkernel-cache=FILE`, `-fno-kernel-cache`):
+/// `Some(None)` none, `Some(Some(file))` that file; `None` when it chose nothing.
+static CACHE_CHOSEN: std::sync::Mutex<Option<Option<std::path::PathBuf>>> =
+    std::sync::Mutex::new(None);
+
+/// Whether the per-user kernel cache ([`user_cache`]) is the default: the `sharc-cc`
+/// command's (its `main`), not the library's, so that tests and tools that compile in their
+/// own process (sharc-bench) never write it unless they name a file.
+static CACHE_DEFAULT_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The diagnostic of a kernel cache that cannot be written has been given (one at most).
+static CACHE_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// TRLC-LINKS: REQ-TC-1400
+/// Makes the per-user kernel cache the default of this process (`sharc-cc`'s `main`).
+pub fn default_cache_on() {
+    CACHE_DEFAULT_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// The kernel cache the command line chose: `None` none (`-fno-kernel-cache`), else that
+/// file (`-fkernel-cache=FILE`); over `SIR_CLOCK_CACHE` and the default.
+pub fn choose_cache(file: Option<std::path::PathBuf>) {
+    if let Ok(mut c) = CACHE_CHOSEN.lock() {
+        *c = Some(file);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// Under `SIR_CLOCK_TRACE`, says once that the kernel cache `what` cannot be used and why;
+/// the compile goes on as without a cache.
+fn cache_note(what: &std::path::Path, why: &dyn std::fmt::Display) {
+    let first = !CACHE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed);
+    if first && std::env::var_os("SIR_CLOCK_TRACE").is_some() {
+        eprintln!("sharc-cc: no kernel cache ({}: {why})", what.display());
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// The per-user cache directory of the platform: `$XDG_CACHE_HOME` (when absolute) or
+/// `$HOME/.cache` on Linux and the other Unix systems, `$HOME/Library/Caches` on macOS,
+/// `%LOCALAPPDATA%` on Windows.
+fn user_cache_dir() -> Option<std::path::PathBuf> {
+    let abs = |v: &str| {
+        let p = std::path::PathBuf::from(std::env::var_os(v)?);
+        p.is_absolute().then_some(p)
+    };
+    if cfg!(windows) {
+        return abs("LOCALAPPDATA");
+    }
+    if cfg!(target_os = "macos") {
+        return abs("HOME").map(|h| h.join("Library/Caches"));
+    }
+    abs("XDG_CACHE_HOME").or_else(|| abs("HOME").map(|h| h.join(".cache")))
+}
+
+// TRLC-LINKS: REQ-TC-1400
+/// The per-user kernel cache, `sharc-cc/ksyn-cache` in [`user_cache_dir`], its directory
+/// made when missing; none (one diagnostic under `SIR_CLOCK_TRACE`) when it cannot be.
+fn user_cache() -> Option<std::path::PathBuf> {
+    let dir = user_cache_dir()?.join("sharc-cc");
+    match std::fs::create_dir_all(&dir) {
+        Ok(()) => Some(dir.join("ksyn-cache")),
+        Err(e) => {
+            cache_note(&dir, &e);
+            None
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-834, REQ-TC-1400
+/// The kernel cache file: the command line's choice ([`choose_cache`]), else
+/// `SIR_CLOCK_CACHE` (a file; `0` or empty: none), else the per-user cache when it is the
+/// default ([`default_cache_on`]), else none.
 fn cache_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("SIR_CLOCK_CACHE").map(std::path::PathBuf::from)
+    if let Some(c) = CACHE_CHOSEN.lock().ok().and_then(|c| c.clone()) {
+        return c;
+    }
+    match std::env::var_os("SIR_CLOCK_CACHE") {
+        Some(v) if v.is_empty() || v == "0" => None,
+        Some(v) => Some(v.into()),
+        None if CACHE_DEFAULT_ON.load(std::sync::atomic::Ordering::Relaxed) => {
+            static USER: std::sync::OnceLock<Option<std::path::PathBuf>> =
+                std::sync::OnceLock::new();
+            USER.get_or_init(user_cache).clone()
+        }
+        None => None,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-834, REQ-TC-1094
@@ -499,7 +587,9 @@ fn found(
     };
     memo_put(key, &r);
     if let Some(c) = cache {
-        let _ = sharc_ksyn::cache::put(c, key, &r);
+        if let Err(e) = sharc_ksyn::cache::put(c, key, &r) {
+            cache_note(c, &e);
+        }
     }
     Ok((found.sched, found.spills))
 }

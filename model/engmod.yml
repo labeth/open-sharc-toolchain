@@ -652,6 +652,7 @@ publications:
   - REQ-TC-1392
   - REQ-TC-1393
   - REQ-TC-1394
+  - REQ-TC-1400
 inferenceHints:
   exclude:
   - target/**
