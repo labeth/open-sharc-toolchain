@@ -154,17 +154,20 @@ compile (sharc-cc; objects of different double formats do not link)";
 /// `-fkernel-cache=FILE`, `-fno-kernel-cache`, and the floating data model `-fdouble=N`,
 /// `-fdouble64`, `-flong-double=N` (sharc-cc checks the values).
 fn passed_to_cc(a: &str) -> bool {
-    matches!(
-        a,
-        "-fwcet-safe"
-            | "-fclock-profile-generate"
-            | "-fno-clock-profile"
-            | "-fno-kernel-cache"
-            | "-fdouble64"
-    ) || a.starts_with("-fclock-profile-use=")
-        || a.starts_with("-fkernel-cache=")
-        || a.starts_with("-fdouble=")
-        || a.starts_with("-flong-double=")
+    const FLAGS: [&str; 5] = [
+        "-fwcet-safe",
+        "-fclock-profile-generate",
+        "-fno-clock-profile",
+        "-fno-kernel-cache",
+        "-fdouble64",
+    ];
+    const VALUED: [&str; 4] = [
+        "-fclock-profile-use=",
+        "-fkernel-cache=",
+        "-fdouble=",
+        "-flong-double=",
+    ];
+    FLAGS.contains(&a) || VALUED.iter().any(|p| a.starts_with(p))
 }
 
 // TRLC-LINKS: REQ-TC-1091

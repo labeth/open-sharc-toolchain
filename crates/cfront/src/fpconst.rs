@@ -44,6 +44,16 @@ impl FloatValue {
     }
 
     // TRLC-LINKS: REQ-TC-1462
+    /// The literal rounded once to the format of `bits` bits (32, 40 or 64), as an `f64`.
+    pub fn rounded(self, bits: u32) -> f64 {
+        match bits {
+            32 => self.to_f32() as f64,
+            40 => self.to_f40(),
+            _ => self.near,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1462
     /// The literal rounded once to IEEE single.
     pub fn to_f32(self) -> f32 {
         self.odd as f32
@@ -183,21 +193,34 @@ fn quotient(num: &Big, den: &Big, scale: i64) -> Truncated {
 /// The binary64 of `t` rounded to odd (truncated, last bit set when inexact) and rounded to
 /// nearest even; `None` outside the normal binary64 range.
 fn binary64(t: Truncated) -> Option<(f64, f64)> {
-    let pack = |m: u64, e: i64| f64::from_bits(((e + 1023) as u64) << 52 | (m & ((1 << 52) - 1)));
     if !(-1022..=1023).contains(&t.exp) {
         return None;
     }
-    let m = t.sig >> 11;
-    let rest = t.sig & 0x7FF;
-    let odd = pack(m | (rest != 0 || t.sticky) as u64, t.exp);
-    let half = 0x400;
-    let up = rest > half || (rest == half && (t.sticky || m & 1 == 1));
+    let inexact = t.sig & 0x7FF != 0 || t.sticky;
+    let odd = pack64(t.sig >> 11 | inexact as u64, t.exp);
+    Some((nearest64(&t), odd))
+}
+
+/// The normal binary64 of significand `m` (53 bits, the leading one implicit) times `2^e`.
+fn pack64(m: u64, e: i64) -> f64 {
+    f64::from_bits(((e + 1023) as u64) << 52 | (m & ((1 << 52) - 1)))
+}
+
+// TRLC-LINKS: REQ-TC-1462
+/// `t` rounded to the nearest binary64, ties to even (infinity past the largest).
+fn nearest64(t: &Truncated) -> f64 {
+    let (m, rest) = (t.sig >> 11, t.sig & 0x7FF);
+    let tie_up = t.sticky || m & 1 == 1;
+    let up = rest > 0x400 || (rest == 0x400 && tie_up);
     let (m, e) = match m + up as u64 {
         n if n >> 53 != 0 => (n >> 1, t.exp + 1),
         n => (n, t.exp),
     };
-    let near = if e > 1023 { f64::INFINITY } else { pack(m, e) };
-    Some((near, odd))
+    if e > 1023 {
+        f64::INFINITY
+    } else {
+        pack64(m, e)
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1462
@@ -230,32 +253,38 @@ const DEC_EXP_LIMIT: i64 = 400;
 /// standard library (correctly rounded), `odd` from the exact quotient.
 pub fn parse_decimal(t: &str) -> Option<FloatValue> {
     let near: f64 = t.parse().ok()?;
+    let (num, nd, e10) = decimal_parts(t)?;
+    let far = e10 > DEC_EXP_LIMIT || e10.saturating_add(nd) < -DEC_EXP_LIMIT;
+    if num.is_zero() || !near.is_normal() || far {
+        return Some(FloatValue::exact(near));
+    }
+    Some(match binary64(decimal_quotient(num, e10)) {
+        Some((_, odd)) => FloatValue { near, odd },
+        None => FloatValue::exact(near),
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1462
+/// A decimal literal `t` as its digits `num`, their count and the power of ten `e10`:
+/// the value is `num * 10^e10`.
+fn decimal_parts(t: &str) -> Option<(Big, i64, i64)> {
     let (mant, exp) = match t.find(['e', 'E']) {
         Some(i) => (&t[..i], t[i + 1..].parse::<i64>().ok()?),
         None => (t, 0),
     };
     let (ip, fp) = mant.split_once('.').unwrap_or((mant, ""));
     let (num, nd) = digits(&format!("{ip}{fp}"), 10)?;
-    if num.is_zero() || !near.is_normal() {
-        return Some(FloatValue::exact(near));
-    }
-    let e10 = exp.saturating_sub(fp.len() as i64);
-    if e10 > DEC_EXP_LIMIT || e10.saturating_add(nd) < -DEC_EXP_LIMIT {
-        return Some(FloatValue::exact(near));
-    }
-    // num * 10^e10 = num * 5^e10 * 2^e10.
-    let t = if e10 >= 0 {
-        let mut n = num;
-        let p = pow5(e10 as u64);
-        n = mul_big(&n, &p);
-        quotient(&n, &Big::from_u32(1), e10)
+    Some((num, nd, exp.saturating_sub(fp.len() as i64)))
+}
+
+// TRLC-LINKS: REQ-TC-1462
+/// `num * 10^e10` (nonzero) truncated to 64 bits: `num * 5^e10 * 2^e10`.
+fn decimal_quotient(num: Big, e10: i64) -> Truncated {
+    if e10 >= 0 {
+        quotient(&mul_big(&num, &pow5(e10 as u64)), &Big::from_u32(1), e10)
     } else {
         quotient(&num, &pow5(e10.unsigned_abs()), e10)
-    };
-    Some(match binary64(t) {
-        Some((_, odd)) => FloatValue { near, odd },
-        None => FloatValue::exact(near),
-    })
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1462
@@ -335,10 +364,9 @@ pub fn f40_op(op: char, a: f64, b: f64) -> Option<f64> {
 // TRLC-LINKS: REQ-TC-1464
 /// The 40-bit value nearest to `v * 2^scale` (an integer, or the bits of a fixed-point value
 /// with `scale` its negated fraction bits), ties to even, rounded once
-/// (`sir::arith::fround_exact`).
+/// (`sir::arith::fround_int`).
 pub fn f40_of_scaled(v: i128, scale: i32) -> f64 {
-    let bits = arith::fround_exact(v < 0, v.unsigned_abs(), scale, FMode::EXT);
-    f40_bits_to_f64(bits)
+    f40_bits_to_f64(arith::fround_int(v, scale, FMode::EXT))
 }
 
 #[cfg(test)]
@@ -421,6 +449,38 @@ mod tests {
         format!("{ip}.{fp}")
     }
 
+    /// A value rounded to `p` significant bits (24: float, 32: the 40-bit format) once, and
+    /// through the nearest binary64.
+    fn to_precision(v: FloatValue, p: u32) -> (f64, f64) {
+        if p == 32 {
+            (v.to_f40(), f40_bits_to_f64(f64_to_f40_bits(v.near)))
+        } else {
+            (v.to_f32() as f64, v.near as f32 as f64)
+        }
+    }
+
+    /// Checks the literals on, just above and just below the tie between the `p`-bit
+    /// significands `m` and `m + 1` (of exponent `e`); returns how many of them rounding
+    /// through binary64 gets wrong.
+    fn check_tie(p: u32, m: u128, e: i32) -> u32 {
+        // The tie (2m + 1) 2^(e - p), and it plus and minus 2^(k - 90), which binary64
+        // cannot tell from it.
+        let k = e - p as i32;
+        let tie = dyadic_decimal(2 * m + 1, k);
+        let above = dyadic_decimal(((2 * m + 1) << 90) + 1, k - 90);
+        let below = dyadic_decimal(((2 * m + 1) << 90) - 1, k - 90);
+        let ulp = 2f64.powi(k + 1);
+        let even = m + (m & 1);
+        let mut wrong = 0;
+        for (t, want) in [(&tie, even), (&above, m + 1), (&below, m)] {
+            let (once, twice) = to_precision(parse_decimal(t).unwrap(), p);
+            let want = want as f64 * ulp;
+            assert_eq!(once, want, "p {p}: {t}");
+            wrong += (twice != want) as u32;
+        }
+        wrong
+    }
+
     // TRLC-LINKS: REQ-TC-1462
     /// Literals on, just above and just below a rounding tie of the 40-bit format (32-bit
     /// significand) and of float (24-bit): each rounds once to the neighbour exact integer
@@ -429,64 +489,51 @@ mod tests {
     #[test]
     fn literals_round_once_at_ties() {
         let mut r = Rng(0x2545_F491_4F6C_DD1D);
-        let mut fixed = 0;
+        let mut wrong = 0;
         for (p, n) in [(32u32, 3000), (24, 2000)] {
             for _ in 0..n {
                 let m = (1u128 << (p - 1)) | r.below(1 << (p - 1)) as u128;
-                let e = r.below(200) as i32 - 100;
-                // The tie between m and m + 1 (units of 2^(e - p + 1)): (2m + 1) 2^(e - p).
-                let k = e - p as i32;
-                let tie = dyadic_decimal(2 * m + 1, k);
-                // The tie plus and minus 2^(k - 90): binary64 cannot tell them from it.
-                let above = dyadic_decimal(((2 * m + 1) << 90) + 1, k - 90);
-                let below = dyadic_decimal(((2 * m + 1) << 90) - 1, k - 90);
-                let ulp = 2f64.powi(e - p as i32 + 1);
-                let even = if m & 1 == 0 { m } else { m + 1 };
-                for (t, want) in [(&tie, even), (&above, m + 1), (&below, m)] {
-                    let v = parse_decimal(t).unwrap();
-                    let want = want as f64 * ulp;
-                    let got = if p == 32 {
-                        v.to_f40()
-                    } else {
-                        v.to_f32() as f64
-                    };
-                    assert_eq!(got, want, "p {p}: {t}");
-                    let twice = if p == 32 {
-                        f40_bits_to_f64(f64_to_f40_bits(v.near))
-                    } else {
-                        v.near as f32 as f64
-                    };
-                    fixed += (twice != want) as u32;
-                }
+                wrong += check_tie(p, m, r.below(200) as i32 - 100);
             }
         }
-        assert!(fixed > 0, "some literals round differently twice");
+        assert!(wrong > 0, "some literals round differently twice");
     }
 
-    /// The reference 40-bit rounding (exact integers, independent of `sir::arith`): the value
-    /// `(-1)^neg * (mag + sticky/2) * 2^exp` (sticky: a nonzero part below `mag`'s last
-    /// bit), to nearest even at 32 significant bits with an unbounded exponent, then zero
-    /// below 2^-126 and infinity from 2^128 on.
-    fn round40(neg: bool, mag: u128, exp: i32, sticky: bool) -> f64 {
-        let s = if neg { -1.0 } else { 1.0 };
-        if mag == 0 {
+    /// An exact value `(-1)^neg * (mag + sticky/2) * 2^exp` (sticky: a nonzero part below
+    /// `mag`'s last bit).
+    #[derive(Clone, Copy)]
+    struct Exact {
+        neg: bool,
+        mag: u128,
+        exp: i32,
+        sticky: bool,
+    }
+
+    /// `mag` rounded to nearest even at 32 significant bits (unbounded exponent): the
+    /// significand in [2^31, 2^32) and its exponent.
+    fn round32(x: Exact) -> (u128, i32) {
+        let len = 128 - x.mag.leading_zeros() as i32;
+        if len <= 32 {
+            return (x.mag << (32 - len), x.exp - (32 - len));
+        }
+        let sh = (len - 32) as u32;
+        let (q, rem, half) = (x.mag >> sh, x.mag & ((1u128 << sh) - 1), 1u128 << (sh - 1));
+        let tie_up = x.sticky || q & 1 == 1;
+        let up = rem > half || (rem == half && tie_up);
+        match q + up as u128 {
+            q if q >> 32 != 0 => (q >> 1, x.exp + sh as i32 + 1),
+            q => (q, x.exp + sh as i32),
+        }
+    }
+
+    /// The reference 40-bit rounding (exact integers, independent of `sir::arith`): to
+    /// nearest even at 32 significant bits, then zero below 2^-126 and infinity from 2^128 on.
+    fn round40(x: Exact) -> f64 {
+        let s = if x.neg { -1.0 } else { 1.0 };
+        if x.mag == 0 {
             return 0.0;
         }
-        let len = 128 - mag.leading_zeros() as i32;
-        let (mut q, mut e) = if len > 32 {
-            let sh = (len - 32) as u32;
-            let q = mag >> sh;
-            let rem = mag & ((1u128 << sh) - 1);
-            let half = 1u128 << (sh - 1);
-            let up = rem > half || (rem == half && (sticky || q & 1 == 1));
-            (q + up as u128, exp + sh as i32)
-        } else {
-            (mag << (32 - len), exp - (32 - len))
-        };
-        if q >> 32 != 0 {
-            q >>= 1;
-            e += 1;
-        }
+        let (q, e) = round32(x);
         match e + 31 {
             t if t > 127 => s * f64::INFINITY,
             t if t < -126 => s * 0.0,
@@ -494,48 +541,104 @@ mod tests {
         }
     }
 
-    /// A random finite nonzero 40-bit value: sign, 32-bit significand, exponent (most of them
-    /// near the range ends when `edge`).
-    fn rand40(r: &mut Rng, edge: bool) -> (bool, u128, i32) {
+    /// An operand: sign, 32-bit significand, exponent of its last bit.
+    #[derive(Clone, Copy, Debug)]
+    struct Op40 {
+        neg: bool,
+        m: u128,
+        e: i32,
+    }
+
+    impl Op40 {
+        fn value(self) -> f64 {
+            (if self.neg { -1.0 } else { 1.0 }) * self.m as f64 * 2f64.powi(self.e)
+        }
+        fn signed(self) -> i128 {
+            if self.neg {
+                -(self.m as i128)
+            } else {
+                self.m as i128
+            }
+        }
+    }
+
+    /// The exact value `v * 2^exp` with a sticky part below `v`'s last bit.
+    fn exact_of(v: i128, exp: i32, sticky: bool) -> Exact {
+        Exact {
+            neg: v < 0,
+            mag: v.unsigned_abs(),
+            exp,
+            sticky,
+        }
+    }
+
+    /// A random finite nonzero 40-bit value (exponents near the range ends when `edge`).
+    fn rand40(r: &mut Rng, edge: bool) -> Op40 {
         let m = (1u128 << 31) | r.below(1 << 31) as u128;
         let e = if edge {
             [-126, -125, -100, 100, 126, 127][r.below(6) as usize]
         } else {
             r.below(80) as i32 - 40
         };
-        (r.next() & 1 == 1, m, e - 31)
+        Op40 {
+            neg: r.next() & 1 == 1,
+            m,
+            e: e - 31,
+        }
     }
 
-    /// The exact reference of `a op b` for 40-bit operands (sign, significand, exponent).
-    fn reference(op: char, a: (bool, u128, i32), b: (bool, u128, i32)) -> f64 {
-        let (sa, ma, ea) = a;
-        let (sb, mb, eb) = b;
-        match op {
-            '*' => round40(sa != sb, ma * mb, ea + eb, false),
-            '/' => {
-                let n = ma << 64;
-                round40(sa != sb, n / mb, ea - eb - 64, n % mb != 0)
-            }
-            _ => {
-                let sb = if op == '-' { !sb } else { sb };
-                let sgn = |n: bool| if n { -1i128 } else { 1 };
-                let (hi, lo) = if ea >= eb {
-                    ((sa, ma, ea), (sb, mb, eb))
-                } else {
-                    ((sb, mb, eb), (sa, ma, ea))
-                };
-                let gap = hi.2 - lo.2;
-                if gap > 70 {
-                    // The small operand is far below a quarter of hi's last unit: it only
-                    // decides the side, as one unit two places below hi's last bit with the
-                    // rest sticky.
-                    let v = sgn(hi.0) * ((hi.1 << 2) as i128) + sgn(lo.0);
-                    return round40(v < 0, v.unsigned_abs(), hi.2 - 2, true);
-                }
-                let v = sgn(hi.0) * ((hi.1 << gap) as i128) + sgn(lo.0) * lo.1 as i128;
-                round40(v < 0, v.unsigned_abs(), lo.2, false)
-            }
+    /// The exact sum `a + b`, rounded by the reference.
+    fn reference_sum(a: Op40, b: Op40) -> f64 {
+        let (hi, lo) = if a.e >= b.e { (a, b) } else { (b, a) };
+        let gap = hi.e - lo.e;
+        if gap > 70 {
+            // The small operand is far below a quarter of hi's last unit: it only decides
+            // the side, as one unit two places below hi's last bit with the rest sticky.
+            let v = (hi.signed() << 2) + lo.signed().signum();
+            return round40(exact_of(v, hi.e - 2, true));
         }
+        round40(exact_of((hi.signed() << gap) + lo.signed(), lo.e, false))
+    }
+
+    /// The exact reference of `a op b`.
+    fn reference(op: char, a: Op40, b: Op40) -> f64 {
+        let neg = a.neg != b.neg;
+        match op {
+            '*' => round40(Exact {
+                neg,
+                mag: a.m * b.m,
+                exp: a.e + b.e,
+                sticky: false,
+            }),
+            '/' => {
+                let n = a.m << 64;
+                round40(Exact {
+                    neg,
+                    mag: n / b.m,
+                    exp: a.e - b.e - 64,
+                    sticky: n % b.m != 0,
+                })
+            }
+            '-' => reference_sum(a, Op40 { neg: !b.neg, ..b }),
+            _ => reference_sum(a, b),
+        }
+    }
+
+    /// The operands of case `k`: random, near the range ends, or (every eighth) a tie: b's
+    /// significand is a's shifted by 32 or 33 places, or close to it.
+    fn operands(r: &mut Rng, k: u32) -> (Op40, Op40) {
+        let edge = k % 4 == 3;
+        let a = rand40(r, edge);
+        let b = if k % 8 == 5 {
+            Op40 {
+                neg: r.next() & 1 == 1,
+                m: a.m | r.below(4) as u128,
+                e: a.e - 32 - (k % 2) as i32,
+            }
+        } else {
+            rand40(r, edge)
+        };
+        (a, b)
     }
 
     // TRLC-LINKS: REQ-TC-1463
@@ -545,24 +648,12 @@ mod tests {
     #[test]
     fn folding_matches_exact_arithmetic() {
         let mut r = Rng(0xD1B5_4A32_D192_ED03);
-        let val =
-            |(s, m, e): (bool, u128, i32)| (if s { -1.0 } else { 1.0 }) * m as f64 * 2f64.powi(e);
         for k in 0..40_000 {
-            let edge = k % 4 == 3;
-            let a = rand40(&mut r, edge);
-            let mut b = rand40(&mut r, edge);
-            if k % 8 == 5 {
-                // a tie: b's significand is a's shifted by 32 or 33 places, or close to it
-                b = (
-                    r.next() & 1 == 1,
-                    a.1 | (r.below(4) as u128),
-                    a.2 - 32 - (k % 2) as i32,
-                );
-            }
+            let (a, b) = operands(&mut r, k);
             for op in ['+', '-', '*', '/'] {
-                let got = f40_op(op, val(a), val(b)).unwrap();
+                let got = f40_op(op, a.value(), b.value()).unwrap();
                 let want = reference(op, a, b);
-                assert_eq!(got.to_bits(), want.to_bits(), "{:?} {op} {:?}", a, b);
+                assert_eq!(got.to_bits(), want.to_bits(), "{a:?} {op} {b:?}");
             }
         }
     }
@@ -575,11 +666,11 @@ mod tests {
         for _ in 0..20_000 {
             let v = r.next() as i64 >> r.below(40);
             let scale = -(r.below(70) as i32);
-            let want = round40(v < 0, v.unsigned_abs() as u128, scale, false);
+            let want = round40(exact_of(v as i128, scale, false));
             assert_eq!(f40_of_scaled(v as i128, scale), want, "{v} 2^{scale}");
         }
-        // 2^53 + 1 (not a binary64 value) to 32 bits: through binary64 it would be 2^53, a
-        // tie the other way for 2^53 + 2^21 + 1.
+        // 2^53 + 2^21 + 1 (not a binary64 value) to 32 bits: up to 2^53 + 2^22; through
+        // binary64 (2^53 + 2^21, a tie) it would be 2^53.
         let v = (1i128 << 53) + (1 << 21) + 1;
         assert_eq!(f40_of_scaled(v, 0), ((1u64 << 53) + (1 << 22)) as f64);
     }

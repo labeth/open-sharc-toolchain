@@ -1722,17 +1722,8 @@ impl Parser<'_> {
     /// A floating constant `v` with suffix `s`, rounded once to its type (a warning when it
     /// overflows to infinity).
     fn float_constant(&mut self, v: FloatValue, s: FloatSuffix, loc: Loc) -> Expr {
-        let k = match s {
-            FloatSuffix::F => FloatKind::Float,
-            FloatSuffix::None => FloatKind::Double,
-            FloatSuffix::L => FloatKind::LongDouble,
-            FloatSuffix::W => FloatKind::Ext40,
-        };
-        let r = match self.target.float_bits(k) {
-            32 => v.to_f32() as f64,
-            40 => v.to_f40(),
-            _ => v.near,
-        };
+        let k = suffix_kind(s);
+        let r = v.rounded(self.target.float_bits(k));
         if r.is_infinite() && v.near.is_finite() {
             self.warn(loc, "floating constant exceeds range of its type");
         }
@@ -2618,5 +2609,16 @@ fn arith_ret_type(r: Ret) -> Type {
         Ret::F40 => Type::float(FloatKind::Ext40),
         Ret::Fract => fixed_type(false),
         _ => fixed_type(true),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-051
+/// The type of a floating constant with suffix `s`.
+fn suffix_kind(s: FloatSuffix) -> FloatKind {
+    match s {
+        FloatSuffix::F => FloatKind::Float,
+        FloatSuffix::None => FloatKind::Double,
+        FloatSuffix::L => FloatKind::LongDouble,
+        FloatSuffix::W => FloatKind::Ext40,
     }
 }

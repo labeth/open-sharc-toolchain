@@ -233,11 +233,11 @@ fn pack_overflow(neg: bool, m: FMode) -> u64 {
 }
 
 // TRLC-LINKS: REQ-TC-050, REQ-TC-1464
-/// The float nearest (in mode `m`) to the exact value `(-1)^neg * sig * 2^exp`, rounded as
-/// every float operation rounds ([`round_to`]): for constant conversions that no single
-/// instruction does, such as a 64-bit integer or a fixed-point value to the 40-bit format.
-pub fn fround_exact(neg: bool, sig: u128, exp: i32, m: FMode) -> u64 {
-    round_to(exact(neg, sig, exp), m)
+/// The float nearest (in mode `m`) to the exact value `v * 2^exp`, rounded as every float
+/// operation rounds ([`round_to`]): for constant conversions that no single instruction does,
+/// such as a 64-bit integer or a fixed-point value to the 40-bit format.
+pub fn fround_int(v: i128, exp: i32, m: FMode) -> u64 {
+    round_to(exact(v < 0, v.unsigned_abs(), exp), m)
 }
 
 // TRLC-LINKS: REQ-TC-050

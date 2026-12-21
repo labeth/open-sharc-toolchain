@@ -58,7 +58,8 @@ impl Cli {
     // TRLC-LINKS: REQ-TC-055, REQ-TC-947
     /// Whether an option asks for the compile, which needs `--sharc-cc`.
     fn compiles(&self) -> bool {
-        self.exact || self.wcet_safe || self.asm || !self.float_model.is_empty()
+        let float_model = !self.float_model.is_empty();
+        [self.exact, self.wcet_safe, self.asm, float_model].contains(&true)
     }
 }
 
@@ -123,7 +124,7 @@ fn option(cli: &mut Cli, a: &str, it: &mut impl Iterator<Item = String>) -> bool
 /// Whether `a` sets the floating data model of the compile (`-fdouble=N`, `-fdouble64`,
 /// `-flong-double=N`; sharc-cc checks the values).
 fn is_float_model(a: &str) -> bool {
-    a == "-fdouble64" || a.starts_with("-fdouble=") || a.starts_with("-flong-double=")
+    a == "-fdouble64" || ["-fdouble=", "-flong-double="].iter().any(|p| a.starts_with(p))
 }
 
 // TRLC-LINKS: REQ-TC-055

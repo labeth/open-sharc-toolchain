@@ -2224,13 +2224,9 @@ impl<'c, 'a> FnLower<'c, 'a> {
         } else {
             None
         };
-        let fixed = fty.func().map_or(usize::MAX, |f| f.params.len());
+        self.note_variadic_float_abi(&fty, args);
         for (k, a) in args.iter().enumerate() {
             let want = sig.params.get(k + sret.is_some() as usize).copied();
-            if k >= fixed {
-                // A variadic argument: its format is part of the call's interface.
-                self.cx.note_float_abi(&a.ty);
-            }
             let v = self.call_arg(a, want)?;
             argv.push(v);
         }
@@ -2249,6 +2245,16 @@ impl<'c, 'a> FnLower<'c, 'a> {
             (Some(v), _) => RVal::Scalar(v),
             _ => RVal::Void,
         })
+    }
+
+    // TRLC-LINKS: REQ-TC-1465
+    /// Notes the floating formats of the variadic arguments of a call of type `fty`: they are
+    /// part of the call's interface.
+    fn note_variadic_float_abi(&mut self, fty: &CType, args: &[Expr]) {
+        let fixed = fty.func().map_or(usize::MAX, |f| f.params.len());
+        for a in args.iter().skip(fixed) {
+            self.cx.note_float_abi(&a.ty);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-051

@@ -335,24 +335,35 @@ impl Parser<'_> {
             TypeKind::Float(k) => k,
             _ => return None,
         };
-        let c = match op {
-            BinOp::Mul => '*',
-            BinOp::Div => '/',
-            BinOp::Add => '+',
-            BinOp::Sub => '-',
-            _ => return None,
-        };
+        let c = arith_char(op)?;
         // The 40-bit format: the bits the SHARC computes (RND32 clear), rounded once.
         if self.target.float_bits(k) == 40 {
             return crate::fpconst::f40_op(c, p, q).map(C::Float);
         }
-        let r = match c {
-            '*' => p * q,
-            '/' => p / q,
-            '+' => p + q,
-            _ => p - q,
-        };
-        Some(C::Float(self.round_float(r, k)))
+        Some(C::Float(self.round_float(binary64_op(c, p, q), k)))
+    }
+}
+
+// TRLC-LINKS: REQ-TC-051
+/// The operator character of the arithmetic `op` (`* / + -`).
+fn arith_char(op: BinOp) -> Option<char> {
+    match op {
+        BinOp::Mul => Some('*'),
+        BinOp::Div => Some('/'),
+        BinOp::Add => Some('+'),
+        BinOp::Sub => Some('-'),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-051
+/// `p c q` in binary64 (`c` one of `* / + -`).
+fn binary64_op(c: char, p: f64, q: f64) -> f64 {
+    match c {
+        '*' => p * q,
+        '/' => p / q,
+        '+' => p + q,
+        _ => p - q,
     }
 }
 

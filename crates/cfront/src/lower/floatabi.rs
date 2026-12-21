@@ -29,19 +29,25 @@ impl Cx<'_> {
             }
             TypeKind::Pointer(p) | TypeKind::Array(p, _) => self.note_type(p, seen),
             TypeKind::Function(f) => {
-                self.note_type(&f.ret, seen);
-                for p in &f.params {
-                    self.note_type(p, seen);
+                for t in std::iter::once(&f.ret).chain(&f.params) {
+                    self.note_type(t, seen);
                 }
             }
-            TypeKind::Record(id) if !seen.contains(id) => {
-                seen.push(*id);
-                let tu = self.tu;
-                for f in &tu.record(*id).fields {
-                    self.note_type(&f.ty, seen);
-                }
-            }
+            TypeKind::Record(id) => self.note_record(*id, seen),
             _ => {}
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1465
+    /// Notes the formats of the members of record `id` (once).
+    fn note_record(&mut self, id: RecordId, seen: &mut Vec<RecordId>) {
+        if seen.contains(&id) {
+            return;
+        }
+        seen.push(id);
+        let tu = self.tu;
+        for f in &tu.record(id).fields {
+            self.note_type(&f.ty, seen);
         }
     }
 

@@ -20,32 +20,44 @@ fn opts(d: FloatFormat) -> Opts {
     }
 }
 
-/// Runs the program and returns the simulator and the executable.
-fn run(src: &str, o: &Opts) -> (sharc::Sharc, sharc_obj::Object) {
+/// A program that ran to its end on the simulator: its memory, read by symbol.
+struct Ran {
+    s: sharc::Sharc,
+    exe: sharc_obj::Object,
+}
+
+/// Runs the program to its end (main returns 0).
+fn run(src: &str, o: &Opts) -> Ran {
     let (code, _, s, exe) = simrun::run_c_program_opts(&[("d.c", src)], o).unwrap();
     assert_eq!(code, 0);
-    (s, exe)
+    Ran { s, exe }
 }
 
-fn addr(exe: &sharc_obj::Object, n: &str) -> u32 {
-    exe.symbols.iter().find(|x| x.name == n).unwrap().value
-}
-
-/// Element `k` of the `double` array `name` as a 40-bit register pattern: two words (bits
-/// 39-8, then 7-0) with `-fdouble=40`, one IEEE single word (widened) with `-fdouble=32`.
-fn dbl(s: &mut sharc::Sharc, exe: &sharc_obj::Object, name: &str, k: u32, ext: bool) -> u64 {
-    let a = addr(exe, name);
-    if ext {
-        let w0 = simrun::read_dm32(s, a + 2 * k).unwrap() as u64;
-        let w1 = simrun::read_dm32(s, a + 2 * k + 1).unwrap() as u64;
-        w0 << 8 | (w1 & 0xFF)
-    } else {
-        arith::f32_to_40(simrun::read_dm32(s, a + k).unwrap())
+impl Ran {
+    fn addr(&self, n: &str) -> u32 {
+        self.exe.symbols.iter().find(|x| x.name == n).unwrap().value
     }
-}
 
-fn word(s: &mut sharc::Sharc, exe: &sharc_obj::Object, name: &str, k: u32) -> u32 {
-    simrun::read_dm32(s, addr(exe, name) + k).unwrap()
+    /// Word `k` of the object `name`.
+    fn word(&mut self, name: &str, k: u32) -> u32 {
+        let a = self.addr(name) + k;
+        simrun::read_dm32(&mut self.s, a).unwrap()
+    }
+
+    /// Element `k` of the two-word array `name` as a 64-bit value (low word first).
+    fn dword(&mut self, name: &str, k: u32) -> u64 {
+        (self.word(name, 2 * k + 1) as u64) << 32 | self.word(name, 2 * k) as u64
+    }
+
+    /// Element `k` of the `double` array `name` as a 40-bit register pattern: two words
+    /// (bits 39-8, then 7-0) with `-fdouble=40`, one IEEE single word (widened) with
+    /// `-fdouble=32`.
+    fn dbl(&mut self, name: &str, k: u32, ext: bool) -> u64 {
+        if !ext {
+            return arith::f32_to_40(self.word(name, k));
+        }
+        (self.word(name, 2 * k) as u64) << 8 | (self.word(name, 2 * k + 1) as u64 & 0xFF)
+    }
 }
 
 /// The program of [`one_source_two_formats`]: arithmetic, a loop of divisions, conversions
@@ -96,17 +108,7 @@ int main(void)
 /// The host model of [`PROG`] in the format of `m` (`FMode::EXT`: 40-bit; `FMode::ABI`:
 /// IEEE single): the `out`, `iout` and `fout` values.
 fn model(m: FMode) -> (Vec<u64>, Vec<u32>, u32) {
-    let ext = m == FMode::EXT;
-    let ft = if ext { Type::F40 } else { Type::F32 };
-    // A 40-bit input, rounded to float under -fdouble=32 (the hexadecimal literal's value).
-    let input = |v: f64| {
-        let b = cfront::types::f64_to_f40_bits(v);
-        if ext {
-            b
-        } else {
-            arith::f32_to_40(arith::f40_to_32(arith::frnd(b, arith::Round::Nearest)))
-        }
-    };
+    let h = Host { m };
     let ins: Vec<u64> = [
         f64::from_bits(0x3FB9_9999_9980_0000),
         f64::from_bits(0x3FD5_5555_5560_0000),
@@ -116,64 +118,115 @@ fn model(m: FMode) -> (Vec<u64>, Vec<u32>, u32) {
         12345.5,
     ]
     .iter()
-    .map(|v| input(*v))
+    .map(|v| h.input(*v))
     .collect();
-    let (add, sub, mul, div) = (
-        |x, y| arith::fadd(x, y, m),
-        |x, y| arith::fsub(x, y, m),
-        |x, y| arith::fmul(x, y, m),
-        |x, y| arith::fdiv(x, y, m),
-    );
-    // A conversion to the double type: f40 bits, or float bits widened.
-    let conv = |v: Val, from: Type| match convert(v, from, ft) {
-        Val::D(d) => d,
-        Val::W(w) => arith::f32_to_40(w),
-        _ => unreachable!(),
-    };
-    let to_int = |x: u64, to: Type| {
-        let v = if ext {
+    let f = arith::f40_to_32(arith::frnd(
+        h.op('*', ins[0], ins[1]),
+        arith::Round::Nearest,
+    ));
+    (model_out(&h, &ins), model_iout(&h, &ins), f)
+}
+
+/// The host model of `double` in mode `m` (`FMode::EXT`: 40-bit; `FMode::ABI`: IEEE single),
+/// values as 40-bit register patterns.
+struct Host {
+    m: FMode,
+}
+
+impl Host {
+    fn ext(&self) -> bool {
+        self.m == FMode::EXT
+    }
+
+    fn ty(&self) -> Type {
+        if self.ext() {
+            Type::F40
+        } else {
+            Type::F32
+        }
+    }
+
+    /// A 40-bit input, rounded to float under -fdouble=32 (the hexadecimal literal's value).
+    fn input(&self, v: f64) -> u64 {
+        let b = cfront::types::f64_to_f40_bits(v);
+        if self.ext() {
+            return b;
+        }
+        arith::f32_to_40(arith::f40_to_32(arith::frnd(b, arith::Round::Nearest)))
+    }
+
+    fn op(&self, op: char, x: u64, y: u64) -> u64 {
+        match op {
+            '+' => arith::fadd(x, y, self.m),
+            '-' => arith::fsub(x, y, self.m),
+            '*' => arith::fmul(x, y, self.m),
+            _ => arith::fdiv(x, y, self.m),
+        }
+    }
+
+    /// A one-word value of type `from` converted to `double`.
+    fn from_word(&self, w: u32, from: Type) -> u64 {
+        match convert(Val::W(w), from, self.ty()) {
+            Val::D(d) => d,
+            Val::W(w) => arith::f32_to_40(w),
+            v => panic!("{v:?}"),
+        }
+    }
+
+    /// A `double` converted to the one-word type `to`.
+    fn to_word(&self, x: u64, to: Type) -> u32 {
+        let v = if self.ext() {
             Val::D(x)
         } else {
             Val::W(arith::f40_to_32(x))
         };
-        match convert(v, ft, to) {
+        match convert(v, self.ty(), to) {
             Val::W(w) => w,
-            _ => unreachable!(),
+            v => panic!("{v:?}"),
         }
-    };
-    let (a, b) = (ins[0], ins[1]);
-    let one = input(1.0);
-    let mut h = 0;
-    for k in 1..=30 {
-        h = add(h, div(one, conv(Val::W(k), Type::I32)));
     }
-    let cmp = |x, y| arith::fcmp(x, y, m.boundary);
-    let lt = cmp(ins[0], ins[1]) == Some(std::cmp::Ordering::Less);
-    let out = vec![
-        add(a, b),
-        sub(a, b),
-        mul(a, b),
-        div(a, b),
-        h,
-        conv(Val::W(-123456789i32 as u32), Type::I32),
-        conv(Val::W(4_000_000_000), Type::U32),
-        conv(Val::W(0x3E99_999A), Type::F32),
-        add(mul(ins[4], ins[1]), ins[5]),
-        mul(arith::fneg(ins[3], m.boundary), ins[2]),
-        sub(ins[5], div(ins[4], input(1048576.0))),
+
+    fn cmp(&self, x: u64, y: u64) -> Option<std::cmp::Ordering> {
+        arith::fcmp(x, y, self.m.boundary)
+    }
+}
+
+/// [`PROG`]'s `out` in the host model.
+fn model_out(h: &Host, ins: &[u64]) -> Vec<u64> {
+    let (a, b) = (ins[0], ins[1]);
+    let one = h.input(1.0);
+    let harmonic = (1..=30).fold(0, |s, k| {
+        h.op('+', s, h.op('/', one, h.from_word(k, Type::I32)))
+    });
+    let lt = h.cmp(a, b) == Some(std::cmp::Ordering::Less);
+    vec![
+        h.op('+', a, b),
+        h.op('-', a, b),
+        h.op('*', a, b),
+        h.op('/', a, b),
+        harmonic,
+        h.from_word(-123456789i32 as u32, Type::I32),
+        h.from_word(4_000_000_000, Type::U32),
+        h.from_word(0x3E99_999A, Type::F32),
+        h.op('+', h.op('*', ins[4], ins[1]), ins[5]),
+        h.op('*', arith::fneg(ins[3], h.m.boundary), ins[2]),
+        h.op('-', ins[5], h.op('/', ins[4], h.input(1048576.0))),
         if lt { ins[2] } else { ins[3] },
-    ];
-    let quarter = div(ins[4], input(4.0));
-    let iout = vec![
-        to_int(ins[5], Type::I32),
-        to_int(quarter, Type::U32),
-        lt as u32,
-        (cmp(a, b) == Some(std::cmp::Ordering::Equal)) as u32,
-        (cmp(ins[3], input(-7.25)) != Some(std::cmp::Ordering::Greater)) as u32,
-        if ext { 2 } else { 1 },
-    ];
-    let f = arith::f40_to_32(arith::frnd(mul(a, b), arith::Round::Nearest));
-    (out, iout, f)
+    ]
+}
+
+/// [`PROG`]'s `iout` in the host model.
+fn model_iout(h: &Host, ins: &[u64]) -> Vec<u32> {
+    use std::cmp::Ordering::*;
+    let quarter = h.op('/', ins[4], h.input(4.0));
+    vec![
+        h.to_word(ins[5], Type::I32),
+        h.to_word(quarter, Type::U32),
+        (h.cmp(ins[0], ins[1]) == Some(Less)) as u32,
+        (h.cmp(ins[0], ins[1]) == Some(Equal)) as u32,
+        (h.cmp(ins[3], h.input(-7.25)) != Some(Greater)) as u32,
+        if h.ext() { 2 } else { 1 },
+    ]
 }
 
 // TRLC-LINKS: REQ-TC-1460, REQ-TC-1464
@@ -187,20 +240,15 @@ fn one_source_two_formats() {
         (FloatFormat::F32, FMode::ABI),
     ] {
         let ext = d == FloatFormat::F40;
-        let (mut s, exe) = run(PROG, &opts(d));
+        let mut r = run(PROG, &opts(d));
         let (out, iout, f) = model(m);
-        for (k, want) in out.iter().enumerate() {
-            let got = dbl(&mut s, &exe, "_out", k as u32, ext);
-            assert_eq!(got, *want, "{d:?} out[{k}]: {got:#012x} vs {want:#012x}");
-        }
-        for (k, want) in iout.iter().enumerate() {
-            assert_eq!(
-                word(&mut s, &exe, "_iout", k as u32),
-                *want,
-                "{d:?} iout[{k}]"
-            );
-        }
-        assert_eq!(word(&mut s, &exe, "_fout", 0), f, "{d:?} fout");
+        let got: Vec<u64> = (0..out.len() as u32)
+            .map(|k| r.dbl("_out", k, ext))
+            .collect();
+        assert_eq!(got, out, "{d:?} out");
+        let got: Vec<u32> = (0..iout.len() as u32).map(|k| r.word("_iout", k)).collect();
+        assert_eq!(got, iout, "{d:?} iout");
+        assert_eq!(r.word("_fout", 0), f, "{d:?} fout");
         if ext {
             forty = out;
         } else {
@@ -240,6 +288,62 @@ fn hex40(b: u64) -> String {
     format!("{sign}0x1.{:08x}p{e:+}", (b & 0x7FFF_FFFF) << 1)
 }
 
+/// The operand pairs of the folding test: random, near the ends of the range (every third)
+/// and (every fourth) b about half a unit of a's last place, a tie or next to one.
+fn fold_pairs(n: usize) -> Vec<(u64, u64)> {
+    let mut r = Rng(0x5DEE_CE66_D1CE_4E5B);
+    let mut pairs = Vec::new();
+    for k in 0..n {
+        let a = rand40(&mut r, k % 3 == 2);
+        let e = (a >> 31 & 0xFF).saturating_sub(32).max(1);
+        let near_tie = (r.next() & 1) << 39 | e << 31 | (a & 0x7FFF_FFFC) | (r.next() & 3);
+        let b = if k % 4 == 1 {
+            near_tie
+        } else {
+            rand40(&mut r, k % 3 == 2)
+        };
+        pairs.push((a, b));
+    }
+    pairs
+}
+
+const OPS: [char; 4] = ['+', '-', '*', '/'];
+
+/// The C array initialiser of `f` applied to every pair.
+fn initialiser(pairs: &[(u64, u64)], f: impl Fn(&(u64, u64)) -> String) -> String {
+    let items: Vec<String> = pairs.iter().map(f).collect();
+    format!("{{\n  {}\n}}", items.join(",\n  "))
+}
+
+/// The folding program: `foldK` holds `a op b` folded by the compiler, `runK` the same
+/// computed at run time from the volatile `va`, `vb`.
+fn fold_program(pairs: &[(u64, u64)]) -> String {
+    let n = pairs.len();
+    let mut src = format!(
+        "volatile double va[{n}] = {};\nvolatile double vb[{n}] = {};\n",
+        initialiser(pairs, |p| hex40(p.0)),
+        initialiser(pairs, |p| hex40(p.1))
+    );
+    let mut body = String::new();
+    for (k, op) in OPS.iter().enumerate() {
+        let folded = initialiser(pairs, |p| format!("({}) {op} ({})", hex40(p.0), hex40(p.1)));
+        src += &format!("double fold{k}[{n}] = {folded};\ndouble run{k}[{n}];\n");
+        body += &format!("        run{k}[i] = va[i] {op} vb[i];\n");
+    }
+    src + &format!("int main(void)\n{{\n    for (int i = 0; i < {n}; i++) {{\n{body}    }}\n    return 0;\n}}\n")
+}
+
+/// `a op b` in the 40-bit format as the SHARC computes it (RND32 clear).
+fn op40(op: char, a: u64, b: u64) -> u64 {
+    let m = FMode::EXT;
+    match op {
+        '+' => arith::fadd(a, b, m),
+        '-' => arith::fsub(a, b, m),
+        '*' => arith::fmul(a, b, m),
+        _ => arith::fdiv(a, b, m),
+    }
+}
+
 // TRLC-LINKS: REQ-TC-1463
 /// `+ - * /` folded by the compiler and computed by the SHARC at run time (division by the
 /// run-time routine) give the same bits, and those of `sir::arith`, for random operands,
@@ -247,55 +351,19 @@ fn hex40(b: u64) -> String {
 /// additions on ties.
 #[test]
 fn folded_constants_equal_run_time_results() {
-    const N: usize = 96;
-    let mut r = Rng(0x5DEE_CE66_D1CE_4E5B);
-    let mut pairs = Vec::new();
-    for k in 0..N {
-        let a = rand40(&mut r, k % 3 == 2);
-        let b = if k % 4 == 1 {
-            // b about half a unit of a's last place: a tie or next to one
-            let e = (a >> 31 & 0xFF).saturating_sub(32).max(1);
-            (r.next() & 1) << 39 | e << 31 | (a & 0x7FFF_FFFC) | (r.next() & 3)
-        } else {
-            rand40(&mut r, k % 3 == 2)
-        };
-        pairs.push((a, b));
-    }
-    let list =
-        |f: &dyn Fn(&(u64, u64)) -> String| pairs.iter().map(f).collect::<Vec<_>>().join(",\n  ");
-    let ops = ['+', '-', '*', '/'];
-    let mut src = format!(
-        "volatile double va[{N}] = {{\n  {}\n}};\nvolatile double vb[{N}] = {{\n  {}\n}};\n",
-        list(&|p| hex40(p.0)),
-        list(&|p| hex40(p.1))
-    );
-    for (k, op) in ops.iter().enumerate() {
-        src += &format!(
-            "double fold{k}[{N}] = {{\n  {}\n}};\ndouble run{k}[{N}];\n",
-            list(&|p| format!("({}) {op} ({})", hex40(p.0), hex40(p.1)))
-        );
-    }
-    src += &format!("int main(void)\n{{\n    for (int i = 0; i < {N}; i++) {{\n");
-    for (k, op) in ops.iter().enumerate() {
-        src += &format!("        run{k}[i] = va[i] {op} vb[i];\n");
-    }
-    src += "    }\n    return 0;\n}\n";
-    let (mut s, exe) = run(&src, &opts(FloatFormat::F40));
-    let m = FMode::EXT;
-    for (k, op) in ops.iter().enumerate() {
-        for (i, &(a, b)) in pairs.iter().enumerate() {
-            let want = match op {
-                '+' => arith::fadd(a, b, m),
-                '-' => arith::fsub(a, b, m),
-                '*' => arith::fmul(a, b, m),
-                _ => arith::fdiv(a, b, m),
-            };
-            let fold = dbl(&mut s, &exe, &format!("_fold{k}"), i as u32, true);
-            let run = dbl(&mut s, &exe, &format!("_run{k}"), i as u32, true);
-            let what = format!("{} {op} {}", hex40(a), hex40(b));
-            assert_eq!(run, want, "run time {what}");
-            assert_eq!(fold, run, "folded {what}");
-        }
+    let pairs = fold_pairs(96);
+    let mut r = run(&fold_program(&pairs), &opts(FloatFormat::F40));
+    for (k, op) in OPS.iter().enumerate() {
+        let want: Vec<u64> = pairs.iter().map(|&(a, b)| op40(*op, a, b)).collect();
+        let n = pairs.len() as u32;
+        let run: Vec<u64> = (0..n)
+            .map(|i| r.dbl(&format!("_run{k}"), i, true))
+            .collect();
+        let fold: Vec<u64> = (0..n)
+            .map(|i| r.dbl(&format!("_fold{k}"), i, true))
+            .collect();
+        assert_eq!(run, want, "run time {op}");
+        assert_eq!(fold, run, "folded {op}");
     }
 }
 
@@ -342,70 +410,53 @@ int main(void)
 /// use too.
 #[test]
 fn wide_and_fixed_point_conversions() {
-    let (mut s, exe) = run(CONV, &opts(FloatFormat::F40));
-    let w = |s: &mut sharc::Sharc, n: &str, k: u32| word(s, &exe, n, k);
-    let d64 = |s: &mut sharc::Sharc, n: &str, k: u32| {
-        (w(s, n, 2 * k + 1) as u64) << 32 | w(s, n, 2 * k) as u64
-    };
-    let cv = |v: Val, from: Type, to: Type| convert(v, from, to);
-    let x = |v: Val| match v {
-        Val::D(d) => d,
-        _ => unreachable!(),
-    };
-    let wd = |v: Val| match v {
-        Val::W(w) => w,
-        _ => unreachable!(),
-    };
+    let mut r = run(CONV, &opts(FloatFormat::F40));
+    let x = |v: u64, from: Type| conv(v, from, Type::F40);
     let m = FMode::EXT;
     // to double
     let lls = [-9007199254740993i64, i64::MAX, -1, 0x123456789ABCDEF];
-    for (k, v) in lls.iter().enumerate() {
-        let want = x(cv(Val::D(*v as u64), Type::I64, Type::F40));
-        assert_eq!(dbl(&mut s, &exe, "_to_d", k as u32, true), want, "l2x {v}");
-    }
-    for (k, v) in [u64::MAX, 0x8000_0001_8000_0001].iter().enumerate() {
-        let want = x(cv(Val::D(*v), Type::U64, Type::F40));
-        assert_eq!(
-            dbl(&mut s, &exe, "_to_d", 4 + k as u32, true),
-            want,
-            "ul2x {v}"
-        );
-    }
-    let qs: Vec<u32> = (0..3).map(|k| w(&mut s, "_q", k)).collect();
-    let uqs: Vec<u32> = (0..2).map(|k| w(&mut s, "_uq", k)).collect();
-    let q2x = |b: u32| x(cv(Val::W(b), Type::Q31, Type::F40));
-    let uq2x = |b: u32| x(cv(Val::W(b), Type::UQ32, Type::F40));
-    assert_eq!(
-        dbl(&mut s, &exe, "_to_d", 6, true),
-        arith::fadd(q2x(qs[0]), q2x(qs[1]), m)
-    );
-    assert_eq!(dbl(&mut s, &exe, "_to_d", 7, true), q2x(qs[2]));
-    assert_eq!(
-        dbl(&mut s, &exe, "_to_d", 8, true),
-        arith::fadd(uq2x(uqs[0]), uq2x(uqs[1]), m)
-    );
+    let mut want: Vec<u64> = lls.iter().map(|v| x(*v as u64, Type::I64)).collect();
+    want.extend([u64::MAX, 0x8000_0001_8000_0001].map(|v| x(v, Type::U64)));
+    let q: Vec<u64> = (0..3)
+        .map(|k| x(r.word("_q", k) as u64, Type::Q31))
+        .collect();
+    let uq: Vec<u64> = (0..2)
+        .map(|k| x(r.word("_uq", k) as u64, Type::UQ32))
+        .collect();
+    want.extend([
+        arith::fadd(q[0], q[1], m),
+        q[2],
+        arith::fadd(uq[0], uq[1], m),
+    ]);
+    let got: Vec<u64> = (0..9).map(|k| r.dbl("_to_d", k, true)).collect();
+    assert_eq!(got, want, "to double");
     // from double
-    let ds: Vec<u64> = (0..6).map(|k| dbl(&mut s, &exe, "_d", k, true)).collect();
+    let d: Vec<u64> = (0..6).map(|k| r.dbl("_d", k, true)).collect();
     let neg = |v: u64| arith::fneg(v, arith::Boundary::B40);
-    let to_ll = [ds[0], ds[1], ds[3], neg(ds[1])];
-    for (k, v) in to_ll.iter().enumerate() {
-        let want = x(cv(Val::D(*v), Type::F40, Type::I64));
-        assert_eq!(d64(&mut s, "_to_ll", k as u32), want, "x2l {v:#x}");
-    }
-    for (k, v) in [ds[1], neg(ds[0])].iter().enumerate() {
-        let want = x(cv(Val::D(*v), Type::F40, Type::U64));
-        assert_eq!(d64(&mut s, "_to_ull", k as u32), want, "x2ul {v:#x}");
-    }
-    for (k, v) in [ds[2], ds[3], ds[5]].iter().enumerate() {
-        let want = wd(cv(Val::D(*v), Type::F40, Type::Q31));
-        assert_eq!(w(&mut s, "_to_q", k as u32), want, "x2q {v:#x}");
-    }
-    for (k, v) in [ds[2], ds[4], ds[5]].iter().enumerate() {
-        let want = wd(cv(Val::D(*v), Type::F40, Type::UQ32));
-        assert_eq!(w(&mut s, "_to_uq", k as u32), want, "x2uq {v:#x}");
-    }
+    let from =
+        |vs: &[u64], to: Type| -> Vec<u64> { vs.iter().map(|v| conv(*v, Type::F40, to)).collect() };
+    let got: Vec<u64> = (0..4).map(|k| r.dword("_to_ll", k)).collect();
+    assert_eq!(got, from(&[d[0], d[1], d[3], neg(d[1])], Type::I64), "x2l");
+    let got: Vec<u64> = (0..2).map(|k| r.dword("_to_ull", k)).collect();
+    assert_eq!(got, from(&[d[1], neg(d[0])], Type::U64), "x2ul");
+    let got: Vec<u64> = (0..3).map(|k| r.word("_to_q", k) as u64).collect();
+    assert_eq!(got, from(&[d[2], d[3], d[5]], Type::Q31), "x2q");
+    let got: Vec<u64> = (0..3).map(|k| r.word("_to_uq", k) as u64).collect();
+    assert_eq!(got, from(&[d[2], d[4], d[5]], Type::UQ32), "x2uq");
     // 1 - 2^-32 keeps its last bits in 0.32 (float's clamp would give 0xFFFFFF00).
-    assert_eq!(w(&mut s, "_to_uq", 1), 0xFFFF_FFFF);
+    assert_eq!(r.word("_to_uq", 1), 0xFFFF_FFFF);
+}
+
+/// `sir::interp::convert` of the bits `v` (one word in the low bits, or two) from `from`
+/// to `to`.
+fn conv(v: u64, from: Type, to: Type) -> u64 {
+    let wide = matches!(from, Type::I64 | Type::U64 | Type::F64 | Type::F40);
+    let v = if wide { Val::D(v) } else { Val::W(v as u32) };
+    match convert(v, from, to) {
+        Val::D(d) => d,
+        Val::W(w) => w as u64,
+        v => panic!("{v:?}"),
+    }
 }
 
 /// `__f40` and binary64 under `-fdouble=64`.
@@ -427,28 +478,19 @@ int main(void)
 /// widening, narrowing rounded once (overflow to infinity, ties to even).
 #[test]
 fn f40_and_binary64() {
-    let (mut s, exe) = run(F40_F64, &opts(FloatFormat::F64));
-    for (k, v) in [0.1f64, -1e300, f64::from_bits(0x3FFF_FFFF_FFF0_0000)]
+    let mut r = run(F40_F64, &opts(FloatFormat::F64));
+    let ds = [0.1f64, -1e300, f64::from_bits(0x3FFF_FFFF_FFF0_0000)];
+    let want: Vec<u64> = ds
         .iter()
-        .enumerate()
-    {
-        let want = match convert(Val::D(v.to_bits()), Type::F64, Type::F40) {
-            Val::D(d) => d,
-            _ => unreachable!(),
-        };
-        assert_eq!(dbl(&mut s, &exe, "_to_x", k as u32, true), want, "d2x {v}");
-    }
-    let a = addr(&exe, "_to_d");
-    for k in 0..2u32 {
-        let xk = dbl(&mut s, &exe, "_x", k, true);
-        let want = match convert(Val::D(xk), Type::F40, Type::F64) {
-            Val::D(d) => d,
-            _ => unreachable!(),
-        };
-        let got = (simrun::read_dm32(&mut s, a + 2 * k + 1).unwrap() as u64) << 32
-            | simrun::read_dm32(&mut s, a + 2 * k).unwrap() as u64;
-        assert_eq!(got, want, "x2d {xk:#x}");
-    }
+        .map(|v| conv(v.to_bits(), Type::F64, Type::F40))
+        .collect();
+    let got: Vec<u64> = (0..3).map(|k| r.dbl("_to_x", k, true)).collect();
+    assert_eq!(got, want, "d2x");
+    let want: Vec<u64> = (0..2)
+        .map(|k| conv(r.dbl("_x", k, true), Type::F40, Type::F64))
+        .collect();
+    let got: Vec<u64> = (0..2).map(|k| r.dword("_to_d", k)).collect();
+    assert_eq!(got, want, "x2d");
 }
 
 /// An object of `src` compiled with `o`, its floating formats recorded as the driver does.
