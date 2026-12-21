@@ -79,7 +79,35 @@ pub const LIBM_F40: &[(&str, &str)] = &[
     ("f40_minmax.c", include_str!("libm/f40_minmax.c")),
     ("f40_fmod.c", include_str!("libm/f40_fmod.c")),
     ("f40_atan.c", include_str!("libm/f40_atan.c")),
+    ("f40_exp.c", include_str!("libm/f40_exp.c")),
+    ("f40_log.c", include_str!("libm/f40_log.c")),
+    ("f40_trig.c", include_str!("libm/f40_trig.c")),
+    ("f40_pow.c", include_str!("libm/f40_pow.c")),
+    ("f40_root.c", include_str!("libm/f40_root.c")),
+    ("f40_hyp.c", include_str!("libm/f40_hyp.c")),
+    ("f40_invhyp.c", include_str!("libm/f40_invhyp.c")),
 ];
+
+// TRLC-LINKS: REQ-TC-1487
+/// Whether a 40-bit libm member defines the link symbol (`___sharc_<name>40`): its C name
+/// opens a line of a [`LIBM_F40`] source that starts in the first column, as every definition
+/// there does. Other `*40` names (the division and square root helpers, the conversions of
+/// the C library) are not the members' and give false.
+pub fn libm_f40_defines(symbol: &str) -> bool {
+    let Some(c_name) = symbol.strip_prefix('_') else {
+        return false;
+    };
+    if !(c_name.starts_with("__sharc_") && c_name.ends_with("40")) {
+        return false;
+    }
+    let head = format!("{c_name}(");
+    let starts_a_definition =
+        |l: &str| !l.starts_with([' ', '\t', '/', '*', '#']) && l.contains(&head);
+    LIBM_F40
+        .iter()
+        .flat_map(|(_, src)| src.lines())
+        .any(starts_a_definition)
+}
 
 // TRLC-LINKS: REQ-TC-062
 /// A libm source with its `#include "libm.h"` line replaced by [`LIBM_H`] and its

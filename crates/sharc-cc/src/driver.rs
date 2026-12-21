@@ -718,16 +718,14 @@ pub fn libm_f40_objects(
         .map_err(|e| e.clone())
 }
 
-// TRLC-LINKS: REQ-TC-1500
-/// Whether an input leaves a 40-bit libm function undefined (`___sharc_<name>40`): only
-/// then are the 40-bit members compiled and offered to the link, so other programs build
-/// as before.
+// TRLC-LINKS: REQ-TC-1487
+/// Whether an input leaves a function of the 40-bit libm members undefined
+/// (`libsharc_rt::libm_f40_defines`): only then are the members compiled and offered to the
+/// link, so other programs build as before, those that use other `*40` helpers included.
 fn wants_libm_f40(inputs: &[sharc_ld::Input]) -> bool {
-    inputs.iter().flat_map(|i| &i.obj.symbols).any(|s| {
-        s.section == sharc_obj::SymSection::Undef
-            && s.name.starts_with("___sharc_")
-            && s.name.ends_with("40")
-    })
+    let symbols = inputs.iter().flat_map(|i| &i.obj.symbols);
+    let mut undefined = symbols.filter(|s| s.section == sharc_obj::SymSection::Undef);
+    undefined.any(|s| libsharc_rt::libm_f40_defines(&s.name))
 }
 
 /// The libm members built for `cpu`.

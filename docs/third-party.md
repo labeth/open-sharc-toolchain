@@ -68,6 +68,12 @@ tools, not linked and not shipped:
 |---|---|---|
 | `numpy` (system Python) | BSD-3-Clause | `scripts/libm/fit.py`: minimax fits (Lawson's algorithm) of the fast-tier polynomials |
 | glibc `libm` (system) | LGPL-2.1-or-later | binary64 reference values in the host test harness (tests/libmhost); called, not copied or linked into the toolchain |
+| glibc `libm` (system), x87 `long double` functions | LGPL-2.1-or-later | reference values of the 40-bit functions (`f40_*.c`) in their host test harness (tests/libm40host); called, not copied or linked into the toolchain |
+| GNU MPFR and GMP (system, when present) | LGPL-3.0-or-later | second reference of the 40-bit functions at 192 bits in the same harness; linked into the test harness only, which is built at test time and not shipped |
+
+The 40-bit functions (`f40_*.c`) are likewise our own code from the published algorithms each source
+cites (the above and Tang 1992 for expm1; Gal's accurate tables for the logarithm's reciprocals; the
+Remez exchange algorithm for the polynomials, `scripts/libm/gen_f40.py`, standard library only).
 
 ## Fuzzing harness (`fuzz/`)
 

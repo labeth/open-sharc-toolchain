@@ -28,7 +28,7 @@ typedef union {
 } lm40_bits;
 
 /* bits 39-8 of x */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline unsigned lm40_hi(__f40 x)
 {
     lm40_bits v;
@@ -37,7 +37,7 @@ static inline unsigned lm40_hi(__f40 x)
 }
 
 /* bits 7-0 of x */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline unsigned lm40_lo(__f40 x)
 {
     lm40_bits v;
@@ -46,7 +46,7 @@ static inline unsigned lm40_lo(__f40 x)
 }
 
 /* the value with bits 39-8 = hi and bits 7-0 = lo */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline __f40 lm40_make(unsigned hi, unsigned lo)
 {
     lm40_bits v;
@@ -60,7 +60,7 @@ static inline __f40 lm40_make(unsigned hi, unsigned lo)
 #define LM40_NAN lm40_make(0xFFFFFFFFu, 0xFFu)
 
 /* 2^n for -126 <= n <= 127 */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline __f40 lm40_pow2(int n)
 {
     return lm40_make((unsigned)(n + 127) << 23, 0u);
@@ -70,7 +70,7 @@ static inline __f40 lm40_pow2(int n)
  * infinity above the largest finite value (two multiplications by powers of two: the
  * first is exact for the callers' t in [1/2, 4), the second rounds only by flushing or
  * overflowing). */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline __f40 lm40_scale(__f40 t, int m)
 {
     int m1 = m >> 1;
@@ -79,14 +79,14 @@ static inline __f40 lm40_scale(__f40 t, int m)
 
 /* x with its significand cut to the top 16 bits (toward zero): x = lm40_top16(x) + rest,
  * both with at most 16 significant bits, so their products with 16-bit values are exact. */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline __f40 lm40_top16(__f40 x)
 {
     return lm40_make(lm40_hi(x) & 0xFFFFFF00u, 0u);
 }
 
 /* a + b = *hi + *lo exactly, for |a| >= |b| or a == 0 (Fast2Sum) */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline void lm40_fast2sum(__f40 a, __f40 b, __f40 *hi, __f40 *lo)
 {
     __f40 s = a + b;
@@ -95,7 +95,7 @@ static inline void lm40_fast2sum(__f40 a, __f40 b, __f40 *hi, __f40 *lo)
 }
 
 /* a + b = *hi + *lo exactly (TwoSum) */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline void lm40_two_sum(__f40 a, __f40 b, __f40 *hi, __f40 *lo)
 {
     __f40 s = a + b;
@@ -105,7 +105,7 @@ static inline void lm40_two_sum(__f40 a, __f40 b, __f40 *hi, __f40 *lo)
 }
 
 /* a b = *hi + *lo exactly, *hi the rounded product (Dekker's product on 16-bit halves) */
-// TRLC-LINKS: REQ-TC-1500
+// TRLC-LINKS: REQ-TC-1480
 static inline void lm40_two_prod(__f40 a, __f40 b, __f40 *hi, __f40 *lo)
 {
     __f40 ah = lm40_top16(a), al = a - ah;
