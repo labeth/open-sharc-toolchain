@@ -54,8 +54,15 @@ impl FloatValue {
     }
 
     // TRLC-LINKS: REQ-TC-1462
-    /// The literal rounded once to IEEE single.
+    /// The literal rounded once to float as the hardware rounds (PGR 11-24): to 24 bits with
+    /// an unbounded exponent, then zero below 2^-126. IEEE's subnormal rounding would give
+    /// 2^-126 for values up to a quarter unit further below it, and encodings the hardware
+    /// reads as zero.
     pub fn to_f32(self) -> f32 {
+        // 2^64 times the value keeps its 24-bit rounding away from the subnormals.
+        if ((self.odd * 2f64.powi(64)) as f32) < 2f32.powi(64 - 126) {
+            return 0.0;
+        }
         self.odd as f32
     }
 }
@@ -498,6 +505,46 @@ mod tests {
             }
         }
         assert!(wrong > 0, "some literals round differently twice");
+    }
+
+    // TRLC-LINKS: REQ-TC-1462
+    /// Below the smallest normal, float and the 40-bit format round with an unbounded
+    /// exponent and then flush: a literal is 2^-126 from the tie 2^-126 - 2^-(127 + p) on (a
+    /// tie goes to the even 2^-126), and zero below it, never a subnormal encoding.
+    #[test]
+    fn literals_below_the_smallest_normal_flush() {
+        let min = f32::MIN_POSITIVE as f64;
+        for p in [24u32, 32] {
+            // 2^-126 - 2^-(127 + p) = (2^(p + 1) - 1) 2^-(127 + p)
+            let (n, k) = ((1u128 << (p + 1)) - 1, -(127 + p as i32));
+            let at = dyadic_decimal(n, k);
+            let above = dyadic_decimal((n << 60) + 1, k - 60);
+            let below = dyadic_decimal((n << 60) - 1, k - 60);
+            for (t, want) in [(&at, min), (&above, min), (&below, 0.0)] {
+                assert_eq!(
+                    to_precision(parse_decimal(t).unwrap(), p).0,
+                    want,
+                    "p {p}: {t}"
+                );
+            }
+        }
+        for (t, want) in [
+            ("1.17549435e-38", f32::MIN_POSITIVE), // the usual FLT_MIN
+            ("1.1754943e-38", 0.0),                // 2^-126 under IEEE's subnormal rounding
+            ("1.17549428e-38", 0.0),
+            ("1.17549421e-38", 0.0), // the largest IEEE subnormal
+            ("1e-40", 0.0),
+            ("1e-320", 0.0),
+            ("0.0", 0.0),
+            ("3.40282347e38", f32::MAX),
+            ("3.5e38", f32::INFINITY),
+            ("1e400", f32::INFINITY),
+        ] {
+            let f = parse_decimal(t).unwrap().to_f32();
+            assert_eq!(f.to_bits(), want.to_bits(), "{t}");
+        }
+        assert_eq!(parse_hex("1p-149").unwrap().to_f32().to_bits(), 0);
+        assert_eq!(parse_hex("1p-126").unwrap().to_f32(), f32::MIN_POSITIVE);
     }
 
     /// An exact value `(-1)^neg * (mag + sticky/2) * 2^exp` (sticky: a nonzero part below
