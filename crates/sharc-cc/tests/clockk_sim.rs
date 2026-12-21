@@ -2690,22 +2690,18 @@ macro_rules! hand_off_tests {
     };
 }
 
-// TRLC-LINKS: REQ-TC-1102, REQ-TC-1103
 hand_off_tests!(
     modes_hand_off_at_every_sample_and_match_the_interpreter,
     None
 );
-// TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
 hand_off_tests!(
     lean_fires_match_the_interpreter_hand_off,
     Some(("SIR_CLOCK_LEAN_FIRE", "1"))
 );
-// TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
 hand_off_tests!(
     written_through_records_match_the_interpreter_hand_off,
     Some(("SIR_CLOCK_WRITE_THROUGH", "1"))
 );
-// TRLC-LINKS: REQ-TC-1173
 hand_off_tests!(
     lean_calls_match_the_interpreter_hand_off,
     Some(("SIR_CLOCK_LEAN_CALL", "1"))
