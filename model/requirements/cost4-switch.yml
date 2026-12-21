@@ -5,7 +5,7 @@ requirements:
   text: When the compiler reads a code-generation switch, the toolchain shall default to on for steady re-entry,
     for index windows in registers their loop leaves free and for counting the first misses of cached PM-bus
     conflicts on the ADSP-2146x, and to off for the last two on the ADSP-2156x.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cost4 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN defaults (REQ-TC-1334):
     SIR_STEADY_REENTRY (REQ-TC-1283), SHARC_CC_WINDOW_LOOP (REQ-TC-1371) and SHARC_CC_PM_ENTRY (REQ-TC-1370) at 1
@@ -15,6 +15,7 @@ requirements:
     registers": rotary comp cycles per sample on the 2146x 530.6 to 507.8, output bit-identical. On the 2156x both
     compiler switches stay off: the PM first misses cost eq_setup -O2 -ffast-math about 1 %, and loop-local windows
     shift trk's code placement (held tone 159.4 to 159.9).
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): default switch measured: rotary 2146x 530.6 to 507.8 c/s with output bit-identical, 2156x unchanged; trk bench and tone not slower apart from a 0.1 c/s placement effect on the 2146x bench, outputs bit-identical; bench --all on the 2146x 5 runs faster and none slower, 2156x identical; every oracle passes; the slow clockk_sim tests about +17% CPU, confirmed against the 1500 s limit in PR CI.
   realizes:
   - CAP-TC-COMPILE
   category: functional
