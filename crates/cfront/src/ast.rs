@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 pub use crate::builtins::Builtin;
 use crate::diag::{Diag, Loc};
-use crate::types::{FloatKind, IntKind, RecordId, Type, TypeKind};
+use crate::types::{FloatFormat, FloatKind, IntKind, RecordId, Type, TypeKind};
 
 /// Unique id of a declared entity: index into [`TranslationUnit::symbols`].
 pub type SymbolId = u32;
@@ -30,11 +30,11 @@ pub type CaseId = u32;
 /// Target configuration the AST was produced for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Target {
-    /// `double` and `long double` are IEEE double (two words); otherwise
-    /// they are IEEE single like `float`.
-    pub double64: bool,
-    /// `long double` is `__f40` (`-flong-double=40`).
-    pub long_double40: bool,
+    /// The format of `double` (`-fdouble=N`).
+    pub double: FloatFormat,
+    /// The format of `long double` (`-flong-double=N`, else that of `double`); never narrower
+    /// than `double` ([`crate::Options::float_formats`]).
+    pub long_double: FloatFormat,
     /// Functions are optimised for size unless their attributes say otherwise (`-Os`).
     pub opt_size: bool,
     /// File-wide size controls copied to every function (`sir::FuncAttrs`):
@@ -66,9 +66,8 @@ impl Target {
         match k {
             FloatKind::Float => 32,
             FloatKind::Ext40 => 40,
-            FloatKind::LongDouble if self.long_double40 => 40,
-            _ if self.double64 => 64,
-            _ => 32,
+            FloatKind::Double => self.double.bits(),
+            FloatKind::LongDouble => self.long_double.bits(),
         }
     }
     // TRLC-LINKS: REQ-TC-051

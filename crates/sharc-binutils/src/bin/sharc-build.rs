@@ -3,7 +3,7 @@
 //!  [--nostdlib [-lm]] [--keep DIR] [--strict-dag] [--faust-sir PATH | --faust-via c [--faust
 //!  PATH]] [--faust-header DIR] [--exact] [-fwcet-safe] [-fclock-profile-use=FILE]
 //!  [-fno-clock-profile] [-fclock-profile-generate] [-fkernel-cache=FILE | -fno-kernel-cache]
-//!  inputs...`
+//!  [-fdouble=32|40|64] [-flong-double=32|40] inputs...`
 //!
 //! One command from sources to an SPI-slave boot stream: `.s`/`.asm` are assembled with
 //! sharc-as, `.c` compiled with the `sharc-cc` binary (`$SHARC_CC`, next to this program, or on
@@ -38,6 +38,10 @@
 //! the clocked loops' kernels per user by default, so a rebuild of unchanged loops replays
 //! them; `-fkernel-cache=FILE` and `-fno-kernel-cache` go to every `sharc-cc` run, and
 //! `SIR_CLOCK_CACHE` reaches them through the environment.
+//!
+//! `-fdouble=N` (and `-fdouble64`) and `-flong-double=N`, the formats of C `double` and
+//! `long double`, go to every `sharc-cc` run, the Faust modules' too, so a program is built
+//! in one floating data model (objects of different `double` formats do not link).
 //!
 //! `-lm` with `--nostdlib`: the link still goes through `sharc-cc` (`-nostdlib -lm`), which
 //! adds only the libm members the program calls (no crt0, no rt.c).
@@ -127,7 +131,8 @@ const USAGE: &str =
          [--nostdlib [-lm]] [--keep DIR] [--strict-dag]
          [--faust-sir PATH | --faust-via c [--faust PATH]] [--faust-header DIR] [--exact]
          [-fwcet-safe] [-fclock-profile-use=FILE] [-fno-clock-profile]
-         [-fclock-profile-generate] [-fkernel-cache=FILE | -fno-kernel-cache] inputs...
+         [-fclock-profile-generate] [-fkernel-cache=FILE | -fno-kernel-cache]
+         [-fdouble=32|40|64] [-flong-double=32|40] inputs...
 inputs: .c, .s/.asm, .o/.elf, and Faust programs NAME.dsp (C code includes \"NAME.h\";
 --faust-header DIR, else the --keep directory, else OUT's directory; -O2 -ffast-math,
 --exact without fast math; docs/faust.md)
@@ -138,19 +143,28 @@ X.c is compiled with X.c.clockprof and NAME.dsp with NAME.dsp.clockprof when the
 -fclock-profile-use=FILE: that profile for every compile; -fno-clock-profile: none;
 -fclock-profile-generate: a profile run's build
 -fkernel-cache=FILE: sharc-cc keeps its kernel searches in FILE (by default per user, so a
-rebuild replays them; SIR_CLOCK_CACHE=0 or -fno-kernel-cache: none; the code is the same)";
+rebuild replays them; SIR_CLOCK_CACHE=0 or -fno-kernel-cache: none; the code is the same)
+-fdouble=32|40|64, -flong-double=32|40: the formats of double and long double for every
+compile (sharc-cc; objects of different double formats do not link)";
 
 // TRLC-LINKS: REQ-TC-947, REQ-TC-1025
-// TRLC-LINKS: REQ-TC-1400
+// TRLC-LINKS: REQ-TC-1400, REQ-TC-1468
 /// Whether option `a` goes to every `sharc-cc` run as it is: `-fwcet-safe`,
 /// `-fclock-profile-generate`, `-fclock-profile-use=FILE`, `-fno-clock-profile`,
-/// `-fkernel-cache=FILE`, `-fno-kernel-cache`.
+/// `-fkernel-cache=FILE`, `-fno-kernel-cache`, and the floating data model `-fdouble=N`,
+/// `-fdouble64`, `-flong-double=N` (sharc-cc checks the values).
 fn passed_to_cc(a: &str) -> bool {
     matches!(
         a,
-        "-fwcet-safe" | "-fclock-profile-generate" | "-fno-clock-profile" | "-fno-kernel-cache"
+        "-fwcet-safe"
+            | "-fclock-profile-generate"
+            | "-fno-clock-profile"
+            | "-fno-kernel-cache"
+            | "-fdouble64"
     ) || a.starts_with("-fclock-profile-use=")
         || a.starts_with("-fkernel-cache=")
+        || a.starts_with("-fdouble=")
+        || a.starts_with("-flong-double=")
 }
 
 // TRLC-LINKS: REQ-TC-1091

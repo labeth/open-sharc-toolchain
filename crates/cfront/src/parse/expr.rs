@@ -11,6 +11,7 @@ use super::Parser;
 use crate::ast::*;
 use crate::builtins::{self, Param, Ret};
 use crate::diag::Loc;
+use crate::fpconst::FloatValue;
 use crate::literal::{Encoding, FixedSuffix, FloatSuffix};
 use crate::types::*;
 
@@ -1717,31 +1718,25 @@ impl Parser<'_> {
         self.error_expr(loc)
     }
 
-    // TRLC-LINKS: REQ-TC-051
-    /// A floating constant `v` with suffix `s`, rounded to its type.
-    fn float_constant(&mut self, v: f64, s: FloatSuffix, loc: Loc) -> Expr {
+    // TRLC-LINKS: REQ-TC-051, REQ-TC-1462
+    /// A floating constant `v` with suffix `s`, rounded once to its type (a warning when it
+    /// overflows to infinity).
+    fn float_constant(&mut self, v: FloatValue, s: FloatSuffix, loc: Loc) -> Expr {
         let k = match s {
             FloatSuffix::F => FloatKind::Float,
             FloatSuffix::None => FloatKind::Double,
             FloatSuffix::L => FloatKind::LongDouble,
             FloatSuffix::W => FloatKind::Ext40,
         };
-        let v = match self.target.float_bits(k) {
-            32 => self.float32_constant(v, loc),
-            40 => f40_bits_to_f64(f64_to_f40_bits(v)),
-            _ => v,
+        let r = match self.target.float_bits(k) {
+            32 => v.to_f32() as f64,
+            40 => v.to_f40(),
+            _ => v.near,
         };
-        rv(ExprKind::FloatConst(v), Type::float(k), loc)
-    }
-
-    // TRLC-LINKS: REQ-TC-051
-    /// `v` rounded to 32 bits (a warning when it overflows to infinity).
-    fn float32_constant(&mut self, v: f64, loc: Loc) -> f64 {
-        let f = v as f32;
-        if f.is_infinite() && v.is_finite() {
+        if r.is_infinite() && v.near.is_finite() {
             self.warn(loc, "floating constant exceeds range of its type");
         }
-        f as f64
+        rv(ExprKind::FloatConst(r), Type::float(k), loc)
     }
 
     // TRLC-LINKS: REQ-TC-051

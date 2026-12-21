@@ -442,11 +442,25 @@ pub fn to_sir(units: &[Unit]) -> Result<Vec<Module>, String> {
 /// here; `-fno-ipa-ra` on any unit turns them off for the run) the functions of all units
 /// are compiled callees first, each with its own unit's options (crate::ipra).
 pub fn to_asm(units: &[Unit]) -> Result<Vec<String>, String> {
+    Ok(to_asm_abi(units)?.into_iter().map(|(a, _)| a).collect())
+}
+
+// TRLC-LINKS: REQ-TC-457, REQ-TC-1465
+/// [`to_asm`] with the floating formats of each unit's interface (`sir::FloatAbi`), which
+/// the driver records in the unit's object.
+pub fn to_asm_abi(units: &[Unit]) -> Result<Vec<(String, sir::FloatAbi)>, String> {
     let ms = to_sir(units)?;
+    let abis: Vec<sir::FloatAbi> = ms.iter().map(|m| m.float_abi).collect();
+    Ok(asm_of(units, &ms)?.into_iter().zip(abis).collect())
+}
+
+// TRLC-LINKS: REQ-TC-457
+/// The assembly text of every unit from its `sir` ([`to_asm`]).
+fn asm_of(units: &[Unit], ms: &[Module]) -> Result<Vec<String>, String> {
     if units.iter().any(|u| u.opts.ipa_ra == Some(false)) {
         return units
             .iter()
-            .zip(&ms)
+            .zip(ms)
             .map(|(u, m)| {
                 crate::compile_opts(m, &u.opts).map_err(|e| format!("{}: {}", u.input, e))
             })
@@ -458,7 +472,7 @@ pub fn to_asm(units: &[Unit]) -> Result<Vec<String>, String> {
         .collect();
     let mut lms: Vec<Module> = units
         .iter()
-        .zip(&ms)
+        .zip(ms)
         .zip(&hks)
         .map(|((u, m), hk)| {
             crate::with_settings(&u.opts, || crate::legalize_module(m, hk))

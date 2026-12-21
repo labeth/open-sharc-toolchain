@@ -31,6 +31,10 @@ const DIRECTIVES: &[(&[&str], Handler)] = &[
     (&[".abi_exempt_end"], Assembler::dir_abi_exempt_end),
     (&[".strict_loop_tails"], Assembler::dir_strict_loop_tails),
     (
+        &[".double_size", ".long_double_size"],
+        Assembler::dir_float_size,
+    ),
+    (
         &[".global", ".globl", ".extern", ".weak", ".local"],
         Assembler::dir_binding,
     ),
@@ -490,5 +494,29 @@ impl Assembler {
             return self.err(x.l, ".strict_loop_tails takes no operands");
         }
         self.strict_tails = true;
+    }
+
+    // TRLC-LINKS: REQ-TC-1465
+    /// `.double_size N` / `.long_double_size N` (N = 32, 40 or 64): the object's interface
+    /// depends on that format of C `double` / `long double` (`e_flags`, sharc_obj
+    /// `EF_SHARC_DOUBLE_SHIFT`); the linker refuses to link it with another format.
+    fn dir_float_size(&mut self, x: &Dir) {
+        let shift = if x.d == ".double_size" {
+            sharc_obj::EF_SHARC_DOUBLE_SHIFT
+        } else {
+            sharc_obj::EF_SHARC_LONG_DOUBLE_SHIFT
+        };
+        let code = match x.args {
+            [Tok::Num(n)] => sharc_obj::float_abi_code(*n as u32),
+            _ => 0,
+        };
+        if code == 0 {
+            return self.err(x.l, format!("{} 32, 40 or 64 expected", x.d));
+        }
+        let old = self.float_abi >> shift & 3;
+        if old != 0 && old != code {
+            return self.err(x.l, format!("{} contradicts an earlier one", x.d));
+        }
+        self.float_abi |= code << shift;
     }
 }

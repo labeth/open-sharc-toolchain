@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! sharc-faust NAME DSP -o OUT.c [--bench] [--sir] [--scalars-first] [--faust FAUST]
-//!             [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-fwcet-safe] [-S]]
+//!             [--faust-sir FAUST_SIR] [--sharc-cc BIN [--exact] [-fwcet-safe]
+//!             [-fdouble=32|40|64] [-flong-double=32|40] [-S]]
 //! sharc-faust difftest DSP... --work DIR [...]
 //! sharc-faust compile-ratio TIMES... [...]
 //! ```
@@ -13,8 +14,9 @@
 //! (`--bench`). `--sir` also writes OUT.sir (the SIR backend's module) and OUT_h.c (the prelude,
 //! the module's declarations and the harness); `sharc-bench OUT.c --sim OUT_h.c,OUT.sir` runs it
 //! against the x86 build of OUT.c. `--sharc-cc` compiles OUT.c (`-O2 -ffast-math`, `--exact`
-//! without fast math, `-fwcet-safe` passed on: no clocked loop) to OUT.o, or with `-S` to
-//! OUT.s. Faust is `--faust`, `$FAUST`,
+//! without fast math, `-fwcet-safe` passed on: no clocked loop; `-fdouble=N` and
+//! `-flong-double=N` passed on: the formats of `double` and `long double`) to OUT.o, or with
+//! `-S` to OUT.s. Faust is `--faust`, `$FAUST`,
 //! `target/faust-sir/bin/faust` or `faust` on PATH; the SIR backend `--faust-sir`,
 //! `$FAUST_SIR`, `target/faust-sir/bin/faust-sir` or `faust-sir` on PATH.
 
@@ -26,7 +28,8 @@ use std::process::{exit, Command};
 const USAGE: &str =
     "usage: sharc-faust NAME DSP -o OUT.c [--bench] [--sir [--reserve N [--reserve-pm N]]]
                    [--scalars-first] [--faust FAUST] [--faust-sir FAUST_SIR]
-                   [--sharc-cc BIN [--exact] [-fwcet-safe] [-S]]
+                   [--sharc-cc BIN [--exact] [-fwcet-safe] [-fdouble=32|40|64]
+                   [-flong-double=32|40] [-S]]
        sharc-faust difftest DSP... --work DIR [--sets O2,Os,fast] [--via c|sir|both] ...
        sharc-faust compile-ratio TIMES... [--factor 3] [--plus 2] [--top N]";
 
@@ -47,13 +50,15 @@ struct Cli {
     exact: bool,
     wcet_safe: bool,
     asm: bool,
+    /// `-fdouble=N`, `-fdouble64`, `-flong-double=N`: passed to sharc-cc as they are.
+    float_model: Vec<String>,
 }
 
 impl Cli {
     // TRLC-LINKS: REQ-TC-055, REQ-TC-947
     /// Whether an option asks for the compile, which needs `--sharc-cc`.
     fn compiles(&self) -> bool {
-        self.exact || self.wcet_safe || self.asm
+        self.exact || self.wcet_safe || self.asm || !self.float_model.is_empty()
     }
 }
 
@@ -106,10 +111,19 @@ fn option(cli: &mut Cli, a: &str, it: &mut impl Iterator<Item = String>) -> bool
     } else if a == "-h" || a == "--help" {
         println!("{USAGE}");
         exit(0)
+    } else if is_float_model(a) {
+        cli.float_model.push(a.to_string());
     } else {
         return false;
     }
     true
+}
+
+// TRLC-LINKS: REQ-TC-1468
+/// Whether `a` sets the floating data model of the compile (`-fdouble=N`, `-fdouble64`,
+/// `-flong-double=N`; sharc-cc checks the values).
+fn is_float_model(a: &str) -> bool {
+    a == "-fdouble64" || a.starts_with("-fdouble=") || a.starts_with("-flong-double=")
 }
 
 // TRLC-LINKS: REQ-TC-055
@@ -136,7 +150,7 @@ fn parse(args: Vec<String>) -> Cli {
         fail(format!("no -o OUT.c\n{USAGE}"));
     }
     if cli.compiles() && cli.sharc_cc.is_none() {
-        fail("--exact, -fwcet-safe and -S need --sharc-cc");
+        fail("--exact, -fwcet-safe, -fdouble=N, -flong-double=N and -S need --sharc-cc");
     }
     (cli.req.name, cli.req.dsp) = (name, dsp);
     cli
@@ -157,8 +171,9 @@ fn beside(out: &str, suffix: &str) -> PathBuf {
     ))
 }
 
-// TRLC-LINKS: REQ-TC-055, REQ-TC-947
-/// Compiles OUT.c with sharc-cc -O2 [-ffast-math] [-fwcet-safe] to OUT.o or OUT.s.
+// TRLC-LINKS: REQ-TC-055, REQ-TC-947, REQ-TC-1468
+/// Compiles OUT.c with sharc-cc -O2 [-ffast-math] [-fwcet-safe] [-fdouble=N ...] to OUT.o or
+/// OUT.s.
 fn compile(cli: &Cli, cc: &str) {
     let mut c = Command::new(cc);
     c.arg(if cli.asm { "-S" } else { "-c" }).arg("-O2");
@@ -168,6 +183,7 @@ fn compile(cli: &Cli, cc: &str) {
     if cli.wcet_safe {
         c.arg("-fwcet-safe");
     }
+    c.args(&cli.float_model);
     let dst = beside(&cli.req.out, if cli.asm { ".s" } else { ".o" });
     c.arg(&cli.req.out).arg("-o").arg(dst);
     let st = c

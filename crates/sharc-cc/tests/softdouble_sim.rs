@@ -657,7 +657,7 @@ fn softdouble_cycle_counts() {
 /// executable and simulator for reading globals.
 fn run_c_double64(src: &str) -> (u32, sharc::Sharc, sharc_obj::Object) {
     let o = sharc_cc::driver::Opts {
-        double64: true,
+        double: sharc_cc::driver::FloatFormat::F64,
         ..Default::default()
     };
     let asm = sharc_cc::driver::to_asm(src, "main.c", &o).unwrap();

@@ -38,7 +38,7 @@ impl std::fmt::Display for Unsupported {
 impl std::error::Error for Unsupported {}
 
 /// The conversion helpers: name, source and result type (docs/abi.md).
-const CONVS: [(&str, Type, Type); 20] = [
+const CONVS: [(&str, Type, Type); 30] = [
     ("__sharc_l2f", Type::I64, Type::F32),
     ("__sharc_ul2f", Type::U64, Type::F32),
     ("__sharc_f2l", Type::F32, Type::I64),
@@ -59,6 +59,17 @@ const CONVS: [(&str, Type, Type); 20] = [
     ("__sharc_d2q", Type::F64, Type::Q31),
     ("__sharc_uq2d", Type::UQ32, Type::F64),
     ("__sharc_d2uq", Type::F64, Type::UQ32),
+    // The 40-bit float (`x`): 64-bit integers, binary64 and the fixed-point types.
+    ("__sharc_l2x", Type::I64, Type::F40),
+    ("__sharc_ul2x", Type::U64, Type::F40),
+    ("__sharc_x2l", Type::F40, Type::I64),
+    ("__sharc_x2ul", Type::F40, Type::U64),
+    ("__sharc_d2x", Type::F64, Type::F40),
+    ("__sharc_x2d", Type::F40, Type::F64),
+    ("__sharc_q2x", Type::Q31, Type::F40),
+    ("__sharc_x2q", Type::F40, Type::Q31),
+    ("__sharc_uq2x", Type::UQ32, Type::F40),
+    ("__sharc_x2uq", Type::F40, Type::UQ32),
 ];
 
 /// The helper of a conversion the target does not do inline (`i1` to double goes through
@@ -218,22 +229,26 @@ enum Expand {
 }
 
 /// Whether an instruction that involves `f40` has an f40 lowering: arithmetic, compares,
-/// selects, conversions from/to f32 and i32, loads and stores, call arguments and results
+/// selects, conversions from/to f32 and i32 (inline) and from/to 64-bit integers, f64 and
+/// the fixed-point types (helpers, [`CONVS`]), loads and stores, call arguments and results
 /// (one 40-bit register, docs/abi.md); division and square root through the helpers
 /// `__sharc_fdiv40` / `__sharc_fsqrt40`.
-// TRLC-LINKS: REQ-TC-217
+// TRLC-LINKS: REQ-TC-217, REQ-TC-1464
 fn f40_supported(inst: &Inst, arg_ty: &[Type]) -> bool {
     use Opcode::*;
     match inst.op {
         Add | Sub | Mul | Neg | Abs | Min | Max | Copysign | Cmp | Select | Load | Store
         | Const | Div | Sqrt | Call | CallInd => true,
-        Conv => matches!(
-            (arg_ty[0], inst.ty),
-            (
-                Type::F32 | Type::I32 | Type::U32 | Type::I1,
-                Some(Type::F40)
-            ) | (Type::F40, Some(Type::F32 | Type::I32 | Type::U32))
-        ),
+        Conv => {
+            let (from, to) = (arg_ty[0], inst.ty);
+            matches!(
+                (from, to),
+                (
+                    Type::F32 | Type::I32 | Type::U32 | Type::I1,
+                    Some(Type::F40)
+                ) | (Type::F40, Some(Type::F32 | Type::I32 | Type::U32))
+            ) || to.is_some_and(|t| conv_name(from, t).is_some())
+        }
         _ => false,
     }
 }

@@ -1748,25 +1748,35 @@ const BASE_PREDEFINED: [(&str, &str); 35] = [
     ("__SHRT_MAX__", "2147483647"),
 ];
 
-// TRLC-LINKS: REQ-TC-051
-/// The predefined macros of the target model (name, replacement).
+// TRLC-LINKS: REQ-TC-051, REQ-TC-1461
+/// The predefined macros of the target model (name, replacement). The floating data model:
+/// `__SHARC_DOUBLE_BITS__` and `__SHARC_LONG_DOUBLE_BITS__` (32, 40 or 64, the `N` of
+/// `-fdouble=N` and of the format `long double` has), `__SIZEOF_DOUBLE__` and
+/// `__SIZEOF_LONG_DOUBLE__` in words, `__DOUBLES_ARE_FLOATS__` when `double` is `float`, and
+/// `__LONG_DOUBLE_F40__` when `long double` is `__f40`. Options whose formats do not fit
+/// together ([`Options::float_formats`]) are reported by the parse; here `long double` is then
+/// taken as written.
 pub fn predefined(opts: &Options) -> Vec<(&'static str, &'static str)> {
+    use crate::types::FloatFormat;
     let mut v = BASE_PREDEFINED.to_vec();
     v.push(("__SHARC_F40__", "1"));
     v.push(("__SIZEOF_F40__", "2"));
-    let ld = if opts.long_double40 || opts.double64 {
-        "2"
-    } else {
-        "1"
+    let d = opts.double;
+    let ld = opts.long_double.unwrap_or(d);
+    let words = |f: FloatFormat| if f == FloatFormat::F32 { "1" } else { "2" };
+    let bits = |f: FloatFormat| match f {
+        FloatFormat::F32 => "32",
+        FloatFormat::F40 => "40",
+        FloatFormat::F64 => "64",
     };
-    if opts.double64 {
-        v.push(("__SIZEOF_DOUBLE__", "2"));
-    } else {
+    if d == FloatFormat::F32 {
         v.push(("__DOUBLES_ARE_FLOATS__", "1"));
-        v.push(("__SIZEOF_DOUBLE__", "1"));
     }
-    v.push(("__SIZEOF_LONG_DOUBLE__", ld));
-    if opts.long_double40 {
+    v.push(("__SIZEOF_DOUBLE__", words(d)));
+    v.push(("__SIZEOF_LONG_DOUBLE__", words(ld)));
+    v.push(("__SHARC_DOUBLE_BITS__", bits(d)));
+    v.push(("__SHARC_LONG_DOUBLE_BITS__", bits(ld)));
+    if ld == FloatFormat::F40 {
         v.push(("__LONG_DOUBLE_F40__", "1"));
     }
     v

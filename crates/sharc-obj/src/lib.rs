@@ -26,6 +26,43 @@ pub const EM_SHARC_OPEN: u16 = 0x9053;
 pub const EF_SHARC_2146X: u32 = 1;
 /// `e_flags` low byte 2: SHARC+ (ADSP-2156x), sharc_isa::target::Cpu::elf_family.
 pub const EF_SHARC_PLUS: u32 = 2;
+/// `e_flags` bits 9..8: the format of C `double` the object's interface depends on
+/// ([`float_abi_code`]: 0 none, the object links with any; 1 IEEE single, `-fdouble=32`;
+/// 2 the 40-bit format, `-fdouble=40`; 3 IEEE double, `-fdouble=64`).
+pub const EF_SHARC_DOUBLE_SHIFT: u32 = 8;
+/// `e_flags` bits 11..10: the same for C `long double`.
+pub const EF_SHARC_LONG_DOUBLE_SHIFT: u32 = 10;
+/// The `e_flags` bits of both floating formats.
+pub const EF_SHARC_FLOAT_ABI_MASK: u32 = 0xF << EF_SHARC_DOUBLE_SHIFT;
+
+// TRLC-LINKS: REQ-TC-1465
+/// The two-bit code of a floating format of `bits` bits (32, 40, 64; 0 for none).
+pub fn float_abi_code(bits: u32) -> u32 {
+    match bits {
+        32 => 1,
+        40 => 2,
+        64 => 3,
+        _ => 0,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1465
+/// The `e_flags` bits recording the formats of `double` and `long double` (in bits, 0 where
+/// the interface does not depend on one).
+pub fn float_abi_flags(double_bits: u32, long_double_bits: u32) -> u32 {
+    float_abi_code(double_bits) << EF_SHARC_DOUBLE_SHIFT
+        | float_abi_code(long_double_bits) << EF_SHARC_LONG_DOUBLE_SHIFT
+}
+
+// TRLC-LINKS: REQ-TC-1466
+/// The formats of `double` and `long double` in bits (0: none) that `e_flags` records.
+pub fn float_abi_of(flags: u32) -> (u32, u32) {
+    let bits = |c: u32| [0, 32, 40, 64][(c & 3) as usize];
+    (
+        bits(flags >> EF_SHARC_DOUBLE_SHIFT),
+        bits(flags >> EF_SHARC_LONG_DOUBLE_SHIFT),
+    )
+}
 
 /// Section lives in program memory (PM) address space as seen by the programmer
 /// (`.section` qualifier; on the 2146x PM and DM share the internal blocks, so this is a

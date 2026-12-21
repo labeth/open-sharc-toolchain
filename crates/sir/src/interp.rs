@@ -1546,7 +1546,8 @@ fn f40_to_i64(v: u64, b: Boundary, t: Type) -> Val {
 ///   nearest with SHARC flush-to-zero.
 /// * q31 -> f32: `FLOAT Rx BY -31` + `RND`; f32 -> q31: `FIX Fx BY 31` (nearest) with
 ///   ALUSAT set, so out-of-range values saturate; NaN gives 0xFFFF_FFFF.
-/// * uq32 <-> float analogous with scale 2^-32 (u32 path), clamped to [0, 1 - 2^-24].
+/// * uq32 <-> float analogous with scale 2^-32 (u32 path), clamped to [0, 1 - 2^-24]
+///   (f40: [0, 1 - 2^-32]).
 /// * i32 -> q31 (TR 18037 value conversion, saturating): 0 -> 0, negative -> -1.0, positive
 ///   -> max. q31 -> i32: toward zero, i.e. -1 only for exactly -1.0. uq32 <-> i32: 0 and
 ///   saturation to max for positive.
@@ -1678,8 +1679,14 @@ impl Conv {
             // 0x8000_0000 and 1.0 and above 0x7FFF_FFFF (PGR 11-36).
             return Val::W(arith::ffix(x, 31, FixMode::new(false, true, m)));
         }
-        // 0.32: clamp to [0, 1 - 2^-24], scale by 2^32, convert as unsigned.
-        let hi = arith::f32_to_40(0x3F7F_FFFF);
+        // 0.32: clamp to [0, the largest value below 1] (1 - 2^-24 for float and binary64,
+        // whose helpers clamp in float; 1 - 2^-32 for f40), scale by 2^32, convert as
+        // unsigned.
+        let hi = if self.from == Type::F40 {
+            126 << 31 | 0x7FFF_FFFF
+        } else {
+            arith::f32_to_40(0x3F7F_FFFF)
+        };
         let c = arith::fmax(arith::fmin(x, hi, b), 0, b);
         convert(Val::D(arith::fscalb(c, 32, m)), Type::F40, Type::U32)
     }

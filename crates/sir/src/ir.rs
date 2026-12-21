@@ -834,6 +834,17 @@ pub enum Extern {
     Data(String, Space),
 }
 
+/// The C floating formats the interface of a module depends on: the bits (32, 40 or 64) of
+/// `double` and of `long double` where a symbol with external linkage, defined or used, has
+/// a type that involves them, or a variadic argument or `va_arg` has; 0 where nothing does.
+/// The object records it (sharc_obj::float_abi_flags), and the linker refuses to link code
+/// built for different formats. Not part of the text form: a `.sir` input depends on none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct FloatAbi {
+    pub double: u32,
+    pub long_double: u32,
+}
+
 // ENGMODEL-LINKS: IF-TC-SIR, DO-TC-SIR-MODULE
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Module {
@@ -844,6 +855,8 @@ pub struct Module {
     /// statement, emitted verbatim into the code section after the functions. Symbols it
     /// defines are invisible to the interpreter (calls to them need a host hook).
     pub asm: Vec<String>,
+    /// The floating formats of the module's interface (from C; none from text).
+    pub float_abi: FloatAbi,
 }
 
 impl Module {

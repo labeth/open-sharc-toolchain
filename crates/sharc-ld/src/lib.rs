@@ -178,9 +178,53 @@ fn one_family(inputs: &[&Input]) -> Result<u32, LinkError> {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1466
+/// The `e_flags` floating-format bits all inputs agree on: for C `double` and for
+/// `long double`, each input whose interface depends on the format (a nonzero field,
+/// sharc_obj::float_abi_flags) must have the same one; an input that depends on neither links
+/// with any. The error names both inputs and their formats.
+fn one_float_abi(inputs: &[&Input]) -> Result<u32, LinkError> {
+    let fields = [
+        ("double", EF_SHARC_DOUBLE_SHIFT, "-fdouble"),
+        (
+            "long double",
+            EF_SHARC_LONG_DOUBLE_SHIFT,
+            "-flong-double",
+        ),
+    ];
+    let mut agreed = 0;
+    for (what, shift, opt) in fields {
+        let code = |i: &Input| i.obj.flags >> shift & 3;
+        let Some(first) = inputs.iter().find(|i| code(i) != 0) else {
+            continue;
+        };
+        let bits = |i: &Input| {
+            let (d, ld) = float_abi_of(i.obj.flags);
+            if shift == EF_SHARC_DOUBLE_SHIFT {
+                d
+            } else {
+                ld
+            }
+        };
+        if let Some(bad) = inputs.iter().find(|i| code(i) != 0 && code(i) != code(first)) {
+            return err(format!(
+                "{} uses {}-bit {what} and {} {}-bit {what} (e_flags): objects compiled with \
+                 different {opt} cannot be linked together",
+                bad.name,
+                bits(bad),
+                first.name,
+                bits(first)
+            ));
+        }
+        agreed |= code(first) << shift;
+    }
+    Ok(agreed)
+}
+
 // TRLC-LINKS: REQ-TC-020, REQ-TC-132
 fn link_selected(inputs: &[&Input], mem: &MemoryMap, opts: &Options) -> Result<Output, LinkError> {
     let family = one_family(inputs)?;
+    let float_abi = one_float_abi(inputs)?;
     let mut l = link::Linker::new(inputs, mem);
     l.pad_branches = family == EF_SHARC_PLUS;
     l.collect_globals()?;
@@ -199,7 +243,7 @@ fn link_selected(inputs: &[&Input], mem: &MemoryMap, opts: &Options) -> Result<O
     l.relocate()?;
     let debug = l.non_allocated()?;
     let mut exe = l.output(debug, opts)?;
-    exe.flags = family;
+    exe.flags = family | float_abi;
     let map = map::MapFile {
         inputs,
         mem,

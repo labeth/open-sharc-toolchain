@@ -237,6 +237,26 @@ impl Parser<'_> {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-051, REQ-TC-1464
+    /// `v` (of type `from`) converted to floating kind `k`, rounded once: an integer or
+    /// fixed-point value straight from its bits (not through binary64, which rounds a 64-bit
+    /// integer or an `_Accum` first).
+    fn to_float(&self, v: ConstVal, from: &Type, k: FloatKind) -> Option<f64> {
+        let bits = self.target.float_bits(k);
+        match v {
+            C::Int(i) if bits == 40 => {
+                return Some(crate::fpconst::f40_of_scaled(ival(i, from.int_kind()?), 0))
+            }
+            C::Int(i) if bits == 32 => return Some(ival(i, from.int_kind()?) as f32 as f64),
+            C::Fixed(b) if bits == 40 => {
+                let scale = -(from.fixed_kind()?.fbits() as i32);
+                return Some(crate::fpconst::f40_of_scaled(b, scale));
+            }
+            _ => {}
+        }
+        Some(self.round_float(float_value(v, from)?, k))
+    }
+
     // TRLC-LINKS: REQ-TC-051
     /// Converts a constant between types.
     pub(crate) fn convert(&self, v: ConstVal, from: &Type, to: &Type) -> Option<ConstVal> {
@@ -247,8 +267,7 @@ impl Parser<'_> {
             return convert_to_int(v, from, k);
         }
         if let TypeKind::Float(k) = to.kind {
-            let f = float_value(v, from)?;
-            return Some(C::Float(self.round_float(f, k)));
+            return self.to_float(v, from, k).map(C::Float);
         }
         if let Some(k) = to.fixed_kind() {
             return convert_to_fixed(v, from, k);
@@ -309,19 +328,29 @@ impl Parser<'_> {
         Some(C::Int(norm_int(r, k)))
     }
 
-    // TRLC-LINKS: REQ-TC-051
+    // TRLC-LINKS: REQ-TC-051, REQ-TC-1463
     /// A floating operation of result type `ty`.
     fn float_arith(&self, op: BinOp, (p, q): (f64, f64), ty: &Type) -> Option<ConstVal> {
         let k = match ty.kind {
             TypeKind::Float(k) => k,
             _ => return None,
         };
-        let r = match op {
-            BinOp::Mul => p * q,
-            BinOp::Div => p / q,
-            BinOp::Add => p + q,
-            BinOp::Sub => p - q,
+        let c = match op {
+            BinOp::Mul => '*',
+            BinOp::Div => '/',
+            BinOp::Add => '+',
+            BinOp::Sub => '-',
             _ => return None,
+        };
+        // The 40-bit format: the bits the SHARC computes (RND32 clear), rounded once.
+        if self.target.float_bits(k) == 40 {
+            return crate::fpconst::f40_op(c, p, q).map(C::Float);
+        }
+        let r = match c {
+            '*' => p * q,
+            '/' => p / q,
+            '+' => p + q,
+            _ => p - q,
         };
         Some(C::Float(self.round_float(r, k)))
     }

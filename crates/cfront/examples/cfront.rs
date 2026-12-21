@@ -1,6 +1,6 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CFRONT
 //! Command-line driver for manual testing:
-//! `cfront [-E] [-Idir] [-Dname[=v]] [-Uname] [--double64] [--dump] file.c`.
+//! `cfront [-E] [-Idir] [-Dname[=v]] [-Uname] [--double64|--double40] [--dump] file.c`.
 
 use cfront::{parse, preprocess_to_string, Diag, Options};
 
@@ -19,7 +19,8 @@ impl Args {
         match a.as_str() {
             "-E" => self.preprocess = true,
             "--dump" => self.dump = true,
-            "--double64" => self.opts.double64 = true,
+            "--double64" => self.opts.double = cfront::FloatFormat::F64,
+            "--double40" => self.opts.double = cfront::FloatFormat::F40,
             _ => self.apply_prefixed(a),
         }
     }
@@ -92,7 +93,7 @@ fn main() {
     let mut args = Args::default();
     std::env::args().skip(1).for_each(|a| args.apply(a));
     let Some(file) = args.file.take() else {
-        eprintln!("usage: cfront [-E] [-Idir] [-Dn[=v]] [-Un] [--double64] [--dump] file.c");
+        eprintln!("usage: cfront [-E] [-Idir] [-Dn[=v]] [-Un] [--double64|--double40] [--dump] file.c");
         std::process::exit(2);
     };
     let src = read_source(&file);

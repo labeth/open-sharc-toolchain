@@ -81,7 +81,7 @@ fn sizeof_char_bit_32() {
     "#);
     assert_eq!(t.size_of(&sym(&t, "x").ty), 1);
     let o = Options {
-        double64: true,
+        double: FloatFormat::F64,
         ..Default::default()
     };
     let t = parse("_Static_assert(sizeof(double) == 2 && sizeof(long double) == 2 && sizeof(float) == 1, \"d\"); double d = 1.5;", "t.c", &o).unwrap();
@@ -900,7 +900,7 @@ fn math_headers() {
     assert!(sym(&t, "pd").ty.is_pointer());
     // -fdouble64: the float functions only, the double names declared (link errors name them)
     let o = Options {
-        double64: true,
+        double: FloatFormat::F64,
         ..Default::default()
     };
     let r = parse(

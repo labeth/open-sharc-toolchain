@@ -263,7 +263,7 @@ fn predefined_and_cmdline() {
             "1"
         ]
     );
-    o.double64 = true;
+    o.double = cfront::FloatFormat::F64;
     let t = preprocess("__DOUBLES_ARE_FLOATS__ __SIZEOF_DOUBLE__", "t.c", &o).unwrap();
     assert_eq!(t[0].text, "__DOUBLES_ARE_FLOATS__");
     assert_eq!(t[1].text, "2");

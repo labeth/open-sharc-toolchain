@@ -361,10 +361,11 @@ fn drop_unused_locals(obj: &mut Object) {
 impl Assembler {
     // TRLC-LINKS: REQ-TC-012
     /// An empty object for the target: e_flags processor family
-    /// (sharc_isa::target::Cpu::elf_family; 1 = ADSP-2146x).
+    /// (sharc_isa::target::Cpu::elf_family; 1 = ADSP-2146x) and the floating formats of
+    /// `.double_size` and `.long_double_size`.
     fn new_object(&self) -> Object {
         Object {
-            flags: self.cpu.elf_family(),
+            flags: self.cpu.elf_family() | self.float_abi,
             ..Default::default()
         }
     }

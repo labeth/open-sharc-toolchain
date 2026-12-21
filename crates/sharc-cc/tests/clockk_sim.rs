@@ -1157,6 +1157,7 @@ fn fast_fire_bench_module() -> sir::Module {
         ],
         externs: vec![],
         asm: vec![],
+        float_abi: Default::default(),
     };
     sir::verify_module(&m).unwrap_or_else(|e| panic!("{e:?}\n{m}"));
     m

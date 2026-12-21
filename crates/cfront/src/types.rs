@@ -220,6 +220,42 @@ pub enum FloatKind {
     Ext40,
 }
 
+/// The format of C `double` or `long double` (`-fdouble=N`, `-flong-double=N`), ordered by
+/// the values it holds: every value of a format is a value of the formats after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FloatFormat {
+    /// IEEE single, the same as `float` (the default).
+    #[default]
+    F32,
+    /// The SHARC 40-bit extended float (`__f40`).
+    F40,
+    /// IEEE double, in software (SHARC+: in hardware).
+    F64,
+}
+
+impl FloatFormat {
+    // TRLC-LINKS: REQ-TC-1460
+    /// Bits of the representation: 32, 40 or 64 (the `N` of `-fdouble=N`).
+    pub fn bits(self) -> u32 {
+        match self {
+            FloatFormat::F32 => 32,
+            FloatFormat::F40 => 40,
+            FloatFormat::F64 => 64,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1460
+    /// The format of `bits` (32, 40 or 64).
+    pub fn from_bits(bits: u32) -> Option<FloatFormat> {
+        match bits {
+            32 => Some(FloatFormat::F32),
+            40 => Some(FloatFormat::F40),
+            64 => Some(FloatFormat::F64),
+            _ => None,
+        }
+    }
+}
+
 /// Size variant of a fixed-point type (`short`, plain, `long`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FixedSize {

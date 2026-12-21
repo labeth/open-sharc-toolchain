@@ -198,8 +198,11 @@ const FLOAT: &str = r#"#ifndef __CFRONT_FLOAT_H
 #define FLT_MIN 1.17549435e-38F
 #define FLT_TRUE_MIN 1.17549435e-38F
 #define FLT_HAS_SUBNORM 0
-#ifdef __DOUBLES_ARE_FLOATS__
-#define DECIMAL_DIG 9
+/* double and long double: IEEE single (-fdouble=32, the default), the SHARC 40-bit extended
+ * float (32-bit significand, the exponent range of float) or IEEE double (-fdouble=64), each
+ * flushing subnormals to zero; the limits are exact (hexadecimal). The 40-bit format has
+ * DBL_DIG 9, one below the C minimum of 10 (docs/abi.md). */
+#if __SHARC_DOUBLE_BITS__ == 32
 #define DBL_MANT_DIG 24
 #define DBL_DIG 6
 #define DBL_DECIMAL_DIG 9
@@ -207,25 +210,25 @@ const FLOAT: &str = r#"#ifndef __CFRONT_FLOAT_H
 #define DBL_MIN_10_EXP (-37)
 #define DBL_MAX_EXP 128
 #define DBL_MAX_10_EXP 38
-#define DBL_MAX 3.40282347e+38
-#define DBL_EPSILON 1.19209290e-07
-#define DBL_MIN 1.17549435e-38
-#define DBL_TRUE_MIN 1.17549435e-38
+#define DBL_MAX 0x1.fffffep+127
+#define DBL_EPSILON 0x1p-23
+#define DBL_MIN 0x1p-126
+#define DBL_TRUE_MIN 0x1p-126
 #define DBL_HAS_SUBNORM 0
-#define LDBL_MANT_DIG 24
-#define LDBL_DIG 6
-#define LDBL_DECIMAL_DIG 9
-#define LDBL_MIN_EXP (-125)
-#define LDBL_MIN_10_EXP (-37)
-#define LDBL_MAX_EXP 128
-#define LDBL_MAX_10_EXP 38
-#define LDBL_MAX 3.40282347e+38L
-#define LDBL_EPSILON 1.19209290e-07L
-#define LDBL_MIN 1.17549435e-38L
-#define LDBL_TRUE_MIN 1.17549435e-38L
-#define LDBL_HAS_SUBNORM 0
-#else
-#define DECIMAL_DIG 17
+#elif __SHARC_DOUBLE_BITS__ == 40
+#define DBL_MANT_DIG 32
+#define DBL_DIG 9
+#define DBL_DECIMAL_DIG 11
+#define DBL_MIN_EXP (-125)
+#define DBL_MIN_10_EXP (-37)
+#define DBL_MAX_EXP 128
+#define DBL_MAX_10_EXP 38
+#define DBL_MAX 0x1.fffffffep+127
+#define DBL_EPSILON 0x1p-31
+#define DBL_MIN 0x1p-126
+#define DBL_TRUE_MIN 0x1p-126
+#define DBL_HAS_SUBNORM 0
+#elif __SHARC_DOUBLE_BITS__ == 64
 #define DBL_MANT_DIG 53
 #define DBL_DIG 15
 #define DBL_DECIMAL_DIG 17
@@ -233,11 +236,46 @@ const FLOAT: &str = r#"#ifndef __CFRONT_FLOAT_H
 #define DBL_MIN_10_EXP (-307)
 #define DBL_MAX_EXP 1024
 #define DBL_MAX_10_EXP 308
-#define DBL_MAX 1.7976931348623157e+308
-#define DBL_EPSILON 2.2204460492503131e-16
-#define DBL_MIN 2.2250738585072014e-308
-#define DBL_TRUE_MIN 2.2250738585072014e-308
+#define DBL_MAX 0x1.fffffffffffffp+1023
+#define DBL_EPSILON 0x1p-52
+#define DBL_MIN 0x1p-1022
+#define DBL_TRUE_MIN 0x1p-1022
 #define DBL_HAS_SUBNORM 0
+#endif
+#if __SHARC_LONG_DOUBLE_BITS__ == 32
+#define DECIMAL_DIG 9
+#elif __SHARC_LONG_DOUBLE_BITS__ == 40
+#define DECIMAL_DIG 11
+#else
+#define DECIMAL_DIG 17
+#endif
+#if __SHARC_LONG_DOUBLE_BITS__ == 32
+#define LDBL_MANT_DIG 24
+#define LDBL_DIG 6
+#define LDBL_DECIMAL_DIG 9
+#define LDBL_MIN_EXP (-125)
+#define LDBL_MIN_10_EXP (-37)
+#define LDBL_MAX_EXP 128
+#define LDBL_MAX_10_EXP 38
+#define LDBL_MAX 0x1.fffffep+127L
+#define LDBL_EPSILON 0x1p-23L
+#define LDBL_MIN 0x1p-126L
+#define LDBL_TRUE_MIN 0x1p-126L
+#define LDBL_HAS_SUBNORM 0
+#elif __SHARC_LONG_DOUBLE_BITS__ == 40
+#define LDBL_MANT_DIG 32
+#define LDBL_DIG 9
+#define LDBL_DECIMAL_DIG 11
+#define LDBL_MIN_EXP (-125)
+#define LDBL_MIN_10_EXP (-37)
+#define LDBL_MAX_EXP 128
+#define LDBL_MAX_10_EXP 38
+#define LDBL_MAX 0x1.fffffffep+127L
+#define LDBL_EPSILON 0x1p-31L
+#define LDBL_MIN 0x1p-126L
+#define LDBL_TRUE_MIN 0x1p-126L
+#define LDBL_HAS_SUBNORM 0
+#elif __SHARC_LONG_DOUBLE_BITS__ == 64
 #define LDBL_MANT_DIG 53
 #define LDBL_DIG 15
 #define LDBL_DECIMAL_DIG 17
@@ -245,10 +283,10 @@ const FLOAT: &str = r#"#ifndef __CFRONT_FLOAT_H
 #define LDBL_MIN_10_EXP (-307)
 #define LDBL_MAX_EXP 1024
 #define LDBL_MAX_10_EXP 308
-#define LDBL_MAX 1.7976931348623157e+308L
-#define LDBL_EPSILON 2.2204460492503131e-16L
-#define LDBL_MIN 2.2250738585072014e-308L
-#define LDBL_TRUE_MIN 2.2250738585072014e-308L
+#define LDBL_MAX 0x1.fffffffffffffp+1023L
+#define LDBL_EPSILON 0x1p-52L
+#define LDBL_MIN 0x1p-1022L
+#define LDBL_TRUE_MIN 0x1p-1022L
 #define LDBL_HAS_SUBNORM 0
 #endif
 #endif
@@ -379,8 +417,9 @@ const MATH: &str = r#"#ifndef __CFRONT_MATH_H
  * change them). The format has no subnormals (PGR 11-6): a subnormal encoding reads as zero
  * and results below 2^-126 are flushed. No errno, no exception flags. In the default mode
  * double is float, and the double names are the float functions (object-like macros, so
- * &sin works); with -fdouble64 only the float functions exist and a double call fails to
- * link with the function named. */
+ * &sin works); with -fdouble=40 they are the 40-bit functions __sharc_<name>40, and with
+ * -fdouble=64 the plain names, neither provided yet: a double call fails to link with the
+ * function named. */
 typedef float float_t;
 typedef double double_t;
 
@@ -620,6 +659,107 @@ static inline float __sharc_floorf(float __x)
 #define log1p log1pf
 #define sinpi sinpif
 #define cospi cospif
+#elif __SHARC_DOUBLE_BITS__ == 40
+/* -fdouble=40: the double functions are the 40-bit ones, __sharc_<name>40 (object-like
+ * macros, so &sin works; one symbol per function and format, so code built for another double
+ * cannot bind to them). The run-time library does not provide them yet: a call fails to link
+ * with that name (docs/libm.md). */
+#define fabs __sharc_fabs40
+#define copysign __sharc_copysign40
+#define fmin __sharc_fmin40
+#define fmax __sharc_fmax40
+#define fdim __sharc_fdim40
+#define trunc __sharc_trunc40
+#define floor __sharc_floor40
+#define ceil __sharc_ceil40
+#define round __sharc_round40
+#define rint __sharc_rint40
+#define nearbyint __sharc_nearbyint40
+#define lrint __sharc_lrint40
+#define lround __sharc_lround40
+#define modf __sharc_modf40
+#define frexp __sharc_frexp40
+#define ldexp __sharc_ldexp40
+#define scalbn __sharc_scalbn40
+#define scalbln __sharc_scalbln40
+#define logb __sharc_logb40
+#define ilogb __sharc_ilogb40
+#define fmod __sharc_fmod40
+#define remainder __sharc_remainder40
+#define nextafter __sharc_nextafter40
+#define sqrt __sharc_sqrt40
+#define exp __sharc_exp40
+#define exp2 __sharc_exp240
+#define exp10 __sharc_exp1040
+#define log __sharc_log40
+#define log2 __sharc_log240
+#define log10 __sharc_log1040
+#define sin __sharc_sin40
+#define cos __sharc_cos40
+#define tan __sharc_tan40
+#define sincos __sharc_sincos40
+#define atan __sharc_atan40
+#define atan2 __sharc_atan240
+#define asin __sharc_asin40
+#define acos __sharc_acos40
+#define sinh __sharc_sinh40
+#define cosh __sharc_cosh40
+#define tanh __sharc_tanh40
+#define pow __sharc_pow40
+#define hypot __sharc_hypot40
+#define cbrt __sharc_cbrt40
+#define expm1 __sharc_expm140
+#define log1p __sharc_log1p40
+#define sinpi __sharc_sinpi40
+#define cospi __sharc_cospi40
+double __sharc_fabs40(double) __attribute__((__const__));
+double __sharc_copysign40(double, double) __attribute__((__const__));
+double __sharc_fmin40(double, double) __attribute__((__const__));
+double __sharc_fmax40(double, double) __attribute__((__const__));
+double __sharc_fdim40(double, double) __attribute__((__const__));
+double __sharc_trunc40(double) __attribute__((__const__));
+double __sharc_floor40(double) __attribute__((__const__));
+double __sharc_ceil40(double) __attribute__((__const__));
+double __sharc_round40(double) __attribute__((__const__));
+double __sharc_rint40(double) __attribute__((__const__));
+double __sharc_nearbyint40(double) __attribute__((__const__));
+long __sharc_lrint40(double) __attribute__((__const__));
+long __sharc_lround40(double) __attribute__((__const__));
+double __sharc_modf40(double, double *);
+double __sharc_frexp40(double, int *);
+double __sharc_ldexp40(double, int) __attribute__((__const__));
+double __sharc_scalbn40(double, int) __attribute__((__const__));
+double __sharc_scalbln40(double, long) __attribute__((__const__));
+double __sharc_logb40(double) __attribute__((__const__));
+int __sharc_ilogb40(double) __attribute__((__const__));
+double __sharc_fmod40(double, double) __attribute__((__const__));
+double __sharc_remainder40(double, double) __attribute__((__const__));
+double __sharc_nextafter40(double, double) __attribute__((__const__));
+double __sharc_sqrt40(double) __attribute__((__const__));
+double __sharc_exp40(double) __attribute__((__const__));
+double __sharc_exp240(double) __attribute__((__const__));
+double __sharc_exp1040(double) __attribute__((__const__));
+double __sharc_log40(double) __attribute__((__const__));
+double __sharc_log240(double) __attribute__((__const__));
+double __sharc_log1040(double) __attribute__((__const__));
+double __sharc_sin40(double) __attribute__((__const__));
+double __sharc_cos40(double) __attribute__((__const__));
+double __sharc_tan40(double) __attribute__((__const__));
+void __sharc_sincos40(double, double *, double *);
+double __sharc_atan40(double) __attribute__((__const__));
+double __sharc_atan240(double, double) __attribute__((__const__));
+double __sharc_asin40(double) __attribute__((__const__));
+double __sharc_acos40(double) __attribute__((__const__));
+double __sharc_sinh40(double) __attribute__((__const__));
+double __sharc_cosh40(double) __attribute__((__const__));
+double __sharc_tanh40(double) __attribute__((__const__));
+double __sharc_pow40(double, double) __attribute__((__const__));
+double __sharc_hypot40(double, double) __attribute__((__const__));
+double __sharc_cbrt40(double) __attribute__((__const__));
+double __sharc_expm140(double) __attribute__((__const__));
+double __sharc_log1p40(double) __attribute__((__const__));
+double __sharc_sinpi40(double) __attribute__((__const__));
+double __sharc_cospi40(double) __attribute__((__const__));
 #else
 /* double functions under -fdouble64: declared, not provided (a call fails to link with
  * the function named) */

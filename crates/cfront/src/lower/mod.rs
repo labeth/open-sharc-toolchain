@@ -17,6 +17,8 @@ use sir::build::{Builder, InstHead};
 use sir::{Block, Cond, Flags, Imm, InitWord, Opcode, Sig, Space, Type, Value};
 use std::collections::BTreeMap;
 
+mod floatabi;
+
 /// A lowering error (construct not supported yet).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LowerError {
@@ -113,6 +115,7 @@ pub fn lower_opts(tu: &TranslationUnit, debug_locs: bool, fast_math: bool) -> R<
     let asm = tu.pragmas.iter().filter(|p| p.name == "asm");
     cx.m.asm.extend(asm.map(|p| p.args.clone()));
     cx.add_externs()?;
+    cx.note_symbols_float_abi();
     // Calls to functions declared (with linkage) but neither defined nor external, e.g.
     // `static` declarations without a body, are reported by the verifier.
     Ok(cx.m)
@@ -2221,8 +2224,13 @@ impl<'c, 'a> FnLower<'c, 'a> {
         } else {
             None
         };
+        let fixed = fty.func().map_or(usize::MAX, |f| f.params.len());
         for (k, a) in args.iter().enumerate() {
             let want = sig.params.get(k + sret.is_some() as usize).copied();
+            if k >= fixed {
+                // A variadic argument: its format is part of the call's interface.
+                self.cx.note_float_abi(&a.ty);
+            }
             let v = self.call_arg(a, want)?;
             argv.push(v);
         }
@@ -2546,6 +2554,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         let lv = self.lvalue(ap_obj)?;
         let ap = self.b.load(Type::Ptr(Space::Dm), lv.addr);
         let t = tyarg.ok_or_else(|| self.err(e, "va_arg without a type"))?;
+        self.cx.note_float_abi(t);
         // A structure or union argument is the address of the caller's copy, one word
         // (docs/abi.md), variadic or not.
         let n = match self.cx.scalar(t) {

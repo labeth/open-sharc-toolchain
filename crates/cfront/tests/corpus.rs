@@ -27,7 +27,11 @@ fn ok_corpus() {
     for f in files("ok") {
         let src = std::fs::read_to_string(&f).unwrap();
         let opts = Options {
-            double64: src.contains("// OPTION: double64"),
+            double: if src.contains("// OPTION: double64") {
+                cfront::FloatFormat::F64
+            } else {
+                cfront::FloatFormat::F32
+            },
             ..Default::default()
         };
         if let Err(e) = parse(&src, f.to_str().unwrap(), &opts) {

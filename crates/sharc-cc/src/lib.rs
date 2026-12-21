@@ -3256,12 +3256,31 @@ pub fn finish_asm(lm: &Module, funcs: &[MFunc], o: &driver::Opts) -> String {
     if o.cpu.core() == sharc_isa::target::Core::SharcPlus {
         asm.insert_str(0, "    .strict_loop_tails;\n");
     }
+    asm.insert_str(0, &float_size_directives(lm.float_abi));
     // A seeded build records its seed (same source and seed: the same output).
     if o.search_seed != 0 {
         format!("// sharc-cc -fsearch-seed={}\n{}", o.search_seed, asm)
     } else {
         asm
     }
+}
+
+// TRLC-LINKS: REQ-TC-1465
+/// The `.double_size` and `.long_double_size` lines of the floating formats the module's
+/// interface depends on, for the formats other than IEEE single (the default `-fdouble=32`,
+/// whose listings stay as they were; the driver records that format in the objects it
+/// assembles itself, crate::driver::to_asm_abi).
+pub fn float_size_directives(abi: sir::FloatAbi) -> String {
+    let mut s = String::new();
+    for (dir, bits) in [
+        (".double_size", abi.double),
+        (".long_double_size", abi.long_double),
+    ] {
+        if bits != 0 && bits != 32 {
+            s.push_str(&format!("    {dir} {bits};\n"));
+        }
+    }
+    s
 }
 
 // TRLC-LINKS: REQ-TC-226
@@ -3421,8 +3440,8 @@ fn cfront_options(o: &driver::Opts) -> cfront::Options {
             .map(std::path::PathBuf::from)
             .collect(),
         defines: driver::target_defines(o),
-        double64: o.double64,
-        long_double40: o.long_double40,
+        double: o.double,
+        long_double: o.long_double,
         opt_size: o.opt_size,
         no_unroll: o.no_unroll,
         no_version: o.no_version,

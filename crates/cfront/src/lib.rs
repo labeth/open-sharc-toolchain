@@ -14,8 +14,8 @@
 //! | `_Bool` | 32 (values 0/1) | 1 |
 //! | `long long`, `unsigned long long` | 64 | 2 |
 //! | `float` | IEEE single | 1 |
-//! | `double`, `long double` | IEEE single (default) or IEEE double with [`Options::double64`] | 1 or 2 |
-//! | `__f40` (and `long double` with [`Options::long_double40`]) | SHARC 40-bit extended float: sign, 8-bit exponent, 31-bit fraction (PGR 3-37); literals with suffix `w`/`W` | 2 |
+//! | `double`, `long double` | IEEE single (default), the 40-bit `__f40` or IEEE double: [`Options::double`], [`Options::long_double`] (`-fdouble=32\|40\|64`, `-flong-double=`) | 1 or 2 |
+//! | `__f40` | SHARC 40-bit extended float: sign, 8-bit exponent, 31-bit fraction (PGR 3-37); literals with suffix `w`/`W` | 2 |
 //! | pointers (word addresses) | 32 | 1 |
 //! | `_Fract` (all sizes): signed 1.31, unsigned 0.32 | 32 | 1 |
 //! | `_Accum` (all sizes): signed s16.63, unsigned 16.64 | 80 | 3 |
@@ -36,7 +36,8 @@
 //!
 //! Predefined macros include `__STDC__` 1, `__STDC_VERSION__` 201112L,
 //! `__STDC_HOSTED__` 0, `__CHAR_BIT__` 32, `__SHARC__` 1, `__ADSP21469__` 1,
-//! `__DOUBLES_ARE_FLOATS__` 1 (unless `double64`), `__SHARC_F40__` 1, `__SIZEOF_*__`
+//! `__DOUBLES_ARE_FLOATS__` 1 (when `double` is IEEE single), `__SHARC_DOUBLE_BITS__` and
+//! `__SHARC_LONG_DOUBLE_BITS__` (32, 40 or 64), `__SHARC_F40__` 1, `__SIZEOF_*__`
 //! (`__SIZEOF_F40__` 2), and
 //! `__STDC_NO_ATOMICS__`/`_COMPLEX__`/`_THREADS__`/`_VLA__`. `__DATE__` and
 //! `__TIME__` are fixed (`"Jan  1 1970"`, `"00:00:00"`) for deterministic
@@ -57,6 +58,7 @@
 pub mod ast;
 pub mod builtins;
 pub mod diag;
+pub mod fpconst;
 pub mod headers;
 pub mod literal;
 pub mod lower;
@@ -68,6 +70,7 @@ use std::path::PathBuf;
 
 pub use diag::{Diag, Level, Loc};
 pub use pp::{Token, TokenKind};
+pub use types::FloatFormat;
 
 /// Translation options.
 #[derive(Clone, Debug, Default)]
@@ -78,11 +81,11 @@ pub struct Options {
     pub defines: Vec<(String, Option<String>)>,
     /// `-U` names, applied after `defines`.
     pub undefines: Vec<String>,
-    /// Make `double` and `long double` 64-bit (default: same as `float`).
-    pub double64: bool,
-    /// `-flong-double=40`: `long double` is the 40-bit `__f40` (overrides `double64` for
-    /// `long double` only).
-    pub long_double40: bool,
+    /// `-fdouble=N`: the format of `double` (default: IEEE single, the same as `float`).
+    pub double: FloatFormat,
+    /// `-flong-double=N`: the format of `long double`; `None`, the format of `double`. It may
+    /// not be narrower than `double` ([`Options::float_formats`]).
+    pub long_double: Option<FloatFormat>,
     /// `-Os`: optimise functions for size by default (per function:
     /// `__attribute__((optimize("O2")))` / `hot` for speed, `optimize("Os")` / `cold` for
     /// size).
@@ -109,6 +112,37 @@ pub struct Options {
     pub wcet_safe: bool,
     /// Replace trigraphs in phase 1 (off by default).
     pub trigraphs: bool,
+}
+
+impl Options {
+    // TRLC-LINKS: REQ-TC-1460
+    /// The formats of `double` and `long double`: `long double` is that of `double` unless
+    /// `-flong-double=N` names one, which may not be narrower (C11 6.2.5p10: every value of
+    /// `double` is a value of `long double`). The error names both options.
+    pub fn float_formats(&self) -> Result<(FloatFormat, FloatFormat), String> {
+        let ld = self.long_double.unwrap_or(self.double);
+        if ld < self.double {
+            return Err(format!(
+                "-flong-double={} makes long double narrower than double (-fdouble={}): every \
+                 double value must be a long double value (C11 6.2.5p10)",
+                ld.bits(),
+                self.double.bits()
+            ));
+        }
+        Ok((self.double, ld))
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1460
+/// An error about the options, reported at the start of `file`.
+fn options_error(file: &str, msg: String) -> Diag {
+    Diag {
+        level: Level::Error,
+        file: file.to_string(),
+        line: 0,
+        col: 0,
+        msg,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-051
@@ -165,10 +199,14 @@ fn parse_impl(src: &str, file: &str, opts: &Options) -> Result<ast::TranslationU
     }
     let files = std::mem::take(&mut p.files);
     let mut diags = std::mem::take(&mut p.diags);
+    let (double, long_double) = match opts.float_formats() {
+        Ok(f) => f,
+        Err(msg) => return Err(vec![options_error(file, msg)]),
+    };
     let ctoks = parse::token::convert(&toks, &files, &mut diags);
     let target = ast::Target {
-        double64: opts.double64,
-        long_double40: opts.long_double40,
+        double,
+        long_double,
         opt_size: opts.opt_size,
         no_unroll: opts.no_unroll,
         no_version: opts.no_version,

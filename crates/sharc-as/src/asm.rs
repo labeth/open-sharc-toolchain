@@ -100,6 +100,9 @@ pub struct Assembler {
     /// The source is compiler output (`.strict_loop_tails`): the SHARC+ loop-tail warnings
     /// (crate::loops P3, P4) are errors.
     pub strict_tails: bool,
+    /// The floating formats of the interface (`.double_size`, `.long_double_size`), as
+    /// `e_flags` bits (sharc_obj::float_abi_flags).
+    pub float_abi: u32,
     /// Open `.abi_exempt` ranges: (where, rule code, start label, section).
     abi_open: Vec<(Loc, u32, String, usize)>,
     abi_count: usize,
@@ -526,6 +529,7 @@ impl Assembler {
             cpu: sharc_isa::target::Cpu::default(),
             no_f1_loops: false,
             strict_tails: false,
+            float_abi: 0,
         }
     }
 

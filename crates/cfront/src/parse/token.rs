@@ -17,7 +17,7 @@ pub enum Tk {
     /// Integer constant.
     Int(IntLiteral),
     /// Floating constant.
-    Float(f64, FloatSuffix),
+    Float(crate::fpconst::FloatValue, FloatSuffix),
     /// Fixed-point constant.
     Fixed(f64, FixedSuffix),
     /// Character constant (value, encoding).

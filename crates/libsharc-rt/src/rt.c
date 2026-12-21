@@ -818,6 +818,289 @@ __attribute__((hot)) __f40 _sharc_fsqrt40(__f40 a)
     return f40_pack(0, e, q);
 }
 
+/* The conversions of the 40-bit float that no instruction does (sir::interp::convert), for
+ * __f40 and for double under -fdouble=40: 64-bit integers (to nearest even; back toward
+ * zero, saturating, NaN 0), binary64 bits (exact widening; narrowing to nearest even, below
+ * the smallest normal zero) and the fixed-point types (q31: exact, back FIX BY 31 to
+ * nearest, saturating; uq32: exact, back clamped to [0, 1 - 2^-32], scaled by 2^32 and
+ * truncated). Word arithmetic only: no 64-bit shift or comparison, no float conversion of
+ * the kind being implemented. */
+
+/* The fields of a 40-bit value: biased exponent, 31-bit fraction. */
+// TRLC-LINKS: REQ-TC-1464
+static int f40_exp(f40bits x)
+{
+    return (int)((x.w[0] >> 23) & 0xFFu);
+}
+
+// TRLC-LINKS: REQ-TC-1464
+static u32 f40_frac(f40bits x)
+{
+    return ((x.w[0] & 0x7FFFFFu) << 8) | (x.w[1] & 0xFFu);
+}
+
+/* The 40-bit value nearest to sign * v (v a 64-bit magnitude), ties to even. */
+// TRLC-LINKS: REQ-TC-1464
+static __f40 u64_to_f40(u32 sign, u64 v)
+{
+    w64 x;
+    u32 q, rest;
+    int e = 63;
+    x.v = v;
+    if (x.w[0] == 0 && x.w[1] == 0)
+        return f40_make(sign, 0);
+    if (x.w[1] == 0) {
+        x.w[1] = x.w[0];
+        x.w[0] = 0;
+        e = 31;
+    }
+    while (!(x.w[1] & 0x80000000u)) {
+        x.w[1] = (x.w[1] << 1) | (x.w[0] >> 31);
+        x.w[0] = x.w[0] << 1;
+        e = e - 1;
+    }
+    q = x.w[1];
+    rest = x.w[0];
+    if (rest > 0x80000000u || (rest == 0x80000000u && (q & 1u))) {
+        q = q + 1;
+        if (q == 0) {
+            q = 0x80000000u;
+            e = e + 1;
+        }
+    }
+    return f40_pack(sign, e, q);
+}
+
+// TRLC-LINKS: REQ-TC-1464
+__f40 _sharc_ul2x(u64 v)
+{
+    return u64_to_f40(0, v);
+}
+
+// TRLC-LINKS: REQ-TC-1464
+__f40 _sharc_l2x(i64 v)
+{
+    if (neg64(v))
+        return u64_to_f40(0x80000000u, 0 - (u64)v);
+    return u64_to_f40(0, (u64)v);
+}
+
+/* |x| toward zero as a 64-bit magnitude (x finite and nonzero); *sat when it is 2^64 or
+ * more. */
+// TRLC-LINKS: REQ-TC-1464
+static u64 f40_mag64(f40bits x, int *sat)
+{
+    int e = f40_exp(x) - 127;
+    u32 m = f40_frac(x) | 0x80000000u;
+    w64 r;
+    *sat = 0;
+    r.v = 0;
+    if (e < 0)
+        return 0;
+    if (e >= 64) {
+        *sat = 1;
+        return 0;
+    }
+    r.w[0] = m;
+    if (e >= 31)
+        r.v = _sharc_shl64(r.v, e - 31);
+    else
+        r.w[0] = m >> (31 - e);
+    return r.v;
+}
+
+// TRLC-LINKS: REQ-TC-1464
+i64 _sharc_x2l(__f40 a)
+{
+    f40bits x;
+    int sat;
+    u64 m;
+    w64 lim;
+    x.f = a;
+    if (f40_exp(x) == 0 || (f40_exp(x) == 255 && f40_frac(x)))
+        return 0;
+    m = f40_mag64(x, &sat);
+    lim.w[0] = 0;
+    lim.w[1] = 0x80000000u;
+    if (x.w[0] >> 31) {
+        if (sat || _sharc_ucmp64(m, lim.v) >= 0)
+            return (i64)lim.v;
+        return (i64)(0 - m);
+    }
+    if (sat || _sharc_ucmp64(m, lim.v) >= 0)
+        return (i64)(lim.v - 1);
+    return (i64)m;
+}
+
+// TRLC-LINKS: REQ-TC-1464
+u64 _sharc_x2ul(__f40 a)
+{
+    f40bits x;
+    int sat;
+    u64 m;
+    x.f = a;
+    if (f40_exp(x) == 0 || (f40_exp(x) == 255 && f40_frac(x)) || (x.w[0] >> 31))
+        return 0;
+    m = f40_mag64(x, &sat);
+    if (sat)
+        return ~(u64)0;
+    return m;
+}
+
+/* binary64 bits to the 40-bit format: 53-bit significand rounded to 32 bits. */
+// TRLC-LINKS: REQ-TC-1464
+__f40 _sharc_d2x(u64 a)
+{
+    w64 x;
+    u32 sign, q, rest;
+    int e;
+    x.v = a;
+    sign = x.w[1] & 0x80000000u;
+    e = (int)((x.w[1] >> 20) & 0x7FFu);
+    if (e == 0x7FF) {
+        if ((x.w[1] & 0xFFFFFu) || x.w[0])
+            return f40_make(F40_NAN_W0, F40_NAN_W1);
+        return f40_make(sign | 0x7F800000u, 0);
+    }
+    if (e == 0)
+        return f40_make(sign, 0);
+    /* significand bits 52..21 are q (hidden bit 31), bits 20..0 the rest */
+    q = 0x80000000u | ((x.w[1] & 0xFFFFFu) << 11) | (x.w[0] >> 21);
+    rest = x.w[0] & 0x1FFFFFu;
+    e = e - 1023;
+    if (rest > 0x100000u || (rest == 0x100000u && (q & 1u))) {
+        q = q + 1;
+        if (q == 0) {
+            q = 0x80000000u;
+            e = e + 1;
+        }
+    }
+    return f40_pack(sign, e, q);
+}
+
+/* The 40-bit format to binary64 bits, exact; NaN the binary64 quiet NaN. */
+// TRLC-LINKS: REQ-TC-1464
+u64 _sharc_x2d(__f40 a)
+{
+    f40bits x;
+    w64 r;
+    int e;
+    u32 f;
+    x.f = a;
+    e = f40_exp(x);
+    f = f40_frac(x);
+    r.w[1] = x.w[0] & 0x80000000u;
+    r.w[0] = 0;
+    if (e == 255 && f) {
+        r.w[1] = 0x7FF80000u;
+        return r.v;
+    }
+    if (e == 255)
+        r.w[1] = r.w[1] | 0x7FF00000u;
+    else if (e != 0) {
+        r.w[1] = r.w[1] | ((u32)(e + 1023 - 127) << 20) | (f >> 11);
+        r.w[0] = f << 21;
+    }
+    return r.v;
+}
+
+// TRLC-LINKS: REQ-TC-1464
+__f40 _sharc_q2x(_Fract q)
+{
+    union {
+        _Fract q;
+        i32 i;
+    } b;
+    b.q = q;
+    return (__f40)b.i * 4.656612873077392578125e-10w; /* 2^-31, exact */
+}
+
+// TRLC-LINKS: REQ-TC-1464
+__f40 _sharc_uq2x(unsigned _Fract q)
+{
+    union {
+        unsigned _Fract q;
+        u32 u;
+    } b;
+    b.q = q;
+    return (__f40)b.u * 2.3283064365386962890625e-10w; /* 2^-32, exact */
+}
+
+/* x 2^31 to nearest even, saturated to the q31 range; NaN all ones (FIX BY 31 with
+ * ALUSAT, PGR 11-36). */
+// TRLC-LINKS: REQ-TC-1464
+_Fract _sharc_x2q(__f40 a)
+{
+    union {
+        _Fract q;
+        u32 u;
+    } b;
+    f40bits x;
+    int e, sh;
+    u32 m, neg, mag, rem, half;
+    x.f = a;
+    e = f40_exp(x);
+    neg = x.w[0] >> 31;
+    b.u = 0;
+    if (e == 255 && f40_frac(x)) {
+        b.u = 0xFFFFFFFFu;
+        return b.q;
+    }
+    if (e == 0)
+        return b.q;
+    /* |x| 2^31 = m 2^(e - 127), m with its hidden bit at 31 */
+    m = f40_frac(x) | 0x80000000u;
+    sh = 127 - e;
+    if (sh <= 0) {
+        b.u = neg ? 0x80000000u : 0x7FFFFFFFu;
+        return b.q;
+    }
+    if (sh > 32)
+        return b.q;
+    if (sh == 32) {
+        mag = (m > 0x80000000u) ? 1u : 0u;
+    } else {
+        mag = m >> sh;
+        rem = m & ((1u << sh) - 1u);
+        half = 1u << (sh - 1);
+        if (rem > half || (rem == half && (mag & 1u)))
+            mag = mag + 1;
+    }
+    if (neg)
+        b.u = mag >= 0x80000000u ? 0x80000000u : 0 - mag;
+    else
+        b.u = mag >= 0x80000000u ? 0x7FFFFFFFu : mag;
+    return b.q;
+}
+
+/* Clamped to [0, 1 - 2^-32] (NaN all ones), x 2^32 toward zero. */
+// TRLC-LINKS: REQ-TC-1464
+unsigned _Fract _sharc_x2uq(__f40 a)
+{
+    union {
+        unsigned _Fract q;
+        u32 u;
+    } b;
+    f40bits x;
+    int e, sh;
+    x.f = a;
+    e = f40_exp(x);
+    b.u = 0;
+    if (e == 255 && f40_frac(x)) {
+        b.u = 0xFFFFFFFFu;
+        return b.q;
+    }
+    if (e == 0 || (x.w[0] >> 31))
+        return b.q;
+    /* x 2^32 = m 2^(e - 126) */
+    sh = 126 - e;
+    if (sh < 0)
+        b.u = 0xFFFFFFFFu;
+    else if (sh < 32)
+        b.u = (f40_frac(x) | 0x80000000u) >> sh;
+    return b.q;
+}
+
 /* 64-bit integers to float, correctly rounded: compress to 32 bits keeping a sticky bit
  * below the rounding position, convert (exact rounding of a 32-bit value), then scale by a
  * power of two (exact). */

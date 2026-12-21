@@ -99,7 +99,7 @@ fn double_kernel_inline_on_sharc_plus() {
     let run = |cpu| {
         let o = sharc_cc::driver::Opts {
             cpu,
-            double64: true,
+            double: sharc_cc::driver::FloatFormat::F64,
             ..sharc_bench::Set::O2.opts()
         };
         let r = run_on_sharc_plus((SRC, "dp_biquad.c"), WORDS, &o).unwrap();

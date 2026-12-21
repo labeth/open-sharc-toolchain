@@ -9,8 +9,8 @@
 //!                                    run-time library on the default ADSP-21469 memory map
 //! options: -mcpu=adsp-2146x (default) | adsp-2156x,
 //!          -I dir, -D name[=value], -Os | -O2, -fno-unroll-loops, -fno-version-loops,
-//!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -fdouble64, -ffast-math,
-//!          -flong-double=40, -fwcet-safe,
+//!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -ffast-math,
+//!          -fdouble=32|40|64 (-fdouble64), -flong-double=32|40, -fwcet-safe,
 //!          -fkernel-cache=FILE, -fno-kernel-cache (the kernel search cache, crate::clockk),
 //!          -fclock-profile-generate, -fclock-profile-use=FILE, -fno-clock-profile
 //!          (crate::clockprof; a C or .sir input `X` is compiled with `X.clockprof` when that
@@ -32,7 +32,13 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
   -O2 (default: speed) | -Os (size)
   -fno-unroll-loops, -fno-version-loops, -fno-inline-functions, -fno-simd,
   -fno-modulo-sched              one code-growing transformation off each
-  -ffast-math, -fdouble64, -flong-double=40
+  -ffast-math
+  -fdouble=32|40|64              double is IEEE single (32, the default), the SHARC 40-bit
+                                 extended float (40) or IEEE double (64; -fdouble64 too).
+                                 long double follows it. Objects of different double formats
+                                 do not link together (sharc-ld)
+  -flong-double=32|40            long double's format, at least as wide as double's (else an
+                                 error): -flong-double=40 with the default double
   -fwcet-safe                    keep the worst case of every loop: no clocked loop and no
                                  kernel, whatever SIR_CLOCK* or a clocking profile say
                                  (clocked loops are on by default, SIR_CLOCK=0 turns them
@@ -62,6 +68,8 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
 ";
 
 use std::path::Path;
+
+pub use cfront::FloatFormat;
 
 /// The default memory description (crates/sharc-ld/mem/adsp21469.mem).
 pub const DEFAULT_MEM: &str = include_str!("../../sharc-ld/mem/adsp21469.mem");
@@ -103,7 +111,9 @@ pub struct Opts {
     pub compile_only: bool,
     pub include_dirs: Vec<String>,
     pub defines: Vec<(String, Option<String>)>,
-    pub double64: bool,
+    /// `-fdouble=32|40|64` (`-fdouble64` is `-fdouble=64`): the format of `double`, IEEE single
+    /// by default. The last one given wins.
+    pub double: FloatFormat,
     pub nostdlib: bool,
     /// `-lm`: link the libm members (lazily) even with `-nostdlib`; without `-nostdlib` they
     /// are always offered.
@@ -117,8 +127,9 @@ pub struct Opts {
     /// rounded: at most 4 ulp for any seed table of the documented 8-bit accuracy, 3 with
     /// the simulator's; the exact bits depend on the silicon's table, tests/fdiv_bound.rs).
     pub fast_math: bool,
-    /// `-flong-double=40`: `long double` is the 40-bit `__f40`.
-    pub long_double40: bool,
+    /// `-flong-double=32|40`: the format of `long double`; without it, that of `double`. It may
+    /// not be narrower than `double` (cfront::Options::float_formats: an error).
+    pub long_double: Option<FloatFormat>,
     /// `-Os`: optimise for size by default (functions marked `hot` or
     /// `__attribute__((optimize("O2")))` still for speed); `-O2` (the default) the reverse.
     pub opt_size: bool,
@@ -212,6 +223,17 @@ pub struct Opts {
 }
 
 impl Opts {
+    // TRLC-LINKS: REQ-TC-1460
+    /// The floating data model as cfront takes it (the rest default): `double` and the
+    /// `long double` option.
+    pub fn cfront_float_options(&self) -> cfront::Options {
+        cfront::Options {
+            double: self.double,
+            long_double: self.long_double,
+            ..Default::default()
+        }
+    }
+
     /// Whether per-callee clobber sets are used (`-fipa-ra`, crate::ipra).
     pub fn ipa_ra(&self) -> bool {
         self.ipa_ra.unwrap_or(self.whole_program)
@@ -224,14 +246,15 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
     (&["-S"], |o, _| o.asm_only = true),
     (&["-c"], |o, _| o.compile_only = true),
     (&["--emit-sir"], |o, _| o.emit_sir = true),
-    (&["-fdouble64"], |o, _| o.double64 = true),
+    (&["-fdouble64", "-fdouble=64"], |o, _| o.double = FloatFormat::F64),
+    (&["-fdouble=40"], |o, _| o.double = FloatFormat::F40),
+    (&["-fdouble=32"], |o, _| o.double = FloatFormat::F32),
     (&["-nostdlib"], |o, _| o.nostdlib = true),
     (&["-lm"], |o, _| o.libm = true),
     (&["-g"], |o, _| o.debug = true),
     (&["-ffast-math"], |o, _| o.fast_math = true),
-    (&["-flong-double=40", "-flong-double=32"], |o, a| {
-        o.long_double40 = a == "-flong-double=40"
-    }),
+    (&["-flong-double=40"], |o, _| o.long_double = Some(FloatFormat::F40)),
+    (&["-flong-double=32"], |o, _| o.long_double = Some(FloatFormat::F32)),
     (&["-Os", "-Oz"], |o, _| o.opt_size = true),
     (&["-fno-unroll-loops"], |o, _| o.no_unroll = true),
     (&["-fno-version-loops"], |o, _| o.no_version = true),
@@ -457,6 +480,7 @@ pub fn parse_args(args: &[String]) -> Result<Opts, String> {
         }
         i += 1;
     }
+    o.cfront_float_options().float_formats()?;
     Ok(o)
 }
 
@@ -519,16 +543,35 @@ pub fn to_sir(src: &str, name: &str, o: &Opts) -> Result<sir::Module, String> {
 // ENGMODEL-LINKS: STATE-CCD-CODEGEN, TR-CCD-ASM, TR-CCD-CODEGEN-FAILED, EVT-SM-CCD-ASM-READY
 /// Compiles one source (C, `.sir`) to assembly text.
 pub fn to_asm(src: &str, name: &str, o: &Opts) -> Result<String, String> {
+    to_asm_abi(src, name, o).map(|(asm, _)| asm)
+}
+
+// TRLC-LINKS: REQ-TC-226, REQ-TC-1465
+/// [`to_asm`] with the floating formats of the source's interface (`sir::FloatAbi`), which
+/// [`input_object`] records in the object.
+pub fn to_asm_abi(src: &str, name: &str, o: &Opts) -> Result<(String, sir::FloatAbi), String> {
     // A loop bound to a kernel keeps it only when it beats the plain loop (REQ-TC-949).
     let fb = crate::clockgain::Feedback {
         profile: o.clock_profile.as_ref().filter(|_| !o.no_clock_profile),
         generate: o.clock_profile_generate,
     };
-    crate::clockgain::gated(
+    let abi = std::sync::Mutex::new(sir::FloatAbi::default());
+    let asm = crate::clockgain::gated(
         fb,
         || to_sir(src, name, o),
-        |m| crate::compile_opts(m, o).map_err(|e| format!("{}: {}", name, e)),
-    )
+        |m| {
+            *abi.lock().unwrap_or_else(|e| e.into_inner()) = m.float_abi;
+            crate::compile_opts(m, o).map_err(|e| format!("{}: {}", name, e))
+        },
+    )?;
+    Ok((asm, abi.into_inner().unwrap_or_else(|e| e.into_inner())))
+}
+
+// TRLC-LINKS: REQ-TC-1465
+/// Records the floating formats of a compiled source's interface in its object (`e_flags`,
+/// sharc_obj::float_abi_flags).
+pub fn mark_float_abi(obj: &mut sharc_obj::Object, abi: sir::FloatAbi) {
+    obj.flags |= sharc_obj::float_abi_flags(abi.double, abi.long_double);
 }
 
 // TRLC-LINKS: REQ-TC-131
@@ -680,12 +723,13 @@ pub fn input_object(path: &str, o: &Opts) -> Result<sharc_obj::Object, String> {
         return sharc_obj::Object::parse(&b).map_err(|e| format!("{}: {:?}", path, e));
     }
     let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?;
-    let asm = if path.ends_with(".s") || path.ends_with(".asm") {
-        src
-    } else {
-        to_asm(&src, path, &*beside_profile(path, o)?)?
-    };
-    assemble(&asm, path, o)
+    if path.ends_with(".s") || path.ends_with(".asm") {
+        return assemble(&src, path, o);
+    }
+    let (asm, abi) = to_asm_abi(&src, path, &*beside_profile(path, o)?)?;
+    let mut obj = assemble(&asm, path, o)?;
+    mark_float_abi(&mut obj, abi);
+    Ok(obj)
 }
 
 // TRLC-LINKS: REQ-TC-1091
@@ -953,12 +997,13 @@ fn write_units_asm(units: &[crate::wp::Unit], asms: &[String]) -> Result<(), Str
 // TRLC-LINKS: REQ-TC-226
 fn assemble_units(
     units: &[crate::wp::Unit],
-    asms: &[String],
+    asms: &[(String, sir::FloatAbi)],
     o: &Opts,
 ) -> Result<Vec<(String, sharc_obj::Object)>, String> {
     let mut objs = Vec::new();
-    for (u, a) in units.iter().zip(asms) {
-        let obj = assemble(a, &u.input, &u.opts)?;
+    for (u, (a, abi)) in units.iter().zip(asms) {
+        let mut obj = assemble(a, &u.input, &u.opts)?;
+        mark_float_abi(&mut obj, *abi);
         if o.compile_only {
             write_file(&unit_out(u, "o"), obj.to_bytes())?;
         } else {
@@ -989,9 +1034,10 @@ fn run_whole_program(args: &[String], o: &Opts) -> Result<(), String> {
     if o.emit_sir {
         return write_units_sir(&units);
     }
-    let asms = crate::wp::to_asm(&units)?;
+    let asms = crate::wp::to_asm_abi(&units)?;
     if o.asm_only {
-        return write_units_asm(&units, &asms);
+        let texts: Vec<String> = asms.iter().map(|(a, _)| a.clone()).collect();
+        return write_units_asm(&units, &texts);
     }
     let mut objs = assemble_units(&units, &asms, o)?;
     if o.compile_only {

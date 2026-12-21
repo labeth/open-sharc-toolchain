@@ -2,6 +2,8 @@
 //! Decoding of numeric, character and string literal spellings (C11 6.4.4,
 //! 6.4.5; fixed-point suffixes of ISO/IEC TR 18037).
 
+use crate::fpconst::{self, FloatValue};
+
 /// Decoded integer constant (type selection is done by the parser).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntLiteral {
@@ -44,8 +46,8 @@ pub struct FixedSuffix {
 pub enum Number {
     /// Integer constant.
     Int(IntLiteral),
-    /// Floating constant.
-    Float(f64, FloatSuffix),
+    /// Floating constant: its exact value, rounded to its format by the parser.
+    Float(FloatValue, FloatSuffix),
     /// Fixed-point constant (value as a real number).
     Fixed(f64, FixedSuffix),
 }
@@ -126,31 +128,11 @@ fn int_value(text: &str, digits: &[u8], base: u64) -> Result<u64, String> {
     })
 }
 
-// TRLC-LINKS: REQ-TC-051
-fn parse_hex_float(body: &str) -> Option<f64> {
-    // body: after 0x, e.g. "1.8p3"
-    let (mant, exp) = body.split_once(['p', 'P'])?;
-    let exp: i32 = exp.parse().ok()?;
-    let (ip, fp) = mant.split_once('.').unwrap_or((mant, ""));
-    if ip.is_empty() && fp.is_empty() {
-        return None;
-    }
-    let mut v = 0f64;
-    for c in ip.chars() {
-        v = v * 16.0 + c.to_digit(16)? as f64;
-    }
-    let mut scale = 1.0 / 16.0;
-    for c in fp.chars() {
-        v += c.to_digit(16)? as f64 * scale;
-        scale /= 16.0;
-    }
-    Some(v * 2f64.powi(exp))
-}
-
-// TRLC-LINKS: REQ-TC-051
-fn parse_real(t: &str) -> Option<f64> {
+// TRLC-LINKS: REQ-TC-051, REQ-TC-1462
+/// The exact value of a floating spelling without suffix (crate::fpconst).
+fn parse_real(t: &str) -> Option<FloatValue> {
     if let Some(rest) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        return parse_hex_float(rest);
+        return fpconst::parse_hex(rest);
     }
     if t.is_empty()
         || !t
@@ -159,7 +141,7 @@ fn parse_real(t: &str) -> Option<f64> {
     {
         return None;
     }
-    t.parse::<f64>().ok()
+    fpconst::parse_decimal(t)
 }
 
 // TRLC-LINKS: REQ-TC-051
@@ -208,7 +190,7 @@ fn parse_fixed(text: &str, lower: &str) -> Result<Number, String> {
         Some(r) => (r, true),
         None => (rest, false),
     };
-    let v = parse_real(rest).ok_or_else(|| bad_number(text))?;
+    let v = parse_real(rest).ok_or_else(|| bad_number(text))?.near;
     Ok(Number::Fixed(
         v,
         FixedSuffix {
@@ -476,12 +458,13 @@ mod tests {
     #[test]
     fn floats() {
         let cases = [
-            ("1.5e-3f", 1.5e-3, FloatSuffix::F),
+            ("1.5f", 1.5, FloatSuffix::F),
             ("0x1.8p1", 3.0, FloatSuffix::None),
             ("2.L", 2.0, FloatSuffix::L),
         ];
         for (text, v, suf) in cases {
-            assert_eq!(parse_number(text).unwrap(), Number::Float(v, suf), "{text}");
+            let want = Number::Float(FloatValue::exact(v), suf);
+            assert_eq!(parse_number(text).unwrap(), want, "{text}");
         }
         assert!(parse_number("1.2.3").is_err());
         assert!(parse_number("0x1f").is_ok());
