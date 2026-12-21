@@ -13,8 +13,10 @@ use sharc_cc::driver::Opts;
 
 const SRC: &str = r#"
 #define N 12
-volatile float vf[N] = {0.5f, -0.25f, 0.0f, -0.0f, 1.0f, 1e-40f, -3.0f, 0.0f / 0.0f,
-                        1.0f / 0.0f, -1.0f / 0.0f, 3e38f, -1e-40f};
+volatile float vf[N] = {0.5f, -0.25f, 0.0f, -0.0f, 1.0f, 0.0f, -3.0f, 0.0f / 0.0f,
+                        1.0f / 0.0f, -1.0f / 0.0f, 3e38f, 0.0f};
+/* Denormal encodings for elements 5 and 11 (a literal that small is zero). */
+volatile unsigned vd[2] = {0x000116c2u, 0x800116c2u};
 volatile int vi[N] = {3, -1, 0, 0, 7, 1, -2147483647 - 1, 2147483647, 5, -5, 1, 0};
 int iout[8 * N];
 float fout[8 * N];
@@ -64,6 +66,11 @@ int main(void)
     for (int k = 0; k < N; k++) {
         bf[k] = vf[k];
         bi[k] = vi[k];
+    }
+    for (int k = 0; k < 2; k++) {
+        union { unsigned u; float f; } d;
+        d.u = vd[k];
+        bf[5 + 6 * k] = d.f;
     }
     ist[0] = 1;
     int o = 0, p = 0;
@@ -156,4 +163,35 @@ fn zero_arms_clear_and_negated_products_fold() {
     assert!(!f.contains("= -F"), "{}", f);
     let i = body(&asm, "_isel");
     assert!(i.contains("XOR"), "{}", i);
+}
+
+/// A pointer select with a null arm is not cleared by XOR: the pointer lives in an I
+/// register, which has no XOR (`IF NE I4 = I4 XOR I4` did not assemble).
+// TRLC-LINKS: REQ-TC-312
+#[test]
+fn null_pointer_arm_assembles() {
+    let src = r#"
+void put(int c);
+void show(const int *cls)
+{
+    const char *w = 0;
+    if (cls[0] == 2)
+        w = "inf";
+    else if (cls[0] == 3)
+        w = "nan";
+    else if (cls[0] == 0)
+        w = "0";
+    if (w) {
+        for (; *w; w++)
+            put(*w);
+    }
+}
+"#;
+    let o = Opts {
+        opt_size: true,
+        ..Default::default()
+    };
+    let asm = sharc_cc::driver::to_asm(src, "np.c", &o).unwrap();
+    assert!(!asm.contains("I4 XOR") && !asm.contains(" XOR I"), "{asm}");
+    sharc_cc::driver::assemble(&asm, "np.s", &o).unwrap();
 }

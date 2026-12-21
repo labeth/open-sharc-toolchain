@@ -46,7 +46,7 @@ requirements:
 - id: REQ-TC-1462
   title: The front end rounds a floating constant once to its format
   text: When the compiler reads a floating constant, the toolchain shall round its exact value once, to nearest with
-    ties to even, to the format of its type.
+    ties to even, to the format of its type; in the 32- and 40-bit formats a value that rounds below 2^-126 is zero.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/fpconst.rs (exact reading:
@@ -62,7 +62,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/cfront/src/fpconst.rs literals_round_once_at_ties (on, above and below 5000 ties of
-    the 24- and 32-bit formats against exact integer arithmetic), near_matches_the_standard_library_and_odd_brackets_it.
+    the 24- and 32-bit formats against exact integer arithmetic), literals_below_the_smallest_normal_flush, near_matches_the_standard_library_and_odd_brackets_it.
 - id: REQ-TC-1463
   title: The front end folds 40-bit floating constant expressions as the SHARC computes them
   text: When the compiler folds a 40-bit floating constant expression, the toolchain shall give it the bits the SHARC

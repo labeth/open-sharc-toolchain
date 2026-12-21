@@ -837,8 +837,8 @@ fn memory_map(o: &Opts) -> Result<sharc_ld::memory::MemoryMap, String> {
     sharc_ld::memory::MemoryMap::parse(&memtext).map_err(|e| format!("memory map: {:?}", e))
 }
 
-/// The libm members as lazy link inputs (none with `-nostdlib` unless `-lm`); with `f40`
-/// the 40-bit members too.
+/// The libm members as lazy link inputs (none with `-nostdlib` unless `-lm`; with `f40` the
+/// 40-bit members too), then the stdio and conversion members (none with `-nostdlib`).
 fn lazy_libm(o: &Opts, f40: bool) -> Result<Vec<sharc_ld::Input>, String> {
     if o.nostdlib && !o.libm {
         return Ok(Vec::new());
@@ -849,14 +849,55 @@ fn lazy_libm(o: &Opts, f40: bool) -> Result<Vec<sharc_ld::Input>, String> {
         libm_objects()?
     };
     let libm40 = if f40 { libm_f40_objects(o.cpu)? } else { &[] };
+    let libc = if o.nostdlib {
+        &[][..]
+    } else {
+        libc_objects(o.cpu)?
+    };
     Ok(libm
         .iter()
         .chain(libm40)
+        .chain(libc)
         .map(|(n, obj)| sharc_ld::Input {
             name: n.clone(),
             obj: obj.clone(),
         })
         .collect())
+}
+
+// TRLC-LINKS: REQ-TC-1497
+/// The stdio and conversion members (`libsharc_rt::LIBC`) for `cpu`, built once per process
+/// with the run-time library's options (`-Os`, [`runtime_opts`]): their output does not depend
+/// on the program's options.
+pub fn libc_objects(
+    cpu: sharc_isa::target::Cpu,
+) -> Result<&'static [(String, sharc_obj::Object)], String> {
+    type Built = Result<Vec<(String, sharc_obj::Object)>, String>;
+    static CLASSIC: std::sync::OnceLock<Built> = std::sync::OnceLock::new();
+    static PLUS: std::sync::OnceLock<Built> = std::sync::OnceLock::new();
+    let cache = if cpu.has_dp() { &PLUS } else { &CLASSIC };
+    cache
+        .get_or_init(|| {
+            let co = Opts {
+                cpu,
+                ..runtime_opts()
+            };
+            let a = Opts {
+                cpu,
+                ..Default::default()
+            };
+            libsharc_rt::LIBC
+                .iter()
+                .map(|(file, src)| {
+                    let name = format!("libsharc-rt/libc/{file}");
+                    let asm = to_asm(&libsharc_rt::libc_source(src), &name, &co)?;
+                    let obj = assemble(&asm, &name, &a)?;
+                    Ok((format!("libc/{}", file.replace(".c", ".o")), obj))
+                })
+                .collect()
+        })
+        .as_deref()
+        .map_err(|e| e.clone())
 }
 
 fn with_ext(input: &str, ext: &str) -> String {

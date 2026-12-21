@@ -233,7 +233,9 @@ by default.
   formats have no subnormals and `__STDC_IEC_559__` is not defined.
 * Floating constants are rounded once to their format, to nearest, ties to even: the
   decimal or hexadecimal value is read exactly (rounded to odd at 64 bits, which keeps the
-  following rounding to 24 or 32 bits correct) and not first rounded to binary64. Constant
+  following rounding to 24 or 32 bits correct) and not first rounded to binary64. The 32- and
+  40-bit formats round with an unbounded exponent and then flush below 2^-126, as the hardware
+  does (PGR 11-24), so a constant is never a subnormal encoding: `1e-40f` is 0. Constant
   expressions of the 40-bit format fold as the hardware computes them with RND32 clear
   (`sir::arith`, `FMode::EXT`): no subnormals, overflow to infinity; integer and fixed-point
   operands convert exactly and round once.
