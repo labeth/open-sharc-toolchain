@@ -20,6 +20,10 @@
 //!   lazy members so a program pulls in only the families it calls; [`LIBM_H`] is their
 //!   internal helper header.
 //!
+//! * [`LIBC`]: formatted output and number conversion (`snprintf`, `printf`, `puts`, `strtof`,
+//!   `strtod`, `strtol`, the shortest round-trip decimal; docs/stdio.md), lazy link members
+//!   too; [`LIBC_H`] is their internal header.
+//!
 //! The sources are embedded so the driver can build them without a file-system layout.
 
 /// Start-up code and interrupt dispatch (assembly).
@@ -66,4 +70,44 @@ pub const LIBM: &[(&str, &str)] = &[
 /// embedded, so there is no include directory to find it in).
 pub fn libm_source(src: &str) -> String {
     src.replace("#include \"libm.h\"", LIBM_H)
+}
+
+/// Internal header of the stdio and conversion sources (spliced in for `#include "libc.h"`).
+pub const LIBC_H: &str = include_str!("libc/libc.h");
+/// The stdio and number conversion sources (docs/stdio.md): (file name, C source), each one
+/// lazy link member. The `float` and `__f40` interfaces are in members of their own, so the
+/// rest also builds with the host cc (tests/conv_host.rs).
+pub const LIBC: &[(&str, &str)] = &[
+    ("fpbits.c", include_str!("libc/fpbits.c")),
+    ("fpdec.c", include_str!("libc/fpdec.c")),
+    ("fpfmt.c", include_str!("libc/fpfmt.c")),
+    ("fpscan.c", include_str!("libc/fpscan.c")),
+    ("shortest.c", include_str!("libc/shortest.c")),
+    ("vformat.c", include_str!("libc/vformat.c")),
+    ("printf.c", include_str!("libc/printf.c")),
+    ("printf40.c", include_str!("libc/printf40.c")),
+    ("printf_ld40.c", include_str!("libc/printf_ld40.c")),
+    ("puts.c", include_str!("libc/puts.c")),
+    ("putchar_hook.c", include_str!("libc/putchar_hook.c")),
+    ("strtof.c", include_str!("libc/strtof.c")),
+    ("strtof40.c", include_str!("libc/strtof40.c")),
+    ("ftoa.c", include_str!("libc/ftoa.c")),
+    ("strtol.c", include_str!("libc/strtol.c")),
+];
+
+/// The members of [`LIBC`] that use only integer operations (no `float` or `__f40`
+/// interface): the conversion core the host tests build with the system cc.
+pub const LIBC_HOST: &[&str] = &[
+    "fpbits.c",
+    "fpdec.c",
+    "fpfmt.c",
+    "fpscan.c",
+    "shortest.c",
+    "vformat.c",
+];
+
+// TRLC-LINKS: REQ-TC-1497
+/// A [`LIBC`] source with its `#include "libc.h"` line replaced by [`LIBC_H`].
+pub fn libc_source(src: &str) -> String {
+    src.replace("#include \"libc.h\"", LIBC_H)
 }

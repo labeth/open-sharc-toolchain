@@ -26,6 +26,8 @@ const HEADERS: &[(&str, &str)] = &[
     ("sharc.h", SHARC),
     ("math.h", MATH),
     ("sharc_math.h", SHARC_MATH),
+    ("stdio.h", STDIO),
+    ("stdlib.h", STDLIB),
 ];
 
 /// Names of all built-in headers (the names of `HEADERS`, in the same order).
@@ -43,6 +45,8 @@ pub const BUILTIN_HEADERS: &[&str] = &[
     "sharc.h",
     "math.h",
     "sharc_math.h",
+    "stdio.h",
+    "stdlib.h",
 ];
 
 const STDDEF: &str = r#"#ifndef __CFRONT_STDDEF_H
@@ -917,5 +921,94 @@ static inline float mtof_fast(float __n)
 {
     return 440.0f * exp2f_fast((__n - 69.0f) * 0x1.555556p-4f);
 }
+#endif
+"#;
+
+const STDIO: &str = r#"#ifndef __CFRONT_STDIO_H
+#define __CFRONT_STDIO_H
+/* libsharc-rt's freestanding subset of C11 7.21 (docs/stdio.md): formatted output into a
+ * buffer (snprintf, sprintf) or through the output hook __sharc_putchar (printf, puts,
+ * putchar), which a program defines to reach its UART; the default hook drops the
+ * characters. No FILE streams and no input. %d %i %u %o %x %X %c %s %p %% %e %f %g %a, with
+ * flags, width and precision; floating digits are exact (rounded once, ties to even).
+ * A floating argument has the format of double (long double for %L...), so each model has its
+ * own functions: the plain names when double and long double are float (the default),
+ * __sharc_<name>40 with -fdouble=40, __sharc_<name>_ld40 with -flong-double=40 alone, and
+ * __sharc_<name>64 for binary64, which the library does not provide (such a call fails to
+ * link by that name). */
+#include <stddef.h>
+#define EOF (-1)
+#if __SHARC_DOUBLE_BITS__ == 40 && __SHARC_LONG_DOUBLE_BITS__ == 40
+#define printf __sharc_printf40
+#define vprintf __sharc_vprintf40
+#define sprintf __sharc_sprintf40
+#define vsprintf __sharc_vsprintf40
+#define snprintf __sharc_snprintf40
+#define vsnprintf __sharc_vsnprintf40
+#elif __SHARC_DOUBLE_BITS__ == 32 && __SHARC_LONG_DOUBLE_BITS__ == 40
+#define printf __sharc_printf_ld40
+#define vprintf __sharc_vprintf_ld40
+#define sprintf __sharc_sprintf_ld40
+#define vsprintf __sharc_vsprintf_ld40
+#define snprintf __sharc_snprintf_ld40
+#define vsnprintf __sharc_vsnprintf_ld40
+#elif __SHARC_DOUBLE_BITS__ != 32 || __SHARC_LONG_DOUBLE_BITS__ != 32
+#define printf __sharc_printf64
+#define vprintf __sharc_vprintf64
+#define sprintf __sharc_sprintf64
+#define vsprintf __sharc_vsprintf64
+#define snprintf __sharc_snprintf64
+#define vsnprintf __sharc_vsnprintf64
+#endif
+int printf(const char *restrict __fmt, ...);
+int vprintf(const char *restrict __fmt, __builtin_va_list __ap);
+int sprintf(char *restrict __s, const char *restrict __fmt, ...);
+int vsprintf(char *restrict __s, const char *restrict __fmt, __builtin_va_list __ap);
+int snprintf(char *restrict __s, size_t __n, const char *restrict __fmt, ...);
+int vsnprintf(char *restrict __s, size_t __n, const char *restrict __fmt,
+              __builtin_va_list __ap);
+int putchar(int __c);
+int puts(const char *__s);
+/* The output hook: printf, puts and putchar write each character with it. */
+int __sharc_putchar(int __c);
+/* The shortest decimal that reads back as x (11 significant digits at most for the 40-bit
+ * format, 9 for float), written as snprintf writes; returns the length it needs. */
+int __sharc_ftoa_shortestf(char *__s, size_t __n, float __x);
+int __sharc_ftoa_shortest40(char *__s, size_t __n, __f40 __x);
+#endif
+"#;
+
+const STDLIB: &str = r#"#ifndef __CFRONT_STDLIB_H
+#define __CFRONT_STDLIB_H
+/* libsharc-rt's number conversions of C11 7.22.1 (docs/stdio.md): correctly rounded strtof
+ * and strtod, read straight into their format (decimal and hexadecimal, INF, NAN); overflow
+ * gives +-HUGE_VAL, values below the smallest normal +-0 (no subnormals); no errno. strtod
+ * is the float function by default, __sharc_strtod40 (the 40-bit one, also named
+ * __sharc_strtof40) with -fdouble=40 and __sharc_strtod64 for binary64, which the library
+ * does not provide. atof and strtold are macros. */
+#include <stddef.h>
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+float strtof(const char *restrict __s, char **restrict __end);
+__f40 __sharc_strtof40(const char *restrict __s, char **restrict __end);
+#if __SHARC_DOUBLE_BITS__ == 40
+#define strtod __sharc_strtod40
+#elif __SHARC_DOUBLE_BITS__ == 64
+#define strtod __sharc_strtod64
+#endif
+double strtod(const char *restrict __s, char **restrict __end);
+#if __SHARC_LONG_DOUBLE_BITS__ == 32
+#define strtold(__s, __end) ((long double)strtof((__s), (__end)))
+#elif __SHARC_LONG_DOUBLE_BITS__ == 40
+#define strtold(__s, __end) ((long double)__sharc_strtof40((__s), (__end)))
+#else
+long double __sharc_strtold64(const char *restrict __s, char **restrict __end);
+#define strtold __sharc_strtold64
+#endif
+#define atof(__s) strtod((__s), (char **)0)
+long strtol(const char *restrict __s, char **restrict __end, int __base);
+unsigned long strtoul(const char *restrict __s, char **restrict __end, int __base);
+int atoi(const char *__s);
+long atol(const char *__s);
 #endif
 "#;
