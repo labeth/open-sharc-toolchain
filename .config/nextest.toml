@@ -55,8 +55,9 @@ priority = 50
 
 [[profile.default.overrides]]
 # 12 to 25 minutes in CI as whole tests (2026-12-21): the clocking pass's simulator tests that check
-# one setting against the interpreter. Each is now in parts (`_in_modes`, `_with_lazy_counters`)
-# that run side by side, and they start first among the rest.
+# one setting against the interpreter. Each is now in parts (`_in_modes`, `_with_lazy_counters`,
+# and the hand-off runs per CPU and per record in `_hand_off::*`) that run side by side, and they
+# start first among the rest.
 filter = '''
     binary_id(sharc-cc::clockk_sim)
     & test(/^(lean_fires|lean_calls|written_through_records|modes_hand_off|modes_switch)_/)

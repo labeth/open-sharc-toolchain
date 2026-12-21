@@ -2624,28 +2624,95 @@ fn dirty_marks(f: &sir::Function) -> Vec<Vec<(i64, i64)>> {
 /// second call (sample 10 of the input), the first call runs before it and a call with no
 /// sample after it; outputs and instance match the interpreter's, with and without a
 /// record.
+///
+/// The runs are split by CPU and by record into tests of their own (the module of the same
+/// name, and one such module per setting checked with it), so that they run side by side.
 #[test]
-fn modes_hand_off_at_every_sample_and_match_the_interpreter() {
+fn modes_hand_off_turns_on_at_sample_10() {
     let samples = modes_seen(&modes_module()).1;
     assert_eq!(
         samples.iter().position(|w| *w == 1),
         Some(10),
         "{samples:?}"
     );
+}
+
+// TRLC-LINKS: REQ-TC-1102, REQ-TC-1103
+/// The runs of the hand-off test on `cpu`, with or without a `record`: the mode turns on at
+/// every sample position 0..10 of the second call.
+fn modes_hand_off_on(cpu: Cpu, record: bool) {
     let body = counted_body();
     for a in 0..=10u32 {
         let calls = [a, 64 - a];
         let mut want = modes_want(&modes_module_of(&calls, &body));
         want.push(64);
-        let runs = CPUS.into_iter().flat_map(|c| [(c, false), (c, true)]);
-        for (cpu, record) in runs {
-            modes_leave_run(cpu, (&calls, record), &want);
-        }
+        modes_leave_run(cpu, (&calls, record), &want);
     }
 }
 
+/// The hand-off runs under a clocking setting (`$set`, or none), one test per CPU and per
+/// record, in the module `$name`.
+macro_rules! hand_off_tests {
+    ($name:ident, $set:expr) => {
+        mod $name {
+            use super::*;
+
+            fn run(cpu: Cpu, record: bool) {
+                let set: Option<(&str, &str)> = $set;
+                match set {
+                    Some((k, v)) => {
+                        sir::clock::settings::with(k, v, || modes_hand_off_on(cpu, record))
+                    }
+                    None => modes_hand_off_on(cpu, record),
+                }
+            }
+
+            #[test]
+            fn adsp2146x() {
+                run(Cpu::Adsp2146x, false);
+            }
+
+            #[test]
+            fn adsp2146x_record() {
+                run(Cpu::Adsp2146x, true);
+            }
+
+            #[test]
+            fn adsp2156x() {
+                run(Cpu::Adsp2156x, false);
+            }
+
+            #[test]
+            fn adsp2156x_record() {
+                run(Cpu::Adsp2156x, true);
+            }
+        }
+    };
+}
+
 // TRLC-LINKS: REQ-TC-1102, REQ-TC-1103
-/// One run of [`modes_hand_off_at_every_sample_and_match_the_interpreter`].
+hand_off_tests!(
+    modes_hand_off_at_every_sample_and_match_the_interpreter,
+    None
+);
+// TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
+hand_off_tests!(
+    lean_fires_match_the_interpreter_hand_off,
+    Some(("SIR_CLOCK_LEAN_FIRE", "1"))
+);
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
+hand_off_tests!(
+    written_through_records_match_the_interpreter_hand_off,
+    Some(("SIR_CLOCK_WRITE_THROUGH", "1"))
+);
+// TRLC-LINKS: REQ-TC-1173
+hand_off_tests!(
+    lean_calls_match_the_interpreter_hand_off,
+    Some(("SIR_CLOCK_LEAN_CALL", "1"))
+);
+
+// TRLC-LINKS: REQ-TC-1102, REQ-TC-1103
+/// One run of [`modes_hand_off_on`].
 fn modes_leave_run(cpu: Cpu, (calls, record): (&[u32], bool), want: &[u32]) {
     let mut m = modes_module_of(calls, &counted_body());
     let how = sir::clock::Guard {
@@ -2714,15 +2781,6 @@ fn lean_fires_match_the_interpreter() {
         });
         lean_listing_shrinks(cpu, &off, &on);
     }
-}
-
-// TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
-/// Part of [`lean_fires_match_the_interpreter`], a test of its own so that the parts run side
-/// by side: the quiet kernel's hand-off at every sample position with the lean fire.
-#[test]
-fn lean_fires_match_the_interpreter_in_modes() {
-    let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "1", f);
-    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
 }
 
 // TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
@@ -2816,12 +2874,11 @@ fn written_through_records_match_the_interpreter() {
 
 // TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
 /// Part of [`written_through_records_match_the_interpreter`], a test of its own so that the
-/// parts run side by side: the quiet kernel's hand-off at every sample position and the two
-/// kernels that switch, with records written through.
+/// parts run side by side: the two kernels that switch, with records written through (the
+/// hand-off runs: `written_through_records_match_the_interpreter_hand_off`).
 #[test]
 fn written_through_records_match_the_interpreter_in_modes() {
     let on = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_WRITE_THROUGH", "1", f);
-    on(&modes_hand_off_at_every_sample_and_match_the_interpreter);
     on(&modes_switch_and_match_the_interpreter);
 }
 
@@ -2919,12 +2976,11 @@ fn lean_calls_match_the_interpreter() {
 
 // TRLC-LINKS: REQ-TC-1173
 /// Part of [`lean_calls_match_the_interpreter`], a test of its own so that the parts run side
-/// by side: the quiet kernel's hand-off at every sample position and the two kernels that
-/// switch, with the lean call.
+/// by side: the two kernels that switch, with the lean call (the hand-off runs:
+/// `lean_calls_match_the_interpreter_hand_off`).
 #[test]
 fn lean_calls_match_the_interpreter_in_modes() {
     let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", f);
-    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
     lean(&modes_switch_and_match_the_interpreter);
 }
 
