@@ -186,11 +186,7 @@ fn one_family(inputs: &[&Input]) -> Result<u32, LinkError> {
 fn one_float_abi(inputs: &[&Input]) -> Result<u32, LinkError> {
     let fields = [
         ("double", EF_SHARC_DOUBLE_SHIFT, "-fdouble"),
-        (
-            "long double",
-            EF_SHARC_LONG_DOUBLE_SHIFT,
-            "-flong-double",
-        ),
+        ("long double", EF_SHARC_LONG_DOUBLE_SHIFT, "-flong-double"),
     ];
     let mut agreed = 0;
     for (what, shift, opt) in fields {
@@ -206,7 +202,10 @@ fn one_float_abi(inputs: &[&Input]) -> Result<u32, LinkError> {
                 ld
             }
         };
-        if let Some(bad) = inputs.iter().find(|i| code(i) != 0 && code(i) != code(first)) {
+        if let Some(bad) = inputs
+            .iter()
+            .find(|i| code(i) != 0 && code(i) != code(first))
+        {
             return err(format!(
                 "{} uses {}-bit {what} and {} {}-bit {what} (e_flags): objects compiled with \
                  different {opt} cannot be linked together",

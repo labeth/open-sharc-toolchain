@@ -2531,3 +2531,44 @@ decisions:
     budgets are re-recorded, so budgets always state what the current model measures.
   - The program identity covers the run-time library and the bench harness too; any change to them changes the code
     of every kernel (the margins still judge it).
+- id: ADR-TC-DOUBLE40
+  title: C double as the SHARC 40-bit extended float under -fdouble=40, with exact constants and a float ABI tag
+  status: proposed
+  date: '2026-12-21'
+  context: 'C double was the 32-bit float (default) or IEEE binary64 in software (-fdouble64); the 40-bit extended
+    format the SHARC computes in hardware (sign, 8-bit exponent, 31-bit fraction, MODE1 RND32 clear) was reachable
+    only as __f40 and as long double with -flong-double=40. A survey of prior art and of the format found: AVR GCC
+    (-mdouble=32|64, -mlong-double=, __SIZEOF_DOUBLE__, separate libm builds), the vendor compiler for SHARC
+    (-double-size-32|64|any, objects tagged and checked at link time), RISC-V (EF_RISCV_FLOAT_ABI in e_flags, the
+    linker refuses mixed ABIs) and glibc (one symbol per long double model, so code of one model cannot bind to the
+    other''s functions). The 40-bit format has 32 significant bits: DBL_DIG 9 (C asks for at least 10),
+    DBL_EPSILON 2^-31, DBL_MAX (2 - 2^-31) 2^127, DBL_MIN 2^-126, no subnormals, so __STDC_IEC_559__ stays
+    undefined. The front end rounded every floating constant to binary64 and then to its format (a double
+    rounding) and folded 40-bit constant arithmetic in binary64; float.h gave float''s LDBL_* under
+    -flong-double=40; -fdouble64 -flong-double=40 made long double narrower than double.'
+  decision: 'sharc-cc takes -fdouble=32|40|64 (32 the default; -fdouble64 is -fdouble=64). long double has the format
+    of double unless -flong-double=N names one, which may not be narrower (an error otherwise, C11 6.2.5p10). Under
+    -fdouble=40 double is a type of its own with the 40-bit representation, ABI and arithmetic of __f40.
+    __SHARC_DOUBLE_BITS__ and __SHARC_LONG_DOUBLE_BITS__ (32, 40, 64) and __SIZEOF_DOUBLE__ name the model; float.h
+    gives each format''s exact limits as hexadecimal constants. Floating constants are read exactly and rounded once
+    (binary64 rounded to odd, then to the target precision), and 40-bit constant expressions fold with sir::arith in
+    FMode::EXT, so the compiler''s constants are the hardware''s results. Conversions with 64-bit integers, binary64
+    and the fixed-point types are libsharc-rt helpers (__sharc_*2x, __sharc_x2*). Each object records in e_flags
+    (bits 9..8 double, 11..10 long double; 0 none) the formats its interface depends on, computed by the front end
+    from external symbols, variadic arguments and va_arg; the assembler takes .double_size and .long_double_size,
+    which the compiler emits only for formats other than 32 so default listings are unchanged; sharc-ld refuses
+    differing nonzero fields. The run-time library uses no double in its interface and links in every model.
+    math.h maps the double functions to __sharc_<name>40 under -fdouble=40 (one symbol per function and format,
+    after glibc''s per-model names); the library does not provide them yet, so such a call fails to link by that
+    name, except fabs and sqrt, which are inline. sharc-build and sharc-faust pass the options on.'
+  consequences:
+  - One C source builds with a 32-bit, 40-bit or 64-bit double without edits; code that needs more than float
+    precision gets the hardware's 40-bit arithmetic instead of software binary64.
+  - Default output is unchanged (192 of 192 listings identical against main); default objects now record the 32-bit
+    double when their interface uses double, so a default object no longer links with a -fdouble=64 or -fdouble=40
+    one that uses double (it computed garbage before).
+  - Hand-written assembly and objects from before this change record none and link with any; their author answers
+    for the format.
+  - The 40-bit libm (the __sharc_<name>40 functions) is the next phase; the long double names (sinl ...) are not
+    mapped yet.
+  - Constants near a tie of the float or 40-bit format may change value from before (now correctly rounded).

@@ -10,8 +10,8 @@ Processor Programming Reference (PGR rev 2.4) where it depends on hardware behav
 | `char`, `signed char`, `unsigned char`, `short`, `int`, `long`, `_Bool`, enums | 1 | 32-bit two's complement (`CHAR_BIT` = 32: the smallest addressable unit is a 32-bit word in normal-word space) |
 | `long long` | 2 | low word at the lower address |
 | `float` | 1 | IEEE single, SHARC flavour: denormals flush to zero (PGR 3-38) |
-| `double`, `long double` | 1 (default) or 2 (`-fdouble64`) | default: same as `float`; with `-fdouble64`: IEEE binary64 in software, low word first |
-| `__f40` (and `long double` with `-flong-double=40`) | 2 | SHARC 40-bit extended float (sign, 8-bit exponent, 31-bit fraction, PGR 3-37): word 0 = register bits 39-8, word 1 = bits 7-0 in its low byte (written and read through PX, PGR 2-10) |
+| `double`, `long double` | 1 (default, `-fdouble=32`) or 2 (`-fdouble=40`, `-fdouble=64`) | `-fdouble=32` (default): same as `float`; `-fdouble=40`: `__f40`; `-fdouble=64` (or `-fdouble64`): IEEE binary64 in software, low word first. `long double` has the format of `double` unless `-flong-double=40` widens it (see "Floating data model") |
+| `__f40` (and `double`, `long double` with `-fdouble=40`) | 2 | SHARC 40-bit extended float (sign, 8-bit exponent, 31-bit fraction, PGR 3-37): word 0 = register bits 39-8, word 1 = bits 7-0 in its low byte (written and read through PX, PGR 2-10) |
 | `_Fract` (1.31), `unsigned _Fract` (0.32) | 1 | fractional fixed point (PGR C-6) |
 | `_Accum` | 3 | the 80-bit multiplier accumulator image: MR0, MR1, MR2 |
 | pointers | 1 | word address; `__pm` pointers address PM data, others DM |
@@ -212,6 +212,47 @@ across a call (it is spilled, both words through PX). Arithmetic on `__f40` runs
 MODE1 RND32 clear and restores it before any call, return or branch out of the region
 (above); `/` and `__builtin_sqrtf40` call `__sharc_fdiv40` / `__sharc_fsqrt40`
 (correctly rounded at the 40-bit boundary).
+
+## Floating data model
+
+`-fdouble=N` (32, the default; 40; 64; `-fdouble64` is `-fdouble=64`) gives `double` the
+format of `float`, of `__f40` or IEEE binary64; the last one on the command line counts.
+`long double` follows `double`; `-flong-double=40` (or `=32`) names its format, which may not be
+narrower than `double` (every `double` value is a `long double` value, C11 6.2.5p10):
+`-fdouble=64 -flong-double=40` and `-fdouble=40 -flong-double=32` are errors. One C source
+builds in any model: `double` code runs on the 40-bit format with `-fdouble=40` and on `float`
+by default.
+
+* Predefined macros: `__SHARC_DOUBLE_BITS__` and `__SHARC_LONG_DOUBLE_BITS__` (32, 40 or 64),
+  `__SIZEOF_DOUBLE__` and `__SIZEOF_LONG_DOUBLE__` (in words), `__DOUBLES_ARE_FLOATS__` when
+  `double` is `float`, `__LONG_DOUBLE_F40__` when `long double` is the 40-bit format.
+* `<float.h>` gives the exact limits of each format (`DBL_MAX` of the 40-bit format is
+  `0x1.fffffffep+127`, `DBL_EPSILON` `0x1p-31`, `DBL_MIN` `0x1p-126`, `DBL_MANT_DIG` 32,
+  `DECIMAL_DIG` 11), as hexadecimal constants. The 40-bit format has `DBL_DIG` 9, one below
+  the minimum C asks for `double` (10), as the 32-bit format has 6 for `float` doubles; the
+  formats have no subnormals and `__STDC_IEC_559__` is not defined.
+* Floating constants are rounded once to their format, to nearest, ties to even: the
+  decimal or hexadecimal value is read exactly (rounded to odd at 64 bits, which keeps the
+  following rounding to 24 or 32 bits correct) and not first rounded to binary64. Constant
+  expressions of the 40-bit format fold as the hardware computes them with RND32 clear
+  (`sir::arith`, `FMode::EXT`): no subnormals, overflow to infinity; integer and fixed-point
+  operands convert exactly and round once.
+* Conversions of the 40-bit format (`x`) with `long long` (`l`), `unsigned long long` (`ul`),
+  binary64 (`d`), `_Fract` (`q`) and `unsigned _Fract` (`uq`) call `__sharc_l2x`,
+  `__sharc_ul2x`, `__sharc_x2l`, `__sharc_x2ul`, `__sharc_d2x`, `__sharc_x2d`, `__sharc_q2x`,
+  `__sharc_uq2x`, `__sharc_x2q` and `__sharc_x2uq` (libsharc-rt), with the semantics of
+  `sir::interp::convert`: to the float rounded to nearest, to an integer truncated and
+  saturated, to `_Fract` rounded and saturated (`unsigned _Fract` keeps all 32 bits).
+  `float` and `int` conversions are inline (`PASS`/`RND`, `FIX`/`FLOAT`).
+* Every object records the formats of `double` and `long double` its interface depends on
+  (`e_flags`, docs/object-format.md): those of external functions and objects it defines or
+  refers to (through pointers, arrays, structures and function types), variadic arguments
+  (a `float` argument is promoted to `double`) and `va_arg`. `sharc-ld` refuses to link
+  objects that record different formats ("objects compiled with different -fdouble cannot be
+  linked together"); an object whose interface uses neither type links with any, which is how
+  crt0, libsharc-rt and libm link in every model.
+* `<math.h>` maps the `double` functions to `__sharc_<name>40` with `-fdouble=40`
+  (docs/libm.md).
 
 ## Hardware loops
 

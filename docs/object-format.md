@@ -11,8 +11,15 @@ SHARC rules below only give meaning to fields the gABI leaves to the processor.
 | `EI_CLASS` / `EI_DATA` | `ELFCLASS32` / `ELFDATA2LSB` |
 | `e_type` | `ET_REL` (assembler output) or `ET_EXEC` (linker output) |
 | `e_machine` | `0x9053` (`EM_SHARC_OPEN`). Private value in the informal 0x9000+ range used for unregistered machines. Deliberately *not* the registered SHARC number, so our files are never confused with vendor objects. |
-| `e_flags` | bits 7..0: processor family, 1 = ADSP-2146x. Other bits 0. |
+| `e_flags` | bits 7..0: processor family, 1 = ADSP-2146x. Bits 9..8: the format of C `double` the object's interface depends on, bits 11..10: that of `long double` (0 = none: links with any; 1 = 32-bit, 2 = 40-bit, 3 = IEEE binary64). Other bits 0. |
 | `e_entry` | instruction address of the entry point (executables) |
+
+The floating-format fields come from the compiler (docs/abi.md, "Floating data model"): the
+`sharc-cc` driver sets them in the objects it assembles, and the assembler directives
+`.double_size N;` and `.long_double_size N;` (N = 32, 40 or 64; a second one with another N is
+an error) set them in any object; a listing has them when a format other than the 32-bit one is
+used. `sharc-ld` refuses inputs whose nonzero fields differ and gives the executable the
+common nonzero value.
 
 ## Words, addresses, views
 

@@ -680,3 +680,32 @@ fn sharc_plus_full_region_needs_following_code() {
 }
 
 mod map;
+
+// TRLC-LINKS: REQ-TC-1466
+/// Objects recording different formats of `double` (or of `long double`) do not link; an
+/// object recording none links with any, and the executable records the common format.
+#[test]
+fn float_abi_mismatch_is_refused() {
+    let with = |d: u32, ld: u32| {
+        let mut i = inputs();
+        i[0].obj.flags |= float_abi_flags(d, 0);
+        i[1].obj.flags |= float_abi_flags(ld, ld);
+        i
+    };
+    let e = link(&with(40, 32), &mem(), &Options::default())
+        .err()
+        .unwrap();
+    assert!(
+        e.0.contains("b.o uses 32-bit double and a.o 40-bit double"),
+        "{e}"
+    );
+    assert!(e.0.contains("different -fdouble"), "{e}");
+    let out = link(&with(40, 0), &mem(), &Options::default()).unwrap();
+    assert_eq!(float_abi_of(out.exe.flags), (40, 0));
+    let mut i = with(0, 40);
+    i[0].obj.flags |= float_abi_flags(0, 32);
+    let e = link(&i, &mem(), &Options::default()).err().unwrap();
+    assert!(e.0.contains("-flong-double"), "{e}");
+    let out = link(&with(0, 0), &mem(), &Options::default()).unwrap();
+    assert_eq!(float_abi_of(out.exe.flags), (0, 0));
+}

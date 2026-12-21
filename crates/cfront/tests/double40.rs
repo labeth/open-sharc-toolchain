@@ -175,12 +175,7 @@ fn check_limits(o: &Options, p: &str, f: FloatFormat) {
 #[test]
 fn float_h_limits_are_the_formats() {
     use FloatFormat::*;
-    for (d, ld) in [
-        (F32, None),
-        (F32, Some(F40)),
-        (F40, None),
-        (F64, None),
-    ] {
+    for (d, ld) in [(F32, None), (F32, Some(F40)), (F40, None), (F64, None)] {
         let o = opts(d, ld);
         let (d, ld) = o.float_formats().unwrap();
         check_limits(&o, "DBL", d);
@@ -235,4 +230,42 @@ fn double_is_the_40_bit_format() {
     assert_eq!(value(&t, "fr", 40), 0.75);
     let n = arith::frnd(arith::fdiv(one, three, e), arith::Round::Nearest);
     assert_eq!(words(&t, "narrow")[0], arith::f40_to_32(n));
+}
+
+// TRLC-LINKS: REQ-TC-1467
+/// Under `-fdouble=40` `<math.h>` maps the double functions to `__sharc_<name>40`, declared
+/// with 40-bit `double` (calls of `sqrt` and `fabs` inline); the float functions and the
+/// default model are unchanged.
+#[test]
+fn math_h_names_the_40_bit_functions() {
+    let src = "#include <math.h>\nsin(x) sqrt(x) pow(x, y) sinf(x) fabsf(x)";
+    let text = |d| {
+        let t = preprocess(src, "t.c", &opts(d, None)).unwrap();
+        let all: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        all[all.len() - 22..].join(" ")
+    };
+    assert_eq!(
+        text(FloatFormat::F40),
+        "__sharc_sin40 ( x ) __builtin_sqrtf40 ( x ) __sharc_pow40 ( x , y ) sinf ( x ) \
+         __builtin_fabsf ( x )"
+    );
+    assert_eq!(
+        text(FloatFormat::F32),
+        "sinf ( x ) __builtin_sqrtf ( x ) powf ( x , y ) sinf ( x ) __builtin_fabsf ( x )"
+    );
+    let t = unit(
+        "#include <math.h>\n_Static_assert(_Generic(sin(1.0), double: 1, default: 0) && sizeof(sin(1.0)) == 2, \"40\");\n\
+         double (*p)(double) = cos;",
+        &opts(FloatFormat::F40, None),
+    );
+    let p = t.symbols.iter().find(|s| s.name == "p").unwrap();
+    let init = p.init.as_ref().unwrap();
+    let target = init.items.iter().find_map(|i| match i.value {
+        StaticValue::Addr {
+            target: AddrTarget::Symbol(id),
+            ..
+        } => Some(t.symbols[id as usize].name.clone()),
+        _ => None,
+    });
+    assert_eq!(target.as_deref(), Some("__sharc_cos40"));
 }

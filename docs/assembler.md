@@ -279,6 +279,10 @@ data in 48-bit words), `nw32`/`dm32`/`pm32`, `sw16`/`dm16`/`pm16`, `lw64`/`dm64`
 
 Relocatable data: 32-bit `R_SHARC_DATA32`, 16-bit `R_SHARC_DATA16`, 64-bit `R_SHARC_DATA64_LO`.
 
+`.double_size N;` / `.long_double_size N;` (N = 32, 40, 64) record the format of C `double` /
+`long double` the object's interface depends on in `e_flags` (docs/object-format.md); the
+linker refuses objects that record different ones.
+
 ## Line information
 
 `.file N "path"` declares file number N; `.loc N LINE [COLUMN]` sets the source position of

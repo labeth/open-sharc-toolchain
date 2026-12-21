@@ -30,6 +30,12 @@ program without math calls links exactly as without libm. With `-nostdlib`, `-lm
 - In the default mode `double` is `float`, and the double names (`sin`, `exp`, ...) are
   object-like macros for the float functions. With `-fdouble64` only the float functions exist;
   a double call fails to link with the function named.
+- With `-fdouble=40` `double` is the 40-bit format and the double names are object-like macros
+  for `__sharc_<name>40` (`sin` is `__sharc_sin40`, declared with `double`, that is `__f40`,
+  parameters). The library does not provide them yet: a call fails to link with that name
+  (`undefined symbol ___sharc_sin40`). Calls of `fabs` and `sqrt` are inline
+  (`__builtin_fabsf40`, `__builtin_sqrtf40`: the correctly rounded `__sharc_fsqrt40`). The float functions work in every model; the library
+  uses no `double` in its interface, so it links with any `-fdouble`.
 - `nextafterf` steps over the flush-to-zero format: the neighbours of zero are +-2^-126.
 - `lrintf`/`lroundf` saturate to the 32-bit `long` range; NaN gives `LONG_MAX`.
 - `fminf(-0, +0)` is -0 and `fmaxf(-0, +0)` is +0.

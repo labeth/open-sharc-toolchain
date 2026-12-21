@@ -663,7 +663,7 @@ static inline float __sharc_floorf(float __x)
 /* -fdouble=40: the double functions are the 40-bit ones, __sharc_<name>40 (object-like
  * macros, so &sin works; one symbol per function and format, so code built for another double
  * cannot bind to them). The run-time library does not provide them yet: a call fails to link
- * with that name (docs/libm.md). */
+ * with that name (docs/libm.md), except fabs and sqrt (inline, below). */
 #define fabs __sharc_fabs40
 #define copysign __sharc_copysign40
 #define fmin __sharc_fmin40
@@ -760,6 +760,10 @@ double __sharc_expm140(double) __attribute__((__const__));
 double __sharc_log1p40(double) __attribute__((__const__));
 double __sharc_sinpi40(double) __attribute__((__const__));
 double __sharc_cospi40(double) __attribute__((__const__));
+/* inline forms: a call of fabs is one instruction, of sqrt the correctly rounded 40-bit
+ * square root (__sharc_fsqrt40); &fabs and &sqrt still name the library's functions */
+#define __sharc_fabs40(x) __builtin_fabsf40(x)
+#define __sharc_sqrt40(x) __builtin_sqrtf40(x)
 #else
 /* double functions under -fdouble64: declared, not provided (a call fails to link with
  * the function named) */

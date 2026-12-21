@@ -739,3 +739,26 @@ fn pgr_restrictions_loops_cache_flags() {
     let (ok, ..) = diag("BIT SET FLAGS 0x20;\nBIT SET FLAGS 0x10;");
     assert!(ok);
 }
+
+// TRLC-LINKS: REQ-TC-1465
+/// `.double_size` / `.long_double_size` record the formats in `e_flags`; a bad size and a
+/// contradicting second directive are errors, a repeated one is not.
+#[test]
+fn float_size_directives_set_e_flags() {
+    let o = asm(".double_size 40;\n.long_double_size 64;\n.double_size 40;\n");
+    assert_eq!(float_abi_of(o.flags), (40, 64));
+    let plain = asm(".section .text;\nnop;\n");
+    assert_eq!(o.flags & 0xFF, plain.flags & 0xFF);
+    assert_eq!(float_abi_of(plain.flags), (0, 0));
+    for (src, msg) in [
+        (".double_size 48;", "32, 40 or 64 expected"),
+        (
+            ".double_size 32;\n.double_size 40;",
+            "contradicts an earlier one",
+        ),
+    ] {
+        let (o, d) = assemble_str("t.s", src, &Options::default());
+        assert!(o.is_none());
+        assert!(d.errors.iter().any(|e| e.contains(msg)), "{:?}", d.errors);
+    }
+}

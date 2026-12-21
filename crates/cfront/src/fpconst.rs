@@ -445,7 +445,11 @@ mod tests {
                 for (t, want) in [(&tie, even), (&above, m + 1), (&below, m)] {
                     let v = parse_decimal(t).unwrap();
                     let want = want as f64 * ulp;
-                    let got = if p == 32 { v.to_f40() } else { v.to_f32() as f64 };
+                    let got = if p == 32 {
+                        v.to_f40()
+                    } else {
+                        v.to_f32() as f64
+                    };
                     assert_eq!(got, want, "p {p}: {t}");
                     let twice = if p == 32 {
                         f40_bits_to_f64(f64_to_f40_bits(v.near))
@@ -541,16 +545,19 @@ mod tests {
     #[test]
     fn folding_matches_exact_arithmetic() {
         let mut r = Rng(0xD1B5_4A32_D192_ED03);
-        let val = |(s, m, e): (bool, u128, i32)| {
-            (if s { -1.0 } else { 1.0 }) * m as f64 * 2f64.powi(e)
-        };
+        let val =
+            |(s, m, e): (bool, u128, i32)| (if s { -1.0 } else { 1.0 }) * m as f64 * 2f64.powi(e);
         for k in 0..40_000 {
             let edge = k % 4 == 3;
             let a = rand40(&mut r, edge);
             let mut b = rand40(&mut r, edge);
             if k % 8 == 5 {
                 // a tie: b's significand is a's shifted by 32 or 33 places, or close to it
-                b = (r.next() & 1 == 1, a.1 | (r.below(4) as u128), a.2 - 32 - (k % 2) as i32);
+                b = (
+                    r.next() & 1 == 1,
+                    a.1 | (r.below(4) as u128),
+                    a.2 - 32 - (k % 2) as i32,
+                );
             }
             for op in ['+', '-', '*', '/'] {
                 let got = f40_op(op, val(a), val(b)).unwrap();

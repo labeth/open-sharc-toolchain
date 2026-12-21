@@ -247,6 +247,9 @@ and `docs/design/ksyn.md` (sections 5.8 to 5.14 cover the search's time).
 - **cfront** reads C11 with 32-bit `char` (the SHARC has no smaller unit), like the vendor's model.
   Nesting, operator chains, derived types and macro expansion are bounded far above C's
   translation limits; beyond a bound the unit is rejected with one error (`crates/cfront/src/lib.rs`).
+  `double` is 32-bit `float` by default; `-fdouble=40` makes it the SHARC's 40-bit extended float
+  and `-fdouble=64` IEEE binary64 in software, so one source builds in any of them
+  (`docs/abi.md`, "Floating data model").
 - **faust-sir** is the Faust compiler with a sir backend (`tools/faust-sir`): Faust programs
   enter here, skipping C.
 - **sir** is the compiler's intermediate representation: a typed SSA form with DSP operations

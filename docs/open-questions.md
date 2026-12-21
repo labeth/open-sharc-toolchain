@@ -128,12 +128,10 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
     simulator on the random programs. Whether `RND` reads all 40 bits of its input with RND32
     set (the PGR says RND32 clears the 8 LSBs of float inputs) is assumed, not stated.
 18. **`__f40` spelling (cfront)**: the 40-bit float is the keyword `__f40` (our choice;
-    `long double` becomes it with `-flong-double=40`), literals take the suffix `w`/`W` (the
-    suffix GCC uses for `__float80`). A decimal literal is rounded to `f64` and then to 40
-    bits (both to nearest), so a decimal value within 2^-53 relative of a 40-bit tie may round
-    differently from a correctly rounded decimal conversion. Conversions other than with
-    `float` and `int` (unsigned, 64-bit, `_Fract`, `-fdouble64` doubles) are not supported by
-    the backend yet (compile-time error).
+    `long double` becomes it with `-flong-double=40`, `double` with `-fdouble=40`), literals
+    take the suffix `w`/`W` (the suffix GCC uses for `__float80`). Literals are rounded once,
+    correctly (docs/abi.md, "Floating data model"). Conversions with 64-bit integers,
+    binary64 and the fixed-point types call run-time helpers.
 19. **f40 in the ABI**: one 40-bit argument register per `__f40` (R4/R8/R12, all 40 bits;
     we assume type 5 register moves keep the low 8 bits, as for SIMD transfers in 13), result
     in F0; no stack form. Callee-saved registers are saved with 32-bit stores, so an `__f40`

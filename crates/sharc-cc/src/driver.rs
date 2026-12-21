@@ -246,15 +246,21 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
     (&["-S"], |o, _| o.asm_only = true),
     (&["-c"], |o, _| o.compile_only = true),
     (&["--emit-sir"], |o, _| o.emit_sir = true),
-    (&["-fdouble64", "-fdouble=64"], |o, _| o.double = FloatFormat::F64),
+    (&["-fdouble64", "-fdouble=64"], |o, _| {
+        o.double = FloatFormat::F64
+    }),
     (&["-fdouble=40"], |o, _| o.double = FloatFormat::F40),
     (&["-fdouble=32"], |o, _| o.double = FloatFormat::F32),
     (&["-nostdlib"], |o, _| o.nostdlib = true),
     (&["-lm"], |o, _| o.libm = true),
     (&["-g"], |o, _| o.debug = true),
     (&["-ffast-math"], |o, _| o.fast_math = true),
-    (&["-flong-double=40"], |o, _| o.long_double = Some(FloatFormat::F40)),
-    (&["-flong-double=32"], |o, _| o.long_double = Some(FloatFormat::F32)),
+    (&["-flong-double=40"], |o, _| {
+        o.long_double = Some(FloatFormat::F40)
+    }),
+    (&["-flong-double=32"], |o, _| {
+        o.long_double = Some(FloatFormat::F32)
+    }),
     (&["-Os", "-Oz"], |o, _| o.opt_size = true),
     (&["-fno-unroll-loops"], |o, _| o.no_unroll = true),
     (&["-fno-version-loops"], |o, _| o.no_version = true),

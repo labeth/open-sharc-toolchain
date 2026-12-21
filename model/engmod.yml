@@ -654,6 +654,15 @@ publications:
   - REQ-TC-1394
   - REQ-TC-1400
   - REQ-TC-1410
+  - REQ-TC-1460
+  - REQ-TC-1461
+  - REQ-TC-1462
+  - REQ-TC-1463
+  - REQ-TC-1464
+  - REQ-TC-1465
+  - REQ-TC-1466
+  - REQ-TC-1467
+  - REQ-TC-1468
 inferenceHints:
   exclude:
   - target/**
