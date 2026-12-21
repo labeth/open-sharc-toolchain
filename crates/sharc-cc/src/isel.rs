@@ -1069,11 +1069,14 @@ impl Sel<'_> {
     // TRLC-LINKS: REQ-TC-312
     /// For [`Sel::select_zero`]: the condition, the operand that is kept, and whether the
     /// zero is the chosen (`true`) operand; `None` if the select has no zero arm, is wider
-    /// than a word, chooses a conditional computation, or `SHARC_CC_SELECT_ZERO=0`.
+    /// than a word, chooses a conditional computation, or `SHARC_CC_SELECT_ZERO=0`; and for
+    /// a pointer or accumulator, whose register (an I register, MR) has no XOR.
     fn zero_arm(&self, i: &Inst) -> Option<(Value, Value, bool)> {
         let [c, a, b] = i.args[..] else { return None };
         let off = std::env::var_os("SHARC_CC_SELECT_ZERO").is_some_and(|v| v == "0");
-        if off || i.ty?.words() != 1 || self.cond_ops.contains(&a) {
+        let ty = i.ty?;
+        let data_reg = !matches!(ty, Type::Ptr(_) | Type::Acc);
+        if off || !data_reg || ty.words() != 1 || self.cond_ops.contains(&a) {
             return None;
         }
         match (self.zero_word(a), self.zero_word(b)) {

@@ -157,3 +157,34 @@ fn zero_arms_clear_and_negated_products_fold() {
     let i = body(&asm, "_isel");
     assert!(i.contains("XOR"), "{}", i);
 }
+
+/// A pointer select with a null arm is not cleared by XOR: the pointer lives in an I
+/// register, which has no XOR (`IF NE I4 = I4 XOR I4` did not assemble).
+// TRLC-LINKS: REQ-TC-312
+#[test]
+fn null_pointer_arm_assembles() {
+    let src = r#"
+void put(int c);
+void show(const int *cls)
+{
+    const char *w = 0;
+    if (cls[0] == 2)
+        w = "inf";
+    else if (cls[0] == 3)
+        w = "nan";
+    else if (cls[0] == 0)
+        w = "0";
+    if (w) {
+        for (; *w; w++)
+            put(*w);
+    }
+}
+"#;
+    let o = Opts {
+        opt_size: true,
+        ..Default::default()
+    };
+    let asm = sharc_cc::driver::to_asm(src, "np.c", &o).unwrap();
+    assert!(!asm.contains("I4 XOR") && !asm.contains(" XOR I"), "{asm}");
+    sharc_cc::driver::assemble(&asm, "np.s", &o).unwrap();
+}
