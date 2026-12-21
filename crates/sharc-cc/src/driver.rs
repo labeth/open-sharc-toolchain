@@ -702,14 +702,48 @@ pub fn libm_objects_plus() -> Result<&'static [(String, sharc_obj::Object)], Str
         .map_err(|e| e.clone())
 }
 
+/// The 40-bit libm members (`libsharc_rt::LIBM_F40`: the `__sharc_<name>40` functions of
+/// `-fdouble=40`, docs/libm.md) as objects, compiled once per process and target, and only
+/// when a link asks for one of them ([`wants_libm_f40`]).
+pub fn libm_f40_objects(
+    cpu: sharc_isa::target::Cpu,
+) -> Result<&'static [(String, sharc_obj::Object)], String> {
+    type Cache = std::sync::OnceLock<Result<Vec<(String, sharc_obj::Object)>, String>>;
+    static BASE: Cache = std::sync::OnceLock::new();
+    static PLUS: Cache = std::sync::OnceLock::new();
+    let cache = if cpu.has_dp() { &PLUS } else { &BASE };
+    cache
+        .get_or_init(|| libm_build_of(libsharc_rt::LIBM_F40, cpu))
+        .as_deref()
+        .map_err(|e| e.clone())
+}
+
+// TRLC-LINKS: REQ-TC-1487
+/// Whether an input leaves a function of the 40-bit libm members undefined
+/// (`libsharc_rt::libm_f40_defines`): only then are the members compiled and offered to the
+/// link, so other programs build as before, those that use other `*40` helpers included.
+fn wants_libm_f40(inputs: &[sharc_ld::Input]) -> bool {
+    let symbols = inputs.iter().flat_map(|i| &i.obj.symbols);
+    let mut undefined = symbols.filter(|s| s.section == sharc_obj::SymSection::Undef);
+    undefined.any(|s| libsharc_rt::libm_f40_defines(&s.name))
+}
+
 /// The libm members built for `cpu`.
 fn libm_build(cpu: sharc_isa::target::Cpu) -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    libm_build_of(libsharc_rt::LIBM, cpu)
+}
+
+/// The members of `sources` built for `cpu` with libm's options.
+fn libm_build_of(
+    sources: &[(&str, &str)],
+    cpu: sharc_isa::target::Cpu,
+) -> Result<Vec<(String, sharc_obj::Object)>, String> {
     let lo = Opts { cpu, ..libm_opts() };
     let a = Opts {
         cpu,
         ..Default::default()
     };
-    libsharc_rt::LIBM
+    sources
         .iter()
         .map(|(file, src)| {
             let name = format!("libsharc-rt/libm/{file}");
@@ -788,7 +822,7 @@ pub fn link(objs: Vec<(String, sharc_obj::Object)>, o: &Opts) -> Result<sharc_ld
     let opts = sharc_ld::Options {
         entry: o.entry.clone(),
     };
-    let lazy = lazy_libm(o)?;
+    let lazy = lazy_libm(o, wants_libm_f40(&inputs))?;
     sharc_ld::link_lazy((&inputs, &lazy), &mem, &opts).map_err(|e| e.to_string())
 }
 
@@ -801,8 +835,9 @@ fn memory_map(o: &Opts) -> Result<sharc_ld::memory::MemoryMap, String> {
     sharc_ld::memory::MemoryMap::parse(&memtext).map_err(|e| format!("memory map: {:?}", e))
 }
 
-/// The libm members as lazy link inputs (none with `-nostdlib` unless `-lm`).
-fn lazy_libm(o: &Opts) -> Result<Vec<sharc_ld::Input>, String> {
+/// The libm members as lazy link inputs (none with `-nostdlib` unless `-lm`); with `f40`
+/// the 40-bit members too.
+fn lazy_libm(o: &Opts, f40: bool) -> Result<Vec<sharc_ld::Input>, String> {
     if o.nostdlib && !o.libm {
         return Ok(Vec::new());
     }
@@ -811,8 +846,10 @@ fn lazy_libm(o: &Opts) -> Result<Vec<sharc_ld::Input>, String> {
     } else {
         libm_objects()?
     };
+    let libm40 = if f40 { libm_f40_objects(o.cpu)? } else { &[] };
     Ok(libm
         .iter()
+        .chain(libm40)
         .map(|(n, obj)| sharc_ld::Input {
             name: n.clone(),
             obj: obj.clone(),
