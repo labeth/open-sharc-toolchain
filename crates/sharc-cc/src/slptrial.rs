@@ -725,11 +725,7 @@ pub(crate) fn simd_trials(base: &MFunc, nosimd: bool) -> MFunc {
             modes: slpblock::build_state().1,
             pooled: slp::pooled_loops(),
         };
-        LOGGED.with(|c| {
-            if let Some(v) = c.borrow_mut().as_mut() {
-                v.push((k, decided.clone()));
-            }
-        });
+        log_decided(k, &decided);
         DECIDED.with(|c| c.borrow_mut().insert(k, decided));
     }
     slp::clear_pooled();
@@ -776,6 +772,16 @@ pub(crate) fn logging_decided<T>(
     let out = f();
     let logged = LOGGED.with(|c| c.borrow_mut().take()).unwrap_or_default();
     (out, logged)
+}
+
+// TRLC-LINKS: REQ-TC-1392
+/// Notes trial `k` decided as `d` in the log of [`logging_decided`], when one is open.
+fn log_decided(k: u64, d: &Decided) {
+    LOGGED.with(|c| {
+        if let Some(v) = c.borrow_mut().as_mut() {
+            v.push((k, d.clone()));
+        }
+    });
 }
 
 // TRLC-LINKS: REQ-TC-1392

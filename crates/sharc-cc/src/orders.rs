@@ -203,11 +203,16 @@ struct Entry {
 // TRLC-LINKS: REQ-TC-1392
 /// Whether `f`'s second order may get a thread of its own.
 fn wanted(fc: &FnCompiler, f: &sir::Function) -> bool {
-    par::jobs() > 1
-        && sir::clock::settings::switch_on("SHARC_CC_PAR_ORDERS")
-        && fc.hk.mir_passive()
-        && !crate::seed::active()
-        && crate::sir_insts(f) >= APART_SIR_INSTS
+    let large = crate::sir_insts(f) >= APART_SIR_INSTS;
+    large && fc.hk.mir_passive() && allowed()
+}
+
+// TRLC-LINKS: REQ-TC-1392
+/// Whether a second order may get a thread at all: threads to spare, `SHARC_CC_PAR_ORDERS`
+/// on and no search seed active.
+fn allowed() -> bool {
+    let on = sir::clock::settings::switch_on("SHARC_CC_PAR_ORDERS");
+    on && par::jobs() > 1 && !crate::seed::active()
 }
 
 // TRLC-LINKS: REQ-TC-1392

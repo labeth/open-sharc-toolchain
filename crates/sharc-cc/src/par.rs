@@ -41,7 +41,6 @@ macro_rules! cells {
         }
 
         impl Settings {
-            // TRLC-LINKS: REQ-TC-1390
             /// This thread's settings.
             pub(crate) fn capture() -> Settings {
                 Settings {
@@ -53,7 +52,6 @@ macro_rules! cells {
                 }
             }
 
-            // TRLC-LINKS: REQ-TC-1390
             /// Runs `f` on this thread with the settings captured; the thread's own come back
             /// after it.
             pub(crate) fn run<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -61,7 +59,6 @@ macro_rules! cells {
                 self.set();
                 struct Back(Settings);
                 impl Drop for Back {
-                    // TRLC-LINKS: REQ-TC-1390
                     fn drop(&mut self) {
                         self.0.set();
                     }
@@ -72,7 +69,6 @@ macro_rules! cells {
                 })
             }
 
-            // TRLC-LINKS: REQ-TC-1390
             /// Sets this thread's cells to these (the clocking scope and model are scoped by
             /// [`Settings::run`]).
             fn set(&self) {
@@ -182,13 +178,6 @@ pub(crate) fn jobs() -> usize {
 }
 
 // TRLC-LINKS: REQ-TC-1390
-/// `f` of every unit, in the order of `units`: on this thread and on as many more as there are
-/// free places among [`jobs`] (sharc_ksyn::idle::try_place; none free: on this thread
-/// alone), the largest units (`size`) first, each with this thread's settings ([`Settings`])
-/// and its counts added to this thread's in the order of the units ([`Tally`]). This thread
-/// counts against the threads of search while it works (sharc_ksyn::idle::working). A unit
-/// that panics panics here.
-// TRLC-LINKS: REQ-TC-1390
 /// Runs `f` counted against the threads of search (sharc_ksyn::idle::working) unless this
 /// thread already is (a helper's place, or an outer [`counted`]).
 pub(crate) fn counted<T>(f: impl FnOnce() -> T) -> T {
@@ -229,18 +218,26 @@ pub(crate) fn trials<'a, U: Sync, R: Send + 'a>(
     units: &'a [U],
     f: impl Fn(&U) -> R + Sync + 'a,
 ) -> Box<dyn Iterator<Item = R> + 'a> {
-    let on = wide
-        && passive
-        && units.len() > 1
-        && !crate::seed::active()
-        && sir::clock::settings::not_off("SHARC_CC_PAR_TRIALS");
-    if !on {
+    if !(wide && passive && units.len() > 1 && trials_on()) {
         // as they are asked for: a caller that stops early runs no more
         return Box::new(units.iter().map(f));
     }
     Box::new(map(units, |_| 0, |u| crate::slptrial::scope(|| f(u))).into_iter())
 }
 
+// TRLC-LINKS: REQ-TC-1394
+/// Whether [`trials`] may use threads: no search seed active and `SHARC_CC_PAR_TRIALS` on.
+fn trials_on() -> bool {
+    !crate::seed::active() && sir::clock::settings::not_off("SHARC_CC_PAR_TRIALS")
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// `f` of every unit, in the order of `units`: on this thread and on as many more as there are
+/// free places among [`jobs`] (sharc_ksyn::idle::try_place; none free: on this thread
+/// alone), the largest units (`size`) first, each with this thread's settings ([`Settings`])
+/// and its counts added to this thread's in the order of the units ([`Tally`]). This thread
+/// counts against the threads of search while it works (sharc_ksyn::idle::working). A unit
+/// that panics panics here.
 pub(crate) fn map<U: Sync, R: Send>(
     units: &[U],
     size: impl Fn(&U) -> usize,

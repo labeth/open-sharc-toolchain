@@ -1104,25 +1104,9 @@ impl<'a> FnCompiler<'a> {
         let mut costs = par::trials((wide, passive), &all, |a| {
             plain_finished_cost(if passive { &idle } else { hk }, a)
         });
-        let mut best = (0, u64::MAX);
-        for (k, a) in all.iter().enumerate() {
-            let got = costs.next().expect("a cost per candidate")?;
-            if k == 0 {
-                best.1 = got.unwrap_or(u64::MAX);
-                continue;
-            }
-            let Some(c) = got else {
-                continue;
-            };
-            if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
-                eprintln!("rotation runner-up {}: {c} vs {}", a.base.name, best.1);
-            }
-            if c < best.1 && !estimates_close(c, best.1) {
-                best = (k, c);
-            }
-        }
+        let at = cheapest_finished(&all, &mut costs)?;
         drop(costs);
-        Ok(all.swap_remove(best.0))
+        Ok(all.swap_remove(at))
     }
 
     // TRLC-LINKS: REQ-TC-096, REQ-TC-950
@@ -1842,6 +1826,30 @@ fn loop_pm_accesses(mf: &MFunc) -> bool {
             .iter()
             .any(|b| (g.blocks[*b].0..g.blocks[*b].1).any(|k| is_pm_access(&mf.insts[k])))
     })
+}
+
+// TRLC-LINKS: REQ-TC-1332
+/// [`FnCompiler::finished_rotation`]'s choice among `all` by their finished `costs` (in
+/// order): the first, or a later one clearly cheaper than the best so far; a finish that
+/// failed is left out, an observer's finding is the error.
+fn cheapest_finished(
+    all: &[Allocated],
+    costs: &mut dyn Iterator<Item = Result<Option<u64>, Unsupported>>,
+) -> Result<usize, Unsupported> {
+    let first = costs.next().expect("a cost per candidate")?;
+    let mut best = (0, first.unwrap_or(u64::MAX));
+    for (k, a) in all.iter().enumerate().skip(1) {
+        let Some(c) = costs.next().expect("a cost per candidate")? else {
+            continue;
+        };
+        if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
+            eprintln!("rotation runner-up {}: {c} vs {}", a.base.name, best.1);
+        }
+        if c < best.1 && !estimates_close(c, best.1) {
+            best = (k, c);
+        }
+    }
+    Ok(best.0)
 }
 
 // TRLC-LINKS: REQ-TC-1332

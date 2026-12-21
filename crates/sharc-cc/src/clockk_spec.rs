@@ -89,10 +89,8 @@ pub(crate) fn ahead(plan: Plan) {
 fn listed_already(plan: &Plan) -> bool {
     SPECS.with(|s| {
         s.borrow().iter().any(|p| {
-            p.mode == plan.mode
-                && p.keys == plan.keys
-                && p.priors == plan.priors
-                && p.texts == plan.texts
+            (p.mode, &p.keys, &p.priors, &p.texts)
+                == (plan.mode, &plan.keys, &plan.priors, &plan.texts)
         })
     })
 }
