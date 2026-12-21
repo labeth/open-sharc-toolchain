@@ -16,7 +16,7 @@
 use std::cell::Cell;
 
 thread_local! {
-    static SEED: Cell<u64> = const { Cell::new(0) };
+    pub(crate) static SEED: Cell<u64> = const { Cell::new(0) };
     static STATE: Cell<u64> = const { Cell::new(0) };
 }
 

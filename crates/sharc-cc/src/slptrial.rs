@@ -104,9 +104,9 @@ thread_local! {
     /// The results [`keeping_results`] carries between scopes (`None`: outside it).
     static CARRY: RefCell<Option<Carried>> = const { RefCell::new(None) };
     /// Whether [`scope`] keeps anything (tests compare against a build without reuse).
-    static REUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(crate) static REUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Whether [`allocate`] judges a SIMD trial on the allocation `crate::pipe_alloc` makes.
-    static FINAL_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FINAL_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-385
@@ -725,6 +725,11 @@ pub(crate) fn simd_trials(base: &MFunc, nosimd: bool) -> MFunc {
             modes: slpblock::build_state().1,
             pooled: slp::pooled_loops(),
         };
+        LOGGED.with(|c| {
+            if let Some(v) = c.borrow_mut().as_mut() {
+                v.push((k, decided.clone()));
+            }
+        });
         DECIDED.with(|c| c.borrow_mut().insert(k, decided));
     }
     slp::clear_pooled();
@@ -735,8 +740,8 @@ pub(crate) fn simd_trials(base: &MFunc, nosimd: bool) -> MFunc {
 
 /// The outcome of one run of the SIMD trials: the candidates kept, in order, and the build
 /// modes and pooled loops they were kept with.
-#[derive(Clone)]
-struct Decided {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Decided {
     accepted: Vec<u32>,
     modes: Vec<(u32, u8)>,
     pooled: Vec<u32>,
@@ -745,6 +750,52 @@ struct Decided {
 thread_local! {
     /// The SIMD trials decided in the function being compiled, by [`decided_key`].
     static DECIDED: RefCell<BTreeMap<u64, Decided>> = const { RefCell::new(BTreeMap::new()) };
+    /// The trials this thread decided itself since [`logging_decided`] (`None`: not logged).
+    static LOGGED: RefCell<Option<Vec<(u64, Decided)>>> = const { RefCell::new(None) };
+}
+
+/// The SIMD trials decided in a function, by [`decided_key`].
+pub(crate) type DecidedMap = BTreeMap<u64, Decided>;
+
+// TRLC-LINKS: REQ-TC-1392
+/// The trials decided so far in the function being compiled on this thread.
+pub(crate) fn decided() -> DecidedMap {
+    DECIDED.with(|c| c.borrow().clone())
+}
+
+// TRLC-LINKS: REQ-TC-1392
+/// Runs `f` (a function's other register order on a thread of its own, crate::orders) with
+/// `known` as the trials decided so far; what it returned and the trials it decided itself,
+/// in order.
+pub(crate) fn logging_decided<T>(
+    known: DecidedMap,
+    f: impl FnOnce() -> T,
+) -> (T, Vec<(u64, Decided)>) {
+    DECIDED.with(|c| *c.borrow_mut() = known);
+    LOGGED.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let out = f();
+    let logged = LOGGED.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    (out, logged)
+}
+
+// TRLC-LINKS: REQ-TC-1392
+/// Whether every trial of `logged` is decided the same way, or not at all, on this thread.
+pub(crate) fn decided_alike(logged: &[(u64, Decided)]) -> bool {
+    DECIDED.with(|c| {
+        let c = c.borrow();
+        logged.iter().all(|(k, d)| c.get(k).is_none_or(|x| x == d))
+    })
+}
+
+// TRLC-LINKS: REQ-TC-1392
+/// Adds the trials of `logged` this thread has not decided (as if decided here after it).
+pub(crate) fn add_decided(logged: Vec<(u64, Decided)>) {
+    DECIDED.with(|c| {
+        let mut c = c.borrow_mut();
+        for (k, d) in logged {
+            c.entry(k).or_insert(d);
+        }
+    });
 }
 
 // TRLC-LINKS: REQ-TC-175, REQ-TC-470

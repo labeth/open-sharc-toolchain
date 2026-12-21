@@ -36,8 +36,8 @@ std::thread_local! {
     /// Data registers live at each original instruction in the current allocation round
     /// ([`note_pressure`]).
     static PRESSURE: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
-    static REMATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static SPILL_COST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static REMATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SPILL_COST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // TRLC-LINKS: REQ-TC-651
@@ -124,7 +124,7 @@ pub(super) fn remat_constant(mf: &MFunc, v: u32) -> Option<Imm> {
 
 thread_local! {
     /// Constants referenced in SIMD regions are not recreated ([`without_region_remat`]).
-    static NO_REGION_REMAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static NO_REGION_REMAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-386

@@ -51,6 +51,9 @@ struct Spec {
     priors: Vec<search::Prior>,
     stop: Arc<AtomicBool>,
     state: Shared,
+    /// Started early ([`early`]): kept past the end of a loop's binding ([`end`]) until the
+    /// compile that asked for it ends ([`end_early`]).
+    early: bool,
 }
 
 thread_local! {
@@ -74,6 +77,35 @@ pub(crate) struct Plan {
 /// Makes the search of `plan` ready to start when a thread of search is free, for a later
 /// request with the same descriptions, mode, keys and priors to take ([`take`]).
 pub(crate) fn ahead(plan: Plan) {
+    let job = listed(plan, false);
+    sharc_ksyn::idle::when_idle(job);
+}
+
+// TRLC-LINKS: REQ-TC-1391
+/// Starts the search of `plan` now, in the background (it takes an II only while a thread of
+/// search is free: sharc_ksyn::idle), for a later request with the same descriptions, mode,
+/// keys and priors to take ([`take`]): a kernel the gain decision's first compile asked for
+/// (crate::clockk::deferring) is searched while the compiles before the search run. Kept
+/// until [`end_early`]; nothing when the same search is already listed.
+pub(crate) fn early(plan: Plan) {
+    let listed_already = SPECS.with(|s| {
+        s.borrow().iter().any(|p| {
+            p.mode == plan.mode
+                && p.keys == plan.keys
+                && p.priors == plan.priors
+                && p.texts == plan.texts
+        })
+    });
+    if listed_already {
+        return;
+    }
+    let job = listed(plan, true);
+    let _ = std::thread::Builder::new().stack_size(64 << 20).spawn(job);
+}
+
+// TRLC-LINKS: REQ-TC-1382, REQ-TC-1391
+/// Lists the search of `plan` for its request ([`take`]); the job that runs it.
+fn listed(plan: Plan, early: bool) -> Box<dyn FnOnce() + Send> {
     let stop = Arc::new(AtomicBool::new(false));
     let state: Shared = Arc::new((Mutex::new(State::Pending), Condvar::new()));
     let spec = Spec {
@@ -83,10 +115,10 @@ pub(crate) fn ahead(plan: Plan) {
         priors: plan.priors.clone(),
         stop: stop.clone(),
         state: state.clone(),
+        early,
     };
     SPECS.with(|s| s.borrow_mut().push(spec));
-    let job = move || run(plan, (&stop, &state));
-    sharc_ksyn::idle::when_idle(Box::new(job));
+    Box::new(move || run(plan, (&stop, &state)))
 }
 
 // TRLC-LINKS: REQ-TC-1382
@@ -200,10 +232,31 @@ fn same_texts(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| read(x).as_ref() == Some(y))
 }
 
-// TRLC-LINKS: REQ-TC-1382
-/// Stops every search ahead of this thread that no request took (the loop is bound).
+// TRLC-LINKS: REQ-TC-1382, REQ-TC-1391
+/// Stops every search ahead of this thread that no request took (the loop is bound), but
+/// those started early ([`early`]: other loops may still ask for them).
 pub(crate) fn end() {
+    let specs = SPECS.with(|s| {
+        let (early, done) = std::mem::take(&mut *s.borrow_mut())
+            .into_iter()
+            .partition(|p| p.early);
+        *s.borrow_mut() = early;
+        done
+    });
+    stop(specs);
+}
+
+// TRLC-LINKS: REQ-TC-1391
+/// Stops every search ahead of this thread that no request took, those started early too
+/// (the compile that asked for them ended).
+pub(crate) fn end_early() {
     let specs = SPECS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    stop(specs);
+}
+
+// TRLC-LINKS: REQ-TC-1382
+/// Stops the searches of `specs`: one not started never starts.
+fn stop(specs: Vec<Spec>) {
     for spec in specs {
         spec.stop.store(true, Ordering::SeqCst);
         let mut st = spec.state.0.lock().unwrap_or_else(|e| e.into_inner());

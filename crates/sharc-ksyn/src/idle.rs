@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 static FOREGROUND: AtomicU32 = AtomicU32::new(0);
 /// The threads of background pools running an II.
 static BACKGROUND: AtomicU32 = AtomicU32::new(0);
+/// The threads doing other work of the compile that counts against the threads of search
+/// (sharc-cc's functions compiled at once, [`working`]).
+static WORKING: AtomicU32 = AtomicU32::new(0);
 /// Work to start when a foreground thread runs out of IIs.
 static WAITING: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
 
@@ -73,7 +76,8 @@ pub(crate) fn background_enters(jobs: u32, stop: &AtomicBool) -> bool {
             return false;
         }
         let busy = BACKGROUND.load(Ordering::SeqCst);
-        let room = FOREGROUND.load(Ordering::SeqCst) + busy < jobs.max(1);
+        let others = FOREGROUND.load(Ordering::SeqCst) + WORKING.load(Ordering::SeqCst);
+        let room = others + busy < jobs.max(1);
         let taken = room
             && BACKGROUND
                 .compare_exchange(busy, busy + 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -85,6 +89,50 @@ pub(crate) fn background_enters(jobs: u32, stop: &AtomicBool) -> bool {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// Runs `f`, other work of the compile on this thread, counted against the threads of search
+/// while it runs: a background search takes no new II while the foreground pools, this work
+/// and its own running IIs fill `SIR_CLOCK_JOBS` (an II already running finishes).
+pub fn working<T>(f: impl FnOnce() -> T) -> T {
+    struct Done;
+    impl Drop for Done {
+        // TRLC-LINKS: REQ-TC-1390
+        fn drop(&mut self) {
+            WORKING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    WORKING.fetch_add(1, Ordering::SeqCst);
+    let _done = Done;
+    f()
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// Takes a place for other work of the compile on a thread of its own when the foreground
+/// pools and the other work already running leave one of `jobs` free; whether it took one.
+/// The work counts against the threads of search as [`working`]'s does until
+/// [`leave_place`]. A background search's running IIs do not stop it (they yield the place at
+/// their next II).
+pub fn try_place(jobs: u32) -> bool {
+    loop {
+        let w = WORKING.load(Ordering::SeqCst);
+        if FOREGROUND.load(Ordering::SeqCst) + w >= jobs.max(1) {
+            return false;
+        }
+        if WORKING
+            .compare_exchange(w, w + 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return true;
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// Gives back a place [`try_place`] took.
+pub fn leave_place() {
+    WORKING.fetch_sub(1, Ordering::SeqCst);
 }
 
 // TRLC-LINKS: REQ-TC-1380

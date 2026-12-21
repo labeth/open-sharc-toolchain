@@ -42,7 +42,7 @@ pub enum Mode {
 }
 
 thread_local! {
-    static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 // TRLC-LINKS: REQ-TC-462

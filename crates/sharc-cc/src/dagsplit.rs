@@ -50,7 +50,7 @@ fn dag_vreg(mf: &MFunc, r: Reg) -> bool {
 }
 
 thread_local! {
-    static SAME_LOADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static SAME_LOADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-455

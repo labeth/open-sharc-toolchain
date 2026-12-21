@@ -40,7 +40,9 @@ pub mod mfpair;
 pub mod mir;
 pub mod mirsim;
 pub mod modefill;
+mod orders;
 pub mod pairspill;
+mod par;
 pub mod peep;
 pub mod peep_proven;
 pub mod postsched;
@@ -124,6 +126,8 @@ pub fn compile_mir_ipra(
     let out = if ipa_ra {
         let mut res = ipra::compile_program(&[&m], &mut |_, f, cl| fc.compile(f, cl))?;
         res.pop().unwrap_or_default()
+    } else if hk.mir_passive() && par::jobs() > 1 {
+        compile_apart(&m, &mut fc.pools)?
     } else {
         let none = ipra::Clobbers::new();
         m.funcs
@@ -134,6 +138,27 @@ pub fn compile_mir_ipra(
     let pools = fc.pools;
     add_pools(&mut m, &out, pools);
     Ok((m, out))
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// The functions of the legalized module `m` compiled as [`FnCompiler::compile`] compiles
+/// them one after another, each on its own (crate::par: on several threads, the largest
+/// first), with no hooks (the caller's have no machine-IR pass and no observer); their
+/// constant pools into `pools`. The first failing function's error, in module order.
+fn compile_apart(m: &Module, pools: &mut Pools) -> Result<Vec<MFunc>, Unsupported> {
+    let none = ipra::Clobbers::new();
+    let quiet = hooks::Active::default();
+    let done = par::map(&m.funcs, sir_insts, |f| {
+        let mut fc = FnCompiler::new(m, &quiet);
+        fc.compile(f, &none).map(|mf| (mf, fc.pools))
+    });
+    let mut out = Vec::with_capacity(done.len());
+    for d in done {
+        let (mf, p) = d?;
+        pools.extend(p);
+        out.push(mf);
+    }
+    Ok(out)
 }
 
 /// Constant pools and stream tables of compiled functions (crate::cpool, crate::cstream), by
@@ -368,25 +393,52 @@ impl<'a> FnCompiler<'a> {
         clobbers: &ipra::Clobbers,
     ) -> Result<Finished, Unsupported> {
         let knob = std::env::var("SHARC_CC_LRU_DATA").ok();
-        let in_order = |lru| {
-            seed::begin_function(&f.name);
-            regalloc::with_lru_data(lru, || self.compile_finished(f, clobbers))
-        };
         if let Some(lru) = lru_forced(knob.as_deref()) {
-            return in_order(lru);
+            return self.in_order(f, clobbers, lru);
         }
         let outer = LRU_PROBE.with(|c| c.replace(Some(LruVerdict::Pending)));
-        let plain = in_order(false);
+        // The second order on a thread of its own when it may (crate::orders): the same.
+        if let Some(done) = self.orders_apart(f, clobbers, outer) {
+            return done;
+        }
+        let plain = self.in_order(f, clobbers, false);
         let verdict = LRU_PROBE.with(|c| c.replace(outer));
         record_lru(verdict);
         if verdict == Some(LruVerdict::Clear) {
-            return in_order(true);
+            return self.in_order(f, clobbers, true);
         }
         let plain = plain?;
         if verdict != Some(LruVerdict::Close) {
             return Ok(plain);
         }
-        let alt = match in_order(true) {
+        let alt = self.in_order(f, clobbers, true);
+        self.closer(f, plain, alt)
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-220
+    /// `f` finished ([`FnCompiler::compile_finished`]) in one register order: least recently
+    /// freed first (`lru`) or allocation order.
+    fn in_order(
+        &self,
+        f: &sir::Function,
+        clobbers: &ipra::Clobbers,
+        lru: bool,
+    ) -> Result<Finished, Unsupported> {
+        seed::begin_function(&f.name);
+        regalloc::with_lru_data(lru, || self.compile_finished(f, clobbers))
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-220
+    /// Of `f` compiled in allocation order (`plain`) and in least-recently-freed order
+    /// (`alt`), the cheaper ([`ordered_cost`]); `plain` when `alt` failed, unless the failure
+    /// is an observer's finding.
+    fn closer(
+        &self,
+        f: &sir::Function,
+        plain: Finished,
+        alt: Result<Finished, Unsupported>,
+    ) -> Result<Finished, Unsupported> {
+        let alt = match alt {
             Ok(v) => v,
             Err(e) if hooks::is_finding(&e.0) => return Err(e),
             Err(_) => return Ok(plain),
@@ -823,6 +875,9 @@ impl<'a> FnCompiler<'a> {
             );
         }
         LRU_PROBE.with(|c| c.set(Some(verdict)));
+        if verdict == LruVerdict::Close {
+            orders::close_found();
+        }
         if verdict == LruVerdict::Clear {
             return Err(Unsupported(LRU_CLEAR.into()));
         }
@@ -1290,6 +1345,7 @@ pub(crate) fn replaying() -> bool {
 // TRLC-LINKS: REQ-TC-175, REQ-TC-220
 /// Notes a choice of `kind` at `ctx`: (taken, close), while recording ([`with_replay`]).
 fn record(kind: &'static str, ctx: u64, v: (bool, bool)) {
+    orders::noted((false, kind, ctx, v));
     REPLAY.with(|r| {
         let mut r = r.borrow_mut();
         if r.0 == Some(Replay::Record) {
@@ -1303,6 +1359,7 @@ fn record(kind: &'static str, ctx: u64, v: (bool, bool)) {
 /// hard-wired-M choice for every steered and rotated allocation of one selection,
 /// [`FnCompiler::replayed_fixed_m`]): one that went otherwise than an earlier makes it close.
 fn record_merged(kind: &'static str, ctx: u64, v: (bool, bool)) {
+    orders::noted((true, kind, ctx, v));
     REPLAY.with(|r| {
         let mut r = r.borrow_mut();
         if r.0 != Some(Replay::Record) {
@@ -1375,6 +1432,7 @@ fn stream_hint(base: &MFunc) -> Option<Option<StreamKind>> {
     {
         return None;
     }
+    orders::hint_wait();
     STREAM_HINT.with(std::cell::Cell::get)
 }
 
@@ -1384,6 +1442,7 @@ fn stream_hint(base: &MFunc) -> Option<Option<StreamKind>> {
 fn set_stream_hint(base: &MFunc, won: Option<StreamKind>, searched: bool) {
     if searched && base.insts.len() >= STREAM_HINT_INSTS {
         STREAM_HINT.with(|h| h.set(Some(won)));
+        orders::hint_set(Some(won));
     }
 }
 

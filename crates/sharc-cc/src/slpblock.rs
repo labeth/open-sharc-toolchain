@@ -39,7 +39,7 @@ mod fuse;
 mod gather;
 pub(crate) mod memo;
 mod order;
-pub(crate) use order::{press_on, recording_press, without_press};
+pub(crate) use order::{note_press_used, press_on, recording_press, without_press, PRESS_OFF};
 mod press;
 mod prune;
 mod split;
@@ -1821,7 +1821,7 @@ pub(crate) const NOFUSE: u8 = 4;
 
 thread_local! {
     /// Run fusion ([`fuse`]) is off ([`without_fusion`]).
-    static NO_FUSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static NO_FUSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The runs (first-stage identifiers) that took lane work of a later run ([`fuse`]) in some
     /// build since [`clear_modes`].
     static FUSED: std::cell::RefCell<BTreeSet<u32>> = const { std::cell::RefCell::new(BTreeSet::new()) };

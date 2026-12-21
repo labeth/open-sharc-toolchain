@@ -1,0 +1,95 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1390
+  title: The functions of a module are compiled on several threads with the output of one
+  text: When the compiler compiles a translation unit, the toolchain shall compile the functions of its module on up to
+    SIR_CLOCK_JOBS threads, counted against the threads of the kernel search, and give the assembly it gives with the
+    functions compiled one after another on one thread.
+  status: draft
+  notes: |-
+    Drafted by agent ctime5 on 2026-12-21 under REQ-TC-052 and REQ-TC-232; docs/design/ksyn.md 5.14.
+    crates/sharc-cc/src/par.rs (map, Settings, Tally) and lib.rs compile_apart. Each function's compile starts from its
+    own sir function and the compile's settings and clears what it keeps (FnCompiler::compile), so it is a function of
+    those alone; a worker runs with a copy of the caller's thread-local settings (the modules' with_* scopes, the
+    clocking settings and CPU, the double model, the injected bugs), the results are taken in module order, the first
+    failing function's error is the error, and the counters the tests read are added to the caller's in module order.
+    Only without machine-IR passes and observers (they see functions in module order); not with -fipa-ra (callees
+    first). SHARC_CC_PAR_FUNCS=0 compiles on one thread. Each worker counts against SIR_CLOCK_JOBS while it compiles
+    (sharc_ksyn::idle::working), so a search in the background takes no new II then.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/par_funcs.rs (the sharc-bench kernels and multi-function sources on both
+    CPUs at -O2, -O2 -ffast-math and -Os, assembly at one thread and at four the same); 0 of 192 listings differ
+    against main; trk's and rotary's bench outputs and cycles unchanged on both CPUs.
+- id: REQ-TC-1391
+  title: The kernels the gain decision's first compile asks for are searched while the compiles before the search run
+  text: When the compiler's gain decision asks for a kernel in its first compile, the toolchain shall start that
+    kernel's search in the background, give the later request for the kernel that search's result when its
+    descriptions, budget, mode and priors are those of the request, and stop the search when the decision's compiles
+    end without such a request.
+  status: draft
+  notes: |-
+    Drafted by agent ctime5 on 2026-12-21 under REQ-TC-1092, REQ-TC-1380 and REQ-TC-1382; docs/design/ksyn.md 5.14,
+    clocking.md 4.35. crates/sharc-cc/src/clockk.rs deferred and with_early, clockk_spec.rs early and end_early,
+    clockgain.rs gated. The search runs under sharc_ksyn::idle::in_background: it takes an II only while the foreground
+    pools, the functions being compiled (REQ-TC-1390) and its own running IIs leave one of SIR_CLOCK_JOBS free, and a
+    search is a function of its descriptions, budget and priors (ksyn.md 5.8), so a taken result is the one the request
+    finds. A request that differs searches as before. SIR_CLOCK_EARLY=0 turns it off.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: trk's bench and tone outputs and cycles unchanged on both CPUs with both kernels taken from the
+    searches started early (as the SIR_CLOCK_KSD_DIR log shows); 0 of 192 listings differ.
+- id: REQ-TC-1392
+  title: A function's second register order is compiled beside the first
+  text: When the compiler finds a function's two register orders close, the toolchain shall compile the second order
+    on a thread of its own while a place among SIR_CLOCK_JOBS is free, and give the code and the noted choices it gives
+    with the second order compiled after the first.
+  status: draft
+  notes: |-
+    Drafted by agent ctime5 on 2026-12-21 under REQ-TC-052, REQ-TC-220 and REQ-TC-1390; docs/design/ksyn.md 5.14.
+    crates/sharc-cc/src/orders.rs; lib.rs compile_both_orders, probe_lru (close_found), stream_hint and set_stream_hint,
+    record and record_merged; slptrial.rs logging_decided, decided_alike, add_decided. The second order starts at the
+    probe with the SIMD trials decided by then and waits for the first's stream variant hint; it logs the trials it
+    decides itself and its noted choices. When the first decided one of those trials otherwise, the second is compiled
+    again after the first; else its trials, notes, hint, pressure-order note and counters are taken after the first's
+    in order. No second thread with a search seed, machine-IR passes or observers, below 400 sir instructions, or
+    with SHARC_CC_PAR_ORDERS=0.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/par_funcs.rs (functions of 400 sir instructions and more among the
+    sources); trk's listings on both CPUs equal to one thread's (functions with close orders, _computetrk among them);
+    0 of 192 listings differ.
+- id: REQ-TC-1393
+  title: The gain decision's stand-in compile and plain compile run side by side
+  text: When the compiler's gain decision asks for a kernel in its first compile, the toolchain shall compile the
+    module with the stand-ins and the module without the clocking pass on two threads, and give the decision and the
+    assembly it gives with the two compiled one after the other.
+  status: draft
+  notes: |-
+    Drafted by agent ctime5 on 2026-12-21 under REQ-TC-1092 and REQ-TC-1390; docs/design/clocking.md 4.35, ksyn.md
+    5.14. crates/sharc-cc/src/par.rs beside, clockgain.rs gated. The two compiles read only the source and the settings;
+    the second runs with a copy of the thread's settings, its counters are added after the first's, and the stand-ins'
+    error comes first as before. With SHARC_CC_PAR_FUNCS=0 or one thread they run one after the other.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: trk's and rotary's bench outputs and cycles unchanged on both CPUs; 0 of 192 listings differ.

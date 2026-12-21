@@ -1644,6 +1644,61 @@ which the effort counts), the address repair's trial evaluations (42% of which r
 whole schedule), and allocation (10-15%). More threads than four gain 12-16% on a machine with two threads per core;
 the default stays 4.
 
+### 5.14 The compile's time around the search: functions, orders and compiles side by side, the search started early (REQ-TC-1390..1393, drafts, 2026-12-21)
+
+Agent ctime5. After 5.13 a cold compile of trk's loop module (`sharc-cc -c -O2 -ffast-math`, the profile beside
+it) takes 390 s on the adsp-2156x and 360 s on the adsp-2146x on a loaded machine, a warm one (every kernel in
+the cache) 194 s and 314 s. Sampling the main thread splits it: on the 2156x the search 250 s, the compiles of
+the cost decision (4.35 in clocking.md: the stand-ins', the plain one and the searched one) 41, 17 and 75 s, the
+sir passes 7 s; on the 2146x the search 67 s and the three compiles 100, 38 and 146 s. Each compile runs the
+machine-level compiler over the module's functions one after the other on one thread, and the largest,
+`_computetrk`, takes 49 s of the searched compile on its own: two compiles in turn (the pressure order and its
+replay, `compile_press_choice`), each in both register orders when the orders are close
+(`compile_both_orders`). Every change here gives the same assembly, the same noted choices and the same kernels
+as one thread; the threads are those of `SIR_CLOCK_JOBS`, shared with the search.
+
+**Functions side by side** (REQ-TC-1390, sharc-cc `par.rs`, `compile_apart`). A function's compile reads the
+module and its own sir and writes only its machine function and the constant pools it adds; the module's
+function order puts them together. `par::map` hands the functions out largest first to as many threads as
+`SIR_CLOCK_JOBS` and the search leave (`idle::try_place`, `idle::working`: the background search counts the
+compile's threads as foreground), and gives the results back in the module's order. A thread starts with a copy
+of the caller's settings (the scope cells of sharc-cc and sir, `par::Settings`); its counters (refusals, skipped
+blocks, peephole proofs, rematerializations) are added to the caller's in function order. Not with machine-IR
+passes or observers, or with a module-wide allocation (IPRA); `SHARC_CC_PAR_FUNCS=0` turns it off.
+
+**The two register orders side by side** (REQ-TC-1392, `orders.rs`). When the probe at the first allocation
+finds the orders close, the second order starts on a thread of its own (once a place is free) with the SIMD
+trials decided by then, while the first goes on. The first order's later work can change only what the second
+reads in two ways: a SIMD trial decided later (the trial decisions are kept per function and reused, `slptrial`
+DECIDED) and the stream variant hint (set by the first stream search). The second waits for the hint, and logs
+each trial it decides itself; after the first ends, when the first decided one of those trials otherwise the
+second is compiled again in turn, else its logged trials, noted choices, hint, pressure note and counters are
+taken in the order they would have come. On trk every second order was taken. Functions below 400 sir
+instructions, a search seed, machine-IR passes or `SHARC_CC_PAR_ORDERS=0`: in turn, as before.
+
+**The stand-ins' compile and the plain one side by side** (REQ-TC-1393, `par::beside`, clockgain.rs `gated`).
+The two read only the source; the plain one runs on a second thread with the caller's settings.
+
+**The search started early** (REQ-TC-1391, clockk.rs `deferred`, `clockk_spec::early`). The cost decision's
+first compile records each kernel request without searching; the search for it (the same forms, keys and priors
+5.13 works out) now starts on a thread there and then, beside the compiles of the decision, instead of after
+them. The searched compile's request takes it as 5.13's requests do (same descriptions, mode, keys and priors;
+waited for when it runs). A search the decision refuses is stopped at the end of the compile (with_early). The
+search ahead of 5.13 stays. `SIR_CLOCK_EARLY=0` turns it off.
+
+**Measured** (wall seconds of `sharc-cc -c -O2 -ffast-math -mcpu=CPU trkp.sir`, the profile beside it,
+`SIR_CLOCK_JOBS` at its default 4, the machine shared with other jobs at a load of 5-9; ctime4's tip against this
+branch, run back to back; the objects equal):
+
+MEASURED_TABLE
+
+**Not done.** The search itself (about 140-250 s cold on the 2156x) is the larger part of a cold compile and is
+untouched here; 60 s for a cold compile of trk needs a faster search. In a warm compile the searched compile's
+`_computetrk` is the longest chain left: the pressure order's compile and its replay are in turn (the replay
+needs the first's choices), and within an order the variant chain's steps each read the step before. A pure
+memo shared by the three compiles of the decision (the same sir functions compiled three times, the loop's own
+function differing) is the next candidate.
+
 ## 6. Validation and fallback
 
 Every kernel the engine returns has passed, in the engine:

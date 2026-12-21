@@ -69,6 +69,11 @@ pub mod inject {
     pub fn on(name: &str) -> bool {
         ON.with(|v| v.borrow().iter().any(|x| x == name))
     }
+    // TRLC-LINKS: REQ-TC-201, REQ-TC-1390
+    /// The bugs turned on for this thread, in the order they were turned on.
+    pub fn all() -> Vec<String> {
+        ON.with(|v| v.borrow().clone())
+    }
 }
 
 /// One step of [`optimize_observed`], for observers (translation validation, tracing).

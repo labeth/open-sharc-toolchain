@@ -40,7 +40,7 @@ pub fn enabled() -> bool {
 
 thread_local! {
     /// [`with_pairspill`]'s setting, over the environment's.
-    static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 // TRLC-LINKS: REQ-TC-385

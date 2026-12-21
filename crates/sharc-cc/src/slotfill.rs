@@ -42,8 +42,8 @@ mod simd_mf;
 pub const WINDOW: usize = 64;
 
 thread_local! {
-    static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-537

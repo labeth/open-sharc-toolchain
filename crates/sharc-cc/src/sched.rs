@@ -51,7 +51,7 @@ use deps::{live_out_flag_deps, ops_of, reg_lat, Edge, Key, Op};
 
 thread_local! {
     /// The loop being scheduled is a SIMD loop: bundles must fit the operand groups.
-    static STRICT_GROUPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static STRICT_GROUPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Loops (end labels) to pipeline with their body as it is ([`set_plain`]).
     static PLAIN: std::cell::RefCell<BTreeSet<u32>> = const { std::cell::RefCell::new(BTreeSet::new()) };
     /// Loops whose pipelined body was rewritten (coalesced copies, twin pointer).
@@ -168,7 +168,7 @@ pub const MAX_PIPELINE_OPS: usize = 96;
 
 thread_local! {
     /// Loops left unpipelined because of [`MAX_PIPELINE_OPS`] (statistics, tests).
-    static SKIPPED_LARGE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static SKIPPED_LARGE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // TRLC-LINKS: REQ-TC-053

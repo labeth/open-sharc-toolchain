@@ -977,11 +977,14 @@ fn weigh(bid: &Bid, t: &Terms, rate: &Rate) -> (bool, String) {
 /// assembly is the one the decision after the searches gives; where that depends on whether
 /// a skipped search would have found a kernel (every loop refused or without a kernel, and
 /// the build with nothing bound is not the plain one), the skipped loops are searched after
-/// all.
+/// all. The searches the first compile asked for start right away in the background
+/// (`SIR_CLOCK_EARLY`, [`clockk::with_early`]), on the threads the compiles before the search
+/// leave; a request takes such a search's result only when it is the same search. The
+/// stand-ins' compile and the plain compile run side by side ([`crate::par::beside`]).
 pub fn gated(
     fb: Feedback<'_>,
-    sir: impl Fn() -> Result<sir::Module, String>,
-    back: impl Fn(&sir::Module) -> Result<String, String>,
+    sir: impl Fn() -> Result<sir::Module, String> + Sync,
+    back: impl Fn(&sir::Module) -> Result<String, String> + Sync,
 ) -> Result<String, String> {
     let compile = || back(&sir()?);
     if !weighs(fb) {
@@ -991,15 +994,20 @@ pub fn gated(
         return searched(fb, &compile, (None, &Early::default()));
     }
     clockk::take_bids();
-    let (m, asks) = clockk::deferring(&sir);
-    let m = m?;
-    if asks.is_empty() {
-        return back(&m);
-    }
-    let stood = back(&m)?;
-    let plain = settings::with("SIR_CLOCK", "0", compile)?;
-    let early = before_search(&asks, (&stood, &plain), fb.profile);
-    searched(fb, &compile, (Some(plain), &early))
+    clockk::with_early(|| {
+        let (m, asks) = clockk::deferring(&sir);
+        let m = m?;
+        if asks.is_empty() {
+            return back(&m);
+        }
+        // The stand-ins' compile and the plain one are independent: side by side
+        // (crate::par::beside), the stand-ins' error first as one after the other.
+        let (stood, plain) =
+            crate::par::beside(|| back(&m), || settings::with("SIR_CLOCK", "0", compile));
+        let (stood, plain) = (stood?, plain?);
+        let early = before_search(&asks, (&stood, &plain), fb.profile);
+        searched(fb, &compile, (Some(plain), &early))
+    })
 }
 
 /// The loops the decision settles before their search ([`before_search`]): the kernels

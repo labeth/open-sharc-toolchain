@@ -662,7 +662,7 @@ pub fn try_rule(r: &Rule, site: &Site, i: usize) -> Option<Rewrite> {
 }
 
 thread_local! {
-    static STATS: std::cell::RefCell<BTreeMap<&'static str, u64>> = const {
+    pub(crate) static STATS: std::cell::RefCell<BTreeMap<&'static str, u64>> = const {
         std::cell::RefCell::new(BTreeMap::new())
     };
 }

@@ -32,7 +32,7 @@ pub(super) type Sunk = BTreeMap<usize, usize>;
 pub(super) const SHOME_SPILLED: &str = "S-register home spilled";
 
 thread_local! {
-    static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Inside [`tracking_homes`]: whether an allocation so far was given code that homes
     /// would change.
     static TRACK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };

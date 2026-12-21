@@ -231,10 +231,10 @@ fn tap_step(mf: &MFunc, k: usize, open: Option<(usize, Reg)>) -> Option<Option<(
 }
 
 thread_local! {
-    static STEER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static ROTATE_M: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static STEER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static ROTATE_M: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Free data registers in least-recently-freed order ([`with_lru_data`]).
-    static LRU_DATA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static LRU_DATA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-096, REQ-TC-950

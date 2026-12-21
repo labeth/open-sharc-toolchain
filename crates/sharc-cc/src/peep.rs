@@ -110,7 +110,7 @@ pub(crate) fn slot_ok(mi: &MI, cond: bool) -> bool {
 }
 
 thread_local! {
-    static RET_FILL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(crate) static RET_FILL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Whether the return's first delay slot is filled: by default; `-fno-fill-return-slot`,

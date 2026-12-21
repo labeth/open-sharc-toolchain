@@ -29,7 +29,7 @@ const MIN_COVER: usize = 3;
 pub type Window = (Reg, Reg, i32);
 
 thread_local! {
-    static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 // TRLC-LINKS: REQ-TC-334, REQ-TC-335

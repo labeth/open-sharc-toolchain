@@ -8,7 +8,7 @@ use sharc_isa::target::Cpu;
 use std::cell::Cell;
 
 thread_local! {
-    static CPU: Cell<Cpu> = const { Cell::new(Cpu::Adsp2146x) };
+    pub(crate) static CPU: Cell<Cpu> = const { Cell::new(Cpu::Adsp2146x) };
 }
 
 // TRLC-LINKS: REQ-TC-094, REQ-TC-1334

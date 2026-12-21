@@ -26,7 +26,7 @@ std::thread_local! {
     /// The index of the current round, one entry per instruction; `None` outside a round.
     static INDEX: RefCell<Option<Vec<Refs>>> = const { RefCell::new(None) };
     /// Whether rounds are indexed ([`with_index`]).
-    static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(crate) static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 // TRLC-LINKS: REQ-TC-513

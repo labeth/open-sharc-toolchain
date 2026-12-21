@@ -39,7 +39,7 @@ use sir::{Function, Inst, Opcode, Space, Term, Type, Value};
 use std::collections::BTreeMap;
 
 thread_local! {
-    static RINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(crate) static RINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 // TRLC-LINKS: REQ-TC-053

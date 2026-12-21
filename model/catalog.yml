@@ -543,6 +543,15 @@ catalog:
     name: a thread of a kernel search's pool has no II left to search while a search waits for a free thread
     definition: a sweep thread of sharc-ksyn finds no II left to claim while a search was handed to
       sharc_ksyn::idle::when_idle (docs/design/ksyn.md 5.13).
+  - id: EVT-CLOCK-DECIDE-FIRST-ASK
+    name: the compiler's gain decision asks for a kernel in its first compile
+    definition: sharc-cc's gain decision (clockgain::gated) compiles the module with the kernel searches deferred and a
+      loop asks for a kernel (clockk::deferring; docs/design/clocking.md 4.35, ksyn.md 5.14).
+  - id: EVT-CC-ORDERS-CLOSE
+    name: the compiler finds a function's two register orders close
+    definition: sharc-cc's probe of a function's first allocation finds the allocation with free data registers taken
+      least recently freed first within the close band of the allocation-order one (lib.rs probe_lru, LruVerdict::Close),
+      so the function is compiled in both orders.
   - id: EVT-KSYN-DIAG-AGAIN
     name: the kernel search diagnoses a register colouring with the lives of an earlier diagnosis on the same thread
     definition: the swing colouring asks the SAT diagnosis (colorsat::diagnose) for units, life rows, masks, register set

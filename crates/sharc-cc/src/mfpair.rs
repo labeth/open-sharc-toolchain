@@ -25,7 +25,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 thread_local! {
-    static ON: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static ON: Cell<bool> = const { Cell::new(false) };
     /// Pairs (in their virtual-register form) an allocation of this function could not give
     /// their operand groups ([`feedback`]): not formed again.
     static BANNED: std::cell::RefCell<Vec<Vec<MI>>> = const { std::cell::RefCell::new(Vec::new()) };

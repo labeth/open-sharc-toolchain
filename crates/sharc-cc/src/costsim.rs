@@ -12,7 +12,7 @@ use sharc_isa::machine::{Extra, Flow, Hazard};
 use std::collections::BTreeMap;
 
 thread_local! {
-    static FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-1310

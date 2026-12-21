@@ -647,6 +647,10 @@ publications:
   - REQ-TC-1381
   - REQ-TC-1382
   - REQ-TC-1372
+  - REQ-TC-1390
+  - REQ-TC-1391
+  - REQ-TC-1392
+  - REQ-TC-1393
 inferenceHints:
   exclude:
   - target/**

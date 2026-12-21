@@ -49,7 +49,7 @@ const INDEX: [u8; 5] = [0, 2, 3, 5, 4];
 const MODIFY: [u8; 5] = [0, 1, 2, 3, 4];
 
 thread_local! {
-    static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FORCE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 // TRLC-LINKS: REQ-TC-535

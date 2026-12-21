@@ -605,7 +605,7 @@ fn independent(a: &MI, b: &MI) -> bool {
 }
 
 thread_local! {
-    static PAIR_PREFS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PAIR_PREFS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-053

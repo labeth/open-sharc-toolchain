@@ -465,7 +465,7 @@ pub(crate) fn refuse<T>(mf: &MFunc, end: u32, why: &str) -> Option<T> {
 
 thread_local! {
     /// The last refusals of [`refuse`] on this thread (at most 256), for [`take_refusals`].
-    static REFUSALS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static REFUSALS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 // TRLC-LINKS: REQ-TC-149

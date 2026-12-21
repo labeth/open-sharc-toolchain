@@ -288,6 +288,13 @@ pub const SETTINGS: &[Setting] = &[
          free; the kernel is the same either way (ksyn.md 5.13)",
     ),
     s(
+        "SIR_CLOCK_EARLY",
+        "1",
+        "the kernel searches the gain decision's first compile asks for start then, in the \
+         background on the threads the compiles before the search leave free; the kernel is \
+         the same either way (ksyn.md 5.14)",
+    ),
+    s(
         "SIR_CLOCK_EFFORT",
         "6000",
         "the core's effort budget over the IIs from the bound, in millions of engine steps (0: \
@@ -347,6 +354,19 @@ pub const CODEGEN: &[Setting] = &[
         "the cost estimate counts what the simulator charges: issued words, mode writes, \
          whole-instruction hazards, taken branches, the SHARC+ conflicting fetch \
          (docs/perf.md, REQ-TC-1311)",
+    ),
+    s(
+        "SHARC_CC_PAR_FUNCS",
+        "1",
+        "the functions of a module compiled at once, on up to SIR_CLOCK_JOBS threads; the \
+         output is the one of one thread (REQ-TC-1390)",
+    ),
+    s(
+        "SHARC_CC_PAR_ORDERS",
+        "1",
+        "a function's second register order compiled on a thread of its own while the first \
+         goes on, when a place among SIR_CLOCK_JOBS is free; the output is the same \
+         (REQ-TC-1392)",
     ),
     s(
         "SHARC_CC_ROT_CLOSE",
@@ -486,6 +506,42 @@ pub fn with<T>(name: &'static str, value: &'static str, f: impl FnOnce() -> T) -
         }
     }
     let _pop = Pop;
+    f()
+}
+
+/// What this thread's settings are besides the environment: the CPU of [`with_cpu`] and the
+/// values of [`with`], innermost last ([`scope`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    cpu: Option<Cpu>,
+    over: Vec<(&'static str, &'static str)>,
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// This thread's [`Scope`], for work on another thread that must read the settings this one
+/// reads ([`with_scope`]).
+pub fn scope() -> Scope {
+    Scope {
+        cpu: CPU.with(std::cell::Cell::get),
+        over: OVER.with(|o| o.borrow().clone()),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// Runs `f` with the settings of `s` ([`scope`]) on this thread, as the thread it was taken on
+/// had them.
+pub fn with_scope<T>(s: &Scope, f: impl FnOnce() -> T) -> T {
+    let cpu = CPU.with(|c| c.replace(s.cpu));
+    let over = OVER.with(|o| std::mem::replace(&mut *o.borrow_mut(), s.over.clone()));
+    struct Back(Option<Cpu>, Vec<(&'static str, &'static str)>);
+    impl Drop for Back {
+        // TRLC-LINKS: REQ-TC-1390
+        fn drop(&mut self) {
+            CPU.with(|c| c.set(self.0));
+            OVER.with(|o| *o.borrow_mut() = std::mem::take(&mut self.1));
+        }
+    }
+    let _back = Back(cpu, over);
     f()
 }
 

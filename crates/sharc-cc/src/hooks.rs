@@ -362,7 +362,7 @@ impl IrPass for Egraph {
 pub mod inject {
     use std::cell::RefCell;
     thread_local! {
-        static ON: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        pub(crate) static ON: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
     pub fn set(name: &str, on: bool) {
         sir::opt::inject::set(name, on);

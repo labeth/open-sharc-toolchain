@@ -55,7 +55,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 thread_local! {
     /// The target of the kernels the pipeline asks for on this thread.
-    static CPU: Cell<Option<Cpu>> = const { Cell::new(None) };
+    pub(crate) static CPU: Cell<Option<Cpu>> = const { Cell::new(None) };
     /// The engine's wall-clock safety cap stopped a search of this compilation (its note):
     /// the compilation fails ([`take_capped`]), it never falls back to today's code.
     static CAPPED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -168,8 +168,28 @@ fn deferred(r: &Request, cpu: Cpu) -> Option<Result<Bound, String>> {
         };
         let b = stand_in(&ask.kernel, r);
         ASKS.with(|a| a.borrow_mut().as_mut().map(|v| v.push(ask)));
+        if settings::not_off("SIR_CLOCK_EARLY") {
+            if let Some(plan) = ahead_plan(r, cpu) {
+                crate::clockk_spec::early(plan);
+            }
+        }
         Ok(b)
     })
+}
+
+// TRLC-LINKS: REQ-TC-1391
+/// Runs `f` (the gain decision's compiles) and then stops the searches started early for the
+/// requests of its first compile ([`deferring`]) that no request took.
+pub fn with_early<T>(f: impl FnOnce() -> T) -> T {
+    struct End;
+    impl Drop for End {
+        // TRLC-LINKS: REQ-TC-1391
+        fn drop(&mut self) {
+            crate::clockk_spec::end_early();
+        }
+    }
+    let _end = End;
+    f()
 }
 
 // TRLC-LINKS: REQ-TC-1092

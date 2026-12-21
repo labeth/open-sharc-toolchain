@@ -36,10 +36,11 @@ pub use flex::{
     expand_mr_copies, flip_spaces, rotate_fixed_m, steer_differs, with_lru_data, with_m_rotation,
     with_steering, ROTATE_WINDOWS,
 };
+pub(crate) use flex::{LRU_DATA, ROTATE_M, STEER};
 pub use scan::{allocate, circ_spilled, CIRC_SPILLED};
-pub(crate) use shome::tracking_homes;
 pub use shome::{has_read_backs, may_home, shome_on, sunk_code, with_shome};
-pub(crate) use spill::{region_remat, without_region_remat};
+pub(crate) use shome::{tracking_homes, ON as SHOME_ON};
+pub(crate) use spill::{region_remat, without_region_remat, NO_REGION_REMAT, REMATS, SPILL_COST};
 pub use spill::{remats, spill_cost};
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-546
@@ -54,11 +55,11 @@ pub fn order(c: Class) -> Vec<Reg> {
 }
 
 thread_local! {
-    static RESERVED: std::cell::Cell<Option<Reg>> = const { std::cell::Cell::new(None) };
+    pub(crate) static RESERVED: std::cell::Cell<Option<Reg>> = const { std::cell::Cell::new(None) };
     /// The spill budget of the next allocations ([`with_spill_budget`]).
-    static SPILL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static SPILL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// The spill slots plus rematerialisations ([`remats`]) the running allocation may reach.
-    static SPILL_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(crate) static SPILL_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 // TRLC-LINKS: REQ-TC-546

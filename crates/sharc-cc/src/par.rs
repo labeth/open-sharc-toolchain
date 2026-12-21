@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! Work of one compile on several threads, with the output of one thread (REQ-TC-1390).
+//!
+//! The functions of a module are compiled independently: each starts from its own `sir`
+//! function and the settings of the compile, and every choice it makes is its own
+//! ([`crate::FnCompiler::compile`] clears what a function's compile keeps). [`map`] runs such
+//! independent units on up to `SIR_CLOCK_JOBS` threads and returns their results in the
+//! order of the units, whichever thread made them and whenever, so whatever reads them reads
+//! what one thread gives.
+//!
+//! A unit reads the settings of its compile from thread-local cells (the `with_*` scopes of
+//! the modules, the clocking settings, the injected bugs of the tests); a worker runs with a
+//! copy of the caller's ([`Settings`]). The counters a unit adds to (statistics the tests
+//! read) are added to the caller's in the order of the units ([`Tally`]). Each worker counts
+//! against the threads of search while it runs (sharc_ksyn::idle::working): a kernel search
+//! running in the background (docs/design/ksyn.md 5.13) takes no new II while the workers
+//! and the search fill `SIR_CLOCK_JOBS`.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+/// The stack of a worker: the size a kernel search's threads get (sharc_ksyn::idle), so that
+/// a deep function compiles wherever the main thread's would.
+pub(crate) const STACK: usize = 64 << 20;
+
+/// Copies a thread-local `Cell` setting of each listed module.
+macro_rules! cells {
+    ($($field:ident: $ty:ty = $key:path;)*) => {
+        /// The thread-local settings a unit of work reads ([`Settings::capture`]).
+        #[derive(Clone)]
+        pub(crate) struct Settings {
+            $($field: $ty,)*
+            /// The clocking settings' scope (CPU and values set for the thread).
+            clock: sir::clock::settings::Scope,
+            /// The `double` model of the interpreter and folding.
+            model: sir::dpplus::DoubleModel,
+            /// The bugs the tests turned on, here and in `sir`.
+            inject: Vec<String>,
+            inject_sir: Vec<String>,
+        }
+
+        impl Settings {
+            // TRLC-LINKS: REQ-TC-1390
+            /// This thread's settings.
+            pub(crate) fn capture() -> Settings {
+                Settings {
+                    $($field: $key.with(std::cell::Cell::get),)*
+                    clock: sir::clock::settings::scope(),
+                    model: sir::dpplus::model(),
+                    inject: crate::hooks::inject::ON.with(|v| v.borrow().clone()),
+                    inject_sir: sir::opt::inject::all(),
+                }
+            }
+
+            // TRLC-LINKS: REQ-TC-1390
+            /// Runs `f` on this thread with the settings captured; the thread's own come back
+            /// after it.
+            pub(crate) fn run<T>(&self, f: impl FnOnce() -> T) -> T {
+                let mine = Settings::capture();
+                self.set();
+                struct Back(Settings);
+                impl Drop for Back {
+                    // TRLC-LINKS: REQ-TC-1390
+                    fn drop(&mut self) {
+                        self.0.set();
+                    }
+                }
+                let _back = Back(mine);
+                sir::clock::settings::with_scope(&self.clock, || {
+                    sir::dpplus::with_model(self.model, f)
+                })
+            }
+
+            // TRLC-LINKS: REQ-TC-1390
+            /// Sets this thread's cells to these (the clocking scope and model are scoped by
+            /// [`Settings::run`]).
+            fn set(&self) {
+                $($key.with(|c| c.set(self.$field));)*
+                crate::hooks::inject::ON.with(|v| *v.borrow_mut() = self.inject.clone());
+                for n in sir::opt::inject::all() {
+                    sir::opt::inject::set(&n, false);
+                }
+                for n in &self.inject_sir {
+                    sir::opt::inject::set(n, true);
+                }
+            }
+        }
+    };
+}
+
+cells! {
+    cpu: sharc_isa::target::Cpu = crate::target::CPU;
+    clock_cpu: Option<sharc_isa::target::Cpu> = crate::clockk::CPU;
+    ret_fill: bool = crate::peep::RET_FILL;
+    seed: u64 = crate::seed::SEED;
+    same_loads: bool = crate::dagsplit::SAME_LOADS;
+    cstream: Option<bool> = crate::cstream::FORCE;
+    fstream: Option<bool> = crate::fstream::FORCE;
+    sstream: Option<bool> = crate::sstream::FORCE;
+    window: Option<bool> = crate::window::FORCE;
+    pairspill: Option<bool> = crate::pairspill::FORCE;
+    slotfill: Option<bool> = crate::slotfill::FORCE;
+    slotfill_quick: bool = crate::slotfill::QUICK;
+    costsim: bool = crate::costsim::FORCED;
+    early: bool = crate::dagdist::EARLY;
+    rings: bool = crate::circ::RINGS;
+    pair_prefs: bool = crate::bundle::PAIR_PREFS;
+    mfpair: bool = crate::mfpair::ON;
+    fixed_m: bool = crate::isel::FIXED_M;
+    reserved: Option<crate::mir::Reg> = crate::regalloc::RESERVED;
+    spill_budget: Option<usize> = crate::regalloc::SPILL_BUDGET;
+    spill_limit: Option<usize> = crate::regalloc::SPILL_LIMIT;
+    steer: bool = crate::regalloc::STEER;
+    rotate_m: Option<usize> = crate::regalloc::ROTATE_M;
+    lru_data: bool = crate::regalloc::LRU_DATA;
+    shome: bool = crate::regalloc::SHOME_ON;
+    no_region_remat: bool = crate::regalloc::NO_REGION_REMAT;
+    no_fusion: bool = crate::slpblock::NO_FUSION;
+    press_off: bool = crate::slpblock::PRESS_OFF;
+    strict_groups: bool = crate::sched::STRICT_GROUPS;
+    spillidx: bool = crate::spillidx::ON;
+    reuse: bool = crate::slptrial::REUSE;
+    final_probe: bool = crate::slptrial::FINAL_PROBE;
+}
+
+/// What a unit added to the counters of its thread: the refusals of the lane pairing
+/// (crate::slp::take_refusals), the loops left unpipelined (crate::sched::skipped_large), the
+/// proven rewrites (crate::peep_proven::stats) and the allocator's rematerialisations and
+/// spill code (crate::regalloc::remats, crate::regalloc::spill_cost).
+#[derive(Default)]
+pub(crate) struct Tally {
+    refusals: Vec<String>,
+    skipped_large: u64,
+    stats: std::collections::BTreeMap<&'static str, u64>,
+    remats: usize,
+    spill_cost: u64,
+}
+
+impl Tally {
+    // TRLC-LINKS: REQ-TC-1390
+    /// This thread's counters, set back to zero.
+    pub(crate) fn take() -> Tally {
+        Tally {
+            refusals: crate::slp::REFUSALS.with(|r| std::mem::take(&mut *r.borrow_mut())),
+            skipped_large: crate::sched::SKIPPED_LARGE.with(|c| c.replace(0)),
+            stats: crate::peep_proven::STATS.with(|s| std::mem::take(&mut *s.borrow_mut())),
+            remats: crate::regalloc::REMATS.with(|c| c.replace(0)),
+            spill_cost: crate::regalloc::SPILL_COST.with(|c| c.replace(0)),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1390
+    /// Adds the counts to this thread's, as if the unit had run here (the refusals kept up to
+    /// the 256 crate::slp keeps).
+    pub(crate) fn add(self) {
+        crate::slp::REFUSALS.with(|r| {
+            let mut r = r.borrow_mut();
+            let room = 256usize.saturating_sub(r.len());
+            r.extend(self.refusals.into_iter().take(room));
+        });
+        crate::sched::SKIPPED_LARGE.with(|c| c.set(c.get() + self.skipped_large));
+        crate::peep_proven::STATS.with(|s| {
+            let mut s = s.borrow_mut();
+            for (k, v) in self.stats {
+                *s.entry(k).or_insert(0) += v;
+            }
+        });
+        crate::regalloc::REMATS.with(|c| c.set(c.get() + self.remats));
+        crate::regalloc::SPILL_COST.with(|c| c.set(c.get() + self.spill_cost));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// The threads [`map`] may use: `SIR_CLOCK_JOBS` (the budget the kernel search keeps to), one
+/// when `SHARC_CC_PAR_FUNCS` is off.
+pub(crate) fn jobs() -> usize {
+    if !sir::clock::settings::switch_on("SHARC_CC_PAR_FUNCS") {
+        return 1;
+    }
+    sir::clock::settings::number("SIR_CLOCK_JOBS").max(1) as usize
+}
+
+// TRLC-LINKS: REQ-TC-1390
+/// `f` of every unit, in the order of `units`: on this thread and on as many more as there are
+/// free places among [`jobs`] (sharc_ksyn::idle::try_place; none free: on this thread
+/// alone), the largest units (`size`) first, each with this thread's settings ([`Settings`])
+/// and its counts added to this thread's in the order of the units ([`Tally`]). This thread
+/// counts against the threads of search while it works (sharc_ksyn::idle::working). A unit
+/// that panics panics here.
+pub(crate) fn map<U: Sync, R: Send>(
+    units: &[U],
+    size: impl Fn(&U) -> usize,
+    f: impl Fn(&U) -> R + Sync,
+) -> Vec<R> {
+    let jobs = jobs();
+    if jobs <= 1 || units.len() <= 1 {
+        return sharc_ksyn::idle::working(|| units.iter().map(&f).collect());
+    }
+    let settings = Settings::capture();
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(size(&units[i])));
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<Option<(R, Tally)>>> = Mutex::new((0..units.len()).map(|_| None).collect());
+    let work = || loop {
+        let k = next.fetch_add(1, Ordering::SeqCst);
+        let Some(&i) = order.get(k) else {
+            break;
+        };
+        let r = f(&units[i]);
+        let t = Tally::take();
+        done.lock().unwrap_or_else(|e| e.into_inner())[i] = Some((r, t));
+    };
+    let own = Tally::take();
+    let room = u32::try_from(jobs).unwrap_or(u32::MAX);
+    std::thread::scope(|s| {
+        let mut helpers = Vec::new();
+        while helpers.len() + 1 < jobs.min(units.len()) && sharc_ksyn::idle::try_place(room) {
+            let h = std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(s, || {
+                    let _place = Place;
+                    settings.run(work);
+                })
+                .expect("a compile thread");
+            helpers.push(h);
+        }
+        sharc_ksyn::idle::working(work);
+        for h in helpers {
+            if let Err(p) = h.join() {
+                std::panic::resume_unwind(p);
+            }
+        }
+    });
+    own.add();
+    let done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.into_iter()
+        .map(|d| {
+            let (r, t) = d.expect("every unit ran");
+            t.add();
+            r
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1393
+/// `(a(), b())`, with `b` on a thread of its own with this thread's settings ([`Settings`];
+/// its counts added to this thread's after `a`'s) while this thread runs `a`, when
+/// `SHARC_CC_PAR_FUNCS` and [`jobs`] allow; else one after the other. Two independent compiles
+/// of the same source (crate::clockgain). The thread of `b` counts against the threads of
+/// search while it works (sharc_ksyn::idle::working).
+pub(crate) fn beside<A: Send, B: Send>(
+    a: impl FnOnce() -> A,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    if jobs() <= 1 {
+        let x = a();
+        return (x, b());
+    }
+    let settings = Settings::capture();
+    let (x, (y, t)) = std::thread::scope(|s| {
+        let h = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(s, || {
+                settings.run(|| {
+                    let y = sharc_ksyn::idle::working(b);
+                    (y, Tally::take())
+                })
+            })
+            .expect("a compile thread");
+        let x = a();
+        match h.join() {
+            Ok(v) => (x, v),
+            Err(p) => std::panic::resume_unwind(p),
+        }
+    });
+    t.add();
+    (x, y)
+}
+
+/// A place taken with sharc_ksyn::idle::try_place, given back when dropped.
+pub(crate) struct Place;
+
+impl Drop for Place {
+    // TRLC-LINKS: REQ-TC-1390
+    fn drop(&mut self) {
+        sharc_ksyn::idle::leave_place();
+    }
+}

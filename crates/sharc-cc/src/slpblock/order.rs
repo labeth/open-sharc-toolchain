@@ -45,7 +45,7 @@ pub(super) struct Sched {
 
 thread_local! {
     /// The pressure-aware order is off ([`without_press`]).
-    static PRESS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PRESS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A region took the pressure-aware order and it differs from [`interleave`]'s
     /// ([`recording_press`]).
     static PRESS_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -58,6 +58,12 @@ pub(crate) fn without_press<T>(f: impl FnOnce() -> T) -> T {
     let out = f();
     PRESS_OFF.with(|c| c.set(old));
     out
+}
+
+// TRLC-LINKS: REQ-TC-1392
+/// Notes that a region took the pressure-aware order (on another thread, crate::orders).
+pub(crate) fn note_press_used() {
+    PRESS_USED.with(|c| c.set(true));
 }
 
 // TRLC-LINKS: REQ-TC-175, REQ-TC-341

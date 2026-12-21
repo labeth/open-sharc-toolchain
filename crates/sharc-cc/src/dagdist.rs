@@ -45,7 +45,7 @@ pub fn run(mf: &mut MFunc) {
 }
 
 thread_local! {
-    static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-096

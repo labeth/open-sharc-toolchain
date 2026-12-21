@@ -188,7 +188,7 @@ struct Sel<'a> {
 }
 
 thread_local! {
-    static FIXED_M: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static FIXED_M: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // TRLC-LINKS: REQ-TC-052
