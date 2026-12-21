@@ -6,7 +6,7 @@ requirements:
     shall keep the kernel search's result in a per-user cache file, appended under a lock with a check per record,
     replay a record of that file only when its check, key and replay hold, and compile as without a cache when the file
     cannot be written.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent cache1 on 2026-12-21 under REQ-TC-782, REQ-TC-834 and REQ-TC-1276; docs/design/clocking.md 4.25
     (the kernel search cache), docs/design/ksyn.md 5 (Cache). crates/sharc-ksyn/src/cache.rs (the line form with the
@@ -17,6 +17,7 @@ requirements:
     The library's default stays no cache, so sharc-bench and the in-process tests write no user file; CI sets
     SIR_CLOCK_CACHE=0. A hit replays the attempt a search of the same key recorded, so a warm compile gives the cold
     compile's kernel byte for byte.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical default: 192 of 192 listings identical against main with the cache off, empty and warm; trk on both CPUs cold == warm == main; damaged, read-only and concurrent cache files tested (tests/kernel_cache.rs, cache_file.rs); CI and tests run with SIR_CLOCK_CACHE=0; -fno-kernel-cache and SIR_CLOCK_CACHE=0 turn it off; trk 2156x 558 s cold to 120 s warm.
   realizes:
   - CAP-TC-COMPILE
   category: functional
