@@ -1700,11 +1700,20 @@ with the quiet one while the compile waits for it, the search a request waits fo
 that, and with the quiet search listed twice, the first measurement of the early search was 714 s against
 ctime4's 628 s. `SIR_CLOCK_EARLY=0` turns it off.
 
-**Measured** (wall seconds of `sharc-cc -c -O2 -ffast-math -mcpu=CPU trkp.sir`, the profile beside it,
-`SIR_CLOCK_JOBS` at its default 4, the machine shared with other jobs at a load of 5-9; ctime4's tip against this
-branch, run back to back; the objects equal):
+**Measured** (wall seconds of `sharc-cc -c -O2 -ffast-math -mcpu=CPU trkp.sir` with the profile beside it,
+and of rotary's module; `SIR_CLOCK_JOBS` at its default 4; ctime4's tip against this branch, run back to back on
+a machine of 8 threads shared with other jobs at a load of 11-14, about 1.5 to 2 times an idle machine's times;
+the objects equal; cold: an empty search cache, warm: the cache the cold run left):
 
-MEASURED_TABLE
+| compile | 2156x before | 2156x after | 2146x before | 2146x after |
+|---|---|---|---|---|
+| trk cold | 578 | 461 | 402 | 261 |
+| trk warm | 244 | 134 | 334 | 218 |
+| rotary | 101 | 71 | 84 | 74 |
+
+On the 2146x the search (68 s) is now hidden behind the decision's compiles; on the 2156x the plan kernel's race is
+still the cold compile's longest part (303 s waited for at this load). With 8 threads instead of 4 a warm trk
+compile took 150 s against 146 s on the 2156x and 238 s against 275 s on the 2146x; the default stays 4.
 
 **Not done.** The search itself (about 140-250 s cold on the 2156x) is the larger part of a cold compile and is
 untouched here; 60 s for a cold compile of trk needs a faster search. In a warm compile the searched compile's
