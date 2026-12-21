@@ -9,7 +9,9 @@
  *                           the same value widened exactly to binary64
  *   s PREC BITS             the shortest decimal (shortest.c)
  *   i FORMAT VALUE          printf of one 64-bit integer argument (%lld etc.), then a tab and
- *                           glibc's
+ *                           glibc's; "DIFFERS" when the integer-only functions (iprintf.c)
+ *                           write another text
+ *   n FORMAT                the integer-only snprintf of 65 and 66: text and length
  * FORMAT runs to the end of the line. */
 #include <math.h>
 #include <stdarg.h>
@@ -17,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "libc.h"
+
+int __sharc_vsniprintf(char *restrict, unsigned, const char *restrict, va_list);
 
 int __sharc_putchar(int c)
 {
@@ -48,10 +52,20 @@ static double widen(const struct sc_fp *v)
     return v->neg ? -m : m;
 }
 
+static int ours_int(char *buf, unsigned n, const char *fmt, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, fmt);
+    r = __sharc_vsniprintf(buf, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
 int main(void)
 {
     static char line[100000];
-    static char out[4096], ref[4096];
+    static char out[4096], ref[4096], alt[4096];
     while (fgets(line, sizeof line, stdin)) {
         size_t len = strlen(line);
         if (len && line[len - 1] == '\n')
@@ -106,7 +120,12 @@ int main(void)
             t++;
             ours(out, sizeof out, 0, t, x);
             snprintf(ref, sizeof ref, t, x);
+            if (ours_int(alt, sizeof alt, t, x) != (int)strlen(alt) || strcmp(alt, out) != 0)
+                strcpy(out, "DIFFERS");
             printf("%s\t%s\n", out, ref);
+        } else if (line[0] == 'n') {
+            int r = ours_int(out, sizeof out, line + 2, 65, 66);
+            printf("%s %d\n", out, r);
         }
     }
     return 0;

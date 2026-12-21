@@ -136,7 +136,13 @@ fn strings(rng: &mut Rng) -> Vec<String> {
             let h = Dec::of(2 * m + 1, e - 1);
             let t = h.text(h.lead(), h.last);
             out.push(format!("{}.{}e{}", &t[..1], &t[1..], h.lead()));
-            out.push(format!("{}.{}{}1e{}", &t[..1], &t[1..], "0".repeat(140), h.lead()));
+            out.push(format!(
+                "{}.{}{}1e{}",
+                &t[..1],
+                &t[1..],
+                "0".repeat(140),
+                h.lead()
+            ));
         }
     }
     out
@@ -154,7 +160,13 @@ struct Ran {
 
 impl Ran {
     fn word(&mut self, name: &str, k: u32) -> u32 {
-        let a = self.exe.symbols.iter().find(|x| x.name == name).unwrap().value;
+        let a = self
+            .exe
+            .symbols
+            .iter()
+            .find(|x| x.name == name)
+            .unwrap()
+            .value;
         simrun::read_dm32(&mut self.s, a + k).unwrap()
     }
     /// The NUL-terminated string at word k of `name`.
@@ -193,7 +205,14 @@ fn check(args: &[&str]) {
         .replace("NV", &vals.len().to_string())
         .replace("NS", &strs.len().to_string())
         .replace("VALS", &vtext.join(", "))
-        .replace("STRS", &strs.iter().map(|s| c_string(s)).collect::<Vec<_>>().join(", "));
+        .replace(
+            "STRS",
+            &strs
+                .iter()
+                .map(|s| c_string(s))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
     let (code, cycles, s, exe) = simrun::run_c_program_opts(&[("conv.c", &src)], &o).unwrap();
     assert_eq!(code, 0);
     let mut r = Ran { s, exe };
@@ -226,7 +245,13 @@ fn check(args: &[&str]) {
     // strtof, __sharc_strtof40, strtod
     for (k, s) in strs.iter().enumerate() {
         let w = |r: &mut Ran, j: u32| r.word("_pbits", 5 * k as u32 + j);
-        let (f, used, x0, x1, d) = (w(&mut r, 0), w(&mut r, 1), w(&mut r, 2), w(&mut r, 3), w(&mut r, 4));
+        let (f, used, x0, x1, d) = (
+            w(&mut r, 0),
+            w(&mut r, 1),
+            w(&mut r, 2),
+            w(&mut r, 3),
+            w(&mut r, 4),
+        );
         let (rf, ru) = convref::parse(s, 24);
         let rx = convref::to_bits(32, convref::parse(s, 32).0);
         let rf = convref::to_bits(24, rf) as u32;
@@ -277,4 +302,57 @@ fn conversions_2156x_double32() {
 #[test]
 fn conversions_2156x_double40() {
     check(&["-mcpu=adsp-2156x", "-fdouble=40"]);
+}
+
+// TRLC-LINKS: REQ-TC-1492, REQ-TC-1495, REQ-TC-1496
+#[test]
+fn conversions_2156x_long_double40() {
+    check(&["-mcpu=adsp-2156x", "-flong-double=40"]);
+}
+
+/// A program that prints integers with __SHARC_INTEGER_PRINTF__, through the hook and into a
+/// buffer.
+const INT_PROG: &str = r#"
+#define __SHARC_INTEGER_PRINTF__
+#include <stdio.h>
+char hook[100];
+char buf[100];
+int hook_n;
+int __sharc_putchar(int c)
+{
+    hook[hook_n++] = (char)c;
+    return c;
+}
+int main(void)
+{
+    volatile int x = -1234567;
+    int n = printf("%d|%08x|%-5s|%c\n", x, 0xbeefu, "ab", 'z');
+    n += snprintf(buf, sizeof buf, "%llu %+d", 18446744073709551615ull, x);
+    n += sprintf(buf + 40, "%o %d", 8u, 5);
+    return n;
+}
+"#;
+
+// TRLC-LINKS: REQ-TC-1497
+/// The integer-only functions print, in every double model, and link no float formatter.
+#[test]
+fn integer_printf_links_no_float_formatter() {
+    for args in [
+        &["-fdouble=32"][..],
+        &["-fdouble=40"],
+        &["-fdouble=64", "-mcpu=adsp-2156x"],
+    ] {
+        let o = parse_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        let (code, _, s, exe) = simrun::run_c_program_opts(&[("ip.c", INT_PROG)], &o).unwrap();
+        let has = |n: &str| exe.symbols.iter().any(|s| s.name == n);
+        assert!(has("___sharc_vformat"), "{args:?}: the engine is linked");
+        for n in ["___sharc_fmt_fp", "___sharc_dec_set", "___sharc_fp_from32"] {
+            assert!(!has(n), "{args:?}: {n} is linked");
+        }
+        let mut r = Ran { s, exe };
+        assert_eq!(r.text("_hook", 0), "-1234567|0000beef|ab   |z\n");
+        assert_eq!(r.text("_buf", 0), "18446744073709551615 -1234567");
+        assert_eq!(r.text("_buf", 40), "10 5");
+        assert_eq!(code, 26 + 29 + 4);
+    }
 }

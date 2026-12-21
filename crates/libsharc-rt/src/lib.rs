@@ -83,7 +83,10 @@ pub const LIBC: &[(&str, &str)] = &[
     ("fpfmt.c", include_str!("libc/fpfmt.c")),
     ("fpscan.c", include_str!("libc/fpscan.c")),
     ("shortest.c", include_str!("libc/shortest.c")),
+    ("put.c", include_str!("libc/put.c")),
     ("vformat.c", include_str!("libc/vformat.c")),
+    ("fpprintf.c", include_str!("libc/fpprintf.c")),
+    ("iprintf.c", include_str!("libc/iprintf.c")),
     ("printf.c", include_str!("libc/printf.c")),
     ("printf40.c", include_str!("libc/printf40.c")),
     ("printf_ld40.c", include_str!("libc/printf_ld40.c")),
@@ -103,7 +106,10 @@ pub const LIBC_HOST: &[&str] = &[
     "fpfmt.c",
     "fpscan.c",
     "shortest.c",
+    "put.c",
     "vformat.c",
+    "fpprintf.c",
+    "iprintf.c",
 ];
 
 // TRLC-LINKS: REQ-TC-1497

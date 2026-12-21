@@ -45,6 +45,9 @@ one-character hook that the program defines. Each source file is a lazy link mem
   - A value beyond the range gives ±infinity (`HUGE_VAL`).
   - A rounded value below 2^-126 gives ±0. The formats have no subnormals, and the rounding uses
     an unbounded exponent and then flushes, as the hardware's arithmetic does (`sir::arith`).
+  - The compiler rounds floating constants the same way (`cfront::fpconst`), so `strtof("x")` and
+    the constant `xf` have the same bits (C11 6.4.4.2p7 recommends this). For example,
+    `1.1754943e-38` is 0. IEEE's subnormal rounding would give 2^-126 for it.
   - NaN is the SHARC's NaN, all ones.
   - No errno is set.
 - **Integers.** `strtol` and `strtoul` take bases 0 and 2 to 36 and saturate at the range ends.
@@ -70,6 +73,23 @@ does for libm:
   the 40-bit functions with `__f40`. So every member links with code of any `-fdouble`
   (docs/abi.md, float ABI tags).
 - `float` and `int` arguments need no mapping.
+
+## Integer-only programs
+
+A function that takes any format string has to be able to print a floating value, so `printf` and
+its family always link the float formatter. A program that prints no floating values can leave it
+out: with `__SHARC_INTEGER_PRINTF__` defined (`-D__SHARC_INTEGER_PRINTF__`, or a `#define` before
+the include), `<stdio.h>` maps the six functions to `__sharc_iprintf`, `__sharc_sniprintf`,
+`__sharc_siprintf`, `__sharc_viprintf`, `__sharc_vsniprintf` and `__sharc_vsiprintf` (`iprintf.c`).
+
+- They convert `%d %i %u %o %x %X %c %s %p %%` exactly as the full set does. The same engine runs;
+  it reaches the float formatter through a function pointer, which is null here.
+- At a floating conversion they stop converting, and write the rest of the format as it stands.
+  They cannot step over the argument, because its size depends on the caller's `double`.
+- One set serves every `-fdouble` model, `-fdouble=64` too.
+- The choice belongs to the program, not to the compiler. Replacing the calls that have no floating
+  argument (as GCC does for some C libraries) would bypass a program's own `printf`, and
+  `vprintf` wrappers would still need the full set.
 
 ## Algorithms
 
@@ -137,13 +157,16 @@ does for libm:
     the overflow tie at 2^128 - 2^103 and 2^128 - 2^95, the flush boundary below 2^-126, NaN).
   - `shortest_and_full_precision_round_trip`: shortest digits equal to the reference's, and
     both they and `%.8e`/`%.10e` read back to the same bits.
-  - `integers_match_glibc`: the integer conversions with flags, width and precision.
+  - `integers_match_glibc`: the integer conversions with flags, width and precision, through the
+    full and the integer-only functions.
+  - `integer_only_functions_stop_at_a_floating_conversion`.
   - `SHARC_CONV_CASES=n` sets the number of random values per check (default 8000).
 - `crates/sharc-cc/tests/conv40_sim.rs` compiles one program for the ADSP-2146x and the
   ADSP-2156x, with `-fdouble=32`, `-fdouble=40` and `-flong-double=40`. It runs `snprintf` (a
   `double` argument in the model's format), the shortest digits, `strtof`, `strtod` and
   `__sharc_strtof40` on sampled values and hard strings, and `printf`/`puts` into the program's
-  own `__sharc_putchar`. Every result must equal the reference's.
+  own `__sharc_putchar`. Every result must equal the reference's. A second program checks the
+  integer-only functions, and that no part of the float formatter is linked with them.
 
 ## Cost
 

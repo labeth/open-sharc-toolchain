@@ -76,8 +76,16 @@ int __sharc_dec_low(const struct sc_dec *x);
 
 /* ------------------------------------------------------------------ output */
 
+struct sc_sink;
+struct sc_spec;
+
+/* Formats one floating argument, given as its words w0 (and w1 when ext: a 40-bit value). */
+typedef void (*sc_fp_arg)(struct sc_sink *s, const struct sc_spec *sp, int ext, sc_u32 w0,
+                          sc_u32 w1);
+
 /* Where formatted characters go: SC_COUNT counts only, SC_BUF writes [p, end),
- * SC_UNBOUNDED writes from p on, SC_HOOK calls __sharc_putchar. n counts every character. */
+ * SC_UNBOUNDED writes from p on, SC_HOOK calls __sharc_putchar. n counts every character.
+ * fp formats floating arguments for __sharc_vformat; 0 in the integer-only functions. */
 #define SC_COUNT 0
 #define SC_BUF 1
 #define SC_UNBOUNDED 2
@@ -87,6 +95,7 @@ struct sc_sink {
     char *end;
     int n;
     int kind;
+    sc_fp_arg fp;
 };
 void __sharc_put(struct sc_sink *s, int c);
 /* Prints positions hi down to lo of x (zeros outside its range). */

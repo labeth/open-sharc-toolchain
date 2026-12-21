@@ -16,8 +16,8 @@ pub fn harness() -> PathBuf {
 }
 
 fn build() -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("convhost-{}", std::process::id()));
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("convhost-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut args: Vec<String> = ["-O2", "-std=gnu11", "-w"]
         .iter()
@@ -70,6 +70,10 @@ pub fn run(requests: &[String]) -> Vec<String> {
     let lines: Vec<String> = out.lines().map(|l| l.unwrap()).collect();
     writer.join().unwrap();
     assert!(child.wait().unwrap().success());
-    assert_eq!(lines.len(), requests.len(), "harness answered too few lines");
+    assert_eq!(
+        lines.len(),
+        requests.len(),
+        "harness answered too few lines"
+    );
     lines
 }

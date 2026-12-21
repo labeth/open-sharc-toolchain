@@ -6,7 +6,9 @@
  * read 64-bit arguments). Floating arguments are read as words, so the engine needs no
  * floating type: one word holds a float (a double of the default model, promoted), two words
  * a 40-bit value (bits 39-8, then 7-0; docs/abi.md), chosen per call by the mode (SC_D40 for
- * double, SC_LD40 for long double). Conversions it does not know are printed as written. */
+ * double, SC_LD40 for long double). The sink names the function that formats them (fpprintf.c),
+ * so that the integer-only functions (iprintf.c) do not link it. Conversions the engine does not
+ * know are printed as written. */
 #include "libc.h"
 
 static const sc_u32 sc_p10[10] = {1u,        10u,        100u,        1000u,     10000u,
@@ -278,14 +280,20 @@ int __sharc_vformat(struct sc_sink *s, const char *fmt, __builtin_va_list ap, in
         case 'G':
         case 'a':
         case 'A': {
-            struct sc_fp v;
-            int ext = (mode & (len == 'L' ? SC_LD40 : SC_D40)) != 0;
-            sc_u32 w0 = __builtin_va_arg(ap, unsigned);
+            int ext;
+            sc_u32 w0, w1 = 0;
+            if (!s->fp) {
+                /* The integer-only functions: the size of the argument is not known, so no
+                 * later one can be read either. The rest of the format is written as it is. */
+                while (*start)
+                    __sharc_put(s, *start++);
+                return s->n;
+            }
+            w0 = __builtin_va_arg(ap, unsigned);
+            ext = (mode & (len == 'L' ? SC_LD40 : SC_D40)) != 0;
             if (ext)
-                __sharc_fp_from40(&v, w0, __builtin_va_arg(ap, unsigned));
-            else
-                __sharc_fp_from32(&v, w0);
-            __sharc_fmt_fp(s, &sp, &v);
+                w1 = __builtin_va_arg(ap, unsigned);
+            s->fp(s, &sp, ext, w0, w1);
             break;
         }
         case '%':
@@ -298,42 +306,4 @@ int __sharc_vformat(struct sc_sink *s, const char *fmt, __builtin_va_list ap, in
         }
     }
     return s->n;
-}
-
-// TRLC-LINKS: REQ-TC-1492
-int __sharc_vsnprintf_m(char *buf, unsigned n, const char *fmt, __builtin_va_list ap, int mode)
-{
-    struct sc_sink s;
-    s.p = buf;
-    s.end = n ? buf + (n - 1u) : buf;
-    s.n = 0;
-    s.kind = n ? SC_BUF : SC_COUNT;
-    __sharc_vformat(&s, fmt, ap, mode);
-    if (n)
-        *s.p = 0;
-    return s.n;
-}
-
-// TRLC-LINKS: REQ-TC-1492
-int __sharc_vsprintf_m(char *buf, const char *fmt, __builtin_va_list ap, int mode)
-{
-    struct sc_sink s;
-    s.p = buf;
-    s.end = buf;
-    s.n = 0;
-    s.kind = SC_UNBOUNDED;
-    __sharc_vformat(&s, fmt, ap, mode);
-    *s.p = 0;
-    return s.n;
-}
-
-// TRLC-LINKS: REQ-TC-1493
-int __sharc_vprintf_m(const char *fmt, __builtin_va_list ap, int mode)
-{
-    struct sc_sink s;
-    s.p = 0;
-    s.end = 0;
-    s.n = 0;
-    s.kind = SC_HOOK;
-    return __sharc_vformat(&s, fmt, ap, mode);
 }

@@ -53,6 +53,15 @@ fn cases() -> usize {
         .unwrap_or(8000)
 }
 
+/// `total` cases in batches of at most 5000 (a long sweep would not fit in memory as one):
+/// the batch sizes, at least one.
+fn batches(total: usize) -> Vec<usize> {
+    const MAX: usize = 5000;
+    (0..total.div_ceil(MAX).max(1))
+        .map(|k| (total - (k * MAX).min(total)).min(MAX))
+        .collect()
+}
+
 /// The harness's words of an encoding: (w0, w1) of the 40-bit format, (bits, 0) of float.
 fn words(p: u32, bits: u64) -> (u64, u64) {
     if p == 24 {
@@ -80,8 +89,8 @@ const FORMATS: &[(&str, Option<(char, i32)>)] = &[
     ("%.1g", Some(('g', 1))),
     ("%.9g", Some(('g', 9))),
     ("%.11g", Some(('g', 11))),
-    ("%#g", None),
-    ("%#.3g", None),
+    ("%#g", Some(('#', 6))),
+    ("%#.3g", Some(('#', 3))),
     ("%a", Some(('a', -1))),
     ("%A", None),
     ("%.0a", Some(('a', 0))),
@@ -103,15 +112,63 @@ fn reference(p: u32, v: Fp, conv: char, prec: i32) -> String {
         'e' => convref::fmt_e(v, prec),
         'f' => convref::fmt_f(v, prec),
         'g' => convref::fmt_g(v, prec),
+        '#' => fmt_g_alt(v, prec),
         _ => convref::fmt_a(v, p, prec),
     }
+}
+
+/// `%#.<prec>g` (C11 7.21.6.1p8, prec > 0) from the reference's %e and %f: the style from the
+/// exponent X of the %e text, all digits kept, always a point.
+fn fmt_g_alt(v: Fp, prec: i32) -> String {
+    let e = convref::fmt_e(v, prec - 1);
+    let Some((mant, x)) = e.split_once('e') else {
+        return e; // infinity, NaN
+    };
+    let x: i32 = x.parse().unwrap();
+    if prec > x && x >= -4 {
+        let f = convref::fmt_f(v, prec - 1 - x);
+        return if f.contains('.') { f } else { f + "." };
+    }
+    if mant.contains('.') {
+        e
+    } else {
+        e.replace('e', ".e")
+    }
+}
+
+/// Whether `glibc` is `ours` without the zeros after a mantissa of 1: glibc (seen in 2.44)
+/// prints 999.66 with `%#.3g` as `1.e+03`, where C11 asks for `1.00e+03`. It loses the zeros
+/// when rounding to the precision carries into a new digit and so changes the style to %e.
+fn glibc_lost_zeros(f: &str, ours: &str, glibc: &str) -> bool {
+    let (Some((m, x)), Some((gm, gx))) = (ours.split_once('e'), glibc.split_once('e')) else {
+        return false;
+    };
+    let one = gm.trim_start_matches('-') == "1.";
+    f.starts_with("%#") && f.ends_with('g') && x == gx && one && m.trim_end_matches('0') == gm
+}
+
+// TRLC-LINKS: REQ-TC-1492
+#[test]
+fn glibc_difference_is_the_known_one() {
+    assert!(glibc_lost_zeros("%#.3g", "-1.00e+03", "-1.e+03"));
+    assert!(!glibc_lost_zeros("%#.3g", "1.10e+03", "1.1e+03"));
+    assert!(!glibc_lost_zeros("%.3e", "1.00e+03", "1.e+03"));
+    let v = convref::from_bits(32, 0xc4_79ea_5cbf); // -999.66...
+    assert_eq!(fmt_g_alt(v, 3), "-1.00e+03");
+    assert_eq!(fmt_g_alt(v, 4), "-999.7");
 }
 
 // TRLC-LINKS: REQ-TC-1492
 #[test]
 fn printf_matches_glibc_and_the_reference() {
-    let n = cases() / 4;
     let mut rng = Rng(0x00c0_ffee_1234_5678);
+    for n in batches(cases() / 4) {
+        check_printf(&mut rng, n);
+    }
+}
+
+/// `n` random values and the edge values of each format through every one of [`FORMATS`].
+fn check_printf(rng: &mut Rng, n: usize) {
     let mut req = Vec::new();
     let mut want = Vec::new();
     for p in [24u32, 32] {
@@ -135,13 +192,15 @@ fn printf_matches_glibc_and_the_reference() {
         } else {
             glibc.to_string()
         };
-        if ours != glibc {
+        if ours != glibc && !glibc_lost_zeros(f, ours, &glibc) {
             bad.push(format!("p{p} {bits:#x} {f}: ours {ours:?} glibc {glibc:?}"));
         }
         if let Some((conv, prec)) = r {
             let rf = reference(p, v, conv, prec);
             if ours != rf {
-                bad.push(format!("p{p} {bits:#x} {f}: ours {ours:?} reference {rf:?}"));
+                bad.push(format!(
+                    "p{p} {bits:#x} {f}: ours {ours:?} reference {rf:?}"
+                ));
             }
         }
     }
@@ -208,7 +267,10 @@ fn hard_strings(p: u32, rng: &mut Rng, n: usize) -> Vec<String> {
         let txt = h.text(h.lead(), h.last);
         let sci = |t: &str| format!("{}.{}e{}", &t[..1], &t[1..], h.lead());
         out.push(sci(&txt));
-        out.push(sci(&format!("{txt}{}1", "0".repeat(rng.below(160) as usize))));
+        out.push(sci(&format!(
+            "{txt}{}1",
+            "0".repeat(rng.below(160) as usize)
+        )));
         let mut below: Vec<u8> = txt.bytes().collect();
         let mut i = below.len() - 1;
         while below[i] == b'0' {
@@ -217,7 +279,10 @@ fn hard_strings(p: u32, rng: &mut Rng, n: usize) -> Vec<String> {
         }
         below[i] -= 1;
         let below = String::from_utf8(below).unwrap();
-        out.push(sci(&format!("{below}{}", "9".repeat(1 + rng.below(160) as usize))));
+        out.push(sci(&format!(
+            "{below}{}",
+            "9".repeat(1 + rng.below(160) as usize)
+        )));
         // the value itself with 6..13 digits, and its exact digits
         let x = Dec::of(m, e);
         let k = 5 + rng.below(9) as i32;
@@ -235,20 +300,70 @@ fn hard_strings(p: u32, rng: &mut Rng, n: usize) -> Vec<String> {
         let hd: String = (0..1 + rng.below(20))
             .map(|_| char::from_digit(rng.below(16) as u32, 16).unwrap())
             .collect();
-        out.push(format!("0x{}.{}p{}", &hd[..1], &hd[1..], rng.below(300) as i64 - 150));
+        out.push(format!(
+            "0x{}.{}p{}",
+            &hd[..1],
+            &hd[1..],
+            rng.below(300) as i64 - 150
+        ));
     }
     for s in [
-        "0", "-0", "+0.0e10", "inf", "-INF", "Infinity", "-infinityx", "nan", "NAN(abc_1)",
-        "nan(", "nan()", " \t\u{b}\u{c}\r1.5", "1e", "1e+", "1.e5", ".5", ".", "-.e1", "0x", "0x.", "0x.8",
-        "0X1P-126", "0x1.fffffep127", "0x1.ffffffp127", "0x1.fffffffep127", "0x1.ffffffffp127",
-        "0x1p-127", "0x1.ffffffp-127", "0x1.ffffffffp-127", "1e-38", "1e-39", "1e-45",
-        "3.4028235e38", "3.40282357e38", "1e39", "1e40", "1e400", "1e-400", "1e999999999999",
-        "0.000000000000000000000000000000000000000000000000001e51", "7.038531e-26",
-        "8.589973e9", "1.00000005960464477539062499", "1.000000059604644775390625",
-        "1.00000005960464477539062501", "1.00000000023283064365386962890625",
-        "1.000000000232830643653869628906249999", "4294967295.5", "4294967296.5",
-        "2147483648.4999999999", "123456789012345678901234567890", "1.17549435e-38",
-        "1.1754943e-38", "1.17549428e-38", "1.1754942807573643e-38", "1.1754942807573644e-38",
+        "0",
+        "-0",
+        "+0.0e10",
+        "inf",
+        "-INF",
+        "Infinity",
+        "-infinityx",
+        "nan",
+        "NAN(abc_1)",
+        "nan(",
+        "nan()",
+        " \t\u{b}\u{c}\r1.5",
+        "1e",
+        "1e+",
+        "1.e5",
+        ".5",
+        ".",
+        "-.e1",
+        "0x",
+        "0x.",
+        "0x.8",
+        "0X1P-126",
+        "0x1.fffffep127",
+        "0x1.ffffffp127",
+        "0x1.fffffffep127",
+        "0x1.ffffffffp127",
+        "0x1p-127",
+        "0x1.ffffffp-127",
+        "0x1.ffffffffp-127",
+        "1e-38",
+        "1e-39",
+        "1e-45",
+        "3.4028235e38",
+        "3.40282357e38",
+        "1e39",
+        "1e40",
+        "1e400",
+        "1e-400",
+        "1e999999999999",
+        "0.000000000000000000000000000000000000000000000000001e51",
+        "7.038531e-26",
+        "8.589973e9",
+        "1.00000005960464477539062499",
+        "1.000000059604644775390625",
+        "1.00000005960464477539062501",
+        "1.00000000023283064365386962890625",
+        "1.000000000232830643653869628906249999",
+        "4294967295.5",
+        "4294967296.5",
+        "2147483648.4999999999",
+        "123456789012345678901234567890",
+        "1.17549435e-38",
+        "1.1754943e-38",
+        "1.17549428e-38",
+        "1.1754942807573643e-38",
+        "1.1754942807573644e-38",
     ] {
         out.push(s.to_string());
     }
@@ -258,12 +373,18 @@ fn hard_strings(p: u32, rng: &mut Rng, n: usize) -> Vec<String> {
 // TRLC-LINKS: REQ-TC-1495
 #[test]
 fn reading_is_correctly_rounded() {
-    let n = cases() / 4;
     let mut rng = Rng(0x0dec_1a55_0000_0001);
+    for n in batches(cases() / 4) {
+        check_reading(&mut rng, n);
+    }
+}
+
+/// [`hard_strings`] around `n` random values of each format.
+fn check_reading(rng: &mut Rng, n: usize) {
     let mut req = Vec::new();
     let mut want = Vec::new();
     for p in [24u32, 32] {
-        for s in hard_strings(p, &mut rng, n) {
+        for s in hard_strings(p, rng, n) {
             req.push(format!("p {p} {s}"));
             let (v, used) = convref::parse(&s, p);
             want.push((p, s, convref::to_bits(p, v), used));
@@ -312,8 +433,16 @@ const CLASSIC: &[(u32, &str, u64)] = &[
     (32, "4294967296.5", 0x4f_8000_0000),
     (32, "4294967297", 0x4f_8000_0000), // tie at 2^32 + 1: to even
     (32, "4294967299", 0x4f_8000_0002),
-    (32, "340282366881324382206242438634996236288", 0x7f_8000_0000), // 2^128 - 2^95: tie
-    (32, "340282366881324382206242438634996236287", 0x7f_7fff_ffff),
+    (
+        32,
+        "340282366881324382206242438634996236288",
+        0x7f_8000_0000,
+    ), // 2^128 - 2^95: tie
+    (
+        32,
+        "340282366881324382206242438634996236287",
+        0x7f_7fff_ffff,
+    ),
     (32, "3.40282366e38", 0x7f_7fff_fff4),
     (32, "0x1.fffffffep127", 0x7f_7fff_ffff),
     (32, "nan", 0xff_ffff_ffff),
@@ -322,7 +451,10 @@ const CLASSIC: &[(u32, &str, u64)] = &[
 // TRLC-LINKS: REQ-TC-1495
 #[test]
 fn classic_hard_cases() {
-    let req: Vec<String> = CLASSIC.iter().map(|(p, s, _)| format!("p {p} {s}")).collect();
+    let req: Vec<String> = CLASSIC
+        .iter()
+        .map(|(p, s, _)| format!("p {p} {s}"))
+        .collect();
     let got = convhost::run(&req);
     for (line, &(p, s, want)) in got.iter().zip(CLASSIC) {
         let b = u64::from_str_radix(line.split(' ').next().unwrap(), 16).unwrap();
@@ -335,8 +467,14 @@ fn classic_hard_cases() {
 // TRLC-LINKS: REQ-TC-1496
 #[test]
 fn shortest_and_full_precision_round_trip() {
-    let n = cases() / 2;
     let mut rng = Rng(0x5407_7e57_0000_0003);
+    for n in batches(cases() / 2) {
+        check_round_trip(&mut rng, n);
+    }
+}
+
+/// `n` random values and the edge values of each format, printed and read back.
+fn check_round_trip(rng: &mut Rng, n: usize) {
     let mut vals = Vec::new();
     for p in [24u32, 32] {
         for _ in 0..n {
@@ -367,7 +505,9 @@ fn shortest_and_full_precision_round_trip() {
         let short = &got[2 * k];
         let rs = convref::shortest_text(p, v);
         if *short != rs {
-            bad.push(format!("p{p} {bits:#x}: shortest {short:?}, reference {rs:?}"));
+            bad.push(format!(
+                "p{p} {bits:#x}: shortest {short:?}, reference {rs:?}"
+            ));
         }
         for j in 0..2 {
             let b = u64::from_str_radix(read[2 * k + j].split(' ').next().unwrap(), 16).unwrap();
@@ -409,8 +549,18 @@ fn integers_match_glibc() {
     vals.extend((0..2000).map(|_| (rng.next() >> rng.below(64)) as i64));
     for v in vals {
         for f in [
-            "%lld", "%llu", "%llx", "%#llX", "%#llo", "%-25lld|", "%+.30lld", "% 22lld",
-            "%024lld", "%.0lld", "%#.0llo", "%-+#30llx|",
+            "%lld",
+            "%llu",
+            "%llx",
+            "%#llX",
+            "%#llo",
+            "%-25lld|",
+            "%+.30lld",
+            "% 22lld",
+            "%024lld",
+            "%.0lld",
+            "%#.0llo",
+            "%-+#30llx|",
         ] {
             req.push(format!("i {v} {f}"));
         }
@@ -424,5 +574,19 @@ fn integers_match_glibc() {
             a != b
         })
         .collect();
-    assert!(bad.is_empty(), "{} differ, first: {:?}", bad.len(), &bad[..bad.len().min(5)]);
+    assert!(
+        bad.is_empty(),
+        "{} differ, first: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(5)]
+    );
+}
+
+// TRLC-LINKS: REQ-TC-1497
+/// The integer-only functions write the same text (the harness answers `i` requests with both
+/// and reports a difference), and stop converting at a floating conversion.
+#[test]
+fn integer_only_functions_stop_at_a_floating_conversion() {
+    let got = convhost::run(&["n %d|%5.1f %s%%".to_string(), "n %x %c".to_string()]);
+    assert_eq!(got, ["65|%5.1f %s%% 13", "41 B 4"]);
 }

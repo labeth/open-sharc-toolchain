@@ -938,7 +938,16 @@ const STDIO: &str = r#"#ifndef __CFRONT_STDIO_H
  * link by that name). */
 #include <stddef.h>
 #define EOF (-1)
-#if __SHARC_DOUBLE_BITS__ == 40 && __SHARC_LONG_DOUBLE_BITS__ == 40
+/* A program without floating conversions can define __SHARC_INTEGER_PRINTF__ (before the
+ * include, or with -D) to use functions that do not link the float formatter. */
+#ifdef __SHARC_INTEGER_PRINTF__
+#define printf __sharc_iprintf
+#define vprintf __sharc_viprintf
+#define sprintf __sharc_siprintf
+#define vsprintf __sharc_vsiprintf
+#define snprintf __sharc_sniprintf
+#define vsnprintf __sharc_vsniprintf
+#elif __SHARC_DOUBLE_BITS__ == 40 && __SHARC_LONG_DOUBLE_BITS__ == 40
 #define printf __sharc_printf40
 #define vprintf __sharc_vprintf40
 #define sprintf __sharc_sprintf40

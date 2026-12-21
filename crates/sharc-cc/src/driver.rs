@@ -812,7 +812,11 @@ fn lazy_libm(o: &Opts) -> Result<Vec<sharc_ld::Input>, String> {
     } else {
         libm_objects()?
     };
-    let libc = if o.nostdlib { &[][..] } else { libc_objects(o.cpu)? };
+    let libc = if o.nostdlib {
+        &[][..]
+    } else {
+        libc_objects(o.cpu)?
+    };
     Ok(libm
         .iter()
         .chain(libc)

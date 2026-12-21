@@ -131,11 +131,13 @@ requirements:
 - id: REQ-TC-1497
   title: The driver links the stdio and conversion members only when a program uses them
   text: When sharc-cc links a program without -nostdlib, the toolchain shall offer the stdio and conversion members of
-    libsharc-rt as lazy inputs, so a program links only those it refers to.
+    libsharc-rt as lazy inputs, so a program links only those it refers to, and a program compiled with
+    __SHARC_INTEGER_PRINTF__ defined links no float formatter.
   status: draft
   notes: |-
     Drafted by agent conv40 on 2026-12-21 under ADR-TC-DOUBLE40 (docs/stdio.md). crates/libsharc-rt/src/lib.rs
-    (LIBC, libc_source), crates/sharc-cc/src/driver.rs (libc_objects, lazy_libm), built with -Os.
+    (LIBC, libc_source), crates/sharc-cc/src/driver.rs (libc_objects, lazy_libm), built with -Os. iprintf.c is the
+    integer-only printf family; fpprintf.c gives the engine its float formatter through a function pointer.
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -144,5 +146,6 @@ requirements:
   - FU-TC-CC-DRIVER
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-cc/tests/conv40_sim.rs (programs link with them); programs without stdio calls are
+  verificationCriteria: crates/sharc-cc/tests/conv40_sim.rs (programs link with them;
+    integer_printf_links_no_float_formatter); conv_host.rs integers_match_glibc; programs without stdio calls are
     unchanged (lazy members).

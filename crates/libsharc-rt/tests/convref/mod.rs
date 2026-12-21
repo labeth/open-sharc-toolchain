@@ -167,7 +167,11 @@ pub enum Fp {
     Inf(bool),
     Nan,
     /// (-1)^neg * m * 2^e, m with its top bit at p - 1.
-    Num { neg: bool, m: u64, e: i32 },
+    Num {
+        neg: bool,
+        m: u64,
+        e: i32,
+    },
 }
 
 /// The value of an encoding: float bits (p = 24) or the 40-bit register pattern (p = 32).
@@ -453,7 +457,11 @@ pub fn fmt_a(v: Fp, p: u32, prec: i32) -> String {
         let kept = f >> sh;
         let rem = f & ((1u64 << sh) - 1);
         let half = 1u64 << (sh - 1);
-        let odd = if digits == 0 { lead & 1 == 1 } else { kept & 1 == 1 };
+        let odd = if digits == 0 {
+            lead & 1 == 1
+        } else {
+            kept & 1 == 1
+        };
         let mut k = kept;
         if rem > half || (rem == half && odd) {
             k += 1;

@@ -141,18 +141,6 @@ int __sharc_dec_low(const struct sc_dec *x)
     return SC_NOPOS;
 }
 
-// TRLC-LINKS: REQ-TC-1492
-void __sharc_put(struct sc_sink *s, int c)
-{
-    s->n++;
-    if (s->kind == SC_HOOK) {
-        __sharc_putchar(c);
-    } else if (s->kind == SC_UNBOUNDED || (s->kind == SC_BUF && s->p < s->end)) {
-        *s->p = (char)c;
-        s->p++;
-    }
-}
-
 // TRLC-LINKS: REQ-TC-1491
 void __sharc_dec_emit(struct sc_sink *s, const struct sc_dec *x, int hi, int lo)
 {
