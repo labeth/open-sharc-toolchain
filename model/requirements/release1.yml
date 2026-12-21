@@ -4,7 +4,7 @@ requirements:
   title: A release archive of the tools that works outside the source tree
   text: The toolchain shall publish for each release tag a checksummed archive of its user-facing tools for x86-64
     Linux that builds a C program without files of the source tree.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent release1 on 2026-12-21 for the first release, v0.1.0. .github/workflows/release.yml (on a v*
     tag or a dispatch): builds sharc-build, sharc-cc, sharc-cc-tv, sharc-as, sharc-ld, sharc-ldr, sharc-romldr,
@@ -15,6 +15,7 @@ requirements:
     boot kernel are compiled into the tools (include_str!), and sharc-build finds sharc-cc next to itself, so the
     binaries need nothing else; sharc-cc-tv needs z3 and cvc5, sharc-faust needs Faust (docs/releases/INSTALL).
     The archive holds the licence texts and the release notes of the tag; SHA256SUMS is published beside it.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): release packaging only, no compiler output change; the archive of 14 tools was built and smoke-tested outside the source tree (first program built, both CPUs compiled); only the release job may write; tests/release.rs checks the permissions, the Rust pin and the packaged tool list.
   realizes:
   - CAP-TC-COMPILE
   category: functional
