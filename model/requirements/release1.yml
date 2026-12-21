@@ -2,9 +2,8 @@ schemaVersion: 3
 requirements:
 - id: REQ-TC-1410
   title: A release archive of the tools that works outside the source tree
-  text: The toolchain shall publish for each release tag an archive of its user-facing tools for x86-64 Linux that
-    compiles, links and packages a C program without files of the source tree, with the licence texts, the release
-    notes of the tag and a SHA-256 checksum file.
+  text: The toolchain shall publish for each release tag a checksummed archive of its user-facing tools for x86-64
+    Linux that builds a C program without files of the source tree.
   status: draft
   notes: |-
     Drafted by agent release1 on 2026-12-21 for the first release, v0.1.0. .github/workflows/release.yml (on a v*
@@ -15,6 +14,7 @@ requirements:
     with those notes; only that job may write. The run-time library, the C headers, the memory descriptions and the
     boot kernel are compiled into the tools (include_str!), and sharc-build finds sharc-cc next to itself, so the
     binaries need nothing else; sharc-cc-tv needs z3 and cvc5, sharc-faust needs Faust (docs/releases/INSTALL).
+    The archive holds the licence texts and the release notes of the tag; SHA256SUMS is published beside it.
   realizes:
   - CAP-TC-COMPILE
   category: functional

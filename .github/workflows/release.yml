@@ -2,6 +2,7 @@
 # writes SHA256SUMS and creates the GitHub release of the tag with docs/releases/<tag>.md as its notes (docs/ci.md, Releases).
 # The tools need no files of the source tree at run time (the run-time library, headers, memory descriptions and boot
 # kernel are compiled into them), so the archive holds the binaries alone.
+# TRLC-LINKS: REQ-TC-1410
 name: release
 on:
   push:
