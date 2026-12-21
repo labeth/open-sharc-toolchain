@@ -417,9 +417,10 @@ const MATH: &str = r#"#ifndef __CFRONT_MATH_H
  * change them). The format has no subnormals (PGR 11-6): a subnormal encoding reads as zero
  * and results below 2^-126 are flushed. No errno, no exception flags. In the default mode
  * double is float, and the double names are the float functions (object-like macros, so
- * &sin works); with -fdouble=40 they are the 40-bit functions __sharc_<name>40, and with
- * -fdouble=64 the plain names, neither provided yet: a double call fails to link with the
- * function named. */
+ * &sin works); with -fdouble=40 they are the 40-bit functions __sharc_<name>40 of the same
+ * library, and with -fdouble=64 the plain names, which are not provided: a double call
+ * fails to link with the function named. The long double names follow long double's format
+ * (the last block of this header). */
 typedef float float_t;
 typedef double double_t;
 
@@ -662,8 +663,8 @@ static inline float __sharc_floorf(float __x)
 #elif __SHARC_DOUBLE_BITS__ == 40
 /* -fdouble=40: the double functions are the 40-bit ones, __sharc_<name>40 (object-like
  * macros, so &sin works; one symbol per function and format, so code built for another double
- * cannot bind to them). The run-time library does not provide them yet: a call fails to link
- * with that name (docs/libm.md), except fabs and sqrt (inline, below). */
+ * cannot bind to them). The run-time library provides them (docs/libm.md, "The 40-bit
+ * functions"); fabs and sqrt are inline (below). */
 #define fabs __sharc_fabs40
 #define copysign __sharc_copysign40
 #define fmin __sharc_fmin40
@@ -764,6 +765,13 @@ double __sharc_cospi40(double) __attribute__((__const__));
  * square root (__sharc_fsqrt40); &fabs and &sqrt still name the library's functions */
 #define __sharc_fabs40(x) __builtin_fabsf40(x)
 #define __sharc_sqrt40(x) __builtin_sqrtf40(x)
+/* the inverse hyperbolic functions: in the 40-bit format only (the float library has none) */
+#define asinh __sharc_asinh40
+#define acosh __sharc_acosh40
+#define atanh __sharc_atanh40
+double __sharc_asinh40(double) __attribute__((__const__));
+double __sharc_acosh40(double) __attribute__((__const__));
+double __sharc_atanh40(double) __attribute__((__const__));
 #else
 /* double functions under -fdouble64: declared, not provided (a call fails to link with
  * the function named) */
@@ -781,6 +789,241 @@ double sin(double);
 double cos(double);
 double tan(double);
 double atan2(double, double);
+#endif
+
+/* The long double names (sinl, expl, ...) by long double's format. 32 bits: the float
+ * functions. 40 bits (-fdouble=40 or -flong-double=40): the 40-bit functions
+ * __sharc_<name>40, the ones double has under -fdouble=40. 64 bits (-fdouble=64): the plain
+ * names, declared and not provided (a call fails to link with the function named). The names
+ * are object-like macros, so &sinl works. At 32 bits this block adds names only, no code. At
+ * 40 bits modfl and sincosl, which store through pointers to long double, are inline
+ * functions over the mapped ones. */
+#if __SHARC_LONG_DOUBLE_BITS__ == 32
+#define fabsl fabsf
+#define copysignl copysignf
+#define fminl fminf
+#define fmaxl fmaxf
+#define fdiml fdimf
+#define truncl truncf
+#define floorl floorf
+#define ceill ceilf
+#define roundl roundf
+#define rintl rintf
+#define nearbyintl nearbyintf
+#define lrintl lrintf
+#define lroundl lroundf
+#define frexpl frexpf
+#define ldexpl ldexpf
+#define scalbnl scalbnf
+#define scalblnl scalblnf
+#define logbl logbf
+#define ilogbl ilogbf
+#define fmodl fmodf
+#define remainderl remainderf
+#define nextafterl nextafterf
+#define sqrtl sqrtf
+#define expl expf
+#define exp2l exp2f
+#define exp10l exp10f
+#define logl logf
+#define log2l log2f
+#define log10l log10f
+#define sinl sinf
+#define cosl cosf
+#define tanl tanf
+#define atanl atanf
+#define atan2l atan2f
+#define asinl asinf
+#define acosl acosf
+#define sinhl sinhf
+#define coshl coshf
+#define tanhl tanhf
+#define powl powf
+#define hypotl hypotf
+#define cbrtl cbrtf
+#define expm1l expm1f
+#define log1pl log1pf
+#define sinpil sinpif
+#define cospil cospif
+#define modfl modff
+#define sincosl sincosf
+#elif __SHARC_LONG_DOUBLE_BITS__ == 40
+#if __SHARC_DOUBLE_BITS__ == 40
+/* declared above, for double: the same format */
+typedef double __sharc_ld40_t;
+#else
+typedef long double __sharc_ld40_t;
+long double __sharc_fabs40(long double) __attribute__((__const__));
+long double __sharc_copysign40(long double, long double) __attribute__((__const__));
+long double __sharc_fmin40(long double, long double) __attribute__((__const__));
+long double __sharc_fmax40(long double, long double) __attribute__((__const__));
+long double __sharc_fdim40(long double, long double) __attribute__((__const__));
+long double __sharc_trunc40(long double) __attribute__((__const__));
+long double __sharc_floor40(long double) __attribute__((__const__));
+long double __sharc_ceil40(long double) __attribute__((__const__));
+long double __sharc_round40(long double) __attribute__((__const__));
+long double __sharc_rint40(long double) __attribute__((__const__));
+long double __sharc_nearbyint40(long double) __attribute__((__const__));
+long __sharc_lrint40(long double) __attribute__((__const__));
+long __sharc_lround40(long double) __attribute__((__const__));
+long double __sharc_modf40(long double, long double *);
+long double __sharc_frexp40(long double, int *);
+long double __sharc_ldexp40(long double, int) __attribute__((__const__));
+long double __sharc_scalbn40(long double, int) __attribute__((__const__));
+long double __sharc_scalbln40(long double, long) __attribute__((__const__));
+long double __sharc_logb40(long double) __attribute__((__const__));
+int __sharc_ilogb40(long double) __attribute__((__const__));
+long double __sharc_fmod40(long double, long double) __attribute__((__const__));
+long double __sharc_remainder40(long double, long double) __attribute__((__const__));
+long double __sharc_nextafter40(long double, long double) __attribute__((__const__));
+long double __sharc_sqrt40(long double) __attribute__((__const__));
+long double __sharc_exp40(long double) __attribute__((__const__));
+long double __sharc_exp240(long double) __attribute__((__const__));
+long double __sharc_exp1040(long double) __attribute__((__const__));
+long double __sharc_log40(long double) __attribute__((__const__));
+long double __sharc_log240(long double) __attribute__((__const__));
+long double __sharc_log1040(long double) __attribute__((__const__));
+long double __sharc_sin40(long double) __attribute__((__const__));
+long double __sharc_cos40(long double) __attribute__((__const__));
+long double __sharc_tan40(long double) __attribute__((__const__));
+void __sharc_sincos40(long double, long double *, long double *);
+long double __sharc_atan40(long double) __attribute__((__const__));
+long double __sharc_atan240(long double, long double) __attribute__((__const__));
+long double __sharc_asin40(long double) __attribute__((__const__));
+long double __sharc_acos40(long double) __attribute__((__const__));
+long double __sharc_sinh40(long double) __attribute__((__const__));
+long double __sharc_cosh40(long double) __attribute__((__const__));
+long double __sharc_tanh40(long double) __attribute__((__const__));
+long double __sharc_pow40(long double, long double) __attribute__((__const__));
+long double __sharc_hypot40(long double, long double) __attribute__((__const__));
+long double __sharc_cbrt40(long double) __attribute__((__const__));
+long double __sharc_expm140(long double) __attribute__((__const__));
+long double __sharc_log1p40(long double) __attribute__((__const__));
+long double __sharc_sinpi40(long double) __attribute__((__const__));
+long double __sharc_cospi40(long double) __attribute__((__const__));
+long double __sharc_asinh40(long double) __attribute__((__const__));
+long double __sharc_acosh40(long double) __attribute__((__const__));
+long double __sharc_atanh40(long double) __attribute__((__const__));
+#define __sharc_fabs40(x) __builtin_fabsf40(x)
+#define __sharc_sqrt40(x) __builtin_sqrtf40(x)
+#endif
+#define fabsl __sharc_fabs40
+#define copysignl __sharc_copysign40
+#define fminl __sharc_fmin40
+#define fmaxl __sharc_fmax40
+#define fdiml __sharc_fdim40
+#define truncl __sharc_trunc40
+#define floorl __sharc_floor40
+#define ceill __sharc_ceil40
+#define roundl __sharc_round40
+#define rintl __sharc_rint40
+#define nearbyintl __sharc_nearbyint40
+#define lrintl __sharc_lrint40
+#define lroundl __sharc_lround40
+#define frexpl __sharc_frexp40
+#define ldexpl __sharc_ldexp40
+#define scalbnl __sharc_scalbn40
+#define scalblnl __sharc_scalbln40
+#define logbl __sharc_logb40
+#define ilogbl __sharc_ilogb40
+#define fmodl __sharc_fmod40
+#define remainderl __sharc_remainder40
+#define nextafterl __sharc_nextafter40
+#define sqrtl __sharc_sqrt40
+#define expl __sharc_exp40
+#define exp2l __sharc_exp240
+#define exp10l __sharc_exp1040
+#define logl __sharc_log40
+#define log2l __sharc_log240
+#define log10l __sharc_log1040
+#define sinl __sharc_sin40
+#define cosl __sharc_cos40
+#define tanl __sharc_tan40
+#define atanl __sharc_atan40
+#define atan2l __sharc_atan240
+#define asinl __sharc_asin40
+#define acosl __sharc_acos40
+#define sinhl __sharc_sinh40
+#define coshl __sharc_cosh40
+#define tanhl __sharc_tanh40
+#define powl __sharc_pow40
+#define hypotl __sharc_hypot40
+#define cbrtl __sharc_cbrt40
+#define expm1l __sharc_expm140
+#define log1pl __sharc_log1p40
+#define sinpil __sharc_sinpi40
+#define cospil __sharc_cospi40
+#define asinhl __sharc_asinh40
+#define acoshl __sharc_acosh40
+#define atanhl __sharc_atanh40
+static inline long double __sharc_ld40_modf(long double __x, long double *__ip)
+{
+    __sharc_ld40_t __i;
+    long double __r = __sharc_modf40(__x, &__i);
+    *__ip = __i;
+    return __r;
+}
+static inline void __sharc_ld40_sincos(long double __x, long double *__s, long double *__c)
+{
+    __sharc_ld40_t __ls, __lc;
+    __sharc_sincos40(__x, &__ls, &__lc);
+    *__s = __ls;
+    *__c = __lc;
+}
+#define modfl __sharc_ld40_modf
+#define sincosl __sharc_ld40_sincos
+#else
+long double fabsl(long double);
+long double copysignl(long double, long double);
+long double fminl(long double, long double);
+long double fmaxl(long double, long double);
+long double fdiml(long double, long double);
+long double truncl(long double);
+long double floorl(long double);
+long double ceill(long double);
+long double roundl(long double);
+long double rintl(long double);
+long double nearbyintl(long double);
+long lrintl(long double);
+long lroundl(long double);
+long double modfl(long double, long double *);
+long double frexpl(long double, int *);
+long double ldexpl(long double, int);
+long double scalbnl(long double, int);
+long double scalblnl(long double, long);
+long double logbl(long double);
+int ilogbl(long double);
+long double fmodl(long double, long double);
+long double remainderl(long double, long double);
+long double nextafterl(long double, long double);
+long double sqrtl(long double);
+long double expl(long double);
+long double exp2l(long double);
+long double exp10l(long double);
+long double logl(long double);
+long double log2l(long double);
+long double log10l(long double);
+long double sinl(long double);
+long double cosl(long double);
+long double tanl(long double);
+void sincosl(long double, long double *, long double *);
+long double atanl(long double);
+long double atan2l(long double, long double);
+long double asinl(long double);
+long double acosl(long double);
+long double sinhl(long double);
+long double coshl(long double);
+long double tanhl(long double);
+long double powl(long double, long double);
+long double hypotl(long double, long double);
+long double cbrtl(long double);
+long double expm1l(long double);
+long double log1pl(long double);
+long double sinpil(long double);
+long double cospil(long double);
+long double asinhl(long double);
+long double acoshl(long double);
+long double atanhl(long double);
 #endif
 #endif
 "#;
