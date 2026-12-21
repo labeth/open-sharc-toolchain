@@ -5,13 +5,14 @@ requirements:
   text: When a thread of a kernel search's pool has no II left to search while a search waits for a free thread, the
     toolchain shall run the waiting search's IIs with no more threads of search running in all than the pool's job
     count, and give the waiting search the result it gives alone.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime4 on 2026-12-20 under REQ-TC-1061 and REQ-TC-1062; docs/design/ksyn.md 5.13.
     crates/sharc-ksyn/src/idle.rs (when_idle, in_background, the foreground and background counts) and src/sweep.rs
     (Pool::work_behind, the stop flag a pool reads before each II). The per-II runs are pure (ksyn.md 5.8), so a
     search's result does not depend on when its IIs run or on which thread; a stopped background search claims no
     further II and its result is dropped.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ; the six trk descriptions give the same II, per-II effort, record and kernel files; trk bench and tone on both CPUs bit-identical against main 04ec881c; trk 2156x loop search 157.3 to 138.0 s; SIR_CLOCK_AHEAD=0 restores the serial order.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -26,13 +27,14 @@ requirements:
   title: A register colouring diagnosed again with the same lives is not solved again
   text: When the kernel search diagnoses a register colouring with the lives of an earlier diagnosis on the same
     thread, the toolchain shall give the earlier diagnosis without solving again.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime4 on 2026-12-20 under REQ-TC-918 and REQ-TC-1062; docs/design/ksyn.md 5.13.
     crates/sharc-ksyn/src/colorsat.rs diagnose (DiagKey, the thread's kept answers). The solver's answer is a function
     of its clauses and conflict budget; an answer the wall-clock safety cap stopped is never kept. The diagnosis counts
     no search effort, so the effort of every II is unchanged. With debug assertions a kept answer is compared with a
     fresh solve. On trk's unpinned plan description at II 103 the round time falls from 31 s to 15 s (469 solves to 118).
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ; the six trk descriptions give the same II, per-II effort, record and kernel files; trk bench and tone on both CPUs bit-identical against main 04ec881c; trk 2156x loop search 157.3 to 138.0 s; SIR_CLOCK_AHEAD=0 restores the serial order.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -48,7 +50,7 @@ requirements:
     search waiting for a free thread before the first kernel's search, give the quiet kernel's request that search's
     result when its descriptions, budget, mode and priors are those of the request, and stop the search when the
     loop's binding ends without such a request.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent ctime4 on 2026-12-20 under REQ-TC-1102, REQ-TC-1271 and REQ-TC-1380; docs/design/ksyn.md 5.13,
     clocking.md 4.33. crates/sir/src/clock/mod.rs prefetch_quiet, describe_kernel, set_kernel_prefetch;
@@ -56,6 +58,7 @@ requirements:
     function of its descriptions, budget and priors (the cache key), so a taken result is the one the request finds;
     a request that differs, or one that comes before the search started, searches as before. SIR_CLOCK_AHEAD=0 turns
     it off. Not under the deferring of the cost decision, and not when every form is known.
+    AI approved: Claude Opus 5.5 2026-12-21 (AI decides, RISK-TC-AI-DECIDES): output-identical compile-speed work: 0 of 192 listings differ; the six trk descriptions give the same II, per-II effort, record and kernel files; trk bench and tone on both CPUs bit-identical against main 04ec881c; trk 2156x loop search 157.3 to 138.0 s; SIR_CLOCK_AHEAD=0 restores the serial order.
   realizes:
   - CAP-TC-COMPILE
   category: performance
