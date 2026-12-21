@@ -1,7 +1,7 @@
 # Publication blockers
 
-Content that must be resolved before this repository's visibility changes (it is private; the
-remote is the owner's backup, so pushes are never held). Kept by the model agent from the
+Content that had to be resolved before this repository's visibility changed (it is public
+now; this list stays for later releases). Kept by the model agent from the
 provenance and licence watch; an entry is removed only when it is fixed or ruled acceptable,
 with the ruling noted in the commit message.
 

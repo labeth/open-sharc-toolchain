@@ -9,7 +9,7 @@
 | `test-build` | compiles every test of the workspace once with the Cargo profile `ci-test` (below) and archives them with `cargo nextest archive`; runs the doctests, which nextest does not |
 | `test-shard` | one job per slice of the archived tests (`--partition slice:k/n`), all running at once; see below |
 | `bench-release` | weekly and on manual dispatch: the `-ffast-math` and `-Os` benchmark budgets (`cargo test --release -p sharc-bench -- --ignored`) |
-| `deny` | `cargo deny check licenses bans sources` against `deny.toml` (this repository's licence allow-list) |
+| `deny` | `cargo deny check` (advisories, licences, bans, sources) against `deny.toml` (this repository's licence allow-list), and `check licenses` for every other workspace with a tracked `Cargo.lock` (`fuzz/`) |
 | `model` | builds the engineering-model-go CLIs at a pinned commit and runs `model/generate.sh` (validation at the model's tier) and uploads the rendered documentation as the artifact `model-docs` |
 | `lint`, `quint`, `fuzz`, `kani` | the remaining `scripts/lint.sh` steps; the Quint models (run per push, run and verify weekly); weekly the fuzzing smoke run and the Kani proofs (docs/static-analysis.md) |
 | `coverage-build`, `coverage-shard`, `coverage` | weekly and on manual dispatch: line coverage per crate, a report in the job summary, not a gate; built and sharded like the tests (below) |

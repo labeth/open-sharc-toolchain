@@ -108,5 +108,6 @@ Never suppress a whole crate or file to get CI green: add the lint to the ratche
 - Ratchet: `missing_debug_implementations` (all crates); `cast_possible_truncation` and
   `cast_sign_loss` in the encoders (`sharc-isa`, `sharc-obj`, `sharc-ldr`); `indexing_slicing`
   and `arithmetic_side_effects` in `sharc-obj` (it reads object files from outside).
-- Fuzzing (`fuzz/`, `scripts/fuzz.sh`): the assembler, the C front end, the ELF reader and the
-  instruction decoder.
+- Fuzzing (`fuzz/`, `scripts/fuzz.sh`): the assembler, the C front end, the ELF reader, the
+  instruction decoder and sir-smt's solver-output readers.
+- No Miri: CI has no Miri job here, and there is no `scripts/miri.sh`.

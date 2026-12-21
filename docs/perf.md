@@ -682,7 +682,7 @@ keeps its trip count whatever limit complete unrolling uses (decision
 ADR-TC-SECTION-MAJOR). The sample loop that the interchange creates is an ordinary
 innermost loop afterwards: unrolling, if-conversion, pipelining and lane pairing apply to it.
 
-Kernel runner (`research/piano-dsp/kernel`, cycles of `bench_run`, output words hashed and
+Kernel runner (outside this repository; cycles of `bench_run`, output words hashed and
 equal before and after):
 
 | kernel | main (34c99ec) | section-major | per unit |
@@ -1199,6 +1199,11 @@ unchanged (golden_2146x).
 
 ## Small code-generation items (off by default, 2026-12-19)
 
+The defaults have changed since: filled toggles, post-modify past pointer steps and shared
+offsets are on for both CPUs (REQ-TC-1335), and steady re-entry too (REQ-TC-1335 on the
+adsp-2156x, REQ-TC-1372 on the adsp-2146x). `sir::clock::settings::CODEGEN` holds the current
+defaults (docs/design/clocking.md 4.25).
+
 General mechanisms against inefficiencies that a Faust rotary speaker showed next to its
 hand-written assembly, each behind its own setting and off by default (with them off, 0 of
 192 listings differ).
@@ -1282,6 +1287,8 @@ Post-modify and shared offsets alone give -3.2 / -1.7. Every run gives the same
 outputs.
 
 ## Cost model against the simulator (`SHARC_CC_COST_SIM=1`, off by default, 2026-12-20)
+
+On by default for both CPUs since REQ-TC-1335 (the next section).
 
 The compiler chooses between allocation variants, stream variants, slot fills and finish
 orders by its cycle estimate (crate::lib `ordered_cost`). Several settings that shorten

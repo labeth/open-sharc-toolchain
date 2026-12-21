@@ -1,8 +1,8 @@
 # SHARC+ (`-mcpu=adsp-2156x`)
 
-Status of the SHARC+ target; the plan is `research/piano-dsp/3-sharc-plus.md` (outside this
-repository). The ADSP-2146x stays the production target: `crates/sharc-bench/tests/golden_2146x.rs`
-holds its output byte-identical.
+Status of the SHARC+ target; the plan is kept outside this repository. The ADSP-2146x stays
+the production target: `crates/sharc-bench/tests/golden_2146x.rs` holds its output
+byte-identical.
 
 | phase | state |
 |---|---|

@@ -1647,7 +1647,7 @@ not started, searches as before (a not-started search never starts). The search 
 binding ends. Not under the cost decision's deferring, nor when every form is known (the second compile of a
 process). `SIR_CLOCK_AHEAD=0` turns it off; `SIR_CLOCK_KSD_DIR` logs whether it was taken.
 
-**Measured**: see the table below (filled in at hand-back).
+**Measured**: 5.14's table, whose "before" columns are this section's tip (ctime4).
 
 **Not done.** The rest of the time is the constant factor of the placement and the pair matching (the SPFA steps,
 which the effort counts), the address repair's trial evaluations (42% of which repeat, but an evaluation reads the

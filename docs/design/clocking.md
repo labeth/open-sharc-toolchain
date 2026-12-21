@@ -1444,7 +1444,7 @@ below is as of the infrastructure, the master switch then off.
 **The settings in one table** (REQ-TC-943). `sir::clock::settings::SETTINGS` (crates/sir/src/clock/settings.rs) lists
 every `SIR_CLOCK*` setting with its default and what it does; `sir::clock` and `sharc_cc::clockk` read each one
 through `settings::value`, `on`, `not_off` or `number`, and no default is written anywhere else. A setting may have
-its own default on a CPU (`Setting::cpu`, REQ-TC-1180, so far `SIR_CLOCK_UNPIN` alone, 4.38); code that knows the CPU
+its own default on a CPU (`Setting::cpu`, REQ-TC-1180: `SIR_CLOCK_UNPIN`, 4.38, and code-generation switches below); code that knows the CPU
 it compiles for reads it with `settings::value_on` or `number_on`. A variable of the
 environment overrides its default; `=0` turns a stage off. The engine's budget stays an effort (attempts, stages,
 spill rounds, the core), never a time, so a kernel does not depend on the machine. Diagnostics and files
@@ -1482,10 +1482,32 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_RECORD` | off | on (4.31) | the hot path's instance words as a record (4.17) |
 | `SIR_CLOCK_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
 | `SIR_CLOCK_TABLE`, `_ATTEMPTS`, `_STAGES`, `_SPILLS`, `_MIN_II` | on, 40, 3, 0, 0 | the same | unchanged |
+| `SIR_CLOCK_WRITE_THROUGH` | (new) | on (REQ-TC-1174) | the record's words kept in the kernel's instance and written through after every call (4.40) |
+| `SIR_CLOCK_PRESEARCH` | (new) | on | the gain decision weighs what it can before the search and skips the search of a loop it would refuse (4.35) |
+| `SIR_CLOCK_LEAVE` | (new) | on | with `SIR_CLOCK_MODES=1`: the quiet kernel leaves after a fire that turns a mode on (4.36) |
+| `SIR_CLOCK_LEAN_FIRE` | (new) | on | a re-entering kernel's exact iteration and the guard's shim save only what the routine writes (4.39) |
+| `SIR_CLOCK_LEAN_CALL` | (new) | on (REQ-TC-1175) | a kernel does not save what every caller saves and no caller needs (4.41) |
+| `SIR_CLOCK_UNPIN` | (new) | on for the adsp-2156x, off for the adsp-2146x (REQ-TC-1180) | each description also searched with its pinned constants loaded from the table, the shorter iteration kept (4.38) |
+| `SIR_CLOCK_JOBS` | (new) | 4 | the threads of one compile: the engine's IIs (ksyn.md 5.8), the searches in the background (ksyn.md 5.13) and the compiles side by side (ksyn.md 5.14); the output is the same at any count |
+| `SIR_CLOCK_EFFORT` | (new) | 6000 | the core's effort budget in millions of engine steps, 0 none (ksyn.md 5.8) |
+| `SIR_CLOCK_SKEW`, `_SKEW_LAZY`, `_REGP`, `_DESCENT` | (new) | off | skew pairs (4.23), planned second loads (ksyn.md 5.9), the II descent (4.42) |
 
 The rows below the master switch take effect when it is on. This is the configuration trk was measured with in 4.22 (`SIR_CLOCK_FORCE=1` is in its scripts: frozen levels are
 told from edges by the force), with the engine's chain-step addressing, and with the gain decision
 below.
+
+**Code-generation switches** (REQ-TC-1334). `sir::clock::settings::CODEGEN` holds, in the same form, the switches
+of code generation outside the clocking pipeline whose defaults may differ per CPU (the measurements are in
+docs/perf.md). Each is on at `1`, and a variable of the environment overrides its default.
+
+| switch | adsp-2146x | adsp-2156x | what |
+|---|---|---|---|
+| `SHARC_CC_COST_SIM`, `SHARC_CC_ROT_CLOSE`, `SHARC_CC_MODE_FILL`, `SHARC_CC_POSTMOD_PAST`, `SIR_SHARE_OFFSETS` | on | on | the simulator's terms in the estimate, close rotations, filled toggles, post-modify past pointer steps, shared tap offsets (REQ-TC-1335) |
+| `SIR_STEADY_REENTRY` | on (REQ-TC-1372) | on (REQ-TC-1335) | steady copies entered after the first iterations |
+| `SHARC_CC_IMM_FLOW`, `SIR_LOOP_TRIPS` | on | on | repeated immediates along the control flow, loop hints in the estimate (REQ-TC-1353) |
+| `SHARC_CC_PM_ENTRY`, `SHARC_CC_WINDOW_LOOP` | on | off | first misses of cached PM-bus conflicts, loop-local index windows (REQ-TC-1372) |
+| `SHARC_CC_PAR_FUNCS`, `SHARC_CC_PAR_ORDERS`, `SHARC_CC_PAR_TRIALS` | on | on | functions, the second register order and a variant choice's finishes compiled side by side on the threads of `SIR_CLOCK_JOBS`; the output is the same (REQ-TC-1390, REQ-TC-1392, REQ-TC-1394, ksyn.md 5.14) |
+| `SHARC_CC_MUL_DIST`, `SHARC_CC_IMM_REUSE`, `SHARC_CC_COST_FIXUP` | off | off | REQ-TC-1333, REQ-TC-1350, REQ-TC-1352 |
 
 The swing times (`SIR_CLOCK_SWING`) stayed off until 4.31 (which turns them on: the engine's tail rule of eba86f0e, REQ-TC-978, keeps the CALL out now): with them, then, the lazy call-guard kernel of `clockk_sim`
 (`lazy_counters_and_forced_fires_match_the_interpreter`, "lazy-call") put its guard's `IF LE CALL` in the last

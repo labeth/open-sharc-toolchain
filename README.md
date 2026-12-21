@@ -34,7 +34,7 @@ assume none of that; this one is designed around it.
 | link object files into an executable (ELF) | `sharc-ld` |
 | turn an executable into a boot stream for the chip | `sharc-ldr` (SHARC), `sharc-romldr` (SHARC+ boot ROM) |
 | look inside objects and executables | `sharc-objdump`, `sharc-nm`, `sharc-size`, `sharc-addr2line` |
-| get a guaranteed worst-case execution time | `sharc-wcet` |
+| get a guaranteed worst-case execution time (ADSP-2146x) | `sharc-wcet` |
 | check that an optimised build means the same as the source | `sharc-cc-tv` (translation validation) |
 
 The library that ends up inside your program (start-up code, interrupt handling, maths library,
@@ -172,6 +172,43 @@ fast maths by default); `--faust-via c` to go through Faust's ordinary C output 
 works with any Faust 2.79.3 and computes the same output, word for word. `sharc-faust` is the
 same front end on its own, plus the Faust differential test. See `docs/faust.md`.
 
+## Build times and clocked loops
+
+Most modules compile in seconds. A module with a *clocked loop* (an event-driven sample loop,
+such as a pitch tracker or a gate, that the compiler runs as a kernel behind a guard that rarely
+fires) can take minutes the first time. For each such loop, KSYN, the compiler's kernel engine,
+searches for a modulo-scheduled kernel, and the compiler keeps that kernel only when it beats
+the plain loop. The search is bounded by effort (attempts and engine steps), not by time, so
+the same source gives the same code on any machine, however loaded.
+
+- **Later compiles.** `sharc-cc` keeps each loop's search result in a cache for each user,
+  `$XDG_CACHE_HOME/sharc-cc/ksyn-cache` (`~/.cache/sharc-cc/ksyn-cache` when that variable is
+  unset, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows). A rebuild of unchanged
+  loops replays the result instead of searching again, and the code is the same.
+  `-fkernel-cache=FILE` or `SIR_CLOCK_CACHE=FILE` moves the cache; `-fno-kernel-cache` or
+  `SIR_CLOCK_CACHE=0` turns it off. `sharc-build` passes both options on to every compile.
+- **Threads.** `SIR_CLOCK_JOBS` (default 4) is one compile's thread budget, shared by the
+  search and by compiling the module's functions side by side. The output is the same at
+  any count.
+- **Fast builds.** `SIR_CLOCK=0` compiles without the clocking pass: plain loops, no search.
+- **Firmware and factory builds.** `-fwcet-safe` (for `sharc-cc`, `sharc-build` or
+  `sharc-faust`) clocks no loop, whatever the environment or a clocking profile says. A
+  clocked loop is faster on average but slower when its guard fires on every sample, so a
+  build whose timing budget is the worst case needs this option.
+
+Whole-compile times of the trk and rotary benchmarks' loop modules (`sharc-cc -c -O2
+-ffast-math`), measured on a loaded 8-CPU machine; an idle machine is faster. *Cold* means an
+empty cache and *warm* means every kernel was already in the cache. These were measured before
+the cache became the default; with it, every compile after the first is a warm one.
+
+| build | adsp-2156x cold → warm | adsp-2146x cold → warm |
+|---|---|---|
+| trk | about 461 s → 134 s | about 261 s → 218 s |
+| rotary | about 71 s | about 74 s |
+
+The design is in `docs/design/clocking.md` (section 4.25 lists every setting and its default)
+and `docs/design/ksyn.md` (sections 5.8 to 5.14 cover the search's time).
+
 ## How it works
 
 ```text
@@ -206,8 +243,8 @@ The design decisions are recorded in `docs/architecture.md` and `model/decisions
   as the source (translation validation, `docs/translation-validation.md`).
 - Kernels and whole programs run on the simulator and are compared with golden results; cycle
   counts and code sizes have budgets that the tests enforce (`docs/perf.md`).
-- Parts of the compiler are proved with Kani and checked with Miri and fuzzing
-  (`docs/static-analysis.md`).
+- Parts of the compiler are proved with Kani. The assembler, the C front end, the ELF reader, the
+  instruction decoder and the solver-output readers are fuzzed (`docs/static-analysis.md`).
 
 ## Repository map
 
@@ -227,9 +264,17 @@ The design decisions are recorded in `docs/architecture.md` and `model/decisions
 
 ## Status
 
-Usable and tested, still young. The ADSP-2146x is the most complete target; SHARC+ works from
-assembler to run-time and its compiler tuning continues (`docs/sharc-plus.md`). Known gaps and
-open questions are in `docs/open-questions.md`. Contributions are welcome: please read
+Usable and tested, still young. Both chips are supported from C to boot stream.
+
+- The ADSP-2146x is the most complete target. Its benchmark output is held byte for byte by a
+  golden test (`crates/sharc-bench/tests/golden_2146x.rs`).
+- SHARC+ (ADSP-2156x) works from the assembler to the run-time library, and its compiler tuning
+  continues (`docs/sharc-plus.md`).
+- `sharc-wcet` analyses ADSP-2146x images only; it refuses SHARC+ images.
+- Clocked loops are on by default (`docs/design/clocking.md`). The first compile of a module
+  with such a loop can take minutes (see "Build times and clocked loops" above).
+
+Known gaps and open questions are in `docs/open-questions.md`. Contributions are welcome: please read
 `CONTRIBUTING.md` first, because everything here must come from public documentation.
 
 ## Licences
