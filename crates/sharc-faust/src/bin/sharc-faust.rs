@@ -124,7 +124,10 @@ fn option(cli: &mut Cli, a: &str, it: &mut impl Iterator<Item = String>) -> bool
 /// Whether `a` sets the floating data model of the compile (`-fdouble=N`, `-fdouble64`,
 /// `-flong-double=N`; sharc-cc checks the values).
 fn is_float_model(a: &str) -> bool {
-    a == "-fdouble64" || ["-fdouble=", "-flong-double="].iter().any(|p| a.starts_with(p))
+    a == "-fdouble64"
+        || ["-fdouble=", "-flong-double="]
+            .iter()
+            .any(|p| a.starts_with(p))
 }
 
 // TRLC-LINKS: REQ-TC-055
