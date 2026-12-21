@@ -2,7 +2,7 @@ schemaVersion: 3
 requirements:
 - id: REQ-TC-1490
   title: The run-time library reads and writes the float and 40-bit encodings exactly
-  text: When libsharc-rt converts a float or 40-bit floating value, the toolchain shall read the value from its
+  text: When the library converts a floating value, the toolchain shall read the value from its
     encoding (a subnormal encoding as zero) and write results as encodings of the same format, the NaN result as
     all ones.
   status: draft
@@ -20,7 +20,7 @@ requirements:
     cc/tests/conv40_sim.rs.
 - id: REQ-TC-1491
   title: The run-time library expands a floating value into its exact decimal digits
-  text: When libsharc-rt formats a float or 40-bit value in decimal, the toolchain shall compute the exact decimal
+  text: When the library formats a floating value in decimal, the toolchain shall compute the exact decimal
     value and round it once, at the requested digit, to nearest with ties to even.
   status: draft
   notes: |-
@@ -38,7 +38,7 @@ requirements:
     digit-string reference and glibc).
 - id: REQ-TC-1492
   title: snprintf and its family format integers, strings and floating values as C11 asks
-  text: When a program calls snprintf, sprintf, vsnprintf or vsprintf, the toolchain shall write the conversions %d %i
+  text: When a program formats text into a buffer, the toolchain shall write the conversions %d %i
     %u %o %x %X %c %s %p %% %e %E %f %F %g %G %a %A with the flags, field width, precision and length modifiers of
     C11 7.21.6.1, reading each floating argument in the format of the program's double (long double for L).
   status: draft
@@ -58,7 +58,7 @@ requirements:
     crates/sharc-cc/tests/conv40_sim.rs (both CPUs, -fdouble=32/40, -flong-double=40).
 - id: REQ-TC-1493
   title: printf, puts and putchar write through a hook the program can define
-  text: When a program calls printf, vprintf, puts or putchar, the toolchain shall pass each character to
+  text: When a program writes text to the output hook, the toolchain shall pass each character to
     __sharc_putchar, which is the program's own definition when it has one and otherwise a default that drops the
     character.
   status: draft
@@ -76,7 +76,7 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/conv40_sim.rs (the program's hook receives printf and puts output).
 - id: REQ-TC-1494
   title: strtol, strtoul, atoi and atol read integers
-  text: When a program calls strtol, strtoul, atoi or atol, the toolchain shall read the integer as C11 7.22.1.4
+  text: When a program reads an integer from text, the toolchain shall read the integer as C11 7.22.1.4
     describes, saturating at the range ends.
   status: draft
   notes: |-
@@ -92,7 +92,7 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/conv40_sim.rs (compiled and linked); review.
 - id: REQ-TC-1495
   title: strtof, strtod and __sharc_strtof40 round the decimal or hexadecimal input once to their format
-  text: When a program calls strtof, strtod or __sharc_strtof40, the toolchain shall read the subject sequence of C11
+  text: When a program reads a floating number from text, the toolchain shall read the subject sequence of C11
     7.22.1.3 and round its exact value once to the 24- or 32-bit significand, to nearest with ties to even, giving
     infinity above the range and zero below 2^-126.
   status: draft
@@ -112,7 +112,7 @@ requirements:
     crates/sharc-cc/tests/conv40_sim.rs.
 - id: REQ-TC-1496
   title: The library prints the shortest decimal that reads back as the value
-  text: When a program calls __sharc_ftoa_shortestf or __sharc_ftoa_shortest40, the toolchain shall write the decimal
+  text: When a program asks for the shortest decimal of a value, the toolchain shall write the decimal
     with the fewest significant digits that reads back as the same value, the nearest of them when several have
     that length.
   status: draft
@@ -130,7 +130,7 @@ requirements:
     cc/tests/conv40_sim.rs.
 - id: REQ-TC-1497
   title: The driver links the stdio and conversion members only when a program uses them
-  text: When sharc-cc links a program without -nostdlib, the toolchain shall offer the stdio and conversion members of
+  text: When the driver links a program with the run-time library, the toolchain shall offer the stdio and conversion members of
     libsharc-rt as lazy inputs, so a program links only those it refers to, and a program compiled with
     __SHARC_INTEGER_PRINTF__ defined links no float formatter.
   status: draft

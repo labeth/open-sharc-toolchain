@@ -183,94 +183,112 @@ impl Ran {
     }
 }
 
+/// What the program converts: encodings of the p-bit format to print, strings to read.
+struct Work {
+    p: u32,
+    vals: Vec<u64>,
+    strs: Vec<String>,
+}
+
+impl Work {
+    /// [`PROG`] with the values and strings in it.
+    fn source(&self) -> String {
+        let val = |&b: &u64| match self.p {
+            32 => format!("{{{:#x}u, {:#x}u}}", b >> 8, b & 0xff),
+            _ => format!("{{{b:#x}u, 0u}}"),
+        };
+        let vals: Vec<String> = self.vals.iter().map(val).collect();
+        let strs: Vec<String> = self.strs.iter().map(|s| c_string(s)).collect();
+        PROG.replace("NV", &vals.len().to_string())
+            .replace("NS", &strs.len().to_string())
+            .replace("VALS", &vals.join(", "))
+            .replace("STRS", &strs.join(", "))
+    }
+
+    /// The lines of snprintf that differ from the reference.
+    fn printed(&self, r: &mut Ran) -> Vec<String> {
+        let out = r.text("_out", 0);
+        assert_eq!(out.lines().count(), self.vals.len(), "{out}");
+        let line = |b: u64| {
+            let v = convref::from_bits(self.p, b);
+            [
+                convref::fmt_e(v, 10),
+                convref::fmt_g(v, 6),
+                convref::fmt_a(v, self.p, -1),
+                convref::fmt_f(v, 3),
+                convref::fmt_e(v, 0),
+            ]
+            .join("|")
+        };
+        out.lines()
+            .zip(&self.vals)
+            .filter(|(l, &b)| *l != line(b))
+            .map(|(l, &b)| format!("{b:#x}: {l:?}, reference {:?}", line(b)))
+            .collect()
+    }
+
+    /// The shortest texts that differ from the reference.
+    fn shortest(&self, r: &mut Ran) -> Vec<String> {
+        let mut bad = Vec::new();
+        for (k, &b) in self.vals.iter().enumerate() {
+            let got = r.text("_shortbuf", 24 * k as u32);
+            let want = convref::shortest_text(self.p, convref::from_bits(self.p, b));
+            if got != want {
+                bad.push(format!("shortest {b:#x}: {got:?}, reference {want:?}"));
+            }
+        }
+        bad
+    }
+
+    /// The strings that strtof, __sharc_strtof40 or strtod reads otherwise than the reference:
+    /// the words of `pbits` (the float, the characters read, the two words of the 40-bit value,
+    /// the first word of the double).
+    fn read(&self, r: &mut Ran) -> Vec<String> {
+        let mut bad = Vec::new();
+        for (k, s) in self.strs.iter().enumerate() {
+            let mut got = [0; 5];
+            for (j, w) in got.iter_mut().enumerate() {
+                *w = r.word("_pbits", (5 * k + j) as u32);
+            }
+            let (f, used) = convref::parse(s, 24);
+            let f = convref::to_bits(24, f) as u32;
+            let x = convref::to_bits(32, convref::parse(s, 32).0);
+            let (x0, x1) = ((x >> 8) as u32, x as u32 & 0xff);
+            got[3] &= 0xff;
+            let d = if self.p == 32 { x0 } else { f };
+            let want = [f, used as u32, x0, x1, d];
+            if got != want {
+                bad.push(format!("{s:?}: {got:#x?}, reference {want:#x?}"));
+            }
+        }
+        bad
+    }
+}
+
 /// Builds and runs the program; checks every result against the reference.
 fn check(args: &[&str]) {
     let o: Opts = parse_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
-    let ext = o.double == FloatFormat::F40;
-    let p = if ext { 32 } else { 24 };
+    let p = if o.double == FloatFormat::F40 { 32 } else { 24 };
     let mut rng = Rng(0x0005_eed5_c0ff_ee00 ^ args.len() as u64);
-    let vals = values(p, 14, &mut rng);
-    let strs = strings(&mut rng);
-    let vtext: Vec<String> = vals
-        .iter()
-        .map(|&b| {
-            if ext {
-                format!("{{{:#x}u, {:#x}u}}", b >> 8, b & 0xff)
-            } else {
-                format!("{{{b:#x}u, 0u}}")
-            }
-        })
-        .collect();
-    let src = PROG
-        .replace("NV", &vals.len().to_string())
-        .replace("NS", &strs.len().to_string())
-        .replace("VALS", &vtext.join(", "))
-        .replace(
-            "STRS",
-            &strs
-                .iter()
-                .map(|s| c_string(s))
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
-    let (code, cycles, s, exe) = simrun::run_c_program_opts(&[("conv.c", &src)], &o).unwrap();
+    let w = Work {
+        p,
+        vals: values(p, 14, &mut rng),
+        strs: strings(&mut rng),
+    };
+    let (code, cycles, s, exe) =
+        simrun::run_c_program_opts(&[("conv.c", &w.source())], &o).unwrap();
     assert_eq!(code, 0);
     let mut r = Ran { s, exe };
-    let mut bad = Vec::new();
-    // snprintf
-    let out = r.text("_out", 0);
-    for (line, &b) in out.lines().zip(&vals) {
-        let v = convref::from_bits(p, b);
-        let want = format!(
-            "{}|{}|{}|{}|{}",
-            convref::fmt_e(v, 10),
-            convref::fmt_g(v, 6),
-            convref::fmt_a(v, p, -1),
-            convref::fmt_f(v, 3),
-            convref::fmt_e(v, 0)
-        );
-        if line != want {
-            bad.push(format!("{b:#x}: {line:?}, reference {want:?}"));
-        }
-    }
-    assert_eq!(out.lines().count(), vals.len(), "{args:?}: {out}");
-    // shortest
-    for (k, &b) in vals.iter().enumerate() {
-        let got = r.text("_shortbuf", 24 * k as u32);
-        let want = convref::shortest_text(p, convref::from_bits(p, b));
-        if got != want {
-            bad.push(format!("shortest {b:#x}: {got:?}, reference {want:?}"));
-        }
-    }
-    // strtof, __sharc_strtof40, strtod
-    for (k, s) in strs.iter().enumerate() {
-        let w = |r: &mut Ran, j: u32| r.word("_pbits", 5 * k as u32 + j);
-        let (f, used, x0, x1, d) = (
-            w(&mut r, 0),
-            w(&mut r, 1),
-            w(&mut r, 2),
-            w(&mut r, 3),
-            w(&mut r, 4),
-        );
-        let (rf, ru) = convref::parse(s, 24);
-        let rx = convref::to_bits(32, convref::parse(s, 32).0);
-        let rf = convref::to_bits(24, rf) as u32;
-        let x = (x0 as u64) << 8 | (x1 as u64 & 0xff);
-        let want_d = if ext { (rx >> 8) as u32 } else { rf };
-        if f != rf || used as usize != ru || x != rx || d != want_d {
-            bad.push(format!(
-                "{s:?}: strtof {f:#x} ({used} read), __sharc_strtof40 {x:#x}, strtod word 0 \
-                 {d:#x}; reference {rf:#x} ({ru}), {rx:#x}"
-            ));
-        }
-    }
+    let mut bad = w.printed(&mut r);
+    bad.extend(w.shortest(&mut r));
+    bad.extend(w.read(&mut r));
     // printf and puts through the program's hook
-    let hook = r.text("_hook", 0);
-    let want = "42 ok  1.50|1.000000015e-01|2.5|end\n";
-    if hook != want {
-        bad.push(format!("hook {hook:?}, want {want:?}"));
-    }
-    assert!(bad.is_empty(), "{args:?}: {:#?}", bad);
+    assert_eq!(
+        r.text("_hook", 0),
+        "42 ok  1.50|1.000000015e-01|2.5|end\n",
+        "{args:?}"
+    );
+    assert!(bad.is_empty(), "{args:?}: {bad:#?}");
     eprintln!("{args:?}: {cycles} cycles");
 }
 

@@ -590,6 +590,33 @@ catalog:
     name: the linker links objects that record different floating formats
     definition: Two inputs of sharc-ld record different nonzero formats of double, or of long double, in e_flags
       (docs/object-format.md).
+  - id: EVT-RT-FP-ENCODING
+    name: the library converts a floating value
+    definition: libsharc-rt's formatting and reading functions (docs/stdio.md) take apart or put together the encoding of a
+      float or a 40-bit floating value (crates/libsharc-rt/src/libc/fpbits.c).
+  - id: EVT-RT-FP-DECIMAL
+    name: the library formats a floating value in decimal
+    definition: A %e, %f or %g conversion of libsharc-rt, or its shortest-digits functions, print a float or a 40-bit value
+      (crates/libsharc-rt/src/libc/fpdec.c, fpfmt.c).
+  - id: EVT-RT-SNPRINTF
+    name: a program formats text into a buffer
+    definition: A program calls snprintf, sprintf, vsnprintf or vsprintf of <stdio.h>, under any -fdouble model that the
+      library provides (docs/stdio.md).
+  - id: EVT-RT-PRINTF
+    name: a program writes text to the output hook
+    definition: A program calls printf, vprintf, puts or putchar of <stdio.h>.
+  - id: EVT-RT-STRTOL
+    name: a program reads an integer from text
+    definition: A program calls strtol, strtoul, atoi or atol of <stdlib.h>.
+  - id: EVT-RT-STRTOF
+    name: a program reads a floating number from text
+    definition: A program calls strtof, strtod, strtold, atof or __sharc_strtof40 of <stdlib.h>.
+  - id: EVT-RT-SHORTEST
+    name: a program asks for the shortest decimal of a value
+    definition: A program calls __sharc_ftoa_shortestf or __sharc_ftoa_shortest40 of <stdio.h>.
+  - id: EVT-CC-LINK-LIBC
+    name: the driver links a program with the run-time library
+    definition: sharc-cc links an executable without -nostdlib.
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

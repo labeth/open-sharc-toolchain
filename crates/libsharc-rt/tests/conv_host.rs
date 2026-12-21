@@ -107,7 +107,7 @@ const FORMATS: &[(&str, Option<(char, i32)>)] = &[
     ("[%-+20.10a]", None),
 ];
 
-fn reference(p: u32, v: Fp, conv: char, prec: i32) -> String {
+fn reference(p: u32, v: Fp, (conv, prec): (char, i32)) -> String {
     match conv {
         'e' => convref::fmt_e(v, prec),
         'f' => convref::fmt_f(v, prec),
@@ -143,8 +143,16 @@ fn glibc_lost_zeros(f: &str, ours: &str, glibc: &str) -> bool {
     let (Some((m, x)), Some((gm, gx))) = (ours.split_once('e'), glibc.split_once('e')) else {
         return false;
     };
+    let alt_g = f.starts_with("%#") && f.ends_with('g');
     let one = gm.trim_start_matches('-') == "1.";
-    f.starts_with("%#") && f.ends_with('g') && x == gx && one && m.trim_end_matches('0') == gm
+    alt_g && one && (m.trim_end_matches('0'), x) == (gm, gx)
+}
+
+/// Fails with the number of differences and the first ten.
+fn report(bad: &[String], total: usize) {
+    let first = &bad[..bad.len().min(10)];
+    let n = bad.len();
+    assert!(bad.is_empty(), "{n} of {total} differ, first: {first:#?}");
 }
 
 // TRLC-LINKS: REQ-TC-1492
@@ -169,48 +177,59 @@ fn printf_matches_glibc_and_the_reference() {
 
 /// `n` random values and the edge values of each format through every one of [`FORMATS`].
 fn check_printf(rng: &mut Rng, n: usize) {
-    let mut req = Vec::new();
     let mut want = Vec::new();
     for p in [24u32, 32] {
         let mut vals: Vec<u64> = (0..n).map(|_| rng.value(p)).collect();
         vals.extend(edge_values(p));
-        for &bits in &vals {
-            let (w0, w1) = words(p, bits);
-            for &(f, r) in FORMATS {
-                req.push(format!("f {} {w0:x} {w1:x} {f}", (p == 32) as u32));
-                want.push((p, bits, f, r));
-            }
-        }
+        want.extend(
+            vals.iter()
+                .flat_map(|&bits| FORMATS.iter().map(move |&(f, r)| Printed { p, bits, f, r })),
+        );
     }
+    let req: Vec<String> = want.iter().map(Printed::request).collect();
     let got = convhost::run(&req);
-    let mut bad = Vec::new();
-    for (line, &(p, bits, f, r)) in got.iter().zip(&want) {
+    let bad: Vec<String> = got
+        .iter()
+        .zip(&want)
+        .filter_map(|(line, w)| w.difference(line))
+        .collect();
+    report(&bad, got.len());
+}
+
+/// One printf conversion to check: an encoding of the p-bit format, the format string and the
+/// reference's conversion and precision.
+struct Printed {
+    p: u32,
+    bits: u64,
+    f: &'static str,
+    r: Option<(char, i32)>,
+}
+
+impl Printed {
+    fn request(&self) -> String {
+        let (w0, w1) = words(self.p, self.bits);
+        format!("f {} {w0:x} {w1:x} {}", (self.p == 32) as u32, self.f)
+    }
+
+    /// How the harness's answer (ours, a tab, glibc's) differs from glibc or the reference.
+    fn difference(&self, line: &str) -> Option<String> {
         let (ours, glibc) = line.split_once('\t').unwrap();
-        let v = convref::from_bits(p, bits);
+        let v = convref::from_bits(self.p, self.bits);
         let glibc = if v == Fp::Nan {
             glibc.replace("-nan", "nan").replace("-NAN", "NAN")
         } else {
             glibc.to_string()
         };
-        if ours != glibc && !glibc_lost_zeros(f, ours, &glibc) {
-            bad.push(format!("p{p} {bits:#x} {f}: ours {ours:?} glibc {glibc:?}"));
+        let rf = self.r.map(|r| reference(self.p, v, r));
+        let as_glibc = ours == glibc || glibc_lost_zeros(self.f, ours, &glibc);
+        if as_glibc && rf.as_deref().is_none_or(|r| r == ours) {
+            return None;
         }
-        if let Some((conv, prec)) = r {
-            let rf = reference(p, v, conv, prec);
-            if ours != rf {
-                bad.push(format!(
-                    "p{p} {bits:#x} {f}: ours {ours:?} reference {rf:?}"
-                ));
-            }
-        }
+        let Printed { p, bits, f, .. } = self;
+        Some(format!(
+            "p{p} {bits:#x} {f}: ours {ours:?} glibc {glibc:?} reference {rf:?}"
+        ))
     }
-    assert!(
-        bad.is_empty(),
-        "{} of {} differ, first: {:#?}",
-        bad.len(),
-        got.len(),
-        &bad[..bad.len().min(10)]
-    );
 }
 
 /// Range ends, powers of two and ten, ties of rounding to few digits.
@@ -251,124 +270,124 @@ fn encode(p: u32, x: f64) -> u64 {
     convref::to_bits(p, convref::parse(&s, p).0)
 }
 
-/// Strings whose correct rounding is hard: the exact halfway points between neighbours, and
-/// just above and below them (the difference past the 128th significant digit), long and
-/// short random decimals, hexadecimal, and malformed tails.
+/// Strings whose correct rounding is hard: around `n` random values the halfway points
+/// ([`halfway_strings`]), their own digits and random text, then [`FIXED`].
 fn hard_strings(p: u32, rng: &mut Rng, n: usize) -> Vec<String> {
     let mut out = Vec::new();
     for _ in 0..n {
-        let bits = rng.value(p);
-        let v = convref::from_bits(p, bits);
-        let Fp::Num { m, e, .. } = v else {
-            continue;
-        };
-        // the halfway point above v: (2m + 1) * 2^(e - 1)
-        let h = Dec::of(2 * m + 1, e - 1);
-        let txt = h.text(h.lead(), h.last);
-        let sci = |t: &str| format!("{}.{}e{}", &t[..1], &t[1..], h.lead());
-        out.push(sci(&txt));
-        out.push(sci(&format!(
-            "{txt}{}1",
-            "0".repeat(rng.below(160) as usize)
-        )));
-        let mut below: Vec<u8> = txt.bytes().collect();
-        let mut i = below.len() - 1;
-        while below[i] == b'0' {
-            below[i] = b'9';
-            i -= 1;
+        if let Fp::Num { m, e, .. } = convref::from_bits(p, rng.value(p)) {
+            halfway_strings(&mut out, rng, (m, e));
+            own_digits(&mut out, rng, (m, e));
+            random_text(&mut out, rng);
         }
-        below[i] -= 1;
-        let below = String::from_utf8(below).unwrap();
-        out.push(sci(&format!(
-            "{below}{}",
-            "9".repeat(1 + rng.below(160) as usize)
-        )));
-        // the value itself with 6..13 digits, and its exact digits
-        let x = Dec::of(m, e);
-        let k = 5 + rng.below(9) as i32;
-        let r = x.round(x.lead() - k, 0);
-        out.push(format!("{}e{}", r.text(r.lead(), r.last), r.last));
-        out.push(format!("{}e{}", x.text(x.lead(), x.last), x.last));
-        // random decimal and hexadecimal text
-        let nd = 1 + rng.below(30) as usize;
-        let digits: String = (0..nd)
-            .map(|_| (b'0' + rng.below(10) as u8) as char)
-            .collect();
-        let ex = rng.below(100) as i64 - 60;
-        out.push(format!("{digits}e{ex}"));
-        out.push(format!("0.{digits}E{}", ex + 10));
-        let hd: String = (0..1 + rng.below(20))
-            .map(|_| char::from_digit(rng.below(16) as u32, 16).unwrap())
-            .collect();
-        out.push(format!(
-            "0x{}.{}p{}",
-            &hd[..1],
-            &hd[1..],
-            rng.below(300) as i64 - 150
-        ));
     }
-    for s in [
-        "0",
-        "-0",
-        "+0.0e10",
-        "inf",
-        "-INF",
-        "Infinity",
-        "-infinityx",
-        "nan",
-        "NAN(abc_1)",
-        "nan(",
-        "nan()",
-        " \t\u{b}\u{c}\r1.5",
-        "1e",
-        "1e+",
-        "1.e5",
-        ".5",
-        ".",
-        "-.e1",
-        "0x",
-        "0x.",
-        "0x.8",
-        "0X1P-126",
-        "0x1.fffffep127",
-        "0x1.ffffffp127",
-        "0x1.fffffffep127",
-        "0x1.ffffffffp127",
-        "0x1p-127",
-        "0x1.ffffffp-127",
-        "0x1.ffffffffp-127",
-        "1e-38",
-        "1e-39",
-        "1e-45",
-        "3.4028235e38",
-        "3.40282357e38",
-        "1e39",
-        "1e40",
-        "1e400",
-        "1e-400",
-        "1e999999999999",
-        "0.000000000000000000000000000000000000000000000000001e51",
-        "7.038531e-26",
-        "8.589973e9",
-        "1.00000005960464477539062499",
-        "1.000000059604644775390625",
-        "1.00000005960464477539062501",
-        "1.00000000023283064365386962890625",
-        "1.000000000232830643653869628906249999",
-        "4294967295.5",
-        "4294967296.5",
-        "2147483648.4999999999",
-        "123456789012345678901234567890",
-        "1.17549435e-38",
-        "1.1754943e-38",
-        "1.17549428e-38",
-        "1.1754942807573643e-38",
-        "1.1754942807573644e-38",
-    ] {
-        out.push(s.to_string());
-    }
+    out.extend(FIXED.iter().map(|s| s.to_string()));
     out
 }
+
+/// The exact halfway point between m * 2^e and the next value, and texts just above and just
+/// below it (the difference as far as past the 128th significant digit).
+fn halfway_strings(out: &mut Vec<String>, rng: &mut Rng, (m, e): (u64, i32)) {
+    let h = Dec::of(2 * m + 1, e - 1);
+    let txt = h.text(h.lead(), h.last);
+    let sci = |t: &str| format!("{}.{}e{}", &t[..1], &t[1..], h.lead());
+    out.push(sci(&txt));
+    let zeros = "0".repeat(rng.below(160) as usize);
+    out.push(sci(&format!("{txt}{zeros}1")));
+    // one unit less in the last digit (not 0: the digits are normalised), then nines
+    let (rest, last) = txt.split_at(txt.len() - 1);
+    let last = last.parse::<u8>().unwrap() - 1;
+    let nines = "9".repeat(1 + rng.below(160) as usize);
+    out.push(sci(&format!("{rest}{last}{nines}")));
+}
+
+/// The value m * 2^e with 6 to 13 digits, and its exact digits.
+fn own_digits(out: &mut Vec<String>, rng: &mut Rng, (m, e): (u64, i32)) {
+    let x = Dec::of(m, e);
+    let k = 5 + rng.below(9) as i32;
+    for d in [x.round(x.lead() - k, 0), x] {
+        out.push(format!("{}e{}", d.text(d.lead(), d.last), d.last));
+    }
+}
+
+/// Random decimal and hexadecimal text.
+fn random_text(out: &mut Vec<String>, rng: &mut Rng) {
+    let nd = 1 + rng.below(30);
+    let digits = random_digits(rng, nd, 10);
+    let ex = rng.below(100) as i64 - 60;
+    out.push(format!("{digits}e{ex}"));
+    out.push(format!("0.{digits}E{}", ex + 10));
+    let nd = 1 + rng.below(20);
+    let hd = random_digits(rng, nd, 16);
+    let ex = rng.below(300) as i64 - 150;
+    out.push(format!("0x{}.{}p{ex}", &hd[..1], &hd[1..]));
+}
+
+fn random_digits(rng: &mut Rng, n: u64, radix: u32) -> String {
+    (0..n)
+        .map(|_| char::from_digit(rng.below(radix as u64) as u32, radix).unwrap())
+        .collect()
+}
+
+/// Fixed strings: words, malformed tails, range ends and known hard cases.
+const FIXED: &[&str] = &[
+    "0",
+    "-0",
+    "+0.0e10",
+    "inf",
+    "-INF",
+    "Infinity",
+    "-infinityx",
+    "nan",
+    "NAN(abc_1)",
+    "nan(",
+    "nan()",
+    " \t\u{b}\u{c}\r1.5",
+    "1e",
+    "1e+",
+    "1.e5",
+    ".5",
+    ".",
+    "-.e1",
+    "0x",
+    "0x.",
+    "0x.8",
+    "0X1P-126",
+    "0x1.fffffep127",
+    "0x1.ffffffp127",
+    "0x1.fffffffep127",
+    "0x1.ffffffffp127",
+    "0x1p-127",
+    "0x1.ffffffp-127",
+    "0x1.ffffffffp-127",
+    "1e-38",
+    "1e-39",
+    "1e-45",
+    "3.4028235e38",
+    "3.40282357e38",
+    "1e39",
+    "1e40",
+    "1e400",
+    "1e-400",
+    "1e999999999999",
+    "0.000000000000000000000000000000000000000000000000001e51",
+    "7.038531e-26",
+    "8.589973e9",
+    "1.00000005960464477539062499",
+    "1.000000059604644775390625",
+    "1.00000005960464477539062501",
+    "1.00000000023283064365386962890625",
+    "1.000000000232830643653869628906249999",
+    "4294967295.5",
+    "4294967296.5",
+    "2147483648.4999999999",
+    "123456789012345678901234567890",
+    "1.17549435e-38",
+    "1.1754943e-38",
+    "1.17549428e-38",
+    "1.1754942807573643e-38",
+    "1.1754942807573644e-38",
+];
 
 // TRLC-LINKS: REQ-TC-1495
 #[test]
@@ -381,34 +400,29 @@ fn reading_is_correctly_rounded() {
 
 /// [`hard_strings`] around `n` random values of each format.
 fn check_reading(rng: &mut Rng, n: usize) {
-    let mut req = Vec::new();
-    let mut want = Vec::new();
+    let mut cases = Vec::new();
     for p in [24u32, 32] {
-        for s in hard_strings(p, rng, n) {
-            req.push(format!("p {p} {s}"));
-            let (v, used) = convref::parse(&s, p);
-            want.push((p, s, convref::to_bits(p, v), used));
-        }
+        cases.extend(hard_strings(p, rng, n).into_iter().map(|s| (p, s)));
     }
+    let req: Vec<String> = cases.iter().map(|(p, s)| format!("p {p} {s}")).collect();
     let got = convhost::run(&req);
-    let mut bad = Vec::new();
-    for (line, (p, s, bits, used)) in got.iter().zip(&want) {
-        let (b, u) = line.split_once(' ').unwrap();
-        let b = u64::from_str_radix(b, 16).unwrap();
-        let u: usize = u.parse().unwrap();
-        if b != *bits || u != *used {
-            bad.push(format!(
-                "p{p} {s:?}: ours {b:#x} ({u} read), reference {bits:#x} ({used} read)"
-            ));
-        }
-    }
-    assert!(
-        bad.is_empty(),
-        "{} of {} differ, first: {:#?}",
-        bad.len(),
-        got.len(),
-        &bad[..bad.len().min(10)]
-    );
+    let bad: Vec<String> = got
+        .iter()
+        .zip(&cases)
+        .filter_map(|(line, (p, s))| {
+            let (v, used) = convref::parse(s, *p);
+            let want = (convref::to_bits(*p, v), used);
+            let ours = read_answer(line);
+            (ours != want).then(|| format!("p{p} {s:?}: (bits, read) {ours:x?}, not {want:x?}"))
+        })
+        .collect();
+    report(&bad, got.len());
+}
+
+/// The harness's answer to a `p` request: the encoding and the characters read.
+fn read_answer(line: &str) -> (u64, usize) {
+    let (b, u) = line.split_once(' ').unwrap();
+    (u64::from_str_radix(b, 16).unwrap(), u.parse().unwrap())
 }
 
 /// Expected bits of classic cases (float as 8 hex digits, 40-bit as 10).
@@ -477,56 +491,63 @@ fn shortest_and_full_precision_round_trip() {
 fn check_round_trip(rng: &mut Rng, n: usize) {
     let mut vals = Vec::new();
     for p in [24u32, 32] {
-        for _ in 0..n {
-            vals.push((p, rng.value(p)));
-        }
+        vals.extend((0..n).map(|_| (p, rng.value(p))));
         vals.extend(edge_values(p).into_iter().map(|b| (p, b)));
     }
-    let fmt = |p: u32| if p == 24 { "%.8e" } else { "%.10e" };
+    // the shortest text and the one with 9 or 11 digits, one after the other
     let mut req = Vec::new();
     for &(p, bits) in &vals {
         let (w0, w1) = words(p, bits);
         req.push(format!("s {p} {bits:x}"));
-        req.push(format!("f {} {w0:x} {w1:x} {}", (p == 32) as u32, fmt(p)));
+        req.push(match p {
+            24 => format!("f 0 {w0:x} 0 %.8e"),
+            _ => format!("f 1 {w0:x} {w1:x} %.10e"),
+        });
     }
     let got = convhost::run(&req);
+    let texts: Vec<&str> = got.iter().map(|l| l.split('\t').next().unwrap()).collect();
     // read the texts back with the C reader too
-    let mut back = Vec::new();
-    for (k, &(p, _)) in vals.iter().enumerate() {
-        back.push(format!("p {p} {}", got[2 * k]));
-        let full = got[2 * k + 1].split('\t').next().unwrap();
-        back.push(format!("p {p} {full}"));
-    }
+    let back: Vec<String> = texts
+        .iter()
+        .enumerate()
+        .map(|(k, t)| format!("p {} {t}", vals[k / 2].0))
+        .collect();
     let read = convhost::run(&back);
-    let mut bad = Vec::new();
-    for (k, &(p, bits)) in vals.iter().enumerate() {
-        let v = convref::from_bits(p, bits);
-        let want_bits = convref::to_bits(p, v);
-        let short = &got[2 * k];
-        let rs = convref::shortest_text(p, v);
-        if *short != rs {
-            bad.push(format!(
-                "p{p} {bits:#x}: shortest {short:?}, reference {rs:?}"
-            ));
-        }
-        for j in 0..2 {
-            let b = u64::from_str_radix(read[2 * k + j].split(' ').next().unwrap(), 16).unwrap();
-            if b != want_bits {
-                bad.push(format!(
-                    "p{p} {bits:#x}: {:?} reads back as {b:#x}",
-                    back[2 * k + j]
-                ));
-            }
-        }
-    }
-    assert!(
-        bad.is_empty(),
-        "{} of {} differ, first: {:#?}",
-        bad.len(),
-        vals.len(),
-        &bad[..bad.len().min(10)]
-    );
+    let bad: Vec<String> = vals
+        .iter()
+        .zip(texts.chunks(2).zip(read.chunks(2)))
+        .filter_map(|(&v, (t, r))| round_trip_difference(v, t, r))
+        .collect();
+    report(&bad, vals.len());
 }
+
+/// What is wrong with the two texts of a value (p, bits), the shortest first, and with what
+/// they read back as.
+fn round_trip_difference((p, bits): (u32, u64), texts: &[&str], read: &[String]) -> Option<String> {
+    let v = convref::from_bits(p, bits);
+    let want = convref::to_bits(p, v);
+    let short = convref::shortest_text(p, v);
+    let same = read.iter().all(|r| read_answer(r).0 == want);
+    (texts[0] != short || !same).then(|| {
+        format!("p{p} {bits:#x}: {texts:?} read back as {read:?}, reference shortest {short:?}")
+    })
+}
+
+/// 64-bit integer conversions checked against glibc.
+const INT_FORMATS: &[&str] = &[
+    "%lld",
+    "%llu",
+    "%llx",
+    "%#llX",
+    "%#llo",
+    "%-25lld|",
+    "%+.30lld",
+    "% 22lld",
+    "%024lld",
+    "%.0lld",
+    "%#.0llo",
+    "%-+#30llx|",
+];
 
 // TRLC-LINKS: REQ-TC-1492
 #[test]
@@ -548,20 +569,7 @@ fn integers_match_glibc() {
     ];
     vals.extend((0..2000).map(|_| (rng.next() >> rng.below(64)) as i64));
     for v in vals {
-        for f in [
-            "%lld",
-            "%llu",
-            "%llx",
-            "%#llX",
-            "%#llo",
-            "%-25lld|",
-            "%+.30lld",
-            "% 22lld",
-            "%024lld",
-            "%.0lld",
-            "%#.0llo",
-            "%-+#30llx|",
-        ] {
+        for f in INT_FORMATS {
             req.push(format!("i {v} {f}"));
         }
     }

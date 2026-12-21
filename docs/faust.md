@@ -164,10 +164,10 @@ Measured on the kernels above (`sharc-bench FILE --hot N`, `--asm`).
 
 ### Missing features
 
-1. **`<stdlib.h>`, `calloc` and `free`.**
-   - cfront has no built-in `stdlib.h`, and libsharc-rt has no heap.
+1. **`calloc` and `free`.**
+   - libsharc-rt has no heap, and cfront's `<stdlib.h>` (docs/stdio.md) declares neither.
    - Every Faust C file includes the header and defines `newNAME()` with `calloc`.
-   - The generator removes both. A `stdlib.h` with the declarations, plus a small `calloc` or a
+   - The generator removes both. Declarations in `<stdlib.h>`, plus a small `calloc` or a
      link-time error that names the function, would let unmodified Faust output compile.
 2. **Nothing else.**
    - cfront accepts the rest as it is: `__restrict__`, C99 `for` declarations, the UI

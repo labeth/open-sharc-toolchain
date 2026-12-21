@@ -76,7 +76,7 @@ unsigned long strtoul(const char *restrict s, char **restrict end, int base)
     if (end)
         *end = (char *)p;
     if (over)
-        return 0xFFFFFFFFul;
+        return 0xFFFFFFFFu;
     return neg ? 0u - mag : mag;
 }
 

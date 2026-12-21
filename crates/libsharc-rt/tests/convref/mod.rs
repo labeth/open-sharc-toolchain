@@ -206,30 +206,29 @@ pub fn to_bits(p: u32, v: Fp) -> u64 {
     }
 }
 
-/// Rounds an exact magnitude `v * 2^e` (plus a sticky part below it) to p bits.
-fn round_big(p: u32, neg: bool, v: &Big, e: i64, sticky: bool) -> Fp {
+/// Rounds the exact magnitude `v * 2^e` to p bits.
+fn round_big(p: u32, neg: bool, (v, e): (&Big, i64)) -> Fp {
     let len = v.bits();
     if len == 0 {
         return Fp::Zero(neg);
     }
-    let (mut m, mut ex) = if len <= p {
+    let (m, ex) = if len <= p {
         (v.low64() << (p - len), e - (p - len) as i64)
     } else {
         let sh = len - p;
         let q = v.shr(sh).low64();
-        let rb = v.bit(sh - 1);
-        let rest = sticky || v.any_below(sh - 1);
-        let up = rb && (rest || q & 1 == 1);
+        let up = v.bit(sh - 1) && (v.any_below(sh - 1) || q & 1 == 1);
         (q + up as u64, e + sh as i64)
     };
     if m >> p != 0 {
-        m >>= 1;
-        ex += 1;
+        pack(p, neg, (m >> 1, ex + 1))
+    } else {
+        pack(p, neg, (m, ex))
     }
-    pack(p, neg, m, ex)
 }
 
-fn pack(p: u32, neg: bool, m: u64, e: i64) -> Fp {
+/// The value `(-1)^neg * m * 2^e` (m of p bits) with the range ends of the format.
+fn pack(p: u32, neg: bool, (m, e): (u64, i64)) -> Fp {
     let top = e + p as i64 - 1;
     if top > 127 {
         Fp::Inf(neg)
@@ -317,36 +316,27 @@ impl Dec {
         if self.is_zero() || k <= self.last {
             return self.clone();
         }
-        let lead = self.lead();
-        let kept: Vec<u8> = (k..=lead.max(k)).rev().map(|q| self.digit(q)).collect();
-        let first = self.digit(k - 1);
-        let rest = (self.last..k - 1).any(|q| self.digit(q) != 0);
-        let odd = self.digit(k) & 1 == 1;
-        let up = match mode {
-            1 => false,
-            2 => first != 0 || rest,
-            _ => first > 5 || (first == 5 && (rest || odd)),
-        };
-        let mut digits = kept;
-        if up {
-            let mut i = digits.len();
-            loop {
-                if i == 0 {
-                    digits.insert(0, 1);
-                    break;
-                }
-                i -= 1;
-                if digits[i] == 9 {
-                    digits[i] = 0;
-                } else {
-                    digits[i] += 1;
-                    break;
-                }
-            }
+        let top = self.lead().max(k);
+        let mut digits: Vec<u8> = (k..=top).rev().map(|q| self.digit(q)).collect();
+        if self.rounds_up(k, mode) {
+            increment(&mut digits);
         }
         let mut d = Dec { digits, last: k };
         d.norm();
         d
+    }
+
+    /// Whether dropping the digits below position k (some are not zero) rounds away from zero.
+    fn rounds_up(&self, k: i32, mode: u8) -> bool {
+        let first = self.digit(k - 1);
+        let rest = (self.last..k - 1).any(|q| self.digit(q) != 0);
+        let odd = self.digit(k) & 1 == 1;
+        match mode {
+            1 => false,
+            2 => first != 0 || rest,
+            _ if first == 5 => rest || odd,
+            _ => first > 5,
+        }
     }
 
     /// Digits of positions hi down to lo as text.
@@ -356,6 +346,18 @@ impl Dec {
             .map(|k| (b'0' + self.digit(k)) as char)
             .collect()
     }
+}
+
+/// Adds one to the last of the decimal digits.
+fn increment(digits: &mut Vec<u8>) {
+    for d in digits.iter_mut().rev() {
+        if *d < 9 {
+            *d += 1;
+            return;
+        }
+        *d = 0;
+    }
+    digits.insert(0, 1);
 }
 
 /// `%.<prec>e`
@@ -430,62 +432,76 @@ fn strip_zeros(s: &str) -> String {
     format!("{m}{e}")
 }
 
+/// The significand of `%a`: a leading digit and nd hexadecimal fraction digits.
+struct HexSig {
+    lead: u32,
+    frac: u64,
+    nd: u32,
+}
+
+impl HexSig {
+    /// The significand m of p bits, its fraction left-aligned in 6 or 8 digits.
+    fn of(m: u64, p: u32) -> HexSig {
+        let nd = if p == 24 { 6 } else { 8 };
+        HexSig {
+            lead: (m >> (p - 1)) as u32,
+            frac: (m & ((1u64 << (p - 1)) - 1)) << (4 * nd - (p - 1)),
+            nd,
+        }
+    }
+
+    /// The number of fraction digits up to the last nonzero one.
+    fn len(&self) -> u32 {
+        let zeros = (0..self.nd).take_while(|k| self.frac >> (4 * k) & 15 == 0);
+        self.nd - zeros.count() as u32
+    }
+
+    /// Rounded to nearest even at `digits` (< nd) fraction digits. A carry into the leading
+    /// digit makes it 2 (as glibc prints it).
+    fn round(&mut self, digits: u32) {
+        let sh = 4 * (self.nd - digits);
+        let all = (self.lead as u64) << (4 * self.nd) | self.frac;
+        let (kept, rem, half) = (all >> sh, all & ((1u64 << sh) - 1), 1u64 << (sh - 1));
+        let up = rem > half || (rem == half && kept & 1 == 1);
+        let all = (kept + up as u64) << sh;
+        self.lead = (all >> (4 * self.nd)) as u32;
+        self.frac = all & ((1u64 << (4 * self.nd)) - 1);
+    }
+
+    /// Fraction digit i (0 the first; zeros past the last).
+    fn digit(&self, i: u32) -> char {
+        let d = match i < self.nd {
+            true => (self.frac >> (4 * (self.nd - 1 - i))) & 15,
+            false => 0,
+        };
+        char::from_digit(d as u32, 16).unwrap()
+    }
+}
+
 /// `%a` (prec < 0: exact)
 pub fn fmt_a(v: Fp, p: u32, prec: i32) -> String {
-    let (neg, m, e) = match v {
-        Fp::Inf(n) => return if n { "-inf".into() } else { "inf".into() },
-        Fp::Nan => return "nan".into(),
-        Fp::Zero(n) => (n, 0u64, 0i32),
-        Fp::Num { neg, m, e } => (neg, m, e),
+    let (neg, m, ex) = match v {
+        Fp::Num { neg, m, e } => (neg, m, e + p as i32 - 1),
+        Fp::Zero(n) => (n, 0, 0),
+        _ => return special(v).unwrap_err(),
     };
-    let nd: u32 = if p == 24 { 6 } else { 8 };
-    // the fraction left-aligned in nd hex digits, the leading digit apart
-    let mut lead = (m >> (p - 1)) as u32;
-    let mut f = (m & ((1u64 << (p - 1)) - 1)) << (4 * nd - (p - 1));
-    let ex = if m == 0 { 0 } else { e + p as i32 - 1 };
-    let digits = if prec < 0 {
-        let mut k = nd;
-        while k > 0 && (f >> (4 * (nd - k))) & 15 == 0 {
-            k -= 1;
-        }
-        k
+    let mut h = HexSig::of(m, p);
+    let digits = if prec < 0 { h.len() } else { prec as u32 };
+    if digits < h.nd {
+        h.round(digits);
+    }
+    let point = if digits > 0 { "." } else { "" };
+    let frac: String = (0..digits).map(|i| h.digit(i)).collect();
+    format!("{}0x{}{point}{frac}p{ex:+}", sign(neg), h.lead)
+}
+
+/// The sign of a negative value.
+fn sign(neg: bool) -> &'static str {
+    if neg {
+        "-"
     } else {
-        prec as u32
-    };
-    if digits < nd {
-        let sh = 4 * (nd - digits);
-        let kept = f >> sh;
-        let rem = f & ((1u64 << sh) - 1);
-        let half = 1u64 << (sh - 1);
-        let odd = if digits == 0 {
-            lead & 1 == 1
-        } else {
-            kept & 1 == 1
-        };
-        let mut k = kept;
-        if rem > half || (rem == half && odd) {
-            k += 1;
-        }
-        // a carry into the leading digit makes it 2 (as glibc prints it)
-        if k >> (4 * digits) != 0 {
-            k = 0;
-            lead += 1;
-        }
-        f = k << sh;
+        ""
     }
-    let mut s = format!("{}0x{}", if neg { "-" } else { "" }, lead);
-    if digits > 0 {
-        s.push('.');
-        for i in 0..digits {
-            let d = if i < nd {
-                (f >> (4 * (nd - 1 - i))) & 15
-            } else {
-                0
-            };
-            s.push(char::from_digit(d as u32, 16).unwrap());
-        }
-    }
-    s + &format!("p{}{}", if ex < 0 { '-' } else { '+' }, ex.abs())
 }
 
 fn special(v: Fp) -> Result<(bool, Dec), String> {
@@ -516,116 +532,208 @@ enum Parsed {
 /// The longest C subject sequence at the start of s and its length (None: no conversion).
 fn scan(s: &str) -> Option<(Parsed, usize)> {
     let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() && matches!(b[i], b' ' | b'\t'..=b'\r') {
-        i += 1;
-    }
-    let mut neg = false;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        neg = b[i] == b'-';
-        i += 1;
-    }
-    let rest = s[i..].to_ascii_lowercase();
-    if rest.starts_with("infinity") {
-        return Some((Parsed::Inf(neg), i + 8));
-    }
-    if rest.starts_with("inf") {
-        return Some((Parsed::Inf(neg), i + 3));
-    }
-    if rest.starts_with("nan") {
-        let mut j = i + 3;
-        if b.get(j) == Some(&b'(') {
-            let mut k = j + 1;
-            while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'_') {
-                k += 1;
-            }
-            if b.get(k) == Some(&b')') {
-                j = k + 1;
-            }
-        }
-        return Some((Parsed::Nan, j));
-    }
-    let hexd = |c: u8| (c as char).to_digit(16);
-    if rest.starts_with("0x")
-        && (b.get(i + 2).copied().and_then(hexd).is_some()
-            || (b.get(i + 2) == Some(&b'.') && b.get(i + 3).copied().and_then(hexd).is_some()))
-    {
-        let (mut v, mut e, mut j, mut point) = (Big(Vec::new()), 0i64, i + 2, false);
-        while j < b.len() {
-            if b[j] == b'.' && !point {
-                point = true;
-            } else if let Some(d) = hexd(b[j]) {
-                v.mul_add(16, d);
-                if point {
-                    e -= 4;
-                }
-            } else {
-                break;
-            }
-            j += 1;
-        }
-        let (j, x) = exponent(b, j, b'p');
-        return Some((Parsed::Hex(neg, v, e + x), j));
-    }
-    let (mut v, mut e, mut j, mut point, mut any) = (Big(Vec::new()), 0i64, i, false, false);
-    while j < b.len() {
-        if b[j] == b'.' && !point {
-            point = true;
-        } else if b[j].is_ascii_digit() {
-            any = true;
-            v.mul_add(10, (b[j] - b'0') as u32);
-            if point {
-                e -= 1;
-            }
-        } else {
-            break;
-        }
-        j += 1;
-    }
-    if !any {
-        return None;
-    }
-    let (j, x) = exponent(b, j, b'e');
-    Some((Parsed::Dec(neg, v, e + x), j))
+    let space = |c: &&u8| matches!(c, b' ' | b'\t'..=b'\r');
+    let i = b.iter().take_while(space).count();
+    let (neg, i) = scan_sign(b, i);
+    scan_word(b, i, neg)
+        .or_else(|| scan_hex(b, i, neg))
+        .or_else(|| {
+            let m = Mantissa::scan(b, i, 10)?;
+            let (j, x) = exponent(b, m.end, b'e');
+            Some((Parsed::Dec(neg, m.v, x - m.frac), j))
+        })
 }
 
+/// An optional sign at i: whether it is a minus, and the index past it.
+fn scan_sign(b: &[u8], i: usize) -> (bool, usize) {
+    match b.get(i) {
+        Some(b'-') => (true, i + 1),
+        Some(b'+') => (false, i + 1),
+        _ => (false, i),
+    }
+}
+
+/// INF, INFINITY, NAN or NAN(chars) at i.
+fn scan_word(b: &[u8], i: usize, neg: bool) -> Option<(Parsed, usize)> {
+    let at = |w: &str| {
+        b.get(i..i + w.len())
+            .is_some_and(|t| t.eq_ignore_ascii_case(w.as_bytes()))
+    };
+    if at("infinity") {
+        return Some((Parsed::Inf(neg), i + 8));
+    }
+    if at("inf") {
+        return Some((Parsed::Inf(neg), i + 3));
+    }
+    at("nan").then(|| (Parsed::Nan, i + 3 + nan_chars(&b[i + 3..])))
+}
+
+/// The length of `(chars)` at the start of b, 0 when there is none.
+fn nan_chars(b: &[u8]) -> usize {
+    if b.first() != Some(&b'(') {
+        return 0;
+    }
+    let word = |c: &&u8| c.is_ascii_alphanumeric() || **c == b'_';
+    let n = b[1..].iter().take_while(word).count();
+    match b.get(1 + n) {
+        Some(b')') => n + 2,
+        _ => 0,
+    }
+}
+
+/// A hexadecimal number with at least one digit after 0x at i.
+fn scan_hex(b: &[u8], i: usize, neg: bool) -> Option<(Parsed, usize)> {
+    if !b.get(i..i + 2)?.eq_ignore_ascii_case(b"0x") {
+        return None;
+    }
+    let m = Mantissa::scan(b, i + 2, 16)?;
+    let (j, x) = exponent(b, m.end, b'p');
+    Some((Parsed::Hex(neg, m.v, x - 4 * m.frac), j))
+}
+
+/// Digits with an optional point: their integer, how many follow the point, the index past them.
+struct Mantissa {
+    v: Big,
+    frac: i64,
+    end: usize,
+}
+
+impl Mantissa {
+    /// The digits in `radix` at i (None when there are none).
+    fn scan(b: &[u8], i: usize, radix: u32) -> Option<Mantissa> {
+        let digit = |c: &u8| (*c as char).to_digit(radix);
+        let run = |i: usize| b[i..].iter().map_while(digit).collect::<Vec<u32>>();
+        let mut all = run(i);
+        let mut end = i + all.len();
+        let mut frac = 0;
+        if b.get(end) == Some(&b'.') {
+            let f = run(end + 1);
+            frac = f.len();
+            end += 1 + frac;
+            all.extend(f);
+        }
+        let mut v = Big(Vec::new());
+        for &d in &all {
+            v.mul_add(radix, d);
+        }
+        (!all.is_empty()).then_some(Mantissa {
+            v,
+            frac: frac as i64,
+            end,
+        })
+    }
+}
+
+/// An exponent part with `letter` at j: the index past it and its value (j and 0 for none).
 fn exponent(b: &[u8], j: usize, letter: u8) -> (usize, i64) {
     if b.get(j).map(|c| c.to_ascii_lowercase()) != Some(letter) {
         return (j, 0);
     }
-    let mut k = j + 1;
-    let mut neg = false;
-    if k < b.len() && (b[k] == b'+' || b[k] == b'-') {
-        neg = b[k] == b'-';
-        k += 1;
-    }
-    if k >= b.len() || !b[k].is_ascii_digit() {
+    let (neg, k) = scan_sign(b, j + 1);
+    let digits = b[k..].iter().take_while(|c| c.is_ascii_digit());
+    let n = digits.clone().count();
+    if n == 0 {
         return (j, 0);
     }
-    let mut x = 0i64;
-    while k < b.len() && b[k].is_ascii_digit() {
-        x = (x * 10 + (b[k] - b'0') as i64).min(1 << 40);
-        k += 1;
-    }
-    (k, if neg { -x } else { x })
+    let x = digits.fold(0i64, |x, c| (x * 10 + (c - b'0') as i64).min(1 << 40));
+    (k + n, if neg { -x } else { x })
 }
 
-/// Compares D * 10^e10 with M * 2^e2, given p10 = 10^|e10|.
-fn cmp_exact(d: &Big, e10: i64, p10: &Big, m: u64, e2: i64) -> Ordering {
-    // D * 10^e10 ? M * 2^e2: bring both to integers
-    let mut l = d.clone();
-    let mut r = Big::from_u64(m);
-    if e10 >= 0 {
-        l = mul(&l, p10);
-    } else {
-        r = mul(&r, p10);
+/// The exact value D * 10^e of a decimal string, with 10^|e|.
+struct Exact10<'a> {
+    d: &'a Big,
+    e: i64,
+    p10: Big,
+}
+
+impl Exact10<'_> {
+    /// Compares the value with M * 2^e2.
+    fn cmp(&self, m: u64, e2: i64) -> Ordering {
+        // bring both to integers
+        let mut l = self.d.clone();
+        let mut r = Big::from_u64(m);
+        if self.e >= 0 {
+            l = mul(&l, &self.p10);
+        } else {
+            r = mul(&r, &self.p10);
+        }
+        if e2 >= 0 {
+            r = r.shl(e2 as u32);
+        } else {
+            l = l.shl((-e2) as u32);
+        }
+        l.cmp(&r)
     }
-    if e2 >= 0 {
-        r = r.shl(e2 as u32);
-    } else {
-        l = l.shl((-e2) as u32);
+}
+
+/// A candidate q * 2^e, q of p bits.
+struct Cand {
+    p: u32,
+    q: u64,
+    e: i64,
+}
+
+impl Cand {
+    /// The candidate nearest to the binary64 value f (only a starting point).
+    fn near(p: u32, f: f64) -> Cand {
+        let ex = f.log2().floor() as i64 - (p as i64 - 1);
+        let q = (f / 2f64.powi(ex as i32)).round() as u64;
+        let (lo, hi) = (1u64 << (p - 1), 1u64 << p);
+        if q >= hi {
+            Cand {
+                p,
+                q: q >> 1,
+                e: ex + 1,
+            }
+        } else {
+            Cand {
+                p,
+                q: q.max(lo),
+                e: ex,
+            }
+        }
     }
-    l.cmp(&r)
+
+    /// One step toward x: up when x is past the midpoint with the next candidate (a tie goes
+    /// to the even one), down likewise; false when this candidate is the nearest.
+    fn step(&mut self, x: &Exact10) -> bool {
+        let lo = 1u64 << (self.p - 1);
+        let odd = self.q & 1 == 1;
+        let past = |o: Ordering, side: Ordering| o == side || (o == Ordering::Equal && odd);
+        // the midpoints with the neighbours, as (odd integer, exponent)
+        let above = (2 * self.q + 1, self.e - 1);
+        let below = if self.q == lo {
+            (4 * self.q - 1, self.e - 2)
+        } else {
+            (2 * self.q - 1, self.e - 1)
+        };
+        if past(x.cmp(above.0, above.1), Ordering::Greater) {
+            self.up();
+            true
+        } else if past(x.cmp(below.0, below.1), Ordering::Less) {
+            self.down();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn up(&mut self) {
+        self.q += 1;
+        if self.q >> self.p != 0 {
+            self.q >>= 1;
+            self.e += 1;
+        }
+    }
+
+    fn down(&mut self) {
+        if self.q == 1u64 << (self.p - 1) {
+            self.q = (1u64 << self.p) - 1;
+            self.e -= 1;
+        } else {
+            self.q -= 1;
+        }
+    }
 }
 
 /// Reads s correctly rounded to p bits: the value and the characters read.
@@ -636,78 +744,36 @@ pub fn parse(s: &str, p: u32) -> (Fp, usize) {
     let r = match v {
         Parsed::Inf(n) => Fp::Inf(n),
         Parsed::Nan => Fp::Nan,
-        Parsed::Hex(n, d, e) => {
-            if d.is_zero() {
-                Fp::Zero(n)
-            } else if e + d.bits() as i64 > 200 {
-                Fp::Inf(n)
-            } else if e + (d.bits() as i64) < -200 {
-                Fp::Zero(n)
-            } else {
-                round_big(p, n, &d, e, false)
-            }
-        }
-        Parsed::Dec(n, d, e) => decimal(p, n, &d, e),
+        Parsed::Hex(n, d, _) | Parsed::Dec(n, d, _) if d.is_zero() => Fp::Zero(n),
+        Parsed::Hex(n, d, e) => match e + d.bits() as i64 {
+            201.. => Fp::Inf(n),
+            ..=-201 => Fp::Zero(n),
+            _ => round_big(p, n, (&d, e)),
+        },
+        Parsed::Dec(n, d, e) => decimal(p, n, (&d, e)),
     };
     (r, used)
 }
 
-/// The correctly rounded p-bit value of (-1)^neg * D * 10^e.
-fn decimal(p: u32, neg: bool, d: &Big, e: i64) -> Fp {
-    if d.is_zero() {
-        return Fp::Zero(neg);
-    }
+/// The correctly rounded p-bit value of (-1)^neg * D * 10^e (D not zero).
+fn decimal(p: u32, neg: bool, (d, e): (&Big, i64)) -> Fp {
     let digits = d.decimal();
-    let nd = digits.len() as i64;
-    let lead = nd - 1 + e;
+    let lead = digits.len() as i64 - 1 + e;
     if lead > 45 {
         return Fp::Inf(neg);
     }
     if lead < -50 {
         return Fp::Zero(neg);
     }
-    // a candidate from binary64 (only a starting point)
     let txt: String = digits.iter().map(|x| (b'0' + x) as char).collect();
-    let p10 = Big::from_u64(1).pow10(e.unsigned_abs() as u32);
-    let f: f64 = format!("{txt}e{e}").parse().unwrap();
-    let ex = f.log2().floor() as i64;
-    let mut q = (f / 2f64.powi((ex - (p as i64 - 1)) as i32)).round() as u64;
-    let mut e2 = ex - (p as i64 - 1);
-    let (lo, hi) = (1u64 << (p - 1), 1u64 << p);
-    if q >= hi {
-        q >>= 1;
-        e2 += 1;
-    }
-    if q < lo {
-        q = lo;
-    }
-    loop {
-        // midpoints with the neighbours, as (odd integer, exponent)
-        let up = cmp_exact(d, e, &p10, 2 * q + 1, e2 - 1);
-        let below = if q == lo {
-            cmp_exact(d, e, &p10, 4 * q - 1, e2 - 2)
-        } else {
-            cmp_exact(d, e, &p10, 2 * q - 1, e2 - 1)
-        };
-        let odd = q & 1 == 1;
-        if up == Ordering::Greater || (up == Ordering::Equal && odd) {
-            q += 1;
-            if q == hi {
-                q = lo;
-                e2 += 1;
-            }
-        } else if below == Ordering::Less || (below == Ordering::Equal && odd) {
-            if q == lo {
-                q = hi - 1;
-                e2 -= 1;
-            } else {
-                q -= 1;
-            }
-        } else {
-            break;
-        }
-    }
-    pack(p, neg, q, e2)
+    let x = Exact10 {
+        d,
+        e,
+        p10: Big::from_u64(1).pow10(e.unsigned_abs() as u32),
+    };
+    let mut c = Cand::near(p, format!("{txt}e{e}").parse().unwrap());
+    while c.step(&x) {}
+    pack(p, neg, (c.q, c.e))
 }
 
 /// The shortest decimal that reads back as v, as (digits, exponent of the leading digit);
@@ -721,53 +787,43 @@ pub fn shortest(p: u32, v: Fp) -> Option<Dec> {
         let s = format!("{}e{}", c.text(c.lead(), c.last), c.last);
         matches!(parse(&s, p).0, Fp::Num { m: m2, e: e2, .. } if m2 == m && e2 == e)
     };
-    for nd in 1..20 {
+    (1..20).find_map(|nd| {
         let k = x.lead() - (nd - 1);
-        let near = x.round(k, 0);
-        if back(&near) {
-            return Some(near);
-        }
-        for mode in [1, 2] {
-            let c = x.round(k, mode);
-            if c != near && back(&c) {
-                return Some(c);
-            }
-        }
-    }
-    None
+        // the nearest first, then the neighbours below and above
+        [0, 1, 2]
+            .iter()
+            .map(|&mode| x.round(k, mode))
+            .find(|c| back(c))
+    })
 }
 
 /// The text of [`shortest`] as libsharc-rt prints it: %g style with DECIMAL_DIG (9 or 11) as
 /// the precision and only the digits needed.
 pub fn shortest_text(p: u32, v: Fp) -> String {
-    match v {
-        Fp::Inf(n) => return if n { "-inf".into() } else { "inf".into() },
-        Fp::Nan => return "nan".into(),
-        Fp::Zero(n) => return if n { "-0".into() } else { "0".into() },
-        Fp::Num { .. } => {}
-    }
-    let Fp::Num { neg, .. } = v else {
-        unreachable!()
+    let neg = match v {
+        Fp::Num { neg, .. } => neg,
+        Fp::Zero(n) => return format!("{}0", sign(n)),
+        _ => return special(v).unwrap_err(),
     };
     let d = shortest(p, v).unwrap();
-    let (x, low) = (d.lead(), d.last);
+    let x = d.lead();
     let big = if p == 24 { 9 } else { 11 };
-    let mut s = String::from(if neg { "-" } else { "" });
-    if x >= -4 && x < big {
-        s += &d.text(x.max(0), 0);
-        if low < 0 {
-            s.push('.');
-            s += &d.text(-1, low);
-        }
+    if (-4..big).contains(&x) {
+        format!("{}{}", sign(neg), pointed(&d, x.max(0), 0))
     } else {
-        s += &d.text(x, x);
-        if low < x {
-            s.push('.');
-            s += &d.text(x - 1, low);
-        }
-        s += &format!("e{}{:02}", if x < 0 { '-' } else { '+' }, x.abs());
+        let s = if x < 0 { '-' } else { '+' };
+        format!("{}{}e{s}{:02}", sign(neg), pointed(&d, x, x), x.abs())
     }
-    s
+}
+
+/// The digits hi down to unit, then a point and the rest when there are more.
+fn pointed(d: &Dec, hi: i32, unit: i32) -> String {
+    let whole = d.text(hi, unit);
+    if d.last < unit {
+        format!("{whole}.{}", d.text(unit - 1, d.last))
+    } else {
+        whole
+    }
 }
 
 /// a * b

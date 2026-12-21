@@ -1075,8 +1075,8 @@ impl Sel<'_> {
         let [c, a, b] = i.args[..] else { return None };
         let off = std::env::var_os("SHARC_CC_SELECT_ZERO").is_some_and(|v| v == "0");
         let ty = i.ty?;
-        let data_reg = !matches!(ty, Type::Ptr(_) | Type::Acc);
-        if off || !data_reg || ty.words() != 1 || self.cond_ops.contains(&a) {
+        let data_word = ty.words() == 1 && !matches!(ty, Type::Ptr(_) | Type::Acc);
+        if off || !data_word || self.cond_ops.contains(&a) {
             return None;
         }
         match (self.zero_word(a), self.zero_word(b)) {
