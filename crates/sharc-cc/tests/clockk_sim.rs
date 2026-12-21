@@ -2704,7 +2704,6 @@ fn counted_body() -> String {
 #[test]
 fn lean_fires_match_the_interpreter() {
     let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "1", f);
-    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
     for cpu in CPUS {
         lean(&|| lazy_counters_and_forced_fires_on(cpu));
         let off = sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "0", || {
@@ -2715,6 +2714,15 @@ fn lean_fires_match_the_interpreter() {
         });
         lean_listing_shrinks(cpu, &off, &on);
     }
+}
+
+// TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
+/// Part of [`lean_fires_match_the_interpreter`], a test of its own so that the parts run side
+/// by side: the quiet kernel's hand-off at every sample position with the lean fire.
+#[test]
+fn lean_fires_match_the_interpreter_in_modes() {
+    let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_FIRE", "1", f);
+    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
 }
 
 // TRLC-LINKS: REQ-TC-1150, REQ-TC-1151
@@ -2804,9 +2812,25 @@ fn modes_leave_asm(cpu: Cpu, (calls, record): (&[u32], bool)) -> String {
 #[test]
 fn written_through_records_match_the_interpreter() {
     CPUS.into_iter().for_each(through_on);
+}
+
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
+/// Part of [`written_through_records_match_the_interpreter`], a test of its own so that the
+/// parts run side by side: the quiet kernel's hand-off at every sample position and the two
+/// kernels that switch, with records written through.
+#[test]
+fn written_through_records_match_the_interpreter_in_modes() {
     let on = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_WRITE_THROUGH", "1", f);
     on(&modes_hand_off_at_every_sample_and_match_the_interpreter);
     on(&modes_switch_and_match_the_interpreter);
+}
+
+// TRLC-LINKS: REQ-TC-1170, REQ-TC-1171
+/// Part of [`written_through_records_match_the_interpreter`]: the lazy counters' forced fires
+/// on both CPUs, with records written through.
+#[test]
+fn written_through_records_match_the_interpreter_with_lazy_counters() {
+    let on = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_WRITE_THROUGH", "1", f);
     for cpu in CPUS {
         on(&|| lazy_counters_and_forced_fires_on(cpu));
     }
@@ -2880,11 +2904,7 @@ fn resident_runs(asm: &str, (cpu, m): (Cpu, &sir::Module), tag: &str) -> Vec<Str
 #[test]
 fn lean_calls_match_the_interpreter() {
     CPUS.into_iter().for_each(lean_call_listing);
-    let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", f);
-    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
-    lean(&modes_switch_and_match_the_interpreter);
     for cpu in CPUS {
-        lean(&|| lazy_counters_and_forced_fires_on(cpu));
         let m = resident_module();
         let asm = |how| {
             sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", || {
@@ -2894,6 +2914,28 @@ fn lean_calls_match_the_interpreter() {
         let runs = kept_hows().map(|how| resident_runs(&asm(how), (cpu, &m), &format!("{how:?}")));
         let bad: Vec<String> = runs.flatten().collect();
         assert!(bad.is_empty(), "lean call: {bad:#?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1173
+/// Part of [`lean_calls_match_the_interpreter`], a test of its own so that the parts run side
+/// by side: the quiet kernel's hand-off at every sample position and the two kernels that
+/// switch, with the lean call.
+#[test]
+fn lean_calls_match_the_interpreter_in_modes() {
+    let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", f);
+    lean(&modes_hand_off_at_every_sample_and_match_the_interpreter);
+    lean(&modes_switch_and_match_the_interpreter);
+}
+
+// TRLC-LINKS: REQ-TC-1173
+/// Part of [`lean_calls_match_the_interpreter`]: the lazy counters' forced fires on both CPUs
+/// with the lean call.
+#[test]
+fn lean_calls_match_the_interpreter_with_lazy_counters() {
+    let lean = |f: &dyn Fn()| sir::clock::settings::with("SIR_CLOCK_LEAN_CALL", "1", f);
+    for cpu in CPUS {
+        lean(&|| lazy_counters_and_forced_fires_on(cpu));
     }
 }
 
