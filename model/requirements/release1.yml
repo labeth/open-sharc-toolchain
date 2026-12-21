@@ -22,10 +22,12 @@ requirements:
   - FU-TC-BINUTILS
   - FU-TC-CC
   - FU-TC-RT
+  - FU-TC-POLICY
   verificationMethods:
   - test
   - inspection
   verificationCriteria: The release workflow's smoke test unpacks the archive outside the checkout and runs the
     README's first program with sharc-build, sharc-cc for both CPUs, sharc-objdump and sharc-wcet from it; the job
-    fails when the tag differs from the workspace version or docs/releases/<tag>.md is missing. Inspection of the
+    fails when the tag differs from the workspace version or docs/releases/<tag>.md is missing;
+    crates/repo-policy/tests/release.rs only_the_release_job_writes, release_rust_is_ci_rust, packaged_tools_exist. Inspection of the
     published release shows the archive, SHA256SUMS and the notes.

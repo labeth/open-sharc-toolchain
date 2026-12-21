@@ -11,6 +11,7 @@ in CI. Owned by the model agent; functional unit `FU-TC-POLICY` in the engineeri
 | `no_vendor_names` | no tracked text file contains a vendor or vendor-product name (checked by hash, so the names do not appear here either) |
 | `no_firmware_or_content_files` | no tracked firmware images, vendor tool output, captures, impulse responses or build directories |
 | `hardware_loop_check_not_disabled` | no build script, CI workflow or tool call switches off the hardware-loop restriction check, except a line naming a reviewed PGR exception |
+| `only_the_release_job_writes`, `release_rust_is_ci_rust`, `packaged_tools_exist` | the release workflow: only its release job has `contents: write`, it builds with ci.yml's `RUST_VERSION`, and every tool it packages is a binary of the workspace (REQ-TC-1410) |
 | `behaviour_files_cite_sources` | every source file of the modelling crates cites its source document (exempt list in the test, each with its reason) |
 
 A failure names the file and the rule. Fix the file; change the rule only with the
