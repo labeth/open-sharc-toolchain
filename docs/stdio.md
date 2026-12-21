@@ -170,8 +170,25 @@ the include), `<stdio.h>` maps the six functions to `__sharc_iprintf`, `__sharc_
 
 ## Cost
 
-See the table in the report of the change that added this library. The code size of a program
-that uses `printf` is measured by `sharc-size` on the linked image.
+The words each function adds to a linked program (`sharc-cc -O2`; `sharc-size` of a program with
+one call, less the same program without the call). An instruction takes 48 bits; constants and
+initialised data (`.data` and `.rodata`) take 32-bit words.
+
+| the program calls | ADSP-2146x code | data | ADSP-2156x code | data |
+|---|---|---|---|---|
+| `snprintf`, any format (`%d` or `%f`) | 2692 | 116 | 2851 | 152 |
+| `snprintf` with `__SHARC_INTEGER_PRINTF__` | 1262 | 55 | 1315 | 91 |
+| `strtof`, or `strtod` with a float `double` | 1438 | 40 | 1534 | 40 |
+| `strtod` with `-fdouble=40` | 1449 | 40 | 1545 | 40 |
+| `__sharc_ftoa_shortestf` | 2500 | 57 | 2781 | 57 |
+
+- With `-fdouble=40` the `printf` sizes are the same, plus 4 instructions in the caller to pass a
+  40-bit argument.
+- The functions share members, so the sizes do not add up: the shortest digits use the expansion of
+  `printf` and the reader of `strtof`.
+- A program that calls none of these functions has none of their code. The rest of the run-time
+  library takes 5791 (ADSP-2146x) or 5304 (ADSP-2156x) instructions in every program here, an empty
+  `main` included.
 
 ## References
 
