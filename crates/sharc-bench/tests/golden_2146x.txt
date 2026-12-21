@@ -11,7 +11,7 @@ kernel/O2/comp_db_fast.c	291f904613d3cf5d
 kernel/O2/conv_cmac.c	41bfabdd040d7ad5
 kernel/O2/eq_setup.c	7a65ab3f7b71ded6
 kernel/O2/faust_comp.c	8121dc38f098a0bf
-kernel/O2/faust_eqchain.c	3ff0e6aaaa36a9ac
+kernel/O2/faust_eqchain.c	76f0711cefa93e8f
 kernel/O2/faust_schroeder.c	cb113eef32b78338
 kernel/O2/faust_string.c	0f93732317f25fcb
 kernel/O2/fdn8.c	e93b89934274216d
@@ -19,7 +19,7 @@ kernel/O2/fir128.c	89f60f42fd1769f6
 kernel/O2/fir_cab.c	cae3420ead721018
 kernel/O2/fir_cab_pm.c	0f930962b73e4d34
 kernel/O2/lstm_cell.c	b2ff199bdb0b6208
-kernel/O2/nam_layer.c	a967d9b6e7f1fde3
+kernel/O2/nam_layer.c	c9c02d5bfafe42b9
 kernel/O2/node_mix.c	92c1de5bac973f2a
 kernel/O2/osc_vibrato.c	2478948440920a96
 kernel/O2/osc_vibrato_fast.c	36740de21f66dedc
@@ -45,7 +45,7 @@ kernel/Os/faust_comp.c	709efee5c8a40b61
 kernel/Os/faust_eqchain.c	50a8575ca4957241
 kernel/Os/faust_schroeder.c	2829366ed30080e3
 kernel/Os/faust_string.c	1ec5827abfd88f49
-kernel/Os/fdn8.c	a3814504fbb475c5
+kernel/Os/fdn8.c	0c77f69a4c2d1b3c
 kernel/Os/fir128.c	57e92540bba82ac2
 kernel/Os/fir_cab.c	bfb520cf5a31f11b
 kernel/Os/fir_cab_pm.c	330b521fca468b2a
@@ -73,7 +73,7 @@ kernel/fast/comp_db_fast.c	291f904613d3cf5d
 kernel/fast/conv_cmac.c	41bfabdd040d7ad5
 kernel/fast/eq_setup.c	fc205cd2f67fb820
 kernel/fast/faust_comp.c	597233019eb72d6e
-kernel/fast/faust_eqchain.c	93e2f6dd049e042d
+kernel/fast/faust_eqchain.c	735e56909aac2eef
 kernel/fast/faust_schroeder.c	cb113eef32b78338
 kernel/fast/faust_string.c	b016de2914fd59b3
 kernel/fast/fdn8.c	e93b89934274216d
@@ -81,7 +81,7 @@ kernel/fast/fir128.c	98e9095ee627648e
 kernel/fast/fir_cab.c	9094866932d6d655
 kernel/fast/fir_cab_pm.c	504f4e0becb54309
 kernel/fast/lstm_cell.c	a04ac49fcaa24963
-kernel/fast/nam_layer.c	b961d79291c35d2a
+kernel/fast/nam_layer.c	9d9d7bdb7fea91fd
 kernel/fast/node_mix.c	d597df6cf027b13c
 kernel/fast/osc_vibrato.c	2478948440920a96
 kernel/fast/osc_vibrato_fast.c	36740de21f66dedc

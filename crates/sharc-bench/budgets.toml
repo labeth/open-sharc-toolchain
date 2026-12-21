@@ -20,7 +20,7 @@
 "chorus.c" = { cycles = 8266, stack = 231, code = "439cc1388463388c" }
 "shaper_os2.c" = { cycles = 65236, stack = 2735, code = "50f2284ab6ede54e" }
 "shaper_os4.c" = { cycles = 122088, stack = 6575, code = "89f0c5eedb2cb35d" }
-"nam_layer.c" = { cycles = 146096, stack = 9717, code = "e3b9756c31a879fe" }
+"nam_layer.c" = { cycles = 145127, stack = 11789, code = "c8d23c65e5e6fe7c" }
 "fdn8.c" = { cycles = 44802, stack = 263, code = "232df535edf53ea2" }
 "piano_string.c" = { cycles = 323779, stack = 26653, code = "ab65803b2b9c81c9" }
 "piano_longit.c" = { cycles = 112814, stack = 163, code = "8f23ee892230b5db" }
@@ -32,7 +32,7 @@
 "osc_vibrato_fast.c" = { cycles = 47795, stack = 1747, code = "204e6970f226b531" }
 "eq_setup.c" = { cycles = 74567, stack = 6767, code = "426453d68397707b" }
 "faust_schroeder.c" = { cycles = 14763, stack = 494, code = "f0a1ae55fea9ddac" }
-"faust_eqchain.c" = { cycles = 22147, stack = 5054, code = "c31a56eada882e63" }
+"faust_eqchain.c" = { cycles = 22115, stack = 5038, code = "b3e05036d40facf0" }
 "faust_comp.c" = { cycles = 69797, stack = 7129, code = "4ab5fcb8be7daa4b" }
 "faust_string.c" = { cycles = 5637, stack = 558, code = "92c5c621e32335a6" }
 
@@ -53,7 +53,7 @@
 "chorus.c" = { cycles = 8266, stack = 231, code = "c9b4d774fd689b87" }
 "shaper_os2.c" = { cycles = 40324, stack = 911, code = "5fa335e62a4d55cf" }
 "shaper_os4.c" = { cycles = 73118, stack = 407, code = "b30a001f0d4170ba" }
-"nam_layer.c" = { cycles = 99679, stack = 5573, code = "79d0de2e0e39f9dc" }
+"nam_layer.c" = { cycles = 99183, stack = 5829, code = "58ab473f30cad733" }
 "fdn8.c" = { cycles = 44802, stack = 263, code = "232df535edf53ea2" }
 "piano_string.c" = { cycles = 323779, stack = 26653, code = "f846581aa2487983" }
 "piano_longit.c" = { cycles = 72446, stack = 243, code = "cb0ce16ed6a47825" }
@@ -65,7 +65,7 @@
 "osc_vibrato_fast.c" = { cycles = 47795, stack = 1747, code = "204e6970f226b531" }
 "eq_setup.c" = { cycles = 47145, stack = 3895, code = "f87ec2d832670bea" }
 "faust_schroeder.c" = { cycles = 14763, stack = 494, code = "f0a1ae55fea9ddac" }
-"faust_eqchain.c" = { cycles = 22147, stack = 5054, code = "029aa9dfeae1000d" }
+"faust_eqchain.c" = { cycles = 22115, stack = 5038, code = "4237333ef65d240f" }
 "faust_comp.c" = { cycles = 68038, stack = 7147, code = "1e0767476c36428c" }
 "faust_string.c" = { cycles = 5637, stack = 558, code = "cfc875e179722d3d" }
 
@@ -87,7 +87,7 @@
 "shaper_os2.c" = { cycles = 91571, stack = 7895, code = "b5425e4eee07d4e3" }
 "shaper_os4.c" = { cycles = 170947, stack = 15063, code = "bd170eebdb208d77" }
 "nam_layer.c" = { cycles = 281374, stack = 14789, code = "065203d389609e30" }
-"fdn8.c" = { cycles = 123308, stack = 209, code = "54e493ed2051f658" }
+"fdn8.c" = { cycles = 123060, stack = 209, code = "3016220c572e0e08" }
 "piano_string.c" = { cycles = 447245, stack = 20627, code = "a9f17b71956dd1dc" }
 "piano_longit.c" = { cycles = 116422, stack = 131, code = "cb9b2d064ec1fc92" }
 "shaper_tanh.c" = { cycles = 78960, stack = 10101, code = "e702faef6c1d3cc9" }

@@ -90,8 +90,8 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 266 | 32.3 per sample | 231 | 8 266 | 10 241 |
 | waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 236 | 254.8 per sample | 2 735 | 40 324 | 91 571 |
 | waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 122 088 | 476.9 per sample | 6 575 | 73 118 | 170 947 |
-| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 146 096 | 570.7 per sample | 9 717 | 99 679 | 281 374 |
-| FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 802 | 175.0 per sample | 263 | 44 802 | 123 308 |
+| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 145 127 | 566.9 per sample | 11 789 | 99 183 | 281 374 |
+| FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 802 | 175.0 per sample | 263 | 44 802 | 123 060 |
 | piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 779 | 105.4 per string-sample | 26 653 | 323 779 | 447 245 |
 | piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 446 | 116 422 |
 | waveshaper 2x oversampled, tanhf (libm), 8 x 32 samples | `shaper_tanh.c` | 68 817 | 134.4 per tanh | 6 477 | 68 817 | 78 960 |
@@ -102,7 +102,7 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 795 | 93.3 per voice-sample | 1 747 | 47 795 | 108 333 |
 | EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 74 567 | 1165.1 per section set-up | 6 767 | 47 145 | 104 788 |
 | Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 32 084 |
-| Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 147 | 86.5 per sample | 5 054 | 22 147 | 29 591 |
+| Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 115 | 86.4 per sample | 5 038 | 22 115 | 29 591 |
 | Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 69 797 | 272.6 per sample | 7 129 | 68 038 | 85 391 |
 | Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 637 | 22.0 per sample | 558 | 5 637 | 13 047 |
 <!-- bench:end -->
@@ -1645,3 +1645,27 @@ along the control flow bring two of the test's four `f` programs from +1.37 % an
 (far: allocation order only) to +0.94 % and +0.87 %, inside `LRU_MARGIN_PERMILLE`, so
 `f` is compiled both ways (`modes_hand_off_at_every_sample_and_match_the_interpreter` 452
 to 650 s).
+
+**Defaults on the adsp-2146x** (REQ-TC-1372). Re-entry (`SIR_STEADY_REENTRY`),
+`SHARC_CC_WINDOW_LOOP` and `SHARC_CC_PM_ENTRY` are on for the adsp-2146x; on the adsp-2156x
+re-entry was already on and the other two stay off. Each at `0` in the environment gives the
+earlier code. Measured against the REQ-TC-1353 defaults (main 954fa49b), outputs
+bit-identical:
+
+| | adsp-2146x | adsp-2156x |
+|---|---:|---:|
+| rotary comp, before | 530.6 | 571.9 |
+| rotary comp, defaults | **507.8** | 571.9 (same code) |
+| trk bench, before -> defaults | 118.5 -> 118.6 | 134.9 -> 134.9 |
+| trk held tone, before -> defaults | 139.2 -> 139.2 | 159.4 -> 159.4 |
+
+Re-entry alone makes the 2146x slower (543.2): the steady loop loses an index window to the
+function-wide register rule, which `SHARC_CC_WINDOW_LOOP` lifts, so the two go on together.
+The trk bench rise on the 2146x is placement only: `_computetrk` takes one more window and
+is a word longer, every function after it moves, and `_ckcomputetrk_1q` runs the same code
+16 cycles slower in 256 samples (see above). Benchmark kernels (all three flag sets, every
+oracle passes on both CPUs): 2146x 5 of 93 runs changed, all faster (`nam_layer -O2`
+-0.66 %, `-ffast-math` -0.50 %, `fdn8 -Os` -0.20 %, `faust_eqchain` -0.14 % twice), all-run
+sum 8796727 to 8794950; 2156x unchanged. Two stack counts rose with fewer cycles:
+`nam_layer -O2` 9717 to 11789 and `-ffast-math` 5573 to 5829, back to the variant taken
+before REQ-TC-1353, whose inner-loop conflicts the first-miss term now charges.

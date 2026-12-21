@@ -1,0 +1,27 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1372
+  title: Re-entry, loop-local index windows and PM first misses on by default on the ADSP-2146x
+  text: When the compiler reads a code-generation switch, the toolchain shall default to on for steady re-entry,
+    for index windows in registers their loop leaves free and for counting the first misses of cached PM-bus
+    conflicts on the ADSP-2146x, and to off for the last two on the ADSP-2156x.
+  status: draft
+  notes: |-
+    Drafted by agent cost4 on 2026-12-20. crates/sir/src/clock/settings.rs CODEGEN defaults (REQ-TC-1334):
+    SIR_STEADY_REENTRY (REQ-TC-1283), SHARC_CC_WINDOW_LOOP (REQ-TC-1371) and SHARC_CC_PM_ENTRY (REQ-TC-1370) at 1
+    on the adsp-2146x. Each at 0 in the environment gives the earlier code. Re-entry alone makes the 2146x steady
+    loop longer (an index window lost to the function-wide register rule); with loop-local windows it is shorter,
+    so the two go on together. Measured in docs/perf.md "First misses of cached PM conflicts, loop-local window
+    registers": rotary comp cycles per sample on the 2146x 530.6 to 507.8, output bit-identical. On the 2156x both
+    compiler switches stay off: the PM first misses cost eq_setup -O2 -ffast-math about 1 %, and loop-local windows
+    shift trk's code placement (held tone 159.4 to 159.9).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sir clock::settings test the_2146x_reentry_window_and_first_miss_defaults; sharc-bench budgets
+    and oracles on the default processor; rotary and trk outputs bit-identical with the defaults.

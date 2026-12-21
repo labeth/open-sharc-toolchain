@@ -384,18 +384,25 @@ pub const CODEGEN: &[Setting] = &[
         "the cycle estimate counts a division fix-up's conditional call behind a compute as the \
          conditional branch it is (REQ-TC-1352)",
     ),
-    s(
-        "SHARC_CC_PM_ENTRY",
-        "0",
-        "the cycle estimate counts the first miss of a PM-bus conflict the instruction cache \
-         holds once per entry of the outermost loop that holds it (REQ-TC-1370)",
-    ),
-    s(
-        "SHARC_CC_WINDOW_LOOP",
-        "0",
-        "an index window may take a register other code of the function uses when its loop \
-         leaves it free (REQ-TC-1371)",
-    ),
+    Setting {
+        cpu: &[(Cpu::Adsp2146x, "1")],
+        ..s(
+            "SHARC_CC_PM_ENTRY",
+            "0",
+            "the cycle estimate counts the first miss of a PM-bus conflict the instruction cache \
+             holds once per entry of the outermost loop that holds it (REQ-TC-1370); on by \
+             default on the adsp-2146x only (REQ-TC-1372)",
+        )
+    },
+    Setting {
+        cpu: &[(Cpu::Adsp2146x, "1")],
+        ..s(
+            "SHARC_CC_WINDOW_LOOP",
+            "0",
+            "an index window may take a register other code of the function uses when its loop \
+             leaves it free (REQ-TC-1371); on by default on the adsp-2146x only (REQ-TC-1372)",
+        )
+    },
     s(
         "SHARC_CC_MODE_FILL",
         "1",
@@ -412,12 +419,13 @@ pub const CODEGEN: &[Setting] = &[
         "delay-line taps of one write position share `x + c` (REQ-TC-1282)",
     ),
     Setting {
-        cpu: &[(Cpu::Adsp2156x, "1")],
+        cpu: &[(Cpu::Adsp2156x, "1"), (Cpu::Adsp2146x, "1")],
         ..s(
             "SIR_STEADY_REENTRY",
             "0",
             "a steady-state copy is entered after the first iterations (REQ-TC-1283); on by \
-             default on the adsp-2156x only (REQ-TC-1335)",
+             default on the adsp-2156x (REQ-TC-1335) and, with loop-local index windows, on the \
+             adsp-2146x (REQ-TC-1372)",
         )
     },
 ];
@@ -606,7 +614,27 @@ mod tests {
             assert_eq!(at("SHARC_CC_MUL_DIST", cpu), "0", "{cpu:?}");
         }
         assert_eq!(at("SIR_STEADY_REENTRY", Cpu::Adsp2156x), "1");
-        assert_eq!(at("SIR_STEADY_REENTRY", Cpu::Adsp2146x), "0");
+    }
+
+    // TRLC-LINKS: REQ-TC-1372
+    /// Re-entry, loop-local index windows and the first misses of cached PM conflicts are on
+    /// on the adsp-2146x; on the adsp-2156x the two compiler switches stay off.
+    #[test]
+    fn the_2146x_reentry_window_and_first_miss_defaults() {
+        let at = |name: &str, cpu| {
+            let d = CODEGEN.iter().find(|x| x.name == name).unwrap();
+            d.default_on(Some(cpu))
+        };
+        for name in [
+            "SIR_STEADY_REENTRY",
+            "SHARC_CC_WINDOW_LOOP",
+            "SHARC_CC_PM_ENTRY",
+        ] {
+            assert_eq!(at(name, Cpu::Adsp2146x), "1", "{name}");
+        }
+        assert_eq!(at("SIR_STEADY_REENTRY", Cpu::Adsp2156x), "1");
+        assert_eq!(at("SHARC_CC_WINDOW_LOOP", Cpu::Adsp2156x), "0");
+        assert_eq!(at("SHARC_CC_PM_ENTRY", Cpu::Adsp2156x), "0");
     }
 
     // TRLC-LINKS: REQ-TC-1353
