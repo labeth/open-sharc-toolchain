@@ -653,6 +653,7 @@ publications:
   - REQ-TC-1393
   - REQ-TC-1394
   - REQ-TC-1400
+  - REQ-TC-1410
 inferenceHints:
   exclude:
   - target/**

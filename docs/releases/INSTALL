@@ -1,0 +1,42 @@
+open-sharc-toolchain: installing a release archive
+==================================================
+
+This archive holds the tools built for x86-64 Linux (glibc). They need no other files: the
+run-time library, the C headers, the memory descriptions and the boot kernel are built into
+them, so the directory can live anywhere.
+
+1. Check the download against SHA256SUMS (published with the release):
+
+       sha256sum -c --ignore-missing SHA256SUMS
+
+2. Unpack and put bin/ on your PATH:
+
+       tar xzf open-sharc-toolchain-<tag>-x86_64-linux.tar.gz
+       export PATH=$PWD/open-sharc-toolchain-<tag>-x86_64-linux/bin:$PATH
+
+3. Build a program (the first example of README.md):
+
+       sharc-build -o gain.ldr gain.c       # gain.ldr, gain.elf, gain.map
+       sharc-cc -O2 -S -o gain.s gain.c     # the assembly
+
+sharc-build finds sharc-cc next to itself (or set SHARC_CC).
+
+External programs, needed only by these tools:
+
+- sharc-cc-tv (translation validation): z3 and cvc5 on the PATH, or SIR_SMT_Z3 and
+  SIR_SMT_CVC5 naming them.
+- sharc-faust, and .dsp inputs to sharc-build: Faust. Build Faust with the sir backend from
+  the source repository (tools/faust-sir/build.sh) and put its faust and faust-sir on the
+  PATH (or pass --faust-sir PATH, FAUST_SIR, --faust PATH, FAUST); sharc-build can also go
+  through Faust's C backend with --faust-via c and Faust 2.79.3.
+
+sharc-cc keeps the kernel searches of clocked loops in a per-user cache,
+$XDG_CACHE_HOME/sharc-cc/ksyn-cache (~/.cache/sharc-cc/ksyn-cache by default);
+-fno-kernel-cache or SIR_CLOCK_CACHE=0 turns it off.
+
+To run and debug programs on a PC you need the simulator, open-sharc-sim
+(https://github.com/labeth/open-sharc-sim), built from source.
+
+Licences: the tools are GPL-3.0-or-later (LICENSE); everything that ends up inside your
+program is MIT (LICENSES/MIT.txt); the output exception (LICENSES/GPL-3.0-output-exception.txt)
+leaves what the tools produce under terms of your choice. See README.md, Licences.

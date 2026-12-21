@@ -66,6 +66,28 @@ suite as CI does; `cargo nextest run --cargo-profile ci-test --partition slice:2
 `scripts/ci-local.sh clippy test-build test-shard` runs these jobs here, the slices one after the
 other.
 
+## Releases (`.github/workflows/release.yml`, REQ-TC-1410)
+
+A tag `v*` (or a manual dispatch naming a tag) runs the release workflow, with
+`permissions: contents: read` but for its last job:
+
+- **build**: checks that the tag is `v` plus the workspace version and that
+  `docs/releases/<tag>.md` exists; builds the user-facing tools (`--release --locked`, Rust
+  `RUST_VERSION` as in ci.yml) against open-sharc-sim at `SIM_REF`, a full commit pinned in the
+  workflow (a dispatch may pass `sim_ref`); packages `open-sharc-toolchain-<tag>-x86_64-linux.tar.gz`
+  (`bin/` with the stripped tools, README.md, LICENSE, LICENSES/, `docs/releases/INSTALL` as
+  `INSTALL`, the notes as `RELEASE-NOTES.md`) and `SHA256SUMS`; unpacks the archive outside
+  the checkout and builds the README's first program with it (smoke test); uploads both files
+  as the artifact `release`.
+- **release** (on a tag push, or a dispatch with `publish`): the only job with
+  `contents: write`; `gh release create <tag>` with the archive and `SHA256SUMS`, the notes
+  from `docs/releases/<tag>.md`.
+
+The tools need no files of the source tree at run time: the run-time library, the built-in C
+headers, the memory descriptions and the boot kernel are compiled into them, and `sharc-build`
+runs the `sharc-cc` next to itself. To release: write `docs/releases/<tag>.md`, set the
+workspace version, move `SIM_REF` to the simulator commit CI tested, merge, then tag `main`.
+
 ## Sibling repository
 
 The workspace depends on the simulator `open-sharc-sim` by path (`../open-sharc-sim`, dev-only:

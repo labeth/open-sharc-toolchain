@@ -1,0 +1,162 @@
+# Release: builds the tools for x86-64 Linux, packages them with the licences and docs/releases/INSTALL,
+# writes SHA256SUMS and creates the GitHub release of the tag with docs/releases/<tag>.md as its notes (docs/ci.md, Releases).
+# The tools need no files of the source tree at run time (the run-time library, headers, memory descriptions and boot
+# kernel are compiled into them), so the archive holds the binaries alone.
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'tag to build (it must exist)'
+        required: true
+      sim_ref:
+        description: 'open-sharc-sim commit or tag to build against (empty: SIM_REF below)'
+        required: false
+        default: ''
+      publish:
+        description: 'create the GitHub release (off: build and upload the archive as a workflow artifact only)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: '1.94.0'   # the pinned toolchain of ci.yml; bump the two together
+  # The simulator commit the release is built against: sharc-cc, sharc-ldr and sharc-wcet link crates of
+  # open-sharc-sim by path (../open-sharc-sim). A full commit, so the release is reproducible; move it to the
+  # simulator's main that CI tested before tagging (or pass sim_ref when dispatching).
+  SIM_REF: e45b5e6886cf54b4021a6a00bfef99141eb380c8
+  TARGET: x86_64-linux
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          case "$tag" in v[0-9]*) ;; *) echo "not a release tag: $tag"; exit 1 ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          ref: ${{ github.event.inputs.sim_ref || env.SIM_REF }}
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: check the tag against the workspace version and the notes
+        working-directory: open-sharc-toolchain
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+            jq -r '.packages[] | select(.name == "sharc-cc") | .version')
+          test "v$version" = "$TAG" || { echo "tag $TAG, workspace version $version"; exit 1; }
+          test -s "docs/releases/$TAG.md" || { echo "no release notes docs/releases/$TAG.md"; exit 1; }
+      - name: build
+        working-directory: open-sharc-toolchain
+        # the user-facing tools only; sharc-bench, sharc-hunt, sharc-ksyn, sharc-mine and sir-bounds are
+        # development tools that read the source tree
+        run: >-
+          cargo build --release --locked
+          -p sharc-binutils -p sharc-cc -p sharc-cc-tv -p sharc-as -p sharc-ld -p sharc-ldr
+          -p sharc-wcet -p sharc-faust --bins
+      - name: package
+        working-directory: open-sharc-toolchain
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          name="open-sharc-toolchain-$TAG-$TARGET"
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist/$name/bin"
+          for b in sharc-build sharc-cc sharc-cc-tv sharc-as sharc-ld sharc-ldr sharc-romldr \
+                   sharc-objdump sharc-nm sharc-size sharc-addr2line sharc-loopcheck sharc-wcet sharc-faust; do
+            install -m 0755 "target/release/$b" "$dist/$name/bin/$b"
+            strip "$dist/$name/bin/$b"
+          done
+          cp README.md LICENSE "$dist/$name/"
+          cp -r LICENSES "$dist/$name/"
+          cp docs/releases/INSTALL "$dist/$name/INSTALL"
+          cp "docs/releases/$TAG.md" "$dist/$name/RELEASE-NOTES.md"
+          tar -C "$dist" --owner=0 --group=0 --sort=name -czf "$dist/$name.tar.gz" "$name"
+          (cd "$dist" && sha256sum "$name.tar.gz" > SHA256SUMS && cat SHA256SUMS)
+          echo "ARCHIVE=$dist/$name.tar.gz" >> "$GITHUB_ENV"
+          echo "DIST=$dist" >> "$GITHUB_ENV"
+      - name: smoke test (the README's first program, outside the source tree, from the archive)
+        run: |
+          work="$RUNNER_TEMP/smoke"
+          mkdir -p "$work" && cd "$work"
+          tar xzf "$ARCHIVE"
+          bin="$work/$(basename "$ARCHIVE" .tar.gz)/bin"
+          export PATH="$bin:$PATH"
+          cat > gain.c <<'EOF'
+          float buf[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+          volatile float result;
+          static void gain(float *x, int n, float g) {
+              for (int i = 0; i < n; i++) x[i] *= g;
+          }
+          int main(void) {
+              gain(buf, 8, 0.5f);
+              float s = 0;
+              for (int i = 0; i < 8; i++) s += buf[i];
+              result = s;
+              return 0;
+          }
+          EOF
+          sharc-build -o gain.ldr gain.c
+          sharc-cc -O2 -S -o gain.s gain.c
+          sharc-cc -mcpu=adsp-2156x -O2 -S -o gain_plus.s gain.c
+          sharc-objdump -d gain.elf > /dev/null
+          sharc-wcet gain.elf --entry _main > /dev/null
+          ls -l gain.ldr gain.elf gain.map gain.s gain_plus.s
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release
+          path: |
+            ${{ env.DIST }}/*.tar.gz
+            ${{ env.DIST }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0   # gzip already
+
+  release:
+    needs: build
+    if: github.event_name == 'push' || github.event.inputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release and upload its files; this job only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ needs.build.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: release
+          path: dist
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: >-
+          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS
+          --repo "$GITHUB_REPOSITORY" --verify-tag
+          --title "open-sharc-toolchain $TAG"
+          --notes-file "docs/releases/$TAG.md"

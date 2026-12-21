@@ -55,6 +55,20 @@ cd open-sharc-toolchain
 cargo build --release          # the tools land in target/release/
 ```
 
+Or download a release instead of building: each
+[release](https://github.com/labeth/open-sharc-toolchain/releases) has an archive of the
+tools for x86-64 Linux and a `SHA256SUMS` file. The tools need no other files: the run-time
+library, headers and memory descriptions are built into them.
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS    # in the directory you downloaded both to
+tar xzf open-sharc-toolchain-v0.1.0-x86_64-linux.tar.gz
+export PATH=$PWD/open-sharc-toolchain-v0.1.0-x86_64-linux/bin:$PATH
+```
+
+Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each
+release contains is in `docs/releases/` (v0.1.0: `docs/releases/v0.1.0.md`).
+
 ### Your first program
 
 Save this as `gain.c`:
@@ -171,6 +185,16 @@ if Faust is installed elsewhere; `--exact` for exact floating point (Faust code 
 fast maths by default); `--faust-via c` to go through Faust's ordinary C output instead, which
 works with any Faust 2.79.3 and computes the same output, word for word. `sharc-faust` is the
 same front end on its own, plus the Faust differential test. See `docs/faust.md`.
+
+## Floating point
+
+| C type | format |
+|---|---|
+| `float`, `double` (default) | 32-bit IEEE single; denormals flush to zero, as on the chip |
+| `__f40`, and `long double` with `-flong-double=40` | the SHARC's native 40-bit extended float: 8-bit exponent, 31-bit fraction |
+| `double` with `-fdouble64` | 64-bit IEEE double: in software on the ADSP-2146x; `+`, `-`, `*`, compares and conversions with the SHARC+ 64-bit float instructions on the ADSP-2156x |
+
+The layouts and calling conventions are in `docs/abi.md`.
 
 ## Build times and clocked loops
 
