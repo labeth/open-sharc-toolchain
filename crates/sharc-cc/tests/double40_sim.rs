@@ -165,7 +165,7 @@ impl Host {
     }
 
     /// A one-word value of type `from` converted to `double`.
-    fn from_word(&self, w: u32, from: Type) -> u64 {
+    fn of_word(&self, w: u32, from: Type) -> u64 {
         match convert(Val::W(w), from, self.ty()) {
             Val::D(d) => d,
             Val::W(w) => arith::f32_to_40(w),
@@ -196,7 +196,7 @@ fn model_out(h: &Host, ins: &[u64]) -> Vec<u64> {
     let (a, b) = (ins[0], ins[1]);
     let one = h.input(1.0);
     let harmonic = (1..=30).fold(0, |s, k| {
-        h.op('+', s, h.op('/', one, h.from_word(k, Type::I32)))
+        h.op('+', s, h.op('/', one, h.of_word(k, Type::I32)))
     });
     let lt = h.cmp(a, b) == Some(std::cmp::Ordering::Less);
     vec![
@@ -205,9 +205,9 @@ fn model_out(h: &Host, ins: &[u64]) -> Vec<u64> {
         h.op('*', a, b),
         h.op('/', a, b),
         harmonic,
-        h.from_word(-123456789i32 as u32, Type::I32),
-        h.from_word(4_000_000_000, Type::U32),
-        h.from_word(0x3E99_999A, Type::F32),
+        h.of_word(-123456789i32 as u32, Type::I32),
+        h.of_word(4_000_000_000, Type::U32),
+        h.of_word(0x3E99_999A, Type::F32),
         h.op('+', h.op('*', ins[4], ins[1]), ins[5]),
         h.op('*', arith::fneg(ins[3], h.m.boundary), ins[2]),
         h.op('-', ins[5], h.op('/', ins[4], h.input(1048576.0))),

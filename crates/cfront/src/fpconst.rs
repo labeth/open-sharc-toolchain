@@ -616,7 +616,7 @@ mod tests {
                     neg,
                     mag: n / b.m,
                     exp: a.e - b.e - 64,
-                    sticky: n % b.m != 0,
+                    sticky: !n.is_multiple_of(b.m),
                 })
             }
             '-' => reference_sum(a, Op40 { neg: !b.neg, ..b }),
