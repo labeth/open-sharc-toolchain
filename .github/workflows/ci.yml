@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # heavy jobs (miri, fuzz, coverage, kani, formal, memory-safety, full dsp tests) run weekly and on
+  # heavy jobs (bench-release, fuzz, coverage, kani, the full quint run) run weekly and on
   # manual dispatch only, to save Actions minutes; pushes run lint, unit tests and policy
   schedule:
     - cron: '17 2 * * 1'
@@ -20,7 +20,7 @@ env:
   CARGO_TERM_COLOR: always
   SIR_CLOCK_CACHE: '0'            # no kernel search cache: every compile searches cold (REQ-TC-1400)
   RUST_VERSION: '1.94.0'          # bump together with the local toolchain
-  NIGHTLY: nightly-2026-11-26     # Miri and cargo-fuzz only (docs/static-analysis.md)
+  NIGHTLY: nightly-2026-11-26     # cargo-fuzz only (docs/static-analysis.md)
   EMG_COMMIT: 891b76b6c99d10c8eb357b32c7745c11f603ba13   # engineering-model-go v0.20.0
   KANI_VERSION: '0.68.0'          # cargo-kani of the proofs (ADR-TC-KANI); engkani parses this version's output
   NEXTEST_VERSION: '0.9.152'      # cargo-nextest of the test build and shards (ADR-TC-CI-SHARDS)
@@ -289,7 +289,7 @@ jobs:
           path: open-sharc-toolchain/fuzz/artifacts/
 
   kani:
-    # weekly and manual only, like miri and fuzz (ADR-TC-CI-MINUTES, ADR-TC-KANI)
+    # weekly and manual only, like fuzz and coverage (ADR-TC-CI-MINUTES, ADR-TC-KANI)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     # Runs every Kani harness (scripts/kani.sh), records the runs with engkani and fails when a
     # harness fails or the committed model/generated/kani/results.json is not what the run gives.
