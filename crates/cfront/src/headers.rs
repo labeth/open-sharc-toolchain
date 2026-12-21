@@ -686,6 +686,7 @@ static inline float __sharc_floorf(float __x)
 #define ilogb __sharc_ilogb40
 #define fmod __sharc_fmod40
 #define remainder __sharc_remainder40
+#define remquo __sharc_remquo40
 #define nextafter __sharc_nextafter40
 #define sqrt __sharc_sqrt40
 #define exp __sharc_exp40
@@ -734,6 +735,7 @@ double __sharc_logb40(double) __attribute__((__const__));
 int __sharc_ilogb40(double) __attribute__((__const__));
 double __sharc_fmod40(double, double) __attribute__((__const__));
 double __sharc_remainder40(double, double) __attribute__((__const__));
+double __sharc_remquo40(double, double, int *);
 double __sharc_nextafter40(double, double) __attribute__((__const__));
 double __sharc_sqrt40(double) __attribute__((__const__));
 double __sharc_exp40(double) __attribute__((__const__));

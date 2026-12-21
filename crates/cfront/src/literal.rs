@@ -205,14 +205,13 @@ fn parse_fixed(text: &str, lower: &str) -> Result<Number, String> {
 /// A floating constant with its optional suffix.
 fn parse_float(text: &str, lower: &str, hex: bool) -> Result<Number, String> {
     let cut = || &text[..text.len() - 1];
-    let (body, suf) = if lower.ends_with('f') && (!hex || lower.contains('p')) {
-        (cut(), FloatSuffix::F)
-    } else if lower.ends_with('l') {
-        (cut(), FloatSuffix::L)
-    } else if lower.ends_with('w') && !hex {
-        (cut(), FloatSuffix::W)
-    } else {
-        (text, FloatSuffix::None)
+    // f and w are digits of a hexadecimal constant before its exponent
+    let past_digits = !hex || lower.contains('p');
+    let (body, suf) = match lower.as_bytes().last() {
+        Some(b'f') if past_digits => (cut(), FloatSuffix::F),
+        Some(b'w') if past_digits => (cut(), FloatSuffix::W),
+        Some(b'l') => (cut(), FloatSuffix::L),
+        _ => (text, FloatSuffix::None),
     };
     let v = parse_real(body).ok_or_else(|| bad_number(text))?;
     Ok(Number::Float(v, suf))
@@ -461,6 +460,8 @@ mod tests {
             ("1.5f", 1.5, FloatSuffix::F),
             ("0x1.8p1", 3.0, FloatSuffix::None),
             ("2.L", 2.0, FloatSuffix::L),
+            ("0x1.8p1w", 3.0, FloatSuffix::W),
+            ("1.5w", 1.5, FloatSuffix::W),
         ];
         for (text, v, suf) in cases {
             let want = Number::Float(FloatValue::exact(v), suf);
