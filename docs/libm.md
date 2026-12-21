@@ -32,10 +32,15 @@ program without math calls links exactly as without libm. With `-nostdlib`, `-lm
   a double call fails to link with the function named.
 - With `-fdouble=40` `double` is the 40-bit format and the double names are object-like macros
   for `__sharc_<name>40` (`sin` is `__sharc_sin40`, declared with `double`, that is `__f40`,
-  parameters). The library does not provide them yet: a call fails to link with that name
-  (`undefined symbol ___sharc_sin40`). Calls of `fabs` and `sqrt` are inline
+  parameters), which the library provides (the section "The 40-bit functions" below). Calls of
+  `fabs` and `sqrt` are inline
   (`__builtin_fabsf40`, `__builtin_sqrtf40`: the correctly rounded `__sharc_fsqrt40`). The float functions work in every model; the library
   uses no `double` in its interface, so it links with any `-fdouble`.
+- The `long double` names (`sinl`, `expl`, ...) follow `long double`'s format: the float
+  functions at 32 bits, the 40-bit functions at 40 bits (`-fdouble=40` or `-flong-double=40`),
+  and at 64 bits (`-fdouble=64`) the plain names, declared and not provided (a call fails to
+  link with the function named). At 40 bits `modfl` and `sincosl` are inline functions over
+  the mapped ones, since they store through pointers to `long double`.
 - `nextafterf` steps over the flush-to-zero format: the neighbours of zero are +-2^-126.
 - `lrintf`/`lroundf` saturate to the 32-bit `long` range; NaN gives `LONG_MAX`.
 - `fminf(-0, +0)` is -0 and `fmaxf(-0, +0)` is +0.
@@ -106,7 +111,127 @@ fast tier is monotone up to 2^-21 absolute.
 | db_to_gainf, gain_to_dbf, mtof_fast | via exp2f_fast / log2f_fast | rel 1e-6 | 24 (mtof) |
 
 
+## The 40-bit functions (`-fdouble=40`)
+
+The 40-bit format has 32 significant bits and no subnormals; one ulp of a result in
+[2^e, 2^(e+1)) is 2^(e-31). The functions are C over `__f40` in
+`crates/libsharc-rt/src/libm/f40_*.c` (helpers in `f40_core.h`), compiled with libm's fixed
+options whatever the program's, and only for a link that leaves one of them undefined
+(`driver::libm_f40_objects`), so programs that do not use them build as before. They use 40-bit
+`+ - *` (one rounding to nearest even each, RND32 clear; the SHARC has no fused
+multiply-add), the correctly rounded `/` and square root, and integer operations. Where one
+40-bit number is not enough they carry pairs: Fast2Sum, TwoSum and Dekker's product on 16-bit
+halves (T. J. Dekker, Numerische Mathematik 18, 1971), exact in this format.
+
+Errors are in ulps of the exact result, measured on the host (tests/libm40_host.rs): "random"
+= 3·10^6 structured random arguments (pairs for the binary functions) with the exponents of the
+function's domain, plus every 1 000 003rd of the 2^40 encodings, the ends of every binade, the
+neighbourhoods of the constants the code branches on and, for the trigonometric functions,
+the arguments next to every multiple of pi/2 below 2^17 and the three arguments of each
+exponent closest to a multiple. The reference is the x87 long double function (64 bits) and
+MPFR at 192 bits for every new maximum and one argument in 256 (the two agree to 5·10^-10 ulp).
+Cycles per call in the simulator on 128 typical arguments, on the adsp-2146x and the
+adsp-2156x, the call through a function pointer, the return and the loop that loads the
+argument and stores the result included (the C as sharc-cc compiles it; tests/libm40_sim.rs
+prints them).
+
+| function | bound (ulp) | measured max (ulp) | over | cycles/call (2146x / 2156x) | method |
+|---|---|---|---|---|---|
+| exp | 1 | 0.531 | random | 174 / 211 | Tang's table method: x = (32m + j) ln2/32 + r, 2^(j/32) as hi + lo (32 entries), degree-5 minimax polynomial; Cody-Waite reduction in two parts |
+| exp2 | 1 | 0.527 | random | 167 / 201 | the same table; the reduction is exact; exp2(n) is exact |
+| exp10 | 1 | 0.532 | random | 172 / 207 | the same table, reduction by log10(2)/32 in two parts; exact for 10^0 .. 10^9 |
+| expm1 | 1 | 0.576 | random | 216 / 285 | \|x\| < 1/4: x + x^2/2 + x^3 Q(x) with x^2 exact; else 2^m T - 1 as an exact sum plus the small terms |
+| log | 1 | 0.500 | random | 334 / 407 | 64 cells with 8-bit reciprocals 1/c: z = m/c - 1 exact (as a pair), log1p(z) = z - z^2/2 + z^3 P(z) with z^2 exact; ln 2 and ln c as hi (2^-24 grid) + lo; ln x as a pair good to 2^-45 |
+| log2, log10 | 1 | 0.500, 0.500 | random | 392 / 464, 392 / 464 | the pair of log times 1/ln 2 or 1/ln 10 as pairs; exact for powers of 2 and of 10 |
+| log1p | 1 | 0.500 | random | 420 / 541 | 1 + x = u + c exactly (TwoSum), then log's kernel on u with c carried; -1/128 <= x < 1/64 directly |
+| sin, cos | 1 | 0.739, 0.744 | random | 348 / 441, 317 / 404 | \|x\| < 1600: Cody-Waite with pi/2 in four parts (98 bits), the reduced argument a pair; larger: Payne-Hanek in integers (128-bit window of 2/pi); minimax kernels on [-pi/4, pi/4], cos with x^2 exact |
+| sincos | 1 | as sin, cos | random | 497 / 626 | one reduction, both kernels |
+| tan | 1 | 0.866 | random | 953 / 1106 | sin/cos or -cos/sin of the kernels' pairs: one division, its exact residual times a float reciprocal |
+| pow | 1 | 0.531 | pairs | 732 / 903 | e^(y ln\|x\|): the pair of log, y times it exact (Dekker), the exponential of the pair; exact results (2^n, 10^n, n^3) are exact |
+| cbrt | 1 | 0.526 | random | 243 / 257 | seed of x^(-1/3) and one Newton step without division, y0 cut to 16 bits so y0^3 is exact, then y0 + y0 rho (1/3 + 2 rho/9) |
+| hypot | 1 | 0.500 | pairs | 1616 / 1641 | scaled x^2 + y^2 as an exact pair, its correctly rounded square root and one correction |
+| sqrt | 0.5 | 0.500 | random | 1002 / 986 | `__sharc_fsqrt40`, correctly rounded (a call of `sqrt` is inline; this is the function `&sqrt` names) |
+| sinpi, cospi (C23) | 1 | 0.727, 0.721 | random | 378 / 485, 324 / 398 | x = n/2 + r with r exact, pi r as a pair (Dekker), the kernels of sin and cos; exact at the multiples of 1/2 |
+| sinh | 1 | 0.551 | random | 451 / 584 | e^a/2 and e^-a/2 from exp's table as an exact part and a correction each: (A - B) + (a - b), the leading difference exact; \|x\| < 1/4: x + x^3 S(x^2); from 12.5 on e^a/2 |
+| cosh | 1 | 0.533 | random | 406 / 519 | the same halves: (A + B) + (a + b) |
+| tanh | 1 | 0.578 | random | 935 / 1107 | the quotient of the two pairs: one division, its exact residual times a float reciprocal; \|x\| < 1/4: x + x^3 T(x^2); from 12.5 on +-1 |
+| asinh | 1 | 0.502 | random | 1996 / 2143 | ln(x + sqrt(x^2 + 1)) with log's kernel on a pair: x^2 + 1 exact, the square root corrected by (h - r^2)/(2r); from 2^20 on ln(2x) |
+| acosh | 1 | 0.500 | random | 2016 / 2160 | ln(x + sqrt(x^2 - 1)) likewise; near 1 the kernel keeps the relative accuracy of ln w around w = 1 |
+| atanh | 1 | 0.501 | random | 1175 / 1347 | ln((1 + x)/(1 - x))/2: the quotient with its exact residual as a pair, then log's kernel |
+
+Special values follow C11 Annex F as far as the format allows:
+
+- NaN arguments give NaN (all ones, as every SHARC float operation gives), except
+  `pow(x, 0)` = `pow(1, y)` = 1 and `hypot(inf, NaN)` = infinity.
+- Overflow gives infinity of the right sign. There are no subnormals: an argument with a
+  subnormal encoding reads as zero (`log` of it is -infinity), and a result whose exact value
+  lies below 2^-126 is zero or 2^-126 of the right sign (`exp(-88)`, `pow(2, -127)`,
+  `exp2(-126.5)`); `cbrt` and `hypot` neither overflow nor flush in between.
+- Zeros keep their sign where C says so: `sin`, `tan`, `expm1`, `log1p`, `cbrt`, `sqrt`,
+  `sinpi`, `sinh`, `tanh`, `asinh` and `atanh` of -0 are -0; `exp(-inf)` is +0; `log(0)` and `log1p(-1)` are -infinity; `log` of a negative
+  number, `log1p` below -1, `sqrt` of a negative number and the trigonometric functions of an
+  infinity are NaN.
+- `pow` follows F.10.4.4: a negative base with an odd integer exponent gives a negative
+  result, with another integer a positive one, with a fraction NaN; the zero and infinity cases
+  by the sign and parity of y.
+- `sinpi` of an integer is a zero with the argument's sign and `cospi` of it +-1 exactly;
+  `cospi(n + 1/2)` is +0 and `sinpi(n + 1/2)` +-1. `sinh` and `cosh` overflow to infinity above
+  89.416 (e^x itself overflows at 88.72; the halves are scaled after the sum); `tanh` of an
+  infinity is +-1. `acosh` below 1 and `atanh` beyond +-1 are NaN, `acosh(1)` is +0 and
+  `atanh(+-1)` +-infinity.
+- No errno and no exception flags, as for the float functions.
+
+`sin`, `cos`, `tan`, `cbrt`, `sinpi`, `cospi` and the hyperbolic functions and their inverses
+are exactly odd or even, and the monotone functions (the exp and log families, `cbrt`, `sqrt`,
+`sinh`, `tanh`, `asinh`, `acosh`, `atanh`) are monotone on every run of neighbouring encodings the
+tests sweep (24 runs of 2^14 per function).
+
+Coefficient provenance: every table and polynomial is printed by `scripts/libm/gen_f40.py`
+(standard library only; each source names the argument). Values are computed with `decimal`
+at 80 digits and rounded once to 32 bits. The polynomials are minimax fits by the Remez
+exchange algorithm on a 1200-point grid, with the coefficients rounded one at a time from the
+lowest degree and the rest fitted again, so the error printed beside each (2^-41 to 2^-51,
+relative or absolute as the kernel needs) is that of the rounded polynomial. `gen_f40.py
+trigworst` finds, by continued fractions, the arguments of each exponent closest to a multiple
+of pi/2 (the closest of all, 0xead22c36·2^96, is 2^-39.63 of a quarter turn away), which sizes
+the reduction and is a test set.
+
+Which source provides each function `<math.h>` maps under `-fdouble=40`
+(tests/libm40_sim.rs `every_mapped_function_is_provided` checks the list against the header):
+
+| functions | source |
+|---|---|
+| exp, exp2, exp10, expm1 | `f40_exp.c` |
+| log, log2, log10, log1p | `f40_log.c` |
+| sin, cos, tan, sincos, sinpi, cospi | `f40_trig.c` |
+| pow | `f40_pow.c` |
+| sqrt, cbrt, hypot | `f40_root.c` |
+| sinh, cosh, tanh | `f40_hyp.c` |
+| asinh, acosh, atanh | `f40_invhyp.c` |
+
+`asinh`, `acosh` and `atanh` exist in the 40-bit format only (`<math.h>` names them under a
+40-bit `double` or `long double`); the float library has no inverse hyperbolic functions.
+
+The release gate for the unary functions is the ignored test `exhaustive_sweep` of
+tests/libm40_host.rs: all 2^40 encodings of a function against the reference
+(`SHARC_LIBM40_ONLY=exp SHARC_LIBM40_STEP=1 SHARC_LIBM40_PART=i/n cargo test -p sharc-cc
+--test libm40_host exhaustive_sweep -- --ignored --nocapture`, one part per core; about
+5 core-days per function). It has not been run in full.
+
 ## Tests
+
+- `tests/libm40_host.rs`, `tests/libm40_sim.rs`: the 40-bit functions (section above). The
+  library's C is built on the host as C++ over `tests/libm40host/f40host.hpp`, a 40-bit type
+  whose operations are `sir::arith`'s `FMode::EXT` in integers; the tests check that model
+  against `sir::arith` on 2·10^6 operations, `sir::arith` against the simulator on the
+  operations sharc-cc compiles, every function against the reference, and every function in
+  the simulator (`-fdouble=40`, on the adsp-2146x and the adsp-2156x) against the host build
+  bit for bit: one program per processor holds every function behind a table, and the test
+  writes the function's index and 512 arguments at a time into the loaded image, so the
+  library is compiled and linked once. One C program of `double` maths is more accurate built
+  with `-fdouble=40` than with `-fdouble=32`, the `long double` names give their format's
+  bits, and every function `<math.h>` maps has a definition. The host build
+  needs a C++ compiler (`CXX`, default `c++`); MPFR is used when it links.
 
 - `tests/libm_host.rs`: the float model check (sir::arith, which the simulator follows, equals x86
   SSE with FTZ|DAZ on 10^6 operands around every boundary), then every function against glibc's
@@ -120,7 +245,8 @@ fast tier is monotone up to 2^-21 absolute.
   host build's bits on inputs from every class, and its cycles per call stay within budget.
 - `tests/libm_link.rs`: lazy linking.
 - Coefficients: `scripts/libm/gen_tables.py` (tables and split constants, standard library
-  only) and `scripts/libm/fit.py` (fast-tier minimax fits, numpy).
+  only), `scripts/libm/fit.py` (fast-tier minimax fits, numpy) and `scripts/libm/gen_f40.py`
+  (the 40-bit functions).
 
 ## Builtins
 
