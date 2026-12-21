@@ -18,7 +18,8 @@
 //!
 //! * [`LIBM`]: the `<math.h>` functions, one family per source (docs/libm.md), linked as
 //!   lazy members so a program pulls in only the families it calls; [`LIBM_H`] is their
-//!   internal helper header.
+//!   internal helper header. [`LIBM_F40`]: the 40-bit functions (`-fdouble=40`), with
+//!   [`LIBM_F40_CORE_H`].
 //!
 //! The sources are embedded so the driver can build them without a file-system layout.
 
@@ -44,6 +45,9 @@ pub const DP_PLUS_S: &str = include_str!("sharcplus/dp.s");
 
 /// Internal helper header of the libm sources (spliced in for `#include "libm.h"`).
 pub const LIBM_H: &str = include_str!("libm/libm.h");
+/// Internal helper header of the 40-bit libm sources (`f40_*.c`; spliced in for
+/// `#include "f40_core.h"`).
+pub const LIBM_F40_CORE_H: &str = include_str!("libm/f40_core.h");
 /// The libm sources: (file name, C source). Each one becomes one lazy link member.
 pub const LIBM: &[(&str, &str)] = &[
     ("fabsf.c", include_str!("libm/fabsf.c")),
@@ -60,10 +64,24 @@ pub const LIBM: &[(&str, &str)] = &[
     ("hyp.c", include_str!("libm/hyp.c")),
     ("pow.c", include_str!("libm/pow.c")),
 ];
+/// The 40-bit libm sources (the `__sharc_<name>40` functions `<math.h>` names under
+/// `-fdouble=40`; docs/libm.md): (file name, C source), lazy link members like [`LIBM`]. A
+/// list of its own because the C is written over `__f40`, which only sharc-cc compiles: the
+/// float sources of [`LIBM`] are also built with the host's C compiler by the tests.
+pub const LIBM_F40: &[(&str, &str)] = &[
+    // the exact functions and the inverse trigonometry
+    ("f40_round.c", include_str!("libm/f40_round.c")),
+    ("f40_fexp.c", include_str!("libm/f40_fexp.c")),
+    ("f40_minmax.c", include_str!("libm/f40_minmax.c")),
+    ("f40_fmod.c", include_str!("libm/f40_fmod.c")),
+    ("f40_atan.c", include_str!("libm/f40_atan.c")),
+];
 
 // TRLC-LINKS: REQ-TC-062
-/// A libm source with its `#include "libm.h"` line replaced by [`LIBM_H`] (the sources are
-/// embedded, so there is no include directory to find it in).
+/// A libm source with its `#include "libm.h"` line replaced by [`LIBM_H`] and its
+/// `#include "f40_core.h"` line by [`LIBM_F40_CORE_H`] (the sources are embedded, so there is
+/// no include directory to find them in).
 pub fn libm_source(src: &str) -> String {
     src.replace("#include \"libm.h\"", LIBM_H)
+        .replace("#include \"f40_core.h\"", LIBM_F40_CORE_H)
 }
