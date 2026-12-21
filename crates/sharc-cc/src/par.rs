@@ -218,7 +218,8 @@ pub(crate) fn trials<'a, U: Sync, R: Send + 'a>(
     units: &'a [U],
     f: impl Fn(&U) -> R + Sync + 'a,
 ) -> Box<dyn Iterator<Item = R> + 'a> {
-    if !(wide && passive && units.len() > 1 && trials_on()) {
+    let threads = wide && passive && trials_on();
+    if !threads || units.len() <= 1 {
         // as they are asked for: a caller that stops early runs no more
         return Box::new(units.iter().map(f));
     }
