@@ -552,6 +552,10 @@ catalog:
     definition: sharc-cc's probe of a function's first allocation finds the allocation with free data registers taken
       least recently freed first within the close band of the allocation-order one (lib.rs probe_lru, LruVerdict::Close),
       so the function is compiled in both orders.
+  - id: EVT-CC-ROT-CLOSE
+    name: the compiler finds a function's close rotation choices
+    definition: sharc-cc's rotation variant finds windows of modify-register rotation whose estimates are close to the
+      cheapest one's (lib.rs rotated_variant with SHARC_CC_ROT_CLOSE), so each candidate is finished to choose.
   - id: EVT-KSYN-DIAG-AGAIN
     name: the kernel search diagnoses a register colouring with the lives of an earlier diagnosis on the same thread
     definition: the swing colouring asks the SAT diagnosis (colorsat::diagnose) for units, life rows, masks, register set

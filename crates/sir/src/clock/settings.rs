@@ -369,6 +369,13 @@ pub const CODEGEN: &[Setting] = &[
          (REQ-TC-1392)",
     ),
     s(
+        "SHARC_CC_PAR_TRIALS",
+        "1",
+        "a variant choice's independent finishes (the close rotations, the finishing orders) \
+         of a function of 400 instructions and more on the free places among SIR_CLOCK_JOBS; \
+         the output is the same (REQ-TC-1394)",
+    ),
+    s(
         "SHARC_CC_ROT_CLOSE",
         "1",
         "close rotation choices are finished both ways (REQ-TC-1332)",

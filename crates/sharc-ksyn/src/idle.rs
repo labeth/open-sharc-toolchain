@@ -8,7 +8,7 @@
 //! gives what the same search in the foreground gives; only when it runs differs.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The threads of foreground pools still taking IIs.
@@ -18,6 +18,10 @@ static BACKGROUND: AtomicU32 = AtomicU32::new(0);
 /// The threads doing other work of the compile that counts against the threads of search
 /// (sharc-cc's functions compiled at once, [`working`]).
 static WORKING: AtomicU32 = AtomicU32::new(0);
+/// The background search a request waits for ([`urgent`]): the address of its stop flag, 0 none.
+static URGENT: AtomicUsize = AtomicUsize::new(0);
+/// The threads of the search a request waits for that wait for a place.
+static WANTING: AtomicU32 = AtomicU32::new(0);
 /// Work to start when a foreground thread runs out of IIs.
 static WAITING: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
 
@@ -70,14 +74,29 @@ pub(crate) fn foreground_ends() {
 /// Waits until a background thread may run an II with `jobs` threads of search in all (the
 /// foreground's still taking IIs and the background's running one), and takes that place;
 /// `false` (no place taken) once `stop` is set.
+/// A search a request waits for ([`urgent`]) goes first: another background search takes no
+/// place while one of its threads waits for one.
 pub(crate) fn background_enters(jobs: u32, stop: &AtomicBool) -> bool {
+    struct Wants;
+    impl Drop for Wants {
+        // TRLC-LINKS: REQ-TC-1391
+        fn drop(&mut self) {
+            WANTING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let mine = URGENT.load(Ordering::SeqCst) == std::ptr::from_ref(stop) as usize;
+    let _wants = mine.then(|| {
+        WANTING.fetch_add(1, Ordering::SeqCst);
+        Wants
+    });
     loop {
         if stop.load(Ordering::SeqCst) {
             return false;
         }
         let busy = BACKGROUND.load(Ordering::SeqCst);
         let others = FOREGROUND.load(Ordering::SeqCst) + WORKING.load(Ordering::SeqCst);
-        let room = others + busy < jobs.max(1);
+        let first = mine || WANTING.load(Ordering::SeqCst) == 0;
+        let room = first && others + busy < jobs.max(1);
         let taken = room
             && BACKGROUND
                 .compare_exchange(busy, busy + 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -89,6 +108,22 @@ pub(crate) fn background_enters(jobs: u32, stop: &AtomicBool) -> bool {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-1391
+/// Runs `f` (a request waiting for the background search whose stop flag is `stop`) with that
+/// search first among the background ones ([`background_enters`]); only when it runs differs.
+pub fn urgent<T>(stop: &Arc<AtomicBool>, f: impl FnOnce() -> T) -> T {
+    struct Done(usize);
+    impl Drop for Done {
+        // TRLC-LINKS: REQ-TC-1391
+        fn drop(&mut self) {
+            URGENT.store(self.0, Ordering::SeqCst);
+        }
+    }
+    let at = Arc::as_ptr(stop) as usize;
+    let _done = Done(URGENT.swap(at, Ordering::SeqCst));
+    f()
 }
 
 // TRLC-LINKS: REQ-TC-1390

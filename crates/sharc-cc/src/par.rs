@@ -188,6 +188,59 @@ pub(crate) fn jobs() -> usize {
 /// and its counts added to this thread's in the order of the units ([`Tally`]). This thread
 /// counts against the threads of search while it works (sharc_ksyn::idle::working). A unit
 /// that panics panics here.
+// TRLC-LINKS: REQ-TC-1390
+/// Runs `f` counted against the threads of search (sharc_ksyn::idle::working) unless this
+/// thread already is (a helper's place, or an outer [`counted`]).
+pub(crate) fn counted<T>(f: impl FnOnce() -> T) -> T {
+    if COUNTED.with(std::cell::Cell::get) {
+        return f();
+    }
+    COUNTED.with(|c| c.set(true));
+    struct Done;
+    impl Drop for Done {
+        // TRLC-LINKS: REQ-TC-1390
+        fn drop(&mut self) {
+            COUNTED.with(|c| c.set(false));
+        }
+    }
+    let _done = Done;
+    sharc_ksyn::idle::working(f)
+}
+
+thread_local! {
+    /// Whether this thread counts against the threads of search now ([`counted`]).
+    static COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// TRLC-LINKS: REQ-TC-1394
+/// The size from which a function's independent trials go to [`map`] ([`trials`]): its
+/// machine instructions before allocation. Below it the threads cost more than they gain.
+pub(crate) const TRIALS_FROM: usize = 400;
+
+// TRLC-LINKS: REQ-TC-1394
+/// `f` of every unit in order, all at once ([`map`], the units the same size) when `wide` (the function's
+/// size at least [`TRIALS_FROM`]), `SHARC_CC_PAR_TRIALS` is on, the hooks have no machine-IR
+/// pass or observer and no search seed is active; else on this thread, each when it is
+/// asked for.
+/// For the independent trials of a variant choice: each a function of its unit and the
+/// settings alone, reduced in order by the caller as before.
+pub(crate) fn trials<'a, U: Sync, R: Send + 'a>(
+    (wide, passive): (bool, bool),
+    units: &'a [U],
+    f: impl Fn(&U) -> R + Sync + 'a,
+) -> Box<dyn Iterator<Item = R> + 'a> {
+    let on = wide
+        && passive
+        && units.len() > 1
+        && !crate::seed::active()
+        && sir::clock::settings::not_off("SHARC_CC_PAR_TRIALS");
+    if !on {
+        // as they are asked for: a caller that stops early runs no more
+        return Box::new(units.iter().map(f));
+    }
+    Box::new(map(units, |_| 0, |u| crate::slptrial::scope(|| f(u))).into_iter())
+}
+
 pub(crate) fn map<U: Sync, R: Send>(
     units: &[U],
     size: impl Fn(&U) -> usize,
@@ -195,7 +248,7 @@ pub(crate) fn map<U: Sync, R: Send>(
 ) -> Vec<R> {
     let jobs = jobs();
     if jobs <= 1 || units.len() <= 1 {
-        return sharc_ksyn::idle::working(|| units.iter().map(&f).collect());
+        return counted(|| units.iter().map(&f).collect());
     }
     let settings = Settings::capture();
     let mut order: Vec<usize> = (0..units.len()).collect();
@@ -219,13 +272,13 @@ pub(crate) fn map<U: Sync, R: Send>(
             let h = std::thread::Builder::new()
                 .stack_size(STACK)
                 .spawn_scoped(s, || {
-                    let _place = Place;
+                    let _place = Place::held();
                     settings.run(work);
                 })
                 .expect("a compile thread");
             helpers.push(h);
         }
-        sharc_ksyn::idle::working(work);
+        counted(work);
         for h in helpers {
             if let Err(p) = h.join() {
                 std::panic::resume_unwind(p);
@@ -263,7 +316,7 @@ pub(crate) fn beside<A: Send, B: Send>(
             .stack_size(STACK)
             .spawn_scoped(s, || {
                 settings.run(|| {
-                    let y = sharc_ksyn::idle::working(b);
+                    let y = counted(b);
                     (y, Tally::take())
                 })
             })
@@ -278,12 +331,23 @@ pub(crate) fn beside<A: Send, B: Send>(
     (x, y)
 }
 
-/// A place taken with sharc_ksyn::idle::try_place, given back when dropped.
-pub(crate) struct Place;
+/// A place taken with sharc_ksyn::idle::try_place, given back when dropped; the thread that
+/// holds it counts against the threads of search ([`counted`]).
+pub(crate) struct Place(());
+
+impl Place {
+    // TRLC-LINKS: REQ-TC-1390
+    /// This thread's hold on a place it took.
+    pub(crate) fn held() -> Place {
+        COUNTED.with(|c| c.set(true));
+        Place(())
+    }
+}
 
 impl Drop for Place {
     // TRLC-LINKS: REQ-TC-1390
     fn drop(&mut self) {
+        COUNTED.with(|c| c.set(false));
         sharc_ksyn::idle::leave_place();
     }
 }

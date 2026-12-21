@@ -1083,7 +1083,7 @@ impl<'a> FnCompiler<'a> {
 
     // TRLC-LINKS: REQ-TC-1332
     /// The first of `cands` (the estimate's choice) or a close one whose code finishes
-    /// clearly cheaper ([`FnCompiler::plain_finished_cost`] beyond [`estimates_close`]: one
+    /// clearly cheaper ([`plain_finished_cost`] beyond [`estimates_close`]: one
     /// finish each, without the stream variants of [`FnCompiler::finish_allocated`], which
     /// follow on the one kept, so a smaller difference is not one the finished code shows;
     /// rotary's 2156x tie, 13931 against 13933, sent the later choices 5.9 cycles a sample
@@ -1092,41 +1092,37 @@ impl<'a> FnCompiler<'a> {
     /// same code as an earlier one ([`distinct`]) or whose finishing fails is left out,
     /// unless the failure is an observer's finding.
     fn finished_rotation(&self, cands: Vec<Allocated>) -> Result<Allocated, Unsupported> {
-        let mut it = distinct(cands).into_iter();
-        let first = it
-            .next()
-            .ok_or_else(|| Unsupported("no allocation".into()))?;
-        let rest: Vec<Allocated> = it.collect();
-        if rest.is_empty() {
-            return Ok(first);
+        let mut all = distinct(cands);
+        if all.len() <= 1 {
+            return all.pop().ok_or_else(|| Unsupported("no allocation".into()));
         }
-        let mut best = (self.plain_finished_cost(&first)?.unwrap_or(u64::MAX), first);
-        for a in rest {
-            let Some(c) = self.plain_finished_cost(&a)? else {
+        // Each candidate's finish on its own (crate::par::trials), taken in order as before.
+        let hk = self.hk;
+        let passive = hk.mir_passive();
+        let idle = hooks::Active::default();
+        let wide = all[0].base.insts.len() >= par::TRIALS_FROM;
+        let mut costs = par::trials((wide, passive), &all, |a| {
+            plain_finished_cost(if passive { &idle } else { hk }, a)
+        });
+        let mut best = (0, u64::MAX);
+        for (k, a) in all.iter().enumerate() {
+            let got = costs.next().expect("a cost per candidate")?;
+            if k == 0 {
+                best.1 = got.unwrap_or(u64::MAX);
+                continue;
+            }
+            let Some(c) = got else {
                 continue;
             };
             if std::env::var_os("SHARC_CC_VARIANT_TRACE").is_some() {
-                eprintln!("rotation runner-up {}: {c} vs {}", a.base.name, best.0);
+                eprintln!("rotation runner-up {}: {c} vs {}", a.base.name, best.1);
             }
-            if c < best.0 && !estimates_close(c, best.0) {
-                best = (c, a);
+            if c < best.1 && !estimates_close(c, best.1) {
+                best = (k, c);
             }
         }
-        Ok(best.1)
-    }
-
-    // TRLC-LINKS: REQ-TC-1332
-    /// [`ordered_cost`] of `a` finished (its constant pool, finish_function) without the
-    /// stream variants; None when finishing fails, an error when the failure is an
-    /// observer's finding.
-    fn plain_finished_cost(&self, a: &Allocated) -> Result<Option<u64>, Unsupported> {
-        let (mut mf, mut used) = (a.mf.clone(), a.used.clone());
-        constant_pool(&mut mf, &mut used);
-        match finish_function(self.hk, mf, &used) {
-            Ok(done) => Ok(Some(ordered_cost(&done))),
-            Err(e) if hooks::is_finding(&e.0) => Err(e),
-            Err(_) => Ok(None),
-        }
+        drop(costs);
+        Ok(all.swap_remove(best.0))
     }
 
     // TRLC-LINKS: REQ-TC-096, REQ-TC-950
@@ -1688,10 +1684,19 @@ fn finish_function(
     // cache set. Each order without them is tried, and the cheapest (estimated on the
     // emitted word offsets) is kept, the default on a tie.
     let mut best = (ordered_cost(&done), done);
-    for (fill, windows) in finish_variants(&mf, used) {
-        let alt = slotfill::with_slotfill(fill, || {
+    // Each order on its own (crate::par::trials), taken in order as before.
+    let passive = hk.mir_passive();
+    let idle = hooks::Active::default();
+    let ways = finish_variants(&mf, used);
+    let wide = mf.insts.len() >= par::TRIALS_FROM;
+    let alts = par::trials((wide, passive), &ways, |&(fill, windows)| {
+        let hk = if passive { &idle } else { hk };
+        slotfill::with_slotfill(fill, || {
             window::with_windows(windows, || finish_passes(hk, mf.clone(), used))
-        })?;
+        })
+    });
+    for alt in alts {
+        let alt = alt?;
         let cost = ordered_cost(&alt);
         if cost < best.0 {
             best = (cost, alt);
@@ -1837,6 +1842,20 @@ fn loop_pm_accesses(mf: &MFunc) -> bool {
             .iter()
             .any(|b| (g.blocks[*b].0..g.blocks[*b].1).any(|k| is_pm_access(&mf.insts[k])))
     })
+}
+
+// TRLC-LINKS: REQ-TC-1332
+/// [`ordered_cost`] of `a` finished (its constant pool, finish_function) without the
+/// stream variants; None when finishing fails, an error when the failure is an
+/// observer's finding (`hk`'s).
+fn plain_finished_cost(hk: &hooks::Active, a: &Allocated) -> Result<Option<u64>, Unsupported> {
+    let (mut mf, mut used) = (a.mf.clone(), a.used.clone());
+    constant_pool(&mut mf, &mut used);
+    match finish_function(hk, mf, &used) {
+        Ok(done) => Ok(Some(ordered_cost(&done))),
+        Err(e) if hooks::is_finding(&e.0) => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-171

@@ -77,8 +77,24 @@ pub(crate) struct Plan {
 /// Makes the search of `plan` ready to start when a thread of search is free, for a later
 /// request with the same descriptions, mode, keys and priors to take ([`take`]).
 pub(crate) fn ahead(plan: Plan) {
+    if listed_already(&plan) {
+        return;
+    }
     let job = listed(plan, false);
     sharc_ksyn::idle::when_idle(job);
+}
+
+// TRLC-LINKS: REQ-TC-1382, REQ-TC-1391
+/// Whether this thread already lists the search of `plan` (an early search, [`early`]).
+fn listed_already(plan: &Plan) -> bool {
+    SPECS.with(|s| {
+        s.borrow().iter().any(|p| {
+            p.mode == plan.mode
+                && p.keys == plan.keys
+                && p.priors == plan.priors
+                && p.texts == plan.texts
+        })
+    })
 }
 
 // TRLC-LINKS: REQ-TC-1391
@@ -88,15 +104,7 @@ pub(crate) fn ahead(plan: Plan) {
 /// (crate::clockk::deferring) is searched while the compiles before the search run. Kept
 /// until [`end_early`]; nothing when the same search is already listed.
 pub(crate) fn early(plan: Plan) {
-    let listed_already = SPECS.with(|s| {
-        s.borrow().iter().any(|p| {
-            p.mode == plan.mode
-                && p.keys == plan.keys
-                && p.priors == plan.priors
-                && p.texts == plan.texts
-        })
-    });
-    if listed_already {
+    if listed_already(&plan) {
         return;
     }
     let job = listed(plan, true);
@@ -183,7 +191,7 @@ pub(crate) fn take(
         return None;
     };
     let at = std::time::Instant::now();
-    let out = outcome(&spec.state)?;
+    let out = sharc_ksyn::idle::urgent(&spec.stop, || outcome(&spec.state))?;
     let how = if out.is_some() { "taken" } else { "stopped" };
     crate::clockk_diag::log(&format!("ahead: {how} after {:.1?}", at.elapsed()));
     out

@@ -226,7 +226,7 @@ fn second(
     if !link.place(u32::try_from(par::jobs()).unwrap_or(u32::MAX)) {
         return None;
     }
-    let _place = par::Place;
+    let _place = par::Place::held();
     let quiet = crate::hooks::Active::default();
     let fc = FnCompiler::new(m, &quiet);
     Some(entry.settings.run(|| {

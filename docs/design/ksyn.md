@@ -1644,7 +1644,7 @@ which the effort counts), the address repair's trial evaluations (42% of which r
 whole schedule), and allocation (10-15%). More threads than four gain 12-16% on a machine with two threads per core;
 the default stays 4.
 
-### 5.14 The compile's time around the search: functions, orders and compiles side by side, the search started early (REQ-TC-1390..1393, drafts, 2026-12-21)
+### 5.14 The compile's time around the search: functions, orders, compiles and finishes side by side, the search started early (REQ-TC-1390..1394, drafts, 2026-12-21)
 
 Agent ctime5. After 5.13 a cold compile of trk's loop module (`sharc-cc -c -O2 -ffast-math`, the profile beside
 it) takes 390 s on the adsp-2156x and 360 s on the adsp-2146x on a loaded machine, a warm one (every kernel in
@@ -1679,12 +1679,26 @@ instructions, a search seed, machine-IR passes or `SHARC_CC_PAR_ORDERS=0`: in tu
 **The stand-ins' compile and the plain one side by side** (REQ-TC-1393, `par::beside`, clockgain.rs `gated`).
 The two read only the source; the plain one runs on a second thread with the caller's settings.
 
+**A variant choice's finishes side by side** (REQ-TC-1394, `par::trials`). rotary's loop function takes 80 s
+on one thread in one order (its probe finds the orders clearly apart), most of it finishing candidates: the
+close rotations of REQ-TC-1332 each finished to choose, and `finish_function`'s orders without slot filling or
+index windows. Each finish is a function of its candidate and the settings; they run on the free places for a
+function of 400 instructions and more, and the costs are read in the candidates' order as before (the first
+observer finding, the tie-breaks). With machine-IR passes, observers or a search seed each finish runs when it is
+asked for, as before. `SHARC_CC_PAR_TRIALS=0` turns it off. The two finished sizes of the multiplier/ALU pair
+choice side by side gave nothing measurable (the current code's size is mostly a memo hit) and were left out.
+
 **The search started early** (REQ-TC-1391, clockk.rs `deferred`, `clockk_spec::early`). The cost decision's
 first compile records each kernel request without searching; the search for it (the same forms, keys and priors
 5.13 works out) now starts on a thread there and then, beside the compiles of the decision, instead of after
 them. The searched compile's request takes it as 5.13's requests do (same descriptions, mode, keys and priors;
 waited for when it runs). A search the decision refuses is stopped at the end of the compile (with_early). The
-search ahead of 5.13 stays. `SIR_CLOCK_EARLY=0` turns it off.
+search ahead of 5.13 stays, but not for a search already listed (the early one). An early search runs in the
+background (5.13), behind the compiles' threads; so that the plan kernel's search does not share the threads
+with the quiet one while the compile waits for it, the search a request waits for goes first
+(`idle::urgent`: another background search takes no place while one of its threads waits for one). Without
+that, and with the quiet search listed twice, the first measurement of the early search was 714 s against
+ctime4's 628 s. `SIR_CLOCK_EARLY=0` turns it off.
 
 **Measured** (wall seconds of `sharc-cc -c -O2 -ffast-math -mcpu=CPU trkp.sir`, the profile beside it,
 `SIR_CLOCK_JOBS` at its default 4, the machine shared with other jobs at a load of 5-9; ctime4's tip against this

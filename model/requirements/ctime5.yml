@@ -39,7 +39,9 @@ requirements:
     clockgain.rs gated. The search runs under sharc_ksyn::idle::in_background: it takes an II only while the foreground
     pools, the functions being compiled (REQ-TC-1390) and its own running IIs leave one of SIR_CLOCK_JOBS free, and a
     search is a function of its descriptions, budget and priors (ksyn.md 5.8), so a taken result is the one the request
-    finds. A request that differs searches as before. SIR_CLOCK_EARLY=0 turns it off.
+    finds. A request that differs searches as before. The search a request waits for goes first among the background
+    searches (sharc_ksyn::idle::urgent), and the quiet kernel's search ahead (REQ-TC-1382) is not listed again when an
+    early search is the same. SIR_CLOCK_EARLY=0 turns it off.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -93,3 +95,25 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: trk's and rotary's bench outputs and cycles unchanged on both CPUs; 0 of 192 listings differ.
+- id: REQ-TC-1394
+  title: A variant choice's independent finishes run side by side
+  text: When the compiler finds a function's close rotation choices, the toolchain shall finish the candidates on the
+    free places among SIR_CLOCK_JOBS for a function of 400 machine instructions and more, and give the choice it gives
+    with the candidates finished one after another.
+  status: draft
+  notes: |-
+    Drafted by agent ctime5 on 2026-12-21 under REQ-TC-1332 and REQ-TC-1390; docs/design/ksyn.md 5.14.
+    crates/sharc-cc/src/par.rs trials; lib.rs finished_rotation (the close rotations' plain finishes) and
+    finish_function (the finishing orders without slot filling or index windows). Each finish is a function of its
+    candidate and the settings alone; the costs are taken in the candidates' order, so the first observer finding and
+    the tie-breaks are those of one thread. Not with machine-IR passes or observers or with a search seed (then each
+    finish runs when it is asked for, as before), below 400 instructions, or with SHARC_CC_PAR_TRIALS=0.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/par_funcs.rs; rotary's and trk's objects on both CPUs equal to one
+    thread's; 0 of 192 listings differ.
