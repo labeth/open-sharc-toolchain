@@ -663,6 +663,10 @@ publications:
   - REQ-TC-1466
   - REQ-TC-1467
   - REQ-TC-1468
+  - REQ-TC-1500
+  - REQ-TC-1501
+  - REQ-TC-1502
+  - REQ-TC-1503
 inferenceHints:
   exclude:
   - target/**

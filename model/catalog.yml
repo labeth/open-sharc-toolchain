@@ -590,6 +590,20 @@ catalog:
     name: the linker links objects that record different floating formats
     definition: Two inputs of sharc-ld record different nonzero formats of double, or of long double, in e_flags
       (docs/object-format.md).
+  - id: EVT-RT-F40-DECOMPOSE
+    name: a program calls a 40-bit decomposition function
+    definition: A C program calls trunc, floor, ceil, round, rint, nearbyint, lrint, lround, modf, frexp, ldexp, scalbn,
+      scalbln, logb or ilogb with -fdouble=40, or the __sharc_<name>40 function itself.
+  - id: EVT-RT-F40-REMAINDER
+    name: a program calls a 40-bit remainder function
+    definition: A C program calls fmod, remainder or remquo with -fdouble=40, or the __sharc_<name>40 function itself.
+  - id: EVT-RT-F40-SELECT
+    name: a program calls a 40-bit selection function
+    definition: A C program calls fabs, copysign, fmin, fmax, fdim or nextafter with -fdouble=40, or the
+      __sharc_<name>40 function itself.
+  - id: EVT-RT-F40-ATAN
+    name: a program calls a 40-bit inverse trigonometric function
+    definition: A C program calls atan, atan2, asin or acos with -fdouble=40, or the __sharc_<name>40 function itself.
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

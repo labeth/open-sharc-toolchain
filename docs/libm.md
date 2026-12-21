@@ -32,8 +32,9 @@ program without math calls links exactly as without libm. With `-nostdlib`, `-lm
   a double call fails to link with the function named.
 - With `-fdouble=40` `double` is the 40-bit format and the double names are object-like macros
   for `__sharc_<name>40` (`sin` is `__sharc_sin40`, declared with `double`, that is `__f40`,
-  parameters). The library does not provide them yet: a call fails to link with that name
-  (`undefined symbol ___sharc_sin40`). Calls of `fabs` and `sqrt` are inline
+  parameters). The library provides those of the table in "40-bit `double`" below; a call of
+  another one fails to link with that name (`undefined symbol ___sharc_sin40`). Calls of
+  `fabs` and `sqrt` are inline
   (`__builtin_fabsf40`, `__builtin_sqrtf40`: the correctly rounded `__sharc_fsqrt40`). The float functions work in every model; the library
   uses no `double` in its interface, so it links with any `-fdouble`.
 - `nextafterf` steps over the flush-to-zero format: the neighbours of zero are +-2^-126.
@@ -106,6 +107,62 @@ fast tier is monotone up to 2^-21 absolute.
 | db_to_gainf, gain_to_dbf, mtof_fast | via exp2f_fast / log2f_fast | rel 1e-6 | 24 (mtof) |
 
 
+## 40-bit `double`: exact functions and inverse trigonometry
+
+The functions `<math.h>` names for `double` under `-fdouble=40` are `__sharc_<name>40` (above),
+written in C on the 40-bit type `__f40` (`libm/f40_*.c`, listed in `libsharc_rt::LIBM_F40`, with
+the helpers of `f40_core.h`). The driver compiles them, with libm's options, only for a link
+that leaves a `___sharc_<name>40` symbol undefined, so other programs build as before. Their
+host model is that C compiled by sharc-cc and run in its IR interpreter (40-bit arithmetic
+`sir::arith`, `FMode::EXT`); the simulator gives the same bits for both processors
+(tests/libm40b.rs `simulator_equals_host`, `simulator_equals_host_sharc_plus`).
+
+Errors are against exact references: binary64 for the exact functions (it holds every 40-bit
+value), a 192-bit big-integer reference for the others (tests/libm40ref). "edges" = every biased
+exponent with boundary fractions, both signs, integers and halves with their neighbours, plus
+4*10^4 random arguments (2*10^4 for the exponent functions); "pairs" = specials against each
+other, every exponent against near and far ones, and 6*10^4 random pairs; "10^6" = 10^6
+arguments sampled over every reduction branch (`SHARC_LIBM40_SAMPLES`).
+
+Cycles per call are simulated, with the call and its loop (35 and 45 cycles for `fabs`, one
+instruction), on 128 arguments uniform in [-100, 100] (atan [-4, 4], asin and acos [-1, 1]), the
+second ones in [-10, 10]; `fmod` and its kin take longer the further the exponents are apart (one
+step per quotient bit). `atan` and `atan2` spend about 350 of theirs (2146x) in one correctly
+rounded division, `__sharc_fdiv40` (docs/perf.md). `simulator_equals_host` prints them.
+
+Specials (C11 F.10 where the format has them): a subnormal encoding reads as a zero of its
+sign; a result whose exact value is below 2^-126 is a zero of that value's sign; zeros keep
+their sign (`floor(-0.5)` is -1, `ceil(-0.5)` -0, `modf(-3, &i)` -0, `atan(-0)` -0,
+`atan2(+-0, -0)` +-pi, `atan2(+-0, +0)` +-0); infinities: `atan(+-inf)` = +-pi/2,
+`atan2(+-inf, +-inf)` = +-pi/4 or +-3pi/4, `fmod(inf, y)`, `fmod(x, 0)`, `remainder` likewise
+and `asin`/`acos` of |x| > 1 give NaN, `fmod(x, inf)` = x, `logb(0)` = -inf, `ilogb(0)` and
+`ilogb(NaN)` = `INT_MIN`. A NaN argument gives a NaN (the rounding functions, `frexp` and
+`copysign` return it as it is; `fmin`/`fmax` return the other argument). `lrint`/`lround`
+saturate to the 32-bit `long` range, NaN gives `LONG_MAX`; `remquo` stores the low 31 bits of
+the quotient with its sign.
+
+<!-- libm40b rows -->
+| function | method | bound (ulp) | measured max (ulp) | over | cycles/call 2146x | 2156x | provenance |
+|---|---|---|---|---|---|---|---|
+| trunc, floor, ceil, round, rint, nearbyint, lrint, lround, modf | \|x\| + 2^31 - 2^31 rounds to an integer (32-bit significand), then a step of one | 0 | 0 | edges | 71, 80, 80, 75, 65, 64, 97, 107, 121 | 79, 100, 100, 84, 73, 72, 120, 131, 142 | f40_round.c |
+| frexp, ldexp, scalbn, scalbln, logb, ilogb | exponent bits; multiplications by powers of two | 0 | 0 | edges | 59, 70, 70, 70, 47, 56 | 59, 83, 83, 83, 47, 65 | f40_fexp.c |
+| fabs, copysign, fmin, fmax, nextafter | sign bit, compares, encoding step | 0 | 0 | pairs | 35, 55, 66, 66, 134 | 45, 55, 98, 98, 159 | f40_minmax.c |
+| fdim | one subtraction | 0.5 | 0.5 | pairs | 60 | 84 | f40_minmax.c |
+| fmod, remainder, remquo | long division of the 32-bit significands, quotient rounded to even | 0 | 0 | pairs | 250, 269, 274 | 252, 270, 280 | f40_fmod.c |
+| atan | \|x\| <= 33/128: x + x^3 P(x^2), P degree 5; else table atan(j/64) (hi+lo) plus Taylor on \|t\| <= 1/128, t from one division with an exact numerator (pi/2 - for \|x\| > 1) | 1 | 0.547 | 10^6 | 503 | 602 | f40_atan.c; P: Remez, tests/libm40b.rs |
+| atan2 | as atan on the ratio scaled to [0, 1]; below 33/128 the quotient as a pair (exact residual) | 1 | 0.584 | 10^6 | 788 | 960 | f40_atan.c |
+| asin | \|x\| <= 1/2: x + x^3 Q(x^2), Q degree 8; else pi/2 - 2 asin(s), s = sqrt((1-\|x\|)/2) as 16 + 32 bits | 1 | 0.663 | 10^6 | 208 | 287 | f40_atan.c; Q: Remez |
+| acos | pi/2 - asin x, 2 asin s or pi - 2 asin s, as pairs | 1 | 0.643 | 10^6 | 184 | 256 | f40_atan.c |
+<!-- end libm40b rows -->
+
+Provenance of the atan/asin constants: pi/2, pi and atan(j/64) are the exact values (Machin's
+formula and the series, on 192-bit big integers) rounded to a pair of 40-bit values; P and Q are
+Remez fits of (f(x) - x)/x^3 in z = x^2, error weighted by z (the error relative to the result),
+on 192-bit arithmetic, with each coefficient rounded to the format in turn and the rest
+refitted; the Taylor coefficients -1/3 and 1/5 are rounded. `generated_block` in
+tests/libm40b.rs writes all of them and the C carries its output between `@generated` markers
+(`cargo test -p sharc-cc --test libm40b coefficients_reproduce -- --ignored` checks it).
+
 ## Tests
 
 - `tests/libm_host.rs`: the float model check (sir::arith, which the simulator follows, equals x86
@@ -119,6 +176,8 @@ fast tier is monotone up to 2^-21 absolute.
 - `tests/libm_sim.rs`: each function compiled by sharc-cc and run in the simulator gives the
   host build's bits on inputs from every class, and its cycles per call stay within budget.
 - `tests/libm_link.rs`: lazy linking.
+- `tests/libm40b.rs`: the 40-bit exact functions and inverse trigonometry against exact
+  references, and their bits and cycles in the simulator on both processors.
 - Coefficients: `scripts/libm/gen_tables.py` (tables and split constants, standard library
   only) and `scripts/libm/fit.py` (fast-tier minimax fits, numpy).
 

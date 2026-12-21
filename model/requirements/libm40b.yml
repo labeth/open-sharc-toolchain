@@ -1,0 +1,86 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1500
+  title: The 40-bit libm rounds to integers and splits and scales exponents exactly
+  text: When a program calls a 40-bit decomposition function, the toolchain shall return the exact C11 result of
+    the 40-bit argument, with a subnormal encoding read as a zero of its sign, a result below 2^-126 flushed to a zero
+    of its sign and lrint and lround saturated to the 32-bit long range.
+  status: draft
+  notes: |-
+    Drafted by agent libm40b on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_round.c (|x| + 2^31
+    rounds |x| to an integer in the 40-bit format, the others step it), f40_fexp.c (exponent bits, multiplications by
+    powers of two), f40_core.h (the two memory words of an __f40). The sources are listed in libsharc_rt::LIBM_F40,
+    whose members the driver compiles only for a link that leaves a ___sharc_<name>40 symbol undefined. The functions are
+    __sharc_<name>40, which <math.h> names for double under -fdouble=40 (crates/cfront/src/headers.rs). docs/libm.md, "40-bit double".
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/libm40b.rs rounding_functions_are_exact, exponent_functions_are_exact
+    and scaling_functions_are_exact (every biased exponent with boundary fractions, integers and halves with their neighbours, 2*10^4 to 4*10^4
+    random arguments, against binary64, which holds every 40-bit value), simulator_equals_host and
+    simulator_equals_host_sharc_plus.
+- id: REQ-TC-1501
+  title: The 40-bit libm computes fmod, remainder and remquo exactly
+  text: When a program calls a 40-bit remainder function, the toolchain shall return the exact C11 remainder of the
+    40-bit arguments, flushed to a zero of its sign below 2^-126, and store for remquo at least the low three bits of
+    the rounded quotient with the quotient's sign.
+  status: draft
+  notes: |-
+    Drafted by agent libm40b on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_fmod.c: binary long
+    division of the 32-bit significands, then rounding of the quotient to nearest even from the remainder and the
+    quotient's last bit; remquo gives the low 31 bits. <math.h> maps remquo to __sharc_remquo40 under -fdouble=40.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/libm40b.rs binary_functions_are_exact and
+    remquo_quotients_are_exact (specials against each other,
+    every exponent against near and far exponents, 6*10^4 random pairs, against exact binary64 remainders),
+    simulator_equals_host and simulator_equals_host_sharc_plus.
+- id: REQ-TC-1502
+  title: The 40-bit libm gives fabs, copysign, fmin, fmax, fdim and nextafter exactly
+  text: When a program calls a 40-bit selection function, the toolchain shall return the exact C11 result for
+    the 40-bit arguments (fdim correctly rounded), with a NaN argument of fmin and fmax treated as missing data, -0
+    ordered below +0, and nextafter stepping over the normal values and zero.
+  status: draft
+  notes: |-
+    Drafted by agent libm40b on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_minmax.c. fabs is
+    inline in <math.h> (__builtin_fabsf40, one ABS); __sharc_fabs40 is its address and gives the same bits.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/libm40b.rs binary_functions_are_exact, fabs_is_the_inline_instruction,
+    simulator_equals_host and simulator_equals_host_sharc_plus.
+- id: REQ-TC-1503
+  title: The 40-bit libm computes atan, atan2, asin and acos within one ulp
+  text: When a program calls a 40-bit inverse trigonometric function, the toolchain shall return a result within 1 ulp
+    of the exact value, the C11 F.10.1 special values the format has, and odd results in the odd arguments.
+  status: draft
+  notes: |-
+    Drafted by agent libm40b on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_atan.c: 40-bit
+    arithmetic only, a table of atan(j/64) as pairs, minimax polynomials and Veltkamp splits for the exact parts of
+    products. Its constants and coefficients come from crates/sharc-cc/tests/libm40b.rs generated_block (big-integer
+    reference and Remez exchange, tests/libm40ref), which coefficients_reproduce checks against the source. Measured
+    maxima in docs/libm.md.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/libm40b.rs inverse_trig_within_one_ulp (sampled arguments of every
+    reduction branch, errors against a 192-bit big-integer reference), inverse_trig_specials_unary, inverse_trig_specials_binary,
+    inverse_trig_is_odd,
+    simulator_equals_host and simulator_equals_host_sharc_plus.

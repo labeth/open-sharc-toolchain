@@ -712,6 +712,7 @@ dependencies = [
  "adsp2146x",
  "cfront",
  "libsharc-rt",
+ "num-bigint",
  "sharc",
  "sharc-as",
  "sharc-bench",
