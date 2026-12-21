@@ -57,7 +57,12 @@ pub fn float_abi_flags(double_bits: u32, long_double_bits: u32) -> u32 {
 // TRLC-LINKS: REQ-TC-1466
 /// The formats of `double` and `long double` in bits (0: none) that `e_flags` records.
 pub fn float_abi_of(flags: u32) -> (u32, u32) {
-    let bits = |c: u32| [0, 32, 40, 64][(c & 3) as usize];
+    let bits = |c: u32| match c & 3 {
+        1 => 32,
+        2 => 40,
+        3 => 64,
+        _ => 0,
+    };
     (
         bits(flags >> EF_SHARC_DOUBLE_SHIFT),
         bits(flags >> EF_SHARC_LONG_DOUBLE_SHIFT),

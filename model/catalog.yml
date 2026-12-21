@@ -565,6 +565,31 @@ catalog:
     definition: the sharc-cc command (its main) asks the kernel engine for a clocked loop's kernel while neither
       -fkernel-cache=FILE, -fno-kernel-cache nor SIR_CLOCK_CACHE chooses the kernel search cache
       (crates/sharc-cc/src/clockk.rs cache_file; docs/design/clocking.md 4.25).
+  - id: EVT-CC-FLOAT-MODEL
+    name: the compiler is given a floating data model option
+    definition: sharc-cc's command line has -fdouble=N, -fdouble64 or -flong-double=N (docs/abi.md, Floating data
+      model).
+  - id: EVT-BUILD-FLOAT-MODEL
+    name: a build command is given a floating data model option
+    definition: sharc-build, or sharc-faust with --sharc-cc, is given -fdouble=N, -fdouble64 or -flong-double=N.
+  - id: EVT-CC-FLOAT-CONSTANT
+    name: the compiler reads a floating constant
+    definition: The C front end reads a decimal or hexadecimal floating constant of a translation unit.
+  - id: EVT-CC-FOLD-F40
+    name: the compiler folds a 40-bit floating constant expression
+    definition: The C front end evaluates a constant expression whose arithmetic or conversion result has the 40-bit
+      float format (__f40, or double and long double in that format).
+  - id: EVT-CC-CONVERT-F40
+    name: a program converts a 40-bit float value
+    definition: A C program converts between the 40-bit float format and an integer, float, binary64 or fixed-point
+      type.
+  - id: EVT-CC-DOUBLE40-UNIT
+    name: the compiler compiles a translation unit with a 40-bit double
+    definition: sharc-cc compiles a C translation unit with -fdouble=40.
+  - id: EVT-LD-FLOAT-ABI-MISMATCH
+    name: the linker links objects that record different floating formats
+    definition: Two inputs of sharc-ld record different nonzero formats of double, or of long double, in e_flags
+      (docs/object-format.md).
   features:
   - id: FEAT-SIMD
     name: SIMD code generation is enabled

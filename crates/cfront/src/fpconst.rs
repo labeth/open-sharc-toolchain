@@ -201,6 +201,7 @@ fn binary64(t: Truncated) -> Option<(f64, f64)> {
     Some((nearest64(&t), odd))
 }
 
+// TRLC-LINKS: REQ-TC-1462
 /// The normal binary64 of significand `m` (53 bits, the leading one implicit) times `2^e`.
 fn pack64(m: u64, e: i64) -> f64 {
     f64::from_bits(((e + 1023) as u64) << 52 | (m & ((1 << 52) - 1)))

@@ -2,9 +2,9 @@ schemaVersion: 3
 requirements:
 - id: REQ-TC-1460
   title: The compiler gives double and long double the format the -fdouble and -flong-double options choose
-  text: When the sharc-cc command is given -fdouble=32, -fdouble=40 or -fdouble=64 (or -fdouble64), the toolchain
-    shall compile C double in the 32-bit float format, the 40-bit SHARC extended format or IEEE binary64, give long
-    double the format of double unless -flong-double=N names one, and refuse a -flong-double=N narrower than double.
+  text: When the compiler is given a floating data model option, the toolchain shall give C double and long double the
+    formats the options name, long double following double unless -flong-double=N names a format, and refuse a long
+    double narrower than double.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/types.rs (FloatFormat),
@@ -25,9 +25,8 @@ requirements:
     -fdouble=40 and -fdouble=32 gives the host model's bits of each format on the simulator).
 - id: REQ-TC-1461
   title: The front end predefines the double model's macros and float.h gives each format's exact limits
-  text: When a C unit is compiled, the toolchain shall predefine __SHARC_DOUBLE_BITS__, __SHARC_LONG_DOUBLE_BITS__,
-    __SIZEOF_DOUBLE__ and __SIZEOF_LONG_DOUBLE__ for the chosen formats, and float.h shall give the exact DBL_ and
-    LDBL_ limits and DECIMAL_DIG of those formats.
+  text: When the compiler compiles a translation unit, the toolchain shall predefine the macros that name the formats
+    of double and long double and give float.h the exact DBL_ and LDBL_ limits and DECIMAL_DIG of those formats.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/pp/mod.rs (predefined),
@@ -46,8 +45,8 @@ requirements:
     float_h_limits_are_the_formats (each limit computed from the format's precision and exponent range).
 - id: REQ-TC-1462
   title: The front end rounds a floating constant once to its format
-  text: When a C unit contains a decimal or hexadecimal floating constant, the toolchain shall round its exact value
-    once, to nearest with ties to even, to the format of its type.
+  text: When the compiler reads a floating constant, the toolchain shall round its exact value once, to nearest with
+    ties to even, to the format of its type.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/fpconst.rs (exact reading:
@@ -66,8 +65,8 @@ requirements:
     the 24- and 32-bit formats against exact integer arithmetic), near_matches_the_standard_library_and_odd_brackets_it.
 - id: REQ-TC-1463
   title: The front end folds 40-bit floating constant expressions as the SHARC computes them
-  text: When a constant expression computes in the 40-bit float format, the toolchain shall fold it to the bits the
-    SHARC computes with MODE1 RND32 clear and rounding to nearest.
+  text: When the compiler folds a 40-bit floating constant expression, the toolchain shall give it the bits the SHARC
+    computes with MODE1 RND32 clear and rounding to nearest.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/parse/consteval.rs
@@ -86,8 +85,8 @@ requirements:
     folded_constants_equal_run_time_results (folded bits equal the simulator's run-time bits).
 - id: REQ-TC-1464
   title: The toolchain converts the 40-bit float to and from every arithmetic type
-  text: When a C program converts between the 40-bit float format and an integer, float, binary64 or fixed-point type,
-    the toolchain shall compute the conversion sir::interp::convert defines.
+  text: When a program converts a 40-bit float value, the toolchain shall compute the conversion that
+    sir::interp::convert defines.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/rt.c (__sharc_l2x,
@@ -107,8 +106,9 @@ requirements:
     one_source_two_formats; crates/cfront/src/fpconst.rs wide_integers_round_once.
 - id: REQ-TC-1465
   title: An object records the double and long double formats its interface depends on
-  text: When the toolchain makes an object from C, the toolchain shall record in e_flags the formats of double and
-    long double its external symbols, variadic arguments and va_arg use, and none when they use neither type.
+  text: When the compiler writes the assembly of a module, the toolchain shall record in the object's e_flags the
+    formats of double and long double that the module's external symbols, variadic arguments and va_arg use, and
+    none when they use neither type.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/lower/floatabi.rs (the
@@ -132,8 +132,8 @@ requirements:
     directive and the object assembled from it).
 - id: REQ-TC-1466
   title: The linker refuses objects that record different double formats
-  text: When the inputs of a link record different nonzero formats of double or of long double, sharc-ld shall refuse
-    the link and name two objects that differ and the option that chose them.
+  text: When the linker links objects that record different floating formats, the toolchain shall refuse the link with
+    a message that names two of the objects and the option that chose their formats.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/sharc-ld/src/lib.rs (one_float_abi;
@@ -150,8 +150,8 @@ requirements:
     refused; either with an object recording none accepted); crates/sharc-ld/src/lib.rs float_abi_mismatch_is_refused.
 - id: REQ-TC-1467
   title: math.h names the 40-bit double functions with their own symbols
-  text: When a C unit compiled with -fdouble=40 includes math.h, the toolchain shall map each double function name to
-    __sharc_<name>40.
+  text: When the compiler compiles a translation unit with a 40-bit double, the toolchain shall map each double
+    function name of math.h to its 40-bit symbol __sharc_NAME40.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/headers.rs (MATH: the
@@ -168,8 +168,8 @@ requirements:
   verificationCriteria: crates/cfront/tests/double40.rs math_h_names_the_40_bit_functions.
 - id: REQ-TC-1468
   title: sharc-build and sharc-faust pass the floating data model to every compile
-  text: When sharc-build or sharc-faust is given -fdouble=N, -fdouble64 or -flong-double=N, the tool shall pass the
-    option to every sharc-cc compile it runs.
+  text: When a build command is given a floating data model option, the toolchain shall pass the option to every
+    sharc-cc compile the command runs.
   status: draft
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/sharc-binutils/src/bin/sharc-build.rs
