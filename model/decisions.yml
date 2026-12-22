@@ -2634,7 +2634,7 @@ decisions:
     one-register types; <sharc40.h> names them so that one source builds for 32 and 40 bits. C is rejected.'
   consequences:
   - Existing objects with 40-bit data are incompatible with the new layout and alignment; the 40-bit model is new
-    (ADR-TC-DOUBLE40). v0.1.0 shipped __f40 and -flong-double=40 with the first layout: objects built with it
+    (ADR-TC-DOUBLE40). v0.1.0 shipped __f40 and -flong-double=40 with the first layout; objects built with it
     that keep such values in memory must be compiled again (the release notes of v0.2.0 say so).
   - A structure with a 40-bit member may gain padding; sizeof of such a structure changes.
   - The default mode stays at about three times the 32-bit memory cost of a streaming loop (two words and two
