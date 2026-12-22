@@ -10,14 +10,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'tag to build (it must exist)'
+        description: 'release tag, e.g. v0.1.0 (it must exist when publish is on)'
         required: true
       sim_ref:
         description: 'open-sharc-sim commit or tag to build against (empty: SIM_REF below)'
         required: false
         default: ''
       publish:
-        description: 'create the GitHub release (off: build and upload the archive as a workflow artifact only)'
+        description: 'create the GitHub release (off: a dry run, which builds the dispatched commit and uploads the archive as a workflow artifact only)'
         type: boolean
         default: false
 permissions:
@@ -50,7 +50,8 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
-          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          # a dry run (dispatched, publish off) comes before the tag exists: it builds the dispatched commit
+          ref: ${{ github.event.inputs.publish == 'false' && github.sha || format('refs/tags/{0}', steps.tag.outputs.tag) }}
           path: open-sharc-toolchain
           persist-credentials: false
       - uses: actions/checkout@v5
