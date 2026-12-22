@@ -2,8 +2,8 @@ schemaVersion: 3
 requirements:
 - id: REQ-TC-1550
   title: Every released tool tells its version
-  text: Each user-facing tool of the toolchain shall print its name and the toolchain version on standard output and
-    exit successfully when it is run with the option --version.
+  text: When a user runs a tool of the release archive with the option --version, the toolchain shall print the name
+    of the tool and the toolchain version on standard output and end the tool successfully.
   status: approved
   notes: |-
     Drafted on 2026-12-22 for v0.2.0; the v0.1.0 notes listed the missing option as a limitation. One function
