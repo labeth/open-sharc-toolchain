@@ -95,7 +95,12 @@ fn math_h_names_the_long_double_functions() {
         );
         assert_eq!(target_of(USES, &o, "q"), cos, "{d:?} {ld:?}");
     }
-    // the inverse hyperbolic functions exist in the 40-bit format only
+}
+
+/// asinh, acosh, atanh and their long double names: the function of the type's format.
+// TRLC-LINKS: REQ-TC-1513, REQ-TC-1587
+#[test]
+fn math_h_names_the_inverse_hyperbolic_functions() {
     let inv = "#include <math.h>\nasinhl(x) acosh(x)";
     assert_eq!(
         tail(inv, &opts(FloatFormat::F40, None), 8),
@@ -103,6 +108,10 @@ fn math_h_names_the_long_double_functions() {
     );
     assert_eq!(
         tail(inv, &opts(FloatFormat::F32, Some(FloatFormat::F40)), 8),
-        "__sharc_asinh40 ( x ) acosh ( x )"
+        "__sharc_asinh40 ( x ) acoshf ( x )"
+    );
+    assert_eq!(
+        tail(inv, &opts(FloatFormat::F32, None), 8),
+        "asinhf ( x ) acoshf ( x )"
     );
 }

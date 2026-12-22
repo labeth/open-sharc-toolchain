@@ -583,6 +583,9 @@ float acosf(float) __attribute__((__const__));
 float sinhf(float) __attribute__((__const__));
 float coshf(float) __attribute__((__const__));
 float tanhf(float) __attribute__((__const__));
+float asinhf(float) __attribute__((__const__));
+float acoshf(float) __attribute__((__const__));
+float atanhf(float) __attribute__((__const__));
 float powf(float, float) __attribute__((__const__));
 float hypotf(float, float) __attribute__((__const__));
 float cbrtf(float) __attribute__((__const__));
@@ -691,6 +694,9 @@ static inline float __sharc_floorf(float __x)
 #define sinh sinhf
 #define cosh coshf
 #define tanh tanhf
+#define asinh asinhf
+#define acosh acoshf
+#define atanh atanhf
 #define pow powf
 #define hypot hypotf
 #define cbrt cbrtf
@@ -805,7 +811,6 @@ double __sharc_cospi40(double) __attribute__((__const__));
  * square root (__sharc_fsqrt40); &fabs and &sqrt still name the library's functions */
 #define __sharc_fabs40(x) __builtin_fabsf40(x)
 #define __sharc_sqrt40(x) __builtin_sqrtf40(x)
-/* the inverse hyperbolic functions: in the 40-bit format only (the float library has none) */
 #define asinh __sharc_asinh40
 #define acosh __sharc_acosh40
 #define atanh __sharc_atanh40
@@ -878,6 +883,9 @@ double atan2(double, double);
 #define sinhl sinhf
 #define coshl coshf
 #define tanhl tanhf
+#define asinhl asinhf
+#define acoshl acoshf
+#define atanhl atanhf
 #define powl powf
 #define hypotl hypotf
 #define cbrtl cbrtf

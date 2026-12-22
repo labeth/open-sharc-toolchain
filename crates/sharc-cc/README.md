@@ -143,9 +143,10 @@ Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
   PX (`PX2` = bits 39-8, `PX1` top byte = bits 7-0, PGR 2-10; memory layout as in sir, the two
   halves of PX: word 0 = PX1, bits 7-0 in its top byte, word 1 = PX2, bits 39-8). Division and square root (`__builtin_sqrtf40`) call
   `__sharc_fdiv40` / `__sharc_fsqrt40` (libsharc-rt, correctly rounded at the 40-bit
-  boundary: `sir::arith` with `FMode::EXT`; a 40-bit float estimate from the float
-  reciprocal / square root plus one Newton step, corrected with the exact remainder in 64-bit
-  words; about 1 800 cycles per call, was 6 300). Arguments in R4/R8/R12 and the result in F0, 40 bits each (docs/abi.md);
+  boundary: `sir::arith` with `FMode::EXT`; straight-line assembly: a `RECIPS` / `RSQRTS`
+  seed and Newton steps give a 24-bit estimate, its exact remainder a second digit, and one
+  exact comparison the last bit; about 95 and 78 cycles per call, docs/libm.md, "Division and
+  square root of the 40-bit format"). Arguments in R4/R8/R12 and the result in F0, 40 bits each (docs/abi.md);
   an f40 value live across a call is spilled (callees save registers with 32-bit stores).
   f40 stack arguments (two words through PX), conversions with `u32` (exact via
   `FLOAT (x ^ 2^31) + 2^31`, and back like f32); conversions with 64-bit integers, `_Fract`
@@ -259,7 +260,10 @@ callees no larger than a call).
   mirsim and the simulator; `random.rs` generates f40 chains too. `tests/f40_c.rs`: `__f40`
   C programs (literals, globals, calls, division, square root, values across calls) in all
   three, and `__sharc_fdiv40` / `__sharc_fsqrt40` on 900 + 1 007 operands against
-  `sir::arith` (`FMode::EXT`).
+  `sir::arith` (`FMode::EXT`). `tests/f40_exact.rs`: the two routines' instruction sequences
+  in `sir::arith` against integer references (random operands, results next to a rounding
+  midpoint, every seed of the documented `RECIPS` / `RSQRTS` accuracy), the routines in the
+  simulator on both processors, and their cycle budgets.
 - `tests/loop_tails.rs`: loops whose bodies end in an if/else (the CRC-32 table loop),
   `continue`, `break`, early `return`, nested, against the interpreter, mirsim and the
   simulator at `-O2`, `-Os`, `-ffast-math`; `random.rs` generates such loops (body ending in

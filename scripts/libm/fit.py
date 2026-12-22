@@ -10,7 +10,9 @@ the coefficients are rounded to binary32 and the error of the Horner evaluation 
     python3 scripts/libm/fit.py exp2    # 2^f on [-1/2, 1/2], degree 5, relative error
     python3 scripts/libm/fit.py log2    # log2(1 + u), u in [2^-0.5 - 1, 2^0.5 - 1], degree 8, absolute
     python3 scripts/libm/fit.py sinpi   # sin(pi t) = t P(t^2), t in [0, 1/2], degree 9, absolute
-    python3 scripts/libm/fit.py atan N  # x + x^3 P(x^2), P of degree N (also asin, tanh, sinh)
+    python3 scripts/libm/fit.py atan N  # x + x^3 P(x^2), P of degree N (also asin, tanh, sinh,
+                                        # asinh, atanh)
+    python3 scripts/libm/fit.py acosh1 N  # acosh(1 + t) = sqrt(2t) (1 + t Q(t)), t in [0, 1/4]
 """
 import sys
 
@@ -123,12 +125,38 @@ ODD = {
     "asin": (np.arcsin, 0.5),
     "tanh": (np.tanh, 0.55),
     "sinh": (np.sinh, 1.0),
+    "asinh": (np.arcsinh, 0.25),
+    "atanh": (np.arctanh, 0.25),
 }
+
+
+# TRLC-LINKS: REQ-TC-1585
+def fit_acosh1(deg):
+    """acosh(1 + t) = sqrt(2t) (1 + t Q(t)) on [0, 1/4], Q of degree deg, relative error."""
+    hi = 0.25
+
+    def target(t):
+        # log1p keeps the small arguments accurate (acosh(1 + t) itself cancels in 1 + t)
+        return (np.log1p(t + np.sqrt(t * (t + 2))) / np.sqrt(2 * t) - 1) / t
+
+    xs = np.linspace(hi / 400, hi, 4001)
+    basis = [lambda x, k=k: x**k for k in range(deg + 1)]
+    c = lawson((xs, target(xs)), basis, xs)
+    cs32 = [np.float32(v) for v in c]
+    xg = np.linspace(hi / 400, hi, 400001).astype(np.float32)
+    q = horner32(cs32, xg).astype(np.float64)
+    t = xg.astype(np.float64)
+    err = np.max(np.abs((1 + t * q) / (1 + t * target(t)) - 1))
+    show("acosh(1 + t) = sqrt(2t) (1 + t Q(t)) on [0, %g], Q degree %d (relative error %.3e = 2^%.2f)"
+         % (hi, deg, err, np.log2(err)), cs32)
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] in ODD:
         fit_odd(sys.argv[1], int(sys.argv[2]))
+        sys.exit(0)
+    if len(sys.argv) > 2 and sys.argv[1] == "acosh1":
+        fit_acosh1(int(sys.argv[2]))
         sys.exit(0)
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     {"exp2": fit_exp2, "log2": fit_log2, "sinpi": fit_sinpi}.get(what, lambda: print(__doc__))()

@@ -1916,3 +1916,42 @@ commit: the same six kernels differ on ADSP-2156x, at `-O2` only. The outputs of
 `shaper_os2.c` 65 236 to 63 964 (stack accesses 2 735 to 2 999), `shaper_os4.c` 122 088 to
 119 283 (6 575 to 6 335), `nam_layer.c` 145 127 to 140 754 (11 789 to 10 757), `eq_setup.c`
 74 567 to 73 167 (6 767 to 6 839); `piano_longit.c` and `svf_voices.c` as before.
+
+## 40-bit division and square root (2026-12-22)
+
+`__sharc_fdiv40` and `__sharc_fsqrt40` (libsharc-rt `rt.c`) were C: a float estimate, then
+64-bit integer remainders and, for results that do not end early, digits one at a time. They are
+now straight-line assembly, still correctly rounded: a `RECIPS` / `RSQRTS` seed, Newton steps
+in 24-bit floats, a 24-bit estimate, its exact remainder modulo 2^32 from the integer
+multiplier, a second digit, and one exact comparison for the last bit. The derivation with
+its error bounds is in docs/libm.md, "Division and square root of the 40-bit format".
+
+Cycles per call, call and return included (sharc-cc `tests/f40_exact.rs`, which holds the
+budgets: 512 operands with random significands; the old routines measured by the same test on
+the same compiler, ADSP-2146x only):
+
+| routine | before (2146x) | ADSP-2146x | ADSP-2156x |
+|---|---|---|---|
+| `__sharc_fdiv40` | 361 | 95 | 103 |
+| `__sharc_fsqrt40` | 1147 | 78 | 93 |
+
+(An older note above gives 348 and 445 cycles for one call each with the operands 1.5 and 3.0.)
+
+The 40-bit library functions that divide or take a root (cycles per call, 2146x / 2156x,
+`tests/libm40_sim.rs`, `tests/libm40b.rs`; both columns with the compiler of this commit):
+
+| function | before | now |
+|---|---|---|
+| sqrt (through `&sqrt`) | 1026 / 1045 | 112 / 132 |
+| hypot | 1705 / 1905 | 623 / 847 |
+| asinh | 2028 / 2243 | 746 / 913 |
+| acosh | 2054 / 2266 | 742 / 912 |
+| atanh | 1224 / 1479 | 685 / 839 |
+| tan | 942 / 1119 | 669 / 784 |
+| tanh | 866 / 1070 | 614 / 761 |
+| atan | 491 / 590 | 234 / 283 |
+| atan2 | 713 / 833 | 440 / 513 |
+
+Their results are the same bits as before (a correctly rounded result has one value); the
+sources of those functions did not change. The float library gained `asinhf`, `acoshf` and
+`atanhf` (275, 273 and 245 cycles per call on the 2146x; docs/libm.md).

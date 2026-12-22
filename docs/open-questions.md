@@ -101,9 +101,16 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
       bits depend on the silicon's table: fast-math division is not reproducible bit for
       bit between the simulator and hardware. Special operands follow the sequence (`x / 0`
       is NaN, not infinity). The default build stays correctly rounded.
-    - No toolchain routine uses `RSQRTS` (`__sharc_fsqrt` and the f40 routines start from
-      a polynomial or a float operation). Hand-written assembly that uses `RECIPS` or
-      `RSQRTS` must be checked the same way by its owner.
+    - `__sharc_fdiv40` and `__sharc_fsqrt40` (the 40-bit division and square root) are
+      correctly rounded: `__sharc_fdiv40` starts from `RECIPS`, `__sharc_fsqrt40` from
+      `RSQRTS` (PGR 11-43, documented accuracy 4 bits: every seed s with
+      |s sqrt(x) - 1| <= 2^-4 over its interval of the 6 fraction MSBs and the exponent's
+      parity). Their Newton steps bring any such seed to an estimate within 7 units of a
+      24-bit digit, and the exact remainder and the rounding test do the rest (docs/libm.md,
+      "Division and square root of the 40-bit format"; sharc-cc `tests/f40_exact.rs`, also
+      with seeds of 2^-5 and 2^-3). `__sharc_fsqrt` (float) starts from a polynomial.
+    - Hand-written assembly that uses `RECIPS` or `RSQRTS` must be checked the same way by
+      its owner.
 
 13. **SIMD reductions: PEy register reads in SISD (PGR 2-6 table 2-3, 9-22)**: a reduction's
     PEy partial sum is read after the SIMD region with the type 5 transfer `Rt = Sn` in SISD
