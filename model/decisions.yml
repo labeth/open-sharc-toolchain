@@ -2559,8 +2559,8 @@ decisions:
     which the compiler emits only for formats other than 32 so default listings are unchanged; sharc-ld refuses
     differing nonzero fields. The run-time library uses no double in its interface and links in every model.
     math.h maps the double functions to __sharc_<name>40 under -fdouble=40 (one symbol per function and format,
-    after glibc''s per-model names); the library does not provide them yet, so such a call fails to link by that
-    name, except fabs and sqrt, which are inline. sharc-build and sharc-faust pass the options on.'
+    after glibc''s per-model names); libsharc-rt provides
+    every one of them, compiled only for a link that uses one; fabs and sqrt are inline. sharc-build and sharc-faust pass the options on.'
   consequences:
   - One C source builds with a 32-bit, 40-bit or 64-bit double without edits; code that needs more than float
     precision gets the hardware's 40-bit arithmetic instead of software binary64.
@@ -2569,6 +2569,6 @@ decisions:
     one that uses double (it computed garbage before).
   - Hand-written assembly and objects from before this change record none and link with any; their author answers
     for the format.
-  - The 40-bit libm (the __sharc_<name>40 functions) is the next phase; the long double names (sinl ...) are not
-    mapped yet.
+  - The 40-bit libm, printf family and strtod come with the option (docs/libm.md, docs/stdio.md); the long double
+    names (sinl ...) follow the format of long double.
   - Constants near a tie of the float or 40-bit format may change value from before (now correctly rounded).

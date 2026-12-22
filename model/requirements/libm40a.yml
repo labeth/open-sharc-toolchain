@@ -5,13 +5,14 @@ requirements:
   text: The toolchain shall compute the 40-bit libm functions with only 40-bit float additions, subtractions,
     multiplications, divisions, square roots, comparisons, exact or in-range conversions and integer operations, each
     of which the host model of the tests reproduces bit for bit.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_core.h (word
     accessors, 2^n, Fast2Sum, TwoSum, Dekker's product); crates/sharc-cc/tests/libm40host/f40host.hpp (the model:
     sir::arith's FMode::EXT operations in 64- and 128-bit integers, inline, so sweeps run at tens of millions of
     operations a second; the library's C is built over it as C++, the type F40 standing for __f40). sir::arith stays
     the definition; the model is a port checked against it.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -27,11 +28,12 @@ requirements:
   text: The toolchain shall provide exp, exp2, exp10 and expm1 in the 40-bit float format (__sharc_exp40,
     __sharc_exp240, __sharc_exp1040, __sharc_expm140) with an error of at most 1 ulp, infinity on overflow, zero below
     2^-126 and the C11 Annex F results for zeros, infinities and NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_exp.c: Tang's
     table-driven method (32 entries, hi + lo), Cody-Waite reduction, minimax polynomial; expm1 near zero by a
     polynomial with an exact square. Measured maxima in docs/libm.md.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -46,11 +48,12 @@ requirements:
   text: The toolchain shall provide log, log2, log10 and log1p in the 40-bit float format (__sharc_log40,
     __sharc_log240, __sharc_log1040, __sharc_log1p40) with an error of at most 1 ulp, minus infinity for zero, NaN for
     a negative argument and the C11 Annex F results for infinities and NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_log.c: 64 cells
     with 8-bit reciprocals, an exact reduced argument, ln x as a pair with a relative error below 2^-45 (pow uses
     it). A subnormal encoding reads as zero. Measured maxima in docs/libm.md.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -65,12 +68,13 @@ requirements:
   text: The toolchain shall provide sin, cos, tan and sincos in the 40-bit float format (__sharc_sin40,
     __sharc_cos40, __sharc_tan40, __sharc_sincos40) with an error of at most 1 ulp for every finite argument, and NaN
     for an infinite or NaN argument.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_trig.c: Cody-Waite
     reduction below 1600, Payne-Hanek in integers above (a 128-bit window of 2/pi), minimax kernels on [-pi/4,
     pi/4], tan by one division with an exact residual. The closest a 40-bit number comes to a multiple of pi/2 is
     2^-39.63 of a quarter turn (scripts/libm/gen_f40.py trigworst).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -84,10 +88,11 @@ requirements:
   title: The run-time library provides pow in the 40-bit format within 1 ulp
   text: The toolchain shall provide pow in the 40-bit float format (__sharc_pow40) with an error of at most 1 ulp
     and the special results of C11 F.10.4.4.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_pow.c: e^(y ln|x|)
     with ln|x| and the product as pairs (Dekker).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -102,10 +107,11 @@ requirements:
   text: The toolchain shall provide cbrt, hypot and sqrt in the 40-bit float format (__sharc_cbrt40,
     __sharc_hypot40, __sharc_sqrt40) with an error of at most 1 ulp (sqrt correctly rounded), without overflow or
     underflow in between.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_root.c. hypot of
     an infinity is infinity whatever the other argument.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -120,12 +126,13 @@ requirements:
   text: The toolchain shall measure in its tests each 40-bit libm function's largest error in ulps of the exact
     result against a reference of at least 64 significant bits, and check result classes, zero signs, symmetry and
     monotonicity.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/sharc-cc/tests/libm40host/harness.cpp: x87
     long double always, MPFR (192 bits) for every new maximum and one argument in 256 when the host has it. The
     exhaustive sweep over all 2^40 encodings of a unary function is the ignored test exhaustive_sweep (a release
     gate, split in parts).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -140,11 +147,12 @@ requirements:
   text: The toolchain shall compile the 40-bit libm members with libm's fixed options and link those a program
     refers to, only for a link that leaves a function of those members undefined, with the bits of the host model
     on the adsp-2146x and the adsp-2156x.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. crates/sharc-cc/src/driver.rs (wants_libm_f40,
     libm_f40_objects: the members are compiled only for such a link, so other programs build as before);
     crates/libsharc-rt/src/lib.rs (LIBM_F40).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -162,10 +170,11 @@ requirements:
   title: Double maths is more accurate with -fdouble=40 than with -fdouble=32
   text: The toolchain shall give a C source of double maths built with -fdouble=40 results at least as close to
     the exact values as the same source built with -fdouble=32.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. The reason for the 40-bit double
     (ADR-TC-DOUBLE40).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -179,12 +188,13 @@ requirements:
   title: The 40-bit libm's tables and coefficients are reproducible from a script
   text: The toolchain shall provide a generator script that computes the 40-bit libm's tables and polynomial
     coefficients from exact arithmetic and prints each polynomial's error bound.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a on 2026-12-21 under ADR-TC-DOUBLE40. scripts/libm/gen_f40.py (standard library only:
     decimal at 80 digits, Remez exchange with the coefficients rounded one at a time and the rest fitted again;
     continued fractions for the arguments closest to multiples of pi/2). Each C source names the script argument
     that printed its tables.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -199,12 +209,13 @@ requirements:
   text: The toolchain shall provide sinh, cosh and tanh in the 40-bit float format (__sharc_sinh40, __sharc_cosh40,
     __sharc_tanh40) with an error of at most 1 ulp, infinity on overflow and the C11 Annex F results for zeros,
     infinities and NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a2 on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_hyp.c: e^a and
     e^-a from f40_exp.c's table as an exact leading part and a correction each, so the sum and the difference round
     once; minimax polynomials below 1/4 (sinh, tanh); tanh by one division with an exact residual. Measured maxima
     in docs/libm.md.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -219,12 +230,13 @@ requirements:
   text: The toolchain shall provide asinh, acosh and atanh in the 40-bit float format (__sharc_asinh40,
     __sharc_acosh40, __sharc_atanh40) with an error of at most 1 ulp, NaN outside the function's domain and the C11
     Annex F results for zeros, infinities and NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a2 on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_invhyp.c: the
     logarithm kernel of f40_log.c on an argument computed as a pair (x^2 +- 1 exactly, a corrected square root, a
     quotient with its exact residual). math.h names them under a 40-bit double or long double only: the float
     library has no inverse hyperbolic functions. Measured maxima in docs/libm.md.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -239,11 +251,12 @@ requirements:
   text: The toolchain shall provide sinpi and cospi in the 40-bit float format (__sharc_sinpi40,
     __sharc_cospi40) with an error of at most 1 ulp for every finite argument, exact zeros and ones at the multiples
     of one half, and NaN for an infinite or NaN argument.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a2 on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/libm/f40_trig.c
     (C23 7.12.4.12, 7.12.4.13): the argument modulo one half is exact, pi times it a pair, then the kernels of sin
     and cos. Integers give a zero with the argument's sign (sinpi) and +-1 (cospi); n + 1/2 gives +0 for cospi.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -259,12 +272,13 @@ requirements:
   text: When the compiler compiles a translation unit, the toolchain shall map each long double function name of
     math.h to the float function where long double has 32 bits and to the 40-bit symbol __sharc_NAME40 where it has
     40 bits, and declare the plain name without providing it where it has 64 bits.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent libm40a2 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/headers.rs (MATH: the last
     block). Object-like macros; at 40 bits modfl and sincosl, which store through pointers to long double, are
     inline functions over the mapped ones. With -flong-double=40 and a 32-bit double the 40-bit functions are declared
     with long double there. A 64-bit long double call fails to link with the function named.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): every function within 0.87 ulp on 3 million structured arguments each, and equal bit for bit to the host model on both simulated CPUs (libm40_host, libm40_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional

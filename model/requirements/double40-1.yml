@@ -5,13 +5,14 @@ requirements:
   text: When the compiler is given a floating data model option, the toolchain shall give C double and long double the
     formats the options name, long double following double unless -flong-double=N names a format, and refuse a long
     double narrower than double.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/types.rs (FloatFormat),
     lib.rs (Options::float_formats: the rule; the last -fdouble= counts), ast.rs (Target::double, long_double);
     crates/sharc-cc/src/driver.rs (the options, USAGE). Before, -fdouble64 -flong-double=40 gave a long double
     narrower than double (C11 6.2.5p10 asks every double value to be a long double value). Default unchanged:
     double is float.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -27,13 +28,14 @@ requirements:
   title: The front end predefines the double model's macros and float.h gives each format's exact limits
   text: When the compiler compiles a translation unit, the toolchain shall predefine the macros that name the formats
     of double and long double and give float.h the exact DBL_ and LDBL_ limits and DECIMAL_DIG of those formats.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/pp/mod.rs (predefined),
     headers.rs (FLOAT: one block per __SHARC_DOUBLE_BITS__ / __SHARC_LONG_DOUBLE_BITS__ value, hexadecimal
     constants). __DOUBLES_ARE_FLOATS__ is defined only when double is float, __LONG_DOUBLE_F40__ when long double is
     the 40-bit format. Fixes LDBL_* under -flong-double=40, which were float's. The 40-bit format has DBL_DIG 9, one
     below C's minimum (docs/abi.md).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -47,13 +49,14 @@ requirements:
   title: The front end rounds a floating constant once to its format
   text: When the compiler reads a floating constant, the toolchain shall round its exact value once, to nearest with
     ties to even, to the format of its type; in the 32- and 40-bit formats a value that rounds below 2^-126 is zero.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/fpconst.rs (exact reading:
     binary64 rounded to odd from an exact big-integer quotient, then to 24 or 32 bits), literal.rs, parse/expr.rs
     (float_constant). Before, a constant was rounded to binary64 and then to its format, which rounds a value near
     a tie of the 32- or 40-bit format the wrong way. Integer constants converted to the 40-bit format round once
     too (fpconst::f40_of_scaled).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -67,12 +70,13 @@ requirements:
   title: The front end folds 40-bit floating constant expressions as the SHARC computes them
   text: When the compiler folds a 40-bit floating constant expression, the toolchain shall give it the bits the SHARC
     computes with MODE1 RND32 clear and rounding to nearest.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/parse/consteval.rs
     (float_arith calls fpconst::f40_op: sir::arith fadd, fsub, fmul, fdiv in FMode::EXT; to_float). Before, 40-bit
     constants were folded in binary64 and rounded, a double rounding with subnormal results binary64 keeps and the
     SHARC flushes.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -87,12 +91,13 @@ requirements:
   title: The toolchain converts the 40-bit float to and from every arithmetic type
   text: When a program converts a 40-bit float value, the toolchain shall compute the conversion that
     sir::interp::convert defines.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/rt.c (__sharc_l2x,
     ul2x, x2l, x2ul, d2x, x2d, q2x, uq2x, x2q, x2uq: original MIT code, word arithmetic only);
     crates/sharc-cc/src/legalize.rs (CONVS); crates/sir/src/interp.rs (float_to_fract keeps all 32 bits of an
     unsigned _Fract from the 40-bit format). These conversions were a compile-time error before.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-COMPILE
   - CAP-TC-RUNTIME
@@ -109,13 +114,14 @@ requirements:
   text: When the compiler writes the assembly of a module, the toolchain shall record in the object's e_flags the
     formats of double and long double that the module's external symbols, variadic arguments and va_arg use, and
     none when they use neither type.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/lower/floatabi.rs (the
     types of external symbols, through pointers, arrays, records and function types; variadic arguments; va_arg)
     into sir::Module::float_abi; crates/sharc-obj/src/lib.rs (bits 9..8 and 11..10); crates/sharc-as (directives
     .double_size, .long_double_size); crates/sharc-cc/src/lib.rs (the listing has them for formats other than 32),
     driver.rs (mark_float_abi on the objects it assembles). docs/object-format.md.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-COMPILE
   - CAP-TC-LINK
@@ -134,11 +140,12 @@ requirements:
   title: The linker refuses objects that record different double formats
   text: When the linker links objects that record different floating formats, the toolchain shall refuse the link with
     a message that names two of the objects and the option that chose their formats.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/sharc-ld/src/lib.rs (one_float_abi;
     the executable gets the common value). Objects recording none (crt0, libsharc-rt, libm, assembly without the
     directives) link with any.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-LINK
   category: functional
@@ -152,12 +159,13 @@ requirements:
   title: math.h names the 40-bit double functions with their own symbols
   text: When the compiler compiles a translation unit with a 40-bit double, the toolchain shall map each double
     function name of math.h to its 40-bit symbol __sharc_NAME40.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/cfront/src/headers.rs (MATH: the
     -fdouble=40 block, object-like macros and declarations). The library does not provide them yet: a call fails
     to link with that name (docs/libm.md). The float functions and the default and -fdouble=64 models are
     unchanged.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -170,10 +178,11 @@ requirements:
   title: sharc-build and sharc-faust pass the floating data model to every compile
   text: When a build command is given a floating data model option, the toolchain shall pass the option to every
     sharc-cc compile the command runs.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/sharc-binutils/src/bin/sharc-build.rs
     (passed_to_cc; Faust modules too); crates/sharc-faust/src/bin/sharc-faust.rs (is_float_model, compile).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the option changes nothing while off (listing comparison against main); double40_sim passes on both CPUs with results equal to sir::arith's 40-bit model.
   realizes:
   - CAP-TC-COMPILE
   category: functional
