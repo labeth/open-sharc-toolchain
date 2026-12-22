@@ -47,12 +47,12 @@ Cycles per element on the simulator, for the same C source in the three builds (
 | Loop | per | 32-bit build | 40-bit, default form | 40-bit, native form |
 |---|---|---|---|---|
 | dot product | element | 2 / 2 | 4 / 4 | 1 / 2 |
-| a x + y | element | 1.5 / 1.5 | 7 / 8 | 2 / 3 |
+| a x + y | element | 1.5 / 1.5 | 6 / 6 | 2 / 3 |
 | copy | element | 1 / 0.16 | 4 / 4 | 2 / 2 |
-| `double` array times `float` array | element | 1.5 / 1.5 | 5 / 6 | 3 / 3 |
-| biquad cascade | section | 13 / 17 | 39 / 32 | 12 / 17 |
-| FIR, 16 taps | sample | 18.5 / 9.25 | 170 / 219 | 22.5 / 25.25 |
-| a value kept across a call | element | 23 / 26 | 52 / 69 | 51 / 68 |
+| `double` array times `float` array | element | 1.5 / 1.5 | 5 / 5 | 3 / 3 |
+| biquad cascade | section | 13 / 17 | 20 / 21 | 12 / 17 |
+| FIR, 16 taps | sample | 18.5 / 9.25 | 76 / 77 | 22.5 / 25.25 |
+| a value kept across a call | element | 23 / 26 | 48 / 66 | 47 / 65 |
 
 (ADSP-2146x / ADSP-2156x.) In short:
 
@@ -64,8 +64,9 @@ Cycles per element on the simulator, for the same C source in the three builds (
   product on the ADSP-2146x is faster than the 32-bit one of the table because its
   coefficients are in program memory, which gives one instruction both operands.
 - The **default form costs two to four times the 32-bit build** on loops that stream through
-  arrays, and more on loops with many memory operands (the biquad's nine a section, the
-  FIR's inner loop), as every value goes through the one PX register.
+  arrays (two instructions a value loaded or stored, as every value goes through the one PX
+  register), and more where the 32-bit build runs in SIMD (the FIR on the ADSP-2156x). An
+  object that may be in external memory moves in three instructions a value.
 - A value that stays in a register costs nothing in either form. A value that is live across
   a call is saved in the frame in the default form whatever its array is; keep calls out of
   inner loops.

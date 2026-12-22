@@ -153,7 +153,12 @@ Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
   lvalue whose address is certainly in internal memory moves as one long word
   (`PX = DM(a) (LW)`; `isel/internal.rs`: the modifier does not apply to external memory, so a
   `.ext*` object, an `extern` object and an unknown pointer take the halves; the objects of
-  the long-word moves are listed in `.sharc.lw` for the linker's check, docs/abi.md). Interrupt handlers
+  the long-word moves are listed in `.sharc.lw` for the linker's check, docs/abi.md). The moves
+  through PX are scheduled with the computations: each half of PX is a resource one value
+  holds at a time in a pipelined loop (`sched/pxweb.rs`), straight-line runs with such moves
+  are scheduled as one pass (`sched/pxrun.rs`), moves that repeat what PX holds are dropped
+  (`pxfwd.rs`), and 40-bit spill code is placed where PX is free (`regalloc/pxsafe.rs`;
+  docs/perf.md, "40-bit memory"). Interrupt handlers
   set RND32 again after `PUSH STS` (an interrupt may arrive inside an f40 region) and save PX
   when they use it.
 - Not yet: `v2` IR types in SIMD registers.

@@ -6,6 +6,12 @@
 //! same source built with `-fdouble=32` is measured beside it and printed. A third build keeps
 //! the arrays in native 40-bit objects (`__dm40`, `__pm40`; docs/abi.md, "Native 40-bit
 //! objects"), with budgets of its own.
+//!
+//! The `-fdouble=40` build is measured in both forms of a 40-bit access: the long-word move of
+//! PX where the address is known to be even and in internal memory (two instructions a
+//! value), and the two halves of PX one after the other at any address (three instructions),
+//! which is what the same module gives with the alignment flags of its loads and stores
+//! dropped.
 
 mod simrun;
 
@@ -182,55 +188,71 @@ int main(void)
 }
 "#;
 
-/// A kernel: its name and unit, and the budgets in cycles per element of the `-fdouble=40`
-/// build for the ADSP-2146x and the ADSP-2156x, then those of the build with native 40-bit
-/// objects.
+/// A kernel: its name and unit, and the budgets in cycles per element for the ADSP-2146x
+/// and the ADSP-2156x: of the `-fdouble=40` build, of that build with every 40-bit access
+/// through the halves of PX, and of the build with native 40-bit objects.
 struct Kernel {
     name: &'static str,
     unit: &'static str,
     budget: [f64; 2],
+    halves: [f64; 2],
     native: [f64; 2],
 }
 
-const fn k(names: (&'static str, &'static str), budget: [f64; 2], native: [f64; 2]) -> Kernel {
+const fn k(names: (&'static str, &'static str), budgets: [[f64; 2]; 3]) -> Kernel {
     Kernel {
         name: names.0,
         unit: names.1,
-        budget,
-        native,
+        budget: budgets[0],
+        halves: budgets[1],
+        native: budgets[2],
     }
 }
 
 /// The budgets: the measured cycles (2026-12-22), to be lowered when they fall.
 const KERNELS: [Kernel; 9] = [
-    k(("dot product", "element"), [4.0, 4.0], [1.0, 2.0]),
-    k(("biquad cascade", "section"), [39.0, 32.0], [12.0, 17.0]),
-    k(("FIR, 16 taps", "sample"), [170.0, 219.0], [22.5, 25.25]),
-    k(("double times float", "element"), [5.0, 6.0], [3.0, 3.0]),
-    k(("double in a structure", "element"), [3.0, 3.0], [3.0, 3.0]),
+    k(
+        ("dot product", "element"),
+        [[4.0, 4.0], [6.0, 6.0], [1.0, 2.0]],
+    ),
+    k(
+        ("biquad cascade", "section"),
+        [[20.0, 21.0], [31.0, 30.0], [12.0, 17.0]],
+    ),
+    k(
+        ("FIR, 16 taps", "sample"),
+        [[76.0, 77.0], [108.0, 110.0], [22.5, 25.25]],
+    ),
+    k(
+        ("double times float", "element"),
+        [[5.0, 5.0], [7.0, 7.0], [3.0, 3.0]],
+    ),
+    k(
+        ("double in a structure", "element"),
+        [[3.0, 3.0], [4.0, 4.0], [3.0, 3.0]],
+    ),
     k(
         ("double live across a call", "element"),
-        [52.0, 69.0],
-        [51.0, 68.0],
+        [[48.0, 66.0], [49.0, 67.0], [47.0, 65.0]],
     ),
-    k(("copy", "element"), [4.0, 4.0], [2.0, 2.0]),
-    k(("a x + y", "element"), [7.0, 8.0], [2.0, 3.0]),
+    k(("copy", "element"), [[4.0, 4.0], [6.0, 6.0], [2.0, 2.0]]),
+    k(("a x + y", "element"), [[6.0, 6.0], [9.0, 9.0], [2.0, 3.0]]),
     k(
         ("dot product, any pointers", "element"),
-        [6.0, 6.0],
-        [6.0, 6.0],
+        [[6.0, 6.0], [6.0, 6.0], [6.0, 6.0]],
     ),
 ];
 
 /// The two counts whose difference gives the cycles per element.
 const COUNTS: (u32, u32) = (16, 48);
 
-/// A build of [`PROG`]: the format of `double`, and whether the arrays are native 40-bit
-/// objects.
+/// A build of [`PROG`]: the format of `double`, whether the arrays are native 40-bit
+/// objects, and whether every 40-bit access moves through the halves of PX ([`unaligned`]).
 #[derive(Clone, Copy, PartialEq)]
 struct Build {
     double: FloatFormat,
     native: bool,
+    halves: bool,
 }
 
 impl Build {
@@ -247,14 +269,22 @@ impl Build {
 const F32: Build = Build {
     double: FloatFormat::F32,
     native: false,
+    halves: false,
 };
 const F40: Build = Build {
     double: FloatFormat::F40,
     native: false,
+    halves: false,
+};
+const HALVES: Build = Build {
+    double: FloatFormat::F40,
+    native: false,
+    halves: true,
 };
 const NATIVE: Build = Build {
     double: FloatFormat::F40,
     native: true,
+    halves: false,
 };
 
 fn opts(cpu: Cpu, b: Build) -> Opts {
@@ -271,9 +301,26 @@ fn opts(cpu: Cpu, b: Build) -> Opts {
     }
 }
 
-/// [`PROG`] linked for `o`.
-fn exe(o: &Opts) -> sharc_obj::Object {
-    let asm = driver::to_asm(PROG, "k.c", o).unwrap();
+/// The module `m` with the alignment flags of its loads and stores dropped: every 40-bit
+/// access then moves through the halves of PX (a pass may drop the flag, sir::ir::Flags).
+fn unaligned(m: &sir::Module) -> sir::Module {
+    let mut m = m.clone();
+    let insts = m.funcs.iter_mut().flat_map(|f| f.blocks.iter_mut());
+    for i in insts.flat_map(|b| b.insts.iter_mut()) {
+        if matches!(i.op, sir::Opcode::Load | sir::Opcode::Store) {
+            i.flags.al = false;
+        }
+    }
+    m
+}
+
+/// The module `m` of [`PROG`] linked for `o`; `halves`: [`unaligned`].
+fn exe(m: &sir::Module, o: &Opts, halves: bool) -> sharc_obj::Object {
+    let asm = if halves {
+        sharc_cc::compile_opts(&unaligned(m), o).unwrap()
+    } else {
+        driver::to_asm(PROG, "k.c", o).unwrap()
+    };
     let obj = driver::assemble(&asm, "k.c", o).unwrap();
     driver::link(vec![("k.c".into(), obj)], o).unwrap().exe
 }
@@ -338,7 +385,8 @@ fn reference(m: &sir::Module, run: Run) -> Vec<u64> {
 /// the interpreter.
 fn measure(cpu: Cpu, build: Build) -> Vec<f64> {
     let o = opts(cpu, build);
-    let (e, m) = (exe(&o), driver::to_sir(PROG, "k.c", &o).unwrap());
+    let m = driver::to_sir(PROG, "k.c", &o).unwrap();
+    let e = exe(&m, &o, build.halves);
     let per = |which: usize| {
         let run = |n| Run {
             which: which as u32,
@@ -354,19 +402,30 @@ fn measure(cpu: Cpu, build: Build) -> Vec<f64> {
     (0..KERNELS.len()).map(per).collect()
 }
 
-/// Measures every kernel for `cpu` (column `col` of the budgets) in the three builds and
-/// checks the budgets of the two 40-bit ones.
+/// Measures every kernel for `cpu` (column `col` of the budgets) in the four builds and
+/// checks the budgets of the three 40-bit ones.
 fn check(cpu: Cpu, col: usize) {
-    let (c40, nat, c32) = (measure(cpu, F40), measure(cpu, NATIVE), measure(cpu, F32));
+    let (c40, h40) = (measure(cpu, F40), measure(cpu, HALVES));
+    let (nat, c32) = (measure(cpu, NATIVE), measure(cpu, F32));
     let mut over = Vec::new();
     for (k, kn) in KERNELS.iter().enumerate() {
         eprintln!(
-            "{cpu:?} {:28} {:8.2} cycles per {} with -fdouble=40 (budget {}), {:8.2} with native \
-             40-bit objects (budget {}), {:8.2} with -fdouble=32",
-            kn.name, c40[k], kn.unit, kn.budget[col], nat[k], kn.native[col], c32[k]
+            "{cpu:?} {:28} {:8.2} cycles per {} with -fdouble=40 (budget {}), {:8.2} through the \
+             halves (budget {}), {:8.2} with native 40-bit objects (budget {}), {:8.2} with \
+             -fdouble=32",
+            kn.name,
+            c40[k],
+            kn.unit,
+            kn.budget[col],
+            h40[k],
+            kn.halves[col],
+            nat[k],
+            kn.native[col],
+            c32[k]
         );
         let pairs = [
             ("", c40[k], kn.budget[col]),
+            ("halves ", h40[k], kn.halves[col]),
             ("native ", nat[k], kn.native[col]),
         ];
         let high = pairs.iter().filter(|(_, got, budget)| got > budget);
@@ -375,13 +434,13 @@ fn check(cpu: Cpu, col: usize) {
     assert!(over.is_empty(), "over budget on {cpu:?}: {over:?}");
 }
 
-// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531
+// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531, REQ-TC-1565
 #[test]
 fn loop_budgets_2146x() {
     check(Cpu::Adsp2146x, 0);
 }
 
-// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531
+// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531, REQ-TC-1565
 #[test]
 fn loop_budgets_2156x() {
     check(Cpu::Adsp2156x, 1);

@@ -2582,6 +2582,43 @@ decisions:
   - The 40-bit libm, printf family and strtod come with the option (docs/libm.md, docs/stdio.md); the long double
     names (sinl ...) follow the format of long double.
   - Constants near a tie of the float or 40-bit format may change value from before (now correctly rounded).
+- id: ADR-TC-PX-RESOURCE
+  title: PX is scheduled as a resource one 40-bit value holds at a time, in loops and in straight-line code
+  status: proposed
+  date: '2026-12-22'
+  context: 'Every 40-bit float on its way to or from memory passes through the one register PX (ADR-TC-MEM40): a
+    memory access of PX or of its halves, and a transfer between PX and a data register. The memory access takes no
+    computation beside it when it addresses by offset (type 15); the transfer does (type 5). To the modulo scheduler
+    PX1 and PX2 were registers with exact dependences, which orders all moves of a loop body as the source has them
+    and around the loop: one recurrence as long as the sum of all PX lifetimes, with the arithmetic fixed between
+    the moves. Straight-line code was not scheduled at all, so each operand cost its two or three instructions and
+    each computation one more. Measured (crates/sharc-cc/tests/mem40_cycles.rs, cycles an element on ADSP-2146x and
+    ADSP-2156x): a x + y 7 and 8, a biquad section 39 and 32, of which the larger part had other causes (a modify
+    register per distinct step, REQ-TC-1561). Alternatives considered: (1) keep PX a register and add a pass that
+    reorders the moves afterwards, which cannot shorten a kernel whose length the scheduler has already fixed; (2)
+    unroll and schedule everything as straight-line code, which gives up the overlap of successive iterations and
+    multiplies code size; (3) model PX as a resource in the modulo reservation table, as iterative modulo scheduling
+    models a functional unit (Rau 1994) and as code generators for irregular DSP data paths treat their special
+    registers (Mesman et al. 1999), with a reservation whose length the schedule decides.'
+  decision: 'Alternative 3. A web is one value in one half of PX: the instruction that writes the half and those
+    that read that value. Dependences stay inside a web. Between webs there are none; the time from a web''s writer
+    to its last reader is reserved modulo the kernel length and no writer of the same half of another web may be
+    placed in it (the mechanism of the dead flag writes, REQ-TC-623). PX covers both halves. A loop body with
+    40-bit moves is planned both ways and the shorter kernel is taken, the web kernel on a tie. A straight-line run with
+    40-bit moves is scheduled by the same search as a body that runs once, first with the moves in their order,
+    and in any order only when that is shorter still and holds no more values in data registers at once than the
+    run did or than the ABI leaves unsaved. Because other work may then stand between a move of PX and its
+    transfer, 40-bit spill code is placed where PX is free, and a function for which no such place exists is
+    compiled again with every move of PX next to its transfer (REQ-TC-1566).'
+  consequences:
+  - The moves of different 40-bit values take whatever order makes the kernel shortest; a store uses PX while the
+    next value is still being computed.
+  - A value may wait in a data register from its load until its use; a schedule with more webs in flight needs more
+    registers, which is why a straight-line run keeps the order of the source unless another is shorter.
+  - Loops and runs with 40-bit moves are planned twice (search time; such code only).
+  - The allocator's 40-bit spill code depends on where PX is held; a function it cannot serve falls back to the
+    code of ADR-TC-MEM40 without the overlap.
+  - Code without a 40-bit move is not looked at; its output is unchanged.
 - id: ADR-TC-MEM40
   title: 40-bit floats in memory as the image of PX, two-word aligned, with native 48-bit objects for hot data
   status: accepted

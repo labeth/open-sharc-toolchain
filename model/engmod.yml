@@ -709,6 +709,13 @@ publications:
   - REQ-TC-1532
   - REQ-TC-1533
   - REQ-TC-1550
+  - REQ-TC-1560
+  - REQ-TC-1561
+  - REQ-TC-1562
+  - REQ-TC-1563
+  - REQ-TC-1564
+  - REQ-TC-1565
+  - REQ-TC-1566
 inferenceHints:
   exclude:
   - target/**

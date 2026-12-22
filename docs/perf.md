@@ -1751,27 +1751,31 @@ memory"; ADR-TC-MEM40, REQ-TC-1520 to 1525, 1533). An aligned object whose addre
 in internal memory moves with `PX = DM(a) (LW)` and `Rn = PX`; a stack argument, a variadic
 argument, a spilled value and an lvalue that may be in external memory (an object in a `.ext*`
 section or of another translation unit, a pointer of which nothing is known) move through the two
-halves of PX, as the long-word modifier does not apply to external memory. PX1 and PX2 are registers to the modulo scheduler, so a loop's loads and stores overlap
-with its arithmetic, and a pointer through an array steps by 2 through a modify register that is
-loaded before the loop.
+halves of PX, as the long-word modifier does not apply to external memory. The moves through PX
+are operations of the modulo scheduler, so a loop's loads and stores overlap with its
+arithmetic, and a pointer through an array steps by 2 through a modify register that is loaded
+before the loop ("Scheduling the moves through PX" below).
 
 Cycles per element on the simulator (`crates/sharc-cc/tests/mem40_cycles.rs`: the difference of
-two runs with 16 and 48 elements; every result equals the SIR interpreter's). "Before" is the
-first layout (bits 39-8, then bits 7-0 in the low byte: four instructions a load or store, PX
-outside the schedulers) with the rounding-mode windows inside the loops, measured on a
-hand-written dot product; the 32-bit column is the same source with `-fdouble=32`.
+two runs with 16 and 48 elements; every result equals the SIR interpreter's). Each kernel is
+measured with the long-word move and again with every 40-bit access through the halves (the
+same module with the alignment flags of its loads and stores dropped); the 32-bit column is the
+same source with `-fdouble=32`. In brackets: before the moves through PX were scheduled as
+below. The first layout (bits 39-8, then bits 7-0 in the low byte: four instructions a load or
+store, PX outside the schedulers, the rounding-mode windows inside the loops) took 14 and 15
+cycles an element on a hand-written dot product.
 
-| Loop | per | 2146x `-fdouble=40` | 2156x `-fdouble=40` | 2146x 32-bit | 2156x 32-bit |
-|---|---|---|---|---|---|
-| dot product | element | 4 (before: 14 and the windows) | 4 (15) | 2 | 2 |
-| biquad cascade, coefficients and state in a structure | section | 39 | 32 | 13 | 17 |
-| FIR, 16 taps | sample | 170 | 219 | 18.5 | 9.25 |
-| `double` times `float` | element | 5 | 6 | 1.5 | 1.5 |
-| `double` in a structure with a `float` | element | 3 | 3 | 2 | 2 |
-| `double` live across a call | element | 52 | 69 | 23 | 26 |
-| copy | element | 4 | 4 | 1 | 0.16 |
-| a x + y | element | 7 | 8 | 1.5 | 1.5 |
-| dot product through pointers of which nothing is known | element | 6 | 6 | 2 | 2 |
+| Loop | per | 2146x long word | 2156x long word | 2146x halves | 2156x halves | 2146x 32-bit | 2156x 32-bit |
+|---|---|---|---|---|---|---|---|
+| dot product | element | 4 | 4 | 6 | 6 | 2 | 2 |
+| biquad cascade, coefficients and state in a structure | section | 20 (39) | 21 (32) | 31 (39) | 30 (37) | 13 | 17 |
+| FIR, 16 taps | sample | 76 (170) | 77 (219) | 108 (202) | 110 (270) | 18.5 | 9.25 |
+| `double` times `float` | element | 5 | 5 (6) | 7 | 7 (8) | 1.5 | 1.5 |
+| `double` in a structure with a `float` | element | 3 | 3 | 4 | 4 | 2 | 2 |
+| `double` live across a call | element | 48 (52) | 66 (69) | 49 (53) | 67 (70) | 23 | 26 |
+| copy | element | 4 | 4 | 6 | 6 | 1 | 0.16 |
+| a x + y | element | 6 (7) | 6 (8) | 9 (10) | 9 (11) | 1.5 | 1.5 |
+| dot product through pointers of which nothing is known | element | 6 | 6 | 6 | 6 | 2 | 2 |
 
 The dot product's body is four instructions an element (`F1 = F2 * F4, PX = DM(I4, M4) (LW);
 F0 = F0 + F1, R2 = PX; PX = DM(I0, M4) (LW); R4 = PX`): one PX, so two instructions a value
@@ -1779,16 +1783,84 @@ loaded, against one dual move for both values in the 32-bit build. That factor o
 streaming loops is the cost of the default layout; it does not go lower with one PX. The
 kernels of the table are static functions with one caller, which the whole-program
 specialisation knows to work on global arrays; the last row is the same dot product called
-through a function pointer, three instructions a value loaded. What is
-left above it:
+through a function pointer, three instructions a value loaded.
 
-- The biquad and the FIR are not at their floor (about 18 and 70 instructions). The FIR's inner
-  loop is unrolled into straight-line code, where the list scheduler does not yet order PX
-  sequences; the biquad's nine memory operands a section go through the one PX in turn.
+### Scheduling the moves through PX
+
+Where the cycles of the biquad, the FIR and a x + y went, and what was changed (REQ-TC-1560 to
+1566, ADR-TC-PX-RESOURCE):
+
+- **FIR: the index of a two-word element in a loop nest.** `x[j + i]` reaches strength reduction
+  as `(j + i) * 2`; the pass matched a sum whose counter term carries the scale (`2 * j + i`)
+  but not a scaled sum, so every tap multiplied, moved the address to an index register and
+  stalled on it (9 instructions and two address-register stalls a tap on ADSP-2146x; the inner
+  loop was never straight-line code). The scaled sum that addresses a 40-bit value is now a
+  pointer stepped once per iteration (`sir/src/opt/iv.rs`, `scaled_sum`): four instructions a
+  tap with the long-word move, six through the halves. For one-word elements the index stays
+  as it was, so that code without 40-bit values does not change.
+- **Biquad: one modify register per distinct step.** A move of PX has no immediate post-modify
+  (type 4 takes data registers), so a post-modify chain over the nine operands of a section
+  needed seven modify registers; the allocator has two free and loaded a constant before each
+  access (five instructions an operand, and an address-register stall each on ADSP-2146x). The
+  first access of such a chain now post-modifies by the whole step of the iteration and the
+  others address by offset from the stepped pointer (`sched/postmod.rs`, `led`): one register,
+  loaded before the outermost loop around the chain.
+- **PX as a register.** PX1 and PX2 were registers with exact dependences, which chained every
+  move of a body into one recurrence in the order of the source. A *web* is one value in one
+  half of PX (its writer and its readers); between webs there is no order, only a reservation
+  of the half from the writer to the last reader, modulo the kernel length (`sched/pxweb.rs`;
+  the reservation of the dead flag writes). A body is planned both ways and the shorter kernel
+  taken: a x + y is `PX = DM (LW); F = F * F, R = PX; PX = DM (LW); F = F + F, R = PX; PX = R;
+  DM = PX (LW)` in two stages.
+- **Straight-line code** (a biquad section outside a loop, the code around a call) had no
+  scheduler: nothing shares an instruction with a move of PX in the order of the source. A run
+  with such moves is scheduled by the modulo scheduler's search as a body that runs once
+  (`sched/pxrun.rs`), before allocation and again after it, where the spills, reloads and stack
+  arguments are. The moves keep their order unless any order is shorter and holds no more
+  values in data registers than the run did or the ABI leaves unsaved.
+- **Moves that repeat what PX holds** (`pxfwd.rs`): a value stored twice transfers once, and a
+  reload of the words a half still holds is dropped.
+- **Spill code.** With other work between a move of PX and its transfer, the reload or the
+  store of a spilled 40-bit value could land where PX is held. It is placed where PX is free
+  (`regalloc/pxsafe.rs`); a function with no such place is compiled again with every move of PX
+  next to its transfer.
+
+What is left:
+
 - A copy keeps `R0 = PX; PX = R0` between the load and the store (two of its four
-  instructions).
+  instructions). `PX = R0` clears the 24 bits of PX1 below the value, which the layout has
+  written as zero (REQ-TC-1520); PX loaded from memory may hold anything there. Storing PX as it
+  was loaded would make a copy two instructions and needs that rule changed first.
 - A value live across a call is saved through the halves (three instructions each way), as the
-  parity of a frame offset is not known.
+  parity of a frame offset is not known, and the callee-saved registers keep 32 bits. The
+  32-bit build of that row takes 23 and 26 cycles: the call and the callee.
+- The biquad section is at the floor of one PX: 18 of its 20 instructions are the moves of
+  its nine memory operands with the long-word move (two each), 27 of 31 through the halves.
+- The FIR's inner loop is not unrolled: four instructions a tap is the floor of a 40-bit
+  product sum with one PX (the dot product above), so 64 of the 76 cycles a sample; the rest
+  is the code around the inner loop.
+
+Code without a 40-bit type changes only where a 40-bit value is spilled: the library's `float`
+functions that compute in 40 bits are inlined at `-O2`, and their spill code is now scheduled
+with the code around it, with moves that repeat what PX holds left out. Against the compiler
+before this change the listings of six bench kernels differ, at `-O2` only, on both processors
+(none at `-O2 -ffast-math` or `-Os`), and so do `rt/dsp.c` (`sharc_powf` and the other 40-bit
+functions) and `rt/rt.c` among the library's hashes. Cycles before and after, outputs
+bit-identical:
+
+| Kernel at `-O2` | 2146x cycles | 2146x stack accesses | 2156x cycles | 2156x stack accesses |
+|---|---|---|---|---|
+| `eq_setup.c` | 73 167 to 70 607 | 6 839 to 5 559 | 86 254 to 84 844 | 7 795 to 6 515 |
+| `nam_layer.c` | 140 754 to 136 658 | 10 757 to 8 709 | 153 651 to 149 299 | 8 933 to 6 885 |
+| `piano_longit.c` | 112 814, as before | 163 | 135 751, as before | 179 |
+| `shaper_os2.c` | 63 964 to 61 916 | 2 999 to 1 975 | 71 343 to 68 018 | 3 799 to 2 775 |
+| `shaper_os4.c` | 119 283 to 115 187 | 6 335 to 4 287 | 134 338 to 129 700 | 5 311 to 3 263 |
+| `svf_voices.c` | 6 526, as before | 27 | 8 626, as before | 555 |
+
+Compile time: a loop or a run with moves of PX is planned twice (PX as a resource and as a
+register), so a source that is mostly 40-bit loops takes about twice the time in the compiler
+(the nine kernels of the table above in one file: 3.4 s to 7.3 s of processor time). A function
+without a move of PX is not planned again.
 
 ### Native 40-bit objects
 
@@ -1802,12 +1874,12 @@ keeps its five coefficients a section in a `__pm40` array and its two state word
 | Loop | per | 2146x native | 2156x native | 2146x default form | 2156x default form | 2146x 32-bit | 2156x 32-bit |
 |---|---|---|---|---|---|---|---|
 | dot product | element | 1 | 2 | 4 | 4 | 2 | 2 |
-| biquad cascade | section | 12 | 17 | 39 | 32 | 13 | 17 |
-| FIR, 16 taps | sample | 22.5 | 25.25 | 170 | 219 | 18.5 | 9.25 |
-| `double` times `float` | element | 3 | 3 | 5 | 6 | 1.5 | 1.5 |
+| biquad cascade | section | 12 | 17 | 20 | 21 | 13 | 17 |
+| FIR, 16 taps | sample | 22.5 | 25.25 | 76 | 77 | 18.5 | 9.25 |
+| `double` times `float` | element | 3 | 3 | 5 | 5 | 1.5 | 1.5 |
 | copy | element | 2 | 2 | 4 | 4 | 1 | 0.16 |
-| a x + y | element | 2 | 3 | 7 | 8 | 1.5 | 1.5 |
-| `double` live across a call | element | 51 | 68 | 52 | 69 | 23 | 26 |
+| a x + y | element | 2 | 3 | 6 | 6 | 1.5 | 1.5 |
+| `double` live across a call | element | 47 | 65 | 48 | 66 | 23 | 26 |
 
 The native dot product and biquad are at the 32-bit build's cycles or below (the dot product
 on ADSP-2146x is one cycle an element because data and coefficients are in different

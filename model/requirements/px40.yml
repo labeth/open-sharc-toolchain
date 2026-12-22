@@ -1,0 +1,173 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1560
+  title: A scaled sum of a loop counter and an invariant that addresses a 40-bit value becomes a stepped pointer
+  text: When the optimiser reduces an induction expression, the toolchain shall address a 40-bit value whose index
+    is a multiple of the sum of the loop counter and a loop-invariant value with a pointer that it steps once per
+    iteration.
+  status: draft
+  notes: |-
+    Drafted by agent px40 on 2026-12-22. The index of a two-word element in a nested loop, x[j + i] with j the
+    counter and i invariant, reaches strength reduction as (j + i) * 2 or (j + i) << 1; the pass matched only a
+    sum whose counter term carries the scale (c * j + i). Without it every tap of a 40-bit FIR computed its
+    address in a data register and moved it to an index register (9 instructions and two address-register
+    stalls a tap on the ADSP-2146x). crates/sir/src/opt/iv.rs scaled_sum, addresses_f40, find_sr_in_block,
+    emit_entry_offset. Limited to the address of a 40-bit load or store (directly or through a member offset),
+    so that code of one-word elements is unchanged by construction; lifting the limit is a decision of its own
+    (the bench kernels and libsharc-rt dsp.c compile the same with and without it).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-SIR-LOOPOPT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sir/tests/scaled_index.rs scaled_sum_of_counter_and_invariant_becomes_a_pointer (with
+    40-bit loads the loop header gains the pointer parameters, with one-word loads it does not, the
+    interpreter's result is unchanged in both); crates/sharc-cc/tests/mem40_cycles.rs loop_budgets_2146x,
+    loop_budgets_2156x (FIR, 16 taps).
+- id: REQ-TC-1561
+  title: The 40-bit accesses of one pointer in a loop share one step register
+  text: When the compiler pipelines a hardware loop, the toolchain shall step a pointer through which the loop
+    moves several 40-bit values with a single modify register that it loads once before the outermost enclosing
+    loop.
+  status: draft
+  notes: |-
+    Drafted by agent px40 on 2026-12-22. A move of PX to or from memory has no immediate post-modify (type 4
+    takes data registers only), so a post-modify chain needs its step in a modify register, one per distinct
+    step: a biquad section with nine 40-bit operands asked for seven, the allocator has two free and
+    rematerialised a constant load before each access (five instructions an operand and an address-register
+    stall each on the ADSP-2146x). The chain is now led: the first access post-modifies by the whole step of the
+    iteration and the others address by offset from the stepped pointer (type 15), which needs one register.
+    The load of the step register moves before the outermost hardware loop around the chain, so a loop nest
+    does not reload it (and stall the first access) on every pass of the outer loop. crates/sharc-cc/src/sched/postmod.rs
+    px_steps, led, apply, outermost_do; sched/alias.rs px_step_regs keeps the step known to the alias analysis.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_cycles.rs loop_budgets_2146x, loop_budgets_2156x (biquad cascade,
+    FIR); crates/sharc-cc/tests/px40_sim.rs long_word_moves_keep_results_2146x, long_word_moves_keep_results_2156x,
+    half_moves_keep_results_2146x, half_moves_keep_results_2156x (cascade, section, delay line).
+- id: REQ-TC-1562
+  title: The modulo scheduler treats each half of PX as a resource that one value holds at a time
+  text: When the compiler pipelines a hardware loop, the toolchain shall order the moves of different 40-bit
+    values through PX only so that no two values occupy the same half of PX at the same time.
+  status: draft
+  notes: |-
+    Drafted by agent px40 on 2026-12-22 under ADR-TC-PX-RESOURCE. As a register with exact dependences PX
+    chained every move of a body into one recurrence in source order, so the minimum kernel length was the sum
+    of all PX lifetimes with the arithmetic fixed between them. A web is one value in one half (its writer and
+    readers); the time from writer to last reader is reserved modulo the kernel length (the reservation the
+    dead flag writes use, REQ-TC-623), closed at both ends, and the search looks ahead so that a writer is
+    not placed where its reader has no free time left. PX covers both halves, PX1 and PX2 one each; a long-word
+    access belongs to a web of each half. crates/sharc-cc/src/sched/pxweb.rs, deps.rs reserve_px, ims.rs reserved,
+    px_room.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/sched/pxweb.rs webs_of_whole_and_halves; crates/sharc-cc/tests/mem40_cycles.rs
+    loop_budgets_2146x, loop_budgets_2156x (a x + y, biquad cascade, both forms of the access); crates/sharc-cc/tests/px40_sim.rs
+    (every case, both processors, both forms, against the interpreter).
+- id: REQ-TC-1563
+  title: A move through PX that repeats what PX holds is not emitted
+  text: When the compiler finishes a function, the toolchain shall omit a move in straight-line code that
+    transfers to PX a value that PX already holds with the bits below it clear, that loads into PX a word that PX
+    still holds or that transfers PX to the register whose value it holds.
+  status: draft
+  notes: |-
+    Drafted by agent px40 on 2026-12-22. Instruction selection and spilling each emit a whole load or store, so
+    a value stored twice transfers twice and a value spilled and reloaded passes memory in between.
+    crates/sharc-cc/src/pxfwd.rs, run before allocation and after the peephole pass, within runs of straight-line
+    instructions; a store that may write the word, a write of the half or of an address register forgets the
+    fact. The PX = Rn that follows Rn = PX in a copy y[i] = x[i] is kept: it clears the 24 bits of PX1 below
+    the value, which REQ-TC-1520 has written as zero, and PX loaded from memory may hold anything there. A copy
+    therefore stays at four instructions an element (a load, two transfers, a store).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/pxfwd.rs repeated_transfers, reload_after_store; crates/sharc-cc/tests/mem40_cycles.rs
+    loop_budgets_2146x, loop_budgets_2156x (double live across a call); crates/sharc-cc/tests/px40_sim.rs (copy,
+    overlapping copy, two stores, across call).
+- id: REQ-TC-1564
+  title: Straight-line code with 40-bit moves is scheduled with computations beside the transfers
+  text: When the compiler finishes a function, the toolchain shall replace a run of straight-line code that moves
+    40-bit values through PX by a schedule of its moves and computations together only where that schedule is
+    shorter.
+  status: draft
+  notes: |-
+    Drafted by agent px40 on 2026-12-22 under ADR-TC-PX-RESOURCE. In source order nothing shares an instruction:
+    a computation waits for the transfer before it, and the memory access after it takes no computation (type
+    15). The run is scheduled by the modulo scheduler's search as a body that runs once (no time beyond its
+    length), which puts a computation beside the transfer of the next operand (type 5). The moves keep their
+    order unless any order is shorter still and holds no more values in data registers than the run did or the
+    ABI leaves unsaved (six). Runs before allocation (crates/sharc-cc/src/sched/pxrun.rs schedule_runs) and after
+    it, where spills, reloads and stack arguments are (schedule_allocated, with final registers and the
+    multiplier/ALU register groups enforced). A function without a move of PX is not looked at.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/px40_sim.rs long_word_moves_keep_results_2146x, long_word_moves_keep_results_2156x,
+    half_moves_keep_results_2146x, half_moves_keep_results_2156x (section, struct members, stack args, across
+    call, all straight-line code against the interpreter); crates/sharc-cc/tests/mem40_cycles.rs (double live across a
+    call).
+- id: REQ-TC-1565
+  title: The 40-bit memory loops stay within cycle budgets in both forms of the access
+  text: When the compiler compiles a translation unit with a 40-bit double, the toolchain shall produce loops over
+    40-bit data that run within the cycle budget recorded for each loop, processor and form of the memory access.
+  status: draft
+  notes: |-
+    Drafted by agent px40 on 2026-12-22. The long-word move needs an address known to be even; where that cannot
+    be shown the access goes through the halves of PX, three instructions a value. Scheduling serves both, so
+    crates/sharc-cc/tests/mem40_cycles.rs measures each kernel a second time with the alignment flags of its loads
+    and stores dropped (unaligned) and holds a budget per form. Budgets move downwards only (ADR-TC-BUDGET-ROWS).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_cycles.rs loop_budgets_2146x, loop_budgets_2156x.
+- id: REQ-TC-1566
+  title: Spill code of a 40-bit value does not overwrite a value held in PX
+  text: When the compiler allocates the registers of a function, the toolchain shall keep the spill code of a
+    40-bit value out of every span in which PX holds a value that a later instruction reads.
+  status: draft
+  notes: |-
+    Drafted by agent px40 on 2026-12-22. A 40-bit spill or reload moves through PX (three instructions). Once a
+    schedule puts other work between a move of PX and its transfer (a pipelined loop, REQ-TC-1522; a scheduled
+    run, REQ-TC-1564; a transfer left out, REQ-TC-1563), a reload or store landing there would replace the value
+    on its way; the allocation check refused such a function (Sys(Px1) read, but it does not hold its value).
+    crates/sharc-cc/src/regalloc/pxsafe.rs: a reload moves back and a store forward to the nearest point where
+    no later instruction reads a half of PX before writing it, without crossing a label, branch, call, loop
+    boundary or other spill code of the slot; otherwise the allocation fails with PX_SPILLED and
+    FnCompiler::in_order compiles the function again under sched::with_px_in_order (no loop with a move of PX
+    pipelined, no run scheduled, no transfer dropped before allocation). A function whose code never reads PX
+    outside spill code is not touched.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-REGALLOC
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/regalloc/pxsafe.rs spill_code_leaves_a_held_px; crates/sharc-cc/tests/px40_sim.rs
+    half_moves_keep_results_2146x, half_moves_keep_results_2156x (across call, where a value loaded, stored and live
+    across a call is spilled while PX carries it to the store).
