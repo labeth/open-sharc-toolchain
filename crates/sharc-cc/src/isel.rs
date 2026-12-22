@@ -378,6 +378,7 @@ fn init_mfunc(f: &Function) -> MFunc {
         interrupt: f.attrs.interrupt,
         fast_interrupt: f.attrs.fast_interrupt,
         opt_size: f.attrs.opt_size,
+        has_volatile: f.blocks.iter().flat_map(|b| &b.insts).any(|i| i.flags.vol),
         cold_out_of_line: f.attrs.cold_out_of_line,
         fire_scratch: f.attrs.fire_scratch,
         external_code: f

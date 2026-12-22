@@ -300,3 +300,46 @@ fn half_moves_keep_results_2146x() {
 fn half_moves_keep_results_2156x() {
     check(Cpu::Adsp2156x, true);
 }
+
+/// Volatile 40-bit objects: a store read back, a store made twice, reads of two objects in
+/// turn between computations.
+const VOLATILE: &str = r#"
+volatile double v, w;
+double back(double a) { v = a; return v; }
+void twice(double a) { v = a; v = a; }
+double turns(double a, double b) { double x = v * a, y = w * b, z = v; w = x + y; return z - x; }
+"#;
+
+/// The symbols of the memory accesses through PX of function `f` in assembly text `asm`, in
+/// their order, a load as `=v` and a store as `v=`.
+fn accesses(asm: &str, f: &str) -> Vec<String> {
+    let from = asm.find(&format!("\n_{f}:")).unwrap();
+    let body = &asm[from..from + asm[from..].find(".size").unwrap()];
+    let object = |l: &str| {
+        ["_v", "_w"]
+            .into_iter()
+            .find(|s| l.contains(&format!("({s}")))
+    };
+    let access = |l: &str| {
+        let name = object(l)?.trim_start_matches('_');
+        let load = l.trim_start().starts_with("PX");
+        Some(if load {
+            format!("={name}")
+        } else {
+            format!("{name}=")
+        })
+    };
+    body.lines().filter_map(access).collect()
+}
+
+// TRLC-LINKS: REQ-TC-1563, REQ-TC-1564
+/// Every access to a volatile 40-bit object is made, and in the order of the source.
+#[test]
+fn volatile_accesses_stay() {
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let asm = driver::to_asm(VOLATILE, "vol.c", &opts(cpu)).unwrap();
+        assert_eq!(accesses(&asm, "back"), ["v=", "=v"], "{cpu:?}");
+        assert_eq!(accesses(&asm, "twice"), ["v=", "v="], "{cpu:?}");
+        assert_eq!(accesses(&asm, "turns"), ["=v", "=w", "=v", "w="], "{cpu:?}");
+    }
+}

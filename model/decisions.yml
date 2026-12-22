@@ -2584,8 +2584,18 @@ decisions:
   - Constants near a tie of the float or 40-bit format may change value from before (now correctly rounded).
 - id: ADR-TC-PX-RESOURCE
   title: PX is scheduled as a resource one 40-bit value holds at a time, in loops and in straight-line code
-  status: proposed
+  status: accepted
   date: '2026-12-22'
+  acceptedBy:
+    actor: Claude Opus 5.6
+    role: ai-decides
+    date: '2026-12-22'
+    statement: 'ADR-TC-PX-RESOURCE is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-22. Rationale: the
+      moves of different 40-bit values need no order among each other, only PX to themselves, and the scheduler
+      already reserves the flags the same way. Options considered: (1) PX as a register and a later reordering pass
+      (rejected: the kernel length is fixed by then), (2) unrolling into straight-line code (rejected: code size
+      and no overlap of iterations), (3) PX as a reserved resource (chosen). Cost accepted: loops and runs with
+      40-bit moves are planned twice, and spill code depends on where PX is held.'
   context: 'Every 40-bit float on its way to or from memory passes through the one register PX (ADR-TC-MEM40): a
     memory access of PX or of its halves, and a transfer between PX and a data register. The memory access takes no
     computation beside it when it addresses by offset (type 15); the transfer does (type 5). To the modulo scheduler
@@ -2618,7 +2628,9 @@ decisions:
   - Loops and runs with 40-bit moves are planned twice (search time; such code only).
   - The allocator's 40-bit spill code depends on where PX is held; a function it cannot serve falls back to the
     code of ADR-TC-MEM40 without the overlap.
-  - Code without a 40-bit move is not looked at; its output is unchanged.
+  - Code without a 40-bit move is not looked at; its output is unchanged. A float intermediate that is spilled is
+    a 40-bit move too, so some code without a 40-bit type changes.
+  - A function that accesses volatile memory keeps its loads and the order of its straight-line code.
 - id: ADR-TC-MEM40
   title: 40-bit floats in memory as the image of PX, two-word aligned, with native 48-bit objects for hot data
   status: accepted

@@ -19,7 +19,8 @@
 //! taken only if it holds no more values of any register class at once than the run did or
 //! the ABI leaves free: a value computed early costs a register, and a function that runs
 //! once pays a save and a restore or a spill for it. A run without such a schedule stays as
-//! it is. Both processors: code without 40-bit moves is not touched.
+//! it is. Both processors: code without 40-bit moves is not touched, nor is a function that
+//! accesses volatile memory (its accesses keep their order).
 
 use super::deps::run_graph;
 use super::ims::{schedule_run, search_limit, slot_order};
@@ -59,7 +60,7 @@ pub(super) fn schedule_allocated(mf: &mut MFunc) {
 /// Schedules the runs of instructions of `mf` that `in_run` accepts and that move PX;
 /// `strict`: with the multiplier/ALU register groups enforced.
 fn schedule(mf: &mut MFunc, strict: bool, in_run: &dyn Fn(&MI) -> bool) {
-    if !mf.insts.iter().any(px_op) {
+    if mf.has_volatile || !mf.insts.iter().any(px_op) {
         return;
     }
     let before = STRICT_GROUPS.with(|g| g.replace(strict));

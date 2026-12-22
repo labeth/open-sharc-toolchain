@@ -1790,6 +1790,10 @@ pub struct MFunc {
     pub prefs: std::collections::BTreeMap<u32, u16>,
     /// DO loops (by end label) that must keep their operation order (volatile accesses).
     pub no_pipeline: std::collections::BTreeSet<u32>,
+    /// The function accesses volatile memory (`load.vol`, `store.vol`), which the instructions
+    /// do not say: no access is dropped or moved past another by the passes for 40-bit moves
+    /// (crate::pxfwd, crate::sched::px_runs).
+    pub has_volatile: bool,
     /// Virtual registers holding 40-bit floats (`f40`): spilled through PX (all 40 bits).
     pub wide: std::collections::BTreeSet<u32>,
     /// Registers defined by reassociable float additions and subtractions (`add.fast`,

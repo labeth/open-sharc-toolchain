@@ -15,7 +15,8 @@
 //! memory"); PX loaded from memory may hold anything there.
 //!
 //! All are found within one straight-line run of instructions; any label, branch, call or
-//! loop boundary forgets everything.
+//! loop boundary forgets everything. A function that accesses volatile memory keeps all its
+//! loads: the word may have changed since PX was stored to it.
 
 use crate::mir::{Addr, Class, MFunc, Reg, Sys, MI};
 
@@ -197,7 +198,8 @@ pub fn run(mf: &mut MFunc) {
             keep.push(true);
             continue;
         }
-        let drop = known.repeats(mi);
+        let read = matches!(mi, MI::Ld(..)) && mf.has_volatile;
+        let drop = !read && known.repeats(mi);
         keep.push(!drop);
         if !drop {
             known.forget(mi);
@@ -277,5 +279,13 @@ mod tests {
         let half = MI::Ld(px_half(0), false, Addr::Off(p, 0));
         let got = after(vec![half.clone()]);
         assert!(got.contains(&ld(0)) && !got.contains(&ld(1)));
+        // The slot may be volatile: both loads stay.
+        let mut mf = MFunc {
+            insts: with(Vec::new()),
+            has_volatile: true,
+            ..MFunc::default()
+        };
+        run(&mut mf);
+        assert_eq!(mf.insts, with(Vec::new()));
     }
 }

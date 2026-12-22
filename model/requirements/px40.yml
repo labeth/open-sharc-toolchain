@@ -5,7 +5,7 @@ requirements:
   text: When the optimiser reduces an induction expression, the toolchain shall address a 40-bit value whose index
     is a multiple of the sum of the loop counter and a loop-invariant value with a pointer that it steps once per
     iteration.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent px40 on 2026-12-22. The index of a two-word element in a nested loop, x[j + i] with j the
     counter and i invariant, reaches strength reduction as (j + i) * 2 or (j + i) << 1; the pass matched only a
@@ -15,6 +15,7 @@ requirements:
     emit_entry_offset. Limited to the address of a 40-bit load or store (directly or through a member offset),
     so that code of one-word elements is unchanged by construction; lifting the limit is a decision of its own
     (the bench kernels and libsharc-rt dsp.c compile the same with and without it).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): limited to 40-bit addresses, so other code keeps its form; checked against the interpreter (scaled_index).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -31,7 +32,7 @@ requirements:
   text: When the compiler pipelines a hardware loop, the toolchain shall step a pointer through which the loop
     moves several 40-bit values with a single modify register that it loads once before the outermost enclosing
     loop.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent px40 on 2026-12-22. A move of PX to or from memory has no immediate post-modify (type 4
     takes data registers only), so a post-modify chain needs its step in a modify register, one per distinct
@@ -42,6 +43,7 @@ requirements:
     The load of the step register moves before the outermost hardware loop around the chain, so a loop nest
     does not reload it (and stall the first access) on every pass of the outer loop. crates/sharc-cc/src/sched/postmod.rs
     px_steps, led, apply, outermost_do; sched/alias.rs px_step_regs keeps the step known to the alias analysis.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): one step register for each pointer; results are compared with the interpreter on both simulated CPUs (px40_sim, mem40_cycles).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -56,7 +58,7 @@ requirements:
   title: The modulo scheduler treats each half of PX as a resource that one value holds at a time
   text: When the compiler pipelines a hardware loop, the toolchain shall order the moves of different 40-bit
     values through PX only so that no two values occupy the same half of PX at the same time.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent px40 on 2026-12-22 under ADR-TC-PX-RESOURCE. As a register with exact dependences PX
     chained every move of a body into one recurrence in source order, so the minimum kernel length was the sum
@@ -66,6 +68,7 @@ requirements:
     not placed where its reader has no free time left. PX covers both halves, PX1 and PX2 one each; a long-word
     access belongs to a web of each half. crates/sharc-cc/src/sched/pxweb.rs, deps.rs reserve_px, ims.rs reserved,
     px_room.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): values that share a half of PX never overlap in a kernel; reviewed, and compared with the interpreter on both simulated CPUs (px40_sim).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -81,7 +84,7 @@ requirements:
   text: When the compiler finishes a function, the toolchain shall omit a move in straight-line code that
     transfers to PX a value that PX already holds with the bits below it clear, that loads into PX a word that PX
     still holds or that transfers PX to the register whose value it holds.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent px40 on 2026-12-22. Instruction selection and spilling each emit a whole load or store, so
     a value stored twice transfers twice and a value spilled and reloaded passes memory in between.
@@ -90,6 +93,9 @@ requirements:
     fact. The PX = Rn that follows Rn = PX in a copy y[i] = x[i] is kept: it clears the 24 bits of PX1 below
     the value, which REQ-TC-1520 has written as zero, and PX loaded from memory may hold anything there. A copy
     therefore stays at four instructions an element (a load, two transfers, a store).
+    A function that accesses volatile memory keeps every load, and its straight-line code keeps its order
+    (MFunc::has_volatile; REQ-TC-1564).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): only repeats are dropped, and no load of a function with volatile accesses (volatile_accesses_stay).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -99,13 +105,13 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/src/pxfwd.rs repeated_transfers, reload_after_store; crates/sharc-cc/tests/mem40_cycles.rs
     loop_budgets_2146x, loop_budgets_2156x (double live across a call); crates/sharc-cc/tests/px40_sim.rs (copy,
-    overlapping copy, two stores, across call).
+    overlapping copy, two stores, across call), volatile_accesses_stay.
 - id: REQ-TC-1564
   title: Straight-line code with 40-bit moves is scheduled with computations beside the transfers
   text: When the compiler finishes a function, the toolchain shall replace a run of straight-line code that moves
     40-bit values through PX by a schedule of its moves and computations together only where that schedule is
     shorter.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent px40 on 2026-12-22 under ADR-TC-PX-RESOURCE. In source order nothing shares an instruction:
     a computation waits for the transfer before it, and the memory access after it takes no computation (type
@@ -115,6 +121,7 @@ requirements:
     ABI leaves unsaved (six). Runs before allocation (crates/sharc-cc/src/sched/pxrun.rs schedule_runs) and after
     it, where spills, reloads and stack arguments are (schedule_allocated, with final registers and the
     multiplier/ALU register groups enforced). A function without a move of PX is not looked at.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): a run is replaced only by a shorter schedule that needs no more registers; volatile accesses keep their order (px40_sim).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -130,12 +137,13 @@ requirements:
   title: The 40-bit memory loops stay within cycle budgets in both forms of the access
   text: When the compiler compiles a translation unit with a 40-bit double, the toolchain shall produce loops over
     40-bit data that run within the cycle budget recorded for each loop, processor and form of the memory access.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent px40 on 2026-12-22. The long-word move needs an address known to be even; where that cannot
     be shown the access goes through the halves of PX, three instructions a value. Scheduling serves both, so
     crates/sharc-cc/tests/mem40_cycles.rs measures each kernel a second time with the alignment flags of its loads
     and stores dropped (unaligned) and holds a budget per form. Budgets move downwards only (ADR-TC-BUDGET-ROWS).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the budgets are the measured cycles and none rose against v0.2.0 (mem40_cycles).
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -148,7 +156,7 @@ requirements:
   title: Spill code of a 40-bit value does not overwrite a value held in PX
   text: When the compiler allocates the registers of a function, the toolchain shall keep the spill code of a
     40-bit value out of every span in which PX holds a value that a later instruction reads.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent px40 on 2026-12-22. A 40-bit spill or reload moves through PX (three instructions). Once a
     schedule puts other work between a move of PX and its transfer (a pipelined loop, REQ-TC-1522; a scheduled
@@ -160,6 +168,7 @@ requirements:
     FnCompiler::in_order compiles the function again under sched::with_px_in_order (no loop with a move of PX
     pipelined, no run scheduled, no transfer dropped before allocation). A function whose code never reads PX
     outside spill code is not touched.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): spill code is placed where PX is free, else the function is compiled again in source order (spill_code_leaves_a_held_px, px40_sim).
   realizes:
   - CAP-TC-COMPILE
   category: functional
