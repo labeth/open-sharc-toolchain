@@ -1,0 +1,12 @@
+--- a/compiler/libcode.cpp
++++ b/compiler/libcode.cpp
+@@ -1149,6 +1149,9 @@
+         faustassert(false);
+     }
+ 
++    // the stream stays open until the next compilation: a caller of the library reads the file now
++    gDst->flush();
++
+     endTiming("generateCode");
+ }
+ 

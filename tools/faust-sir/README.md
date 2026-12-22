@@ -15,7 +15,7 @@ in it (`sharc-faust` applies the same licence gate to both paths).
 
     tools/faust-sir/build.sh [OUT]          # default OUT: target/faust-sir
 
-- clones Faust at tag 2.79.3 (public, read-only, `https://github.com/grame-cncm/faust.git`) and refuses any
+- (with `source.sh`, shared with `build-wasm.sh`) clones Faust at tag 2.79.3 (public, read-only, `https://github.com/grame-cncm/faust.git`) and refuses any
   commit other than `384f648988c05640a42637cb89e7191e9ad7d6eb`;
 - applies `patches/*.patch` and copies `src/` in as `compiler/generator/sir`;
 - fetches faustlibraries at the commit the Faust tree records;
@@ -24,6 +24,9 @@ in it (`sharc-faust` applies the same licence gate to both paths).
 
 Results: `OUT/bin/faust` and `OUT/bin/faust-sir` (the same with `-I OUT/share/faust`, the pinned libraries).
 `DEV=1` links `src/` instead of copying it; after editing it, `make -C OUT/build -j2 faust` rebuilds.
+
+For a web page `build-wasm.sh` builds the same source with Emscripten, with the SIR, C and WebAssembly
+backends (docs/wasm.md).
 
 ## Use
 
