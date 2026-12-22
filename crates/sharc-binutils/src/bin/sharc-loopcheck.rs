@@ -26,6 +26,9 @@ fn check(f: &str, strict: bool) -> usize {
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, FLOW-TC-INSPECT, DO-TC-LISTING
 // TRLC-LINKS: REQ-TC-033
 fn main() {
+    if sharc_obj::version_asked("sharc-loopcheck") {
+        return;
+    }
     let mut files: Vec<String> = std::env::args().skip(1).collect();
     let strict = files.iter().any(|a| a == "--strict-dag");
     files.retain(|a| a != "--strict-dag");

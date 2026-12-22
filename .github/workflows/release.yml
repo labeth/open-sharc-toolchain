@@ -31,7 +31,7 @@ env:
   # The simulator commit the release is built against: sharc-cc, sharc-ldr and sharc-wcet link crates of
   # open-sharc-sim by path (../open-sharc-sim). A full commit, so the release is reproducible; move it to the
   # simulator's main that CI tested before tagging (or pass sim_ref when dispatching).
-  SIM_REF: e45b5e6886cf54b4021a6a00bfef99141eb380c8
+  SIM_REF: 39de648cc4b62701dc0ff9b3828b7f2813ef8f26
   TARGET: x86_64-linux
 jobs:
   build:
@@ -102,6 +102,8 @@ jobs:
           echo "ARCHIVE=$dist/$name.tar.gz" >> "$GITHUB_ENV"
           echo "DIST=$dist" >> "$GITHUB_ENV"
       - name: smoke test (the README's first program, outside the source tree, from the archive)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           work="$RUNNER_TEMP/smoke"
           mkdir -p "$work" && cd "$work"
@@ -122,6 +124,9 @@ jobs:
               return 0;
           }
           EOF
+          for t in "$bin"/*; do
+              "$t" --version | grep -qxF "$(basename "$t") (open-sharc-toolchain) ${TAG#v}"
+          done
           sharc-build -o gain.ldr gain.c
           sharc-cc -O2 -S -o gain.s gain.c
           sharc-cc -mcpu=adsp-2156x -O2 -S -o gain_plus.s gain.c

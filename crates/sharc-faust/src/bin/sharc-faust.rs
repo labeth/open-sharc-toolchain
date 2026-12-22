@@ -220,6 +220,9 @@ fn generate(cli: &Cli) {
 // ENGMODEL-LINKS: DO-TC-FAUST-PROGRAM
 // TRLC-LINKS: REQ-TC-055, REQ-TC-070, REQ-TC-260
 fn main() {
+    if sharc_obj::version_asked("sharc-faust") {
+        return;
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("difftest") => {

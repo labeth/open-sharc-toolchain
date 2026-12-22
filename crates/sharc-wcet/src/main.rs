@@ -12,6 +12,9 @@ const USAGE: &str =
 
 // TRLC-LINKS: REQ-TC-110, REQ-TC-111, REQ-TC-113
 fn main() -> ExitCode {
+    if sharc_obj::version_asked("sharc-wcet") {
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(2),

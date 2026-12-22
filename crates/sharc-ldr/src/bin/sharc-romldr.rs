@@ -76,6 +76,9 @@ fn walk(path: &str) {
 // ENGMODEL-LINKS: IF-TC-LDR-CLI, DO-TC-EXECUTABLE, DO-TC-BOOT-STREAM
 // TRLC-LINKS: REQ-TC-093
 fn main() {
+    if sharc_obj::version_asked("sharc-romldr") {
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("build") => build(&args[1..]),

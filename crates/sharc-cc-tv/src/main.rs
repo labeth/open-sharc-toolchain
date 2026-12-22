@@ -5,6 +5,9 @@
 
 // TRLC-LINKS: REQ-TC-100, REQ-TC-101
 fn main() {
+    if sharc_obj::version_asked("sharc-cc-tv") {
+        return;
+    }
     let v = sharc_cc_tv::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = sharc_cc::driver::run(&args);

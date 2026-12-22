@@ -20,6 +20,20 @@ pub mod reloc;
 
 pub use reloc::{RelocError, RelocType};
 
+// TRLC-LINKS: REQ-TC-1550
+/// `--version` anywhere on the command line prints the tool's name and the toolchain's version
+/// and returns true: the tool then ends successfully. Every tool of a release asks this first.
+pub fn version_asked(tool: &str) -> bool {
+    let asked = std::env::args().skip(1).any(|a| a == "--version");
+    if asked {
+        println!(
+            "{tool} (open-sharc-toolchain) {}",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    asked
+}
+
 /// Private ELF machine number (in the 0x9000+ range used for unofficial machines).
 pub const EM_SHARC_OPEN: u16 = 0x9053;
 /// `e_flags` low byte: processor family. 1 = ADSP-2146x.

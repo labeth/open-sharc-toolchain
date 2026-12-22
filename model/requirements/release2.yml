@@ -1,0 +1,23 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1550
+  title: Every released tool tells its version
+  text: Each user-facing tool of the toolchain shall print its name and the toolchain version on standard output and
+    exit successfully when it is run with the option --version.
+  status: approved
+  notes: |-
+    Drafted on 2026-12-22 for v0.2.0; the v0.1.0 notes listed the missing option as a limitation. One function
+    (sharc_obj::version_asked) serves the 14 tools of the release archive, with the workspace version.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): an added option only, no generated code changes; tested for the binutils tools and, for all 14, in the release smoke test.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-OBJ
+  - FU-TC-BINUTILS
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-binutils/tests/build_cli.rs every_tool_tells_its_version compares the exact line
+    of six tools with the workspace version; the smoke test of .github/workflows/release.yml does so for every tool
+    of the archive against the release tag.

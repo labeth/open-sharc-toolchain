@@ -153,3 +153,29 @@ fn sharc_build_takes_the_profile_beside_a_source() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// TRLC-LINKS: REQ-TC-1550
+#[test]
+fn every_tool_tells_its_version() {
+    for (tool, exe) in [
+        ("sharc-addr2line", env!("CARGO_BIN_EXE_sharc-addr2line")),
+        ("sharc-build", env!("CARGO_BIN_EXE_sharc-build")),
+        ("sharc-loopcheck", env!("CARGO_BIN_EXE_sharc-loopcheck")),
+        ("sharc-nm", env!("CARGO_BIN_EXE_sharc-nm")),
+        ("sharc-objdump", env!("CARGO_BIN_EXE_sharc-objdump")),
+        ("sharc-size", env!("CARGO_BIN_EXE_sharc-size")),
+    ] {
+        let o = std::process::Command::new(exe)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{tool}");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            format!(
+                "{tool} (open-sharc-toolchain) {}\n",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+    }
+}

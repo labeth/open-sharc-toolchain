@@ -9,6 +9,7 @@ version.workspace = true
 sir = { path = "../sir" }
 sir-tv = { path = "../sir-tv" }
 sharc-cc = { path = "../sharc-cc" }
+sharc-obj = { path = "../sharc-obj" }
 
 [dev-dependencies]
 sir-smt = { path = "../sir-smt" }

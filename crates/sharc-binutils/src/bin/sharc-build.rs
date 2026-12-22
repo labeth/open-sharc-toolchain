@@ -544,6 +544,9 @@ fn check_image(exe: &sharc_obj::Object, (elf, strict_dag): (&Path, bool)) {
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, DO-TC-EXECUTABLE, DO-TC-BOOT-STREAM
 // TRLC-LINKS: REQ-TC-030
 fn main() {
+    if sharc_obj::version_asked("sharc-build") {
+        return;
+    }
     let Some(mut cli) = parse_args(std::env::args().skip(1).collect()) else {
         println!("{USAGE}");
         return;

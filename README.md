@@ -62,8 +62,8 @@ library, headers and memory descriptions are built into them.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS    # in the directory you downloaded both to
-tar xzf open-sharc-toolchain-v0.1.0-x86_64-linux.tar.gz
-export PATH=$PWD/open-sharc-toolchain-v0.1.0-x86_64-linux/bin:$PATH
+tar xzf open-sharc-toolchain-v0.2.0-x86_64-linux.tar.gz
+export PATH=$PWD/open-sharc-toolchain-v0.2.0-x86_64-linux/bin:$PATH
 ```
 
 Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each
@@ -191,8 +191,12 @@ same front end on its own, plus the Faust differential test. See `docs/faust.md`
 | C type | format |
 |---|---|
 | `float`, `double` (default) | 32-bit IEEE single; denormals flush to zero, as on the chip |
-| `__f40`, and `long double` with `-flong-double=40` | the SHARC's native 40-bit extended float: 8-bit exponent, 31-bit fraction |
-| `double` with `-fdouble64` | 64-bit IEEE double: in software on the ADSP-2146x; `+`, `-`, `*`, compares and conversions with the SHARC+ 64-bit float instructions on the ADSP-2156x |
+| `double` with `-fdouble=40`; `long double` with `-fdouble=40` or `-flong-double=40`; `__f40` always | the SHARC's native 40-bit extended float: 8-bit exponent, 31-bit fraction |
+| `double` with `-fdouble=64` (or `-fdouble64`) | 64-bit IEEE double: in software on the ADSP-2146x; `+`, `-`, `*`, compares and conversions with the SHARC+ 64-bit float instructions on the ADSP-2156x |
+
+One source builds in any of the three: write `double` where the extra precision matters and
+choose the format with `-fdouble=32` (the default), `40` or `64`. Every object records the format
+its interface uses, and `sharc-ld` refuses to link objects that disagree.
 
 The layouts and calling conventions are in `docs/abi.md`.
 
