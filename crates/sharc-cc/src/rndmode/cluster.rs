@@ -28,14 +28,13 @@ pub(super) fn cluster(mf: &MFunc, code: &mut Lifted, needs: &mut [Need]) {
             .iter()
             .take_while(|m| movable(mf, m))
             .count();
-        if let Some(order) = better_order(code, needs, (s, s + n)) {
-            let old: Vec<_> = order
-                .iter()
-                .map(|&k| (code.insts[s + k].clone(), code.wide[s + k], needs[s + k]))
-                .collect();
-            for (k, (mi, wide, need)) in old.into_iter().enumerate() {
-                (code.insts[s + k], code.wide[s + k], needs[s + k]) = (mi, wide, need);
-            }
+        let order = better_order(code, needs, (s, s + n)).unwrap_or_default();
+        let old: Vec<_> = order
+            .iter()
+            .map(|&k| (code.insts[s + k].clone(), code.wide[s + k], needs[s + k]))
+            .collect();
+        for (k, (mi, wide, need)) in old.into_iter().enumerate() {
+            (code.insts[s + k], code.wide[s + k], needs[s + k]) = (mi, wide, need);
         }
         s += n + 1;
     }
@@ -45,21 +44,33 @@ pub(super) fn cluster(mf: &MFunc, code: &mut Lifted, needs: &mut [Need]) {
 /// Whether `mi` may move within its run: a computation, move or memory access on virtual
 /// registers. Moves of argument, result and frame registers keep their place.
 fn movable(mf: &MFunc, mi: &MI) -> bool {
-    let kind = match mi {
+    let (d, u) = mi.defs_uses();
+    let circular = d.iter().chain(&u).any(|r| mf.is_circ(*r));
+    may_move(mi) && !circular && !writes_or_moves_fixed(mi, (&d, &u))
+}
+
+// TRLC-LINKS: REQ-TC-1542
+/// The kinds of instruction that may move. A line marker goes with the instruction behind it; a
+/// loop's marker stays.
+fn may_move(mi: &MI) -> bool {
+    match mi {
         MI::Comp(_, Comp::Fixup(..)) => false,
         MI::Comp(..) | MI::Mov(..) | MI::Li(..) | MI::Ld(..) | MI::St(..) => true,
         MI::Modify(..) | MI::ModifyM(..) | MI::SlotAddr(..) => true,
-        // A line marker goes with the instruction behind it; a loop's marker stays.
         MI::Loc(..) => mi.wcet_loop().is_none(),
         _ => false,
-    };
-    let (d, u) = mi.defs_uses();
-    let fixed = |r: &Reg| !r.is_virtual() && !matches!(r, Reg::Sys(_));
-    let moves_fixed = matches!(mi, MI::Mov(..)) && u.iter().any(fixed);
-    let circular = |r: &Reg| mf.is_circ(*r);
-    kind && !d.iter().any(fixed) && !moves_fixed && !d.iter().chain(&u).any(circular)
+    }
 }
 
+// TRLC-LINKS: REQ-TC-1542
+/// `mi`, which writes `d` and reads `u`, writes a fixed register or copies one (PX and the
+/// other system registers apart, which [`dependences`] orders).
+fn writes_or_moves_fixed(mi: &MI, (d, u): (&[Reg], &[Reg])) -> bool {
+    let fixed = |r: &Reg| !r.is_virtual() && !matches!(r, Reg::Sys(_));
+    d.iter().any(fixed) || (matches!(mi, MI::Mov(..)) && u.iter().any(fixed))
+}
+
+// TRLC-LINKS: REQ-TC-1542
 /// The changes of mode along `modes` (`true`: 40-bit), back to the start with `round`.
 fn changes(mut modes: impl Iterator<Item = bool>, round: bool) -> usize {
     let Some(first) = modes.next() else { return 0 };
@@ -136,31 +147,54 @@ fn flags_read_after(rest: &[MI]) -> bool {
     false
 }
 
+/// What decides which instructions keep their order, flags apart.
+struct Touch {
+    defs: Vec<Reg>,
+    uses: Vec<Reg>,
+    /// It touches PX or another system register.
+    system: bool,
+    memory: bool,
+    /// A line marker.
+    marker: bool,
+}
+
+impl Touch {
+    // TRLC-LINKS: REQ-TC-1542
+    fn new(mi: &MI) -> Self {
+        let (defs, uses) = mi.defs_uses();
+        let mut all = defs.iter().chain(&uses);
+        Touch {
+            system: all.any(|r| matches!(r, Reg::Sys(_))),
+            memory: matches!(mi, MI::Ld(..) | MI::St(..)),
+            marker: matches!(mi, MI::Loc(..)),
+            defs,
+            uses,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1542
+    /// Whether `later` must stay behind this one: a register one of them writes and the other
+    /// touches, two that touch a system register, two memory accesses (they keep their order,
+    /// volatile or not).
+    fn before(&self, later: &Touch) -> bool {
+        let hit = |x: &[Reg], y: &[Reg]| x.iter().any(|r| y.contains(r));
+        let written = hit(&self.defs, &later.uses) || hit(&self.defs, &later.defs);
+        let kinds = [(self.system, later.system), (self.memory, later.memory)];
+        written || hit(&self.uses, &later.defs) || kinds.contains(&(true, true))
+    }
+}
+
 // TRLC-LINKS: REQ-TC-1542
-/// For each of `ops` the earlier ones it must stay behind: those it shares a written register
-/// with (any two that touch PX or another system register), every earlier memory access (they
-/// keep their order, volatile or not), its line marker, and what keeps the flags of each reader.
+/// For each of `ops` the earlier ones it must stay behind: [`Touch::before`], its line marker,
+/// and what keeps the flags of each reader.
 fn dependences(ops: &[MI], flags_live: bool) -> Vec<Vec<usize>> {
-    let regs: Vec<_> = ops.iter().map(MI::defs_uses).collect();
-    let system = |k: usize| {
-        let (d, u) = &regs[k];
-        d.iter().chain(u).any(|r| matches!(r, Reg::Sys(_)))
+    let touch: Vec<Touch> = ops.iter().map(Touch::new).collect();
+    let after = |a: usize, b: usize| {
+        let marks = touch[a].marker && a + 1 == b;
+        marks || touch[a].before(&touch[b])
     };
-    let memory = |k: usize| matches!(ops[k], MI::Ld(..) | MI::St(..));
-    let hit = |x: &[Reg], y: &[Reg]| x.iter().any(|r| y.contains(r));
     let mut preds: Vec<Vec<usize>> = (0..ops.len())
-        .map(|b| {
-            let after = |&a: &usize| {
-                let ((da, ua), (db, ub)) = (&regs[a], &regs[b]);
-                hit(da, ub)
-                    || hit(da, db)
-                    || hit(ua, db)
-                    || (system(a) && system(b))
-                    || (memory(a) && memory(b))
-                    || (a + 1 == b && matches!(ops[a], MI::Loc(..)))
-            };
-            (0..b).filter(after).collect()
-        })
+        .map(|b| (0..b).filter(|&a| after(a, b)).collect())
         .collect();
     for g in FLAG_ALL {
         for (a, b) in flag_order(ops, (g, flags_live)) {

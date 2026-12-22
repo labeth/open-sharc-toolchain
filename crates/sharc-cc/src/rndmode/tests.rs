@@ -9,6 +9,7 @@ use sir::arith::{self, FMode, Round};
 struct Rng(u64);
 
 impl Rng {
+    // TRLC-LINKS: REQ-TC-1541
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -16,6 +17,7 @@ impl Rng {
         self.0
     }
 
+    // TRLC-LINKS: REQ-TC-1541
     /// A 32-bit float pattern in 40 bits: any bits, near the range's ends, or special.
     fn narrow(&mut self) -> u64 {
         let special = [
@@ -37,7 +39,7 @@ impl Rng {
             1 => (w & 0x807F_FFFF) | (120 + (w >> 24) % 16) << 23,
             _ => w,
         };
-        if self.next() % 32 == 0 {
+        if self.next().is_multiple_of(32) {
             return arith::NAN40;
         }
         arith::f32_to_40(bits)
@@ -119,6 +121,7 @@ fn float_operations_need_no_pass_before_them() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1540
 /// The capacity between the two sides.
 fn weight(joins: &[(usize, usize, u64)], side: &dyn Fn(usize) -> bool) -> u64 {
     let across = |j: &&(usize, usize, u64)| side(j.0) != side(j.1);
@@ -161,6 +164,7 @@ fn the_cut_is_a_cheapest_one() {
     assert!(net.sink_side(0, 1).is_none());
 }
 
+// TRLC-LINKS: REQ-TC-1540
 /// The function `f` of the C source, compiled for both CPUs.
 fn listing(body: &str) -> Vec<String> {
     let src = format!("float a[9], b[9]; __f40 x[9], y[9]; void g(void);\n{body}");
@@ -178,6 +182,7 @@ fn listing(body: &str) -> Vec<String> {
     cpus.into_iter().map(build).collect()
 }
 
+// TRLC-LINKS: REQ-TC-1540
 fn switches(asm: &str) -> usize {
     asm.matches("MODE1 0x10000").count()
 }
@@ -241,7 +246,7 @@ fn a_branch_keeps_its_switches_to_itself() {
         let lines: Vec<&str> = asm.lines().map(str::trim).collect();
         let from = lines.iter().position(|l| l.contains(", DO ")).unwrap();
         let switch = |l: &&str| l.contains("MODE1 0x10000");
-        let k = from + lines[from..].iter().position(|l| switch(&l)).unwrap();
+        let k = from + lines[from..].iter().position(switch).unwrap();
         assert!(lines[k].starts_with("BIT SET"), "{asm}");
         assert!(lines[from..k].iter().any(|l| l.contains("JUMP")), "{asm}");
     }

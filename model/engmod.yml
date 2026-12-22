@@ -689,6 +689,11 @@ publications:
   - REQ-TC-1511
   - REQ-TC-1512
   - REQ-TC-1513
+  - REQ-TC-1540
+  - REQ-TC-1541
+  - REQ-TC-1542
+  - REQ-TC-1543
+  - REQ-TC-1544
 inferenceHints:
   exclude:
   - target/**

@@ -260,15 +260,15 @@ the quotient with its sign.
 <!-- libm40b rows -->
 | function | method | bound (ulp) | measured max (ulp) | over | cycles/call 2146x | 2156x | provenance |
 |---|---|---|---|---|---|---|---|
-| trunc, floor, ceil, round, rint, nearbyint, lrint, lround, modf | \|x\| + 2^31 - 2^31 rounds to an integer (32-bit significand), then a step of one | 0 | 0 | edges | 71, 80, 80, 75, 65, 64, 97, 107, 121 | 79, 100, 100, 84, 73, 72, 120, 131, 142 | f40_round.c |
-| frexp, ldexp, scalbn, scalbln, logb, ilogb | exponent bits; multiplications by powers of two | 0 | 0 | edges | 59, 70, 70, 70, 47, 56 | 59, 83, 83, 83, 47, 65 | f40_fexp.c |
-| fabs, copysign, fmin, fmax, nextafter | sign bit, compares, encoding step | 0 | 0 | pairs | 35, 55, 66, 66, 134 | 45, 55, 98, 98, 159 | f40_minmax.c |
-| fdim | one subtraction | 0.5 | 0.5 | pairs | 60 | 84 | f40_minmax.c |
+| trunc, floor, ceil, round, rint, nearbyint, lrint, lround, modf | \|x\| + 2^31 - 2^31 rounds to an integer (32-bit significand), then a step of one | 0 | 0 | edges | 68, 68, 68, 70, 64, 62, 76, 83, 104 | 76, 81, 81, 78, 70, 69, 83, 89, 109 | f40_round.c |
+| frexp, ldexp, scalbn, scalbln, logb, ilogb | exponent bits; multiplications by powers of two | 0 | 0 | edges | 59, 69, 69, 69, 47, 56 | 59, 83, 83, 83, 47, 65 | f40_fexp.c |
+| fabs, copysign, fmin, fmax, nextafter | sign bit, compares, encoding step | 0 | 0 | pairs | 35, 55, 51, 51, 118 | 45, 55, 56, 56, 118 | f40_minmax.c |
+| fdim | one subtraction | 0.5 | 0.5 | pairs | 50 | 56 | f40_minmax.c |
 | fmod, remainder, remquo | long division of the 32-bit significands, quotient rounded to even | 0 | 0 | pairs | 250, 269, 274 | 252, 270, 280 | f40_fmod.c |
-| atan | \|x\| <= 33/128: x + x^3 P(x^2), P degree 5; else table atan(j/64) (hi+lo) plus Taylor on \|t\| <= 1/128, t from one division with an exact numerator (pi/2 - for \|x\| > 1) | 1 | 0.547 | 10^6 | 503 | 602 | f40_atan.c; P: Remez, tests/libm40b.rs |
-| atan2 | as atan on the ratio scaled to [0, 1]; below 33/128 the quotient as a pair (exact residual) | 1 | 0.584 | 10^6 | 788 | 960 | f40_atan.c |
-| asin | \|x\| <= 1/2: x + x^3 Q(x^2), Q degree 8; else pi/2 - 2 asin(s), s = sqrt((1-\|x\|)/2) as 16 + 32 bits | 1 | 0.663 | 10^6 | 208 | 287 | f40_atan.c; Q: Remez |
-| acos | pi/2 - asin x, 2 asin s or pi - 2 asin s, as pairs | 1 | 0.643 | 10^6 | 184 | 256 | f40_atan.c |
+| atan | \|x\| <= 33/128: x + x^3 P(x^2), P degree 5; else table atan(j/64) (hi+lo) plus Taylor on \|t\| <= 1/128, t from one division with an exact numerator (pi/2 - for \|x\| > 1) | 1 | 0.547 | 10^6 | 453 | 504 | f40_atan.c; P: Remez, tests/libm40b.rs |
+| atan2 | as atan on the ratio scaled to [0, 1]; below 33/128 the quotient as a pair (exact residual) | 1 | 0.584 | 10^6 | 699 | 770 | f40_atan.c |
+| asin | \|x\| <= 1/2: x + x^3 Q(x^2), Q degree 8; else pi/2 - 2 asin(s), s = sqrt((1-\|x\|)/2) as 16 + 32 bits | 1 | 0.663 | 10^6 | 165 | 205 | f40_atan.c; Q: Remez |
+| acos | pi/2 - asin x, 2 asin s or pi - 2 asin s, as pairs | 1 | 0.643 | 10^6 | 152 | 197 | f40_atan.c |
 <!-- end libm40b rows -->
 
 Provenance of the atan/asin constants: pi/2, pi and atan(j/64) are the exact values (Machin's

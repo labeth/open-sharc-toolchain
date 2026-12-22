@@ -1700,7 +1700,8 @@ the format has 32. A product has up to 48 bits, with the same result.
 
 **Method.** With two modes the cheapest placement is a minimum cut: the operations are the two
 terminals, the points between them and the control-flow edges the capacities (cycles of a switch
-times the estimated executions). Lazy code motion, which GCC's mode switching uses, does not put
+times the estimated executions; without profile hints every way out of a branch counts alike, so a
+switch only one arm needs stands in that arm). Lazy code motion, which GCC's mode switching uses, does not put
 a switch on a path that had none, and so cannot always leave a loop; here a switch has no effect
 but on the mode, so the cut needs no such rule. Bank selection has the same form (Scholz,
 Burgstaller and Xue, minimal placement of bank selection instructions). A switch costs its issue
@@ -1713,3 +1714,32 @@ Before that, independent `float` and 40-bit operations of straight code are grou
 (`isel/conv.rs`). The pass runs before the loop passes, so iteration pairing, the modulo
 scheduler and the packer see a 40-bit loop as a `float` one.
 
+**Cycles** of the programs of `crates/sharc-cc/tests/rnd40_programs`, 48 elements each, the
+40-bit loads and stores (two words through PX) included. "float" is the same loop computed in
+`float`, with its results still stored as 40-bit values. `rnd40_sim.rs` holds the budgets of the
+dot product and the biquad.
+
+| Loop | 2146x before | after | float | 2156x before | after | float |
+|---|---|---|---|---|---|---|
+| dot | 542 | 123 | 118 | 973 | 132 | 121 |
+| dot of 40-bit arrays | 1022 | 738 | 835 | 1547 | 792 | 843 |
+| biquad | 1191 | 726 | 667 | 1808 | 877 | 858 |
+| gain | 733 | 403 | 446 | 1116 | 458 | 541 |
+| float gain | 694 | 493 | 487 | 935 | 576 | 540 |
+| nested | 6262 | 1322 | 1317 | 12022 | 2009 | 2096 |
+| nested, float outside | 19130 | 3680 | 3098 | 37629 | 6109 | 5581 |
+| mixed | 742 | 644 | 229 | 1222 | 1124 | 327 |
+| interleaved | 1632 | 1344 | 1532 | 2544 | 1727 | 1966 |
+| calls | 3689 | 3403 | 1929 | 5369 | 4731 | 2480 |
+| divisions | 19513 | 18887 | 18883 | 21913 | 20709 | 20837 |
+| break and continue | 1117 | 765 | 755 | 1683 | 781 | 763 |
+| early return | 3091 | 3073 | 3287 | 4236 | 4024 | 4238 |
+| arms of either type | 1097 | 1095 | 1130 | 1476 | 1474 | 1551 |
+| cold float arm | 1136 | 858 | 1132 | 1456 | 857 | 1596 |
+| volatile | 1797 | 1129 | 736 | 2576 | 1100 | 700 |
+| float moves in 40-bit code | 934 | 219 | 211 | 1702 | 273 | 259 |
+
+A loop that really needs both modes in every iteration ("mixed", "calls", "arms of either type")
+keeps two switches per iteration. A 40-bit loop with accesses to 40-bit arrays is not pipelined:
+its moves through PX keep it out of the modulo scheduler. The 40-bit libm functions take up to
+38 % fewer cycles (docs/libm.md).

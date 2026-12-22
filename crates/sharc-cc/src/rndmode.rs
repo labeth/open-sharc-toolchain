@@ -138,35 +138,40 @@ fn lift(mf: &MFunc) -> Option<Lifted> {
         insts: Vec::new(),
         wide: Vec::new(),
     };
-    let (mut inside, mut windows) = (false, 0);
-    let mut k = 0;
+    let (mut inside, mut windows, mut k) = (false, 0, 0);
     while k < mf.insts.len() {
         let mi = &mf.insts[k];
         if on_rnd32(mi) {
-            let opens = matches!(mi, MI::Bit("CLR", _, RND32));
-            let closes = matches!(mi, MI::Bit("SET", _, RND32));
-            let slots = mf.insts.get(k + 1..k + 1 + nops)?;
-            let paired = if inside { closes } else { opens };
-            if !paired || slots.iter().any(|m| *m != MI::Nop) {
-                return None;
-            }
+            borders(&mf.insts[k..], (inside, nops)).then_some(())?;
             inside = !inside;
             windows += 1;
             k += 1 + nops;
-            continue;
+        } else {
+            stays(mi, inside).then_some(())?;
+            out.insts.push(mi.clone());
+            out.wide.push(inside);
+            k += 1;
         }
-        let ends_block = matches!(
-            mi,
-            MI::Label(_) | MI::Call(_) | MI::CallInd(_) | MI::Raw(_) | MI::Asm(_)
-        ) || (mi.is_branch() && !is_fixup(mi));
-        if names_mode1(mi) || (inside && ends_block) {
-            return None;
-        }
-        out.insts.push(mi.clone());
-        out.wide.push(inside);
-        k += 1;
     }
     (windows > 0 && !inside).then_some(out)
+}
+
+// TRLC-LINKS: REQ-TC-1543
+/// `code` starts with the switch that ends the window (`inside`) or begins one, and its `nops`.
+fn borders(code: &[MI], (inside, nops): (bool, usize)) -> bool {
+    let op = if inside { "SET" } else { "CLR" };
+    let slots = code.get(1..=nops);
+    code[0] == MI::Bit(op, Sys::Mode1, RND32)
+        && slots.is_some_and(|s| s.iter().all(|m| *m == MI::Nop))
+}
+
+// TRLC-LINKS: REQ-TC-1543
+/// `mi` may stay where the windows go: it does not name MODE1, and control does not enter or
+/// leave a window (`inside`) at it.
+fn stays(mi: &MI, inside: bool) -> bool {
+    let other = matches!(mi, MI::Label(_) | MI::Raw(_) | MI::Asm(_));
+    let ends_block = other || (mi.is_branch() && !is_fixup(mi));
+    !(names_mode1(mi) || inside && ends_block)
 }
 
 // TRLC-LINKS: REQ-TC-1540
@@ -228,36 +233,48 @@ fn class(c: &Comp) -> Class {
 /// 2-2), a fixed-point result (PGR 3-37), a float result rounded to 32 bits, or a copy of such a
 /// register. A value from a call, a parameter or assembly may have low bits set.
 fn narrow_regs(insts: &[MI], wide: &[bool]) -> BTreeSet<Reg> {
-    let mut out: BTreeSet<Reg> = BTreeSet::new();
     let mut dirty: BTreeSet<Reg> = BTreeSet::new();
+    let mut written: BTreeSet<Reg> = BTreeSet::new();
     let mut copies: Vec<(Reg, Reg)> = Vec::new();
     for (mi, wide) in insts.iter().zip(wide) {
-        for d in mi.defs_uses().0.into_iter().filter(|r| r.is_virtual()) {
-            out.insert(d);
-            match mi {
-                MI::Mov(_, _, s) if s.is_virtual() => copies.push((d, *s)),
-                MI::Ld(..) | MI::Li(..) | MI::SlotAddr(..) => {}
-                MI::Modify(..) | MI::ModifyM(..) => {}
-                MI::Comp(_, c) if narrow_result(c, *wide) => {}
-                _ => {
-                    dirty.insert(d);
-                }
-            }
+        let defs = mi.defs_uses().0.into_iter().filter(|r| r.is_virtual());
+        written.extend(defs.clone());
+        match mi {
+            MI::Mov(_, _, s) if s.is_virtual() => copies.extend(defs.map(|d| (d, *s))),
+            mi if narrow_def(mi, *wide) => {}
+            _ => dirty.extend(defs),
         }
     }
+    spread(&copies, &written, dirty)
+}
+
+// TRLC-LINKS: REQ-TC-1540
+/// Whether `mi`, no copy, writes 32-bit values only.
+fn narrow_def(mi: &MI, wide: bool) -> bool {
+    match mi {
+        MI::Ld(..) | MI::Li(..) | MI::SlotAddr(..) | MI::Modify(..) | MI::ModifyM(..) => true,
+        MI::Comp(_, c) => narrow_result(c, wide),
+        _ => false,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1540
+/// The registers `written` that neither are `dirty` nor copy, over any number of `copies`
+/// (to, from), a dirty or unwritten one.
+fn spread(
+    copies: &[(Reg, Reg)],
+    written: &BTreeSet<Reg>,
+    mut dirty: BTreeSet<Reg>,
+) -> BTreeSet<Reg> {
     loop {
-        let more: Vec<Reg> = copies
-            .iter()
-            .filter(|(d, s)| !dirty.contains(d) && (dirty.contains(s) || !out.contains(s)))
-            .map(|(d, _)| *d)
-            .collect();
-        if more.is_empty() {
-            break;
-        }
+        let known = dirty.len();
+        let from = |s: &Reg| dirty.contains(s) || !written.contains(s);
+        let more: Vec<Reg> = copies.iter().filter(|c| from(&c.1)).map(|c| c.0).collect();
         dirty.extend(more);
+        if dirty.len() == known {
+            return written.difference(&dirty).copied().collect();
+        }
     }
-    out.retain(|r| !dirty.contains(r));
-    out
 }
 
 // TRLC-LINKS: REQ-TC-1540
@@ -285,29 +302,49 @@ fn needs(insts: &[MI], wide: &[bool]) -> Vec<Need> {
 
 // TRLC-LINKS: REQ-TC-1540, REQ-TC-1542
 fn need(mi: &MI, wide: bool, narrow: &BTreeSet<Reg>) -> Need {
-    match mi {
-        MI::Comp(_, c) => {
-            let same = match class(c) {
-                Class::Free => true,
-                Class::Exact => mi.defs_uses().1.iter().all(|r| narrow.contains(r)),
-                Class::Rounds => false,
-            };
-            match (same, wide) {
-                (true, _) => Need::Any,
-                (false, true) => Need::R40,
-                (false, false) => Need::R32,
-            }
-        }
-        MI::Label(_) | MI::Loc(..) | MI::Use(_) | MI::Def(_) | MI::Nop => Need::Any,
-        MI::Jump(..) | MI::Do(..) | MI::LoopEnd(_) => Need::Any,
-        MI::Mov(..) | MI::Li(..) | MI::Ld(..) | MI::St(..) | MI::SlotAddr(..) => Need::Any,
-        MI::Modify(..) | MI::ModifyM(..) | MI::CircSet(..) | MI::CircClr(_) => Need::Any,
-        MI::MrCopy(..) => Need::Any,
-        // Another MODE1 bit (ALUSAT around a saturating operation).
-        MI::Bit(..) => Need::Any,
-        // Calls, returns, assembly, IDLE, and whatever else.
-        _ => Need::R32,
+    let free = match mi {
+        MI::Comp(_, c) => match class(c) {
+            Class::Free => true,
+            Class::Exact => mi.defs_uses().1.iter().all(|r| narrow.contains(r)),
+            Class::Rounds => false,
+        },
+        mi => computes_nothing(mi),
+    };
+    match (free, wide) {
+        (true, _) => Need::Any,
+        (false, true) => Need::R40,
+        (false, false) => Need::R32,
     }
+}
+
+// TRLC-LINKS: REQ-TC-1540
+/// Moves, memory accesses, address arithmetic, control flow within the function, markers, and
+/// the switches of other MODE1 bits (ALUSAT around a saturating operation). Not among them:
+/// calls, returns, assembly, IDLE.
+fn computes_nothing(mi: &MI) -> bool {
+    use MI::*;
+    matches!(
+        mi,
+        Jump(..)
+            | Do(..)
+            | LoopEnd(_)
+            | Label(_)
+            | Loc(..)
+            | Use(_)
+            | Def(_)
+            | Nop
+            | Bit(..)
+            | Mov(..)
+            | Li(..)
+            | Ld(..)
+            | St(..)
+            | MrCopy(..)
+            | Modify(..)
+            | ModifyM(..)
+            | SlotAddr(..)
+            | CircSet(..)
+            | CircClr(_)
+    )
 }
 
 /// How control reaches a block from another.
@@ -397,25 +434,29 @@ fn shares(mf: &MFunc, n: usize, edges: &[Edge]) -> Vec<u64> {
 // TRLC-LINKS: REQ-TC-1540
 /// The control-flow edges of `g`, each jump target and fall-through on its own.
 fn edges(mf: &MFunc, g: &Cfg) -> Vec<Edge> {
-    let mut out = Vec::new();
-    for (from, succs) in g.succs.iter().enumerate() {
-        let last = &mf.insts[g.blocks[from].1 - 1];
-        for &to in succs {
-            let next = to == from + 1;
-            let vias: &[Via] = match last {
-                MI::Do(..) => &[Via::Loop],
-                MI::LoopEnd(_) if !next => &[Via::Loop],
-                MI::Jump(None, ..) => &[Via::Taken],
-                MI::Jump(Some(_), l, _) if next && starts_with(mf, g.blocks[to], *l) => {
-                    &[Via::Taken, Via::Fall]
-                }
-                MI::Jump(Some(_), ..) if !next => &[Via::Taken],
-                _ => &[Via::Fall],
-            };
-            out.extend(vias.iter().map(|&via| Edge { from, to, via }));
+    let all = g.succs.iter().enumerate();
+    all.flat_map(|(from, succs)| succs.iter().map(move |&to| (from, to)))
+        .flat_map(|(from, to)| {
+            let vias = vias(mf, g, (from, to));
+            vias.iter().map(move |&via| Edge { from, to, via })
+        })
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1540
+/// The ways from block `from` to its successor `to`.
+fn vias(mf: &MFunc, g: &Cfg, (from, to): (usize, usize)) -> &'static [Via] {
+    let next = to == from + 1;
+    match &mf.insts[g.blocks[from].1 - 1] {
+        MI::Do(..) => &[Via::Loop],
+        MI::LoopEnd(_) if !next => &[Via::Loop],
+        MI::Jump(None, ..) => &[Via::Taken],
+        MI::Jump(Some(_), l, _) if next && starts_with(mf, g.blocks[to], *l) => {
+            &[Via::Taken, Via::Fall]
         }
+        MI::Jump(Some(_), ..) if !next => &[Via::Taken],
+        _ => &[Via::Fall],
     }
-    out
 }
 
 // TRLC-LINKS: REQ-TC-1540
@@ -582,7 +623,8 @@ impl Ways {
 /// The capacity of an edge. One that is its source's only way out or its target's only way in
 /// needs no code of its own: the end or the start of that block does.
 fn edge_cap((sh, ways): (&Shape, &Ways), e: &Edge, costs: &Costs) -> u64 {
-    if ways.outs[e.from] == 1 || ways.ins[e.to] == 1 || e.via == Via::Loop || counted_label(sh, e) {
+    let needless = ways.outs[e.from] == 1 || ways.ins[e.to] == 1;
+    if needless || e.via == Via::Loop || counted_label(sh, e) {
         return cut::NEVER;
     }
     let freq = (sh.freq[e.from] / ways.outs[e.from] as u64).min(sh.freq[e.to]);
@@ -669,48 +711,48 @@ fn switch(mf: &MFunc, to40: bool) -> Vec<MI> {
 /// stands right before it under a label of its own, which they then go to; code that falls into
 /// the block takes the same switch if it needs it, else a jump over it.
 fn emit(sh: &Shape, sw: &Switches) -> Option<Tagged> {
-    let mf = sh.mf;
-    let first = mf.next_label + 1;
+    let first = sh.mf.next_label + 1;
     let labels: BTreeMap<usize, u32> = sw.taken.keys().copied().zip(first..).collect();
-    let mut retarget: BTreeMap<usize, u32> = BTreeMap::new();
-    for (to, (_, from)) in &sw.taken {
-        for b in from {
-            retarget.insert(sh.g.blocks[*b].1 - 1, labels[to]);
-        }
-    }
-    let starts: BTreeMap<usize, usize> =
-        sh.g.blocks
-            .iter()
-            .enumerate()
-            .map(|(b, r)| (r.0, b))
-            .collect();
     let mut out = Out {
         code: (Vec::new(), Vec::new()),
         next: first + labels.len() as u32,
     };
+    let blocks = sh.g.blocks.iter().enumerate();
+    let starts: BTreeMap<usize, usize> = blocks.map(|(b, r)| (r.0, b)).collect();
     let tails: BTreeMap<usize, bool> = sw.tail.iter().map(|(b, m)| (sh.tail(*b), *m)).collect();
-    for (k, mi) in mf.insts.iter().enumerate() {
-        if let Some(to40) = tails.get(&k) {
-            out.extra(switch(mf, *to40));
-        }
+    let targets = retargets(sh, sw, &labels);
+    for (k, mi) in sh.mf.insts.iter().enumerate() {
+        out.switch(sh.mf, tails.get(&k));
         if let Some(b) = starts.get(&k) {
             out.extra(before_block(sh, sw, (*b, labels.get(b).copied()))?);
         }
-        if let Some(to40) = sw.before.get(&k) {
-            out.extra(switch(mf, *to40));
-        }
-        let mi = match (mi, retarget.get(&k)) {
-            (MI::Jump(c, _, db), Some(l)) => MI::Jump(*c, *l, *db),
-            (_, Some(_)) => return None,
-            (m, None) => m.clone(),
-        };
-        out.push(mi, Some(k));
+        out.switch(sh.mf, sw.before.get(&k));
+        out.push(retargeted(mi, targets.get(&k))?, Some(k));
     }
     // A switch at the end of a function that runs off its end (a call that does not return).
-    if let Some(to40) = tails.get(&mf.insts.len()) {
-        out.extra(switch(mf, *to40));
-    }
+    out.switch(sh.mf, tails.get(&sh.mf.insts.len()));
     Some(out.code)
+}
+
+// TRLC-LINKS: REQ-TC-1540
+/// The jumps (by index) that go to a switch before their target, and its label.
+fn retargets(sh: &Shape, sw: &Switches, labels: &BTreeMap<usize, u32>) -> BTreeMap<usize, u32> {
+    let jump = |b: &usize| sh.g.blocks[*b].1 - 1;
+    let of = |(to, (_, from)): (&usize, &(bool, Vec<usize>))| {
+        let l = labels[to];
+        from.iter().map(|b| (jump(b), l)).collect::<Vec<_>>()
+    };
+    sw.taken.iter().flat_map(of).collect()
+}
+
+// TRLC-LINKS: REQ-TC-1540
+/// `mi`, a jump to go to `target` if there is one.
+fn retargeted(mi: &MI, target: Option<&u32>) -> Option<MI> {
+    match (mi, target) {
+        (MI::Jump(c, _, db), Some(l)) => Some(MI::Jump(*c, *l, *db)),
+        (_, Some(_)) => None,
+        (m, None) => Some(m.clone()),
+    }
 }
 
 /// The function being written: its code so far and the next free label.
@@ -724,6 +766,14 @@ impl Out {
     fn push(&mut self, mi: MI, tag: Option<usize>) {
         self.code.0.push(mi);
         self.code.1.push(tag);
+    }
+
+    // TRLC-LINKS: REQ-TC-1540
+    /// The switch to 40-bit rounding (`true`) or 32-bit rounding, if any.
+    fn switch(&mut self, mf: &MFunc, to40: Option<&bool>) {
+        if let Some(to40) = to40 {
+            self.extra(switch(mf, *to40));
+        }
     }
 
     // TRLC-LINKS: REQ-TC-1540, REQ-TC-1542
@@ -787,31 +837,31 @@ fn check(mf: &MFunc, want: &[Need]) -> Result<(), String> {
     at[0] = Some(false);
     let mut work = vec![0];
     while let Some(b) = work.pop() {
-        let (s, e) = g.blocks[b];
-        let mut forty = at[b].unwrap_or(false);
-        for (k, want) in want.iter().enumerate().take(e).skip(s) {
-            forty = step(mf, k, forty)?;
-            let ok = match want {
-                Need::Any => true,
-                Need::R32 => !forty,
-                Need::R40 => forty,
-            };
-            if !ok {
-                return Err(format!("`{}` in the wrong mode", mf.insts[k].asm(&mf.name)));
-            }
-        }
-        for &t in &g.succs[b] {
-            match at[t] {
-                None => {
-                    at[t] = Some(forty);
-                    work.push(t);
-                }
-                Some(m) if m != forty => return Err(format!("two modes at block {t}")),
-                _ => {}
-            }
+        let forty = check_block(mf, want, (g.blocks[b], at[b] == Some(true)))?;
+        work.extend(g.succs[b].iter().filter(|t| at[**t].is_none()));
+        let differs = |t: &&usize| *at[**t].get_or_insert(forty) != forty;
+        if let Some(t) = g.succs[b].iter().find(differs) {
+            return Err(format!("two modes at block {t}"));
         }
     }
     Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-1541
+/// The mode at the end of block `(s, e)` entered in mode `forty`.
+fn check_block(
+    mf: &MFunc,
+    want: &[Need],
+    ((s, e), mut forty): ((usize, usize), bool),
+) -> Result<bool, String> {
+    for (k, want) in want.iter().enumerate().take(e).skip(s) {
+        forty = step(mf, k, forty)?;
+        let wrong = if forty { Need::R32 } else { Need::R40 };
+        if *want == wrong {
+            return Err(format!("`{}` in the wrong mode", mf.insts[k].asm(&mf.name)));
+        }
+    }
+    Ok(forty)
 }
 
 // TRLC-LINKS: REQ-TC-1541

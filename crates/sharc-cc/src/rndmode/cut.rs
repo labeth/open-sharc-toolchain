@@ -61,11 +61,11 @@ impl Net {
         level[s] = 0;
         let mut queue = std::collections::VecDeque::from([s]);
         while let Some(n) = queue.pop_front() {
-            for a in self.out[n].iter().map(|k| &self.arcs[*k]) {
-                if a.left > 0 && level[a.to] == u32::MAX {
-                    level[a.to] = level[n] + 1;
-                    queue.push_back(a.to);
-                }
+            let arcs = self.out[n].iter().map(|k| &self.arcs[*k]);
+            for a in arcs.filter(|a| a.left > 0) {
+                let new = level[a.to] == u32::MAX;
+                level[a.to] = level[a.to].min(level[n] + 1);
+                queue.extend(new.then_some(a.to));
             }
         }
         (level[t] != u32::MAX).then_some(level)
@@ -113,12 +113,10 @@ impl Net {
         seen[t] = true;
         let mut work = vec![t];
         while let Some(n) = work.pop() {
-            for &k in &self.out[n] {
+            for &k in self.out[n].iter().filter(|k| self.arcs[**k ^ 1].left > 0) {
                 let from = self.arcs[k].to;
-                if self.arcs[k ^ 1].left > 0 && !seen[from] {
-                    seen[from] = true;
-                    work.push(from);
-                }
+                let new = !std::mem::replace(&mut seen[from], true);
+                work.extend(new.then_some(from));
             }
         }
         seen

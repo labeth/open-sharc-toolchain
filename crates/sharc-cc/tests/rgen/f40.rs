@@ -85,13 +85,7 @@ impl Gen<'_> {
                 let w = self.wide();
                 self.b.conv(w, Type::F32)
             }
-            1 => self.b.un(Opcode::Neg, x),
-            2 => self.b.un(Opcode::Abs, x),
-            3 => self.b.bin(Opcode::Max, x, y),
-            4 => {
-                let c = self.b.cmp(Cond::Lt, x, y);
-                self.b.select(c, x, y)
-            }
+            k @ 1..=4 => self.exact_single(k, x, y),
             5 => {
                 let p = self.word(1);
                 self.b.store(p, x);
@@ -108,6 +102,20 @@ impl Gen<'_> {
                 self.b.conv(i, Type::F32)
             }
             k => self.b.bin(arith(k), x, y),
+        }
+    }
+
+    /// An operation on floats that does not round.
+    // TRLC-LINKS: REQ-TC-1541
+    fn exact_single(&mut self, k: u64, x: Value, y: Value) -> Value {
+        match k {
+            1 => self.b.un(Opcode::Neg, x),
+            2 => self.b.un(Opcode::Abs, x),
+            3 => self.b.bin(Opcode::Max, x, y),
+            _ => {
+                let c = self.b.cmp(Cond::Lt, x, y);
+                self.b.select(c, x, y)
+            }
         }
     }
 
@@ -235,19 +243,51 @@ impl Gen<'_> {
         self.b.ret(Some(r));
     }
 
+    /// Another region, or straight code of one type or both.
+    // TRLC-LINKS: REQ-TC-1541
+    fn loop_body(&mut self, depth: u32) {
+        if self.rng.below(3) == 0 {
+            self.region(depth - 1);
+        } else {
+            self.mix = self
+                .rng
+                .pick(&[Mix::Single, Mix::Wide, Mix::Wide, Mix::Both]);
+            let n = 1 + self.rng.below(5);
+            self.straight(n);
+        }
+    }
+
+    /// Leaves a loop for `exit` under a condition, one time in four.
+    // TRLC-LINKS: REQ-TC-1541
+    fn maybe_leave(&mut self, exit: Block) {
+        if self.rng.below(4) == 0 {
+            let c = self.cond();
+            let on = self.b.block();
+            let args = [self.single(), self.wide()];
+            self.b.cbr(c, (exit, &args), (on, &[]));
+            self.b.switch_to(on);
+        }
+    }
+
+    /// A constant or one that depends on the argument, up to 8.
+    // TRLC-LINKS: REQ-TC-1541
+    fn trip_count(&mut self) -> Value {
+        if self.rng.below(2) == 0 {
+            let (n, m) = (self.b.param(0), self.b.iconst(Type::I32, 7));
+            self.b.bin(Opcode::And, n, m)
+        } else {
+            let k = self.rng.below(9) as i64;
+            self.b.iconst(Type::I32, k)
+        }
+    }
+
     /// A loop that carries a value of each type and reads memory through a stepped pointer,
     /// some with a break or another region inside. The count is a constant or `n & 7`.
     // TRLC-LINKS: REQ-TC-1541
     fn counted(&mut self, depth: u32) {
         let (h, body, exit) = (self.b.block(), self.b.block(), self.b.block());
         let zero = self.b.iconst(Type::I32, 0);
-        let count = if self.rng.below(2) == 0 {
-            let (n, m) = (self.b.param(0), self.b.iconst(Type::I32, 7));
-            self.b.bin(Opcode::And, n, m)
-        } else {
-            let k = self.rng.below(9) as i64;
-            self.b.iconst(Type::I32, k)
-        };
+        let count = self.trip_count();
         let p0 = self.b.addr(Space::Dm, "mem", 2);
         let init = [zero, p0, self.single(), self.wide()];
         self.b.br(h, &init);
@@ -267,22 +307,8 @@ impl Gen<'_> {
         self.singles.push(s);
         self.wides.push(w);
         self.element(p);
-        if self.rng.below(3) == 0 {
-            self.region(depth - 1);
-        } else {
-            self.mix = self
-                .rng
-                .pick(&[Mix::Single, Mix::Wide, Mix::Wide, Mix::Both]);
-            let n = 1 + self.rng.below(5);
-            self.straight(n);
-        }
-        if self.rng.below(4) == 0 {
-            let c = self.cond();
-            let on = self.b.block();
-            let args = [self.single(), self.wide()];
-            self.b.cbr(c, (exit, &args), (on, &[]));
-            self.b.switch_to(on);
-        }
+        self.loop_body(depth);
+        self.maybe_leave(exit);
         let one = self.b.iconst(Type::I32, 1);
         let next = [
             self.b.bin(Opcode::Add, i, one),
@@ -353,9 +379,8 @@ pub fn gen_module(seed: u64) -> Module {
         let k = g.b.iconst(Type::F40, 0x3E_AAAA_AAAB);
         g.singles.push(x);
         g.wides.extend([k, w]);
-        for _ in 0..if g.calls { 3 } else { 1 } {
-            g.region(if g.calls { 2 } else { 1 });
-        }
+        let (regions, depth) = if g.calls { (3, 2) } else { (1, 1) };
+        (0..regions).for_each(|_| g.region(depth));
         g.finish();
         let mut f = g.b.finish();
         f.attrs.export = true;
