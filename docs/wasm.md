@@ -38,7 +38,9 @@ only for some errors, and never a column.
 - `Faust.patchLibraries` changes the bundled libraries for later calls.
 - `files` of `Toolchain.compile` are the headers `#include` finds, before the built-in ones.
 - A Rust program uses the same calls through the crate `sharc-embed`; a crate that is itself built
-  for `wasm32-unknown-unknown` can also depend on `sharc-cc` and the other crates directly.
+  for `wasm32-unknown-unknown` can also depend on `sharc-cc` and the other crates directly, with
+  `default-features = false`: the e-graph pass imports JavaScript functions. Such a crate passes
+  `-fwcet-safe` itself; only `sharc-embed` checks for it.
 
 ## Limits
 
