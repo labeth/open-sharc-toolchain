@@ -15,6 +15,13 @@
 //! M6)`, type 3, which may also share its instruction with a computation). The long-word
 //! move of an aligned value (`PX = DM(0, p) (LW)`, one access and a step of 2) steps through
 //! a modify register that holds the step, loaded once before the loop ([`fold_loops`]).
+//!
+//! A chain whose PX accesses would step by more than one amount that no constant M register
+//! holds (the 40-bit members of a structure: one modify register for every distance between
+//! two members, more than a DAG has) steps once instead: its first access post-modifies the
+//! pointer by the whole step and the others address their words from there (`PX = DM(p, Ms)
+//! (LW); PX = DM(10 - s, p) (LW)`, type 15: no modify register and no computation beside
+//! it, which the transfer between PX and the data register takes).
 
 use crate::mir::{Addr, Class, Imm, MFunc, Reg, MI};
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,6 +131,29 @@ fn chain_from(mf: &MFunc, ops: &[MI], i: usize) -> Option<(Reg, Chain)> {
     Some((p, chain_at(mf, ops, (i, p))?))
 }
 
+// TRLC-LINKS: REQ-TC-1561
+/// The number of different amounts the PX accesses of chain `c` (post-modify amounts `d`)
+/// step by that no constant M register holds: the modify registers the chain would take.
+fn px_steps(ops: &[MI], c: &Chain, d: &[i32]) -> usize {
+    let own = |(k, dk): (&usize, &i32)| match &ops[*k] {
+        MI::Ld(r, pm, _) | MI::St(r, pm, _) if crate::bundle::is_px(*r) => {
+            crate::bundle::const_m(*pm, *dk).is_none().then_some(*dk)
+        }
+        _ => None,
+    };
+    let steps: BTreeSet<i32> = c.at.iter().zip(d).filter_map(own).collect();
+    steps.len()
+}
+
+// TRLC-LINKS: REQ-TC-1561
+/// The addresses of chain `c` of pointer `p` with the whole step in its first access: that
+/// one post-modifies by the step, the others address their words from the stepped pointer.
+fn led(ops: &[MI], (p, c): (Reg, &Chain), step: StepReg) -> Option<Vec<Addr>> {
+    let first = post_addr(&ops[c.at[0]], (p, c.step), step)?;
+    let rest = c.offs.iter().skip(1).map(|o| Addr::Off(p, o - c.step));
+    Some(std::iter::once(first).chain(rest).collect())
+}
+
 // TRLC-LINKS: REQ-TC-428
 /// Rewrites chain `c` of pointer `p` in `ops` to post-modify accesses (removing its step);
 /// false if an amount does not fit.
@@ -131,11 +161,14 @@ fn apply(ops: &mut Vec<MI>, (p, c): (Reg, Chain), step: StepReg) -> bool {
     let Some(d) = deltas(&c) else {
         return false;
     };
-    let new: Option<Vec<Addr>> =
+    let new: Option<Vec<Addr>> = if px_steps(ops, &c, &d) > 1 {
+        led(ops, (p, &c), step)
+    } else {
         c.at.iter()
             .zip(&d)
             .map(|(k, dk)| post_addr(&ops[*k], (p, *dk), step))
-            .collect();
+            .collect()
+    };
     let Some(new) = new else {
         return false;
     };
@@ -182,9 +215,29 @@ pub(super) fn fold_loops(mf: &mut MFunc) {
             .map(|((_, c), m)| MI::Li(*m, Imm::Num(*c as u32)))
             .collect();
         mf.insts.splice(d + 1..e, body);
-        // Before the DO: the loop's versions and its pipeline all start after these.
-        mf.insts.splice(d..d, loads);
+        // Before the outermost DO around the loop: the loop's versions and its pipeline all
+        // start after these, and a loop nest loads its steps once (a load before the inner
+        // DO would run on every pass of the outer loop and stall the first access after it).
+        let at = outermost_do(mf, d);
+        mf.insts.splice(at..at, loads);
     }
+}
+
+// TRLC-LINKS: REQ-TC-1561
+/// The index of the outermost hardware loop's DO around the DO at `d` (`d` itself when no
+/// loop is open there).
+fn outermost_do(mf: &MFunc, d: usize) -> usize {
+    let mut open: Vec<usize> = Vec::new();
+    for (k, mi) in mf.insts[..d].iter().enumerate() {
+        match mi {
+            MI::Do(..) => open.push(k),
+            MI::LoopEnd(_) => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.first().copied().unwrap_or(d)
 }
 
 // TRLC-LINKS: REQ-TC-1522

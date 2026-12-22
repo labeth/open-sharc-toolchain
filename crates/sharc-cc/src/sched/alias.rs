@@ -62,10 +62,37 @@ pub(super) fn msteps(mf: &MFunc, d: usize) -> MSteps {
             _ => other.extend(mi.defs_uses().0.into_iter().filter(|r| is_m(mf, *r))),
         }
     }
+    for (m, c) in px_step_regs(mf) {
+        known.entry(m).or_insert(c);
+    }
     MSteps {
         m: known,
         twin: BTreeMap::new(),
     }
+}
+
+// TRLC-LINKS: REQ-TC-1561
+/// The modify registers that hold the step of a 40-bit access for the whole function
+/// (`postmod::fold_loops` loads them before the outermost loop around the access, out of
+/// the walk of [`msteps`]): virtual registers that a PX access post-modifies by and whose
+/// only definition is a constant load.
+fn px_step_regs(mf: &MFunc) -> BTreeMap<Reg, i64> {
+    let step = |mi: &MI| match mi {
+        MI::Ld(r, _, Addr::Post(_, m)) | MI::St(r, _, Addr::Post(_, m))
+            if crate::bundle::is_px(*r) && m.is_virtual() =>
+        {
+            Some(*m)
+        }
+        _ => None,
+    };
+    let parts = |mi: &MI| match mi {
+        MI::Multi(v) => v.iter().filter_map(step).collect(),
+        m => step(m).into_iter().collect::<Vec<Reg>>(),
+    };
+    let regs: BTreeSet<Reg> = mf.insts.iter().flat_map(parts).collect();
+    regs.into_iter()
+        .filter_map(|m| Some((m, super::emit::const_reg(mf, m)? as i32 as i64)))
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-622
