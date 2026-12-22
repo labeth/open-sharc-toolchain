@@ -203,6 +203,50 @@ fn check_sim_seed(seed: u64, md: Mode, rt: &str) {
     }
 }
 
+/// Random programs of `f32` and `f40` values over loops, branches, returns and calls
+/// (`rgen::f40`) on both CPUs: mirsim, with and without the IR optimiser, and for one program in
+/// eight the simulator agree with the interpreter bit for bit. `SHARC_CC_F40_SEEDS=n` runs more.
+// TRLC-LINKS: REQ-TC-1541
+#[test]
+fn random_f40_programs_agree() {
+    let get = |name: &str, or: u64| std::env::var(name).map_or(or, |s| s.parse().unwrap());
+    let first = get("SHARC_CC_F40_SEED0", 1);
+    let o = sharc_cc::driver::runtime_opts();
+    let rt = sharc_cc::driver::to_asm(libsharc_rt::RT_C, "rt.c", &o).unwrap();
+    for seed in first..first + get("SHARC_CC_F40_SEEDS", 400) {
+        let m = f40::gen_module(seed);
+        verify_module(&m).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{m}"));
+        let cpu = match seed % 2 {
+            0 => sharc_isa::target::Cpu::Adsp2146x,
+            _ => sharc_isa::target::Cpu::Adsp2156x,
+        };
+        let run = || check_f40_seed(&m, seed, seed.is_multiple_of(8).then_some(&rt));
+        let res = std::panic::catch_unwind(|| sharc_cc::target::with(cpu, run));
+        assert!(res.is_ok(), "f40 seed {seed} on {cpu:?} failed");
+    }
+}
+
+/// One program of [`random_f40_programs_agree`]; in the simulator too with the run-time
+/// library `rt`.
+fn check_f40_seed(m: &Module, seed: u64, rt: Option<&String>) {
+    let mut mo = m.clone();
+    optimize(&mut mo);
+    let mut r = Rng(seed + 77);
+    for _ in 0..3 {
+        let args = [Val::W(r.word()), Val::W(f40::moderate(&mut r))];
+        let globals = [("mem", MEM_WORDS)];
+        let a = common::Diff(m).check("entry", &args, &globals);
+        let b = common::Diff(&mo).check("entry", &args, &globals);
+        assert_eq!(a, b, "optimised IR differs");
+        let Some(rt) = rt else { continue };
+        let text = format!("{}\n{rt}", sharc_cc::compile(&mo).unwrap());
+        let l = simrun::build_for(&text, "entry", sharc_cc::target::cpu()).unwrap();
+        let (w, ns) = simrun::layout(&args, &[Type::I32, Type::F32], 2);
+        let got = simrun::run(&l, &w, ns).unwrap().0;
+        assert_eq!(got, a.0, "seed {seed}: simulator");
+    }
+}
+
 /// Seeds the soak (scripts/soak.sh) found, each in the modes it failed in: IR 59410 and 74031
 /// (-O2 and fast-math: a software-pipelined SIMD loop got a spill slot inside its SIMD
 /// region, which moves two words), simulator 9312 (all modes: the instruction after `BIT CLR

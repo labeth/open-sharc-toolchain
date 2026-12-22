@@ -137,6 +137,8 @@ struct Sel<'a> {
     defs: BTreeMap<Value, (u32, usize)>,
     /// Use counts (instructions and terminators).
     uses: BTreeMap<Value, u32>,
+    /// `f32` to `f40` conversions that need no instruction ([`conv::free_widenings`]).
+    free_widenings: BTreeSet<Value>,
     /// Values whose single use is in the same block: compares deferred to their use.
     deferred: BTreeMap<Value, (Cond, Value, Value)>,
     /// `and`/`not` trees of compares selected as flag chains ([`chain`]).
@@ -251,6 +253,7 @@ fn init_sel<'a>(m: &'a Module, f: &'a Function) -> Sel<'a> {
         labels: Vec::new(),
         defs: BTreeMap::new(),
         uses: BTreeMap::new(),
+        free_widenings: conv::free_widenings(f),
         deferred: BTreeMap::new(),
         cond_ops: BTreeSet::new(),
         chains: Default::default(),

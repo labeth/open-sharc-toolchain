@@ -6,7 +6,8 @@
 use super::{Sel, VR};
 use crate::legalize::Unsupported;
 use crate::mir::{self, Cc, Comp, Op1, Op2, MI};
-use sir::{Inst, Type, Value};
+use sir::{Function, Inst, Opcode, Type, Value};
+use std::collections::BTreeSet;
 
 // TRLC-LINKS: REQ-TC-052
 fn is_int(t: Type) -> bool {
@@ -18,6 +19,64 @@ fn unsup_conv(from: Type, to: Type) -> Unsupported {
     Unsupported(format!("conv {} -> {}", from, to))
 }
 
+// TRLC-LINKS: REQ-TC-1544
+/// The `f32` to `f40` conversions of `f` that are a mere copy: `PASS` only flushes denormals
+/// and makes every NaN all ones, and so does each float operation with its operands (PGR 3-38;
+/// `sir::arith`'s one way to read an operand), so a value that only such operations use needs
+/// none. Its source must be a value computed here, whose register has the 8 low bits clear.
+pub(super) fn free_widenings(f: &Function) -> BTreeSet<Value> {
+    let ty = |v: Value| f.values.get(v.0 as usize).copied();
+    if !f.values.contains(&Type::F40) {
+        return BTreeSet::new();
+    }
+    let insts = || f.blocks.iter().flat_map(|b| b.insts.iter());
+    let clean: BTreeSet<Value> = insts()
+        .filter(|i| clean(i))
+        .filter_map(|i| i.result)
+        .collect();
+    let widens = |i: &&Inst| i.op == Opcode::Conv && ty(i.args[0]) == Some(Type::F32);
+    let mut out: BTreeSet<Value> = insts()
+        .filter(widens)
+        .filter(|i| i.ty == Some(Type::F40) && clean.contains(&i.args[0]))
+        .filter_map(|i| i.result)
+        .collect();
+    for i in insts().filter(|i| !reads_floats(i)) {
+        i.args.iter().for_each(|a| {
+            out.remove(a);
+        });
+    }
+    for a in f.blocks.iter().flat_map(|b| b.term.uses()) {
+        out.remove(&a);
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1544
+/// `i` computes or loads a `float` here (not a call's result, a parameter or assembly's).
+fn clean(i: &Inst) -> bool {
+    let op = matches!(
+        i.op,
+        Opcode::Load | Opcode::Const | Opcode::Add | Opcode::Sub | Opcode::Mul
+    );
+    op && i.ty == Some(Type::F32)
+}
+
+// TRLC-LINKS: REQ-TC-1544
+/// Selected as float operations that read every `f40` operand as a number.
+fn reads_floats(i: &Inst) -> bool {
+    matches!(
+        i.op,
+        Opcode::Add
+            | Opcode::Sub
+            | Opcode::Mul
+            | Opcode::Neg
+            | Opcode::Abs
+            | Opcode::Min
+            | Opcode::Max
+            | Opcode::Cmp
+    )
+}
+
 impl Sel<'_> {
     // TRLC-LINKS: REQ-TC-052, REQ-TC-414, REQ-TC-621
     /// Selects a `conv` instruction from `from` to `to`.
@@ -26,7 +85,13 @@ impl Sel<'_> {
         if self.scaled_convs.contains(&res) {
             return Ok(());
         }
-        let out = self.conv_value(i.args[0], from, to)?;
+        let out = if self.free_widenings.contains(&res) {
+            let (d, x) = (self.r(), self.one(i.args[0]));
+            self.emit(MI::Mov(None, d, x));
+            VR::One(d)
+        } else {
+            self.conv_value(i.args[0], from, to)?
+        };
         self.set(res, out);
         Ok(())
     }

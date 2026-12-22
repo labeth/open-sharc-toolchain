@@ -1676,3 +1676,40 @@ oracle passes on both CPUs): 2146x 5 of 93 runs changed, all faster (`nam_layer 
 sum 8796727 to 8794950; 2156x unchanged. Two stack counts rose with fewer cycles:
 `nam_layer -O2` 9717 to 11789 and `-ffast-math` 5573 to 5829, back to the variant taken
 before REQ-TC-1353, whose inner-loop conflicts the first-miss term now charges.
+
+## Rounding-mode placement (2026-12-22)
+
+40-bit arithmetic needs MODE1 RND32 clear, `float` arithmetic needs it set, and the ABI has it
+set at every call and return. Instruction selection puts each 40-bit operation in a window of its
+own (`BIT CLR; NOP; op; BIT SET; NOP`). `crates/sharc-cc/src/rndmode.rs` takes the windows out
+and places the switches for the whole function (REQ-TC-1540 to 1544).
+
+**What needs which mode** (per instruction; the classes are checked against `sir::arith` in
+`rndmode/tests.rs`):
+
+| Instructions | Need |
+|---|---|
+| float add, subtract, multiply; 64-bit float operations (ADSP-2156x) | the mode of their type |
+| `PASS`, negation, `ABS`, `MIN`, `MAX`, `CLIP`, `COPYSIGN`, `COMP`, `SCALB`, `FIX`, `TRUNC`, `MANT`, `LOGB`, `RECIPS`, `RSQRTS` | the mode of their type, none when every float operand is known to be a 32-bit value |
+| `FLOAT` (rounds at the 40-bit boundary in either mode), `RND`, integer, shift and fixed-point operations, moves, memory accesses | none (PGR 3-37, 11-33) |
+| calls, returns, assembly | RND32 set |
+
+A `float` sum may not run in 40-bit mode with a `RND` behind it: that rounds twice, which in
+general is harmless only if the first rounding keeps 2 * 24 + 1 = 49 bits (Figueroa 1995), and
+the format has 32. A product has up to 48 bits, with the same result.
+
+**Method.** With two modes the cheapest placement is a minimum cut: the operations are the two
+terminals, the points between them and the control-flow edges the capacities (cycles of a switch
+times the estimated executions). Lazy code motion, which GCC's mode switching uses, does not put
+a switch on a path that had none, and so cannot always leave a loop; here a switch has no effect
+but on the mode, so the cut needs no such rule. Bank selection has the same form (Scholz,
+Burgstaller and Xue, minimal placement of bank selection instructions). A switch costs its issue
+cycle, the NOP of its effect latency (two in external memory) and what a MODE1 write stalls (one
+cycle on ADSP-2146x, five on ADSP-2156x). A separate forward analysis then checks the mode of
+every instruction on every path.
+
+Before that, independent `float` and 40-bit operations of straight code are grouped by mode
+(`rndmode/cluster.rs`), and a `float` operand of 40-bit arithmetic needs no `PASS`
+(`isel/conv.rs`). The pass runs before the loop passes, so iteration pairing, the modulo
+scheduler and the packer see a 40-bit loop as a `float` one.
+

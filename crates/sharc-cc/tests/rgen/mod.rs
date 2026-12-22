@@ -4,6 +4,8 @@
 //! It depends only on `sir`.
 #![allow(dead_code)]
 
+pub mod f40;
+
 use sir::arith::MulFmt;
 use sir::build::{Builder, InstHead};
 use sir::*;

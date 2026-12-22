@@ -583,6 +583,21 @@ catalog:
     name: a program converts a 40-bit float value
     definition: A C program converts between the 40-bit float format and an integer, float, binary64 or fixed-point
       type.
+  - id: EVT-CC-SELECT-F40-FUNCTION
+    name: the compiler selects a function with 40-bit float arithmetic
+    definition: sharc-cc's instruction selection is done with a function that has values of the 40-bit float format
+      (crates/sharc-cc/src/lib.rs prepare_allocation).
+  - id: EVT-CC-PLACE-RND32
+    name: the compiler places the switches of a function
+    definition: sharc-cc has chosen where a function writes MODE1 RND32 (crates/sharc-cc/src/rndmode.rs).
+  - id: EVT-CC-OWN-RND32
+    name: a function touches MODE1 RND32 by other means than the compiler's windows
+    definition: A C function with 40-bit arithmetic reads MODE1 with a system register intrinsic (as a whole, so with
+      RND32), and likewise when it writes it.
+  - id: EVT-CC-WIDEN-FLOAT
+    name: the compiler selects a conversion of a computed float to the 40-bit format whose users are all float operations
+    definition: sharc-cc's instruction selection meets a conversion from f32 to f40 of a value the function loads or
+      computes, used only by additions, subtractions, multiplications, sign operations, minima, maxima and compares.
   - id: EVT-CC-DOUBLE40-UNIT
     name: the compiler compiles a translation unit with a 40-bit double
     definition: sharc-cc compiles a C translation unit with -fdouble=40.

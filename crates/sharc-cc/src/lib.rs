@@ -51,6 +51,7 @@ pub mod ptr_roots;
 pub mod racheck;
 pub mod recolor;
 pub mod regalloc;
+pub mod rndmode;
 pub mod sched;
 pub mod seed;
 pub mod simd;
@@ -696,7 +697,7 @@ impl<'a> FnCompiler<'a> {
         base.data_syms = default_section_objects(self.m);
         self.observe("isel", None, &base)?;
         check_fast_interrupt_calls(&base)?;
-        prepare_allocation(&mut base);
+        prepare_allocation(&mut base, f.values.contains(&sir::Type::F40));
         Ok(base)
     }
 
@@ -1239,7 +1240,7 @@ impl<'a> FnCompiler<'a> {
         let mut alt = isel::with_fixed_m(true, || isel::select(self.m, f))?;
         alt.call_clobbers = base.call_clobbers.clone();
         alt.data_syms = base.data_syms.clone();
-        prepare_allocation(&mut alt);
+        prepare_allocation(&mut alt, f.values.contains(&sir::Type::F40));
         let got = trial_ok(pipeline_and_allocate(&alt, &f.attrs))?;
         Ok(got.map(|(mf, used)| Allocated {
             base: alt,
@@ -1643,10 +1644,14 @@ fn check_fast_interrupt_calls(base: &MFunc) -> Result<(), Unsupported> {
 }
 
 // TRLC-LINKS: REQ-TC-052
-/// The clean-ups of a selected function before allocation.
-fn prepare_allocation(base: &mut MFunc) {
+/// The clean-ups of a selected function before allocation. `f40`: it computes with 40-bit
+/// values, so its RND32 switches are placed over the whole function (crate::rndmode); the
+/// windows of inline `float` divisions alone are only joined.
+fn prepare_allocation(base: &mut MFunc, f40: bool) {
     peep::dce(base);
-    peep::merge_rnd40(base);
+    if !(f40 && rndmode::place(base)) {
+        peep::merge_rnd40(base);
+    }
     // DAG registers never the data of a same-DAG access (dagsplit).
     dagsplit::split(base);
 }

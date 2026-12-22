@@ -39,8 +39,7 @@ These hold at every function boundary and are established by `crt0`:
   (`SRCU`, `SRD1H`, `SRD1L`, `SRD2H`, `SRD2L`, `SRRFH`, `SRRFL`) = 0, `BR0`/`BR8` = 0
   (PGR A-3..A-6). The PEy data registers S0-S15 are scratch (not preserved; compiled code
   uses them only inside its own SIMD regions). Code that changes a bit (e.g. `ALUSAT` around a saturating conversion,
-  `RND32` for 40-bit float, `PEYEN` for SIMD) restores it before the next call, return or
-  branch out of the region. A write to MODE1 is followed by one instruction before an
+  `RND32` for 40-bit float, `PEYEN` for SIMD) restores it before the next call or return. A write to MODE1 is followed by one instruction before an
   instruction that depends on it (effect latency, PGR 4-40, A-2).
 * All L registers (L0-L15) are 0, so every I register addresses linearly (PGR 6-23).
   Code that sets up a circular buffer in an I register clears the L register again before a
@@ -209,8 +208,9 @@ registers are 40 bits wide and register-to-register moves keep all 40, PGR 2-2, 
 in the memory layout (bits 39-8, then bits 7-0 in the low byte), moved through PX. Callee-saved registers are saved with 32-bit stores, so their
 low 8 bits do not survive a call: compiled code never keeps an `__f40` value in a register
 across a call (it is spilled, both words through PX). Arithmetic on `__f40` runs with
-MODE1 RND32 clear and restores it before any call, return or branch out of the region
-(above); `/` and `__builtin_sqrtf40` call `__sharc_fdiv40` / `__sharc_fsqrt40`
+MODE1 RND32 clear; the switches go where they cost least over the function (docs/perf.md,
+"Rounding-mode placement"), so whole loops may run with it clear, and it is set again before
+any call and return (above); `/` and `__builtin_sqrtf40` call `__sharc_fdiv40` / `__sharc_fsqrt40`
 (correctly rounded at the 40-bit boundary).
 
 ## Floating data model
@@ -281,7 +281,7 @@ with `RTI`.
 
 * Default (`interrupt`): nestable. The prologue executes `PUSH STS;` (saving ASTATx,
   ASTATy, MODE1 and applying MMASK, PGR 4-40), then `BIT SET MODE1 RND32` (compiled code
-  clears RND32 around 40-bit float operations, and MMASK can only clear bits), saves on the DM stack every register it
+  runs with RND32 clear in stretches of 40-bit float code, and MMASK can only clear bits), saves on the DM stack every register it
   uses including scratch registers, the loop/MR registers it touches, and USTAT/ASTAT
   contents implicitly via the status stack. To set up its frame it pushes the interrupted R2
   and then, through R2, the interrupted I6: `DM(I7, M7) = R2; R2 = I6; DM(I7, M7) = R2`.
