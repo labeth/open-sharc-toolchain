@@ -10,6 +10,7 @@
 // write acts after the next instruction (PGR 4-109), on SHARC+ after the second.
 
     .section .text;
+    .align 4;               // the ADSP-2156x boot ROM takes an entry divisible by 4 (HWR 40-39)
     .global __sharc_imdw_init;
     .global _start;
     .type _start, @function;

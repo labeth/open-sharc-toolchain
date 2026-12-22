@@ -21,11 +21,16 @@ z: .space 5
 
 // TRLC-LINKS: REQ-TC-093
 fn exe() -> Object {
+    linked(PROG)
+}
+
+// TRLC-LINKS: REQ-TC-093
+fn linked(prog: &str) -> Object {
     let opts = sharc_as::Options {
         cpu: sharc_isa::target::Cpu::Adsp2156x,
         ..Default::default()
     };
-    let (o, d) = sharc_as::assemble_str("p.s", PROG, &opts);
+    let (o, d) = sharc_as::assemble_str("p.s", prog, &opts);
     let o = o.unwrap_or_else(|| panic!("{:?}", d.errors));
     let mem = sharc_ld::memory::MemoryMap::parse(MEM).unwrap();
     let input = sharc_ld::Input {
@@ -77,8 +82,41 @@ fn byte_addresses_of_the_views() {
 /// section's words at their byte addresses (48-bit words little-endian, six bytes each).
 #[test]
 fn stream_round_trip() {
-    let exe = exe();
-    let blocks = build(&exe, &RomOptions::default()).unwrap();
+    round_trip(&exe());
+}
+
+// TRLC-LINKS: REQ-TC-093, REQ-TC-1529
+/// The same with native 40-bit data: words of six bytes, so a section can end, and the
+/// zero-filled one after it start, between multiples of 4, while every target and count of the
+/// stream is a multiple of 4 (HWR 40-39).
+#[test]
+fn stream_round_trip_of_40_bit_data() {
+    let wide = "\
+.section .data40, \"aw\", ep40
+x40: .word 0x3FC000001200, 0x40200000AB00, 0x40400000CD00
+.section .bss40, \"awb\", ep40
+z40: .space 5
+.section .pmbss40, \"awb\", pm40
+k40: .space 1
+.section .text
+.global __sharc_imdw_init
+__sharc_imdw_init: NOP;
+";
+    let exe = linked(&format!("{PROG}{wide}"));
+    let start = |n: &str| {
+        let s = &exe.sections[exe.section_index(n).unwrap()];
+        byte_address(s.width, s.addr).unwrap()
+    };
+    assert_eq!(start(".bss40") % 4, 2);
+    round_trip(&exe);
+}
+
+// TRLC-LINKS: REQ-TC-093
+fn round_trip(exe: &Object) {
+    let blocks = build(exe, &RomOptions::default()).unwrap();
+    for b in &blocks[1..] {
+        assert_eq!((b.header.target % 4, b.header.count % 4), (0, 0));
+    }
     let bytes = to_bytes(&blocks);
     assert_eq!(walk(&bytes).unwrap(), blocks);
     let first = blocks[0].header;

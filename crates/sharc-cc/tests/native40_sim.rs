@@ -210,6 +210,8 @@ impl Ran {
     /// The block split: the stack and the ordinary data are in blocks without an IMDW bit,
     /// every native object in one with it.
     fn check_blocks(&self) {
+        // the ADSP-2156x boot ROM starts at an entry divisible by 4 (HWR 40-39)
+        assert_eq!(self.exe.entry % 4, 0, "entry {:#x}", self.exe.entry);
         let (cpu, b) = (self.cpu, self.b);
         let imdw_of = |a: u32| 1u32 << (9 + ((a - 0x8_0000) >> 17));
         for g in [

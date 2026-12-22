@@ -158,7 +158,7 @@ requirements:
     than a 40-bit floating type and for a structure member and an automatic object and a parameter and a return
     value so qualified and for such an object in a named section and for a conversion without a cast between a
     pointer to such an object and another pointer.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40 (design B; docs/abi.md, Native 40-bit objects).
     crates/cfront/src/types.rs (AddrSpace::Dm40, Pm40), parse/decl.rs (space_qual, check_native40, native40_object:
@@ -174,6 +174,7 @@ requirements:
     write40: 40 bits at one address). The type is new, so that passes which reason about the width of an access
     (footprints, store-to-load forwarding, promotion) see a one-word access and never an f40 of two words.
     sir-tv reports a function with n40 values as UNKNOWN (not modelled).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): cfront double40 tests the qualifiers and each error; pointers do not mix without a cast.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -192,7 +193,7 @@ requirements:
   text: When the compiler selects instructions for a function, the toolchain shall load and store a value of a
     native 40-bit object with one move of a data register in every addressing mode of a 32-bit move, and
     keep such a move out of SIMD accesses.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. crates/sharc-cc/src/isel.rs (an n40 value is a 40-bit
     virtual register, MFunc::wide, so it spills and is saved as one), isel/conv.rs (conv n40 to and from f40: a
@@ -202,6 +203,7 @@ requirements:
     simd/analyse.rs scan_op): in a block with IMDW set a SIMD access makes the explicit access only (PGR 6-18).
     emit.rs: sections .data40, .bss40 (ep40) and .pmdata40, .pmbss40 (pm40), a value in bits 47-8 of the word;
     mirsim.rs (40 bits at the addresses of wide globals).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): native40_sim equals the interpreter on both simulated CPUs in three builds; budgets in mem40_cycles.
   realizes:
   - CAP-TC-COMPILE
   category: performance
@@ -220,7 +222,7 @@ requirements:
     the statements of the memory file whose conditions hold for the link and report an error that names the
     sections and the block for an internal block that holds 40-bit data together with other data or the stack and
     for 40-bit data outside the internal blocks.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. crates/sharc-ld/src/memory.rs: a statement may start
     with [dm40], [!dm40], [pm40], [!pm40]; MemoryMap::parse keeps the description of a link without such data and
@@ -235,6 +237,7 @@ requirements:
     (memory.rs: the view is not available there), and check_wide_blocks refuses 40-bit data in internal memory
     that is none of the four blocks. When a placement fails in a link with 40-bit data, the error is the region
     overflow followed by a note that names the blocks 40-bit data has to itself (lib.rs wide_note).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): sharc-ld tests cover the four layouts of both default memory files and each refusal; a link without 40-bit data is laid out as before.
   realizes:
   - CAP-TC-LINK
   category: functional
@@ -252,7 +255,7 @@ requirements:
   title: The start-up code makes the blocks of 40-bit data 40 bits wide
   text: When a program with native 40-bit objects starts, the toolchain shall set the IMDW bits of the blocks that
     hold 40-bit data in SYSCTL before the first access to them and keep the other bits of the register.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. The linker defines __sharc_imdw, the bits of the
     blocks it placed 40-bit data in (Memory::imdw_bit: bit 9 + b for block b, PGR A-37; the same bits of
@@ -261,6 +264,7 @@ requirements:
     weak _start of crt0.s and sharcplus/crt0.s, reads SYSCTL, ORs the bits, writes it and continues at
     __sharc_start after two instructions (a write acts after the next instruction, on SHARC+ after the second).
     A program without 40-bit data does not get the member: its image is the one before this change.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): native40_sim runs on the start-up code alone and checks SYSCTL; boot streams tested for the ADSP-2146x in the simulator and for the ADSP-2156x byte by byte (sharc-ldr).
   realizes:
   - CAP-TC-LINK
   category: functional
@@ -281,12 +285,13 @@ requirements:
   text: When a source includes the header sharc40.h, the toolchain shall define DOUBLE_DM and DOUBLE_PM and
     LONG_DOUBLE_DM and LONG_DOUBLE_PM as the native 40-bit qualifiers where the type is 40 bits wide and as an
     ordinary object and a program-memory object elsewhere.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. crates/cfront/src/headers.rs (SHARC40; F40_DM and
     F40_PM for __f40), from __SHARC_DOUBLE_BITS__ and __SHARC_LONG_DOUBLE_BITS__ (REQ-TC-1461). One source then
     builds with -fdouble=32 (a plain array and a __pm array, the 32-bit idiom) and with -fdouble=40 (native
     objects).
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): mem40_cycles builds one source in 32 bits, in the default 40-bit form and in the native form and compares each result with the interpreter.
   realizes:
   - CAP-TC-COMPILE
   category: functional

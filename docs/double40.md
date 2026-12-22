@@ -147,8 +147,9 @@ What this asks of a program:
 ## Precision and rounding
 
 Compiled code switches the processor between rounding to 32 and to 40 bits (MODE1 RND32)
-around the stretches of 40-bit arithmetic, placed where they cost least; loops contain no
-switch. An interrupt handler runs in its own mode and may use either format. Results are
+around the stretches of 40-bit arithmetic, placed where they cost least: a loop whose float
+arithmetic is all 40-bit contains no switch, a loop that needs both formats keeps switches
+inside. An interrupt handler runs in its own mode and may use either format. Results are
 those of the hardware with RND32 clear: round to nearest even at 32 significant bits, no
 subnormals (flush to zero below 2^-126), overflow to infinity; the SIR interpreter
 (`sir::arith`) is the reference the tests compare against, bit for bit, on both processors.

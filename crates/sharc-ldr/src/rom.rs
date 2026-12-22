@@ -172,7 +172,8 @@ fn image(exe: &Object) -> Result<Image, BuildError> {
         let start = byte_address(s.width, s.addr)
             .ok_or_else(|| BuildError(format!("{}: no byte address", s.name)))?;
         if s.flags.nobits {
-            zero.push((start, s.size * len32(s.width.bytes())));
+            let end = start + s.size * len32(s.width.bytes());
+            zero.extend(fill_range(&mut bytes, (start, end)));
             continue;
         }
         let all = s.data.iter().flat_map(|&v| word_bytes(s.width, v));
@@ -181,6 +182,21 @@ fn image(exe: &Object) -> Result<Image, BuildError> {
         }
     }
     Ok((bytes, zero))
+}
+
+// TRLC-LINKS: REQ-TC-093
+/// The zero-filled bytes `start..end` as a fill block (target, count), both divisible by 4 (HWR
+/// 40-39). Sections of 48-bit words may start or end between: those bytes go into the image
+/// `bytes` as zeros, so that a fill never covers a neighbour's bytes.
+fn fill_range(bytes: &mut BTreeMap<u32, u8>, (start, end): (u32, u32)) -> Option<(u32, u32)> {
+    let (lo, hi) = (start.next_multiple_of(4).min(end), end & !3);
+    let edges = if lo < hi {
+        (start..lo).chain(hi..end)
+    } else {
+        (start..end).chain(end..end)
+    };
+    bytes.extend(edges.map(|a| (a, 0)));
+    (lo < hi).then(|| (lo, hi - lo))
 }
 
 // TRLC-LINKS: REQ-TC-093
@@ -226,7 +242,7 @@ pub fn build(exe: &Object, opts: &RomOptions) -> Result<Vec<RomBlock>, BuildErro
         })
         .collect();
     blocks.extend(zero.into_iter().map(|(t, n)| RomBlock {
-        header: Header::new(BFLAG_FILL, (t, n.div_ceil(4) * 4), 0),
+        header: Header::new(BFLAG_FILL, (t, n), 0),
         payload: Vec::new(),
     }));
     let Some(last) = blocks.last_mut() else {
