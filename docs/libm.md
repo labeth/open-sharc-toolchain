@@ -156,18 +156,18 @@ prints them).
 | log1p | 1 | 0.500 | random | 347 / 376 | 1 + x = u + c exactly (TwoSum), then log's kernel on u with c carried; -1/128 <= x < 1/64 directly |
 | sin, cos | 1 | 0.739, 0.744 | random | 305 / 346, 278 / 316 | \|x\| < 1600: Cody-Waite with pi/2 in four parts (98 bits), the reduced argument a pair; larger: Payne-Hanek in integers (128-bit window of 2/pi); minimax kernels on [-pi/4, pi/4], cos with x^2 exact |
 | sincos | 1 | as sin, cos | random | 431 / 486 | one reduction, both kernels |
-| tan | 1 | 0.866 | random | 697 / 814 | sin/cos or -cos/sin of the kernels' pairs: one division, its exact residual times a float reciprocal |
+| tan | 1 | 0.866 | random | 669 / 784 | sin/cos or -cos/sin of the kernels' pairs: one division, its exact residual times a float reciprocal |
 | pow | 1 | 0.531 | pairs | 631 / 686 | e^(y ln\|x\|): the pair of log, y times it exact (Dekker), the exponential of the pair; exact results (2^n, 10^n, n^3) are exact |
 | cbrt | 1 | 0.526 | random | 240 / 258 | seed of x^(-1/3) and one Newton step without division, y0 cut to 16 bits so y0^3 is exact, then y0 + y0 rho (1/3 + 2 rho/9) |
-| hypot | 1 | 0.500 | pairs | 642 / 888 | scaled x^2 + y^2 as an exact pair, its correctly rounded square root and one correction |
+| hypot | 1 | 0.500 | pairs | 623 / 847 | scaled x^2 + y^2 as an exact pair, its correctly rounded square root and one correction |
 | sqrt | 0.5 | 0.500 | random | 112 / 132 | `__sharc_fsqrt40`, correctly rounded (a call of `sqrt` is inline and calls it directly, 78 / 93 cycles; this is the function `&sqrt` names) |
 | sinpi, cospi (C23) | 1 | 0.727, 0.721 | random | 320 / 364, 289 / 331 | x = n/2 + r with r exact, pi r as a pair (Dekker), the kernels of sin and cos; exact at the multiples of 1/2 |
 | sinh | 1 | 0.551 | random | 391 / 470 | e^a/2 and e^-a/2 from exp's table as an exact part and a correction each: (A - B) + (a - b), the leading difference exact; \|x\| < 1/4: x + x^3 S(x^2); from 12.5 on e^a/2 |
 | cosh | 1 | 0.533 | random | 368 / 454 | the same halves: (A + B) + (a + b) |
-| tanh | 1 | 0.578 | random | 649 / 795 | the quotient of the two pairs: one division, its exact residual times a float reciprocal; \|x\| < 1/4: x + x^3 T(x^2); from 12.5 on +-1 |
-| asinh | 1 | 0.502 | random | 774 / 953 | ln(x + sqrt(x^2 + 1)) with log's kernel on a pair: x^2 + 1 exact, the square root corrected by (h - r^2)/(2r); from 2^20 on ln(2x) |
-| acosh | 1 | 0.500 | random | 773 / 957 | ln(x + sqrt(x^2 - 1)) likewise; near 1 the kernel keeps the relative accuracy of ln w around w = 1 |
-| atanh | 1 | 0.501 | random | 704 / 867 | ln((1 + x)/(1 - x))/2: the quotient with its exact residual as a pair, then log's kernel |
+| tanh | 1 | 0.578 | random | 614 / 761 | the quotient of the two pairs: one division, its exact residual times a float reciprocal; \|x\| < 1/4: x + x^3 T(x^2); from 12.5 on +-1 |
+| asinh | 1 | 0.502 | random | 746 / 913 | ln(x + sqrt(x^2 + 1)) with log's kernel on a pair: x^2 + 1 exact, the square root corrected by (h - r^2)/(2r); from 2^20 on ln(2x) |
+| acosh | 1 | 0.500 | random | 742 / 912 | ln(x + sqrt(x^2 - 1)) likewise; near 1 the kernel keeps the relative accuracy of ln w around w = 1 |
+| atanh | 1 | 0.501 | random | 685 / 839 | ln((1 + x)/(1 - x))/2: the quotient with its exact residual as a pair, then log's kernel |
 
 Special values follow C11 Annex F as far as the format allows:
 
@@ -276,8 +276,8 @@ the quotient with its sign.
 | fabs, copysign, fmin, fmax, nextafter | sign bit, compares, encoding step | 0 | 0 | pairs | 35, 55, 51, 51, 118 | 45, 55, 56, 56, 118 | f40_minmax.c |
 | fdim | one subtraction | 0.5 | 0.5 | pairs | 50 | 56 | f40_minmax.c |
 | fmod, remainder, remquo | long division of the 32-bit significands, quotient rounded to even | 0 | 0 | pairs | 250, 269, 274 | 252, 270, 280 | f40_fmod.c |
-| atan | \|x\| <= 33/128: x + x^3 P(x^2), P degree 5; else table atan(j/64) (hi+lo) plus Taylor on \|t\| <= 1/128, t from one division with an exact numerator (pi/2 - for \|x\| > 1) | 1 | 0.547 | 10^6 | 237 | 289 | f40_atan.c; P: Remez, tests/libm40b.rs |
-| atan2 | as atan on the ratio scaled to [0, 1]; below 33/128 the quotient as a pair (exact residual) | 1 | 0.584 | 10^6 | 458 | 538 | f40_atan.c |
+| atan | \|x\| <= 33/128: x + x^3 P(x^2), P degree 5; else table atan(j/64) (hi+lo) plus Taylor on \|t\| <= 1/128, t from one division with an exact numerator (pi/2 - for \|x\| > 1) | 1 | 0.547 | 10^6 | 234 | 283 | f40_atan.c; P: Remez, tests/libm40b.rs |
+| atan2 | as atan on the ratio scaled to [0, 1]; below 33/128 the quotient as a pair (exact residual) | 1 | 0.584 | 10^6 | 440 | 513 | f40_atan.c |
 | asin | \|x\| <= 1/2: x + x^3 Q(x^2), Q degree 8; else pi/2 - 2 asin(s), s = sqrt((1-\|x\|)/2) as 16 + 32 bits | 1 | 0.663 | 10^6 | 165 | 205 | f40_atan.c; Q: Remez |
 | acos | pi/2 - asin x, 2 asin s or pi - 2 asin s, as pairs | 1 | 0.643 | 10^6 | 152 | 197 | f40_atan.c |
 <!-- end libm40b rows -->
@@ -296,9 +296,8 @@ tests/libm40b.rs writes all of them and the C carries its output between `@gener
 `__sharc_fsqrt40` (libsharc-rt `rt.c`), correctly rounded: the result is the exact quotient or
 root rounded to nearest, 0.5 ulp, for every operand. Both are straight-line assembly, the same
 on the two processors, about 95 and 78 cycles a call on the adsp-2146x and 103 and 93 on the adsp-2156x, call and
-return included (before:
-C with 64-bit integers and a digit loop, about 350 and 450, and 1000 for a square root whose
-digits do not end early). Zeros, infinities, NaNs and subnormal encodings (read as zeros) leave
+return included (before: C with 64-bit integers and a digit loop, 361 and 1147 cycles on the
+same operands of the adsp-2146x). Zeros, infinities, NaNs and subnormal encodings (read as zeros) leave
 on the first comparison for a C function each (`_sharc_fdiv40_special`,
 `_sharc_fsqrt40_special`).
 

@@ -86,7 +86,7 @@ requirements:
   status: draft
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. Before, the routines were C with 64-bit integer arithmetic and a
-    digit loop (about 350 and 450 cycles a call, 1000 for the library's sqrt on the test's arguments). The
+    digit loop (361 and 1147 cycles a call on the test's operands, adsp-2146x). The
     budgets are the measured cycles plus 5 %, as tests/code_size.rs and tests/libm_sim.rs.
   realizes:
   - CAP-TC-RUNTIME

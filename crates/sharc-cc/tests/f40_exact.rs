@@ -544,7 +544,8 @@ fn every_divisor_head() {
             (mb - 1) | 0x8000_0000,
             r.sig(),
         ];
-        az.map(|ma| expect_div((ma, mb), &recips, Some(1690)));
+        az.into_iter()
+            .for_each(|ma| expect_div((ma, mb), &recips, Some(1690)));
     }
 }
 
@@ -874,8 +875,8 @@ fn cycles_per_call(sel: u32, cpu: Cpu) -> f64 {
     (with as f64 - base as f64) / args.len() as f64
 }
 
-/// The routines stay within their cycle budgets (the C versions took about 350 and 450
-/// cycles): 100 for a division and 82 for a square root on the adsp-2146x, 108 and 98 on
+/// The routines stay within their cycle budgets (the C versions took 361 and 1147
+/// cycles on the adsp-2146x): 100 for a division and 82 for a square root on the adsp-2146x, 108 and 98 on
 /// the adsp-2156x.
 // TRLC-LINKS: REQ-TC-1583
 #[test]

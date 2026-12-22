@@ -1926,29 +1926,31 @@ in 24-bit floats, a 24-bit estimate, its exact remainder modulo 2^32 from the in
 multiplier, a second digit, and one exact comparison for the last bit. The derivation with
 its error bounds is in docs/libm.md, "Division and square root of the 40-bit format".
 
-Cycles per call, call and return included (sharc-cc `tests/f40_exact.rs`, 512 operands, which
-holds the budgets; the old figures are one call with the operands 1.5 / 3.0, the best case of
-the digit loop):
+Cycles per call, call and return included (sharc-cc `tests/f40_exact.rs`, which holds the
+budgets: 512 operands with random significands; the old routines measured by the same test on
+the same compiler, ADSP-2146x only):
 
 | routine | before (2146x) | ADSP-2146x | ADSP-2156x |
 |---|---|---|---|
-| `__sharc_fdiv40` | 348 | 95 | 103 |
-| `__sharc_fsqrt40` | 445 | 78 | 93 |
+| `__sharc_fdiv40` | 361 | 95 | 103 |
+| `__sharc_fsqrt40` | 1147 | 78 | 93 |
+
+(An older note above gives 348 and 445 cycles for one call each with the operands 1.5 and 3.0.)
 
 The 40-bit library functions that divide or take a root (cycles per call, 2146x / 2156x,
-`tests/libm40_sim.rs`, `tests/libm40b.rs`):
+`tests/libm40_sim.rs`, `tests/libm40b.rs`; both columns with the compiler of this commit):
 
 | function | before | now |
 |---|---|---|
-| sqrt (through `&sqrt`) | 998 / 979 | 112 / 132 |
-| hypot | 1586 / 1574 | 642 / 888 |
-| asinh | 1915 / 1976 | 774 / 953 |
-| acosh | 1937 / 2003 | 773 / 957 |
-| atanh | 1094 / 1192 | 704 / 867 |
-| tan | 901 / 988 | 697 / 814 |
-| tanh | 877 / 1004 | 649 / 795 |
-| atan | 453 / 504 | 237 / 289 |
-| atan2 | 699 / 770 | 458 / 538 |
+| sqrt (through `&sqrt`) | 1026 / 1045 | 112 / 132 |
+| hypot | 1705 / 1905 | 623 / 847 |
+| asinh | 2028 / 2243 | 746 / 913 |
+| acosh | 2054 / 2266 | 742 / 912 |
+| atanh | 1224 / 1479 | 685 / 839 |
+| tan | 942 / 1119 | 669 / 784 |
+| tanh | 866 / 1070 | 614 / 761 |
+| atan | 491 / 590 | 234 / 283 |
+| atan2 | 713 / 833 | 440 / 513 |
 
 Their results are the same bits as before (a correctly rounded result has one value); the
 sources of those functions did not change. The float library gained `asinhf`, `acoshf` and
