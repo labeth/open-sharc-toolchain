@@ -137,27 +137,27 @@ prints them).
 
 | function | bound (ulp) | measured max (ulp) | over | cycles/call (2146x / 2156x) | method |
 |---|---|---|---|---|---|
-| exp | 1 | 0.531 | random | 174 / 211 | Tang's table method: x = (32m + j) ln2/32 + r, 2^(j/32) as hi + lo (32 entries), degree-5 minimax polynomial; Cody-Waite reduction in two parts |
-| exp2 | 1 | 0.527 | random | 167 / 201 | the same table; the reduction is exact; exp2(n) is exact |
-| exp10 | 1 | 0.532 | random | 172 / 207 | the same table, reduction by log10(2)/32 in two parts; exact for 10^0 .. 10^9 |
-| expm1 | 1 | 0.576 | random | 216 / 285 | \|x\| < 1/4: x + x^2/2 + x^3 Q(x) with x^2 exact; else 2^m T - 1 as an exact sum plus the small terms |
-| log | 1 | 0.500 | random | 334 / 407 | 64 cells with 8-bit reciprocals 1/c: z = m/c - 1 exact (as a pair), log1p(z) = z - z^2/2 + z^3 P(z) with z^2 exact; ln 2 and ln c as hi (2^-24 grid) + lo; ln x as a pair good to 2^-45 |
-| log2, log10 | 1 | 0.500, 0.500 | random | 392 / 464, 392 / 464 | the pair of log times 1/ln 2 or 1/ln 10 as pairs; exact for powers of 2 and of 10 |
-| log1p | 1 | 0.500 | random | 420 / 541 | 1 + x = u + c exactly (TwoSum), then log's kernel on u with c carried; -1/128 <= x < 1/64 directly |
-| sin, cos | 1 | 0.739, 0.744 | random | 348 / 441, 317 / 404 | \|x\| < 1600: Cody-Waite with pi/2 in four parts (98 bits), the reduced argument a pair; larger: Payne-Hanek in integers (128-bit window of 2/pi); minimax kernels on [-pi/4, pi/4], cos with x^2 exact |
-| sincos | 1 | as sin, cos | random | 497 / 626 | one reduction, both kernels |
-| tan | 1 | 0.866 | random | 953 / 1106 | sin/cos or -cos/sin of the kernels' pairs: one division, its exact residual times a float reciprocal |
-| pow | 1 | 0.531 | pairs | 732 / 903 | e^(y ln\|x\|): the pair of log, y times it exact (Dekker), the exponential of the pair; exact results (2^n, 10^n, n^3) are exact |
-| cbrt | 1 | 0.526 | random | 243 / 257 | seed of x^(-1/3) and one Newton step without division, y0 cut to 16 bits so y0^3 is exact, then y0 + y0 rho (1/3 + 2 rho/9) |
-| hypot | 1 | 0.500 | pairs | 1616 / 1641 | scaled x^2 + y^2 as an exact pair, its correctly rounded square root and one correction |
-| sqrt | 0.5 | 0.500 | random | 1002 / 986 | `__sharc_fsqrt40`, correctly rounded (a call of `sqrt` is inline; this is the function `&sqrt` names) |
-| sinpi, cospi (C23) | 1 | 0.727, 0.721 | random | 378 / 485, 324 / 398 | x = n/2 + r with r exact, pi r as a pair (Dekker), the kernels of sin and cos; exact at the multiples of 1/2 |
-| sinh | 1 | 0.551 | random | 451 / 584 | e^a/2 and e^-a/2 from exp's table as an exact part and a correction each: (A - B) + (a - b), the leading difference exact; \|x\| < 1/4: x + x^3 S(x^2); from 12.5 on e^a/2 |
-| cosh | 1 | 0.533 | random | 406 / 519 | the same halves: (A + B) + (a + b) |
-| tanh | 1 | 0.578 | random | 935 / 1107 | the quotient of the two pairs: one division, its exact residual times a float reciprocal; \|x\| < 1/4: x + x^3 T(x^2); from 12.5 on +-1 |
-| asinh | 1 | 0.502 | random | 1996 / 2143 | ln(x + sqrt(x^2 + 1)) with log's kernel on a pair: x^2 + 1 exact, the square root corrected by (h - r^2)/(2r); from 2^20 on ln(2x) |
-| acosh | 1 | 0.500 | random | 2016 / 2160 | ln(x + sqrt(x^2 - 1)) likewise; near 1 the kernel keeps the relative accuracy of ln w around w = 1 |
-| atanh | 1 | 0.501 | random | 1175 / 1347 | ln((1 + x)/(1 - x))/2: the quotient with its exact residual as a pair, then log's kernel |
+| exp | 1 | 0.531 | random | 147 / 164 | Tang's table method: x = (32m + j) ln2/32 + r, 2^(j/32) as hi + lo (32 entries), degree-5 minimax polynomial; Cody-Waite reduction in two parts |
+| exp2 | 1 | 0.527 | random | 143 / 157 | the same table; the reduction is exact; exp2(n) is exact |
+| exp10 | 1 | 0.532 | random | 150 / 165 | the same table, reduction by log10(2)/32 in two parts; exact for 10^0 .. 10^9 |
+| expm1 | 1 | 0.576 | random | 162 / 177 | \|x\| < 1/4: x + x^2/2 + x^3 Q(x) with x^2 exact; else 2^m T - 1 as an exact sum plus the small terms |
+| log | 1 | 0.500 | random | 299 / 332 | 64 cells with 8-bit reciprocals 1/c: z = m/c - 1 exact (as a pair), log1p(z) = z - z^2/2 + z^3 P(z) with z^2 exact; ln 2 and ln c as hi (2^-24 grid) + lo; ln x as a pair good to 2^-45 |
+| log2, log10 | 1 | 0.500, 0.500 | random | 357 / 389, 357 / 389 | the pair of log times 1/ln 2 or 1/ln 10 as pairs; exact for powers of 2 and of 10 |
+| log1p | 1 | 0.500 | random | 347 / 376 | 1 + x = u + c exactly (TwoSum), then log's kernel on u with c carried; -1/128 <= x < 1/64 directly |
+| sin, cos | 1 | 0.739, 0.744 | random | 305 / 346, 278 / 316 | \|x\| < 1600: Cody-Waite with pi/2 in four parts (98 bits), the reduced argument a pair; larger: Payne-Hanek in integers (128-bit window of 2/pi); minimax kernels on [-pi/4, pi/4], cos with x^2 exact |
+| sincos | 1 | as sin, cos | random | 431 / 486 | one reduction, both kernels |
+| tan | 1 | 0.866 | random | 901 / 988 | sin/cos or -cos/sin of the kernels' pairs: one division, its exact residual times a float reciprocal |
+| pow | 1 | 0.531 | pairs | 631 / 686 | e^(y ln\|x\|): the pair of log, y times it exact (Dekker), the exponential of the pair; exact results (2^n, 10^n, n^3) are exact |
+| cbrt | 1 | 0.526 | random | 240 / 258 | seed of x^(-1/3) and one Newton step without division, y0 cut to 16 bits so y0^3 is exact, then y0 + y0 rho (1/3 + 2 rho/9) |
+| hypot | 1 | 0.500 | pairs | 1586 / 1574 | scaled x^2 + y^2 as an exact pair, its correctly rounded square root and one correction |
+| sqrt | 0.5 | 0.500 | random | 998 / 979 | `__sharc_fsqrt40`, correctly rounded (a call of `sqrt` is inline; this is the function `&sqrt` names) |
+| sinpi, cospi (C23) | 1 | 0.727, 0.721 | random | 320 / 364, 289 / 331 | x = n/2 + r with r exact, pi r as a pair (Dekker), the kernels of sin and cos; exact at the multiples of 1/2 |
+| sinh | 1 | 0.551 | random | 391 / 470 | e^a/2 and e^-a/2 from exp's table as an exact part and a correction each: (A - B) + (a - b), the leading difference exact; \|x\| < 1/4: x + x^3 S(x^2); from 12.5 on e^a/2 |
+| cosh | 1 | 0.533 | random | 368 / 454 | the same halves: (A + B) + (a + b) |
+| tanh | 1 | 0.578 | random | 877 / 1004 | the quotient of the two pairs: one division, its exact residual times a float reciprocal; \|x\| < 1/4: x + x^3 T(x^2); from 12.5 on +-1 |
+| asinh | 1 | 0.502 | random | 1915 / 1976 | ln(x + sqrt(x^2 + 1)) with log's kernel on a pair: x^2 + 1 exact, the square root corrected by (h - r^2)/(2r); from 2^20 on ln(2x) |
+| acosh | 1 | 0.500 | random | 1937 / 2003 | ln(x + sqrt(x^2 - 1)) likewise; near 1 the kernel keeps the relative accuracy of ln w around w = 1 |
+| atanh | 1 | 0.501 | random | 1094 / 1192 | ln((1 + x)/(1 - x))/2: the quotient with its exact residual as a pair, then log's kernel |
 
 Special values follow C11 Annex F as far as the format allows:
 

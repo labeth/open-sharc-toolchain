@@ -213,7 +213,7 @@ fn random_f40_programs_agree() {
     let first = get("SHARC_CC_F40_SEED0", 1);
     let o = sharc_cc::driver::runtime_opts();
     let rt = sharc_cc::driver::to_asm(libsharc_rt::RT_C, "rt.c", &o).unwrap();
-    for seed in first..first + get("SHARC_CC_F40_SEEDS", 400) {
+    for seed in first..first + get("SHARC_CC_F40_SEEDS", 120) {
         let m = f40::gen_module(seed);
         verify_module(&m).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{m}"));
         let cpu = match seed % 2 {

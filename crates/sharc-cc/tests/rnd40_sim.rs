@@ -21,14 +21,22 @@ fn opts(cpu: Cpu, opt_size: bool) -> Opts {
     }
 }
 
-/// The lines of the hardware loops of `asm`.
+/// The lines of the loops of `asm`: from each label to the last jump back to it, and from each
+/// `DO` to its end label.
 fn loops(asm: &str) -> Vec<Vec<&str>> {
     let lines: Vec<&str> = asm.lines().map(str::trim).collect();
     let body = |(k, l): (usize, &&str)| {
-        let end = format!("{}:", l.split_once(", DO ")?.1.split(' ').next()?);
-        let e = lines.iter().position(|x| *x == end)?;
-        // The last instruction stands behind the end label.
-        Some(lines[k + 1..=e + 1].to_vec())
+        if let Some((_, to)) = l.split_once(", DO ") {
+            let end = format!("{}:", to.split(' ').next()?);
+            let e = lines.iter().position(|x| *x == end)?;
+            // The last instruction stands behind the end label.
+            return Some(lines[k + 1..=e + 1].to_vec());
+        }
+        let label = l.strip_suffix(':')?;
+        let back =
+            |x: &&str| x.contains("JUMP") && x.trim_end_matches(';').split(' ').any(|w| w == label);
+        let e = lines.iter().rposition(back).filter(|e| *e > k)?;
+        Some(lines[k + 1..=e].to_vec())
     };
     lines.iter().enumerate().filter_map(body).collect()
 }
@@ -60,6 +68,26 @@ fn loops_of_both_types_round_as_the_model() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1541
+/// These programs show a wrong mode: without the switches to 40 bits their results differ.
+#[test]
+fn a_missing_switch_shows() {
+    let all = sources(&PROGRAMS[..3]);
+    let o = opts(Cpu::Adsp2146x, false);
+    let drop = |name: &str, asm: String| match name {
+        "p0.c" => asm.replace("BIT CLR MODE1 0x10000;", "NOP;"),
+        _ => asm,
+    };
+    let run = |edit: sharc_bench::sim::AsmEdit| {
+        sharc_bench::sim::run_sources(&refs(&all), (288, 0), (&o, edit))
+            .unwrap()
+            .out
+    };
+    let (good, bad) = (run(&|_, a| a), run(&drop));
+    assert_ne!(good[..WORDS], bad[..WORDS]);
+    assert_eq!(good[WORDS..], bad[WORDS..]);
+}
+
 // TRLC-LINKS: REQ-TC-1540
 #[test]
 fn loops_of_40_bit_operations_have_no_switch() {
@@ -74,19 +102,24 @@ fn loops_of_40_bit_operations_have_no_switch() {
 
 // TRLC-LINKS: REQ-TC-1540, REQ-TC-1544
 /// Cycles of 48 elements of a dot product of `float` arrays summed in 40 bits and of a biquad
-/// with 40-bit coefficients and state (`bench_run`: the kernel and the copy of its results).
+/// with 40-bit coefficients and state, over those of an empty function in the same program.
+/// The same loops in `float` take 118 and 667 (ADSP-2146x), 121 and 858 (ADSP-2156x).
 #[test]
 fn a_dot_product_and_a_biquad_keep_their_budgets() {
-    for (name, budgets) in [("dot", [0, 0]), ("biquad", [0, 0])] {
-        let program = PROGRAMS.iter().find(|p| p.0 == name).unwrap();
-        let all = sources(std::slice::from_ref(program));
-        for (cpu, budget) in CPUS.into_iter().zip(budgets) {
-            let o = opts(cpu, false);
-            let run = sharc_bench::sim::run_sources(&refs(&all), (96, 0), (&o, &|_, a| a)).unwrap();
-            let cycles = run.cycles;
+    let cycles = |program, cpu| {
+        let all = sources(&[program]);
+        let o = opts(cpu, false);
+        let run = sharc_bench::sim::run_sources(&refs(&all), (96, 0), (&o, &|_, a| a)).unwrap();
+        run.cycles
+    };
+    let empty = CPUS.map(|cpu| cycles(("empty", true, "void run(void) { }"), cpu));
+    for (name, budgets) in [("dot", [125, 135]), ("biquad", [735, 890])] {
+        let program = *PROGRAMS.iter().find(|p| p.0 == name).unwrap();
+        for ((cpu, budget), empty) in CPUS.into_iter().zip(budgets).zip(empty) {
+            let c = cycles(program, cpu) - empty;
             assert!(
-                cycles <= budget,
-                "{name} on {cpu:?}: {cycles} cycles, budget {budget}"
+                c <= budget,
+                "{name} on {cpu:?}: {c} cycles, budget {budget}"
             );
         }
     }

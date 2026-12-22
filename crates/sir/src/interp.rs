@@ -510,7 +510,7 @@ impl<'m> Interp<'m> {
             return Vec::new();
         }
         let mut prov = vec![None; f.values.len()];
-        let words: Vec<u32> = args.iter().map(|v| v.w()).collect();
+        let words = pointer_words(args);
         let provs = std::mem::take(&mut self.pending_provs);
         let call = crate::facts::Call {
             depth: self.depth,
@@ -531,11 +531,7 @@ impl<'m> Interp<'m> {
         if !self.check_facts {
             return crate::lanecheck::Frame::default();
         }
-        // only pointer arguments are read: other values count as 0
-        let words: Vec<u32> = args
-            .iter()
-            .map(|v| if let Val::W(x) = v { *x } else { 0 })
-            .collect();
+        let words = pointer_words(args);
         let syms = &self.symbols;
         self.lanes
             .enter(f, (&words, self.depth), |n| syms.get(n).copied())
@@ -777,6 +773,14 @@ impl<'m> Interp<'m> {
         }
         Err(Trap::Intrinsic(name.to_string()))
     }
+}
+
+// TRLC-LINKS: REQ-TC-435, REQ-TC-436
+/// The arguments as words, for checks that read only the pointers among them: values of more
+/// than one word (64-bit, 40-bit float) count as 0.
+fn pointer_words(args: &[Val]) -> Vec<u32> {
+    let word = |v: &Val| if let Val::W(x) = v { *x } else { 0 };
+    args.iter().map(word).collect()
 }
 
 /// The registers of a running call, the provenance of its values (fact checks), its lane

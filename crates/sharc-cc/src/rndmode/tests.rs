@@ -229,3 +229,20 @@ fn a_function_that_reads_mode1_keeps_its_windows() {
         );
     }
 }
+
+// TRLC-LINKS: REQ-TC-1540
+/// One `float` arm in a loop of 40-bit operations: the switches stand in the arm.
+#[test]
+fn a_branch_keeps_its_switches_to_itself() {
+    let body = "void f(int n) { __f40 s = 0.0w; float t = 1.0f; for (int i = 0; i < n; i++) {
+        s = s * 0.9w + (__f40)a[i]; if (i == 5) { t = t * a[i]; t = t + b[i]; } }
+        x[2] = s; a[0] = t; }";
+    for asm in listing(body) {
+        let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+        let from = lines.iter().position(|l| l.contains(", DO ")).unwrap();
+        let switch = |l: &&str| l.contains("MODE1 0x10000");
+        let k = from + lines[from..].iter().position(|l| switch(&l)).unwrap();
+        assert!(lines[k].starts_with("BIT SET"), "{asm}");
+        assert!(lines[from..k].iter().any(|l| l.contains("JUMP")), "{asm}");
+    }
+}

@@ -354,7 +354,9 @@ impl<'a> Shape<'a> {
         let g = crate::regalloc::cfg(mf);
         let edges = edges(mf, &g);
         let all = crate::regalloc::frequencies_scaled(mf);
-        let freq = g.blocks.iter().map(|b| all[b.0]).collect();
+        let shares = shares(mf, g.blocks.len(), &edges);
+        let blocks = g.blocks.iter().zip(shares);
+        let freq = blocks.map(|(b, s)| (all[b.0] * s).max(1)).collect();
         Some(Shape { mf, g, edges, freq })
     }
 
@@ -367,6 +369,29 @@ impl<'a> Shape<'a> {
         let ends = matches!(last, MI::Jump(..) | MI::Do(..) | MI::LoopEnd(_));
         e - usize::from(ends)
     }
+}
+
+/// The share of a block that always runs.
+const ALWAYS: u64 = 1 << 10;
+
+// TRLC-LINKS: REQ-TC-1540
+/// How often each of the `n` blocks runs for one run of the loop body (or function) it is in, in
+/// parts of [`ALWAYS`]: every way out of a block counts alike, the ways back to a loop's start
+/// not at all. A switch then goes into an arm of a branch rather than beside it. A function with
+/// branch probabilities has them in its frequencies already ([`MFunc::label_freq`]).
+fn shares(mf: &MFunc, n: usize, edges: &[Edge]) -> Vec<u64> {
+    if mf.label_freq.values().any(|f| *f != 1000) {
+        return vec![ALWAYS; n];
+    }
+    let ahead = |b: usize| edges.iter().filter(move |e| e.from == b && e.to > b);
+    let mut share = vec![0; n];
+    share[0] = ALWAYS;
+    for b in 0..n {
+        share[b] = share[b].clamp(1, ALWAYS);
+        let ways = ahead(b).count() as u64;
+        ahead(b).for_each(|e| share[e.to] += share[b] / ways);
+    }
+    share
 }
 
 // TRLC-LINKS: REQ-TC-1540
@@ -560,7 +585,7 @@ fn edge_cap((sh, ways): (&Shape, &Ways), e: &Edge, costs: &Costs) -> u64 {
     if ways.outs[e.from] == 1 || ways.ins[e.to] == 1 || e.via == Via::Loop || counted_label(sh, e) {
         return cut::NEVER;
     }
-    let freq = sh.freq[e.from].min(sh.freq[e.to]);
+    let freq = (sh.freq[e.from] / ways.outs[e.from] as u64).min(sh.freq[e.to]);
     costs.at(freq, e.via == Via::Taken)
 }
 
