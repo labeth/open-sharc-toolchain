@@ -1,0 +1,100 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1580
+  title: 40-bit division is correctly rounded by a reciprocal iteration with an exact rounding test
+  text: When a program divides two 40-bit floating-point values, the toolchain shall return the quotient rounded
+    to nearest (0.5 ulp) for every pair of operands, with a zero for a quotient below 2^-126, an infinity for one
+    that overflows, and the zeros, infinities and NaNs of the division it replaces.
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. __sharc_fdiv40 (crates/libsharc-rt/src/rt.c) is assembly: RECIPS on the
+    24-bit head of the divisor, two Newton steps, a 24-bit quotient estimate, its exact remainder in 32-bit
+    fixed point, a second quotient digit from that remainder, and one comparison of q mb + mb/2 against the
+    dividend that decides the last bit (the Tuckerman test of Markstein and of Cornea et al.). A quotient of two
+    32-bit significands is never a rounding midpoint. The derivation and its error bounds are in docs/libm.md,
+    "Division and square root of the 40-bit format". Operands that are zero, infinite, NaN or subnormal
+    encodings go to the C function _sharc_fdiv40_special.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/f40_exact.rs routines_are_exact_adsp2146x and
+    routines_are_exact_adsp2156x (the routine in the simulator against an integer reference on specials against
+    each other, both ends of the exponent range, quotients next to a rounding midpoint and random operands),
+    sequence_is_exact_with_the_model_seeds (the instruction sequence in sir::arith on 2 000 000 significand pairs
+    and the hard cases); crates/sharc-cc/tests/f40_c.rs f40_division_and_sqrt_many_cases; the 40-bit libm tests
+    (libm40_sim.rs, libm40b.rs) compare functions that divide with the host build bit for bit.
+- id: REQ-TC-1581
+  title: The 40-bit square root is correctly rounded by a reciprocal square root iteration with an exact
+    rounding test
+  text: When a program takes the square root of a 40-bit floating-point value, the toolchain shall return the root
+    rounded to nearest (0.5 ulp) for every operand, a zero of the operand's sign for a zero or a subnormal
+    encoding, infinity for positive infinity and NaN for a negative operand or NaN.
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. __sharc_fsqrt40 (crates/libsharc-rt/src/rt.c) is assembly: RSQRTS on
+    the 24-bit head of the operand scaled to [2^44, 2^46) by the parity of its exponent, two Newton steps and a
+    third folded into the root estimate, a 24-bit estimate G, the exact remainder N/2^16 - G^2 modulo 2^32, a
+    second digit from it, and one comparison of q^2 + q against N for the last bit (the square root of an
+    integer is never a rounding midpoint). Derivation and bounds: docs/libm.md, "Division and square root of the
+    40-bit format". Other operands go to the C function _sharc_fsqrt40_special.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/f40_exact.rs routines_are_exact_adsp2146x and
+    routines_are_exact_adsp2156x (specials, every exponent parity at both ends of the range, operands on both
+    sides of a rounding midpoint, exact squares and their neighbours, random operands, against an integer
+    reference), sequence_is_exact_with_the_model_seeds (2 000 000 significands in both parities and the hard
+    cases); crates/sharc-cc/tests/f40_c.rs f40_division_and_sqrt_many_cases.
+- id: REQ-TC-1582
+  title: 40-bit division and square root do not depend on the seed tables beyond their documented accuracy
+  text: When the 40-bit division or square root starts from the processor's RECIPS or RSQRTS seed, the toolchain
+    shall return the correctly rounded result for any seed of the accuracy the processor's documentation states
+    (a reciprocal within 2^-8 and a reciprocal square root within 2^-4, relative, over the seed's table
+    interval).
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. The seed tables are not published (docs/open-questions.md item 12);
+    the simulator and sir::arith share a model of them. The rounding test needs the significand before it within
+    (-1/2, 3/2) of the exact result; the derivation gives (-0.26, 0.76) for the documented accuracy, and the
+    sequences are still exact on the test's operands for seeds eight times (reciprocal) and twice (square
+    root) worse.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/f40_exact.rs sequence_is_exact_for_any_seed_of_the_documented_accuracy
+    (for each table interval both ends of the window of admissible seeds and six seeds between, on the
+    interval's ends, their neighbours and random significands; the intermediate bounds of the derivation are
+    checked on every case; also seeds of 2^-5 and 2^-3), sequence_is_exact_on_every_estimate_operand (ignored,
+    every 24-bit head with the model's seeds).
+- id: REQ-TC-1583
+  title: 40-bit division and square root cost a bounded number of cycles without loops
+  text: When a program divides 40-bit floating-point values or takes a 40-bit square root of normal operands,
+    the toolchain shall execute the run-time routine in straight-line code whose cycles per call stay within
+    the budget its test holds for each simulated processor.
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. Before, the routines were C with 64-bit integer arithmetic and a
+    digit loop (about 350 and 450 cycles a call, 1000 for the library's sqrt on the test's arguments). The
+    budgets are the measured cycles plus 5 %, as tests/code_size.rs and tests/libm_sim.rs.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: performance
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/f40_exact.rs routines_stay_within_their_cycle_budgets (adsp-2146x and
+    adsp-2156x); the 40-bit libm cycle tables of docs/libm.md are printed by tests/libm40_sim.rs and
+    tests/libm40b.rs.
