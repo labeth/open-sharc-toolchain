@@ -165,6 +165,9 @@ impl Cli {
 // ENGMODEL-LINKS: IF-TC-LDR-CLI, FLOW-TC-BUILD, DO-TC-EXECUTABLE, DO-TC-BOOT-STREAM
 // TRLC-LINKS: REQ-TC-030, REQ-TC-032
 fn main() {
+    if sharc_obj::version_asked("sharc-ldr") {
+        return;
+    }
     let mut cli = Cli {
         cmd: None,
         input: None,

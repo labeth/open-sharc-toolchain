@@ -51,6 +51,9 @@ fn dump(f: &str, o: &sharc_obj::Object, flags: &str) {
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, FLOW-TC-INSPECT, DO-TC-LISTING
 // TRLC-LINKS: REQ-TC-040
 fn main() {
+    if sharc_obj::version_asked("sharc-objdump") {
+        return;
+    }
     let Some((flags, files)) = args() else {
         println!("{USAGE}");
         return;

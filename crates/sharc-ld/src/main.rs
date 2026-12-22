@@ -18,6 +18,9 @@ struct Args {
 // ENGMODEL-LINKS: IF-TC-CLI, DO-TC-EXECUTABLE, DO-TC-LINK-MAP
 // TRLC-LINKS: REQ-TC-020, REQ-TC-021, REQ-TC-370
 fn main() {
+    if sharc_obj::version_asked("sharc-ld") {
+        return;
+    }
     let Some(a) = parse_args(std::env::args().skip(1)) else {
         return;
     };

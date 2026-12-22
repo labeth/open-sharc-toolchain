@@ -33,6 +33,9 @@ fn line_of(d: &sharc_obj::debug::DebugInfo, a: &str, func: bool) -> String {
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, FLOW-TC-INSPECT, DO-TC-LISTING
 // TRLC-LINKS: REQ-TC-040
 fn main() {
+    if sharc_obj::version_asked("sharc-addr2line") {
+        return;
+    }
     let (exe, func, addrs) = args();
     let Some(exe) = exe else {
         eprintln!("usage: sharc-addr2line -e EXE [-f] ADDR...");

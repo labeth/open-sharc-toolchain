@@ -23,6 +23,9 @@ fn args() -> (bool, Vec<String>) {
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, FLOW-TC-INSPECT, DO-TC-LISTING
 // TRLC-LINKS: REQ-TC-040
 fn main() {
+    if sharc_obj::version_asked("sharc-nm") {
+        return;
+    }
     let (by_addr, files) = args();
     for f in &files {
         let o = sharc_binutils::read_object_or_exit("sharc-nm", f);

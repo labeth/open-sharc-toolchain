@@ -7,6 +7,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+sharc-obj = { path = "../sharc-obj" }
 
 [lints]
 workspace = true

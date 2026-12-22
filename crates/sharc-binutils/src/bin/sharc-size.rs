@@ -40,6 +40,9 @@ fn memory_map(mem_file: Option<&str>) -> sharc_ld::memory::MemoryMap {
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, FLOW-TC-INSPECT, DO-TC-LISTING
 // TRLC-LINKS: REQ-TC-040
 fn main() {
+    if sharc_obj::version_asked("sharc-size") {
+        return;
+    }
     let (mem_file, files) = args();
     let mem = memory_map(mem_file.as_deref());
     for f in &files {

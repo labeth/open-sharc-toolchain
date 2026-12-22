@@ -91,6 +91,9 @@ fn arg(cli: &mut Cli, a: String, args: &mut impl Iterator<Item = String>) -> boo
 
 // TRLC-LINKS: REQ-TC-010, REQ-TC-011
 fn main() {
+    if sharc_obj::version_asked("sharc-as") {
+        return;
+    }
     let mut args = std::env::args().skip(1);
     let mut cli = Cli::default();
     while let Some(a) = args.next() {
