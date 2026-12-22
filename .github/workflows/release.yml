@@ -31,7 +31,7 @@ env:
   # The simulator commit the release is built against: sharc-cc, sharc-ldr and sharc-wcet link crates of
   # open-sharc-sim by path (../open-sharc-sim). A full commit, so the release is reproducible; move it to the
   # simulator's main that CI tested before tagging (or pass sim_ref when dispatching).
-  SIM_REF: 39de648cc4b62701dc0ff9b3828b7f2813ef8f26
+  SIM_REF: ff0fa3ba26e6ef4fb874190e5e24366c1bb549e7
   TARGET: x86_64-linux
 jobs:
   build:
