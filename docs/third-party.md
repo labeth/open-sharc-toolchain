@@ -50,6 +50,19 @@ routes.lib (`ro.interleave`), platform.lib and maths.lib (`ma.SR`): GRAME sectio
 with the Faust exception; `si.smoo` calls signals.lib `si.smooth`, J. O. Smith's section under
 the MIT-style STK-4.3 licence. The file's header lists them.
 
+## Faust in WebAssembly (`tools/faust-sir/build-wasm.sh`)
+
+The script builds the Faust compiler and its libraries into files of their own; nothing of them is
+in this repository except our patches and the SIR backend, and nothing of them is linked into
+`sharc.wasm`. The files it writes to `OUT/dist` go together: `COPYING.txt` is Faust's licence and
+`SOURCE.txt` names the commits, the patches and the compiler they were built from.
+
+| part | licence | source |
+|---|---|---|
+| Faust compiler 2.79.3 | LGPL-2.1-or-later | https://github.com/grame-cncm/faust |
+| faustlibraries (the commit Faust pins) | per file, as each states: LGPL with the Faust exception, MIT-style STK-4.3, others; single functions GPL-2.0-or-later or GPL-3.0 and one AGPL-3.0 (`tabulateNd`), which the licence gate keeps out of generated code (docs/faust.md) | https://github.com/grame-cncm/faustlibraries |
+| Emscripten's run-time library and JavaScript | MIT or NCSA; its C and C++ libraries MIT and Apache-2.0 with LLVM exception | https://github.com/emscripten-core/emscripten |
+
 ## E-graph optimiser (`crates/sir-egraph`)
 
 | crate | licence | why |
