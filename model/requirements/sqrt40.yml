@@ -2,7 +2,7 @@ schemaVersion: 3
 requirements:
 - id: REQ-TC-1580
   title: 40-bit division is correctly rounded by a reciprocal iteration with an exact rounding test
-  text: When a program divides two 40-bit floating-point values, the toolchain shall return the quotient rounded
+  text: When a program divides 40-bit float values, the toolchain shall return the quotient rounded
     to nearest (0.5 ulp) for every pair of operands, with a zero for a quotient below 2^-126, an infinity for one
     that overflows, and the zeros, infinities and NaNs of the division it replaces.
   status: draft
@@ -30,7 +30,7 @@ requirements:
 - id: REQ-TC-1581
   title: The 40-bit square root is correctly rounded by a reciprocal square root iteration with an exact
     rounding test
-  text: When a program takes the square root of a 40-bit floating-point value, the toolchain shall return the root
+  text: When a program takes the square root of a 40-bit float value, the toolchain shall return the root
     rounded to nearest (0.5 ulp) for every operand, a zero of the operand's sign for a zero or a subnormal
     encoding, infinity for positive infinity and NaN for a negative operand or NaN.
   status: draft
@@ -55,10 +55,10 @@ requirements:
     cases); crates/sharc-cc/tests/f40_c.rs f40_division_and_sqrt_many_cases.
 - id: REQ-TC-1582
   title: 40-bit division and square root do not depend on the seed tables beyond their documented accuracy
-  text: When the 40-bit division or square root starts from the processor's RECIPS or RSQRTS seed, the toolchain
-    shall return the correctly rounded result for any seed of the accuracy the processor's documentation states
-    (a reciprocal within 2^-8 and a reciprocal square root within 2^-4, relative, over the seed's table
-    interval).
+  text: When a program divides 40-bit float values or a program takes the square root of a 40-bit float value, the
+    toolchain shall return the correctly rounded result for any seed of RECIPS and RSQRTS that has the accuracy
+    the processor's documentation states (a reciprocal within 2^-8 and a reciprocal square root within 2^-4,
+    relative, over the seed's table interval).
   status: draft
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. The seed tables are not published (docs/open-questions.md item 12);
@@ -80,9 +80,9 @@ requirements:
     every 24-bit head with the model's seeds).
 - id: REQ-TC-1583
   title: 40-bit division and square root cost a bounded number of cycles without loops
-  text: When a program divides 40-bit floating-point values or takes a 40-bit square root of normal operands,
-    the toolchain shall execute the run-time routine in straight-line code whose cycles per call stay within
-    the budget its test holds for each simulated processor.
+  text: When a program divides 40-bit float values or a program takes the square root of a 40-bit float value, the
+    toolchain shall execute, for normal operands, straight-line code of the run-time library whose cycles per
+    call stay within the budget its test holds for each simulated processor.
   status: draft
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. Before, the routines were C with 64-bit integer arithmetic and a
@@ -98,3 +98,78 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/f40_exact.rs routines_stay_within_their_cycle_budgets (adsp-2146x and
     adsp-2156x); the 40-bit libm cycle tables of docs/libm.md are printed by tests/libm40_sim.rs and
     tests/libm40b.rs.
+- id: REQ-TC-1584
+  title: asinhf with a stated error bound
+  text: When a program calls a float inverse hyperbolic function, the toolchain shall return from asinhf the inverse
+    hyperbolic sine of the argument within 1 ulp, with the same result bits in every build mode, as an odd and monotone function, the argument itself
+    for a zero, a subnormal encoding or an infinity, and NaN for NaN.
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. crates/libsharc-rt/src/libm/invhyp.c: log(x + sqrt(x^2 + 1)) with the
+    argument of the logarithm as a float pair, a polynomial below 1/4 and log x + ln 2 from 2^13 on. Under a
+    32-bit double or long double <math.h> maps asinh and asinhl to it.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/libm_host.rs unary_functions_within_bounds (every 257th encoding, all
+    2^32 with SHARC_LIBM_EXHAUSTIVE=1, against binary64; class, zero sign, symmetry and monotonicity);
+    crates/sharc-cc/tests/libm_sim.rs simulator_equals_host_and_cycles_within_budget.
+- id: REQ-TC-1585
+  title: acoshf with a stated error bound
+  text: When a program calls a float inverse hyperbolic function, the toolchain shall return from acoshf the inverse
+    hyperbolic cosine of the argument within 1 ulp, with the same result bits in every build mode, as a monotone function, +0 for 1, infinity
+    for positive infinity and NaN for an argument below 1 or NaN.
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. crates/libsharc-rt/src/libm/invhyp.c: log(x + sqrt(x^2 - 1)) with the
+    argument of the logarithm as a float pair; below 5/4 sqrt(2t) (1 + t Q(t)) for t = x - 1 with the square
+    root as a pair (Q: scripts/libm/fit.py acosh1); log x + ln 2 from 2^13 on.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/libm_host.rs unary_functions_within_bounds;
+    crates/sharc-cc/tests/libm_sim.rs simulator_equals_host_and_cycles_within_budget.
+- id: REQ-TC-1586
+  title: atanhf with a stated error bound
+  text: When a program calls a float inverse hyperbolic function, the toolchain shall return from atanhf the inverse
+    hyperbolic tangent of the argument within 1 ulp, with the same result bits in every build mode, as an odd and monotone function, the argument
+    itself for a zero or a subnormal encoding, an infinity of the argument's sign for +-1 and NaN for an
+    argument beyond +-1 or NaN.
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. crates/libsharc-rt/src/libm/invhyp.c: log((1 + x)/(1 - x))/2, the
+    quotient as a float with its exact residual; a polynomial below 1/4.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/libm_host.rs unary_functions_within_bounds;
+    crates/sharc-cc/tests/libm_sim.rs simulator_equals_host_and_cycles_within_budget.
+- id: REQ-TC-1587
+  title: <math.h> names the inverse hyperbolic functions in every provided format
+  text: When the compiler compiles a translation unit, the toolchain shall have <math.h> declare asinhf, acoshf and
+    atanhf and map asinh, acosh, atanh and their long double names to the functions of the type's format, the
+    float functions at 32 bits and the 40-bit functions at 40 bits.
+  status: draft
+  notes: |-
+    Drafted by agent sqrt40 on 2026-12-22. Before, the names existed under a 40-bit double or long double only.
+    crates/cfront/src/headers.rs.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/math_long_double.rs math_h_names_the_inverse_hyperbolic_functions.

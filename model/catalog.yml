@@ -633,6 +633,17 @@ catalog:
   - id: EVT-RT-F40-ATAN
     name: a program calls a 40-bit inverse trigonometric function
     definition: A C program calls atan, atan2, asin or acos with -fdouble=40, or the __sharc_<name>40 function itself.
+  - id: EVT-RT-F40-DIVIDE
+    name: a program divides 40-bit float values
+    definition: A C program evaluates a / b on two values of the 40-bit float format (__f40, or double and long double
+      in that format) at run time; the compiler calls __sharc_fdiv40 (docs/abi.md).
+  - id: EVT-RT-F40-SQRT
+    name: a program takes the square root of a 40-bit float value
+    definition: A C program evaluates __builtin_sqrtf40, or sqrt with a 40-bit double, on a value of the 40-bit float
+      format at run time; the compiler calls __sharc_fsqrt40 (docs/abi.md).
+  - id: EVT-RT-INVHYPF
+    name: a program calls a float inverse hyperbolic function
+    definition: A C program calls asinhf, acoshf or atanhf of <math.h>, or asinh, acosh or atanh with a 32-bit double.
   - id: EVT-RT-FP-ENCODING
     name: the library converts a floating value
     definition: libsharc-rt's formatting and reading functions (docs/stdio.md) take apart or put together the encoding of a

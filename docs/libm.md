@@ -25,6 +25,15 @@ program without math calls links exactly as without libm. With `-nostdlib`, `-lm
 - The format has no subnormals (PGR 11-6): a subnormal encoding reads as a zero of its sign,
   and a result whose exact value lies below 2^-126 may be +-0 or +-2^-126.
 - No errno and no exception flags (`math_errhandling` is 0).
+- `asinhf`, `acoshf` and `atanhf` (libm `invhyp.c`): the logarithm of an argument kept as a
+  float pair (x + sqrt(x^2 +- 1) from Dekker's product, a two-sum and a square root with its
+  exact residual; (1 + x)/(1 - x) as the rounded quotient with its exact residual), so only
+  the last addition rounds; polynomials where the logarithm would cancel (|x| < 1/4, and
+  `acoshf` below 5/4 as sqrt(2t)(1 + t Q(t)), t = x - 1). `asinhf` and `atanhf` return a zero,
+  a subnormal encoding and any |x| < 2^-12 as it is; `acoshf(1)` is +0, below 1 NaN;
+  `atanhf(+-1)` is +-infinity, beyond NaN.
+- Error bounds are in ulps of the exact result read as a real number (no rounding of the
+  reference): an error of 0.5 means correctly rounded.
 - In the default mode `double` is `float`, and the double names (`sin`, `exp`, ...) are
   object-like macros for the float functions. With `-fdouble64` only the float functions exist;
   a double call fails to link with the function named.
@@ -81,11 +90,14 @@ and the host model).
 | sinhf | 2 | 1.600 | all | 168 |
 | coshf | 2 | 1.031 | all | 179 |
 | tanhf | 2 | 1.485 | all | 169 |
+| asinhf | 1 | 0.529 | all | 275 |
+| acoshf | 1 | 0.548 | all | 273 |
+| atanhf | 1 | 0.556 | all | 245 |
 | powf | 1 | 0.523 | pairs | 359 |
 | hypotf | 1 | 0.500 | pairs | 184 |
 | cbrtf | 1 | 0.500 | all | 162 |
 
-Monotonicity (exp, log, atan, tanh, sinh, asin, cbrt families) and odd/even symmetry hold
+Monotonicity (exp, log, atan, tanh, sinh, asin, cbrt families, asinhf, acoshf, atanhf) and odd/even symmetry hold
 exactly on every input swept. Arguments of sinf/cosf/tanf with |x| >= 256 take the integer
 Payne-Hanek path (64-bit products), about 2x the cycles above.
 
@@ -212,8 +224,8 @@ Which source provides each function `<math.h>` maps under `-fdouble=40`
 | fmod, remainder, remquo | `f40_fmod.c` |
 | atan, atan2, asin, acos | `f40_atan.c` |
 
-`asinh`, `acosh` and `atanh` exist in the 40-bit format only (`<math.h>` names them under a
-40-bit `double` or `long double`); the float library has no inverse hyperbolic functions.
+`asinh`, `acosh` and `atanh` under a 32-bit `double` are the float functions `asinhf`, `acoshf`
+and `atanhf` (above).
 
 The release gate for the unary functions is the ignored test `exhaustive_sweep` of
 tests/libm40_host.rs: all 2^40 encodings of a function against the reference

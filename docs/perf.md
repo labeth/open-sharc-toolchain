@@ -1951,4 +1951,5 @@ The 40-bit library functions that divide or take a root (cycles per call, 2146x 
 | atan2 | 699 / 770 | 458 / 538 |
 
 Their results are the same bits as before (a correctly rounded result has one value); the
-sources of those functions did not change.
+sources of those functions did not change. The float library gained `asinhf`, `acoshf` and
+`atanhf` (275, 273 and 245 cycles per call on the 2146x; docs/libm.md).

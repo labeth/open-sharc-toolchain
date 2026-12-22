@@ -86,16 +86,18 @@ fn mul64(x: u32, y: u32) -> (u32, u32) {
     )
 }
 
-/// `(hi:lo) + add`, doubled when `double`, as the four ALU instructions compute it (modulo
-/// 2^64), and then the sign of `hi - m` taken modulo 2^32: whether the routine rounds up.
-fn rounds_up((hi, lo): (u32, u32), add: u32, double: bool, m: u32) -> bool {
+/// `(hi:lo) + add` as the two ALU instructions compute it (modulo 2^64).
+fn add64((hi, lo): (u32, u32), add: u32) -> (u32, u32) {
     let (lo, carry) = lo.overflowing_add(add);
-    let hi = hi.wrapping_add(carry as u32);
-    let hi = if double {
-        hi.wrapping_add(hi).wrapping_add(lo >> 31)
-    } else {
-        hi
-    };
+    (hi.wrapping_add(carry as u32), lo)
+}
+
+/// Whether the routine rounds up: `hi:lo`, doubled when `double` (modulo 2^64, as the two
+/// conditional ALU instructions do), is below `m` 2^32, read from the sign of the high
+/// words' difference modulo 2^32.
+fn rounds_up((hi, lo): (u32, u32), double: bool, m: u32) -> bool {
+    let doubled = hi.wrapping_add(hi).wrapping_add(lo >> 31);
+    let hi = if double { doubled } else { hi };
     (hi.wrapping_sub(m) as i32) < 0
 }
 
@@ -127,7 +129,7 @@ fn div_steps(ma: u32, mb: u32, seed: &dyn Fn(u64) -> u64) -> Trace {
     let x = ((ma << 15) << lt as u32).wrapping_sub(w);
     let j = fix(mul(float(x), r2), -14) as i32;
     let q0 = (g << 8).wrapping_add((j >> 1) as u32);
-    let up = rounds_up(mul64(q0, mb), mb >> 1, !lt, ma);
+    let up = rounds_up(add64(mul64(q0, mb), mb >> 1), !lt, ma);
     Trace {
         g,
         q0,
@@ -155,7 +157,7 @@ fn sqrt_steps(m: u32, odd: bool, seed: &dyn Fn(u64) -> u64) -> Trace {
     let x = ((m << 15) << !odd as u32).wrapping_sub(p);
     let j = fix(mul(float(x), y3), 6) as i32;
     let q0 = (g << 8).wrapping_add((j >> 1) as u32);
-    let up = rounds_up(mul64(q0, q0), q0, odd, m);
+    let up = rounds_up(add64(mul64(q0, q0), q0), odd, m);
     Trace {
         g,
         q0,
@@ -201,35 +203,78 @@ fn div_exact(ma: u32, mb: u32) -> u32 {
     (q + (2 * r > d || (2 * r == d && q & 1 == 1)) as u128) as u32
 }
 
-/// The bounds of the derivation for a seed of the documented accuracy (`tight`), or only
-/// what the rounding step needs: with Q the exact result as a real number, |Q - 2^8 G| at
-/// most `far` and Q - q0 in (-0.26, 0.76), or in (-1/2, 3/2). `num / den` is Q (`square`:
-/// Q^2).
-fn check_trace(t: Trace, (num, den): (u128, u128), square: bool, tight: Option<i128>) -> bool {
-    // k < scale * Q, exactly, for an integer k (scale > 0)
-    let below = |k: i128, scale: i128| {
+/// The exact result Q of an operation as a real number: `num / den`, or the square root of
+/// that (`square`).
+#[derive(Clone, Copy)]
+struct Exact {
+    num: u128,
+    den: u128,
+    square: bool,
+}
+
+impl Exact {
+    fn quotient(ma: u32, mb: u32) -> Exact {
+        Exact {
+            num: dividend(ma, mb),
+            den: mb as u128,
+            square: false,
+        }
+    }
+
+    fn root(m: u32, odd: bool) -> Exact {
+        Exact {
+            num: radicand(m, odd),
+            den: 1,
+            square: true,
+        }
+    }
+
+    /// k < scale * Q, exactly, for an integer k (scale > 0).
+    fn above(&self, k: i128, scale: i128) -> bool {
         if k <= 0 {
             return true;
         }
         let (k, s) = (k as u128, scale as u128);
-        if square {
-            k * k * den < s * s * num
+        if self.square {
+            k * k * self.den < s * s * self.num
         } else {
-            k * den < s * num
+            k * self.den < s * self.num
         }
-    };
-    let (g, q0) = ((t.g as i128) << 8, t.q0 as i128);
-    // q0 is taken modulo 2^32: the value next to Q
-    let q0 = if q0 < 1 << 30 { q0 + (1 << 32) } else { q0 };
-    match tight {
-        Some(far) => {
-            below(g - far, 1)
-                && !below(g + far, 1)
-                && below(100 * q0 - 26, 100)
-                && !below(100 * q0 + 76, 100)
-        }
-        None => below(2 * q0 - 1, 2) && !below(2 * q0 + 3, 2),
     }
+
+    /// The bounds of the derivation for a seed of the documented accuracy (`tight`), or only
+    /// what the rounding step needs: |Q - 2^8 G| at most `tight` and Q - q0 in
+    /// (-0.26, 0.76), or Q - q0 in (-1/2, 3/2).
+    fn bounds(&self, t: Trace, tight: Option<i128>) -> bool {
+        let (g, q0) = ((t.g as i128) << 8, t.q0 as i128);
+        // q0 is taken modulo 2^32: the value next to Q
+        let q0 = if q0 < 1 << 30 { q0 + (1 << 32) } else { q0 };
+        let Some(far) = tight else {
+            return self.above(2 * q0 - 1, 2) && !self.above(2 * q0 + 3, 2);
+        };
+        let estimate = self.above(g - far, 1) && !self.above(g + far, 1);
+        let before_rounding = self.above(100 * q0 - 26, 100) && !self.above(100 * q0 + 76, 100);
+        estimate && before_rounding
+    }
+}
+
+/// The model's division of `ma` by `mb` with `seed` is exact and inside the bounds.
+// TRLC-LINKS: REQ-TC-1580, REQ-TC-1582
+fn expect_div((ma, mb): (u32, u32), seed: &dyn Fn(u64) -> u64, tight: Option<i128>) {
+    let t = div_steps(ma, mb, seed);
+    assert_eq!(t.q, div_exact(ma, mb), "{ma:08X} / {mb:08X}: {t:X?}");
+    let inside = Exact::quotient(ma, mb).bounds(t, tight);
+    assert!(inside, "{ma:08X} / {mb:08X}: {t:X?}");
+}
+
+/// The model's square root of the significand `m` (biased exponent odd: `odd`) with `seed`
+/// is exact and inside the bounds.
+// TRLC-LINKS: REQ-TC-1581, REQ-TC-1582
+fn expect_sqrt((m, odd): (u32, bool), seed: &dyn Fn(u64) -> u64, tight: Option<i128>) {
+    let t = sqrt_steps(m, odd, seed);
+    assert_eq!(t.q, sqrt_exact(m, odd), "sqrt {m:08X} odd {odd}: {t:X?}");
+    let inside = Exact::root(m, odd).bounds(t, tight);
+    assert!(inside, "sqrt {m:08X} odd {odd}: {t:X?}");
 }
 
 // ---------------------------------------------------------------- seeds
@@ -307,52 +352,56 @@ fn near_midpoint_dividends(mb: u32) -> Vec<u32> {
     for _ in 0..5 {
         inv = inv.wrapping_mul(2u64.wrapping_sub((mb as u64).wrapping_mul(inv)));
     }
-    let mut v = Vec::new();
-    for d in [1i64, -1, 3, -3] {
-        // ma 2^32 (ma < mb): 2 q + 1 = d / mb modulo 2^33; ma 2^31: modulo 2^32, plus 2^32
-        for k in [33u32, 32] {
-            let t = (d as u64).wrapping_mul(inv) & ((1u64 << k) - 1);
-            let t = if k == 32 { t | 1 << 32 } else { t };
-            let n2 = t as i128 * mb as i128 - d as i128;
-            let ma = n2 >> k;
-            let fits = (1 << 31..1i128 << 32).contains(&ma) && n2 == ma << k;
-            if fits && ((ma as u32) < mb) == (k == 33) {
-                v.push(ma as u32);
-            }
-        }
+    let cases = [1i64, -1, 3, -3]
+        .into_iter()
+        .flat_map(|d| [(d, 33), (d, 32)]);
+    cases
+        .filter_map(|c| midpoint_dividend(mb, inv, c))
+        .collect()
+}
+
+/// The dividend ma with (2 q + 1) mb = 2 n + d, if there is one: n = ma 2^32 and ma < mb
+/// (`k` = 33: 2 q + 1 = d / mb modulo 2^33) or n = ma 2^31 and ma >= mb (`k` = 32: modulo
+/// 2^32, plus 2^32). `inv` is the inverse of the odd `mb` modulo 2^64.
+fn midpoint_dividend(mb: u32, inv: u64, (d, k): (i64, u32)) -> Option<u32> {
+    let t = (d as u64).wrapping_mul(inv) & ((1u64 << k) - 1);
+    let t = if k == 32 { t | 1 << 32 } else { t };
+    let n2 = t as i128 * mb as i128 - d as i128;
+    let ma = n2 >> k;
+    let fits = (1 << 31..1i128 << 32).contains(&ma) && n2 == ma << k;
+    (fits && ((ma as u32) < mb) == (k == 33)).then_some(ma as u32)
+}
+
+/// Roots q with many trailing zeros or ones (where (q + 1/2)^2 is close to a multiple of
+/// 2^31 or 2^32), next to sqrt(2) 2^31 and at both ends of the range.
+fn hard_roots() -> Vec<u64> {
+    let mut qs = vec![(1u64 << 32) - 1, 1 << 31, 0xB504_F333, 0xB504_F334];
+    for d in (8..32u32).flat_map(|j| (1..=12u64).map(move |t| t << j)) {
+        qs.extend([(1u64 << 32).saturating_sub(d), (1u64 << 31) + d]);
+        qs.extend([(1u64 << 32).saturating_sub(d + 1), (1u64 << 31) + d - 1]);
+        qs.push(0xB504_F334 + d);
     }
-    v
+    qs.retain(|q| (1 << 31..1u64 << 32).contains(q));
+    qs
+}
+
+/// The operands of parity `odd` around a root `q`: the largest N below (q + 1/2)^2, the
+/// smallest above, and the ones around q^2, as significands.
+fn operands_around(q: u64, odd: bool) -> impl Iterator<Item = (u32, bool)> {
+    let k = 32 - odd as u32;
+    let ms = [(q * q + q) >> k, (q * q) >> k];
+    let ms = ms.into_iter().flat_map(|m| [m - 1, m, m + 1]);
+    ms.filter(|m| (1 << 31..1u64 << 32).contains(m))
+        .map(move |m| (m as u32, odd))
 }
 
 /// Square-root operands (significand, odd biased exponent) on both sides of a midpoint
-/// q + 1/2, for q with many trailing zeros or ones (where (q + 1/2)^2 is close to a
-/// multiple of 2^31 or 2^32), and the exact squares with their neighbours.
+/// q + 1/2 for the roots of [`hard_roots`], and the exact squares with their neighbours.
 // TRLC-LINKS: REQ-TC-1581
 fn sqrt_hard_cases() -> Vec<(u32, bool)> {
-    let mut qs: Vec<u64> = Vec::new();
-    for j in 8..32u32 {
-        for t in 1..=12u64 {
-            let d = t << j;
-            qs.extend([(1u64 << 32).saturating_sub(d), (1u64 << 31) + d]);
-            qs.extend([(1u64 << 32).saturating_sub(d + 1), (1u64 << 31) + d - 1]);
-            qs.push(0xB504_F334 + d);
-        }
-    }
-    qs.extend([(1u64 << 32) - 1, 1 << 31, 0xB504_F333, 0xB504_F334]);
-    let mut v = Vec::new();
-    for q in qs.into_iter().filter(|q| (1 << 31..1u64 << 32).contains(q)) {
-        for odd in [false, true] {
-            let k = 32 - odd as u32;
-            // the largest N below (q + 1/2)^2, the smallest above, and around q^2
-            for n in [(q * q + q) as u128, (q * q) as u128] {
-                for m in [(n >> k) as i128 - 1, (n >> k) as i128, (n >> k) as i128 + 1] {
-                    if (1 << 31..1i128 << 32).contains(&m) {
-                        v.push((m as u32, odd));
-                    }
-                }
-            }
-        }
-    }
+    let roots = hard_roots();
+    let both = roots.iter().flat_map(|&q| [(q, false), (q, true)]);
+    let mut v: Vec<(u32, bool)> = both.flat_map(|(q, odd)| operands_around(q, odd)).collect();
     v.sort_unstable();
     v.dedup();
     v
@@ -392,83 +441,71 @@ fn div_cases(r: &mut Rng, n: usize) -> Vec<(u32, u32)> {
 fn sequence_is_exact_with_the_model_seeds() {
     let mut r = Rng(0x40F4_0E8A_C700_0001);
     let n = 2_000_000;
-    for (ma, mb) in div_cases(&mut r, n) {
-        let t = div_steps(ma, mb, &recips);
-        assert_eq!(t.q, div_exact(ma, mb), "{ma:08X} / {mb:08X}: {t:X?}");
-        let q = (dividend(ma, mb), mb as u128);
-        assert!(
-            check_trace(t, q, false, Some(1690)),
-            "{ma:08X} / {mb:08X}: {t:X?}"
-        );
+    for c in div_cases(&mut r, n) {
+        expect_div(c, &recips, Some(1690));
     }
     let mut roots = sqrt_hard_cases();
     eprintln!("{} hard square roots", roots.len());
     roots.extend((0..n).map(|k| (r.sig(), k & 1 == 1)));
-    for (m, odd) in roots {
-        let t = sqrt_steps(m, odd, &rsqrts);
-        assert_eq!(t.q, sqrt_exact(m, odd), "sqrt {m:08X} odd {odd}: {t:X?}");
-        let q = (radicand(m, odd), 1);
-        assert!(
-            check_trace(t, q, true, Some(1434)),
-            "sqrt {m:08X} odd {odd}: {t:X?}"
-        );
+    for c in roots {
+        expect_sqrt(c, &rsqrts, Some(1434));
     }
 }
 
-/// The division of every table interval with seeds of relative error up to `bound`:
-/// `tight` asserts the derivation's bounds (the documented accuracy).
-fn div_with_seeds(bound: f64, tight: Option<i128>, r: &mut Rng) -> usize {
-    let mut cases = 0;
-    for i in 0..128u32 {
-        let seeds = recip_seeds(i, bound);
-        for _ in 0..60 {
-            let mb = interval_sig(i, 7, r);
-            let mut az = vec![r.sig(), r.sig(), mb, (mb - 1) | 0x8000_0000, 0xFFFF_FFFF];
-            az.extend(near_midpoint_dividends(mb).into_iter().take(2));
-            // the midpoint dividends belong to the odd divisor mb | 1 of the same interval
-            for (k, &ma) in az.iter().enumerate() {
-                let mb = if k >= 5 { mb | 1 } else { mb };
-                for s in &seeds {
-                    let t = div_steps(ma, mb, &|_| *s);
-                    assert_eq!(t.q, div_exact(ma, mb), "{ma:08X} / {mb:08X} seed {s:X}");
-                    let q = (dividend(ma, mb), mb as u128);
-                    assert!(
-                        check_trace(t, q, false, tight),
-                        "{ma:08X} / {mb:08X} seed {s:X}"
-                    );
-                    cases += 1;
-                }
-            }
-        }
+/// The relative accuracy of a seed table and what to assert with it: the derivation's
+/// bounds with |Q - 2^8 G| at most `tight` (the documented accuracy), or the rounding
+/// step's only.
+#[derive(Clone, Copy)]
+struct SeedBound {
+    bound: f64,
+    tight: Option<i128>,
+}
+
+/// The divisions of reciprocal table interval `i` with every seed the accuracy allows;
+/// how many.
+fn div_interval(i: u32, b: SeedBound, r: &mut Rng) -> usize {
+    let seeds = recip_seeds(i, b.bound);
+    let mut pairs = Vec::new();
+    for _ in 0..60 {
+        let mb = interval_sig(i, 7, r);
+        let az = [r.sig(), r.sig(), mb, (mb - 1) | 0x8000_0000, 0xFFFF_FFFF];
+        pairs.extend(az.map(|ma| (ma, mb)));
+        // the midpoint dividends belong to the odd divisor mb | 1 of the same interval
+        let mid = near_midpoint_dividends(mb).into_iter().take(2);
+        pairs.extend(mid.map(|ma| (ma, mb | 1)));
     }
-    cases
+    for &c in &pairs {
+        seeds.iter().for_each(|s| expect_div(c, &|_| *s, b.tight));
+    }
+    pairs.len() * seeds.len()
+}
+
+/// The division of every table interval with seeds of relative error up to `b.bound`.
+fn div_with_seeds(b: SeedBound, r: &mut Rng) -> usize {
+    (0..128).map(|i| div_interval(i, b, r)).sum()
+}
+
+/// The square roots of interval `i` of 64 of one exponent parity with every seed the
+/// accuracy allows; how many.
+fn sqrt_interval((i, odd): (u32, bool), b: SeedBound, r: &mut Rng) -> usize {
+    let seeds = rsqrt_seeds(i, odd, b.bound);
+    let mut ms: Vec<u32> = (0..120).map(|_| interval_sig(i, 6, r)).collect();
+    let inside = |&&(m, o): &&(u32, bool)| o == odd && (m >> 25) & 63 == i;
+    ms.extend(sqrt_hard_cases().iter().filter(inside).map(|c| c.0));
+    for &m in &ms {
+        seeds
+            .iter()
+            .for_each(|s| expect_sqrt((m, odd), &|_| *s, b.tight));
+    }
+    ms.len() * seeds.len()
 }
 
 /// The square root likewise, over the 64 intervals of both exponent parities.
-fn sqrt_with_seeds(bound: f64, tight: Option<i128>, r: &mut Rng) -> usize {
-    let hard = sqrt_hard_cases();
-    let mut cases = 0;
-    for odd in [false, true] {
-        for i in 0..64u32 {
-            let seeds = rsqrt_seeds(i, odd, bound);
-            let mut ms: Vec<u32> = (0..120).map(|_| interval_sig(i, 6, r)).collect();
-            let inside = |&&(m, o): &&(u32, bool)| o == odd && (m >> 25) & 63 == i;
-            ms.extend(hard.iter().filter(inside).map(|c| c.0));
-            for m in ms {
-                for s in &seeds {
-                    let t = sqrt_steps(m, odd, &|_| *s);
-                    assert_eq!(t.q, sqrt_exact(m, odd), "sqrt {m:08X} odd {odd} seed {s:X}");
-                    let q = (radicand(m, odd), 1);
-                    assert!(
-                        check_trace(t, q, true, tight),
-                        "sqrt {m:08X} odd {odd} seed {s:X}"
-                    );
-                    cases += 1;
-                }
-            }
-        }
-    }
-    cases
+fn sqrt_with_seeds(b: SeedBound, r: &mut Rng) -> usize {
+    let intervals = [false, true]
+        .into_iter()
+        .flat_map(|odd| (0..64).map(move |i| (i, odd)));
+    intervals.map(|c| sqrt_interval(c, b, r)).sum()
 }
 
 /// Both routines are exact for every seed table that meets the documented accuracy
@@ -478,47 +515,47 @@ fn sqrt_with_seeds(bound: f64, tight: Option<i128>, r: &mut Rng) -> usize {
 #[test]
 fn sequence_is_exact_for_any_seed_of_the_documented_accuracy() {
     let mut r = Rng(0x5EED_40F4_0000_0003);
-    let d = div_with_seeds(1.0 / 256.0, Some(1690), &mut r);
-    let s = sqrt_with_seeds(1.0 / 16.0, Some(1434), &mut r);
-    let d8 = div_with_seeds(1.0 / 32.0, None, &mut r);
-    let s2 = sqrt_with_seeds(1.0 / 8.0, None, &mut r);
+    let bound = |bound: f64, tight: Option<i128>| SeedBound { bound, tight };
+    let d = div_with_seeds(bound(1.0 / 256.0, Some(1690)), &mut r);
+    let s = sqrt_with_seeds(bound(1.0 / 16.0, Some(1434)), &mut r);
+    let d8 = div_with_seeds(bound(1.0 / 32.0, None), &mut r);
+    let s2 = sqrt_with_seeds(bound(1.0 / 8.0, None), &mut r);
     eprintln!("any seed: {d} + {d8} divisions, {s} + {s2} square roots");
 }
 
-/// Every 24-bit operand of the square root's estimate (both parities, the low 8 bits of the
-/// significand clear and set) and every 24-bit divisor with five dividends: exact, inside
-/// the bounds (`cargo test --release -p sharc-cc --test f40_exact -- --ignored`).
-// TRLC-LINKS: REQ-TC-1582
-#[test]
-#[ignore]
-fn sequence_is_exact_on_every_estimate_operand() {
-    let mut r = Rng(0xE8A0_57ED_0000_0005);
+/// Every 24-bit operand of the square root's estimate: both parities, the low 8 bits of
+/// the significand clear and set.
+fn every_root_head() {
     for m in (0x80_0000u32..0x100_0000).flat_map(|h| [h << 8, h << 8 | 0xFF]) {
-        for odd in [false, true] {
-            let t = sqrt_steps(m, odd, &rsqrts);
-            assert_eq!(t.q, sqrt_exact(m, odd), "sqrt {m:08X} odd {odd}");
-            assert!(check_trace(t, (radicand(m, odd), 1), true, Some(1434)));
-        }
+        expect_sqrt((m, false), &rsqrts, Some(1434));
+        expect_sqrt((m, true), &rsqrts, Some(1434));
     }
+}
+
+/// Every 24-bit divisor of the quotient's estimate, with five dividends.
+fn every_divisor_head() {
+    let mut r = Rng(0xE8A0_57ED_0000_0005);
     for h in 0x80_0000u32..0x100_0000 {
         let mb = h << 8 | (r.next() as u32 & 0xFF);
-        for ma in [
+        let az = [
             0x8000_0000,
             0xFFFF_FFFF,
             mb,
             (mb - 1) | 0x8000_0000,
             r.sig(),
-        ] {
-            let t = div_steps(ma, mb, &recips);
-            assert_eq!(t.q, div_exact(ma, mb), "{ma:08X} / {mb:08X}");
-            assert!(check_trace(
-                t,
-                (dividend(ma, mb), mb as u128),
-                false,
-                Some(1690)
-            ));
-        }
+        ];
+        az.map(|ma| expect_div((ma, mb), &recips, Some(1690)));
     }
+}
+
+/// Every 24-bit operand of the two estimates: exact, inside the bounds
+/// (`cargo test --release -p sharc-cc --test f40_exact -- --ignored`).
+// TRLC-LINKS: REQ-TC-1582
+#[test]
+#[ignore]
+fn sequence_is_exact_on_every_estimate_operand() {
+    every_root_head();
+    every_divisor_head();
 }
 
 // ---------------------------------------------------------------- the routines in the simulator
@@ -577,42 +614,57 @@ fn linked(cpu: Cpu) -> Result<&'static sharc_obj::Object, String> {
         .map_err(|e| e.clone())
 }
 
+/// The address of a symbol of the executable.
+fn symbol(exe: &sharc_obj::Object, name: &str) -> Result<u32, String> {
+    let x = exe.symbols.iter().find(|x| x.name == name);
+    x.map(|x| x.value).ok_or(format!("no symbol {name}"))
+}
+
+fn poke(s: &mut sharc::Sharc, addr: u32, v: u32) {
+    assert!(s.side.dma_write(addr, sharc::Width::W32, v as u64));
+}
+
+/// The loaded image of [`PROG`] with `sel`, the count and the operands written into it.
+fn loaded(sel: u32, args: &[(u64, u64)], exe: &sharc_obj::Object) -> Result<sharc::Sharc, String> {
+    let mut s = simrun::load(exe)?;
+    poke(&mut s, symbol(exe, "_sel")?, sel);
+    poke(&mut s, symbol(exe, "_count")?, args.len() as u32);
+    let (in0, in1) = (symbol(exe, "_in0")?, symbol(exe, "_in1")?);
+    for (k, &(a, b)) in (0u32..).zip(args) {
+        let (wa, wb) = (arith::f40_words(a), arith::f40_words(b));
+        poke(&mut s, in0 + 2 * k, wa[0]);
+        poke(&mut s, in0 + 2 * k + 1, wa[1]);
+        poke(&mut s, in1 + 2 * k, wb[0]);
+        poke(&mut s, in1 + 2 * k + 1, wb[1]);
+    }
+    s.core.pc = symbol(exe, "_start")?;
+    Ok(s)
+}
+
+/// Runs the program to its idle; the cycles.
+fn run_to_idle(s: &mut sharc::Sharc) -> Result<u64, String> {
+    let mut bus = sharc::NullBus;
+    let mut cycles = 0u64;
+    for _ in 0..50_000_000u32 {
+        if s.core.idle {
+            return Ok(cycles);
+        }
+        let step = s.step(&mut bus);
+        cycles += step.map_err(|e| format!("stopped: {:?} at {:#x}", e, s.core.pc))? as u64;
+    }
+    Err(format!("timeout at pc {:#x}", s.core.pc))
+}
+
 /// One run of [`PROG`] on at most [`CHUNK`] operand pairs: the results and the cycles.
 fn simulate(sel: u32, args: &[(u64, u64)], cpu: Cpu) -> Result<(Vec<u64>, u64), String> {
     assert!(args.len() <= CHUNK);
     let exe = linked(cpu)?;
-    let mut s = simrun::load(exe)?;
-    let sym = |name: &str| {
-        let x = exe.symbols.iter().find(|x| x.name == name);
-        x.map(|x| x.value).ok_or(format!("no symbol {name}"))
-    };
-    let poke = |s: &mut sharc::Sharc, addr: u32, v: u32| {
-        assert!(s.side.dma_write(addr, sharc::Width::W32, v as u64));
-    };
-    poke(&mut s, sym("_sel")?, sel);
-    poke(&mut s, sym("_count")?, args.len() as u32);
-    let (in0, in1, out) = (sym("_in0")?, sym("_in1")?, sym("_out")?);
-    for (k, &(a, b)) in (0u32..).zip(args) {
-        let (wa, wb) = (arith::f40_words(a), arith::f40_words(b));
-        for (i, (x, y)) in (0u32..).zip(wa.into_iter().zip(wb)) {
-            poke(&mut s, in0 + 2 * k + i, x);
-            poke(&mut s, in1 + 2 * k + i, y);
-        }
-    }
-    s.core.pc = sym("_start")?;
-    let mut bus = sharc::NullBus;
-    let (mut steps, mut cycles) = (0u64, 0u64);
-    while !s.core.idle {
-        steps += 1;
-        let step = s.step(&mut bus);
-        cycles += step.map_err(|e| format!("stopped: {:?} at {:#x}", e, s.core.pc))? as u64;
-        if steps > 50_000_000 {
-            return Err(format!("timeout at pc {:#x}", s.core.pc));
-        }
-    }
-    if simrun::read_dm32(&mut s, sym("__sharc_exit_code")?) != Some(7) {
+    let mut s = loaded(sel, args, exe)?;
+    let cycles = run_to_idle(&mut s)?;
+    if simrun::read_dm32(&mut s, symbol(exe, "__sharc_exit_code")?) != Some(7) {
         return Err("exit code".into());
     }
+    let out = symbol(exe, "_out")?;
     let mut word = |k: u32| simrun::read_dm32(&mut s, out + k).unwrap();
     let mut value = |k: u32| arith::f40_from_words(word(2 * k), word(2 * k + 1));
     Ok(((0..args.len() as u32).map(&mut value).collect(), cycles))
@@ -670,13 +722,46 @@ fn div_operands(r: &mut Rng, (ma, mb): (u32, u32)) -> (u64, u64) {
     )
 }
 
-/// The simulator's results of operation `sel` on `args` against `want`, chunk by chunk.
-fn check_sim(sel: u32, args: &[(u64, u64)], cpu: Cpu, want: &dyn Fn(u64, u64) -> u64) {
-    for chunk in args.chunks(CHUNK) {
-        let (got, _) = simulate(sel, chunk, cpu).unwrap();
-        for (&(a, b), g) in chunk.iter().zip(got) {
-            assert_eq!(g, want(a, b), "{cpu:?} op {sel}: {a:010X}, {b:010X}");
+/// The two operations of [`PROG`], by its `sel`.
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Div = 0,
+    Sqrt = 1,
+}
+
+impl Op {
+    /// `sir::arith`'s correctly rounded result (`b` unused by the square root).
+    fn want(self, a: u64, b: u64) -> u64 {
+        match self {
+            Op::Div => arith::fdiv(a, b, FMode::EXT),
+            Op::Sqrt => arith::fsqrt(a, FMode::EXT),
         }
+    }
+
+    /// The model's result for normal operands, packed as the routine packs it.
+    fn model(self, a: u64, b: u64) -> Option<u64> {
+        match self {
+            Op::Div => model_div(a, b),
+            Op::Sqrt => model_sqrt(a),
+        }
+    }
+}
+
+/// The simulator's results of `op` on `args` against `sir::arith`, chunk by chunk.
+fn check_sim(op: Op, args: &[(u64, u64)], cpu: Cpu) {
+    for chunk in args.chunks(CHUNK) {
+        let (got, _) = simulate(op as u32, chunk, cpu).unwrap();
+        for (&(a, b), g) in chunk.iter().zip(got) {
+            assert_eq!(g, op.want(a, b), "{cpu:?} {op:?}: {a:010X}, {b:010X}");
+        }
+    }
+}
+
+/// The model of the routine gives `sir::arith`'s bits on the normal operands of `args`.
+fn check_model(op: Op, args: &[(u64, u64)]) {
+    for &(a, b) in args {
+        let same = op.model(a, b).is_none_or(|m| m == op.want(a, b));
+        assert!(same, "model {op:?}: {a:010X}, {b:010X}");
     }
 }
 
@@ -712,50 +797,48 @@ fn model_sqrt(a: u64) -> Option<u64> {
     Some(pack(false, (e + 127) >> 1, q))
 }
 
-/// Both routines on a processor: every pair of specials, the hard cases at exponents of
-/// both parities and both ends of the range, and the pseudo-random set.
-fn routines_are_exact(cpu: Cpu) {
-    let ext = FMode::EXT;
-    let mut r = Rng(0x40F4_0E8A_0000_0007 + cpu.has_dp() as u64);
-    let mut pairs: Vec<(u64, u64)> = SPECIALS
+/// Division operands: every pair of specials, and significand pairs (random, and next to
+/// a rounding midpoint) at exponents over the whole range.
+fn division_operands(r: &mut Rng) -> Vec<(u64, u64)> {
+    let specials = SPECIALS
         .iter()
-        .flat_map(|&a| SPECIALS.iter().map(move |&b| (a, b)))
-        .collect();
-    let random = chunks() * CHUNK;
-    for c in div_cases(&mut r, random) {
-        pairs.push(div_operands(&mut r, c));
+        .flat_map(|&a| SPECIALS.iter().map(move |&b| (a, b)));
+    let mut pairs: Vec<(u64, u64)> = specials.collect();
+    for c in div_cases(r, chunks() * CHUNK) {
+        pairs.push(div_operands(r, c));
     }
-    for &(a, b) in &pairs {
-        if let Some(m) = model_div(a, b) {
-            assert_eq!(m, arith::fdiv(a, b, ext), "model {a:010X} / {b:010X}");
-        }
-    }
-    check_sim(0, &pairs, cpu, &|a, b| arith::fdiv(a, b, ext));
+    pairs
+}
 
+/// Square-root operands: the specials, the hard cases at exponents of the wanted parity
+/// (next to either end of the range, or any), random ones (one in 64 negative), and the
+/// smallest and largest significand of every exponent.
+fn root_operands(r: &mut Rng) -> Vec<u64> {
     let mut roots: Vec<u64> = SPECIALS.to_vec();
     for (k, (m, odd)) in (0u64..).zip(sqrt_hard_cases()) {
-        // an exponent of the wanted parity: next to either end of the range, or any
         let e = [2, 252, 2 * (1 + r.next() % 126)][(k % 3) as usize] - odd as u64;
         roots.push(pack(false, e, m));
     }
-    for k in 0..random {
-        roots.push(pack(k % 64 == 0, exponent(&mut r), r.sig()));
+    for k in 0..chunks() * CHUNK {
+        roots.push(pack(k % 64 == 0, exponent(r), r.sig()));
     }
     for e in 1..255 {
         roots.extend([pack(false, e, 1 << 31), pack(false, e, u32::MAX)]);
     }
-    for &a in &roots {
-        if let Some(m) = model_sqrt(a) {
-            assert_eq!(m, arith::fsqrt(a, ext), "model sqrt {a:010X}");
-        }
+    roots
+}
+
+/// Both routines on a processor: the model and the simulator give `sir::arith`'s bits.
+fn routines_are_exact(cpu: Cpu) {
+    let mut r = Rng(0x40F4_0E8A_0000_0007 + cpu.has_dp() as u64);
+    let pairs = division_operands(&mut r);
+    let roots: Vec<(u64, u64)> = root_operands(&mut r).iter().map(|&a| (a, 0)).collect();
+    for (op, args) in [(Op::Div, &pairs), (Op::Sqrt, &roots)] {
+        check_model(op, args);
+        check_sim(op, args, cpu);
     }
-    let args: Vec<(u64, u64)> = roots.iter().map(|&a| (a, 0)).collect();
-    check_sim(1, &args, cpu, &|a, _| arith::fsqrt(a, ext));
-    eprintln!(
-        "{cpu:?}: {} divisions, {} square roots",
-        pairs.len(),
-        roots.len()
-    );
+    let (d, s) = (pairs.len(), roots.len());
+    eprintln!("{cpu:?}: {d} divisions, {s} square roots");
 }
 
 /// `__sharc_fdiv40` and `__sharc_fsqrt40` on the adsp-2146x give `sir::arith`'s correctly

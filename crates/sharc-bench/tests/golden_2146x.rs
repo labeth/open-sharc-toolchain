@@ -283,6 +283,10 @@ mod libsharc_rt_src {
         ("trig.c", include_str!("../../libsharc-rt/src/libm/trig.c")),
         ("atan.c", include_str!("../../libsharc-rt/src/libm/atan.c")),
         ("hyp.c", include_str!("../../libsharc-rt/src/libm/hyp.c")),
+        (
+            "invhyp.c",
+            include_str!("../../libsharc-rt/src/libm/invhyp.c"),
+        ),
         ("pow.c", include_str!("../../libsharc-rt/src/libm/pow.c")),
     ];
     pub fn libm_source(src: &str) -> String {
