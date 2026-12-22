@@ -5,11 +5,12 @@ requirements:
   text: When the compiler selects a function with 40-bit float arithmetic, the toolchain shall place the switches
     of MODE1 RND32 where their estimated cost over the whole function is least, so a loop whose float
     operations are all 40-bit ones has none inside.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rnd40 on 2026-12-22 under ADR-TC-DOUBLE40. crates/sharc-cc/src/rndmode.rs, rndmode/cut.rs
     (docs/perf.md, Rounding-mode placement): a minimum cut between the operations that need 32-bit and those
     that need 40-bit rounding. SHARC_CC_RND_PLACE=0 keeps the windows of instruction selection.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 17 loops on both simulated CPUs bit-identical to sir::arith (rnd40_sim); 420 random mixed programs agree; a forward check of every path falls back to the old switches; code without 40-bit operations unchanged (72 of 72 listings).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -25,11 +26,12 @@ requirements:
   title: Every operation runs in the rounding mode it needs
   text: When the compiler places the switches of a function, the toolchain shall check on every path that each
     operation runs in the mode it needs, and keep the switches around each operation when the check fails.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rnd40 on 2026-12-22 under ADR-TC-DOUBLE40. crates/sharc-cc/src/rndmode.rs check, a
     forward data-flow analysis that does not use the cut. Operations are exempt only where sir::arith gives
     the same bits in both modes.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 17 loops on both simulated CPUs bit-identical to sir::arith (rnd40_sim); 420 random mixed programs agree; a forward check of every path falls back to the old switches; code without 40-bit operations unchanged (72 of 72 listings).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -46,11 +48,12 @@ requirements:
   text: When the compiler selects a function with 40-bit float arithmetic, the toolchain shall order the
     operations of straight code that do not depend on each other by the rounding mode they need where this
     saves switches.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rnd40 on 2026-12-22 under ADR-TC-DOUBLE40. crates/sharc-cc/src/rndmode/cluster.rs: greedy
     order of a dependence graph with two kinds of operation, from both starts. The loop's exit keeps the form
     the loop passes expect.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 17 loops on both simulated CPUs bit-identical to sir::arith (rnd40_sim); 420 random mixed programs agree; a forward check of every path falls back to the old switches; code without 40-bit operations unchanged (72 of 72 listings).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -65,10 +68,11 @@ requirements:
   title: A function that sets the rounding boundary itself keeps its switches
   text: When a function touches MODE1 RND32 by other means than the compiler's windows, the toolchain shall leave
     the switches of the function around each 40-bit operation.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rnd40 on 2026-12-22 under ADR-TC-DOUBLE40. crates/sharc-cc/src/rndmode.rs lift returns
     None for system-register intrinsics on MODE1 and for windows it does not know.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 17 loops on both simulated CPUs bit-identical to sir::arith (rnd40_sim); 420 random mixed programs agree; a forward check of every path falls back to the old switches; code without 40-bit operations unchanged (72 of 72 listings).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -82,11 +86,12 @@ requirements:
   title: A float operand of 40-bit arithmetic needs no conversion instruction
   text: When the compiler selects a conversion of a computed float to the 40-bit format whose users are all float
     operations, the toolchain shall emit no instruction for the conversion.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent rnd40 on 2026-12-22 under ADR-TC-DOUBLE40. crates/sharc-cc/src/isel/conv.rs
     free_widenings: PASS flushes denormals and makes a NaN all ones, as every float operation does with its
     operands.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 17 loops on both simulated CPUs bit-identical to sir::arith (rnd40_sim); 420 random mixed programs agree; a forward check of every path falls back to the old switches; code without 40-bit operations unchanged (72 of 72 listings).
   realizes:
   - CAP-TC-RUNTIME
   category: functional

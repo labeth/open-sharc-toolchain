@@ -110,5 +110,5 @@ libm/pow.c	6882f20bbe7c6da6
 libm/sqrtf.c	4dadc06b23f8f47c
 libm/trig.c	8872aafd37552081
 rt/dsp.c	3bf081090dbef088
-rt/rt.c	782692a6b4400136
+rt/rt.c	2bf6a0fdaa6c8079
 rt/softdouble.c	0ed60f5eee503a01
