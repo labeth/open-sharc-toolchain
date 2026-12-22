@@ -1742,4 +1742,4 @@ dot product and the biquad.
 A loop that really needs both modes in every iteration ("mixed", "calls", "arms of either type")
 keeps two switches per iteration. A 40-bit loop with accesses to 40-bit arrays is not pipelined:
 its moves through PX keep it out of the modulo scheduler. The 40-bit libm functions take up to
-38 % fewer cycles (docs/libm.md).
+43 % fewer cycles (docs/libm.md).
