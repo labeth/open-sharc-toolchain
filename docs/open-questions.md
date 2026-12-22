@@ -306,4 +306,15 @@ Where the PGR/HWR is unclear the analysis takes the pessimistic reading; each it
   (HWR Table 40-27) without saying how. sharc-ldr does not set it: code is written as bytes
   at the byte address of its 48-bit words, which lie contiguously, little-endian, six bytes
   each (PRM Table 6-6 p. 6-23).
-
+- #lw-outside-l1: does a forced long-word access (`PX = DM(a) (LW)`) reach memory outside L1
+  (L2, the DMC)? The ADSP-214xx Hardware Reference excludes it for the older core ("The LW
+  mnemonic is not applicable to external memory", 4-170). For SHARC+ the PRM describes long
+  words for the L1 blocks ("the data is always long word aligned on 64-bit boundaries in
+  internal memory space", 6-5; the L1 memory interface, chapter 7), says the requester ports
+  of a system access have a 64-bit DM port (7-8) and lists a long-word row beside the
+  "external memory space" rows in the alignment table (Table 6-13, 6-33), but states nowhere
+  that a long-word access to L2 or L3 is performed, in normal-word or in byte space; the
+  ADSP-2156x Hardware Reference does not mention the modifier. sharc-cc takes the safe form
+  on both processors: the long-word move only where the address is certainly in L1
+  (docs/abi.md, "Alignment and the long-word move"); the two halves of PX elsewhere. Check
+  on silicon; if it works, pointer parameters could take the long word on SHARC+.

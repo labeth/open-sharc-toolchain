@@ -2598,9 +2598,13 @@ decisions:
   decision: 'A is the layout of every 40-bit object: the long-word image of PX, word 0 = bits 7-0 in its top byte with
     the rest written as zero and not read, word 1 = bits 39-8 (sir::arith::f40_words). The alignment of the 40-bit
     type is 2 words, fixed now because it is ABI: static objects, structure members and automatic objects whose
-    address is used are aligned (the library has no allocator; one must return even addresses), so a C lvalue of the type moves with one long-word PX instruction
+    address is used are aligned (the library has no allocator; one must return even addresses), so a C lvalue of the type whose address is certainly in internal memory moves with one long-word PX instruction
     and a register transfer; a stack argument, a variadic argument and a spill are two words at any address and
-    move through the halves (three instructions). PX1 and PX2 are registers to the modulo scheduler, so the moves
+    move through the halves (three instructions). The long-word modifier is not applicable to external memory
+    (ADSP-214xx Hardware Reference 4-170), and the SHARC+ manuals do not say that it reaches memory outside L1,
+    so on both processors an lvalue in a .ext* section, in an object of another translation unit or behind a
+    pointer of which nothing is known moves through the halves as well, and the linker refuses an object of a
+    long-word move that a memory description places in external memory (REQ-TC-1533). PX1 and PX2 are registers to the modulo scheduler, so the moves
     of successive iterations overlap with the arithmetic. B is an opt-in for hot data: the address-space
     qualifiers __dm40 and __pm40 give an object one 48-bit word per element in a block the linker dedicates to
     such data (sections .data40, .bss40, .pmdata40 of width 40), the start-up code sets the IMDW bits of the
@@ -2618,6 +2622,9 @@ decisions:
   - A function that keeps no 40-bit value in memory compiles as before. A source without a 40-bit type still
     changes where the library's float functions that compute in 40 bits are inlined and such a value is spilled
     (six bench kernels at -O2, results bit-identical; REQ-TC-1532, docs/perf.md, 40-bit memory).
+  - A function that takes a 40-bit array as a pointer parameter pays the three-instruction moves unless it is
+    inlined or specialised for callers that pass internal objects; a loop over a global array, an automatic
+    array or a parameter with an objects fact gets the long word.
   - 'Measured with A built (docs/perf.md, 40-bit memory; cycles an element on ADSP-2146x and ADSP-2156x): dot
     product 4 and 4 (32-bit build 2 and 2), a x + y 7 and 8 (1.5), double times float 5 and 6 (1.5), copy 4 and 4,
     a biquad section with coefficients and state in a structure 39 and 32 (13 and 17), a 16-tap FIR sample 170 and

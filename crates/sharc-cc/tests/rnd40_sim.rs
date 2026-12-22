@@ -113,7 +113,7 @@ fn a_dot_product_and_a_biquad_keep_their_budgets() {
         run.cycles
     };
     let empty = CPUS.map(|cpu| cycles(("empty", true, "void run(void) { }"), cpu));
-    for (name, budgets) in [("dot", [125, 135]), ("biquad", [492, 644])] {
+    for (name, budgets) in [("dot", [125, 135]), ("biquad", [541, 692])] {
         let program = *PROGRAMS.iter().find(|p| p.0 == name).unwrap();
         for ((cpu, budget), empty) in CPUS.into_iter().zip(budgets).zip(empty) {
             let c = cycles(program, cpu) - empty;

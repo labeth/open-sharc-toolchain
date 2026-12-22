@@ -1747,9 +1747,11 @@ its moves through PX are operations of the modulo scheduler ("40-bit memory" bel
 ## 40-bit memory (2026-12-22)
 
 A 40-bit float is two words in memory, the long-word image of PX (docs/abi.md, "40-bit values in
-memory"; ADR-TC-MEM40, REQ-TC-1520 to 1525). An aligned object moves with `PX = DM(a) (LW)` and
-`Rn = PX`; a stack argument, a variadic argument and a spilled value move through the two halves
-of PX. PX1 and PX2 are registers to the modulo scheduler, so a loop's loads and stores overlap
+memory"; ADR-TC-MEM40, REQ-TC-1520 to 1525, 1533). An aligned object whose address is certainly
+in internal memory moves with `PX = DM(a) (LW)` and `Rn = PX`; a stack argument, a variadic
+argument, a spilled value and an lvalue that may be in external memory (an object in a `.ext*`
+section or of another translation unit, a pointer of which nothing is known) move through the two
+halves of PX, as the long-word modifier does not apply to external memory. PX1 and PX2 are registers to the modulo scheduler, so a loop's loads and stores overlap
 with its arithmetic, and a pointer through an array steps by 2 through a modify register that is
 loaded before the loop.
 
@@ -1769,11 +1771,15 @@ hand-written dot product; the 32-bit column is the same source with `-fdouble=32
 | `double` live across a call | element | 52 | 69 | 23 | 26 |
 | copy | element | 4 | 4 | 1 | 0.16 |
 | a x + y | element | 7 | 8 | 1.5 | 1.5 |
+| dot product through pointers of which nothing is known | element | 6 | 6 | 2 | 2 |
 
 The dot product's body is four instructions an element (`F1 = F2 * F4, PX = DM(I4, M4) (LW);
 F0 = F0 + F1, R2 = PX; PX = DM(I0, M4) (LW); R4 = PX`): one PX, so two instructions a value
 loaded, against one dual move for both values in the 32-bit build. That factor of two to four on
-streaming loops is the cost of the default layout; it does not go lower with one PX. What is
+streaming loops is the cost of the default layout; it does not go lower with one PX. The
+kernels of the table are static functions with one caller, which the whole-program
+specialisation knows to work on global arrays; the last row is the same dot product called
+through a function pointer, three instructions a value loaded. What is
 left above it:
 
 - The biquad and the FIR are not at their floor (about 18 and 70 instructions). The FIR's inner
@@ -1785,9 +1791,10 @@ left above it:
   parity of a frame offset is not known.
 
 The cycle table of "Rounding-mode placement" above was measured with the first layout. With this
-one its biquad (40-bit coefficients and state) takes 492 cycles on ADSP-2146x and 644 on
-ADSP-2156x (726 and 877 there; the budgets in `rnd40_sim.rs` are these numbers), its dot product
-of `float` arrays 122 and 131.
+one its biquad takes 541 cycles on ADSP-2146x and 692 on ADSP-2156x (726 and 877 there; the
+budgets in `rnd40_sim.rs` are these numbers), its dot product of `float` arrays 123 and 132 as
+before. Those programs read their 40-bit arrays from another translation unit, so they move
+through the halves; with the arrays in the same unit the biquad takes 492 and 644.
 
 **What changed for code without the option.** A source without a 40-bit type compiles as before
 unless a 40-bit value reaches memory in it by another way: the library's `float` functions that

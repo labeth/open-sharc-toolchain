@@ -150,7 +150,10 @@ Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
   f40 stack arguments (two words through PX), conversions with `u32` (exact via
   `FLOAT (x ^ 2^31) + 2^31`, and back like f32); conversions with 64-bit integers, `_Fract`
   and `-fdouble=64` doubles through libsharc-rt helpers (REQ-TC-1460 to 1468). An aligned
-  lvalue moves as one long word (`PX = DM(a) (LW)`, docs/abi.md). Interrupt handlers
+  lvalue whose address is certainly in internal memory moves as one long word
+  (`PX = DM(a) (LW)`; `isel/internal.rs`: the modifier does not apply to external memory, so a
+  `.ext*` object, an `extern` object and an unknown pointer take the halves; the objects of
+  the long-word moves are listed in `.sharc.lw` for the linker's check, docs/abi.md). Interrupt handlers
   set RND32 again after `PUSH STS` (an interrupt may arrive inside an f40 region) and save PX
   when they use it.
 - Not yet: `v2` IR types in SIMD registers.

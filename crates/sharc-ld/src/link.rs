@@ -7,6 +7,10 @@ use super::*;
 
 /// (input, section or symbol index)
 type Ref = (usize, usize);
+/// The non-allocated section in which the compiler lists the objects its long-word moves
+/// address, one address a word ([`Linker::check_long_word`]).
+pub const LW_SECTION: &str = ".sharc.lw";
+
 /// A linker-defined symbol: name, value, output section (None: absolute).
 type LinkerSym = (String, u32, Option<usize>);
 
@@ -752,6 +756,9 @@ impl<'a> Linker<'a> {
         if s.width == Width::W8 {
             return self.apply_byte_reloc(d, site, (r, o, v));
         }
+        if s.name == LW_SECTION {
+            self.check_long_word(site, r, v)?;
+        }
         let w =
             d.data.get(o).copied().ok_or_else(|| {
                 LinkError(format!("{}({}): relocation past the end", name, s.name))
@@ -762,6 +769,40 @@ impl<'a> Linker<'a> {
             .map_err(|e| LinkError(format!("{}({}+{:#x}): {e}", name, s.name, r.offset)))?
             & s.width.mask();
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-1533
+    /// An entry of `.sharc.lw`: the address `v` of an object that code of this input reads or
+    /// writes with long-word moves (`PX = DM(a) (LW)`, the compiler's access to a 40-bit
+    /// float). The modifier does not apply to external memory (ADSP-214xx Hardware Reference
+    /// 4-170), so the object must be in an internal memory of the description.
+    fn check_long_word(&self, site: &Site, r: &Reloc, v: i64) -> Result<(), LinkError> {
+        let inside = |m: &&memory::Memory| {
+            m.external && (i64::from(m.start)..=i64::from(m.end)).contains(&v)
+        };
+        let Some(m) = self.mem.memories.iter().find(inside) else {
+            return Ok(());
+        };
+        err(format!(
+            "{}: {} is at {v:#x} in external memory {}, and the code reads it with long-word \
+             moves, which reach internal memory only: place its section in internal memory, \
+             or name an external section in the source (a section named .ext*)",
+            self.inputs[site.i].name,
+            self.object_at(site.i, r.sym, v),
+            m.name
+        ))
+    }
+
+    // TRLC-LINKS: REQ-TC-1533
+    /// The name of the object of input `i` at address `v` for a message: a symbol there
+    /// that is not a section's own, else the relocation's symbol `sym`.
+    fn object_at(&self, i: usize, sym: usize, v: i64) -> &str {
+        let symbols = &self.inputs[i].obj.symbols;
+        let at = |(k, s): &(usize, &Symbol)| {
+            !s.name.starts_with('.') && self.resolve((i, *k)).is_ok_and(|a| i64::from(a) == v)
+        };
+        let found = symbols.iter().enumerate().find(at);
+        &found.map_or(&symbols[sym], |(_, s)| s).name
     }
 
     // TRLC-LINKS: REQ-TC-020

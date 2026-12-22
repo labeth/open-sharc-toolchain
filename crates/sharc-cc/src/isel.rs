@@ -21,6 +21,7 @@ pub(crate) mod dp;
 pub(crate) mod fdiv;
 mod hwloop;
 mod inst;
+pub(crate) mod internal;
 mod term;
 
 #[path = "isel_chain.rs"]
@@ -187,6 +188,9 @@ struct Sel<'a> {
     scale_regs: BTreeMap<i32, Reg>,
     /// Function-local `Opcode::Stack` values mapped to their MIR frame slot index.
     stack_slots: BTreeMap<Value, u32>,
+    /// Pointers that certainly point into internal memory, with their globals
+    /// ([`internal::internal_pointers`]): only these take the long-word move of PX.
+    internal: BTreeMap<Value, BTreeSet<String>>,
 }
 
 thread_local! {
@@ -276,6 +280,7 @@ fn init_sel<'a>(m: &'a Module, f: &'a Function) -> Sel<'a> {
         scaled_muls: BTreeMap::new(),
         scale_regs: BTreeMap::new(),
         stack_slots: BTreeMap::new(),
+        internal: internal::internal_pointers(m, f),
     }
 }
 
@@ -680,6 +685,22 @@ impl Sel<'_> {
         self.emit(MI::Mov(None, Reg::Sys(Sys::Px), src));
         self.emit(MI::St(Reg::Sys(Sys::Px1), pm, a.clone()));
         self.emit(MI::St(Reg::Sys(Sys::Px2), pm, add_off(&a, 1)));
+    }
+
+    // TRLC-LINKS: REQ-TC-1524, REQ-TC-1533
+    /// Whether the marked (`.al`) 40-bit access through pointer `p` at `a` takes the
+    /// long-word move: `p` certainly points into internal memory ([`internal`]; the modifier
+    /// does not apply to external memory), and `a` is not a frame offset, whose parity is not
+    /// known. Records the globals for the linker's check (`MFunc::lw_objects`).
+    fn long_word(&mut self, p: Value, a: &Addr) -> bool {
+        if matches!(a, Addr::Slot(..)) {
+            return false;
+        }
+        let Some(objects) = self.internal.get(&p) else {
+            return false;
+        };
+        self.mf.lw_objects.extend(objects.iter().cloned());
+        true
     }
 
     // TRLC-LINKS: REQ-TC-1524

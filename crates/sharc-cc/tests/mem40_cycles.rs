@@ -20,7 +20,7 @@ struct pt { float g; D v; };
 struct bq { D b0, b1, b2, a1, a2, z1, z2; };
 /* set by the test before the run: not zero here, so that they are data the start-up code
    does not clear */
-volatile int which = 8, n = 16;
+volatile int which = 9, n = 16;
 D a[N + T], b[N], c[N], h[T];
 float fa[N];
 struct pt sp[N];
@@ -91,6 +91,16 @@ __attribute__((noinline)) static void axpy(D *restrict y, const D *restrict x, c
     for (int i = 0; i < m; i++)
         y[i] = x[i] * k + z[i];
 }
+/* The same loop where nothing is known of the pointers (called through a pointer below):
+   they may point into external memory, where the long-word move does not apply. */
+D dot_any(const D *x, const D *y, int m)
+{
+    D s = 0;
+    for (int i = 0; i < m; i++)
+        s += x[i] * y[i];
+    return s;
+}
+D (*volatile any)(const D *, const D *, int) = dot_any;
 int main(void)
 {
     int m = n;
@@ -120,6 +130,7 @@ int main(void)
     case 5: res[0] = spilled(a, m); break;
     case 6: copy(c, a, m); break;
     case 7: axpy(c, a, b, h[1], m); break;
+    case 8: res[0] = any(a, b, m); break;
     }
     return 0;
 }
@@ -138,7 +149,7 @@ const fn k(name: &'static str, unit: &'static str, budget: [f64; 2]) -> Kernel {
 }
 
 /// The budgets: the measured cycles (2026-12-22), to be lowered when they fall.
-const KERNELS: [Kernel; 8] = [
+const KERNELS: [Kernel; 9] = [
     k("dot product", "element", [4.0, 4.0]),
     k("biquad cascade", "section", [39.0, 32.0]),
     k("FIR, 16 taps", "sample", [170.0, 219.0]),
@@ -147,6 +158,7 @@ const KERNELS: [Kernel; 8] = [
     k("double live across a call", "element", [52.0, 69.0]),
     k("copy", "element", [4.0, 4.0]),
     k("a x + y", "element", [7.0, 8.0]),
+    k("dot product, any pointers", "element", [6.0, 6.0]),
 ];
 
 /// The two counts whose difference gives the cycles per element.

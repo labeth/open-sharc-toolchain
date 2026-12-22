@@ -300,6 +300,40 @@ The processor ignores the low address bit of a long-word access, so a misaligned
 reads or writes the pair one word below without any trap; the SIR interpreter traps on it
 (`load.al`, `store.al`).
 
+**Internal memory only.** The long-word modifier does not apply to external memory ("The LW
+mnemonic is not applicable to external memory", ADSP-214xx Hardware Reference 4-170), and the
+SHARC+ manuals do not say that it reaches memory outside L1 (docs/open-questions.md
+#lw-outside-l1). The alignment is ABI everywhere; the instruction is chosen by where the
+address can point, on both processors:
+
+| The address is | Move |
+|---|---|
+| in an object this translation unit defines, in no `.ext*` section | long word |
+| in an automatic object (the stack is in internal memory) | long word |
+| a pointer parameter that every caller passes into such an object (whole-program builds) | long word |
+| in an object in a `.ext*` section | halves |
+| in an object another translation unit defines (`extern`) | halves |
+| any other pointer: a parameter, a loaded pointer, the result of a call | halves |
+
+The halves are three instructions, legal at any address in either memory:
+
+    PX1 = DM(a);  PX2 = DM(a + 1);  F0 = PX;        /* load */
+    PX = F0;  DM(a) = PX1;  DM(a + 1) = PX2;        /* store */
+
+A pointer keeps what is known of it through pointer arithmetic, a conditional expression
+and a loop (crates/sharc-cc/src/isel/internal.rs). So a loop over a global array uses the
+long word, and the same loop in a function that takes the array as a pointer uses the halves
+unless the function is inlined or specialised for its callers.
+
+Only the linker knows where a memory description puts an object. The compiler therefore
+lists every object its long-word moves may address in the non-allocated section `.sharc.lw`
+(one address a word), and sharc-ld refuses to link when one of them is in a memory the
+description calls `external`, naming the object and the memory. The default descriptions keep
+`.data`, `.bss`, `.rodata` and the stack in internal memory. A description that moves them
+out cannot hold such objects: name the external section in the source instead
+(`__attribute__((section(".ext")))`), which selects the halves. The stack must be in
+internal memory when automatic 40-bit objects are used; the linker does not check that.
+
 What is not aligned: a stack argument and a variadic argument (two words wherever the
 argument area puts them: the callee and `va_arg` read the halves), and a 40-bit value the
 register allocator spills (the stack pointer is any word at a call, so the parity of a frame

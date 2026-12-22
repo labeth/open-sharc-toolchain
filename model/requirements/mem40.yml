@@ -99,7 +99,7 @@ requirements:
 - id: REQ-TC-1524
   title: An aligned 40-bit float moves as one long word through PX
   text: When the compiler selects instructions for a function, the toolchain shall load and store a 40-bit float
-    lvalue with one long-word move of PX and one register transfer.
+    lvalue whose address is certainly in internal memory with one long-word move of PX and one register transfer.
   status: draft
   notes: |-
     Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. PX = DM(a) (LW) reads PX1 at the even address and PX2
@@ -123,7 +123,8 @@ requirements:
 - id: REQ-TC-1525
   title: Unaligned 40-bit floats move through the halves of PX
   text: When the compiler selects instructions for a function, the toolchain shall move a 40-bit float that is a
-    stack argument, a variadic argument or a spilled value through the two halves of PX, at any address.
+    stack argument, a variadic argument, a spilled value or an lvalue whose address may be in external memory
+    through the two halves of PX, at any address.
   status: draft
   notes: |-
     Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. The stack pointer is any word at a call, so the
@@ -188,3 +189,33 @@ requirements:
   verificationCriteria: Listings of the bench kernels from the compiler before and after the change differ only in
     functions with spilled 40-bit values (docs/perf.md, 40-bit memory); crates/sharc-bench/tests/golden_2146x.rs
     adsp2146x_output_unchanged, kernels.rs and budgets.rs pass with the outputs of every kernel unchanged.
+- id: REQ-TC-1533
+  title: Long-word moves address internal memory only
+  text: When the linker places a section, the toolchain shall refuse an object that compiled code addresses with
+    long-word moves and that the memory description places in external memory.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40 (docs/abi.md, Alignment and the long-word move). The
+    long-word modifier is not applicable to external memory (ADSP-214xx Hardware Reference 4-170, External Memory
+    Access Restrictions, item 1); for SHARC+ the manuals do not say that it reaches memory outside L1
+    (docs/open-questions.md #lw-outside-l1), so both processors take the same rule. The compiler selects the move
+    only for a pointer that certainly points into a global the module defines with alignment 2 and no .ext*
+    section, into an automatic object, or for a parameter with an objects fact naming such a global
+    (crates/sharc-cc/src/isel/internal.rs internal_pointers: kept through ptradd, select and block parameters;
+    isel.rs long_word); an object in a .ext* section, an extern object and any other pointer move through the
+    halves (REQ-TC-1525). It lists the globals of its long-word moves in the non-allocated section .sharc.lw
+    (crates/sharc-cc/src/emit.rs emit_lw_objects), and the linker checks each address against the memories the
+    description calls external (crates/sharc-ld/src/link.rs check_long_word). The stack is not checked.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  - FU-TC-LD
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_ext_sim.rs external_objects_move_through_the_halves_2146x,
+    external_objects_move_through_the_halves_2156x (arrays in .ext, an array of another unit and pointer
+    parameters into both memories give the interpreter's words on a simulator that halts on a long-word access to
+    external memory, and their listings have no long-word move),
+    the_linker_refuses_a_long_word_object_in_external_memory.

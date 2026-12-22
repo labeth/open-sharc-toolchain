@@ -70,6 +70,7 @@ impl<'a> Emitter<'a> {
         self.emit_file_asm(funcs);
         emit_wcet_loops(&mut self.s, &self.wcet_entries);
         emit_wcet_guards(&mut self.s, &self.guard_recs);
+        emit_lw_objects(&mut self.s, funcs);
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-223
@@ -242,6 +243,37 @@ fn emit_file_table(s: &mut String, files: &[String]) {
             k + 1,
             p.replace('\\', "\\\\").replace('"', "\\\"")
         );
+    }
+}
+
+/// The section of the objects that long-word moves address (sharc-ld checks it).
+pub const LW_SECTION: &str = ".sharc.lw";
+
+// TRLC-LINKS: REQ-TC-1533
+/// Whether `mi` is, or bundles, a long-word move of PX.
+fn has_lw(mi: &mir::MI) -> bool {
+    match mi {
+        mir::MI::Multi(v) => v.iter().any(has_lw),
+        m => m.is_lw(),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1533
+/// The globals that the long-word moves of `funcs` may address, one address a word in the
+/// non-allocated section `.sharc.lw`: the long-word modifier does not apply to external
+/// memory, and only the linker knows where a memory description puts an object.
+fn emit_lw_objects(s: &mut String, funcs: &[MFunc]) {
+    let objects: BTreeSet<&String> = funcs
+        .iter()
+        .filter(|f| f.insts.iter().any(has_lw))
+        .flat_map(|f| &f.lw_objects)
+        .collect();
+    if objects.is_empty() {
+        return;
+    }
+    let _ = writeln!(s, "    .section {LW_SECTION}, \"\", nw32;");
+    for g in objects {
+        let _ = writeln!(s, "    .word {g};");
     }
 }
 

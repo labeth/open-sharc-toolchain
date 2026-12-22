@@ -304,7 +304,7 @@ impl Sel<'_> {
         let (pm, a) = self.addr_of(i.args[0]);
         let vr = self.new_vr(t);
         let regs = vr.regs();
-        if t == Type::F40 && i.flags.al && !matches!(a, Addr::Slot(..)) {
+        if t == Type::F40 && i.flags.al && self.long_word(i.args[0], &a) {
             self.emit_load_f40_lw(regs[0], pm, a);
         } else if t == Type::F40 {
             self.emit_load_f40(regs[0], pm, a);
@@ -335,7 +335,7 @@ impl Sel<'_> {
         let v = i.args[1];
         match self.ty(v) {
             Type::Acc => self.inst_store_acc(v, pm, a),
-            Type::F40 if i.flags.al && !matches!(a, Addr::Slot(..)) => {
+            Type::F40 if i.flags.al && self.long_word(i.args[0], &a) => {
                 let r = self.one(v);
                 self.emit_store_f40_lw(r, pm, a);
             }

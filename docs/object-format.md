@@ -109,7 +109,10 @@ sharc-ldr. Byte sections carry DWARF; word sections carry tool data, e.g. `.wcet
 max count, optional min]`, produced by sharc-cc for `#pragma loop_count`, read by sharc-wcet)
 and `.wcet.guards` (4 words per record: fallback entry or test-block start and end addresses,
 guard id and record kind, guard kind; produced by sharc-cc for the loops it versions, read by
-sharc-wcet, whose README "Guards" defines it).
+sharc-wcet, whose README "Guards" defines it), and `.sharc.lw` (one word an entry: the address of
+an object that code of the input addresses with long-word moves of PX, produced by sharc-cc for
+40-bit floats; sharc-ld refuses the link when an entry lies in a memory the description calls
+`external`, docs/abi.md "Alignment and the long-word move").
 PC-relative and VISA relocation types are not allowed there.
 
 ## Debug information

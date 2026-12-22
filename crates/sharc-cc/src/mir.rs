@@ -948,10 +948,7 @@ pub fn label(func: &str, n: u32) -> String {
 }
 
 impl MI {
-    // TRLC-LINKS: REQ-TC-054, REQ-TC-056, REQ-TC-711
-    /// Part of a 40-bit window of an inline exact division or square root: the MODE1 RND32
-    /// clear or set, or the NOP of its effect latency. Both processing elements share MODE1,
-    /// so the window means the same in SIMD mode.
+    // TRLC-LINKS: REQ-TC-1524
     /// A long-word move of PX, `PX = DM(a) (LW)` or `DM(a) = PX (LW)`: the load or store of
     /// an aligned 40-bit float (docs/abi.md, "40-bit values in memory"). It reads or writes
     /// the two words `a` and `a + 1`, PX1 at `a`, which must be even (the processor takes the
@@ -975,7 +972,10 @@ impl MI {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-056
+    // TRLC-LINKS: REQ-TC-054, REQ-TC-056, REQ-TC-711
+    /// Part of a 40-bit window of an inline exact division or square root: the MODE1 RND32
+    /// clear or set, or the NOP of its effect latency. Both processing elements share MODE1,
+    /// so the window means the same in SIMD mode.
     pub fn is_rnd_window_op(&self) -> bool {
         matches!(self, MI::Bit("SET" | "CLR", Sys::Mode1, RND32) | MI::Nop)
     }
@@ -1843,6 +1843,9 @@ pub struct MFunc {
     /// Pointer parameters that point into a global at every call (sir `objects`): the
     /// register the entry copies each into and the global (crate::ptr_roots).
     pub objects: std::collections::BTreeMap<Reg, String>,
+    /// The globals the function's long-word moves of PX may address (crate::isel::internal):
+    /// the linker checks that each is in internal memory (`.sharc.lw`, crate::emit).
+    pub lw_objects: std::collections::BTreeSet<String>,
     /// Index windows (crate::window): `(Iw, B, c)` with `Iw = B + c` wherever `Iw` is used
     /// (the loop it serves, which does not write `B`).
     pub windows: Vec<(Reg, Reg, i32)>,
