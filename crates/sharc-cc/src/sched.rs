@@ -52,6 +52,8 @@ use deps::{live_out_flag_deps, ops_of, reg_lat, Edge, Key, Op};
 thread_local! {
     /// The loop being scheduled is a SIMD loop: bundles must fit the operand groups.
     pub(crate) static STRICT_GROUPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The moves of PX stay in the order of the source ([`with_px_in_order`]).
+    pub(crate) static PX_IN_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Loops (end labels) to pipeline with their body as it is ([`set_plain`]).
     static PLAIN: std::cell::RefCell<BTreeSet<u32>> = const { std::cell::RefCell::new(BTreeSet::new()) };
     /// Loops whose pipelined body was rewritten (coalesced copies, twin pointer).
@@ -423,6 +425,25 @@ fn has_sys(mi: &MI) -> bool {
     d.iter().chain(&u).any(|r| matches!(r, Reg::Sys(_)))
 }
 
+// TRLC-LINKS: REQ-TC-1566
+/// Runs `f` with the moves of 40-bit values through PX kept next to each other as
+/// instruction selection emits them (`true`): no loop with such a move is pipelined, no run
+/// of them scheduled and no transfer dropped before allocation. The second compile of a
+/// function whose 40-bit spill code found no place where PX is free
+/// (crate::regalloc::PX_SPILLED): spill code between whole moves never meets a held PX.
+pub fn with_px_in_order<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let old = PX_IN_ORDER.with(|c| c.replace(on));
+    let r = f();
+    PX_IN_ORDER.with(|c| c.set(old));
+    r
+}
+
+// TRLC-LINKS: REQ-TC-1566
+/// Whether the moves of PX stay in the order of the source ([`with_px_in_order`]).
+pub(crate) fn px_in_order() -> bool {
+    PX_IN_ORDER.with(|c| c.get())
+}
+
 // TRLC-LINKS: REQ-TC-053
 /// Pipelines the eligible innermost hardware loops of the function for which `want(end
 /// label)` holds; returns the end labels of the loops it changed.
@@ -607,7 +628,7 @@ impl<'a> BodyScan<'a> {
         if self.windows && mi.is_rnd_window_op() {
             return true;
         }
-        straight_op(mi) || px_op(mi)
+        straight_op(mi) || (px_op(mi) && !px_in_order())
     }
 }
 

@@ -115,6 +115,7 @@ cells! {
     no_fusion: bool = crate::slpblock::NO_FUSION;
     press_off: bool = crate::slpblock::PRESS_OFF;
     strict_groups: bool = crate::sched::STRICT_GROUPS;
+    px_in_order: bool = crate::sched::PX_IN_ORDER;
     spillidx: bool = crate::spillidx::ON;
     reuse: bool = crate::slptrial::REUSE;
     final_probe: bool = crate::slptrial::FINAL_PROBE;

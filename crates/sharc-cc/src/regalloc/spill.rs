@@ -4,6 +4,7 @@
 //! local reload reuse during register allocation (docs/architecture.md, docs/abi.md).
 
 use super::cfg::{cfg, live_into_entry, natural_loops, terminator, Cfg};
+use super::pxsafe::{Placing, Tag};
 use crate::legalize::Unsupported;
 use crate::mir::{Addr, Class, Comp, Imm, MFunc, Reg, Sys, MI};
 use std::collections::{BTreeMap, BTreeSet};
@@ -966,20 +967,35 @@ struct SpillBuf<'a> {
 // TRLC-LINKS: REQ-TC-052
 /// Spills a 40-bit float: two words through PX (PX1 = bits 7-0 in its top byte, then PX2 =
 /// bits 39-8, PGR 2-10; the memory layout of `sir::arith::f40_words`). PX transfers leave
-/// the ALU flags alone.
+/// the ALU flags alone. The code is placed where PX is free (super::pxsafe).
 fn spill_wide(mf: &mut MFunc, v: u32, origin: &mut Vec<Option<usize>>) -> Result<(), Unsupported> {
     let slot = mf.slot(2);
     let old = std::mem::take(&mut mf.insts);
     let mut insts = Vec::with_capacity(old.len() + 16);
     let target = Reg::V(v);
     let old_origin = std::mem::take(origin);
-    let mut buf = SpillBuf {
+    // What each instruction is to this spill, for the placement of its code where PX is
+    // free (super::pxsafe).
+    let mut tags = Vec::with_capacity(old.len() + 16);
+    for (mi, o) in old.into_iter().zip(old_origin) {
+        let (d, u) = mi.defs_uses();
+        let (used, defd) = (u.contains(&target), d.contains(&target));
+        let mut buf = SpillBuf {
+            insts: &mut insts,
+            origin: &mut *origin,
+        };
+        spill_wide_inst(mf, (target, slot), (&mut buf, (mi, o)));
+        let group = |on: bool, t: Tag| [t; 3].into_iter().take(if on { 3 } else { 0 });
+        tags.extend(group(used, Tag::Reload));
+        tags.push(Tag::Code);
+        tags.extend(group(defd, Tag::Store));
+    }
+    let mut placing = Placing {
         insts: &mut insts,
         origin,
+        tags,
     };
-    for (mi, o) in old.into_iter().zip(old_origin) {
-        spill_wide_inst(mf, (target, slot), (&mut buf, (mi, o)));
-    }
+    placing.place(mf)?;
     mf.insts = insts;
     Ok(())
 }

@@ -426,7 +426,16 @@ impl<'a> FnCompiler<'a> {
         lru: bool,
     ) -> Result<Finished, Unsupported> {
         seed::begin_function(&f.name);
-        regalloc::with_lru_data(lru, || self.compile_finished(f, clobbers))
+        let finished = || regalloc::with_lru_data(lru, || self.compile_finished(f, clobbers));
+        match finished() {
+            // 40-bit spill code that would take PX from a value on its way: the moves of
+            // PX stay whole and in order (crate::regalloc::pxsafe).
+            Err(e) if regalloc::px_spilled(&e) => {
+                seed::begin_function(&f.name);
+                sched::with_px_in_order(true, finished)
+            }
+            r => r,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-220

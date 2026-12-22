@@ -17,6 +17,7 @@ mod coalesce;
 mod flex;
 mod index;
 mod live;
+mod pxsafe;
 mod scan;
 mod shloop;
 mod shome;
@@ -37,6 +38,7 @@ pub use flex::{
     with_steering, ROTATE_WINDOWS,
 };
 pub(crate) use flex::{LRU_DATA, ROTATE_M, STEER};
+pub use pxsafe::{px_spilled, PX_SPILLED};
 pub use scan::{allocate, circ_spilled, CIRC_SPILLED};
 pub use shome::{has_read_backs, may_home, shome_on, sunk_code, with_shome};
 pub(crate) use shome::{tracking_homes, ON as SHOME_ON};
