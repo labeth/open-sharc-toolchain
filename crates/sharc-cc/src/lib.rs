@@ -48,6 +48,7 @@ pub mod peep_proven;
 pub mod postsched;
 pub mod profile;
 pub mod ptr_roots;
+pub mod pxfwd;
 pub mod racheck;
 pub mod recolor;
 pub mod regalloc;
@@ -1657,6 +1658,9 @@ fn check_fast_interrupt_calls(base: &MFunc) -> Result<(), Unsupported> {
 /// values, so its RND32 switches are placed over the whole function (crate::rndmode); the
 /// windows of inline `float` divisions alone are only joined.
 fn prepare_allocation(base: &mut MFunc, f40: bool) {
+    if !sched::px_in_order() {
+        pxfwd::run(base);
+    }
     peep::dce(base);
     if !(f40 && rndmode::place(base)) {
         peep::merge_rnd40(base);
@@ -1935,6 +1939,8 @@ fn finish_passes_fresh(
     hk.mir_stage("fold_dag", &mut mf, dagsplit::fold)
         .map_err(Unsupported)?;
     hk.mir_stage("peep", &mut mf, peep::run)
+        .map_err(Unsupported)?;
+    hk.mir_stage("px_forward", &mut mf, pxfwd::run)
         .map_err(Unsupported)?;
     hk.mir_stage("branch_layout", &mut mf, branch::layout)
         .map_err(Unsupported)?;
