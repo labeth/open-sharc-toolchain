@@ -92,7 +92,8 @@ Supported:
   `circptr`, `mac`, `msub`, `acc_sat_fract`, `mul_fract_rnd`,
   `va_start/arg/end/copy`.
 - Built-in headers: `stddef.h stdint.h stdbool.h limits.h float.h stdarg.h
-  iso646.h stdalign.h stdnoreturn.h stdfix.h sharc.h`.
+  iso646.h stdalign.h stdnoreturn.h stdfix.h sharc.h sharc40.h` (`sharc40.h`: `DOUBLE_DM`,
+  `DOUBLE_PM` and the like for the native 40-bit qualifiers `__dm40`, `__pm40`, docs/abi.md).
 
 Not supported (diagnosed): variable length arrays, `_Complex`, GNU
 statement expressions, `a ?: b`, case ranges, designator ranges,

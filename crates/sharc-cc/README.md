@@ -246,6 +246,10 @@ callees no larger than a call).
   generated: arithmetic of all types, memory, calls, diamonds, loops) run in the `sir`
   interpreter and as compiled code in `mirsim`, compared bit for bit with memory.
 - `tests/c_basic.rs`: C programs against expected values.
+- `tests/native40_sim.rs`: native 40-bit objects (`__dm40`, `__pm40`, `<sharc40.h>`; one
+  memory word and one data-register move a value, docs/double40.md) beside two-word ones and
+  deep frames, linked with the default memory files, on the simulator for both processors;
+  `tests/mem40_cycles.rs` holds the cycle budgets of the default and the native form.
 - `tests/f40_sim.rs`: f40 IR programs (arithmetic, memory, spills) in the interpreter,
   mirsim and the simulator; `random.rs` generates f40 chains too. `tests/f40_c.rs`: `__f40`
   C programs (literals, globals, calls, division, square root, values across calls) in all

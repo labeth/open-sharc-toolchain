@@ -380,6 +380,7 @@ fn quoted_section_names_round_trip() {
             space: sir::Space::Dm,
             words: 1,
             align: 1,
+            wide: false,
             init: None,
             readonly: false,
             export: true,

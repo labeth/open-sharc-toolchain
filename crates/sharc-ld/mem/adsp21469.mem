@@ -14,10 +14,21 @@ memory DDR2 external normal 0x200000 .. 0x3FFFFFF
 # The boot kernel runs here during boot; the loader sends this region as FINAL_INIT.
 region IVT    BLOCK0 pm48 0x8C000 .. 0x8C0FF
 region CODE   BLOCK0 pm48 0x8C100 .. 0x93FFF
-region DATA   BLOCK1 nw32 0xB2000 .. 0xBDFFF
-region PMDATA BLOCK2 nw32 0xC0000 .. 0xC7FFF
-region DATA3  BLOCK3 nw32 0xE0000 .. 0xE3FFF
-region STACK  BLOCK3 nw32 0xE4000 .. 0xE7FFF
+# A program with native 40-bit objects (`__dm40`: sections .data40, .bss40; `__pm40`:
+# .pmdata40, .pmbss40) gives them a block of their own, as every data-register access to such
+# a block is 40 bits wide (SYSCTL IMDW, PGR 7-20): block 3 for `__dm40`, the stack then on
+# top of block 1 and .data3 with the other data; block 2 for `__pm40`, .pmdata then in block 3,
+# or with the other data when block 3 is taken too. A statement with a condition in brackets
+# belongs to the links that have ([dm40], [pm40]) or do not have ([!dm40], [!pm40]) such
+# sections; a program without them is laid out by the unconditional and the [!..] lines only.
+[!dm40] region DATA     BLOCK1 nw32 0xB2000 .. 0xBDFFF
+[dm40]  region DATA     BLOCK1 nw32 0xB2000 .. 0xB9FFF
+[dm40]  region STACK    BLOCK1 nw32 0xBA000 .. 0xBDFFF
+[!pm40] region PMDATA   BLOCK2 nw32 0xC0000 .. 0xC7FFF
+[pm40]  region PMDATA40 BLOCK2 ep40 0xC0000 .. 0xC5554
+[!dm40] region DATA3    BLOCK3 nw32 0xE0000 .. 0xE3FFF
+[!dm40] region STACK    BLOCK3 nw32 0xE4000 .. 0xE7FFF
+[dm40]  region DATA40   BLOCK3 ep40 0xE0000 .. 0xE5554
 # DDR2 is 16 bits wide: ISA code address L uses 16-bit locations 3L..3L+2 (HWR 4-44, table 4-9),
 # i.e. the data words 1.5L..; ISA code runs from bank 0 ISA addresses 0x200000-0x5FFFFF only
 # (data sheet table 5). So: data below 0x300000, code at ISA 0x200000- (= data words
@@ -30,8 +41,13 @@ place .ivt IVT
 place .text .text.* CODE
 place .vtext .vtext.* CODE
 place .data .data.* .rodata .rodata.* .bss .bss.* DATA
-place .pmdata .pmdata.* PMDATA
-place .data3 .data3.* .bss3 .bss3.* DATA3
+[!pm40] place .pmdata .pmdata.* PMDATA
+[pm40] [!dm40] place .pmdata .pmdata.* DATA3
+[pm40] [dm40]  place .pmdata .pmdata.* DATA
+[pm40]  place .pmdata40 .pmbss40 PMDATA40
+[!dm40] place .data3 .data3.* .bss3 .bss3.* DATA3
+[dm40]  place .data3 .data3.* .bss3 .bss3.* DATA
+[dm40]  place .data40 .bss40 DATA40
 place .exttext .exttext.* EXTCODE
 place .ext .ext.* .extbss .extbss.* EXT
 place .ext2 .ext2.* EXT2

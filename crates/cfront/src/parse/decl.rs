@@ -120,6 +120,8 @@ const QUAL_KEYWORDS: &[&str] = &[
     "__volatile__",
     "__pm",
     "__dm",
+    "__pm40",
+    "__dm40",
 ];
 
 const SPEC_KEYWORDS: &[&str] = &[
@@ -177,7 +179,7 @@ impl Parser<'_> {
             return false;
         };
         let ok = match s.as_str() {
-            "__pm" | "__dm" => {
+            "__pm" | "__dm" | "__pm40" | "__dm40" => {
                 self.space_qual(&s, q);
                 true
             }
@@ -193,13 +195,74 @@ impl Parser<'_> {
         ok
     }
 
+    // TRLC-LINKS: REQ-TC-1526
+    /// The constraints of `__dm40` and `__pm40` in type `ty`: on a 40-bit floating type only
+    /// (`double` under `-fdouble=40`, `long double` when it is 40 bits wide, `__f40`), and
+    /// neither a parameter nor a return value.
+    pub(super) fn check_native40(&mut self, ty: &Type, loc: Loc) {
+        self.check_native40_type(ty, loc);
+        match &ty.kind {
+            TypeKind::Pointer(e) | TypeKind::Array(e, _) => self.check_native40(e, loc),
+            TypeKind::Function(f) => {
+                let tys: Vec<Type> = f.params.iter().chain([&f.ret]).cloned().collect();
+                if tys.iter().any(native40_object) {
+                    self.error(
+                        loc,
+                        "a parameter or return value cannot be a native 40-bit object",
+                    );
+                }
+                tys.iter().for_each(|t| self.check_native40(t, loc));
+            }
+            _ => {}
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1526
+    /// `__dm40` and `__pm40` on `ty` itself: a 40-bit floating type, or an array.
+    fn check_native40_type(&mut self, ty: &Type, loc: Loc) {
+        if !ty.quals.space.native40() {
+            return;
+        }
+        match &ty.kind {
+            TypeKind::Float(k) if self.target.float_bits(*k) == 40 => {}
+            TypeKind::Float(_) => self.error(
+                loc,
+                "'__dm40' and '__pm40' need a 40-bit floating type (-fdouble=40 or __f40)",
+            ),
+            TypeKind::Array(..) => {}
+            _ => self.error(
+                loc,
+                "'__dm40' and '__pm40' apply to a 40-bit floating type only",
+            ),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1526
+    /// A native 40-bit object takes no named section: the linker gives 40-bit data a block of
+    /// internal memory to itself (SYSCTL IMDW belongs to an internal block), and a named
+    /// section, one in external memory above all, is not that block.
+    fn check_native40_section(&mut self, id: SymbolId) {
+        let s = self.sym(id);
+        if s.section.is_some() && native40_object(&s.ty) {
+            let (loc, name) = (s.loc, s.name.clone());
+            self.error(
+                loc,
+                format!(
+                    "'{name}': a native 40-bit object ('__dm40', '__pm40') cannot be in a named \
+                     section: the linker places it in a 40-bit block of internal memory"
+                ),
+            );
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-051
     /// `__pm` or `__dm` (a different space already given is an error).
     fn space_qual(&mut self, s: &str, q: &mut Quals) {
-        let sp = if s == "__pm" {
-            AddrSpace::Pm
-        } else {
-            AddrSpace::Dm
+        let sp = match s {
+            "__pm" => AddrSpace::Pm,
+            "__pm40" => AddrSpace::Pm40,
+            "__dm40" => AddrSpace::Dm40,
+            _ => AddrSpace::Dm,
         };
         if q.space != AddrSpace::Default && q.space != sp {
             let l = self.loc();
@@ -871,6 +934,12 @@ impl Parser<'_> {
                 return;
             }
         };
+        if native40_object(&m.ty) {
+            self.error(
+                m.loc,
+                "a member cannot be a native 40-bit object ('__dm40', '__pm40')",
+            );
+        }
         let off = lay.place_field(size, self.align_of(&m.ty));
         lay.fields.push(Field {
             name: m.name,
@@ -1518,6 +1587,13 @@ impl Parser<'_> {
             self.error(l, "storage class specified for parameter");
         }
         let d = self.declarator(spec.ty.clone(), DeclMode::Either);
+        if !d.ty.is_array() && native40_object(&d.ty) {
+            let l = self.loc();
+            self.error(
+                l,
+                "a parameter or return value cannot be a native 40-bit object",
+            );
+        }
         let ty = self.adjust_param(d.ty);
         let named = d.name.is_some();
         let ty = self.non_void_param(ty, (named, params.is_empty()), l);
@@ -1864,6 +1940,7 @@ impl Parser<'_> {
     /// Declares the entity of a declarator; returns its symbol.
     fn declare(&mut self, spec: &DeclSpec, d: &Declarator, has_init: bool) -> Option<SymbolId> {
         let (name, loc) = d.name.clone()?;
+        self.check_native40(&d.ty, loc);
         let dt = Decl {
             name: &name,
             ty: d.ty.clone(),
@@ -1888,6 +1965,7 @@ impl Parser<'_> {
         self.apply_attrs(id, &spec.attrs);
         self.apply_attrs(id, &d.attrs);
         self.attach_pragmas(id);
+        self.check_native40_section(id);
         Some(id)
     }
 
@@ -2036,8 +2114,14 @@ impl Parser<'_> {
         if self.lookup_current(name).is_some() {
             self.error(dt.loc, format!("redeclaration of '{name}' with no linkage"));
         }
-        let id = self.new_symbol(name, dt.ty, (SymbolKind::Object, dt.loc));
         let is_static = spec.storage == Some(Sc::Static);
+        if !is_static && native40_object(&dt.ty) {
+            self.error(
+                dt.loc,
+                format!("'{name}': a native 40-bit object ('__dm40', '__pm40') has static storage"),
+            );
+        }
+        let id = self.new_symbol(name, dt.ty, (SymbolKind::Object, dt.loc));
         let s = self.sym_mut(id);
         if is_static {
             s.storage = Storage::Static;
@@ -2997,5 +3081,14 @@ fn same_basic_kind(a: &TypeKind, b: &TypeKind) -> bool {
         (TypeKind::Fixed(x), TypeKind::Fixed(y)) => x == y,
         (TypeKind::Record(x), TypeKind::Record(y)) => x == y,
         _ => false,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1526
+/// An object, or an array of objects, qualified `__dm40` or `__pm40`.
+pub(super) fn native40_object(ty: &Type) -> bool {
+    match &ty.kind {
+        TypeKind::Array(e, _) => ty.quals.space.native40() || native40_object(e),
+        _ => ty.quals.space.native40(),
     }
 }

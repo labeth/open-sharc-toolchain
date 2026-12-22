@@ -2631,7 +2631,16 @@ decisions:
     such data (sections .data40, .bss40, .pmdata40 of width 40), the start-up code sets the IMDW bits of the
     blocks the linker used, and a load or store is one instruction with every addressing mode of a 32-bit one.
     The qualified types are distinct, do not convert to the plain ones, and are limited to scalars and arrays of
-    one-register types; <sharc40.h> names them so that one source builds for 32 and 40 bits. C is rejected.'
+    one-register types; <sharc40.h> names them so that one source builds for 32 and 40 bits. C is rejected.
+    How B is built: in SIR a native object is a wide global and its word has a type of its own, n40 (one word,
+    a data register, converted to and from f40 without a change of bits), so that every pass which reasons about
+    the width of a memory access sees a one-word access; in the back end the access is an ordinary data-register
+    move, so post-modify, the dual move of DM and PM, bundling and the modulo scheduler need no new case, and the
+    vectoriser refuses a memory access of a 40-bit register. The memory files state the placement with
+    conditional statements ([dm40], [pm40] and their negations: block 3 for __dm40 data with the stack on top of
+    block 1, block 2 for __pm40 data), so a link without such data has the statements it had; the linker checks
+    every block, defines __sharc_imdw and adds a start-up member whose _start replaces the weak one of crt0, ORs
+    the bits into SYSCTL and continues in crt0, which a program without native objects never contains.'
   consequences:
   - Existing objects with 40-bit data are incompatible with the new layout and alignment; the 40-bit model is new
     (ADR-TC-DOUBLE40). v0.1.0 shipped __f40 and -flong-double=40 with the first layout; objects built with it
@@ -2651,3 +2660,18 @@ decisions:
     product 4 and 4 (32-bit build 2 and 2), a x + y 7 and 8 (1.5), double times float 5 and 6 (1.5), copy 4 and 4,
     a biquad section with coefficients and state in a structure 39 and 32 (13 and 17), a 16-tap FIR sample 170 and
     219 (18.5 and 9.25), a value live across a call 52 and 69 (23 and 26).'
+  - 'Measured with B built (docs/perf.md, Native 40-bit objects; the same kernels with __dm40 data and __pm40
+    coefficients, cycles an element on ADSP-2146x and ADSP-2156x): dot product 1 and 2, a x + y 2 and 3, double
+    times float 3 and 3, copy 2 and 2, a biquad section 12 and 17, a 16-tap FIR sample 22.5 and 25.25. The dot
+    product and the biquad are at the 32-bit cycles; where the 32-bit build uses SIMD (copy, a x + y, the FIR on
+    ADSP-2156x) it stays ahead by that factor, as 40-bit memory has no SIMD access.'
+  - A native object takes no section attribute and is never in external memory, a memory file cannot give
+    external memory a 40-bit region, and no DMA and no access through a register that is not a data register
+    reaches a native block (docs/abi.md, Native 40-bit objects).
+  - A program with native objects has two blocks for the stack and the 32-bit data instead of three, so the
+    pairs of a stack access with a data access that the three-block rule (ADR-TC-PMDATA-BLOCK) kept apart share
+    block 1 there and cost a cycle each.
+  - A function that reaches native objects keeps its other loops' SIMD; the native moves themselves are never SIMD
+    lanes. Translation validation reports such a function as not modelled.
+  - Native objects are reached through data registers only (no memcpy, no union view, no structure member); the
+    pointer types do not convert, which the compiler reports.

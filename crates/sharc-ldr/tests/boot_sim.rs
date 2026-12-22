@@ -196,15 +196,68 @@ longs:      .dword 0x1122334455667788, 0x99AABBCCDDEEFF00
 pmw:        .word 0xCAFEF00D
 "#;
 
+/// An application with native 40-bit data (docs/abi.md, "Native 40-bit objects"): 40-bit
+/// sections for data and program memory with and without contents, the start-up write of
+/// the linker's IMDW bits to SYSCTL, and 40-bit moves of data registers between them.
+const APP40: &str = r#"
+.global _start
+.global __sharc_imdw_init
+.section .ivt
+            nop; nop; nop; nop;
+            nop;                        // reset vector: overwritten by the FINAL_INIT patch
+            jump _start;
+            .space 0x30 - 6
+            nop;                        // P1I vector: saved in the FINAL_INIT header
+            .space 0x100 - 0x31
+
+.section .text
+__sharc_imdw_init:
+_start:     r0 = dm(0x30024);           // SYSCTL: read, set the bits, write
+            r1 = __sharc_imdw;
+            r0 = r0 or r1;
+            dm(0x30024) = r0;
+            nop;
+            nop;
+            r4 = dm(x40 + 1);           // 40 bits a move
+            dm(z40 + 2) = r4;
+            r5 = pm(h40);
+            dm(z40) = r5;
+            pm(k40 + 1) = r4;
+            r2 = dm(val);               // 32-bit data in another block
+            r2 = r2 + r2;
+            dm(out) = r2;
+done:       jump done;
+
+.section .data40, "aw", ep40
+x40:        .word 0x3FC000001200, 0x40200000AB00
+.section .bss40, "awb", ep40
+z40:        .space 4
+.section .pmdata40, "aw", pm40
+h40:        .word 0x40400000CD00
+.section .pmbss40, "awb", pm40
+k40:        .space 2
+.section .data
+val:        .word 21
+out:        .space 1
+pad:        .word 1, 2, 3
+            .space 40                   // room for the DDR2 power-up padding of the stream
+            .word 4
+"#;
+
 fn build_app() -> (Object, Vec<u32>) {
-    let (obj, d) = sharc_as::assemble_str("app.s", APP, &sharc_as::Options::default());
-    let obj = obj.unwrap_or_else(|| panic!("{:?}", d.errors));
     // default map with an overlay run area in block 3 and load images in DDR2
     let text = sharc_ld::memory::ADSP21469.replace(
-        "region DATA3  BLOCK3 nw32 0xE0000 .. 0xE3FFF",
-        "region DATA3  BLOCK3 nw32 0xE0000 .. 0xE1FFF\nregion OVL    BLOCK3 nw32 0xE2000 .. 0xE3FFF",
+        "region DATA3    BLOCK3 nw32 0xE0000 .. 0xE3FFF",
+        "region DATA3    BLOCK3 nw32 0xE0000 .. 0xE1FFF\nregion OVL    BLOCK3 nw32 0xE2000 .. 0xE3FFF",
     ) + "overlay OVL EXT2 .ovl_a .ovl_b\n";
-    let mem = sharc_ld::memory::MemoryMap::parse(&text).unwrap();
+    build(APP, &text)
+}
+
+/// `app` assembled, linked with the memory file `map` and made a boot stream.
+fn build(app: &str, map: &str) -> (Object, Vec<u32>) {
+    let (obj, d) = sharc_as::assemble_str("app.s", app, &sharc_as::Options::default());
+    let obj = obj.unwrap_or_else(|| panic!("{:?}", d.errors));
+    let mem = sharc_ld::memory::MemoryMap::parse(map).unwrap();
     let out = sharc_ld::link(
         &[sharc_ld::Input {
             name: "app.o".into(),
@@ -241,7 +294,13 @@ fn view(w: Width) -> MemWidth {
 /// Boot the application stream: returns the core and bus after the last stream word.
 fn boot() -> (Object, Sharc, Bus) {
     let (exe, words) = build_app();
-    let s = sharc_ldr::stream::walk(&words, sharc_ldr::stream::KERNEL_WORDS).unwrap();
+    let (core, bus) = boot_stream(&words, &[]);
+    (exe, core, bus)
+}
+
+/// Boots the stream `words`, with 48-bit garbage at the addresses `dirty` before it.
+fn boot_stream(words: &[u32], dirty: &[u32]) -> (Sharc, Bus) {
+    let s = sharc_ldr::stream::walk(words, sharc_ldr::stream::KERNEL_WORDS).unwrap();
     assert!(s.problems.is_empty(), "{:?}", s.problems);
 
     let mut core = Sharc::new(150_000_000);
@@ -254,6 +313,12 @@ fn boot() -> (Object, Sharc, Bus) {
     core.reset(ResetKind::Hard);
     // garbage where .bss goes, to see the ZERO block work
     core.write_dm32(0xB2000, &vec![0xDEAD_BEEF; 0x200]).unwrap();
+    for &a in dirty {
+        core.side
+            .mem
+            .write(a, MemWidth::W48, 0xDEAD_BEEF_F00D)
+            .unwrap();
+    }
     bus.0
         .reset(adsp2146x::ResetKind::PowerOn, &mut Link(&mut core.side));
     bus.0.spi_set_ds(0, true, &mut Link(&mut core.side));
@@ -274,7 +339,7 @@ fn boot() -> (Object, Sharc, Bus) {
         bus.0
             .spi_slave_xfer(0, (w.reverse_bits(), 32), &mut Link(&mut core.side));
     }
-    (exe, core, bus)
+    (core, bus)
 }
 
 /// The word the boot leaves at word `k` of a section (`ivt_patched`: after FINAL_INIT ran).
@@ -409,6 +474,43 @@ fn boot_stream_boots_and_runs_in_the_simulator() {
         "DDR2 accessed before its power-up completed: {:x?}",
         bus.2
     );
+}
+
+// TRLC-LINKS: REQ-TC-1529, REQ-TC-031
+/// A program with native 40-bit data boots: the stream loads the 40-bit sections as 48-bit
+/// words and clears the ones without contents, and the program's own start-up write to SYSCTL
+/// makes its data-register moves to them 40 bits wide.
+#[test]
+fn boot_stream_loads_and_runs_a_program_with_40_bit_data() {
+    let (exe, words) = build(APP40, sharc_ld::memory::ADSP21469);
+    let sym = |n: &str| exe.symbols.iter().find(|s| s.name == n).unwrap().value;
+    let (z, k) = (sym("z40"), sym("k40"));
+    assert_eq!(sym("__sharc_imdw"), 0x1800);
+    assert_eq!((z >> 17, k >> 17), (0xE_0000 >> 17, 0xC_0000 >> 17));
+    let dirty: Vec<u32> = (0..4).map(|i| z + i).chain([k, k + 1]).collect();
+    let (mut core, mut bus) = boot_stream(&words, &dirty);
+    core.breakpoints.insert(0x8C004);
+    let e = core.run(&mut bus, 100_000, None);
+    assert_eq!(e.reason, sharc::Stop::Breakpoint(0x8C004));
+    check_sections(&exe, (&core, &bus), false);
+    core.breakpoints.clear();
+    let e = core.run(&mut bus, 200_000, None);
+    assert!(matches!(e.reason, sharc::Stop::Budget), "{:?}", e.reason);
+    assert_eq!(core.core.pc, sym("done"));
+    assert_eq!(core.core.sysctl & 0x1800, 0x1800, "{:#x}", core.core.sysctl);
+    let word = |a: u32| core.side.mem.read(a, MemWidth::W48).unwrap();
+    let want = [
+        (z, 0x4040_0000_CD00),
+        (z + 1, 0),
+        (z + 2, 0x4020_0000_AB00),
+        (z + 3, 0),
+        (k, 0),
+        (k + 1, 0x4020_0000_AB00),
+    ];
+    for (a, v) in want {
+        assert_eq!(word(a), v, "{a:#x}");
+    }
+    assert_eq!(core.read_dm32(sym("out")), Some(42));
 }
 
 /// The last instructions and events of a core, kept by its trace hook.

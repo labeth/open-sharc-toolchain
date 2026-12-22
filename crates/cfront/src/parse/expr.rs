@@ -359,7 +359,14 @@ impl Parser<'_> {
                 format!("{what} discards qualifiers from pointer target type"),
             );
         }
-        if distinct_spaces(tp.quals.space, fp.quals.space) {
+        if native40_mismatch(tp, fp) {
+            // One word of 40 bits against two words: no access through the other type is
+            // right, so this is not the warning of `__pm` against `__dm`.
+            self.error(
+                loc,
+                format!("{what} converts between a pointer to a native 40-bit object and another pointer"),
+            );
+        } else if distinct_spaces(tp.quals.space, fp.quals.space) {
             self.warn(
                 loc,
                 format!("{what} converts between pointers to different address spaces"),
@@ -407,7 +414,9 @@ impl Parser<'_> {
         match t.quals.space {
             AddrSpace::Pm => q.push_str("__pm "),
             AddrSpace::Dm => q.push_str("__dm "),
-            _ => {}
+            AddrSpace::Pm40 => q.push_str("__pm40 "),
+            AddrSpace::Dm40 => q.push_str("__dm40 "),
+            AddrSpace::Default => {}
         }
         q + &self.type_base_name(t)
     }
@@ -1102,6 +1111,8 @@ impl Parser<'_> {
                         | "__volatile"
                         | "__pm"
                         | "__dm"
+                        | "__pm40"
+                        | "__dm40"
                         | "__signed__"
                         | "__signed"
                         | "__builtin_va_list"
@@ -2623,5 +2634,27 @@ fn suffix_kind(s: FloatSuffix) -> FloatKind {
         FloatSuffix::None => FloatKind::Double,
         FloatSuffix::L => FloatKind::LongDouble,
         FloatSuffix::W => FloatKind::Ext40,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1526
+/// Whether one of the pointer targets `a` and `b` is a native 40-bit object and the other is
+/// not one of the same kind: seen through arrays (a pointer to an array of them) and through
+/// further pointers (a pointer to a pointer to one).
+fn native40_mismatch(a: &Type, b: &Type) -> bool {
+    fn element(t: &Type) -> &Type {
+        match &t.kind {
+            TypeKind::Array(e, _) if !t.quals.space.native40() => element(e),
+            _ => t,
+        }
+    }
+    let (a, b) = (element(a), element(b));
+    let (sa, sb) = (a.quals.space, b.quals.space);
+    if sa != sb && (sa.native40() || sb.native40()) {
+        return true;
+    }
+    match (a.pointee(), b.pointee()) {
+        (Some(x), Some(y)) => native40_mismatch(x, y),
+        _ => false,
     }
 }

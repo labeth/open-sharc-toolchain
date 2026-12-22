@@ -1062,6 +1062,7 @@ fn bench_global(
         space,
         words,
         align: 1,
+        wide: false,
         init,
         readonly: false,
         export: false,

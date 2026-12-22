@@ -181,7 +181,9 @@ fn check_mem_inst(
     let (MI::Ld(r, pm, a) | MI::St(r, pm, a)) = mi else {
         return Err(GATHER);
     };
-    if !is_rv(mf, *r) {
+    // A 40-bit register moves a native 40-bit word (REQ-TC-1527): in such a block a SIMD
+    // access makes the explicit access only (PGR 6-18), so it is never a lane.
+    if !is_rv(mf, *r) || mf.is_wide(*r) {
         return Err(GATHER);
     }
     let (ptr, off) = access_step(a, cum)?;

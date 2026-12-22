@@ -502,8 +502,8 @@ fn overlays_share_run_address_and_get_load_images() {
     let text = format!(
         "{}region OVL BLOCK3 nw32 0xE4000 .. 0xE4FFF\noverlay OVL EXT2 .ov1 .ov2\n",
         memory::ADSP21469.replace(
-            "region STACK  BLOCK3 nw32 0xE4000 .. 0xE7FFF",
-            "region STACK  BLOCK3 nw32 0xE5000 .. 0xE7FFF"
+            "region STACK    BLOCK3 nw32 0xE4000 .. 0xE7FFF",
+            "region STACK    BLOCK3 nw32 0xE5000 .. 0xE7FFF"
         )
     );
     let m = MemoryMap::parse(&text).unwrap();
@@ -708,4 +708,247 @@ fn float_abi_mismatch_is_refused() {
     assert!(e.0.contains("-flong-double"), "{e}");
     let out = link(&with(0, 0), &mem(), &Options::default()).unwrap();
     assert_eq!(float_abi_of(out.exe.flags), (0, 0));
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// Both default memory files have four descriptions; the one of a link without 40-bit data
+/// has no 40-bit region, the others give `.data40` block 3 and `.pmdata40` block 2.
+#[test]
+fn default_maps_give_40_bit_data_a_block() {
+    // (40-bit data for data memory, for program memory), a section, its block
+    let placed = [
+        ((true, true), ".data40", Some("BLOCK3")),
+        ((true, true), ".pmdata40", Some("BLOCK2")),
+        ((true, true), ".pmdata", Some("BLOCK1")),
+        ((false, true), ".pmdata", Some("BLOCK3")),
+        ((true, false), ".pmdata", Some("BLOCK2")),
+        ((false, false), ".data40", None),
+    ];
+    for text in [memory::ADSP21469, include_str!("../mem/adsp21569.mem")] {
+        let m = MemoryMap::parse(text).unwrap();
+        let plain = m.alts.len() == 3 && m.regions.iter().all(|r| r.view != Width::W40);
+        assert!(plain && std::ptr::eq(m.for_data(false, false).unwrap(), &m));
+        for ((dm, pm), sec, want) in placed {
+            let alt = m.for_data(dm, pm).unwrap();
+            assert_eq!(block_of(alt, sec).as_deref(), want, "{sec} with {dm} {pm}");
+        }
+        let bits: Vec<_> = m.memories.iter().map(|x| x.imdw_bit()).collect();
+        let blocks = [Some(0x200), Some(0x400), Some(0x800), Some(0x1000)];
+        assert!(bits[..4] == blocks && bits[4..].iter().all(|b| b.is_none()));
+    }
+    assert!(MemoryMap::parse("[dm41] entry x\n").is_err());
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// The memory a description places section `sec` in.
+fn block_of(m: &MemoryMap, sec: &str) -> Option<String> {
+    let p = m
+        .places
+        .iter()
+        .find(|p| p.patterns.iter().any(|g| glob(g, sec)));
+    p.map(|p| m.memories[m.regions[p.region].memory].name.clone())
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// An object with 40-bit data sections `secs` (name, words, for program memory) and, with
+/// `init`, the start-up routine's symbol on a code section.
+fn wide_obj(secs: &[(&str, u64, bool)], init: bool) -> Object {
+    let mut o = Object::default();
+    o.sections.push(filled(code(".text"), 2));
+    for &(n, w, pm) in secs {
+        let mut s = filled(data(n, Width::W40), w);
+        s.flags.pm = pm;
+        o.sections.push(s);
+    }
+    if init {
+        o.symbols.push(global(link::IMDW_INIT, 0, 0));
+    }
+    o
+}
+
+// TRLC-LINKS: REQ-TC-1528, REQ-TC-1529
+/// 40-bit data gets block 3 (and block 2 for program memory), the stack moves to block 1,
+/// and `__sharc_imdw` has the bits of those blocks; a link without such data has neither the
+/// symbol nor another layout.
+#[test]
+fn wide_data_gets_a_block_and_the_imdw_bits() {
+    let run = |secs: &[(&str, u64, bool)]| {
+        let inputs = [Input {
+            name: "w.o".into(),
+            obj: wide_obj(secs, true),
+        }];
+        link(&inputs, &mem(), &Options::default()).unwrap().exe
+    };
+    let val = |e: &Object, n: &str| e.symbols.iter().find(|s| s.name == n).map(|s| s.value);
+    let addr = |e: &Object, n: &str| e.sections[e.section_index(n).unwrap()].addr;
+    let plain = run(&[]);
+    assert_eq!(val(&plain, "__sharc_imdw"), None);
+    assert_eq!(val(&plain, "__stack_start"), Some(0xE4000));
+    let dm = run(&[(".data40", 3, false), (".bss40", 2, false)]);
+    assert_eq!(val(&dm, "__sharc_imdw"), Some(0x1000));
+    assert_eq!(
+        (addr(&dm, ".data40"), addr(&dm, ".bss40")),
+        (0xE0000, 0xE0003)
+    );
+    assert_eq!(val(&dm, "__stack_start"), Some(0xBA000));
+    assert_eq!(val(&dm, "__stack_end"), Some(0xBE000));
+    let both = run(&[(".data40", 3, false), (".pmdata40", 4, true)]);
+    assert_eq!(val(&both, "__sharc_imdw"), Some(0x1800));
+    assert_eq!(addr(&both, ".pmdata40"), 0xC0000);
+    let pm = run(&[(".pmdata40", 4, true)]);
+    assert_eq!(val(&pm, "__sharc_imdw"), Some(0x800));
+    assert_eq!(val(&pm, "__stack_start"), Some(0xE4000));
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// A memory file that puts 40-bit data in a block with other data, or with the stack, is
+/// refused with the sections and the block named.
+#[test]
+fn wide_data_shares_no_block_with_other_data() {
+    let mut o = wide_obj(&[(".data40", 3, false)], true);
+    o.sections.push(filled(data(".data", Width::W32), 2));
+    let inputs = [Input {
+        name: "w.o".into(),
+        obj: o,
+    }];
+    let shared = "memory BLOCK0 internal base 0x80000 normal 0x92000 .. 0x9DFFF\n\
+                  memory BLOCK1 internal base 0xA0000 normal 0xB2000 .. 0xBDFFF\n\
+                  memory BLOCK3 internal base 0xE0000 normal 0xE0000 .. 0xE7FFF\n\
+                  region CODE BLOCK0 pm48 0x8C100 .. 0x93FFF\n\
+                  region DATA BLOCK1 nw32 0xB2000 .. 0xB7FFF\n\
+                  region WIDE BLOCK1 ep40 0xB0000 .. 0xB3FFF\n\
+                  region STACK BLOCK3 nw32 0xE4000 .. 0xE7FFF\n\
+                  place .text CODE\nplace .data DATA\nplace .data40 WIDE\n\
+                  symbol __stack_end = end STACK\n";
+    let e = link(
+        &inputs,
+        &MemoryMap::parse(shared).unwrap(),
+        &Options::default(),
+    )
+    .err()
+    .unwrap();
+    for part in ["BLOCK1", ".data40", ".data)", "40-bit data"] {
+        assert!(e.0.contains(part), "{e}");
+    }
+    let with_stack = shared
+        .replace(
+            "region DATA BLOCK1 nw32 0xB2000 .. 0xB7FFF",
+            "region DATA BLOCK3 nw32 0xE0000 .. 0xE3FFF",
+        )
+        .replace(
+            "region STACK BLOCK3 nw32 0xE4000 .. 0xE7FFF",
+            "region STACK BLOCK1 nw32 0xB2000 .. 0xB7FFF",
+        );
+    let e = link(
+        &inputs,
+        &MemoryMap::parse(&with_stack).unwrap(),
+        &Options::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(e.0.contains("the stack") && e.0.contains("BLOCK1"), "{e}");
+}
+
+// TRLC-LINKS: REQ-TC-1529
+/// A link with 40-bit data needs `__sharc_imdw_init`: an error without a definition; a lazy
+/// member that defines it is pulled in by such a link only.
+#[test]
+fn wide_data_needs_the_start_up_routine() {
+    let prog = |wide: bool| {
+        let secs: &[(&str, u64, bool)] = if wide { &[(".bss40", 2, false)] } else { &[] };
+        [Input {
+            name: "p.o".into(),
+            obj: wide_obj(secs, false),
+        }]
+    };
+    let e = link(&prog(true), &mem(), &Options::default())
+        .err()
+        .unwrap();
+    assert!(e.0.contains("__sharc_imdw_init"), "{e}");
+    let mut member = Object::default();
+    member.sections.push(filled(code(".text"), 5));
+    member.symbols.push(global(link::IMDW_INIT, 0, 0));
+    let lazy = [Input {
+        name: "imdw.o".into(),
+        obj: member,
+    }];
+    let text = |wide: bool| {
+        let out = link_lazy((&prog(wide), &lazy), &mem(), &Options::default()).unwrap();
+        out.exe.sections[out.exe.section_index(".text").unwrap()].size
+    };
+    assert_eq!((text(false), text(true)), (2, 7));
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// A memory file cannot put 40-bit data in external memory (only a block of internal memory
+/// is 40 bits wide); internal memory that is none of the four blocks is refused at the link.
+#[test]
+fn wide_data_in_external_memory_is_refused() {
+    let text = "memory BLOCK0 internal base 0x80000 normal 0x92000 .. 0x9DFFF\n\
+                memory DDR2 external normal 0x200000 .. 0x2FFFFF\n\
+                region CODE BLOCK0 pm48 0x8C100 .. 0x93FFF\n\
+                region WIDE DDR2 ep40 0x200000 .. 0x200FFF\n\
+                place .text CODE\nplace .data40 WIDE\n";
+    let e = MemoryMap::parse(text).err().unwrap();
+    assert!(e.msg.contains("ep40 not available in DDR2"), "{}", e.msg);
+    let odd = "memory BLOCK0 internal base 0x80000 normal 0x92000 .. 0x9DFFF\n\
+               memory ODD internal base 0x180000 normal 0x180000 .. 0x187FFF\n\
+               region CODE BLOCK0 pm48 0x8C100 .. 0x93FFF\n\
+               region WIDE ODD ep40 0x180000 .. 0x180FFF\n\
+               place .text CODE\nplace .data40 WIDE\n";
+    let inputs = [Input {
+        name: "w.o".into(),
+        obj: wide_obj(&[(".data40", 3, false)], true),
+    }];
+    let e = link(
+        &inputs,
+        &MemoryMap::parse(odd).unwrap(),
+        &Options::default(),
+    )
+    .err()
+    .unwrap();
+    for part in [".data40", "ODD", "internal memory block"] {
+        assert!(e.0.contains(part), "{e}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// When the stack and the 32-bit data do not fit beside the blocks that 40-bit data has to
+/// itself, the error names the section and region that overflow, the 40-bit sections and
+/// their block; the same data without a 40-bit object links.
+#[test]
+fn no_room_beside_wide_data_is_explained() {
+    // The default description has 0xC000 words of DATA, 0x8000 of them with 40-bit data
+    // for data memory, as the stack takes the rest of block 1.
+    let prog = |wide: bool| {
+        let secs: &[(&str, u64, bool)] = if wide { &[(".bss40", 2, false)] } else { &[] };
+        let mut o = wide_obj(secs, true);
+        o.sections.push(filled(data(".data", Width::W32), 0xA000));
+        [Input {
+            name: "p.o".into(),
+            obj: o,
+        }]
+    };
+    link(&prog(false), &mem(), &Options::default()).unwrap();
+    let e = link(&prog(true), &mem(), &Options::default())
+        .err()
+        .unwrap();
+    for part in [
+        "region DATA overflow",
+        ".data ",
+        "native 40-bit objects",
+        "BLOCK3",
+    ] {
+        assert!(e.0.contains(part), "{e}");
+    }
+    // 40-bit data larger than its block: the plain overflow of its region.
+    let big = [Input {
+        name: "p.o".into(),
+        obj: wide_obj(&[(".bss40", 0x6000, false)], true),
+    }];
+    let e = link(&big, &mem(), &Options::default()).err().unwrap();
+    assert!(
+        e.0.contains("region DATA40 overflow") && e.0.contains(".bss40"),
+        "{e}"
+    );
 }

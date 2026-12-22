@@ -347,7 +347,7 @@ impl Parser<'_> {
         let v = self.convert_to(z, slot.ty);
         out.push(InitItem {
             offset: slot.off,
-            ty: slot.ty.unqual(),
+            ty: item_type(&slot.ty),
             bitfield: slot.bf,
             value: v,
         });
@@ -426,7 +426,7 @@ impl Parser<'_> {
         let v = self.assign_convert(e, slot.ty, "initialization");
         out.push(InitItem {
             offset: slot.off,
-            ty: slot.ty.unqual(),
+            ty: item_type(&slot.ty),
             bitfield: slot.bf,
             value: v,
         });
@@ -757,7 +757,7 @@ impl Parser<'_> {
         }
         let items = words
             .into_iter()
-            .filter(|(_, v)| *v != StaticValue::Word(0))
+            .filter(|(_, v)| !matches!(v, StaticValue::Word(0) | StaticValue::Wide(0)))
             .map(|(offset, value)| StaticItem { offset, value })
             .collect();
         StaticInit { size, items }
@@ -821,6 +821,9 @@ impl Parser<'_> {
                     target: t,
                     offset: o,
                 }])
+            }
+            (TypeKind::Float(_), ConstVal::Float(f)) if ty.quals.space.native40() => {
+                Some(vec![StaticValue::Wide(f64_to_f40_bits(f))])
             }
             (TypeKind::Float(k), ConstVal::Float(f)) => Some(self.float_words(*k, f)),
             (TypeKind::Fixed(k), ConstVal::Fixed(b)) => Some(fixed_words(*k, b)),
@@ -921,4 +924,15 @@ fn entry_loc(e: &InitEntry) -> Loc {
 #[allow(dead_code)]
 fn is_brace(t: &Tk) -> bool {
     matches!(t, Tk::Punct(p) if p == "{")
+}
+
+// TRLC-LINKS: REQ-TC-1526
+/// The type of an initializer item: the slot's without qualifiers, except that a native
+/// 40-bit object (`__dm40`, `__pm40`) stays one, as its value is one word.
+fn item_type(ty: &Type) -> Type {
+    let mut t = ty.unqual();
+    if ty.quals.space.native40() {
+        t.quals.space = ty.quals.space;
+    }
+    t
 }

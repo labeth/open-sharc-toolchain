@@ -33,6 +33,14 @@ Default layout (21469): `.ivt` at 0x8C000 (IVT, 256 instructions, HWR 24-27); `.
 (`__stack_start` = 0xE4000, `__stack_end` = 0xE8000); `.ext* .extbss*` in DDR2 0x200000.
 Entry symbol `_start`.
 
+A program with native 40-bit objects (sections `.data40 .bss40` and `.pmdata40 .pmbss40`,
+width 40) gets a block for them that is 40 bits wide: the memory file's statements may start
+with `[dm40]`, `[!dm40]`, `[pm40]`, `[!pm40]`, and the default files put such data in block 3
+(the stack then on top of block 1) and block 2. The linker refuses a block that holds 40-bit
+data and other data or the stack, defines `__sharc_imdw` (the SYSCTL bits of those blocks) and
+needs `__sharc_imdw_init` (libsharc-rt `imdw.s`). A program without such sections is laid out as
+above (docs/abi.md, "Native 40-bit objects").
+
 External memory is 16 bits wide: a 32-bit word is two 16-bit locations, an ISA instruction
 three (ISA address L = locations 3L.., HWR 4-44 / table 4-9), a VISA parcel one. Default DDR2
 layout: `.ext*` data 0x200000-0x2FFFFF, `.exttext*` ISA code at ISA 0x200000-0x2FFFFF (data

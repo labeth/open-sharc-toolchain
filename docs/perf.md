@@ -1790,6 +1790,39 @@ left above it:
 - A value live across a call is saved through the halves (three instructions each way), as the
   parity of a frame offset is not known.
 
+### Native 40-bit objects
+
+The same kernels with their arrays in native 40-bit objects (`__dm40` for the data, `__pm40`
+for the coefficients; docs/abi.md, "Native 40-bit objects"; REQ-TC-1526 to 1530): one memory
+word a value in a block the start-up code made 40 bits wide, one data-register move a load
+or store. The third build of `mem40_cycles.rs`, with budgets of its own; the biquad there
+keeps its five coefficients a section in a `__pm40` array and its two state words in a
+`__dm40` array, as a native object is no structure member.
+
+| Loop | per | 2146x native | 2156x native | 2146x default form | 2156x default form | 2146x 32-bit | 2156x 32-bit |
+|---|---|---|---|---|---|---|---|
+| dot product | element | 1 | 2 | 4 | 4 | 2 | 2 |
+| biquad cascade | section | 12 | 17 | 39 | 32 | 13 | 17 |
+| FIR, 16 taps | sample | 22.5 | 25.25 | 170 | 219 | 18.5 | 9.25 |
+| `double` times `float` | element | 3 | 3 | 5 | 6 | 1.5 | 1.5 |
+| copy | element | 2 | 2 | 4 | 4 | 1 | 0.16 |
+| a x + y | element | 2 | 3 | 7 | 8 | 1.5 | 1.5 |
+| `double` live across a call | element | 51 | 68 | 52 | 69 | 23 | 26 |
+
+The native dot product and biquad are at the 32-bit build's cycles or below (the dot product
+on ADSP-2146x is one cycle an element because data and coefficients are in different
+memories, which the 32-bit source of the table does not ask for). The FIR is within a
+quarter of the 32-bit build on ADSP-2146x; on ADSP-2156x the 32-bit build runs its inner
+loop in SIMD, which 40-bit memory does not have (a SIMD access in an IMDW block makes only
+the explicit access), and the same holds for copy and a x + y, where the 32-bit build moves
+two lanes an instruction. `double` times `float` is three cycles as the `float` is converted
+with a rounding instruction of its own. A value live across a call is saved through the
+halves in both forms. The rows "double in a structure" and "any pointers" have no native
+form.
+
+A program with native objects has two memory blocks for the stack and the 32-bit data
+where it had three, so the stack and `.data` share block 1 when `__dm40` data takes block 3.
+
 The cycle table of "Rounding-mode placement" above was measured with the first layout. With this
 one its biquad takes 541 cycles on ADSP-2146x and 692 on ADSP-2156x (726 and 877 there; the
 budgets in `rnd40_sim.rs` are these numbers), its dot product of `float` arrays 123 and 132 as

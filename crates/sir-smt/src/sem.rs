@@ -28,7 +28,7 @@ pub fn width(t: Type) -> u32 {
     match t {
         Type::I1 => 1,
         Type::I64 | Type::U64 | Type::F64 | Type::V2(_) => 64,
-        Type::F40 => 40,
+        Type::F40 | Type::N40 => 40,
         Type::Acc => 80,
         Type::Circ(_) => 96,
         _ => 32,
@@ -44,7 +44,7 @@ pub fn sort(t: Type) -> Sort {
 /// The interpreter value for a constant of type `t`.
 pub fn to_val(v: u128, t: Type) -> Val {
     match t {
-        Type::I64 | Type::U64 | Type::F64 | Type::F40 => Val::D(v as u64),
+        Type::I64 | Type::U64 | Type::F64 | Type::F40 | Type::N40 => Val::D(v as u64),
         Type::Acc => Val::A(Acc::from_bits(v)),
         Type::Circ(_) => Val::C {
             ptr: v as u32,

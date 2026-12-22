@@ -29,7 +29,16 @@
 //! orphan code CODE                    # sections no place/overlay matches: code here,
 //! orphan data DATA                    # anything else here (else they are an error)
 //! entry _start
+//! [dm40] region DATA40 BLOCK3 ep40 0xE0000 .. 0xE5554   # only in a link with 40-bit DM data
+//! [!dm40] region DATA3 BLOCK3 nw32 0xE0000 .. 0xE3FFF   # only in a link without
 //! ```
+//!
+//! A statement may start with conditions in brackets: `[dm40]` (the link has a section of
+//! 40-bit data for data memory, such as the compiler's `.data40` and `.bss40`), `[pm40]`
+//! (one for program memory: `.pmdata40`, `.pmbss40`) and their negations `[!dm40]`,
+//! `[!pm40]`. The statement belongs to the description only when all of them hold, so one
+//! file gives a block to 40-bit data in the links that have such data and leaves every other
+//! link as it was ([`MemoryMap::for_data`]).
 //!
 //! Ranges are inclusive (`..` as printed in the data sheet). Views: `pm48` (48-bit
 //! instructions), `ep40` (40-bit data, same view as pm48), `nw32`, `sw16`, `lw64`.
@@ -101,6 +110,11 @@ pub struct MemoryMap {
     pub orphans: Vec<Orphan>,
     pub symbols: Vec<(String, SymDef)>,
     pub entry: Option<String>,
+    /// The descriptions of the links with 40-bit data, by (`dm40`, `pm40`), when the file
+    /// has conditional statements ([`MemoryMap::for_data`]); the description itself is the
+    /// one without such data.
+    /// One with an error (regions that overlap, say) is an error of the links that need it.
+    pub alts: Vec<((bool, bool), Result<MemoryMap, MemError>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +241,15 @@ impl Memory {
     }
 
     // TRLC-LINKS: REQ-TC-020
+    // TRLC-LINKS: REQ-TC-1529
+    /// The IMDW bit of the block in SYSCTL (bits 9 to 12 for blocks 0 to 3, PGR A-37;
+    /// block b holds the normal-word addresses from 0x80000 + b * 0x20000): set, every
+    /// data-register access to the block moves 40 bits. None for other memory.
+    pub fn imdw_bit(&self) -> Option<u32> {
+        let b = self.start.checked_sub(0x8_0000)? >> 17;
+        (!self.external && b < 4).then(|| 1 << (9 + b))
+    }
+    // TRLC-LINKS: REQ-TC-020
     pub fn ustart(&self) -> u64 {
         self.start as u64 * 2
     }
@@ -288,19 +311,61 @@ impl MemoryMap {
     // ENGMODEL-LINKS: DO-TC-MEMORY-MAP, IF-TC-MEMORY-DESC
     // TRLC-LINKS: REQ-TC-020, REQ-TC-431
     pub fn parse(text: &str) -> Result<MemoryMap, MemError> {
+        let (mut m, conditional) = MemoryMap::parse_for(text, (false, false))?;
+        m.check_pm_blocks()?;
+        if conditional {
+            for c in [(true, false), (false, true), (true, true)] {
+                m.alts.push((c, MemoryMap::parse_for(text, c).map(|x| x.0)));
+            }
+        }
+        Ok(m)
+    }
+
+    // TRLC-LINKS: REQ-TC-1528
+    /// The description of a link with (`dm40`) or without 40-bit data for data memory and
+    /// with (`pm40`) or without such data for program memory: the statements whose
+    /// conditions hold. A file without conditional statements is one description.
+    pub fn for_data(&self, dm40: bool, pm40: bool) -> Result<&MemoryMap, MemError> {
+        match self.alts.iter().find(|(c, _)| *c == (dm40, pm40)) {
+            Some((_, m)) => m.as_ref().map_err(|e| e.clone()),
+            None => Ok(self),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-020, REQ-TC-1528
+    /// The statements of `text` whose conditions hold for `has` = (`dm40`, `pm40`), and
+    /// whether any statement has a condition. (The three-block rule of
+    /// [`MemoryMap::check_pm_blocks`] is for the caller: a description with a 40-bit block
+    /// has only two blocks left for the stack and the 32-bit data.)
+    fn parse_for(text: &str, has: (bool, bool)) -> Result<(MemoryMap, bool), MemError> {
         let mut m = MemoryMap::default();
+        let mut conditional = false;
         for (ln, raw) in text.lines().enumerate() {
             let l = raw.split('#').next().unwrap_or("").trim();
             if l.is_empty() {
                 continue;
             }
-            let t: Vec<&str> = l.split_whitespace().collect();
+            let mut t: Vec<&str> = l.split_whitespace().collect();
+            let mut holds = true;
+            while t.first().is_some_and(|w| w.starts_with('[')) {
+                conditional = true;
+                holds &=
+                    condition(t.remove(0), has).map_err(|msg| MemError { line: ln + 1, msg })?;
+            }
+            if !holds {
+                continue;
+            }
+            if t.is_empty() {
+                return Err(MemError {
+                    line: ln + 1,
+                    msg: "a condition without a statement".into(),
+                });
+            }
             m.statement(&t)
                 .map_err(|msg| MemError { line: ln + 1, msg })?;
         }
         m.check_overlaps()?;
-        m.check_pm_blocks()?;
-        Ok(m)
+        Ok((m, conditional))
     }
 
     // ENGMODEL-LINKS: IF-TC-MEMORY-DESC
@@ -533,6 +598,21 @@ const STATEMENTS: [(&str, Statement); 7] = [
     ("symbol", MemoryMap::symbol),
     ("entry", MemoryMap::entry_statement),
 ];
+
+// TRLC-LINKS: REQ-TC-1528
+/// Whether condition `w` (`[dm40]`, `[!dm40]`, `[pm40]`, `[!pm40]`) holds for
+/// `has` = (`dm40`, `pm40`).
+fn condition(w: &str, (dm40, pm40): (bool, bool)) -> Result<bool, String> {
+    match w {
+        "[dm40]" => Ok(dm40),
+        "[!dm40]" => Ok(!dm40),
+        "[pm40]" => Ok(pm40),
+        "[!pm40]" => Ok(!pm40),
+        _ => Err(format!(
+            "unknown condition '{w}' (expected [dm40], [!dm40], [pm40] or [!pm40])"
+        )),
+    }
+}
 
 // TRLC-LINKS: REQ-TC-020
 /// `normal START .. END` of a memory statement: the inclusive normal-word range.

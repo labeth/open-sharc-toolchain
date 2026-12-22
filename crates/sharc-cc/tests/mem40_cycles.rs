@@ -3,7 +3,9 @@
 //! data, built with `-fdouble=40`, run on the `sharc` simulator for both processors. Each
 //! kernel's results equal the SIR interpreter's (`sir::arith`, `FMode::EXT`), and its cycles
 //! per element (the difference of two runs with different counts) stay within a budget. The
-//! same source built with `-fdouble=32` is measured beside it and printed.
+//! same source built with `-fdouble=32` is measured beside it and printed. A third build keeps
+//! the arrays in native 40-bit objects (`__dm40`, `__pm40`; docs/abi.md, "Native 40-bit
+//! objects"), with budgets of its own.
 
 mod simrun;
 
@@ -16,18 +18,28 @@ const PROG: &str = r#"
 #define N 96
 #define T 16
 typedef double D;
+/* Q: the data, P: the coefficients; native 40-bit objects in the NATIVE build */
+#ifdef NATIVE
+#define Q __dm40
+#define P __pm40
+#else
+#define Q
+#define P
+#endif
 struct pt { float g; D v; };
 struct bq { D b0, b1, b2, a1, a2, z1, z2; };
 /* set by the test before the run: not zero here, so that they are data the start-up code
    does not clear */
 volatile int which = 9, n = 16;
-D a[N + T], b[N], c[N], h[T];
+D Q a[N + T], c[N];
+D P b[N], h[T];
+D pa[N], pb[N];
 float fa[N];
 struct pt sp[N];
 struct bq sec[N];
 D res[2];
 
-__attribute__((noinline)) static D dot(const D *restrict x, const D *restrict y, int m)
+__attribute__((noinline)) static D dot(const D Q *restrict x, const D P *restrict y, int m)
 {
     D s = 0;
     for (int i = 0; i < m; i++)
@@ -35,6 +47,24 @@ __attribute__((noinline)) static D dot(const D *restrict x, const D *restrict y,
     return s;
 }
 /* one sample through m second-order sections (transposed direct form II) */
+#ifdef NATIVE
+/* a native object is no structure member: five coefficients a section in program memory,
+   two state words a section in data memory */
+D P coef[5 * N];
+D Q state[2 * N];
+__attribute__((noinline)) static D cascade(const D P *restrict k, D Q *restrict z, D x, int m)
+{
+    for (int i = 0; i < m; i++) {
+        D y = k[0] * x + z[0];
+        z[0] = k[1] * x - k[3] * y + z[1];
+        z[1] = k[2] * x - k[4] * y;
+        x = y;
+        k += 5;
+        z += 2;
+    }
+    return x;
+}
+#else
 __attribute__((noinline)) static D cascade(struct bq *restrict q, D x, int m)
 {
     for (int i = 0; i < m; i++) {
@@ -45,8 +75,9 @@ __attribute__((noinline)) static D cascade(struct bq *restrict q, D x, int m)
     }
     return x;
 }
+#endif
 /* m output samples of a T-tap FIR */
-__attribute__((noinline)) static void fir(D *restrict y, const D *restrict x, const D *restrict k, int m)
+__attribute__((noinline)) static void fir(D Q *restrict y, const D Q *restrict x, const D P *restrict k, int m)
 {
     for (int j = 0; j < m; j++) {
         D acc = 0;
@@ -55,7 +86,7 @@ __attribute__((noinline)) static void fir(D *restrict y, const D *restrict x, co
         y[j] = acc;
     }
 }
-__attribute__((noinline)) static void mixed(D *restrict y, const D *restrict x, const float *restrict g, int m)
+__attribute__((noinline)) static void mixed(D Q *restrict y, const D Q *restrict x, const float *restrict g, int m)
 {
     for (int i = 0; i < m; i++)
         y[i] = x[i] * g[i];
@@ -72,7 +103,7 @@ __attribute__((noinline)) static D half(D x)
     return x * (D)0.5f;
 }
 /* a value live across a call: kept in the frame */
-__attribute__((noinline)) static D spilled(const D *restrict x, int m)
+__attribute__((noinline)) static D spilled(const D Q *restrict x, int m)
 {
     D s = 0;
     for (int i = 0; i < m; i++) {
@@ -81,12 +112,12 @@ __attribute__((noinline)) static D spilled(const D *restrict x, int m)
     }
     return s;
 }
-__attribute__((noinline)) static void copy(D *restrict y, const D *restrict x, int m)
+__attribute__((noinline)) static void copy(D Q *restrict y, const D Q *restrict x, int m)
 {
     for (int i = 0; i < m; i++)
         y[i] = x[i];
 }
-__attribute__((noinline)) static void axpy(D *restrict y, const D *restrict x, const D *restrict z, D k, int m)
+__attribute__((noinline)) static void axpy(D Q *restrict y, const D Q *restrict x, const D P *restrict z, D k, int m)
 {
     for (int i = 0; i < m; i++)
         y[i] = x[i] * k + z[i];
@@ -118,56 +149,124 @@ int main(void)
         sec[i].a2 = (D)0.125f;
         sec[i].z1 = b[i] * (D)0x1p-4f;
         sec[i].z2 = (D)0;
+        pa[i] = a[i];
+        pb[i] = b[i];
+#ifdef NATIVE
+        coef[5 * i] = sec[i].b0;
+        coef[5 * i + 1] = sec[i].b1;
+        coef[5 * i + 2] = sec[i].b2;
+        coef[5 * i + 3] = sec[i].a1;
+        coef[5 * i + 4] = sec[i].a2;
+        state[2 * i] = sec[i].z1;
+        state[2 * i + 1] = sec[i].z2;
+#endif
     }
     for (int i = 0; i < T; i++)
         h[i] = (D)(i - 5) * (D)0.0625f + (D)0x1p-31f;
     switch (which) {
     case 0: res[0] = dot(a, b, m); break;
+#ifdef NATIVE
+    case 1: res[0] = cascade(coef, state, a[3], m); break;
+#else
     case 1: res[0] = cascade(sec, a[3], m); break;
+#endif
     case 2: fir(c, a, h, m); break;
     case 3: mixed(c, a, fa, m); break;
     case 4: res[0] = members(sp, m); break;
     case 5: res[0] = spilled(a, m); break;
     case 6: copy(c, a, m); break;
     case 7: axpy(c, a, b, h[1], m); break;
-    case 8: res[0] = any(a, b, m); break;
+    case 8: res[0] = any(pa, pb, m); break;
     }
     return 0;
 }
 "#;
 
 /// A kernel: its name and unit, and the budgets in cycles per element of the `-fdouble=40`
-/// build for the ADSP-2146x and the ADSP-2156x.
+/// build for the ADSP-2146x and the ADSP-2156x, then those of the build with native 40-bit
+/// objects.
 struct Kernel {
     name: &'static str,
     unit: &'static str,
     budget: [f64; 2],
+    native: [f64; 2],
 }
 
-const fn k(name: &'static str, unit: &'static str, budget: [f64; 2]) -> Kernel {
-    Kernel { name, unit, budget }
+const fn k(names: (&'static str, &'static str), budget: [f64; 2], native: [f64; 2]) -> Kernel {
+    Kernel {
+        name: names.0,
+        unit: names.1,
+        budget,
+        native,
+    }
 }
 
 /// The budgets: the measured cycles (2026-12-22), to be lowered when they fall.
 const KERNELS: [Kernel; 9] = [
-    k("dot product", "element", [4.0, 4.0]),
-    k("biquad cascade", "section", [39.0, 32.0]),
-    k("FIR, 16 taps", "sample", [170.0, 219.0]),
-    k("double times float", "element", [5.0, 6.0]),
-    k("double in a structure", "element", [3.0, 3.0]),
-    k("double live across a call", "element", [52.0, 69.0]),
-    k("copy", "element", [4.0, 4.0]),
-    k("a x + y", "element", [7.0, 8.0]),
-    k("dot product, any pointers", "element", [6.0, 6.0]),
+    k(("dot product", "element"), [4.0, 4.0], [1.0, 2.0]),
+    k(("biquad cascade", "section"), [39.0, 32.0], [12.0, 17.0]),
+    k(("FIR, 16 taps", "sample"), [170.0, 219.0], [22.5, 25.25]),
+    k(("double times float", "element"), [5.0, 6.0], [3.0, 3.0]),
+    k(("double in a structure", "element"), [3.0, 3.0], [3.0, 3.0]),
+    k(
+        ("double live across a call", "element"),
+        [52.0, 69.0],
+        [51.0, 68.0],
+    ),
+    k(("copy", "element"), [4.0, 4.0], [2.0, 2.0]),
+    k(("a x + y", "element"), [7.0, 8.0], [2.0, 3.0]),
+    k(
+        ("dot product, any pointers", "element"),
+        [6.0, 6.0],
+        [6.0, 6.0],
+    ),
 ];
 
 /// The two counts whose difference gives the cycles per element.
 const COUNTS: (u32, u32) = (16, 48);
 
-fn opts(cpu: Cpu, double: FloatFormat) -> Opts {
+/// A build of [`PROG`]: the format of `double`, and whether the arrays are native 40-bit
+/// objects.
+#[derive(Clone, Copy, PartialEq)]
+struct Build {
+    double: FloatFormat,
+    native: bool,
+}
+
+impl Build {
+    /// The memory words of a `double` that is no native object.
+    fn words(self) -> u32 {
+        if self.double == FloatFormat::F40 {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+const F32: Build = Build {
+    double: FloatFormat::F32,
+    native: false,
+};
+const F40: Build = Build {
+    double: FloatFormat::F40,
+    native: false,
+};
+const NATIVE: Build = Build {
+    double: FloatFormat::F40,
+    native: true,
+};
+
+fn opts(cpu: Cpu, b: Build) -> Opts {
+    let defines = if b.native {
+        vec![("NATIVE".into(), None)]
+    } else {
+        vec![]
+    };
     Opts {
         cpu,
-        double,
+        double: b.double,
+        defines,
         ..Default::default()
     }
 }
@@ -179,18 +278,19 @@ fn exe(o: &Opts) -> sharc_obj::Object {
     driver::link(vec![("k.c".into(), obj)], o).unwrap().exe
 }
 
-/// One run of the program: the kernel, its element count, and the words of a `double`.
+/// One run of the program: the kernel, its element count, and the build.
 #[derive(Clone, Copy)]
 struct Run {
     which: u32,
     n: u32,
-    words: u32,
+    build: Build,
 }
 
 /// Runs kernel `which` over `n` elements: the cycles of the program and the words of `res`
-/// and `c`.
-fn simulate(exe: &sharc_obj::Object, run: Run) -> (u64, Vec<u32>) {
-    let Run { which, n, words } = run;
+/// and `c` (a native `c` has one 40-bit word a value).
+fn simulate(exe: &sharc_obj::Object, run: Run) -> (u64, Vec<u64>) {
+    let Run { which, n, build } = run;
+    let words = build.words();
     let sym = |s: &str| exe.symbols.iter().find(|x| x.name == s).unwrap().value;
     let mut sim = simrun::load(exe).unwrap();
     sim.write_dm32(sym("_which"), &[which]).unwrap();
@@ -203,16 +303,20 @@ fn simulate(exe: &sharc_obj::Object, run: Run) -> (u64, Vec<u32>) {
         cycles += sim.step(&mut sharc::NullBus).unwrap() as u64;
     }
     let mut out = Vec::new();
-    for (g, len) in [("_res", 2 * words), ("_c", 96 * words)] {
-        let a = sym(g);
-        out.extend((0..len).map(|k| simrun::read_dm32(&mut sim, a + k).unwrap()));
+    let (res, c) = (sym("_res"), sym("_c"));
+    out.extend((0..2 * words).map(|k| simrun::read_dm32(&mut sim, res + k).unwrap() as u64));
+    if build.native {
+        out.extend((0..96).map(|k| simrun::read_dm40(&mut sim, c + k).unwrap()));
+    } else {
+        out.extend((0..96 * words).map(|k| simrun::read_dm32(&mut sim, c + k).unwrap() as u64));
     }
     (cycles, out)
 }
 
 /// The interpreter's words of `res` and `c` for kernel `which` over `n` elements.
-fn reference(m: &sir::Module, run: Run) -> Vec<u32> {
-    let Run { which, n, words } = run;
+fn reference(m: &sir::Module, run: Run) -> Vec<u64> {
+    let Run { which, n, build } = run;
+    let words = build.words();
     let mut it = sir::Interp::new(m);
     sharc_cc::legalize::host_helpers(&mut it);
     for (g, v) in [("_which", which), ("_n", n)] {
@@ -220,22 +324,26 @@ fn reference(m: &sir::Module, run: Run) -> Vec<u32> {
         it.mem(Space::Dm).write(a, v);
     }
     it.call("_main", &[]).unwrap();
-    let mut out = it.read_global("_res", 2 * words).unwrap();
-    out.extend(it.read_global("_c", 96 * words).unwrap());
+    let wide = |w: Vec<u32>| w.into_iter().map(u64::from);
+    let mut out: Vec<u64> = wide(it.read_global("_res", 2 * words).unwrap()).collect();
+    if build.native {
+        out.extend(it.read_global40("_c", 96).unwrap());
+    } else {
+        out.extend(wide(it.read_global("_c", 96 * words).unwrap()));
+    }
     out
 }
 
-/// The cycles per element of every kernel for `cpu` in the `double` format, each result
-/// checked against the interpreter.
-fn measure(cpu: Cpu, double: FloatFormat) -> Vec<f64> {
-    let o = opts(cpu, double);
-    let words = if double == FloatFormat::F40 { 2 } else { 1 };
+/// The cycles per element of every kernel for `cpu` in `build`, each result checked against
+/// the interpreter.
+fn measure(cpu: Cpu, build: Build) -> Vec<f64> {
+    let o = opts(cpu, build);
     let (e, m) = (exe(&o), driver::to_sir(PROG, "k.c", &o).unwrap());
     let per = |which: usize| {
         let run = |n| Run {
             which: which as u32,
             n,
-            words,
+            build,
         };
         let (c1, _) = simulate(&e, run(COUNTS.0));
         let (c2, got) = simulate(&e, run(COUNTS.1));
@@ -246,30 +354,34 @@ fn measure(cpu: Cpu, double: FloatFormat) -> Vec<f64> {
     (0..KERNELS.len()).map(per).collect()
 }
 
-/// Measures every kernel for `cpu` (column `col` of the budgets) and checks the budgets.
+/// Measures every kernel for `cpu` (column `col` of the budgets) in the three builds and
+/// checks the budgets of the two 40-bit ones.
 fn check(cpu: Cpu, col: usize) {
-    let c40 = measure(cpu, FloatFormat::F40);
-    let c32 = measure(cpu, FloatFormat::default());
+    let (c40, nat, c32) = (measure(cpu, F40), measure(cpu, NATIVE), measure(cpu, F32));
     let mut over = Vec::new();
     for (k, kn) in KERNELS.iter().enumerate() {
         eprintln!(
-            "{cpu:?} {:28} {:8.2} cycles per {} with -fdouble=40 (budget {}), {:8.2} with -fdouble=32",
-            kn.name, c40[k], kn.unit, kn.budget[col], c32[k]
+            "{cpu:?} {:28} {:8.2} cycles per {} with -fdouble=40 (budget {}), {:8.2} with native \
+             40-bit objects (budget {}), {:8.2} with -fdouble=32",
+            kn.name, c40[k], kn.unit, kn.budget[col], nat[k], kn.native[col], c32[k]
         );
-        if c40[k] > kn.budget[col] {
-            over.push(format!("{}: {} > {}", kn.name, c40[k], kn.budget[col]));
-        }
+        let pairs = [
+            ("", c40[k], kn.budget[col]),
+            ("native ", nat[k], kn.native[col]),
+        ];
+        let high = pairs.iter().filter(|(_, got, budget)| got > budget);
+        over.extend(high.map(|(what, got, budget)| format!("{what}{}: {got} > {budget}", kn.name)));
     }
     assert!(over.is_empty(), "over budget on {cpu:?}: {over:?}");
 }
 
-// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1531
+// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531
 #[test]
 fn loop_budgets_2146x() {
     check(Cpu::Adsp2146x, 0);
 }
 
-// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1531
+// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531
 #[test]
 fn loop_budgets_2156x() {
     check(Cpu::Adsp2156x, 1);

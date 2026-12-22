@@ -46,6 +46,12 @@ pub enum Type {
     /// PX (`arith::f40_words`): the 8 low bits in the top byte of the first word, then the
     /// high 32 bits.
     F40,
+    /// A 40-bit float as one native memory word: the type of a load from and a store to an
+    /// object in a 40-bit memory block (`Global::wide`; docs/abi.md, "Native 40-bit objects"),
+    /// where a data register moves all 40 bits in one access. One word, in a data register;
+    /// `conv` to and from `f40` keeps the bits and is the only operation besides `load`,
+    /// `store` and `select`.
+    N40,
     /// IEEE binary64, implemented in software.
     F64,
     /// The 80-bit multiplier accumulator MRF/MRB (PGR 3-15); three words in memory
@@ -125,7 +131,7 @@ impl Type {
 }
 
 /// The text names of the scalar types (sir text form).
-const SCALAR_NAMES: [(Type, &str); 11] = [
+const SCALAR_NAMES: [(Type, &str); 12] = [
     (Type::I1, "i1"),
     (Type::I32, "i32"),
     (Type::U32, "u32"),
@@ -135,6 +141,7 @@ const SCALAR_NAMES: [(Type, &str); 11] = [
     (Type::UQ32, "uq32"),
     (Type::F32, "f32"),
     (Type::F40, "f40"),
+    (Type::N40, "n40"),
     (Type::F64, "f64"),
     (Type::Acc, "acc"),
 ];
@@ -796,6 +803,8 @@ pub struct Function {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InitWord {
     Word(u32),
+    /// A 40-bit float pattern: one word of a `wide` global.
+    Wide(u64),
     /// Address of a symbol plus a word offset.
     Addr(String, i64),
 }
@@ -808,6 +817,11 @@ pub struct Global {
     /// Alignment in words (1, or 2 for an object with a 40-bit float in it: the long-word
     /// PX move reads an even address only, docs/abi.md); text form `align 2`.
     pub align: u32,
+    /// A native 40-bit object (text form `wide`): every word is a 48-bit memory word in a
+    /// block whose data-register accesses are 40 bits wide (SYSCTL IMDW), read and written
+    /// as `n40` only; an initialiser has `InitWord::Wide` items. Sections `.data40`,
+    /// `.bss40` (DM) and `.pmdata40`, `.pmbss40` (PM).
+    pub wide: bool,
     /// `None` = zero initialised (.bss); otherwise exactly `words` items.
     pub init: Option<Vec<InitWord>>,
     pub readonly: bool,

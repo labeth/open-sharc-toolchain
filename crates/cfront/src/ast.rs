@@ -146,13 +146,24 @@ impl TranslationUnit {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1526
+/// Size in words of the floating type `ty` of kind `k`: a native 40-bit object is one 48-bit
+/// memory word.
+fn float_size(ty: &Type, k: FloatKind, target: Target) -> u64 {
+    if ty.quals.space.native40() {
+        1
+    } else {
+        target.float_words(k) as u64
+    }
+}
+
 // TRLC-LINKS: REQ-TC-051
 /// Size in words of a type (`None` if incomplete or not an object type).
 pub fn size_of(ty: &Type, records: &[RecordDef], target: Target) -> Option<u64> {
     Some(match &ty.kind {
         TypeKind::Void | TypeKind::Function(_) => return None,
         TypeKind::Int(k) => k.words(),
-        TypeKind::Float(k) => target.float_words(*k) as u64,
+        TypeKind::Float(k) => float_size(ty, *k, target),
         TypeKind::Fixed(k) => k.words(),
         TypeKind::Pointer(_) | TypeKind::VaList => 1,
         TypeKind::Array(e, n) => size_of(e, records, target)?.checked_mul((*n)?)?,
@@ -166,6 +177,7 @@ pub fn size_of(ty: &Type, records: &[RecordDef], target: Target) -> Option<u64> 
 /// of such elements and for a record with such a member; 1 for every other type.
 pub fn align_of(ty: &Type, records: &[RecordDef], target: Target) -> u64 {
     match &ty.kind {
+        TypeKind::Float(_) if ty.quals.space.native40() => 1,
         TypeKind::Float(k) if target.float_bits(*k) == 40 => 2,
         TypeKind::Array(e, _) => align_of(e, records, target),
         TypeKind::Record(id) => records.get(*id as usize).map_or(1, |r| r.align.max(1)),
@@ -428,6 +440,8 @@ pub struct StaticItem {
 pub enum StaticValue {
     /// A plain 32-bit word.
     Word(u32),
+    /// The 40-bit word of a native 40-bit object (`__dm40`, `__pm40`).
+    Wide(u64),
     /// The address of an object/function/string plus a word offset.
     Addr {
         /// What is addressed.

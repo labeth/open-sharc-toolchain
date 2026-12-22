@@ -1936,6 +1936,11 @@ impl MFunc {
             d.iter().chain(&u).any(|r| self.is_circ(*r))
         })
     }
+    // TRLC-LINKS: REQ-TC-1527
+    /// A virtual register that holds 40 bits (`MFunc::wide`).
+    pub fn is_wide(&self, r: Reg) -> bool {
+        matches!(r, Reg::V(n) if self.wide.contains(&n))
+    }
     pub fn class_of(&self, r: Reg) -> Option<Class> {
         match r {
             Reg::V(n) => Some(self.vclass[n as usize]),

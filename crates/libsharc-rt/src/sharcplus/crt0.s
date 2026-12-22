@@ -191,9 +191,13 @@ __sharc_exit_code:
     .section .text;
 // Reset entry. Establishes the ABI machine state (docs/abi.md), enables the L1 caches and the
 // SEC, clears .bss, calls main and stores its result in __sharc_exit_code, then idles.
-    .global _start;
+// _start is weak: in a program with native 40-bit objects the linker adds imdw.s, whose
+// _start makes their blocks 40 bits wide and continues at __sharc_start (docs/abi.md).
+    .weak _start;
+    .global __sharc_start;
     .type _start, @function;
 _start:
+__sharc_start:
     // MODE1 and MMASK as on the 2146x: the MODE1 bits are the same (PRM REGF_MODE1).
     MODE1 = 0x01010000;
     MMASK = 0x00E0A4FF;

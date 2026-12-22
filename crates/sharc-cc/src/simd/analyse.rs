@@ -319,6 +319,8 @@ impl ScanState {
     fn scan_op(&mut self, mf: &MFunc, item: (usize, &MI)) -> Option<()> {
         let (idx, mi) = item;
         match mi {
+            // (a 40-bit register moves a native 40-bit word: never a SIMD access, PGR 6-18)
+            MI::Ld(r, _, _) | MI::St(r, _, _) if mf.is_wide(*r) => None,
             MI::Ld(r, _, a) | MI::St(r, _, a) if is_virtual_r(mf, *r) => {
                 self.scan_mem(idx, (a, matches!(mi, MI::St(..))))
             }

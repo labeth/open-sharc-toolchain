@@ -258,6 +258,8 @@ const KEYWORDS: &[&str] = &[
     "_Sat",
     "__pm",
     "__dm",
+    "__pm40",
+    "__dm40",
     "__attribute__",
     "__attribute",
     "asm",

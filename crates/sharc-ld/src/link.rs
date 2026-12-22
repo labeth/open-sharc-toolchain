@@ -32,6 +32,9 @@ pub(crate) struct Linker<'a> {
     /// SHARC+ code output sections (index in `outs`) that fill their region, so are not
     /// padded: code must follow them directly ([`Linker::check_unpadded`]).
     unpadded: Vec<usize>,
+    /// The SYSCTL IMDW bits of the blocks with 40-bit data ([`Linker::check_wide_blocks`]);
+    /// None in a link without such data.
+    imdw: Option<u32>,
 }
 
 /// SHARC+: "After every branch there should be at least 12 48-bit valid instructions in the
@@ -122,6 +125,14 @@ fn symbol_base(name: &str) -> Option<String> {
     let ok = !base.is_empty() && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     ok.then_some(base)
 }
+
+/// The linker-defined absolute symbol with the SYSCTL IMDW bits of the blocks that hold
+/// 40-bit data; the start-up code ORs it into SYSCTL (REQ-TC-1529). Defined only in a link
+/// with such data.
+pub const IMDW_SYMBOL: &str = "__sharc_imdw";
+/// The start-up routine that sets those bits (libsharc-rt imdw.s): a link with 40-bit data
+/// pulls it in from the lazy inputs and is an error without a definition of it.
+pub const IMDW_INIT: &str = "__sharc_imdw_init";
 
 // TRLC-LINKS: REQ-TC-020, REQ-TC-060
 /// The memory file's `symbol` statements (`end REGION` is one past the region's last word).
@@ -228,6 +239,7 @@ impl<'a> Linker<'a> {
             warnings: Vec::new(),
             pad_branches: false,
             unpadded: Vec::new(),
+            imdw: None,
         }
     }
 
@@ -529,11 +541,67 @@ impl<'a> Linker<'a> {
         ))
     }
 
+    // TRLC-LINKS: REQ-TC-1528, REQ-TC-1529
+    /// After placement: every block with a section of 40-bit data holds no other data and
+    /// not the stack, as SYSCTL IMDW makes every data-register access to the block 40 bits
+    /// wide (PGR 7-20); an error names the sections and the block. Sets the IMDW bits of
+    /// those blocks for [`IMDW_SYMBOL`]. Code may share the block: IMDW does not change an
+    /// instruction fetch.
+    pub(crate) fn check_wide_blocks(&mut self) -> Result<(), LinkError> {
+        let mut mask = None;
+        for (mi, m) in self.mem.memories.iter().enumerate() {
+            let here = |o: &&OutSec| {
+                self.mem.regions[o.region].memory == mi && o.sec.flags.alloc && !o.sec.flags.exec
+            };
+            let names = |wide: bool| -> Vec<String> {
+                let of = |o: &&OutSec| (o.sec.width == Width::W40) == wide;
+                let secs = self.outs.iter().filter(here).filter(of);
+                secs.map(|o| o.sec.name.clone()).collect()
+            };
+            let (wide, mut narrow) = (names(true), names(false));
+            if wide.is_empty() {
+                continue;
+            }
+            let stack = self.mem.symbols.iter().any(|(n, d)| match d {
+                SymDef::Start(r) | SymDef::End(r) => {
+                    n.starts_with("__stack") && self.mem.regions[*r].memory == mi
+                }
+                SymDef::Value(_) => false,
+            });
+            if stack {
+                narrow.push("the stack".into());
+            }
+            let Some(bit) = m.imdw_bit() else {
+                return err(format!(
+                    "40-bit data ({}) in {}: it needs an internal memory block",
+                    wide.join(", "),
+                    m.name
+                ));
+            };
+            if !narrow.is_empty() {
+                return err(format!(
+                    "block {} holds 40-bit data ({}) and other data ({}): every data-register \
+                     access to a block with 40-bit data moves 40 bits (SYSCTL IMDW), so such a \
+                     block holds no other data; place them in different blocks of the memory file",
+                    m.name,
+                    wide.join(", "),
+                    narrow.join(", ")
+                ));
+            }
+            mask = Some(mask.unwrap_or(0) | bit);
+        }
+        self.imdw = mask;
+        Ok(())
+    }
+
     // TRLC-LINKS: REQ-TC-020, REQ-TC-060
     /// Phase 3: linker-defined symbols: the memory file's, `__start_X`/`__stop_X`, and the
     /// overlay load and run addresses.
     pub(crate) fn define_linker_symbols(&mut self) {
         let mut syms = memory_file_symbols(self.mem);
+        if let Some(mask) = self.imdw {
+            syms.push((IMDW_SYMBOL.to_string(), mask, None));
+        }
         syms.extend(self.section_symbols());
         syms.extend(self.overlay_symbols());
         self.lmap = syms.iter().map(|(n, v, _)| (n.clone(), *v)).collect();

@@ -277,6 +277,8 @@ impl Shared {
     fn init_word(&self, w: &sir::InitWord) -> u32 {
         match w {
             sir::InitWord::Word(x) => *x,
+            // bits 39-8, as `sir::interp::Mem` keeps a 40-bit word
+            sir::InitWord::Wide(x) => (*x >> 8) as u32,
             sir::InitWord::Addr(s, o) => {
                 self.syms.get(s).map_or(0, |x| x.1).wrapping_add(*o as u32)
             }

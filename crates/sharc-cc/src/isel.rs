@@ -643,7 +643,7 @@ impl Sel<'_> {
 
     // TRLC-LINKS: REQ-TC-052
     fn set(&mut self, v: Value, vr: VR) {
-        if self.f.values.get(v.0 as usize) == Some(&Type::F40) {
+        if matches!(self.f.values.get(v.0 as usize), Some(Type::F40 | Type::N40)) {
             self.mark_wide(vr);
         }
         self.vals.insert(v, vr);
@@ -1073,7 +1073,8 @@ impl Sel<'_> {
             return false;
         };
         let d = &self.f.blocks[b as usize].insts[k];
-        let one = d.ty.is_some_and(|t| t.words() == 1 && t != Type::F40);
+        let one =
+            d.ty.is_some_and(|t| t.words() == 1 && !matches!(t, Type::F40 | Type::N40));
         one && d.op == Opcode::Const && matches!(d.imm, sir::Imm::Int(0))
     }
 

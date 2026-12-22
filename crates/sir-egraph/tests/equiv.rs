@@ -319,6 +319,7 @@ fn table(seed: u64) -> Global {
         space: Space::Dm,
         words: 16,
         align: 1,
+        wide: false,
         init: Some(
             (0..16)
                 .map(|k| InitWord::Word(if k < 8 { EDGES[k * 2] } else { r2.word() }))
@@ -338,6 +339,7 @@ fn module(seed: u64) -> Module {
         space: Space::Dm,
         words: OUT,
         align: 1,
+        wide: false,
         init: None,
         readonly: false,
         export: true,

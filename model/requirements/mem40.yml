@@ -151,6 +151,151 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/mem40_sim.rs (stack arguments beyond the registers, variadic
     arguments mixed with int, a value live across a recursive call), mem40_cycles.rs (the kernel with a value live
     across a call).
+- id: REQ-TC-1526
+  title: Native 40-bit objects are declared with the qualifiers __dm40 and __pm40
+  text: When the compiler compiles a translation unit with native 40-bit objects, the toolchain shall give each
+    such object one memory word a value with alignment 1 and report an error for a qualifier on another type
+    than a 40-bit floating type and for a structure member and an automatic object and a parameter and a return
+    value so qualified and for such an object in a named section and for a conversion without a cast between a
+    pointer to such an object and another pointer.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40 (design B; docs/abi.md, Native 40-bit objects).
+    crates/cfront/src/types.rs (AddrSpace::Dm40, Pm40), parse/decl.rs (space_qual, check_native40, native40_object:
+    the constraints; a parameter is checked before its adjustment drops the qualifier), parse/expr.rs
+    (check_pointer_assign with native40_mismatch: an error, where __pm against __dm is a warning; the target is
+    seen through arrays and further pointers; an explicit cast is the programmer's), parse/decl.rs
+    check_native40_section (a section attribute would take the object out of the 40-bit block, a .ext* section
+    into external memory, which has no 40-bit words),
+    ast.rs (size_of and align_of: 1), parse/init.rs (StaticValue::Wide: one 40-bit word an initialiser),
+    lower/mod.rs (a wide global; load n40 then conv f40, conv n40 then store). crates/sir/src/ir.rs: Type::N40 (one
+    word, a data register; conv to and from f40 keeps the bits and is its only operation besides load, store and
+    select: verify.rs conv_ok, bitcast_ok), Global::wide (text form "wide"), InitWord::Wide; interp.rs (Mem::read40,
+    write40: 40 bits at one address). The type is new, so that passes which reason about the width of an access
+    (footprints, store-to-load forwarding, promotion) see a one-word access and never an f40 of two words.
+    sir-tv reports a function with n40 values as UNKNOWN (not modelled).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/double40.rs native_40_bit_objects_are_one_word_a_value (sizes, the wide
+    globals, the n40 accesses, the text form) and native_40_bit_qualifiers_are_checked (sixteen rejected sources,
+    among them named sections and pointers mixed in an initialiser, an assignment, an argument, a return and a
+    conditional expression; __f40 with a 32-bit double, static locals, extern declarations, casts and pointers of
+    one kind accepted).
+- id: REQ-TC-1527
+  title: A native 40-bit object is loaded and stored by one data-register move
+  text: When the compiler selects instructions for a function, the toolchain shall load and store a value of a
+    native 40-bit object with one move of a data register in every addressing mode of a 32-bit move, and
+    keep such a move out of SIMD accesses.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. crates/sharc-cc/src/isel.rs (an n40 value is a 40-bit
+    virtual register, MFunc::wide, so it spills and is saved as one), isel/conv.rs (conv n40 to and from f40: a
+    register copy, no rounding window), legalize.rs; the load and the store are MI::Ld and MI::St of a data
+    register, so post-modify folding, the dual move of DM and PM, bundling and the modulo scheduler treat them as
+    32-bit moves. The vectoriser refuses a memory access of a 40-bit register (slp.rs check_mem_inst,
+    simd/analyse.rs scan_op): in a block with IMDW set a SIMD access makes the explicit access only (PGR 6-18).
+    emit.rs: sections .data40, .bss40 (ep40) and .pmdata40, .pmbss40 (pm40), a value in bits 47-8 of the word;
+    mirsim.rs (40 bits at the addresses of wide globals).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-ISEL
+  - FU-TC-CC-SCHED
+  - FU-TC-CC-FINISH
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_cycles.rs loop_budgets_2146x, loop_budgets_2156x (the native
+    build of nine kernels on the simulator with budgets of its own, results equal to the SIR interpreter's);
+    crates/sharc-cc/tests/native40_sim.rs native_objects_2146x, native_objects_2156x.
+- id: REQ-TC-1528
+  title: The linker gives 40-bit data a memory block of its own
+  text: When the linker links a program with 40-bit data sections, the toolchain shall place those sections with
+    the statements of the memory file whose conditions hold for the link and report an error that names the
+    sections and the block for an internal block that holds 40-bit data together with other data or the stack and
+    for 40-bit data outside the internal blocks.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. crates/sharc-ld/src/memory.rs: a statement may start
+    with [dm40], [!dm40], [pm40], [!pm40]; MemoryMap::parse keeps the description of a link without such data and
+    the three others (alts), MemoryMap::for_data selects; an error in one of the others is an error of the links
+    that need it. lib.rs wide_data (an allocated, non-executable section of width 40, by its PM flag), link.rs
+    check_wide_blocks. The default files (mem/adsp21469.mem, adsp21569.mem): block 3 for .data40 and .bss40, the
+    stack then on top of block 1 and .data3 in DATA; block 2 for .pmdata40 and .pmbss40, .pmdata then in block 3,
+    or in block 1 when block 3 is taken. A program without 40-bit data sections is placed by the same statements
+    as before, so its image is unchanged, and no simple program needs a memory file of its own. The three-block
+    rule of REQ-TC-460 is checked for the description without 40-bit data only: with a 40-bit block, two blocks
+    are left for the stack and the 32-bit data. A memory file cannot give external memory an ep40 region
+    (memory.rs: the view is not available there), and check_wide_blocks refuses 40-bit data in internal memory
+    that is none of the four blocks. When a placement fails in a link with 40-bit data, the error is the region
+    overflow followed by a note that names the blocks 40-bit data has to itself (lib.rs wide_note).
+  realizes:
+  - CAP-TC-LINK
+  category: functional
+  appliesTo:
+  - FU-TC-LD
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-ld/src/tests.rs default_maps_give_40_bit_data_a_block,
+    wide_data_shares_no_block_with_other_data, wide_data_in_external_memory_is_refused,
+    no_room_beside_wide_data_is_explained; crates/sharc-cc/tests/native40_sim.rs (programs with __dm40, with
+    __pm40 and with both, linked with the default files for both processors; a recursive function with two-word
+    40-bit arrays in its frames runs beside the native objects, and the stack, the ordinary data and the native
+    objects are in blocks with the IMDW bit clear, clear and set).
+- id: REQ-TC-1529
+  title: The start-up code makes the blocks of 40-bit data 40 bits wide
+  text: When a program with native 40-bit objects starts, the toolchain shall set the IMDW bits of the blocks that
+    hold 40-bit data in SYSCTL before the first access to them and keep the other bits of the register.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. The linker defines __sharc_imdw, the bits of the
+    blocks it placed 40-bit data in (Memory::imdw_bit: bit 9 + b for block b, PGR A-37; the same bits of
+    CMMR_SYSCTL on SHARC+), and pulls the lazy member that defines __sharc_imdw_init into such a link (an error
+    without a definition: -nostdlib programs define it). crates/libsharc-rt/src/imdw.s: its _start replaces the
+    weak _start of crt0.s and sharcplus/crt0.s, reads SYSCTL, ORs the bits, writes it and continues at
+    __sharc_start after two instructions (a write acts after the next instruction, on SHARC+ after the second).
+    A program without 40-bit data does not get the member: its image is the one before this change.
+  realizes:
+  - CAP-TC-LINK
+  category: functional
+  appliesTo:
+  - FU-TC-LD
+  - FU-TC-RT
+  - FU-TC-CC-DRIVER
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/native40_sim.rs (SYSCTL after the run on the simulator of each
+    processor has the bits of __sharc_imdw, with IIVT on the ADSP-2146x; nothing but the start-up code sets them;
+    the program's 40-bit results are right, which needs the bits; a program without native objects has no
+    __sharc_imdw and crt0's own _start); crates/sharc-ld/src/tests.rs wide_data_needs_the_start_up_routine;
+    crates/sharc-ldr/tests/boot_sim.rs boot_stream_loads_and_runs_a_program_with_40_bit_data (the boot stream
+    loads and clears the 40-bit sections and the booted program moves 40 bits).
+- id: REQ-TC-1530
+  title: The header sharc40.h names the storage of floating data for 32-bit and 40-bit builds
+  text: When a source includes the header sharc40.h, the toolchain shall define DOUBLE_DM and DOUBLE_PM and
+    LONG_DOUBLE_DM and LONG_DOUBLE_PM as the native 40-bit qualifiers where the type is 40 bits wide and as an
+    ordinary object and a program-memory object elsewhere.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. crates/cfront/src/headers.rs (SHARC40; F40_DM and
+    F40_PM for __f40), from __SHARC_DOUBLE_BITS__ and __SHARC_LONG_DOUBLE_BITS__ (REQ-TC-1461). One source then
+    builds with -fdouble=32 (a plain array and a __pm array, the 32-bit idiom) and with -fdouble=40 (native
+    objects).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/double40.rs native_40_bit_objects_are_one_word_a_value (the same source
+    with a 40-bit and a 32-bit double); crates/sharc-cc/tests/mem40_cycles.rs (one source, three builds).
 - id: REQ-TC-1531
   title: 40-bit loops over memory stay within cycle budgets
   text: When the compiler compiles a translation unit with a 40-bit double, the toolchain shall produce loops over

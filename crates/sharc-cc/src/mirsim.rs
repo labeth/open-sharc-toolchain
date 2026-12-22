@@ -445,6 +445,7 @@ impl<'a> Sim<'a> {
     fn init_word(&self, w: &InitWord) -> u32 {
         match w {
             InitWord::Word(v) => *v,
+            InitWord::Wide(v) => (*v >> 8) as u32,
             InitWord::Addr(n, o) => self.sym.get(n).map_or(0, |x| x.1).wrapping_add(*o as u32),
         }
     }
@@ -457,9 +458,20 @@ impl<'a> Sim<'a> {
             let (sp, base) = self.sym[&g.name];
             let Some(init) = &g.init else { continue };
             for (k, w) in init.iter().enumerate() {
-                let v = self.init_word(w);
-                self.mem(sp).write(base + k as u32, v);
+                self.init_at((sp, base + k as u32), w);
             }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Writes the initial word `w` at `addr`: the 40 bits of a native 40-bit object, or a
+    /// 32-bit word.
+    fn init_at(&mut self, (sp, a): (Space, u32), w: &InitWord) {
+        if let InitWord::Wide(v) = w {
+            self.mem(sp).write40(a, *v);
+        } else {
+            let v = self.init_word(w);
+            self.mem(sp).write(a, v);
         }
     }
 
@@ -1483,6 +1495,12 @@ impl<'a> Sim<'a> {
         }
         let bd = self.broadcast(pm, a);
         let (ad, upd) = self.addr(a)?;
+        if let (true, Reg::R(n)) = (self.is_wide(ad), d) {
+            // A data register and a native 40-bit word: all 40 bits (PGR 7-20).
+            self.r[n as usize] = self.mem(Self::space(pm)).read40(ad);
+            self.post(upd);
+            return Ok(());
+        }
         let v = self.mem(Self::space(pm)).read(ad);
         self.post(upd);
         self.reg_write(d, v);
@@ -1531,9 +1549,27 @@ impl<'a> Sim<'a> {
             self.reg_read(s)
         };
         let (ad, upd) = self.addr(a)?;
-        self.mem(Self::space(pm)).write(ad, v);
+        if let (true, Reg::R(n)) = (self.is_wide(ad), s) {
+            let x = self.r[n as usize] & 0xFF_FFFF_FFFF;
+            self.mem(Self::space(pm)).write40(ad, x);
+        } else {
+            self.mem(Self::space(pm)).write(ad, v);
+        }
         self.post(upd);
         Ok(())
+    }
+
+    /// Whether `ad` is a word of a native 40-bit object (`Global::wide`).
+    // TRLC-LINKS: REQ-TC-1527
+    fn is_wide(&self, ad: u32) -> bool {
+        let inside = |g: &sir::Global| {
+            g.wide
+                && self
+                    .sym
+                    .get(&g.name)
+                    .is_some_and(|x| (x.1..x.1 + g.words.max(1)).contains(&ad))
+        };
+        self.module.globals.iter().any(inside)
     }
 
     /// [`Self::exec_simple`] in SISD mode (also the DAG operations of SIMD mode, which

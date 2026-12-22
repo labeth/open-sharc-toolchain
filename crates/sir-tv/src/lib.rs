@@ -184,6 +184,11 @@ fn unsupported(before: &Side, after: &Side) -> Option<String> {
     if before.f.sig.variadic {
         return Some("variadic functions are not modelled".into());
     }
+    // A native 40-bit object's word (REQ-TC-1526) is wider than the memory model's words.
+    let native = |s: &Side| s.f.values.contains(&sir::Type::N40);
+    if native(before) || native(after) {
+        return Some("native 40-bit objects (n40) are not modelled".into());
+    }
     let mut added = sir::facts::subset(before.f, after.f);
     added.extend(sir::facts::global_subset(before.m, after.m));
     (!added.is_empty()).then(|| format!("the pass added promises: {}", added.join(", ")))

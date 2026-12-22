@@ -28,6 +28,7 @@ const HEADERS: &[(&str, &str)] = &[
     ("sharc_math.h", SHARC_MATH),
     ("stdio.h", STDIO),
     ("stdlib.h", STDLIB),
+    ("sharc40.h", SHARC40),
 ];
 
 /// Names of all built-in headers (the names of `HEADERS`, in the same order).
@@ -47,7 +48,40 @@ pub const BUILTIN_HEADERS: &[&str] = &[
     "sharc_math.h",
     "stdio.h",
     "stdlib.h",
+    "sharc40.h",
 ];
+
+// TRLC-LINKS: REQ-TC-1530
+const SHARC40: &str = r#"#ifndef __CFRONT_SHARC40_H
+#define __CFRONT_SHARC40_H
+/* Where arrays of floating data live, for source that is built with a 32-bit and with a
+   40-bit double (docs/abi.md, "Native 40-bit objects"):
+
+       double DOUBLE_DM x[N];           samples, in data memory
+       double DOUBLE_PM h[T];           coefficients, in program memory
+       double dot(const double DOUBLE_DM *x, const double DOUBLE_PM *h, int n);
+
+   With a 40-bit double these are native 40-bit objects (__dm40, __pm40): one memory word a
+   value, loaded and stored by one data-register move. With a 32-bit or a 64-bit double they
+   are an ordinary object and a __pm object. F40_DM and F40_PM are for the type __f40. */
+#define F40_DM __dm40
+#define F40_PM __pm40
+#if __SHARC_DOUBLE_BITS__ == 40
+#define DOUBLE_DM __dm40
+#define DOUBLE_PM __pm40
+#else
+#define DOUBLE_DM
+#define DOUBLE_PM __pm
+#endif
+#if __SHARC_LONG_DOUBLE_BITS__ == 40
+#define LONG_DOUBLE_DM __dm40
+#define LONG_DOUBLE_PM __pm40
+#else
+#define LONG_DOUBLE_DM
+#define LONG_DOUBLE_PM __pm
+#endif
+#endif
+"#;
 
 const STDDEF: &str = r#"#ifndef __CFRONT_STDDEF_H
 #define __CFRONT_STDDEF_H

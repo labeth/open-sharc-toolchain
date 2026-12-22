@@ -346,6 +346,102 @@ both), so the loads and stores of successive loop iterations share the one PX in
 overlap with the arithmetic (docs/perf.md, "40-bit memory"). A pointer walked through an
 array steps by 2 through a modify register loaded before the loop (`PX = DM(I4, M4) (LW)`).
 
+### Native 40-bit objects (`__dm40`, `__pm40`)
+
+For arrays a loop walks, two instructions a load are still twice the cost of a 32-bit one. The
+processor can keep a 40-bit value in one memory word: with a block's IMDW bit set in SYSCTL
+(bits 9 to 12 for blocks 0 to 3), every access of a data register to that block moves 40
+bits of a 48-bit word (PGR 7-20; PRM 7-3 for SHARC+). The qualifiers `__dm40` and `__pm40`
+place an object in such a block:
+
+    #include <sharc40.h>
+    double DOUBLE_DM x[N];                 /* __dm40 with -fdouble=40, plain with =32 */
+    double DOUBLE_PM h[T];                 /* __pm40 with -fdouble=40, __pm with =32 */
+    double fir1(const double DOUBLE_DM *x, const double DOUBLE_PM *h, int n)
+    {
+        double s = 0;
+        for (int i = 0; i < n; i++)
+            s += x[i] * h[i];              /* F1 = DM(I4, M6), F2 = PM(I12, M14); */
+        return s;
+    }
+
+- They qualify a 40-bit floating type only (`double` with `-fdouble=40`, a 40-bit
+  `long double`, `__f40`), for an object or array with static storage, and the target of a
+  pointer. Not: a structure or union member, an automatic object, a parameter or a return
+  value (values still travel in registers and two-word stack slots as above).
+- `sizeof` of such an object is 1 word a value and its alignment is 1; pointer arithmetic
+  steps by 1. A value is loaded and stored by one move of a data register, post-modify and
+  the dual move of DM and PM included, so a loop costs what the 32-bit one costs plus the
+  rounding-mode window (docs/perf.md, "40-bit memory").
+- `T __dm40 *`, `T __pm40 *` and `T *` are different pointer types: converting one to
+  another, or to `void *`, without a cast is an error, because no access through the other
+  type reads the object (one 40-bit word against two 32-bit ones). `memcpy` and the
+  `union` and `unsigned[2]` views of a two-word value do not apply; copy element by element.
+- `<sharc40.h>` has `DOUBLE_DM`, `DOUBLE_PM`, `LONG_DOUBLE_DM`, `LONG_DOUBLE_PM` (native when
+  the type is 40 bits wide, else nothing and `__pm`) and `F40_DM`, `F40_PM` for `__f40`, so
+  one source serves a 32-bit and a 40-bit build.
+
+The compiler emits these objects in the sections `.data40`, `.bss40` (`__dm40`) and
+`.pmdata40`, `.pmbss40` (`__pm40`), of 48-bit words with the value in bits 47-8; a symbol's
+address is in the block's 48-bit view. In SIR the object is a `wide` global and its accesses
+are `load n40` and `store` of an `n40` value, a one-word type whose only operations are the
+conversions to and from `f40` (the same register contents).
+
+A block with 40-bit data holds no other data and not the stack, since a 32-bit access of a
+data register would become a 40-bit one. The linker therefore gives such data a block of its
+own. In the default memory files, a program without native objects is laid out as before;
+one with `__dm40` data gets block 3 for it (the stack moves to the top of block 1 and
+`.data3` joins the other data), one with `__pm40` data gets block 2 for it (`.pmdata` moves
+to block 3, or to block 1 when block 3 is taken). The memory file states this with
+conditional statements (`[dm40] region DATA40 BLOCK3 ep40 ...`, crates/sharc-ld/src/memory.rs);
+a file of one's own places `.data40`, `.bss40`, `.pmdata40` and `.pmbss40` in `ep40`
+regions. The linker refuses a block that holds 40-bit data and other data or the stack, and
+names the sections and the block. When the stack and the 32-bit data no longer fit beside the
+40-bit blocks, the error is the overflow of their region with a note that names the blocks
+the 40-bit data has to itself. docs/double40.md is the short guide for users of the two
+memory forms.
+
+The linker defines `__sharc_imdw`, the IMDW bits of the blocks it placed 40-bit data in, and
+adds the start-up member `imdw.s` to such a program: its `_start` replaces crt0's weak one,
+ORs the bits into SYSCTL (read, change, write: the other bits, IIVT among them, stay) and
+continues at `__sharc_start`. A program without native objects does not get the member, and
+its image is unchanged. With `-nostdlib` the program defines `__sharc_imdw_init` itself.
+
+What a block with native objects does not allow (the IMDW bit changes what a move to the
+block means, for every piece of code in the program):
+
+- **No 32-bit data, no stack.** A data-register move to the block moves 40 bits, so an `int`
+  or a `float` there would be read with eight bits of its neighbour. The linker keeps other
+  data and the stack out and refuses a memory file that does not.
+- **No named section, no external memory.** A native object with a `section` attribute is a
+  compile error: the object would leave the block, and external memory (`.ext*`) has no
+  40-bit words at all. A memory file cannot put an `ep40` region in external memory, and the
+  linker refuses 40-bit data in internal memory that is none of the four blocks.
+- **No access through a register that is not a data register.** A move of an index register,
+  of PX or of another universal register to the block moves 32 bits of the 48-bit word, not
+  the value, and the long-word moves of the default form do not apply (LW overrides IMDW).
+  Compiled code reaches a native object through data registers only; assembly code and
+  handlers written by hand must do the same. `memcpy`, `memset`, a `union` view and a
+  pointer cast to another type are such accesses and give wrong data.
+- **No DMA into or out of the block.** A DMA channel (SPORT, SPI, link port, external port)
+  moves 32-bit or 48-bit words by its own addressing and does not follow IMDW: it does not
+  deliver 40-bit values. Receive into ordinary buffers and convert in a loop
+  (`x[i] = buf[i];`), which also is where the format changes from 32 to 40 bits.
+- **No SIMD.** A SIMD access in such a block makes only the explicit access (PGR 6-18), so
+  the vectoriser leaves these loads and stores scalar. Hand-written code must not rely on
+  the implicit second access there.
+- **SYSCTL stays as the start-up code left it.** Code that writes SYSCTL (IIVT, the
+  interrupt and timer bits) reads, changes and writes it; a write of a constant clears the
+  IMDW bits and every native object then reads as 32 bits.
+- **Interrupt handlers** may read and write native objects like any other code: the bits
+  are set before `main` and never change, a handler's register saves go to the stack (two
+  words a 40-bit register, in a block that is not 40 bits wide), and the handler's rounding
+  mode is its own ("Interrupt handlers" below). A handler shares a native object with the main program
+  under the same rule as any object: one move reads or writes a whole value, so a single
+  value is never seen half-written, which the two-word default form does not give.
+- On SHARC+ the blocks are L1 memory, which the data cache does not serve; native objects
+  are not for cached L2 or external memory.
+
 ## Hardware loops
 
 Compiled code uses `LCNTR = n, DO end UNTIL LCE;` loops (PGR 4-45) only when:

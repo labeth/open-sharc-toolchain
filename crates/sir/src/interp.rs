@@ -81,6 +81,10 @@ impl std::error::Error for Trap {}
 #[derive(Clone, Debug, Default)]
 pub struct Mem {
     pages: BTreeMap<u32, Box<[u32; 1024]>>,
+    /// The low 8 bits of the 40-bit words (`n40` accesses of `wide` globals), by address;
+    /// the word of [`Mem::read`] at the address is their bits 39-8. (On the processor a
+    /// 32-bit access to such a block reaches other storage; no valid program makes one.)
+    low: BTreeMap<u32, u8>,
 }
 
 impl Mem {
@@ -95,6 +99,16 @@ impl Mem {
         self.pages
             .entry(a >> 10)
             .or_insert_with(|| Box::new([0; 1024]))[(a & 1023) as usize] = v;
+    }
+    // TRLC-LINKS: REQ-TC-1526
+    /// The 40-bit word at `a` of a native 40-bit object.
+    pub fn read40(&self, a: u32) -> u64 {
+        (self.read(a) as u64) << 8 | *self.low.get(&a).unwrap_or(&0) as u64
+    }
+    // TRLC-LINKS: REQ-TC-1526
+    pub fn write40(&mut self, a: u32, v: u64) {
+        self.write(a, (v >> 8) as u32);
+        self.low.insert(a, v as u8);
     }
 }
 
@@ -298,6 +312,10 @@ impl<'m> Interp<'m> {
         };
         for (k, w) in init.iter().enumerate() {
             let v = match w {
+                InitWord::Wide(v) => {
+                    self.mem(sp).write40(base + k as u32, *v);
+                    continue;
+                }
                 InitWord::Word(v) => *v,
                 InitWord::Addr(s, o) => self.addr_of(s).unwrap_or(0).wrapping_add(*o as u32),
             };
@@ -343,8 +361,24 @@ impl<'m> Interp<'m> {
         Some((0..n).map(|k| self.mem(s).read(a + k)).collect())
     }
 
+    // TRLC-LINKS: REQ-TC-1526
+    /// Reads `n` words of a native 40-bit global (`Global::wide`).
+    pub fn read_global40(&mut self, name: &str, n: u32) -> Option<Vec<u64>> {
+        let (s, a) = *self.symbols.get(name)?;
+        Some((0..n).map(|k| self.mem(s).read40(a + k)).collect())
+    }
+
     // TRLC-LINKS: REQ-TC-050
     fn load(&mut self, s: Space, a: u32, t: Type) -> Val {
+        if t == Type::N40 {
+            return Val::D(self.mem(s).read40(a));
+        }
+        self.load_words(s, a, t)
+    }
+
+    // TRLC-LINKS: REQ-TC-050
+    /// The value of type `t` in the 32-bit words at `a`.
+    fn load_words(&mut self, s: Space, a: u32, t: Type) -> Val {
         let m = self.mem(s);
         let r = |k: u32| m.read(a.wrapping_add(k));
         match t {
@@ -369,6 +403,9 @@ impl<'m> Interp<'m> {
     /// Stores `v` of type `t` at address `at.1` of space `at.0`.
     fn store(&mut self, at: (Space, u32), v: Val, t: Type) {
         let (s, a) = at;
+        if t == Type::N40 {
+            return self.mem(s).write40(a, v.d() & 0xFF_FFFF_FFFF);
+        }
         let (w, n) = store_words(t, v);
         let m = self.mem(s);
         for (k, x) in w[..n].iter().enumerate() {
@@ -1590,7 +1627,9 @@ fn f40_to_i64(v: u64, b: Boundary, t: Type) -> Val {
 ///   `x >> 1` (truncating).
 pub fn convert(v: Val, from: Type, to: Type) -> Val {
     use Type::*;
-    if from == to {
+    // (the memory word of a native 40-bit object and its float are the same bits)
+    let same_bits = |a: Type, b: Type| a == b || matches!((a, b), (N40, F40) | (F40, N40));
+    if same_bits(from, to) {
         return v;
     }
     let c = Conv { v, from, to };

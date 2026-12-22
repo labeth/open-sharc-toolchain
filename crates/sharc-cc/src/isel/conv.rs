@@ -82,6 +82,14 @@ impl Sel<'_> {
     /// Selects a `conv` instruction from `from` to `to`.
     pub(super) fn conv(&mut self, i: &Inst, from: Type, to: Type) -> Result<(), Unsupported> {
         let res = i.result.unwrap();
+        if matches!((from, to), (Type::N40, Type::F40) | (Type::F40, Type::N40)) {
+            // The memory word of a native 40-bit object and its float: the same register
+            // contents (REQ-TC-1527), so the load and the store are one data-register move.
+            let (s, d) = (self.one(i.args[0]), self.r());
+            self.emit(MI::Mov(None, d, s));
+            self.set(res, VR::One(d));
+            return Ok(());
+        }
         if self.scaled_convs.contains(&res) {
             return Ok(());
         }

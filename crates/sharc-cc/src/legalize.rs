@@ -246,7 +246,10 @@ fn f40_supported(inst: &Inst, arg_ty: &[Type]) -> bool {
                 (
                     Type::F32 | Type::I32 | Type::U32 | Type::I1,
                     Some(Type::F40)
-                ) | (Type::F40, Some(Type::F32 | Type::I32 | Type::U32))
+                ) | (
+                    Type::F40,
+                    Some(Type::F32 | Type::I32 | Type::U32 | Type::N40)
+                ) | (Type::N40, Some(Type::F40))
             ) || to.is_some_and(|t| conv_name(from, t).is_some())
         }
         _ => false,

@@ -852,7 +852,7 @@ fn lazy_libm(o: &Opts, f40: bool) -> Result<Vec<sharc_ld::Input>, String> {
     } else {
         libc_objects(o.cpu)?
     };
-    Ok(libm
+    let mut lazy: Vec<sharc_ld::Input> = libm
         .iter()
         .chain(libm40)
         .chain(libc)
@@ -860,7 +860,19 @@ fn lazy_libm(o: &Opts, f40: bool) -> Result<Vec<sharc_ld::Input>, String> {
             name: n.clone(),
             obj: obj.clone(),
         })
-        .collect())
+        .collect();
+    if !o.nostdlib {
+        // REQ-TC-1529: linked only into a program with 40-bit data sections.
+        let a = Opts {
+            cpu: o.cpu,
+            ..Default::default()
+        };
+        lazy.push(sharc_ld::Input {
+            name: "imdw.o".into(),
+            obj: assemble(libsharc_rt::IMDW_S, "libsharc-rt/imdw.s", &a)?,
+        });
+    }
+    Ok(lazy)
 }
 
 // TRLC-LINKS: REQ-TC-1497

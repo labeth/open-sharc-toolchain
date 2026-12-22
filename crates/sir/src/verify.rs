@@ -48,7 +48,8 @@ pub fn conv_ok(a: Type, b: Type) -> bool {
         (I1, _) => b.is_int(),
         _ if num(a) && num(b) => true,
         (Q31 | UQ32, F32 | F40 | F64 | I32) | (F32 | F40 | F64 | I32, Q31 | UQ32) => true,
-        (Q31, UQ32) | (UQ32, Q31) => true,
+        // (N40: the memory form of a 40-bit float and the float, the same bits)
+        (Q31, UQ32) | (UQ32, Q31) | (N40, F40) | (F40, N40) => true,
         _ => false,
     }
 }
@@ -56,7 +57,12 @@ pub fn conv_ok(a: Type, b: Type) -> bool {
 // TRLC-LINKS: REQ-TC-450
 /// True if `bitcast` from `a` to `b` is defined: equal word count, no acc/circ.
 pub fn bitcast_ok(a: Type, b: Type) -> bool {
-    let bad = |t: Type| matches!(t, Type::Acc | Type::Circ(_) | Type::I1 | Type::F40);
+    let bad = |t: Type| {
+        matches!(
+            t,
+            Type::Acc | Type::Circ(_) | Type::I1 | Type::F40 | Type::N40
+        )
+    };
     !bad(a) && !bad(b) && a.words() == b.words()
 }
 

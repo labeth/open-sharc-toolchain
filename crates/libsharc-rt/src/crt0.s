@@ -237,9 +237,13 @@ __sharc_exit_code:
     .section .text;
 // Reset entry. Establishes the ABI machine state (docs/abi.md), clears .bss, calls main and
 // stores its result in __sharc_exit_code, then idles.
-    .global _start;
+// _start is weak: in a program with native 40-bit objects the linker adds imdw.s, whose
+// _start makes their blocks 40 bits wide and continues at __sharc_start (docs/abi.md).
+    .weak _start;
+    .global __sharc_start;
     .type _start, @function;
 _start:
+__sharc_start:
     // MODE1: CBUFEN (bit 24) and RND32 (bit 16) set; everything else clear: no
     // saturation, round to nearest, SISD, primary registers, interrupts disabled
     // (PGR Table A-1).

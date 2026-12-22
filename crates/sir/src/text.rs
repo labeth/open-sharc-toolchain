@@ -82,6 +82,9 @@ fn global_str(g: &Global) -> String {
     if g.align > 1 {
         let _ = write!(s, " align {}", g.align);
     }
+    if g.wide {
+        s.push_str(" wide");
+    }
     if let Some(sec) = &g.section {
         let _ = write!(s, " section {}", section_name(sec));
     }
@@ -96,6 +99,7 @@ fn init_str(init: &[InitWord]) -> String {
         .iter()
         .map(|w| match w {
             InitWord::Word(v) => format!("{:#x}", v),
+            InitWord::Wide(v) => format!("{:#x}", v),
             InitWord::Addr(s, o) => format!("@{}{}", s, off_str(*o)),
         })
         .collect();
@@ -1057,6 +1061,7 @@ impl P {
             "const" => a.readonly = true,
             "export" => a.export = true,
             "align" => a.align = self.count()?,
+            "wide" => a.wide = true,
             "section" => a.section = Some(self.section_name()?),
             _ if self.global_fact(&mut a.facts, w)? => {}
             _ => return self.err(format!("unknown global attribute {}", w)),
@@ -1087,6 +1092,7 @@ struct GlobalAttrs {
     export: bool,
     /// `align N`; 0 without.
     align: u32,
+    wide: bool,
     section: Option<String>,
     facts: GlobalFacts,
 }
@@ -1222,11 +1228,19 @@ impl P {
             None
         };
         let ga = self.global_attrs()?;
+        let init = init.map(|v| {
+            let wide = |w| match w {
+                InitWord::Word(x) if ga.wide => InitWord::Wide(x as u64),
+                w => w,
+            };
+            v.into_iter().map(wide).collect()
+        });
         Ok(Global {
             name,
             space,
             words,
             align: ga.align.max(1),
+            wide: ga.wide,
             init,
             readonly: ga.readonly,
             export: ga.export,
@@ -1256,7 +1270,12 @@ impl P {
             let (s, o) = self.sym_off()?;
             return Ok(InitWord::Addr(s, o));
         }
-        Ok(InitWord::Word(self.num()? as u32))
+        // A number beyond 32 bits is a word of a `wide` global; `global` makes all of them so.
+        let n = self.num()?;
+        Ok(match u32::try_from(n as u64) {
+            Ok(w) => InitWord::Word(w),
+            Err(_) => InitWord::Wide(n as u64 & 0xFF_FFFF_FFFF),
+        })
     }
     // TRLC-LINKS: REQ-TC-451
     /// `func @f(SIG) ATTRS {` after `func`, then the body from line `i` on; returns the

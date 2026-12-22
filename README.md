@@ -198,7 +198,11 @@ One source builds in any of the three: write `double` where the extra precision 
 choose the format with `-fdouble=32` (the default), `40` or `64`. Every object records the format
 its interface uses, and `sharc-ld` refuses to link objects that disagree.
 
-The layouts and calling conventions are in `docs/abi.md`.
+The layouts and calling conventions are in `docs/abi.md`. A program that wants the 40-bit format
+for its `double` builds with `-fdouble=40`; `docs/double40.md` ("Using 40-bit double") says what
+the options do, what the two ways of keeping such values in memory cost, when to use the native
+form (`<sharc40.h>`: one memory word and one instruction a value, at the speed of 32-bit code),
+and the rule for external memory.
 
 ## Build times and clocked loops
 

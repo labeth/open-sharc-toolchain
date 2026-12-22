@@ -12,7 +12,7 @@
 //! unique suffix (`.N`).
 
 use crate::ast::*;
-use crate::types::{AddrSpace, FixedKind, FloatKind, IntKind, Type as CType, TypeKind};
+use crate::types::{FixedKind, FloatKind, IntKind, Type as CType, TypeKind};
 use sir::build::{Builder, InstHead};
 use sir::{Block, Cond, Flags, Imm, InitWord, Opcode, Sig, Space, Type, Value};
 use std::collections::BTreeMap;
@@ -138,11 +138,11 @@ struct Cx<'a> {
 /// (`float __pm h[N]` qualifies the elements).
 fn space_of(t: &CType) -> Space {
     if let TypeKind::Array(e, _) = &t.kind {
-        if t.quals.space != AddrSpace::Pm {
+        if !t.quals.space.is_pm() {
             return space_of(e);
         }
     }
-    if t.quals.space == AddrSpace::Pm {
+    if t.quals.space.is_pm() {
         Space::Pm
     } else {
         Space::Dm
@@ -190,6 +190,7 @@ impl<'a> Cx<'a> {
                 space: Space::Dm,
                 words: s.values.len() as u32,
                 align: 1,
+                wide: false,
                 init: Some(s.values.iter().map(|v| InitWord::Word(*v)).collect()),
                 readonly: true,
                 export: false,
@@ -305,19 +306,32 @@ impl<'a> Cx<'a> {
         let s = self.tu.sym(id);
         let name = self.names[&id].clone();
         let words = self.size(&s.ty).max(1);
+        let wide = native40(&s.ty);
+        let zero = if wide {
+            InitWord::Wide(0)
+        } else {
+            InitWord::Word(0)
+        };
+        let fill = |w: InitWord| {
+            if wide && w == InitWord::Word(0) {
+                InitWord::Wide(0)
+            } else {
+                w
+            }
+        };
         let init = s.init.as_ref().map(|si| self.init_words(si, words));
-        let all_zero = init
-            .as_ref()
-            .is_none_or(|w| w.iter().all(|x| *x == InitWord::Word(0)));
+        let init = init.map(|w| w.into_iter().map(fill).collect::<Vec<_>>());
+        let all_zero = init.as_ref().is_none_or(|w| w.iter().all(|x| *x == zero));
         self.m.globals.push(sir::Global {
             name,
             space: space_of(&s.ty),
             words,
             align: self.tu.align_of(&s.ty) as u32,
+            wide,
             init: if all_zero && !s.ty.quals.is_const {
                 None
             } else {
-                init.or(Some(vec![InitWord::Word(0); words as usize]))
+                init.or(Some(vec![zero; words as usize]))
             },
             readonly: s.ty.quals.is_const,
             export: s.linkage == Linkage::External,
@@ -343,6 +357,7 @@ impl<'a> Cx<'a> {
     fn init_word(&self, v: &StaticValue) -> InitWord {
         match v {
             StaticValue::Word(v) => InitWord::Word(*v),
+            StaticValue::Wide(v) => InitWord::Wide(*v),
             StaticValue::Addr {
                 target: AddrTarget::Symbol(t),
                 offset,
@@ -375,6 +390,15 @@ fn fixed_type(f: &FixedKind) -> Type {
         Type::UQ32
     } else {
         Type::Q31
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1526
+/// A native 40-bit object (`__dm40`, `__pm40`), or an array of them.
+fn native40(t: &CType) -> bool {
+    match &t.kind {
+        TypeKind::Array(e, _) => t.quals.space.native40() || native40(e),
+        _ => t.quals.space.native40(),
     }
 }
 
@@ -1456,6 +1480,9 @@ impl<'c, 'a> FnLower<'c, 'a> {
             Some(t) => t,
             None => return Ok(RVal::Agg(lv.addr)),
         };
+        if ty.quals.space.native40() {
+            return Ok(RVal::Scalar(self.load_native40(&lv)));
+        }
         // A C lvalue of the 40-bit type is aligned (docs/abi.md): one long word.
         let flags = Flags {
             vol: lv.vol,
@@ -1480,49 +1507,76 @@ impl<'c, 'a> FnLower<'c, 'a> {
         Ok(RVal::Scalar(w))
     }
 
+    // TRLC-LINKS: REQ-TC-1526
+    /// The value of a native 40-bit object: one memory word holds it, so the load of the
+    /// word (`n40`), then its float.
+    fn load_native40(&mut self, lv: &LVal) -> Value {
+        let flags = Flags {
+            vol: lv.vol,
+            ..Default::default()
+        };
+        let head = InstHead::new(Opcode::Load, Some(Type::N40)).flags(flags);
+        let w = self.b.inst(head, &[lv.addr]).unwrap();
+        self.b.conv(w, Type::F40)
+    }
+
+    // TRLC-LINKS: REQ-TC-1526
+    /// Stores `v` to a native 40-bit object: its word, then the store of the word.
+    fn store_native40(&mut self, lv: &LVal, v: Value) {
+        let flags = Flags {
+            vol: lv.vol,
+            ..Default::default()
+        };
+        let w = self.b.conv(v, Type::N40);
+        let head = InstHead::new(Opcode::Store, None).flags(flags);
+        self.b.inst(head, &[lv.addr, w]);
+    }
+
     // TRLC-LINKS: REQ-TC-051
     fn store_lval(&mut self, lv: LVal, v: Value, ty: &CType) -> R<()> {
+        if ty.quals.space.native40() {
+            self.store_native40(&lv, v);
+            return Ok(());
+        }
         let flags = Flags {
             vol: lv.vol,
             al: lv.bf.is_none() && self.cx.scalar(ty) == Some(Type::F40),
             ..Default::default()
         };
         let store = InstHead::new(Opcode::Store, None).flags(flags);
-        if let Some(bf) = lv.bf {
-            let load = InstHead::new(Opcode::Load, Some(Type::U32)).flags(flags);
-            let old = self.b.inst(load, &[lv.addr]).unwrap();
-            // The field holds at most 32 bits: a `long long` value is reduced modulo 2^32.
-            let v = match self.b.ty(v) {
-                Type::I64 | Type::U64 => self.coerce(v, Type::U32),
-                _ => v,
-            };
-            let w = self.b.bitcast(
-                v,
-                if self.b.ty(v) == Type::I32 {
-                    Type::I32
-                } else {
-                    Type::U32
-                },
-            );
-            let w = self.b.bitcast(w, Type::U32);
-            let mask = if bf.width == 32 {
-                u32::MAX
-            } else {
-                ((1u32 << bf.width) - 1) << bf.bit
-            };
-            let sh = self.i32c(bf.bit as i64);
-            let f = self.b.bin(Opcode::Shl, w, sh);
-            let m = self.b.iconst(Type::U32, mask as i64);
-            let f = self.b.bin(Opcode::And, f, m);
-            let nm = self.b.iconst(Type::U32, !mask as i64);
-            let o = self.b.bin(Opcode::And, old, nm);
-            let n = self.b.bin(Opcode::Or, o, f);
-            self.b.inst(store, &[lv.addr, n]);
-            return Ok(());
-        }
-        let _ = ty;
+        let v = match lv.bf {
+            Some(bf) => {
+                let load = InstHead::new(Opcode::Load, Some(Type::U32)).flags(flags);
+                let old = self.b.inst(load, &[lv.addr]).unwrap();
+                self.bitfield_word(old, bf, v)
+            }
+            None => v,
+        };
         self.b.inst(store, &[lv.addr, v]);
         Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The word `old` with its bit-field `bf` set to `v`.
+    fn bitfield_word(&mut self, old: Value, bf: BitField, v: Value) -> Value {
+        // The field holds at most 32 bits: a `long long` value is reduced modulo 2^32.
+        let v = match self.b.ty(v) {
+            Type::I64 | Type::U64 => self.coerce(v, Type::U32),
+            _ => v,
+        };
+        let w = self.b.bitcast(v, Type::U32);
+        let mask = if bf.width == 32 {
+            u32::MAX
+        } else {
+            ((1u32 << bf.width) - 1) << bf.bit
+        };
+        let sh = self.i32c(bf.bit as i64);
+        let f = self.b.bin(Opcode::Shl, w, sh);
+        let m = self.b.iconst(Type::U32, mask as i64);
+        let f = self.b.bin(Opcode::And, f, m);
+        let nm = self.b.iconst(Type::U32, !mask as i64);
+        let o = self.b.bin(Opcode::And, old, nm);
+        self.b.bin(Opcode::Or, o, f)
     }
 
     // TRLC-LINKS: REQ-TC-051

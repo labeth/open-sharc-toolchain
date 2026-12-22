@@ -29,6 +29,9 @@
 
 /// Start-up code and interrupt dispatch (assembly).
 pub const CRT0_S: &str = include_str!("crt0.s");
+/// Start-up code of a program with native 40-bit objects, for both processors (assembly): a
+/// lazy link member the linker pulls into such a program (sharc_ld IMDW_INIT).
+pub const IMDW_S: &str = include_str!("imdw.s");
 /// Compiler helper routines and the minimal C library (C).
 pub const RT_C: &str = include_str!("rt.c");
 /// Soft double (IEEE binary64) helper routines (C).

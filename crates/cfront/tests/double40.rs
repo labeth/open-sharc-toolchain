@@ -300,3 +300,147 @@ fn the_40_bit_type_is_aligned_to_two_words() {
         [1, 1, 1, 1, 10, 1, 3, 4, 12, 1, 11, 3, 4, 1, 2]
     );
 }
+
+// TRLC-LINKS: REQ-TC-1526, REQ-TC-1530
+/// Native 40-bit objects: one word a value, alignment 1, `wide` globals whose accesses are
+/// `n40` loads and stores; `<sharc40.h>` names the qualifiers for a 40-bit `double` and
+/// nothing (and `__pm`) for a 32-bit one.
+#[test]
+fn native_40_bit_objects_are_one_word_a_value() {
+    let src = r#"
+        #include <sharc40.h>
+        double DOUBLE_DM x[8] = { 1.5, -2.25 };
+        double DOUBLE_PM h[4] = { 0.5 };
+        static double DOUBLE_DM acc;
+        int v[] = { sizeof x, sizeof x[0], _Alignof(x), sizeof h, sizeof(double DOUBLE_DM *),
+                    (int)(&x[5] - &x[2]) };
+        double get(const double DOUBLE_DM *p, const double DOUBLE_PM *k, int i)
+        {
+            acc = p[i] * k[i];
+            return acc;
+        }
+        "#;
+    let o40 = opts(FloatFormat::F40, None);
+    let t = unit(src, &o40);
+    assert_eq!(words(&t, "v"), [8, 1, 1, 4, 1, 3]);
+    let m = cfront::lower::lower(&t).unwrap();
+    let g = |n: &str| m.globals.iter().find(|g| g.name == n).unwrap();
+    assert!(g("_x").wide && g("_h").wide && !g("_v").wide);
+    assert!(m.globals.iter().any(|g| g.name.contains("acc") && g.wide));
+    assert_eq!(
+        (g("_x").words, g("_x").align, g("_x").space),
+        (8, 1, sir::Space::Dm)
+    );
+    assert_eq!((g("_h").words, g("_h").space), (4, sir::Space::Pm));
+    let x0 = sir::InitWord::Wide(f64_to_f40_bits(1.5));
+    assert_eq!(g("_x").init.as_ref().unwrap()[0], x0);
+    let text = m.to_string();
+    assert!(
+        text.contains(": n40 = load") && text.contains(": n40 = conv"),
+        "{text}"
+    );
+    assert!(!text.contains("f40 = load"), "{text}");
+    let back = sir::text::parse_module(&text).unwrap();
+    assert_eq!(
+        back.globals, m.globals,
+        "the text form of the globals round-trips"
+    );
+    assert_eq!(back.to_string(), text);
+    // A 32-bit double: ordinary objects, the coefficients in program memory.
+    let t = unit(src, &opts(FloatFormat::F32, None));
+    assert_eq!(words(&t, "v"), [8, 1, 1, 4, 1, 3]);
+    let m = cfront::lower::lower(&t).unwrap();
+    assert!(m.globals.iter().all(|g| !g.wide));
+    let h = m.globals.iter().find(|g| g.name == "_h").unwrap();
+    assert_eq!(h.space, sir::Space::Pm);
+}
+
+/// Sources the compiler rejects for their native 40-bit qualifiers, each with a part of its
+/// error.
+const NATIVE40_REJECTED: &[(&str, &str)] = &[
+    ("int __dm40 a[4];", "40-bit floating type only"),
+    ("float __dm40 a[4];", "need a 40-bit floating type"),
+    ("struct s { double __dm40 m; };", "member cannot be"),
+    (
+        "void f(void) { double __dm40 t[4]; t[0] = 1; }",
+        "has static storage",
+    ),
+    ("double f(double __dm40 a);", "parameter or return value"),
+    ("double __dm40 x[4]; double *p = x;", "native 40-bit object"),
+    (
+        "double __dm40 x[4]; double __pm40 *p = x;",
+        "native 40-bit object",
+    ),
+    (
+        "double y[4]; void f(double __dm40 *p); void g(void) { f(y); }",
+        "native 40-bit object",
+    ),
+    ("double __dm40 x[4]; void *p = x;", "native 40-bit object"),
+    ("double __dm40 __pm40 x[4];", "conflicting address-space"),
+    (
+        "double __dm40 x[4]; double (*p)[4] = &x;",
+        "native 40-bit object",
+    ),
+    (
+        "double __dm40 x[4]; double __dm40 *q = x; double **pp = &q;",
+        "native 40-bit object",
+    ),
+    (
+        "double __dm40 x[4]; double *f(void) { return x; }",
+        "native 40-bit object",
+    ),
+    (
+        "double __dm40 x[4]; double y[4]; double f(int c) { double *p = c ? x : y; return *p; }",
+        "native 40-bit object",
+    ),
+    (
+        "__attribute__((section(\".ext.x\"))) double __dm40 x[4];",
+        "cannot be in a named section",
+    ),
+    (
+        "double __pm40 x[4] __attribute__((section(\"mine\")));",
+        "cannot be in a named section",
+    ),
+];
+
+// TRLC-LINKS: REQ-TC-1526
+/// What `__dm40` and `__pm40` do not qualify, and the pointer conversions that are errors.
+#[test]
+fn native_40_bit_qualifiers_are_checked() {
+    let o40 = opts(FloatFormat::F40, None);
+    for &(src, want) in NATIVE40_REJECTED {
+        let e = parse(src, "t.c", &o40)
+            .err()
+            .unwrap_or_else(|| panic!("accepted: {src}"));
+        let all: Vec<String> = e.iter().map(|d| d.to_string()).collect();
+        assert!(all.iter().any(|m| m.contains(want)), "{src}: {all:?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1526
+/// What the qualifiers allow: `__f40` with a 32-bit `double`, casts, pointers of one kind,
+/// static locals and extern declarations.
+#[test]
+fn native_40_bit_qualifiers_accept_objects_with_static_storage() {
+    let o40 = opts(FloatFormat::F40, None);
+    // With a 32-bit double the qualifiers themselves are an error; __f40 takes them.
+    let o32 = opts(FloatFormat::F32, None);
+    assert!(parse("double __dm40 a[4];", "t.c", &o32).is_err());
+    unit(
+        "__f40 __dm40 a[4]; static __f40 __pm40 k[2]; __f40 f(void) { return a[1] * k[0]; }",
+        &o32,
+    );
+    // A cast converts on the author's word.
+    unit(
+        "double __dm40 x[4]; void *f(void) { return (void *)x; }",
+        &o40,
+    );
+    // Pointers to native objects of one kind convert as other pointers do.
+    unit(
+        "typedef double __dm40 nd; nd x[4]; nd (*pa)[4] = &x; struct s { nd *p; } t = { x };
+         nd *q = x; nd **pp = &q; double f(void) { return t.p[0] + (*pa)[1] + **pp; }",
+        &o40,
+    );
+    // A static local and an extern declaration are objects with static storage.
+    unit("extern double __dm40 e[]; double f(int i) { static double __dm40 s[4]; return s[i] + e[i]; }", &o40);
+}

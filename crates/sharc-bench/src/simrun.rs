@@ -265,6 +265,13 @@ pub fn read_dm32(s: &mut Sharc, addr: u32) -> Option<u32> {
     s.side.dma_read(addr, sharc::Width::W32).map(|v| v as u32)
 }
 
+// TRLC-LINKS: REQ-TC-1529
+/// A 40-bit data word of a native 40-bit object (`__dm40`, `__pm40`): `addr` is its address
+/// in the 48-bit view, the value is bits 47-8 of the memory word (PGR 7-20).
+pub fn read_dm40(s: &mut Sharc, addr: u32) -> Option<u64> {
+    s.side.dma_read(addr, sharc::Width::W48).map(|v| v >> 8)
+}
+
 /// Loads an executable into a fresh simulator.
 // TRLC-LINKS: REQ-TC-070
 pub fn load(exe: &Object) -> Result<Sharc, String> {
@@ -282,7 +289,8 @@ pub fn load(exe: &Object) -> Result<Sharc, String> {
 fn load_section(s: &mut Sharc, sec: &sharc_obj::Section) -> Result<(), String> {
     match sec.width {
         Width::W48 if sec.addr >= EXTERNAL => load_ext48(s, sec.addr, &sec.data),
-        Width::W48 => s
+        // (40-bit data: 48-bit words too, the value in bits 47-8)
+        Width::W48 | Width::W40 => s
             .load_pm48(sec.addr, &sec.data)
             .map_err(|e| format!("{:?}", e)),
         Width::W32 => load_dm32(s, sec.addr, &sec.data),

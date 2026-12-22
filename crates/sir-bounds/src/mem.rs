@@ -429,6 +429,7 @@ pub const ABS_PM: RegionId = 1;
 fn init_word(x: &InitWord, by_key: &HashMap<String, RegionId>) -> AbsVal {
     match x {
         InitWord::Word(v) => AbsVal::Int(Int::konst(*v as i128)),
+        InitWord::Wide(_) => AbsVal::Data,
         InitWord::Addr(s, o) => match by_key.get(&format!("g:{}", s)).copied() {
             Some(t) => AbsVal::Ptr(Ptr::to(t, Int::konst(*o as i128))),
             None => AbsVal::Ptr(Ptr::any()),

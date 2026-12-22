@@ -20,6 +20,24 @@ pub enum AddrSpace {
     Pm,
     /// `__dm`: data memory, explicitly.
     Dm,
+    /// `__dm40`: a native 40-bit object in data memory (one 48-bit memory word an element,
+    /// in a block with 40-bit data-register accesses; docs/abi.md).
+    Dm40,
+    /// `__pm40`: the same, addressed through DAG2.
+    Pm40,
+}
+
+impl AddrSpace {
+    // TRLC-LINKS: REQ-TC-1526
+    /// `__dm40` or `__pm40`.
+    pub fn native40(self) -> bool {
+        matches!(self, AddrSpace::Dm40 | AddrSpace::Pm40)
+    }
+    // TRLC-LINKS: REQ-TC-1526
+    /// Addressed through DAG2 and the PM bus.
+    pub fn is_pm(self) -> bool {
+        matches!(self, AddrSpace::Pm | AddrSpace::Pm40)
+    }
 }
 
 /// Type qualifiers (6.7.3) plus the address space.

@@ -8,7 +8,9 @@ semantics that compiled code must reproduce bit for bit.
 
 - Types: `i1`, `i32`, `u32`, `i64`, `u64`, `q31` (signed 1.31 fract), `uq32` (0.32),
   `f32` (SHARC single: denormals flushed, tiny results flushed after rounding), `f40`
-  (40-bit extended), `f64` (IEEE binary64, software), `acc` (80-bit MR accumulator),
+  (40-bit extended; two words in memory, `load.al`/`store.al`/`stack.al` when the address is
+  even), `n40` (the one memory word of a native 40-bit object, a `wide` global: loaded,
+  stored and converted to and from `f40`, nothing else; docs/abi.md), `f64` (IEEE binary64, software), `acc` (80-bit MR accumulator),
   `ptr.dm`/`ptr.pm` (word addresses in the two data spaces), `circ.dm`/`circ.pm`
   (circular-buffer pointers: pointer, base, length), `v2i32`/`v2u32`/`v2q31`/`v2f32`
   (two lanes for PEx/PEy SIMD).

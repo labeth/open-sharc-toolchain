@@ -182,7 +182,8 @@ fn emit_externs(s: &mut String, externs: &[sir::Extern]) {
 // TRLC-LINKS: REQ-TC-052
 fn global_in_default_section(g: &sir::Global, sp: Space, init: Option<bool>) -> bool {
     let matches_init = init.map_or(g.init.is_none(), |ro| g.init.is_some() && g.readonly == ro);
-    g.section.is_none() && g.space == sp && matches_init
+    let placed = g.section.is_some() || g.wide;
+    !placed && g.space == sp && matches_init
 }
 
 // TRLC-LINKS: REQ-TC-052
@@ -194,13 +195,35 @@ fn emit_default_sections(s: &mut String, globals: &[sir::Global]) {
             .collect();
         emit_section(s, sec, &gs);
     }
+    emit_wide_sections(s, globals);
+}
+
+/// The sections of the native 40-bit objects: name with its `.section` operands, memory
+/// space, initialised.
+const WIDE_SECTIONS: [(&str, Space, bool); 4] = [
+    (".data40, \"aw\", ep40", Space::Dm, true),
+    (".bss40, \"awb\", ep40", Space::Dm, false),
+    (".pmdata40, \"aw\", pm40", Space::Pm, true),
+    (".pmbss40, \"awb\", pm40", Space::Pm, false),
+];
+
+// TRLC-LINKS: REQ-TC-1527
+/// The native 40-bit objects (`Global::wide`), in sections of 48-bit words the linker places
+/// in a block of 40-bit data (REQ-TC-1528); a `section` attribute on one is not honoured.
+fn emit_wide_sections(s: &mut String, globals: &[sir::Global]) {
+    for (sec, sp, init) in WIDE_SECTIONS {
+        let of = |g: &&sir::Global| g.wide && g.space == sp && g.init.is_some() == init;
+        let gs: Vec<_> = globals.iter().filter(of).collect();
+        emit_section(s, sec, &gs);
+    }
 }
 
 // TRLC-LINKS: REQ-TC-052
 fn emit_named_sections(s: &mut String, globals: &[sir::Global]) {
     // Objects placed by `__attribute__((section("x")))`, by section in order of appearance.
     let mut named: Vec<&str> = Vec::new();
-    for n in globals.iter().filter_map(|g| g.section.as_deref()) {
+    let named_gs = globals.iter().filter(|g| !g.wide);
+    for n in named_gs.filter_map(|g| g.section.as_deref()) {
         if !named.contains(&n) {
             named.push(n);
         }
@@ -208,7 +231,7 @@ fn emit_named_sections(s: &mut String, globals: &[sir::Global]) {
     for n in named {
         let gs: Vec<_> = globals
             .iter()
-            .filter(|g| g.section.as_deref() == Some(n))
+            .filter(|g| g.section.as_deref() == Some(n) && !g.wide)
             .collect();
         emit_named_section(s, n, &gs);
     }
@@ -407,6 +430,8 @@ fn emit_global(s: &mut String, g: &sir::Global) {
 fn emit_init_word(s: &mut String, w: &InitWord) {
     let _ = match w {
         InitWord::Word(v) => writeln!(s, "    .word 0x{:X};", v),
+        // a 40-bit value in bits 47-8 of the 48-bit memory word (PGR 7-20)
+        InitWord::Wide(v) => writeln!(s, "    .word 0x{:X};", v << 8),
         InitWord::Addr(n, 0) => writeln!(s, "    .word {};", n),
         InitWord::Addr(n, o) => writeln!(s, "    .word {} + {};", n, o),
     };

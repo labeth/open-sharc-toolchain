@@ -100,10 +100,33 @@ pub fn link_lazy(
         let all: Vec<&Input> = inputs.iter().collect();
         return link_selected(&all, mem, opts);
     }
-    let take = pulled(inputs, lazy);
+    let mut take = pulled(inputs, lazy, &[]);
+    // A member with 40-bit data needs the start-up code too.
+    let all: Vec<&Input> = inputs.iter().chain(members(lazy, &take)).collect();
+    if wide_data(&all) != (false, false) {
+        take = pulled(inputs, lazy, &[link::IMDW_INIT]);
+    }
     let mut all: Vec<&Input> = inputs.iter().collect();
-    all.extend(lazy.iter().zip(&take).filter(|(_, &t)| t).map(|(m, _)| m));
+    all.extend(members(lazy, &take));
     link_selected(&all, mem, opts)
+}
+
+// TRLC-LINKS: REQ-TC-062
+/// The members of `lazy` marked in `take`.
+fn members<'a>(lazy: &'a [Input], take: &'a [bool]) -> impl Iterator<Item = &'a Input> {
+    lazy.iter().zip(take).filter(|(_, &t)| t).map(|(m, _)| m)
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// Whether the inputs have a section of 40-bit data for data memory, and one for program
+/// memory (the conditions `dm40` and `pm40` of the memory file).
+fn wide_data(inputs: &[&Input]) -> (bool, bool) {
+    let data = |s: &Section| s.flags.alloc && !s.flags.exec;
+    let has = |pm: bool| {
+        let wide = |s: &Section| s.width == Width::W40 && data(s) && s.flags.pm == pm;
+        inputs.iter().any(|i| i.obj.sections.iter().any(wide))
+    };
+    (has(false), has(true))
 }
 
 // TRLC-LINKS: REQ-TC-062
@@ -126,9 +149,9 @@ fn providers(lazy: &[Input]) -> HashMap<&str, usize> {
 // TRLC-LINKS: REQ-TC-062
 /// Which lazy members the inputs pull in: each that defines a symbol left undefined by the
 /// inputs or by a member already pulled in.
-fn pulled(inputs: &[Input], lazy: &[Input]) -> Vec<bool> {
+fn pulled<'a>(inputs: &'a [Input], lazy: &'a [Input], wanted: &[&'a str]) -> Vec<bool> {
     let mut defined: HashSet<&str> = HashSet::new();
-    let mut pending: Vec<&str> = Vec::new();
+    let mut pending: Vec<&str> = wanted.to_vec();
     for i in inputs {
         note_symbols(&i.obj, &mut defined, &mut pending);
     }
@@ -158,6 +181,27 @@ fn note_symbols<'a>(obj: &'a Object, defined: &mut HashSet<&'a str>, undefined: 
             defined.insert(s.name.as_str());
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-1529
+/// A link with 40-bit data needs the start-up code that makes the blocks 40 bits wide.
+fn needs_imdw_init(inputs: &[&Input]) -> Result<(), LinkError> {
+    let defines = |i: &&Input| {
+        let init = |s: &Symbol| {
+            s.name == link::IMDW_INIT && s.bind != Bind::Local && s.section != SymSection::Undef
+        };
+        i.obj.symbols.iter().any(init)
+    };
+    if inputs.iter().any(defines) {
+        return Ok(());
+    }
+    err(format!(
+        "the program has 40-bit data sections, whose block the start-up code makes 40 bits \
+         wide: {} is not defined (the run-time library has it; without the library, define a \
+         routine of that name that ORs {} into SYSCTL before the first access)",
+        link::IMDW_INIT,
+        link::IMDW_SYMBOL
+    ))
 }
 
 // TRLC-LINKS: REQ-TC-092
@@ -224,20 +268,21 @@ fn one_float_abi(inputs: &[&Input]) -> Result<u32, LinkError> {
 fn link_selected(inputs: &[&Input], mem: &MemoryMap, opts: &Options) -> Result<Output, LinkError> {
     let family = one_family(inputs)?;
     let float_abi = one_float_abi(inputs)?;
+    let (dm40, pm40) = wide_data(inputs);
+    let mem = mem.for_data(dm40, pm40).map_err(|e| {
+        LinkError(format!(
+            "memory file, statements of a link with 40-bit data: {e}"
+        ))
+    })?;
+    if dm40 || pm40 {
+        needs_imdw_init(inputs)?;
+    }
     let mut l = link::Linker::new(inputs, mem);
     l.pad_branches = family == EF_SHARC_PLUS;
     l.collect_globals()?;
-    for pl in &mem.places {
-        l.place(pl)?;
-    }
-    for ov in &mem.overlays {
-        l.place_overlays(ov)?;
-    }
-    for o in &mem.orphans {
-        l.place_orphans(o)?;
-    }
-    l.check_orphans()?;
+    place_all(&mut l, mem).map_err(|e| wide_note(e, mem, dm40 || pm40))?;
     l.check_unpadded()?;
+    l.check_wide_blocks()?;
     l.define_linker_symbols();
     l.relocate()?;
     let debug = l.non_allocated()?;
@@ -254,6 +299,54 @@ fn link_selected(inputs: &[&Input], mem: &MemoryMap, opts: &Options) -> Result<O
         map,
         warnings: l.warnings,
     })
+}
+
+// TRLC-LINKS: REQ-TC-020
+/// The placement phases: the `place`, `overlay` and `orphan` statements in turn.
+fn place_all(l: &mut link::Linker, mem: &MemoryMap) -> Result<(), LinkError> {
+    for pl in &mem.places {
+        l.place(pl)?;
+    }
+    for ov in &mem.overlays {
+        l.place_overlays(ov)?;
+    }
+    for o in &mem.orphans {
+        l.place_orphans(o)?;
+    }
+    l.check_orphans()
+}
+
+// TRLC-LINKS: REQ-TC-1528
+/// A placement error of a link with 40-bit data (`wide`), with the reason the other data has
+/// less room there: the blocks that 40-bit data has to itself.
+fn wide_note(e: LinkError, mem: &MemoryMap, wide: bool) -> LinkError {
+    if !wide {
+        return e;
+    }
+    let mut blocks: Vec<&str> = mem
+        .regions
+        .iter()
+        .filter(|r| r.view == Width::W40)
+        .map(|r| mem.memories[r.memory].name.as_str())
+        .collect();
+    blocks.dedup();
+    LinkError(format!(
+        "{}\nnote: this program has native 40-bit objects (sections .data40, .bss40, .pmdata40, \
+         .pmbss40). They have {} to themselves ({}), so the stack and the other data share the \
+         remaining blocks: make the 40-bit or the other data smaller, or give the linker a \
+         memory file",
+        e.0,
+        if blocks.len() == 1 {
+            "a memory block"
+        } else {
+            "memory blocks"
+        },
+        if blocks.is_empty() {
+            "none in this memory file".to_string()
+        } else {
+            blocks.join(", ")
+        }
+    ))
 }
 
 #[cfg(test)]
