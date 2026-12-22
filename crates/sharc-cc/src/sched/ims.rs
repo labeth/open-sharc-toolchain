@@ -3,11 +3,12 @@
 //! Iterative modulo scheduling (Rau 1994) and greedy packing bounds for hardware loop
 //! bodies (docs/architecture.md, docs/sharc-plus.md, PGR 3-34).
 
-use super::deps::{Edge, Op, Res};
+use super::deps::{Edge, Key, Op, Res};
 use super::flags::FlagRes;
 use super::STRICT_GROUPS;
 use crate::bundle;
 use crate::mir::{Comp, MFunc, Op2, MI};
+use std::collections::BTreeSet;
 
 /// Context for modulo scheduling one loop body at initiation interval `ii`.
 struct SchedCtx<'a> {
@@ -271,6 +272,14 @@ impl<'a> SchedCtx<'a> {
         d > 0 && (d >= self.ii || (tk - tw).rem_euclid(self.ii) < d)
     }
 
+    // TRLC-LINKS: REQ-TC-623, REQ-TC-1562
+    /// The span `(tw, tr, dist)` of group `g` as [`Self::span_hits`] takes it: a half of PX
+    /// stays reserved through its reader's instruction too (two moves of PX never share one,
+    /// so the next writer comes after it), the flags up to their reader.
+    fn reserved(g: u8, (tw, tr, dist): (i32, i32, i32)) -> (i32, i32, i32) {
+        (tw, tr + i32::from(super::pxweb::is_group(g)), dist)
+    }
+
     // TRLC-LINKS: REQ-TC-623
     /// Live spans violated when dead writer `o` is placed at `c`.
     fn dead_writer_conflicts(&self, t: &[Option<i32>], (o, c): (usize, i32), bad: &mut Vec<usize>) {
@@ -278,13 +287,15 @@ impl<'a> SchedCtx<'a> {
             return;
         };
         for &(sg, w, r, dist) in &self.fres.spans {
-            if !dgs.contains(&sg) {
+            // A writer of a half of PX is no intruder in its own web (its next pass comes
+            // after the web's readers by their dependences).
+            if !dgs.contains(&sg) || (w == o && super::pxweb::is_group(sg)) {
                 continue;
             }
             let (Some(tw), Some(tr)) = (t[w], t[r]) else {
                 continue;
             };
-            if self.span_hits(c, (tw, tr, dist)) {
+            if self.span_hits(c, Self::reserved(sg, (tw, tr, dist))) {
                 bad.extend([w, r]);
             }
         }
@@ -298,7 +309,8 @@ impl<'a> SchedCtx<'a> {
                 continue;
             }
             if let (Some(tw), Some(tr)) = (t[w], t[r]) {
-                self.collect_hitting_dead(t, ((o, g), (tw, tr, dist)), bad);
+                let span = Self::reserved(g, (tw, tr, dist));
+                self.collect_hitting_dead(t, ((o, g, w), span), bad);
             }
         }
     }
@@ -307,7 +319,7 @@ impl<'a> SchedCtx<'a> {
     fn collect_hitting_dead(
         &self,
         t: &[Option<i32>],
-        ((o, g), span): ((usize, u8), (i32, i32, i32)),
+        ((o, g, w), span): ((usize, u8, usize), (i32, i32, i32)),
         bad: &mut Vec<usize>,
     ) {
         let hits = self
@@ -316,6 +328,7 @@ impl<'a> SchedCtx<'a> {
             .iter()
             .enumerate()
             .filter(|&(k, dgs)| k != o && dgs.contains(&g))
+            .filter(|&(k, _)| k != w || !super::pxweb::is_group(g))
             .filter(|&(k, _)| t[k].is_some_and(|tk| self.span_hits(tk, span)))
             .map(|(k, _)| k);
         bad.extend(hits);
@@ -394,7 +407,45 @@ impl<'a> SchedCtx<'a> {
     /// With `t` placing `o` at `c`: a legal instruction there and no flag conflict.
     fn legal_at(&self, t: &[Option<i32>], (o, c): (usize, i32)) -> bool {
         let members = self.slot_members(t, c);
-        self.slot_order(t, &members).is_some() && self.flag_conflicts(t, o, c).is_empty()
+        self.slot_order(t, &members).is_some()
+            && self.flag_conflicts(t, o, c).is_empty()
+            && self.px_room(t, (o, c))
+    }
+
+    // TRLC-LINKS: REQ-TC-1562
+    /// Whether a writer `o` of a half of PX placed at `c` leaves room for its web: the
+    /// instructions after it that its unplaced readers need (one each, and one for every
+    /// unplaced writer of the other half that a reader waits for) hold no writer of the half
+    /// from another web. Without this look ahead a store's `PX = Rn` takes the first free
+    /// instruction and its memory access finds PX taken by the next load, which eviction
+    /// does not undo within its budget. Only a preference of the search: the reservations
+    /// ([`Self::flag_conflicts`]) decide what is legal.
+    fn px_room(&self, t: &[Option<i32>], (o, c): (usize, i32)) -> bool {
+        let px = |s: &&(u8, usize, usize, i32)| super::pxweb::is_group(s.0);
+        let mine: Vec<_> = self.fres.spans.iter().filter(px).collect();
+        let mine: Vec<_> = mine
+            .into_iter()
+            .filter(|s| s.1 == o && t[s.2].is_none())
+            .collect();
+        if mine.is_empty() {
+            return true;
+        }
+        let readers: BTreeSet<usize> = mine.iter().map(|s| s.2).collect();
+        let feeders: BTreeSet<usize> = self
+            .fres
+            .spans
+            .iter()
+            .filter(px)
+            .filter(|s| readers.contains(&s.2) && s.1 != o && t[s.1].is_none())
+            .map(|s| s.1)
+            .collect();
+        let need = (readers.len() + feeders.len()) as i32;
+        let taken = |k: usize| {
+            let near = |tk: i32| (1..=need).contains(&(tk - c).rem_euclid(self.ii));
+            let writes = |g: &u8| mine.iter().any(|s| s.0 == *g);
+            k != o && t[k].is_some_and(near) && self.fres.dead[k].iter().any(writes)
+        };
+        need < self.ii && !(0..self.ops.len()).any(taken)
     }
 
     // TRLC-LINKS: REQ-TC-053, REQ-TC-095
@@ -762,14 +813,28 @@ pub(super) fn search_limit(mf: &MFunc, ops: &[Op], edges: &[Edge]) -> i32 {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1562
+/// The shortest kernel the reservations of PX allow (1 without any): a web holds its half
+/// of PX for the instruction of its writer and at least one more, that of its reader, so a
+/// kernel has two instructions for every web of a half.
+fn px_floor(fres: &FlagRes) -> i32 {
+    let webs = |g: u8| {
+        let writers = fres.spans.iter().filter(|s| s.0 == g).map(|s| s.1);
+        writers.collect::<BTreeSet<usize>>().len() as i32
+    };
+    let most = super::pxweb::GROUPS.into_iter().map(webs).max();
+    (2 * most.unwrap_or(0)).max(1)
+}
+
 // TRLC-LINKS: REQ-TC-053, REQ-TC-623
 /// The shortest kernel below `limit` with at most `max_stages` stages: (II, times, stages).
+/// No length below [`px_floor`] is tried.
 pub(super) fn search_ii(
     mf: &MFunc,
     (ops, edges, fres): (&[Op], &[Edge], &FlagRes),
     (limit, max_stages): (i32, i32),
 ) -> Option<(i32, Vec<i32>, i32)> {
-    (1..limit).find_map(|ii| {
+    (px_floor(fres)..limit).find_map(|ii| {
         let r = schedule(mf, (ops, edges, fres), ii);
         if std::env::var_os("SHARC_CC_DUMP").is_some() {
             eprintln!("  ii {}: {:?}", ii, r);

@@ -23,7 +23,9 @@ use crate::mir::MI;
 pub(super) type Dead = Vec<Vec<u8>>;
 
 /// Modulo flag-span reservation constraints for dead flag writers: each live span `(group,
-/// writer, reader, dist)` and each operation's dead-written flag groups.
+/// writer, reader, dist)` and each operation's dead-written flag groups. The webs of PX are
+/// reserved the same way ([`super::pxweb`]): a span per web and reader, and per operation
+/// the groups of the halves of PX it writes.
 #[derive(Clone, Default)]
 pub(super) struct FlagRes {
     pub(super) spans: Vec<(u8, usize, usize, i32)>,

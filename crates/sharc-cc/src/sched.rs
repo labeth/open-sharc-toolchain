@@ -39,6 +39,7 @@ mod entry;
 mod flags;
 mod ims;
 mod postmod;
+mod pxweb;
 mod ring;
 mod straight;
 

@@ -5,7 +5,9 @@
 
 use super::alias::{addr_keys, norm, Assume, Indep};
 use super::emit::PlanCx;
-use super::{flag_read, flags, flags_written, reads_flags, ring, stall_lat, FLAG_ALL, MAX_STAGES};
+use super::{
+    flag_read, flags, flags_written, pxweb, reads_flags, ring, stall_lat, FLAG_ALL, MAX_STAGES,
+};
 use crate::bundle;
 use crate::mir::{Addr, MFunc, Reg, MI};
 use sharc_isa::machine::Dep;
@@ -16,6 +18,8 @@ pub(super) enum Key {
     R(Reg),
     /// One group of ASTAT condition flags (`FLAG_ALU`, `FLAG_MUL`, `FLAG_SHF`).
     Flags(u8),
+    /// One value in a half of PX (half, web) of a pipelined body ([`super::pxweb`]).
+    Px(u8, u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -344,17 +348,20 @@ pub(super) fn build(
     body: &[MI],
     (assume, cx): (&Assume, &PlanCx),
 ) -> (Vec<Op>, Vec<Edge>, flags::FlagRes) {
-    let (ops, dead, has_flags) = ops_of(mf, body);
+    let (mut ops, dead, has_flags) = ops_of(mf, body);
     let mut edges = if has_flags && cx.straight {
         flags::gap_edges(body, &dead)
     } else {
         Vec::new()
     };
-    let fres = if has_flags && !cx.straight {
+    let mut fres = if has_flags && !cx.straight {
         flags::flag_res(body, &dead)
     } else {
         flags::FlagRes::default()
     };
+    if cx.px_webs {
+        reserve_px(mf, body, (&mut ops, &mut fres));
+    }
     add_reg_edges(mf, (&ops, cx.straight), &mut edges);
     let mem = MemDeps {
         body,
@@ -366,6 +373,28 @@ pub(super) fn build(
     };
     mem.add_edges(&ops, &mut edges);
     (ops, edges, fres)
+}
+
+// TRLC-LINKS: REQ-TC-1562
+/// PX as a resource of the loop body `body` ([`pxweb`]): the keys of PX1 and PX2 in `ops`
+/// become those of the webs, so that only a web's own writer and readers depend on each
+/// other, and `fres` gains the webs' reservations. Nothing changes for a body without webs.
+fn reserve_px(mf: &MFunc, body: &[MI], (ops, fres): (&mut [Op], &mut flags::FlagRes)) {
+    let Some(webs) = pxweb::webs(mf, body) else {
+        return;
+    };
+    let px = |k: &Key| matches!(k, Key::R(r) if bundle::is_px(*r));
+    for (op, (d, u)) in ops.iter_mut().zip(webs.keys) {
+        op.defs.retain(|k| !px(k));
+        op.uses.retain(|k| !px(k));
+        op.defs.extend(d);
+        op.uses.extend(u);
+    }
+    fres.spans.extend(webs.spans);
+    fres.dead.resize(body.len(), Vec::new());
+    for (dead, w) in fres.dead.iter_mut().zip(webs.writes) {
+        dead.extend(w);
+    }
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-095

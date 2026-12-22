@@ -204,6 +204,9 @@ pub(super) struct PlanCx {
     /// Straight-line code (`straight_deps`): only the dependences within one pass
     /// (distance 0) are wanted.
     pub(super) straight: bool,
+    /// PX is a resource the moves of 40-bit floats reserve in turn ([`super::pxweb`]), not a
+    /// register whose moves keep their order.
+    pub(super) px_webs: bool,
 }
 
 impl PlanCx {
@@ -219,6 +222,7 @@ impl PlanCx {
             vary: false,
             span: (0, 0, 0),
             straight: true,
+            px_webs: false,
         }
     }
 }
@@ -242,14 +246,39 @@ fn plan_cx(mf: &MFunc, (d, e, end): (usize, usize, u32), (cnt, simd): (Reg, bool
         vary,
         span: (d, e, end),
         straight: false,
+        px_webs: true,
     }
 }
 
-// TRLC-LINKS: REQ-TC-053, REQ-TC-623
+// TRLC-LINKS: REQ-TC-053, REQ-TC-623, REQ-TC-1562
 /// The shortest kernel of `body` up to the in-order length, then, when pointers through
 /// different bases may alias, again assuming they do not (loop versioning: kept, guarded by
-/// run-time checks with the original loop as the fallback, if the kernel is shorter).
+/// run-time checks with the original loop as the fallback, if the kernel is shorter). A
+/// body with moves of 40-bit values is planned with PX as a resource and as a register.
 fn plan_of(mf: &MFunc, body: &[MI], cx: &PlanCx) -> Plan {
+    let free = plan_in(mf, (body, None), cx);
+    if !cx.px_webs || !body.iter().any(super::px_op) {
+        return free;
+    }
+    // The moves of PX in their order as well, searched below the kernel found and taken
+    // when there is one: the search with reservations is not exact.
+    let ordered = PlanCx {
+        ms: cx.ms.clone(),
+        px_webs: false,
+        ..*cx
+    };
+    let below = free.found.as_ref().map(|f| f.0);
+    let ordered = plan_in(mf, (body, below), &ordered);
+    if ordered.found.is_some() && below.is_some() {
+        ordered
+    } else {
+        free
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-623, REQ-TC-1562
+/// [`plan_of`] with PX as `cx` has it; with `below`, only kernels shorter than that.
+fn plan_in(mf: &MFunc, (body, below): (&[MI], Option<i32>), cx: &PlanCx) -> Plan {
     let (apart, pairs): (Vec<AliasPair>, Vec<AliasPair>) =
         if std::env::var_os("SHARC_CC_NOALIAS").is_some() {
             (Vec::new(), Vec::new())
@@ -265,7 +294,8 @@ fn plan_of(mf: &MFunc, body: &[MI], cx: &PlanCx) -> Plan {
         .collect();
     let (ops, edges, fres) = build(mf, body, (&free, cx));
     let greedy = search_limit(mf, &ops, &edges);
-    let mut found = search_ii(mf, (&ops, &edges, &fres), (greedy, cx.max_stages));
+    let limit = below.map_or(greedy, |b| b.min(greedy));
+    let mut found = search_ii(mf, (&ops, &edges, &fres), (limit, cx.max_stages));
     let mut checks: Vec<AliasPair> = Vec::new();
     let mut edges = edges;
     if !pairs.is_empty() {
