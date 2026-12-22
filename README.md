@@ -62,8 +62,8 @@ library, headers and memory descriptions are built into them.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS    # in the directory you downloaded both to
-tar xzf open-sharc-toolchain-v0.2.0-x86_64-linux.tar.gz
-export PATH=$PWD/open-sharc-toolchain-v0.2.0-x86_64-linux/bin:$PATH
+tar xzf open-sharc-toolchain-v0.3.0-x86_64-linux.tar.gz
+export PATH=$PWD/open-sharc-toolchain-v0.3.0-x86_64-linux/bin:$PATH
 ```
 
 Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each

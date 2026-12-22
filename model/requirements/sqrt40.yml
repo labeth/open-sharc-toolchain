@@ -5,7 +5,7 @@ requirements:
   text: When a program divides 40-bit float values, the toolchain shall return the quotient rounded
     to nearest (0.5 ulp) for every pair of operands, with a zero for a quotient below 2^-126, an infinity for one
     that overflows, and the zeros, infinities and NaNs of the division it replaces.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. __sharc_fdiv40 (crates/libsharc-rt/src/rt.c) is assembly: RECIPS on the
     24-bit head of the divisor, two Newton steps, a 24-bit quotient estimate, its exact remainder in 32-bit
@@ -14,6 +14,7 @@ requirements:
     32-bit significands is never a rounding midpoint. The derivation and its error bounds are in docs/libm.md,
     "Division and square root of the 40-bit format". Operands that are zero, infinite, NaN or subnormal
     encodings go to the C function _sharc_fdiv40_special.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the derivation bounds the digit before rounding within the range the exact test needs; checked on 2 000 000 pairs and on both simulated CPUs (f40_exact).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -33,7 +34,7 @@ requirements:
   text: When a program takes the square root of a 40-bit float value, the toolchain shall return the root
     rounded to nearest (0.5 ulp) for every operand, a zero of the operand's sign for a zero or a subnormal
     encoding, infinity for positive infinity and NaN for a negative operand or NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. __sharc_fsqrt40 (crates/libsharc-rt/src/rt.c) is assembly: RSQRTS on
     the 24-bit head of the operand scaled to [2^44, 2^46) by the parity of its exponent, two Newton steps and a
@@ -41,6 +42,7 @@ requirements:
     second digit from it, and one comparison of q^2 + q against N for the last bit (the square root of an
     integer is never a rounding midpoint). Derivation and bounds: docs/libm.md, "Division and square root of the
     40-bit format". Other operands go to the C function _sharc_fsqrt40_special.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): same method with the exact test q^2 + q < N; checked on 2 000 000 roots, hard cases and both simulated CPUs (f40_exact).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -59,13 +61,14 @@ requirements:
     toolchain shall return the correctly rounded result for any seed of RECIPS and RSQRTS that has the accuracy
     the processor's documentation states (a reciprocal within 2^-8 and a reciprocal square root within 2^-4,
     relative, over the seed's table interval).
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. The seed tables are not published (docs/open-questions.md item 12);
     the simulator and sir::arith share a model of them. The rounding test needs the significand before it within
     (-1/2, 3/2) of the exact result; the derivation gives (-0.26, 0.76) for the documented accuracy, and the
     sequences are still exact on the test's operands for seeds eight times (reciprocal) and twice (square
     root) worse.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): only the documented seed accuracy is used, and the sequences stay exact with worse seeds (f40_exact).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -83,11 +86,12 @@ requirements:
   text: When a program divides 40-bit float values or a program takes the square root of a 40-bit float value, the
     toolchain shall execute, for normal operands, straight-line code of the run-time library whose cycles per
     call stay within the budget its test holds for each simulated processor.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. Before, the routines were C with 64-bit integer arithmetic and a
     digit loop (361 and 1147 cycles a call on the test's operands, adsp-2146x). The
     budgets are the measured cycles plus 5 %, as tests/code_size.rs and tests/libm_sim.rs.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): straight-line code within budgets measured on both simulated CPUs (f40_exact).
   realizes:
   - CAP-TC-RUNTIME
   category: performance
@@ -103,11 +107,12 @@ requirements:
   text: When a program calls a float inverse hyperbolic function, the toolchain shall return from asinhf the inverse
     hyperbolic sine of the argument within 1 ulp, with the same result bits in every build mode, as an odd and monotone function, the argument itself
     for a zero, a subnormal encoding or an infinity, and NaN for NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. crates/libsharc-rt/src/libm/invhyp.c: log(x + sqrt(x^2 + 1)) with the
     argument of the logarithm as a float pair, a polynomial below 1/4 and log x + ln 2 from 2^13 on. Under a
     32-bit double or long double <math.h> maps asinh and asinhl to it.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 0.529 ulp measured over all 2^32 encodings, bound 1 (libm_host, libm_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -123,11 +128,12 @@ requirements:
   text: When a program calls a float inverse hyperbolic function, the toolchain shall return from acoshf the inverse
     hyperbolic cosine of the argument within 1 ulp, with the same result bits in every build mode, as a monotone function, +0 for 1, infinity
     for positive infinity and NaN for an argument below 1 or NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. crates/libsharc-rt/src/libm/invhyp.c: log(x + sqrt(x^2 - 1)) with the
     argument of the logarithm as a float pair; below 5/4 sqrt(2t) (1 + t Q(t)) for t = x - 1 with the square
     root as a pair (Q: scripts/libm/fit.py acosh1); log x + ln 2 from 2^13 on.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 0.548 ulp measured over all 2^32 encodings, bound 1 (libm_host, libm_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -143,10 +149,11 @@ requirements:
     hyperbolic tangent of the argument within 1 ulp, with the same result bits in every build mode, as an odd and monotone function, the argument
     itself for a zero or a subnormal encoding, an infinity of the argument's sign for +-1 and NaN for an
     argument beyond +-1 or NaN.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. crates/libsharc-rt/src/libm/invhyp.c: log((1 + x)/(1 - x))/2, the
     quotient as a float with its exact residual; a polynomial below 1/4.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 0.556 ulp measured over all 2^32 encodings, bound 1 (libm_host, libm_sim).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
@@ -161,10 +168,11 @@ requirements:
   text: When the compiler compiles a translation unit, the toolchain shall have <math.h> declare asinhf, acoshf and
     atanhf and map asinh, acosh, atanh and their long double names to the functions of the type's format, the
     float functions at 32 bits and the 40-bit functions at 40 bits.
-  status: draft
+  status: approved
   notes: |-
     Drafted by agent sqrt40 on 2026-12-22. Before, the names existed under a 40-bit double or long double only.
     crates/cfront/src/headers.rs.
+    AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): the names follow the format of the type like the rest of <math.h> (math_long_double).
   realizes:
   - CAP-TC-RUNTIME
   category: functional
