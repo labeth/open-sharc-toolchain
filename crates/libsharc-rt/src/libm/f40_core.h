@@ -20,8 +20,11 @@
 #define SHARC_LIBM_F40_CORE_H
 
 #ifndef LIBM_F40_HOST
-/* __f40 in memory: word 0 = register bits 39-8 (sign, 8-bit exponent, the top 23 fraction
- * bits: an IEEE single), word 1 = bits 7-0 (the low 8 fraction bits) in its low byte. */
+/* __f40 in memory (docs/abi.md): word LM40_LO = register bits 7-0 (the low 8 fraction bits)
+ * in its bits 31-24, word LM40_HI = bits 39-8 (sign, 8-bit exponent, the top 23 fraction
+ * bits: an IEEE single). */
+#define LM40_LO 0
+#define LM40_HI 1
 typedef union {
     __f40 f;
     unsigned w[2];
@@ -33,7 +36,7 @@ static inline unsigned lm40_hi(__f40 x)
 {
     lm40_bits v;
     v.f = x;
-    return v.w[0];
+    return v.w[LM40_HI];
 }
 
 /* bits 7-0 of x */
@@ -42,7 +45,7 @@ static inline unsigned lm40_lo(__f40 x)
 {
     lm40_bits v;
     v.f = x;
-    return v.w[1] & 0xFFu;
+    return v.w[LM40_LO] >> 24;
 }
 
 /* the value with bits 39-8 = hi and bits 7-0 = lo */
@@ -50,8 +53,8 @@ static inline unsigned lm40_lo(__f40 x)
 static inline __f40 lm40_make(unsigned hi, unsigned lo)
 {
     lm40_bits v;
-    v.w[0] = hi;
-    v.w[1] = lo & 0xFFu;
+    v.w[LM40_HI] = hi;
+    v.w[LM40_LO] = lo << 24;
     return v.f;
 }
 #endif

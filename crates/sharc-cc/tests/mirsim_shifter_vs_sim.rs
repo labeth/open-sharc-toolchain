@@ -51,6 +51,7 @@ impl Probe {
             name: "out".into(),
             space: sir::Space::Dm,
             words: 4,
+            align: 1,
             init: None,
             readonly: false,
             export: true,

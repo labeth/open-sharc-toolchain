@@ -482,6 +482,10 @@ impl<'f> Parser<'f> {
     fn size_of(&self, ty: &Type) -> Option<u64> {
         size_of(ty, &self.tu.records, self.target)
     }
+    // TRLC-LINKS: REQ-TC-1523
+    fn align_of(&self, ty: &Type) -> u64 {
+        align_of(ty, &self.tu.records, self.target)
+    }
     // TRLC-LINKS: REQ-TC-051
     fn is_complete(&self, ty: &Type) -> bool {
         self.size_of(ty).is_some()

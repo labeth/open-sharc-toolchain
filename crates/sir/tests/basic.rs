@@ -379,6 +379,7 @@ fn quoted_section_names_round_trip() {
             name: "g".into(),
             space: sir::Space::Dm,
             words: 1,
+            align: 1,
             init: None,
             readonly: false,
             export: true,

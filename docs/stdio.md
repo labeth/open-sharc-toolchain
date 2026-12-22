@@ -56,7 +56,7 @@ one-character hook that the program defines. Each source file is a lazy link mem
 
 A floating argument of `printf` is promoted to `double`, so its size depends on `-fdouble`. The
 engine reads floating arguments as words: one word holds a float, and two words hold a 40-bit
-value (bits 39-8, then bits 7-0; docs/abi.md, the variadic `__f40` rule). The library has one
+value (bits 7-0 in the top byte of the first word, then bits 39-8; docs/abi.md, the variadic `__f40` rule). The library has one
 set of functions per model, and the header picks one with object-like macros, as `<math.h>`
 does for libm:
 

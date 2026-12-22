@@ -194,7 +194,10 @@ impl Work {
     /// [`PROG`] with the values and strings in it.
     fn source(&self) -> String {
         let val = |&b: &u64| match self.p {
-            32 => format!("{{{:#x}u, {:#x}u}}", b >> 8, b & 0xff),
+            32 => {
+                let w = sir::arith::f40_words(b);
+                format!("{{{:#x}u, {:#x}u}}", w[0], w[1])
+            }
             _ => format!("{{{b:#x}u, 0u}}"),
         };
         let vals: Vec<String> = self.vals.iter().map(val).collect();
@@ -253,8 +256,7 @@ impl Work {
             let (f, used) = convref::parse(s, 24);
             let f = convref::to_bits(24, f) as u32;
             let x = convref::to_bits(32, convref::parse(s, 32).0);
-            let (x0, x1) = ((x >> 8) as u32, x as u32 & 0xff);
-            got[3] &= 0xff;
+            let [x0, x1] = sir::arith::f40_words(x);
             let d = if self.p == 32 { x0 } else { f };
             let want = [f, used as u32, x0, x1, d];
             if got != want {

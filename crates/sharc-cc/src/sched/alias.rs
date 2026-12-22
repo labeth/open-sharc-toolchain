@@ -30,6 +30,12 @@ pub(super) struct MSteps {
     pub(super) twin: BTreeMap<Reg, Reg>,
 }
 
+// TRLC-LINKS: REQ-TC-053, REQ-TC-1522
+/// A modify register, allocated or not yet.
+fn is_m(mf: &MFunc, r: Reg) -> bool {
+    matches!(r, Reg::M(_)) || matches!(mf.class_of(r), Some(Class::M1 | Class::M2))
+}
+
 // TRLC-LINKS: REQ-TC-053
 /// The constants that the straight-line code before the loop at `d` loads into modify
 /// registers (`Mk = c`, for example the stride lane pairing sets in M4 and M12 before its
@@ -50,15 +56,10 @@ pub(super) fn msteps(mf: &MFunc, d: usize) -> MSteps {
             | MI::Asm(..)
             | MI::Do(..)
             | MI::LoopEnd(_) => break,
-            MI::Li(m @ Reg::M(_), Imm::Num(c)) if !other.contains(m) => {
+            MI::Li(m, Imm::Num(c)) if is_m(mf, *m) && !other.contains(m) => {
                 known.entry(*m).or_insert(*c as i32 as i64);
             }
-            _ => other.extend(
-                mi.defs_uses()
-                    .0
-                    .into_iter()
-                    .filter(|r| matches!(r, Reg::M(_))),
-            ),
+            _ => other.extend(mi.defs_uses().0.into_iter().filter(|r| is_m(mf, *r))),
         }
     }
     MSteps {
@@ -403,10 +404,22 @@ fn record_alias_pair(out: &mut Vec<AliasPair>, ranges: &BTreeMap<Reg, (i64, i64)
     });
 }
 
+// TRLC-LINKS: REQ-TC-1524
+/// The words an access of `body` moves, for the memory dependence test: the loop's width,
+/// and 2 when a long-word move of PX is in it (every access is then taken as two words wide,
+/// which only adds dependences).
+pub(super) fn mem_width(body: &[MI], cx: &PlanCx) -> i64 {
+    if body.iter().any(MI::is_lw) {
+        cx.width.max(2)
+    } else {
+        cx.width
+    }
+}
+
 // TRLC-LINKS: REQ-TC-053
 /// The base pairs of a body that a run-time check can separate (see [`alias_check`]).
 pub(super) fn alias_pairs(mf: &MFunc, body: &[MI], cx: &PlanCx) -> Vec<AliasPair> {
-    let (ms, width) = (&cx.ms, cx.width);
+    let (ms, width) = (&cx.ms, mem_width(body, cx));
     let keys = addr_keys(mf, body, ms);
     let ranges = access_ranges(body, &keys, width);
     let mut out: Vec<AliasPair> = Vec::new();

@@ -466,6 +466,30 @@ pub(crate) fn straight_op(mi: &MI) -> bool {
     ) && !has_sys(mi)
 }
 
+// TRLC-LINKS: REQ-TC-1522
+/// A move of a 40-bit float through PX (isel `emit_load_f40`, `emit_store_f40`): a memory
+/// access of PX or a half of it, or a transfer between PX and a data register, with no other
+/// system register. Accepted in the bodies the modulo scheduler pipelines: PX, PX1 and PX2 are
+/// physical registers whose dependences [`deps`] keeps (the whole overlaps its halves), so
+/// the 40-bit moves of successive iterations take their turns at the one register.
+pub(crate) fn px_op(mi: &MI) -> bool {
+    let px_only = || {
+        let (d, u) = mi.defs_uses();
+        let mut sys = d.iter().chain(&u).filter(|r| matches!(r, Reg::Sys(_)));
+        sys.all(|r| bundle_is_px(*r))
+    };
+    match mi {
+        MI::Ld(r, ..) | MI::St(r, ..) => bundle_is_px(*r) && px_only(),
+        MI::Mov(None, d, s) => (bundle_is_px(*d) != bundle_is_px(*s)) && px_only(),
+        _ => false,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1522
+fn bundle_is_px(r: Reg) -> bool {
+    crate::bundle::is_px(r)
+}
+
 // TRLC-LINKS: REQ-TC-053
 pub(crate) fn next_loop_pub(mf: &MFunc, done: &BTreeSet<u32>) -> Option<(usize, usize, Reg, u32)> {
     next_loop(mf, done)
@@ -568,12 +592,22 @@ impl<'a> BodyScan<'a> {
                 true
             }
             MI::Jump(None, l, false) => self.skip_fallthrough((k, e), *l),
-            mi if straight_op(mi) || (self.windows && mi.is_rnd_window_op()) => {
+            mi if self.accepts(mi) => {
                 self.ops.push(mi.clone());
                 true
             }
             _ => false,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-1522
+    /// Whether `mi` is an operation a pipelined body may hold: a straight one, a move of PX,
+    /// or with `windows` an instruction of a 40-bit window.
+    fn accepts(&self, mi: &MI) -> bool {
+        if self.windows && mi.is_rnd_window_op() {
+            return true;
+        }
+        straight_op(mi) || px_op(mi)
     }
 }
 

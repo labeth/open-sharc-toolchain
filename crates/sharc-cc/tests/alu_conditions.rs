@@ -58,6 +58,7 @@ fn mirsim(seq: Vec<MI>) -> Vec<u32> {
         name: "out".into(),
         space: sir::Space::Dm,
         words: 8,
+        align: 1,
         init: None,
         readonly: false,
         export: true,

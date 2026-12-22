@@ -7,8 +7,9 @@ ISO/IEC TR 18037 (fixed-point); no vendor headers or sources.
 
 ## API
 
-- `Options { include_dirs, defines, undefines, double64, long_double40, opt_size,
-  trigraphs }` (`opt_size`: the file default for `sir::FuncAttrs::opt_size`; per function
+- `Options { include_dirs, defines, undefines, double, long_double, opt_size, trigraphs, .. }`
+  (`double`, `long_double`: the `FloatFormat` of the two types, `-fdouble=32|40|64` and
+  `-flong-double=`; the other fields switch optimisations off or on; `opt_size`: the file default for `sir::FuncAttrs::opt_size`; per function
   `hot`/`optimize("O2")` select speed, `cold`/`optimize("Os")` size; the last wins; `noinline` keeps calls to the function as calls)
 - `preprocess(src, file, &opts) -> Result<Vec<Token>, Vec<Diag>>`
 - `preprocess_to_string(...)` (`-E`-like text)
@@ -27,13 +28,19 @@ The typed AST (`ast.rs`) documents every node. Main points:
 ## Target model
 
 See the crate rustdoc (`src/lib.rs`): all integer types except `long long`
-are 32 bits and `sizeof` 1; `long long` is 2 words; `double` is 32-bit
-unless `double64`; `__f40` (keyword, `FloatKind::Ext40`) is the SHARC 40-bit extended
-float, 2 words (bits 39-8, then bits 7-0), literal suffix `w`/`W`, `long double` too with
-`long_double40` (`-flong-double=40`); it ranks above a 32-bit `double` and below a 64-bit
+are 32 bits and `sizeof` 1; `long long` is 2 words; `double` is IEEE single (32 bits) by
+default, the 40-bit `__f40` with `-fdouble=40` and IEEE double with `-fdouble=64`
+(`Options::double`); `long double` has the format of `double` unless `-flong-double=N`
+(`Options::long_double`) names a wider one; `__f40` (keyword, `FloatKind::Ext40`) is the SHARC
+40-bit extended float, 2 words (bits 7-0 in the top byte of the first, then bits 39-8:
+docs/abi.md), literal suffix `w`/`W`; it ranks above a 32-bit `double` and below a 64-bit
 one in the usual arithmetic conversions; `__builtin_sqrtf`, `__builtin_sqrtf40`,
-`__builtin_fabsf40`; macros `__SHARC_F40__`, `__SIZEOF_F40__` 2 (`__LONG_DOUBLE_F40__`
-with the option); pointers are word addresses; alignment is 1 everywhere;
+`__builtin_fabsf40`; macros `__SHARC_F40__`, `__SIZEOF_F40__` 2, `__SHARC_DOUBLE_BITS__`,
+`__SHARC_LONG_DOUBLE_BITS__`, `__SIZEOF_DOUBLE__`, `__SIZEOF_LONG_DOUBLE__`
+(`__DOUBLES_ARE_FLOATS__`, `__LONG_DOUBLE_F40__` with the formats they name); pointers are
+word addresses; the alignment of the 40-bit type is 2 words (`_Alignof`; an object, an array
+and a structure or union with such a member start at an even address and have an even size),
+that of every other type 1;
 bit-fields pack LSB first in 32-bit units. The value of an assignment, compound assignment
 or increment of a bit-field is the field's value after the store (C11 6.5.16p3): reduced
 to the field's width, sign-extended for a signed field. Bit-fields of `long` and `long long`

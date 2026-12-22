@@ -1061,6 +1061,7 @@ fn bench_global(
         name: name.into(),
         space,
         words,
+        align: 1,
         init,
         readonly: false,
         export: false,

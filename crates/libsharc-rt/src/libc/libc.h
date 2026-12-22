@@ -32,7 +32,7 @@ struct sc_fp {
 
 /* An IEEE single encoding (a subnormal reads as zero, as the hardware reads it). */
 void __sharc_fp_from32(struct sc_fp *v, sc_u32 bits);
-/* A 40-bit value from its two memory words (bits 39-8, then bits 7-0 in the low byte). */
+/* A 40-bit value from its two memory words (bits 7-0 in bits 31-24 of w0, then bits 39-8). */
 void __sharc_fp_from40(struct sc_fp *v, sc_u32 w0, sc_u32 w1);
 /* The encodings of a value of precision 24 or 32 (cls, neg, m, e as above, in range). */
 sc_u32 __sharc_fp_to32(const struct sc_fp *v);

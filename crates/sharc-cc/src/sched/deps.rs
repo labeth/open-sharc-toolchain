@@ -58,14 +58,26 @@ pub(super) fn base_of(mi: &MI) -> Option<Reg> {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1522
+/// The dependence keys of register `r`: itself, or for the combined PX its two halves (a
+/// transfer of PX reads or writes both, PGR 2-10), so that whole and halves depend on each
+/// other.
+fn reg_keys(r: Reg) -> Vec<Key> {
+    use crate::mir::Sys;
+    match r {
+        Reg::Sys(Sys::Px) => vec![Key::R(Reg::Sys(Sys::Px1)), Key::R(Reg::Sys(Sys::Px2))],
+        r => vec![Key::R(r)],
+    }
+}
+
 // TRLC-LINKS: REQ-TC-052, REQ-TC-423
 /// The scheduling view of `mi`: its register keys, and with `flags` (the loop reads flags;
 /// the groups whose write is dead, [`flags::dead_writes`]) its live flag writes and its flag
 /// read.
 fn new_op(mf: &MFunc, mi: &MI, flags: Option<&[u8]>) -> Op {
     let (d, u) = mi.defs_uses();
-    let mut defs: Vec<Key> = d.into_iter().map(Key::R).collect();
-    let mut uses: Vec<Key> = u.into_iter().map(Key::R).collect();
+    let mut defs: Vec<Key> = d.into_iter().flat_map(reg_keys).collect();
+    let mut uses: Vec<Key> = u.into_iter().flat_map(reg_keys).collect();
     if let Some(dead) = flags {
         let live = flags_written(mi).iter().filter(|g| !dead.contains(g));
         defs.extend(live.map(|g| Key::Flags(*g)));
@@ -349,7 +361,7 @@ pub(super) fn build(
         keys: addr_keys(mf, body, &cx.ms),
         rings: ring::rings(mf, (cx.span.0, body), &cx.ms),
         assume,
-        width: cx.width,
+        width: super::alias::mem_width(body, cx),
         straight: cx.straight,
     };
     mem.add_edges(&ops, &mut edges);

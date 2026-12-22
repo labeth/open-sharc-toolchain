@@ -42,8 +42,9 @@ pub enum Type {
     UQ32,
     /// IEEE single in the SHARC flavour (denormals flushed, PGR 3-38), 32-bit boundary.
     F32,
-    /// 40-bit extended float (PGR 3-37, RND32 = 0); two words in memory (high 32 bits, then
-    /// the 8 extension bits in the low byte of the second word).
+    /// 40-bit extended float (PGR 3-37, RND32 = 0); two words in memory, the halves of
+    /// PX (`arith::f40_words`): the 8 low bits in the top byte of the first word, then the
+    /// high 32 bits.
     F40,
     /// IEEE binary64, implemented in software.
     F64,
@@ -419,6 +420,11 @@ pub struct Flags {
     /// reasoned about as if the call were not there. The call itself stays (it is not
     /// deleted, hoisted or merged on this flag alone: its result may depend on MODE1).
     pub nomem: bool,
+    /// `load.al`, `store.al` of an `f40`: the address is even (the object is aligned to two
+    /// words, docs/abi.md "40-bit values in memory"), so the two words are one long word. The
+    /// interpreter traps on an odd one. `stack.al`: the object's address is even. A pass may
+    /// drop the flag of a load or store but never add it.
+    pub al: bool,
 }
 
 /// Immediate operand data.
@@ -799,6 +805,9 @@ pub struct Global {
     pub name: String,
     pub space: Space,
     pub words: u32,
+    /// Alignment in words (1, or 2 for an object with a 40-bit float in it: the long-word
+    /// PX move reads an even address only, docs/abi.md); text form `align 2`.
+    pub align: u32,
     /// `None` = zero initialised (.bss); otherwise exactly `words` items.
     pub init: Option<Vec<InitWord>>,
     pub readonly: bool,

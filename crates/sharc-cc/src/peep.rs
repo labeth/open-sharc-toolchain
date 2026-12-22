@@ -763,6 +763,20 @@ pub(crate) fn pointer_objects(mf: &MFunc) -> Vec<Objs> {
 /// The memory accesses of an instruction: (store, address).
 fn mem_accesses(mi: &MI) -> Vec<(bool, Addr)> {
     match mi {
+        // A long-word move of PX: both words (an address without a constant offset form
+        // gives the first only, and such forms are never certainly distinct from another).
+        MI::Ld(_, _, a) | MI::St(_, _, a) if mi.is_lw() => {
+            let st = matches!(mi, MI::St(..));
+            let second = match a {
+                Addr::Off(r, o) => Some(Addr::Off(*r, o + 1)),
+                Addr::Abs(s, o) => Some(Addr::Abs(s.clone(), o + 1)),
+                _ => None,
+            };
+            std::iter::once(a.clone())
+                .chain(second)
+                .map(|x| (st, x))
+                .collect()
+        }
         MI::Ld(_, _, a) | MI::LdC(_, _, a) => vec![(false, a.clone())],
         MI::St(_, _, a) | MI::StC(_, _, a) => vec![(true, a.clone())],
         MI::Multi(v) => v.iter().flat_map(mem_accesses).collect(),

@@ -124,6 +124,7 @@ fn place_globals(module: &Module, sym: &mut HashMap<String, (Space, u32)>) {
             Space::Dm => &mut dm,
             Space::Pm => &mut pm,
         };
+        *a = a.next_multiple_of(g.align.max(1));
         sym.insert(g.name.clone(), (g.space, *a));
         *a += g.words.max(1);
     }
@@ -1477,6 +1478,9 @@ impl<'a> Sim<'a> {
     /// A load in SISD mode.
     // TRLC-LINKS: REQ-TC-052
     fn load_sisd(&mut self, d: Reg, pm: bool, a: &Addr) -> Result<(), Stop> {
+        if d == Reg::Sys(Sys::Px) {
+            return self.load_lw(pm, a);
+        }
         let bd = self.broadcast(pm, a);
         let (ad, upd) = self.addr(a)?;
         let v = self.mem(Self::space(pm)).read(ad);
@@ -1489,9 +1493,38 @@ impl<'a> Sim<'a> {
         Ok(())
     }
 
+    /// `PX = DM(a) (LW)`: PX1 from the even word of the pair `a` is in, PX2 from the odd one
+    /// (PGR 6-8: the low address bit does not select).
+    // TRLC-LINKS: REQ-TC-1524
+    fn load_lw(&mut self, pm: bool, a: &Addr) -> Result<(), Stop> {
+        let (ad, upd) = self.addr(a)?;
+        let (lo, hi) = (ad & !1, ad | 1);
+        let v1 = self.mem(Self::space(pm)).read(lo);
+        let v2 = self.mem(Self::space(pm)).read(hi);
+        self.post(upd);
+        self.reg_write(Reg::Sys(Sys::Px1), v1);
+        self.reg_write(Reg::Sys(Sys::Px2), v2);
+        Ok(())
+    }
+
+    /// `DM(a) = PX (LW)`.
+    // TRLC-LINKS: REQ-TC-1524
+    fn store_lw(&mut self, pm: bool, a: &Addr) -> Result<(), Stop> {
+        let v1 = self.reg_read(Reg::Sys(Sys::Px1));
+        let v2 = self.reg_read(Reg::Sys(Sys::Px2));
+        let (ad, upd) = self.addr(a)?;
+        self.mem(Self::space(pm)).write(ad & !1, v1);
+        self.mem(Self::space(pm)).write(ad | 1, v2);
+        self.post(upd);
+        Ok(())
+    }
+
     /// A store in SISD mode (`PC`: the address of the instruction at `pc`).
     // TRLC-LINKS: REQ-TC-052
     fn store_sisd(&mut self, pc: usize, (s, pm, a): (Reg, bool, &Addr)) -> Result<(), Stop> {
+        if s == Reg::Sys(Sys::Px) {
+            return self.store_lw(pm, a);
+        }
         let v = if s == Reg::Sys(Sys::Pc) {
             CODE + pc as u32
         } else {

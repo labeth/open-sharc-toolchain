@@ -2572,3 +2572,53 @@ decisions:
   - The 40-bit libm, printf family and strtod come with the option (docs/libm.md, docs/stdio.md); the long double
     names (sinl ...) follow the format of long double.
   - Constants near a tie of the float or 40-bit format may change value from before (now correctly rounded).
+- id: ADR-TC-MEM40
+  title: 40-bit floats in memory as the image of PX, two-word aligned, with native 48-bit objects for hot data
+  status: proposed
+  date: '2026-12-22'
+  context: 'A 40-bit float (__f40; double under -fdouble=40) lives in a 40-bit data register, and the SHARC has three
+    ways to move one to memory. (1) Through PX: PX2 and PX1 are 32-bit halves that move to any normal-word address,
+    and PX = Rn / Rn = PX move the 40 bits between a data register and PX2 with the top byte of PX1 (PGR 2-10). (2)
+    PX as a whole moves in one instruction as a 64-bit long word at an even normal-word address, PX1 at the even
+    word and PX2 at the odd one (the LW modifier, PGR 6-8). (3) With the IMDW bit of an internal memory block set
+    in SYSCTL, a data register moves all 40 bits in one instruction to a 48-bit word of that block, like a 32-bit
+    access in every respect (addressing modes, type 1 dual moves, multifunction forms), but every data-register
+    access to the block is then 40 bits wide, other registers still move 32 bits to different storage of the same
+    address, and SIMD accesses are not supported (PGR 6-18, 7-20; PRM 7-3). The first layout (word 0 = bits 39-8,
+    word 1 = bits 7-0 in the low byte) took four instructions per load or store, PX was a register the schedulers
+    refused, and a 40-bit dot product compiled to 17 instructions an element. Three designs were compared on a
+    hand-written dot product on the simulator, for both processors (cycles an element, the rounding-mode switches
+    left out: placing them outside loops is a separate change): the first layout 14 (2146x) and 15 (2156x); A with two half moves 6 and
+    7; A with the long-word move 4 and 5; B (native) with the two arrays in different blocks 1 and 2, in one block 2
+    and 2; the 32-bit build 2. For a biquad section (9 memory operands) the instruction counts are about 27 (A,
+    halves), 18 (A, long word) and 6 (B, as the 32-bit build). C, a whole program built for the native form, is
+    unsound: pointers, integers and every non-data register move 32 bits and would address different storage of
+    the same word, memcpy and the library would have to move data registers only, SIMD is lost for all data, and
+    external memory has no such mode.'
+  decision: 'A is the layout of every 40-bit object: the long-word image of PX, word 0 = bits 7-0 in its top byte with
+    the rest written as zero and not read, word 1 = bits 39-8 (sir::arith::f40_words). The alignment of the 40-bit
+    type is 2 words, fixed now because it is ABI: static objects, structure members and automatic objects whose
+    address is used are aligned (the library has no allocator; one must return even addresses), so a C lvalue of the type moves with one long-word PX instruction
+    and a register transfer; a stack argument, a variadic argument and a spill are two words at any address and
+    move through the halves (three instructions). PX1 and PX2 are registers to the modulo scheduler, so the moves
+    of successive iterations overlap with the arithmetic. B is an opt-in for hot data: the address-space
+    qualifiers __dm40 and __pm40 give an object one 48-bit word per element in a block the linker dedicates to
+    such data (sections .data40, .bss40, .pmdata40 of width 40), the start-up code sets the IMDW bits of the
+    blocks the linker used, and a load or store is one instruction with every addressing mode of a 32-bit one.
+    The qualified types are distinct, do not convert to the plain ones, and are limited to scalars and arrays of
+    one-register types; <sharc40.h> names them so that one source builds for 32 and 40 bits. C is rejected.'
+  consequences:
+  - Existing objects with 40-bit data are incompatible with the new layout and alignment; the 40-bit model is new
+    (ADR-TC-DOUBLE40) and nothing was released with the first layout.
+  - A structure with a 40-bit member may gain padding; sizeof of such a structure changes.
+  - The default mode stays at about three times the 32-bit memory cost of a streaming loop (two words and two
+    instructions a value); code that must match 32-bit speed keeps its hot arrays in the native form.
+  - A block that holds native objects cannot hold 32-bit data that data registers read, so the linker moves the
+    32-bit sections out of it and reports the sections and the block when they do not fit.
+  - A function that keeps no 40-bit value in memory compiles as before. A source without a 40-bit type still
+    changes where the library's float functions that compute in 40 bits are inlined and such a value is spilled
+    (six bench kernels at -O2, results bit-identical; REQ-TC-1532, docs/perf.md, 40-bit memory).
+  - 'Measured with A built (docs/perf.md, 40-bit memory; cycles an element on ADSP-2146x and ADSP-2156x): dot
+    product 4 and 4 (32-bit build 2 and 2), a x + y 7 and 8 (1.5), double times float 5 and 6 (1.5), copy 4 and 4,
+    a biquad section with coefficients and state in a structure 39 and 32 (13 and 17), a 16-tap FIR sample 170 and
+    219 (18.5 and 9.25), a value live across a call 52 and 69 (23 and 26).'

@@ -113,7 +113,7 @@ fn reference(mir: bool) -> Vec<Vec<u32>> {
 }
 
 fn f40_of(w: &[u32]) -> u64 {
-    (w[0] as u64) << 8 | (w[1] as u64 & 0xFF)
+    arith::f40_from_words(w[0], w[1])
 }
 
 /// The 40-bit results of the program: 1/3 and sqrt(2) correctly rounded at 40 bits, and
@@ -220,7 +220,8 @@ fn sqrt_inputs(r: &mut Rng, scale: u32) -> Vec<u64> {
 // TRLC-LINKS: REQ-TC-052, REQ-TC-070
 fn words(v: &[u64]) -> String {
     v.iter()
-        .map(|x| format!("0x{:X}u, 0x{:X}u", x >> 8, x & 0xFF))
+        .map(|x| arith::f40_words(*x))
+        .map(|w| format!("0x{:X}u, 0x{:X}u", w[0], w[1]))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -268,7 +269,7 @@ fn f40_division_and_sqrt_many_cases() {
     let rd = |base: u32, k: usize| {
         let w0 = sim.read_dm32(base + 2 * k as u32).unwrap();
         let w1 = sim.read_dm32(base + 2 * k as u32 + 1).unwrap();
-        (w0 as u64) << 8 | (w1 as u64 & 0xFF)
+        arith::f40_from_words(w0, w1)
     };
     let e = FMode::EXT;
     for (k, (x, y)) in pairs.iter().enumerate() {

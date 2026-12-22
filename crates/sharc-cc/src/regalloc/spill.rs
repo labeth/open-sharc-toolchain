@@ -964,8 +964,9 @@ struct SpillBuf<'a> {
 }
 
 // TRLC-LINKS: REQ-TC-052
-/// Spills a 40-bit float: two words through PX (PX2 = bits 39-8, PX1 = bits 7-0 in its top
-/// byte, PGR 2-10). PX transfers leave the ALU flags alone.
+/// Spills a 40-bit float: two words through PX (PX1 = bits 7-0 in its top byte, then PX2 =
+/// bits 39-8, PGR 2-10; the memory layout of `sir::arith::f40_words`). PX transfers leave
+/// the ALU flags alone.
 fn spill_wide(mf: &mut MFunc, v: u32, origin: &mut Vec<Option<usize>>) -> Result<(), Unsupported> {
     let slot = mf.slot(2);
     let old = std::mem::take(&mut mf.insts);
@@ -1014,21 +1015,17 @@ fn spill_wide_inst(
 }
 
 // TRLC-LINKS: REQ-TC-052
-fn push_wide_reload(mf: &mut MFunc, out: &mut Vec<MI>, (t, slot): (Reg, u32)) {
-    let lo = mf.vreg(Class::R);
-    out.push(MI::Ld(Reg::Sys(Sys::Px2), false, Addr::Slot(slot, 0)));
-    out.push(MI::Ld(lo, false, Addr::Slot(slot, 1)));
-    out.push(MI::Mov(None, Reg::Sys(Sys::Px1), lo));
+fn push_wide_reload(_mf: &mut MFunc, out: &mut Vec<MI>, (t, slot): (Reg, u32)) {
+    out.push(MI::Ld(Reg::Sys(Sys::Px1), false, Addr::Slot(slot, 0)));
+    out.push(MI::Ld(Reg::Sys(Sys::Px2), false, Addr::Slot(slot, 1)));
     out.push(MI::Mov(None, t, Reg::Sys(Sys::Px)));
 }
 
 // TRLC-LINKS: REQ-TC-052
-fn push_wide_store(mf: &mut MFunc, out: &mut Vec<MI>, (t, slot): (Reg, u32)) {
-    let lo = mf.vreg(Class::R);
+fn push_wide_store(_mf: &mut MFunc, out: &mut Vec<MI>, (t, slot): (Reg, u32)) {
     out.push(MI::Mov(None, Reg::Sys(Sys::Px), t));
-    out.push(MI::St(Reg::Sys(Sys::Px2), false, Addr::Slot(slot, 0)));
-    out.push(MI::Mov(None, lo, Reg::Sys(Sys::Px1)));
-    out.push(MI::St(lo, false, Addr::Slot(slot, 1)));
+    out.push(MI::St(Reg::Sys(Sys::Px1), false, Addr::Slot(slot, 0)));
+    out.push(MI::St(Reg::Sys(Sys::Px2), false, Addr::Slot(slot, 1)));
 }
 
 // TRLC-LINKS: REQ-TC-052

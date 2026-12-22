@@ -79,7 +79,8 @@ fn is_nan(v: u64) -> bool {
 /// The two memory words of a 40-bit value (docs/abi.md), as C initialisers.
 fn words(v: &[u64]) -> String {
     v.iter()
-        .map(|x| format!("{:#x}u, {:#x}u", (x >> 8) as u32, (x & 0xFF) as u32))
+        .map(|x| arith::f40_words(*x))
+        .map(|w| format!("{:#x}u, {:#x}u", w[0], w[1]))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -112,7 +113,7 @@ impl Ran {
 
     /// Element `k` of the 40-bit array `name`.
     fn f40(&mut self, name: &str, k: u32) -> u64 {
-        (self.word(name, 2 * k) as u64) << 8 | (self.word(name, 2 * k + 1) as u64 & 0xFF)
+        arith::f40_from_words(self.word(name, 2 * k), self.word(name, 2 * k + 1))
     }
 }
 
@@ -138,7 +139,7 @@ int main(void)
         o_sqrt[i] = __builtin_sqrtf40(x);
         o_neg[i] = -x;
         o_abs[i] = __builtin_fabsf40(x);
-        o_flt[i] = (__f40)(int)a[i].w[0];
+        o_flt[i] = (__f40)(int)a[i].w[1];
         o_f[i] = (float)x;
         o_int[i] = (int)x;
         o_cmp[i] = (x < y) | (x <= y) << 1 | (x == y) << 2 | (x != y) << 3 | (x > y) << 4 | (x >= y) << 5;
@@ -528,8 +529,9 @@ impl Image {
 
     /// Writes the two words of a 40-bit value (docs/abi.md).
     fn poke40(&mut self, addr: u32, v: u64) {
-        self.poke(addr, (v >> 8) as u32);
-        self.poke(addr + 1, (v & 0xFF) as u32);
+        let w = arith::f40_words(v);
+        self.poke(addr, w[0]);
+        self.poke(addr + 1, w[1]);
     }
 
     fn peek(&mut self, addr: u32) -> u64 {
@@ -585,7 +587,9 @@ fn simulate(f: &Fun, args: &[(u64, u64)], cpu: Cpu) -> Result<(Vec<u64>, u64), S
     if im.peek(exit) != 7 {
         return Err(format!("{}: exit code {}", f.name, im.peek(exit)));
     }
-    let value = |k: u32| im.peek(out + 2 * k) << 8 | (im.peek(out + 2 * k + 1) & 0xFF);
+    let value = |k: u32| {
+        arith::f40_from_words(im.peek(out + 2 * k) as u32, im.peek(out + 2 * k + 1) as u32)
+    };
     Ok(((0..args.len() as u32).map(value).collect(), cycles))
 }
 

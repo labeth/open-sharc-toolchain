@@ -336,7 +336,7 @@ fn explicit_target() {
     assert_eq!(o.cpu, sharc_isa::target::Cpu::Adsp2146x);
 }
 
-// TRLC-LINKS: REQ-TC-090
+// TRLC-LINKS: REQ-TC-090, REQ-TC-1532
 #[test]
 fn adsp2146x_output_unchanged() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);

@@ -836,9 +836,8 @@ impl Parser<'_> {
         match self.target.float_bits(k) {
             32 => vec![Word((f as f32).to_bits())],
             40 => {
-                // sir layout: bits 39-8, then bits 7-0.
-                let b = f64_to_f40_bits(f);
-                vec![Word((b >> 8) as u32), Word((b & 0xFF) as u32)]
+                let w = sir::arith::f40_words(f64_to_f40_bits(f));
+                vec![Word(w[0]), Word(w[1])]
             }
             _ => {
                 let b = f.to_bits();

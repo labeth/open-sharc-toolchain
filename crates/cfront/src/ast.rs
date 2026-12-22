@@ -119,6 +119,11 @@ impl TranslationUnit {
     pub fn size_of(&self, ty: &Type) -> u64 {
         size_of(ty, &self.records, self.target).unwrap_or(0)
     }
+    // TRLC-LINKS: REQ-TC-1523
+    /// Alignment in words of a type ([`align_of`]).
+    pub fn align_of(&self, ty: &Type) -> u64 {
+        align_of(ty, &self.records, self.target)
+    }
     // TRLC-LINKS: REQ-TC-051
     /// The symbol with an id.
     pub fn sym(&self, id: SymbolId) -> &Symbol {
@@ -153,6 +158,19 @@ pub fn size_of(ty: &Type, records: &[RecordDef], target: Target) -> Option<u64> 
         TypeKind::Array(e, n) => size_of(e, records, target)?.checked_mul((*n)?)?,
         TypeKind::Record(id) => return record_size(records, *id),
     })
+}
+
+// TRLC-LINKS: REQ-TC-1523
+/// Alignment in words of a type: 2 for the 40-bit float (its memory image is a long word,
+/// which the long-word move of PX reads at an even address only, docs/abi.md), for an array
+/// of such elements and for a record with such a member; 1 for every other type.
+pub fn align_of(ty: &Type, records: &[RecordDef], target: Target) -> u64 {
+    match &ty.kind {
+        TypeKind::Float(k) if target.float_bits(*k) == 40 => 2,
+        TypeKind::Array(e, _) => align_of(e, records, target),
+        TypeKind::Record(id) => records.get(*id as usize).map_or(1, |r| r.align.max(1)),
+        _ => 1,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-051
@@ -323,6 +341,8 @@ pub struct RecordDef {
     /// Size in words (including a final partial bit-field unit; a flexible
     /// array member adds nothing).
     pub size: u64,
+    /// Alignment in words ([`align_of`]): the largest of its members'.
+    pub align: u64,
     /// The definition has been seen.
     pub complete: bool,
     /// Last member is a flexible array member.

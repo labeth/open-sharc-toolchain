@@ -216,7 +216,7 @@ pub enum FloatKind {
     /// [`crate::ast::Target::long_double40`]).
     LongDouble,
     /// `__f40`: the SHARC 40-bit extended float (sign, 8-bit exponent, 31-bit fraction,
-    /// PGR 3-37), two words in memory (bits 39-8, then bits 7-0).
+    /// PGR 3-37), two words in memory (bits 7-0 in the top byte of the first, then bits 39-8).
     Ext40,
 }
 

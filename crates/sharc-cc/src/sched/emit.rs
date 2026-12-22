@@ -841,7 +841,7 @@ pub(super) fn transform(
     let exit = loop_exit(mf, e, simd)?;
     let (mut body, locs) = body_ops(mf, d, e)?;
     fold_post_modify(mf, &mut body);
-    postmod::fold_chains(mf, &mut body);
+    postmod::fold_chains(mf, &mut body, &mut |_, _| None);
     if !pipeline_size(body.len()) {
         return None;
     }

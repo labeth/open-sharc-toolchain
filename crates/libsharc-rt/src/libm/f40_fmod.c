@@ -14,9 +14,9 @@ static __f40 libm40_rem(__f40 x, __f40 y, int near, int *q)
 {
     lm40_bits v;
     v.f = x;
-    unsigned hx = v.w[0], lx = v.w[1] & 0xffu;
+    unsigned hx = v.w[LM40_HI], lx = v.w[LM40_LO] >> 24;
     v.f = y;
-    unsigned hy = v.w[0], ly = v.w[1] & 0xffu;
+    unsigned hy = v.w[LM40_HI], ly = v.w[LM40_LO] >> 24;
     unsigned sx = hx & 0x80000000u;
     int neg = (int)((hx ^ hy) >> 31);
     int ex = (int)((hx >> 23) & 0xffu), ey = (int)((hy >> 23) & 0xffu);

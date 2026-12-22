@@ -67,7 +67,8 @@ fn words(p: u32, bits: u64) -> (u64, u64) {
     if p == 24 {
         (bits, 0)
     } else {
-        (bits >> 8, bits & 0xff)
+        // the memory words of docs/abi.md: bits 7-0 in the top byte, then bits 39-8
+        ((bits & 0xff) << 24, bits >> 8)
     }
 }
 

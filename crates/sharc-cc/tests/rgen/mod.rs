@@ -1125,6 +1125,7 @@ fn global(name: &str, space: Space, init: Vec<InitWord>) -> Global {
         name: name.into(),
         space,
         words: init.len() as u32,
+        align: 1,
         init: Some(init),
         readonly: false,
         export: true,

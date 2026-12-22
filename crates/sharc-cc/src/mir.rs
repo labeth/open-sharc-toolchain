@@ -952,6 +952,30 @@ impl MI {
     /// Part of a 40-bit window of an inline exact division or square root: the MODE1 RND32
     /// clear or set, or the NOP of its effect latency. Both processing elements share MODE1,
     /// so the window means the same in SIMD mode.
+    /// A long-word move of PX, `PX = DM(a) (LW)` or `DM(a) = PX (LW)`: the load or store of
+    /// an aligned 40-bit float (docs/abi.md, "40-bit values in memory"). It reads or writes
+    /// the two words `a` and `a + 1`, PX1 at `a`, which must be even (the processor takes the
+    /// pair below an odd address, PGR 6-8). Addresses: `Off`, `Abs`, `Post`, `PreM` (the
+    /// type 3 and 15 forms of a universal register; no immediate post-modify, no frame slot).
+    pub fn is_lw(&self) -> bool {
+        matches!(
+            self,
+            MI::Ld(Reg::Sys(Sys::Px), ..) | MI::St(Reg::Sys(Sys::Px), ..)
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-1524
+    /// The words of memory a load or store touches from its address on: 2 for a long-word
+    /// move of PX and for the SIMD forms, 1 otherwise.
+    pub fn mem_words(&self) -> i32 {
+        match self {
+            MI::LdC(..) | MI::StC(..) => 2,
+            m if m.is_lw() => 2,
+            _ => 1,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-056
     pub fn is_rnd_window_op(&self) -> bool {
         matches!(self, MI::Bit("SET" | "CLR", Sys::Mode1, RND32) | MI::Nop)
     }
@@ -1040,12 +1064,22 @@ impl MI {
     // TRLC-LINKS: REQ-TC-052
     fn mem_asm(&self) -> String {
         match self {
-            MI::Ld(d, pm, a) => format!("{} = {}", reg_name(*d), addr_str(*pm, a)),
-            MI::St(s, pm, a) => format!("{} = {}", addr_str(*pm, a), reg_name(*s)),
+            // The whole PX moves as a long word (PGR 6-8): PX1 at the even address, PX2 above.
+            MI::Ld(d, pm, a) => format!("{} = {}{}", reg_name(*d), addr_str(*pm, a), self.lw()),
+            MI::St(s, pm, a) => format!("{} = {}{}", addr_str(*pm, a), reg_name(*s), self.lw()),
             MI::LdC(d, pm, a) => format!("{} = {}", s_name(*d), addr_str(*pm, a)),
             MI::StC(s, pm, a) => format!("{} = {}", addr_str(*pm, a), s_name(*s)),
             MI::SlotAddr(d, s, o) => format!("{} = <slot{}+{}>", reg_name(*d), s, o),
             _ => self.modify_asm(),
+        }
+    }
+
+    /// The modifier of a long-word move, empty for any other access.
+    fn lw(&self) -> &'static str {
+        if self.is_lw() {
+            " (LW)"
+        } else {
+            ""
         }
     }
 

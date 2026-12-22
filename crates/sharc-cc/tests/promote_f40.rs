@@ -1,9 +1,9 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
 //! Regression for random simulator seed 5075 (docs/open-questions.md, compiler section 22):
 //! an `f40` word promoted out of a loop that never stores it must not be written back, because
-//! an `f40` load does not read bits 31-8 of the second memory word (sir layout: word 0 =
-//! bits 39-8, word 1 = bits 7-0), so storing the loaded value back changes memory
-//! (0x7FFFFFFF -> 0xFF). The unoptimised IR, the optimised IR and the compiled code in mirsim
+//! an `f40` load does not read 24 bits of one of its memory words (sir layout,
+//! `arith::f40_words`: bits 23-0 of word 0; at the time of the failure bits 31-8 of word 1),
+//! so storing the loaded value back changes memory (here 0xb89d4952 -> 0x52000000). The unoptimised IR, the optimised IR and the compiled code in mirsim
 //! and in the `sharc` simulator must agree. A loop that does store the word, and a loop that
 //! only reads it (promoted: a load before the loop, nothing written back), are checked too.
 

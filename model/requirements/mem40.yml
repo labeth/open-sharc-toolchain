@@ -1,0 +1,190 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1520
+  title: A 40-bit float in memory is the long-word image of PX
+  text: When the compiler compiles a translation unit, the toolchain shall keep every 40-bit floating-point value in
+    memory as two words, bits 7 to 0 in the top byte of the first word with its other bits written as zero and not
+    read, and bits 39 to 8 in the second word.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40 (docs/abi.md, 40-bit values in memory). The image is
+    that of PX1 then PX2, so a load is PX1 = DM(a); PX2 = DM(a + 1); Rn = PX and a store the reverse, with no
+    shifting (before: four instructions and a temporary). One definition, sir::arith::f40_words and
+    f40_from_words, used by the interpreter (crates/sir/src/interp.rs load, store_words), static initialisers
+    (crates/cfront/src/parse/init.rs float_words), instruction selection (crates/sharc-cc/src/isel.rs
+    emit_load_f40, emit_store_f40; isel/call.rs stack arguments) and spills (regalloc/spill.rs push_wide_reload,
+    push_wide_store). A constant whose low 8 bits are clear loads with one immediate (isel/inst.rs).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-CFRONT
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_sim.rs memory_forms_2146x_double, memory_forms_2156x_double,
+    memory_forms_2146x_f40, memory_forms_2156x_f40 (arrays, structures, unions, automatic objects, static
+    initialisers, stack and variadic arguments, memcpy and pointers between functions leave the interpreter's words
+    on the simulator; the words of 1 + 2^-31 are 0x01000000, 0x3F800000); crates/sharc-cc/tests/double40_sim.rs,
+    f40_c.rs, promote_f40.rs.
+- id: REQ-TC-1521
+  title: The run-time library reads and writes 40-bit floats in the memory image of PX
+  text: When a program converts a 40-bit float value, the toolchain shall have the run-time library take the words
+    of the value in the memory image the compiler uses.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. The library names the words in one place per part:
+    crates/libsharc-rt/src/rt.c (f40_split, f40_make: the division, square root and conversion helpers),
+    libm/f40_core.h (LM40_HI, LM40_LO, lm40_hi, lm40_lo, lm40_make), libc/fpbits.c (__sharc_fp_from40,
+    __sharc_fp_to40: printf, scanf, strtod and the variadic words of docs/stdio.md).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/conv40_sim.rs (printf, scanf and strtod of 40-bit values on both
+    processors), libm40b.rs simulator_equals_host and simulator_equals_host_sharc_plus, f40_c.rs
+    f40_division_and_sqrt_many_cases, crates/libsharc-rt/tests/conv_host.rs.
+- id: REQ-TC-1522
+  title: The modulo scheduler pipelines loops that move 40-bit floats through PX
+  text: When the compiler pipelines a hardware loop, the toolchain shall treat PX and its halves as registers whose
+    dependences it keeps, so that a loop body with 40-bit loads and stores is scheduled like any other.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40 (docs/perf.md, 40-bit memory). crates/sharc-cc/src/
+    sched.rs (px_op: PX moves accepted in a loop body), sched/deps.rs (reg_keys: PX overlaps PX1 and PX2),
+    sched/postmod.rs (post_addr: a half steps the pointer through the constant M register, type 3), bundle.rs
+    (MoveKind::Px, px_move_kind: a PX move shares an instruction with a computation; PX to or from a data register
+    is a type 5 move). Before, a loop with a 40-bit load was never pipelined.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_cycles.rs loop_budgets_2146x, loop_budgets_2156x (the cycles of
+    40-bit loops on both processors against their budgets, results equal to the interpreter's);
+    crates/sharc-cc/src/sched/postmod.rs px_halves_step_through_the_constant_m_register.
+- id: REQ-TC-1523
+  title: The 40-bit float type is aligned to two words
+  text: When the compiler compiles a translation unit, the toolchain shall give the 40-bit floating-point type an
+    alignment of two words, so that every object of the type, every array of it and every structure or union with
+    such a member starts at an even address and has an even size.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40 (docs/abi.md, Alignment and the long-word move). ABI:
+    fixed with the layout. crates/cfront/src/ast.rs (align_of, RecordDef::align), parse/decl.rs (Layout: padding
+    before a member and at the end), parse/expr.rs (_Alignof), lower/mod.rs (Global::align; slot_of: stack.al for
+    an automatic object); crates/sir/src/ir.rs (Global::align, text form "align 2"; Flags::al), interp.rs (globals
+    and stack.al objects at even addresses); crates/sharc-cc/src/emit.rs (.align 2), isel/inst.rs
+    (inst_stack_aligned: one word more and the first even word of it, as the frame pointer's parity is not
+    known), mirsim.rs. Every other type keeps alignment 1, so a translation unit without the type is laid out as
+    before. A stack argument, a variadic argument and a spill are not aligned (REQ-TC-1525).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  - FU-TC-SIR
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/cfront/tests/double40.rs the_40_bit_type_is_aligned_to_two_words (_Alignof, sizes and
+    offsets of structures and unions under -fdouble=40, 32 and 64); crates/sharc-cc/tests/mem40_sim.rs (static,
+    automatic and structure objects read as long words on the simulator, both processors).
+- id: REQ-TC-1524
+  title: An aligned 40-bit float moves as one long word through PX
+  text: When the compiler selects instructions for a function, the toolchain shall load and store a 40-bit float
+    lvalue with one long-word move of PX and one register transfer.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. PX = DM(a) (LW) reads PX1 at the even address and PX2
+    above it (PGR 6-8). The front end marks the loads and stores of C lvalues of the type (load.al, store.al:
+    crates/cfront/src/lower/mod.rs load_lval, store_lval); a pass may drop the mark, never add it, and the
+    interpreter traps on a marked access at an odd address (Trap::Misaligned). crates/sharc-cc/src/mir.rs (MI::is_lw,
+    mem_words: Ld and St of PX are the long-word move, two words of memory), isel.rs (emit_load_f40_lw,
+    emit_store_f40_lw), mirsim.rs (load_lw, store_lw), peep.rs (mem_accesses: both words), sched/alias.rs
+    (mem_width: a loop with a long-word move tests memory dependences two words wide), sched/postmod.rs (a pointer
+    walked through an array steps by 2 through a modify register loaded before the loop).
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-ISEL
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_sim.rs (bit-identical to the interpreter on both processors),
+    mem40_cycles.rs loop_budgets_2146x, loop_budgets_2156x.
+- id: REQ-TC-1525
+  title: Unaligned 40-bit floats move through the halves of PX
+  text: When the compiler selects instructions for a function, the toolchain shall move a 40-bit float that is a
+    stack argument, a variadic argument or a spilled value through the two halves of PX, at any address.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. The stack pointer is any word at a call, so the
+    argument area and the frame have no known parity: crates/sharc-cc/src/isel/call.rs (stack arguments),
+    regalloc/spill.rs (push_wide_reload, push_wide_store), crates/cfront/src/lower/mod.rs (va_arg: an unmarked
+    load). An unmarked f40 load or store of a .sir input is moved the same way. The interpreter writes a variadic
+    40-bit argument in its memory image (crates/sir/src/interp.rs push_varargs, with the caller's types; before,
+    as a 64-bit integer).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  - FU-TC-CC-REGALLOC
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_sim.rs (stack arguments beyond the registers, variadic
+    arguments mixed with int, a value live across a recursive call), mem40_cycles.rs (the kernel with a value live
+    across a call).
+- id: REQ-TC-1531
+  title: 40-bit loops over memory stay within cycle budgets
+  text: When the compiler compiles a translation unit with a 40-bit double, the toolchain shall produce loops over
+    40-bit data whose cycles an element on both processors stay within the budgets recorded for them.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. The budgets are the measured cycles (docs/perf.md,
+    40-bit memory), in crates/sharc-cc/tests/mem40_cycles.rs (KERNELS: dot product, biquad cascade, 16-tap FIR,
+    double times float, double in a structure, double live across a call, copy, a x + y), to be lowered when the
+    cycles fall. The 32-bit build of the same source is measured beside them and printed.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/mem40_cycles.rs loop_budgets_2146x, loop_budgets_2156x.
+- id: REQ-TC-1532
+  title: Code without 40-bit values in memory is unchanged by the 40-bit memory layout
+  text: When the compiler compiles a translation unit, the toolchain shall produce for every function that keeps
+    no 40-bit floating-point value in memory the assembly it produced before the 40-bit memory layout.
+  status: draft
+  notes: |-
+    Drafted by agent mem40 on 2026-12-22 under ADR-TC-MEM40. Alignment 2 applies to the 40-bit type only, the
+    long-word move is selected for f40 values only, and PX is a scheduler resource only in loops that move it. A
+    function keeps a 40-bit value in memory when its source has the type, and also when the float functions of
+    the library that compute in 40 bits (powf, tanhf, sinf and others) are inlined into it and such a value is
+    spilled: that code changes (three instructions a spill or reload where there were four), with results equal
+    bit for bit. Checked by comparing the listings of the bench kernels (crates/sharc-bench/kernels,
+    crates/sharc-cc/tests/bench) for both processors at -O2, -O2 -ffast-math and -Os against the compiler built from the base
+    commit, and by the 2146x output hashes (crates/sharc-bench/tests/golden_2146x.txt); the counts and the
+    entries that changed are in docs/perf.md (40-bit memory).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - analysis
+  - test
+  verificationCriteria: Listings of the bench kernels from the compiler before and after the change differ only in
+    functions with spilled 40-bit values (docs/perf.md, 40-bit memory); crates/sharc-bench/tests/golden_2146x.rs
+    adsp2146x_output_unchanged, kernels.rs and budgets.rs pass with the outputs of every kernel unchanged.

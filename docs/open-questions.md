@@ -153,8 +153,9 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
 22. **f40 and loop promotion (resolved)**: random simulator seed 5075 failed because the
     optimised IR differed from the unoptimised one, not because of the simulator: the
     promoted f40 word was loaded before a loop that never stored it and written back after,
-    and an f40 load ignores bits 31-8 of the second memory word (sir layout: word 1 holds
-    bits 7-0), so the write-back changed `0x7FFFFFFF` into `0xFF`. The interpreter, mirsim
+    and an f40 load ignores 24 bits of one of its memory words (then bits 31-8 of word 1, which
+    held bits 7-0, so the write-back changed `0x7FFFFFFF` into `0xFF`; since the PX layout of
+    docs/abi.md, bits 23-0 of word 0). The interpreter, mirsim
     and the simulator all agree on the optimised program. Decision: f40 words are promoted
     only when the loop does not store them (load-only: one load before the loop, nothing
     written back); stored f40 words stay in memory. Regression test

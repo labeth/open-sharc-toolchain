@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 /* The float and 40-bit encodings taken apart and put together (struct sc_fp, libc.h).
  * float: sign, 8-bit exponent, 23-bit fraction; the 40-bit format: sign, 8-bit exponent,
- * 31-bit fraction, stored as word 0 = bits 39-8 and word 1 = bits 7-0 (docs/abi.md).
+ * 31-bit fraction, stored as word 0 = bits 7-0 in its bits 31-24 and word 1 = bits 39-8
+ * (docs/abi.md).
  * Exponent field 0 is zero (a subnormal encoding reads as zero), 255 infinity or NaN. */
 #include "libc.h"
 
@@ -33,7 +34,7 @@ void __sharc_fp_from32(struct sc_fp *v, sc_u32 bits)
 // TRLC-LINKS: REQ-TC-1490
 void __sharc_fp_from40(struct sc_fp *v, sc_u32 w0, sc_u32 w1)
 {
-    fp_split(v, w0 >> 31, (w0 >> 23) & 0xFFu, ((w0 & 0x7FFFFFu) << 8) | (w1 & 0xFFu), 32);
+    fp_split(v, w1 >> 31, (w1 >> 23) & 0xFFu, ((w1 & 0x7FFFFFu) << 8) | (w0 >> 24), 32);
 }
 
 /* The sign, biased exponent field and fraction of v in a format with p - 1 fraction bits:
@@ -71,6 +72,6 @@ void __sharc_fp_to40(const struct sc_fp *v, sc_u32 *w0, sc_u32 *w1)
 {
     sc_u32 ex, frac;
     sc_u32 s = fp_fields(v, &ex, &frac);
-    *w0 = (s << 31) | (ex << 23) | (frac >> 8);
-    *w1 = frac & 0xFFu;
+    *w1 = (s << 31) | (ex << 23) | (frac >> 8);
+    *w0 = (frac & 0xFFu) << 24;
 }

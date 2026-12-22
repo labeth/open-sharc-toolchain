@@ -1222,20 +1222,23 @@ impl Parser<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// `_Alignof ( type-name )` (or of an expression): 1, every type being word-aligned.
+    /// `_Alignof ( type-name )` (or of an expression): 2 for a type with a 40-bit float in it
+    /// ([`crate::ast::align_of`]), 1 for every other, in words.
     fn alignof_expr(&mut self, loc: Loc) -> Expr {
         self.bump();
         if !(self.is("(") && self.peek_type_name_at(1)) {
-            let _ = self.deeper(Self::unary_expr);
-            return int_const(1, Type::size_t(), loc);
+            let e = self.deeper(Self::unary_expr);
+            let a = self.align_of(&e.ty);
+            return int_const(a as i64, Type::size_t(), loc);
         }
         self.bump();
         let t = self.type_name();
         self.expect(")");
-        if t.is_some_and(|t| !self.is_complete(&t)) {
+        if t.as_ref().is_some_and(|t| !self.is_complete(t)) {
             self.error(loc, "_Alignof applied to an incomplete type");
         }
-        int_const(1, Type::size_t(), loc)
+        let a = t.as_ref().map_or(1, |t| self.align_of(t));
+        int_const(a as i64, Type::size_t(), loc)
     }
 
     // TRLC-LINKS: REQ-TC-051

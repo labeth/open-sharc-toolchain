@@ -356,6 +356,10 @@ fn emit_global(s: &mut String, g: &sir::Global) {
     let bind = if g.export { ".global" } else { ".local" };
     let _ = writeln!(s, "    {} {};", bind, g.name);
     let _ = writeln!(s, "    .type {}, @object;", g.name);
+    if g.align > 1 {
+        // An object with a 40-bit float in it: an even address (docs/abi.md).
+        let _ = writeln!(s, "    .align {};", g.align);
+    }
     let _ = writeln!(s, "{}:", g.name);
     match &g.init {
         None => {

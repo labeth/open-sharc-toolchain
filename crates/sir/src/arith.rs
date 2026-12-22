@@ -77,6 +77,21 @@ pub fn f32_to_40(bits: u32) -> u64 {
     (bits as u64) << 8
 }
 
+// TRLC-LINKS: REQ-TC-1520
+/// The two memory words of a 40-bit float (docs/abi.md): word 0 holds bits 7-0 in its bits
+/// 31-24 (its other bits are written as zeros and not read), word 1 bits 39-8. This is the
+/// long-word image of PX (PX1 at the lower address, PGR 2-12), so one long-word move at an
+/// even address or two 32-bit moves of PX1 and PX2 at any address transfer the value.
+pub fn f40_words(v: u64) -> [u32; 2] {
+    [((v & 0xFF) << 24) as u32, (v >> 8) as u32]
+}
+
+// TRLC-LINKS: REQ-TC-1520
+/// The 40-bit float of two memory words ([`f40_words`]).
+pub fn f40_from_words(w0: u32, w1: u32) -> u64 {
+    (w1 as u64) << 8 | (w0 >> 24) as u64
+}
+
 // TRLC-LINKS: REQ-TC-050
 /// Narrows a 40-bit register value to the 32 bits a store writes (upper 32 bits, PGR 3-37).
 pub fn f40_to_32(v: u64) -> u32 {

@@ -46,7 +46,7 @@ fn value(t: &TranslationUnit, name: &str, bits: u32) -> f64 {
     let w = words(t, name);
     match bits {
         32 => f32::from_bits(w[0]) as f64,
-        40 => f40_bits_to_f64((w[0] as u64) << 8 | (w[1] as u64 & 0xFF)),
+        40 => f40_bits_to_f64(arith::f40_from_words(w[0], w[1])),
         _ => f64::from_bits((w[1] as u64) << 32 | w[0] as u64),
     }
 }
@@ -268,4 +268,35 @@ fn math_h_names_the_40_bit_functions() {
         _ => None,
     });
     assert_eq!(target.as_deref(), Some("__sharc_cos40"));
+}
+
+// TRLC-LINKS: REQ-TC-1523
+/// The 40-bit type is aligned to two words: `_Alignof`, the padding of structures and unions
+/// and their sizes; a 32-bit or a 64-bit `double` keeps alignment 1.
+#[test]
+fn the_40_bit_type_is_aligned_to_two_words() {
+    let src = r#"
+        #include <stddef.h>
+        struct s { int tag; double a; char c; double b[3]; };
+        struct t { char c; struct s s; int z; };
+        union u { int i[3]; double d; };
+        struct plain { int a; float f; long long l; };
+        int v[] = { _Alignof(double), _Alignof(struct s), _Alignof(union u), _Alignof(struct plain),
+                    sizeof(struct s), offsetof(struct s, a), offsetof(struct s, c), offsetof(struct s, b),
+                    sizeof(struct t), offsetof(struct t, s), offsetof(struct t, z),
+                    sizeof(union u), sizeof(struct plain), _Alignof(double[4]), _Alignof(__f40) };
+        "#;
+    let v = |o: &Options| words(&unit(src, o), "v");
+    assert_eq!(
+        v(&opts(FloatFormat::F40, None)),
+        [2, 2, 2, 1, 12, 2, 4, 6, 16, 2, 14, 4, 4, 2, 2]
+    );
+    assert_eq!(
+        v(&opts(FloatFormat::F32, None)),
+        [1, 1, 1, 1, 6, 1, 2, 3, 8, 1, 7, 3, 4, 1, 2]
+    );
+    assert_eq!(
+        v(&opts(FloatFormat::F64, None)),
+        [1, 1, 1, 1, 10, 1, 3, 4, 12, 1, 11, 3, 4, 1, 2]
+    );
 }

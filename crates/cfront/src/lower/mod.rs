@@ -189,6 +189,7 @@ impl<'a> Cx<'a> {
                 name: format!(".str.{}", k),
                 space: Space::Dm,
                 words: s.values.len() as u32,
+                align: 1,
                 init: Some(s.values.iter().map(|v| InitWord::Word(*v)).collect()),
                 readonly: true,
                 export: false,
@@ -312,6 +313,7 @@ impl<'a> Cx<'a> {
             name,
             space: space_of(&s.ty),
             words,
+            align: self.tu.align_of(&s.ty) as u32,
             init: if all_zero && !s.ty.quals.is_const {
                 None
             } else {
@@ -567,7 +569,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         }
         for l in &f.locals {
             let s = me.cx.tu.sym(*l);
-            let slot = me.slot(me.cx.size(&s.ty).max(1));
+            let slot = me.slot_of(&s.ty);
             me.locals.insert(*l, slot);
         }
         me.b.br(body_block, &[]);
@@ -596,8 +598,14 @@ impl<'c, 'a> FnLower<'c, 'a> {
             let v = self.b.param(k);
             k += 1;
             let local = if self.cx.scalar(&ps.ty).is_some() {
-                let slot = self.slot(self.cx.size(&ps.ty).max(1));
-                self.b.store(slot, v);
+                let slot = self.slot_of(&ps.ty);
+                // The slot of a 40-bit parameter is aligned: one long-word store.
+                let flags = Flags {
+                    al: self.b.ty(v) == Type::F40,
+                    ..Default::default()
+                };
+                let store = InstHead::new(Opcode::Store, None).flags(flags);
+                self.b.inst(store, &[slot, v]);
                 slot
             } else {
                 v
@@ -661,6 +669,27 @@ impl<'c, 'a> FnLower<'c, 'a> {
         let cur = self.b.cur;
         self.b.switch_to(Block(0));
         let v = self.b.stack(words.max(1));
+        self.b.switch_to(cur);
+        v
+    }
+
+    // TRLC-LINKS: REQ-TC-1523
+    /// The stack slot of an object of type `ty`: at an even address (`stack.al`) when the
+    /// type holds a 40-bit float, whose lvalues are read as long words.
+    fn slot_of(&mut self, ty: &CType) -> Value {
+        let words = self.cx.size(ty).max(1);
+        if self.cx.tu.align_of(ty) < 2 {
+            return self.slot(words);
+        }
+        let cur = self.b.cur;
+        self.b.switch_to(Block(0));
+        let head = InstHead::new(Opcode::Stack, Some(Type::Ptr(Space::Dm)))
+            .imm(Imm::Int(words as i64))
+            .flags(Flags {
+                al: true,
+                ..Default::default()
+            });
+        let v = self.b.inst(head, &[]).unwrap();
         self.b.switch_to(cur);
         v
     }
@@ -1427,8 +1456,10 @@ impl<'c, 'a> FnLower<'c, 'a> {
             Some(t) => t,
             None => return Ok(RVal::Agg(lv.addr)),
         };
+        // A C lvalue of the 40-bit type is aligned (docs/abi.md): one long word.
         let flags = Flags {
             vol: lv.vol,
+            al: st == Type::F40 && lv.bf.is_none(),
             ..Default::default()
         };
         let wt = if lv.bf.is_some() { Type::U32 } else { st };
@@ -1453,6 +1484,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
     fn store_lval(&mut self, lv: LVal, v: Value, ty: &CType) -> R<()> {
         let flags = Flags {
             vol: lv.vol,
+            al: lv.bf.is_none() && self.cx.scalar(ty) == Some(Type::F40),
             ..Default::default()
         };
         let store = InstHead::new(Opcode::Store, None).flags(flags);
@@ -2217,8 +2249,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         let ret_scalar = self.cx.scalar(&e.ty);
         let mut argv = Vec::new();
         let sret = if !e.ty.is_void() && ret_scalar.is_none() {
-            let n = self.cx.size(&e.ty);
-            let s = self.slot(n);
+            let s = self.slot_of(&e.ty);
             argv.push(s);
             Some(s)
         } else {
@@ -2268,7 +2299,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             }),
             RVal::Agg(p) => {
                 let n = self.cx.size(&a.ty);
-                let s = self.slot(n);
+                let s = self.slot_of(&a.ty);
                 self.copy(s, p, n);
                 Ok(s)
             }

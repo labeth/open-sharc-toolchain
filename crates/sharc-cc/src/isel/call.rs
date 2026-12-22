@@ -185,7 +185,7 @@ impl Sel<'_> {
     fn pass_call_arg(&mut self, a: Value, ls: &[ArgLoc], used: &mut Vec<Reg>) -> u32 {
         let t = self.ty(a);
         if let (Type::F40, [ArgLoc::Stack(k), ..]) = (t, ls) {
-            // Two words in the memory layout (bits 39-8, then bits 7-0) through PX.
+            // Two words in the memory layout (sir::arith::f40_words) through PX.
             let r = self.one(a);
             self.emit_store_f40(r, false, Addr::Off(Reg::I(7), 1 + *k as i32));
             return k + 2;

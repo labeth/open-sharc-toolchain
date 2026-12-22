@@ -25,6 +25,9 @@ pub enum MoveKind {
     Single,
     /// `ureg = ureg` or `Rx <-> Sy` (type 5, PGR 9-22).
     Reg,
+    /// DM or PM access of PX or one of its halves, post- or pre-modified by an M register of
+    /// the same DAG (type 3, PGR 9-10: any universal register, one move).
+    Px,
 }
 
 /// The multiplier half of a multiplier/ALU multifunction computation (PGR 11-92).
@@ -108,7 +111,25 @@ pub fn move_kind(mf: &MFunc, mi: &MI) -> Option<MoveKind> {
         {
             Some(MoveKind::Single)
         }
+        MI::Ld(r, pm, a) | MI::St(r, pm, a) if is_px(*r) => px_move_kind(mf, *pm, a),
         MI::Swap(..) | MI::Mov(..) => reg_move_kind(mf, mi),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1522
+/// PX or one of its halves: the register a 40-bit float moves through (PGR 2-10).
+pub(crate) fn is_px(r: Reg) -> bool {
+    use crate::mir::Sys;
+    matches!(r, Reg::Sys(Sys::Px | Sys::Px1 | Sys::Px2))
+}
+
+// TRLC-LINKS: REQ-TC-1522
+/// A DM or PM access of PX or a half of it beside a computation: type 3 only, so the address
+/// is modified by an M register of the access's DAG (no 6-bit immediate form, PGR 9-17).
+fn px_move_kind(mf: &MFunc, pm: bool, a: &Addr) -> Option<MoveKind> {
+    match a {
+        Addr::Post(i, m) | Addr::PreM(i, m) if post_regs_ok(mf, pm, (*i, *m)) => Some(MoveKind::Px),
         _ => None,
     }
 }
@@ -150,12 +171,15 @@ fn mem_move_kind(mf: &MFunc, pm: bool, a: &Addr) -> Option<MoveKind> {
 /// Register transfers of type 5 (PGR 9-22): `ureg = ureg` between data, index and modify
 /// registers, and the swap `Rx <-> Sy` of two data registers.
 fn reg_move_kind(mf: &MFunc, mi: &MI) -> Option<MoveKind> {
+    // PX with a data register only (a 40-bit float on its way to or from memory).
+    let px = |a: &Reg, b: &Reg| is_px(*a) && dreg(mf, *b);
     let u = |r: &Reg| {
         matches!(class(mf, *r), Some(Class::R | Class::I1 | Class::I2))
             || m_reg_of(mf, *r).is_some()
     };
     match mi {
         MI::Swap(x, y) if dreg(mf, *x) && dreg(mf, *y) => Some(MoveKind::Reg),
+        MI::Mov(None, d, s) if px(d, s) || px(s, d) => Some(MoveKind::Reg),
         MI::Mov(None, d, s) if u(d) && u(s) => Some(MoveKind::Reg),
         _ => None,
     }

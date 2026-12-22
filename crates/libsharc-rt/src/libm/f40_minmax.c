@@ -19,7 +19,7 @@ __f40 __sharc_copysign40(__f40 x, __f40 y)
 {
     lm40_bits v;
     v.f = x;
-    v.w[0] = (v.w[0] & 0x7fffffffu) | (lm40_hi(y) & 0x80000000u);
+    v.w[LM40_HI] = (v.w[LM40_HI] & 0x7fffffffu) | (lm40_hi(y) & 0x80000000u);
     return v.f;
 }
 
@@ -63,7 +63,7 @@ __f40 __sharc_nextafter40(__f40 x, __f40 y)
 {
     lm40_bits v;
     v.f = x;
-    unsigned h = v.w[0], l = v.w[1] & 0xffu;
+    unsigned h = v.w[LM40_HI], l = v.w[LM40_LO] >> 24;
     unsigned hy = lm40_hi(y);
     if ((h & 0x7f800000u) == 0) {
         h &= 0x80000000u;

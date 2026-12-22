@@ -263,6 +263,9 @@ impl Sel<'_> {
             sir::Imm::Int(n) => n as u32,
             _ => 1,
         };
+        if i.flags.al {
+            return self.inst_stack_aligned(i, n);
+        }
         let slot = self.mf.slot(n);
         let res = i.result.unwrap();
         if self.cur_block == 0 {
@@ -276,13 +279,34 @@ impl Sel<'_> {
         self.set(res, vr);
     }
 
+    // TRLC-LINKS: REQ-TC-1523
+    /// `stack.al N`: an object at an even address. The frame pointer's parity is not known
+    /// (docs/abi.md: the stack pointer is any word at a call), so the slot has one word more
+    /// and the object starts at its first even word, computed here once: `p = (slot + 1)
+    /// with bit 0 cleared`. Every access goes through that pointer.
+    fn inst_stack_aligned(&mut self, i: &Inst, n: u32) {
+        let slot = self.mf.slot(n + 1);
+        let vr = self.new_vr(i.ty.unwrap());
+        let p = vr.regs()[0];
+        let (t, u, v) = (self.r(), self.r(), self.r());
+        let p0 = self.mf.vreg(Class::I1);
+        self.emit(MI::SlotAddr(p0, slot, 0));
+        self.emit(MI::Mov(None, t, p0));
+        self.comp(Comp::Op1(Op1::Inc, u, t));
+        self.comp(Comp::Op1(Op1::BclrI(0), v, u));
+        self.emit(MI::Mov(None, p, v));
+        self.set(i.result.unwrap(), vr);
+    }
+
     // TRLC-LINKS: REQ-TC-052
     fn inst_load(&mut self, i: &Inst) {
         let t = i.ty.unwrap();
         let (pm, a) = self.addr_of(i.args[0]);
         let vr = self.new_vr(t);
         let regs = vr.regs();
-        if t == Type::F40 {
+        if t == Type::F40 && i.flags.al && !matches!(a, Addr::Slot(..)) {
+            self.emit_load_f40_lw(regs[0], pm, a);
+        } else if t == Type::F40 {
             self.emit_load_f40(regs[0], pm, a);
         } else if t == Type::Acc {
             self.inst_load_acc(regs[0], pm, a);
@@ -311,6 +335,10 @@ impl Sel<'_> {
         let v = i.args[1];
         match self.ty(v) {
             Type::Acc => self.inst_store_acc(v, pm, a),
+            Type::F40 if i.flags.al && !matches!(a, Addr::Slot(..)) => {
+                let r = self.one(v);
+                self.emit_store_f40_lw(r, pm, a);
+            }
             Type::F40 => {
                 let r = self.one(v);
                 self.emit_store_f40(r, pm, a);

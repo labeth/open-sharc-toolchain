@@ -633,23 +633,40 @@ __attribute__((hot)) float _sharc_fsqrt(float a)
 
 /* ------------------------------------------------------------------ 40-bit float helpers */
 
-/* __f40 in memory (sir layout): word 0 = register bits 39-8 (sign, 8-bit exponent, the top
- * 23 fraction bits), word 1 = bits 7-0 (the low 8 fraction bits). Value fields: sign, biased
- * exponent e (0: zero, denormals flush; 255: infinity or NaN), 31-bit fraction. */
+/* __f40 in memory (docs/abi.md, sir::arith::f40_words): word 0 = register bits 7-0 (the low 8
+ * fraction bits) in its bits 31-24, word 1 = bits 39-8 (sign, 8-bit exponent, the top 23
+ * fraction bits): the long-word image of PX. f40bits is the value taken apart: w[0] = bits
+ * 39-8, w[1] = bits 7-0. Value fields: sign, biased exponent e (0: zero, denormals flush;
+ * 255: infinity or NaN), 31-bit fraction. */
 typedef union {
     __f40 f;
+    u32 m[2];
+} f40mem;
+
+typedef struct {
     u32 w[2];
 } f40bits;
 
 #define F40_NAN_W0 0xFFFFFFFFu
 #define F40_NAN_W1 0xFFu
 
-// TRLC-LINKS: REQ-TC-217
+// TRLC-LINKS: REQ-TC-217, REQ-TC-1520
+__attribute__((hot)) static f40bits f40_split(__f40 a)
+{
+    f40mem v;
+    f40bits r;
+    v.f = a;
+    r.w[0] = v.m[1];
+    r.w[1] = v.m[0] >> 24;
+    return r;
+}
+
+// TRLC-LINKS: REQ-TC-217, REQ-TC-1520
 __attribute__((hot)) static __f40 f40_make(u32 w0, u32 w1)
 {
-    f40bits r;
-    r.w[0] = w0;
-    r.w[1] = w1 & 0xFFu;
+    f40mem r;
+    r.m[1] = w0;
+    r.m[0] = w1 << 24;
     return r.f;
 }
 
@@ -678,8 +695,8 @@ __attribute__((hot)) __f40 _sharc_fdiv40(__f40 a, __f40 b)
     f40bits x, y;
     u32 sign, ma, mb, q, r32;
     int ea, eb, e, sh;
-    x.f = a;
-    y.f = b;
+    x = f40_split(a);
+    y = f40_split(b);
     sign = (x.w[0] ^ y.w[0]) & 0x80000000u;
     ea = (int)((x.w[0] >> 23) & 0xFFu);
     eb = (int)((y.w[0] >> 23) & 0xFFu);
@@ -753,7 +770,7 @@ __attribute__((hot)) __f40 _sharc_fsqrt40(__f40 a)
     f40bits x;
     u32 m, q;
     int e, j32;
-    x.f = a;
+    x = f40_split(a);
     e = (int)((x.w[0] >> 23) & 0xFFu);
     m = ((x.w[0] & 0x7FFFFFu) << 8) | (x.w[1] & 0xFFu);
     if (e == 255 && m)
@@ -916,7 +933,7 @@ i64 _sharc_x2l(__f40 a)
     int sat;
     u64 m;
     w64 lim;
-    x.f = a;
+    x = f40_split(a);
     if (f40_exp(x) == 0 || (f40_exp(x) == 255 && f40_frac(x)))
         return 0;
     m = f40_mag64(x, &sat);
@@ -938,7 +955,7 @@ u64 _sharc_x2ul(__f40 a)
     f40bits x;
     int sat;
     u64 m;
-    x.f = a;
+    x = f40_split(a);
     if (f40_exp(x) == 0 || (f40_exp(x) == 255 && f40_frac(x)) || (x.w[0] >> 31))
         return 0;
     m = f40_mag64(x, &sat);
@@ -986,7 +1003,7 @@ u64 _sharc_x2d(__f40 a)
     w64 r;
     int e;
     u32 f;
-    x.f = a;
+    x = f40_split(a);
     e = f40_exp(x);
     f = f40_frac(x);
     r.w[1] = x.w[0] & 0x80000000u;
@@ -1038,7 +1055,7 @@ _Fract _sharc_x2q(__f40 a)
     f40bits x;
     int e, sh;
     u32 m, neg, mag, rem, half;
-    x.f = a;
+    x = f40_split(a);
     e = f40_exp(x);
     neg = x.w[0] >> 31;
     b.u = 0;
@@ -1083,7 +1100,7 @@ unsigned _Fract _sharc_x2uq(__f40 a)
     } b;
     f40bits x;
     int e, sh;
-    x.f = a;
+    x = f40_split(a);
     e = f40_exp(x);
     b.u = 0;
     if (e == 255 && f40_frac(x)) {

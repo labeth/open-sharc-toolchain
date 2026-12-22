@@ -84,7 +84,7 @@ int main(void)
             } else {
                 sc_u32 w0, w1;
                 __sharc_fp_to40(&v, &w0, &w1);
-                printf("%08x%02x %d\n", w0, w1 & 0xffu, used);
+                printf("%08x%02x %d\n", w1, w0 >> 24, used);
             }
         } else if (line[0] == 'f') {
             char *t = line + 2;
@@ -111,7 +111,7 @@ int main(void)
             if (prec == 24)
                 __sharc_fp_from32(&v, (sc_u32)bits);
             else
-                __sharc_fp_from40(&v, (sc_u32)(bits >> 8), (sc_u32)(bits & 0xff));
+                __sharc_fp_from40(&v, (sc_u32)(bits & 0xff) << 24, (sc_u32)(bits >> 8));
             __sharc_shortest(out, sizeof out, &v);
             printf("%s\n", out);
         } else if (line[0] == 'i') {

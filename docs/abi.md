@@ -11,7 +11,7 @@ Processor Programming Reference (PGR rev 2.4) where it depends on hardware behav
 | `long long` | 2 | low word at the lower address |
 | `float` | 1 | IEEE single, SHARC flavour: denormals flush to zero (PGR 3-38) |
 | `double`, `long double` | 1 (default, `-fdouble=32`) or 2 (`-fdouble=40`, `-fdouble=64`) | `-fdouble=32` (default): same as `float`; `-fdouble=40`: `__f40`; `-fdouble=64` (or `-fdouble64`): IEEE binary64 in software, low word first. `long double` has the format of `double` unless `-flong-double=40` widens it (see "Floating data model") |
-| `__f40` (and `double`, `long double` with `-fdouble=40`) | 2 | SHARC 40-bit extended float (sign, 8-bit exponent, 31-bit fraction, PGR 3-37): word 0 = register bits 39-8, word 1 = bits 7-0 in its low byte (written and read through PX, PGR 2-10) |
+| `__f40` (and `double`, `long double` with `-fdouble=40`) | 2 | SHARC 40-bit extended float (sign, 8-bit exponent, 31-bit fraction, PGR 3-37): the long-word image of PX (PGR 2-10, 6-8): word 0 = register bits 7-0 in its top byte (bits 31-24; the other 24 bits are written as zero and not read), word 1 = bits 39-8. See "40-bit values in memory" |
 | `_Fract` (1.31), `unsigned _Fract` (0.32) | 1 | fractional fixed point (PGR C-6) |
 | `_Accum` | 3 | the 80-bit multiplier accumulator image: MR0, MR1, MR2 |
 | pointers | 1 | word address; `__pm` pointers address PM data, others DM |
@@ -205,7 +205,7 @@ Return values: 32-bit in R0 (F0 for floats, same register), 64-bit in R0 (low) a
 `__f40` arguments occupy one argument register each, holding the whole 40-bit value (data
 registers are 40 bits wide and register-to-register moves keep all 40, PGR 2-2, 3-37); an
 `__f40` argument that does not fit in R4/R8/R12 (and a variadic one) takes two stack words
-in the memory layout (bits 39-8, then bits 7-0 in the low byte), moved through PX. Callee-saved registers are saved with 32-bit stores, so their
+in the memory layout (bits 7-0 in the top byte of the first word, then bits 39-8), moved through PX. Callee-saved registers are saved with 32-bit stores, so their
 low 8 bits do not survive a call: compiled code never keeps an `__f40` value in a register
 across a call (it is spilled, both words through PX). Arithmetic on `__f40` runs with
 MODE1 RND32 clear; the switches go where they cost least over the function (docs/perf.md,
@@ -255,6 +255,62 @@ by default.
   crt0, libsharc-rt and libm link in every model.
 * `<math.h>` maps the `double` functions to `__sharc_<name>40` with `-fdouble=40`
   (docs/libm.md).
+
+## 40-bit values in memory
+
+A 40-bit value (`__f40`; `double` and `long double` in that format) takes two 32-bit words:
+the long-word image of the PX register (PGR 2-10, 6-8; `sir::arith::f40_words`).
+
+| word | content | register |
+|---|---|---|
+| 0 (lower address) | bits 7-0 of the value in bits 31-24; bits 23-0 are written as zero and not read | PX1 |
+| 1 | bits 39-8 of the value | PX2 |
+
+`PX = Rn` and `Rn = PX` move the 40 bits between a data register and PX2 with the top byte of
+PX1 (the low 24 bits of PX1 are cleared by the first), so a value is loaded and stored with
+no shifting:
+
+    PX1 = DM(a);  PX2 = DM(a + 1);  F0 = PX;        /* load, any address */
+    PX = F0;  DM(a) = PX1;  DM(a + 1) = PX2;        /* store, any address */
+
+Word 1 is the IEEE single the value truncates to, for a value in the range of `float`; the
+words are otherwise only meaningful together, and library code reads them through
+`__sharc_fp_from40` / `__sharc_fp_to40` (libc) and `lm40_hi` / `lm40_lo` / `lm40_make` (libm),
+never by position. A stack argument and a variadic argument are two words in the same image.
+PX belongs to the 40-bit moves of compiled code: it is caller-saved, and an interrupt handler
+that moves a 40-bit value saves and restores it (see "Interrupt handlers").
+
+### Alignment and the long-word move
+
+The alignment of the 40-bit type is 2 words (`_Alignof(__f40)` is 2; every other type has 1):
+an object of the type, an array of it and a structure or union with such a member start at
+an even address, a structure pads before such a member and at its end, and `sizeof` of the
+structure is even. Static objects are aligned by the assembler (`.align 2`), automatic
+objects by the function (below). A pointer to the type that is dereferenced points to an even
+address; one made by a cast from an odd address is undefined, as in C (6.3.2.3p7). An
+allocator that serves 40-bit objects returns even addresses.
+
+An lvalue of the type is therefore one long word, PX1 at the even address and PX2 above it,
+and moves in one instruction (PGR 6-8):
+
+    PX = DM(a) (LW);  F0 = PX;                      /* load, even address */
+    PX = F0;  DM(a) = PX (LW);                      /* store, even address */
+
+The processor ignores the low address bit of a long-word access, so a misaligned pointer
+reads or writes the pair one word below without any trap; the SIR interpreter traps on it
+(`load.al`, `store.al`).
+
+What is not aligned: a stack argument and a variadic argument (two words wherever the
+argument area puts them: the callee and `va_arg` read the halves), and a 40-bit value the
+register allocator spills (the stack pointer is any word at a call, so the parity of a frame
+offset is not known). An automatic object of the type whose address is used gets one word
+more than its size and starts at the first even word of it, computed once at function entry
+(`stack.al` in SIR; four instructions); a local that stays in a register costs nothing.
+
+The modulo scheduler takes PX1 and PX2 as registers like any other (the whole PX overlaps
+both), so the loads and stores of successive loop iterations share the one PX in turn and
+overlap with the arithmetic (docs/perf.md, "40-bit memory"). A pointer walked through an
+array steps by 2 through a modify register loaded before the loop (`PX = DM(I4, M4) (LW)`).
 
 ## Hardware loops
 

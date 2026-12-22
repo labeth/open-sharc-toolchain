@@ -88,9 +88,9 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 806 | 1.4 per MAC | 32 | 11 806 | 22 815 |
 | FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 256 | 2.2 per tap | 21 | 42 853 | 72 141 |
 | chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 266 | 32.3 per sample | 231 | 8 266 | 10 241 |
-| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 65 236 | 254.8 per sample | 2 735 | 40 324 | 91 571 |
-| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 122 088 | 476.9 per sample | 6 575 | 73 118 | 170 947 |
-| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 145 127 | 566.9 per sample | 11 789 | 99 183 | 281 374 |
+| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 63 964 | 249.9 per sample | 2 999 | 40 324 | 91 571 |
+| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 119 283 | 465.9 per sample | 6 335 | 73 118 | 170 947 |
+| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 140 754 | 549.8 per sample | 10 757 | 99 183 | 281 374 |
 | FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 802 | 175.0 per sample | 263 | 44 802 | 123 060 |
 | piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 779 | 105.4 per string-sample | 26 653 | 323 779 | 447 245 |
 | piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 446 | 116 422 |
@@ -100,7 +100,7 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 271 | 59.7 per sample | 27 | 15 271 | 38 391 |
 | 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 121 090 | 236.5 per voice-sample | 15 423 | 121 090 | 129 497 |
 | 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 795 | 93.3 per voice-sample | 1 747 | 47 795 | 108 333 |
-| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 74 567 | 1165.1 per section set-up | 6 767 | 47 145 | 104 788 |
+| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 73 167 | 1143.2 per section set-up | 6 839 | 47 145 | 104 788 |
 | Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 32 084 |
 | Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 115 | 86.4 per sample | 5 038 | 22 115 | 29 591 |
 | Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 69 797 | 272.6 per sample | 7 129 | 68 038 | 85 391 |
@@ -1740,6 +1740,67 @@ dot product and the biquad.
 | float moves in 40-bit code | 934 | 219 | 211 | 1702 | 273 | 259 |
 
 A loop that really needs both modes in every iteration ("mixed", "calls", "arms of either type")
-keeps two switches per iteration. A 40-bit loop with accesses to 40-bit arrays is not pipelined:
-its moves through PX keep it out of the modulo scheduler. The 40-bit libm functions take up to
+keeps two switches per iteration. A 40-bit loop with accesses to 40-bit arrays is pipelined too:
+its moves through PX are operations of the modulo scheduler ("40-bit memory" below). The 40-bit libm functions take up to
 43 % fewer cycles (docs/libm.md).
+
+## 40-bit memory (2026-12-22)
+
+A 40-bit float is two words in memory, the long-word image of PX (docs/abi.md, "40-bit values in
+memory"; ADR-TC-MEM40, REQ-TC-1520 to 1525). An aligned object moves with `PX = DM(a) (LW)` and
+`Rn = PX`; a stack argument, a variadic argument and a spilled value move through the two halves
+of PX. PX1 and PX2 are registers to the modulo scheduler, so a loop's loads and stores overlap
+with its arithmetic, and a pointer through an array steps by 2 through a modify register that is
+loaded before the loop.
+
+Cycles per element on the simulator (`crates/sharc-cc/tests/mem40_cycles.rs`: the difference of
+two runs with 16 and 48 elements; every result equals the SIR interpreter's). "Before" is the
+first layout (bits 39-8, then bits 7-0 in the low byte: four instructions a load or store, PX
+outside the schedulers) with the rounding-mode windows inside the loops, measured on a
+hand-written dot product; the 32-bit column is the same source with `-fdouble=32`.
+
+| Loop | per | 2146x `-fdouble=40` | 2156x `-fdouble=40` | 2146x 32-bit | 2156x 32-bit |
+|---|---|---|---|---|---|
+| dot product | element | 4 (before: 14 and the windows) | 4 (15) | 2 | 2 |
+| biquad cascade, coefficients and state in a structure | section | 39 | 32 | 13 | 17 |
+| FIR, 16 taps | sample | 170 | 219 | 18.5 | 9.25 |
+| `double` times `float` | element | 5 | 6 | 1.5 | 1.5 |
+| `double` in a structure with a `float` | element | 3 | 3 | 2 | 2 |
+| `double` live across a call | element | 52 | 69 | 23 | 26 |
+| copy | element | 4 | 4 | 1 | 0.16 |
+| a x + y | element | 7 | 8 | 1.5 | 1.5 |
+
+The dot product's body is four instructions an element (`F1 = F2 * F4, PX = DM(I4, M4) (LW);
+F0 = F0 + F1, R2 = PX; PX = DM(I0, M4) (LW); R4 = PX`): one PX, so two instructions a value
+loaded, against one dual move for both values in the 32-bit build. That factor of two to four on
+streaming loops is the cost of the default layout; it does not go lower with one PX. What is
+left above it:
+
+- The biquad and the FIR are not at their floor (about 18 and 70 instructions). The FIR's inner
+  loop is unrolled into straight-line code, where the list scheduler does not yet order PX
+  sequences; the biquad's nine memory operands a section go through the one PX in turn.
+- A copy keeps `R0 = PX; PX = R0` between the load and the store (two of its four
+  instructions).
+- A value live across a call is saved through the halves (three instructions each way), as the
+  parity of a frame offset is not known.
+
+The cycle table of "Rounding-mode placement" above was measured with the first layout. With this
+one its biquad (40-bit coefficients and state) takes 492 cycles on ADSP-2146x and 644 on
+ADSP-2156x (726 and 877 there; the budgets in `rnd40_sim.rs` are these numbers), its dot product
+of `float` arrays 122 and 131.
+
+**What changed for code without the option.** A source without a 40-bit type compiles as before
+unless a 40-bit value reaches memory in it by another way: the library's `float` functions that
+compute in 40 bits (`powf`, `tanhf`, `sinf`, `cosf` and others) are inlined at `-O2`, and where
+such a value is spilled the spill is now three instructions (`PX = Rn; DM(a) = PX1;
+DM(a + 1) = PX2`) where it was four, with the allocation around it changed. Of the 2146x output
+hashes (`crates/sharc-bench/tests/golden_2146x.txt`, 114 entries) seven changed: `rt/rt.c` (the
+40-bit helpers read the new words) and the `-O2` builds of `eq_setup.c`, `nam_layer.c`,
+`piano_longit.c`, `shaper_os2.c`, `shaper_os4.c` and `svf_voices.c`; no `-ffast-math` or `-Os`
+build of a kernel changed. The listings of the bench kernels for both processors at `-O2`,
+`-O2 -ffast-math` and `-Os` were also compared with those of the compiler built from the base
+commit: the same six kernels differ on ADSP-2156x, at `-O2` only. The outputs of every kernel are bit-identical
+(`crates/sharc-bench/tests/kernels.rs`). Cycles of the changed kernels on ADSP-2146x:
+`shaper_os2.c` 65 236 to 63 964 (stack accesses 2 735 to 2 999), `shaper_os4.c` 122 088 to
+119 283 (6 575 to 6 335), `nam_layer.c` 145 127 to 140 754 (11 789 to 10 757), `eq_setup.c`
+74 567 to 73 167 (6 767 to 6 839); `piano_longit.c` and `svf_voices.c` as before.

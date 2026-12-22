@@ -8,8 +8,16 @@
 //! pointer to the next one instead (`x = DM(p, 1); y = DM(p, 1)`, PGR 9-17: the 6-bit
 //! post-modify immediate of type 4): every access then reads the same word as before and the
 //! pointer ends where the step left it.
+//!
+//! The two words of a 40-bit float move through the halves of PX (`PX1 = DM(0, p); PX2 =
+//! DM(1, p)`), which have no immediate post-modify form (type 4 takes data registers only):
+//! such an access steps by 0, 1 or -1 through the ABI's constant M register (`PX1 = DM(p,
+//! M6)`, type 3, which may also share its instruction with a computation). The long-word
+//! move of an aligned value (`PX = DM(0, p) (LW)`, one access and a step of 2) steps through
+//! a modify register that holds the step, loaded once before the loop ([`fold_loops`]).
 
-use crate::mir::{Addr, Class, MFunc, Reg, MI};
+use crate::mir::{Addr, Class, Imm, MFunc, Reg, MI};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A chain: the positions of its accesses in program order, their offsets, the position of
 /// the step and its amount.
@@ -30,7 +38,31 @@ fn access(mf: &MFunc, mi: &MI) -> Option<(Reg, i32)> {
         {
             Some((*p, *o))
         }
+        MI::Ld(r, _, Addr::Off(p @ Reg::V(_), o)) | MI::St(r, _, Addr::Off(p @ Reg::V(_), o))
+            if crate::bundle::is_px(*r) =>
+        {
+            Some((*p, *o))
+        }
         _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1522
+/// A modify register of a DAG (PM's or DM's) that holds a step at the loop's entry, if one
+/// can be had.
+pub(super) type StepReg<'a> = &'a mut dyn FnMut(bool, i32) -> Option<Reg>;
+
+// TRLC-LINKS: REQ-TC-1522
+/// The post-modify address of access `mi` through `p` by `d`: the 6-bit immediate for a data
+/// register; for PX the constant M register of the access's DAG, else a register from
+/// `step` (`None`: no such form).
+fn post_addr(mi: &MI, (p, d): (Reg, i32), step: StepReg) -> Option<Addr> {
+    match mi {
+        MI::Ld(r, pm, _) | MI::St(r, pm, _) if crate::bundle::is_px(*r) => {
+            let m = crate::bundle::const_m(*pm, d).or_else(|| step(*pm, d))?;
+            Some(Addr::Post(p, m))
+        }
+        _ => (-32..=31).contains(&d).then_some(Addr::PostImm(p, d)),
     }
 }
 
@@ -43,7 +75,8 @@ fn names(mi: &MI, p: Reg) -> bool {
 
 // TRLC-LINKS: REQ-TC-428
 /// The chain of pointer `p` that starts with the access at `i` (offset 0): the next uses
-/// of `p` are accesses at constant offsets, then `MODIFY(p, c)`. At least two accesses.
+/// of `p` are accesses at constant offsets, then `MODIFY(p, c)`. At least two accesses, or
+/// one long-word move of PX (a single data-register access is `fold_post_modify`'s).
 fn chain_at(mf: &MFunc, ops: &[MI], (i, p): (usize, Reg)) -> Option<Chain> {
     let mut c = Chain {
         at: vec![i],
@@ -57,7 +90,8 @@ fn chain_at(mf: &MFunc, ops: &[MI], (i, p): (usize, Reg)) -> Option<Chain> {
         }
         if let MI::Modify(a, b, s) = mi {
             (c.step_at, c.step) = (k, *s);
-            return (*a == p && *b == p && c.at.len() > 1).then_some(c);
+            let enough = c.at.len() > 1 || ops[i].is_lw();
+            return (*a == p && *b == p && enough).then_some(c);
         }
         let (_, o) = access(mf, mi).filter(|(q, _)| *q == p)?;
         c.at.push(k);
@@ -93,13 +127,21 @@ fn chain_from(mf: &MFunc, ops: &[MI], i: usize) -> Option<(Reg, Chain)> {
 // TRLC-LINKS: REQ-TC-428
 /// Rewrites chain `c` of pointer `p` in `ops` to post-modify accesses (removing its step);
 /// false if an amount does not fit.
-fn apply(ops: &mut Vec<MI>, (p, c): (Reg, Chain)) -> bool {
+fn apply(ops: &mut Vec<MI>, (p, c): (Reg, Chain), step: StepReg) -> bool {
     let Some(d) = deltas(&c) else {
         return false;
     };
-    for (k, dk) in c.at.iter().zip(d) {
+    let new: Option<Vec<Addr>> =
+        c.at.iter()
+            .zip(&d)
+            .map(|(k, dk)| post_addr(&ops[*k], (p, *dk), step))
+            .collect();
+    let Some(new) = new else {
+        return false;
+    };
+    for (k, n) in c.at.iter().zip(new) {
         if let MI::Ld(_, _, a) | MI::St(_, _, a) = &mut ops[*k] {
-            *a = Addr::PostImm(p, dk);
+            *a = n;
         }
     }
     ops.remove(c.step_at);
@@ -108,11 +150,11 @@ fn apply(ops: &mut Vec<MI>, (p, c): (Reg, Chain)) -> bool {
 
 // TRLC-LINKS: REQ-TC-428
 /// Rewrites the post-modify chains of `ops` (module doc); the steps they absorb are removed.
-pub(super) fn fold_chains(mf: &MFunc, ops: &mut Vec<MI>) {
+pub(super) fn fold_chains(mf: &MFunc, ops: &mut Vec<MI>, step: StepReg) {
     let mut i = 0;
     while i < ops.len() {
         if let Some(pc) = chain_from(mf, ops, i) {
-            apply(ops, pc);
+            apply(ops, pc, step);
         }
         i += 1;
     }
@@ -123,7 +165,7 @@ pub(super) fn fold_chains(mf: &MFunc, ops: &mut Vec<MI>) {
 /// hardware loop body of `mf` in place, whether or not the loop is pipelined afterwards: an
 /// unpipelined body keeps the shorter form too.
 pub(super) fn fold_loops(mf: &mut MFunc) {
-    let mut done = std::collections::BTreeSet::new();
+    let mut done = BTreeSet::new();
     while let Some((d, e, _, end)) = super::next_loop(mf, &done) {
         done.insert(end);
         if super::body_ops(mf, d, e).is_none() {
@@ -131,7 +173,76 @@ pub(super) fn fold_loops(mf: &mut MFunc) {
         }
         let mut body = mf.insts[d + 1..e].to_vec();
         super::fold_post_modify(mf, &mut body);
-        fold_chains(mf, &mut body);
+        let regs = step_regs(mf, &body);
+        fold_chains(mf, &mut body, &mut |pm, c| regs.get(&(pm, c)).copied());
+        let used = |m: &Reg| body.iter().any(|mi| mi.defs_uses().1.contains(m));
+        let loads: Vec<MI> = regs
+            .iter()
+            .filter(|(_, m)| used(m))
+            .map(|((_, c), m)| MI::Li(*m, Imm::Num(*c as u32)))
+            .collect();
         mf.insts.splice(d + 1..e, body);
+        // Before the DO: the loop's versions and its pipeline all start after these.
+        mf.insts.splice(d..d, loads);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1522
+/// A fresh modify register for every step the PX chains of `body` ask for that no constant M
+/// register holds: (PM DAG, step) to register. None in a function whose modify registers
+/// are fixed (crate::isel::FIXED_M).
+fn step_regs(mf: &mut MFunc, body: &[MI]) -> BTreeMap<(bool, i32), Reg> {
+    if crate::isel::FIXED_M.with(|c| c.get()) {
+        return BTreeMap::new();
+    }
+    let mut want = BTreeSet::new();
+    let mut dry = body.to_vec();
+    fold_chains(mf, &mut dry, &mut |pm, c| {
+        want.insert((pm, c));
+        Some(Reg::M(if pm { 12 } else { 4 }))
+    });
+    want.into_iter()
+        .map(|(pm, c)| {
+            let class = if pm { Class::M2 } else { Class::M1 };
+            ((pm, c), mf.vreg(class))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::Sys;
+
+    // TRLC-LINKS: REQ-TC-1522
+    /// The two halves of a 40-bit load step the pointer through the constant M register of
+    /// their DAG, and the step is gone; a step no constant M register holds keeps the chain.
+    #[test]
+    fn px_halves_step_through_the_constant_m_register() {
+        let mut mf = MFunc::default();
+        let (p, r) = (mf.vreg(Class::I1), mf.vreg(Class::R));
+        let (px1, px2, px) = (Reg::Sys(Sys::Px1), Reg::Sys(Sys::Px2), Reg::Sys(Sys::Px));
+        let body = |step: i32| {
+            vec![
+                MI::Ld(px1, false, Addr::Off(p, 0)),
+                MI::Ld(px2, false, Addr::Off(p, 1)),
+                MI::Mov(None, r, px),
+                MI::Modify(p, p, step),
+            ]
+        };
+        let mut ops = body(2);
+        fold_chains(&mf, &mut ops, &mut |_, _| None);
+        let m1 = crate::bundle::const_m(false, 1).unwrap();
+        assert_eq!(
+            ops,
+            vec![
+                MI::Ld(px1, false, Addr::Post(p, m1)),
+                MI::Ld(px2, false, Addr::Post(p, m1)),
+                MI::Mov(None, r, px),
+            ]
+        );
+        let mut ops = body(4);
+        fold_chains(&mf, &mut ops, &mut |_, _| None);
+        assert_eq!(ops, body(4));
     }
 }

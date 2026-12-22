@@ -50,13 +50,13 @@ impl Ran {
     }
 
     /// Element `k` of the `double` array `name` as a 40-bit register pattern: two words
-    /// (bits 39-8, then 7-0) with `-fdouble=40`, one IEEE single word (widened) with
+    /// (`arith::f40_words`) with `-fdouble=40`, one IEEE single word (widened) with
     /// `-fdouble=32`.
     fn dbl(&mut self, name: &str, k: u32, ext: bool) -> u64 {
         if !ext {
             return arith::f32_to_40(self.word(name, k));
         }
-        (self.word(name, 2 * k) as u64) << 8 | (self.word(name, 2 * k + 1) as u64 & 0xFF)
+        arith::f40_from_words(self.word(name, 2 * k), self.word(name, 2 * k + 1))
     }
 }
 

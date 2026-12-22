@@ -64,6 +64,8 @@ pub enum Trap {
     Exit(u32),
     /// A promise of the module was broken (only with fact checks on, crate::facts).
     Fact(String),
+    /// A `load.al` or `store.al` at this odd address.
+    Misaligned(u32),
 }
 
 impl std::fmt::Display for Trap {
@@ -157,6 +159,9 @@ pub struct Interp<'m> {
     facts: crate::facts::Checker,
     /// Provenance of the arguments of the call being made (fact checks only).
     pending_provs: Vec<Option<u32>>,
+    /// The types of the arguments of the call being made by `call` or `calli`, for the words
+    /// of its variadic arguments (a 40-bit float and a 64-bit integer are both [`Val::D`]).
+    pending_tys: Vec<Type>,
     /// The check of `lanes` facts (fact checks only).
     lanes: crate::lanecheck::LaneCheck,
 }
@@ -203,7 +208,11 @@ impl<'m> Interp<'m> {
         let mut it = Interp::blank(module, layout);
         let mut next = (it.layout.dm_base, it.layout.pm_base);
         for g in &module.globals {
-            it.place(&g.name, (g.space, g.words.max(1)), &mut next);
+            it.place(
+                &g.name,
+                (g.space, g.words.max(1), g.align.max(1)),
+                &mut next,
+            );
         }
         it.dm_end = next.0;
         it.place_funcs();
@@ -234,18 +243,21 @@ impl<'m> Interp<'m> {
             check_facts: false,
             facts: crate::facts::Checker::default(),
             pending_provs: Vec::new(),
+            pending_tys: Vec::new(),
             lanes: crate::lanecheck::LaneCheck::default(),
         }
     }
 
     // TRLC-LINKS: REQ-TC-050
     /// Places the data symbol `name` of `words.1` words in space `words.0` at the next free
-    /// address of that space (`next`: DM, PM).
-    fn place(&mut self, name: &str, words: (Space, u32), next: &mut (u32, u32)) {
+    /// address of that space that is a multiple of `words.2` (`next`: DM, PM).
+    fn place(&mut self, name: &str, words: (Space, u32, u32), next: &mut (u32, u32)) {
+        let align = words.2;
         let a = match words.0 {
             Space::Dm => &mut next.0,
             Space::Pm => &mut next.1,
         };
+        *a = a.next_multiple_of(align);
         self.symbols.insert(name.to_string(), (words.0, *a));
         *a += words.1;
     }
@@ -272,7 +284,7 @@ impl<'m> Interp<'m> {
                     self.symbols.insert(n.clone(), (Space::Pm, code));
                     code += 0x100;
                 }
-                Extern::Data(n, s) => self.place(n, (*s, 64), next),
+                Extern::Data(n, s) => self.place(n, (*s, 64, 2), next),
             }
         }
     }
@@ -337,7 +349,7 @@ impl<'m> Interp<'m> {
         let r = |k: u32| m.read(a.wrapping_add(k));
         match t {
             Type::I64 | Type::U64 | Type::F64 => Val::D(r(0) as u64 | (r(1) as u64) << 32),
-            Type::F40 => Val::D(((r(0) as u64) << 8) | (r(1) & 0xFF) as u64),
+            Type::F40 => Val::D(arith::f40_from_words(r(0), r(1))),
             Type::Acc => Val::A(Acc::from_bits(
                 r(0) as u128 | (r(1) as u128) << 32 | ((r(2) & 0xFFFF) as u128) << 64,
             )),
@@ -370,6 +382,7 @@ impl<'m> Interp<'m> {
         if let Some(i) = self.module.funcs.iter().position(|f| f.name == name) {
             return self.run(i, args, args.len());
         }
+        self.pending_tys.clear();
         if let Some(mut h) = self.hooks.remove(name) {
             let r = h(&mut self.dm, &mut self.pm, args);
             self.hooks.insert(name.to_string(), h);
@@ -387,7 +400,8 @@ impl<'m> Interp<'m> {
             return Err(Trap::StackOverflow);
         }
         let saved_sp = self.sp;
-        let va_ptr = self.push_varargs(f, args)?;
+        let tys = std::mem::take(&mut self.pending_tys);
+        let va_ptr = self.push_varargs(f, args, &tys)?;
         let mut regs: Vec<Option<Val>> = vec![None; f.values.len()];
         for (p, a) in f.params().iter().zip(args) {
             regs[p.0 as usize] = Some(*a);
@@ -411,11 +425,17 @@ impl<'m> Interp<'m> {
     // TRLC-LINKS: REQ-TC-050
     /// Variadic arguments are passed in DM words, the first at the lowest address
     /// (docs/abi.md); returns that address (`intrin "va.start"`), 0 for a fixed signature.
-    fn push_varargs(&mut self, f: &Function, args: &[Val]) -> Result<u32, Trap> {
+    fn push_varargs(&mut self, f: &Function, args: &[Val], tys: &[Type]) -> Result<u32, Trap> {
         if !f.sig.variadic {
             return Ok(0);
         }
-        let extra = &args[f.sig.params.len().min(args.len())..];
+        let fixed = f.sig.params.len().min(args.len());
+        let extra = &args[fixed..];
+        // The types the caller passes (none for a call from the host: 64-bit integers then).
+        let ty = |k: usize, v: Val| match tys.get(fixed + k) {
+            Some(t) if tys.len() == args.len() => *t,
+            _ => val_type_for_store(v),
+        };
         let words: u32 = extra.iter().map(|v| val_words(*v)).sum();
         self.sp = self.sp.wrapping_sub(words);
         if self.stack_overflowed() {
@@ -424,8 +444,8 @@ impl<'m> Interp<'m> {
         let va_ptr = self.sp;
         self.sp_low = self.sp_low.min(self.sp);
         let mut a = va_ptr;
-        for v in extra {
-            let t = val_type_for_store(*v);
+        for (k, v) in extra.iter().enumerate() {
+            let t = ty(k, *v);
             self.store((Space::Dm, a), *v, t);
             a += val_words(*v);
         }
@@ -651,7 +671,7 @@ impl<'m> Interp<'m> {
         use Opcode::*;
         match cx.inst.op {
             Const | Addr | Stack => self.exec_leaf(cx.inst).map(Some),
-            Load | Store => Ok(self.exec_mem(cx)),
+            Load | Store => self.exec_mem(cx),
             CircNew | CircAdd | CircPtr => Ok(Some(circ_op(cx.inst.op, cx.args))),
             Call | CallInd => self.exec_call(cx),
             Intrin => self.exec_intrin(cx, va_ptr),
@@ -689,6 +709,10 @@ impl<'m> Interp<'m> {
             _ => 0,
         };
         self.sp = self.sp.wrapping_sub(n);
+        if i.flags.al {
+            // `stack.al`: an even address (the stack grows downwards).
+            self.sp &= !1;
+        }
         if self.stack_overflowed() {
             return Err(Trap::StackOverflow);
         }
@@ -698,16 +722,21 @@ impl<'m> Interp<'m> {
 
     // TRLC-LINKS: REQ-TC-050
     /// `load` (its value) and `store` (none).
-    fn exec_mem(&mut self, cx: &Step) -> Option<Val> {
+    /// An access marked `.al` at an odd address is a trap: the compiled code reads the long
+    /// word at the even address below it (REQ-TC-1524).
+    fn exec_mem(&mut self, cx: &Step) -> Result<Option<Val>, Trap> {
         let Type::Ptr(s) = cx.tys[0] else {
             unreachable!()
         };
         let a = cx.args[0].w();
+        if cx.inst.flags.al && a & 1 == 1 {
+            return Err(Trap::Misaligned(a));
+        }
         if cx.inst.op == Opcode::Load {
-            return Some(self.load(s, a, cx.inst.ty.unwrap()));
+            return Ok(Some(self.load(s, a, cx.inst.ty.unwrap())));
         }
         self.store((s, a), cx.args[1], cx.tys[1]);
-        None
+        Ok(None)
     }
 
     // TRLC-LINKS: REQ-TC-050
@@ -715,8 +744,10 @@ impl<'m> Interp<'m> {
     fn exec_call(&mut self, cx: &Step) -> Result<Option<Val>, Trap> {
         let a = cx.args;
         if cx.inst.op == Opcode::CallInd {
+            self.pending_tys = cx.tys[1..].to_vec();
             return self.call_indirect(a);
         }
+        self.pending_tys = cx.tys.to_vec();
         let name = match &cx.inst.imm {
             Imm::Sym(s, _) => s.clone(),
             _ => unreachable!(),
@@ -1798,7 +1829,10 @@ pub fn run_text(src: &str, name: &str, args: &[Val]) -> Result<Option<Val>, Stri
 /// The memory words a store of `v` (of type `t`) writes, and how many.
 fn store_words(t: Type, v: Val) -> ([u32; 3], usize) {
     match (t, v) {
-        (Type::F40, Val::D(x)) => ([(x >> 8) as u32, (x & 0xFF) as u32, 0], 2),
+        (Type::F40, Val::D(x)) => {
+            let w = arith::f40_words(x);
+            ([w[0], w[1], 0], 2)
+        }
         (_, Val::D(x)) => ([x as u32, (x >> 32) as u32, 0], 2),
         (_, Val::A(acc)) => {
             let p = acc.parts();

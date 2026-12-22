@@ -131,21 +131,26 @@ Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
   swaps MRF and MRB, so they are shared) and cannot call functions, run-time helpers
   included. libsharc-rt `crt0` initialises the alternate DAG registers (M13-M15 constants,
   L registers 0).
-- `f40` (40-bit extended float; C type `__f40`, or `long double` with `-flong-double=40`,
-  literals `1.5w`): values in data registers (all 40 bits); `+ - * neg abs min max copysign`,
-  compares and selects with MODE1 RND32 clear around them (`BIT CLR MODE1 0x10000; NOP`,
-  PGR 3-37; adjacent regions joined by `peep::merge_rnd40`); conversions from and to `f32`
+- `f40` (40-bit extended float; C type `__f40`, `double` and `long double` with
+  `-fdouble=40`, `long double` alone with `-flong-double=40`, literals `1.5w`): values in data
+  registers (all 40 bits); `+ - * neg abs min max copysign`, compares and selects with MODE1
+  RND32 clear (PGR 3-37): instruction selection gives each operation a window
+  (`BIT CLR MODE1 0x10000; NOP; op; BIT SET; NOP`) and `rndmode.rs` then places the switches
+  for the whole function by a minimum cut, outside loops where it can (docs/perf.md,
+  "Rounding-mode placement"; `peep::merge_rnd40` joins the windows of straight code only
+  where that pass does not run); conversions from and to `f32`
   (`PASS`, `RND`) and `i32` (`FLOAT`, `TRUNC`); constants, loads, stores and spills through
-  PX (`PX2` = bits 39-8, `PX1` top byte = bits 7-0, PGR 2-10; memory layout as in sir: word 0
-  bits 39-8, word 1 bits 7-0). Division and square root (`__builtin_sqrtf40`) call
+  PX (`PX2` = bits 39-8, `PX1` top byte = bits 7-0, PGR 2-10; memory layout as in sir, the two
+  halves of PX: word 0 = PX1, bits 7-0 in its top byte, word 1 = PX2, bits 39-8). Division and square root (`__builtin_sqrtf40`) call
   `__sharc_fdiv40` / `__sharc_fsqrt40` (libsharc-rt, correctly rounded at the 40-bit
   boundary: `sir::arith` with `FMode::EXT`; a 40-bit float estimate from the float
   reciprocal / square root plus one Newton step, corrected with the exact remainder in 64-bit
   words; about 1 800 cycles per call, was 6 300). Arguments in R4/R8/R12 and the result in F0, 40 bits each (docs/abi.md);
   an f40 value live across a call is spilled (callees save registers with 32-bit stores).
   f40 stack arguments (two words through PX), conversions with `u32` (exact via
-  `FLOAT (x ^ 2^31) + 2^31`, and back like f32). Not yet: conversions with 64-bit
-  integers, `_Fract` and `-fdouble64` doubles. Interrupt handlers
+  `FLOAT (x ^ 2^31) + 2^31`, and back like f32); conversions with 64-bit integers, `_Fract`
+  and `-fdouble=64` doubles through libsharc-rt helpers (REQ-TC-1460 to 1468). An aligned
+  lvalue moves as one long word (`PX = DM(a) (LW)`, docs/abi.md). Interrupt handlers
   set RND32 again after `PUSH STS` (an interrupt may arrive inside an f40 region) and save PX
   when they use it.
 - Not yet: `v2` IR types in SIMD registers.

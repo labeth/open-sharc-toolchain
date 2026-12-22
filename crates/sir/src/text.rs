@@ -79,6 +79,9 @@ fn global_str(g: &Global) -> String {
             s.push_str(w);
         }
     }
+    if g.align > 1 {
+        let _ = write!(s, " align {}", g.align);
+    }
     if let Some(sec) = &g.section {
         let _ = write!(s, " section {}", section_name(sec));
     }
@@ -269,6 +272,7 @@ pub fn inst_str(inst: &Inst) -> String {
         (flags.fast, ".fast"),
         (flags.vol, ".vol"),
         (flags.nomem, ".nomem"),
+        (flags.al, ".al"),
     ] {
         if on {
             s.push_str(w);
@@ -1052,6 +1056,7 @@ impl P {
         match w {
             "const" => a.readonly = true,
             "export" => a.export = true,
+            "align" => a.align = self.count()?,
             "section" => a.section = Some(self.section_name()?),
             _ if self.global_fact(&mut a.facts, w)? => {}
             _ => return self.err(format!("unknown global attribute {}", w)),
@@ -1080,6 +1085,8 @@ type NoaliasParams = Vec<(u32, u32)>;
 struct GlobalAttrs {
     readonly: bool,
     export: bool,
+    /// `align N`; 0 without.
+    align: u32,
     section: Option<String>,
     facts: GlobalFacts,
 }
@@ -1219,6 +1226,7 @@ impl P {
             name,
             space,
             words,
+            align: ga.align.max(1),
             init,
             readonly: ga.readonly,
             export: ga.export,
@@ -1443,6 +1451,7 @@ const FLAG_SUFFIXES: &[(&str, fn(&mut Flags))] = &[
     ("vol", |f| f.vol = true),
     ("fast", |f| f.fast = true),
     ("nomem", |f| f.nomem = true),
+    ("al", |f| f.al = true),
 ];
 
 // TRLC-LINKS: REQ-TC-451

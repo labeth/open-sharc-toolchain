@@ -665,27 +665,36 @@ impl Sel<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-052
-    /// Loads a 40-bit float from two memory words (bits 39-8, then bits 7-0) through PX
-    /// (PGR 2-10).
+    /// Loads a 40-bit float from its two memory words (`sir::arith::f40_words`: PX1's image,
+    /// then PX2's) through the halves of PX (PGR 2-10); any address.
     fn emit_load_f40(&mut self, dst: Reg, pm: bool, a: Addr) {
-        let lo = self.r();
-        self.emit(MI::Ld(Reg::Sys(Sys::Px2), pm, a.clone()));
-        self.emit(MI::Ld(lo, pm, add_off(&a, 1)));
-        let sh = self.op1(Op1::LshiftI(24), lo);
-        self.emit(MI::Mov(None, Reg::Sys(Sys::Px1), sh));
+        self.emit(MI::Ld(Reg::Sys(Sys::Px1), pm, a.clone()));
+        self.emit(MI::Ld(Reg::Sys(Sys::Px2), pm, add_off(&a, 1)));
         self.emit(MI::Mov(None, dst, Reg::Sys(Sys::Px)));
     }
 
     // TRLC-LINKS: REQ-TC-052
-    /// Stores a 40-bit float to two memory words (bits 39-8, then bits 7-0) through PX
-    /// (PGR 2-10).
+    /// Stores a 40-bit float to its two memory words (`sir::arith::f40_words`) through the
+    /// halves of PX (PGR 2-10: a data register to PX fills the low 24 bits with zeros).
     fn emit_store_f40(&mut self, src: Reg, pm: bool, a: Addr) {
         self.emit(MI::Mov(None, Reg::Sys(Sys::Px), src));
-        self.emit(MI::St(Reg::Sys(Sys::Px2), pm, a.clone()));
-        let t = self.r();
-        self.emit(MI::Mov(None, t, Reg::Sys(Sys::Px1)));
-        let lo = self.op1(Op1::LshiftI(-24), t);
-        self.emit(MI::St(lo, pm, add_off(&a, 1)));
+        self.emit(MI::St(Reg::Sys(Sys::Px1), pm, a.clone()));
+        self.emit(MI::St(Reg::Sys(Sys::Px2), pm, add_off(&a, 1)));
+    }
+
+    // TRLC-LINKS: REQ-TC-1524
+    /// Loads a 40-bit float from an even address (`load.al`): the long word into PX, one
+    /// instruction (PGR 6-8).
+    fn emit_load_f40_lw(&mut self, dst: Reg, pm: bool, a: Addr) {
+        self.emit(MI::Ld(Reg::Sys(Sys::Px), pm, a));
+        self.emit(MI::Mov(None, dst, Reg::Sys(Sys::Px)));
+    }
+
+    // TRLC-LINKS: REQ-TC-1524
+    /// Stores a 40-bit float to an even address (`store.al`): PX as a long word.
+    fn emit_store_f40_lw(&mut self, src: Reg, pm: bool, a: Addr) {
+        self.emit(MI::Mov(None, Reg::Sys(Sys::Px), src));
+        self.emit(MI::St(Reg::Sys(Sys::Px), pm, a));
     }
 
     // TRLC-LINKS: REQ-TC-056

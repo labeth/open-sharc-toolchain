@@ -1172,7 +1172,7 @@ fn simulate(exe: &sharc_obj::Object, which: usize, args: &[(u64, u64)]) -> (Vec<
     let sym = |n: &str| exe.symbols.iter().find(|x| x.name == n).unwrap().value;
     let mut sim = simrun::load(exe).unwrap();
     let words = |sel: fn(&(u64, u64)) -> u64| {
-        let split = |v: u64| [(v >> 8) as u32, v as u32 & 0xff];
+        let split = sir::arith::f40_words;
         args.iter().flat_map(|x| split(sel(x))).collect::<Vec<_>>()
     };
     for (name, data) in [
@@ -1192,7 +1192,8 @@ fn simulate(exe: &sharc_obj::Object, which: usize, args: &[(u64, u64)]) -> (Vec<
     }
     let out = sym("_out");
     let mut word = |k: usize| simrun::read_dm32(&mut sim, out + k as u32).unwrap() as u64;
-    let got = (0..args.len()).map(|k| word(2 * k) << 8 | word(2 * k + 1) & 0xff);
+    let got = (0..args.len())
+        .map(|k| sir::arith::f40_from_words(word(2 * k) as u32, word(2 * k + 1) as u32));
     (got.collect(), cycles)
 }
 

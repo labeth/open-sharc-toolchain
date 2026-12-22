@@ -679,6 +679,7 @@ impl Parser<'_> {
             tag,
             fields: vec![],
             size: 0,
+            align: 1,
             complete: false,
             flexible: false,
             loc,
@@ -754,7 +755,7 @@ impl Parser<'_> {
             return;
         }
         let size = self.size_of(&spec.ty).unwrap_or(0);
-        let off = lay.place_anonymous(size);
+        let off = lay.place_anonymous(size, self.align_of(&spec.ty));
         lay.fields.push(Field {
             name: None,
             ty: spec.ty.clone(),
@@ -870,7 +871,7 @@ impl Parser<'_> {
                 return;
             }
         };
-        let off = lay.place_field(size);
+        let off = lay.place_field(size, self.align_of(&m.ty));
         lay.fields.push(Field {
             name: m.name,
             ty: m.ty,
@@ -900,6 +901,7 @@ impl Parser<'_> {
         let r = &mut self.tu.records[id as usize];
         r.fields = lay.fields;
         r.size = size;
+        r.align = lay.align;
         r.complete = true;
         r.flexible = lay.flexible;
     }
@@ -2781,6 +2783,8 @@ struct Layout {
     unit: Option<(u64, u32)>,
     /// The union size.
     max: u64,
+    /// The largest alignment of a member.
+    align: u64,
     flexible: bool,
 }
 
@@ -2793,6 +2797,7 @@ impl Layout {
             next: 0,
             unit: None,
             max: 0,
+            align: 1,
             flexible: false,
         }
     }
@@ -2811,14 +2816,15 @@ impl Layout {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// The offset of an anonymous member of `size` words.
-    fn place_anonymous(&mut self, size: u64) -> u64 {
+    /// The offset of an anonymous member of `size` words aligned to `align`.
+    fn place_anonymous(&mut self, size: u64, align: u64) -> u64 {
+        self.align = self.align.max(align);
         let off = if self.union() {
             0
         } else {
             self.close_unit();
-            let o = self.next;
-            self.next += size;
+            let o = self.next.next_multiple_of(align);
+            self.next = o + size;
             o
         };
         self.max = self.max.max(size);
@@ -2844,23 +2850,30 @@ impl Layout {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// The offset of a member of `size` words (an open bit-field unit is dropped).
-    fn place_field(&mut self, size: u64) -> u64 {
+    /// The offset of a member of `size` words aligned to `align` (an open bit-field unit is
+    /// dropped).
+    fn place_field(&mut self, size: u64, align: u64) -> u64 {
         self.unit = None;
-        let off = if self.union() { 0 } else { self.next };
+        self.align = self.align.max(align);
+        let off = if self.union() {
+            0
+        } else {
+            self.next.next_multiple_of(align)
+        };
         self.next = if self.union() { 0 } else { off + size };
         self.max = self.max.max(size);
         off
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// The size of the record.
+    /// The size of the record: a multiple of its alignment.
     fn size(&self) -> u64 {
-        match (self.kind, self.unit) {
+        let n = match (self.kind, self.unit) {
             (RecordKind::Struct, Some((o, _))) => self.next.max(o + 1),
             (RecordKind::Struct, None) => self.next,
             (RecordKind::Union, _) => self.max,
-        }
+        };
+        n.next_multiple_of(self.align)
     }
 }
 

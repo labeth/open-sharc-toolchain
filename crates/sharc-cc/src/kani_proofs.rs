@@ -528,12 +528,13 @@ fn bundle_multifunction_operand_groups_and_pairs() {
     kani::cover!(dual);
 }
 
-/// Symbolic `MoveKind` over all four hardware move classifications.
+/// Symbolic `MoveKind` over all five hardware move classifications.
 fn any_move_kind() -> MoveKind {
-    match kani::any::<u8>() & 0x3 {
+    match kani::any::<u8>() % 5 {
         0 => MoveKind::Post { pm: false },
         1 => MoveKind::Post { pm: true },
         2 => MoveKind::Single,
+        3 => MoveKind::Px,
         _ => MoveKind::Reg,
     }
 }

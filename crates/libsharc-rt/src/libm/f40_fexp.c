@@ -11,17 +11,17 @@ __f40 __sharc_frexp40(__f40 x, int *e)
 {
     lm40_bits v;
     v.f = x;
-    unsigned be = (v.w[0] >> 23) & 0xffu;
+    unsigned be = (v.w[LM40_HI] >> 23) & 0xffu;
     if (be == 0) {
         *e = 0;
-        return lm40_make(v.w[0] & 0x80000000u, 0);
+        return lm40_make(v.w[LM40_HI] & 0x80000000u, 0);
     }
     if (be == 0xffu) {
         *e = 0;
         return x;
     }
     *e = (int)be - 126;
-    v.w[0] = (v.w[0] & 0x807fffffu) | 0x3f000000u;
+    v.w[LM40_HI] = (v.w[LM40_HI] & 0x807fffffu) | 0x3f000000u;
     return v.f;
 }
 

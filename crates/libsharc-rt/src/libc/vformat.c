@@ -5,7 +5,7 @@
  * (also *), and the length modifiers hh h l ll j z t L (int and long are 32 bits; ll and j
  * read 64-bit arguments). Floating arguments are read as words, so the engine needs no
  * floating type: one word holds a float (a double of the default model, promoted), two words
- * a 40-bit value (bits 39-8, then 7-0; docs/abi.md), chosen per call by the mode (SC_D40 for
+ * a 40-bit value (bits 7-0 in the top byte, then bits 39-8; docs/abi.md), chosen per call by the mode (SC_D40 for
  * double, SC_LD40 for long double). The sink names the function that formats them (fpprintf.c),
  * so that the integer-only functions (iprintf.c) do not link it. Conversions the engine does not
  * know are printed as written. */
