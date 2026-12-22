@@ -1,0 +1,14 @@
+--- a/compiler/generator/wasm/wasm_code_container.cpp
++++ b/compiler/generator/wasm/wasm_code_container.cpp
+@@ -374,8 +374,9 @@
+     // Finally produce output stream
+     fBinaryOut.writeTo(*fOut);
+ 
+-    // Helper code: remove problematic characters for the JS side
+-    fHelper << flattenJSON1(json);
++    // the JSON as it is: a caller parses it, and quotes and backslashes carry meaning (the
++    // choices of a menu, escaped characters of a label)
++    fHelper << json;
+ }
+ 
+ // Auxiliary function for shared code in generateCompute
