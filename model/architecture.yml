@@ -165,6 +165,14 @@ architecture:
       a tool: nothing of it enters libsharc-rt. Documented in: tools/faust-sir/README.md.'
     tags:
     - tool:faust-sir
+  - id: FU-TC-EMBED
+    name: Toolchain in memory and in WebAssembly
+    group: FG-TC-COMPILER
+    prose: 'sharc-embed: compile, link, WCET analysis and the Faust licence gate as library calls from texts and bytes
+      to bytes and diagnostics, without files or processes; and tools/sharc-wasm, the build of that crate as a
+      WebAssembly module with its JavaScript side for a web page (ADR-TC-WASM). Documented in: docs/wasm.md.'
+    tags:
+    - crate:sharc-embed
   - id: FU-TC-POLICY
     name: Repository policy checks
     group: FG-TC-BINUTILS
@@ -379,6 +387,10 @@ architecture:
     name: Compiler and linker command lines
     protocol: sharc-cc and sharc-ld command lines (the other tools have their own interfaces below)
     owner: FU-TC-CC-DRIVER
+  - id: IF-TC-EMBED
+    name: In-memory toolchain
+    protocol: Rust API of sharc-embed and the JavaScript class Toolchain of tools/sharc-wasm/sharc.mjs over it
+    owner: FU-TC-EMBED
   - id: IF-TC-AS
     name: Assembler library and command line
     protocol: Rust API of sharc-as (assemble a source text into an object) and the sharc-as command line

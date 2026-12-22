@@ -43,6 +43,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: open-sharc-toolchain -> target
@@ -52,6 +53,9 @@ jobs:
       - name: clippy
         working-directory: open-sharc-toolchain
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: clippy (the toolchain in WebAssembly, docs/wasm.md)
+        working-directory: open-sharc-toolchain
+        run: scripts/lint.sh nostd
       - name: ALSA headers (the audio backend, on with --all-features)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - name: clippy (all features)

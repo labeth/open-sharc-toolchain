@@ -977,6 +977,52 @@ behavior:
       action: 'The module goes through the same pass pipeline and code generation as a lowered C translation unit (FLOW-TC-COMPILE-PASSES).'
       dataRefs:
       - DO-TC-SIR-MODULE
+  - id: FLOW-TC-EMBED
+    title: A page turns a Faust program into an object without a server
+    kind: data
+    frequency: on-demand
+    sourceRef: ACT-DSP-DEVELOPER
+    destinationRef: FU-TC-CC-DRIVER
+    description: 'Faust and the toolchain run as two WebAssembly modules in the page (ADR-TC-WASM, docs/wasm.md); no file and no process is involved.'
+    entry:
+    - embed-translate
+    exits:
+    - embed-build
+    steps:
+    - id: embed-translate
+      kind: integration_call
+      next:
+      - embed-call
+      ref: REF-FAUST-SIR
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: REF-FAUST-SIR
+      interfaceRef: IF-TC-FAUST-SIR
+      action: 'The page calls the WebAssembly build of Faust (tools/faust-sir/faust.mjs) and gets the sir module or C text and the description of the controls.'
+      dataRefs:
+      - DO-TC-FAUST-PROGRAM
+      - DO-TC-SIR-MODULE
+    - id: embed-call
+      kind: integration_call
+      next:
+      - embed-build
+      ref: FU-TC-EMBED
+      sourceRef: ACT-DSP-DEVELOPER
+      destinationRef: FU-TC-EMBED
+      interfaceRef: IF-TC-EMBED
+      action: 'The page passes the module, headers and options to the in-memory toolchain and gets the object, the image, the WCET report and the diagnostics.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+      - DO-TC-OBJECT
+    - id: embed-build
+      kind: integration_call
+      ref: FU-TC-CC-DRIVER
+      sourceRef: FU-TC-EMBED
+      destinationRef: FU-TC-CC-DRIVER
+      interfaceRef: IF-TC-CLI
+      action: 'The in-memory toolchain runs the phases of the compiler driver on the texts.'
+      dataRefs:
+      - DO-TC-SIR-MODULE
+      - DO-TC-OBJECT
   relationships:
   - type: contains
     from: FG-TC-ISA
@@ -1209,6 +1255,15 @@ behavior:
   - type: contains
     from: FG-TC-COMPILER
     to: FU-TC-FAUST-SIR
+  - type: contains
+    from: FG-TC-COMPILER
+    to: FU-TC-EMBED
+  - type: deployed_to
+    from: FU-TC-EMBED
+    to: DEP-DEV-PC
+  - type: depends_on
+    from: FU-TC-EMBED
+    to: IF-TC-CLI
   - type: deployed_to
     from: FU-TC-FAUST-SIR
     to: DEP-DEV-PC

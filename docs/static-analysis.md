@@ -22,7 +22,7 @@ tool as an error. Install the tools once:
 |---|---|---|---|
 | `fmt` | rustfmt | yes | defaults |
 | `clippy` | clippy, `-D warnings`, all targets | yes | `[workspace.lints]` in `Cargo.toml`, `clippy.toml` |
-| `nostd` | clippy for the embedded targets (`thumbv7em-none-eabihf`, `thumbv6m-none-eabi`) | yes | `NOSTD` in `scripts/lint.sh` |
+| `nostd` | clippy for crates that are also built for another target | yes | `NOSTD` in `scripts/lint.sh` |
 | `ratchet` | clippy with the lints main is not yet clean for, counted per crate | counts may not rise | `lint-ratchet.toml` |
 | `deny` | cargo-deny: advisories, licences, bans, sources | yes | `deny.toml` |
 | `machete` | cargo-machete: unused dependencies | yes | `machete-allow.txt` |
@@ -101,7 +101,8 @@ Never suppress a whole crate or file to get CI green: add the lint to the ratche
 ## In this repository
 
 - Workspace: `.` (all crates), clippy with default and with all features.
-- No embedded targets (`nostd` is empty). The C sources here are test inputs of the compiler
+- `nostd` checks `sharc-embed`, the compiler for a web page, for `wasm32-unknown-unknown`
+  (docs/wasm.md); there are no embedded targets. The C sources here are test inputs of the compiler
   (`crates/cfront/tests/corpus`, `crates/sharc-cc/tests/bench`) and the run-time library, built
   by `sharc-cc` itself; they are not checked as host C.
 - Assembly: `sharc-loopcheck` checks hardware-loop rules in the tests of the tools.

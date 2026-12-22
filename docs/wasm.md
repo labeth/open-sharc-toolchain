@@ -1,0 +1,68 @@
+# The toolchain in a web page
+
+Faust, the compiler, the assembler, the linker and the WCET analyser run in a browser, a worker or
+Node as two WebAssembly modules, without a server (ADR-TC-WASM). The object, the linked image and
+the WCET report are the bytes the native tools write for the same input and options.
+
+## Build
+
+    rustup target add wasm32-unknown-unknown
+    tools/sharc-wasm/build.sh [OUT]         # default OUT: target/sharc-wasm
+    tools/faust-sir/build-wasm.sh [OUT]     # default OUT: target/faust-wasm; needs emcc (4.0.23)
+
+The first writes `sharc.wasm` and `sharc.mjs`. The second writes to `OUT/dist` the Faust compiler
+(`libfaust-wasm.wasm`, `.mjs`), its libraries (`libfaust-wasm.data`), our entry points (`faust.mjs`),
+Faust's licence (`COPYING.txt`) and the exact source of the build (`SOURCE.txt`). A site that ships
+the Faust module ships all of `dist` (docs/third-party.md).
+
+## Use
+
+```js
+const faust = await Faust.load();
+const f = faust.translate({ source, name: 'gain', lang: 'sir' });       // or 'c': {text, json}
+const p = faust.webAssembly({ source, name: 'gain' });                  // {bytes, json}: a preview
+
+const tc = await Toolchain.load(fetch('sharc.wasm'));
+const m = tc.faust({ dsp: 'gain.dsp', name: 'gain', via: 'sir', raw: f.text });
+const options = ['-O2', '-ffast-math', '-fwcet-safe'];
+const o = tc.compile({ path: 'gain.sir', text: m.source, options });    // {object}
+const x = tc.link({ objects: [{ name: 'gain.o', bytes: o.object }] });  // {elf, map}
+const w = tc.wcet({ elf: x.elf, entry: '_computegain' });               // {cycles, text}
+```
+
+Every result has `ok` and `diagnostics` (`severity`, `file`, `line`, `col`, `message`; a line or
+column that is not known is 0). The calls block: run them in a worker. Faust itself names a line
+only for some errors, and never a column.
+
+- `files` of `Faust.translate` and `Faust.webAssembly` lie beside the source for that call.
+- `Faust.patchLibraries` changes the bundled libraries for later calls.
+- `files` of `Toolchain.compile` are the headers `#include` finds, before the built-in ones.
+- A Rust program uses the same calls through the crate `sharc-embed`; a crate that is itself built
+  for `wasm32-unknown-unknown` can also depend on `sharc-cc` and the other crates directly.
+
+## Limits
+
+- **`-fwcet-safe` or `-Os` is required.** Without them the compiler may bind a loop to a clocked
+  kernel, and the search for one needs a SAT solver in C++ that is not part of the module. Such a
+  compile is refused; it never gives other code than the native compiler.
+- One thread. The output does not depend on the number of threads, the time does.
+- Options that name files, outputs or profiles, or that start a prover, are refused.
+- A panic of the compiler ends the instance, not the page: the call returns the panic's text as a
+  diagnostic and the next call starts a new instance.
+- The first link of an instance compiles the run-time library, which takes seconds; later links use it.
+
+## The order of Faust's fields
+
+The C++ standard leaves the order in which a call's arguments are evaluated to the compiler, and
+Faust numbers its variables while it evaluates them. A Faust built by GCC and one built by clang
+(which Emscripten is) therefore order the fields of some programs differently. Both outputs are
+correct and compute the same, but the objects differ. To compare a page's objects with native ones
+bit for bit, build the native Faust with clang too, or give both compilers the same Faust output, as
+the test does.
+
+## Test
+
+    node --test tools/sharc-wasm/test.mjs
+
+builds each program of `crates/sharc-bench/faust` in WebAssembly and with the native tools and
+compares the objects, the images and the reports; the head of the file names its environment.

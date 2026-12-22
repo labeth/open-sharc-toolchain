@@ -61,3 +61,12 @@ inconsistent_struct_constructor = "warn"
 large_stack_arrays = "warn"
 large_types_passed_by_value = "warn"
 manual_assert = "warn"
+
+# The compiler for a web page (tools/sharc-wasm/build.sh, docs/wasm.md): small, no debug info.
+[profile.wasm]
+inherits = "release"
+debug = false
+strip = true
+lto = "fat"
+codegen-units = 1
+panic = "abort"

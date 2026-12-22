@@ -16,8 +16,9 @@ ROOT=$PWD
 # ---- per-repository settings ----------------------------------------------------------------
 # Cargo workspaces (directories with a [workspace] Cargo.toml) checked by fmt/clippy/deny/machete.
 WORKSPACES=(.)
-# no_std crates also checked for the embedded targets: "workspace:package:target[:features]".
-NOSTD=()
+# Crates also checked for another target: "workspace:package:target[:features]". sharc-embed is
+# the compiler for a web page (docs/wasm.md); `rustup target add wasm32-unknown-unknown`.
+NOSTD=(.:sharc-embed:wasm32-unknown-unknown:exports)
 # C checks (compile with warnings, clang-tidy, cppcheck): scripts/c-check.sh, if present.
 # ---------------------------------------------------------------------------------------------
 

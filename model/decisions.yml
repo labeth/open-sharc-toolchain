@@ -94,6 +94,7 @@ decisions:
 - id: ADR-TC-005
   title: MIT licence
   status: superseded
+  supersededBy: ADR-TC-009
   date: '2026-11-26'
   context: The toolchain should be usable by anyone, including for proprietary DSP code, and share code with the
     MIT simulator.
@@ -143,6 +144,8 @@ decisions:
 - id: ADR-TC-009
   title: MIT while no copyleft code is needed; relicense to GPL-3.0-or-later on proposal
   status: superseded
+  supersededBy: ADR-TC-LICENCE-GPL
+  supersedes: [ADR-TC-005]
   date: '2026-11-26'
   context: 'Owner decision: commercial reuse is not a goal and copyleft is fine. The project''s DSP code is GPL-3.0-or-later
     to use open GPL DSP code. MIT code is GPL-compatible, so the GPL parts can use this repository as it is.'
@@ -296,6 +299,7 @@ decisions:
 - id: ADR-TC-PERMISSIVE-DEPENDENCIES
   title: Third-party dependencies under permissive licences only
   status: superseded
+  supersededBy: ADR-TC-LICENCE-GPL
   date: '2026-11-28'
   context: The owner is considering a company and may keep parts closed; until that is decided no third-party copyleft
     code may enter any repository (WORKTREES.md, Licences). The cargo-deny allow-list admitted MPL-2.0, a file-level
@@ -1095,6 +1099,7 @@ decisions:
 - id: ADR-TC-LICENCE-GPL
   title: Tools GPL-3.0-or-later, run-time parts MIT
   status: accepted
+  supersedes: [ADR-TC-009, ADR-TC-PERMISSIVE-DEPENDENCIES]
   date: '2026-12-04'
   acceptedBy:
     actor: '@labeth'
@@ -2724,3 +2729,42 @@ decisions:
     lanes. Translation validation reports such a function as not modelled.
   - Native objects are reached through data registers only (no memcpy, no union view, no structure member); the
     pointer types do not convert, which the compiler reports.
+- id: ADR-TC-WASM
+  title: The toolchain in a web page as a WebAssembly module without a SAT solver
+  status: accepted
+  date: '2026-12-23'
+  acceptedBy:
+    actor: Claude Opus 5.6
+    role: ai-decides
+    date: '2026-12-23'
+    statement: 'ADR-TC-WASM is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-23. Rationale: (a) needs no
+      server and no C++ in the compiler''s module, and its output was the native tools'' for every program tried.
+      Options considered: (a) wasm32-unknown-unknown with an in-memory API and no solver (chosen), (b) a WASI or
+      Emscripten run-time library with the solver built in (rejected: a second C++ run-time library in the module
+      for a search that firmware builds switch off anyway), (c) a server (rejected: the page must work without
+      one). Cost accepted: no clocked loops and one thread in the page.'
+    independence: same-model
+  context: 'A page without a server has to turn a Faust program into a SHARC object that matches the native tools''
+    object. The compiler links a SAT solver in C++ (CaDiCaL, ADR-TC-KSYN-SAT), starts threads, reads files and asks
+    a clock, and Faust is a C++ program. wasm32-unknown-unknown has none of these. Only the search for the kernels
+    of clocked loops uses the solver, and -fwcet-safe and -Os switch it off. Options: (a) wasm32-unknown-unknown
+    with an in-memory API and no solver; (b) wasm32 with a WASI or Emscripten run-time library and CaDiCaL built in;
+    (c) a server that runs the native tools.'
+  decision: 'Option (a). The crate sharc-embed gives compile, link, WCET analysis and the Faust licence gate as calls
+    from texts to bytes and diagnostics; tools/sharc-wasm builds it as one module. The solver is left out by target
+    and not by a cargo feature, so no choice of features can take it from a native build. In WebAssembly a compile
+    with neither -fwcet-safe nor -Os is refused, and a solve that is reached all the same is an error, so the page
+    never gives other code than the native compiler. Faust stays a program of its own licence: tools/faust-sir
+    builds it with Emscripten as a second module, from the source tree of the native build.'
+  consequences:
+  - 'Clocked loops are not available in a page. Firmware and factory builds switch them off too (docs/design/clocking.md
+    4.25), so a page gives the code such a build ships; only a build for the average case can be faster natively.
+    Eight bench kernels (four of them Faust) compile the same with and without -fwcet-safe.'
+  - 'Measured on 2026-12-22 and 23 in Node 22 on a loaded machine: the 13 programs of crates/sharc-bench/faust give
+    the objects, linked images and WCET reports of the native tools built before this change; compiling one takes
+    0.3 to 14 s (native 0.1 to 12 s, with threads), the first link of an instance 4 to 8 s, for the run-time
+    library; the module is 15.9 MB, 3.3 MB with brotli; its memory 38 to 155 MB, 32 MB of it the stack.'
+  - One thread, so a page runs the calls in a worker.
+  - The library, the native tools and the module share one driver; there is no second compiler to keep equal.
+  - 'A Faust built by GCC and the WebAssembly one order the fields of some programs differently, because C++ leaves
+    the order of argument evaluation open (docs/wasm.md). Given the same Faust output the objects are the same.'
