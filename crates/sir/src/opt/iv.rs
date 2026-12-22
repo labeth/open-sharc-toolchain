@@ -31,13 +31,16 @@ struct SrCand {
     inv: Option<Value>,
     inv_minus: bool,
     conv: bool,
+    /// The constant factor of the whole index (`(i + inv) * scale`), 1 without one.
+    scale: i64,
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-216
 /// Loop strength reduction of addresses: inside a loop with an induction parameter `i`
 /// (`i' = i +/- c` on the single back edge), `ptradd base, e` with `e` = `i`, `i + inv`,
 /// `inv + i`, `inv - i` or `-(i32)i` (base and inv defined outside the loop) becomes a new pointer
-/// parameter stepped by the back edge, so the backend can use post-modify addressing.
+/// parameter stepped by the back edge, so the backend can use post-modify addressing. Such a
+/// sum times a constant (`(i + inv) * c`, the index of an element of `c` words) too.
 pub fn strength_reduce(f: &mut Function) {
     let mut guard = 0;
     while strength_reduce_one(f) && guard < 64 {
@@ -172,6 +175,42 @@ fn linear_index(
     scaled_counter(f, p, idx).map(|c| (c, None, false))
 }
 
+/// A sum of the counter and an invariant ([`linear_add_sub`]): the sign of the counter, the
+/// invariant, and whether the counter is subtracted from it.
+type Sum = (i64, Option<Value>, bool);
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216, REQ-TC-1560
+/// Matches `idx` as `(sign * p + inv) * c`, `c * (...)` or `(...) << k`: a sum with the
+/// counter scaled as a whole, the index of an element of several words (`x[j + i]` of a
+/// two-word type). Returns the sum's form ([`linear_add_sub`]) and `c` (`0 < |c| < 2^20`).
+fn scaled_sum(
+    f: &Function,
+    (body, p): (&BTreeSet<usize>, Value),
+    idx: Value,
+) -> Option<(Sum, i64)> {
+    let (db, di) = def_of(f, idx)?;
+    let i = &f.blocks[db].insts[di];
+    if i.flags.sat {
+        return None;
+    }
+    let small = |c: &i64| *c != 0 && c.abs() < 1 << 20;
+    let (sum, c) = match i.op {
+        Opcode::Mul => match (const_of(f, i.args[0]), const_of(f, i.args[1])) {
+            (_, Some(c)) => (i.args[0], c as i32 as i64),
+            (Some(c), _) => (i.args[1], c as i32 as i64),
+            _ => return None,
+        },
+        Opcode::Shl => {
+            let k = const_of(f, i.args[1]).filter(|k| (0..20).contains(k))?;
+            (i.args[0], 1i64 << k)
+        }
+        _ => return None,
+    };
+    let (sb, si) = def_of(f, sum)?;
+    let hit = linear_add_sub(f, (body, p), &f.blocks[sb].insts[si])?;
+    Some((hit, c)).filter(|(_, c)| small(c))
+}
+
 // TRLC-LINKS: REQ-TC-053, REQ-TC-216
 /// Matches `add`/`sub`/`neg` forms of `linear_index`.
 fn linear_add_sub(
@@ -273,8 +312,39 @@ fn find_sr_for_param(
     None
 }
 
-// TRLC-LINKS: REQ-TC-053, REQ-TC-216
-/// Scans block `b` for a matching `ptradd base, linear(p)` instruction.
+// TRLC-LINKS: REQ-TC-1560
+/// Whether `v` is the address of a 40-bit load or store of `f`, or becomes one in at most
+/// `depth` steps, each a further `ptradd` (a member of a structure) or the block parameter
+/// it is passed to (the pointer of an inner loop that was reduced before). The scaled sum
+/// ([`scaled_sum`]) is reduced for these only: a 40-bit access has no addressing by a
+/// data-register index, while code of one-word elements keeps the form it is measured with.
+fn addresses_f40(f: &Function, v: Value, depth: usize) -> bool {
+    let insts = f.blocks.iter().flat_map(|b| &b.insts);
+    let direct = |i: &Inst| match i.op {
+        Opcode::Load => i.args[0] == v && i.ty == Some(Type::F40),
+        Opcode::Store => i.args[0] == v && f.ty(i.args[1]) == Type::F40,
+        _ => false,
+    };
+    if insts.clone().any(direct) {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let next = |r: Value| addresses_f40(f, r, depth - 1);
+    let member = |i: &Inst| i.op == Opcode::PtrAdd && i.args[0] == v && i.result.is_some_and(next);
+    let passed = |t: &Target| {
+        let params = &f.blocks[t.block.0 as usize].params;
+        let at = |(k, a): (usize, &Value)| *a == v && params.get(k).is_some_and(|p| next(*p));
+        t.args.iter().enumerate().any(at)
+    };
+    let targets = f.blocks.iter().flat_map(|b| b.term.targets());
+    insts.clone().any(member) || targets.into_iter().any(passed)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216, REQ-TC-1560
+/// Scans block `b` for a matching `ptradd base, linear(p)` instruction, or the `ptradd` of
+/// a 40-bit access whose index is a scaled sum.
 fn find_sr_in_block(
     f: &Function,
     lp: &SimpleLoop,
@@ -284,9 +354,12 @@ fn find_sr_in_block(
         if pa.op != Opcode::PtrAdd || defined_in_body(f, &lp.body, pa.args[0]) {
             continue;
         }
-        let Some((sign, inv, inv_minus, conv)) =
-            match_ptradd_index(f, (&lp.body, p, pty), pa.args[1])
-        else {
+        let plain = match_ptradd_index(f, (&lp.body, p, pty), pa.args[1]).map(|m| (m, 1));
+        let scaled = || {
+            let ((sign, inv, inv_minus), c) = scaled_sum(f, (&lp.body, p), pa.args[1])?;
+            addresses_f40(f, pa.result?, 3).then_some(((sign, inv, inv_minus, false), c))
+        };
+        let Some(((sign, inv, inv_minus, conv), scale)) = plain.or_else(scaled) else {
             continue;
         };
         return Some(SrCand {
@@ -300,6 +373,7 @@ fn find_sr_in_block(
             inv,
             inv_minus,
             conv,
+            scale,
         });
     }
     None
@@ -337,6 +411,12 @@ fn emit_entry_offset(f: &mut Function, cand: &SrCand, p0: Value) -> (Vec<Inst>, 
         }
         None => p0,
     };
+    let off = if cand.scale != 1 {
+        let c = em.konst(pty, cand.scale);
+        em.push(Opcode::Mul, pty, vec![off, c])
+    } else {
+        off
+    };
     let off = if cand.conv {
         em.push(Opcode::Conv, Type::I32, vec![off])
     } else {
@@ -369,7 +449,10 @@ fn rewrite_sr_cand(f: &mut Function, lp: &SimpleLoop, cand: &SrCand) {
             f,
             out: &mut step_insts,
         };
-        let c = em.konst(Type::I32, (cand.sign * cand.step) as i32 as i64);
+        let c = em.konst(
+            Type::I32,
+            (cand.sign * cand.step * cand.scale) as i32 as i64,
+        );
         em.push(Opcode::PtrAdd, pt, vec![q, c])
     };
     f.blocks[lp.latch].insts.extend(step_insts);
