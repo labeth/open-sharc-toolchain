@@ -39,6 +39,7 @@ mod entry;
 mod flags;
 mod ims;
 mod postmod;
+mod pxrun;
 mod pxweb;
 mod ring;
 mod straight;
@@ -445,6 +446,13 @@ pub(crate) fn px_in_order() -> bool {
     PX_IN_ORDER.with(|c| c.get())
 }
 
+// TRLC-LINKS: REQ-TC-1564
+/// Schedules the straight-line runs of the allocated function `mf` that move 40-bit floats
+/// through PX ([`pxrun`]): spills, reloads and stack arguments beside the computations.
+pub fn px_runs(mf: &mut MFunc) {
+    pxrun::schedule_allocated(mf);
+}
+
 // TRLC-LINKS: REQ-TC-053
 /// Pipelines the eligible innermost hardware loops of the function for which `want(end
 /// label)` holds; returns the end labels of the loops it changed.
@@ -454,6 +462,7 @@ pub fn pipeline(mf: &mut MFunc, want: &dyn Fn(u32) -> bool) -> Vec<u32> {
     let mut changed = Vec::new();
     loop {
         let Some((d, e, cnt, end)) = next_loop(mf, &done) else {
+            pxrun::schedule_runs(mf);
             crate::listsched::run(mf);
             return changed;
         };

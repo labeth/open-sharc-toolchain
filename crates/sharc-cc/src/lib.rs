@@ -1913,6 +1913,16 @@ fn finish_passes(
     slptrial::finished(key, || finish_passes_fresh(hk, mf, used))
 }
 
+// TRLC-LINKS: REQ-TC-1563, REQ-TC-1564
+/// The stages for the 40-bit moves of allocated code: repeated moves through PX are
+/// dropped, then the straight-line runs with such moves are scheduled.
+fn px_stages(hk: &hooks::Active, mf: &mut MFunc) -> Result<(), Unsupported> {
+    hk.mir_stage("px_forward", mf, pxfwd::run)
+        .map_err(Unsupported)?;
+    hk.mir_stage("px_runs", mf, sched::px_runs)
+        .map_err(Unsupported)
+}
+
 // TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-171, REQ-TC-335, REQ-TC-386, REQ-TC-222, REQ-TC-232
 /// [`finish_passes`] made afresh.
 fn finish_passes_fresh(
@@ -1940,8 +1950,7 @@ fn finish_passes_fresh(
         .map_err(Unsupported)?;
     hk.mir_stage("peep", &mut mf, peep::run)
         .map_err(Unsupported)?;
-    hk.mir_stage("px_forward", &mut mf, pxfwd::run)
-        .map_err(Unsupported)?;
+    px_stages(hk, &mut mf)?;
     hk.mir_stage("branch_layout", &mut mf, branch::layout)
         .map_err(Unsupported)?;
     hk.run_mir(hooks::Point::AfterPeep, &mut mf)

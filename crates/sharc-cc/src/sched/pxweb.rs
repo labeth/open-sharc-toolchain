@@ -100,6 +100,24 @@ fn local(mf: &MFunc) -> bool {
     true
 }
 
+// TRLC-LINKS: REQ-TC-1564
+/// Whether the code `rest` after a straight-line run reads a half of PX the run left in it
+/// (a multifunction instruction of a pipelined loop next to the run): the run's last write
+/// of PX must then stay the last.
+pub(super) fn read_after(rest: &[MI]) -> bool {
+    let mut written = [false; 2];
+    for mi in rest {
+        let Some((u, d)) = flow(mi) else {
+            return false;
+        };
+        if u.into_iter().any(|h| !written[h]) {
+            return true;
+        }
+        d.into_iter().for_each(|h| written[h] = true);
+    }
+    false
+}
+
 // TRLC-LINKS: REQ-TC-1562
 /// The webs of `body`, a loop body of `mf`: `None` when it does not move through PX, when a
 /// half is read before the body writes it, or when PX is not [`local`] to its runs (the

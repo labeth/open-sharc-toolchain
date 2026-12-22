@@ -416,6 +416,34 @@ pub(crate) fn straight_deps(mf: &MFunc, ops: &[MI]) -> Vec<(usize, usize, i32)> 
     v
 }
 
+// TRLC-LINKS: REQ-TC-1564
+/// The operations, dependences and reservations of the straight-line run `run`, for
+/// [`super::pxrun`]: the dependences of [`straight_deps`], with `webs` without an order
+/// between the moves of different 40-bit values (PX as a resource, [`pxweb`]).
+pub(super) fn run_graph(
+    mf: &MFunc,
+    run: &[MI],
+    webs: bool,
+) -> (Vec<Op>, Vec<Edge>, flags::FlagRes) {
+    let cx = PlanCx {
+        px_webs: webs,
+        ..PlanCx::scalar()
+    };
+    let (ops, edges, fres) = build(mf, run, (&Assume::new(), &cx));
+    let mut edges: Vec<Edge> = edges.into_iter().filter(|e| e.dist == 0).collect();
+    let edge = |(from, to, lat)| Edge {
+        from,
+        to,
+        lat,
+        dist: 0,
+    };
+    let rebased = ops.iter().enumerate();
+    let order = rebased.filter_map(|(k, o)| o.rebase.map(|(m, _)| (m.min(k), m.max(k), 1)));
+    edges.extend(order.map(edge));
+    edges.extend(live_out_flag_deps(run).into_iter().map(edge));
+    (ops, edges, fres)
+}
+
 // TRLC-LINKS: REQ-TC-052
 /// (writer, last writer, 0) for every earlier writer of each flag group the last writer of
 /// that group in `ops` writes: nothing that changes the flags moves after it.

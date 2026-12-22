@@ -845,6 +845,43 @@ pub(super) fn search_ii(
     })
 }
 
+// TRLC-LINKS: REQ-TC-1564
+/// The shortest schedule of a straight-line run below `limit` instructions: every operation
+/// once, in one pass (no time at or after the length), as (length, times). The search
+/// starts at the longest dependence path and at the number of moves of PX, none of which
+/// shares an instruction with another.
+pub(super) fn schedule_run(
+    mf: &MFunc,
+    (ops, edges, fres): (&[Op], &[Edge], &FlagRes),
+    limit: i32,
+) -> Option<(i32, Vec<i32>)> {
+    let path = compute_heights(ops.len(), edges).into_iter().max()? + 1;
+    let half = |k: &Key| match k {
+        Key::Px(..) => true,
+        Key::R(r) => bundle::is_px(*r),
+        Key::Flags(_) => false,
+    };
+    let px = |o: &&Op| o.defs.iter().chain(&o.uses).any(half);
+    let moves = ops.iter().filter(px).count() as i32;
+    let fits = |ii: i32| {
+        let t = schedule(mf, (ops, edges, fres), ii)?;
+        t.iter().all(|x| *x < ii).then_some((ii, t))
+    };
+    let (mut lo, mut hi) = (path.max(moves), limit - 1);
+    if lo > hi {
+        return None;
+    }
+    let mut best = fits(hi)?;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        match fits(mid) {
+            Some(b) => (best, hi) = (b, mid),
+            None => lo = mid + 1,
+        }
+    }
+    Some(best)
+}
+
 // TRLC-LINKS: REQ-TC-424
 /// A SISD schedule `t` at `ii` with a multiplier/ALU pair whose operands no allocation can
 /// serve (bundle::groups_possible: the packer splits it, one more kernel instruction per
