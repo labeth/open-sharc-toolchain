@@ -69,33 +69,33 @@ and the host model).
 | fabsf, copysignf, truncf, floorf, ceilf, roundf, rintf, nearbyintf, lrintf, lroundf, modff, frexpf, ldexpf, scalbnf, logbf, ilogbf | 0 | 0 | all | 25-63 (ldexpf 26: one SCALB) |
 | fmodf, remainderf, fminf, fmaxf, nextafterf | 0 | 0 | pairs | 38-163 |
 | fdimf | 0.5 | 0.5 | pairs | |
-| sqrtf | 0.5 | 0.5 | all | 169 |
-| expf | 1 | 0.537 | all | 58 |
-| exp2f | 1 | 0.526 | all | 73 |
-| exp10f | 1 | 0.531 | all | 97 |
-| expm1f | 1.5 | 0.822 | all | 89 |
-| logf | 1 | 0.511 | all | 77 |
-| log2f | 1 | 0.511 | all | 86 |
-| log10f | 1 | 0.512 | all | 86 |
-| log1pf | 1.5 | 0.531 | all | 165 |
-| sinf | 1 | 0.796 | all | 88 |
-| cosf | 1 | 0.794 | all | 89 |
-| sincosf | 1 | as sinf, cosf | 1/257 | 121 |
-| tanf | 2 | 1.056 | all | 265 |
-| sinpif, cospif (C23) | 1 | 0.769, 0.785 | all | 172, 159 |
-| atanf | 2 | 1.020 | all | 171 |
-| asinf | 2 | 0.756 | all | 101 |
-| acosf | 2 | 0.733 | all | 93 |
-| atan2f | 2 | 1.44 | pairs | 260 |
-| sinhf | 2 | 1.600 | all | 168 |
-| coshf | 2 | 1.031 | all | 179 |
-| tanhf | 2 | 1.485 | all | 169 |
+| sqrtf | 0.5 | 0.5 | all | 76 |
+| expf | 1 | 0.537 | all | 55 |
+| exp2f | 1 | 0.526 | all | 70 |
+| exp10f | 1 | 0.531 | all | 82 |
+| expm1f | 1.5 | 0.822 | all | 81 |
+| logf | 1 | 0.511 | all | 74 |
+| log2f | 1 | 0.511 | all | 83 |
+| log10f | 1 | 0.512 | all | 83 |
+| log1pf | 1.5 | 0.531 | all | 136 |
+| sinf | 1 | 0.796 | all | 85 |
+| cosf | 1 | 0.794 | all | 86 |
+| sincosf | 1 | as sinf, cosf | 1/257 | 118 |
+| tanf | 2 | 1.056 | all | 242 |
+| sinpif, cospif (C23) | 1 | 0.769, 0.785 | all | 147, 135 |
+| atanf | 2 | 1.020 | all | 158 |
+| asinf | 2 | 0.756 | all | 91 |
+| acosf | 2 | 0.733 | all | 80 |
+| atan2f | 2 | 1.44 | pairs | 215 |
+| sinhf | 2 | 1.600 | all | 140 |
+| coshf | 2 | 1.031 | all | 159 |
+| tanhf | 2 | 1.485 | all | 143 |
 | asinhf | 1 | 0.529 | all | 275 |
 | acoshf | 1 | 0.548 | all | 273 |
 | atanhf | 1 | 0.556 | all | 245 |
-| powf | 1 | 0.523 | pairs | 359 |
-| hypotf | 1 | 0.500 | pairs | 184 |
-| cbrtf | 1 | 0.500 | all | 162 |
+| powf | 1 | 0.523 | pairs | 304 |
+| hypotf | 1 | 0.500 | pairs | 156 |
+| cbrtf | 1 | 0.500 | all | 146 |
 
 Monotonicity (exp, log, atan, tanh, sinh, asin, cbrt families, asinhf, acoshf, atanhf) and odd/even symmetry hold
 exactly on every input swept. Arguments of sinf/cosf/tanf with |x| >= 256 take the integer
@@ -147,23 +147,23 @@ prints them).
 
 | function | bound (ulp) | measured max (ulp) | over | cycles/call (2146x / 2156x) | method |
 |---|---|---|---|---|---|
-| exp | 1 | 0.531 | random | 147 / 164 | Tang's table method: x = (32m + j) ln2/32 + r, 2^(j/32) as hi + lo (32 entries), degree-5 minimax polynomial; Cody-Waite reduction in two parts |
-| exp2 | 1 | 0.527 | random | 143 / 157 | the same table; the reduction is exact; exp2(n) is exact |
-| exp10 | 1 | 0.532 | random | 150 / 165 | the same table, reduction by log10(2)/32 in two parts; exact for 10^0 .. 10^9 |
-| expm1 | 1 | 0.576 | random | 162 / 177 | \|x\| < 1/4: x + x^2/2 + x^3 Q(x) with x^2 exact; else 2^m T - 1 as an exact sum plus the small terms |
-| log | 1 | 0.500 | random | 299 / 332 | 64 cells with 8-bit reciprocals 1/c: z = m/c - 1 exact (as a pair), log1p(z) = z - z^2/2 + z^3 P(z) with z^2 exact; ln 2 and ln c as hi (2^-24 grid) + lo; ln x as a pair good to 2^-45 |
-| log2, log10 | 1 | 0.500, 0.500 | random | 357 / 389, 357 / 389 | the pair of log times 1/ln 2 or 1/ln 10 as pairs; exact for powers of 2 and of 10 |
-| log1p | 1 | 0.500 | random | 347 / 376 | 1 + x = u + c exactly (TwoSum), then log's kernel on u with c carried; -1/128 <= x < 1/64 directly |
-| sin, cos | 1 | 0.739, 0.744 | random | 305 / 346, 278 / 316 | \|x\| < 1600: Cody-Waite with pi/2 in four parts (98 bits), the reduced argument a pair; larger: Payne-Hanek in integers (128-bit window of 2/pi); minimax kernels on [-pi/4, pi/4], cos with x^2 exact |
-| sincos | 1 | as sin, cos | random | 431 / 486 | one reduction, both kernels |
+| exp | 1 | 0.531 | random | 147 / 163 | Tang's table method: x = (32m + j) ln2/32 + r, 2^(j/32) as hi + lo (32 entries), degree-5 minimax polynomial; Cody-Waite reduction in two parts |
+| exp2 | 1 | 0.527 | random | 138 / 153 | the same table; the reduction is exact; exp2(n) is exact |
+| exp10 | 1 | 0.532 | random | 145 / 167 | the same table, reduction by log10(2)/32 in two parts; exact for 10^0 .. 10^9 |
+| expm1 | 1 | 0.576 | random | 195 / 249 | \|x\| < 1/4: x + x^2/2 + x^3 Q(x) with x^2 exact; else 2^m T - 1 as an exact sum plus the small terms |
+| log | 1 | 0.500 | random | 332 / 384 | 64 cells with 8-bit reciprocals 1/c: z = m/c - 1 exact (as a pair), log1p(z) = z - z^2/2 + z^3 P(z) with z^2 exact; ln 2 and ln c as hi (2^-24 grid) + lo; ln x as a pair good to 2^-45 |
+| log2, log10 | 1 | 0.500, 0.500 | random | 410 / 503, 415 / 502 | the pair of log times 1/ln 2 or 1/ln 10 as pairs; exact for powers of 2 and of 10 |
+| log1p | 1 | 0.500 | random | 414 / 505 | 1 + x = u + c exactly (TwoSum), then log's kernel on u with c carried; -1/128 <= x < 1/64 directly |
+| sin, cos | 1 | 0.739, 0.744 | random | 318 / 375, 318 / 400 | \|x\| < 1600: Cody-Waite with pi/2 in four parts (98 bits), the reduced argument a pair; larger: Payne-Hanek in integers (128-bit window of 2/pi); minimax kernels on [-pi/4, pi/4], cos with x^2 exact |
+| sincos | 1 | as sin, cos | random | 455 / 554 | one reduction, both kernels |
 | tan | 1 | 0.866 | random | 669 / 784 | sin/cos or -cos/sin of the kernels' pairs: one division, its exact residual times a float reciprocal |
-| pow | 1 | 0.531 | pairs | 631 / 686 | e^(y ln\|x\|): the pair of log, y times it exact (Dekker), the exponential of the pair; exact results (2^n, 10^n, n^3) are exact |
-| cbrt | 1 | 0.526 | random | 240 / 258 | seed of x^(-1/3) and one Newton step without division, y0 cut to 16 bits so y0^3 is exact, then y0 + y0 rho (1/3 + 2 rho/9) |
+| pow | 1 | 0.531 | pairs | 723 / 886 | e^(y ln\|x\|): the pair of log, y times it exact (Dekker), the exponential of the pair; exact results (2^n, 10^n, n^3) are exact |
+| cbrt | 1 | 0.526 | random | 263 / 334 | seed of x^(-1/3) and one Newton step without division, y0 cut to 16 bits so y0^3 is exact, then y0 + y0 rho (1/3 + 2 rho/9) |
 | hypot | 1 | 0.500 | pairs | 623 / 847 | scaled x^2 + y^2 as an exact pair, its correctly rounded square root and one correction |
 | sqrt | 0.5 | 0.500 | random | 112 / 132 | `__sharc_fsqrt40`, correctly rounded (a call of `sqrt` is inline and calls it directly, 78 / 93 cycles; this is the function `&sqrt` names) |
-| sinpi, cospi (C23) | 1 | 0.727, 0.721 | random | 320 / 364, 289 / 331 | x = n/2 + r with r exact, pi r as a pair (Dekker), the kernels of sin and cos; exact at the multiples of 1/2 |
-| sinh | 1 | 0.551 | random | 391 / 470 | e^a/2 and e^-a/2 from exp's table as an exact part and a correction each: (A - B) + (a - b), the leading difference exact; \|x\| < 1/4: x + x^3 S(x^2); from 12.5 on e^a/2 |
-| cosh | 1 | 0.533 | random | 368 / 454 | the same halves: (A + B) + (a + b) |
+| sinpi, cospi (C23) | 1 | 0.727, 0.721 | random | 378 / 488, 333 / 405 | x = n/2 + r with r exact, pi r as a pair (Dekker), the kernels of sin and cos; exact at the multiples of 1/2 |
+| sinh | 1 | 0.551 | random | 375 / 506 | e^a/2 and e^-a/2 from exp's table as an exact part and a correction each: (A - B) + (a - b), the leading difference exact; \|x\| < 1/4: x + x^3 S(x^2); from 12.5 on e^a/2 |
+| cosh | 1 | 0.533 | random | 359 / 490 | the same halves: (A + B) + (a + b) |
 | tanh | 1 | 0.578 | random | 614 / 761 | the quotient of the two pairs: one division, its exact residual times a float reciprocal; \|x\| < 1/4: x + x^3 T(x^2); from 12.5 on +-1 |
 | asinh | 1 | 0.502 | random | 746 / 913 | ln(x + sqrt(x^2 + 1)) with log's kernel on a pair: x^2 + 1 exact, the square root corrected by (h - r^2)/(2r); from 2^20 on ln(2x) |
 | acosh | 1 | 0.500 | random | 742 / 912 | ln(x + sqrt(x^2 - 1)) likewise; near 1 the kernel keeps the relative accuracy of ln w around w = 1 |
@@ -271,15 +271,15 @@ the quotient with its sign.
 <!-- libm40b rows -->
 | function | method | bound (ulp) | measured max (ulp) | over | cycles/call 2146x | 2156x | provenance |
 |---|---|---|---|---|---|---|---|
-| trunc, floor, ceil, round, rint, nearbyint, lrint, lround, modf | \|x\| + 2^31 - 2^31 rounds to an integer (32-bit significand), then a step of one | 0 | 0 | edges | 68, 68, 68, 70, 64, 62, 76, 83, 104 | 76, 81, 81, 78, 70, 69, 83, 89, 109 | f40_round.c |
-| frexp, ldexp, scalbn, scalbln, logb, ilogb | exponent bits; multiplications by powers of two | 0 | 0 | edges | 59, 69, 69, 69, 47, 56 | 59, 83, 83, 83, 47, 65 | f40_fexp.c |
-| fabs, copysign, fmin, fmax, nextafter | sign bit, compares, encoding step | 0 | 0 | pairs | 35, 55, 51, 51, 118 | 45, 55, 56, 56, 118 | f40_minmax.c |
-| fdim | one subtraction | 0.5 | 0.5 | pairs | 50 | 56 | f40_minmax.c |
-| fmod, remainder, remquo | long division of the 32-bit significands, quotient rounded to even | 0 | 0 | pairs | 250, 269, 274 | 252, 270, 280 | f40_fmod.c |
+| trunc, floor, ceil, round, rint, nearbyint, lrint, lround, modf | \|x\| + 2^31 - 2^31 rounds to an integer (32-bit significand), then a step of one | 0 | 0 | edges | 67, 67, 67, 69, 61, 61, 77, 83, 110 | 78, 83, 83, 80, 72, 72, 86, 92, 124 | f40_round.c |
+| frexp, ldexp, scalbn, scalbln, logb, ilogb | exponent bits; multiplications by powers of two | 0 | 0 | edges | 58, 60, 60, 60, 47, 52 | 61, 79, 76, 76, 48, 63 | f40_fexp.c |
+| fabs, copysign, fmin, fmax, nextafter | sign bit, compares, encoding step | 0 | 0 | pairs | 28, 47, 46, 46, 138 | 39, 50, 53, 53, 155 | f40_minmax.c |
+| fdim | one subtraction | 0.5 | 0.5 | pairs | 40 | 48 | f40_minmax.c |
+| fmod, remainder, remquo | long division of the 32-bit significands, quotient rounded to even | 0 | 0 | pairs | 270, 289, 295 | 288, 306, 319 | f40_fmod.c |
 | atan | \|x\| <= 33/128: x + x^3 P(x^2), P degree 5; else table atan(j/64) (hi+lo) plus Taylor on \|t\| <= 1/128, t from one division with an exact numerator (pi/2 - for \|x\| > 1) | 1 | 0.547 | 10^6 | 234 | 283 | f40_atan.c; P: Remez, tests/libm40b.rs |
 | atan2 | as atan on the ratio scaled to [0, 1]; below 33/128 the quotient as a pair (exact residual) | 1 | 0.584 | 10^6 | 440 | 513 | f40_atan.c |
-| asin | \|x\| <= 1/2: x + x^3 Q(x^2), Q degree 8; else pi/2 - 2 asin(s), s = sqrt((1-\|x\|)/2) as 16 + 32 bits | 1 | 0.663 | 10^6 | 165 | 205 | f40_atan.c; Q: Remez |
-| acos | pi/2 - asin x, 2 asin s or pi - 2 asin s, as pairs | 1 | 0.643 | 10^6 | 152 | 197 | f40_atan.c |
+| asin | \|x\| <= 1/2: x + x^3 Q(x^2), Q degree 8; else pi/2 - 2 asin(s), s = sqrt((1-\|x\|)/2) as 16 + 32 bits | 1 | 0.663 | 10^6 | 181 | 223 | f40_atan.c; Q: Remez |
+| acos | pi/2 - asin x, 2 asin s or pi - 2 asin s, as pairs | 1 | 0.643 | 10^6 | 153 | 203 | f40_atan.c |
 <!-- end libm40b rows -->
 
 Provenance of the atan/asin constants: pi/2, pi and atan(j/64) are the exact values (Machin's
