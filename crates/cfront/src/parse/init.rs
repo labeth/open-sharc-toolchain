@@ -347,7 +347,7 @@ impl Parser<'_> {
         let v = self.convert_to(z, slot.ty);
         out.push(InitItem {
             offset: slot.off,
-            ty: item_type(&slot.ty),
+            ty: item_type(slot.ty),
             bitfield: slot.bf,
             value: v,
         });
@@ -426,7 +426,7 @@ impl Parser<'_> {
         let v = self.assign_convert(e, slot.ty, "initialization");
         out.push(InitItem {
             offset: slot.off,
-            ty: item_type(&slot.ty),
+            ty: item_type(slot.ty),
             bitfield: slot.bf,
             value: v,
         });

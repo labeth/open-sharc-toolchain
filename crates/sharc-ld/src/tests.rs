@@ -727,7 +727,7 @@ fn default_maps_give_40_bit_data_a_block() {
     for text in [memory::ADSP21469, include_str!("../mem/adsp21569.mem")] {
         let m = MemoryMap::parse(text).unwrap();
         let plain = m.alts.len() == 3 && m.regions.iter().all(|r| r.view != Width::W40);
-        assert!(plain && std::ptr::eq(m.for_data(false, false).unwrap(), &m));
+        assert!(plain && std::ptr::eq(m.for_data(false, false).unwrap(), &raw const m));
         for ((dm, pm), sec, want) in placed {
             let alt = m.for_data(dm, pm).unwrap();
             assert_eq!(block_of(alt, sec).as_deref(), want, "{sec} with {dm} {pm}");
