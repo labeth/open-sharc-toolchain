@@ -188,7 +188,7 @@ pub(crate) fn take(
         }
         return None;
     };
-    let at = std::time::Instant::now();
+    let at = sharc_ksyn::wall::Instant::now();
     let out = sharc_ksyn::idle::urgent(&spec.stop, || outcome(&spec.state))?;
     let how = if out.is_some() { "taken" } else { "stopped" };
     crate::clockk_diag::log(&format!("ahead: {how} after {:.1?}", at.elapsed()));

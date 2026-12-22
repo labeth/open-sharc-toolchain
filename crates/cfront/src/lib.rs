@@ -72,11 +72,16 @@ pub use diag::{Diag, Level, Loc};
 pub use pp::{Token, TokenKind};
 pub use types::FloatFormat;
 
+/// Texts of files held in memory, by path.
+pub type Files = std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>;
+
 /// Translation options.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     /// Directories searched by `#include` (in order), before the built-in headers.
     pub include_dirs: Vec<PathBuf>,
+    /// The files `#include` may read, by path (`None`: those on disk).
+    pub files: Option<Files>,
     /// `-D` definitions: name and optional replacement (`None` means `1`).
     pub defines: Vec<(String, Option<String>)>,
     /// `-U` names, applied after `defines`.

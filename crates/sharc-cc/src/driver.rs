@@ -69,7 +69,7 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
 
 use std::path::Path;
 
-pub use cfront::FloatFormat;
+pub use cfront::{Files, FloatFormat};
 
 /// The default memory description (crates/sharc-ld/mem/adsp21469.mem).
 pub const DEFAULT_MEM: &str = include_str!("../../sharc-ld/mem/adsp21469.mem");
@@ -220,6 +220,9 @@ pub struct Opts {
     /// kernel search cache of the `sharc-cc` command over `SIR_CLOCK_CACHE` and the
     /// per-user default (crate::clockk, docs/design/clocking.md 4.25).
     pub kernel_cache: Option<Option<String>>,
+    /// The files includes and `-T` may read, by path (`None`: those on disk). Set by callers
+    /// that hold their sources in memory (crates/sharc-embed), by no option.
+    pub files: Option<Files>,
 }
 
 impl Opts {
@@ -580,6 +583,46 @@ pub fn mark_float_abi(obj: &mut sharc_obj::Object, abi: sir::FloatAbi) {
     obj.flags |= sharc_obj::float_abi_flags(abi.double, abi.long_double);
 }
 
+/// The files of [`Opts::files`] as the assembler reads them.
+struct Held<'a>(&'a Files);
+
+impl sharc_as::pp::Fs for Held<'_> {
+    // TRLC-LINKS: REQ-TC-1570
+    fn read(&self, path: &Path) -> Option<String> {
+        self.0.get(path).cloned()
+    }
+}
+
+thread_local! {
+    /// Under [`hearing`]: the warnings said so far on this thread.
+    static HEARD: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+// TRLC-LINKS: REQ-TC-1572
+/// Reports a warning: to standard error, or to the caller of [`hearing`].
+pub(crate) fn say(w: &str) {
+    let mine = HEARD.with(|h| match h.borrow_mut().as_mut() {
+        Some(v) => {
+            v.push(w.to_string());
+            true
+        }
+        None => false,
+    });
+    if !mine {
+        eprintln!("{w}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1572
+/// Runs `f` and returns the warnings of the front end and the assembler with its result,
+/// instead of printing them.
+pub fn hearing<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let outer = HEARD.with(|h| h.replace(Some(Vec::new())));
+    let r = f();
+    let mine = HEARD.with(|h| h.replace(outer));
+    (r, mine.unwrap_or_default())
+}
+
 // TRLC-LINKS: REQ-TC-131
 /// Assembles text with sharc-as.
 pub fn assemble(text: &str, name: &str, o: &Opts) -> Result<sharc_obj::Object, String> {
@@ -598,14 +641,16 @@ pub fn assemble(text: &str, name: &str, o: &Opts) -> Result<sharc_obj::Object, S
         no_f1_loops: o.no_f1_loops,
         ..Default::default()
     };
-    let (obj, d) = sharc_as::assemble_str(name, text, &opts);
+    let (obj, d) = match &o.files {
+        Some(m) => sharc_as::assemble_with_fs((Path::new(name), text), &opts, &Held(m)),
+        None => sharc_as::assemble_str(name, text, &opts),
+    };
     for w in &d.warnings {
-        eprintln!("{}", w);
+        say(w);
     }
     obj.ok_or_else(|| d.errors.join("\n"))
 }
 
-/// The run-time library as objects: crt0 and the compiled C helpers.
 /// Options the run-time library is built with: `-Os` (its hot routines, the division and
 /// square-root helpers, carry `__attribute__((hot))`).
 pub fn runtime_opts() -> Opts {
@@ -615,27 +660,42 @@ pub fn runtime_opts() -> Opts {
     }
 }
 
+/// Named objects of a library, or why it did not compile: built once per process.
+type LibraryCache = std::sync::OnceLock<Result<Vec<(String, sharc_obj::Object)>, String>>;
+
+// TRLC-LINKS: REQ-TC-1578
+/// The run-time library as objects: crt0 and the compiled C helpers ([`runtime_library`]).
 pub fn runtime_objects(o: &Opts) -> Result<Vec<(String, sharc_obj::Object)>, String> {
-    if o.cpu.has_dp() {
-        return runtime_objects_plus(o.cpu);
-    }
+    runtime_library(o.cpu).map(<[_]>::to_vec)
+}
+
+// TRLC-LINKS: REQ-TC-1578
+/// The objects of [`runtime_objects`] for `cpu`, built once per process and processor.
+pub fn runtime_library(
+    cpu: sharc_isa::target::Cpu,
+) -> Result<&'static [(String, sharc_obj::Object)], String> {
+    static BASE: LibraryCache = LibraryCache::new();
+    static PLUS: LibraryCache = LibraryCache::new();
+    let built = if cpu.has_dp() {
+        PLUS.get_or_init(|| runtime_objects_plus(cpu))
+    } else {
+        BASE.get_or_init(runtime_objects_base)
+    };
+    built.as_deref().map_err(Clone::clone)
+}
+
+/// The ADSP-2146x run-time library: crt0, rt.c and softdouble.c.
+fn runtime_objects_base() -> Result<Vec<(String, sharc_obj::Object)>, String> {
     let ro = runtime_opts();
+    let a = Opts::default();
     let rt = to_asm(libsharc_rt::RT_C, "libsharc-rt/rt.c", &ro)?;
     let sd = to_asm(libsharc_rt::SOFTDOUBLE_C, "libsharc-rt/softdouble.c", &ro)?;
-    let _ = o;
+    let crt0 = assemble(libsharc_rt::CRT0_S, "libsharc-rt/crt0.s", &a)?;
+    let sd = assemble(&sd, "libsharc-rt/softdouble.s", &a)?;
     Ok(vec![
-        (
-            "crt0.o".into(),
-            assemble(libsharc_rt::CRT0_S, "libsharc-rt/crt0.s", &Opts::default())?,
-        ),
-        (
-            "rt.o".into(),
-            assemble(&rt, "libsharc-rt/rt.s", &Opts::default())?,
-        ),
-        (
-            "softdouble.o".into(),
-            assemble(&sd, "libsharc-rt/softdouble.s", &Opts::default())?,
-        ),
+        ("crt0.o".into(), crt0),
+        ("rt.o".into(), assemble(&rt, "libsharc-rt/rt.s", &a)?),
+        ("softdouble.o".into(), sd),
     ])
 }
 
@@ -684,8 +744,7 @@ pub fn libm_opts() -> Opts {
 /// The libm members as objects, one per source of `libsharc_rt::LIBM`, compiled once per
 /// process (the build does not depend on the program's options).
 pub fn libm_objects() -> Result<&'static [(String, sharc_obj::Object)], String> {
-    static CACHE: std::sync::OnceLock<Result<Vec<(String, sharc_obj::Object)>, String>> =
-        std::sync::OnceLock::new();
+    static CACHE: LibraryCache = LibraryCache::new();
     CACHE
         .get_or_init(|| libm_build(sharc_isa::target::Cpu::Adsp2146x))
         .as_deref()
@@ -694,8 +753,7 @@ pub fn libm_objects() -> Result<&'static [(String, sharc_obj::Object)], String> 
 
 /// [`libm_objects`] for SHARC+.
 pub fn libm_objects_plus() -> Result<&'static [(String, sharc_obj::Object)], String> {
-    static CACHE: std::sync::OnceLock<Result<Vec<(String, sharc_obj::Object)>, String>> =
-        std::sync::OnceLock::new();
+    static CACHE: LibraryCache = LibraryCache::new();
     CACHE
         .get_or_init(|| libm_build(sharc_isa::target::Cpu::Adsp2156x))
         .as_deref()
@@ -708,9 +766,8 @@ pub fn libm_objects_plus() -> Result<&'static [(String, sharc_obj::Object)], Str
 pub fn libm_f40_objects(
     cpu: sharc_isa::target::Cpu,
 ) -> Result<&'static [(String, sharc_obj::Object)], String> {
-    type Cache = std::sync::OnceLock<Result<Vec<(String, sharc_obj::Object)>, String>>;
-    static BASE: Cache = std::sync::OnceLock::new();
-    static PLUS: Cache = std::sync::OnceLock::new();
+    static BASE: LibraryCache = LibraryCache::new();
+    static PLUS: LibraryCache = LibraryCache::new();
     let cache = if cpu.has_dp() { &PLUS } else { &BASE };
     cache
         .get_or_init(|| libm_build_of(libsharc_rt::LIBM_F40, cpu))
@@ -811,9 +868,12 @@ fn reads_beside(o: &Opts) -> bool {
 pub fn link(objs: Vec<(String, sharc_obj::Object)>, o: &Opts) -> Result<sharc_ld::Output, String> {
     let mut inputs = Vec::new();
     if !o.nostdlib {
-        for (n, obj) in runtime_objects(o)? {
-            inputs.push(sharc_ld::Input { name: n, obj });
-        }
+        let objects = runtime_objects(o)?;
+        inputs.extend(
+            objects
+                .into_iter()
+                .map(|(name, obj)| sharc_ld::Input { name, obj }),
+        );
     }
     for (n, obj) in objs {
         inputs.push(sharc_ld::Input { name: n, obj });
@@ -826,10 +886,22 @@ pub fn link(objs: Vec<(String, sharc_obj::Object)>, o: &Opts) -> Result<sharc_ld
     sharc_ld::link_lazy((&inputs, &lazy), &mem, &opts).map_err(|e| e.to_string())
 }
 
+// TRLC-LINKS: REQ-TC-1570
+/// The text of file `f`: of [`Opts::files`] when given, else on disk.
+fn read_text(f: &str, o: &Opts) -> Result<String, String> {
+    match &o.files {
+        Some(m) => m
+            .get(Path::new(f))
+            .cloned()
+            .ok_or(format!("{f}: not found")),
+        None => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}")),
+    }
+}
+
 /// The memory map of `-T` (or the target's default map).
 fn memory_map(o: &Opts) -> Result<sharc_ld::memory::MemoryMap, String> {
     let memtext = match &o.memfile {
-        Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{}: {}", f, e))?,
+        Some(f) => read_text(f, o)?,
         None => default_mem(o.cpu).to_string(),
     };
     sharc_ld::memory::MemoryMap::parse(&memtext).map_err(|e| format!("memory map: {:?}", e))

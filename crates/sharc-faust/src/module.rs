@@ -91,22 +91,33 @@ fn struct_type<'a>(code: &'a str, name: &str) -> Result<&'a str, Error> {
 /// The module and header of the Faust program `dsp`, through `faust` (the backend's
 /// executable: faust-sir for [`Via::Sir`], a Faust for [`Via::C`]).
 pub fn build(dsp: &Path, via: Via, faust: &Path) -> Result<Module, Error> {
-    let name = c_name(dsp);
-    let shown = dsp.display().to_string();
     let req = Request {
-        name: name.clone(),
-        dsp: shown.clone(),
+        name: c_name(dsp),
+        dsp: dsp.display().to_string(),
         ..Request::default()
     };
+    let raw = match via {
+        Via::Sir => gen::faust_sir(faust, &req)?,
+        Via::C => gen::faust_c(faust, &req)?,
+    };
+    from_output(&req, via, &raw)
+}
+
+// TRLC-LINKS: REQ-TC-055
+// ENGMODEL-LINKS: DO-TC-FAUST-PROGRAM, DO-TC-SIR-MODULE
+/// The module and header of the program `req.dsp` from `raw`, what the backend `via` printed
+/// for it with `-single -cn NAME` (`req.name`); starts no process and reads no file.
+pub fn from_output(req: &Request, via: Via, raw: &str) -> Result<Module, Error> {
+    let (name, shown) = (req.name.clone(), &req.dsp);
     match via {
         Via::Sir => {
-            let sir = gen::faust_sir(faust, &req)?;
-            let notes = crate::licence::check(&crate::licence::sir_metadata_as_c(&sir))?;
-            let class = gen::sir_class(&sir, &name)
+            let sir = raw;
+            let notes = crate::licence::check(&crate::licence::sir_metadata_as_c(sir))?;
+            let class = gen::sir_class(sir, &name)
                 .ok_or_else(|| Error("no faust-sir class line in the SIR output".into()))?;
-            let top = comment(&shown, &notes);
+            let top = comment(shown, &notes);
             let header = header_file(&name, &top, &gen::sir_decls(&name, class.words));
-            let source = gen::sir_comment(&top) + &sir;
+            let source = gen::sir_comment(&top) + sir;
             Ok(Module {
                 name,
                 header,
@@ -115,8 +126,8 @@ pub fn build(dsp: &Path, via: Via, faust: &Path) -> Result<Module, Error> {
             })
         }
         Via::C => {
-            let p = gen::c_program(faust, &req)?;
-            let top = comment(&shown, &p.notes);
+            let p = gen::c_program_of(raw, req)?;
+            let top = comment(shown, &p.notes);
             let opaque = format!("typedef struct {{ float w[1]; }} {name};\n");
             let decls = gen::sir_decls(&name, 1).replace(&opaque, struct_type(&p.code, &name)?);
             let header = header_file(&name, &top, &decls);

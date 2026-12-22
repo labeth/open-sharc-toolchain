@@ -172,7 +172,8 @@ impl Tally {
 /// The threads [`map`] may use: `SIR_CLOCK_JOBS` (the budget the kernel search keeps to), one
 /// when `SHARC_CC_PAR_FUNCS` is off.
 pub(crate) fn jobs() -> usize {
-    if !sir::clock::settings::switch_on("SHARC_CC_PAR_FUNCS") {
+    // wasm32-unknown-unknown starts no threads; the output is the same at any count
+    if cfg!(target_family = "wasm") || !sir::clock::settings::switch_on("SHARC_CC_PAR_FUNCS") {
         return 1;
     }
     sir::clock::settings::number("SIR_CLOCK_JOBS").max(1) as usize

@@ -1346,7 +1346,7 @@ fn run_at_ii_round(
         return Ok(RoundStep::Next);
     }
     st.ran += 1;
-    let t0 = std::time::Instant::now();
+    let t0 = crate::wall::Instant::now();
     let miss = match judged(c, (ii, log), (&st.fix.p, &mut st.carry)) {
         Ok(sched) => return Ok(RoundStep::Hit(Box::new((sched, base)))),
         Err(Miss::Capped(note)) => return Err(Capped::loud(note)),

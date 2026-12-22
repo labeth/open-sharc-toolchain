@@ -12,9 +12,9 @@
 //! The phases nest (a colouring inside a placement's candidate, say), so each phase's time is
 //! inclusive of the phases it calls, and the phases do not add up to the run.
 
+use crate::wall::Instant;
 use std::cell::RefCell;
 use std::sync::OnceLock;
-use std::time::Instant;
 
 /// The phases counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

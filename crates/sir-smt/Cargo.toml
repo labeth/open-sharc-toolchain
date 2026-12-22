@@ -7,6 +7,10 @@ version.workspace = true
 
 [dependencies]
 sir = { path = "../sir" }
+
+# C++, built with the host's compiler: not on wasm32-unknown-unknown, where src/sat.rs answers
+# every solve with Sat::Capped, which its callers report as an error (docs/wasm.md)
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 cadical = "0.1.16"
 
 [dev-dependencies]
