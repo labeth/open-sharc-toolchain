@@ -68,3 +68,4 @@ pub mod text;
 pub mod timing;
 mod timing_plus;
 pub mod validate;
+pub mod wall;

@@ -755,7 +755,7 @@ fn synth(text: &str, cpu: Cpu) -> Result<Synth, String> {
     // Under the diagnosis the engine logs each II's first miss to standard error.
     b.log |= crate::clockk_diag::on();
     let file = crate::clockk_diag::request(text, (cpu, &cx, &b));
-    let at = std::time::Instant::now();
+    let at = sharc_ksyn::wall::Instant::now();
     let found = synth_of(&desc, &cx, b);
     if let Some(file) = file {
         let how = found.as_ref().map(|s| format!("II {}", s.1));
@@ -1010,7 +1010,7 @@ fn synth_raced(texts: &[String], (cpu, whole): (Cpu, bool)) -> Vec<Option<Result
     let request =
         |(t, cx): (&String, &Option<Ctx>)| crate::clockk_diag::request(t, (cpu, cx.as_ref()?, &b));
     let files: Vec<Option<String>> = texts.iter().zip(&cxs).map(request).collect();
-    let at = std::time::Instant::now();
+    let at = sharc_ksyn::wall::Instant::now();
     let parsed: Vec<&Ctx> = cxs.iter().flatten().collect();
     let mut scheds = schedule_raced(&parsed, (&b, whole)).into_iter();
     let emit = |(d, cx): (&Result<sharc_ksyn::desc::Desc, String>, &Option<Ctx>)| match (d, cx) {
