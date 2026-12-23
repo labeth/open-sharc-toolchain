@@ -2608,10 +2608,10 @@ decisions:
     terminator stood for __builtin_unreachable. The verifier accepts `unreachable`, translation validation excludes
     the inputs that reach it, and the backend emits IDLE and a jump back to it. So the unroll-and-jam pass, which
     left one block of a nest without its end, produced code that stopped the processor, and no check noticed
-    (REQ-TC-1601).'
+    (REQ-TC-1611).'
   decision: 'Alternative 3. `open` (sir::Term::Open) is the end of a new block and of a block a pass has emptied.
     `unreachable` is written only for the source. The verifier refuses a reachable open block; sharc-cc verifies
-    each module before instruction selection, in release builds too (REQ-TC-1602).'
+    each module before instruction selection, in release builds too (REQ-TC-1612).'
   consequences:
   - A pass that forgets an edge gives a compile error that names the function and the block.
   - Code after __builtin_unreachable in the same block is dead now; the frontend used to overwrite the promise

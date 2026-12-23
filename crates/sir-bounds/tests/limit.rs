@@ -36,7 +36,7 @@ fn chain(n: u32) -> String {
     )
 }
 
-// TRLC-LINKS: REQ-TC-1600
+// TRLC-LINKS: REQ-TC-1610
 #[test]
 fn a_program_that_needs_more_steps_than_the_limit_gets_no_verdict() {
     let a = analyze(&chain(800), "entry run\nsteps 200000\n");
@@ -46,7 +46,7 @@ fn a_program_that_needs_more_steps_than_the_limit_gets_no_verdict() {
     assert!((200_000..200_100).contains(&steps(&a)), "{}", a.header);
 }
 
-// TRLC-LINKS: REQ-TC-1600
+// TRLC-LINKS: REQ-TC-1610
 #[test]
 fn the_limit_is_a_count_that_every_run_reaches_at_the_same_place() {
     let c = chain(40);
@@ -59,7 +59,7 @@ fn the_limit_is_a_count_that_every_run_reaches_at_the_same_place() {
     assert!(!with(needed - 1).converged);
 }
 
-// TRLC-LINKS: REQ-TC-1600
+// TRLC-LINKS: REQ-TC-1610
 #[test]
 fn what_is_remembered_of_the_memory_counts_too() {
     // as many stores, to words of their own and to one word: each one goes over what is remembered
@@ -77,7 +77,7 @@ fn what_is_remembered_of_the_memory_counts_too() {
     assert!(apart > 4 * together, "{apart} and {together}");
 }
 
-// TRLC-LINKS: REQ-TC-1600
+// TRLC-LINKS: REQ-TC-1610
 #[test]
 fn functions_without_a_caller_count_too() {
     let c = format!(
@@ -92,7 +92,7 @@ fn functions_without_a_caller_count_too() {
     assert!(!a.converged && a.results.is_empty());
 }
 
-// TRLC-LINKS: REQ-TC-1600, REQ-TC-122
+// TRLC-LINKS: REQ-TC-1610, REQ-TC-122
 #[test]
 fn no_list_is_written_or_accepted_from_a_check_that_gave_up() {
     let d = std::env::temp_dir().join(format!("sir-bounds-limit-{}", std::process::id()));

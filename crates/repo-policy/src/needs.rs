@@ -10,7 +10,7 @@ pub const REQUIRE: &str = "SHARC_TEST_REQUIRE";
 /// The proof tests' solvers, for [`have`].
 pub const SOLVERS: &str = "z3 and cvc5";
 
-// TRLC-LINKS: REQ-TC-1603, REQ-TC-1604
+// TRLC-LINKS: REQ-TC-1613, REQ-TC-1614
 /// Whether a test that needs `what` can run: `found`, or a note that it is skipped.
 ///
 /// # Panics

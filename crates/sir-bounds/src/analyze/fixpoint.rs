@@ -161,7 +161,7 @@ impl<'m> Analyzer<'m> {
     }
 
     // ENGMODEL-LINKS: TR-BOUNDS-STEP-LIMIT, TR-BOUNDS-FROZEN-LIMIT, EVT-SM-BOUNDS-STEPS-SPENT
-    // TRLC-LINKS: REQ-TC-1600
+    // TRLC-LINKS: REQ-TC-1610
     /// Whether the check has used up its steps: it then ends at once, and proves nothing.
     fn spent(&self) -> bool {
         self.steps > self.cfg.steps.unwrap_or(MAX_STEPS)

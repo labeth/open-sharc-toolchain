@@ -940,7 +940,7 @@ impl Uses {
     }
 }
 
-// TRLC-LINKS: REQ-TC-450, REQ-TC-1602
+// TRLC-LINKS: REQ-TC-450, REQ-TC-1612
 /// The uses and instructions of block `bb.1` (number `bb.0`), then its terminator.
 fn block_ok(ck: &Ck, uses: &Uses, bb: (u32, &BlockData)) -> VResult {
     let (bi, b) = bb;

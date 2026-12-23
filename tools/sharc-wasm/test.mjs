@@ -124,7 +124,7 @@ assert.notEqual(programs.length, 0, `no program in ${bench}`);
 
 const usedToolchain = new Toolchain(sharcModule);
 
-// TRLC-LINKS: REQ-TC-1574, REQ-TC-1605
+// TRLC-LINKS: REQ-TC-1574, REQ-TC-1615
 /** One instance makes every program, as a page does: what it made before may not show, nor an error. */
 function sameAsNative(path, t) {
   const file = basename(path);
@@ -139,14 +139,14 @@ function sameAsNative(path, t) {
 }
 for (const path of programs) test(`sameAsNative ${basename(path)}`, (t) => sameAsNative(path, t));
 
-// TRLC-LINKS: REQ-TC-1605
+// TRLC-LINKS: REQ-TC-1615
 /** The SIR and the C text one Faust instance makes of a program. */
 function outputs(instance, path) {
   const program = { source: readFileSync(path, 'utf8'), name: 'again', file: basename(path) };
   return ['sir', 'c'].map((lang) => done(instance.translate({ ...program, lang })).text);
 }
 
-// TRLC-LINKS: REQ-TC-1605
+// TRLC-LINKS: REQ-TC-1615
 /** What an instance made of a program may not depend on what it translated before, nor on an error. */
 async function sameFaustAfterOthers() {
   const used = await Faust.load();

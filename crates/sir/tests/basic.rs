@@ -125,7 +125,7 @@ bb0(%0: f32, %1: f32):
 }
 "#;
 
-// TRLC-LINKS: REQ-TC-1602
+// TRLC-LINKS: REQ-TC-1612
 /// A pass that adds a block and forgets its end leaves it open, not promised unreachable.
 #[test]
 fn a_new_block_is_open() {
@@ -144,7 +144,7 @@ fn a_new_block_is_open() {
     );
 }
 
-// TRLC-LINKS: REQ-TC-1602
+// TRLC-LINKS: REQ-TC-1612
 #[test]
 fn reachable_open_block_is_refused() {
     let src = "func @f(i1) {

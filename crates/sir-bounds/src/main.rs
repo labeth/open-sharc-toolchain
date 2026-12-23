@@ -275,7 +275,7 @@ fn check_baseline(
     Ok(errs.is_empty() && converged)
 }
 
-// TRLC-LINKS: REQ-TC-122, REQ-TC-1600
+// TRLC-LINKS: REQ-TC-122, REQ-TC-1610
 /// Writes the lists the command asks for; a check that gave up has nothing to list.
 fn write_lists(a: &Args, used: &BTreeMap<String, usize>, converged: bool) -> Result<(), String> {
     let gave_up = "the check gave up at its limit of steps: no list is written";

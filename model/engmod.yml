@@ -744,13 +744,13 @@ publications:
   - REQ-TC-1595
   - REQ-TC-1596
   - REQ-TC-1597
-  - REQ-TC-1600
-  - REQ-TC-1601
-  - REQ-TC-1602
-  - REQ-TC-1603
-  - REQ-TC-1604
-  - REQ-TC-1605
-  - REQ-TC-1606
+  - REQ-TC-1610
+  - REQ-TC-1611
+  - REQ-TC-1612
+  - REQ-TC-1613
+  - REQ-TC-1614
+  - REQ-TC-1615
+  - REQ-TC-1616
 inferenceHints:
   exclude:
   - target/**

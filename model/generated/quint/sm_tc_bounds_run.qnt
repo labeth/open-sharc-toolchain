@@ -129,7 +129,7 @@ module sm_tc_bounds_run {
   }
   // INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT protects REQ-TC-122
   val inv_bounds_gate_needs_baseline_and_fixpoint = ((state == StateBoundsPassed) and v_gated) implies ((v_newUses == 0) and v_converged)
-  // INV-BOUNDS-FROZEN-NEEDS-FIXPOINT protects REQ-TC-1600
+  // INV-BOUNDS-FROZEN-NEEDS-FIXPOINT protects REQ-TC-1610
   val inv_bounds_frozen_needs_fixpoint = (state == StateBoundsFrozen) implies v_converged
   // INV-BOUNDS-FAILED-HAS-CAUSE protects REQ-TC-122
   val inv_bounds_failed_has_cause = (state == StateBoundsFailed) implies ((v_newUses > 0) or not(v_converged))

@@ -18,7 +18,7 @@ use crate::mir::{MFunc, Reg, MI};
 use sir::{Function, Term};
 use std::collections::BTreeMap;
 
-// TRLC-LINKS: REQ-TC-1606
+// TRLC-LINKS: REQ-TC-1616
 /// The nodes of `next` (successor lists) that a path leads to from `from`.
 fn reached(next: &[Vec<usize>], from: impl IntoIterator<Item = usize>) -> Vec<bool> {
     let mut seen = vec![false; next.len()];
@@ -31,7 +31,7 @@ fn reached(next: &[Vec<usize>], from: impl IntoIterator<Item = usize>) -> Vec<bo
     seen
 }
 
-// TRLC-LINKS: REQ-TC-1606
+// TRLC-LINKS: REQ-TC-1616
 /// A node that a path leads to from node 0 and that has no path to any of `ends`.
 fn stuck(next: &[Vec<usize>], ends: Vec<usize>) -> Option<usize> {
     let mut back = vec![Vec::new(); next.len()];
@@ -47,7 +47,7 @@ fn stuck(next: &[Vec<usize>], ends: Vec<usize>) -> Option<usize> {
         .position(|(here, ends)| here && !ends)
 }
 
-// TRLC-LINKS: REQ-TC-1606
+// TRLC-LINKS: REQ-TC-1616
 /// Whether every block of `f` that can run can go on to a return. A block that a pass left open
 /// ([`Term::Open`]) counts as one that returns: it is a mistake, not a wish of the source, so
 /// the code that stands for it has to end as well.
@@ -67,7 +67,7 @@ pub(crate) fn all_return(f: &Function) -> bool {
     stuck(&next, (0..next.len()).filter(returns).collect()).is_none()
 }
 
-// TRLC-LINKS: REQ-TC-1606
+// TRLC-LINKS: REQ-TC-1616
 /// Whether `m` leaves the function for good: a return, or assembly that may be one. Any other
 /// indirect jump is a call (docs/abi.md) and comes back.
 fn leaves(m: &MI) -> bool {
@@ -82,7 +82,7 @@ fn leaves(m: &MI) -> bool {
     )
 }
 
-// TRLC-LINKS: REQ-TC-1606
+// TRLC-LINKS: REQ-TC-1616
 /// The instructions that may run after instruction `k` of `mf`; the index past the last one
 /// stands for running on past the end. The delay slots of a jump that is always taken are left out.
 fn successors(mf: &MFunc, labels: &BTreeMap<u32, usize>, k: usize) -> Result<Vec<usize>, String> {
@@ -98,7 +98,7 @@ fn successors(mf: &MFunc, labels: &BTreeMap<u32, usize>, k: usize) -> Result<Vec
     })
 }
 
-// TRLC-LINKS: REQ-TC-1606
+// TRLC-LINKS: REQ-TC-1616
 /// Checks the paths of the finished function `mf` (module doc).
 pub fn check(mf: &MFunc) -> Result<(), String> {
     let n = mf.insts.len();
@@ -145,7 +145,7 @@ mod tests {
         })
     }
 
-    // TRLC-LINKS: REQ-TC-1606
+    // TRLC-LINKS: REQ-TC-1616
     /// A jump to itself on one side of a branch, as `unreachable` is written.
     #[test]
     fn a_path_that_cannot_return() {
@@ -165,7 +165,7 @@ mod tests {
         func(true, side(MI::Ret)).unwrap();
     }
 
-    // TRLC-LINKS: REQ-TC-1606
+    // TRLC-LINKS: REQ-TC-1616
     /// The end of the code is reached by falling through, by a branch not taken and after a call.
     #[test]
     fn a_path_past_the_end() {
@@ -186,14 +186,14 @@ mod tests {
         func(true, vec![MI::Raw("RTS;".into())]).unwrap();
     }
 
-    // TRLC-LINKS: REQ-TC-1606
+    // TRLC-LINKS: REQ-TC-1616
     #[test]
     fn a_missing_label() {
         let e = func(false, vec![MI::Jump(None, 7, false)]).unwrap_err();
         assert!(e.contains("missing label 7"), "{e}");
     }
 
-    // TRLC-LINKS: REQ-TC-1606
+    // TRLC-LINKS: REQ-TC-1616
     #[test]
     fn functions_that_are_written_not_to_return() {
         let returns = |body: &str| {
@@ -207,7 +207,7 @@ mod tests {
         assert!(!returns("if (n) __builtin_unreachable();"));
     }
 
-    // TRLC-LINKS: REQ-TC-1602, REQ-TC-1606
+    // TRLC-LINKS: REQ-TC-1612, REQ-TC-1616
     /// A block that a pass forgot is none of the source's: its function is held to both rules.
     #[test]
     fn an_open_block_is_not_a_wish_of_the_source() {
