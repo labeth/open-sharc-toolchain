@@ -1270,6 +1270,27 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sir-bounds report.rs tests baseline_counts_only_fall and keys_survive_code_movement.
+- id: REQ-TC-1600
+  title: A memory check that is not finished gives no verdict
+  text: If the memory check reaches its limit of steps, then the toolchain shall end the check, say that it did not
+    converge and give no access a verdict.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. The limit is a count of steps, not a time, so that it ends at the
+    same place on every machine. It covers the fixpoint, the functions without a caller and the recording pass.
+    crates/sir-bounds analyze/fixpoint.rs spent, analyze/mod.rs MAX_STEPS and FACTS_PER_STEP, directive steps.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the coordinating agent chose a count of
+    steps over a count of passes, which let the wait grow with the length of the program.
+  realizes:
+  - CAP-TC-ANALYSIS
+  category: functional
+  appliesTo:
+  - FU-TC-SIR-BOUNDS
+  - SM-TC-BOUNDS-RUN
+  verificationMethods:
+  - test
+  verificationCriteria: sir-bounds tests/limit.rs (a program over the limit, one just under it, functions without a
+    caller, what is remembered of the memory, and no list of accepted uses written).
 - id: REQ-TC-133
   title: Branch layout never lengthens a path
   text: When the compiler compiles a translation unit, the toolchain shall lay out the branches of each function so

@@ -297,6 +297,7 @@ impl<'m> Analyzer<'m> {
             defs,
             thresholds,
             passes: 0,
+            steps: 0,
             converged: false,
             addr_taken: addr_taken_funcs(m),
             trace: std::env::var_os("SIR_BOUNDS_TRACE").is_some(),

@@ -31,8 +31,8 @@
 //!                                             calls beyond are merged into the last one, so the
 //!                                             verdict may become "possibly out of bounds", and
 //!                                             never "proven" for want of a context
-//! passes 40                                   passes over the program before the check gives up
-//!                                             (default 150): a limit in steps, so that the verdict is
+//! steps 20000000                              steps before the check gives up
+//!                                             (default 4500000): a count, so that the verdict is
 //!                                             the same on every machine
 //! extern-data _tbl 256                        size in words of a data symbol defined in asm
 //! read-only inputs _tbl                       a store to these is an error: `inputs` is what a block class is given to
@@ -46,7 +46,8 @@
 //!                                             of the objects whose addresses its words hold)
 //! asm-ref dsp/lib/fx_kern.c fx_copy fx_damp   assembly functions analysed through their C
 //!                                             reference (the file built with -DDSP_HOST)
-//! havoc rx_ring spi_dma_rx_done              objects written by DMA or assembly: any value
+//! havoc rx_ring spi_dma_rx_done              objects written by DMA or assembly: any value (a
+//!                                             volatile object has any value without it)
 //! asm-pure dm_ifloor                          assembly function without memory accesses
 //! blockclass n_in=1 n_out=2 n_params=3 state=5 init=6 param=7 process=8 event=9 reset=10
 //!            idle=11 words=12 buf=32 n=32 event_max=60 [event_kinds=1:2,2:1,7:n]
@@ -160,8 +161,8 @@ pub struct Config {
     pub allocs: Vec<Alloc>,
     /// Call contexts kept per function (else [`crate::analyze::MAX_CTX`]).
     pub contexts: Option<usize>,
-    /// Passes before the check gives up (else [`crate::analyze::MAX_PASSES`]).
-    pub passes: Option<u32>,
+    /// Steps before the check gives up (else [`crate::analyze::MAX_STEPS`]).
+    pub steps: Option<u64>,
     pub extern_data: Vec<(String, u32)>,
     /// What may only be read: global data, and `inputs` for what a block class is given.
     pub read_only: Vec<String>,
@@ -421,7 +422,7 @@ impl Parser<'_> {
         match l.w[0] {
             "root" | "flags" | "source" | "optimize-list" | "exclude" | "mem" => self.sources(l),
             "owned-defines" | "owned" | "defines" | "dma-reg" | "dma-tcb" => self.memory(l),
-            "entry" | "entry-any" | "entry-with" | "alloc" | "contexts" | "passes"
+            "entry" | "entry-any" | "entry-with" | "alloc" | "contexts" | "steps"
             | "extern-data" | "read-only" | "havoc" => self.program(l),
             "asm" | "asm-ref" | "asm-pure" | "blockclass" => self.contracts(l),
             "review" | "assume" => self.accepted(l),
@@ -622,9 +623,9 @@ impl Parser<'_> {
                 l.need(2)?;
                 self.c.contexts = Some(l.num(l.w[1])? as usize);
             }
-            "passes" => {
+            "steps" => {
                 l.need(2)?;
-                self.c.passes = Some(l.num(l.w[1])? as u32);
+                self.c.steps = Some(l.num(l.w[1])?);
             }
             _ => self.data(l)?,
         }

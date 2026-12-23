@@ -282,7 +282,11 @@ impl Analyzer<'_> {
         let space = ptr_space(self.m.funcs[at.fi].ty(inst.args[0]));
         self.check(at, (&p, words, space), (AccessKind::Load, vals.st));
         self.regions.stride = self.stride_of(at.fi, inst.args[0], vals);
-        let v = self.load(&p, words, rt.unwrap_or(Type::U32));
+        // a volatile word may be written from outside the program: any value
+        let v = match inst.flags.vol {
+            true => AbsVal::Top,
+            false => self.load(&p, words, rt.unwrap_or(Type::U32)),
+        };
         self.regions.stride = None;
         let v = coerce(v, rt.unwrap_or(Type::U32));
         let key = self.mem_key(at.fi, inst.args[0], vals);
