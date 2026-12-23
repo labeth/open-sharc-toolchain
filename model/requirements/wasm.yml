@@ -38,7 +38,8 @@ requirements:
   - FLOW-TC-EMBED
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-embed/tests/in_memory.rs links_and_bounds_like_the_command_line.
+  verificationCriteria: crates/sharc-embed/tests/in_memory.rs links_and_bounds_like_the_command_line,
+    a_held_memory_description_is_used_and_its_warning_told and an_annotation_bounds_an_open_loop.
 - id: REQ-TC-1572
   title: In-memory results carry diagnostics with their place
   text: When an in-memory call has something to report, the toolchain shall return a diagnostic with the severity, the
@@ -111,6 +112,26 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: tools/sharc-wasm/test.mjs faustOutputs and faustErrors.
+- id: REQ-TC-1579
+  title: Faust gives the same output in a web page and natively
+  text: When the native Faust and the one in WebAssembly translate the same program with the same options, both shall
+    write the same module.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. Faust numbered its fields in an order that C++ leaves to the compiler;
+    tools/faust-sir/patches/0004-argument-order.patch gives the order (ADR-TC-WASM). Without it one source gives
+    two different sounds, one from the page and one from the command line.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): 13 programs compared in SIR and C; the same test fails for 8 of them with an unpatched Faust built by GCC.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-FAUST-SIR
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/sharc-wasm/test.mjs sameFaustAsNative over the Faust programs of crates/sharc-bench/faust,
+    and sameFaustOptions.
 - id: REQ-TC-1576
   title: An internal error in WebAssembly ends one call, not the page
   text: If a call of the WebAssembly toolchain traps, then the toolchain shall report the failure as a diagnostic and stay
@@ -161,4 +182,5 @@ requirements:
   - FU-TC-CC-DRIVER
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-cc/tests/libm_link.rs runtime_library_is_built_once.
+  verificationCriteria: crates/sharc-cc/tests/runtime_once.rs later_links_do_not_compile_the_library and
+    crates/sharc-cc/tests/libm_link.rs runtime_library_is_built_once.

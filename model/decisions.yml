@@ -2742,7 +2742,9 @@ decisions:
       Options considered: (a) wasm32-unknown-unknown with an in-memory API and no solver (chosen), (b) a WASI or
       Emscripten run-time library with the solver built in (rejected: a second C++ run-time library in the module
       for a search that firmware builds switch off anyway), (c) a server (rejected: the page must work without
-      one). Cost accepted: no clocked loops and one thread in the page.'
+      one). For Faust''s field order: a patch that gives the order in the calls that depend on it (chosen), or
+      clang for the native build (rejected: it hides the cause and rests on a habit of one compiler). Cost
+      accepted: no clocked loops and one thread in the page.'
     independence: same-model
   context: 'A page without a server has to turn a Faust program into a SHARC object that matches the native tools''
     object. The compiler links a SAT solver in C++ (CaDiCaL, ADR-TC-KSYN-SAT), starts threads, reads files and asks
@@ -2755,7 +2757,8 @@ decisions:
     and not by a cargo feature, so no choice of features can take it from a native build. In WebAssembly a compile
     with neither -fwcet-safe nor -Os is refused, and a solve that is reached all the same is an error, so the page
     never gives other code than the native compiler. Faust stays a program of its own licence: tools/faust-sir
-    builds it with Emscripten as a second module, from the source tree of the native build.'
+    builds it with Emscripten as a second module, from the source tree of the native build. A patch of
+    Faust gives the order of the arguments that generate code, so that both write the same module.'
   consequences:
   - 'Clocked loops are not available in a page. Firmware and factory builds switch them off too (docs/design/clocking.md
     4.25), so a page gives the code such a build ships; only a build for the average case can be faster natively.
@@ -2766,5 +2769,9 @@ decisions:
     library; the module is 15.9 MB, 3.3 MB with brotli; its memory 38 to 155 MB, 32 MB of it the stack.'
   - One thread, so a page runs the calls in a worker.
   - The library, the native tools and the module share one driver; there is no second compiler to keep equal.
-  - 'A Faust built by GCC and the WebAssembly one order the fields of some programs differently, because C++ leaves
-    the order of argument evaluation open (docs/wasm.md). Given the same Faust output the objects are the same.'
+  - 'C++ leaves the order of argument evaluation open and Faust numbers its fields by it, so a Faust built by GCC
+    ordered the fields of some programs differently than the page, and one source gave two sounds with different ids
+    (docs/wasm.md). tools/faust-sir/patches/0004-argument-order.patch gives the order in the calls of four source files
+    that depend on it; a new Faust version may add one, which a
+    comparison of a GCC build with a clang build shows (tools/faust-sir/README.md). A Faust from
+    elsewhere still differs.'

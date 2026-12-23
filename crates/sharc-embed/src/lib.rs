@@ -156,7 +156,7 @@ fn refuse<T>(m: impl Into<String>) -> Outcome<T> {
 }
 
 /// Options that name files, processes or outputs, which a call in memory has none of, and
-/// the hooks that need a solver.
+/// the hooks that need a solver. One that ends with `-` or `=` stands for all that begin so.
 const REFUSED: &[&str] = &[
     "-o",
     "-S",
@@ -168,7 +168,7 @@ const REFUSED: &[&str] = &[
     "-fwhole-program",
     "-fprofile-",
     "-fclock-profile-",
-    "-fkernel-cache",
+    "-fkernel-cache=",
     "-fegraph",
     "-fvalidate",
     "-fproven-peep",
@@ -180,7 +180,7 @@ fn options(args: &[&str], files: &[File]) -> Result<Opts, String> {
     if let Some(a) = args.iter().find(|a| {
         REFUSED
             .iter()
-            .any(|r| *a == r || (r.ends_with('-') && a.starts_with(r)))
+            .any(|r| *a == r || (r.ends_with(['-', '=']) && a.starts_with(r)))
     }) {
         return Err(format!("option {a} is not for a compile in memory"));
     }
