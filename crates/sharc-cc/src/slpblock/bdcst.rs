@@ -274,7 +274,7 @@ pub(super) fn bind(
     let mut load_regs = Vec::with_capacity(plan.loads.len());
     for bl in &plan.loads {
         let r = if iso && live.contains(&bl.reg) {
-            let t = mf.vreg(Class::R);
+            let t = mf.vreg_like(bl.reg);
             outs.insert(bl.reg, t);
             t
         } else {

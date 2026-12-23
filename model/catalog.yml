@@ -655,6 +655,17 @@ catalog:
   - id: EVT-CC-LANES40-VOLATILE
     name: a loop of 40-bit values has a volatile access
     definition: A hardware loop that loads or stores a 40-bit float and reads or writes a volatile object.
+  - id: EVT-CC-RA-WIDE
+    name: the compiler allocates the registers of a function that computes 40-bit values
+    definition: Register allocation of a function of which at least one virtual register holds a 40-bit float.
+  - id: EVT-CC-COPY-WIDE
+    name: the compiler copies or renames a virtual register that holds a 40-bit value
+    definition: A pass before register allocation makes a new virtual register for the value of one that holds
+      a 40-bit float.
+  - id: EVT-CC-SLPBLOCK-PAIR
+    name: the compiler pairs operations of straight-line code into the two processing elements
+    definition: Straight-line pairing (crate::slpblock) puts two operations of one block into one instruction in
+      SIMD mode.
   - id: EVT-LD-FLOAT-ABI-MISMATCH
     name: the linker links objects that record different floating formats
     definition: Two inputs of sharc-ld record different nonzero formats of double, or of long double, in e_flags

@@ -67,12 +67,12 @@ library, headers and memory descriptions are built into them.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS    # in the directory you downloaded both to
-tar xzf open-sharc-toolchain-v0.3.1-x86_64-linux.tar.gz
-export PATH=$PWD/open-sharc-toolchain-v0.3.1-x86_64-linux/bin:$PATH
+tar xzf open-sharc-toolchain-v0.3.2-x86_64-linux.tar.gz
+export PATH=$PWD/open-sharc-toolchain-v0.3.2-x86_64-linux/bin:$PATH
 ```
 
 Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each
-release contains is in `docs/releases/` (the latest: `docs/releases/v0.3.1.md`).
+release contains is in `docs/releases/` (the latest: `docs/releases/v0.3.2.md`).
 
 ### Your first program
 
@@ -346,7 +346,7 @@ The design decisions are recorded in `docs/architecture.md` and `model/decisions
 ## Status
 
 Usable and tested, still young. Both chips are supported from C to boot stream. The latest
-release is v0.3.1. All testing so far is on the simulator: nothing in this repository has been
+release is v0.3.2. All testing so far is on the simulator: nothing in this repository has been
 verified on a real chip yet.
 
 - The ADSP-2146x is the most complete target. Its benchmark output is held byte for byte by a

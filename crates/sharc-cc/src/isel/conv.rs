@@ -267,6 +267,7 @@ impl Sel<'_> {
         self.with_rnd40(|me| {
             me.comp(Comp::Op1(Op1::Trunc, ra, x));
             let df = me.op2(Op2::FSub, x, c);
+            let df = me.wide40(df);
             let rb = me.op1(Op1::Trunc, df);
             me.comp(Comp::Op2(Op2::Add, rb2, rb, k));
             me.comp(Comp::FComp(c, x));

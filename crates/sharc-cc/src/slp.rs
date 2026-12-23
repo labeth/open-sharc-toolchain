@@ -295,7 +295,12 @@ impl<'a> Body<'a> {
         })
     }
 
+    /// Pairs the values `a` (lane 0) and `b` (lane 1). A 40-bit value pairs with a 40-bit value
+    /// only: the pair is one register, of one width.
     fn pair_regs(&self, st: &mut State, a: Reg, b: Reg) -> bool {
+        if self.mf.is_wide(a) != self.mf.is_wide(b) {
+            return false;
+        }
         if a == b {
             return self.share_reg(st, a);
         }
@@ -701,13 +706,14 @@ type Pool = (BTreeMap<(Reg, Reg), i32>, Option<Reg>);
 /// Pool mode ([`set_pooled`]): the invariants re-loaded from
 /// a stack pool in every use. Word 2j holds lane 0's value, 2j + 1 lane 1's (the same value
 /// twice for a shared one); the stores and the pool's address go to `new`, before the SIMD
-/// region.
+/// region. 40-bit values stay in registers: a word of the pool holds 32 bits.
 fn make_pool(mf: &mut MFunc, st: &State, new: &mut Vec<MI>) -> Pool {
     let all = st
         .inv
         .iter()
         .copied()
-        .chain(st.shared_inv.iter().map(|r| (*r, *r)));
+        .chain(st.shared_inv.iter().map(|r| (*r, *r)))
+        .filter(|(a, _)| !mf.is_wide(*a));
     let pool: BTreeMap<(Reg, Reg), i32> = all.enumerate().map(|(j, x)| (x, 2 * j as i32)).collect();
     if pool.is_empty() {
         return (pool, None);
@@ -901,7 +907,7 @@ fn build_invariants(
         if pool.contains_key(&(a, c)) {
             continue;
         }
-        let v = mf.vreg(Class::R);
+        let v = mf.vreg_like(a);
         new.push(MI::Mov(None, v, a));
         copies.push((v, c));
         fresh.insert((a, c), v);

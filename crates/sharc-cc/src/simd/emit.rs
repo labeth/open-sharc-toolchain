@@ -193,7 +193,7 @@ fn rename(mf: &mut MFunc, body: &[MI], reds: &[Reduction]) -> Vec<MI> {
         let cond = is_conditional(mi);
         m.map_regs(&mut |r, is_def| {
             if is_def && !cond && fresh(r, mf) {
-                let n = mf.vreg(Class::R);
+                let n = mf.vreg_like(r);
                 map.insert(r, n);
                 n
             } else {
@@ -500,7 +500,7 @@ impl<'a> Emitter<'a> {
         }
         // acc = PEx partial + PEy partial.
         for x in &info.reds {
-            let t = self.mf.vreg(Class::R);
+            let t = self.mf.vreg_like(x.acc);
             self.out.push(MI::FromS(t, x.acc));
             let op = if x.float { Op2::FAdd } else { Op2::Add };
             self.out

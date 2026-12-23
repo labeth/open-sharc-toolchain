@@ -1056,13 +1056,13 @@ mod tests {
     #[test]
     fn dual_add_sub_with_two_moves() {
         let r = |n: u8| Reg::R(n);
-        let ld = |d, pm, i, step| MI::Ld(r(d), pm, Addr::PostImm(Reg::I(i), step));
+        let ld = |d, (pm, i), step| MI::Ld(r(d), pm, Addr::PostImm(Reg::I(i), step));
         let parts = |step| {
             [
                 MI::Comp(None, Comp::Op2(Op2::FAdd, r(7), r(10), r(0))),
                 MI::Comp(None, Comp::Op2(Op2::FSub, r(9), r(10), r(0))),
-                ld(13, false, 0, step),
-                ld(5, true, 12, 1),
+                ld(13, (false, 0), step),
+                ld(5, (true, 12), 1),
             ]
         };
         let out = realize(&MFunc::default(), &parts(1)).unwrap();

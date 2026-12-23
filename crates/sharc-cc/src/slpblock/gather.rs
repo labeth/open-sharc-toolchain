@@ -45,7 +45,7 @@ pub(super) fn gather_of(
     };
     // A circular-buffer base would wrap the `base - 1` MODIFY of the region (crate::circ).
     let linear = |x: &Reg| matches!(x, Reg::V(n) if !mf.circ.contains(n));
-    let ok = is_rv(mf, *r) && linear(base) && linear(index);
+    let ok = is_rv(mf, *r) && !mf.is_wide(*r) && linear(base) && linear(index);
     ok.then(|| Gather {
         base: *base,
         index: *index,

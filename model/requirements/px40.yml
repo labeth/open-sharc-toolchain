@@ -203,3 +203,45 @@ requirements:
   - test
   verificationCriteria: Inspection of run_ra_check (the check depends on the function's 40-bit registers only);
     crates/sharc-cc/tests/ra_check.rs (what the check rejects).
+- id: REQ-TC-1608
+  title: A copy of a 40-bit value is a 40-bit value
+  text: When the compiler copies or renames a virtual register that holds a 40-bit value, the toolchain shall treat
+    the new register as one that holds a 40-bit value.
+  status: approved
+  notes: |-
+    crates/sharc-cc/src/mir.rs MFunc::vreg_like and copy_width; the users: the fallback copy and the stages of a
+    pipelined loop (sched/emit.rs), the pairings (slp.rs, slpblock.rs, simd/emit.rs), loop-variable moves that
+    overlap (isel/term.rs), the operands of inline assembly (isel/call.rs). The allocator spills a register without
+    the mark as 32 bits; the allocation check starts after these passes and cannot see the loss. Found on 2026-12-23
+    by random programs: a value in the fallback copy of a pipelined loop lost its low 8 bits (v0.2.0 to v0.3.1).
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): one function makes the copies, so that a new pass cannot forget the width by omission of a second step.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/reload40_sim.rs spilled_loop_copy_keeps_40_bits_2146x,
+    spilled_loop_copy_keeps_40_bits_2156x.
+- id: REQ-TC-1609
+  title: Accesses to native 40-bit memory are not paired in straight-line code
+  text: When the compiler pairs operations of straight-line code into the two processing elements, the toolchain
+    shall leave every load and store of a native 40-bit word as an access of its own.
+  status: approved
+  notes: |-
+    crates/sharc-cc/src/slpblock.rs access, slpblock/gather.rs gather_of. In a memory block set to 48-bit words an
+    access in SIMD mode makes the explicit access only (PGR 6-18, PRM 7-8), so the second word of a pair was not
+    written. The loop pairing (crate::slp) has always refused such accesses. Found on 2026-12-23 (v0.2.0 to v0.3.1).
+    A 40-bit value also pairs with a 40-bit value only, in both pairings.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the hardware performs one access a pair, as REQ-TC-1527 states for loops.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/reload40_sim.rs native_stores_are_no_lanes_2146x,
+    native_stores_are_no_lanes_2156x.

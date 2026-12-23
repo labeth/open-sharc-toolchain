@@ -155,7 +155,9 @@ fn access(mf: &MFunc, mi: &MI) -> Option<Access> {
     let (MI::Ld(r, pm, Addr::Off(p, o)) | MI::St(r, pm, Addr::Off(p, o))) = mi else {
         return None;
     };
-    (is_rv(mf, *r) && p.is_virtual()).then_some(Access {
+    // A 40-bit register moves a native 40-bit word (REQ-TC-1527): in such a block a SIMD
+    // access makes the explicit access only (PGR 6-18), so it is never a lane.
+    (is_rv(mf, *r) && !mf.is_wide(*r) && p.is_virtual()).then_some(Access {
         ptr: *p,
         off: *o,
         store: matches!(mi, MI::St(..)),
@@ -247,8 +249,12 @@ impl<'a> Run<'a> {
 
     // TRLC-LINKS: REQ-TC-175
     /// Pairs the values `a` (lane 0) and `b` (lane 1): their definitions if both are pairable
-    /// operations of the run that pair, else a region input.
+    /// operations of the run that pair, else a region input. A 40-bit value pairs with a
+    /// 40-bit value only: the pair is one register, of one width.
     fn pair_regs(&self, p: &mut Pairing, a: Reg, b: Reg) -> bool {
+        if self.mf.is_wide(a) != self.mf.is_wide(b) {
+            return false;
+        }
         if !self.pair_defs(p, a, b) {
             p.inputs.insert((a, b));
         }
@@ -902,7 +908,7 @@ fn alloc_input_reg(
     if !multi && !iso {
         return (a, 0);
     }
-    let v = mf.vreg(Class::R);
+    let v = mf.vreg_like(a);
     pre.push(MI::Mov(None, v, a));
     (v, usize::from(multi))
 }
@@ -982,7 +988,7 @@ fn isolated_outs(
         .filter_map(|(x, _)| first_def(&run.ops[x]).filter(|r| live.contains(r)))
         .filter(|r| is_rv(run.mf, *r))
         .collect();
-    defs.into_iter().map(|r0| (r0, mf.vreg(Class::R))).collect()
+    defs.into_iter().map(|r0| (r0, mf.vreg_like(r0))).collect()
 }
 
 // TRLC-LINKS: REQ-TC-175
@@ -1326,7 +1332,7 @@ fn bind_quads(
     for q in quads {
         let mut reg_for = |ab: (Reg, Reg)| {
             let r = if iso && live.contains(&ab.0) {
-                let t = mf.vreg(Class::R);
+                let t = mf.vreg_like(ab.0);
                 outs.insert(ab.0, t);
                 t
             } else {

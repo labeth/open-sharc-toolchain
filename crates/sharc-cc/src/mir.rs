@@ -1911,6 +1911,23 @@ impl MFunc {
         self.vclass.push(c);
         Reg::V(self.vclass.len() as u32 - 1)
     }
+    // TRLC-LINKS: REQ-TC-1608
+    /// A fresh virtual register for a value of the virtual register `r`: its class and its
+    /// width. A copy or a renaming made with [`MFunc::vreg`] alone would be a 32-bit register,
+    /// and a 40-bit value in it loses its low bits where it is spilled.
+    pub fn vreg_like(&mut self, r: Reg) -> Reg {
+        let c = self.class_of(r).expect("a register with a class");
+        let new = self.vreg(c);
+        self.copy_width(new, r);
+        new
+    }
+    // TRLC-LINKS: REQ-TC-1608
+    /// The data register `to` receives the value of `from`: 40 bits wide if that is.
+    pub fn copy_width(&mut self, to: Reg, from: Reg) {
+        if let (true, Some(Class::R), Reg::V(n)) = (self.is_wide(from), self.class_of(to), to) {
+            self.wide.insert(n);
+        }
+    }
     // TRLC-LINKS: REQ-TC-438
     /// The frequency factor (0..=1) of every instruction: that of the last sir block label
     /// before it ([`MFunc::label_freq`]; labels the backend made keep the current one).

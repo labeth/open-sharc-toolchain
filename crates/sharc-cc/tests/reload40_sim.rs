@@ -1,5 +1,5 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! Two programs with 40-bit `double` that random testing found (2026-12-23), run on the
+//! Programs with 40-bit `double` that random testing found (2026-12-23), run on the
 //! simulator for both processors against the SIR interpreter:
 //!
 //! - `recursive` runs out of registers: two reloads of a spilled value came to lie side by
@@ -8,15 +8,17 @@
 //!   ADSP-2156x, without a diagnostic in a release build);
 //! - `butterfly` adds and subtracts the same operands beside a load from each data bus: the
 //!   instruction was listed with immediate steps, which it cannot hold (crate::bundle), and
-//!   the assembler refused it (ADSP-2146x).
+//!   the assembler refused it (ADSP-2146x);
+//! - `filter` spills a value in the copy of its loop that runs when the count is too low for
+//!   the pipelined one: the registers of that copy were new ones, without the mark of a
+//!   40-bit value (crate::sched), and the spill kept 32 bits of it;
+//! - `lanes` does the same to two values: the two stores to native 40-bit memory became one
+//!   store in SIMD mode, which writes the first word only (crate::slpblock).
 
 mod simrun;
 
 use sharc_cc::driver::{self, FloatFormat, Opts};
 use sharc_isa::target::Cpu;
-
-/// The values of `out`.
-const OUT: u32 = 160;
 
 const SRC: &str = r#"
 #include <sharc40.h>
@@ -103,20 +105,127 @@ int main(void)
 }
 "#;
 
-/// Compiles [`SRC`] for `cpu` and compares every word of `out` with the interpreter's.
-fn check(cpu: Cpu) {
+const SPILLED_LOOP: &str = r#"
+#include <sharc40.h>
+double DOUBLE_DM A[110];
+double DOUBLE_DM B[60];
+double DOUBLE_DM K[84];
+float W[20];
+double g[2] = { 0.33, -0.41 }, io[4], out[104];
+volatile int n = 1;
+__attribute__((noinline)) static void filter(double DOUBLE_DM *restrict l, double DOUBLE_DM *restrict r, const double DOUBLE_DM *restrict k, const float *restrict w, double g0, double g1, double *restrict io, int m)
+{
+    double c0_0 = io[0], c0_1 = io[1], c1_0 = io[2], c1_1 = io[3];
+    for (int i = 0; i < m; i++) {
+        double t0_0 = c1_0-k[0]*l[0];
+        double t0_1 = c1_1-k[0]*r[0];
+        double t1_0 = (-0.375)*c1_0+t0_0;
+        double t1_1 = (-0.375)*c1_1+t0_1;
+        double t2_0 = g0*c0_0+c1_0;
+        double t2_1 = g0*c0_1+c1_1;
+        double t3_0 = l[1]-(-0.375)*l[0];
+        double t3_1 = r[1]-(-0.375)*r[0];
+        double t4_0 = t2_0+t2_0;
+        double t4_1 = t2_1+t2_1;
+        l[0] = t4_0;
+        r[0] = t4_1;
+        double t5_0 = c0_0-0.5*t4_0;
+        double t5_1 = c0_1-0.5*t4_1;
+        double t6_0 = t5_0*k[0]+t5_0*0.25;
+        double t6_1 = t5_1*k[0]+t5_1*0.25;
+        double t7_0 = k[0]*t2_0+t5_0;
+        double t7_1 = k[0]*t2_1+t5_1;
+        l[0] = t7_0;
+        r[0] = t7_1;
+        double t8_0 = (-0.375)*l[1]+t5_0;
+        double t8_1 = (-0.375)*r[1]+t5_1;
+        double t9_0 = g0*t4_0+l[1];
+        double t9_1 = g0*t4_1+r[1];
+        double t10_0 = t4_0-g0*l[1];
+        double t10_1 = t4_1-g0*r[1];
+        double t11_0 = g1*t3_0+c1_0;
+        double t11_1 = g1*t3_1+c1_1;
+        double t12_0 = t7_0-k[0]*t1_0;
+        double t12_1 = t7_1-k[0]*t1_1;
+        double t13_0 = t10_0-(-0.375)*t2_0;
+        double t13_1 = t10_1-(-0.375)*t2_1;
+        double t14_0 = t4_0*t6_0+t8_0*0.25;
+        double t14_1 = t4_1*t6_1+t8_1*0.25;
+        l[1] = t11_0;
+        r[1] = t11_1;
+        c0_0 = t14_0;
+        c0_1 = t14_1;
+        c1_0 = t13_0;
+        c1_1 = t13_1;
+        l += 2;
+        r += 2;
+        k += 3;
+    }
+    io[0] = c0_0;
+    io[1] = c0_1;
+    io[2] = c1_0;
+    io[3] = c1_1;
+}
+int main(void)
+{
+    for (int i = 0; i < 110; i++) { double s = i - 54; A[i] = s * 0.0093; }
+    for (int i = 0; i < 60; i++) { double s = 27 - i; B[i] = s * 0.0171; }
+    for (int i = 0; i < 84; i++) { double s = 40 - i; K[i] = s * 0.0127; }
+    for (int i = 0; i < 20; i++) W[i] = i * 0.03125f;
+    for (int i = 0; i < 4; i++) { double s = i + 1; io[i] = s * 0.171; }
+    filter(A + 4, B + 4, K, W, g[0], g[1], io, n);
+    for (int i = 0; i < 50; i++) out[i] = A[i];
+    for (int i = 0; i < 50; i++) out[50 + i] = B[i];
+    for (int i = 0; i < 4; i++) out[100 + i] = io[i];
+    return 0;
+}
+"#;
+
+const PAIRED_STORES: &str = r#"
+#include <sharc40.h>
+double DOUBLE_DM X[2];
+double DOUBLE_DM Y[2];
+double P[3] = { 0.1, 0.2, 0.3 }, out[2];
+__attribute__((noinline)) void lanes(double DOUBLE_DM *restrict y, const double DOUBLE_DM *restrict x, double p, double q, double r)
+{
+    double a = x[0], b = x[1];
+    double a1 = a * p + q, b1 = b * p + q;
+    double a2 = a1 * a + r, b2 = b1 * b + r;
+    double a3 = a2 * a1 - p, b3 = b2 * b1 - p;
+    double a4 = a3 * a + q, b4 = b3 * b + q;
+    double a5 = a4 * a2 - r, b5 = b4 * b2 - r;
+    double a6 = a5 * a + p, b6 = b5 * b + p;
+    double a7 = a6 * a3 + a4, b7 = b6 * b3 + b4;
+    double a8 = a7 * a5 - a6, b8 = b7 * b5 - b6;
+    y[0] = a8;
+    y[1] = b8;
+}
+void (*volatile call)(double DOUBLE_DM *restrict, const double DOUBLE_DM *restrict, double, double, double) = lanes;
+int main(void)
+{
+    for (int i = 0; i < 2; i++) { double s = i + 1; X[i] = s * 0.171; }
+    call(Y, X, P[0] / 3, P[1] / 3, P[2] / 7);
+    out[0] = Y[0];
+    out[1] = Y[1];
+    return 0;
+}
+"#;
+
+/// Compiles `src` for `cpu` and compares every word of its `out`, `len` values, with the
+/// interpreter's.
+fn check((src, len): (&str, u32), cpu: Cpu) {
     let o = Opts {
         cpu,
         double: FloatFormat::F40,
         ..Default::default()
     };
-    let m = driver::to_sir(SRC, "k.c", &o).unwrap();
+    let m = driver::to_sir(src, "k.c", &o).unwrap();
     let mut it = sir::Interp::new(&m);
     sharc_cc::legalize::host_helpers(&mut it);
     it.call("_main", &[]).unwrap();
-    let want = it.read_global("_out", 2 * OUT).unwrap();
+    let want = it.read_global("_out", 2 * len).unwrap();
 
-    let asm = driver::to_asm(SRC, "k.c", &o).unwrap();
+    let asm = driver::to_asm(src, "k.c", &o).unwrap();
     let obj = driver::assemble(&asm, "k.c", &o).unwrap();
     let exe = driver::link(vec![("k.c".into(), obj)], &o).unwrap().exe;
     let sym = |s: &str| exe.symbols.iter().find(|x| x.name == s).unwrap().value;
@@ -129,18 +238,42 @@ fn check(cpu: Cpu) {
         sim.step(&mut sharc::NullBus).unwrap();
     }
     let read = |k| simrun::read_dm32(&mut sim, sym("_out") + k).unwrap();
-    let got: Vec<u32> = (0..2 * OUT).map(read).collect();
+    let got: Vec<u32> = (0..2 * len).map(read).collect();
     assert_eq!(got, want, "{cpu:?}");
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-1566
 #[test]
 fn reloads_side_by_side_and_dual_adds_2146x() {
-    check(Cpu::Adsp2146x);
+    check((SRC, 160), Cpu::Adsp2146x);
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-1566
 #[test]
 fn reloads_side_by_side_and_dual_adds_2156x() {
-    check(Cpu::Adsp2156x);
+    check((SRC, 160), Cpu::Adsp2156x);
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-1608
+#[test]
+fn spilled_loop_copy_keeps_40_bits_2146x() {
+    check((SPILLED_LOOP, 104), Cpu::Adsp2146x);
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-1608
+#[test]
+fn spilled_loop_copy_keeps_40_bits_2156x() {
+    check((SPILLED_LOOP, 104), Cpu::Adsp2156x);
+}
+
+// TRLC-LINKS: REQ-TC-175, REQ-TC-1609
+#[test]
+fn native_stores_are_no_lanes_2146x() {
+    check((PAIRED_STORES, 2), Cpu::Adsp2146x);
+}
+
+// TRLC-LINKS: REQ-TC-175, REQ-TC-1609
+#[test]
+fn native_stores_are_no_lanes_2156x() {
+    check((PAIRED_STORES, 2), Cpu::Adsp2156x);
 }
