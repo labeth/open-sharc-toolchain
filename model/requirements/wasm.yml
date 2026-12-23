@@ -133,7 +133,7 @@ requirements:
   - test
   verificationCriteria: tools/faust-sir/test.mjs sameFaustAsNative (output or error, in SIR and C), sameFaustLoops and
     sameFaustOptions against a native Faust built by GCC. tools/faust-sir/build-wasm.sh runs them on every build of the
-    module, over crates/sharc-bench/faust and Faust's examples; no CI job builds the module. When the Faust version or a patch
+    module, over crates/sharc-bench/faust and Faust's examples, and the CI job wasm does. When the Faust version or a patch
     changes, also over other programs, FAUST_PROGRAMS=DIR tools/faust-sir/build-wasm.sh.
 - id: REQ-TC-1605
   title: A used instance gives what a new one gives

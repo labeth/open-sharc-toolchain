@@ -7,7 +7,7 @@
 #
 # Steps: fmt clippy nostd ratchet deny machete typos shell python actions c
 # A tool that is not installed is skipped with a note; SHARC_TEST_REQUIRE=1, as in CI and for
-# a run whose result counts, makes a missing tool an error (as for the tests, docs/ci.md). Install: cargo install --locked cargo-deny cargo-machete@0.9.1
+# a run whose result counts, makes a missing tool an error (as for the tests, docs/ci.md). Install: cargo install --locked cargo-deny@0.22.3 cargo-machete@0.9.1
 # typos-cli@1.40.0; pip install --user ruff; go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -77,7 +77,7 @@ s_deny() {
     have cargo-deny || return 0
     local w
     for w in "${WORKSPACES[@]}"; do
-        inws "$w" cargo deny check --config "$ROOT/deny.toml"
+        inws "$w" cargo deny --config "$ROOT/deny.toml" check
     done
 }
 s_machete() {

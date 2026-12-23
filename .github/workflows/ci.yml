@@ -25,6 +25,8 @@ env:
   EMG_COMMIT: 891b76b6c99d10c8eb357b32c7745c11f603ba13   # engineering-model-go v0.20.0
   KANI_VERSION: '0.68.0'          # cargo-kani of the proofs (ADR-TC-KANI); engkani parses this version's output
   NEXTEST_VERSION: '0.9.152'      # cargo-nextest of the test build and shards (ADR-TC-CI-SHARDS)
+  DENY_VERSION: '0.22.3'          # cargo-deny; its options move between versions (scripts/lint.sh)
+  EMSDK_VERSION: '4.0.23'         # Emscripten, of Faust in WebAssembly (docs/wasm.md)
   LLVM_COV_VERSION: '0.9.2'       # cargo-llvm-cov of the weekly coverage report
 jobs:
   clippy:
@@ -169,6 +171,56 @@ jobs:
           path: open-sharc-toolchain/target/nextest/ci/junit.xml
           retention-days: 14
 
+  wasm:
+    # The compiler and Faust as WebAssembly modules (docs/wasm.md) give the bytes of the native ones.
+    needs: test-build   # which leaves the native Faust in the cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: open-sharc-toolchain -> target
+          key: wasm
+      - uses: actions/cache@v4
+        with:
+          path: open-sharc-toolchain/target/faust-sir
+          key: faust-sir-${{ hashFiles('open-sharc-toolchain/tools/faust-sir/**') }}
+      - uses: actions/cache@v4
+        with:
+          path: open-sharc-toolchain/target/faust-wasm/dist
+          key: faust-wasm-${{ env.EMSDK_VERSION }}-${{ hashFiles('open-sharc-toolchain/tools/faust-sir/**', 'open-sharc-toolchain/crates/sharc-bench/faust/**') }}
+      - name: Faust in WebAssembly, compared with the native one
+        working-directory: open-sharc-toolchain
+        run: |
+          [ ! -d target/faust-wasm/dist ] || exit 0
+          test -x target/faust-sir/bin/faust-sir || JOBS=4 tools/faust-sir/build.sh
+          git clone -q --depth 1 -b "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+          PATH="$RUNNER_TEMP/emsdk/upstream/emscripten:$PATH" JOBS=4 tools/faust-sir/build-wasm.sh
+      - name: the toolchain in WebAssembly, compared with the native one
+        working-directory: open-sharc-toolchain
+        run: |
+          tools/sharc-wasm/build.sh
+          cargo build --release -p sharc-cc -p sharc-wcet
+          node --test tools/sharc-wasm/test.mjs
+
   bench-release:
     # weekly and manual only (ADR-TC-PERF-BENCH): the benchmark budgets of -ffast-math and -Os
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -202,7 +254,7 @@ jobs:
     # report, not a gate (ADR-TC-STATIC-ANALYSIS), so it is not here.
     name: all tests passed
     if: always()
-    needs: [clippy, test-build, test-shard, lint, deny, model, quint, bench-release, fuzz, kani]
+    needs: [clippy, test-build, test-shard, wasm, lint, deny, model, quint, bench-release, fuzz, kani]
     runs-on: ubuntu-latest
     steps:
       - name: every job passed (the weekly ones on schedule and dispatch)
@@ -556,7 +608,7 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
+          tool: cargo-deny@${{ env.DENY_VERSION }}
       - name: advisories, licences, bans and sources (deny.toml)
         working-directory: open-sharc-toolchain
         run: cargo deny check
@@ -565,7 +617,7 @@ jobs:
         run: |
           for l in $(git ls-files '*/Cargo.lock'); do
             d=$(dirname "$l"); echo "== $d"
-            cargo deny --manifest-path "$d/Cargo.toml" check --config "$PWD/deny.toml" licenses
+            cargo deny --manifest-path "$d/Cargo.toml" --config "$PWD/deny.toml" check licenses
           done
 
   model:
