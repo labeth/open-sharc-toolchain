@@ -2,9 +2,10 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CC-ISEL
 //! Paired loops of 40-bit values (`crate::simd`, `mixed`) wherever their arrays lie: a stream
 //! moves value by value over the others, for zero to eight iterations. The kernels store one or
-//! two values an iteration, step up, down, by two and against each other, and load after a
-//! store. The arrays are in the default form (two words a value) and native 40-bit objects. The
-//! reference is the interpreter on the unoptimised IR.
+//! two values an iteration, step up, down, by two and against each other, load after a store,
+//! and read what one of the two iterations before stored. The arrays are in the default form
+//! (two words a value) and native 40-bit objects. The reference is the interpreter on the
+//! unoptimised IR.
 
 mod outrun;
 mod simrun;
@@ -13,7 +14,7 @@ use outrun::{check, opts, with_out, BOTH};
 use sharc_cc::driver::to_asm;
 
 /// The bodies of the kernels: `x` is read, `y` and `z` are written or read.
-const BODIES: [&str; 7] = [
+const BODIES: [&str; 10] = [
     "D v = x[i]; y[i] = F(v, k);",
     "D v = x[i]; y[i] = F(v, k); z[i] = F(k, v) - v;",
     "D v = x[2 * i]; y[2 * i] = F(v, k); y[2 * i + 1] = F(k, v);",
@@ -21,6 +22,9 @@ const BODIES: [&str; 7] = [
     "D v = x[i]; y[-i] = F(v, k);",
     "D v = x[i]; y[i] = F(v, k); D w = z[i]; z[i] = F(w, v);",
     "D v = x[i], w = x[i + 1]; y[i] = F(v, w) * k;",
+    "D v = y[i]; y[i + 1] = F(v, k);",
+    "y[i + 1] = F(x[i], k); z[i] = F(y[i], k);",
+    "D v = y[i]; y[i + 2] = F(v, k);",
 ];
 
 /// `at` gives the places of `x`, `y` and `z` in values.
@@ -100,18 +104,20 @@ fn streams_anywhere_as_native_objects() {
 
 // TRLC-LINKS: REQ-TC-1590, REQ-TC-1591
 /// The tests above run paired loops: the code that `main` calls exchanges values between the
-/// processing elements. Kernel 4 steps against itself; kernel 2 gains with native objects only.
+/// processing elements. Kernel 4 steps against itself, 7 and 8 need the value of the iteration
+/// before; 2 and 9 gain only in some of the forms.
 #[test]
 fn the_kernels_are_paired() {
-    for (native, want) in [(false, &[0, 1, 3, 5, 6][..]), (true, &[0, 1, 2, 3, 5, 6])] {
-        for flags in wide() {
-            let asm = to_asm(&with_out(&program(native, 0)), "wide.c", &opts(&flags)).unwrap();
-            let which: Vec<usize> = (0..BODIES.len())
-                .filter(|j| kernel(&asm, *j).contains("<->"))
-                .collect();
-            assert_eq!(which, want, "native {native} {flags:?}");
-        }
-    }
+    let paired = |native, flags: &Vec<&str>| {
+        let asm = to_asm(&with_out(&program(native, 0)), "wide.c", &opts(flags)).unwrap();
+        let exchanges = |j: &usize| kernel(&asm, *j).contains("<->");
+        (0..BODIES.len()).filter(exchanges).collect::<Vec<_>>()
+    };
+    let [first, second] = wide();
+    assert_eq!(paired(false, &first), [0, 1, 3, 5, 6]);
+    assert_eq!(paired(false, &second), [0, 1, 3, 5, 6, 9]);
+    assert_eq!(paired(true, &first), [0, 1, 2, 3, 5, 6, 9]);
+    assert_eq!(paired(true, &second), [0, 1, 2, 3, 5, 6, 9]);
 }
 
 /// The code that `main` calls for kernel `j`: a copy for its constant arguments, if there is one.
