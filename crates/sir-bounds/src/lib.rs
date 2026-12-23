@@ -41,6 +41,7 @@ pub struct Outcome {
     pub results: Vec<analyze::Access>,
     pub notes: BTreeSet<String>,
     pub header: String,
+    pub converged: bool,
     pub cfg: config::Config,
 }
 
@@ -113,24 +114,25 @@ fn unreached_accesses(
 /// The summary line of an analysis.
 fn header(m: &sir::Module, a: &analyze::Analyzer, (live, dead): (usize, usize)) -> String {
     format!(
-        "sir-bounds: {} functions ({} without a caller in the analysed code, analysed with unknown arguments against the final heap; {} unreferenced local functions skipped), {} entries, {} passes{}",
+        "sir-bounds: {} functions ({} without a caller in the analysed code, analysed with unknown arguments against the final heap; {} unreferenced local functions skipped), {} entries, {} passes, {} steps{}",
         m.funcs.len(),
         live,
         dead,
         a.entries.len(),
         a.passes,
-        if a.converged { "" } else { " (NOT CONVERGED: results unsound)" }
+        a.steps,
+        if a.converged { "" } else { " (NOT CONVERGED: the limit of steps is reached, nothing is proven)" }
     )
 }
 
 /// What an analysis found.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Analysis {
     pub results: Vec<analyze::Access>,
     pub notes: BTreeSet<String>,
     /// The summary line.
     pub header: String,
-    /// Whether the analysis came to its end; the results prove nothing when it did not.
+    /// Whether the analysis came to its end; there are no results when it did not.
     pub converged: bool,
 }
 
@@ -162,6 +164,12 @@ pub fn analyze_module(m: &sir::Module, cfg: &config::Config) -> Result<Analysis,
     let dma = a.dma_check();
     a.run_frozen(extra);
     let header = header(m, &a, (live.len(), dead.len()));
+    if !a.converged {
+        return Ok(Analysis {
+            header,
+            ..Analysis::default()
+        });
+    }
     let mut results: Vec<analyze::Access> = a.results.values().cloned().collect();
     let deadset: HashSet<usize> = dead.iter().copied().collect();
     results.extend(unreached_accesses(m, &a.results, &deadset));
@@ -171,7 +179,7 @@ pub fn analyze_module(m: &sir::Module, cfg: &config::Config) -> Result<Analysis,
         results,
         notes: a.notes.clone(),
         header,
-        converged: a.converged,
+        converged: true,
     })
 }
 
@@ -275,8 +283,11 @@ pub fn run_config(path: &Path) -> Result<Outcome, String> {
     let cfg = config::Config::parse_file(path)?;
     let m = link::merge(compile_all(&cfg)?)?;
     let mut found = analyze_module(&m, &cfg)?;
-    apply_reviews(&mut found.results, &cfg)?;
+    if found.converged {
+        apply_reviews(&mut found.results, &cfg)?;
+    }
     Ok(Outcome {
+        converged: found.converged,
         results: found.results,
         notes: found.notes,
         header: format!("{} ({} sources)", found.header, cfg.sources.len()),

@@ -4,7 +4,8 @@
 //! `bitcast`), and pointers of the form `B + O + k * I` where `I` is an integer block
 //! parameter of the same loop (pointer induction variables made by address strength
 //! reduction, `p = a + i` stepped as `p += 1; i += 1`); and a counter that no test limits as
-//! `c + k * I` of one that a test does (a loop down to 0 that got a count of its passes).
+//! `c + k * I` of one that a test does (a loop down to 0 that got a count of its passes; `k` beside
+//! the `k + 1` that is tested).
 //!
 //! Every relation holds modulo 2^32 (32-bit integer and address arithmetic wraps alike), so
 //! it is valid whatever the values: at an access, the pointer's offset is `O + k * I` for the
@@ -389,7 +390,7 @@ impl<'f> Solver<'f> {
 
     // TRLC-LINKS: REQ-TC-120
     /// The relation of the untested integer parameter `p` with a tested one, when both start at
-    /// constants and move by constants.
+    /// constants or at the same value and move by constants.
     fn solve_counter(
         &self,
         bi: usize,
@@ -405,17 +406,8 @@ impl<'f> Solver<'f> {
         counters.find_map(|(ii, iv)| {
             let mut fit = Fit::default();
             for args in edges {
-                let (ap, ai) = (
-                    self.ilin[args[pi].0 as usize],
-                    self.ilin[args[ii].0 as usize],
-                );
-                match (ap.root, ai.root) {
-                    (None, None) => fit.pending.push((ap.c, ai.c)),
-                    (Some(x), Some(y)) if (x, y, ap.k, ai.k) == (p, *iv, 1, 1) => {
-                        fit.back.push((ap.c, ai.c));
-                    }
-                    _ => return None,
-                }
+                let lin = |i: usize| self.ilin[args[i].0 as usize];
+                counter_edge((p, *iv), (lin(pi), lin(ii)), &mut fit)?;
             }
             fit.apply_back()?;
             let k = fit.k?;
@@ -530,6 +522,21 @@ impl<'f> Solver<'f> {
             _ => None,
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// What an incoming edge says of the counters `p` and `iv`, which are `ap` and `ai` there.
+fn counter_edge((p, iv): (Value, Value), (ap, ai): (ILin, ILin), fit: &mut Fit) -> Option<()> {
+    match (ap.root, ai.root) {
+        (None, None) => fit.pending.push((ap.c, ai.c)),
+        (Some(x), Some(y)) if (x, y, ap.k, ai.k) == (p, iv, 1, 1) => fit.back.push((ap.c, ai.c)),
+        // both come from one value r: p = k*r + c, iv = r + c'
+        (Some(x), Some(y)) if x == y && ai.k == 1 => {
+            fit.same_counter(ap.c - ap.k * ai.c, ap.k)?;
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 // TRLC-LINKS: REQ-TC-120

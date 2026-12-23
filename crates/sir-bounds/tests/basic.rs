@@ -366,3 +366,63 @@ unsigned run(void) { unsigned i, s = 0; for (i = 0; i < g.n; i++) s += g.nodes[i
         r
     );
 }
+
+/// Structures of several words moved down by one place while `test` holds: the compiler counts `k`
+/// for the addresses and `k + 1` for the test.
+fn moved_down(test: &str) -> String {
+    format!(
+        "typedef struct {{ unsigned w[3]; }} node;\n\
+         struct {{ node nodes[32]; unsigned n, after; }} g;\n\
+         extern unsigned any_word(void);\n\
+         void add(void) {{ unsigned n = g.n; if (n >= 32u) return; g.nodes[n].w[0] = 1u; g.n = n + 1u; }}\n\
+         void del(void)\n\
+         {{\n\
+             unsigned k = any_word(), n = g.n;\n\
+             if (k >= n) return;\n\
+             for (; {test}; k++) g.nodes[k] = g.nodes[k + 1u];\n\
+             g.n = n - 1u;\n\
+         }}\n"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn a_test_of_one_counter_limits_the_one_beside_it() {
+    let cfg = "entry add\nentry del\nasm-pure any_word\n";
+    let r = analyse(&moved_down("k + 1u < n"), cfg);
+    assert!(all_proven(&r, "del") && all_proven(&r, "add"), "{r:#?}");
+    // one place further reads behind the last structure
+    for faulty in ["k + 1u <= n", "k < n"] {
+        assert!(
+            any_oob(&analyse(&moved_down(faulty), cfg), "del"),
+            "{faulty}"
+        );
+    }
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn a_test_of_one_counter_says_nothing_of_one_that_started_elsewhere() {
+    let two = |start: &str| {
+        format!(
+            "volatile unsigned g_a, g_b; int g[16], h[32];\n\
+             void run(void) {{ unsigned a = g_a, b = g_b, k = a, p = {start};\n\
+             if (a > 15u) return; do {{ h[k] = h[p & 31u]; g[p] = 1; k++; p++; }} while (k < 16u); }}\n"
+        )
+    };
+    assert!(all_proven(&analyse(&two("a"), "entry run\n"), "run"));
+    assert!(!all_proven(&analyse(&two("b"), "entry run\n"), "run"));
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn a_volatile_word_has_any_value() {
+    let c = |place: &str| {
+        format!(
+            "static volatile unsigned told; int g[16];\n\
+             void run(void) {{ unsigned k = told; g[{place}] = 1; if (told) g[{place}] = 2; }}\n"
+        )
+    };
+    assert!(any_oob(&analyse(&c("k"), "entry run\n"), "run"));
+    assert!(all_proven(&analyse(&c("k & 15u"), "entry run\n"), "run"));
+}
