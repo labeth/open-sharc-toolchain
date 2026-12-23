@@ -205,3 +205,23 @@ pub extern "C" fn sharc_panic() -> *const u8 {
         t.as_ptr()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{lines, Diagnostic};
+    use crate::Severity;
+
+    // TRLC-LINKS: REQ-TC-1574
+    #[test]
+    fn a_message_with_tabs_and_lines_stays_one_line_of_five_columns() {
+        let d = Diagnostic {
+            severity: Severity::Warning,
+            file: "a\tb.c".into(),
+            line: 3,
+            col: 5,
+            message: "one\ttwo\nthree".into(),
+        };
+        let text = String::from_utf8(lines(&[d])).unwrap();
+        assert_eq!(text, "warning\t3\t5\ta b.c\tone two three\n");
+    }
+}

@@ -130,7 +130,7 @@ the repository was MIT) is kept as history in model/decisions.yml.
 
 **The gate** (`crates/sharc-faust/src/licence.rs`; the generator, `sharc-build` and both paths):
 
-- It reads the `license` metadata Faust copies into the C (the SIR module's
+- It reads the `license` metadata (some libraries spell it `licence`) Faust copies into the C (the SIR module's
   `; faust-sir declare` lines) and stops on anything else.
 - It stops on a function that declares no licence, unless that function was checked by hand
   and listed in `UNDECLARED`.
@@ -139,7 +139,8 @@ the repository was MIT) is kept as history in model/decisions.yml.
   - `analyzers.lib` `amp_follower_ar` (no licence), which `co.compressor_mono` and the 1176
     limiter use;
   - `compressors.lib` `FFcompressor_N_chan` (GPLv3);
-  - `physmodels.lib` (no licence declarations).
+  - `physmodels.lib` (no licence declarations);
+  - `basics.lib` `parallelMax` (`licence`, GPL-3.0).
 
 **What the gate cannot see:** a library that emits no metadata for a function. For that
 reason each `.dsp` file names the library functions it uses and their licence.
