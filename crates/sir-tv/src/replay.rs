@@ -133,7 +133,7 @@ fn stand_in(t: Type, name: &str, args: &[Val]) -> Val {
     match t {
         Type::I1 => Val::W(h as u32 & 1),
         Type::F32 => Val::W(f32_bits),
-        Type::F40 => Val::D((u64::from(f32_bits) << 8) | (h >> 56)),
+        Type::F40 | Type::N40 => Val::D((u64::from(f32_bits) << 8) | (h >> 56)),
         Type::F64 => Val::D((h & 0x800F_FFFF_FFFF_FFFF) | 0x3FE0_0000_0000_0000),
         Type::I64 | Type::U64 => Val::D(h),
         _ => Val::W(h as u32),

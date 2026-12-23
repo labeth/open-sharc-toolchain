@@ -23,6 +23,13 @@ Written in C and SHARC assembly for our own toolchain (no vendor run-time source
   so a timing analysis sees no normal-operand path behind the fast one; the correction
   loops run at most 7 times (`crates/sharc-cc/tests/fdiv_bound.rs`). `__sharc_fsqrt` estimates in float (reciprocal square root by a linear
   seed and Newton steps) and corrects with the exact integer remainder (about 200 cycles).
+  `__sharc_fdiv40` and `__sharc_fsqrt40` (40-bit division and square root, correctly rounded)
+  are assembly too, without loops: `RECIPS` / `RSQRTS` and Newton steps in 24-bit floats give
+  a 24-bit estimate, the integer multiplier its exact remainder modulo 2^32, that a second
+  digit, and a comparison of exact 64-bit products the last bit; 95 and 78 cycles per call
+  (103 and 93 on the adsp-2156x), for any seed table of the documented accuracy
+  (`crates/sharc-cc/tests/f40_exact.rs`; derivation in docs/libm.md). Operands that are not
+  normal numbers go to `_sharc_fdiv40_special` / `_sharc_fsqrt40_special` (C).
 - The driver builds `rt.c` and `softdouble.c` with `-Os` (sharc-cc
   `driver::runtime_opts`); the division, multiplication and square-root helpers carry
   `__attribute__((hot))` and stay at `-O2`. The `dsp.c`/`accel.c` block kernels are `hot` too.

@@ -1916,3 +1916,131 @@ commit: the same six kernels differ on ADSP-2156x, at `-O2` only. The outputs of
 `shaper_os2.c` 65 236 to 63 964 (stack accesses 2 735 to 2 999), `shaper_os4.c` 122 088 to
 119 283 (6 575 to 6 335), `nam_layer.c` 145 127 to 140 754 (11 789 to 10 757), `eq_setup.c`
 74 567 to 73 167 (6 767 to 6 839); `piano_longit.c` and `svf_voices.c` as before.
+
+## 40-bit loops in both processing elements (2026-12-23)
+
+A 40-bit access moves one value an instruction in SIMD mode as in SISD mode (a block of
+40-bit words has only the explicit access, PGR 7-44; the long word of the default form goes
+through the one PX register, PGR 7-48), so the vectoriser refused every loop that loads or
+stores a 40-bit value. Such a loop is now built in two more forms, and kept in one of them
+where its loop body comes out shorter (REQ-TC-1590 to 1597, ADR-TC-SIMD40; the survey, the
+bound and the design are in docs/design/simd40.md):
+
+- **lanes**: the computations of two iterations in PEx and PEy, every 40-bit value moved by
+  an access of its own, PEy's through an exchange (`Rt <-> Sx`);
+- **unrolled**: the body twice in SISD mode, with a partial sum for the second copy where
+  the additions of a reduction may be reassociated. `-ffast-math` now says so for sums of
+  40-bit floats, as it did for `float`; a 40-bit division stays correctly rounded.
+
+The bound, in instructions an element: with `c` computation instructions (between the
+larger of the multiplier and the ALU count, when every pair shares an instruction, and
+their sum), `L` loaded and `S` stored values, a plain loop needs `max(c, m)` with `m` the
+instructions that hold a memory move (native: one a value, or one for a DM and a PM value
+together; default form: two a value), and a float sum adds a recurrence of one cycle
+(ADSP-2146x) or two (ADSP-2156x, PRM table 4-36). The lanes form needs
+`max(c, m + m') / 2` an element, with `m'` the moves of PEy's lane (native: two a value;
+default form: three). It gains where the plain loop is as long as its computations.
+
+Cycles an element on the simulator, before and now, ADSP-2146x / ADSP-2156x
+(`crates/sharc-cc/tests/simd40_sim.rs`, which checks every word against the SIR interpreter
+for trip counts 0, 1, 2, 3, 7, 8 and 33 and for pointers 0 to 3 elements apart, and keeps
+the cycles as budgets; "before" is the same compiler with `SHARC_CC_NO_PAIR40=1`). The
+bounds take the smallest `c`:
+
+| Loop | c | L, S | native: bound SISD, paired | native before | native now | default: bound SISD, paired | default before | default now |
+|---|---|---|---|---|---|---|---|---|
+| polynomial, degree 7 | 5 to 8 | 1, 1 | 5, 3 | 8 / 15 | 5 / 8 | 5, 5 | 8 / 16 | 5 / 8 |
+| the same, pointers into one array | 5 to 9 | 1, 1 | 5, 3 | 9 / 17 | 5.5 / 8.5 | 5, 5 | 9 / 18 | 6 / 9 |
+| the same, unknown pointers | 5 to 9 | 1, 1 | 5, 3 | 9 / 17 | 5.5 / 8.5 | 6 (halves), 6 (unrolled) | 9 / 18 | 9 / 14 |
+| two results, two invariants | 7 to 14 | 1, 2 | 7, 4.5 | 12 / 14 | 6.5 / 8.5 | 7, 7.5 | 12 / 15 | 9 / 10.5 |
+| two neighbours of one stream | 5 to 9 | 2, 1 | 5, 4.5 | 7 / 8 | 5 / 6 | 6, 7.5 | 7 / 8 | 7 / 8 |
+| clipped (two compares) | 7 to 11 | 1, 1 | 7, 3.5 | 10 / 10 | 5.5 / 5.5 | 7, 5 | 10 / 10 | 7.5 / 8 |
+| sum of v v + v (x in DM, h in PM) | 2 to 4 | 2, 0 | 2, 2 | 3 / 5 | 3 / 3.5 | 4, 5 | 4 / 5 | 4 / 4 |
+| dot product (x in DM, h in PM) | 1 to 2 | 2, 0 | 1 / 2, 2 | 1 / 2 | 1 / 2 | 4, 5 | 4 / 4 | 4 / 4 |
+
+With `-ffast-math`, where it differs (the reductions; the other rows are as above):
+
+| Loop | c | L, S | native: bound SISD, paired | native before | native now | default: bound SISD, paired | default before | default now |
+|---|---|---|---|---|---|---|---|---|
+| sum of v v + v (x in DM, h in PM) | 2 to 4 | 2, 0 | 2, 2 (two sums) | 3 / 5 | 2 / 3.5 | 4, 5 | 4 / 5 | 4 / 4 |
+| dot product (x in DM, h in PM) | 1 to 2 | 2, 0 | 1 / 2, 1 (two sums) | 1 / 2 | 1 / 1 | 4, 5 | 4 / 4 | 4 / 4 |
+
+- The loops as long as their computations run in 55 to 70 % of their cycles on the
+  ADSP-2146x and in about half on the ADSP-2156x, where the plain loop also loses a cycle
+  to every result its next operation reads at once and the second iteration fills those
+  cycles. The results are bit-identical without `-ffast-math` (each value is computed by the
+  source's operations in their order in one processing element).
+- The native dot product on the ADSP-2156x reaches one cycle an element with `-ffast-math`
+  (two partial sums in the unrolled form); without the option it stays at the two cycles of
+  its recurrence.
+- The gap to the bound of the native form is PEy's moves: two instructions a value where an
+  explicit access of an S register would be one (docs/design/simd40.md, "Left out"), and
+  multiplier/ALU pairs that the allocator's registers do not fit.
+
+**Not gaining, and why.** The loops of "40-bit memory" above are as long as their memory
+moves, and are compiled as before (the budgets of `mem40_cycles.rs` hold; the one row that
+falls is the biquad cascade in the default form, see below): copy
+(native 2 moves an element, 3 in lanes), a x + y (2 against 2.5), the dot product in the
+default form (4 against 5) and in the native form on the ADSP-2146x (1 against 2), `double`
+times `float` (32-bit accesses beside the 40-bit ones are not paired), the value live across a call (a call is
+no straight-line body) and the FIR, whose inner loop of 16 taps is not bound by a
+recurrence (25.25 cycles a sample is 1.6 a tap). The biquad cascade has no two independent
+iterations (each section reads the result of the one before), so it has no lanes form; in
+the default form its body unrolled is two instructions shorter than two plain ones, which
+is 20 to 19 cycles a section on the ADSP-2146x, 21 to 19 on the ADSP-2156x and 30 to 28
+there through the halves. A loop through pointers that may be in
+external memory moves through the halves of PX, which pair in no SIMD form; it is unrolled
+where that fills stall cycles (the polynomial through unknown pointers on the ADSP-2156x,
+18 to 14).
+
+**Choice.** The modulo scheduler plans the kernel of the plain loop and of both forms before
+allocation; a form whose saving over the passes does not cover its set-up is not built.
+The plan cannot know the registers, so after allocation the function is also compiled
+without pairing, and a paired body that is not shorter than twice the plain one (in
+instructions with the bundles split that the registers do not fit, plus SHARC+ result
+stalls) is given up, for the other form or the plain loop. No loop measured here or in
+`mem40_cycles.rs` got slower.
+
+**Compile time.** A function with a loop that a form is planned to shorten is allocated
+twice or more (paired, unpaired, and once more for each form given up); other functions
+are compiled as before. The eight kernels of `simd40_sim.rs` in one file: 30 s to 55 s of processor time (native form, ADSP-2146x).
+Code without a 40-bit access in a loop is not looked at.
+
+## 40-bit division and square root (2026-12-22)
+
+`__sharc_fdiv40` and `__sharc_fsqrt40` (libsharc-rt `rt.c`) were C: a float estimate, then
+64-bit integer remainders and, for results that do not end early, digits one at a time. They are
+now straight-line assembly, still correctly rounded: a `RECIPS` / `RSQRTS` seed, Newton steps
+in 24-bit floats, a 24-bit estimate, its exact remainder modulo 2^32 from the integer
+multiplier, a second digit, and one exact comparison for the last bit. The derivation with
+its error bounds is in docs/libm.md, "Division and square root of the 40-bit format".
+
+Cycles per call, call and return included (sharc-cc `tests/f40_exact.rs`, which holds the
+budgets: 512 operands with random significands; the old routines measured by the same test on
+the same compiler, ADSP-2146x only):
+
+| routine | before (2146x) | ADSP-2146x | ADSP-2156x |
+|---|---|---|---|
+| `__sharc_fdiv40` | 361 | 95 | 103 |
+| `__sharc_fsqrt40` | 1147 | 78 | 93 |
+
+(An older note above gives 348 and 445 cycles for one call each with the operands 1.5 and 3.0.)
+
+The 40-bit library functions that divide or take a root (cycles per call, 2146x / 2156x,
+`tests/libm40_sim.rs`, `tests/libm40b.rs`; both columns with the compiler of this commit):
+
+| function | before | now |
+|---|---|---|
+| sqrt (through `&sqrt`) | 1026 / 1045 | 112 / 132 |
+| hypot | 1705 / 1905 | 623 / 847 |
+| asinh | 2028 / 2243 | 746 / 913 |
+| acosh | 2054 / 2266 | 742 / 912 |
+| atanh | 1224 / 1479 | 685 / 839 |
+| tan | 942 / 1119 | 669 / 784 |
+| tanh | 866 / 1070 | 614 / 761 |
+| atan | 491 / 590 | 234 / 283 |
+| atan2 | 713 / 833 | 440 / 513 |
+
+Their results are the same bits as before (a correctly rounded result has one value); the
+sources of those functions did not change. The float library gained `asinhf`, `acoshf` and
+`atanhf` (275, 273 and 245 cycles per call on the 2146x; docs/libm.md).

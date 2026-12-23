@@ -7,10 +7,13 @@ It turns C (or a [Faust](https://faust.grame.fr) audio program) into a program a
 boot from: a C compiler, an assembler, a linker and a boot-stream builder, plus tools to
 inspect, measure and verify the result. Two chips are supported:
 
-| chip | core | option |
+| chip | core | `sharc-cc` option |
 |---|---|---|
 | ADSP-2146x (e.g. ADSP-21469) | SHARC | `-mcpu=adsp-2146x` (default) |
 | ADSP-2156x (e.g. ADSP-21569) | SHARC+ | `-mcpu=adsp-2156x` |
+
+The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP-2156x, use
+`sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
 ## Why this exists
 
@@ -28,14 +31,16 @@ assume none of that; this one is designed around it.
 
 | you want to | tool |
 |---|---|
-| compile, link and package a C program in one step | `sharc-build` |
-| compile C to SHARC assembly | `sharc-cc` |
+| compile, link and package C and Faust programs in one step (ADSP-2146x) | `sharc-build` |
+| compile C to SHARC assembly, objects or a linked executable | `sharc-cc` |
 | assemble SHARC assembly into an object file | `sharc-as` |
 | link object files into an executable (ELF) | `sharc-ld` |
 | turn an executable into a boot stream for the chip | `sharc-ldr` (SHARC), `sharc-romldr` (SHARC+ boot ROM) |
 | look inside objects and executables | `sharc-objdump`, `sharc-nm`, `sharc-size`, `sharc-addr2line` |
 | get a guaranteed worst-case execution time (ADSP-2146x) | `sharc-wcet` |
 | check that an optimised build means the same as the source | `sharc-cc-tv` (translation validation) |
+| check objects for hardware-loop, hazard and calling-convention mistakes | `sharc-loopcheck` |
+| run the Faust front end on its own | `sharc-faust` |
 
 The library that ends up inside your program (start-up code, interrupt handling, maths library,
 DSP library) is in `crates/libsharc-rt`.
@@ -62,12 +67,12 @@ library, headers and memory descriptions are built into them.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS    # in the directory you downloaded both to
-tar xzf open-sharc-toolchain-v0.2.0-x86_64-linux.tar.gz
-export PATH=$PWD/open-sharc-toolchain-v0.2.0-x86_64-linux/bin:$PATH
+tar xzf open-sharc-toolchain-v0.3.1-x86_64-linux.tar.gz
+export PATH=$PWD/open-sharc-toolchain-v0.3.1-x86_64-linux/bin:$PATH
 ```
 
 Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each
-release contains is in `docs/releases/` (v0.1.0: `docs/releases/v0.1.0.md`).
+release contains is in `docs/releases/` (the latest: `docs/releases/v0.3.1.md`).
 
 ### Your first program
 
@@ -106,10 +111,20 @@ To see the assembly the compiler produced:
 target/release/sharc-cc -O2 -S -o gain.s gain.c
 ```
 
+### Build for the ADSP-2156x
+
+Compile and link with `sharc-cc`, then make the boot stream with `sharc-romldr`:
+
+```sh
+target/release/sharc-cc -mcpu=adsp-2156x -O2 -o gain56.elf gain.c
+target/release/sharc-romldr build gain56.elf -o gain56.ldr
+```
+
 ### Run it on the simulator
 
 Build the simulator once (`cd ../open-sharc-sim && cargo build --release`), then run the
-program in its debugger: stop at `main`, run to its end, and print `result`.
+program in its debugger: stop at `main`, run to its end, and print `result`. The debugger takes
+the chip from the ELF file, so `gain56.elf` works the same way.
 
 ```text
 $ ../open-sharc-sim/target/release/sharc-dbg gain.elf
@@ -117,12 +132,13 @@ $ ../open-sharc-sim/target/release/sharc-dbg gain.elf
 (sharc) c
 (sharc) finish
 (sharc) p result
-(sharc) result @ 0xb2035 = Some(41900000)
+result @ 0xb2035 = 0x41900000 (fix 1099956224, flt 18)
 (sharc) q
 ```
 
-`0x41900000` is 18.0 as a 32-bit float. Type `help` for the other commands (step, registers,
-memory, disassembly, backtrace).
+The debugger prints the word as hexadecimal, as an integer (`fix`) and as a float (`flt`): the
+result is 18. Type `help` for the other commands (step, registers, memory, disassembly,
+backtrace).
 
 To measure instead of debug, `sharc-dbg --profile gain.elf` prints the cycle count, where the
 stalls came from, and the cycles spent in each function and hardware loop.
@@ -192,18 +208,48 @@ compiler in a web page, `docs/wasm.md`.
 | C type | format |
 |---|---|
 | `float`, `double` (default) | 32-bit IEEE single; denormals flush to zero, as on the chip |
-| `double` with `-fdouble=40`; `long double` with `-fdouble=40` or `-flong-double=40`; `__f40` always | the SHARC's native 40-bit extended float: 8-bit exponent, 31-bit fraction |
+| `double` with `-fdouble=40`; `long double` with `-fdouble=40` or `-flong-double=40`; `__f40` always | the SHARC's native 40-bit extended float: 8-bit exponent, 31-bit fraction, about 9 decimal digits |
 | `double` with `-fdouble=64` (or `-fdouble64`) | 64-bit IEEE double: in software on the ADSP-2146x; `+`, `-`, `*`, compares and conversions with the SHARC+ 64-bit float instructions on the ADSP-2156x |
 
 One source builds in any of the three: write `double` where the extra precision matters and
 choose the format with `-fdouble=32` (the default), `40` or `64`. Every object records the format
 its interface uses, and `sharc-ld` refuses to link objects that disagree.
 
-The layouts and calling conventions are in `docs/abi.md`. A program that wants the 40-bit format
-for its `double` builds with `-fdouble=40`; `docs/double40.md` ("Using 40-bit double") says what
-the options do, what the two ways of keeping such values in memory cost, when to use the native
-form (`<sharc40.h>`: one memory word and one instruction a value, at the speed of 32-bit code),
-and the rule for external memory.
+### 40-bit double
+
+Arithmetic on 40-bit values is as fast as on 32-bit ones; what costs time is moving them to and
+from memory. An ordinary `double` array works everywhere, at two memory words a value. An array
+declared with `DOUBLE_DM` or `DOUBLE_PM` from `<sharc40.h>` keeps each value in one 40-bit
+memory word, which is the form for the arrays a filter walks. Loops that compute more than they
+move (a waveshaper, a polynomial) use both arithmetic units in either form. An example:
+
+```c
+#include <math.h>
+#include <sharc40.h>
+
+double DOUBLE_DM x[4] = {1.0, 2.0, 3.0, 4.0};          /* data memory */
+const double DOUBLE_PM h[4] = {0.5, 0.25, 0.0, 0.25};  /* program memory */
+volatile int result;
+
+int main(void) {
+    double s = 0;
+    for (int i = 0; i < 4; i++) s += x[i] * h[i];      /* 2.0 */
+    result = (int)(sqrt(s) * 1000000000.0);
+    return 0;
+}
+```
+
+The same file builds in both formats, and only the digits differ:
+
+| build | `result` | |
+|---|---|---|
+| `sharc-build -o root.ldr root.c` | 1414213504 | 32-bit `double` |
+| `sharc-build -fdouble=40 -o root.ldr root.c` | 1414213562 | 40-bit `double` |
+
+`<math.h>`, `printf` and `strtod` follow the 40-bit format; with `-fdouble=64` they do not work
+on `double` yet. `docs/double40.md` ("Using 40-bit double") has the cost of each memory form,
+when to use which, and the rule for external memory. The layouts and calling conventions are in
+`docs/abi.md`, the accuracy of each function in `docs/libm.md`.
 
 ## Build times and clocked loops
 
@@ -256,9 +302,7 @@ and `docs/design/ksyn.md` (sections 5.8 to 5.14 cover the search's time).
 - **cfront** reads C11 with 32-bit `char` (the SHARC has no smaller unit), like the vendor's model.
   Nesting, operator chains, derived types and macro expansion are bounded far above C's
   translation limits; beyond a bound the unit is rejected with one error (`crates/cfront/src/lib.rs`).
-  `double` is 32-bit `float` by default; `-fdouble=40` makes it the SHARC's 40-bit extended float
-  and `-fdouble=64` IEEE binary64 in software, so one source builds in any of them
-  (`docs/abi.md`, "Floating data model").
+  `double` is 32, 40 or 64 bits, by option ("Floating point" above).
 - **faust-sir** is the Faust compiler with a sir backend (`tools/faust-sir`): Faust programs
   enter here, skipping C.
 - **sir** is the compiler's intermediate representation: a typed SSA form with DSP operations
@@ -295,18 +339,24 @@ The design decisions are recorded in `docs/architecture.md` and `model/decisions
 | `crates/sharc-wcet` | worst-case execution time analysis |
 | `crates/sharc-bench` | benchmark kernels and the performance tests |
 | `crates/sharc-superopt` | superoptimiser that finds and proves peephole rules |
-| `docs/` | ABI, assembler syntax, object format, SHARC+ notes, performance tables |
+| `crates/sharc-faust`, `tools/faust-sir` | Faust front end and the Faust compiler's sir backend |
+| `crates/sharc-ksyn` | kernel search for clocked loops |
+| `docs/` | ABI, 40-bit guide, maths library, assembler syntax, object format, SHARC+ notes, performance tables, release notes |
 | `model/` | requirements, architecture and decisions in machine-readable form |
 
 ## Status
 
-Usable and tested, still young. Both chips are supported from C to boot stream.
+Usable and tested, still young. Both chips are supported from C to boot stream. The latest
+release is v0.3.1. All testing so far is on the simulator: nothing in this repository has been
+verified on a real chip yet.
 
 - The ADSP-2146x is the most complete target. Its benchmark output is held byte for byte by a
   golden test (`crates/sharc-bench/tests/golden_2146x.rs`).
 - SHARC+ (ADSP-2156x) works from the assembler to the run-time library, and its compiler tuning
   continues (`docs/sharc-plus.md`).
-- `sharc-wcet` analyses ADSP-2146x images only; it refuses SHARC+ images.
+- `sharc-wcet` and `sharc-build` work for the ADSP-2146x only.
+- `double` can be 32 or 40 bits with the full library; `-fdouble=64` has the arithmetic but no
+  `<math.h>` functions and no `printf` of `double`.
 - Clocked loops are on by default (`docs/design/clocking.md`). The first compile of a module
   with such a loop can take minutes (see "Build times and clocked loops" above).
 

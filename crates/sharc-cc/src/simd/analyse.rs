@@ -10,9 +10,31 @@
 //! exact divisions (MODE1 RND32 clear/set, shared by both elements) and their special-operand
 //! fix-up are taken too ([`fixup_setter`]).
 
+//!
+//! A body that moves 40-bit values to or from memory (a native 40-bit word in a data
+//! register, or the long-word image through PX) is a *mixed* body ([`BodyAnalysis::wide`]):
+//! such an access moves one value in SIMD mode too (PGR 7-44: only the explicit access), so
+//! its lanes are moved one after the other (super::mixed) while the computations run in both
+//! processing elements.
+
 use super::is_r;
-use crate::mir::{Addr, Cc, Comp, Fixup, MFunc, Op1, Op2, Reg, MI};
+use crate::mir::{Addr, Cc, Comp, Fixup, MFunc, Op1, Op2, Reg, Sys, MI};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The combined bus exchange register.
+pub(super) const PX: Reg = Reg::Sys(Sys::Px);
+
+/// A 40-bit access of a mixed body: its operation index, pointer, word offset from the
+/// pointer's value at the start of the iteration, the words it moves (1: a native 40-bit
+/// word, 2: the long word of PX) and whether it is a store.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WideAccess {
+    pub k: usize,
+    pub ptr: Reg,
+    pub off: i64,
+    pub words: i64,
+    pub store: bool,
+}
 
 /// A body access: pointer, word offset from the pointer's value at the start of
 /// the iteration, store.
@@ -44,6 +66,10 @@ pub(super) struct BodyAnalysis {
     pub steps: Steps,
     pub reds: Vec<Reduction>,
     pub down: Vec<Reg>,
+    /// The 40-bit accesses of a mixed body (empty: every access moves both lanes at once).
+    pub wide: Vec<WideAccess>,
+    /// Mixed bodies: the words each pointer steps by per iteration.
+    pub wstep: BTreeMap<Reg, i64>,
 }
 
 impl BodyAnalysis {
@@ -65,6 +91,17 @@ impl BodyAnalysis {
 // TRLC-LINKS: REQ-TC-054
 fn is_virtual_r(mf: &MFunc, r: Reg) -> bool {
     is_r(mf, r) && r.is_virtual()
+}
+
+// TRLC-LINKS: REQ-TC-1590
+/// Whether a transfer from `y` to `x` is one between PX and a virtual data register.
+fn px_transfer(mf: &MFunc, x: Reg, y: Reg) -> bool {
+    let other = match (x == PX, y == PX) {
+        (true, false) => y,
+        (false, true) => x,
+        _ => return false,
+    };
+    is_virtual_r(mf, other)
 }
 
 // TRLC-LINKS: REQ-TC-054
@@ -118,7 +155,7 @@ fn body_refs(body: &[MI], reg: Reg) -> usize {
 // TRLC-LINKS: REQ-TC-054
 /// The reductions of a body: registers with exactly one reference in the body, that being a
 /// reduction update.
-fn reductions(mf: &MFunc, body: &[MI]) -> Vec<Reduction> {
+pub(super) fn reductions(mf: &MFunc, body: &[MI]) -> Vec<Reduction> {
     body.iter()
         .filter_map(|mi| reduction_candidate(mf, mi))
         .filter(|r| body_refs(body, r.acc) == 1)
@@ -239,6 +276,8 @@ struct ScanState {
     /// The flag groups (crate::sched::flags_written) an unconditional operation of the
     /// iteration has set so far, as bits.
     flags: u8,
+    /// The 40-bit accesses ([`BodyAnalysis::wide`]).
+    wide: Vec<WideAccess>,
 }
 
 impl ScanState {
@@ -252,6 +291,7 @@ impl ScanState {
             invariants: Vec::new(),
             reds,
             flags: 0,
+            wide: Vec::new(),
         }
     }
 
@@ -315,12 +355,35 @@ impl ScanState {
         Some(())
     }
 
-    // TRLC-LINKS: REQ-TC-054
+    // TRLC-LINKS: REQ-TC-1590
+    /// A 40-bit access of `words` words at `a`: through a virtual pointer at a constant
+    /// offset or with a constant post-modify.
+    fn scan_wide(&mut self, idx: usize, (a, store): (&Addr, bool), words: i64) -> Option<()> {
+        if !matches!(a, Addr::Off(..) | Addr::PostImm(..)) {
+            return None;
+        }
+        let (ptr, off) = self.scan_addr(idx, a)?;
+        if !ptr.is_virtual() {
+            return None;
+        }
+        let k = idx;
+        self.wide.push(WideAccess {
+            k,
+            ptr,
+            off,
+            words,
+            store,
+        });
+        Some(())
+    }
+
+    // TRLC-LINKS: REQ-TC-054, REQ-TC-1590
     fn scan_op(&mut self, mf: &MFunc, item: (usize, &MI)) -> Option<()> {
         let (idx, mi) = item;
+        if let Some(done) = self.scan_wide_op(mf, item) {
+            return done;
+        }
         match mi {
-            // (a 40-bit register moves a native 40-bit word: never a SIMD access, PGR 6-18)
-            MI::Ld(r, _, _) | MI::St(r, _, _) if mf.is_wide(*r) => None,
             MI::Ld(r, _, a) | MI::St(r, _, a) if is_virtual_r(mf, *r) => {
                 self.scan_mem(idx, (a, matches!(mi, MI::St(..))))
             }
@@ -329,6 +392,31 @@ impl ScanState {
                 Some(())
             }
             _ if is_scalar_op(mf, mi) => Some(()),
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1590
+    /// The moves of a 40-bit value, one lane at a time (super::mixed): `Some` with the
+    /// result of the scan when `mi` is one, `None` for any other operation.
+    fn scan_wide_op(&mut self, mf: &MFunc, (idx, mi): (usize, &MI)) -> Option<Option<()>> {
+        let store = matches!(mi, MI::St(..));
+        match mi {
+            // The long word of PX and the transfer between PX and a data register: a 40-bit
+            // value in the default form.
+            MI::Ld(r, _, a) | MI::St(r, _, a) if *r == PX => {
+                Some(self.scan_wide(idx, (a, store), 2))
+            }
+            MI::Mov(None, x, y) if px_transfer(mf, *x, *y) => Some(Some(())),
+            // A 40-bit register moves a native 40-bit word: only the explicit access in SIMD
+            // mode too (PGR 7-44). (No physical 40-bit register in a body.)
+            MI::Ld(r, _, a) | MI::St(r, _, a) if mf.is_wide(*r) => {
+                let virt = is_virtual_r(mf, *r);
+                Some(
+                    virt.then_some(())
+                        .and_then(|_| self.scan_wide(idx, (a, store), 1)),
+                )
+            }
             _ => None,
         }
     }
@@ -394,8 +482,39 @@ impl ScanState {
         Some(down)
     }
 
+    // TRLC-LINKS: REQ-TC-1590
+    /// A mixed body: every access is a 40-bit one (a 32-bit access would move the next word
+    /// for PEy, which the pointer steps of the 40-bit lanes do not follow), every step is of
+    /// a pointer of such an access, and a store or a reduction exists. Which accesses may
+    /// meet is decided where the lanes are laid out (super::mixed).
+    fn finish_mixed(self) -> Option<BodyAnalysis> {
+        let ptrs: BTreeSet<Reg> = self.wide.iter().map(|a| a.ptr).collect();
+        let extra_step = self.steps.iter().any(|s| !ptrs.contains(&s.0));
+        let has_store = self.wide.iter().any(|a| a.store);
+        let idle = !has_store && self.reds.is_empty();
+        if !self.accesses.is_empty() || extra_step || idle {
+            return None;
+        }
+        let wstep = ptrs
+            .iter()
+            .map(|p| (*p, *self.cum.get(p).unwrap_or(&0)))
+            .collect();
+        Some(BodyAnalysis {
+            accesses: Vec::new(),
+            invariants: self.invariants,
+            steps: self.steps,
+            reds: self.reds,
+            down: Vec::new(),
+            wide: self.wide,
+            wstep,
+        })
+    }
+
     // TRLC-LINKS: REQ-TC-054
     fn finish(self) -> Option<BodyAnalysis> {
+        if !self.wide.is_empty() {
+            return self.finish_mixed();
+        }
         let ptrs: BTreeSet<Reg> = self.accesses.iter().map(|a| a.ptr).collect();
         let down = self.collect_down_ptrs(&ptrs)?;
         let has_store = self.accesses.iter().any(|a| a.store);
@@ -415,6 +534,8 @@ impl ScanState {
             steps: self.steps,
             reds: self.reds,
             down,
+            wide: Vec::new(),
+            wstep: BTreeMap::new(),
         })
     }
 }

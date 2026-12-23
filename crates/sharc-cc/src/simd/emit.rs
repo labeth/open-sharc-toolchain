@@ -54,7 +54,7 @@ const MIN_PAIRED_WORK: u32 = 49;
 // TRLC-LINKS: REQ-TC-054
 /// The trip count of the loop starting at `d` when its count register is last set before it
 /// by an immediate load (straight-line code; a performance hint only).
-fn const_trip(mf: &MFunc, d: usize, cnt: Reg) -> Option<u32> {
+pub(super) fn const_trip(mf: &MFunc, d: usize, cnt: Reg) -> Option<u32> {
     let k = mf.insts[..d]
         .iter()
         .rposition(|m| m.defs_uses().0.contains(&cnt))?;
@@ -82,7 +82,7 @@ fn min_paired_work() -> u32 {
 /// `2 * MIN_PAIRED_WORK / UNKNOWN_TRIP` operations then stays unpaired: `mem_zero` (a
 /// store and its step, 29 to 32 words) ran 953 cycles unpaired against 961 paired on the
 /// ADSP-2146x and 970 against 1,098 on SHARC+, where the odd-count branch alternates.
-const UNKNOWN_TRIP: u32 = 32;
+pub(super) const UNKNOWN_TRIP: u32 = 32;
 
 // TRLC-LINKS: REQ-TC-054
 /// Whether pairing the iterations of a loop (constant trip count `trip`, else
@@ -94,7 +94,7 @@ fn pairing_pays(trip: Option<u32>, len: usize) -> bool {
 
 // TRLC-LINKS: REQ-TC-054
 /// Some instruction outside `d..=e` uses one of `defs`.
-fn used_outside(mf: &MFunc, defs: &BTreeSet<Reg>, (d, e): (usize, usize)) -> bool {
+pub(super) fn used_outside(mf: &MFunc, defs: &BTreeSet<Reg>, (d, e): (usize, usize)) -> bool {
     mf.insts
         .iter()
         .enumerate()
@@ -103,7 +103,7 @@ fn used_outside(mf: &MFunc, defs: &BTreeSet<Reg>, (d, e): (usize, usize)) -> boo
 }
 
 // TRLC-LINKS: REQ-TC-054
-fn non_red_defs(mf: &MFunc, body: &[MI], reds: &[Reduction]) -> BTreeSet<Reg> {
+pub(super) fn non_red_defs(mf: &MFunc, body: &[MI], reds: &[Reduction]) -> BTreeSet<Reg> {
     body.iter()
         .flat_map(|m| m.defs_uses().0)
         .filter(|r| is_r(mf, *r) && !reds.iter().any(|x| x.acc == *r))
@@ -702,7 +702,7 @@ fn flags_allow_move(body: &[MI], (p, i, j): (usize, usize, usize)) -> bool {
 /// The trip count of the loop starting at `d` when the straight-line code reaching it (no
 /// other entry in between) last sets its count register by an immediate load: exact, so
 /// the paired loop needs no pair-count or odd-count test (call-site specialised copies).
-fn exact_trip(mf: &MFunc, d: usize, cnt: Reg) -> Option<u32> {
+pub(super) fn exact_trip(mf: &MFunc, d: usize, cnt: Reg) -> Option<u32> {
     let k = (0..d).rev().find(|&k| {
         mf.insts[k].defs_uses().0.contains(&cnt) || breaks_straight_line(&mf.insts, k)
     })?;
@@ -762,7 +762,7 @@ fn step_copy(mi: &MI, copies: &mut BTreeMap<Reg, Reg>) {
 // TRLC-LINKS: REQ-TC-054
 /// Maps registers copied by straight-line unconditional moves reaching `end` (walking past
 /// fallthrough-only labels and conditional exits) to their canonical source register at `end`.
-fn block_copies(mf: &MFunc, end: usize) -> BTreeMap<Reg, Reg> {
+pub(super) fn block_copies(mf: &MFunc, end: usize) -> BTreeMap<Reg, Reg> {
     let insts = &mf.insts;
     let mut start = end;
     while start > 0 && !breaks_straight_line(insts, start - 1) {
@@ -916,8 +916,14 @@ pub(super) fn transform(mf: &mut MFunc, site: LoopSite) -> Option<u32> {
         return None;
     };
     let exit = *exit;
-    let (mut body, locs) = crate::sched::body_ops_windows(mf, site.d, site.e)
-        .filter(|(b, _)| pairing_pays(const_trip(mf, site.d, site.cnt), b.len()))?;
+    let (mut body, locs) = crate::sched::body_ops_windows(mf, site.d, site.e)?;
+    // A body that moves 40-bit values: paired by the kernel it gets (super::mixed).
+    if super::mixed::is_wide_body(mf, &body) {
+        return super::mixed::transform(mf, site, (exit, body, locs));
+    }
+    if !pairing_pays(const_trip(mf, site.d, site.cnt), body.len()) {
+        return None;
+    }
     crate::sched::fold_post_modify_pub(mf, &mut body);
     let info = analyse(mf, &body)?;
     // Values defined in the body must not be used after the loop (each lane holds a

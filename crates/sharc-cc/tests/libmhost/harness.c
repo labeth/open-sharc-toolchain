@@ -229,6 +229,11 @@ static const fn_t FNS[] = {
     {"coshf", coshf, cosh, 0, 0, 2, 0},
     {"tanhf", tanhf, tanh, 0, 0, 1, 1},
 #endif
+#ifdef LIBM_INVHYP
+    {"asinhf", asinhf, asinh, 0, 0, 1, 1},
+    {"acoshf", acoshf, acosh, 0, 0, 0, 1},
+    {"atanhf", atanhf, atanh, 0, 0, 1, 1},
+#endif
 #ifdef LIBM_POW
     {"powf", 0, 0, powf, pow, 0, 0},
     {"hypotf", 0, 0, hypotf, hypot, 0, 0},

@@ -650,6 +650,38 @@ catalog:
   - id: EVT-CC-DOUBLE40-UNIT
     name: the compiler compiles a translation unit with a 40-bit double
     definition: sharc-cc compiles a C translation unit with -fdouble=40.
+  - id: EVT-CC-PAIR40-CANDIDATE
+    name: the compiler vectorises a counted loop of independent iterations with 40-bit memory accesses
+    definition: sharc-cc's vectoriser (crates/sharc-cc/src/simd) meets a counted loop with a straight-line body, a
+      40-bit load or store and no value carried from one iteration to the next other than a reduction.
+  - id: EVT-CC-PAIR40-KEEP
+    name: the compiler has allocated a function with a paired loop of 40-bit values
+    definition: Register allocation of a function is done in which the vectoriser built a loop of 40-bit values for
+      two iterations a pass (crates/sharc-cc/src/lib.rs pipeline_and_allocate).
+  - id: EVT-CC-PAIR40-PX
+    name: the compiler pairs a loop that moves a 40-bit value through the PX register
+    definition: The vectoriser builds the two-lane form of a loop whose 40-bit values are in the default memory form
+      (two words, moved with a long-word access of PX).
+  - id: EVT-CC-PAIR40-SUM
+    name: the compiler unrolls a loop of 40-bit values with a float reduction whose additions are marked reassociable
+    definition: The vectoriser builds the unrolled form of a loop whose reduction adds with operations that carry
+      the fast flag (-ffast-math).
+  - id: EVT-CC-PAIR40-TRIP
+    name: a paired loop of 40-bit values runs
+    definition: A program reaches a loop that sharc-cc compiled for two iterations a pass, with any trip count
+      (zero, one, odd or even).
+  - id: EVT-CC-PAIR40-ORDER
+    name: the compiler pairs a loop of 40-bit values in which pairing changes the order of a store relative to another access
+    definition: In the two-lane form an access of the second iteration comes before an access of the first that
+      followed it in the source order, and one of the two is a store.
+  - id: EVT-CC-PAIR40-EXACT
+    name: the compiler pairs a loop of 40-bit values whose additions lack the reassociable mark
+    definition: The vectoriser builds either form of a loop compiled without -ffast-math, or whose reduction is not
+      of float additions.
+  - id: EVT-CC-FAST-MATH-F40
+    name: the compiler lowers arithmetic on 40-bit float values with -ffast-math
+    definition: The C front end lowers an addition, subtraction or division of 40-bit float values of a translation
+      unit compiled with -ffast-math.
   - id: EVT-LD-FLOAT-ABI-MISMATCH
     name: the linker links objects that record different floating formats
     definition: Two inputs of sharc-ld record different nonzero formats of double, or of long double, in e_flags
@@ -682,6 +714,17 @@ catalog:
   - id: EVT-RT-F40-ATAN
     name: a program calls a 40-bit inverse trigonometric function
     definition: A C program calls atan, atan2, asin or acos with -fdouble=40, or the __sharc_<name>40 function itself.
+  - id: EVT-RT-F40-DIVIDE
+    name: a program divides 40-bit float values
+    definition: A C program evaluates a / b on two values of the 40-bit float format (__f40, or double and long double
+      in that format) at run time; the compiler calls __sharc_fdiv40 (docs/abi.md).
+  - id: EVT-RT-F40-SQRT
+    name: a program takes the square root of a 40-bit float value
+    definition: A C program evaluates __builtin_sqrtf40, or sqrt with a 40-bit double, on a value of the 40-bit float
+      format at run time; the compiler calls __sharc_fsqrt40 (docs/abi.md).
+  - id: EVT-RT-INVHYPF
+    name: a program calls a float inverse hyperbolic function
+    definition: A C program calls asinhf, acoshf or atanhf of <math.h>, or asinh, acosh or atanh with a 32-bit double.
   - id: EVT-RT-FP-ENCODING
     name: the library converts a floating value
     definition: libsharc-rt's formatting and reading functions (docs/stdio.md) take apart or put together the encoding of a

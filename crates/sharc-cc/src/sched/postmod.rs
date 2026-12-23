@@ -218,7 +218,12 @@ pub(super) fn fold_loops(mf: &mut MFunc) {
         // Before the outermost DO around the loop: the loop's versions and its pipeline all
         // start after these, and a loop nest loads its steps once (a load before the inner
         // DO would run on every pass of the outer loop and stall the first access after it).
-        let at = outermost_do(mf, d);
+        let mut at = outermost_do(mf, d);
+        // A paired loop of 40-bit values (crate::simd, `mixed`) enters SIMD mode just before
+        // its DO: the loads go before that, into SISD code.
+        if mf.pair40.contains_key(&end) && at > 0 && matches!(mf.insts[at - 1], MI::SimdOn(..)) {
+            at -= 1;
+        }
         mf.insts.splice(at..at, loads);
     }
 }
