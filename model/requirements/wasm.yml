@@ -131,9 +131,9 @@ requirements:
   - FLOW-TC-EMBED
   verificationMethods:
   - test
-  verificationCriteria: tools/faust-sir/test.mjs sameFaustAsNative (output or error, in SIR and C) and sameFaustOptions
-    against a native Faust built by GCC. tools/faust-sir/build-wasm.sh runs them on every build of the module, over
-    crates/sharc-bench/faust and Faust's examples; no CI job builds Faust.
+  verificationCriteria: tools/faust-sir/test.mjs sameFaustAsNative (output or error, in SIR and C), sameFaustLoops and
+    sameFaustOptions against a native Faust built by GCC. tools/faust-sir/build-wasm.sh runs them on every build of the
+    module, over crates/sharc-bench/faust and Faust's examples; no CI job builds Faust.
 - id: REQ-TC-1580
   title: A used instance gives what a new one gives
   text: When a page builds another program on the same instances, the toolchain shall write the image that new
