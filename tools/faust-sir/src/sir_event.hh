@@ -56,9 +56,11 @@ struct SirEventCache {
 class SirEventRewrite {
    public:
     // `layout`: the DSP struct (array sizes); `ui`: the fields the user interface writes;
-    // `caches`: where held-value caches go (nullptr: none). Returns the number of regions made.
+    // `caches`: where held-value caches go (nullptr: none); `split`: whether held subexpressions
+    // may still be split out, which is done once. Returns the number of regions made.
     static int rewrite(BlockInst* loop_body, SirLayout* layout, std::set<IfInst*>& rare,
-                       const std::set<std::string>& ui, std::vector<SirEventCache>* caches);
+                       const std::set<std::string>& ui, std::vector<SirEventCache>* caches,
+                       bool split = true);
 };
 
 #endif

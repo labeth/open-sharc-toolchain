@@ -122,15 +122,19 @@ const bench = join(ROOT, 'crates/sharc-bench/faust');
 const all = () => readdirSync(bench).filter((f) => f.endsWith('.dsp')).map((f) => join(bench, f));
 const programs = PROGRAMS ? PROGRAMS.split(' ') : all();
 
-// TRLC-LINKS: REQ-TC-1574
+// TRLC-LINKS: REQ-TC-1574, REQ-TC-1580
+/** One instance makes every program, as a page does: what it made before may not show, nor an error. */
+const usedToolchain = new Toolchain(sharcModule);
 function sameAsNative(path, t) {
   const file = basename(path);
   const name = file.replace(/\.dsp$/, '');
-  const tc = new Toolchain(sharcModule);
-  const made = inWebAssembly(tc, { name, file, source: readFileSync(path, 'utf8') });
+  const wrong = { path: 'wrong.c', text: 'int f(void) { return x; }', options: OPTIONS };
+  assert.equal(usedToolchain.compile(wrong).ok, false);
+  const made = inWebAssembly(usedToolchain, { name, file, source: readFileSync(path, 'utf8') });
   const nativeMs = compareWithNative(name, made);
   const { sound, bound, ms } = made;
-  t.diagnostic(JSON.stringify({ name, object: sound.length, cycles: bound.cycles, ms, nativeMs, memory: tc.memory }));
+  const { memory } = usedToolchain;
+  t.diagnostic(JSON.stringify({ name, object: sound.length, cycles: bound.cycles, ms, nativeMs, memory }));
 }
 for (const path of programs) test(`sameAsNative ${basename(path)}`, (t) => sameAsNative(path, t));
 
@@ -165,6 +169,23 @@ function sameFaustOptions() {
   assert.notEqual(copied, compareFaust({ ...program, args: ['-mcd', '4'] }), 'the option is used');
 }
 test(sameFaustOptions);
+
+// TRLC-LINKS: REQ-TC-1580
+/** What an instance made of a program may not depend on what it translated before, nor on an error. */
+async function sameFaustAfterOthers() {
+  const used = await Faust.load();
+  const outputs = (instance, path) => ['sir', 'c'].map((lang) => {
+    const file = basename(path);
+    return done(instance.translate({ source: readFileSync(path, 'utf8'), name: 'again', file, lang })).text;
+  });
+  for (const path of programs) {
+    const first = outputs(await Faust.load(), path);
+    assert.deepEqual(outputs(used, path), first, `${path} after other programs`);
+    assert.equal(used.translate({ source: 'process = +(;', name: 'wrong' }).ok, false);
+    assert.deepEqual(outputs(used, path), first, `${path} after itself and an error`);
+  }
+}
+test(sameFaustAfterOthers);
 
 // TRLC-LINKS: REQ-TC-1574
 function linkOptionsAndFiles() {

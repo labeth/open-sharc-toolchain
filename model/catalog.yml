@@ -175,6 +175,12 @@ catalog:
   - id: EVT-FAUST-WASM
     name: a page translates a Faust program
     definition: A page, worker or Node program calls the module of tools/faust-sir/build-wasm.sh with a Faust program.
+  - id: EVT-FAUST-BOTH
+    name: a page translates a program that the native Faust translates
+    definition: The module of tools/faust-sir/build-wasm.sh and the native Faust of build.sh get one program and the same options.
+  - id: EVT-EMBED-AGAIN
+    name: a page builds another program on the same instances
+    definition: A page calls instances of the Faust and the toolchain module that have already built programs, or refused some.
   - id: EVT-EMBED-TRAP
     name: a call of the WebAssembly toolchain traps
     definition: A panic of the compiler, or the JavaScript engine's stack limit, ends a call of the WebAssembly module.
