@@ -192,7 +192,8 @@ pub(super) fn within_limit(mf: &MFunc) -> Result<(), Unsupported> {
 }
 
 // TRLC-LINKS: REQ-TC-219
-/// The allocation checker runs in debug builds, and with `SHARC_CC_CHECK_RA=1`.
+/// The allocation checker runs on every function in debug builds and with
+/// `SHARC_CC_CHECK_RA=1`; on functions with 40-bit values it always runs (scan.rs).
 /// The test switch `check_ra` ([`crate::hooks::inject`]) turns it on for one thread.
 pub(super) fn check_enabled() -> bool {
     cfg!(debug_assertions)

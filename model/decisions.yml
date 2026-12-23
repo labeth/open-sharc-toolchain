@@ -2769,8 +2769,16 @@ decisions:
     fix-ups and values carried between iterations are not paired with lanes.
 - id: ADR-TC-LANES40
   title: Two results of 40-bit values in one iteration are lane-paired with exchanges, in the 32-bit lane pairer
-  status: proposed
+  status: accepted
   date: '2026-12-23'
+  acceptedBy:
+    actor: Claude Opus 5.6
+    role: ai-decides
+    date: '2026-12-23'
+    statement: 'ADR-TC-LANES40 is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-23. Rationale: it reuses
+      the lane pairer, its broadcast pointers and its validation, and the kernel achieved decides. Alternative 2
+      (accesses of S registers) can follow without changing this design. Cost accepted: compiling a function with
+      such a loop takes longer (docs/perf.md).'
   context: 'ADR-TC-SIMD40 pairs two iterations of a loop of 40-bit values. A recursive filter allows no such pair,
     but two channels through one filter are two results of one iteration computed by the same operations, which
     the lane pairer (crate::slp) finds for 32-bit values and refused for 40-bit ones. A 40-bit value moves one an

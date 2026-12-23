@@ -167,7 +167,9 @@ requirements:
     boundary or other spill code of the slot; otherwise the allocation fails with PX_SPILLED and
     FnCompiler::in_order compiles the function again under sched::with_px_in_order (no loop with a move of PX
     pipelined, no run scheduled, no transfer dropped before allocation). A function whose code never reads PX
-    outside spill code is not touched.
+    outside spill code is not touched. Corrected on 2026-12-23: whether PX is held was judged with the other
+    spill sequences of the value counted as writes of PX, so that of two reloads side by side the first stayed
+    where PX is held (wrong values in v0.3.0 and v0.3.1); every spill sequence is left out of that question now.
     AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): spill code is placed where PX is free, else the function is compiled again in source order (spill_code_leaves_a_held_px, px40_sim).
   realizes:
   - CAP-TC-COMPILE
@@ -177,6 +179,27 @@ requirements:
   - FU-TC-CC-SCHED
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-cc/src/regalloc/pxsafe.rs spill_code_leaves_a_held_px; crates/sharc-cc/tests/px40_sim.rs
+  verificationCriteria: crates/sharc-cc/src/regalloc/pxsafe.rs spill_code_leaves_a_held_px,
+    spill_code_side_by_side_leaves_a_held_px; crates/sharc-cc/tests/reload40_sim.rs; crates/sharc-cc/tests/px40_sim.rs
     half_moves_keep_results_2146x, half_moves_keep_results_2156x (across call, where a value loaded, stored and live
     across a call is spilled while PX carries it to the store).
+- id: REQ-TC-1607
+  title: The allocation of a function with 40-bit values is checked in every build
+  text: When the compiler allocates the registers of a function that computes 40-bit values, the toolchain shall run
+    the independent allocation check in release builds as in debug builds.
+  status: approved
+  notes: |-
+    regalloc/scan.rs run_ra_check. The spill code of a 40-bit value shares PX with the function's own moves; a
+    mistake there gives wrong values without a diagnostic (REQ-TC-1566, corrected 2026-12-23). A failed check stops
+    the compilation. Functions without 40-bit values are checked as before (REQ-TC-219).
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): a wrong value without a diagnostic is worse than a refused compile; the check cost 2 to 4 % on two random programs in a release build.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-REGALLOC
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Inspection of run_ra_check (the check depends on the function's 40-bit registers only);
+    crates/sharc-cc/tests/ra_check.rs (what the check rejects).
