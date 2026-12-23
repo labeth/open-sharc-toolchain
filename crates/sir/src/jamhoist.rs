@@ -674,50 +674,117 @@ bb1():
 }
 ";
 
-    /// The test's answer for a store that steps by 1 per outer iteration and a load that steps
-    /// by `drift`, and by 1 per inner iteration if `in_loop`: the emitted code, interpreted.
-    fn answer((drift, in_loop): (i64, bool), args: [u32; 4]) -> bool {
+    /// A pair whose store moves by `store` words per outer iteration and whose load moves by
+    /// `load`, and in the inner loop by `step` per inner iteration, in a `k`-way jam.
+    #[derive(Clone, Copy, Debug)]
+    struct Case {
+        store: i64,
+        load: i64,
+        step: Option<i64>,
+        k: usize,
+    }
+
+    /// The function that answers the hoisted test of `c` for its arguments.
+    fn asked(c: Case) -> Module {
         let mut m = crate::text::parse_module(SRC).unwrap();
         let f = &mut m.funcs[0];
         let word = |v: u32, drift: i64| Moving {
             form: (BTreeMap::from([(Value(v), 1)]), 0),
             drift,
         };
-        let pair = vec![(word(0, 1), word(1, drift), i64::from(in_loop))];
+        let pair = vec![(word(0, c.store), word(1, c.load), c.step.unwrap_or(0))];
         let q = Question {
             entry: &BTreeMap::new(),
             outer: (Value(4), Value(2)),
-            inner: in_loop.then_some((Value(4), Value(3))),
-            pairs: if in_loop {
-                (Vec::new(), pair)
-            } else {
-                (pair, Vec::new())
+            inner: c.step.map(|_| (Value(4), Value(3))),
+            pairs: match c.step {
+                Some(_) => (Vec::new(), pair),
+                None => (pair, Vec::new()),
             },
-            k: 2,
+            k: c.k,
         };
         let (join, ok) = emit_test(f, 0, &q);
-        // The answer is what the function returns.
         let mut g = Gen { f, out: Vec::new() };
         let r = g.op((Type::I32, Opcode::Conv, Imm::None), vec![ok]);
         let insts = g.out;
         f.blocks[join].insts = insts;
         f.blocks[join].term = Term::Ret(Some(r));
         crate::verify_module(&m).unwrap();
-        let mut it = crate::Interp::new(&m);
-        it.call("f", &args.map(Val::W)).unwrap() == Some(Val::W(1))
+        m
     }
 
-    const APART: (u32, u32) = (0x1000, 0x80_0000);
+    fn passes(m: &Module, args: [u32; 4]) -> bool {
+        let r = crate::Interp::new(m).call("f", &args.map(Val::W));
+        r.unwrap() == Some(Val::W(1))
+    }
 
-    // TRLC-LINKS: REQ-TC-421, REQ-TC-1590
+    fn answer((load, in_loop): (i64, bool), args: [u32; 4]) -> bool {
+        let c = Case {
+            store: 1,
+            load,
+            step: in_loop.then_some(1),
+            k: 2,
+        };
+        passes(&asked(c), args)
+    }
+
+    /// Whether the range of the words that `c` stores misses the range of those it loads, from
+    /// a list of all of them. The first load is that of outer iteration 1, `at` words after the
+    /// store of iteration 0; there are `n` outer and `m` inner iterations.
+    ///
+    /// A store and a load that move alike keep their distance, so one pass stands for all: the
+    /// store of its first iteration and the loads of the `k - 1` iterations it runs with it.
+    fn ranges_apart(c: Case, at: i64, (n, m): (i64, i64)) -> bool {
+        let (outer, later) = if c.store == c.load {
+            (1, c.k as i64 - 1)
+        } else {
+            (n, 1)
+        };
+        let inner = if c.step.is_some() { m } else { 1 };
+        let stores: Vec<i64> = (0..outer).map(|o| c.store * o).collect();
+        let loads: Vec<i64> = (0..outer)
+            .flat_map(|o| (0..later).map(move |j| at + c.load * (o + j)))
+            .flat_map(|w| (0..inner).map(move |t| w + c.step.unwrap_or(0) * t))
+            .collect();
+        let ends = |v: &[i64]| (*v.iter().min().unwrap(), *v.iter().max().unwrap());
+        let ((s0, s1), (l0, l1)) = (ends(&stores), ends(&loads));
+        s1 < l0 || l1 < s0
+    }
+
+    /// Every pair of drifts from -2 to 2 without an inner loop and with inner steps from -2 to
+    /// 2, jammed two- and four-way.
+    fn cases() -> impl Iterator<Item = Case> {
+        let steps = std::iter::once(None).chain((-2..=2).map(Some));
+        let ways = steps.flat_map(|step| [2, 4].map(|k| (step, k)));
+        ways.flat_map(|(step, k)| {
+            (0..25).map(move |d| Case {
+                store: d % 5 - 2,
+                load: d / 5 - 2,
+                step,
+                k,
+            })
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-421, REQ-TC-602, REQ-TC-1590
     #[test]
-    fn arrays_apart_pass_and_meeting_ones_do_not() {
-        for case in [(1, false), (2, false), (1, true), (2, true)] {
-            assert!(answer(case, [APART.0, APART.1, 8, 9]), "{case:?}");
-            assert!(!answer(case, [0x1000, 0x1000, 8, 9]) || case == (1, false));
+    fn the_test_passes_exactly_when_the_ranges_are_apart() {
+        const FIRST: i64 = 0x1000;
+        let trips = [(1, 1), (4, 1), (4, 3), (5, 4)];
+        let places = || {
+            trips
+                .iter()
+                .flat_map(|&t| (-24..=24).map(move |at| (t, at)))
+        };
+        assert_eq!(cases().count(), 300);
+        for c in cases() {
+            let f = asked(c);
+            for ((n, m), at) in places() {
+                let args = [FIRST, FIRST + at, n, m].map(|x| x as u32);
+                let want = ranges_apart(c, at, (n, m));
+                assert_eq!(passes(&f, args), want, "{c:?} {at} {n} {m}");
+            }
         }
-        // One word: iteration o stores what iteration o + 1 loads, or not.
-        assert!(!answer((1, false), [0x1001, 0x1001, 8, 9]));
     }
 
     // TRLC-LINKS: REQ-TC-421
