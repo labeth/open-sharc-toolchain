@@ -35,7 +35,8 @@
 //! read-only inputs _tbl                       a store to these is an error: `inputs` is what a block class is given to
 //!                                             read (samples, channel tables, event words)
 //! asm mem_zero writes 0 0 a1-1                assembly function contract: it writes arg0
-//!                                             at word offsets 0 .. arg1-1 (reads|writes,
+//!                                             at word offsets 0 .. arg1-1 (reads|writes|
+//!                                             clears, which writes zeros;
 //!                                             bounds: constants, aN, aN+c, aN-c, m*aN+c)
 //!                                             (also `writes-object N`: any word of the
 //!                                             objects arg N points into; `writes-via N`:
@@ -81,6 +82,8 @@ pub enum Bound {
 #[derive(Clone, Debug)]
 pub struct AsmAccess {
     pub write: bool,
+    /// It writes zeros (`clears`).
+    pub zero: bool,
     pub arg: usize,
     pub lo: Bound,
     pub hi: Bound,
@@ -348,6 +351,7 @@ fn asm_access(l: &Line, i: usize) -> Result<(AsmAccess, usize), String> {
         };
         let a = AsmAccess {
             write: true,
+            zero: false,
             arg: l.num(w[i + 1])? as usize,
             lo: Bound::Const(0),
             hi: Bound::Const(0),
@@ -356,16 +360,18 @@ fn asm_access(l: &Line, i: usize) -> Result<(AsmAccess, usize), String> {
         return Ok((a, 2));
     }
     if i + 4 > w.len() {
-        return Err(l.err("asm access needs reads|writes arg lo hi".into()));
+        return Err(l.err("asm access needs reads|writes|clears arg lo hi".into()));
     }
-    let write = match w[i] {
-        "writes" => true,
-        "reads" => false,
+    let (write, zero) = match w[i] {
+        "writes" => (true, false),
+        "clears" => (true, true),
+        "reads" => (false, false),
         s => return Err(l.err(format!("bad access kind {}", s))),
     };
     let a = AsmAccess {
         scope: Scope::Range,
         write,
+        zero,
         arg: l.num(w[i + 1])? as usize,
         lo: l.bound(w[i + 2])?,
         hi: l.bound(w[i + 3])?,

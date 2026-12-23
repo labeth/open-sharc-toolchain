@@ -295,7 +295,7 @@ impl Analyzer<'_> {
         self.check(at, (&q, 1, space), (AccessKind::AsmCall, &BTreeMap::new()));
         if acc.write {
             self.check_write(at, &q, (AccessKind::AsmCall, 1));
-            self.asm_write((&p, &span));
+            self.asm_write((&p, &span), acc.zero);
             self.note_write(at.fi, &q, 1);
         }
     }
@@ -303,7 +303,12 @@ impl Analyzer<'_> {
     // TRLC-LINKS: REQ-TC-121
     /// A write of an assembly function's contract range: the words `span` after the pointer,
     /// for each place it may point to (their union would cover what lies between them).
-    fn asm_write(&mut self, (p, span): (&Ptr, &Int)) {
+    fn asm_write(&mut self, (p, span): (&Ptr, &Int), zero: bool) {
+        let val = if zero {
+            AbsVal::Int(Int::konst(0))
+        } else {
+            AbsVal::Top
+        };
         for (r, off) in &p.targets {
             let places = match off.values() {
                 Some(v) => v.iter().map(|x| Int::konst(*x)).collect(),
@@ -311,8 +316,7 @@ impl Analyzer<'_> {
             };
             for at in places {
                 let words = add_int(&at, span, &self.syms);
-                self.regions
-                    .store((*r, &words), (1, &AbsVal::Top), &self.syms);
+                self.regions.store((*r, &words), (1, &val), &self.syms);
             }
         }
     }

@@ -110,15 +110,16 @@ fn table_limits(m: &Module, f: &Function) -> Vec<i128> {
 
 // TRLC-LINKS: REQ-TC-120
 /// The heap widening thresholds of a function: the constants it compares against (the
-/// bound of a counter kept in memory, like a node count tested against its maximum), not
-/// every constant of the program: those would take one step each.
+/// bound of a counter kept in memory, like a node count tested against its maximum) or multiplies
+/// by (a remainder `x - (x / n) * n`), not every constant of the program: those would take one step
+/// each.
 fn cmp_thresholds(m: &Module, f: &Function) -> Vec<i128> {
     let consts: HashMap<u32, i128> = insts_of(f)
         .filter_map(|(_, _, i)| Some((i.result?.0, int_const(i)? as i128)))
         .collect();
     let mut th: BTreeSet<i128> = Int::pow_thresholds().into_iter().collect();
     let cmp_args = insts_of(f)
-        .filter(|(_, _, i)| i.op == Opcode::Cmp)
+        .filter(|(_, _, i)| matches!(i.op, Opcode::Cmp | Opcode::Mul))
         .flat_map(|(_, _, i)| i.args.iter());
     for c in cmp_args.filter_map(|v| consts.get(&v.0)) {
         add_near(&mut th, *c);

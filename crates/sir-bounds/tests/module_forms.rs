@@ -644,8 +644,8 @@ fn an_array_that_moves_by_a_word_stays_in_its_place() {
 /// A table of 48 words read at a place that goes round after `words`, as Faust fills a waveform.
 fn goes_round(words: i32) -> bool {
     let c = format!(
-        "static int w[48] = {{1}}, t[48]; static struct {{ int at; }} s;
-         void run(void) {{ int i; for (i = 0; i < 48; i = i + 1) {{
+        "static int w[48] = {{1}}, t[8]; static struct {{ int at; }} s;
+         void run(void) {{ int i; for (i = 0; i < 8; i = i + 1) {{
            t[i] = w[s.at]; s.at = (1 + s.at) % {words}; }} }}"
     );
     proven(&c, "entry run\n", "run")
@@ -656,4 +656,24 @@ fn goes_round(words: i32) -> bool {
 fn a_signed_place_that_goes_round_stays_in_its_table() {
     assert!(goes_round(48));
     assert!(!goes_round(49));
+}
+
+/// A table written at the place of the last call, which a function of the engine has cleared.
+fn cleared(kind: &str, memory: &str) -> bool {
+    let c = "typedef struct { float t[32]; int at[2]; } st; void zero(void *p, unsigned words);
+         float *get(unsigned words); static st *s;
+         void init(void) { s = (st *)(void *)get(34u); if (s) zero(s, 34u); }
+         void run(void) { if (!s) return; s->t[s->at[1]] = 1.0f;
+           s->at[0] = (s->at[0] + 1) & 31; s->at[1] = s->at[0]; }";
+    let cfg = format!("entry init\nentry run\nalloc get 0 {memory}\nasm zero {kind} 0 0 a1-1\n");
+    proven(c, &cfg, "run")
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn a_function_that_clears_leaves_zeros() {
+    assert!(cleared("clears", "zeroed"));
+    assert!(!cleared("writes", "zeroed"));
+    // what the memory held before is not known, and no order of the stores is kept
+    assert!(!cleared("clears", "raw"));
 }
