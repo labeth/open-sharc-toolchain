@@ -13,6 +13,7 @@ sharc-ldr = { path = "../sharc-ldr" }
 sharc-faust = { path = "../sharc-faust" }
 
 [dev-dependencies]
+repo-policy = { path = "../repo-policy" }
 
 [lints]
 workspace = true

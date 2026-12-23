@@ -1341,6 +1341,7 @@ fn i32_to_q31(c: &mut Ctx, v: T) -> T {
 mod tests {
     use super::*;
     use crate::term::Op;
+    use repo_policy::needs::{have, SOLVERS};
     use sir::{Flags, Scalar};
     use std::collections::HashMap;
 
@@ -1616,7 +1617,7 @@ mod tests {
                 .map(|(k, v)| (format!("a{}", k), *v))
                 .collect();
             let got = eval(&e.c, e.t, &env);
-            if solver_checks > 0 && crate::solver::available() {
+            if solver_checks > 0 && have(crate::solver::available(), SOLVERS) {
                 solver_checks -= 1;
                 solver_agrees(&e, &ks, got);
             }

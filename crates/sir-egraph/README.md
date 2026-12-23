@@ -46,7 +46,7 @@ by default. Diagnostics: `SIR_EGRAPH_SKIP=prefix,...` leaves rule families out,
 * Rules whose proof needs multiplier algebra (associativity and distributivity of `mul`,
   `x * -1`, the q31 `x * -1.0` family) are not in the catalogue: cvc5 proves them, the SAT
   leg times out on 32- and 80-bit multipliers, and a rule needs both.
-* The tests skip when no solver is on PATH, unless `FV_REQUIRE_Z3=1` (CI) makes that fail.
+* The tests skip when no solver is on PATH, unless `SHARC_TEST_REQUIRE=1` (CI) makes that fail.
 
 ## Sources
 

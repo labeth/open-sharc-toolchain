@@ -697,6 +697,7 @@ dependencies = [
 name = "sharc-binutils"
 version = "0.2.0"
 dependencies = [
+ "repo-policy",
  "sharc-as",
  "sharc-faust",
  "sharc-isa",
@@ -713,6 +714,7 @@ dependencies = [
  "cfront",
  "libsharc-rt",
  "num-bigint",
+ "repo-policy",
  "sharc",
  "sharc-as",
  "sharc-bench",
@@ -729,6 +731,7 @@ dependencies = [
 name = "sharc-cc-tv"
 version = "0.2.0"
 dependencies = [
+ "repo-policy",
  "sharc-cc",
  "sharc-obj",
  "sir",
@@ -750,6 +753,7 @@ dependencies = [
 name = "sharc-faust"
 version = "0.2.0"
 dependencies = [
+ "repo-policy",
  "sharc-obj",
 ]
 
@@ -761,6 +765,7 @@ version = "0.2.0"
 name = "sharc-ksyn"
 version = "0.2.0"
 dependencies = [
+ "repo-policy",
  "sharc",
  "sharc-as",
  "sharc-isa",
@@ -798,9 +803,9 @@ version = "0.2.0"
 name = "sharc-superopt"
 version = "0.2.0"
 dependencies = [
+ "repo-policy",
  "sharc-cc",
  "sir",
- "sir-egraph",
  "sir-smt",
 ]
 
@@ -848,6 +853,7 @@ name = "sir-egraph"
 version = "0.2.0"
 dependencies = [
  "egg",
+ "repo-policy",
  "sir",
  "sir-smt",
 ]
@@ -857,6 +863,7 @@ name = "sir-smt"
 version = "0.2.0"
 dependencies = [
  "cadical",
+ "repo-policy",
  "sharc-ksyn",
  "sir",
 ]
@@ -865,6 +872,7 @@ dependencies = [
 name = "sir-tv"
 version = "0.2.0"
 dependencies = [
+ "repo-policy",
  "sir",
  "sir-smt",
 ]

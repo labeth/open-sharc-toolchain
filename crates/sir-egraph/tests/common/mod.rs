@@ -1,21 +1,12 @@
 //! Shared test helpers.
 #![allow(dead_code)]
 
+use repo_policy::needs::have;
 use sir_egraph::smt::{available, parse_bv, run_solver, Solver};
 
-/// Whether the solver tests run: cvc5 present, or required (`FV_REQUIRE_Z3=1`, CI) and
-/// then a missing solver fails.
-pub fn solver_or_skip(test: &str) -> bool {
-    if available(Solver::Cvc5) {
-        return true;
-    }
-    assert!(
-        !sir_egraph::smt::require_z3(),
-        "{}: FV_REQUIRE_Z3 is set but cvc5 is not on PATH",
-        test
-    );
-    eprintln!("{}: skipped (no cvc5 on PATH)", test);
-    false
+/// Whether the solver tests run: cvc5 present.
+pub fn solver() -> bool {
+    have(available(Solver::Cvc5), "cvc5")
 }
 
 /// Evaluates closed 32-bit terms with cvc5 (as defined constants read back from the

@@ -95,13 +95,10 @@ writes the committed test and benchmark sources:
   backend `--faust-sir`, `$FAUST_SIR`, `target/faust-sir/bin/faust-sir` or `faust-sir` on PATH.
   Faust 2.79.3 is expected (tools/faust-sir builds it; Fedora 43's `faust` package is the same
   release).
-- `crates/sharc-faust/tests/regen.rs` regenerates every committed generated file when Faust
-  2.79.3 is available (skipped otherwise) and compares it byte for byte. Files written by the
-  former Python script name it in their first two lines and are compared with those lines
-  naming sharc-faust; the four sharc-bench kernels predate the prelude's `max`/`min` lines and
-  are compared without them (regenerating them would change their compiled code); a `.sir`
-  module's text after the generator's comment lines follows the backend (tools/faust-sir), so
-  only the preamble is compared and a backend difference is printed.
+- `crates/sharc-faust/tests/regen.rs` regenerates every committed generated file and compares
+  it byte for byte, the SIR modules too. It needs Faust 2.79.3 and the SIR backend; without
+  them it names what is missing, and fails when `SHARC_TEST_REQUIRE=1`. A change of
+  tools/faust-sir that changes the backend's output renews the modules in the same commit.
 
 ## Licences
 

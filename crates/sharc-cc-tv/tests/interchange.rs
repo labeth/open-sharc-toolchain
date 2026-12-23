@@ -10,6 +10,7 @@
 //! sections or two samples to show (the injected ones) are caught by the bit-exact
 //! differential test, sharc-cc `tests/interchange.rs`.
 
+use repo_policy::needs::{have, SOLVERS};
 use sharc_cc::driver::parse_args;
 use std::sync::{Arc, OnceLock};
 
@@ -61,8 +62,7 @@ fn compile(src: &str) -> Result<String, String> {
 // TRLC-LINKS: REQ-TC-052, REQ-TC-211
 #[test]
 fn interchange_validates() {
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     compile(CASCADE).unwrap();

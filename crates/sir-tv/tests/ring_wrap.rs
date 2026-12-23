@@ -5,6 +5,7 @@
 //! and none may stay UNKNOWN. Four representative forms by default (about 30 s each in a
 //! release build); `SIR_TV_ALL_FORMS=1` checks all of them.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir_tv::{validate, Config, Side, Verdict};
 
 /// A loop of `%1` trips over `buf[p]` (read into a hash, then written with the trip number)
@@ -76,8 +77,7 @@ const FORMS: [(&str, &str, &str, &str); 14] = [
 // TRLC-LINKS: REQ-TC-052, REQ-TC-100, REQ-TC-215
 #[test]
 fn wrapped_rings_validate() {
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let all = std::env::var_os("SIR_TV_ALL_FORMS").is_some();
@@ -147,8 +147,7 @@ bb3():
 #[test]
 fn struct_position_passes_validate() {
     use sir::opt::{optimize_observed, OptEvent};
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let mut m = sir::parse_module(BESIDE).unwrap();

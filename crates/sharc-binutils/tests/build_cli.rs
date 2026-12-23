@@ -1,6 +1,8 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-BINUTILS
 //! `sharc-build` from an assembly source to a verified boot stream.
 
+mod common;
+
 // TRLC-LINKS: REQ-TC-030, REQ-TC-040
 #[test]
 fn sharc_build_one_command() {
@@ -106,21 +108,11 @@ fn sharc_build_map_is_deterministic() {
 // TRLC-LINKS: REQ-TC-1091, REQ-TC-1095
 /// A C input's clocking profile beside it (`X.c.clockprof`, sharc-bench writes it): the
 /// build reads it (a malformed one stops it, naming the file), `-fno-clock-profile` and
-/// `-fwcet-safe` build without it; `-fno-kernel-cache` reaches sharc-cc. Needs sharc-cc (`$SHARC_CC` or built in `target/`);
-/// without it the test says so and passes.
+/// `-fwcet-safe` build without it; `-fno-kernel-cache` reaches sharc-cc. Needs sharc-cc
+/// ([`common::sharc_cc`]).
 #[test]
 fn sharc_build_takes_the_profile_beside_a_source() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let cc = std::env::var_os("SHARC_CC")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            ["target/release/sharc-cc", "target/debug/sharc-cc"]
-                .iter()
-                .map(|b| root.join(b))
-                .find(|p| p.exists())
-        });
-    let Some(cc) = cc else {
-        eprintln!("skipped: needs sharc-cc (SHARC_CC)");
+    let Some(cc) = common::sharc_cc() else {
         return;
     };
     let dir = std::env::temp_dir().join(format!("sharc-build-prof-{}", std::process::id()));

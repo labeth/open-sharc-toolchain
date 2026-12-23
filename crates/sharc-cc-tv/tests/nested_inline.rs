@@ -4,6 +4,8 @@
 //! bit-cast helpers, which `inline_calls` inlines in the same step; the check expands calls
 //! as deep as they nest, so the step is proven (one level left the helpers opaque: UNKNOWN).
 
+use repo_policy::needs::{have, SOLVERS};
+
 const SRC: &str = r#"
 #include <math.h>
 float clamp(float x, float lo, float hi) { return fminf(fmaxf(x, lo), hi); }
@@ -12,8 +14,7 @@ float clamp(float x, float lo, float hi) { return fminf(fmaxf(x, lo), hi); }
 // TRLC-LINKS: REQ-TC-523
 #[test]
 fn nested_header_helpers_are_proven() {
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let v = sharc_cc_tv::install();

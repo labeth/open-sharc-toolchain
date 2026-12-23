@@ -11,6 +11,7 @@
 //! promoted loop writes the state's old value back) must still be a counterexample, which
 //! needs the replay to get past the call.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir_tv::{validate, Config, Side, Verdict};
 
 /// The source: `%0` the state (an i32, counts the trips), `%1` the trip count, `@outp` holds
@@ -121,8 +122,7 @@ fn check(before: &str, after: &str) -> Verdict {
 // TRLC-LINKS: REQ-TC-550
 #[test]
 fn promotion_past_an_external_call_is_no_counterexample() {
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let v = check(BEFORE, &after("%21"));
@@ -134,8 +134,7 @@ fn promotion_past_an_external_call_is_no_counterexample() {
 // TRLC-LINKS: REQ-TC-550, REQ-TC-101
 #[test]
 fn a_stale_store_back_past_an_external_call_is_a_counterexample() {
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let wrong = in_globals(&after("%20"));

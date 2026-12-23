@@ -3,6 +3,7 @@
 //! that never stored it, which changes the second memory word. Validation must report a
 //! counterexample for `promote_loop_memory`, and nothing without the switch.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir::opt::{optimize_observed, OptEvent};
 use sir_tv::{validate_with, Config, Pair, Side, Verdict};
 
@@ -92,8 +93,7 @@ fn run(inject: bool) -> Vec<(String, Verdict)> {
 // TRLC-LINKS: REQ-TC-052
 #[test]
 fn f40_store_back_is_a_counterexample() {
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let bad = run(true);

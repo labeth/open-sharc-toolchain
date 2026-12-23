@@ -929,7 +929,8 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sir-tv tests/basic.rs and sharc-cc-tv tests/corpus.rs give PROVEN or PROVEN-UP-TO-K for
-    correct passes over the corpus; docs/translation-validation.md states the memory model and the verdicts.
+    correct passes over the corpus, no more UNKNOWN than recorded per file; docs/translation-validation.md states the
+    memory model and the verdicts.
 - id: REQ-TC-101
   title: Counterexamples stop the compilation
   text: Where translation validation is enabled, when the validator finds a counterexample, the toolchain shall fail
@@ -2022,7 +2023,8 @@ requirements:
   - FLOW-TC-WCET
   verificationMethods:
   - test
-  verificationCriteria: sharc-cc tests/wcet_loops.rs and sharc-wcet tests/asm_kernels.rs compiler_loop_bound_section.
+  verificationCriteria: sharc-cc tests/wcet_loops.rs (also the bounds of a loop whose iterations run together) and
+    sharc-wcet tests/asm_kernels.rs compiler_loop_bound_section.
 - id: REQ-TC-225
   title: Bit-identical optimisation changes
   text: The toolchain shall keep the outputs of every benchmark kernel bit-identical across an optimisation change,
@@ -2318,7 +2320,8 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc tests/jam_guard.rs pairs one-poles of interleaved channels that store in the inner
-    loop (bit-exact, SIMD region in the assembly); sharc-cc ptr_roots unit test.
+    loop (bit-exact, SIMD region in the assembly); sharc-cc ptr_roots unit test; sharc-cc tests/jam_state.rs
+    pointers_that_meet_an_inner_loop_without_a_plain_count (inner loops whose iterations the run-time test cannot count).
 - id: REQ-TC-242
   title: Dual add/subtract
   text: When the compiler compiles a translation unit, the toolchain shall issue an addition and a subtraction of the
@@ -4830,7 +4833,9 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc tests/fir_plus.rs and tests/fir_kernels.rs (jammed outer loop lowered to hardware DO
-    on both 2146x and SHARC+, trip counts 0..9 and negative signed starts bit-identical), sharc-cc-tv -fvalidate.
+    on both 2146x and SHARC+, trip counts 0..9 and negative signed starts bit-identical), tests/jam_state.rs
+    outer_loops_that_start_above_or_below_zero (constant and variable starts, unsigned and signed), sharc-cc-tv
+    -fvalidate.
 - id: REQ-TC-570
   title: Guarded SHARC+ wavefront cascade pairing
   text: Where the target processor is SHARC+ and SIMD code generation is enabled, when the optimiser interchanges a
@@ -8308,7 +8313,7 @@ requirements:
   - FU-TC-KSYN
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-ksyn/tests/frame.rs cost_report (KSYN_FRAME_REPORT=1).
+  verificationCriteria: crates/sharc-ksyn/tests/frame.rs cost_report.
 - id: REQ-TC-884
   title: Simulator test of interleaved and nested kernel instances
   text: When the maintainer runs the kernel engine tests, the toolchain shall run two instances of an emitted kernel

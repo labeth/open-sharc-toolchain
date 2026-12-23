@@ -731,6 +731,8 @@ publications:
   - REQ-TC-1580
   - REQ-TC-1590
   - REQ-TC-1591
+  - REQ-TC-1592
+  - REQ-TC-1593
 inferenceHints:
   exclude:
   - target/**

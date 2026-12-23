@@ -132,7 +132,7 @@ therefore never starts a solver. `sir_smt::ledger` keeps discharged obligations 
   committed ledger: `FILE` is `crates/sir-smt/proofs/obligations.sir` (absolute path), run the `sir-smt` tests
   `clock_table` and `ledger` and compile the programs whose rows it should hold, then rebuild.
 - **Re-check.** `ledger_entries_are_proved` (`crates/sir-smt/tests/ledger.rs`) discharges every committed entry
-  again whenever the solvers are installed (`SIR_SMT_REQUIRE=1` in CI makes their absence an error), and checks
+  again whenever the solvers are installed (`SHARC_TEST_REQUIRE=1` in CI makes their absence an error), and checks
   that the file is its own rendering. A stale encoding that was not raised shows up there.
 
 The trust added is the text comparison and the committed file; the file is re-proved by the test above.

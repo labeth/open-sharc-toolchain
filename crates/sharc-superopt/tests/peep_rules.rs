@@ -4,6 +4,7 @@
 //! live afterwards. Wrong rewrites of the same shapes are refuted (the proofs are not
 //! vacuous). `SHARC_SUPEROPT_THREADS` sets the parallelism (default 4).
 
+use repo_policy::needs::{have, SOLVERS};
 use sharc_cc::mir::{Comp, Imm, Op1, Reg, MI};
 use sharc_cc::peep_proven::{ALU, AZ};
 use sharc_superopt::rules::{obligations, Obligation};
@@ -13,15 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 fn solvers() -> bool {
-    if sir_smt::solver::available() {
-        return true;
-    }
-    assert!(
-        !sir_egraph::smt::require_z3(),
-        "FV_REQUIRE_Z3 is set but z3 or cvc5 is missing"
-    );
-    eprintln!("skipped: z3 and cvc5 needed");
-    false
+    have(sir_smt::solver::available(), SOLVERS)
 }
 
 /// Proves the obligations from `next` on, collecting the failures in `bad`.

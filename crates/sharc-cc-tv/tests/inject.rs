@@ -8,6 +8,7 @@
 //! * `promote_f40_store` (section 22): an f40 word promoted out of a loop is written back
 //!   although the loop never stored it.
 
+use repo_policy::needs::{have, SOLVERS};
 use sharc_cc::driver::parse_args;
 use std::sync::OnceLock;
 
@@ -63,15 +64,7 @@ fn compile(src: &str, extra: &[&str]) -> Result<String, String> {
 }
 
 fn solvers() -> bool {
-    let ok = sir_smt_available();
-    if !ok {
-        eprintln!("solvers not found; skipped");
-    }
-    ok
-}
-
-fn sir_smt_available() -> bool {
-    sir_smt::solver::available()
+    have(sir_smt::solver::available(), SOLVERS)
 }
 
 // TRLC-LINKS: REQ-TC-052

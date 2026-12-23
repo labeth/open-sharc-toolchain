@@ -2,13 +2,15 @@
 //! Validates every pass on a corpus with `sharc-cc-tv -fvalidate`: the benchmark sources,
 //! libsharc-rt, and any extra C source directories named in `SIR_TV_CORPUS_DIRS` (with their
 //! include directories in `SIR_TV_CORPUS_INCLUDES`; both `:`-separated, e.g. an application's
-//! DSP code), at `-O2`, `-Os` and `-O2 -ffast-math`. A counterexample fails the test; the
-//! per-pass summary is printed.
+//! DSP code), at `-O2`, `-Os` and `-O2 -ffast-math`. A counterexample fails the test, and
+//! so do a source that does not compile and more unknown verdicts than recorded; the verdicts are
+//! printed for each file and each pass.
 //!
-//! The corpus is slow (minutes per file in a debug build), so a plain `cargo test` skips
-//! it. `SIR_TV_CORPUS=quick` runs the quick set (two benchmarks at -O2), `SIR_TV_CORPUS=full`
-//! everything (also `cargo test -- --ignored`); use `--release`.
+//! The corpus is slow (up to half an hour for a file), so a plain `cargo test` takes one
+//! benchmark at `-O2`; `cargo test -- --ignored` everything, use `--release`.
 
+use repo_policy::needs::{have, SOLVERS};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -51,162 +53,181 @@ fn includes() -> Vec<String> {
         .collect()
 }
 
-/// Validates one file; returns the report text, or the failure.
-fn validate(src: &Path, mode: &[&str], report: &Path) -> Result<(), String> {
-    let text = std::fs::read_to_string(src).unwrap_or_default();
+/// The verdicts on a file that are neither a proof nor a counterexample, at most: the file, the
+/// options and their number, 0 where none is given. All are of the machine stages `postsched`
+/// and `branch_layout`, whose check stops at a number of states or of branches.
+const UNKNOWN: &[(&str, &str, u32)] = &[("biquad_cascade.c", "-O2", 104), ("fir_cab.c", "-O2", 8)];
+
+/// Validates one file and returns its report, or the compiler's error.
+fn validate(src: &Path, mode: &[&str]) -> Result<String, String> {
+    let text = std::fs::read_to_string(src).map_err(|e| e.to_string())?;
     // Per-file flags of vendored sources (first line "// sharc-cc-flags: ...").
-    let extra: Vec<String> = text
-        .lines()
-        .next()
-        .and_then(|l| l.strip_prefix("// sharc-cc-flags: "))
-        .map(|f| {
-            f.split_whitespace()
-                .filter(|x| *x != "-fdouble64")
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default();
+    let first = text.lines().next().unwrap_or("");
+    let flags = first.strip_prefix("// sharc-cc-flags: ").unwrap_or("");
+    let extra = flags.split_whitespace().filter(|x| *x != "-fdouble64");
+    let name = format!("sir-tv-corpus-{}.txt", std::process::id());
+    let report = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_file(&report);
     let out = Command::new(env!("CARGO_BIN_EXE_sharc-cc-tv"))
         .arg("-fvalidate")
         .args(mode)
-        .args(&extra)
+        .args(extra)
         .args(includes())
         .arg("-S")
         .arg(src)
-        .arg("-o")
-        .arg(report.with_extension("s"))
-        .env("SIR_TV_REPORT", report)
+        .args(["-o", "/dev/null"])
+        .env("SIR_TV_REPORT", &report)
         .output()
         .expect("sharc-cc-tv runs");
-    let err = String::from_utf8_lossy(&out.stderr).to_string();
-    if out.status.success() {
-        Ok(())
-    } else if err.contains("validation failed") {
-        Err(err)
-    } else {
-        // Not a validation failure (e.g. a source this configuration cannot compile).
-        eprintln!("{}: not compiled: {}", src.display(), err.trim());
-        Ok(())
+    let table = std::fs::read_to_string(&report);
+    let _ = std::fs::remove_file(&report);
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    table.map_err(|e| e.to_string())
+}
+
+/// The verdicts of one pass or of all: unchanged, proven, proven up to k, refuted, unknown; and
+/// the time in ms.
+type Row = [u32; 6];
+
+/// The rows of a report (`pass unchanged proven up-to-k cex unknown ms`), by pass.
+fn rows(report: &str) -> impl Iterator<Item = (&str, Row)> {
+    report.lines().filter_map(|l| {
+        let (pass, numbers) = l.split_once(' ')?;
+        let v: Result<Vec<u32>, _> = numbers.split_whitespace().map(str::parse).collect();
+        Some((pass, v.ok()?.try_into().ok()?))
+    })
+}
+
+fn add(sum: &mut Row, row: Row) {
+    sum.iter_mut().zip(row).for_each(|(s, x)| *s += x);
+}
+
+fn line(name: &str, [same, proven, up_to_k, refuted, unknown, ms]: Row) -> String {
+    format!(
+        "{name:<36} unchanged {same:>4} proven {proven:>4} up-to-k {up_to_k:>4} refuted \
+         {refuted} unknown {unknown:>4} {ms:>8} ms"
+    )
+}
+
+/// Prints the verdicts of a file and checks that something was proven and that no more is
+/// unknown than [`UNKNOWN`] says.
+fn check(src: &Path, mode: &str, report: &str) -> Result<(), String> {
+    let mut sum = Row::default();
+    rows(report).for_each(|(_, r)| add(&mut sum, r));
+    let name = src.file_name().unwrap_or_default().to_string_lossy();
+    println!("{}", line(&format!("{name} {mode}"), sum));
+    let known = UNKNOWN.iter().find(|u| u.0 == name && u.1 == mode);
+    let most = known.map_or(0, |u| u.2);
+    match sum {
+        [_, 0, ..] => Err(format!("{name} {mode}: nothing was proven")),
+        [.., unknown, _] if unknown > most => Err(format!(
+            "{name} {mode}: {unknown} unknown verdicts, recorded are {most}"
+        )),
+        _ => Ok(()),
     }
 }
 
-fn run(set: &[(Vec<PathBuf>, Vec<&str>)]) {
-    if !sir_smt::solver::available() {
-        eprintln!("z3 or cvc5 not found; skipped");
+fn run(srcs: &[PathBuf], modes: &[&[&str]]) {
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("sir-tv-corpus-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let mut passes: BTreeMap<String, Row> = BTreeMap::new();
     let mut failures = Vec::new();
-    let runs = set
-        .iter()
-        .flat_map(|(srcs, mode)| srcs.iter().map(move |s| (s, mode)));
-    for (k, (s, mode)) in runs.enumerate() {
-        let rep = dir.join(format!("r{}.txt", k + 1));
-        if let Err(e) = validate(s, mode, &rep) {
-            failures.push(format!("{} {:?}: {}", s.display(), mode, e));
-        }
+    for (mode, src) in modes.iter().flat_map(|m| srcs.iter().map(move |s| (m, s))) {
+        let options = mode.join(" ");
+        let checked = validate(src, mode).and_then(|report| {
+            rows(&report).for_each(|(p, r)| add(passes.entry(p.into()).or_default(), r));
+            check(src, &options, &report)
+        });
+        failures.extend(
+            checked
+                .err()
+                .map(|e| format!("{} {options}: {e}", src.display())),
+        );
     }
-    eprintln!("{}", summarise(&reports(&dir)));
+    passes.iter().for_each(|(p, r)| println!("{}", line(p, *r)));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The per-file reports in `dir`, concatenated.
-fn reports(dir: &Path) -> String {
-    let mut all = String::new();
-    let txt = std::fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "txt"));
-    for p in txt {
-        all.push_str(&std::fs::read_to_string(p).unwrap_or_default());
-    }
-    all
-}
-
-/// Adds one row of a pass table (`pass unchanged proven up-to-k cex unknown ms`).
-fn add_row(t: &mut std::collections::BTreeMap<String, [u128; 6]>, f: &[&str]) {
-    let e = t.entry(f[0].to_string()).or_default();
-    for (x, v) in e.iter_mut().zip(&f[1..]) {
-        *x += v.parse::<u128>().unwrap_or(0);
-    }
-}
-
-/// Sums the per-file pass tables.
-fn summarise(all: &str) -> String {
-    use std::collections::BTreeMap;
-    let mut t: BTreeMap<String, [u128; 6]> = BTreeMap::new();
-    let mut unknown = 0;
-    for l in all.lines() {
-        if l.starts_with("unknown:") {
-            unknown += 1;
-            continue;
-        }
-        let f: Vec<&str> = l.split_whitespace().collect();
-        if f.len() == 7 && f[0] != "pass" {
-            add_row(&mut t, &f);
-        }
-    }
-    let mut s = format!(
-        "{:<22} {:>9} {:>7} {:>9} {:>4} {:>7} {:>9}\n",
-        "pass", "unchanged", "proven", "up-to-k", "cex", "unknown", "ms"
-    );
-    for (p, e) in &t {
-        s.push_str(&format!(
-            "{:<22} {:>9} {:>7} {:>9} {:>4} {:>7} {:>9}\n",
-            p, e[0], e[1], e[2], e[3], e[4], e[5]
-        ));
-    }
-    s.push_str(&format!("{} unknown verdicts\n", unknown));
-    s
-}
-
-fn bench() -> Vec<PathBuf> {
-    files(&root().join("crates/sharc-cc/tests/bench"))
-}
-
-fn runtime() -> Vec<PathBuf> {
-    files(&root().join("crates/libsharc-rt/src"))
-}
-
-/// The C files of the extra corpus directories (`SIR_TV_CORPUS_DIRS`).
-fn extra() -> Vec<PathBuf> {
-    env_dirs("SIR_TV_CORPUS_DIRS")
-        .iter()
-        .flat_map(|d| files(d))
-        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-201, REQ-TC-204, REQ-TC-214, REQ-TC-216, REQ-TC-208
 #[test]
 fn quick_corpus_validates() {
-    match std::env::var("SIR_TV_CORPUS").as_deref() {
-        Ok("full") => full_corpus_validates(),
-        Ok("quick") => {
-            let b: Vec<PathBuf> = bench()
-                .into_iter()
-                .filter(|p| {
-                    p.file_name()
-                        .is_some_and(|n| n == "biquad_cascade.c" || n == "fir_cab.c")
-                })
-                .collect();
-            run(&[(b, vec!["-O2"])]);
-        }
-        _ => eprintln!("corpus skipped (SIR_TV_CORPUS=quick or full runs it)"),
-    }
+    let fir = root().join("crates/sharc-cc/tests/bench/fir_cab.c");
+    run(&[fir], &[&["-O2"]]);
+}
+
+// TRLC-LINKS: REQ-TC-100
+/// The check that fails on too many unknown verdicts, and on a report that proves nothing.
+#[test]
+fn unknown_verdicts_do_not_vanish() {
+    let report = |proven, unknown| {
+        format!(
+            "pass unchanged proven up-to-k cex unknown ms\nmir:pack 1 {proven} 0 0 {unknown} 5\n"
+        )
+    };
+    let of = |file: &str, r: String| check(Path::new(file), "-O2", &r);
+    assert_eq!(of("fir_cab.c", report(3, 8)), Ok(()));
+    let more = "fir_cab.c -O2: 9 unknown verdicts, recorded are 8";
+    assert_eq!(of("fir_cab.c", report(3, 9)), Err(more.into()));
+    let unlisted = "new.c -O2: 1 unknown verdicts, recorded are 0";
+    assert_eq!(of("new.c", report(3, 1)), Err(unlisted.into()));
+    let empty = "new.c -O2: nothing was proven";
+    assert_eq!(of("new.c", report(0, 0)), Err(empty.into()));
+}
+
+/// One test for each source of the full corpus, so that they can run apart: all option sets.
+macro_rules! full_corpus {
+    ($($source:ident)*) => {
+        const FULL: &[&str] = &[$(concat!(stringify!($source), ".c")),*];
+        $(
+            #[test]
+            #[ignore = "minutes to hours: a source of the full corpus at three option sets"]
+            fn $source() {
+                full(stringify!($source));
+            }
+        )*
+    };
+}
+
+const FULL_MODES: &[&[&str]] = &[&["-O2"], &["-Os"], &["-O2", "-ffast-math"]];
+
+full_corpus! {
+    biquad_cascade bq_block conv_cmac fir_cab fir_cab_pm lstm_cell node_mix svf_voices
+    wavenet_layers wn1x1 wn1x1_io wn1x1_pair accel dsp rt softdouble
+}
+
+// TRLC-LINKS: REQ-TC-100
+/// Validates the source `name` (without its extension) of the full corpus.
+fn full(name: &str) {
+    let is_it = |p: &PathBuf| p.file_stem().is_some_and(|n| n == name);
+    let srcs: Vec<PathBuf> = corpus().into_iter().filter(is_it).collect();
+    assert_eq!(srcs.len(), 1, "{name}");
+    run(&srcs, FULL_MODES);
+}
+
+/// The benchmarks and libsharc-rt.
+fn corpus() -> Vec<PathBuf> {
+    let dirs = ["crates/sharc-cc/tests/bench", "crates/libsharc-rt/src"];
+    dirs.iter().flat_map(|d| files(&root().join(d))).collect()
 }
 
 // TRLC-LINKS: REQ-TC-100
 #[test]
-#[ignore]
-fn full_corpus_validates() {
-    let mut all = bench();
-    all.extend(runtime());
-    all.extend(extra());
-    run(&[
-        (all.clone(), vec!["-O2"]),
-        (all.clone(), vec!["-Os"]),
-        (all, vec!["-O2", "-ffast-math"]),
-    ]);
+fn full_corpus_has_a_test_for_every_source() {
+    let names = corpus()
+        .into_iter()
+        .filter_map(|p| p.file_name()?.to_str().map(String::from));
+    assert_eq!(names.collect::<Vec<_>>(), FULL);
+}
+
+// TRLC-LINKS: REQ-TC-100
+#[test]
+#[ignore = "for the sources of an application: the directories in SIR_TV_CORPUS_DIRS"]
+fn extra_corpus_validates() {
+    let extra = env_dirs("SIR_TV_CORPUS_DIRS");
+    let srcs: Vec<PathBuf> = extra.iter().flat_map(|d| files(d)).collect();
+    assert!(!srcs.is_empty(), "no source in SIR_TV_CORPUS_DIRS");
+    run(&srcs, FULL_MODES);
 }

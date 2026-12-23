@@ -5,6 +5,7 @@
 //! shape are evaluated on random assignments, and every range rule is proved by both
 //! solvers.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir_smt::term::Op;
 use sir_smt::{solver, Ctx, Sort, T};
 use std::collections::HashMap;
@@ -237,8 +238,7 @@ fn field_reads_skip_ring_stores() {
 /// Every range rule proved by both solvers: no value of the shape leaves its range.
 #[test]
 fn range_rules_proved_by_both_solvers() {
-    if !solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(solver::available(), SOLVERS) {
         return;
     }
     let mut c = Ctx::new();

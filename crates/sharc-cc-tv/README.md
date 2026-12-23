@@ -14,10 +14,10 @@ Environment: `SIR_TV_K` (loop bound, 4), `SIR_TV_TIMEOUT_MS` (per query, 30000),
 again with `cargo run -p sir-tv --example check_files before.sir after.sir <function>`.
 
 Tests: `tests/inject.rs` (both historical miscompiles re-introduced through
-`sharc_cc::hooks::inject` are reported as counterexamples), `tests/corpus.rs` (quick set by
-default; `SIR_TV_CORPUS=full` or `--ignored` for benchmarks, libsharc-rt and the extra source
+`sharc_cc::hooks::inject` are reported as counterexamples), `tests/corpus.rs` (one benchmark by
+default; `--ignored` for benchmarks, libsharc-rt and the extra source
 directories in `SIR_TV_CORPUS_DIRS` (include directories in `SIR_TV_CORPUS_INCLUDES`) at -O2,
 -Os and -O2 -ffast-math).
 
 Solvers: z3 (as a SAT solver) and cvc5 on the PATH; without them the sir-level checks give
-UNKNOWN and the tests skip (`SIR_SMT_REQUIRE=1` makes that an error, as in CI).
+UNKNOWN and the tests skip (`SHARC_TEST_REQUIRE=1` makes that a failure, as in CI).

@@ -9,5 +9,8 @@ version.workspace = true
 [dependencies]
 sharc-obj = { path = "../sharc-obj" }
 
+[dev-dependencies]
+repo-policy = { path = "../repo-policy" }
+
 [lints]
 workspace = true

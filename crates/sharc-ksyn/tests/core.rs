@@ -6,6 +6,7 @@
 mod common;
 
 use common::{crowded, descriptions, failures, random, scattered, scattered_in};
+use repo_policy::needs::{have, SOLVERS};
 use sharc_isa::target::Cpu;
 use sharc_ksyn::{core, emit::emit, ksd, model::Model, prep::Ctx, search, spill, validate};
 
@@ -257,8 +258,7 @@ fn second_loads_read_the_same_words() {
 /// validates. Skipped when the SAT solver cannot be started.
 #[test]
 fn exact_times_validate() {
-    if !sir_smt::solver::available() {
-        eprintln!("no SAT solver: skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let cases = [

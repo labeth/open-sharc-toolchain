@@ -2,6 +2,7 @@
 //! programs (registers with all 40 bits, the observable conditions), and the exact SMT
 //! encoding against `sem::exec` on random states.
 
+use repo_policy::needs::{have, SOLVERS};
 use sharc_cc::mir::{Addr, Cc, Comp, Imm, Op1, Op2, Reg, Sys, MI};
 use sharc_superopt::search::Rng;
 use sharc_superopt::sem::{cond, exec, State};
@@ -109,8 +110,7 @@ fn check_smt_case(mi: &MI, s0: State) {
 /// encoded result read back from the solvers' model.
 #[test]
 fn smt_matches_exec() {
-    if !sir_smt::solver::available() {
-        eprintln!("skipped: no solvers");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let mut rng = Rng(12345);

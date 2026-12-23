@@ -1,0 +1,39 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1592
+  title: A test that cannot run names what it needs
+  text: If a tool that a test needs is missing, then the toolchain shall name the tool in the output of the test.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. crates/repo-policy/src/needs.rs. Before, tests for Faust, sharc-cc, MPFR and
+    the solvers each skipped in their own way and counted as passed: in a run of 1700 passed tests five had checked
+    nothing.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): it changes only what a test says.
+  realizes:
+  - CAP-TC-VERIFIED
+  category: functional
+  appliesTo:
+  - FU-TC-POLICY
+  verificationMethods:
+  - test
+  verificationCriteria: crates/repo-policy/tests/needs.rs a_missing_tool_is_named_and_fails_a_complete_run,
+    tests_leave_early_only_through_the_helper and no_test_looks_for_a_solver_or_skips_by_itself.
+- id: REQ-TC-1593
+  title: No test is skipped in a complete run
+  text: Where every test must run, if a tool that a test needs is missing, then the toolchain shall fail the test.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. SHARC_TEST_REQUIRE=1 says that every test must run; this one
+    variable replaces FV_REQUIRE_Z3, SIR_SMT_REQUIRE and LINT_STRICT. ci.yml sets it for every job and provides Faust,
+    the solvers and MPFR.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): a missing tool is seen instead of a pass.
+  realizes:
+  - CAP-TC-VERIFIED
+  category: functional
+  appliesTo:
+  - FU-TC-POLICY
+  verificationMethods:
+  - test
+  verificationCriteria: crates/repo-policy/tests/needs.rs a_missing_tool_is_named_and_fails_a_complete_run,
+    tests_leave_early_only_through_the_helper, a_silent_skip_is_found,
+    a_missing_lint_tool_is_named_and_fails_a_complete_run and ci_runs_are_complete.

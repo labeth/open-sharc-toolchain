@@ -12,6 +12,7 @@ sharc-cc = { path = "../sharc-cc" }
 sharc-obj = { path = "../sharc-obj" }
 
 [dev-dependencies]
+repo-policy = { path = "../repo-policy" }
 sir-smt = { path = "../sir-smt" }
 
 [lints]
