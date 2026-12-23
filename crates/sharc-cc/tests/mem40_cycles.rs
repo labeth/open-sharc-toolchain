@@ -36,7 +36,7 @@ struct pt { float g; D v; };
 struct bq { D b0, b1, b2, a1, a2, z1, z2; };
 /* set by the test before the run: not zero here, so that they are data the start-up code
    does not clear */
-volatile int which = 9, n = 16;
+volatile int which = 99, n = 16;
 D Q a[N + T], c[N];
 D P b[N], h[T];
 D pa[N], pb[N];
@@ -138,6 +138,15 @@ D dot_any(const D *x, const D *y, int m)
     return s;
 }
 D (*volatile any)(const D *, const D *, int) = dot_any;
+/* a loop as long as its computations: two iterations a pass, one in each processing element
+   (docs/design/simd40.md) */
+__attribute__((noinline)) static void poly(D Q *restrict y, const D Q *restrict x, int m)
+{
+    for (int i = 0; i < m; i++) {
+        D v = x[i], s = v * v;
+        y[i] = v * ((D)1.0f + s * ((D)-0.16666f + s * ((D)0.008333f + s * (D)-0.000198f)));
+    }
+}
 int main(void)
 {
     int m = n;
@@ -183,6 +192,7 @@ int main(void)
     case 6: copy(c, a, m); break;
     case 7: axpy(c, a, b, h[1], m); break;
     case 8: res[0] = any(pa, pb, m); break;
+    case 9: poly(c, a, m); break;
     }
     return 0;
 }
@@ -210,14 +220,14 @@ const fn k(names: (&'static str, &'static str), budgets: [[f64; 2]; 3]) -> Kerne
 }
 
 /// The budgets: the measured cycles (2026-12-22), to be lowered when they fall.
-const KERNELS: [Kernel; 9] = [
+const KERNELS: [Kernel; 10] = [
     k(
         ("dot product", "element"),
         [[4.0, 4.0], [6.0, 6.0], [1.0, 2.0]],
     ),
     k(
         ("biquad cascade", "section"),
-        [[20.0, 21.0], [31.0, 30.0], [12.0, 17.0]],
+        [[19.0, 19.0], [31.0, 28.0], [12.0, 17.0]],
     ),
     k(
         ("FIR, 16 taps", "sample"),
@@ -240,6 +250,11 @@ const KERNELS: [Kernel; 9] = [
     k(
         ("dot product, any pointers", "element"),
         [[6.0, 6.0], [6.0, 6.0], [6.0, 6.0]],
+    ),
+    // (2026-12-23; before pairing 8 and 9 in the default and the native form)
+    k(
+        ("polynomial, degree 7", "element"),
+        [[5.0, 8.0], [6.0, 8.0], [5.0, 8.0]],
     ),
 ];
 
@@ -434,13 +449,13 @@ fn check(cpu: Cpu, col: usize) {
     assert!(over.is_empty(), "over budget on {cpu:?}: {over:?}");
 }
 
-// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531, REQ-TC-1565
+// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531, REQ-TC-1565, REQ-TC-1591
 #[test]
 fn loop_budgets_2146x() {
     check(Cpu::Adsp2146x, 0);
 }
 
-// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531, REQ-TC-1565
+// TRLC-LINKS: REQ-TC-1522, REQ-TC-1524, REQ-TC-1525, REQ-TC-1527, REQ-TC-1531, REQ-TC-1565, REQ-TC-1591
 #[test]
 fn loop_budgets_2156x() {
     check(Cpu::Adsp2156x, 1);

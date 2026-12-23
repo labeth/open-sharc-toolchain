@@ -50,23 +50,36 @@ Cycles per element on the simulator, for the same C source in the three builds (
 | a x + y | element | 1.5 / 1.5 | 6 / 6 | 2 / 3 |
 | copy | element | 1 / 0.16 | 4 / 4 | 2 / 2 |
 | `double` array times `float` array | element | 1.5 / 1.5 | 5 / 5 | 3 / 3 |
-| biquad cascade | section | 13 / 17 | 20 / 21 | 12 / 17 |
+| biquad cascade | section | 13 / 17 | 19 / 19 | 12 / 17 |
 | FIR, 16 taps | sample | 18.5 / 9.25 | 76 / 77 | 22.5 / 25.25 |
 | a value kept across a call | element | 23 / 26 | 48 / 66 | 47 / 65 |
+| polynomial of degree 7, `y[i] = p(x[i])` | element | 4 / 7.5 | 5 / 8 | 5 / 8 |
 
 (ADSP-2146x / ADSP-2156x.) In short:
 
 - The **native form runs at or near the speed of the 32-bit build** where the 32-bit build is
   scalar code: the dot product and the biquad on both processors, the FIR on the ADSP-2146x. Where the 32-bit build
   runs two lanes at once in SIMD (a x + y, the FIR on the ADSP-2156x) it stays about twice
-  as fast as the native form, as 40-bit memory has no SIMD access; a plain copy of 32-bit
-  words is faster still. The native dot
+  as fast as the native form, as 40-bit memory moves one value an instruction in SIMD mode
+  too; a plain copy of 32-bit words is faster still. The native dot
   product on the ADSP-2146x is faster than the 32-bit one of the table because its
   coefficients are in program memory, which gives one instruction both operands.
 - The **default form costs two to four times the 32-bit build** on loops that stream through
   arrays (two instructions a value loaded or stored, as every value goes through the one PX
   register), and more where the 32-bit build runs in SIMD (the FIR on the ADSP-2156x). An
   object that may be in external memory moves in three instructions a value.
+- **A loop that computes more than it moves uses both processing elements**: where a loop
+  body is as long as its arithmetic (a polynomial, a waveshaper, a clipper: five or more
+  operations a value), the compiler runs two iterations a pass, their arithmetic in PEx
+  and PEy and each 40-bit value moved on its own. Such loops take 55 to 70 % of the cycles
+  of the plain loop on the ADSP-2146x and about half on the ADSP-2156x, in both memory
+  forms, with bit-identical results (docs/perf.md, "40-bit loops in both processing
+  elements"). Loops that only move data, or do one or two operations a value, stay as
+  they are: nothing can move two 40-bit values in one instruction.
+- **`-ffast-math` lets a sum of 40-bit values be added in two partial sums** (as it does for
+  `float`): the native dot product then takes one cycle an element on the ADSP-2156x
+  instead of two. The sum's rounding differs from the source order's; a 40-bit division
+  stays correctly rounded with the option.
 - A value that stays in a register costs nothing in either form. A value that is live across
   a call is saved in the frame in the default form whatever its array is; keep calls out of
   inner loops.
