@@ -145,6 +145,8 @@ value in LO..=HI, which `--check-facts` confirms. The header reports
    Then run `build-wasm.sh` with this Faust, built by GCC: a new call whose arguments both make trees or
    code shows as a difference in `test.mjs`, and no module is delivered. To find the source file, link the
    objects of a GCC build and a clang build in halves; then add the call to 0004.
+   The calls that take the results of two others were searched for in all sources the SIR, C and WebAssembly outputs
+   use, except the C++ interface for building programs in code (`box_signal_api.cpp`), which nothing here calls.
 3. Fix compile errors in `src/` from FIR API changes (`compiler/generator/instructions.hh`,
    `code_container.hh`).
    `src/sir_lanes.cpp` compares statements by their `-lang fir` print (`fir_instructions.hh`): a

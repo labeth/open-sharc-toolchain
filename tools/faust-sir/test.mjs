@@ -93,13 +93,36 @@ for (const root of [join(ROOT, 'crates/sharc-bench/faust'), ...(FAUST_EXAMPLES ?
   }
 }
 
+// Two feedback loops whose values depend on each other, one of them the time of a delay before the
+// other: the smallest program found whose C differed while mapselfRec (transform/treeTransform.cpp)
+// left the order of its two calls open. None of Faust's examples shows that one.
+const TWO_LOOPS = `n = hslider("n", 9, 0, 99, 1);
+move = step ~ (_, _) with {
+  step(t, g) = select2(g <= 0.0, t, n), max(0.0, min(1.0, g + select2(abs(t - n) > 0.5, 0.01, -0.01)));
+};
+read(x) = move, x : \\(t, g, v).((v @ int(max(0, min(99, t)))) * g);
+loop = (\\(a, b, x, y).(x + 0.4 * b, y - 0.3 * a) : @(50), @(70)) ~ (_, _);
+process = read, read <: loop, (+ : abs : + ~ *(0.9));`;
+
+// TRLC-LINKS: REQ-TC-1579
+/** `compareFaust` of a program that is not in a file. */
+function compareSource(program) {
+  const dir = mkdtempSync(join(work, 'program-'));
+  const file = `${program.name}.dsp`;
+  writeFileSync(join(dir, file), program.source);
+  return compareFaust({ ...program, file }, dir);
+}
+
+// TRLC-LINKS: REQ-TC-1579
+function sameFaustLoops() {
+  for (const lang of ['sir', 'c']) compareSource({ source: TWO_LOOPS, name: 'loops', lang });
+}
+test(sameFaustLoops);
+
 // TRLC-LINKS: REQ-TC-1579
 function sameFaustOptions() {
-  const [source, file] = ['process = @(20);', 'late.dsp'];
-  const dir = mkdtempSync(join(work, 'program-'));
-  writeFileSync(join(dir, file), source);
-  const program = { source, name: 'late', file, lang: 'c' };
-  const copied = compareFaust({ ...program, args: ['-mcd', '32'] }, dir);
-  assert.notEqual(copied, compareFaust({ ...program, args: ['-mcd', '4'] }, dir), 'the option is used');
+  const program = { source: 'process = @(20);', name: 'late', lang: 'c' };
+  const copied = compareSource({ ...program, args: ['-mcd', '32'] });
+  assert.notEqual(copied, compareSource({ ...program, args: ['-mcd', '4'] }), 'the option is used');
 }
 test(sameFaustOptions);

@@ -2771,6 +2771,6 @@ decisions:
   - The library, the native tools and the module share one driver; there is no second compiler to keep equal.
   - 'C++ leaves the order of argument evaluation open and Faust numbers its fields by it, so a Faust built by GCC
     ordered the fields of some programs differently than the page, and one source gave two sounds with different ids
-    (docs/wasm.md). tools/faust-sir/patches/0004-argument-order.patch gives the order in the calls of four source files
-    that depend on it; a new Faust version may add one, so build-wasm.sh delivers a module only if it agrees with a
+    (docs/wasm.md). tools/faust-sir/patches/0004-argument-order.patch gives the order in every call
+    of its tree and code building sources that was found to depend on it; a new Faust version may add one, so build-wasm.sh delivers a module only if it agrees with a
     native Faust built by GCC over all of Faust''s examples. A Faust from elsewhere still differs.'
