@@ -3,9 +3,9 @@
 //! words per loop (header address, max, min), the header being the first body instruction
 //! of a hardware loop or the back-edge target of a branch loop; the section survives
 //! sharc-as and sharc-ld with its relocations resolved; nothing is emitted without a pragma
-//! or the flag.
+//! or the flag. The bounds divide when iterations of a loop run together.
 
-use sharc_cc::driver::{to_asm, Opts};
+use sharc_cc::driver::{parse_args, to_asm, to_sir, Opts};
 
 const SRC: &str = r#"
 float acc[64];
@@ -101,6 +101,39 @@ fn wcet_info_adds_constant_count_loops() {
         e,
         asm
     );
+}
+
+/// The bounds (max, min) of the loops of `f` in the optimised IR for `processor`, with
+/// `loop_count(least, 65)` on an outer loop whose iterations the compiler runs several at a time.
+fn outer_bounds(processor: &str, least: u32) -> Vec<(u32, u32)> {
+    let src = format!(
+        "float input[128];\nvoid f(float *a, const float *b, int n, int m)\n{{\n\
+         #pragma loop_count({least}, 65)\nfor (int i = 0; i < n; i++) {{\nfloat s = 0.0f;\n\
+         for (int k = 0; k < m; k++)\ns += input[k] * b[i + k];\na[i] = s;\n}}\n}}\n"
+    );
+    let o = parse_args(&["-S".into(), processor.into(), "p.c".into()]).unwrap();
+    let m = to_sir(&src, "p.c", &o).unwrap();
+    let mut bounds: Vec<_> = m.funcs[0]
+        .blocks
+        .iter()
+        .filter_map(|b| b.loop_count)
+        .collect();
+    bounds.sort_unstable();
+    bounds
+}
+
+// TRLC-LINKS: REQ-TC-223, REQ-TC-562
+/// A paired loop runs a half, a fourfold one a quarter of the stated iterations, rounded down (a
+/// least count of 1 becomes 0); the fourfold one leaves up to 3 over, the paired one a single one
+/// without a loop. The loop as written stays for pointers that meet.
+#[test]
+fn iterations_run_together_divide_the_bounds() {
+    for (least, half, quarter) in [(0, 0, 0), (1, 0, 0), (3, 1, 0), (5, 2, 1), (65, 32, 16)] {
+        let two = outer_bounds("-mcpu=adsp-2146x", least);
+        assert_eq!(two, [(32, half), (65, least)]);
+        let four = outer_bounds("-mcpu=adsp-2156x", least);
+        assert_eq!(four, [(3, 0), (16, quarter), (65, least)]);
+    }
 }
 
 #[test]
