@@ -1,0 +1,95 @@
+# The full corpus of sharc-cc-tv: every pass of the compiler validated on every benchmark and run-time library source, one job per source and option set (docs/ci.md).
+name: corpus
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: corpus-${{ github.ref }}
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: '1.94.0'          # as in ci.yml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: sharc-cc-tv, with the checks of a debug build
+        working-directory: open-sharc-toolchain
+        run: cargo build --profile ci-test -p sharc-cc-tv
+      - uses: actions/upload-artifact@v5
+        with:
+          name: sharc-cc-tv
+          path: open-sharc-toolchain/target/ci-test/sharc-cc-tv
+          if-no-files-found: error
+          retention-days: 1
+
+  validate:
+    needs: build
+    name: ${{ matrix.source }} ${{ matrix.options }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75   # a run stops itself after 60 (scripts/corpus-run.sh)
+    strategy:
+      fail-fast: false
+      max-parallel: 6     # leaves runners to the other workflows
+      matrix:
+        # the quick sources first
+        source:
+          - sharc-cc/tests/bench/wn1x1
+          - sharc-cc/tests/bench/fir_cab
+          - sharc-cc/tests/bench/fir_cab_pm
+          - sharc-cc/tests/bench/bq_block
+          - sharc-cc/tests/bench/svf_voices
+          - sharc-cc/tests/bench/wn1x1_pair
+          - sharc-cc/tests/bench/wn1x1_io
+          - sharc-cc/tests/bench/node_mix
+          - sharc-cc/tests/bench/lstm_cell
+          - sharc-cc/tests/bench/biquad_cascade
+          - sharc-cc/tests/bench/conv_cmac
+          - sharc-cc/tests/bench/wavenet_layers
+          - libsharc-rt/src/dsp
+          - libsharc-rt/src/accel
+          - libsharc-rt/src/rt
+          - libsharc-rt/src/softdouble
+        options: ['-Os', '-O2', '-O2 -ffast-math']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: sharc-cc-tv
+          path: tool
+      - name: z3, cvc5
+        run: sudo apt-get update && sudo apt-get install -y z3 cvc5
+      - name: validate
+        shell: bash   # with pipefail
+        env:
+          SOURCE: crates/${{ matrix.source }}.c
+          OPTIONS: ${{ matrix.options }}
+        run: |
+          chmod +x tool/sharc-cc-tv
+          scripts/corpus-run.sh "$PWD/tool/sharc-cc-tv" "$SOURCE" "$OPTIONS" 2>&1 | tee verdicts.txt
+      - name: the count of each verdict
+        if: always()
+        run: tail -n 1 verdicts.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: verdicts-${{ strategy.job-index }}
+          path: verdicts.txt
+          retention-days: 14

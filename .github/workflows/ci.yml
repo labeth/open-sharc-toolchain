@@ -169,46 +169,6 @@ jobs:
           path: open-sharc-toolchain/target/nextest/ci/junit.xml
           retention-days: 14
 
-  corpus:
-    # weekly and manual only: every pass validated on the full corpus, one source per job
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    needs: test-build
-    runs-on: ubuntu-latest
-    timeout-minutes: 355   # a hosted job ends after 6 h
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          path: open-sharc-toolchain
-          persist-credentials: false
-      - uses: actions/checkout@v5
-        with:
-          repository: labeth/open-sharc-sim
-          path: open-sharc-sim
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - name: z3, cvc5
-        run: sudo apt-get update && sudo apt-get install -y z3 cvc5
-      - uses: actions/download-artifact@v5
-        with:
-          name: nextest-archive
-          path: open-sharc-toolchain/target
-      - name: source ${{ matrix.source }} of ${{ strategy.job-total }}
-        working-directory: open-sharc-toolchain
-        run: >-
-          cargo nextest run --profile corpus --archive-file target/nextest-archive.tar.zst
-          --workspace-remap . --extract-to . --extract-overwrite --run-ignored only
-          -E 'binary_id(sharc-cc-tv::corpus) - test(=extra_corpus_validates)'
-          --partition slice:${{ matrix.source }}/${{ strategy.job-total }}
-
   bench-release:
     # weekly and manual only (ADR-TC-PERF-BENCH): the benchmark budgets of -ffast-math and -Os
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -242,14 +202,14 @@ jobs:
     # report, not a gate (ADR-TC-STATIC-ANALYSIS), so it is not here.
     name: all tests passed
     if: always()
-    needs: [clippy, test-build, test-shard, lint, deny, model, quint, bench-release, corpus, fuzz, kani]
+    needs: [clippy, test-build, test-shard, lint, deny, model, quint, bench-release, fuzz, kani]
     runs-on: ubuntu-latest
     steps:
       - name: every job passed (the weekly ones on schedule and dispatch)
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          WEEKLY: bench-release corpus fuzz kani
+          WEEKLY: bench-release fuzz kani
         run: |
           case "$EVENT" in schedule|workflow_dispatch) weekly_run=1 ;; *) weekly_run=0 ;; esac
           bad=0
