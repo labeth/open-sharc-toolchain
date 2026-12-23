@@ -534,7 +534,7 @@ impl<'m> Analyzer<'m> {
                 self.note_return(r, (b, *v), st);
                 Vec::new()
             }
-            Term::Ret(None) | Term::Unreachable => Vec::new(),
+            Term::Ret(None) | Term::Unreachable | Term::Open => Vec::new(),
             Term::Br(t) => vec![(t.clone(), st.clone())],
             Term::CondBr(c, t, e) => self.cond_edges(r.fi, (*c, t, e), vals),
             Term::Switch(v, d, cases) => switch_edges(*v, (d, cases), vals),

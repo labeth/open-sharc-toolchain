@@ -125,6 +125,33 @@ bb0(%0: f32, %1: f32):
 }
 "#;
 
+// TRLC-LINKS: REQ-TC-1591
+#[test]
+fn reachable_open_block_is_refused() {
+    let src = "func @f(i1) {
+bb0(%0: i1):
+  cbr %0, bb1(), bb2()
+bb1():
+  open
+bb2():
+  ret
+}
+";
+    let mut m = sir::parse_module(src).unwrap();
+    assert_eq!(m.funcs[0].to_string(), src);
+    let e = sir::verify_module(&m).unwrap_err().to_string();
+    assert!(e.contains("reachable block without a terminator"), "{e}");
+    let trap = sir::Interp::new(&m).call("f", &[Val::W(1)]);
+    assert_eq!(trap, Err(sir::interp::Trap::Open("f".into())));
+    // The same block is fine once nothing branches to it, or once the source promises that
+    // control never gets there.
+    m.funcs[0].blocks[1].term = sir::Term::Unreachable;
+    sir::verify_module(&m).unwrap();
+    m.funcs[0].blocks[1].term = sir::Term::Open;
+    m.funcs[0].blocks[0].term = sir::Term::Ret(None);
+    sir::verify_module(&m).unwrap();
+}
+
 // TRLC-LINKS: REQ-TC-050
 #[test]
 fn dsp_ops() {

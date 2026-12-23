@@ -1017,6 +1017,7 @@ impl<'a> Machine<'a> {
                 self.fx.ub = c.or2(self.fx.ub, reach);
                 return Ok(None);
             }
+            Term::Open => return Err("reachable block without a terminator".into()),
         }))
     }
 

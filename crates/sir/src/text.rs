@@ -336,6 +336,7 @@ fn term_str(t: &Term) -> String {
         Term::Ret(Some(v)) => format!("ret {}", v),
         Term::Ret(None) => "ret".to_string(),
         Term::Unreachable => "unreachable".to_string(),
+        Term::Open => "open".to_string(),
     }
 }
 
@@ -1311,9 +1312,9 @@ impl P {
         Ok(Some((max as u32, min as u32)))
     }
     // TRLC-LINKS: REQ-TC-451
-    /// `br`, `switch`, `ret` or `unreachable` (`w`, not yet consumed); none for another word.
+    /// `br`, `switch`, `ret`, `unreachable` or `open` (`w`, not yet consumed); none for another word.
     fn simple_term(&mut self, w: &str) -> Result<Option<Term>, ParseError> {
-        if !matches!(w, "br" | "switch" | "ret" | "unreachable") {
+        if !matches!(w, "br" | "switch" | "ret" | "unreachable" | "open") {
             return Ok(None);
         }
         self.pos += 1;
@@ -1321,6 +1322,7 @@ impl P {
             "br" => Term::Br(self.target()?),
             "switch" => self.switch()?,
             "ret" => Term::Ret(if self.done() { None } else { Some(self.val()?) }),
+            "open" => Term::Open,
             _ => Term::Unreachable,
         };
         Ok(Some(t))
@@ -1591,7 +1593,7 @@ impl Body {
         self.f.blocks.push(BlockData {
             params,
             insts: Vec::new(),
-            term: Term::Unreachable,
+            term: Term::Open,
             loop_count,
             prob: None,
             wcet_guard,

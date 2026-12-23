@@ -443,7 +443,7 @@ fn append_block(f: &mut Function, (a, b): (usize, usize), st: &mut MergeState) {
     let empty = BlockData {
         params: Vec::new(),
         insts: Vec::new(),
-        term: Term::Unreachable,
+        term: Term::Open,
         loop_count: None,
         prob: None,
         wcet_guard: None,

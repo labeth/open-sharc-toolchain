@@ -282,7 +282,7 @@ pub(crate) fn form(f: &mut Function, (b, branch_prob): (usize, Option<u16>), p: 
     let head: Vec<Inst> = keep(&old, |k| !p.inside.contains(&k) && !p.after.contains(&k));
     let tail: Vec<Inst> = keep(&old, |k| p.after.contains(&k));
     let params: Vec<Value> = p.exported.iter().map(|k| old[*k].result.unwrap()).collect();
-    let term = std::mem::replace(&mut f.blocks[b].term, Term::Unreachable);
+    let term = std::mem::replace(&mut f.blocks[b].term, Term::Open);
     let (prob, wcet_guard) = take_term_marks(&mut f.blocks[b]);
     let j = f.add_block();
     *f.block_mut(j) = BlockData {

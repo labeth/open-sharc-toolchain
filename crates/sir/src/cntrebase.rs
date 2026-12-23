@@ -843,7 +843,7 @@ fn hoist_iv_step(f: &mut Function, info: &LoopInfo) -> Value {
 /// Splits `info.pre` with `ran = cmp.lt 0, bound` so `pre_init` writes `0 - load(addr)` into
 /// each counter address only when the loop executes at least once.
 fn insert_pre_init(f: &mut Function, info: &LoopInfo, addrs: &[Value]) -> Value {
-    let orig_term = std::mem::replace(&mut f.blocks[info.pre].term, Term::Unreachable);
+    let orig_term = std::mem::replace(&mut f.blocks[info.pre].term, Term::Open);
     let orig_prob = f.blocks[info.pre].prob.take();
     let zero = f.new_value(Type::I32);
     let ran = f.new_value(Type::I1);
@@ -1084,7 +1084,7 @@ fn rewrite_block_updates<'a>(
     let old = std::mem::take(&mut f.blocks[up_blk].insts);
     let (head, tail) = partition_update_insts(old, up_blk, batch);
     f.blocks[up_blk].insts = head;
-    let orig_term = std::mem::replace(&mut f.blocks[up_blk].term, Term::Unreachable);
+    let orig_term = std::mem::replace(&mut f.blocks[up_blk].term, Term::Open);
     let orig_prob = f.blocks[up_blk].prob.take();
     let mut cur_blk = up_blk;
     for &c in &batch.mem {

@@ -218,7 +218,7 @@ pub(crate) fn view(f: &Function, h: usize) -> Option<LoopView> {
         let blk = &mut g.blocks[b];
         blk.params.clear();
         blk.insts.clear();
-        blk.term = Term::Unreachable;
+        blk.term = Term::Open;
     }
     let blk = &mut g.blocks[h];
     blk.insts = m.insts;

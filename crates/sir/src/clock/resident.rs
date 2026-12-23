@@ -953,7 +953,7 @@ fn take_back_at_entry(f: &mut Function, p: Value, back: &[TakeBack]) {
     let body = f.add_block();
     let entry = Block(0);
     let insts = std::mem::take(&mut f.block_mut(entry).insts);
-    let term = std::mem::replace(&mut f.block_mut(entry).term, Term::Unreachable);
+    let term = std::mem::replace(&mut f.block_mut(entry).term, Term::Open);
     let prob = f.block_mut(entry).prob.take();
     (f.block_mut(body).insts, f.block_mut(body).term) = (insts, term);
     f.block_mut(body).prob = prob;

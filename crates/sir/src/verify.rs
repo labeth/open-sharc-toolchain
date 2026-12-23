@@ -173,7 +173,7 @@ impl Ck<'_> {
             Term::CondBr(c, x, y) => self.cond_br(*c, (x, y)),
             Term::Switch(v, d, cs) => self.switch(*v, d, cs),
             Term::Ret(r) => self.ret(*r),
-            Term::Unreachable => Ok(()),
+            Term::Unreachable | Term::Open => Ok(()),
         }
     }
     // TRLC-LINKS: REQ-TC-450
@@ -940,7 +940,7 @@ impl Uses {
     }
 }
 
-// TRLC-LINKS: REQ-TC-450
+// TRLC-LINKS: REQ-TC-450, REQ-TC-1591
 /// The uses and instructions of block `bb.1` (number `bb.0`), then its terminator.
 fn block_ok(ck: &Ck, uses: &Uses, bb: (u32, &BlockData)) -> VResult {
     let (bi, b) = bb;
@@ -953,6 +953,9 @@ fn block_ok(ck: &Ck, uses: &Uses, bb: (u32, &BlockData)) -> VResult {
     let end = b.insts.len() + 1;
     for u in b.term.uses() {
         uses.check(ck, u, (bi, end))?;
+    }
+    if b.term == Term::Open && uses.reachable.contains(&bi) {
+        return ck.err("reachable block without a terminator");
     }
     ck.term(&b.term)
 }

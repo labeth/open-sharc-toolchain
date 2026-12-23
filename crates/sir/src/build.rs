@@ -214,7 +214,7 @@ impl Builder {
     }
     // TRLC-LINKS: REQ-TC-051
     pub fn is_terminated(&self) -> bool {
-        !matches!(self.func.block(self.cur).term, Term::Unreachable)
+        !matches!(self.func.block(self.cur).term, Term::Open)
     }
     // TRLC-LINKS: REQ-TC-051
     pub fn term(&mut self, t: Term) {

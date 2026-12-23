@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ENGMODEL-OWNER-UNIT: FU-TC-CC
+//! A reachable block that nobody ended (`sir::Term::Open`: a pass forgot an edge) is a
+//! compile error; `__builtin_unreachable`, `for (;;);` and the idle builtin, which the source
+//! asks for, compile.
+
+use sharc_cc::driver::{to_asm, Opts};
+use sir::Term;
+
+const LOOP: &str = "int f(int n) { int i, s = 0; for (i = 0; i < n; i++) s += i * i; return s; }";
+
+fn asm(src: &str) -> String {
+    to_asm(src, "ob.c", &Opts::default()).unwrap()
+}
+
+// TRLC-LINKS: REQ-TC-1591
+#[test]
+fn every_reachable_block_needs_an_end() {
+    let m = sharc_cc::c_to_sir(LOOP, "ob.c", &Opts::default()).unwrap();
+    sharc_cc::compile(&m).unwrap();
+    for b in m.funcs[0].rpo() {
+        let mut broken = m.clone();
+        broken.funcs[0].block_mut(b).term = Term::Open;
+        let e = sharc_cc::compile(&broken).unwrap_err().to_string();
+        assert!(e.contains("without a terminator"), "{b}: {e}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1591
+#[test]
+fn an_open_block_of_sir_input_is_refused() {
+    let src = "func @f() export {\nbb0():\n  open\n}\n";
+    let e = to_asm(src, "ob.sir", &Opts::default()).unwrap_err();
+    assert!(e.contains("without a terminator"), "{e}");
+}
+
+// TRLC-LINKS: REQ-TC-1591
+#[test]
+fn a_block_that_nothing_reaches_may_stay_open() {
+    let src = "func @f() export {\nbb0():\n  ret\nbb1():\n  open\n}\n";
+    let a = to_asm(src, "ob.sir", &Opts::default()).unwrap();
+    assert!(!a.contains("IDLE;"), "{a}");
+}
+
+// TRLC-LINKS: REQ-TC-1591
+#[test]
+fn unreachable_of_the_source_compiles() {
+    let promised = "int f(int x) { switch (x) { case 1: return 5; case 2: return 9; \
+                    default: __builtin_unreachable(); } }";
+    assert_eq!(asm(promised).matches("IDLE;").count(), 1);
+    // What follows it is dead: the function does not fall into it.
+    let followed =
+        "int g(void); int f(int x) { if (x) { __builtin_unreachable(); g(); } return 1; }";
+    let a = asm(followed);
+    assert!(!a.contains("CJUMP"), "{a}");
+}
+
+// TRLC-LINKS: REQ-TC-1591
+#[test]
+fn endless_loops_and_idle_of_the_source_compile() {
+    let spin = asm("void f(void) { for (;;) ; }");
+    assert!(spin.contains("JUMP") && !spin.contains("IDLE;"), "{spin}");
+    let wait = asm("void f(volatile int *p) { while (1) *p = 1; }");
+    assert!(wait.contains("JUMP") && !wait.contains("IDLE;"), "{wait}");
+    let idle = asm("void f(void) { for (;;) __builtin_idle(); }");
+    assert_eq!(idle.matches("IDLE;").count(), 1, "{idle}");
+}
