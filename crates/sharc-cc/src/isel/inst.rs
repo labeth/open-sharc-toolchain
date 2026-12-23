@@ -216,10 +216,13 @@ impl Sel<'_> {
         };
         let t = i.ty.unwrap();
         let vr = self.new_vr(t);
+        // (the word of a native 40-bit object is the bits of its float: a conversion of a
+        // constant folds to a constant of that type)
+        let f40 = matches!(t, Type::F40 | Type::N40);
         match vr {
             // 40 bits through PX (PGR 2-10, "Immediate 40-bit Data Register Load"). An
             // immediate load clears the 8 low bits (PGR 2-2): it does for a value without them.
-            VR::One(r) if t == Type::F40 && n & 0xFF != 0 => {
+            VR::One(r) if f40 && n & 0xFF != 0 => {
                 let n = n as u64 & 0xFF_FFFF_FFFF;
                 self.emit(MI::Li(Reg::Sys(Sys::Px2), mir::Imm::Num((n >> 8) as u32)));
                 self.emit(MI::Li(
@@ -228,7 +231,7 @@ impl Sel<'_> {
                 ));
                 self.emit(MI::Mov(None, r, Reg::Sys(Sys::Px)));
             }
-            VR::One(r) if t == Type::F40 => self.emit(MI::Li(r, mir::Imm::Num((n >> 8) as u32))),
+            VR::One(r) if f40 => self.emit(MI::Li(r, mir::Imm::Num((n >> 8) as u32))),
             VR::One(r) => self.emit(MI::Li(r, mir::Imm::Num(n as u32))),
             VR::Two(a, b) => {
                 self.emit(MI::Li(a, mir::Imm::Num(n as u32)));
