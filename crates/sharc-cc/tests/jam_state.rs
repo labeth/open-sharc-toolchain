@@ -131,7 +131,7 @@ struct Form {
     repeat: bool,
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 const fn form(stride: u32, trips: &'static str, (helper, repeat): (bool, bool)) -> Form {
     Form {
         stride,
@@ -401,14 +401,14 @@ fn check(name: &str, src: &str, options: &[&[&str]]) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 #[test]
 fn meter_of_two_state_arrays() {
     check("meter", METER, &BOTH);
     check("meter", METER, &OTHER);
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 #[test]
 fn one_state_array() {
     for input in SHAPES {
@@ -416,7 +416,7 @@ fn one_state_array() {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 #[test]
 fn two_state_arrays() {
     for input in SHAPES {
@@ -424,7 +424,7 @@ fn two_state_arrays() {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 #[test]
 fn two_state_arrays_with_other_options() {
     for input in ["input", "mem + 70"] {
@@ -432,7 +432,7 @@ fn two_state_arrays_with_other_options() {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 #[test]
 fn three_state_arrays() {
     for input in SHAPES {
@@ -440,7 +440,7 @@ fn three_state_arrays() {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 #[test]
 fn pointers_that_meet_at_every_offset() {
     for name in SWEPT_NAMES {
@@ -480,7 +480,7 @@ fn cycles(name: &str, (store, calls): (u32, u32)) -> u64 {
     cycles
 }
 
-// TRLC-LINKS: REQ-TC-1590
+// TRLC-LINKS: REQ-TC-1601
 #[test]
 fn arrays_apart_run_the_paired_loop() {
     for name in SWEPT_NAMES {

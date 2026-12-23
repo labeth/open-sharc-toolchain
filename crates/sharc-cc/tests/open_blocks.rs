@@ -13,7 +13,7 @@ fn asm(src: &str) -> String {
     to_asm(src, "ob.c", &Opts::default()).unwrap()
 }
 
-// TRLC-LINKS: REQ-TC-1591
+// TRLC-LINKS: REQ-TC-1602
 #[test]
 fn every_reachable_block_needs_an_end() {
     let m = sharc_cc::c_to_sir(LOOP, "ob.c", &Opts::default()).unwrap();
@@ -26,7 +26,7 @@ fn every_reachable_block_needs_an_end() {
     }
 }
 
-// TRLC-LINKS: REQ-TC-1591
+// TRLC-LINKS: REQ-TC-1602
 #[test]
 fn an_open_block_of_sir_input_is_refused() {
     let src = "func @f() export {\nbb0():\n  open\n}\n";
@@ -34,7 +34,7 @@ fn an_open_block_of_sir_input_is_refused() {
     assert!(e.contains("without a terminator"), "{e}");
 }
 
-// TRLC-LINKS: REQ-TC-1591
+// TRLC-LINKS: REQ-TC-1602
 /// The verifier refuses such a block first; instruction selection has no code for it either.
 #[test]
 fn instruction_selection_has_no_code_for_an_open_block() {
@@ -43,7 +43,7 @@ fn instruction_selection_has_no_code_for_an_open_block() {
     assert!(e.0.contains("bb0 has no terminator"), "{}", e.0);
 }
 
-// TRLC-LINKS: REQ-TC-1591
+// TRLC-LINKS: REQ-TC-1602
 #[test]
 fn a_block_that_nothing_reaches_may_stay_open() {
     let src = "func @f() export {\nbb0():\n  ret\nbb1():\n  open\n}\n";
@@ -51,7 +51,7 @@ fn a_block_that_nothing_reaches_may_stay_open() {
     assert!(!a.contains("IDLE;"), "{a}");
 }
 
-// TRLC-LINKS: REQ-TC-1591
+// TRLC-LINKS: REQ-TC-1602
 #[test]
 fn unreachable_of_the_source_compiles() {
     let promised = "int f(int x) { switch (x) { case 1: return 5; case 2: return 9; \
@@ -64,7 +64,7 @@ fn unreachable_of_the_source_compiles() {
     assert!(!a.contains("CJUMP"), "{a}");
 }
 
-// TRLC-LINKS: REQ-TC-1591
+// TRLC-LINKS: REQ-TC-1602
 #[test]
 fn endless_loops_and_idle_of_the_source_compile() {
     let spin = asm("void f(void) { for (;;) ; }");

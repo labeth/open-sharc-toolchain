@@ -1,6 +1,6 @@
 schemaVersion: 3
 requirements:
-- id: REQ-TC-1590
+- id: REQ-TC-1601
   title: Every result of a jammed nest's alias test leads on to a loop
   text: When the optimiser guards a jammed loop nest with a run-time alias test, the toolchain shall emit code that
     reaches the statement after the nest for every result of the test.
@@ -27,7 +27,7 @@ requirements:
     apart; the interpreter on the unoptimised IR as the reference); it fails without the correction.
     crates/sir/src/jamhoist.rs the_test_passes_exactly_when_the_ranges_are_apart (stores and loads by -2 to 2 words
     per iteration, with and without an inner loop, two- and four-way, 49 offsets, against a list of all words touched).
-- id: REQ-TC-1591
+- id: REQ-TC-1602
   title: A reachable block without an end is a compile error
   text: If the compiler meets a reachable block without an end, then the toolchain shall report a compile error that
     names the function and the block.

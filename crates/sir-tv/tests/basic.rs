@@ -224,7 +224,7 @@ bb3():
 }
 ";
 
-// TRLC-LINKS: REQ-TC-100, REQ-TC-1591
+// TRLC-LINKS: REQ-TC-100, REQ-TC-1602
 /// A path that ends in a block without a terminator is no return and no undefined behaviour:
 /// the pair is refused, whichever side has it. The compiler's verifier refuses such a module
 /// too, but only after the last pass, and the passes are validated one by one before that.

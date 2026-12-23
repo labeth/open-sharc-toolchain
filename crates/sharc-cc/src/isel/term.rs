@@ -45,7 +45,7 @@ impl Sel<'_> {
         self.plain_term(t)
     }
 
-    // TRLC-LINKS: REQ-TC-052, REQ-TC-1591
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-1602
     /// A terminator that is no part of a hardware loop; an open block has no code.
     fn plain_term(&mut self, t: &Term) -> Result<(), Unsupported> {
         match t {
