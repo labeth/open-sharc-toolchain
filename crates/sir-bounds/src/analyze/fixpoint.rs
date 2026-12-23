@@ -8,8 +8,8 @@ use sir::{Function, Target, Term, Type, Value};
 
 use super::graph::block_order;
 use super::{
-    lookv, meet_facts, Analyzer, At, Ctx, MemKey, PostKey, St, Vals, MAX_CTX, MAX_PASSES,
-    MAX_VISITS, MEMKEY, SYMKEY,
+    lookv, meet_facts, Analyzer, At, Ctx, MemKey, PostKey, St, Vals, DENSE_VISITS, MAX_CTX,
+    MAX_PASSES, MAX_VISITS, MEMKEY, SYMKEY,
 };
 use crate::dom::*;
 use crate::link::c_name;
@@ -253,7 +253,7 @@ impl<'m> Analyzer<'m> {
 
     // TRLC-LINKS: REQ-TC-120
     /// The context of a call: an equal or wider one, the one of the same call site grown,
-    /// a new one, or (beyond MAX_CTX) the last one grown.
+    /// a new one, or (beyond the limit of the configuration) the last one grown.
     fn context_for(
         &mut self,
         fi: usize,
@@ -276,7 +276,7 @@ impl<'m> Analyzer<'m> {
             self.grow_ctx((fi, k), &args, (&th, 3));
             return k;
         }
-        if cs.len() < MAX_CTX {
+        if cs.len() < self.cfg.contexts.unwrap_or(MAX_CTX) {
             let (parent, entry) = from;
             self.ctxs[fi].push(Ctx {
                 args,
@@ -608,11 +608,15 @@ impl<'m> Analyzer<'m> {
     fn join_params(&self, r: &mut FnRun, s: usize, args: &[AbsVal]) -> bool {
         let f = r.f;
         let mut changed = false;
-        for (p, a) in f.blocks[s].params.iter().zip(args) {
+        let all = || f.blocks[s].params.iter().zip(args);
+        let is_ptr = |p: &Value| matches!(f.ty(*p), Type::Ptr(_));
+        // (the counters first: a pointer may move with one)
+        let counters = all().filter(|(p, _)| !is_ptr(p));
+        for (p, a) in counters.chain(all().filter(|(p, _)| is_ptr(p))) {
             let old = r.env[p.0 as usize].clone();
             let mut new = old.join(a, &self.syms);
             if r.header[s] && r.visits[s] > 0 {
-                new = self.widen(&old, &new, (f.ty(*p), r.fi, r.gave_up));
+                new = self.widened_param(r, (s, *p), (&old, &new));
             }
             if new != old {
                 r.env[p.0 as usize] = new;
@@ -621,6 +625,35 @@ impl<'m> Analyzer<'m> {
             }
         }
         changed
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The parameter `p` of loop header `s`, once `old`, for which `new` came.
+    fn widened_param(
+        &self,
+        r: &FnRun,
+        (s, p): (usize, Value),
+        (old, new): (&AbsVal, &AbsVal),
+    ) -> AbsVal {
+        let mut v = self.widen(old, new, (r.f.ty(p), self.loop_thresholds(r, s)));
+        if r.visits[s] <= DENSE_VISITS {
+            self.keep_to_counter(r, p, (old, &mut v));
+        }
+        v
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Keeps the pointer `p` of a loop header, once `old` and now `new`, to the offsets that its
+    /// relation to a counter gives. (The counter was joined first, so it covers this edge.) Not
+    /// for ever: where the counter's own start moves in an outer loop, the limit moves with it.
+    fn keep_to_counter(&self, r: &FnRun, p: Value, (old, new): (&AbsVal, &mut AbsVal)) {
+        let (AbsVal::Ptr(old), AbsVal::Ptr(new)) = (old, new) else {
+            return;
+        };
+        let (env, st) = (&r.env[..], &St::new());
+        if let Some(lin) = self.lin_ptr(r.fi, p, Vals { env, st }) {
+            new.limit(old, &lin, &self.syms);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -647,7 +680,7 @@ impl<'m> Analyzer<'m> {
             let Some(w) = s2.get(k) else { continue };
             let mut j = v.join(w, &self.syms);
             if r.header[s] {
-                j = self.widen(v, &j, (fact_ty(r.f, *k), r.fi, r.gave_up));
+                j = self.widen(v, &j, (fact_ty(r.f, *k), self.loop_thresholds(r, s)));
             }
             merged.insert(*k, j);
         }
@@ -688,27 +721,34 @@ impl<'m> Analyzer<'m> {
     }
 
     // TRLC-LINKS: REQ-TC-120
-    /// Widens `old` to `new` in type `ty` of function `fi` (to the type's range when the
-    /// loop analysis gave up).
-    pub(super) fn widen(
-        &self,
-        old: &AbsVal,
-        new: &AbsVal,
-        (ty, fi, force): (Type, usize, bool),
-    ) -> AbsVal {
+    /// Where the bounds of loop header `s` move to; `None`: to the type's range, as the loop
+    /// analysis gave up.
+    fn loop_thresholds(&self, r: &FnRun, s: usize) -> Option<&[i128]> {
+        if r.gave_up {
+            None
+        } else if r.visits[s] > DENSE_VISITS {
+            Some(&self.cmp_th[r.fi])
+        } else {
+            Some(&self.thresholds[r.fi])
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Widens `old` to `new` in type `ty`, to the thresholds or, without them, to the type's
+    /// range.
+    fn widen(&self, old: &AbsVal, new: &AbsVal, (ty, th): (Type, Option<&[i128]>)) -> AbsVal {
         if old == new {
             return new.clone();
         }
-        match (old, new) {
-            (AbsVal::Int(_), AbsVal::Int(_)) if force => AbsVal::Int(int_top(ty)),
-            (AbsVal::Int(a), AbsVal::Int(b)) => AbsVal::Int(self.widen_int((a, b), ty, fi)),
-            _ if force => old.widen(&AbsVal::Top, Some(ty), &self.syms),
-            _ => old.widen_th(
+        match (old, new, th) {
+            (AbsVal::Int(_), AbsVal::Int(_), None) => AbsVal::Int(int_top(ty)),
+            (AbsVal::Int(a), AbsVal::Int(b), Some(th)) => {
+                AbsVal::Int(self.widen_int((a, b), ty, th))
+            }
+            (_, _, None) => old.widen(&AbsVal::Top, Some(ty), &self.syms),
+            (_, _, Some(th)) => old.widen_th(
                 new,
-                (
-                    Some(ty),
-                    &self.size_th(&self.thresholds[fi], std::slice::from_ref(new)),
-                ),
+                (Some(ty), &self.size_th(th, std::slice::from_ref(new))),
                 &self.syms,
             ),
         }
@@ -717,31 +757,12 @@ impl<'m> Analyzer<'m> {
     // TRLC-LINKS: REQ-TC-120
     /// Interval widening to the thresholds: the next constant of the function beyond the
     /// new bound.
-    fn widen_int(&self, (a, b): (&Int, &Int), ty: Type, fi: usize) -> Int {
+    fn widen_int(&self, (a, b): (&Int, &Int), ty: Type, th: &[i128]) -> Int {
         let (t_lo, t_hi) = type_range(ty);
         let w = a.widen(b, (t_lo, t_hi), &self.syms);
         if w.set.is_some() || (w.lo == b.lo && w.hi == b.hi) {
             return w;
         }
-        let th = &self.thresholds[fi];
-        let hi = if b.hi > a.hi {
-            th.iter().copied().find(|t| *t >= b.hi).unwrap_or(t_hi)
-        } else {
-            b.hi
-        };
-        let lo = if b.lo < a.lo {
-            th.iter()
-                .rev()
-                .copied()
-                .find(|t| *t <= b.lo)
-                .unwrap_or(t_lo)
-        } else {
-            b.lo
-        };
-        let mut r = Int::range(lo.max(t_lo), hi.min(t_hi));
-        r.set = None;
-        r.ub = w.ub;
-        r.lb = w.lb;
-        r
+        a.widen_th(b, (t_lo, t_hi, th), &self.syms)
     }
 }

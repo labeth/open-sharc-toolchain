@@ -305,7 +305,7 @@ pub fn wcet(elf: &[u8], entry: &str, annotations: &str) -> Outcome<Bound> {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_search, options};
+    use super::{diagnostics, may_search, options, Severity};
 
     // TRLC-LINKS: REQ-TC-1573
     #[test]
@@ -313,5 +313,28 @@ mod tests {
         let search = |args: &[&str]| may_search(&options(args, &[]).unwrap());
         assert!(search(&[]) && search(&["-O2", "-ffast-math"]));
         assert!(!search(&["-O2", "-fwcet-safe"]) && !search(&["-Os"]));
+    }
+
+    // TRLC-LINKS: REQ-TC-1572
+    #[test]
+    fn each_line_of_a_message_has_its_own_severity() {
+        let text =
+            "a.c:3:5: error: two of f\na.c:1:4: note: the first\n\nb.s:7: warning: slow\nmore\n";
+        let d = diagnostics(text, Severity::Warning);
+        let got: Vec<_> = d
+            .iter()
+            .map(|d| (d.severity, d.line, &*d.message))
+            .collect();
+        let expected = [
+            (Severity::Error, 3, "two of f"),
+            (Severity::Note, 1, "the first"),
+            (Severity::Warning, 7, "slow"),
+            (Severity::Warning, 0, "more"),
+        ];
+        assert_eq!(got, expected);
+        assert_eq!(
+            diagnostics("more", Severity::Error)[0].severity,
+            Severity::Error
+        );
     }
 }

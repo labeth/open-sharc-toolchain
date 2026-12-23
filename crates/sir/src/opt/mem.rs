@@ -32,6 +32,7 @@ pub(super) fn address_keys(
                 let (root, o) = k.unwrap_or((Root::Val(i.args[0]), 0));
                 (root, o.wrapping_add(*c))
             }),
+            (Opcode::Bitcast, Imm::Int(_)) => key.get(&i.args[0]).cloned(),
             _ => None,
         };
         if let Some(k) = k {

@@ -123,6 +123,9 @@ pub struct Opts {
     pub entry: Option<String>,
     /// `-g`: emit `.loc` line information (DWARF line table via sharc-as).
     pub debug: bool,
+    /// Arrays inside other objects are marked in the `sir` (cfront `Lowering::array_marks`): for
+    /// a check of memory accesses, not for code. No option sets it.
+    pub array_marks: bool,
     /// `-ffast-math`: `float` division by RECIPS and two Newton steps (not correctly
     /// rounded: at most 4 ulp for any seed table of the documented 8-bit accuracy, 3 with
     /// the simulator's; the exact bits depend on the silicon's table, tests/fdiv_bound.rs).

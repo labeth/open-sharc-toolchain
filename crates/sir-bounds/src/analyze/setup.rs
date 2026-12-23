@@ -88,20 +88,44 @@ fn addr_taken_funcs(m: &Module) -> Vec<usize> {
         .collect()
 }
 
+/// An initialised table of more words, or with larger numbers, is no list of limits.
+const LIMITS_MAX: (usize, u32) = (32, 1 << 20);
+
+// TRLC-LINKS: REQ-TC-120
+/// The numbers in the small initialised tables that a function uses: they can be limits of places
+/// (where each of some delay lines ends).
+fn table_limits(m: &Module, f: &Function) -> Vec<i128> {
+    let used: BTreeSet<String> = insts_of(f).filter_map(|(_, _, i)| addr_sym(i)).collect();
+    let tables = m.globals.iter().filter(|g| used.contains(&g.name));
+    tables
+        .filter_map(|g| g.init.as_ref())
+        .filter(|w| w.len() <= LIMITS_MAX.0)
+        .flatten()
+        .filter_map(|w| match w {
+            sir::InitWord::Word(n) if *n < LIMITS_MAX.1 => Some(*n as i128),
+            _ => None,
+        })
+        .collect()
+}
+
 // TRLC-LINKS: REQ-TC-120
 /// The heap widening thresholds of a function: the constants it compares against (the
-/// bound of a counter kept in memory, like a node count tested against its maximum), not
-/// every constant of the program: those would take one step each.
-fn cmp_thresholds(f: &Function) -> Vec<i128> {
+/// bound of a counter kept in memory, like a node count tested against its maximum) or multiplies
+/// by (a remainder `x - (x / n) * n`), not every constant of the program: those would take one step
+/// each.
+fn cmp_thresholds(m: &Module, f: &Function) -> Vec<i128> {
     let consts: HashMap<u32, i128> = insts_of(f)
         .filter_map(|(_, _, i)| Some((i.result?.0, int_const(i)? as i128)))
         .collect();
     let mut th: BTreeSet<i128> = Int::pow_thresholds().into_iter().collect();
     let cmp_args = insts_of(f)
-        .filter(|(_, _, i)| i.op == Opcode::Cmp)
+        .filter(|(_, _, i)| matches!(i.op, Opcode::Cmp | Opcode::Mul))
         .flat_map(|(_, _, i)| i.args.iter());
     for c in cmp_args.filter_map(|v| consts.get(&v.0)) {
         add_near(&mut th, *c);
+    }
+    for limit in table_limits(m, f) {
+        add_near(&mut th, limit);
     }
     th.into_iter().collect()
 }
@@ -231,7 +255,7 @@ impl<'m> Analyzer<'m> {
         a.cmp_th = m
             .funcs
             .iter()
-            .map(|f| std::rc::Rc::new(cmp_thresholds(f)))
+            .map(|f| std::rc::Rc::new(cmp_thresholds(m, f)))
             .collect();
         for f in &m.funcs {
             let h = a.loop_free_syms(f);
@@ -283,6 +307,7 @@ impl<'m> Analyzer<'m> {
             lsyms: Vec::new(),
             memkeys: Default::default(),
             writes: m.funcs.iter().map(|_| Some(HashMap::new())).collect(),
+            fixed: HashSet::new(),
             cur_site: None,
             last_ctx: None,
             conds: Default::default(),
@@ -338,6 +363,11 @@ impl<'m> Analyzer<'m> {
     }
 
     // TRLC-LINKS: REQ-TC-120
+    fn is_read_only(&self, name: &str) -> bool {
+        self.cfg.read_only.iter().any(|n| n == name)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
     fn add_extern(&mut self, e: &sir::Extern) {
         match e {
             sir::Extern::Data(n, s) => {
@@ -354,7 +384,10 @@ impl<'m> Analyzer<'m> {
                     size,
                     init: Init::Unknown,
                 };
-                self.regions.add(&format!("g:{}", n), r);
+                let r = self.regions.add(&format!("g:{}", n), r);
+                if self.is_read_only(c_name(n).as_str()) {
+                    self.fixed.insert(r);
+                }
             }
             sir::Extern::Func(n, _) => {
                 self.regions.add(&format!("g:{}", n), func_region(n));
@@ -553,14 +586,12 @@ impl<'m> Analyzer<'m> {
 
     // TRLC-LINKS: REQ-TC-120
     fn setup_classes(&mut self, bc: &BlockClass) {
-        let buf = self.regions.add(
-            "c:buf",
-            contract(
-                "audio buffer".into(),
-                Int::konst(bc.buf as i128),
-                Init::Fill(AbsVal::Data),
-            ),
-        );
+        let mut buffer = |what: &str| {
+            let words = Int::konst(bc.buf as i128);
+            let audio = contract(what.into(), words, Init::Fill(AbsVal::Data));
+            self.regions.add(&format!("c:{what}"), audio)
+        };
+        let buf = (buffer("input samples"), buffer("audio buffer"));
         let nsym = self.syms.add("event word count n", 0, bc.event_max as i128);
         let m = self.m;
         for g in &m.globals {
@@ -606,7 +637,12 @@ impl<'m> Analyzer<'m> {
 
     // TRLC-LINKS: REQ-TC-120
     /// The contract regions of one block class and its methods as entries.
-    fn add_class(&mut self, c: &ClassOf, bc: &BlockClass, (buf, nsym): (RegionId, Sym)) {
+    fn add_class(
+        &mut self,
+        c: &ClassOf,
+        bc: &BlockClass,
+        (buf, nsym): ((RegionId, RegionId), Sym),
+    ) {
         let cname = c_name(&c.g.name);
         let state = self.regions.add(
             &format!("c:state:{}", c.g.name),
@@ -616,12 +652,16 @@ impl<'m> Analyzer<'m> {
                 Init::Zero,
             ),
         );
-        let rin = self.channels(c.g, ("inputs", c.nin), buf);
-        let rout = self.channels(c.g, ("outputs", c.nout), buf);
+        let rin = self.channels(c.g, ("inputs", c.nin), buf.0);
+        let rout = self.channels(c.g, ("outputs", c.nout), buf.1);
         let ev: Vec<(Int, RegionId, Int)> = event_kinds(bc)
             .into_iter()
             .map(|kn| self.event_region(c.g, kn, nsym))
             .collect();
+        if self.is_read_only("inputs") {
+            self.fixed.extend([rin, rout, buf.0]);
+            self.fixed.extend(ev.iter().map(|(_, r, _)| *r));
+        }
         let sp = AbsVal::Ptr(Ptr::to(state, Int::konst(0)));
         let ptr = |r: RegionId| AbsVal::Ptr(Ptr::to(r, Int::konst(0)));
         self.add_method(&c.init, vec![sp.clone()], format!("{}.init", cname));

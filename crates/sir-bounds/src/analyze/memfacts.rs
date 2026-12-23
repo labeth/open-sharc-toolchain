@@ -68,6 +68,16 @@ fn meet_off(o: &Int, po: Option<&Int>, any: bool) -> Option<Int> {
 }
 
 // TRLC-LINKS: REQ-TC-120
+/// The arrays of `p`, their offsets met with those another description of the pointer gives.
+pub(super) fn meet_arrays(p: &Ptr, alt: &Ptr) -> BTreeMap<Array, Int> {
+    let met = |(n, o): (&Array, &Int)| {
+        let m = alt.arrays.get(n).and_then(|a| meet_off(a, Some(o), false));
+        (*n, m.unwrap_or_else(|| o.clone()))
+    };
+    p.arrays.iter().map(met).collect()
+}
+
+// TRLC-LINKS: REQ-TC-120
 /// The meet of a pointer with the one its linear relation gives: regions in both, offset
 /// ranges intersected (both are sound). `None` when nothing is left.
 fn meet_ptr(p: &Ptr, alt: &Ptr) -> Option<Ptr> {
@@ -75,6 +85,8 @@ fn meet_ptr(p: &Ptr, alt: &Ptr) -> Option<Ptr> {
         targets: BTreeMap::new(),
         null: p.null && alt.null,
         any: false,
+        arrays: meet_arrays(p, alt),
+        room: p.room.or(alt.room),
     };
     for (reg, o) in &alt.targets {
         if let Some(m) = meet_off(o, p.targets.get(reg), p.any) {
@@ -146,7 +158,7 @@ impl Analyzer<'_> {
     /// A word by the pointer's linear relation: base value and offset, `object + off + k *
     /// var`, or the word the value itself names.
     fn rel_key(&self, (fi, p, extra): (usize, Value, i128), pv: &Ptr) -> Option<MemKey> {
-        let l = self.rels[fi].plin[p.0 as usize];
+        let l = self.unmarked(fi, self.rels[fi].plin[p.0 as usize]);
         if let Some(k) = self.base_key(&l, extra, pv) {
             return Some(k);
         }
@@ -156,6 +168,22 @@ impl Analyzer<'_> {
         }
         // any other pointer: the word the value itself names
         (extra == 0).then_some(MemKey::Val(p))
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The relation `l` from the object itself, when it is from the marked start of an array in
+    /// it: each use of the array has a mark of its own, and all name the same words.
+    fn unmarked(&self, fi: usize, mut l: PLin) -> PLin {
+        let marked = |d: &&Inst| matches!((d.op, &d.imm), (Opcode::Bitcast, sir::Imm::Int(_)));
+        while let Some(mark) = self.def_of(fi, l.base).filter(marked) {
+            let from = mark.args[0];
+            let start = self.rels[fi].plin[from.0 as usize];
+            if start.var.is_some() || start.inv.is_some() {
+                break;
+            }
+            (l.base, l.off) = (start.base, start.off + l.off);
+        }
+        l
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -572,7 +600,7 @@ impl Analyzer<'_> {
         };
         match vals.get(inst.args[1]) {
             AbsVal::Int(x) => {
-                st.insert(k, AbsVal::Int(x));
+                st.insert(k, AbsVal::Int(self.named(fi, inst.args[1], &x)));
             }
             AbsVal::Ptr(q) if !q.any => {
                 st.insert(k, self.strip(&AbsVal::Ptr(q)));
@@ -600,7 +628,7 @@ impl Analyzer<'_> {
 
     // TRLC-LINKS: REQ-TC-120
     /// The pointer `v`'s linear relation `B + O + k * I` gives at this point.
-    fn lin_ptr(&self, fi: usize, v: Value, vals: Vals) -> Option<Ptr> {
+    pub(super) fn lin_ptr(&self, fi: usize, v: Value, vals: Vals) -> Option<Ptr> {
         let l = self.rels[fi].plin.get(v.0 as usize)?;
         let (iv, k) = l.var?;
         let (AbsVal::Ptr(b), AbsVal::Int(i)) = (vals.get(l.base), vals.get(iv)) else {
@@ -641,15 +669,17 @@ impl Analyzer<'_> {
     /// each target object (a pointer widened to its object's end stays in bounds for a
     /// one-word access there).
     pub(super) fn size_th(&self, base: &[i128], vals: &[AbsVal]) -> Vec<i128> {
-        let extra: Vec<i128> = vals
-            .iter()
-            .filter_map(|v| match v {
+        let ptrs = || {
+            vals.iter().filter_map(|v| match v {
                 AbsVal::Ptr(p) => Some(p),
                 _ => None,
             })
+        };
+        let extra: Vec<i128> = ptrs()
             .flat_map(|p| p.targets.keys())
             .filter_map(|r| self.regions.info(*r).size.as_ref())
             .flat_map(|z| [z.lo - 1, z.lo])
+            .chain(ptrs().flat_map(|p| p.arrays.keys().flat_map(Array::ends)))
             .collect();
         if extra.is_empty() {
             return base.to_vec();
@@ -675,9 +705,10 @@ impl Analyzer<'_> {
         };
         let sp = |p: &Ptr| -> Ptr {
             let mut q = p.clone();
-            for o in q.targets.values_mut() {
+            for o in q.offsets_mut() {
                 *o = si(o);
             }
+            q.room = q.room.filter(|(s, _)| !self.local.contains(s));
             q
         };
         match v {

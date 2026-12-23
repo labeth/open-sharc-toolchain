@@ -29,7 +29,7 @@ const BLOCK = 32;
 
 // TRLC-LINKS: REQ-TC-1574, REQ-TC-1575
 const load = (dir, file) => import(pathToFileURL(resolve(dir, file)));
-const { Faust } = await load(FAUST_WASM, 'faust.mjs');
+const { Faust, diagnostics } = await load(FAUST_WASM, 'faust.mjs');
 const { Toolchain } = await load(SHARC_WASM, 'sharc.mjs');
 const faust = await Faust.load();
 const sharcModule = await WebAssembly.compile(readFileSync(join(SHARC_WASM, 'sharc.wasm')));
@@ -192,6 +192,50 @@ function compilerErrorsHaveAPlace() {
 }
 test(compilerErrorsHaveAPlace);
 
+// TRLC-LINKS: REQ-TC-1574
+function warningsOfASuccessAreTold() {
+  const r = done(new Toolchain(sharcModule).compile({ path: 'a.c', text: '#warning slow\nint x;\n', options: OPTIONS }));
+  assert.deepEqual(r.diagnostics.map((d) => [d.severity, d.line, d.file]), [['warning', 1, 'a.c']]);
+  assert.match(r.diagnostics[0].message, /slow/);
+}
+test(warningsOfASuccessAreTold);
+
+// TRLC-LINKS: REQ-TC-1574
+async function aMissingCompilerIsNamed() {
+  const response = new Response('not found', { status: 404 });
+  await assert.rejects(Toolchain.load(response), { message: 'the compiler did not load: HTTP 404' });
+}
+test(aMissingCompilerIsNamed);
+
+// TRLC-LINKS: REQ-TC-055, REQ-TC-1574
+/** What the page makes of a program over one library function, through each backend. */
+function gated(use) {
+  const source = `import("stdfaust.lib"); process = ${use};`;
+  return ['sir', 'c'].map((via) => {
+    const { text } = done(faust.translate({ source, name: 'gate', file: 'gate.dsp', lang: via }));
+    return new Toolchain(sharcModule).faust({ dsp: 'gate.dsp', name: 'gate', via, raw: text });
+  });
+}
+
+// TRLC-LINKS: REQ-TC-055, REQ-TC-1574
+function aRefusedLicenceIsAnError() {
+  for (const r of gated('fi.lowpass(2, 1000)')) {
+    assert.match(done(r).header, /MIT-style STK-4\.3 license/);
+  }
+  for (const r of gated('*(co.ratio2strength(4))')) {
+    assert.equal(r.ok, false);
+    const [d] = r.diagnostics;
+    assert.equal(d.severity, 'error');
+    assert.equal(d.message, 'licence not allowed (docs/faust.md, Licences): compressors.lib/ratio2strength:license: GPLv3');
+  }
+  // the Faust libraries also spell the key "licence"
+  for (const r of gated('ba.parallelMax(2)')) {
+    assert.equal(r.ok, false);
+    assert.match(r.diagnostics[0].message, /^licence not allowed .*basics\.lib\/parallelMax/);
+  }
+}
+test(aRefusedLicenceIsAnError);
+
 // TRLC-LINKS: REQ-TC-1573
 function refusesASearch() {
   const tc = new Toolchain(sharcModule);
@@ -267,10 +311,28 @@ async function faustPolyphonic() {
   const [on, off] = await twoVoices(voice);
   assert.ok(on > 0.9 && on <= 1, `a voice with its gate on: ${on}`);
   assert.equal(off, 0);
-  const effect = done(faust.webAssembly({ source: SYNTH, name: 'fx', args: ['-pn', 'effect'] }));
-  assert.equal(JSON.parse(effect.json).inputs, 1);
+  const effect = { source: SYNTH, name: 'fx', args: ['-pn', 'effect'] };
+  for (const made of [faust.webAssembly(effect), faust.translate(effect)]) {
+    assert.equal(JSON.parse(done(made).json).inputs, 1);
+  }
 }
 test(faustPolyphonic);
+
+// TRLC-LINKS: REQ-TC-1575
+/** Denormal numbers are slow: a sound that dies away must reach zero, not creep towards it. */
+async function theLastOfASoundIsSilence() {
+  const { bytes, json } = done(faust.webAssembly({ source: "process = 1 - 1' : + ~ *(0.5);", name: 'tail' }));
+  const { exports } = (await WebAssembly.instantiate(bytes, { env: {} })).instance;
+  const [outs, buffer] = [0x8000, 0x8100];
+  assert.ok(JSON.parse(json).size < outs);
+  new Uint32Array(exports.memory.buffer)[outs / 4] = buffer;
+  exports.init(0, 48000);
+  exports.compute(0, 256, 0, outs);
+  const made = new Float32Array(exports.memory.buffer, buffer, 256);
+  assert.equal(made[100], 2 ** -100);
+  assert.deepEqual(made.filter((v) => v !== 0 && Math.abs(v) < 2 ** -126), new Float32Array(0));
+}
+test(theLastOfASoundIsSilence);
 
 // TRLC-LINKS: REQ-TC-1575
 /** The metadata of a program's controls. */
@@ -310,11 +372,20 @@ test(faustPatchedLibraries);
 
 // TRLC-LINKS: REQ-TC-1575
 function faustErrors() {
-  const r = faust.translate({ source: 'a = 1;\nprocess = nothing;', name: 'bad' });
+  const stack = faust.module._emscripten_stack_get_current();
+  const r = faust.translate({ source: 'a = 1;\nprocess = nothing;', name: 'bad', file: 'mine.dsp' });
   assert.equal(r.ok, false);
   const { severity, file, line } = r.diagnostics[0];
-  assert.deepEqual({ severity, file, line }, { severity: 'error', file: 'bad.dsp', line: 2 });
+  assert.deepEqual({ severity, file, line }, { severity: 'error', file: 'mine.dsp', line: 2 });
+  assert.equal(faust.module._emscripten_stack_get_current(), stack, 'an error keeps none of the stack');
   assert.match(r.diagnostics[0].message, /undefined symbol : nothing/);
   done(faust.translate({ source: GAIN, name: 'gain' }));
 }
 test(faustErrors);
+
+// TRLC-LINKS: REQ-TC-1575
+function anErrorWithoutALineHasLineZero() {
+  const [d] = diagnostics('a.dsp:-1 : ERROR : no process\n');
+  assert.deepEqual(d, { severity: 'error', line: 0, col: 0, file: 'a.dsp', message: 'no process' });
+}
+test(anErrorWithoutALineHasLineZero);
