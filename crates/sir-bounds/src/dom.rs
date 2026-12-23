@@ -15,8 +15,31 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Most distinct constants an [`Int`] keeps before it falls back to its interval.
-pub const SET_MAX: usize = 24;
+/// Most distinct constants an [`Int`] keeps before it falls back to its interval, when they are
+/// evenly spaced (an interval with a step says the same) or a loop adds to them.
+const SET_RUN: usize = 24;
+/// Most distinct constants with uneven gaps between them: an array in each of the 16 records of a table,
+/// which an interval would not keep apart from the words between.
+pub const SET_MAX: usize = 288;
+
+// TRLC-LINKS: REQ-TC-120
+fn gcd(a: i128, b: i128) -> i128 {
+    if b == 0 {
+        a.abs()
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// Whether the sorted values `v`, all multiples of `step` apart, are kept one by one.
+fn kept(v: &[i128], step: i128) -> bool {
+    let even = v
+        .first()
+        .zip(v.last())
+        .is_some_and(|(a, b)| b - a < step.max(1) * v.len() as i128);
+    v.len() <= if even { SET_RUN } else { SET_MAX }
+}
 
 /// A symbol: an unknown but fixed integer with a known range (see [`Syms`]).
 pub type Sym = u32;
@@ -61,9 +84,12 @@ impl Syms {
 pub struct Int {
     pub lo: i128,
     pub hi: i128,
-    /// The exact values when there are at most [`SET_MAX`] of them (sorted, unique, inside
+    /// The exact values when there are few of them (`kept`; sorted, unique, inside
     /// `lo..=hi`, and `lo`/`hi` are the first and last).
     pub set: Option<Vec<i128>>,
+    /// Every value is `lo` plus a multiple of this, and so is `hi` (0: one value): a place that
+    /// moves by whole blocks stays on their borders.
+    pub step: i128,
     /// `v <= sym + c`.
     pub ub: Option<(Sym, i128)>,
     /// `v >= sym + c`.
@@ -77,6 +103,7 @@ impl Int {
             lo: v,
             hi: v,
             set: Some(vec![v]),
+            step: 0,
             ub: None,
             lb: None,
         }
@@ -89,13 +116,7 @@ impl Int {
         if hi - lo < SET_MAX as i128 && hi - lo < 4 {
             return Int::from_set((lo..=hi).collect());
         }
-        Int {
-            lo,
-            hi,
-            set: None,
-            ub: None,
-            lb: None,
-        }
+        Int::range_noset((lo, hi), 1)
     }
     // TRLC-LINKS: REQ-TC-120
     pub fn bot() -> Int {
@@ -103,6 +124,7 @@ impl Int {
             lo: 1,
             hi: 0,
             set: None,
+            step: 0,
             ub: None,
             lb: None,
         }
@@ -115,10 +137,12 @@ impl Int {
             return Int::bot();
         }
         let (lo, hi) = (v[0], *v.last().unwrap());
+        let step = v.iter().fold(0, |g, x| gcd(g, x - lo));
         Int {
             lo,
             hi,
-            set: if v.len() <= SET_MAX { Some(v) } else { None },
+            step,
+            set: if kept(&v, step) { Some(v) } else { None },
             ub: None,
             lb: None,
         }
@@ -148,8 +172,13 @@ impl Int {
     pub fn contains(&self, v: i128) -> bool {
         match &self.set {
             Some(s) => s.binary_search(&v).is_ok(),
-            None => self.lo <= v && v <= self.hi,
+            None => self.lo <= v && v <= self.hi && (v - self.lo).rem_euclid(self.step.max(1)) == 0,
         }
+    }
+    // TRLC-LINKS: REQ-TC-120
+    /// The step of a value that has one, and the remainder of every value by it.
+    pub fn stride(&self) -> Option<(i128, i128)> {
+        (self.step > 1).then(|| (self.step, self.lo.rem_euclid(self.step)))
     }
     // TRLC-LINKS: REQ-TC-120
     /// Values as a list when exact.
@@ -171,7 +200,10 @@ impl Int {
                 v.extend_from_slice(b);
                 Int::from_set(v)
             }
-            _ => Int::range(self.lo.min(o.lo), self.hi.max(o.hi)),
+            _ => {
+                let step = gcd(gcd(self.step, o.step), self.lo - o.lo);
+                Int::steps((self.lo.min(o.lo), self.hi.max(o.hi)), step)
+            }
         };
         r.ub = join_ub(self, o, syms);
         r.lb = join_lb(self, o, syms);
@@ -185,12 +217,17 @@ impl Int {
             return new.clone();
         }
         let j = self.join(new, syms);
-        if j == *self || j.set.as_ref().is_some_and(|s| s.len() < SET_MAX) {
+        if j == *self {
             return j;
         }
-        let lo = if j.lo < self.lo { ty_lo } else { j.lo };
-        let hi = if j.hi > self.hi { ty_hi } else { j.hi };
-        let mut r = Int::range_noset(lo, hi);
+        let mut r = if j.set.as_ref().is_some_and(|s| s.len() < SET_RUN) {
+            j.clone()
+        } else {
+            let lo = if j.lo < self.lo { ty_lo } else { j.lo };
+            let hi = if j.hi > self.hi { ty_hi } else { j.hi };
+            j.on_steps((lo, hi), Int::range_noset)
+        };
+        // (also of a small set: a bound that moves in every round of a loop never settles)
         r.ub = kept_bound(self.ub, j.ub, |d, c| d <= c);
         r.lb = kept_bound(self.lb, j.lb, |d, c| d >= c);
         r
@@ -220,7 +257,8 @@ impl Int {
         } else {
             j.lo
         };
-        let mut r = Int::range_noset(lo.max(ty_lo), hi.min(ty_hi));
+        let ends = (lo.max(ty_lo), hi.min(ty_hi));
+        let mut r = j.on_steps(ends, Int::range_noset);
         r.ub = w.ub;
         r.lb = w.lb;
         r
@@ -241,14 +279,59 @@ impl Int {
     }
 
     // TRLC-LINKS: REQ-TC-120
-    fn range_noset(lo: i128, hi: i128) -> Int {
+    fn range_noset((lo, hi): (i128, i128), step: i128) -> Int {
         Int {
             lo,
             hi,
             set: None,
+            step,
             ub: None,
             lb: None,
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// `lo`, `lo + step`, .. `hi`.
+    fn steps((lo, hi): (i128, i128), step: i128) -> Int {
+        if step < 2 || (hi - lo) / step < 4 {
+            let all = (lo..=hi).step_by(step.max(1) as usize);
+            return if step < 2 {
+                Int::range(lo, hi)
+            } else {
+                Int::from_set(all.collect())
+            };
+        }
+        Int::range_noset((lo, hi), step)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// `make` of the outermost of this value's steps (continued both ways) inside `lo..=hi`.
+    fn on_steps(&self, (lo, hi): (i128, i128), make: impl Fn((i128, i128), i128) -> Int) -> Int {
+        let step = self.step.max(1);
+        let first = lo + (self.lo - lo).rem_euclid(step);
+        let last = hi - (hi - self.lo).rem_euclid(step);
+        if first > last {
+            return Int::bot();
+        }
+        make((first, last), step)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// `k` times this value (an interval).
+    pub fn times(&self, k: i128) -> Int {
+        let (a, b) = (self.lo * k, self.hi * k);
+        Int::steps((a.min(b), a.max(b)), self.step * k.abs())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The remainder of this value, which is not negative, by `n`: steps that divide `n` stay.
+    pub fn modulo(&self, n: i128) -> Int {
+        if self.hi < n {
+            return self.clone();
+        }
+        let step = gcd(self.step, n);
+        let first = self.lo.rem_euclid(step);
+        Int::steps((first, n - step + first), step)
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -263,7 +346,7 @@ impl Int {
         }
         let mut r = match &self.set {
             Some(s) => Int::from_set(s.iter().copied().filter(|v| *v >= lo && *v <= hi).collect()),
-            None => Int::range(nlo, nhi),
+            None => self.on_steps((nlo, nhi), Int::steps),
         };
         if !r.is_bot() {
             r.ub = self.ub;
@@ -363,6 +446,40 @@ pub struct Ptr {
     pub null: bool,
     /// May point anywhere (unknown origin).
     pub any: bool,
+    /// The arrays inside an object that the pointer may have come from, with the word offset in
+    /// each: it may not leave them although the object goes on.
+    pub arrays: BTreeMap<Array, Int>,
+    /// Its object has at least `sym + c` words: the size this activation asked for, which the
+    /// region (every object of one place) cannot tell.
+    pub room: Option<(Sym, i128)>,
+}
+
+/// An array inside an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Array {
+    pub words: u32,
+    /// Its first word in the object; `None` for one of many (in a table of records).
+    pub at: Option<i128>,
+}
+
+impl Array {
+    // TRLC-LINKS: REQ-TC-120
+    /// Its last word and the one after it, counted in the array and in the object (thresholds).
+    pub fn ends(&self) -> [i128; 4] {
+        let (n, at) = (self.words as i128, self.at.unwrap_or(0));
+        [n - 1, n, at + n - 1, at + n]
+    }
+}
+
+/// Most arrays at known places a pointer keeps apart.
+const ARRAYS_MAX: usize = 8;
+
+// TRLC-LINKS: REQ-TC-120
+fn limit_offset(v: &mut Int, (old, lin): (Option<&Int>, Option<&Int>), syms: &Syms) {
+    let met = lin.map(|l| v.clamp(l.lo, l.hi)).filter(|m| !m.is_bot());
+    if let Some(m) = met {
+        *v = old.map_or_else(|| m.clone(), |o| o.join(&m, syms));
+    }
 }
 
 impl Ptr {
@@ -372,9 +489,64 @@ impl Ptr {
         t.insert(r, off);
         Ptr {
             targets: t,
-            null: false,
-            any: false,
+            ..Default::default()
         }
+    }
+    // TRLC-LINKS: REQ-TC-120
+    /// The same place as the first word of an array of `words` words.
+    pub fn in_array(mut self, words: u32, syms: &Syms) -> Ptr {
+        let mut targets = self.targets.values();
+        let at = match (targets.next(), targets.next(), self.any) {
+            (Some(o), None, false) => o.as_const(),
+            _ => None,
+        };
+        // (the array around it stays: the index of a row may be wrong too)
+        let e = self.arrays.entry(Array { words, at });
+        let e = e.or_insert_with(Int::bot);
+        *e = e.join(&Int::konst(0), syms);
+        self.few_arrays(syms)
+    }
+    // TRLC-LINKS: REQ-TC-120
+    /// The offset `o` in array `a`, met with what the offset in the object says.
+    pub fn offset_in(&self, a: Array, o: &Int, syms: &Syms) -> Int {
+        let mut targets = self.targets.values();
+        let (Some(t), None, false, Some(at)) = (targets.next(), targets.next(), self.any, a.at)
+        else {
+            return o.clone();
+        };
+        let t = add_int(t, &Int::konst(-at), syms);
+        let mut r = o.clamp(t.lo, t.hi);
+        r.ub = r.ub.or(t.ub);
+        r
+    }
+    // TRLC-LINKS: REQ-TC-120
+    /// Forgets the places of its arrays when there are too many.
+    fn few_arrays(mut self, syms: &Syms) -> Ptr {
+        if self.arrays.len() <= ARRAYS_MAX {
+            return self;
+        }
+        for (a, o) in std::mem::take(&mut self.arrays) {
+            let any = Array { at: None, ..a };
+            let e = self.arrays.entry(any).or_insert_with(Int::bot);
+            *e = e.join(&o, syms);
+        }
+        self
+    }
+    // TRLC-LINKS: REQ-TC-120
+    /// Limits its offsets to those of `lin`, where both have the object, but keeps `old`'s.
+    pub fn limit(&mut self, old: &Ptr, lin: &Ptr, syms: &Syms) {
+        for (k, v) in &mut self.targets {
+            limit_offset(v, (old.targets.get(k), lin.targets.get(k)), syms);
+        }
+        for (k, v) in &mut self.arrays {
+            limit_offset(v, (old.arrays.get(k), lin.arrays.get(k)), syms);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Its offsets: in the regions and in the arrays.
+    pub fn offsets_mut(&mut self) -> impl Iterator<Item = &mut Int> {
+        self.targets.values_mut().chain(self.arrays.values_mut())
     }
     // TRLC-LINKS: REQ-TC-120
     pub fn null() -> Ptr {
@@ -396,15 +568,29 @@ impl Ptr {
         self.targets.is_empty() && !self.null && !self.any
     }
     // TRLC-LINKS: REQ-TC-120
+    pub fn only_null(&self) -> bool {
+        self.targets.is_empty() && !self.any
+    }
+    // TRLC-LINKS: REQ-TC-120
     pub fn join(&self, o: &Ptr, syms: &Syms) -> Ptr {
         let mut r = self.clone();
         r.null |= o.null;
         r.any |= o.any;
+        // (null has no object)
+        r.room = match (self.only_null(), o.only_null()) {
+            (true, _) => o.room,
+            (_, true) => self.room,
+            _ => self.room.filter(|x| o.room == Some(*x)),
+        };
         for (k, v) in &o.targets {
             let e = r.targets.entry(*k).or_insert_with(Int::bot);
             *e = e.join(v, syms);
         }
-        r
+        for (k, v) in &o.arrays {
+            let e = r.arrays.entry(*k).or_insert_with(Int::bot);
+            *e = e.join(v, syms);
+        }
+        r.few_arrays(syms)
     }
     // TRLC-LINKS: REQ-TC-120
     pub fn widen(&self, new: &Ptr, syms: &Syms) -> Ptr {
@@ -413,28 +599,35 @@ impl Ptr {
     // TRLC-LINKS: REQ-TC-120
     pub fn widen_th(&self, new: &Ptr, th: &[i128], syms: &Syms) -> Ptr {
         let mut r = self.join(new, syms);
-        for (k, v) in r.targets.iter_mut() {
-            if let Some(old) = self.targets.get(k) {
-                *v = old.widen_th(v, (-(1i128 << 31), (1i128 << 32) - 1, th), syms);
-            }
-        }
+        let limits = (-(1i128 << 31), (1i128 << 32) - 1, th);
+        widen_offsets(&self.targets, &mut r.targets, (limits, syms));
+        widen_offsets(&self.arrays, &mut r.arrays, (limits, syms));
         r
     }
     // TRLC-LINKS: REQ-TC-120
     /// p + n words.
     pub fn add(&self, n: &Int, syms: &Syms) -> Ptr {
-        let mut r = Ptr {
-            targets: BTreeMap::new(),
-            null: false,
-            any: self.any,
-        };
         // null + n stays "may be null": the access through it needs the pointer set first
         // (A-NULL), which is how such an access is reported
-        r.null = self.null;
-        for (k, o) in &self.targets {
-            r.targets.insert(*k, add_int(o, n, syms));
+        let mut r = self.clone();
+        for o in r.offsets_mut() {
+            *o = add_int(o, n, syms);
         }
         r
+    }
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// Widens the offsets that a pointer had before.
+fn widen_offsets<K: Ord>(
+    old: &BTreeMap<K, Int>,
+    new: &mut BTreeMap<K, Int>,
+    (limits, syms): ((i128, i128, &[i128]), &Syms),
+) {
+    for (k, v) in new {
+        if let Some(o) = old.get(k) {
+            *v = o.widen_th(v, limits, syms);
+        }
     }
 }
 
@@ -481,7 +674,7 @@ fn sum_values(a: &Int, b: &Int) -> Int {
                 .flat_map(|p| y.iter().map(move |q| p + q))
                 .collect(),
         ),
-        _ => Int::range(a.lo + b.lo, a.hi + b.hi),
+        _ => Int::steps((a.lo + b.lo, a.hi + b.hi), gcd(a.step, b.step)),
     }
 }
 
@@ -498,9 +691,6 @@ pub fn add_int(a: &Int, b: &Int, syms: &Syms) -> Int {
         return Int::bot();
     }
     let mut r = sum_values(a, b);
-    if r.set.as_ref().is_some_and(|s| s.len() > SET_MAX) {
-        r.set = None;
-    }
     // symbolic bounds: (s + c) + [lo, hi]
     if let Some(u) = shifted(a.ub, b.hi).or_else(|| shifted(b.ub, a.hi)) {
         r.ub = Some(u);
@@ -520,7 +710,7 @@ pub fn neg_int(a: &Int) -> Int {
     }
     let mut r = match a.map_set(|v| -v) {
         Some(r) => r,
-        None => Int::range(-a.hi, -a.lo),
+        None => a.times(-1),
     };
     // -x has no bound of the form `sym + c` from one of x
     r.ub = None;

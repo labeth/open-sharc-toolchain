@@ -63,13 +63,29 @@ pub(super) fn int_op((op, t): (Opcode, Type), a: &[Int], syms: &Syms) -> Int {
 }
 
 // TRLC-LINKS: REQ-TC-120
+/// The products of a short range and a constant, one by one: the elements of a table lie
+/// `y` words apart, which their range would not say.
+fn multiples(x: &Int, y: &Int) -> Option<Int> {
+    let k = y.as_const()?;
+    let short = !x.is_bot() && x.set.is_none() && x.hi - x.lo < SET_MAX as i128;
+    (short && k.abs() > 1).then(|| Int::from_set((x.lo..=x.hi).map(|v| v * k).collect()))
+}
+
+// TRLC-LINKS: REQ-TC-120
 fn mul_div(op: Opcode, a: &[Int], t: Type) -> Int {
     let (x, y) = (&a[0], &a[1]);
     match op {
-        Opcode::Mul => pairs(a, &|p, q| Some(p * q)).unwrap_or_else(|| {
-            let (lo, hi) = products(x, y);
-            Int::range(lo, hi)
-        }),
+        Opcode::Mul => multiples(x, y)
+            .or_else(|| multiples(y, x))
+            .or_else(|| pairs(a, &|p, q| Some(p * q)))
+            .unwrap_or_else(|| {
+                let (lo, hi) = products(x, y);
+                match (x.as_const(), y.as_const()) {
+                    (_, Some(k)) => x.times(k),
+                    (Some(k), _) => y.times(k),
+                    _ => Int::range(lo, hi),
+                }
+            }),
         Opcode::Div => pairs(a, &|p, q| p.checked_div(q)).unwrap_or_else(|| div_range(x, y, t)),
         _ => pairs(a, &|p, q| p.checked_rem(q)).unwrap_or_else(|| rem_range(x, y, t)),
     }
@@ -92,6 +108,9 @@ fn rem_range(x: &Int, y: &Int, t: Type) -> Int {
     let m = y.hi - 1;
     if x.lo < 0 {
         return Int::range(-m, m);
+    }
+    if let Some(n) = y.as_const() {
+        return x.modulo(n);
     }
     let mut r = Int::range(0, m.min(x.hi));
     if y.ub.is_some() {
@@ -164,20 +183,34 @@ fn ones_above(m: i128) -> i128 {
 // TRLC-LINKS: REQ-TC-120
 /// The range of a bit operation on ranges: non-negative operands bound the result.
 fn logic_range(op: Opcode, (x, y): (&Int, &Int), t: Type) -> Int {
-    let nx = x.lo >= 0;
-    let ny = y.lo >= 0;
+    let both = x.lo >= 0 && y.lo >= 0;
     match op {
-        Opcode::And if nx || ny => {
-            let m = match (nx, ny) {
-                (true, true) => x.hi.min(y.hi),
-                (true, false) => x.hi,
-                _ => y.hi,
-            };
-            Int::range(0, m)
-        }
-        Opcode::Or | Opcode::Xor if nx && ny => Int::range(0, ones_above(x.hi.max(y.hi))),
+        Opcode::And => and_range(x, y)
+            .or_else(|| and_range(y, x))
+            .unwrap_or_else(|| full(t)),
+        Opcode::Or | Opcode::Xor if both => Int::range(0, ones_above(x.hi.max(y.hi))),
         _ => full(t),
     }
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// The range of `x & y` when `x` is not negative: it cuts `y` down to its own size at most.
+fn and_range(x: &Int, y: &Int) -> Option<Int> {
+    if x.lo < 0 {
+        return None;
+    }
+    if is_mask(y) {
+        return Some(x.modulo(y.hi + 1));
+    }
+    let of_mask = is_mask(x) && y.lo >= 0;
+    let most = if y.lo >= 0 { x.hi.min(y.hi) } else { x.hi };
+    (!of_mask).then(|| Int::range(0, most))
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// Whether `m` is one number `2^k - 1`.
+fn is_mask(m: &Int) -> bool {
+    m.as_const() == Some(ones_above(m.hi))
 }
 
 // TRLC-LINKS: REQ-TC-120
@@ -196,9 +229,7 @@ fn shl(a: &[Int], t: Type, bits: u32) -> Int {
     let (x, y) = (&a[0], &a[1]);
     let width = 0..bits as i128;
     match y.as_const() {
-        Some(k) if width.contains(&k) => x
-            .map_set(|v| v << k)
-            .unwrap_or_else(|| Int::range(x.lo << k, x.hi << k)),
+        Some(k) if width.contains(&k) => x.map_set(|v| v << k).unwrap_or_else(|| x.times(1 << k)),
         _ => pairs(a, &|p, q| width.contains(&q).then(|| p << q)).unwrap_or_else(|| full(t)),
     }
 }
