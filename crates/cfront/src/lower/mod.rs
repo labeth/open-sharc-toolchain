@@ -94,12 +94,34 @@ fn optimize_size(args: &[AttrArg], size: bool) -> bool {
 // ENGMODEL-LINKS: IF-TC-CFRONT-API, DO-TC-SIR-MODULE
 // TRLC-LINKS: REQ-TC-051
 pub fn lower_opts(tu: &TranslationUnit, debug_locs: bool, fast_math: bool) -> R<sir::Module> {
+    let how = Lowering {
+        debug_locs,
+        fast_math,
+        ..Default::default()
+    };
+    lower_as(tu, how)
+}
+
+/// How a translation unit is lowered.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Lowering {
+    /// Statements start with a `loc:` marker ([`lower_with`]).
+    pub debug_locs: bool,
+    /// An array inside another object becomes a pointer through `bitcast.<words>`, whose value is
+    /// its argument: for a check that a pointer stays in the array it came from (sir-bounds).
+    pub array_marks: bool,
+    /// As in [`lower_opts`].
+    pub fast_math: bool,
+}
+
+// TRLC-LINKS: REQ-TC-051
+/// Lowers a translation unit as `how` says.
+pub fn lower_as(tu: &TranslationUnit, how: Lowering) -> R<sir::Module> {
     let mut cx = Cx {
         tu,
         m: sir::Module::default(),
         names: BTreeMap::new(),
-        debug_locs,
-        fast_math,
+        how,
     };
     cx.assign_names();
     cx.add_strings();
@@ -129,8 +151,7 @@ struct Cx<'a> {
     tu: &'a TranslationUnit,
     m: sir::Module,
     names: BTreeMap<SymbolId, String>,
-    debug_locs: bool,
-    fast_math: bool,
+    how: Lowering,
 }
 
 // TRLC-LINKS: REQ-TC-051
@@ -778,7 +799,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
     /// With debug locations: the `loc:<line>:<col>:<file>` marker of a statement.
     fn debug_loc(&mut self, s: &Stmt) {
         let marked = !matches!(s.kind, StmtKind::Compound(_) | StmtKind::Null) && s.loc.line > 0;
-        if !(self.cx.debug_locs && marked) {
+        if !(self.cx.how.debug_locs && marked) {
             return;
         }
         let file = self
@@ -1659,8 +1680,8 @@ impl<'c, 'a> FnLower<'c, 'a> {
             ExprKind::Unary(op, x) => self.unary(e, *op, x).map(RVal::Scalar),
             ExprKind::AddrOf(x) => {
                 let lv = self.lvalue(x)?;
-                let st = self.cx.scalar(&e.ty);
-                Ok(RVal::Scalar(self.retype_ptr(lv.addr, st)))
+                let first = self.array_mark(x, lv.addr);
+                Ok(RVal::Scalar(self.retype_ptr(first, self.cx.scalar(&e.ty))))
             }
             ExprKind::IncDec(k, x) => self.inc_dec(e, *k, x),
             _ => unreachable!("not a unary expression"),
@@ -1976,7 +1997,8 @@ impl<'c, 'a> FnLower<'c, 'a> {
             }
             CastKind::ArrayToPointer | CastKind::FunctionToPointer => {
                 let lv = self.lvalue(x)?;
-                Ok(RVal::Scalar(self.retype_ptr(lv.addr, st)))
+                let first = self.array_mark(x, lv.addr);
+                Ok(RVal::Scalar(self.retype_ptr(first, st)))
             }
             CastKind::ToVoid => {
                 self.rvalue(x)?;
@@ -1985,6 +2007,20 @@ impl<'c, 'a> FnLower<'c, 'a> {
             CastKind::NoOp => self.noop_cast(x, st),
             _ => self.value_cast(e, k, x).map(RVal::Scalar),
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// With `array_marks`: the address `first` of the array `x` marked with its size, unless the
+    /// array is an object of its own (or its size is not known here).
+    fn array_mark(&mut self, x: &Expr, first: Value) -> Value {
+        let whole = matches!(x.kind, ExprKind::Var(_) | ExprKind::StringLit(_));
+        let sized = matches!(&x.ty.kind, TypeKind::Array(..)) && self.cx.size(&x.ty) > 0;
+        if whole || !sized || !self.cx.how.array_marks {
+            return first;
+        }
+        let words = Imm::Int(self.cx.size(&x.ty) as i64);
+        let mark = InstHead::new(Opcode::Bitcast, Some(self.b.ty(first))).imm(words);
+        self.b.inst(mark, &[first]).unwrap_or(first)
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -2280,7 +2316,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         let fast_op = matches!(opc, Opcode::Div | Opcode::Add | Opcode::Sub);
         let flags = Flags {
             sat: sat && sat_op,
-            fast: self.cx.fast_math && t == Type::F32 && fast_op,
+            fast: self.cx.how.fast_math && t == Type::F32 && fast_op,
             ..Default::default()
         };
         // -1.0 * -1.0 overflows: plain fract multiply saturates there too, as the

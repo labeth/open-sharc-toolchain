@@ -146,15 +146,29 @@ fn is_zero_lhs_add(i: &Inst, plain: bool, consts: &BTreeMap<Value, i64>) -> bool
 // TRLC-LINKS: REQ-TC-201
 /// Returns whether `i` forwards its first operand `i.args[0]`.
 fn is_rhs_identity(f: &Function, i: &Inst, (int, plain, c1): (bool, bool, Option<i64>)) -> bool {
-    match i.op {
-        Opcode::PtrAdd => c1 == Some(0),
-        Opcode::Add | Opcode::Sub | Opcode::Or | Opcode::Xor | Opcode::Shl | Opcode::Shr => {
-            plain && c1 == Some(0)
-        }
-        Opcode::Mul => int && c1 == Some(1),
-        Opcode::Bitcast => i.ty == Some(f.ty(i.args[0])),
-        _ => false,
+    match neutral(i.op, (int, plain)) {
+        Some(n) => c1 == Some(n),
+        None => i.op == Opcode::Bitcast && is_same_type(f, i),
     }
+}
+
+// TRLC-LINKS: REQ-TC-201
+/// The second operand with which an operation gives its first.
+fn neutral(op: Opcode, (int, plain): (bool, bool)) -> Option<i64> {
+    match op {
+        Opcode::PtrAdd => Some(0),
+        Opcode::Add | Opcode::Sub | Opcode::Or | Opcode::Xor | Opcode::Shl | Opcode::Shr => {
+            plain.then_some(0)
+        }
+        Opcode::Mul => int.then_some(1),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-201
+/// Whether a cast is to the type its operand has. (One with a number marks the start of an array.)
+fn is_same_type(f: &Function, i: &Inst) -> bool {
+    i.imm == Imm::None && i.ty == Some(f.ty(i.args[0]))
 }
 
 // TRLC-LINKS: REQ-TC-204
