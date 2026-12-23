@@ -94,6 +94,7 @@ decisions:
 - id: ADR-TC-005
   title: MIT licence
   status: superseded
+  supersededBy: ADR-TC-009
   date: '2026-11-26'
   context: The toolchain should be usable by anyone, including for proprietary DSP code, and share code with the
     MIT simulator.
@@ -143,6 +144,9 @@ decisions:
 - id: ADR-TC-009
   title: MIT while no copyleft code is needed; relicense to GPL-3.0-or-later on proposal
   status: superseded
+  supersededBy: ADR-TC-LICENCE-GPL
+  supersedes:
+  - ADR-TC-005
   date: '2026-11-26'
   context: 'Owner decision: commercial reuse is not a goal and copyleft is fine. The project''s DSP code is GPL-3.0-or-later
     to use open GPL DSP code. MIT code is GPL-compatible, so the GPL parts can use this repository as it is.'
@@ -296,6 +300,7 @@ decisions:
 - id: ADR-TC-PERMISSIVE-DEPENDENCIES
   title: Third-party dependencies under permissive licences only
   status: superseded
+  supersededBy: ADR-TC-LICENCE-GPL
   date: '2026-11-28'
   context: The owner is considering a company and may keep parts closed; until that is decided no third-party copyleft
     code may enter any repository (WORKTREES.md, Licences). The cargo-deny allow-list admitted MPL-2.0, a file-level
@@ -1095,6 +1100,9 @@ decisions:
 - id: ADR-TC-LICENCE-GPL
   title: Tools GPL-3.0-or-later, run-time parts MIT
   status: accepted
+  supersedes:
+  - ADR-TC-009
+  - ADR-TC-PERMISSIVE-DEPENDENCIES
   date: '2026-12-04'
   acceptedBy:
     actor: '@labeth'
