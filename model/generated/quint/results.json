@@ -556,7 +556,7 @@
       "machine": "SM-TC-BOUNDS-RUN",
       "module": "sm_tc_bounds_run",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
-      "qntSha256": "5104b2ceda6f80f5e7201a3096f9e32a5266a53ac2071bc9777af5107b9ce04e",
+      "qntSha256": "bcbc86687b85088ffdda6a9b8edd0b948f25b0d9ea6644f656607bb0646a4510",
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
@@ -582,7 +582,7 @@
             "status": "pass",
             "exitCode": 0,
             "traceMin": 2,
-            "traceMax": 20
+            "traceMax": 14
           },
           "verify": {
             "status": "pass",
@@ -590,17 +590,17 @@
           }
         },
         {
-          "name": "inv_bounds_passes_bounded",
-          "id": "INV-BOUNDS-PASSES-BOUNDED",
+          "name": "inv_bounds_frozen_needs_fixpoint",
+          "id": "INV-BOUNDS-FROZEN-NEEDS-FIXPOINT",
           "requirements": [
-            "REQ-TC-120"
+            "REQ-TC-1600"
           ],
           "status": "pass",
           "run": {
             "status": "pass",
             "exitCode": 0,
             "traceMin": 2,
-            "traceMax": 20
+            "traceMax": 14
           },
           "verify": {
             "status": "pass",
@@ -618,7 +618,7 @@
             "status": "pass",
             "exitCode": 0,
             "traceMin": 2,
-            "traceMax": 20
+            "traceMax": 14
           },
           "verify": {
             "status": "pass",
@@ -636,37 +636,37 @@
         {
           "name": "wit_state_bounds_fixpoint",
           "state": "STATE-BOUNDS-FIXPOINT",
-          "witnessed": 4925,
+          "witnessed": 4996,
           "total": 10000
         },
         {
           "name": "wit_state_bounds_frozen",
           "state": "STATE-BOUNDS-FROZEN",
-          "witnessed": 4925,
+          "witnessed": 2520,
           "total": 10000
         },
         {
           "name": "wit_state_bounds_baseline",
           "state": "STATE-BOUNDS-BASELINE",
-          "witnessed": 4925,
+          "witnessed": 4996,
           "total": 10000
         },
         {
           "name": "wit_state_bounds_passed",
           "state": "STATE-BOUNDS-PASSED",
-          "witnessed": 4057,
+          "witnessed": 2898,
           "total": 10000
         },
         {
           "name": "wit_state_bounds_failed",
           "state": "STATE-BOUNDS-FAILED",
-          "witnessed": 868,
+          "witnessed": 2098,
           "total": 10000
         },
         {
           "name": "wit_state_bounds_error",
           "state": "STATE-BOUNDS-ERROR",
-          "witnessed": 5075,
+          "witnessed": 5004,
           "total": 10000
         }
       ],
