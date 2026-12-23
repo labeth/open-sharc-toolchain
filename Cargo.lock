@@ -89,7 +89,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cfront"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sir",
 ]
@@ -462,7 +462,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libsharc-rt"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "log"
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "repo-policy"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "yaml-rust2",
 ]
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "sharc-as"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-isa",
  "sharc-obj",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "sharc-bench"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cfront",
  "libsharc-rt",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "sharc-binutils"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-as",
  "sharc-faust",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "sharc-cc"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "adsp2146x",
  "cfront",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "sharc-cc-tv"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-cc",
  "sharc-obj",
@@ -738,18 +738,18 @@ dependencies = [
 
 [[package]]
 name = "sharc-faust"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-obj",
 ]
 
 [[package]]
 name = "sharc-isa"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "sharc-ksyn"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc",
  "sharc-as",
@@ -762,14 +762,14 @@ dependencies = [
 
 [[package]]
 name = "sharc-ld"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-obj",
 ]
 
 [[package]]
 name = "sharc-ldr"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "adsp2146x",
  "sharc",
@@ -782,11 +782,11 @@ dependencies = [
 
 [[package]]
 name = "sharc-obj"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "sharc-superopt"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-cc",
  "sir",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "sharc-wcet"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "adsp2146x",
  "sharc",
@@ -820,14 +820,14 @@ version = "0.1.0"
 
 [[package]]
 name = "sir"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-isa",
 ]
 
 [[package]]
 name = "sir-bounds"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-cc",
  "sir",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "sir-egraph"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "egg",
  "sir",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "sir-smt"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cadical",
  "sharc-ksyn",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "sir-tv"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sir",
  "sir-smt",

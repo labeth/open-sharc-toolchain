@@ -2787,9 +2787,9 @@ decisions:
     is free, shared long words their PX transfer. The loop is kept by the kernel it gets (ADR-TC-SIMD40). Measured
     on the stereo biquad cascade, cycles a section, unpaired to paired: default form 42 to 33 on the ADSP-2146x;
     native 23 to 21 on the ADSP-2146x (docs/design/simd40.md has the table for both processors). Alternative 2 is
-    left out: the bound of the native section is 14 instructions with it against 17 with exchanges, the paired
-    kernel is 21, so at most three or four instructions of 21 for a new instruction kind in about thirty files; it
-    gives the default form nothing, as PX is one register.'
+    left out: it takes the bound of the native section from 12 instructions with exchanges to 10, of a paired kernel
+    of 21, for a new instruction kind in about thirty files; it gives the default form nothing, as PX is one
+    register.'
   consequences:
   - A body with no 40-bit access takes the path it took; its code is unchanged.
   - Loops as long as their memory moves (stereo FIR taps, stereo gain) are not paired, as the exchanges of
