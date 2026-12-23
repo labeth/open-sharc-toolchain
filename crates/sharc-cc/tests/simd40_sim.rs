@@ -355,20 +355,14 @@ const BUDGET_2156X: Budget = Budget {
 fn budgets(cpu: Cpu, fast: bool, budget: &Budget) {
     let mut over = Vec::new();
     for native in [false, true] {
-        let got = check(Build { cpu, native, fast });
+        let b = Build { cpu, native, fast };
+        let got = check(b);
         let want = if fast { &budget.fast } else { &budget.plain }[native as usize];
-        for (k, name) in KERNELS.iter().enumerate() {
-            eprintln!(
-                "{cpu:?} native {native} fast {fast} {name:28} {:6.2} cycles per element (budget {})",
-                got[k], want[k]
-            );
-            if got[k] > want[k] {
-                over.push(format!(
-                    "{name} (native {native}): {} > {}",
-                    got[k], want[k]
-                ));
-            }
-        }
+        over.extend(over_budget(
+            &format!("{cpu:?} native {native} fast {fast}"),
+            &got,
+            &want,
+        ));
     }
     // (unpaired loops are measured, not held to the budgets of the paired ones)
     let unpaired = std::env::var_os("SHARC_CC_NO_PAIR40").is_some();
@@ -376,6 +370,22 @@ fn budgets(cpu: Cpu, fast: bool, budget: &Budget) {
         unpaired || over.is_empty(),
         "over budget on {cpu:?}: {over:?}"
     );
+}
+
+/// Prints the cycles per element `got` of the kernels of the build `what` with their budgets
+/// `want`; returns the kernels over budget.
+fn over_budget(what: &str, got: &[f64], want: &[f64]) -> Vec<String> {
+    let mut over = Vec::new();
+    for (k, name) in KERNELS.iter().enumerate() {
+        eprintln!(
+            "{what} {name:28} {:6.2} cycles per element (budget {})",
+            got[k], want[k]
+        );
+        if got[k] > want[k] {
+            over.push(format!("{name} ({what}): {} > {}", got[k], want[k]));
+        }
+    }
+    over
 }
 
 // TRLC-LINKS: REQ-TC-1590, REQ-TC-1591, REQ-TC-1592, REQ-TC-1594, REQ-TC-1595, REQ-TC-1596

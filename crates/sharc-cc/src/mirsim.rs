@@ -1775,17 +1775,7 @@ impl<'a> Sim<'a> {
                 self.r[*d as usize] = rfix(v);
                 self.s[*d as usize] = rfix(w);
             }
-            // Complement-named accesses (PGR 6-27): PEy's register at the address, PEx's
-            // at address + 1.
-            MI::LdC(Reg::R(d), pm, a) => {
-                let (v, w) = self.simd_read((*pm, a), false)?;
-                self.s[*d as usize] = rfix(v);
-                self.r[*d as usize] = rfix(w);
-            }
-            MI::StC(Reg::R(d), pm, a) => {
-                let (v, w) = (fixr(self.s[*d as usize]), fixr(self.r[*d as usize]));
-                self.simd_write((v, w), *pm, a)?;
-            }
+            MI::LdC(Reg::R(_), ..) | MI::StC(Reg::R(_), ..) => self.simd_complement(mi)?,
             MI::St(Reg::R(d), pm, a) => {
                 let (v, w) = (fixr(self.r[*d as usize]), fixr(self.s[*d as usize]));
                 self.simd_write((v, w), *pm, a)?;
@@ -1796,6 +1786,25 @@ impl<'a> Sim<'a> {
                     pc, m
                 )))
             }
+        }
+        Ok(())
+    }
+
+    /// Complement-named accesses (PGR 6-27): PEy's register at the address, PEx's at
+    /// address + 1.
+    // TRLC-LINKS: REQ-TC-052
+    fn simd_complement(&mut self, mi: &MI) -> Result<(), Stop> {
+        match mi {
+            MI::LdC(Reg::R(d), pm, a) => {
+                let (v, w) = self.simd_read((*pm, a), false)?;
+                self.s[*d as usize] = rfix(v);
+                self.r[*d as usize] = rfix(w);
+            }
+            MI::StC(Reg::R(d), pm, a) => {
+                let (v, w) = (fixr(self.s[*d as usize]), fixr(self.r[*d as usize]));
+                self.simd_write((v, w), *pm, a)?;
+            }
+            _ => {}
         }
         Ok(())
     }

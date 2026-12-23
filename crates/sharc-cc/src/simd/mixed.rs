@@ -120,32 +120,67 @@ fn pays(form: Form, (sisd, len): (i32, i32), trip: Option<u32>) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-1590, REQ-TC-1593
-/// The copy `p = x` at `j` of `ops` that the definition of `x` can write directly: `x` is
-/// defined once in the body, by an unconditional operation that defines nothing else, and
-/// read only by the copy; nothing between the two names `p`; both are virtual data registers
-/// of one width. Returns the definition's index.
-fn folds_into(mf: &MFunc, ops: &[MI], j: usize) -> Option<usize> {
-    let MI::Mov(None, p, x) = ops[j] else {
+/// The definition that can write the destination of the copy `p = x` at `j` of `ops`
+/// directly: `x` is defined once in the body, by an unconditional operation that defines
+/// nothing else, and read only by the copy; nothing between the two names `p`. Returns the
+/// definition's index.
+fn folds_into(ops: &[MI], j: usize, (p, x): (Reg, Reg)) -> Option<usize> {
+    let k = (0..j).find(|&k| ops[k].defs_uses().0.contains(&x))?;
+    let others = ops.iter().enumerate().filter(|(n, _)| *n != k && *n != j);
+    let alone = others
+        .into_iter()
+        .all(|(_, m)| !names(std::slice::from_ref(m), x));
+    let free = writes_only(&ops[k], x) && !names(&ops[k + 1..j], p);
+    (alone && free).then_some(k)
+}
+
+// TRLC-LINKS: REQ-TC-1590, REQ-TC-1593
+/// The registers `(p, x)` of a copy `p = x` between two different virtual data registers of
+/// one width.
+fn data_copy(mf: &MFunc, mi: &MI) -> Option<(Reg, Reg)> {
+    let MI::Mov(None, p, x) = *mi else {
         return None;
     };
     let reg = |r: Reg| r.is_virtual() && is_r(mf, r);
-    if !reg(p) || !reg(x) || p == x || mf.is_wide(p) != mf.is_wide(x) {
-        return None;
-    }
-    let refs = |m: &MI| {
-        let (d, u) = m.defs_uses();
-        (d.contains(&x), u.contains(&x))
-    };
-    let k = (0..j).find(|&k| refs(&ops[k]).0)?;
-    let one_def = ops[k].defs_uses().0 == [x] && !is_conditional(&ops[k]);
+    let alike = p != x && mf.is_wide(p) == mf.is_wide(x);
+    (reg(p) && reg(x) && alike).then_some((p, x))
+}
+
+// TRLC-LINKS: REQ-TC-1590, REQ-TC-1593
+/// Whether `mi` is an unconditional computation, load or transfer that defines `x`, nothing
+/// else, and does not read it.
+fn writes_only(mi: &MI, x: Reg) -> bool {
     let simple = matches!(
-        ops[k],
+        mi,
         MI::Comp(None, Comp::Op1(..) | Comp::Op2(..)) | MI::Ld(..) | MI::Mov(None, ..)
     );
-    let others = ops.iter().enumerate().filter(|(n, _)| *n != k && *n != j);
-    let alone = others.into_iter().all(|(_, m)| refs(m) == (false, false));
-    let free = !refs(&ops[k]).1 && !names(&ops[k + 1..j], p);
-    (one_def && simple && alone && free).then_some(k)
+    if !simple || is_conditional(mi) {
+        return false;
+    }
+    let (d, u) = mi.defs_uses();
+    d == [x] && !u.contains(&x)
+}
+
+// TRLC-LINKS: REQ-TC-1590, REQ-TC-1593
+/// The copy at `j` of `ops` that can be folded ([`folds_into`]): the definition's index and
+/// the copy's registers `(p, x)`. A source that the code after the loop `span` reads stays.
+fn fold_at(
+    mf: &MFunc,
+    ops: &[MI],
+    (j, span): (usize, (usize, usize)),
+) -> Option<(usize, Reg, Reg)> {
+    let (p, x) = data_copy(mf, &ops[j])?;
+    let k = folds_into(ops, j, (p, x))?;
+    (!used_outside(mf, &BTreeSet::from([x]), span)).then_some((k, p, x))
+}
+
+// TRLC-LINKS: REQ-TC-1593
+/// Whether every definition of `p` outside the loop `span` is a copy or a constant.
+fn only_copied(mf: &MFunc, p: Reg, span: (usize, usize)) -> bool {
+    let outside = mf.insts[..span.0].iter().chain(&mf.insts[span.1..]);
+    outside
+        .filter(|m| m.defs_uses().0.contains(&p))
+        .all(|m| matches!(m, MI::Mov(None, ..) | MI::Li(..)))
 }
 
 // TRLC-LINKS: REQ-TC-1590, REQ-TC-1593
@@ -159,29 +194,16 @@ fn folds_into(mf: &MFunc, ops: &[MI], j: usize) -> Option<usize> {
 fn folded(mf: &MFunc, body: &[MI], span: (usize, usize)) -> (Vec<MI>, Vec<Reg>) {
     let mut ops = body.to_vec();
     let mut sums = Vec::new();
-    // Whether every definition of `p` outside the loop is a copy or a constant.
-    let only_copied = |p: Reg| {
-        let outside = mf.insts[..span.0].iter().chain(&mf.insts[span.1..]);
-        outside
-            .filter(|m| m.defs_uses().0.contains(&p))
-            .all(|m| matches!(m, MI::Mov(None, ..) | MI::Li(..)))
-    };
     let mut j = 0;
     while j < ops.len() {
-        let MI::Mov(None, p, x) = ops[j] else {
+        let Some((k, p, x)) = fold_at(mf, &ops, (j, span)) else {
             j += 1;
             continue;
         };
-        let live = used_outside(mf, &BTreeSet::from([x]), span);
-        match folds_into(mf, &ops, j).filter(|_| !live) {
-            Some(k) => {
-                ops[k].map_regs(&mut |r, is_def| if is_def && r == x { p } else { r });
-                ops.remove(j);
-                if mf.reassoc.contains(&x) && only_copied(p) {
-                    sums.push(p);
-                }
-            }
-            None => j += 1,
+        ops[k].map_regs(&mut |r, is_def| if is_def && r == x { p } else { r });
+        ops.remove(j);
+        if mf.reassoc.contains(&x) && only_copied(mf, p, span) {
+            sums.push(p);
         }
     }
     // (a register the body still defines otherwise is no sum of one operation)
@@ -190,8 +212,8 @@ fn folded(mf: &MFunc, body: &[MI], span: (usize, usize)) -> (Vec<MI>, Vec<Reg>) 
 }
 
 // TRLC-LINKS: REQ-TC-1590, REQ-TC-1591
-/// Pairs the iterations of the loop at `site` (body `body`, a 40-bit one, line markers
-/// `locs`, exit label `exit`) in the form whose planned kernel is the shortest per
+/// Pairs the iterations of the loop at `site` (exit label `exit`, body `body`, a 40-bit one,
+/// line markers `locs`) in the form whose planned kernel is the shortest per
 /// iteration, if that is shorter than the plain loop's by more than the set-up; `None`
 /// leaves the loop alone. Records the choice in [`MFunc::pair40`]: the driver compares the
 /// kernel the allocation achieved with the plain loop's and refuses a form that is no shorter
@@ -199,59 +221,81 @@ fn folded(mf: &MFunc, body: &[MI], span: (usize, usize)) -> (Vec<MI>, Vec<Reg>) 
 pub(super) fn transform(
     mf: &mut MFunc,
     site: LoopSite,
-    exit: u32,
-    (body, locs): (Vec<MI>, Vec<MI>),
+    (exit, body, locs): (u32, Vec<MI>, Vec<MI>),
 ) -> Option<u32> {
-    // (`SHARC_CC_NO_PAIR40`: a switch for measurements, as SHARC_CC_SLP_DEBUG is)
-    if mf.pair40_off || mf.opt_size || std::env::var_os("SHARC_CC_NO_PAIR40").is_some() {
-        return None;
-    }
-    let refused = mf.no_pair40.get(&site.end).copied().unwrap_or(0);
-    let trip = const_trip(mf, site.d, site.cnt);
-    if exact_trip(mf, site.d, site.cnt).is_some_and(|n| n < 2) {
+    if switched_off(mf) || exact_trip(mf, site.d, site.cnt).is_some_and(|n| n < 2) {
         return None;
     }
     let sisd = crate::sched::planned_len(mf, site.end)?;
     let (body, sums) = folded(mf, &body, (site.d, site.e));
-    let mut best: Option<(i32, MFunc, u32, Form)> = None;
-    for form in [Form::Unrolled, Form::Lanes] {
-        if refused & form.bit() != 0 {
-            continue;
-        }
-        let mut m = mf.clone();
-        m.reassoc.extend(sums.iter().copied());
-        let src = Src {
-            site,
-            exit,
-            body: &body,
-            locs: &locs,
-        };
-        let built = match form {
-            Form::Unrolled => build_unrolled(&mut m, &src),
-            Form::Lanes => build_lanes(&mut m, &src),
-        };
-        let Some(fe) = built else { continue };
-        // (recorded before the plan: the scheduler places a paired loop's step loads by it)
-        m.pair40.insert(site.end, (2 * sisd, form.bit()));
-        let Some(len) = crate::sched::planned_len(&m, site.end) else {
-            continue;
-        };
-        if std::env::var_os("SHARC_CC_DUMP").is_some() {
-            eprintln!(
-                "{}: 40-bit loop {}: {form:?} kernel {len} for two iterations, plain {sisd}",
-                mf.name, site.end
-            );
-            if std::env::var_os("SHARC_CC_DUMP_PAIR40").is_some() {
-                eprintln!("{}", m.listing());
-            }
-        }
-        if pays(form, (sisd, len), trip) && best.as_ref().is_none_or(|b| len < b.0) {
-            best = Some((len, m, fe, form));
-        }
+    let src = Src {
+        site,
+        exit,
+        body: &body,
+        locs: &locs,
+    };
+    let refused = mf.no_pair40.get(&site.end).copied().unwrap_or(0);
+    let forms = [Form::Unrolled, Form::Lanes]
+        .into_iter()
+        .filter(|f| refused & f.bit() == 0);
+    let tried: Vec<Tried> = forms
+        .filter_map(|f| try_form(mf, &src, (f, sisd, &sums)))
+        .collect();
+    // (the first of two forms of one length: the unrolled one, which has no fallback loop)
+    let best = tried.into_iter().min_by_key(|t| t.len)?;
+    *mf = best.mf;
+    Some(best.fe)
+}
+
+// TRLC-LINKS: REQ-TC-1591
+/// Whether pairing is off for `mf`: the driver's unpaired compile, `-Os`, or
+/// `SHARC_CC_NO_PAIR40` (a switch for measurements, as SHARC_CC_SLP_DEBUG is).
+fn switched_off(mf: &MFunc) -> bool {
+    let env = std::env::var_os("SHARC_CC_NO_PAIR40").is_some();
+    mf.pair40_off || mf.opt_size || env
+}
+
+/// A form that was built and pays: its planned kernel (two iterations), the function with
+/// the form in place and the end label of its fallback loop.
+struct Tried {
+    len: i32,
+    mf: MFunc,
+    fe: u32,
+}
+
+// TRLC-LINKS: REQ-TC-1591
+/// `form` of the loop `src` built on a copy of `mf` (`sums`: registers whose additions may
+/// be reassociated, [`folded`]), if it can be built and its planned kernel is shorter than
+/// two plain ones of `sisd` by more than its set-up.
+fn try_form(mf: &MFunc, src: &Src, (form, sisd, sums): (Form, i32, &[Reg])) -> Option<Tried> {
+    let site = src.site;
+    let mut m = mf.clone();
+    m.reassoc.extend(sums.iter().copied());
+    let fe = match form {
+        Form::Unrolled => build_unrolled(&mut m, src),
+        Form::Lanes => build_lanes(&mut m, src),
+    }?;
+    // (recorded before the plan: the scheduler places a paired loop's step loads by it)
+    m.pair40.insert(site.end, (2 * sisd, form.bit()));
+    let len = crate::sched::planned_len(&m, site.end)?;
+    dump_plan(&m, site.end, (form, len, sisd));
+    let trip = const_trip(mf, site.d, site.cnt);
+    pays(form, (sisd, len), trip).then_some(Tried { len, mf: m, fe })
+}
+
+// TRLC-LINKS: REQ-TC-1591
+/// `SHARC_CC_DUMP`: the planned kernel of a form; with `SHARC_CC_DUMP_PAIR40` its listing.
+fn dump_plan(m: &MFunc, end: u32, (form, len, sisd): (Form, i32, i32)) {
+    if std::env::var_os("SHARC_CC_DUMP").is_none() {
+        return;
     }
-    let (_, m, fe, _) = best?;
-    *mf = m;
-    Some(fe)
+    eprintln!(
+        "{}: 40-bit loop {end}: {form:?} kernel {len} for two iterations, plain {sisd}",
+        m.name
+    );
+    if std::env::var_os("SHARC_CC_DUMP_PAIR40").is_some() {
+        eprintln!("{}", m.listing());
+    }
 }
 
 /// The loop a form is built from.
@@ -260,6 +304,18 @@ struct Src<'a> {
     exit: u32,
     body: &'a [MI],
     locs: &'a [MI],
+}
+
+impl Src<'_> {
+    // TRLC-LINKS: REQ-TC-1590
+    /// The loop's markers for the timing analysis (they stay in the loop) and its other line
+    /// markers (they go before it).
+    fn marks(&self) -> (Vec<MI>, Vec<MI>) {
+        self.locs
+            .iter()
+            .cloned()
+            .partition(|m| m.wcet_loop().is_some())
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1590
@@ -294,10 +350,11 @@ fn copy_body(
     let mut out = Vec::with_capacity(body.len());
     for mi in body {
         let mut m = mi.clone();
-        let defs = mi.defs_uses().0;
-        let cond = is_conditional(mi);
+        // The registers this operation gives a new name: its unconditional definitions.
+        let mut renew = mi.defs_uses().0;
+        renew.retain(|r| fresh.contains(r) && !is_conditional(mi));
         m.map_regs(&mut |r, is_def| {
-            if is_def && !cond && fresh.contains(&r) && defs.contains(&r) {
+            if is_def && renew.contains(&r) {
                 let n = like(mf, r);
                 map.insert(r, n);
                 n
@@ -350,6 +407,90 @@ impl Build<'_> {
         }
         self.out.push(MI::Jump(None, exit, false));
     }
+
+    // TRLC-LINKS: REQ-TC-1593
+    /// The partial sums of the second copy of an unrolled body, set to zero before the loop:
+    /// the register of each sum of `split`.
+    fn zero_sums(&mut self, split: &[Reduction]) -> BTreeMap<Reg, Reg> {
+        let mut subst: BTreeMap<Reg, Reg> = BTreeMap::new();
+        for x in split {
+            let z = like(self.mf, x.acc);
+            self.out.push(MI::Li(z, Imm::Num(0)));
+            subst.insert(x.acc, z);
+        }
+        subst
+    }
+
+    // TRLC-LINKS: REQ-TC-1593
+    /// The pass of the unrolled form: `body` twice, addressed from the pointers of the pass
+    /// ([`rebased`]), the second copy with its own registers for `local` and the partial
+    /// sums `subst`, then one step a pointer.
+    fn two_copies(&mut self, body: &[MI], (local, subst): (&BTreeSet<Reg>, &BTreeMap<Reg, Reg>)) {
+        let steps = stepped(body);
+        self.out.extend(rebased(body, &steps, 0));
+        let second = copy_body(self.mf, &rebased(body, &steps, 1), (local, subst));
+        self.out.extend(second);
+        for (p, s) in &steps {
+            self.out.push(MI::Modify(*p, *p, (2 * s) as i32));
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1593
+    /// After the unrolled loop: the partial sums `subst` added to the sums of `split`.
+    fn join_sums(&mut self, split: &[Reduction], subst: &BTreeMap<Reg, Reg>) {
+        // (the scheduler pipelines a loop that a jump follows: its exit)
+        let join = self.mf.new_label();
+        self.out.push(MI::Jump(None, join, false));
+        self.out.push(MI::Label(join));
+        for x in split {
+            let sum = Comp::Op2(Op2::FAdd, x.acc, x.acc, subst[&x.acc]);
+            self.out.push(MI::Comp(None, sum));
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1590
+    /// The loop of the lanes form: the invariants of `info` copied to PEy and PEy's partial
+    /// sums set to zero as SIMD mode goes on, `code` (the pass) `pairs` times, and after the
+    /// loop PEy's sums added to PEx's.
+    fn simd_loop(&mut self, info: &BodyAnalysis, (pairs, end): (Reg, u32), code: Vec<MI>) {
+        let mut to_pey: Vec<(Reg, Reg)> = info.invariants.iter().map(|&r| (r, r)).collect();
+        if !info.reds.is_empty() {
+            let z = self.mf.vreg(Class::R);
+            self.out.push(MI::Li(z, Imm::Num(0)));
+            to_pey.extend(info.reds.iter().map(|x| (x.acc, z)));
+        }
+        self.out.push(MI::SimdOn(to_pey, 0));
+        self.out.push(MI::Do(pairs, end));
+        self.out.extend(code);
+        self.out.push(MI::LoopEnd(end));
+        self.out.push(MI::SimdOff(0));
+        for x in &info.reds {
+            let t = like(self.mf, x.acc);
+            self.out.push(MI::FromS(t, x.acc));
+            let op = if x.float { Op2::FAdd } else { Op2::Add };
+            self.out
+                .push(MI::Comp(None, Comp::Op2(op, x.acc, x.acc, t)));
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1595
+    /// The loop of `src` as it was at `fb`, entered only from the pointer tests (`fe`: its
+    /// end label; `marks`: its timing markers; `fresh`: registers that get new names): a
+    /// versioning guard for the timing analysis, as crate::simd's.
+    fn fallback(
+        &mut self,
+        src: &Src,
+        (fb, fe): (u32, u32),
+        (marks, fresh): (Vec<MI>, &BTreeSet<Reg>),
+    ) {
+        self.out.push(MI::Label(fb));
+        self.mf.guards.push((fb, 2));
+        self.out.push(MI::Do(src.site.cnt, fe));
+        self.out.extend(marks);
+        let again = copy_body(self.mf, src.body, (fresh, &BTreeMap::new()));
+        self.out.extend(again);
+        self.out.push(MI::LoopEnd(fe));
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1593
@@ -357,33 +498,70 @@ impl Build<'_> {
 /// first reference in the body is an unconditional definition by an operation that does not
 /// read them, and that nothing outside the loop reads.
 fn locals(mf: &MFunc, body: &[MI], span: (usize, usize)) -> BTreeSet<Reg> {
+    let in_place = updated_in_place(body);
+    let kept = |r: &Reg| !in_place.contains(r) && !used_outside(mf, &BTreeSet::from([*r]), span);
+    first_defined(mf, body).into_iter().filter(kept).collect()
+}
+
+// TRLC-LINKS: REQ-TC-1593
+/// The virtual data registers whose first reference in `body` is an unconditional definition
+/// by an operation that does not read them.
+fn first_defined(mf: &MFunc, body: &[MI]) -> BTreeSet<Reg> {
     let mut seen: BTreeSet<Reg> = BTreeSet::new();
     let mut local: BTreeSet<Reg> = BTreeSet::new();
-    // Registers an operation updates in place otherwise than a computation, a load or a
-    // transfer does (an exchange, an accumulation in MR): they keep their name, which is
-    // right in any case (the copies run one after the other).
-    let mut in_place: BTreeSet<Reg> = BTreeSet::new();
     for mi in body {
         let (d, u) = mi.defs_uses();
-        let plain = matches!(
-            mi,
-            MI::Comp(_, Comp::Op1(..) | Comp::Op2(..)) | MI::Ld(..) | MI::Mov(..) | MI::Li(..)
-        );
-        if !plain {
-            in_place.extend(d.iter().filter(|r| u.contains(r)).copied());
-        }
-        seen.extend(u.iter().copied());
-        for r in d {
-            let first = seen.insert(r);
-            if first && !is_conditional(mi) && is_r(mf, r) && r.is_virtual() {
-                local.insert(r);
-            }
+        seen.extend(u);
+        let first: Vec<Reg> = d.into_iter().filter(|r| seen.insert(*r)).collect();
+        if !is_conditional(mi) {
+            local.extend(first.into_iter().filter(|r| is_r(mf, *r) && r.is_virtual()));
         }
     }
     local
-        .into_iter()
-        .filter(|r| !in_place.contains(r) && !used_outside(mf, &BTreeSet::from([*r]), span))
-        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-1593
+/// The registers an operation of `body` updates in place otherwise than a computation, a
+/// load or a transfer does (an exchange, an accumulation in MR): they keep their name in a
+/// copy of the body, which is right in any case (the copies run one after the other).
+fn updated_in_place(body: &[MI]) -> BTreeSet<Reg> {
+    let plain = |mi: &MI| {
+        matches!(
+            mi,
+            MI::Comp(_, Comp::Op1(..) | Comp::Op2(..)) | MI::Ld(..) | MI::Mov(..) | MI::Li(..)
+        )
+    };
+    let mut out = BTreeSet::new();
+    for mi in body.iter().filter(|m| !plain(m)) {
+        let (d, u) = mi.defs_uses();
+        out.extend(d.into_iter().filter(|r| u.contains(r)));
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-1593
+/// The pointer, constant offset and constant post-modify of an address, if it has that form.
+fn const_addr(a: &Addr) -> Option<(Reg, i64, i64)> {
+    match *a {
+        Addr::Off(p, o) => Some((p, i64::from(o), 0)),
+        Addr::PostImm(p, c) => Some((p, 0, i64::from(c))),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1593
+/// The virtual pointer that `mi` steps by a constant or addresses a load or store with (of
+/// another register), and the step.
+fn pointer_use(mi: &MI) -> Option<(Reg, i64)> {
+    let (p, c) = match mi {
+        MI::Modify(p, q, c) if p == q => (*p, i64::from(*c)),
+        MI::Ld(r, _, a) | MI::St(r, _, a) => {
+            let (p, _, post) = const_addr(a).filter(|x| x.0 != *r)?;
+            (p, post)
+        }
+        _ => return None,
+    };
+    p.is_virtual().then_some((p, c))
 }
 
 // TRLC-LINKS: REQ-TC-1593
@@ -396,24 +574,9 @@ fn stepped(body: &[MI]) -> BTreeMap<Reg, i64> {
     for mi in body {
         let (d, u) = mi.defs_uses();
         let mut named: BTreeSet<Reg> = d.into_iter().chain(u).collect();
-        match mi {
-            MI::Modify(p, q, c) if p == q && p.is_virtual() => {
-                *steps.entry(*p).or_default() += i64::from(*c);
-                named.remove(p);
-            }
-            MI::Ld(r, _, Addr::Off(p, _)) | MI::St(r, _, Addr::Off(p, _))
-                if r != p && p.is_virtual() =>
-            {
-                steps.entry(*p).or_default();
-                named.remove(p);
-            }
-            MI::Ld(r, _, Addr::PostImm(p, c)) | MI::St(r, _, Addr::PostImm(p, c))
-                if r != p && p.is_virtual() =>
-            {
-                *steps.entry(*p).or_default() += i64::from(*c);
-                named.remove(p);
-            }
-            _ => {}
+        if let Some((p, c)) = pointer_use(mi) {
+            *steps.entry(p).or_default() += c;
+            named.remove(&p);
         }
         other.extend(named);
     }
@@ -429,32 +592,38 @@ fn rebased(body: &[MI], steps: &BTreeMap<Reg, i64>, k: i64) -> Vec<MI> {
     let mut cum: BTreeMap<Reg, i64> = BTreeMap::new();
     let mut out = Vec::with_capacity(body.len());
     for mi in body {
-        let mut m = mi.clone();
-        match &mut m {
+        match mi {
             MI::Modify(p, _, c) if steps.contains_key(p) => {
-                *cum.entry(*p).or_default() += i64::from(*c);
-                continue;
+                *cum.entry(*p).or_default() += i64::from(*c)
             }
-            MI::Ld(_, _, a) | MI::St(_, _, a) => {
-                let (p, off, post) = match *a {
-                    Addr::Off(p, o) => (p, i64::from(o), 0),
-                    Addr::PostImm(p, c) => (p, 0, i64::from(c)),
-                    _ => {
-                        out.push(m);
-                        continue;
-                    }
-                };
-                if let Some(s) = steps.get(&p) {
-                    let at = cum.entry(p).or_default();
-                    *a = Addr::Off(p, (*at + off + k * s) as i32);
-                    *at += post;
-                }
-            }
-            _ => {}
+            MI::Ld(..) | MI::St(..) => out.push(rebased_access(mi, steps, (&mut cum, k))),
+            _ => out.push(mi.clone()),
         }
-        out.push(m);
     }
     out
+}
+
+// TRLC-LINKS: REQ-TC-1593
+/// The load or store `mi` of copy `k` addressed from its pointer as it is at the start of the
+/// pass, when the pointer is one of `steps`; `cum` holds the steps of the copy so far.
+fn rebased_access(
+    mi: &MI,
+    steps: &BTreeMap<Reg, i64>,
+    (cum, k): (&mut BTreeMap<Reg, i64>, i64),
+) -> MI {
+    let mut m = mi.clone();
+    let (MI::Ld(_, _, a) | MI::St(_, _, a)) = &mut m else {
+        return m;
+    };
+    let Some((p, off, post)) = const_addr(a) else {
+        return m;
+    };
+    if let Some(s) = steps.get(&p) {
+        let at = cum.entry(p).or_default();
+        *a = Addr::Off(p, (*at + off + k * s) as i32);
+        *at += post;
+    }
+    m
 }
 
 // TRLC-LINKS: REQ-TC-1593, REQ-TC-1594
@@ -467,15 +636,9 @@ fn build_unrolled(mf: &mut MFunc, src: &Src) -> Option<u32> {
         .filter(|x| x.float)
         .collect();
     let mut local = locals(mf, body, (site.d, site.e));
-    for x in &split {
-        local.remove(&x.acc);
-    }
+    local.retain(|r| split.iter().all(|x| x.acc != *r));
     let (tail, unused) = (mf.new_label(), mf.new_label());
-    let (marks, locs): (Vec<MI>, Vec<MI>) = src
-        .locs
-        .iter()
-        .cloned()
-        .partition(|m| m.wcet_loop().is_some());
+    let (marks, locs) = src.marks();
     let trip = exact_trip(mf, site.d, site.cnt);
     let mut b = Build {
         mf,
@@ -483,31 +646,12 @@ fn build_unrolled(mf: &mut MFunc, src: &Src) -> Option<u32> {
         trip,
     };
     let pairs = b.pair_count(site.cnt, tail);
-    // The second copy's partial sums start at zero.
-    let mut subst: BTreeMap<Reg, Reg> = BTreeMap::new();
-    for x in &split {
-        let z = like(b.mf, x.acc);
-        b.out.push(MI::Li(z, Imm::Num(0)));
-        subst.insert(x.acc, z);
-    }
+    let subst = b.zero_sums(&split);
     b.out.push(MI::Do(pairs, site.end));
     b.out.extend(marks);
-    let steps = stepped(body);
-    b.out.extend(rebased(body, &steps, 0));
-    let second = copy_body(b.mf, &rebased(body, &steps, 1), (&local, &subst));
-    b.out.extend(second);
-    for (p, s) in &steps {
-        b.out.push(MI::Modify(*p, *p, (2 * s) as i32));
-    }
+    b.two_copies(body, (&local, &subst));
     b.out.push(MI::LoopEnd(site.end));
-    // (the scheduler pipelines a loop that a jump follows: its exit)
-    let join = b.mf.new_label();
-    b.out.push(MI::Jump(None, join, false));
-    b.out.push(MI::Label(join));
-    for x in &split {
-        let sum = Comp::Op2(Op2::FAdd, x.acc, x.acc, subst[&x.acc]);
-        b.out.push(MI::Comp(None, sum));
-    }
+    b.join_sums(&split, &subst);
     b.odd_tail((site.cnt, tail, src.exit), body.to_vec());
     let new = b.out;
     mf.insts.splice(site.d..=site.e, new);
@@ -530,13 +674,27 @@ fn px_role(mi: &MI) -> Result<Option<bool>, ()> {
     if !d.iter().chain(&u).any(|r| px_any(*r)) {
         return Ok(None);
     }
-    match mi {
-        MI::Ld(r, ..) if *r == PX => Ok(Some(true)),
-        MI::Mov(None, x, y) if *x == PX && !px_any(*y) => Ok(Some(true)),
-        MI::St(r, ..) if *r == PX => Ok(Some(false)),
-        MI::Mov(None, x, y) if *y == PX && !px_any(*x) => Ok(Some(false)),
-        _ => Err(()),
+    // The two ends of the move (`None`: memory).
+    let (dst, src) = match mi {
+        MI::Ld(r, ..) => (Some(*r), None),
+        MI::St(r, ..) => (None, Some(*r)),
+        MI::Mov(None, x, y) => (Some(*x), Some(*y)),
+        _ => return Err(()),
+    };
+    px_ends(dst, src).map(Some)
+}
+
+// TRLC-LINKS: REQ-TC-1592
+/// Whether a move between the ends `dst` and `src` (`None`: memory), one of which names PX,
+/// writes the whole of PX (`false`: reads it). `Err`: a half of PX, or PX at both ends or
+/// neither.
+fn px_ends(dst: Option<Reg>, src: Option<Reg>) -> Result<bool, ()> {
+    let half = |r: Option<Reg>| r.is_some_and(|r| px_any(r) && r != PX);
+    let (writes, reads) = (dst == Some(PX), src == Some(PX));
+    if half(dst) || half(src) || writes == reads {
+        return Err(());
     }
+    Ok(writes)
 }
 
 // TRLC-LINKS: REQ-TC-1592
@@ -758,50 +916,78 @@ fn overlap(x: &Placed, y: &Placed) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-1595
-/// The tests that keep the memory order of the pass laid out as `placed` (in the order of
-/// the code): for every two accesses whose order differs from the source's (iteration, then
-/// operation) and of which one is a store. `None`: two such accesses through one pointer
-/// (or through copies of one pointer, `copies`) meet, or their pointers step by different
-/// amounts and are not known to point into different objects.
-fn order_tests(
-    mf: &MFunc,
-    info: &BodyAnalysis,
-    placed: &[Placed],
-    copies: &BTreeMap<Reg, Reg>,
-) -> Option<Vec<Test>> {
-    let root = |p: Reg| copies.get(&p).copied().unwrap_or(p);
-    let mut tests: Vec<Test> = Vec::new();
-    for (j, y) in placed.iter().enumerate() {
-        for x in &placed[..j] {
-            let swapped = (x.lane, x.k) > (y.lane, y.k);
-            if !swapped || !(x.store || y.store) {
-                continue;
-            }
-            if root(x.ptr) == root(y.ptr) {
-                if overlap(x, y) {
-                    return None;
-                }
-                continue;
-            }
-            if crate::ptr_roots::apart_by_objects(mf, x.ptr, y.ptr) {
-                continue;
-            }
-            if info.wstep[&x.ptr] != info.wstep[&y.ptr] {
-                return None;
-            }
-            // The words meet iff `py - px` is in `lo .. lo + span`.
-            let t = (
-                x.ptr,
-                y.ptr,
-                x.off - y.off - y.words + 1,
-                x.words + y.words - 1,
-            );
-            if !tests.contains(&t) {
-                tests.push(t);
+/// Finds the tests that keep the memory order of a pass as it was laid out (in the order of
+/// the code): one for every two accesses whose order differs from the source's (iteration,
+/// then operation) and of which one is a store. No pairing when two such accesses through
+/// one pointer (or through copies of one pointer, `copies`) meet, or their pointers step by
+/// different amounts and are not known to point into different objects.
+struct Orders<'a> {
+    mf: &'a MFunc,
+    info: &'a BodyAnalysis,
+    copies: &'a BTreeMap<Reg, Reg>,
+}
+
+/// What two accesses of a pass need to keep the memory order of the source.
+enum Order {
+    /// Nothing: in the source's order, two loads, or known to touch different words.
+    Free,
+    /// They can meet and no test tells: the loop is not paired.
+    Never,
+    /// A test before the loop.
+    Test(Test),
+}
+
+// TRLC-LINKS: REQ-TC-1595
+/// Whether `x`, placed before `y`, follows it in the source's order (iteration, then
+/// operation) and one of the two is a store.
+fn reordered(x: &Placed, y: &Placed) -> bool {
+    let swapped = (x.lane, x.k) > (y.lane, y.k);
+    swapped && (x.store || y.store)
+}
+
+impl Orders<'_> {
+    // TRLC-LINKS: REQ-TC-1595
+    /// What `x`, placed before `y`, and `y` need.
+    fn pair(&self, x: &Placed, y: &Placed) -> Order {
+        let root = |p: Reg| self.copies.get(&p).copied().unwrap_or(p);
+        if !reordered(x, y) {
+            return Order::Free;
+        }
+        if root(x.ptr) == root(y.ptr) {
+            return if overlap(x, y) {
+                Order::Never
+            } else {
+                Order::Free
+            };
+        }
+        if crate::ptr_roots::apart_by_objects(self.mf, x.ptr, y.ptr) {
+            return Order::Free;
+        }
+        if self.info.wstep[&x.ptr] != self.info.wstep[&y.ptr] {
+            return Order::Never;
+        }
+        // The words meet iff `py - px` is in `lo .. lo + span`.
+        let lo = x.off - y.off - y.words + 1;
+        Order::Test((x.ptr, y.ptr, lo, x.words + y.words - 1))
+    }
+
+    // TRLC-LINKS: REQ-TC-1595
+    /// The tests for the pass laid out as `placed`; `None` when it cannot be paired.
+    fn tests(&self, placed: &[Placed]) -> Option<Vec<Test>> {
+        let mut tests: Vec<Test> = Vec::new();
+        let pairs = placed
+            .iter()
+            .enumerate()
+            .flat_map(|(j, y)| placed[..j].iter().map(move |x| (x, y)));
+        for (x, y) in pairs {
+            match self.pair(x, y) {
+                Order::Never => return None,
+                Order::Test(t) if !tests.contains(&t) => tests.push(t),
+                _ => {}
             }
         }
+        Some(tests)
     }
-    Some(tests)
 }
 
 // TRLC-LINKS: REQ-TC-1595
@@ -866,80 +1052,67 @@ fn build_lanes(mf: &mut MFunc, src: &Src) -> Option<u32> {
     }
     let webs = px_webs(body)?;
     let (fb, tail, fe) = (mf.new_label(), mf.new_label(), mf.new_label());
-    let (marks, locs): (Vec<MI>, Vec<MI>) = src
-        .locs
-        .iter()
-        .cloned()
-        .partition(|m| m.wcet_loop().is_some());
+    let (marks, locs) = src.marks();
     let trip = exact_trip(mf, site.d, site.cnt);
     let copies = block_copies(mf, site.d);
     // The pass first (its layout decides the tests), then the code around it.
-    let mut lanes = Lanes {
-        b: Build {
-            mf,
-            out: Vec::new(),
-            trip,
-        },
-        body,
+    let (mut b, mut pass, placed) = lanes_pass(mf, trip, (body, &info, &webs));
+    let orders = Orders {
+        mf: &*b.mf,
         info: &info,
-        placed: Vec::new(),
+        copies: &copies,
     };
-    lanes.pass(&webs);
-    let (pass, placed) = (std::mem::take(&mut lanes.b.out), lanes.placed);
-    let mut b = lanes.b;
-    let tests = order_tests(b.mf, &info, &placed, &copies)?;
+    let tests = orders.tests(&placed)?;
     b.out = locs;
     emit_tests(&mut b, &tests, fb);
     let pairs = b.pair_count(site.cnt, tail);
-    let mut to_pey: Vec<(Reg, Reg)> = info.invariants.iter().map(|&r| (r, r)).collect();
-    if !info.reds.is_empty() {
-        // PEy's partial sums start at zero.
-        let z = b.mf.vreg(Class::R);
-        b.out.push(MI::Li(z, Imm::Num(0)));
-        to_pey.extend(info.reds.iter().map(|x| (x.acc, z)));
-    }
-    b.out.push(MI::SimdOn(to_pey, 0));
-    b.out.push(MI::Do(pairs, site.end));
-    b.out.extend(marks.iter().cloned());
-    b.out.extend(pass);
-    b.out.push(MI::LoopEnd(site.end));
-    b.out.push(MI::SimdOff(0));
-    for x in &info.reds {
-        let t = like(b.mf, x.acc);
-        b.out.push(MI::FromS(t, x.acc));
-        let op = if x.float { Op2::FAdd } else { Op2::Add };
-        b.out.push(MI::Comp(None, Comp::Op2(op, x.acc, x.acc, t)));
-    }
-    let none = BTreeMap::new();
-    let once = copy_body(b.mf, body, (&fresh, &none));
+    pass.splice(0..0, marks.iter().cloned());
+    b.simd_loop(&info, (pairs, site.end), pass);
+    let once = copy_body(b.mf, body, (&fresh, &BTreeMap::new()));
     b.odd_tail((site.cnt, tail, src.exit), once);
     if !tests.is_empty() {
-        // The original loop, entered only from the pointer tests: a versioning guard for
-        // the timing analysis, as crate::simd's.
-        b.out.push(MI::Label(fb));
-        b.mf.guards.push((fb, 2));
-        b.out.push(MI::Do(site.cnt, fe));
-        b.out.extend(marks);
-        let again = copy_body(b.mf, body, (&fresh, &none));
-        b.out.extend(again);
-        b.out.push(MI::LoopEnd(fe));
+        b.fallback(src, (fb, fe), (marks, &fresh));
     }
     let new = b.out;
     mf.insts.splice(site.d..=site.e, new);
     Some(fe)
 }
 
+// TRLC-LINKS: REQ-TC-1590, REQ-TC-1592
+/// The pass of the lanes form for `body` (its analysis and PX webs): the builder, the code
+/// of the pass and the accesses as they were laid out.
+fn lanes_pass<'a>(
+    mf: &'a mut MFunc,
+    trip: Option<u32>,
+    (body, info, webs): (&'a [MI], &'a BodyAnalysis, &[Web]),
+) -> (Build<'a>, Vec<MI>, Vec<Placed>) {
+    let b = Build {
+        mf,
+        out: Vec::new(),
+        trip,
+    };
+    let mut lanes = Lanes {
+        b,
+        body,
+        info,
+        placed: Vec::new(),
+    };
+    lanes.pass(webs);
+    let pass = std::mem::take(&mut lanes.b.out);
+    (lanes.b, pass, lanes.placed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn placed(lane: i64, k: usize, ptr: Reg, at: (i64, i64), store: bool) -> Placed {
+    fn placed((lane, k): (i64, usize), ptr: Reg, (off, words, store): (i64, i64, bool)) -> Placed {
         Placed {
             lane,
             k,
             ptr,
-            off: at.0,
-            words: at.1,
+            off,
+            words,
             store,
         }
     }
@@ -961,12 +1134,17 @@ mod tests {
     /// pass is enough for an unknown count, not for four passes of lanes.
     #[test]
     fn a_form_pays_for_its_setup() {
-        assert!(pays(Form::Lanes, (8, 15), None));
-        assert!(!pays(Form::Lanes, (8, 16), None));
-        assert!(!pays(Form::Lanes, (8, 15), Some(8)));
-        assert!(pays(Form::Lanes, (8, 10), Some(8)));
-        assert!(pays(Form::Unrolled, (2, 3), Some(16)));
-        assert!(!pays(Form::Unrolled, (2, 3), Some(8)));
+        let cases = [
+            (Form::Lanes, (8, 15), None, true),
+            (Form::Lanes, (8, 16), None, false),
+            (Form::Lanes, (8, 15), Some(8), false),
+            (Form::Lanes, (8, 10), Some(8), true),
+            (Form::Unrolled, (2, 3), Some(16), true),
+            (Form::Unrolled, (2, 3), Some(8), false),
+        ];
+        for (form, lens, trip, want) in cases {
+            assert_eq!(pays(form, lens, trip), want, "{form:?} {lens:?} {trip:?}");
+        }
     }
 
     // TRLC-LINKS: REQ-TC-1595
@@ -979,27 +1157,31 @@ mod tests {
         let (p, q) = (Reg::V(1), Reg::V(2));
         let i = info(&[(p, 2), (q, 2)]);
         let none = BTreeMap::new();
+        let order_tests = |info, lay: &[Placed], copies| {
+            let mf = &mf;
+            Orders { mf, info, copies }.tests(lay)
+        };
         // x0 = [p]; x1 = [p + 2]; [q] = y0; [q + 2] = y1.
         let lay = [
-            placed(0, 0, p, (0, 2), false),
-            placed(1, 0, p, (2, 2), false),
-            placed(0, 5, q, (0, 2), true),
-            placed(1, 5, q, (2, 2), true),
+            placed((0, 0), p, (0, 2, false)),
+            placed((1, 0), p, (2, 2, false)),
+            placed((0, 5), q, (0, 2, true)),
+            placed((1, 5), q, (2, 2, true)),
         ];
         // The load of iteration 1 at p + 2 meets the store of iteration 0 at q when
         // q - p is 1, 2 or 3.
-        assert_eq!(order_tests(&mf, &i, &lay, &none), Some(vec![(p, q, 1, 3)]));
+        assert_eq!(order_tests(&i, &lay, &none), Some(vec![(p, q, 1, 3)]));
         // In place (one pointer): different words, no test; the same words, no pairing.
         let same: BTreeMap<Reg, Reg> = [(q, p)].into_iter().collect();
-        assert_eq!(order_tests(&mf, &i, &lay, &same), Some(Vec::new()));
+        assert_eq!(order_tests(&i, &lay, &same), Some(Vec::new()));
         let mut back = lay;
         back[1].off = 0;
-        assert_eq!(order_tests(&mf, &i, &back, &same), None);
+        assert_eq!(order_tests(&i, &back, &same), None);
         // Two loads never need one; different steps cannot be tested once.
         let loads = [lay[0], lay[1]];
-        assert_eq!(order_tests(&mf, &i, &loads, &none), Some(Vec::new()));
+        assert_eq!(order_tests(&i, &loads, &none), Some(Vec::new()));
         let j = info(&[(p, 2), (q, 1)]);
-        assert_eq!(order_tests(&mf, &j, &lay, &none), None);
+        assert_eq!(order_tests(&j, &lay, &none), None);
     }
 
     // TRLC-LINKS: REQ-TC-1593

@@ -93,6 +93,17 @@ fn is_virtual_r(mf: &MFunc, r: Reg) -> bool {
     is_r(mf, r) && r.is_virtual()
 }
 
+// TRLC-LINKS: REQ-TC-1590
+/// Whether a transfer from `y` to `x` is one between PX and a virtual data register.
+fn px_transfer(mf: &MFunc, x: Reg, y: Reg) -> bool {
+    let other = match (x == PX, y == PX) {
+        (true, false) => y,
+        (false, true) => x,
+        _ => return false,
+    };
+    is_virtual_r(mf, other)
+}
+
 // TRLC-LINKS: REQ-TC-054
 fn reduction_kind(op: &Op2) -> Option<(bool, bool)> {
     match op {
@@ -369,19 +380,10 @@ impl ScanState {
     // TRLC-LINKS: REQ-TC-054, REQ-TC-1590
     fn scan_op(&mut self, mf: &MFunc, item: (usize, &MI)) -> Option<()> {
         let (idx, mi) = item;
-        let store = matches!(mi, MI::St(..));
+        if let Some(done) = self.scan_wide_op(mf, item) {
+            return done;
+        }
         match mi {
-            // The long word of PX and the transfer between PX and a data register: a 40-bit
-            // value in the default form, one lane at a time (super::mixed).
-            MI::Ld(r, _, a) | MI::St(r, _, a) if *r == PX => self.scan_wide(idx, (a, store), 2),
-            MI::Mov(None, x, y) if (*x == PX && is_virtual_r(mf, *y)) => Some(()),
-            MI::Mov(None, x, y) if (*y == PX && is_virtual_r(mf, *x)) => Some(()),
-            // A 40-bit register moves a native 40-bit word: only the explicit access in SIMD
-            // mode too (PGR 7-44), so one lane at a time.
-            MI::Ld(r, _, a) | MI::St(r, _, a) if mf.is_wide(*r) && is_virtual_r(mf, *r) => {
-                self.scan_wide(idx, (a, store), 1)
-            }
-            MI::Ld(r, _, _) | MI::St(r, _, _) if mf.is_wide(*r) => None,
             MI::Ld(r, _, a) | MI::St(r, _, a) if is_virtual_r(mf, *r) => {
                 self.scan_mem(idx, (a, matches!(mi, MI::St(..))))
             }
@@ -390,6 +392,31 @@ impl ScanState {
                 Some(())
             }
             _ if is_scalar_op(mf, mi) => Some(()),
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-1590
+    /// The moves of a 40-bit value, one lane at a time (super::mixed): `Some` with the
+    /// result of the scan when `mi` is one, `None` for any other operation.
+    fn scan_wide_op(&mut self, mf: &MFunc, (idx, mi): (usize, &MI)) -> Option<Option<()>> {
+        let store = matches!(mi, MI::St(..));
+        match mi {
+            // The long word of PX and the transfer between PX and a data register: a 40-bit
+            // value in the default form.
+            MI::Ld(r, _, a) | MI::St(r, _, a) if *r == PX => {
+                Some(self.scan_wide(idx, (a, store), 2))
+            }
+            MI::Mov(None, x, y) if px_transfer(mf, *x, *y) => Some(Some(())),
+            // A 40-bit register moves a native 40-bit word: only the explicit access in SIMD
+            // mode too (PGR 7-44). (No physical 40-bit register in a body.)
+            MI::Ld(r, _, a) | MI::St(r, _, a) if mf.is_wide(*r) => {
+                let virt = is_virtual_r(mf, *r);
+                Some(
+                    virt.then_some(())
+                        .and_then(|_| self.scan_wide(idx, (a, store), 1)),
+                )
+            }
             _ => None,
         }
     }
@@ -464,7 +491,8 @@ impl ScanState {
         let ptrs: BTreeSet<Reg> = self.wide.iter().map(|a| a.ptr).collect();
         let extra_step = self.steps.iter().any(|s| !ptrs.contains(&s.0));
         let has_store = self.wide.iter().any(|a| a.store);
-        if !self.accesses.is_empty() || extra_step || !has_store && self.reds.is_empty() {
+        let idle = !has_store && self.reds.is_empty();
+        if !self.accesses.is_empty() || extra_step || idle {
             return None;
         }
         let wstep = ptrs

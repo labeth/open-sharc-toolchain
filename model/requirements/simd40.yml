@@ -2,9 +2,9 @@ schemaVersion: 3
 requirements:
 - id: REQ-TC-1590
   title: Loops of 40-bit values compute two iterations a pass in both processing elements
-  text: When a counted loop whose iterations are independent loads or stores 40-bit float values, the toolchain
-    shall be able to run the computations of two iterations of a pass in the two processing elements while it
-    moves each 40-bit value to or from memory with an access of its own.
+  text: When the compiler vectorises a counted loop of independent iterations with 40-bit memory accesses, the
+    toolchain shall be able to run the computations of two iterations of a pass in the two
+    processing elements while it moves each 40-bit value to or from memory with an access of its own.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. A 40-bit access moves one value in SIMD mode as in SISD mode: in a
@@ -26,9 +26,9 @@ requirements:
     as budgets).
 - id: REQ-TC-1591
   title: A loop of 40-bit values is paired only when its kernel comes out shorter
-  text: When the toolchain pairs the iterations of a loop of 40-bit values, the toolchain shall keep the paired
-    form only if the loop body it produced for two iterations is shorter than twice the body of the same loop
-    compiled without pairing.
+  text: When the compiler has allocated a function with a paired loop of 40-bit values, the toolchain shall keep
+    the paired form only if the loop body it produced for two iterations is shorter than twice the body of the
+    same loop compiled without pairing.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. Two stages. Before allocation the modulo scheduler plans the kernel of
@@ -50,8 +50,8 @@ requirements:
     that cannot gain are unchanged); crates/sharc-cc/tests/simd40_sim.rs (budgets of the loops that gain).
 - id: REQ-TC-1592
   title: A value of the second iteration passes through PX after the first iteration's
-  text: When a paired loop moves a 40-bit value through the PX register, the toolchain shall move the value of
-    the second iteration through PX after the last use of the first iteration's value in PX.
+  text: When the compiler pairs a loop that moves a 40-bit value through the PX register, the toolchain shall
+    move the value of the second iteration through PX after the last use of the first iteration's value in PX.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. In SIMD mode Rx = PX writes both elements and PX = Rx reads PEx's
@@ -69,9 +69,9 @@ requirements:
     paired_loops_2146x, paired_loops_2156x (default memory form).
 - id: REQ-TC-1593
   title: Unrolled loops of 40-bit values keep a partial sum per copy under -ffast-math
-  text: Where the additions of a float reduction may be reassociated, the toolchain shall be able to unroll a
-    loop of 40-bit values by two with a partial sum of its own for the second copy, added to the first after
-    the loop.
+  text: When the compiler unrolls a loop of 40-bit values with a float reduction whose additions are marked
+    reassociable, the toolchain shall give the second copy of the body a partial sum of its own and add it to
+    the first after the loop.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. On SHARC+ a floating-point result takes two cycles (PRM table 4-36),
@@ -90,8 +90,8 @@ requirements:
     interpreter, and their cycles as budgets).
 - id: REQ-TC-1594
   title: Paired loops of 40-bit values run any trip count
-  text: When a paired loop of 40-bit values runs with a trip count that is zero, one or odd, the toolchain
-    shall execute exactly the iterations of the source loop.
+  text: When a paired loop of 40-bit values runs, the toolchain shall execute exactly the iterations of the
+    source loop, for a trip count of zero, one, an odd and an even number.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. The pass count is the trip count halved; a count below two skips the
@@ -108,9 +108,9 @@ requirements:
     elements on both processors).
 - id: REQ-TC-1595
   title: Paired loops of 40-bit values keep the memory order of the source where accesses may meet
-  text: When pairing changes the order of two accesses of a loop of 40-bit values of which one is a store, the
-    toolchain shall pair the loop only if the two accesses touch different words, which it shall establish at
-    compile time or by a test before the loop that selects the unpaired loop.
+  text: When the compiler pairs a loop of 40-bit values in which pairing changes the order of a store relative
+    to another access, the toolchain shall pair the loop only if the two accesses touch different words,
+    established at compile time or by a test before the loop that selects the unpaired loop.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. mixed.rs order_tests, emit_tests: every pair of placed accesses whose
@@ -131,8 +131,8 @@ requirements:
     directions).
 - id: REQ-TC-1596
   title: Paired loops of 40-bit values give the bits of the source order without -ffast-math
-  text: While the additions of a loop may not be reassociated, the toolchain shall compute every value of a
-    paired loop of 40-bit values with the operations of the source in their order.
+  text: When the compiler pairs a loop of 40-bit values whose additions lack the reassociable mark, the
+    toolchain shall compute every value of the paired loop with the operations of the source in their order.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. Each iteration's values are computed in one processing element (or
@@ -149,8 +149,8 @@ requirements:
     word against the SIR interpreter, data with rounding in every operation).
 - id: REQ-TC-1597
   title: -ffast-math lets sums of 40-bit floats be reassociated
-  text: Where the option -ffast-math is given, the toolchain shall treat additions and subtractions of 40-bit
-    float values as reassociable, and shall leave the division of 40-bit float values correctly rounded.
+  text: When the compiler lowers arithmetic on 40-bit float values with -ffast-math, the toolchain shall mark
+    additions and subtractions as reassociable and leave divisions correctly rounded.
   status: draft
   notes: |-
     Drafted by agent simd40 on 2026-12-23. Until now the option marked only binary32 operations (add.fast,

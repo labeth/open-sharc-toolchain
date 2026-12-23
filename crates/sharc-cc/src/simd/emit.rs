@@ -919,7 +919,7 @@ pub(super) fn transform(mf: &mut MFunc, site: LoopSite) -> Option<u32> {
     let (mut body, locs) = crate::sched::body_ops_windows(mf, site.d, site.e)?;
     // A body that moves 40-bit values: paired by the kernel it gets (super::mixed).
     if super::mixed::is_wide_body(mf, &body) {
-        return super::mixed::transform(mf, site, exit, (body, locs));
+        return super::mixed::transform(mf, site, (exit, body, locs));
     }
     if !pairing_pays(const_trip(mf, site.d, site.cnt), body.len()) {
         return None;
