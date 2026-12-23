@@ -614,9 +614,9 @@ fn clear_unreachable(f: &mut Function) -> bool {
     }
     let mut cleared = false;
     for (b, blk) in f.blocks.iter_mut().enumerate() {
-        if !reach[b] && (!blk.insts.is_empty() || !matches!(blk.term, Term::Unreachable)) {
+        if !reach[b] && (!blk.insts.is_empty() || !matches!(blk.term, Term::Open)) {
             blk.insts.clear();
-            blk.term = Term::Unreachable;
+            blk.term = Term::Open;
             cleared = true;
         }
     }

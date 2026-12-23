@@ -492,7 +492,7 @@ fn finish(f: &mut Function, l: &Loop, (hc, map): (Block, &BTreeMap<Value, Value>
     // The old loop becomes unreachable; drop its references first.
     for b in l.blocks.iter() {
         f.blocks[*b].insts.clear();
-        f.blocks[*b].term = Term::Unreachable;
+        f.blocks[*b].term = Term::Open;
     }
     subst_all(f, &fin);
 }

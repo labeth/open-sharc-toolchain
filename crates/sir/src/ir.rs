@@ -480,7 +480,13 @@ pub enum Term {
     /// `switch v, default, [k: target, ...]` on a 32-bit integer.
     Switch(Value, Target, Vec<(i64, Target)>),
     Ret(Option<Value>),
+    /// The source promises that control never gets here (`__builtin_unreachable`,
+    /// `unreachable` in the text format).
     Unreachable,
+    /// The block has not been given an end: a new block, or one a pass emptied. Never the
+    /// end of a reachable block of a finished function ([`crate::verify_module`]), so a pass
+    /// that forgets an edge is an error and not code that stops the processor.
+    Open,
 }
 
 impl Term {
@@ -942,7 +948,7 @@ impl Function {
         self.blocks.push(BlockData {
             params: Vec::new(),
             insts: Vec::new(),
-            term: Term::Unreachable,
+            term: Term::Open,
             loop_count: None,
             prob: None,
             wcet_guard: None,

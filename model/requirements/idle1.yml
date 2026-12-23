@@ -1,0 +1,52 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1590
+  title: Every result of a jammed nest's alias test leads on to a loop
+  text: When the optimiser guards a jammed loop nest with a run-time alias test, the toolchain shall emit code that
+    reaches the statement after the nest for every result of the test.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. crates/sir/src/jamhoist.rs (Stages) and jamdep.rs (plan_k). Before, a test
+    whose pairs were all loads before the inner loop, all moving in step with the stores, was closed after its
+    last pair and then opened again for the bound of the inner loop: the last pair's compare was lost and the
+    paired loop was entered through a block without an end, for which the backend emitted IDLE. The path taken was
+    the one of arrays that do not overlap. Present in v0.1.0 and v0.2.0. Of 16 deliberate breakages of the test
+    (2026-12-23) jam_state.rs and jam_guard.rs catch 14; the two that got through leave out the checks for
+    address wrap at the end of the address space and for an inner trip count beyond the hull arithmetic.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): states what any correct code of the nest does; checked against the interpreter.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/jam_state.rs (nests over five input shapes, one to three state arrays,
+    two strides, constant and variable trip counts, with and without a repeating outer loop, state arrays apart,
+    equal, shifted and interleaved, both processors, five other option sets on part of them; kernels over two
+    pointers at 61 offsets, whose paired loop must also run when they are apart; the interpreter on the
+    unoptimised IR as the reference); it fails without the correction.
+- id: REQ-TC-1591
+  title: A reachable block without an end is a compile error
+  text: If the compiler meets a reachable block without an end, then the toolchain shall report a compile error that
+    names the function and the block.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23 (ADR-TC-OPEN-BLOCK). sir::Term::Open is the end of a new block and of a block
+    that a pass emptied; sir::Term::Unreachable only comes from the source (__builtin_unreachable, `unreachable`
+    in .sir input). crates/sir/src/verify.rs refuses a reachable open block, sharc-cc verifies every module
+    before instruction selection, and instruction selection has no code for an open block. Of 8 deliberate
+    breakages (2026-12-23) the tests catch 7; the one that got through is the second line of defence in
+    instruction selection, which the verifier keeps from being reached.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the check is exact, so no correct program is refused.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/open_blocks.rs (the error for each block of a loop and for .sir input;
+    __builtin_unreachable, endless loops and the idle builtin compile); crates/sir/tests/basic.rs
+    reachable_open_block_is_refused.

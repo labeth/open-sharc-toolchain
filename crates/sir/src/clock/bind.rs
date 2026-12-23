@@ -955,7 +955,7 @@ impl Exact<'_> {
             (blk.loop_count, blk.prob, blk.wcet_guard) = (None, None, None);
             blk.private.clear();
             if !l.body.contains(&b) {
-                (blk.params, blk.insts, blk.term) = (Vec::new(), Vec::new(), Term::Unreachable);
+                (blk.params, blk.insts, blk.term) = (Vec::new(), Vec::new(), Term::Open);
             }
             let out = blk.term.targets_mut().into_iter().filter(|t| leaves(t));
             out.for_each(|t| (t.block, t.args) = (after, Vec::new()));

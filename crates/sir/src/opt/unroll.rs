@@ -260,10 +260,10 @@ fn apply_unroll_plan(f: &mut Function, plan: UnrollPlan) {
     let map: BTreeMap<Value, Value> = hparams.into_iter().zip(cur).collect();
     // The old header and body become unreachable; drop their references first.
     f.blocks[plan.h].insts.clear();
-    f.blocks[plan.h].term = Term::Unreachable;
+    f.blocks[plan.h].term = Term::Open;
     for b in &plan.chain {
         f.blocks[*b].insts.clear();
-        f.blocks[*b].term = Term::Unreachable;
+        f.blocks[*b].term = Term::Open;
     }
     apply_subst(f, &map);
 }
