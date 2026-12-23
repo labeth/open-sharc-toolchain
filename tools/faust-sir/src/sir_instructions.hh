@@ -92,6 +92,7 @@ struct SirModule {
     std::map<std::string, std::string>        fExterns;  // name -> `extern` line
     std::vector<std::string>                  fFuncs;    // function texts
     std::set<std::string>                     fDefined;  // defined function symbols
+    std::set<std::string>                     fHelpers;  // global functions already written
     std::map<std::string, FunTyped*>          fFunTypes; // FIR name -> type, for calls
     std::map<std::string, std::string>        fStrings;  // literal -> symbol
     std::map<std::string, SirLayout>          fLayouts;  // struct name -> layout

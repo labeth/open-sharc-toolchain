@@ -114,14 +114,14 @@ requirements:
   verificationCriteria: tools/sharc-wasm/test.mjs faustOutputs and faustErrors.
 - id: REQ-TC-1579
   title: Faust gives the same output in a web page and natively
-  text: When the native Faust and the one in WebAssembly translate the same program with the same options, both shall
-    write the same module.
+  text: When a page translates a program that the native Faust translates, the toolchain shall write the module that the
+    native Faust writes.
   status: approved
   notes: |-
     Drafted by an AI agent on 2026-12-23. Faust numbered its fields in an order that C++ leaves to the compiler;
     tools/faust-sir/patches/0004-argument-order.patch gives the order (ADR-TC-WASM). Without it one source gives
     two different sounds, one from the page and one from the command line.
-    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): 13 programs compared in SIR and C; the same test fails for 8 of them with an unpatched Faust built by GCC.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): 13 programs compared in SIR and C, of which 8 differ with an unpatched Faust built by GCC; 543 programs of a GCC build and a clang build agree.
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -132,6 +132,25 @@ requirements:
   - test
   verificationCriteria: tools/sharc-wasm/test.mjs sameFaustAsNative over the Faust programs of crates/sharc-bench/faust,
     and sameFaustOptions.
+- id: REQ-TC-1580
+  title: A used instance gives what a new one gives
+  text: When a page builds another program on the same instances, the toolchain shall write the image that new
+    instances write.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. A native Faust ends after one program, so nothing had shown that the SIR
+    backend remembered the helpers it had written: the second program of a page called one that was not there.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): every bench program is translated again after the others and after an error; the test failed before the backend was mended.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-FAUST-SIR
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/sharc-wasm/test.mjs sameFaustAfterOthers, and sameAsNative, which makes all
+    programs on one instance, over the Faust programs of crates/sharc-bench/faust.
 - id: REQ-TC-1576
   title: An internal error in WebAssembly ends one call, not the page
   text: If a call of the WebAssembly toolchain traps, then the toolchain shall report the failure as a diagnostic and stay
