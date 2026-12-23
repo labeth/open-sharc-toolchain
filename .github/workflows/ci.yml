@@ -437,6 +437,11 @@ jobs:
         run: |
           engquint check --model model/engmod.yml --mode both
           git diff --exit-code -- model/generated/quint/results.json
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: quint-results
+          path: open-sharc-toolchain/model/generated/quint/results.json
 
   coverage-build:
     # weekly and manual only (saves Actions minutes). Line coverage per crate (cargo-llvm-cov), a
