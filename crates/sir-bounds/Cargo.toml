@@ -7,7 +7,7 @@ version.workspace = true
 
 [dependencies]
 sir = { path = "../sir" }
-sharc-cc = { path = "../sharc-cc" }
+sharc-cc = { path = "../sharc-cc", default-features = false }
 
 [lints]
 workspace = true

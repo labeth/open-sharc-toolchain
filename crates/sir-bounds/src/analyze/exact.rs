@@ -33,7 +33,7 @@ fn is_pure(op: Opcode) -> bool {
     use Opcode::*;
     matches!(
         op,
-        Add | Sub | Mul | Div | Rem | Shl | Shr | And | Or | Xor | Conv
+        Add | Sub | Mul | Div | Rem | Shl | Shr | And | Or | Xor | Conv | Bitcast
     )
 }
 
@@ -53,7 +53,7 @@ fn arith(op: Opcode, a: &[i128]) -> Option<i128> {
         Opcode::Mul => Some(a[0] * a[1]),
         Opcode::Div => a[0].checked_div(a[1]),
         Opcode::Rem => a[0].checked_rem(a[1]),
-        Opcode::Conv => Some(a[0]),
+        Opcode::Conv | Opcode::Bitcast => Some(a[0]),
         _ => None,
     }
 }
@@ -188,4 +188,85 @@ impl Analyzer<'_> {
         self.def_of(fi, v)
             .filter(|d| is_pure(d.op) && d.ty.is_some_and(is_intlike))
     }
+}
+
+/// `floor(x * m / 2^shift)` of a 32-bit `x`.
+struct Scaled {
+    x: Value,
+    m: i128,
+    shift: i128,
+}
+
+impl Analyzer<'_> {
+    // TRLC-LINKS: REQ-TC-120
+    /// The `d` of `x - (x / d) * d`, a remainder as the compiler writes it (sir `div_const`), when
+    /// the multiply and shift for `x / d` are exact for every unsigned 32-bit `x`.
+    pub(super) fn const_remainder(&self, fi: usize, inst: &Inst, vals: Vals) -> Option<i128> {
+        if (inst.op, inst.ty) != (Opcode::Sub, Some(Type::U32)) {
+            return None;
+        }
+        let product = self.def_of(fi, inst.args[1])?;
+        if product.op != Opcode::Mul {
+            return None;
+        }
+        let d = constant(product.args[1], vals)?;
+        let q = self
+            .scaled((fi, product.args[0]), vals)
+            .or_else(|| self.scaled_long((fi, product.args[0]), vals))?;
+        // T. Granlund, P. L. Montgomery, PLDI 1994, theorem 4.2
+        let over = q.m * d - (1 << q.shift);
+        let exact = q.shift >= 32 && over >= 0 && over <= 1 << (q.shift - 32);
+        (q.x == inst.args[0] && d > 0 && exact).then_some(d)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// `v` as the high part of a product with a constant below 2^32.
+    fn scaled(&self, (fi, v): (usize, Value), vals: Vals) -> Option<Scaled> {
+        let d = self.def_of(fi, v)?;
+        match d.op {
+            Opcode::Shr => {
+                let q = self.scaled((fi, d.args[0]), vals)?;
+                let k = constant(d.args[1], vals).filter(|k| (0..64).contains(k))?;
+                let shift = q.shift + k;
+                Some(Scaled { shift, ..q })
+            }
+            Opcode::Conv => {
+                // (the value is below 2^32 once the product has lost its low word)
+                let q = self.scaled((fi, d.args[0]), vals)?;
+                (q.shift >= 32).then_some(q)
+            }
+            Opcode::Mul if d.ty == Some(Type::U64) => {
+                let wide = self.def_of(fi, d.args[0])?;
+                let from = self.m.funcs[fi].ty(wide.args.first().copied()?);
+                let m = constant(d.args[1], vals).filter(|m| (0..1 << 32).contains(m))?;
+                let x = (wide.op == Opcode::Conv && from == Type::U32).then(|| wide.args[0])?;
+                Some(Scaled { x, m, shift: 0 })
+            }
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// `(t + ((x - t) >> 1)) >> k` with `t = mulhu(m, x)`: the product with `2^32 + m`.
+    fn scaled_long(&self, (fi, v): (usize, Value), vals: Vals) -> Option<Scaled> {
+        let def = |v: Value, op: Opcode| self.def_of(fi, v).filter(|d| d.op == op);
+        let last = def(v, Opcode::Shr)?;
+        let sum = def(last.args[0], Opcode::Add)?;
+        let half = def(sum.args[1], Opcode::Shr)?;
+        let rest = def(half.args[0], Opcode::Sub)?;
+        let t = sum.args[0];
+        let q = self.scaled((fi, t), vals).filter(|q| q.shift == 32)?;
+        let k = constant(last.args[1], vals).filter(|k| (0..32).contains(k))?;
+        let form = rest.args[..] == [q.x, t] && constant(half.args[1], vals) == Some(1);
+        form.then(|| Scaled {
+            x: q.x,
+            m: q.m + (1 << 32),
+            shift: 33 + k,
+        })
+    }
+}
+
+// TRLC-LINKS: REQ-TC-120
+fn constant(v: Value, vals: Vals) -> Option<i128> {
+    vals.get(v).as_int()?.as_const()
 }

@@ -61,8 +61,8 @@ struct Cells {
     /// Range stores: disjoint segments (lo, hi, value, changes), at most MAX_SEGS.
     smash: Vec<Seg>,
     /// Strided range stores (`base + k*i + r`: one field of every element of an array of
-    /// structs), one segment per (k, r).
-    strided: BTreeMap<(i128, i128), Seg>,
+    /// structs), disjoint segments for each (k, r), at most MAX_SEGS.
+    strided: BTreeMap<(i128, i128), Vec<Seg>>,
     /// Who stored through a range (debugging).
     smash_by: Vec<String>,
 }
@@ -72,8 +72,8 @@ type Seg = (i128, i128, AbsVal, u32);
 
 /// Times a heap word may grow before it is widened.
 const CELL_WIDEN: u32 = 4;
-/// Most range-store segments one object keeps.
-const MAX_SEGS: usize = 16;
+/// Most range-store segments one object keeps: a few arrays in each of 16 records (voices).
+const MAX_SEGS: usize = 128;
 
 /// A value for the dump, cut to `n` characters.
 fn short(v: &AbsVal, n: usize) -> String {
@@ -88,7 +88,7 @@ impl Cells {
         for (k, (v, n)) in &self.exact {
             o.push_str(&format!("  [{}] #{} {}\n", k, n, short(v, 200)));
         }
-        for ((k, r), (lo, hi, v, n)) in &self.strided {
+        for ((k, r), (lo, hi, v, n)) in self.strided_segments() {
             o.push_str(&format!(
                 "  [{}..{} step {} +{}] #{} {}\n",
                 lo,
@@ -124,8 +124,15 @@ impl Cells {
     fn read_smash(&self, v: AbsVal, span: &Int, syms: &Syms) -> AbsVal {
         self.smash
             .iter()
-            .filter(|(lo, hi, _, _)| *lo <= span.hi && span.lo <= *hi)
+            .filter(|(lo, hi, _, _)| !span.clamp(*lo, *hi).is_bot())
             .fold(v, |v, (_, _, x, _)| v.join(x, syms))
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Every strided segment with its stride and residue.
+    fn strided_segments(&self) -> impl Iterator<Item = (&(i128, i128), &Seg)> {
+        let of = |(key, segs)| std::iter::repeat(key).zip(segs);
+        self.strided.iter().flat_map(of)
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -138,10 +145,9 @@ impl Cells {
     ) -> AbsVal {
         let meets = |((k, r), (lo, hi, _, _)): &(&(i128, i128), &Seg)| {
             let disjoint = matches!(stride, Some((k2, r2)) if k2 == *k && r2 != *r);
-            *lo <= span.hi && span.lo <= *hi && !disjoint
+            !span.clamp(*lo, *hi).is_bot() && !disjoint
         };
-        self.strided
-            .iter()
+        self.strided_segments()
             .filter(meets)
             .fold(v, |v, (_, (_, _, x, _))| v.join(x, syms))
     }
@@ -161,7 +167,7 @@ impl Cells {
             None => self
                 .exact
                 .range(span.lo..=span.hi)
-                .filter(|(o, _)| on_stride(stride, **o))
+                .filter(|(o, _)| on_stride(stride, **o) && span.contains(**o))
                 .fold(v, |v, (_, (x, _))| v.join(x, syms)),
         }
     }
@@ -176,18 +182,19 @@ impl Cells {
     }
 
     // TRLC-LINKS: REQ-TC-120
-    fn store_strided(&mut self, key: (i128, i128), (lo, hi): (i128, i128), put: &Put) -> bool {
-        let e = self.strided.entry(key).or_insert((lo, hi, AbsVal::Bot, 0));
-        let mut changed = false;
-        if lo < e.0 || hi > e.1 {
-            e.0 = e.0.min(lo);
-            e.1 = e.1.max(hi);
-            changed = true;
-        }
-        let mut slot = (e.2.clone(), e.3);
+    /// A strided range store: the segments of its stride and residue that it overlaps merge with
+    /// it (another array of the same records stays apart).
+    fn store_strided(&mut self, key: (i128, i128), range: (i128, i128), put: &Put) -> bool {
+        let segs = self.strided.entry(key).or_default();
+        let (over, mut s, first) = take_overlapping(segs, range, put.syms);
+        let grown = (s.0.min(range.0), s.1.max(range.1));
+        let mut changed = first || over > 1 || grown != (s.0, s.1);
+        (s.0, s.1) = grown;
+        let mut slot = (s.2, s.3);
         changed |= put.apply(&mut slot);
-        e.2 = slot.0;
-        e.3 = slot.1;
+        (s.2, s.3) = slot;
+        segs.push(s);
+        keep_few(segs, put.syms);
         changed
     }
 
@@ -200,54 +207,59 @@ impl Cells {
         (lim, put): (Option<i128>, &Put),
         who: &String,
     ) -> bool {
-        let (mut s, mut changed) = self.take_overlapping(range, (lim, put));
-        if self.smash_by.len() < 8 && !self.smash_by.contains(who) {
-            self.smash_by.push(who.clone());
+        let (over, mut s, first) = take_overlapping(&mut self.smash, range, put.syms);
+        let grows = range.0 < s.0 || range.1 > s.1;
+        let mut changed = first || grows || over > 1;
+        if changed {
+            grow_segment(&mut s, range, (lim.is_none() && !first, put.th));
         }
+        self.note_writer(who);
         let mut slot = (s.2, s.3);
         changed |= put.apply(&mut slot);
-        s.2 = slot.0;
-        s.3 = slot.1;
+        (s.2, s.3) = slot;
         self.smash.push(s);
-        if self.smash.len() > MAX_SEGS {
-            self.merge_closest(put.syms);
-        }
+        keep_few(&mut self.smash, put.syms);
         changed
     }
 
     // TRLC-LINKS: REQ-TC-120
-    /// Removes the segments `[lo, hi]` overlaps and merges them with it: the segment, and
-    /// whether its extent changed.
-    fn take_overlapping(
-        &mut self,
-        (lo, hi): (i128, i128),
-        (lim, put): (Option<i128>, &Put),
-    ) -> (Seg, bool) {
-        let (over, rest): (Vec<_>, Vec<_>) =
-            self.smash.drain(..).partition(|g| g.0 <= hi && lo <= g.1);
-        self.smash = rest;
-        let (mut s, first) = merge_segments(&over, (lo, hi), put.syms);
-        let grows = lo < s.0 || hi > s.1;
-        let changed = first || grows || over.len() > 1;
-        if changed {
-            grow_segment(&mut s, (lo, hi), (lim.is_none() && !first, put.th));
+    /// Remembers who stores ranges here (the first few), for the debug output.
+    fn note_writer(&mut self, who: &String) {
+        if self.smash_by.len() < 8 && !self.smash_by.contains(who) {
+            self.smash_by.push(who.clone());
         }
-        (s, changed)
     }
+}
 
-    // TRLC-LINKS: REQ-TC-120
-    /// Merges the two closest segments.
-    fn merge_closest(&mut self, syms: &Syms) {
-        self.smash.sort_by_key(|g| g.0);
-        let k = (0..self.smash.len() - 1)
-            .min_by_key(|&k| self.smash[k + 1].0 - self.smash[k].1)
-            .unwrap();
-        let b = self.smash.remove(k + 1);
-        let a = &mut self.smash[k];
-        a.1 = a.1.max(b.1);
-        a.2 = a.2.join(&b.2, syms);
-        a.3 = a.3.max(b.3);
+// TRLC-LINKS: REQ-TC-120
+/// Removes the segments `[lo, hi]` overlaps: how many, and what they merge to (or the range
+/// itself, and true, when there is none).
+fn take_overlapping(
+    segs: &mut Vec<Seg>,
+    (lo, hi): (i128, i128),
+    syms: &Syms,
+) -> (usize, Seg, bool) {
+    let (over, rest): (Vec<_>, Vec<_>) = segs.drain(..).partition(|g| g.0 <= hi && lo <= g.1);
+    *segs = rest;
+    let (s, first) = merge_segments(&over, (lo, hi), syms);
+    (over.len(), s, first)
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// Merges the two closest segments when there are more than MAX_SEGS.
+fn keep_few(segs: &mut Vec<Seg>, syms: &Syms) {
+    if segs.len() <= MAX_SEGS {
+        return;
     }
+    segs.sort_by_key(|g| g.0);
+    let k = (0..segs.len() - 1)
+        .min_by_key(|&k| segs[k + 1].0 - segs[k].1)
+        .unwrap();
+    let b = segs.remove(k + 1);
+    let a = &mut segs[k];
+    a.1 = a.1.max(b.1);
+    a.2 = a.2.join(&b.2, syms);
+    a.3 = a.3.max(b.3);
 }
 
 // TRLC-LINKS: REQ-TC-120
@@ -386,7 +398,7 @@ fn noset(v: &AbsVal) -> AbsVal {
         AbsVal::Int(i) => AbsVal::Int(strip(i)),
         AbsVal::Ptr(p) => {
             let mut q = p.clone();
-            for o in q.targets.values_mut() {
+            for o in q.offsets_mut() {
                 *o = strip(o);
             }
             AbsVal::Ptr(q)
@@ -485,6 +497,14 @@ impl InitWords<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-120
+    /// The join of the words of `off` that lie on a stride's residue (one field of a table).
+    fn on(&self, off: &Int, stride: Option<(i128, i128)>) -> AbsVal {
+        let (lo, hi) = (off.lo.max(0), off.hi.min(self.w.len() as i128 - 1));
+        let words = (lo..=hi).filter(|k| off.contains(*k) && on_stride(stride, *k));
+        join_all(words.map(|k| self.word(k)), self.syms)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
     fn all(&self, id: RegionId, cache: &mut HashMap<RegionId, AbsVal>) -> AbsVal {
         if let Some(v) = cache.get(&id) {
             return v.clone();
@@ -538,7 +558,13 @@ impl Regions {
 
     // TRLC-LINKS: REQ-TC-120
     /// The initial value of the words `off` of a region (joined over the range).
-    fn init_val(&mut self, id: RegionId, off: &Int, syms: &Syms) -> AbsVal {
+    /// Of a strided access only the words of its residue.
+    fn init_val(
+        &mut self,
+        id: RegionId,
+        (off, stride): (&Int, Option<(i128, i128)>),
+        syms: &Syms,
+    ) -> AbsVal {
         match &self.list[id as usize].init {
             Init::Zero => AbsVal::Int(Int::konst(0)),
             Init::Fill(v) => v.clone(),
@@ -550,7 +576,10 @@ impl Regions {
                     by_key: &self.by_key,
                     syms,
                 };
-                words.at(off, (id, &mut self.init_cache))
+                match stride {
+                    Some(_) => words.on(off, stride),
+                    None => words.at(off, (id, &mut self.init_cache)),
+                }
             }
         }
     }
@@ -562,9 +591,9 @@ impl Regions {
             return AbsVal::Bot;
         }
         let span = span_of(off, words, syms);
-        let v = self.init_val(id, &span, syms);
         // a strided one-word access touches only the words of its residue
-        let stride = if words == 1 { self.stride } else { None };
+        let stride = self.stride.or(span.stride()).filter(|_| words == 1);
+        let v = self.init_val(id, (&span, stride), syms);
         match self.cells.get(&id) {
             Some(c) => c.read(v, (&span, stride), syms),
             None => v,
@@ -619,7 +648,7 @@ impl Regions {
         let th = self.store_thresholds(val);
         let put = Put { val, syms, th: &th };
         let c = self.cells.entry(id).or_default();
-        let changed = match (span.values(), self.stride) {
+        let changed = match (span.values(), self.stride.or(span.stride())) {
             (Some(ks), _) if ks.len() <= crate::dom::SET_MAX => c.store_exact(ks, &put),
             (_, Some(key)) if words == 1 => c.store_strided(key, clip(&span, lim), &put),
             _ => c.store_range(clip(&span, lim), (lim, &put), &self.who),

@@ -39,6 +39,21 @@ fn plain_verdict(p: &AbsVal) -> Result<&Ptr, Option<String>> {
 }
 
 // TRLC-LINKS: REQ-TC-120
+/// How `words` words at `p` may leave an array that `p` came from, inside its object.
+fn array_left(p: &Ptr, words: u32, syms: &Syms) -> Option<String> {
+    let left = |(a, o): (&Array, &Int)| {
+        let o = p.offset_in(*a, o, syms);
+        let inside =
+            o.is_bot() || o.lo >= 0 && o.max_with_syms(syms) + words as i128 <= a.words as i128;
+        (!inside).then(|| {
+            let n = a.words;
+            format!("offset {o} (+{words} words) in an array of {n} words")
+        })
+    };
+    p.arrays.iter().find_map(left)
+}
+
+// TRLC-LINKS: REQ-TC-120
 /// The size assumption for an object of unknown size.
 fn size_note(name: &str, off: &Int, w: i128) -> String {
     format!(
@@ -93,6 +108,32 @@ impl Analyzer<'_> {
                 v
             );
         }
+        let left = match p {
+            // (what may leave the object is reported as that)
+            AbsVal::Ptr(p) if !matches!(v, Verdict::Oob(..)) => array_left(p, words, &self.syms),
+            _ => None,
+        };
+        if let Some(why) = left {
+            let v = Verdict::Oob(why, self.path(Some((at.fi, at.ci))));
+            self.record_access(at, (AccessKind::Array, words), (v, detail.clone()));
+        }
+        self.record_access(at, (kind, words), (v, detail));
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Reports a write through `p` to what may only be read.
+    pub(super) fn check_write(&mut self, at: At, p: &AbsVal, (kind, words): (AccessKind, u32)) {
+        let AbsVal::Ptr(p) = p else { return };
+        let hit = p.targets.keys().find(|r| self.fixed.contains(*r));
+        let Some(r) = hit.filter(|_| self.record) else {
+            return;
+        };
+        let why = format!(
+            "writes {}, which is only to be read",
+            self.regions.info(*r).name
+        );
+        let v = Verdict::Oob(why, self.path(Some((at.fi, at.ci))));
+        let detail = self.show(&AbsVal::Ptr(p.clone()));
         self.record_access(at, (kind, words), (v, detail));
     }
 
@@ -113,7 +154,11 @@ impl Analyzer<'_> {
         if p.null {
             needs.insert(NULL_NOTE.to_string());
         }
-        for (r, off) in p.targets.iter().filter(|(_, o)| !o.is_bot()) {
+        let open = |(r, o): &(&RegionId, &Int)| {
+            let roomy = self.regions.info(**r).space == space && has_room(p, o, words as i128);
+            !o.is_bot() && !roomy
+        };
+        for (r, off) in p.targets.iter().filter(open) {
             match self.target_verdict((*r, off), (words, space), st) {
                 Ok(n) => needs.extend(n),
                 Err(why) => return Verdict::Oob(why, path()),
@@ -468,6 +513,11 @@ impl Analyzer<'_> {
                 }
             })
             .collect();
+        v.extend(
+            p.arrays
+                .iter()
+                .map(|(n, o)| format!("array[{}]+{o}", n.words)),
+        );
         if p.null {
             v.push("null".into());
         }
@@ -488,4 +538,11 @@ impl Analyzer<'_> {
         }
         v.join(" | ")
     }
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// Whether `words` from the offset `off` lie in what this activation asked an allocator for.
+fn has_room(p: &Ptr, off: &Int, words: i128) -> bool {
+    let fits = |(s, d)| off.ub.is_some_and(|(t, c)| s == t && c + words <= d);
+    off.lo >= 0 && p.room.is_some_and(fits)
 }

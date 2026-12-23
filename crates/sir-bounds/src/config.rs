@@ -26,7 +26,14 @@
 //!                                             naming `ohl`, holding what they store
 //! alloc mem_alloc 0 zeroed                    allocator: null or a fresh object of at
 //!                                             least arg0 words (zeroed | raw)
+//! alloc mem_alloc_hot 0 zeroed slot=1         one that also stores the result where arg 1 points
+//! contexts 64                                 call contexts kept per function (default 12): the
+//!                                             calls beyond are merged into the last one, so the
+//!                                             verdict may become "possibly out of bounds", and
+//!                                             never "proven" for want of a context
 //! extern-data _tbl 256                        size in words of a data symbol defined in asm
+//! read-only inputs _tbl                       a store to these is an error: `inputs` is what a block class is given to
+//!                                             read (samples, channel tables, event words)
 //! asm mem_zero writes 0 0 a1-1                assembly function contract: it writes arg0
 //!                                             at word offsets 0 .. arg1-1 (reads|writes,
 //!                                             bounds: constants, aN, aN+c, aN-c, m*aN+c)
@@ -123,6 +130,18 @@ pub struct Assumption {
 /// largest value of a size argument.
 pub type EntryWith = (String, Vec<(usize, Bound, Option<String>)>, u64);
 
+/// An allocator function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alloc {
+    pub name: String,
+    /// The argument with the number of words.
+    pub size: usize,
+    /// Its objects are zero (else they hold anything).
+    pub zeroed: bool,
+    /// The argument that points to the word where it stores the result too.
+    pub slot: Option<usize>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub root: PathBuf,
@@ -132,8 +151,12 @@ pub struct Config {
     pub entries: Vec<(String, bool)>,
     /// Entries with argument contracts: (function, [(arg, size)], max for symbolic sizes).
     pub entries_with: Vec<EntryWith>,
-    pub allocs: Vec<(String, usize, bool)>,
+    pub allocs: Vec<Alloc>,
+    /// Call contexts kept per function (else [`crate::analyze::MAX_CTX`]).
+    pub contexts: Option<usize>,
     pub extern_data: Vec<(String, u32)>,
+    /// What may only be read: global data, and `inputs` for what a block class is given.
+    pub read_only: Vec<String>,
     pub asm: Vec<(String, Vec<AsmAccess>)>,
     pub blockclass: Option<BlockClass>,
     pub assumptions: Vec<Assumption>,
@@ -387,9 +410,8 @@ impl Parser<'_> {
         match l.w[0] {
             "root" | "flags" | "source" | "optimize-list" | "exclude" | "mem" => self.sources(l),
             "owned-defines" | "owned" | "defines" | "dma-reg" | "dma-tcb" => self.memory(l),
-            "entry" | "entry-any" | "entry-with" | "alloc" | "extern-data" | "havoc" => {
-                self.program(l)
-            }
+            "entry" | "entry-any" | "entry-with" | "alloc" | "contexts" | "extern-data"
+            | "read-only" | "havoc" => self.program(l),
             "asm" | "asm-ref" | "asm-pure" | "blockclass" => self.contracts(l),
             "review" | "assume" => self.accepted(l),
             d => Err(l.err(format!("unknown directive {}", d))),
@@ -574,17 +596,38 @@ impl Parser<'_> {
             "entry-with" => self.entry_with(l)?,
             "alloc" => {
                 l.need(4)?;
-                let arg = l.num(l.w[2])? as usize;
-                self.c
-                    .allocs
-                    .push((l.w[1].to_string(), arg, l.w[3] == "zeroed"));
+                self.c.allocs.push(Alloc {
+                    name: l.w[1].to_string(),
+                    size: l.num(l.w[2])? as usize,
+                    zeroed: l.w[3] == "zeroed",
+                    slot: if l.w.len() > 4 {
+                        Some(l.kv(4, "slot")? as usize)
+                    } else {
+                        None
+                    },
+                });
             }
+            "contexts" => {
+                l.need(2)?;
+                self.c.contexts = Some(l.num(l.w[1])? as usize);
+            }
+            _ => self.data(l)?,
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// What is known of global data.
+    fn data(&mut self, l: &Line) -> Result<(), String> {
+        let names = l.w[1..].iter().map(|x| x.to_string());
+        match l.w[0] {
             "extern-data" => {
                 l.need(3)?;
                 let words = l.num(l.w[2])? as u32;
                 self.c.extern_data.push((l.w[1].to_string(), words));
             }
-            _ => self.c.havoc.extend(l.w[1..].iter().map(|x| x.to_string())),
+            "read-only" => self.c.read_only.extend(names),
+            _ => self.c.havoc.extend(names),
         }
         Ok(())
     }
@@ -726,12 +769,10 @@ impl Config {
             .map(|(_, a)| a.as_slice())
     }
     // TRLC-LINKS: REQ-TC-120
-    pub fn alloc(&self, name: &str) -> Option<(usize, bool)> {
+    /// The allocator with this C or assembly name.
+    pub fn alloc(&self, name: &str) -> Option<&Alloc> {
         let c = crate::link::c_name(name);
-        self.allocs
-            .iter()
-            .find(|(n, ..)| *n == c)
-            .map(|(_, a, z)| (*a, *z))
+        self.allocs.iter().find(|a| a.name == c)
     }
 }
 
@@ -766,7 +807,8 @@ mod tests {
         let a = c.asm_contract("_mem_zero").unwrap();
         assert_eq!(a[0].hi, Bound::Arg(1, -1));
         assert_eq!(bound("2*a1-1"), Ok(Bound::ArgMul(1, 2, -1)));
-        assert_eq!(c.alloc("_mem_alloc"), Some((0, true)));
+        let alloc = c.alloc("_mem_alloc").unwrap();
+        assert_eq!((alloc.size, alloc.zeroed, alloc.slot), (0, true, None));
     }
 
     // TRLC-LINKS: REQ-TC-120

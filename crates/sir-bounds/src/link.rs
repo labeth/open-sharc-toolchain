@@ -24,6 +24,7 @@ pub fn compile(src: &Source) -> Result<Module, String> {
     args.push(src.path.clone());
     let mut o = sharc_cc::driver::parse_args(&args)?;
     o.debug = true;
+    o.array_marks = true;
     let text = std::fs::read_to_string(&src.path).map_err(|e| format!("{}: {}", src.path, e))?;
     if src.path.ends_with(".sir") {
         sharc_cc::driver::to_sir(&text, &src.path, &o)
