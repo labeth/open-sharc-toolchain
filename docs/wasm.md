@@ -55,16 +55,16 @@ only for some errors, and never a column.
 
 ## The order of Faust's fields
 
-The C++ standard leaves the order in which a call's arguments are evaluated to the compiler, and
-Faust numbers its variables while it evaluates them. A Faust built by GCC and one built by clang
-(which Emscripten is) therefore order the fields of some programs differently. Both outputs are
-correct and compute the same, but the objects differ. To compare a page's objects with native ones
-bit for bit, build the native Faust with clang too, or give both compilers the same Faust output, as
-the test does.
+Faust numbers its variables while it generates the code of a call's arguments, and C++ leaves the
+order in which arguments are evaluated to the compiler: GCC takes the last first, clang (which
+Emscripten is) the first. Both outputs were correct, but the fields and with them the object's bytes
+differed. `tools/faust-sir/patches/0004-argument-order.patch` gives the order in Faust's code, so
+a Faust of this repository writes the same output whatever compiler built it. A Faust from elsewhere
+may give other objects than the page.
 
 ## Test
 
     node --test tools/sharc-wasm/test.mjs
 
 builds each program of `crates/sharc-bench/faust` in WebAssembly and with the native tools and
-compares the objects, the images and the reports; the head of the file names its environment.
+compares Faust's output, the objects, the images and the reports; the head of the file names its environment.

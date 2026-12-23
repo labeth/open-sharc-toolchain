@@ -128,16 +128,24 @@ value in LO..=HI, which `--check-facts` confirms. The header reports
 | `src/sir_lanes.{hh,cpp}` | lane groups: independent identical channels, their block layout and `lanes` facts |
 | `src/sir_ranges.{hh,cpp}` | value ranges of the integer fields and their `range` facts |
 | `patches/0001-lang-sir-hooks.patch` | registers the backend: `build/misc/llvm.cmake`, `compiler/libcode.cpp`, `compiler/global.cpp` |
+| `patches/0002-flush-output-file.patch` | the output file is whole when a library call returns |
+| `patches/0003-wasm-json-verbatim.patch` | the WebAssembly factory's JSON keeps quotes and backslashes |
+| `patches/0004-argument-order.patch` | the same output whatever C++ compiler built Faust (docs/wasm.md) |
 | `cmake/backends.cmake`, `cmake/targets.cmake` | build configuration |
-| `build.sh` | fetch, check, patch, build |
+| `source.sh` | fetch, check and patch the source, for both builds |
+| `build.sh`, `build-wasm.sh` | build the command line, build the WebAssembly module |
+| `faust.mjs` | the WebAssembly module's calls for a page |
 
 ## Rebasing on a new Faust release
 
-1. Set `FAUST_VERSION` and `FAUST_COMMIT` in `build.sh` to the new tag and the commit it points to
+1. Set `FAUST_VERSION` and `FAUST_COMMIT` in `source.sh` to the new tag and the commit it points to
    (`git ls-remote https://github.com/grame-cncm/faust.git refs/tags/X.Y.Z^{}`).
 2. Run `build.sh`. If a patch does not apply, apply it with `git apply --3way` in `OUT/faust-X.Y.Z`, fix the
-   conflict (the patch only adds lines next to the C and Template backends' own), and save it with
-   `git diff > patches/0001-lang-sir-hooks.patch`.
+   conflict (0001 only adds lines next to the C and Template backends' own), and save it with `git diff`.
+   Then run `node --test tools/sharc-wasm/test.mjs` with the native Faust built by GCC: a new call whose arguments
+   both generate code shows as a difference in `sameFaustAsNative`. Give that test Faust's own examples too (`PROGRAMS`,
+   `OUT/faust-X.Y.Z/examples`, with `--test-name-pattern sameFaustAsNative`): the bench programs alone did not show every such call. To find the source file,
+   link the objects of a GCC build and a clang build in halves.
 3. Fix compile errors in `src/` from FIR API changes (`compiler/generator/instructions.hh`,
    `code_container.hh`).
    `src/sir_lanes.cpp` compares statements by their `-lang fir` print (`fir_instructions.hh`): a

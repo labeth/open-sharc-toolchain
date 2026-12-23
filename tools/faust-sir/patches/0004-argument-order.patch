@@ -1,0 +1,697 @@
+--- a/compiler/evaluate/eval.cpp
++++ b/compiler/evaluate/eval.cpp
+@@ -40,6 +40,7 @@
+ #include "eval.hh"
+ #include "exception.hh"
+ #include "global.hh"
++#include "in-order.hh"
+ #include "labels.hh"
+ #include "names.hh"
+ #include "patternmatcher.hh"
+@@ -104,8 +105,8 @@
+ {
+     // Init stack overflow detector
+     gGlobal->gStackOverflowDetector = stackOverflowDetector(MAX_STACK_SIZE);
+-    Tree b = a2sb(eval(boxIdent(gGlobal->gProcessName.c_str()), gGlobal->nil,
+-                       pushMultiClosureDefs(eqlist, gGlobal->nil, gGlobal->nil)));
++    Tree b = a2sb(InOrder{eval, boxIdent(gGlobal->gProcessName.c_str()), gGlobal->nil,
++                       pushMultiClosureDefs(eqlist, gGlobal->nil, gGlobal->nil)});
+ 
+     if (gGlobal->gSimplifyDiagrams) {
+         b = boxSimplification(b);
+@@ -395,16 +396,16 @@
+         return re;
+ 
+     } else if (isBoxPar(exp, e1, e2)) {
+-        return boxPar(eval(e1, visited, localValEnv), eval(e2, visited, localValEnv));
++        return InOrder{boxPar, eval(e1, visited, localValEnv), eval(e2, visited, localValEnv)};
+ 
+     } else if (isBoxRec(exp, e1, e2)) {
+-        return boxRec(eval(e1, visited, localValEnv), eval(e2, visited, localValEnv));
++        return InOrder{boxRec, eval(e1, visited, localValEnv), eval(e2, visited, localValEnv)};
+ 
+     } else if (isBoxSplit(exp, e1, e2)) {
+-        return boxSplit(eval(e1, visited, localValEnv), eval(e2, visited, localValEnv));
++        return InOrder{boxSplit, eval(e1, visited, localValEnv), eval(e2, visited, localValEnv)};
+ 
+     } else if (isBoxMerge(exp, e1, e2)) {
+-        return boxMerge(eval(e1, visited, localValEnv), eval(e2, visited, localValEnv));
++        return InOrder{boxMerge, eval(e1, visited, localValEnv), eval(e2, visited, localValEnv)};
+ 
+         // Modules
+         //--------
+@@ -437,16 +438,16 @@
+     } else if (isBoxComponent(exp, label)) {
+         const char* fname = tree2str(label);
+         Tree        eqlst = gGlobal->gReader.expandList(gGlobal->gReader.getList(fname));
+-        Tree        res   = closure(boxIdent("process"), gGlobal->nil, gGlobal->nil,
+-                                    pushMultiClosureDefs(eqlst, gGlobal->nil, gGlobal->nil));
++        Tree        res   = InOrder{closure, boxIdent("process"), gGlobal->nil, gGlobal->nil,
++                                    pushMultiClosureDefs(eqlst, gGlobal->nil, gGlobal->nil)};
+         setDefNameProperty(res, label);
+         return res;
+ 
+     } else if (isBoxLibrary(exp, label)) {
+         const char* fname = tree2str(label);
+         Tree        eqlst = gGlobal->gReader.expandList(gGlobal->gReader.getList(fname));
+-        Tree        res   = closure(boxEnvironment(), gGlobal->nil, gGlobal->nil,
+-                                    pushMultiClosureDefs(eqlst, gGlobal->nil, gGlobal->nil));
++        Tree        res   = InOrder{closure, boxEnvironment(), gGlobal->nil, gGlobal->nil,
++                                    pushMultiClosureDefs(eqlst, gGlobal->nil, gGlobal->nil)};
+         setDefNameProperty(res, label);
+         return res;
+ 
+@@ -471,57 +472,57 @@
+         const char* l1 = tree2str(label);
+         string      s1 = evalLabel(l1, visited, localValEnv);
+         Tree        l2 = tree(s1.c_str());
+-        Tree        w  = (boxVSlider(l2, tree(eval2double(cur, visited, localValEnv)),
++        Tree        w  = (InOrder{boxVSlider, l2, tree(eval2double(cur, visited, localValEnv)),
+                                      tree(eval2double(lo, visited, localValEnv)),
+                                      tree(eval2double(hi, visited, localValEnv)),
+-                                     tree(eval2double(step, visited, localValEnv))));
++                                     tree(eval2double(step, visited, localValEnv))});
+         return w;
+ 
+     } else if (isBoxHSlider(exp, label, cur, lo, hi, step)) {
+         const char* l1 = tree2str(label);
+         string      s1 = evalLabel(l1, visited, localValEnv);
+         Tree        l2 = tree(s1.c_str());
+-        Tree        w  = (boxHSlider(l2, tree(eval2double(cur, visited, localValEnv)),
++        Tree        w  = (InOrder{boxHSlider, l2, tree(eval2double(cur, visited, localValEnv)),
+                                      tree(eval2double(lo, visited, localValEnv)),
+                                      tree(eval2double(hi, visited, localValEnv)),
+-                                     tree(eval2double(step, visited, localValEnv))));
++                                     tree(eval2double(step, visited, localValEnv))});
+         return w;
+ 
+     } else if (isBoxNumEntry(exp, label, cur, lo, hi, step)) {
+         const char* l1 = tree2str(label);
+         string      s1 = evalLabel(l1, visited, localValEnv);
+         Tree        l2 = tree(s1.c_str());
+-        Tree        w  = (boxNumEntry(l2, tree(eval2double(cur, visited, localValEnv)),
++        Tree        w  = (InOrder{boxNumEntry, l2, tree(eval2double(cur, visited, localValEnv)),
+                                       tree(eval2double(lo, visited, localValEnv)),
+                                       tree(eval2double(hi, visited, localValEnv)),
+-                                      tree(eval2double(step, visited, localValEnv))));
++                                      tree(eval2double(step, visited, localValEnv))});
+         return w;
+ 
+     } else if (isBoxSoundfile(exp, label, chan)) {
+         const char* l1 = tree2str(label);
+         string      l2 = evalLabel(l1, visited, localValEnv);
+-        return boxSoundfile(tree(l2.c_str()), tree(eval2int(chan, visited, localValEnv)));
++        return InOrder{boxSoundfile, tree(l2.c_str()), tree(eval2int(chan, visited, localValEnv))};
+ 
+     } else if (isBoxVGroup(exp, label, arg)) {
+         const char* l1 = tree2str(label);
+         string      l2 = evalLabel(l1, visited, localValEnv);
+-        return boxVGroup(tree(l2.c_str()), eval(arg, visited, localValEnv));
++        return InOrder{boxVGroup, tree(l2.c_str()), eval(arg, visited, localValEnv)};
+ 
+     } else if (isBoxHGroup(exp, label, arg)) {
+         const char* l1 = tree2str(label);
+         string      l2 = evalLabel(l1, visited, localValEnv);
+-        return boxHGroup(tree(l2.c_str()), eval(arg, visited, localValEnv));
++        return InOrder{boxHGroup, tree(l2.c_str()), eval(arg, visited, localValEnv)};
+ 
+     } else if (isBoxTGroup(exp, label, arg)) {
+         const char* l1 = tree2str(label);
+         string      l2 = evalLabel(l1, visited, localValEnv);
+-        return boxTGroup(tree(l2.c_str()), eval(arg, visited, localValEnv));
++        return InOrder{boxTGroup, tree(l2.c_str()), eval(arg, visited, localValEnv)};
+ 
+     } else if (isBoxHBargraph(exp, label, lo, hi)) {
+         const char* l1 = tree2str(label);
+         string      l2 = evalLabel(l1, visited, localValEnv);
+-        return boxHBargraph(tree(l2.c_str()), tree(eval2double(lo, visited, localValEnv)),
+-                            tree(eval2double(hi, visited, localValEnv)));
++        return InOrder{boxHBargraph, tree(l2.c_str()), tree(eval2double(lo, visited, localValEnv)),
++                            tree(eval2double(hi, visited, localValEnv))};
+ 
+     } else if (isBoxMetadata(exp, e1, e2)) {
+         gGlobal->gMetaDataSet[hd(e2)].insert(tl(e2));
+@@ -530,8 +531,8 @@
+     } else if (isBoxVBargraph(exp, label, lo, hi)) {
+         const char* l1 = tree2str(label);
+         string      l2 = evalLabel(l1, visited, localValEnv);
+-        return boxVBargraph(tree(l2.c_str()), tree(eval2double(lo, visited, localValEnv)),
+-                            tree(eval2double(hi, visited, localValEnv)));
++        return InOrder{boxVBargraph, tree(l2.c_str()), tree(eval2double(lo, visited, localValEnv)),
++                            tree(eval2double(hi, visited, localValEnv))};
+ 
+         // Lambda calculus
+         //----------------
+@@ -544,7 +545,7 @@
+         return eval(body, visited, pushMultiClosureDefs(expandedldef, visited, localValEnv));
+ 
+     } else if (isBoxAppl(exp, fun, arg)) {
+-        return applyList(eval(fun, visited, localValEnv), revEvalList(arg, visited, localValEnv));
++        return InOrder{applyList, eval(fun, visited, localValEnv), revEvalList(arg, visited, localValEnv)};
+ 
+     } else if (isBoxAbstr(exp)) {
+         // it is an abstraction : return a closure
+@@ -656,7 +657,7 @@
+                 for (int j = o3 - 2; j >= 0; j--) {
+                     b = boxPar(boxInt(wr[j]), b);
+                 }
+-                return boxRoute(boxInt(w1[0]), boxInt(w2[0]), b);
++                return InOrder{boxRoute, boxInt(w1[0]), boxInt(w2[0]), b};
+             } else {
+                 evalerror(getDefFileProp(exp), getDefLineProp(exp),
+                           "invalid route expression, parameters should be numbers", exp);
+@@ -810,7 +811,9 @@
+     if (isBoxNumeric(pattern, v)) {
+         return v;
+     } else if (isBoxPatternOp(pattern, n, t1, t2)) {
+-        return tree(n, patternSimplification(t1), patternSimplification(t2));
++        Tree left  = patternSimplification(t1);
++        Tree right = patternSimplification(t2);
++        return tree(n, left, right);
+     } else {
+         return pattern;
+     }
+@@ -995,7 +998,7 @@
+ {
+     if (num == 0) {
+         // zero iteration: return neutral circuit (0->0) for parallel composition
+-        return boxRoute(boxInt(0), boxInt(0), boxPar(boxInt(0), boxInt(0)));
++        return InOrder{boxRoute, boxInt(0), boxInt(0), InOrder{boxPar, boxInt(0), boxInt(0)}};
+     } else {
+         Tree res = eval(body, visited, pushValueDef(id, tree(num - 1), localValEnv));
+         for (int i = num - 2; i >= 0; i--) {
+@@ -1036,7 +1039,7 @@
+         }
+         return bus;
+     } else {
+-        return boxRoute(boxInt(0), boxInt(0), boxPar(boxInt(0), boxInt(0)));
++        return InOrder{boxRoute, boxInt(0), boxInt(0), InOrder{boxPar, boxInt(0), boxInt(0)}};
+     }
+ }
+ 
+@@ -1081,12 +1084,12 @@
+ static Tree iterateSum(Tree id, int num, Tree body, Tree visited, Tree localValEnv)
+ {
+     if (num == 0) {
+-        return boxRoute(boxInt(0), boxInt(0), boxPar(boxInt(0), boxInt(0)));
++        return InOrder{boxRoute, boxInt(0), boxInt(0), InOrder{boxPar, boxInt(0), boxInt(0)}};
+     } else {
+         Tree res = eval(body, visited, pushValueDef(id, tree(0), localValEnv));
+         for (int i = 1; i < num; i++) {
+-            res = boxSeq(boxPar(res, eval(body, visited, pushValueDef(id, tree(i), localValEnv))),
+-                         boxPrim2(sigAdd));
++            res = InOrder{boxSeq, boxPar(res, eval(body, visited, pushValueDef(id, tree(i), localValEnv))),
++                         boxPrim2(sigAdd)};
+         }
+         return res;
+     }
+@@ -1107,12 +1110,12 @@
+ static Tree iterateProd(Tree id, int num, Tree body, Tree visited, Tree localValEnv)
+ {
+     if (num == 0) {
+-        return boxRoute(boxInt(0), boxInt(0), boxPar(boxInt(0), boxInt(0)));
++        return InOrder{boxRoute, boxInt(0), boxInt(0), InOrder{boxPar, boxInt(0), boxInt(0)}};
+     } else {
+         Tree res = eval(body, visited, pushValueDef(id, tree(0), localValEnv));
+         for (int i = 1; i < num; i++) {
+-            res = boxSeq(boxPar(res, eval(body, visited, pushValueDef(id, tree(i), localValEnv))),
+-                         boxPrim2(sigMul));
++            res = InOrder{boxSeq, boxPar(res, eval(body, visited, pushValueDef(id, tree(i), localValEnv))),
++                         boxPrim2(sigMul)};
+         }
+         return res;
+     }
+@@ -1217,8 +1220,8 @@
+         state2 = PM::apply_pattern_matcher(automat, state, hd(larg), result, envVect);
+         if (state2 >= 0 && isNil(result)) {
+             // We need to continue the pattern matching
+-            return applyList(boxPatternMatcher(automat, state2, vec2list(envVect), originalRules,
+-                                               cons(hd(larg), revParamList)),
++            return applyList(InOrder{boxPatternMatcher, automat, state2, vec2list(envVect), originalRules,
++                                               cons(hd(larg), revParamList)},
+                              tl(larg));
+         } else if (state2 < 0) {
+             stringstream error;
+@@ -1456,7 +1459,7 @@
+     if (isNil(rules)) {
+         return gGlobal->nil;
+     } else {
+-        return cons(evalRule(hd(rules), env), evalRuleList(tl(rules), env));
++        return InOrder{cons, evalRule(hd(rules), env), evalRuleList(tl(rules), env)};
+     }
+ }
+ 
+@@ -1476,7 +1479,7 @@
+     if (isNil(patterns)) {
+         return gGlobal->nil;
+     } else {
+-        return cons(evalPattern(hd(patterns), env), evalPatternList(tl(patterns), env));
++        return InOrder{cons, evalPattern(hd(patterns), env), evalPatternList(tl(patterns), env)};
+     }
+ }
+ 
+--- a/compiler/generator/instructions_compiler.cpp
++++ b/compiler/generator/instructions_compiler.cpp
+@@ -777,11 +777,19 @@
+     else if (isSigSoundfile(sig, label)) {
+         return generateSoundfile(sig, label);
+     } else if (isSigSoundfileLength(sig, sf, x)) {
+-        return generateCacheCode(sig, generateSoundfileLength(sig, CS(sf), CS(x)));
++        ValueInst* file = CS(sf);
++        ValueInst* part = CS(x);
++        return generateCacheCode(sig, generateSoundfileLength(sig, file, part));
+     } else if (isSigSoundfileRate(sig, sf, x)) {
+-        return generateCacheCode(sig, generateSoundfileRate(sig, CS(sf), CS(x)));
++        ValueInst* file = CS(sf);
++        ValueInst* part = CS(x);
++        return generateCacheCode(sig, generateSoundfileRate(sig, file, part));
+     } else if (isSigSoundfileBuffer(sig, sf, x, y, z)) {
+-        return generateCacheCode(sig, generateSoundfileBuffer(sig, CS(sf), CS(x), CS(y), CS(z)));
++        ValueInst* file    = CS(sf);
++        ValueInst* channel = CS(x);
++        ValueInst* part    = CS(y);
++        ValueInst* index   = CS(z);
++        return generateCacheCode(sig, generateSoundfileBuffer(sig, file, channel, part, index));
+     }
+ 
+     else if (isSigAttach(sig, x, y)) {
+@@ -972,7 +980,11 @@
+     } else if ((opcode == kMul) && isMinusOne(a2)) {
+         return IB::genMinusInst(CS(a1));
+     } else {
+-        return generateCacheCode(sig, IB::genBinopInst(opcode, CS(a1), CS(a2)));
++        // the code of an argument numbers its variables: C++ leaves the order of a call's
++        // arguments open, so it is given here (and wherever two of them generate code)
++        ValueInst* left  = CS(a1);
++        ValueInst* right = CS(a2);
++        return generateCacheCode(sig, IB::genBinopInst(opcode, left, right));
+     }
+ }
+ 
+@@ -1770,16 +1782,26 @@
+     string vname = load_value->fAddress->getName();
+ 
+     switch (getCertifiedSigType(sig)->variability()) {
+-        case kKonst:
+-            pushInitMethod(IB::genStoreArrayStructVar(vname, CS(wi), CS(ws)));
++        case kKonst: {
++            ValueInst* index = CS(wi);
++            ValueInst* value = CS(ws);
++            pushInitMethod(IB::genStoreArrayStructVar(vname, index, value));
+             break;
+-        case kBlock:
+-            pushComputeBlockMethod(IB::genStoreArrayStructVar(vname, CS(wi), CS(ws)));
++        }
++        case kBlock: {
++            ValueInst* index = CS(wi);
++            ValueInst* value = CS(ws);
++            pushComputeBlockMethod(IB::genStoreArrayStructVar(vname, index, value));
+             break;
+-        default:
+-            pushComputeDSPMethod(IB::genControlInst(
+-                getConditionCode(sig), IB::genStoreArrayStructVar(vname, CS(wi), CS(ws))));
++        }
++        default: {
++            ValueInst* cond  = getConditionCode(sig);
++            ValueInst* index = CS(wi);
++            ValueInst* value = CS(ws);
++            pushComputeDSPMethod(
++                IB::genControlInst(cond, IB::genStoreArrayStructVar(vname, index, value)));
+             break;
++        }
+     }
+ 
+     // Return table access
+@@ -1926,8 +1948,9 @@
+     }
+     */
+ 
+-    pushComputeDSPMethod(
+-        IB::genControlInst(getConditionCode(sig), IB::genStoreStructVar(vperm, CS(e))));
++    ValueInst* cond  = getConditionCode(sig);
++    ValueInst* value = CS(e);
++    pushComputeDSPMethod(IB::genControlInst(cond, IB::genStoreStructVar(vperm, value)));
+     return IB::genLoadStackVar(vtemp);
+ }
+ 
+--- a/compiler/propagate/propagate.cpp
++++ b/compiler/propagate/propagate.cpp
+@@ -25,6 +25,7 @@
+ #include "exception.hh"
+ #include "floats.hh"
+ #include "global.hh"
++#include "in-order.hh"
+ #include "labels.hh"
+ #include "names.hh"
+ #include "ppbox.hh"
+@@ -265,7 +266,8 @@
+     else if (isBoxWaveform(box)) {
+         faustassert(lsig.size() == 0);
+         const tvec br = box->branches();
+-        return listConcat(makeList(sigInt(int(br.size()))), makeList(sigWaveform(br)));
++        Tree       size = sigInt(int(br.size()));
++        return listConcat(makeList(size), makeList(sigWaveform(br)));
+     }
+ 
+     else if (isBoxFConst(box, type, name, file)) {
+@@ -331,7 +333,7 @@
+             if (gGlobal->gEnableFlag) {
+                 // special case for sigEnable that requires a transformation
+                 // enable(X,Y) -> sigControl(X*Y, Y!=0)
+-                return makeList(sigControl(sigMul(lsig[0], lsig[1]), sigNE(lsig[1], sigReal(0.0))));
++                return makeList(InOrder{sigControl, sigMul(lsig[0], lsig[1]), sigNE(lsig[1], sigReal(0.0))});
+             } else {
+                 // If gEnableFlag is false we replace enable by a simple multiplication
+                 return makeList(sigMul(lsig[0], lsig[1]));
+@@ -421,7 +423,7 @@
+         lsig2[1] = sigSoundfileRate(soundfile, part);
+ 
+         // compute bound limited read index : int(max(0, min(ridx,length-1)))
+-        Tree ridx = sigMax(sigInt(0), sigMin(lsig[1], sigSub(lsig2[0], sigInt(1))));
++        Tree ridx = InOrder{sigMax, sigInt(0), sigMin(lsig[1], sigSub(lsig2[0], sigInt(1)))};
+         for (int i1 = 0; i1 < c; i1++) {
+             lsig2[i1 + 2] = sigSoundfileBuffer(soundfile, sigInt(i1), part, ridx);
+         }
+@@ -460,8 +462,9 @@
+         getBoxType(t2, &in2, &out2);
+ 
+         // No restriction in connection
+-        return listConcat(propagate(slotenv, path, t1, listRange(lsig, 0, in1)),
+-                          propagate(slotenv, path, t2, listRange(lsig, in1, in1 + in2)));
++        siglist l1 = propagate(slotenv, path, t1, listRange(lsig, 0, in1));
++        siglist l2 = propagate(slotenv, path, t2, listRange(lsig, in1, in1 + in2));
++        return listConcat(l1, l2);
+     }
+ 
+     else if (isBoxSplit(box, t1, t2)) {
+--- a/compiler/transform/sigPromotion.cpp
++++ b/compiler/transform/sigPromotion.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include "floats.hh"
+ #include "global.hh"
++#include "in-order.hh"
+ #include "ppsig.hh"
+ #include "prim2.hh"
+ #include "sigPromotion.hh"
+@@ -34,6 +35,14 @@
+ 
+ using namespace std;
+ 
++namespace {
++/** sigBinOp of one operation, for InOrder (sigBinOp itself has overloads). */
++struct BinaryOf {
++    int  fOp;
++    Tree operator()(Tree x, Tree y) const { return sigBinOp(fOp, x, y); }
++};
++}  // namespace
++
+ SignalTypePrinter::SignalTypePrinter(Tree L)
+ {
+     // Check that the root tree is properly type annotated
+@@ -293,7 +302,7 @@
+ 
+     // Delay
+     else if (isSigDelay(sig, x, y)) {
+-        return sigDelay(self(x), smartIntCast(getCertifiedSigType(y), self(y)));
++        return InOrder{sigDelay, self(x), smartIntCast(getCertifiedSigType(y), self(y))};
+     }
+ 
+     // Binary operations
+@@ -315,16 +324,16 @@
+             case kNE:
+                 if (tx->nature() == ty->nature()) {
+                     // same nature => no promotion needed
+-                    return sigBinOp(op, self(x), self(y));
++                    return InOrder{BinaryOf{op}, self(x), self(y)};
+                 } else {
+                     // float promotion needed
+-                    return sigBinOp(op, smartFloatCast(tx, self(x)), smartFloatCast(ty, self(y)));
++                    return InOrder{BinaryOf{op}, smartFloatCast(tx, self(x)), smartFloatCast(ty, self(y))};
+                 }
+ 
+             case kRem:
+                 if (tx->nature() == kInt && ty->nature() == kInt) {
+                     // int arguments => no promotion needed
+-                    return sigBinOp(op, self(x), self(y));
++                    return InOrder{BinaryOf{op}, self(x), self(y)};
+                 } else {
+                     // float promotion needed, rem (%) replaced by fmod
+                     vector<Tree> lsig = {smartFloatCast(tx, self(x)), smartFloatCast(ty, self(y))};
+@@ -342,14 +351,14 @@
+                     gWarningMessages.push_back(error.str());
+                 }
+                 // the result of a division is always a float
+-                return sigBinOp(op, smartFloatCast(tx, self(x)), smartFloatCast(ty, self(y)));
++                return InOrder{BinaryOf{op}, smartFloatCast(tx, self(x)), smartFloatCast(ty, self(y))};
+             }
+ 
+             case kAND:
+             case kOR:
+             case kXOR:
+                 // these operations require integers
+-                return sigBinOp(op, smartIntCast(tx, self(x)), smartIntCast(ty, self(y)));
++                return InOrder{BinaryOf{op}, smartIntCast(tx, self(x)), smartIntCast(ty, self(y))};
+             case kLsh:
+             case kARsh:
+             case kLRsh: {
+@@ -362,11 +371,11 @@
+                     gWarningMessages.push_back(error.str());
+                 }
+                 // these operations require integers
+-                return sigBinOp(op, smartIntCast(tx, self(x)), smartIntCast(ty, self(y)));
++                return InOrder{BinaryOf{op}, smartIntCast(tx, self(x)), smartIntCast(ty, self(y))};
+             }
+ 
+             default:
+-                return sigBinOp(op, self(x), self(y));
++                return InOrder{BinaryOf{op}, self(x), self(y)};
+         }
+     }
+ 
+@@ -390,11 +399,11 @@
+ 
+         if (tx->nature() == ty->nature()) {
+             // same nature => no promotion needed
+-            return sigSelect2(smartIntCast(ts, self(sel)), self(x), self(y));
++            return InOrder{sigSelect2, smartIntCast(ts, self(sel)), self(x), self(y)};
+         } else {
+             // float promotion needed
+-            return sigSelect2(smartIntCast(ts, self(sel)), smartFloatCast(tx, self(x)),
+-                              smartFloatCast(ty, self(y)));
++            return InOrder{sigSelect2, smartIntCast(ts, self(sel)), smartFloatCast(tx, self(x)),
++                              smartFloatCast(ty, self(y))};
+         }
+     }
+ 
+@@ -410,32 +419,32 @@
+     // Tables
+     else if (isSigRDTbl(sig, tb, ri)) {
+         Type tx = getCertifiedSigType(ri);
+-        return sigRDTbl(self(tb), smartIntCast(tx, self(ri)));
++        return InOrder{sigRDTbl, self(tb), smartIntCast(tx, self(ri))};
+     }
+ 
+     else if (isSigWRTbl(sig, size, gen, wi, ws)) {
+         if (wi == gGlobal->nil) {
+             // rdtable
+-            return sigWRTbl(self(size), self(gen));
++            return InOrder{sigWRTbl, self(size), self(gen), gGlobal->nil, gGlobal->nil};
+         } else {
+             // rwtable
+             Type tx = getCertifiedSigType(wi);
+             Type t1 = getCertifiedSigType(gen);
+             Type t2 = getCertifiedSigType(ws);
+-            return sigWRTbl(self(size), self(gen), smartIntCast(tx, self(wi)),
+-                            smartCast(t1, t2, self(ws)));
++            return InOrder{sigWRTbl, self(size), self(gen), smartIntCast(tx, self(wi)),
++                            smartCast(t1, t2, self(ws))};
+         }
+     }
+ 
+     // Soundfiles
+     else if (isSigSoundfileLength(sig, sf, part)) {
+-        return sigSoundfileLength(self(sf), smartIntCast(getCertifiedSigType(part), self(part)));
++        return InOrder{sigSoundfileLength, self(sf), smartIntCast(getCertifiedSigType(part), self(part))};
+     } else if (isSigSoundfileRate(sig, sf, part)) {
+-        return sigSoundfileRate(self(sf), smartIntCast(getCertifiedSigType(part), self(part)));
++        return InOrder{sigSoundfileRate, self(sf), smartIntCast(getCertifiedSigType(part), self(part))};
+     } else if (isSigSoundfileBuffer(sig, sf, chan, part, ri)) {
+-        return sigSoundfileBuffer(self(sf), self(chan),
++        return InOrder{sigSoundfileBuffer, self(sf), self(chan),
+                                   smartIntCast(getCertifiedSigType(part), self(part)),
+-                                  smartIntCast(getCertifiedSigType(ri), self(ri)));
++                                  smartIntCast(getCertifiedSigType(ri), self(ri))};
+     }
+ 
+     // All UI items with range (vslider, hslider, nentry) are treated
+@@ -444,12 +453,12 @@
+     // Bargraph
+     else if (isSigHBargraph(sig, label, min, max, t0)) {
+         Type tx0 = getCertifiedSigType(t0);
+-        return sigHBargraph(label, self(min), self(max), smartFloatCast(tx0, self(t0)));
++        return InOrder{sigHBargraph, label, self(min), self(max), smartFloatCast(tx0, self(t0))};
+     }
+ 
+     else if (isSigVBargraph(sig, label, min, max, t0)) {
+         Type tx0 = getCertifiedSigType(t0);
+-        return sigVBargraph(label, self(min), self(max), smartFloatCast(tx0, self(t0)));
++        return InOrder{sigVBargraph, label, self(min), self(max), smartFloatCast(tx0, self(t0))};
+     }
+ 
+     // Waveform
+@@ -543,7 +552,7 @@
+ 
+     if (isSigBinOp(sig, &op, x, y)) {
+         if (isBoolOpcode(op)) {
+-            return sigIntCast(sigBinOp(op, self(x), self(y)));
++            return sigIntCast(InOrder{BinaryOf{op}, self(x), self(y)});
+         } else {
+             return SignalIdentity::transformation(sig);
+         }
+@@ -557,7 +566,7 @@
+ {
+     Tree sel, x, y;
+     if (isSigSelect2(sig, sel, x, y)) {
+-        return sigSelect2(self(sel), sigFloatCast(self(x)), sigFloatCast(self(y)));
++        return InOrder{sigSelect2, self(sel), sigFloatCast(self(x)), sigFloatCast(self(y))};
+     } else {
+         // Other cases => identity transformation
+         return SignalIdentity::transformation(sig);
+@@ -588,7 +597,7 @@
+                   << endl;
+             gWarningMessages.push_back(error.str());
+         }
+-        return sigRDTbl(self(tbl), sigMax(sigInt(0), sigMin(self(ri), sigInt(size - 1))));
++        return InOrder{sigRDTbl, self(tbl), InOrder{sigMax, sigInt(0), InOrder{sigMin, self(ri), sigInt(size - 1)}}};
+     } else {
+         // Other cases => identity transformation
+         return SignalIdentity::transformation(sig);
+@@ -619,8 +628,8 @@
+                   << endl;
+             gWarningMessages.push_back(error.str());
+         }
+-        return sigWRTbl(self(size_aux), self(gen),
+-                        sigMax(sigInt(0), sigMin(self(wi), sigInt(size - 1))), self(ws));
++        return InOrder{sigWRTbl, self(size_aux), self(gen),
++                        InOrder{sigMax, sigInt(0), InOrder{sigMin, self(wi), sigInt(size - 1)}}, self(ws)};
+     } else {
+         // Other cases => identity transformation
+         return SignalIdentity::transformation(sig);
+@@ -658,7 +667,7 @@
+                       << "] is outside of integer range in " << ppsig(sig, MAX_ERROR_SIZE) << endl;
+                 gWarningMessages.push_back(error.str());
+             }
+-            return sigIntCast(sigMin(sigReal(INT32_MAX), sigMax(x, sigReal(INT32_MIN))));
++            return sigIntCast(InOrder{sigMin, sigReal(INT32_MAX), sigMax(x, sigReal(INT32_MIN))});
+         }
+     }
+ 
+@@ -708,12 +717,12 @@
+     // Add FTZ on real signals only
+     if (getCertifiedSigType(l)->nature() == kReal) {
+         if (gGlobal->gFTZMode == 1) {
+-            return sigSelect2(sigGT(sigAbs(l), sigReal(inummin())), sigReal(0.0), l);
++            return InOrder{sigSelect2, InOrder{sigGT, sigAbs(l), sigReal(inummin())}, sigReal(0.0), l};
+         } else if (gGlobal->gFTZMode == 2) {
+             if (gGlobal->gFloatSize == 1) {
+-                return sigSelect2(sigAND(sigBitCast(l), sigInt(inummax())), sigReal(0.0), l);
++                return InOrder{sigSelect2, InOrder{sigAND, sigBitCast(l), sigInt(inummax())}, sigReal(0.0), l};
+             } else if (gGlobal->gFloatSize == 2) {
+-                return sigSelect2(sigAND(sigBitCast(l), sigInt64(inummax())), sigReal(0.0), l);
++                return InOrder{sigSelect2, InOrder{sigAND, sigBitCast(l), sigInt64(inummax())}, sigReal(0.0), l};
+             }
+         }
+     }
+@@ -786,28 +795,28 @@
+                     std::cout << "ADD\n";
+                 }
+                 // (f + g)' = f' + g'
+-                d = sigAdd(self(x), self(y));
++                d = InOrder{sigAdd, self(x), self(y)};
+                 break;
+             case kSub:
+                 if (gGlobal->gDetailsSwitch) {
+                     std::cout << "SUB\n";
+                 }
+                 // (f - g)' = f' - g'
+-                d = sigSub(self(x), self(y));
++                d = InOrder{sigSub, self(x), self(y)};
+                 break;
+             case kMul:
+                 if (gGlobal->gDetailsSwitch) {
+                     std::cout << "MUL\n";
+                 }
+                 // (f * g)' = f' * g + f * g'
+-                d = sigAdd(sigMul(self(x), y), sigMul(x, self(y)));
++                d = InOrder{sigAdd, sigMul(self(x), y), sigMul(x, self(y))};
+                 break;
+             case kDiv:
+                 if (gGlobal->gDetailsSwitch) {
+                     std::cout << "DIV\n";
+                 }
+                 // (f / g)' = (f' * g - f * g') / (g * g)
+-                d = sigDiv(sigSub(sigMul(self(x), y), sigMul(x, self(y))), sigMul(y, y));
++                d = InOrder{sigDiv, InOrder{sigSub, sigMul(self(x), y), sigMul(x, self(y))}, sigMul(y, y)};
+                 break;
+             case kRem:
+                 // NB, this *is* the modulo operator (not the remainder primitive).
+@@ -816,7 +825,7 @@
+                 }
+                 // (f % g)' = f' - g' * floor(f / g), sin(pi * f / g) != 0
+                 // TODO: use `sigSelect2` to handle the indeterminate case?
+-                d = sigSub(self(x), sigMul(self(y), sigFloor(sigDiv(x, y))));
++                d = InOrder{sigSub, self(x), InOrder{sigMul, self(y), sigFloor(sigDiv(x, y))}};
+                 break;
+             case kLsh:
+             case kARsh:
+@@ -845,7 +854,7 @@
+                 if (gGlobal->gDetailsSwitch) {
+                     std::cout << "Unhandled sigBinOp: " << op << "\n";
+                 }
+-                d = sigBinOp(op, self(x), self(y));
++                d = InOrder{BinaryOf{op}, self(x), self(y)};
+                 break;
+         }
+     }
+@@ -908,12 +917,12 @@
+             //
+             // e.g. let y(p) = 2p, and x(t - 2p, p) = px(t - 2p):
+             //     dx/dp = x(t - 2p) - 2p d/dt x(t - 2p)
+-            d = sigSub(self(x), sigMul(self(y),
++            d = InOrder{sigSub, self(x), InOrder{sigMul, self(y),
+                                        // derivative calculated numerically wrt. sample index:
+                                        // d/dn(x[n]) = (x[n] - x[n-1]) / 1
+                                        // This is equivalent to convolution with a differentiated
+                                        // rectangular pulse of 1-sample duration.
+-                                       sigSub(sigDelay(x, y), sigDelay(x, sigAdd(y, sigInt(1))))));
++                                       InOrder{sigSub, sigDelay(x, y), sigDelay(x, sigAdd(y, sigInt(1)))}}};
+         }
+     }
+ 
+--- /dev/null
++++ b/compiler/tlib/in-order.hh
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Part of the patches of tools/faust-sir (open-sharc-toolchain).
++#ifndef _IN_ORDER_HH_
++#define _IN_ORDER_HH_
++
++#include "tree.hh"
++
++/**
++ * The tree a function makes of its arguments, built one after the other: InOrder{f, a, b} is
++ * f(a, b) with a before b. C++ leaves the order of a call's arguments open and gives that of a
++ * braced list. New trees are numbered as they are built and the numbers decide the order of the
++ * generated code, which must not depend on the C++ compiler.
++ */
++struct InOrder {
++    Tree fTree;
++    template <class F, class... Args>
++    InOrder(F make, Args... args) : fTree(make(args...))
++    {
++    }
++    operator Tree() const { return fTree; }
++};
++
++#endif
