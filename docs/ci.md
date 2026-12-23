@@ -8,6 +8,7 @@
 | `clippy` | `cargo fmt --check` on this workspace's own packages (not the siblings' path dependencies), `cargo clippy --workspace --all-targets -- -D warnings`, and the same with `--all-features`, on Rust 1.94.0 (the toolchain the agents use; bump `RUST_VERSION` together with the local toolchain) |
 | `test-build` | compiles every test of the workspace once with the Cargo profile `ci-test` (below) and archives them with `cargo nextest archive`; runs the doctests, which nextest does not |
 | `test-shard` | one job per slice of the archived tests (`--partition slice:k/n`), all running at once; see below |
+| `wasm` | builds the toolchain and Faust as WebAssembly modules and compares what they write with the native tools, byte for byte (docs/wasm.md); Faust's module is kept in the cache until its sources change |
 | `bench-release` | weekly and on manual dispatch: the `-ffast-math` and `-Os` benchmark budgets (`cargo test --release -p sharc-bench -- --ignored`) |
 | `deny` | `cargo deny check` (advisories, licences, bans, sources) against `deny.toml` (this repository's licence allow-list), and `check licenses` for every other workspace with a tracked `Cargo.lock` (`fuzz/`) |
 | `model` | builds the engineering-model-go CLIs at a pinned commit and runs `model/generate.sh` (validation at the model's tier) and uploads the rendered documentation as the artifact `model-docs` |
