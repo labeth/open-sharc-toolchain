@@ -28,6 +28,7 @@ pub mod dagsplit;
 pub mod dp;
 pub mod driver;
 mod emit;
+pub mod endcheck;
 pub mod frame;
 pub mod fstream;
 pub mod hooks;
@@ -1982,6 +1983,7 @@ fn finish_checks(mf: &mut MFunc) -> Result<(), Unsupported> {
     simd::check_stack_free(mf).map_err(Unsupported)?;
     loopcheck::check(mf).map_err(Unsupported)?;
     loopcheck::check_abi(mf).map_err(Unsupported)?;
+    endcheck::check(mf).map_err(Unsupported)?;
     if mf.fast_interrupt {
         frame::fast_interrupt_registers(mf)?;
     }

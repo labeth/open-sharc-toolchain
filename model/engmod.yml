@@ -750,6 +750,7 @@ publications:
   - REQ-TC-1603
   - REQ-TC-1604
   - REQ-TC-1605
+  - REQ-TC-1606
 inferenceHints:
   exclude:
   - target/**
