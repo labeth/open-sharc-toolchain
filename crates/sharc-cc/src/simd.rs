@@ -38,6 +38,7 @@
 
 mod analyse;
 mod emit;
+mod mixed;
 mod verify;
 
 use crate::mir::{Class, MFunc, Reg};

@@ -1754,7 +1754,15 @@ impl<'a> Sim<'a> {
     /// The data-register memory accesses of SIMD mode ([`Self::exec_simd`]).
     // TRLC-LINKS: REQ-TC-052
     fn simd_access(&mut self, mi: &MI, pc: usize) -> Result<(), Stop> {
+        if self.one_value_move(mi) {
+            return self.exec_sisd(mi, pc);
+        }
         match mi {
+            // PX has no complement: the transfer fills both elements (PGR table 4-43).
+            MI::Mov(None, Reg::R(d), Reg::Sys(Sys::Px)) => {
+                self.mov(Reg::R(*d), Reg::Sys(Sys::Px));
+                self.s[*d as usize] = self.r[*d as usize];
+            }
             MI::Li(Reg::R(d), imm) => {
                 // PGR 9-62: type 17 immediate load writes both PEx and PEy in SIMD mode.
                 let v = self.imm(imm)?;
@@ -1790,6 +1798,21 @@ impl<'a> Sim<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether `mi` moves one value in SIMD mode as in SISD mode: a long-word move of PX
+    /// (PGR 7-48), PEx's register to PX (PGR table 4-44: no implicit move), or a data
+    /// register and a native 40-bit word (PGR 7-44: only the explicit access).
+    // TRLC-LINKS: REQ-TC-1590
+    fn one_value_move(&mut self, mi: &MI) -> bool {
+        match mi {
+            MI::Mov(None, Reg::Sys(Sys::Px), Reg::R(_)) => true,
+            MI::Ld(r, _, _) | MI::St(r, _, _) if *r == Reg::Sys(Sys::Px) => true,
+            MI::Ld(Reg::R(_), _, a) | MI::St(Reg::R(_), _, a) => {
+                self.addr(a).is_ok_and(|(ad, _)| self.is_wide(ad))
+            }
+            _ => false,
+        }
     }
 
     /// Transfers control to address `t`; true when the harness return address is reached.

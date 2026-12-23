@@ -2919,6 +2919,77 @@ fn pipeline_and_allocate(
     base: &MFunc,
     attrs: &sir::FuncAttrs,
 ) -> Result<(MFunc, std::collections::BTreeSet<mir::Reg>), Unsupported> {
+    let mut got = match pipeline_and_allocate_once(base, attrs) {
+        Ok(g) if g.0.pair40.is_empty() => return Ok(g),
+        Ok(g) => Some(g),
+        // A paired form the later passes cannot take: the function without.
+        Err(_) if has_pair40_candidate(base) => None,
+        Err(e) => return Err(e),
+    };
+    // A paired loop of 40-bit values is kept by the kernel it got, against the kernel the
+    // same loop gets unpaired: a form that came out no shorter per iteration is refused for
+    // that loop and the function compiled again.
+    let mut plain = base.clone();
+    plain.pair40_off = true;
+    let plain = pipeline_and_allocate_once(&plain, attrs)?;
+    let mut trial = base.clone();
+    while let Some(g) = &got {
+        let slow = pair40_slower(&g.0, &plain.0);
+        if slow.is_empty() {
+            break;
+        }
+        for (l, form) in slow {
+            *trial.no_pair40.entry(l).or_default() |= form;
+        }
+        got = pipeline_and_allocate_once(&trial, attrs).ok();
+    }
+    Ok(got.filter(|g| !g.0.pair40.is_empty()).unwrap_or(plain))
+}
+
+// TRLC-LINKS: REQ-TC-1591
+/// Whether `mf` has a DO loop that moves a 40-bit value (a candidate of crate::simd's
+/// pairing of 40-bit loops).
+fn has_pair40_candidate(mf: &MFunc) -> bool {
+    !mf.wide.is_empty() && mf.insts.iter().any(|m| matches!(m, mir::MI::Do(..)))
+}
+
+// TRLC-LINKS: REQ-TC-1591
+/// The paired loops of 40-bit values of the allocated function `mf` ([`MFunc::pair40`], with
+/// their forms) whose kernel (two iterations a pass, with its result stalls and with the
+/// bundles split that its registers do not fit) is no shorter
+/// than twice the kernel of the same loop in `plain`, the function compiled without pairing
+/// (the planned kernel where that loop cannot be measured). A paired loop that cannot be
+/// measured counts as no shorter.
+fn pair40_slower(mf: &MFunc, plain: &MFunc) -> Vec<(u32, u8)> {
+    // The bundles the registers do not fit are split, as in the finished function: a body is
+    // counted in the instructions it will have.
+    let split = |f: &MFunc| {
+        let mut f = f.clone();
+        bundle::finalize(&mut f);
+        f
+    };
+    let (mf, plain) = (&split(mf), &split(plain));
+    let slower = |(l, (bound, _)): (&u32, &(i32, u8))| {
+        let twice = do_body(plain, *l).map_or(i64::from(*bound), |(n, _)| 2 * n as i64);
+        let got = do_body(mf, *l).map(|x| x.0);
+        if std::env::var_os("SHARC_CC_DUMP").is_some() {
+            eprintln!(
+                "{}: 40-bit loop {l}: kernel {got:?} for two iterations, plain twice {twice}",
+                mf.name
+            );
+        }
+        got.is_none_or(|n| n as i64 >= twice)
+    };
+    let slow = mf.pair40.iter().filter(|x| slower(*x));
+    slow.map(|(l, (_, form))| (*l, *form)).collect()
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-054, REQ-TC-385
+/// [`pipeline_and_allocate`] of `base` as it is.
+fn pipeline_and_allocate_once(
+    base: &MFunc,
+    attrs: &sir::FuncAttrs,
+) -> Result<(MFunc, std::collections::BTreeSet<mir::Reg>), Unsupported> {
     // SIMD loops first (each kept if allocation needs no more spills and puts no stack
     // access into the SIMD region), then pipelining on top. A trial whose allocation fails
     // (a SIMD region that keeps needing reloads never converges) is rejected, not an error

@@ -478,6 +478,27 @@ pub fn pipeline(mf: &mut MFunc, want: &dyn Fn(u32) -> bool) -> Vec<u32> {
     }
 }
 
+// TRLC-LINKS: REQ-TC-1591
+/// The kernel length, in instructions per pass, that [`pipeline`] would give the hardware
+/// loop ending at `end` (its plan's, or the body's length where the loop would stay as it
+/// is); `None` when the loop has no straight-line body. `mf` is not changed.
+pub(crate) fn planned_len(mf: &MFunc, end: u32) -> Option<i32> {
+    let mut m = mf.clone();
+    postmod::fold_loops(&mut m);
+    let d = m
+        .insts
+        .iter()
+        .position(|x| matches!(x, MI::Do(_, l) if *l == end))?;
+    let e = m
+        .insts
+        .iter()
+        .position(|x| matches!(x, MI::LoopEnd(l) if *l == end))?;
+    let MI::Do(cnt, _) = m.insts[d] else {
+        return None;
+    };
+    emit::planned_ii(&mut m, (d, e), (cnt, end))
+}
+
 // TRLC-LINKS: REQ-TC-052
 /// The operations [`body_ops`] accepts in a hardware loop body, outside one.
 pub(crate) fn straight_op(mi: &MI) -> bool {
