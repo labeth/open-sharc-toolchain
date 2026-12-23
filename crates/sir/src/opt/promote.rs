@@ -92,7 +92,9 @@ fn propagate_inst_objects(f: &Function, obj: &mut [Obj]) -> bool {
         let o = match (i.op, &i.imm) {
             (Opcode::Addr, Imm::Sym(s, _)) => Obj::Sym(s.clone()),
             (Opcode::Stack, _) => Obj::Slot(r),
-            (Opcode::PtrAdd, _) => obj[i.args[0].0 as usize].clone(),
+            (Opcode::PtrAdd, _) | (Opcode::Bitcast, Imm::Int(_)) => {
+                obj[i.args[0].0 as usize].clone()
+            }
             _ => Obj::Unknown,
         };
         changed |= update_obj(obj, r, o);

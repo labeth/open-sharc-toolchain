@@ -32,7 +32,7 @@
 //! branch probability in thousandths.
 //!
 //! Opcode suffixes: a condition (`cmp.lt`), a multiplier format (`acc.mac.ssf`), a lane
-//! (`vget.1`), then any of `.sat`, `.rnd`, `.sub`. Comments start with `;` and run to the
+//! (`vget.1`) or the size of an array (`bitcast.8`), then any of `.sat`, `.rnd`, `.sub`. Comments start with `;` and run to the
 //! end of the line.
 
 use crate::arith::MulFmt;
@@ -287,12 +287,12 @@ pub fn inst_str(inst: &Inst) -> String {
 }
 
 // TRLC-LINKS: REQ-TC-451
-/// The opcode suffix of an immediate: a condition, a multiplier format or a lane.
+/// The opcode suffix of an immediate: a condition, a multiplier format, a lane or an array size.
 fn imm_suffix(inst: &Inst) -> String {
     match &inst.imm {
         Imm::Cond(c) => format!(".{}", c.name()),
         Imm::Mul(m) => format!(".{}", fmt_name(*m)),
-        Imm::Int(n) if inst.op == Opcode::VGet => format!(".{}", n),
+        Imm::Int(n) if matches!(inst.op, Opcode::VGet | Opcode::Bitcast) => format!(".{}", n),
         _ => String::new(),
     }
 }
