@@ -13,7 +13,10 @@
 //!   the pipelined one: the registers of that copy were new ones, without the mark of a
 //!   40-bit value (crate::sched), and the spill kept 32 bits of it;
 //! - `lanes` does the same to two values: the two stores to native 40-bit memory became one
-//!   store in SIMD mode, which writes the first word only (crate::slpblock).
+//!   store in SIMD mode, which writes the first word only (crate::slpblock);
+//! - `exact` negates and compares values just loaded from native 40-bit memory: a load was
+//!   taken for a 32-bit value, for which these operations need no rounding mode, and they
+//!   ran in the 32-bit one (crate::rndmode).
 
 mod simrun;
 
@@ -211,6 +214,29 @@ int main(void)
 }
 "#;
 
+const LOADED_VALUES: &str = r#"
+#include <math.h>
+#include <sharc40.h>
+double DOUBLE_DM X[5];
+double DOUBLE_DM Y[5];
+double out[5];
+__attribute__((noinline)) void exact(double DOUBLE_DM *y, const double DOUBLE_DM *x, double p)
+{
+    y[0] = -x[0];
+    y[1] = fabs(x[1]);
+    y[2] = x[2] > p ? x[2] : p;
+    y[3] = x[3] < p ? p : x[3];
+    y[4] = -x[4];
+}
+int main(void)
+{
+    for (int i = 0; i < 5; i++) { double s = i + 1; X[i] = s * 0.171; }
+    exact(Y, X, 0.1);
+    for (int i = 0; i < 5; i++) out[i] = Y[i];
+    return 0;
+}
+"#;
+
 /// Compiles `src` for `cpu` and compares every word of its `out`, `len` values, with the
 /// interpreter's.
 fn check((src, len): (&str, u32), cpu: Cpu) {
@@ -276,4 +302,16 @@ fn native_stores_are_no_lanes_2146x() {
 #[test]
 fn native_stores_are_no_lanes_2156x() {
     check((PAIRED_STORES, 2), Cpu::Adsp2156x);
+}
+
+// TRLC-LINKS: REQ-TC-1541
+#[test]
+fn loaded_values_keep_40_bits_in_exact_operations_2146x() {
+    check((LOADED_VALUES, 5), Cpu::Adsp2146x);
+}
+
+// TRLC-LINKS: REQ-TC-1541
+#[test]
+fn loaded_values_keep_40_bits_in_exact_operations_2156x() {
+    check((LOADED_VALUES, 5), Cpu::Adsp2156x);
 }

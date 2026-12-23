@@ -80,7 +80,7 @@ pub fn place(mf: &mut MFunc) -> bool {
     let Some(mut lifted) = lift(mf) else {
         return false;
     };
-    let mut needs = needs(&lifted.insts, &lifted.wide);
+    let mut needs = needs(mf, (&lifted.insts, &lifted.wide));
     cluster::cluster(mf, &mut lifted, &mut needs);
     let mut out = mf.clone();
     out.insts = lifted.insts;
@@ -229,10 +229,11 @@ fn class(c: &Comp) -> Class {
 
 // TRLC-LINKS: REQ-TC-1540
 /// The virtual registers that only ever hold 32-bit values: the 8 low bits clear, or a NaN.
-/// Every definition is a normal-word load or an immediate (the low bits fill with zeros, PGR
-/// 2-2), a fixed-point result (PGR 3-37), a float result rounded to 32 bits, or a copy of such a
-/// register. A value from a call, a parameter or assembly may have low bits set.
-fn narrow_regs(insts: &[MI], wide: &[bool]) -> BTreeSet<Reg> {
+/// Every definition is a load of a 32-bit word or an immediate (the low bits fill with zeros,
+/// PGR 2-2), a fixed-point result (PGR 3-37), a float result rounded to 32 bits, or a copy of
+/// such a register. A value from a call, a parameter, assembly or a native 40-bit word (a load
+/// to a register of [`MFunc::wide`], REQ-TC-1527) may have low bits set.
+fn narrow_regs(mf: &MFunc, (insts, wide): (&[MI], &[bool])) -> BTreeSet<Reg> {
     let mut dirty: BTreeSet<Reg> = BTreeSet::new();
     let mut written: BTreeSet<Reg> = BTreeSet::new();
     let mut copies: Vec<(Reg, Reg)> = Vec::new();
@@ -241,6 +242,7 @@ fn narrow_regs(insts: &[MI], wide: &[bool]) -> BTreeSet<Reg> {
         written.extend(defs.clone());
         match mi {
             MI::Mov(_, _, s) if s.is_virtual() => copies.extend(defs.map(|d| (d, *s))),
+            MI::Ld(r, ..) if mf.is_wide(*r) => dirty.extend(defs),
             mi if narrow_def(mi, *wide) => {}
             _ => dirty.extend(defs),
         }
@@ -291,8 +293,8 @@ fn narrow_result(c: &Comp, wide: bool) -> bool {
 
 // TRLC-LINKS: REQ-TC-1540
 /// What each instruction needs; `wide`: the ones instruction selection put in a window.
-fn needs(insts: &[MI], wide: &[bool]) -> Vec<Need> {
-    let narrow = narrow_regs(insts, wide);
+fn needs(mf: &MFunc, (insts, wide): (&[MI], &[bool])) -> Vec<Need> {
+    let narrow = narrow_regs(mf, (insts, wide));
     insts
         .iter()
         .zip(wide)

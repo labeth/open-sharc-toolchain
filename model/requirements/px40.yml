@@ -205,8 +205,8 @@ requirements:
     crates/sharc-cc/tests/ra_check.rs (what the check rejects).
 - id: REQ-TC-1608
   title: A copy of a 40-bit value is a 40-bit value
-  text: When the compiler copies or renames a virtual register that holds a 40-bit value, the toolchain shall treat
-    the new register as one that holds a 40-bit value.
+  text: When the compiler gives a 40-bit value a new virtual register, the toolchain shall treat that register as one
+    that holds a 40-bit value.
   status: approved
   notes: |-
     crates/sharc-cc/src/mir.rs MFunc::vreg_like and copy_width; the users: the fallback copy and the stages of a

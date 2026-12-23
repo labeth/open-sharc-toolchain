@@ -148,6 +148,14 @@ fn is_rv(mf: &MFunc, r: Reg) -> bool {
     mf.class_of(r) == Some(Class::R) && r.is_virtual()
 }
 
+// TRLC-LINKS: REQ-TC-1609
+/// Whether an access of the virtual data register `r` may be a lane. A 40-bit register moves a
+/// native 40-bit word (REQ-TC-1527): in such a block a SIMD access makes the explicit access
+/// only (PGR 6-18), so it never is.
+fn is_lane_word(mf: &MFunc, r: Reg) -> bool {
+    is_rv(mf, r) && !mf.is_wide(r)
+}
+
 // TRLC-LINKS: REQ-TC-175
 /// The access of `mi` if it is a data-register load or store through a virtual pointer at a
 /// constant offset (the only accesses a region pairs).
@@ -155,9 +163,7 @@ fn access(mf: &MFunc, mi: &MI) -> Option<Access> {
     let (MI::Ld(r, pm, Addr::Off(p, o)) | MI::St(r, pm, Addr::Off(p, o))) = mi else {
         return None;
     };
-    // A 40-bit register moves a native 40-bit word (REQ-TC-1527): in such a block a SIMD
-    // access makes the explicit access only (PGR 6-18), so it is never a lane.
-    (is_rv(mf, *r) && !mf.is_wide(*r) && p.is_virtual()).then_some(Access {
+    (is_lane_word(mf, *r) && p.is_virtual()).then_some(Access {
         ptr: *p,
         off: *o,
         store: matches!(mi, MI::St(..)),
