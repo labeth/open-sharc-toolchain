@@ -5,7 +5,10 @@
 //! test of such a nest may have no pair with an inner-loop load; every result of the test must
 //! still lead on to a loop. Kernels over the shape of the input, the number of state arrays,
 //! their stride, the inner trip count and a repeating outer loop run on state arrays apart,
-//! equal, shifted and interleaved. The reference is the interpreter on the unoptimised IR.
+//! equal, shifted and interleaved. Further kernels take their arrays as pointers, which a sweep
+//! of offsets lets meet in every way, by one word at either end too. The reference is the
+//! interpreter on the unoptimised IR; the paired loop of arrays apart must also be the one that
+//! runs, which the cycles show.
 
 mod simrun;
 
@@ -187,6 +190,65 @@ fn program(input: &str, arrays: usize) -> String {
     src + "int main(void)\n{\n" + &calls + "return 7;\n}\n"
 }
 
+/// Kernels, called with arguments the compiler does not know, whose store `a` and load `b` are
+/// pointers: a load before the inner loop, the same with two words per outer iteration, and
+/// loads of the inner loop forwards and backwards.
+const SWEPT: &str = r#"
+volatile u at[4] = { 0, 12, 8, 9 };
+#define CALL(f) f(mem + at[0], mem + at[1], at[2], at[3])
+__attribute__((noinline)) void track(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = b[i];
+        for (k = 0; k < m; k++)
+            s = 0.5f * s + input[k];
+        a[i] = s;
+    }
+}
+__attribute__((noinline)) void faster(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = b[2 * i];
+        for (k = 0; k < m; k++)
+            s = 0.5f * s + input[k];
+        a[i] = s;
+    }
+}
+__attribute__((noinline)) void slide(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = 0.0f;
+        for (k = 0; k < m; k++)
+            s += input[k] * b[i + k];
+        a[i] = s;
+    }
+}
+__attribute__((noinline)) void back(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = 0.0f;
+        for (k = 0; k < m; k++)
+            s += input[k] * b[(int)(i + 8u) - (int)k];
+        a[i] = s;
+    }
+}
+"#;
+
+const SWEPT_NAMES: [&str; 4] = ["track", "faster", "slide", "back"];
+
+/// The program that runs the kernel `name` of [`SWEPT`] with its store from 12 words before its
+/// load to 48 words after it.
+fn sweep(name: &str) -> String {
+    format!(
+        "{DRIVER}{SWEPT}int main(void)\n{{\nu d;\n\
+         for (d = 0; d <= 60; d++) {{ at[0] = d; fill(); CALL({name}); note(); }}\nreturn 7;\n}}\n"
+    )
+}
+
 fn with_out(src: &str) -> String {
     format!("#define OUT {OUT}\n{src}")
 }
@@ -272,5 +334,41 @@ fn two_state_arrays_with_other_options() {
 fn three_state_arrays() {
     for input in SHAPES {
         check(input, &program(input, 3), &BOTH);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1590
+#[test]
+fn pointers_that_meet_at_every_offset() {
+    for name in SWEPT_NAMES {
+        check(name, &sweep(name), &BOTH);
+    }
+}
+
+/// Cycles of 32 calls of the kernel `name` of [`SWEPT`] with its store at word `store` of `mem`
+/// and its load at word 0; `calls` is 0 for the program around them.
+fn cycles(name: &str, (store, calls): (u32, u32)) -> u64 {
+    let src = with_out(&format!(
+        "{DRIVER}{SWEPT}int main(void)\n{{\nu c;\nfill();\n\
+         at[0] = {store}u;\nat[1] = 0;\nfor (c = 0; c < {calls}u; c++) CALL({name});\nreturn 7;\n}}\n"
+    ));
+    let (code, cycles, ..) = simrun::run_c_program_opts(&[("js.c", &src)], &opts(BOTH[0])).unwrap();
+    assert_eq!(code, 7, "{name}");
+    cycles
+}
+
+// TRLC-LINKS: REQ-TC-1590
+#[test]
+fn arrays_apart_run_the_paired_loop() {
+    for name in SWEPT_NAMES {
+        let around = cycles(name, (1, 0));
+        let (apart, meeting) = (
+            cycles(name, (64, 32)) - around,
+            cycles(name, (1, 32)) - around,
+        );
+        assert!(
+            10 * apart < 9 * meeting,
+            "{name}: {apart} cycles apart, {meeting} meeting"
+        );
     }
 }
