@@ -353,14 +353,18 @@ impl Put<'_> {
             return false;
         }
         slot.1 += 1;
-        slot.0 = if slot.1 > 6 * CELL_WIDEN {
+        let wide = if slot.1 > 6 * CELL_WIDEN {
             noset(&slot.0).widen(&noset(&j), None, self.syms)
         } else if slot.1 > CELL_WIDEN {
             noset(&slot.0).widen_th(&noset(&j), (None, self.th), self.syms)
         } else {
             j
         };
-        true
+        // (a pointer that moves in every call ends at the limit of offsets, which stands for all
+        // beyond it, `Ptr::add`: nothing is new then)
+        let changed = wide != slot.0;
+        slot.0 = wide;
+        changed
     }
 }
 
@@ -685,14 +689,68 @@ impl Regions {
                 "{:?}",
                 c.smash
                     .iter()
+                    .chain(c.strided_segments().map(|(_, s)| s))
+                    .filter(|s| s.0 <= span.hi && span.lo <= s.1)
                     .map(|s| (s.0, s.1, &s.2, s.3))
                     .collect::<Vec<_>>()
             ),
         };
-        v.truncate(300);
+        v.truncate(400);
         format!(
             "{} @{}: {} by {}",
             self.list[id as usize].name, span, v, self.who
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // TRLC-LINKS: REQ-TC-120
+    /// A stored pointer that starts at word 0 of an object and moves by `n` in each of 60 calls:
+    /// whether the 61st changes the word, and the pointer it holds.
+    fn moves(n: Int) -> (bool, Ptr) {
+        let syms = Syms::default();
+        let mut start = Ptr::default();
+        start.targets.insert(1, Int::konst(0));
+        let mut slot = (AbsVal::Ptr(start), 0);
+        let mut changed = true;
+        for _ in 0..=60 {
+            let AbsVal::Ptr(p) = &slot.0 else {
+                panic!("a pointer stays one")
+            };
+            let put = Put {
+                val: &AbsVal::Ptr(p.add(&n, &syms)),
+                syms: &syms,
+                th: &[0, 255],
+            };
+            changed = put.apply(&mut slot);
+        }
+        match slot.0 {
+            AbsVal::Ptr(p) => (changed, p),
+            _ => panic!("a pointer stays one"),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    #[test]
+    fn a_pointer_that_moves_for_ever_comes_to_rest_and_never_comes_back() {
+        let syms = Syms::default();
+        for n in [224, 3360, -5] {
+            let (changed, p) = moves(Int::konst(n));
+            assert!(!changed, "by {n}");
+            let end = |p: &Ptr| {
+                if n > 0 {
+                    p.targets[&1].hi
+                } else {
+                    -p.targets[&1].lo
+                }
+            };
+            assert!(end(&p) > 1 << 30, "by {n}");
+            // (what the limit cut off is not lost when the pointer goes the other way)
+            let back = p.add(&Int::konst(-n.signum() * (1 << 33)), &syms);
+            assert!(end(&back) > 1 << 30, "by {n}");
+        }
     }
 }
