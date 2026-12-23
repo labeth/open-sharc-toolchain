@@ -31,6 +31,9 @@
 //!                                             calls beyond are merged into the last one, so the
 //!                                             verdict may become "possibly out of bounds", and
 //!                                             never "proven" for want of a context
+//! passes 40                                   passes over the program before the check gives up
+//!                                             (default 150): a limit in steps, so that the verdict is
+//!                                             the same on every machine
 //! extern-data _tbl 256                        size in words of a data symbol defined in asm
 //! read-only inputs _tbl                       a store to these is an error: `inputs` is what a block class is given to
 //!                                             read (samples, channel tables, event words)
@@ -157,6 +160,8 @@ pub struct Config {
     pub allocs: Vec<Alloc>,
     /// Call contexts kept per function (else [`crate::analyze::MAX_CTX`]).
     pub contexts: Option<usize>,
+    /// Passes before the check gives up (else [`crate::analyze::MAX_PASSES`]).
+    pub passes: Option<u32>,
     pub extern_data: Vec<(String, u32)>,
     /// What may only be read: global data, and `inputs` for what a block class is given.
     pub read_only: Vec<String>,
@@ -416,8 +421,8 @@ impl Parser<'_> {
         match l.w[0] {
             "root" | "flags" | "source" | "optimize-list" | "exclude" | "mem" => self.sources(l),
             "owned-defines" | "owned" | "defines" | "dma-reg" | "dma-tcb" => self.memory(l),
-            "entry" | "entry-any" | "entry-with" | "alloc" | "contexts" | "extern-data"
-            | "read-only" | "havoc" => self.program(l),
+            "entry" | "entry-any" | "entry-with" | "alloc" | "contexts" | "passes"
+            | "extern-data" | "read-only" | "havoc" => self.program(l),
             "asm" | "asm-ref" | "asm-pure" | "blockclass" => self.contracts(l),
             "review" | "assume" => self.accepted(l),
             d => Err(l.err(format!("unknown directive {}", d))),
@@ -616,6 +621,10 @@ impl Parser<'_> {
             "contexts" => {
                 l.need(2)?;
                 self.c.contexts = Some(l.num(l.w[1])? as usize);
+            }
+            "passes" => {
+                l.need(2)?;
+                self.c.passes = Some(l.num(l.w[1])? as u32);
             }
             _ => self.data(l)?,
         }

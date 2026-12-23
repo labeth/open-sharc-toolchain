@@ -154,7 +154,7 @@ impl<'m> Analyzer<'m> {
     // TRLC-LINKS: REQ-TC-120
     /// Runs the whole-program fixpoint, then the recording pass.
     pub fn run(&mut self) {
-        for _ in 0..MAX_PASSES {
+        for _ in 0..self.cfg.passes.unwrap_or(MAX_PASSES) {
             if self.fixpoint_pass() {
                 self.converged = true;
                 break;

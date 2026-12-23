@@ -611,9 +611,33 @@ impl Ptr {
         // (A-NULL), which is how such an access is reported
         let mut r = self.clone();
         for o in r.offsets_mut() {
-            *o = add_int(o, n, syms);
+            *o = moved(o, n, syms);
         }
         r
+    }
+}
+
+/// An offset past this, or before its negative, has no end: no object is so long. A widened range
+/// ends at the limits of a type, which are beyond it.
+const FAR: i128 = 1 << 30;
+
+// TRLC-LINKS: REQ-TC-120
+/// The offset `o + n`; an end of a range that is far away stays so, as it stands for all beyond.
+fn moved(o: &Int, n: &Int, syms: &Syms) -> Int {
+    let r = add_int(o, n, syms);
+    if o.set.is_some() || r.is_bot() {
+        return r;
+    }
+    let lo = if o.lo < -FAR { r.lo.min(o.lo) } else { r.lo };
+    let hi = if o.hi > FAR { r.hi.max(o.hi) } else { r.hi };
+    if (lo, hi) == (r.lo, r.hi) {
+        return r;
+    }
+    let (ub, lb, more) = (r.ub, r.lb, r.step.max(1) - 1);
+    Int {
+        ub,
+        lb,
+        ..r.on_steps((lo - more, hi + more), Int::range_noset)
     }
 }
 
