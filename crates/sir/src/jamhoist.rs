@@ -66,10 +66,14 @@ struct Moving {
     drift: i64,
 }
 
-/// Short-circuiting stage chain builder ending at `join(ok: i1)`.
+/// Short-circuiting stage chain builder ending at `join(ok: i1)`. The chain is complete after
+/// every stage: the last one enters the join, whatever stages came before it.
 struct Stages<'a> {
     f: &'a mut Function,
-    cur: usize,
+    /// The block of the first stage.
+    at: usize,
+    /// The block of the latest stage, if any.
+    last: Option<usize>,
     jt: Target,
     jf: Target,
     safe_lo: Option<Value>,
@@ -79,28 +83,33 @@ type InnerRange = Option<(Value, Option<Value>)>;
 type PairEmitCtx<'a> = (&'a BTreeMap<Value, Value>, InnerRange, Value, usize);
 
 impl<'a> Stages<'a> {
-    // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602
-    fn close(&mut self, insts: Vec<Inst>, cond: Value, on_true: Target) {
-        self.f.blocks[self.cur].insts.extend(insts);
-        self.f.blocks[self.cur].term = Term::CondBr(cond, on_true, self.jf.clone());
+    // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602, REQ-TC-1590
+    /// Appends a stage: `insts`, then to the join with true when `cond` holds, else with
+    /// false. The stage before it, which entered the join with true, now enters this one.
+    fn stage(&mut self, insts: Vec<Inst>, cond: Value) {
+        let b = match self.last {
+            None => self.at,
+            Some(prev) => self.after(prev),
+        };
+        self.f.blocks[b].insts.extend(insts);
+        self.f.blocks[b].term = Term::CondBr(cond, self.jt.clone(), self.jf.clone());
+        self.last = Some(b);
     }
 
-    // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602
-    fn advance(&mut self, insts: Vec<Inst>, cond: Value) {
+    // TRLC-LINKS: REQ-TC-1590
+    /// A new block that the stage `prev` enters when its condition holds.
+    fn after(&mut self, prev: usize) -> usize {
         let next = self.f.add_block().0 as usize;
-        self.close(insts, cond, to_blk(next));
-        self.cur = next;
+        if let Term::CondBr(_, on_true, _) = &mut self.f.blocks[prev].term {
+            *on_true = to_blk(next);
+        }
+        next
     }
 
     // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602
-    fn emit_pairs(
-        &mut self,
-        pairs: &[((Moving, Moving, i64), &Pair)],
-        ctx: PairEmitCtx<'_>,
-        is_tail: bool,
-    ) {
+    fn emit_pairs(&mut self, pairs: &[((Moving, Moving, i64), &Pair)], ctx: PairEmitCtx<'_>) {
         let (entry, inner, k1, k) = ctx;
-        for (idx, ((s, a, step), _)) in pairs.iter().enumerate() {
+        for ((s, a, step), _) in pairs {
             let (cond, insts) = {
                 let mut gen = Gen {
                     f: self.f,
@@ -115,12 +124,7 @@ impl<'a> Stages<'a> {
                 let c = pair_test(&mut gen, &mut pctx, (s, a, *step, inner, k1, k));
                 (c, gen.take())
             };
-            let finish = is_tail && idx + 1 == pairs.len() && self.safe_lo.is_none();
-            if finish {
-                self.close(insts, cond, self.jt.clone());
-            } else {
-                self.advance(insts, cond);
-            }
+            self.stage(insts, cond);
         }
     }
 
@@ -138,7 +142,7 @@ impl<'a> Stages<'a> {
             let c = gen.cmp(Cond::Lt, lo_or, lim);
             (c, gen.take())
         };
-        self.close(insts, cond, self.jt.clone());
+        self.stage(insts, cond);
     }
 }
 
@@ -175,7 +179,7 @@ fn emit_inner_bound(
         let c_t = gen.cmp(Cond::Lt, t1, span_max);
         (t1, c_t, gen.take())
     };
-    st.advance(insts_t, c_t);
+    st.stage(insts_t, c_t);
     Some((t1, i0_zero.then_some(b)))
 }
 
@@ -223,20 +227,17 @@ pub(crate) fn hoist(f: &mut Function, (g, k): (&Guard, usize), p: &Parts) -> Opt
         .partition(|(_, x)| !x.in_loop);
     let mut st = Stages {
         f,
-        cur: o.at,
+        at: o.at,
+        last: None,
         jt: to_join(join, c_true),
         jf: to_join(join, c_false),
         safe_lo: None,
     };
-    if pre.is_empty() && lp.is_empty() {
-        st.close(stage0, c_k, st.jt.clone());
-    } else {
-        st.advance(stage0, c_k);
-        st.emit_pairs(&pre, (&o.entry, None, k1, k), lp.is_empty());
-        let inner_trip = emit_inner_bound(&mut st, inner, span_max);
-        st.emit_pairs(&lp, (&o.entry, inner_trip, k1, k), true);
-        st.finish_safe_lo();
-    }
+    st.stage(stage0, c_k);
+    st.emit_pairs(&pre, (&o.entry, None, k1, k));
+    let inner_trip = emit_inner_bound(&mut st, inner, span_max);
+    st.emit_pairs(&lp, (&o.entry, inner_trip, k1, k));
+    st.finish_safe_lo();
     Some(Hoisted {
         at: join,
         insts: Vec::new(),
