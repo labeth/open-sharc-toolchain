@@ -108,7 +108,8 @@ __attribute__((noinline)) static void note(void)
     u i, h = 2166136261u;
     for (i = 0; i < 128; i++)
         h = (h ^ *(u *)&mem[i]) * 16777619u;
-    out[nout++] = h;
+    out[nout % OUT] = out[nout % OUT] * 31u + h;
+    nout++;
 }
 __attribute__((noinline)) static void drive(void (*f)(u n, u m))
 {
@@ -194,8 +195,6 @@ fn program(input: &str, arrays: usize) -> String {
 /// pointers: a load before the inner loop, the same with stores and loads that move otherwise
 /// (by two words, not at all, downwards), and loads of the inner loop forwards and backwards.
 const SWEPT: &str = r#"
-volatile u at[4] = { 0, 12, 8, 9 };
-#define CALL(f) f(mem + at[0], mem + at[1], at[2], at[3])
 __attribute__((noinline)) void track(float *a, const float *b, u n, u m)
 {
     u i, k;
@@ -278,16 +277,78 @@ __attribute__((noinline)) void back(float *a, const float *b, u n, u m)
 }
 "#;
 
+/// Kernels like `slide` whose inner loops are not of the form `k < bound` with step one, which
+/// the run-time test can count: they must stay single, or every loaded word must be compared.
+const UNCOUNTED: [(&str, &str); 4] = [
+    ("skip", "for (k = 0; k < m; k += 2)"),
+    ("until", "for (k = 0; k != m; k++)"),
+    ("upto", "for (k = 0; k <= m; k++)"),
+    ("closing", "for (k = 0, e = 2 * m; k < e; k++, e--)"),
+];
+
+// TRLC-LINKS: REQ-TC-241
+fn uncounted((name, head): (&str, &str)) -> String {
+    format!(
+        "__attribute__((noinline)) void {name}(float *a, const float *b, u n, u m)\n{{\nu i, k, e;\n\
+         for (i = 0; i < n; i++) {{\nfloat s = 0.0f;\n{head}\ns += input[k] * b[i + k];\na[i] = s;\n}}\n}}\n"
+    )
+}
+
 const SWEPT_NAMES: [&str; 8] = [
     "track", "faster", "fixed", "falling", "sinking", "wide", "slide", "back",
 ];
 
-/// The program that runs the kernel `name` of [`SWEPT`] with its store from 12 words before its
-/// load to 48 words after it.
-fn sweep(name: &str) -> String {
+/// Where the outer loops of [`started`] begin: the type of the counters and the first value, `from` a
+/// variable from 0 to 4. The bound may lie below.
+const STARTS: [(&str, &str); 11] = [
+    ("u", "1"),
+    ("u", "2"),
+    ("u", "3"),
+    ("u", "5"),
+    ("u", "from"),
+    ("int", "1"),
+    ("int", "2"),
+    ("int", "3"),
+    ("int", "5"),
+    ("int", "from"),
+    ("int", "-3"),
+];
+
+/// Kernels `s0`, `s1`, ... like `slide`, one for each of [`STARTS`], that store to `out` and load from `input`.
+fn started((out, input): (&str, &str)) -> String {
+    let kernel = |(j, (ty, start)): (usize, &(&str, &str))| {
+        format!(
+            "__attribute__((noinline)) void s{j}(float *a, const float *b, u n, u m)\n{{\n{ty} i, k;\n\
+             for (i = {start}; i < ({ty})n; i++) {{\nfloat s = 0.0f;\n\
+             for (k = 0; k < ({ty})m; k++)\ns += input[k] * {input}[i + k];\n{out}[i] = s;\n}}\n}}\n"
+        )
+    };
+    STARTS.iter().enumerate().map(kernel).collect()
+}
+
+/// Trip counts of the outer and the inner loop: none, fewer than a paired or fourfold pass, odd. From
+/// a first value of 5 only the bound 7 gives a paired pass with no iteration left over.
+/// `from` is a variable first value of an outer counter.
+const COUNTS: &str = "u from, ns[7] = { 0, 1, 2, 3, 5, 7, 8 }, ms[5] = { 0, 1, 2, 3, 9 };\n";
+
+/// The arguments of a kernel, unknown to the compiler: the words of `mem` it stores from and loads
+/// from (after four that a counter below zero reaches), and the trip counts of its two loops.
+const CALL: &str = r#"
+volatile u at[4] = { 0, 12, 8, 9 };
+#define CALL(f) f(mem + 4 + at[0], mem + 4 + at[1], at[2], at[3])
+"#;
+
+/// The program that runs the kernels `names` of `kernels`, each with its store from 12 words
+/// before its load to 48 words after it, for every pair of trip counts of [`COUNTS`].
+fn sweep(names: &[&str], kernels: &str) -> String {
+    let calls: String = names
+        .iter()
+        .map(|name| format!("fill(); CALL({name}); note();\n"))
+        .collect();
     format!(
-        "{DRIVER}{SWEPT}int main(void)\n{{\nu d;\n\
-         for (d = 0; d <= 60; d++) {{ at[0] = d; fill(); CALL({name}); note(); }}\nreturn 7;\n}}\n"
+        "{DRIVER}{CALL}{COUNTS}{kernels}int main(void)\n{{\nu c, d;\n\
+         for (c = 0; c < 35; c++) {{\nat[2] = ns[c % 7];\nat[3] = ms[c % 5];\nfrom = c / 7;\n\
+         for (d = 0; d <= 60; d++) {{\nat[0] = d;\n{calls}}}\n}}\nreturn 7;\n}}\n"
     )
 }
 
@@ -383,7 +444,27 @@ fn three_state_arrays() {
 #[test]
 fn pointers_that_meet_at_every_offset() {
     for name in SWEPT_NAMES {
-        check(name, &sweep(name), &BOTH);
+        check(name, &sweep(&[name], SWEPT), &BOTH);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-241
+#[test]
+fn pointers_that_meet_an_inner_loop_without_a_plain_count() {
+    for k in UNCOUNTED {
+        check(k.0, &sweep(&[k.0], &uncounted(k)), &BOTH);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-562, REQ-TC-602
+/// The loop over the paired passes is followed by the original one, which goes on where the pairs
+/// end: after a run-time test of two pointers, and with a store and a load in different objects.
+#[test]
+fn outer_loops_that_start_above_or_below_zero() {
+    let names: Vec<String> = (0..STARTS.len()).map(|j| format!("s{j}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    for places in [("a", "b"), ("(mem + 4)", "(input + 4)")] {
+        check(places.0, &sweep(&names, &started(places)), &BOTH);
     }
 }
 
@@ -391,7 +472,7 @@ fn pointers_that_meet_at_every_offset() {
 /// and its load at word 0; `calls` is 0 for the program around them.
 fn cycles(name: &str, (store, calls): (u32, u32)) -> u64 {
     let src = with_out(&format!(
-        "{DRIVER}{SWEPT}int main(void)\n{{\nu c;\nfill();\n\
+        "{DRIVER}{CALL}{SWEPT}int main(void)\n{{\nu c;\nfill();\n\
          at[0] = {store}u;\nat[1] = 0;\nfor (c = 0; c < {calls}u; c++) CALL({name});\nreturn 7;\n}}\n"
     ));
     let (code, cycles, ..) = simrun::run_c_program_opts(&[("js.c", &src)], &opts(BOTH[0])).unwrap();

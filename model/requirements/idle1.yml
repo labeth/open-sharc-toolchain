@@ -23,10 +23,10 @@ requirements:
   verificationCriteria: crates/sharc-cc/tests/jam_state.rs (nests over five input shapes, one to three state arrays,
     two strides, constant and variable trip counts, with and without a repeating outer loop, state arrays apart,
     equal, shifted and interleaved, both processors, five other option sets on part of them; kernels over two
-    pointers at 61 offsets, whose paired loop must also run when they are apart; the interpreter on the
-    unoptimised IR as the reference); it fails without the correction. crates/sir/src/jamhoist.rs
-    the_test_passes_exactly_when_the_ranges_are_apart (stores and loads by -2 to 2 words per iteration, with and
-    without an inner loop, two- and four-way, 49 offsets, against a list of all words touched).
+    pointers at 61 offsets and 35 pairs of trip counts from 0 on, whose paired loop must also run when they are
+    apart; the interpreter on the unoptimised IR as the reference); it fails without the correction.
+    crates/sir/src/jamhoist.rs the_test_passes_exactly_when_the_ranges_are_apart (stores and loads by -2 to 2 words
+    per iteration, with and without an inner loop, two- and four-way, 49 offsets, against a list of all words touched).
 - id: REQ-TC-1591
   title: A reachable block without an end is a compile error
   text: If the compiler meets a reachable block without an end, then the toolchain shall report a compile error that
@@ -49,4 +49,5 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/open_blocks.rs (the error for each block of a loop and for .sir input;
     __builtin_unreachable, endless loops and the idle builtin compile); crates/sir/tests/basic.rs
-    reachable_open_block_is_refused and a_new_block_is_open.
+    reachable_open_block_is_refused and a_new_block_is_open; crates/sir-tv/tests/basic.rs
+    a_reachable_open_block_is_refused.
