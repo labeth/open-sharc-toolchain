@@ -122,9 +122,10 @@ const bench = join(ROOT, 'crates/sharc-bench/faust');
 const all = () => readdirSync(bench).filter((f) => f.endsWith('.dsp')).map((f) => join(bench, f));
 const programs = PROGRAMS ? PROGRAMS.split(' ') : all();
 
+const usedToolchain = new Toolchain(sharcModule);
+
 // TRLC-LINKS: REQ-TC-1574, REQ-TC-1580
 /** One instance makes every program, as a page does: what it made before may not show, nor an error. */
-const usedToolchain = new Toolchain(sharcModule);
 function sameAsNative(path, t) {
   const file = basename(path);
   const name = file.replace(/\.dsp$/, '');
@@ -171,13 +172,16 @@ function sameFaustOptions() {
 test(sameFaustOptions);
 
 // TRLC-LINKS: REQ-TC-1580
+/** The SIR and the C text one Faust instance makes of a program. */
+function outputs(instance, path) {
+  const program = { source: readFileSync(path, 'utf8'), name: 'again', file: basename(path) };
+  return ['sir', 'c'].map((lang) => done(instance.translate({ ...program, lang })).text);
+}
+
+// TRLC-LINKS: REQ-TC-1580
 /** What an instance made of a program may not depend on what it translated before, nor on an error. */
 async function sameFaustAfterOthers() {
   const used = await Faust.load();
-  const outputs = (instance, path) => ['sir', 'c'].map((lang) => {
-    const file = basename(path);
-    return done(instance.translate({ source: readFileSync(path, 'utf8'), name: 'again', file, lang })).text;
-  });
   for (const path of programs) {
     const first = outputs(await Faust.load(), path);
     assert.deepEqual(outputs(used, path), first, `${path} after other programs`);
