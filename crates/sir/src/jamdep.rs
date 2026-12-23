@@ -362,7 +362,7 @@ pub(crate) struct Guard {
     store_code: Vec<(usize, usize)>,
     /// Pure inner-loop instructions computing the inner load addresses.
     loop_code: Vec<(usize, usize)>,
-    /// Counter index and bound of the inner loop (for streams).
+    /// Counter index and bound of the inner loop, when a pair has an inner-loop load.
     pub(crate) trip: Option<(usize, Value)>,
     /// Step of each inner-loop load address.
     pub(crate) steps: BTreeMap<Value, u32>,
@@ -535,10 +535,11 @@ pub(crate) fn plan_k(f: &Function, p: &Parts, k: usize) -> Option<Option<Guard>>
     for l in &loads {
         steps.insert(*l, p.stream(f, *l, 16)?.1);
     }
-    let trip = p.trip(f);
-    if !loads.is_empty() && trip.is_none() {
-        return None;
-    }
+    let trip = if loads.is_empty() {
+        None
+    } else {
+        Some(p.trip(f)?)
+    };
     Some(Some(Guard {
         pairs,
         store_code,

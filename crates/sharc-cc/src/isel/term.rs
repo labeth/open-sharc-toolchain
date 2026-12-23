@@ -42,12 +42,24 @@ impl Sel<'_> {
             self.term_hw_loop_latch(end, tg);
             return Ok(());
         }
+        self.plain_term(t)
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-1591
+    /// A terminator that is no part of a hardware loop; an open block has no code.
+    fn plain_term(&mut self, t: &Term) -> Result<(), Unsupported> {
         match t {
             Term::Br(tg) => self.term_br(tg),
             Term::CondBr(c, a, b) => self.term_cond_br(*c, a, b),
             Term::Switch(v, d, cases) => self.term_switch(*v, d, cases),
             Term::Ret(v) => self.term_ret(*v),
             Term::Unreachable => self.term_unreachable(),
+            Term::Open => {
+                return Err(Unsupported(format!(
+                    "{}: internal error: bb{} has no terminator",
+                    self.f.name, self.cur_block
+                )))
+            }
         }
         Ok(())
     }

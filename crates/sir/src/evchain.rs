@@ -990,7 +990,7 @@ const GUARD_CYCLES: usize = 3;
 fn apply(f: &mut Function, c: &Chain) {
     let s = f.add_block().0 as usize;
     let hb = &mut f.blocks[c.head];
-    let term = std::mem::replace(&mut hb.term, Term::Unreachable);
+    let term = std::mem::replace(&mut hb.term, Term::Open);
     let prob = hb.prob.take();
     f.blocks[s].term = term;
     f.blocks[s].prob = prob;

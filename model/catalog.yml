@@ -274,6 +274,14 @@ catalog:
   - id: EVT-OPT-JAM
     name: the optimiser jams two outer iterations
     definition: jam_outer_pairs runs two iterations of an outer loop per pass with their inner loops fused.
+  - id: EVT-OPT-JAM-GUARD
+    name: the optimiser guards a jammed loop nest with a run-time alias test
+    definition: jamhoist puts a test at the entry of a nest that jam_outer_pairs jammed, which chooses between the
+      paired loop and the original one by whether their loads and stores may meet.
+  - id: EVT-CC-OPEN-BLOCK
+    name: the compiler meets a reachable block without an end
+    definition: The verifier or instruction selection finds a block that control reaches and whose terminator is
+      sir::Term::Open, because neither the source nor a pass has given it another.
   - id: EVT-OPT-INTERCHANGE
     name: the optimiser interchanges a filter cascade
     definition: interchange_cascades turns a sample loop around a section loop into a section loop around a sample loop.
