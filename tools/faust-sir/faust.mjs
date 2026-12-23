@@ -31,14 +31,12 @@ function beside(file) {
 }
 
 // TRLC-LINKS: REQ-TC-1575
-/** Faust's message as diagnostics: `FILE:LINE : ERROR : text`, or a text without a place. */
+/** Faust's error message as diagnostics: `FILE:LINE : ERROR : text`, or a text without a place. */
 export function diagnostics(text) {
   const all = text.trim();
-  const m = /^([^\n:]*):(-?\d+) : (ERROR|WARNING) : ([\s\S]*)$/.exec(all);
-  const [file, line, kind, message] = m
-    ? [m[1], Math.max(0, +m[2]), m[3], m[4]]
-    : ['', 0, 'ERROR', all.replace(/^ERROR : /, '')];
-  return [{ severity: kind.toLowerCase(), line, col: 0, file, message }];
+  const m = /^([^\n:]*):(-?\d+) : ERROR : ([\s\S]*)$/.exec(all);
+  const [file, line, message] = m ? [m[1], Math.max(0, +m[2]), m[3]] : ['', 0, all.replace(/^ERROR : /, '')];
+  return [{ severity: 'error', line, col: 0, file, message }];
 }
 
 export class Faust {
