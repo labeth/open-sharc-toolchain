@@ -77,7 +77,7 @@ s_deny() {
     have cargo-deny || return 0
     local w
     for w in "${WORKSPACES[@]}"; do
-        inws "$w" cargo deny --config "$ROOT/deny.toml" check
+        inws "$w" cargo deny check   # finds deny.toml here or above
     done
 }
 s_machete() {
