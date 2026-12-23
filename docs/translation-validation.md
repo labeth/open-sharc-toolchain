@@ -161,7 +161,7 @@ term evaluator, and through both solvers on a sample).
   callee may change any memory except the local slots (frame condition).
 - `unreachable` is undefined behaviour of the source: inputs reaching it are excluded.
   A reachable `open` block (one without an end) is a fault of the pass: the check gives no
-  verdict on it and the compiler refuses the function (REQ-TC-1591).
+  verdict on it and the compiler refuses the function (REQ-TC-1602).
 - The result compared: return value, every DM word outside the dead frame, every PM word
   (all three except where the source value is a dangling frame pointer), and the world (the
   sequence of calls, volatile accesses and intrinsics).

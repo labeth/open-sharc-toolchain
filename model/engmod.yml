@@ -728,12 +728,12 @@ publications:
   - REQ-TC-1577
   - REQ-TC-1578
   - REQ-TC-1579
-  - REQ-TC-1580
-  - REQ-TC-1590
-  - REQ-TC-1591
-  - REQ-TC-1592
-  - REQ-TC-1593
   - REQ-TC-1600
+  - REQ-TC-1601
+  - REQ-TC-1602
+  - REQ-TC-1603
+  - REQ-TC-1604
+  - REQ-TC-1605
 inferenceHints:
   exclude:
   - target/**

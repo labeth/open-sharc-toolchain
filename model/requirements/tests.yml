@@ -1,6 +1,6 @@
 schemaVersion: 3
 requirements:
-- id: REQ-TC-1592
+- id: REQ-TC-1603
   title: A test that cannot run names what it needs
   text: If a tool that a test needs is missing, then the toolchain shall name the tool in the output of the test.
   status: approved
@@ -18,7 +18,7 @@ requirements:
   - test
   verificationCriteria: crates/repo-policy/tests/needs.rs a_missing_tool_is_named_and_fails_a_complete_run,
     tests_leave_early_only_through_the_helper and no_test_looks_for_a_solver_or_skips_by_itself.
-- id: REQ-TC-1593
+- id: REQ-TC-1604
   title: No test is skipped in a complete run
   text: Where every test must run, if a tool that a test needs is missing, then the toolchain shall fail the test.
   status: approved
