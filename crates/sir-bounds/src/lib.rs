@@ -123,12 +123,20 @@ fn header(m: &sir::Module, a: &analyze::Analyzer, (live, dead): (usize, usize)) 
     )
 }
 
-/// The accesses, notes and summary line of an analysis.
-pub type Analysis = (Vec<analyze::Access>, BTreeSet<String>, String);
+/// What an analysis found.
+#[derive(Debug)]
+pub struct Analysis {
+    pub results: Vec<analyze::Access>,
+    pub notes: BTreeSet<String>,
+    /// The summary line.
+    pub header: String,
+    /// Whether the analysis came to its end; the results prove nothing when it did not.
+    pub converged: bool,
+}
 
 // TRLC-LINKS: REQ-TC-120
 /// Analyses a linked module: the configured entries, then every function no entry reaches
-/// (with unknown arguments). Returns the accesses, notes and a summary line.
+/// (with unknown arguments).
 pub fn analyze_module(m: &sir::Module, cfg: &config::Config) -> Result<Analysis, String> {
     let mut a = analyze::Analyzer::new(m, cfg);
     a.setup_entries()?;
@@ -159,7 +167,12 @@ pub fn analyze_module(m: &sir::Module, cfg: &config::Config) -> Result<Analysis,
     results.extend(unreached_accesses(m, &a.results, &deadset));
     results.extend(dma);
     merge_sizes(&mut results);
-    Ok((results, a.notes.clone(), header))
+    Ok(Analysis {
+        results,
+        notes: a.notes.clone(),
+        header,
+        converged: a.converged,
+    })
 }
 
 // TRLC-LINKS: REQ-TC-120
@@ -261,13 +274,12 @@ fn apply_reviews(results: &mut [analyze::Access], cfg: &config::Config) -> Resul
 pub fn run_config(path: &Path) -> Result<Outcome, String> {
     let cfg = config::Config::parse_file(path)?;
     let m = link::merge(compile_all(&cfg)?)?;
-    let (mut results, notes, header) = analyze_module(&m, &cfg)?;
-    let header = format!("{} ({} sources)", header, cfg.sources.len());
-    apply_reviews(&mut results, &cfg)?;
+    let mut found = analyze_module(&m, &cfg)?;
+    apply_reviews(&mut found.results, &cfg)?;
     Ok(Outcome {
-        results,
-        notes,
-        header,
+        results: found.results,
+        notes: found.notes,
+        header: format!("{} ({} sources)", found.header, cfg.sources.len()),
         cfg,
     })
 }

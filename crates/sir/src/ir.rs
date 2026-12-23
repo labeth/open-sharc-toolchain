@@ -286,7 +286,8 @@ pub enum Opcode {
     Select,
     /// Value conversion between scalar types (see `interp::convert` for every pair).
     Conv,
-    /// Bit reinterpretation between same-width types.
+    /// Bit reinterpretation between same-width types. `bitcast.N p` of a pointer to its own type
+    /// is `p`, the start of an array of N words inside an object (for a check of its bounds).
     Bitcast,
     /// `load <space> ptr` (result type gives the width).
     Load,

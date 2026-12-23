@@ -24,6 +24,7 @@ fn kind(k: AccessKind) -> &'static str {
         AccessKind::AsmCall => "asm-call",
         AccessKind::Unmodelled => "unmodelled",
         AccessKind::Dma => "dma",
+        AccessKind::Array => "array",
         AccessKind::WrapCompare => "wrapping-compare",
     }
 }

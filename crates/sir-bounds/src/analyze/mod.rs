@@ -45,12 +45,15 @@ mod memfacts;
 mod refine;
 mod setup;
 
-/// Contexts per function before calls are merged.
+/// Contexts per function before calls are merged, unless the configuration gives a number.
 pub const MAX_CTX: usize = 12;
 /// Whole-program iterations before giving up (reported).
 pub const MAX_PASSES: u32 = 150;
 /// Block visits in one function analysis before its loops are forced to the type limits.
 const MAX_VISITS: u32 = 400;
+/// Visits of a loop after which its bounds move to the constants the function compares with and
+/// the powers of two, not to every constant: a large function has hundreds of them in a row.
+const DENSE_VISITS: u32 = 100;
 
 /// The verdict of one access.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,6 +103,9 @@ pub enum AccessKind {
     Unmodelled,
     /// A DMA transfer (buffer base and extent from its index, count and modifier).
     Dma,
+    /// An access that may leave an array inside an object (a member, a row of a table) but not the
+    /// object. What it may overwrite there is not trusted afterwards, as after any store.
+    Array,
     /// An ordered compare of a value computed by an addition, multiplication or shift that
     /// may wrap (a length check that overflow can defeat).
     WrapCompare,
@@ -192,6 +198,8 @@ pub struct Analyzer<'m> {
     /// caller's memory-word keys, applied when a branch tests the result.
     conds: std::cell::RefCell<HashMap<(usize, u32), Vec<CondGroup>>>,
     /// The call site of the next `call` (set by the caller).
+    /// What may only be read.
+    fixed: HashSet<RegionId>,
     cur_site: Option<(usize, usize, usize, usize)>,
     /// Symbols that are local (stripped at calls, returns and stores).
     local: HashSet<Sym>,
@@ -320,8 +328,7 @@ fn lookv(env: &[AbsVal], st: &St, v: Value) -> AbsVal {
 fn scale(i: &Int, k: i128) -> Int {
     match i.map_set(|z| z * k) {
         Some(r) => r,
-        None if k >= 0 => Int::range(i.lo * k, i.hi * k),
-        None => Int::range(i.hi * k, i.lo * k),
+        None => i.times(k),
     }
 }
 
@@ -426,10 +433,11 @@ impl Analyzer<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-120
-    /// The pointer `v` was cast from (`bitcast`/`conv` of a pointer), if any.
+    /// The pointer `v` was cast from (`bitcast`/`conv` of a pointer), if any; not that of the
+    /// start of an array, which knows less than `v`.
     fn ptr_cast_source(&self, fi: usize, v: Value) -> Option<Value> {
         let d = self.def_of(fi, v)?;
-        let cast = matches!(d.op, sir::Opcode::Bitcast | sir::Opcode::Conv);
+        let cast = matches!(d.op, sir::Opcode::Bitcast | sir::Opcode::Conv) && d.imm == Imm::None;
         (cast && matches!(self.m.funcs[fi].ty(d.args[0]), Type::Ptr(_))).then(|| d.args[0])
     }
 

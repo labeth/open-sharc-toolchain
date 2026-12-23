@@ -13,7 +13,7 @@ fn analyse(c: &str, cfg: &str) -> Vec<Access> {
     let m = sharc_cc::c_to_sir(c, "t.c", &o).expect("compiles");
     let m = sir_bounds::link::merge(vec![("t.c".into(), m)]).unwrap();
     let cfg = Config::parse(cfg, Path::new(".")).unwrap();
-    sir_bounds::analyze_module(&m, &cfg).unwrap().0
+    sir_bounds::analyze_module(&m, &cfg).unwrap().results
 }
 
 fn verdicts(r: &[Access], func: &str) -> Vec<Verdict> {

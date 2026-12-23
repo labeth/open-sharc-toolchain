@@ -4,9 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use sir::{Cond, Imm, Inst, Opcode, Space, Type};
+use sir::{Cond, Imm, Inst, Opcode, Space, Type, Value};
 
 use super::intops::{int_op, products};
+use super::memfacts::meet_arrays;
 use super::refine::decide;
 use super::{
     abs_int, abs_ptr, any_circ, asm_text, coerce, is_intlike, to_ptr, AccessKind, Analyzer, At,
@@ -82,6 +83,8 @@ fn meet_ptr_fact(x: &Ptr, m: &Ptr) -> Option<Ptr> {
         targets: BTreeMap::new(),
         null: x.null && m.null,
         any: false,
+        arrays: meet_arrays(x, m),
+        room: x.room.or(m.room),
     };
     for (reg, mo) in &m.targets {
         if let Some(c) = clamp_target(x, *reg, mo) {
@@ -162,6 +165,15 @@ fn wide_range(op: Opcode, x: &Int, y: &Int) -> (i128, i128) {
             Some(k) if (0..32).contains(&k) => (x.lo << k, x.hi << k),
             _ => (0, 0),
         },
+    }
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// The size of the array that `bitcast.<words>` marks its argument as the start of.
+fn array_words(inst: &Inst) -> Option<u32> {
+    match (inst.op, &inst.imm) {
+        (Opcode::Bitcast, Imm::Int(n)) => (*n).try_into().ok(),
+        _ => None,
     }
 }
 
@@ -288,6 +300,7 @@ impl Analyzer<'_> {
         let words = f.ty(inst.args[1]).words();
         let space = ptr_space(f.ty(inst.args[0]));
         self.check(at, (&p, words, space), (AccessKind::Store, vals.st));
+        self.check_write(at, &p, (AccessKind::Store, words));
         self.note_write(at.fi, &p, words as i128);
         let v = self.stored_value(at.fi, inst, vals);
         self.regions.thresholds = self.cmp_th[at.fi].clone();
@@ -298,12 +311,53 @@ impl Analyzer<'_> {
                 loc_of(f, at.b, at.ii).unwrap_or_default()
             );
         }
+        if self.overwritten(at, inst) {
+            return;
+        }
         if let AbsVal::Ptr(p) = &p {
             self.note_dma_store(p, &v);
             self.regions.stride = self.stride_of(at.fi, inst.args[0], vals);
             self.store_words(p, &v, words);
             self.regions.stride = None;
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Whether a later store of the block replaces what this one writes before anything can read
+    /// it (the zeros of a structure that its initialiser then fills).
+    fn overwritten(&self, at: At, inst: &Inst) -> bool {
+        let f = &self.m.funcs[at.fi];
+        let place = |i: &Inst| {
+            let l = self.rels[at.fi].plin[i.args[0].0 as usize];
+            let known = l.var.is_none() && l.inv.is_none() && !i.flags.vol;
+            known.then_some((l.base, l.off, f.ty(i.args[1]).words()))
+        };
+        let Some(own) = place(inst) else {
+            return false;
+        };
+        for i in &f.blocks[at.b].insts[at.ii + 1..] {
+            match (i.op, &i.imm) {
+                (Opcode::Store, _) if place(i) == Some(own) => return true,
+                (Opcode::Load, _) if self.own_and_other(at.fi, own.0, i.args[0]) => {}
+                (Opcode::Intrin, Imm::Name(n)) if n.starts_with("loc:") => {}
+                (Opcode::Load | Opcode::Call | Opcode::CallInd | Opcode::Intrin, _) => {
+                    return false
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// Whether `slot` is a stack slot of this call and `p` points into something else: the caller
+    /// cannot know the slot, and two objects have no word in common.
+    fn own_and_other(&self, fi: usize, slot: Value, p: Value) -> bool {
+        let base = self.rels[fi].plin[p.0 as usize].base;
+        let op = |v: Value| self.def_of(fi, v).map(|d| d.op);
+        let given = self.m.funcs[fi].blocks[0].params.contains(&base);
+        let other = given || matches!(op(base), Some(Opcode::Stack | Opcode::Addr));
+        op(slot) == Some(Opcode::Stack) && base != slot && other
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -469,12 +523,21 @@ impl Analyzer<'_> {
         match (from, to) {
             (_, Type::Ptr(s)) if is_intlike(from) => to_ptr(x, s),
             (Type::Ptr(_), t) if is_intlike(t) => self.ptr_to_int(x, t),
-            (Type::Ptr(_), Type::Ptr(_)) => x,
+            (Type::Ptr(_), Type::Ptr(_)) => self.marked(x, inst),
             (_, Type::I1) if is_intlike(from) => to_bool(x),
             (fr, t) if is_intlike(fr) && is_intlike(t) => {
                 int_conv(x, (t, inst.op == Opcode::Bitcast))
             }
             (_, t) => self.top_of_plain(t),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The pointer `x`, at the start of an array when the cast marks one.
+    fn marked(&self, x: AbsVal, inst: &Inst) -> AbsVal {
+        match (x, array_words(inst)) {
+            (AbsVal::Ptr(p), Some(n)) => AbsVal::Ptr(p.in_array(n, &self.syms)),
+            (x, _) => x,
         }
     }
 
@@ -556,7 +619,7 @@ impl Analyzer<'_> {
             .iter()
             .zip(&inst.args)
             .map(|(x, v)| match x {
-                AbsVal::Int(i) => i.clone(),
+                AbsVal::Int(i) => self.named(at.fi, *v, i),
                 _ => int_top(f.ty(*v)),
             })
             .collect();
@@ -564,14 +627,35 @@ impl Analyzer<'_> {
         if self.record && wide && matches!(inst.op, Opcode::Add | Opcode::Mul | Opcode::Shl) {
             self.note_wrap_op(at.fi, inst, &ints);
         }
-        let r = int_op((inst.op, t), &ints, &self.syms);
-        let r = self.sub_bound(at.fi, inst, (&ints, r));
+        AbsVal::Int(self.int_result(at, inst, (vals, &ints)))
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The result of an integer instruction: the tightest of what is known about it.
+    fn int_result(&self, at: At, inst: &Inst, (vals, ints): (Vals, &[Int])) -> Int {
+        let r = int_op((inst.op, inst.ty.unwrap()), ints, &self.syms);
+        let mut r = self.sub_bound(at.fi, inst, (ints, r));
+        if let Some(d) = self.const_remainder(at.fi, inst, vals) {
+            r = r.clamp(0, d - 1);
+        }
         match self.exact_of_one_input(at.fi, inst, vals) {
             Some(mut e) if e.hi - e.lo < r.hi - r.lo => {
                 (e.ub, e.lb) = (r.ub, r.lb);
-                AbsVal::Int(e)
+                e
             }
-            _ => AbsVal::Int(r),
+            _ => r,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The value `i` of `v`, bounded by the symbol of `v` where it has no other bound.
+    pub(super) fn named(&self, fi: usize, v: Value, i: &Int) -> Int {
+        let own = self.lsyms[fi].get(&v.0).map(|s| (*s, 0));
+        let own = own.filter(|_| !i.is_bot());
+        Int {
+            ub: i.ub.or(own),
+            lb: i.lb.or(own),
+            ..i.clone()
         }
     }
 

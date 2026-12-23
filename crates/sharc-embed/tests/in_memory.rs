@@ -155,7 +155,10 @@ fn an_undefined_symbol_or_entry_is_an_error() {
     .unwrap();
     let d = errors(link(&[("a.o", &object)], &[], &[]));
     assert!(d[0].message.contains("_f"), "{d:?}");
-    assert!(link(&[("a.o", b"no object")], &[], &[]).is_err());
+    let d = errors(link(&[("a.o", &object), ("b.o", b"no object")], &[], &[]));
+    assert_eq!(d[0].severity, Severity::Error);
+    let told = format!("{}: {}", d[0].file, d[0].message);
+    assert!(told.contains("b.o: ") && !told.contains("a.o"), "{d:?}");
     assert!(wcet(b"no image", "_main", "").is_err());
 }
 
@@ -216,17 +219,47 @@ fn refuses_options_with_files_or_processes() {
     assert_eq!(d[0].message, "other.c is not an option");
 }
 
-// TRLC-LINKS: REQ-TC-055
-#[test]
-fn faust_output_without_a_licence_header_is_refused() {
-    let printed = File {
-        path: "a.dsp".into(),
-        text: "no module".into(),
-    };
-    let output = FaustOutput {
-        printed,
-        name: "a".into(),
+/// What the SIR backend prints of a program that uses a library function under `licence`.
+fn printed(licence: &str) -> FaustOutput {
+    let sir = include_str!("../../sharc-bench/tests/data/faust_sir/hold.sir");
+    let own = "; faust-sir declare(\"mylib.lib/fold:license\", ";
+    FaustOutput {
+        printed: File {
+            path: "hold.dsp".into(),
+            text: format!("{own}\"{licence}\")\n{sir}"),
+        },
+        name: "hold".into(),
         via: Via::Sir,
-    };
-    assert!(faust(&output).is_err());
+    }
+}
+
+// TRLC-LINKS: REQ-TC-055, REQ-TC-1572
+#[test]
+fn a_library_function_under_a_refused_licence_is_an_error_that_names_it() {
+    let (module, said) = faust(&printed("MIT-style STK-4.3 license")).unwrap();
+    assert!(module.header.contains("mylib.lib/fold:license: MIT-style"));
+    assert_eq!(said, []);
+    for licence in ["GPLv3", "AGPL-3.0", ""] {
+        let gate = "licence not allowed (docs/faust.md, Licences)";
+        let expected = Diagnostic {
+            severity: Severity::Error,
+            file: String::new(),
+            line: 0,
+            col: 0,
+            message: format!("{gate}: mylib.lib/fold:license: {licence}")
+                .trim_end()
+                .into(),
+        };
+        assert_eq!(errors(faust(&printed(licence))), [expected]);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-055, REQ-TC-1572
+#[test]
+fn faust_output_without_a_module_is_an_error() {
+    let mut output = printed("GPLv3");
+    output.printed.text = "no module".into();
+    let d = errors(faust(&output));
+    assert_eq!(d[0].severity, Severity::Error);
+    assert_eq!(d[0].message, "no faust-sir class line in the SIR output");
 }

@@ -3506,7 +3506,12 @@ pub fn c_lower(src: &str, file: &str, o: &driver::Opts) -> Result<Module, String
     for w in &tu.warnings {
         driver::say(&w.to_string());
     }
-    let mut m = cfront::lower::lower_opts(&tu, o.debug, o.fast_math).map_err(|e| e.to_string())?;
+    let how = cfront::lower::Lowering {
+        debug_locs: o.debug,
+        array_marks: o.array_marks,
+        fast_math: o.fast_math,
+    };
+    let mut m = cfront::lower::lower_as(&tu, how).map_err(|e| e.to_string())?;
     sir::verify_module(&m)
         .map_err(|e| format!("{}: internal error after lowering: {}\n{}", file, e, m))?;
     apply_profile(&mut m, &tu, (file, o))?;

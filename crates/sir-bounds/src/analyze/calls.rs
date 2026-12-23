@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 use sir::{Imm, Inst, Opcode, Space, Type, Value};
 
 use super::{coerce, scale, AccessKind, Analyzer, At, CondGroup, MemKey, PostKey, Vals, Verdict};
-use crate::config::{AsmAccess, Bound, Scope};
+use crate::config::{Alloc, AsmAccess, Bound, Scope};
 use crate::dom::*;
 use crate::link::c_name;
 use crate::mem::{Init, Kind, Region};
@@ -83,17 +83,21 @@ impl Analyzer<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-120
-    /// The functions a call may call, with the arguments.
+    /// The functions a call may call, with the arguments: a pointer that moves with a loop is
+    /// tied to its counter, as at an access (the callee's values are not the loop's, so this
+    /// cannot stop their growth).
     fn callees(&mut self, at: At, inst: &Inst, vals: Vals) -> Callees {
         if inst.op == Opcode::Call {
             let Imm::Sym(s, _) = &inst.imm else {
                 return ControlFlow::Break(AbsVal::Top);
             };
-            let args = inst.args.iter().map(|v| vals.get(*v)).collect();
+            let args = inst.args.iter();
+            let args = args.map(|v| self.sharpened(at.fi, *v, vals)).collect();
             return ControlFlow::Continue((vec![s.clone()], args));
         }
         let fp = vals.get(inst.args[0]);
-        let args: Vec<AbsVal> = inst.args[1..].iter().map(|v| vals.get(*v)).collect();
+        let args = inst.args[1..].iter();
+        let args: Vec<AbsVal> = args.map(|v| self.sharpened(at.fi, *v, vals)).collect();
         let mut t = match &fp {
             AbsVal::Ptr(p) if !p.any => self.pointer_targets(at, p),
             AbsVal::Bot => return ControlFlow::Break(AbsVal::Bot),
@@ -173,7 +177,7 @@ impl Analyzer<'_> {
     fn call_named(&mut self, (at, inst): (At, &Inst), name: &str, args: Vec<AbsVal>) -> AbsVal {
         let cfg = self.cfg;
         if let Some(a) = cfg.alloc(name) {
-            return self.allocate(at, (name, a), &args);
+            return self.allocate(at, a, &args);
         }
         if let Some(&callee) = self.fidx.get(name) {
             self.cur_site = Some((at.fi, at.b, at.ii, at.ci));
@@ -193,23 +197,22 @@ impl Analyzer<'_> {
 
     // TRLC-LINKS: REQ-TC-120
     /// A call of an allocator: a fresh object of the size argument, or null.
-    fn allocate(
-        &mut self,
-        at: At,
-        (name, (k, zeroed)): (&str, (usize, bool)),
-        args: &[AbsVal],
-    ) -> AbsVal {
-        let size = match args.get(k) {
+    fn allocate(&mut self, at: At, alloc: &Alloc, args: &[AbsVal]) -> AbsVal {
+        let size = match args.get(alloc.size) {
             Some(AbsVal::Int(i)) => i.clone(),
             _ => int_top(Type::U32),
         };
         let key = format!("a:{}:{}:{}:{}", at.fi, at.b, at.ii, at.ci);
         let region = Region {
             kind: Kind::Alloc,
-            name: format!("{} in {}", c_name(name), self.path(Some((at.fi, at.ci)))),
+            name: format!("{} in {}", alloc.name, self.path(Some((at.fi, at.ci)))),
             space: Space::Dm,
             size: Some(size.clone()),
-            init: if zeroed { Init::Zero } else { Init::Unknown },
+            init: if alloc.zeroed {
+                Init::Zero
+            } else {
+                Init::Unknown
+            },
         };
         let r = self.regions.add(&key, region);
         // a merged context may call with a larger size: keep the smallest known size
@@ -220,12 +223,32 @@ impl Analyzer<'_> {
                 info.size = Some(j);
             }
         }
-        if !zeroed {
+        if !alloc.zeroed {
             info.init = Init::Fill(AbsVal::Top);
         }
         let mut p = Ptr::to(r, Int::konst(0));
         p.null = true;
-        AbsVal::Ptr(p)
+        let asked = &self.m.funcs[at.fi].blocks[at.b].insts[at.ii].args;
+        let words = asked.get(alloc.size);
+        p.room = words.and_then(|n| Some((*self.lsyms[at.fi].get(&n.0)?, 0)));
+        let p = AbsVal::Ptr(p);
+        if let Some(slot) = alloc.slot.and_then(|k| args.get(k)) {
+            self.store_slot(at, slot, &p);
+        }
+        p
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The allocator's own store of its result in the word the caller gave.
+    fn store_slot(&mut self, at: At, slot: &AbsVal, p: &AbsVal) {
+        let facts = BTreeMap::new();
+        self.check(at, (slot, 1, Space::Dm), (AccessKind::AsmCall, &facts));
+        if let AbsVal::Ptr(q) = slot {
+            for (r, off) in &q.targets {
+                self.regions.store((*r, off), (1, p), &self.syms);
+            }
+        }
+        self.note_write(at.fi, slot, 1);
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -271,19 +294,31 @@ impl Analyzer<'_> {
             .unwrap_or(Space::Dm);
         self.check(at, (&q, 1, space), (AccessKind::AsmCall, &BTreeMap::new()));
         if acc.write {
-            self.asm_write(at.fi, &q);
+            self.check_write(at, &q, (AccessKind::AsmCall, 1));
+            self.asm_write((&p, &span), acc.zero);
+            self.note_write(at.fi, &q, 1);
         }
     }
 
     // TRLC-LINKS: REQ-TC-121
-    /// A write of an assembly function's contract range.
-    fn asm_write(&mut self, fi: usize, q: &AbsVal) {
-        if let AbsVal::Ptr(q) = q {
-            for (r, off) in q.targets.clone() {
-                self.regions.store((r, &off), (1, &AbsVal::Top), &self.syms);
+    /// A write of an assembly function's contract range: the words `span` after the pointer,
+    /// for each place it may point to (their union would cover what lies between them).
+    fn asm_write(&mut self, (p, span): (&Ptr, &Int), zero: bool) {
+        let val = if zero {
+            AbsVal::Int(Int::konst(0))
+        } else {
+            AbsVal::Top
+        };
+        for (r, off) in &p.targets {
+            let places = match off.values() {
+                Some(v) => v.iter().map(|x| Int::konst(*x)).collect(),
+                None => vec![off.clone()],
+            };
+            for at in places {
+                let words = add_int(&at, span, &self.syms);
+                self.regions.store((*r, &words), (1, &val), &self.syms);
             }
         }
-        self.note_write(fi, q, 1);
     }
 
     // TRLC-LINKS: REQ-TC-121

@@ -3,7 +3,8 @@
 //! form `k * root + c` (through `add`/`sub`/`mul`/`shl` by constants and 32-bit `conv`/
 //! `bitcast`), and pointers of the form `B + O + k * I` where `I` is an integer block
 //! parameter of the same loop (pointer induction variables made by address strength
-//! reduction, `p = a + i` stepped as `p += 1; i += 1`).
+//! reduction, `p = a + i` stepped as `p += 1; i += 1`); and a counter that no test limits as
+//! `c + k * I` of one that a test does (a loop down to 0 that got a count of its passes).
 //!
 //! Every relation holds modulo 2^32 (32-bit integer and address arithmetic wraps alike), so
 //! it is valid whatever the values: at an access, the pointer's offset is `O + k * I` for the
@@ -109,6 +110,8 @@ struct Fit {
     /// (base-offset o, constant start c0) of edges whose counter is a constant.
     pending: Vec<(i128, i128)>,
     inv: Option<(Value, i128)>,
+    /// The value `r` the counter starts at (plus a constant) where P starts at `B + o`.
+    start: Option<Value>,
     /// P-relative steps (d, c') of the back edges.
     back: Vec<(i128, i128)>,
 }
@@ -133,6 +136,31 @@ impl Fit {
         }
         self.inv = Some(x);
         Some(())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// An entry edge with `P = B + o, I = r + cI` (`before`: r is defined before the loop).
+    fn counts_from(&mut self, (o, r, c): (i128, Value, i128), before: bool) -> Option<()> {
+        let same = match self.start {
+            Some(x) => x == r,
+            None => self.pending.is_empty(),
+        };
+        if !before || !same {
+            return None;
+        }
+        self.start = Some(r);
+        self.pending.push((o, c));
+        Some(())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The loop-invariant term, for the factor `k`: `P = B + O + k * (I - r)`.
+    fn invariant(&self, k: i128, entries: usize) -> Option<Option<(Value, i128)>> {
+        match (self.start, self.inv) {
+            (None, inv) => Some(inv),
+            (Some(r), None) if self.pending.len() == entries => Some(Some((r, -k))),
+            _ => None,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -256,13 +284,14 @@ impl<'f> Solver<'f> {
                 ..l
             });
         }
-        match (self.konst(x), i.op) {
-            (Some(c), Opcode::Add) => {
-                let l = self.ilin[y.0 as usize];
-                Some(ILin { c: l.c + c, ..l })
-            }
-            _ => None,
-        }
+        // c + y, or c - y = -1 * y + c
+        let c = self.konst(x)?;
+        let l = self.ilin[y.0 as usize];
+        Some(ILin {
+            root: l.root,
+            k: sgn * l.k,
+            c: c + sgn * l.c,
+        })
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -333,34 +362,80 @@ impl<'f> Solver<'f> {
     /// For each pointer parameter P of block `bi`, tries `P = B + O + k * I` with I an
     /// integer parameter of the same block, checked on every incoming edge.
     fn solve_params(&mut self, bi: usize) {
-        let f = self.f;
-        let params = &f.blocks[bi].params;
-        if params.is_empty() {
-            return;
-        }
-        let edges = incoming(f, bi);
+        let edges = incoming(self.f, bi);
         if edges.is_empty() {
             return;
         }
-        for (pi, p) in params.iter().enumerate() {
-            if !matches!(f.ty(*p), Type::Ptr(_)) {
-                continue;
-            }
-            if let Some(l) = self.solve_param(bi, (pi, *p), &edges) {
-                self.plin[p.0 as usize] = l;
+        for (pi, p) in self.f.blocks[bi].params.iter().enumerate() {
+            if is32(self.f.ty(*p)) {
+                let l = self.solve_counter(bi, (pi, *p), &edges);
+                self.ilin[p.0 as usize] = l.unwrap_or(self.ilin[p.0 as usize]);
+            } else if matches!(self.f.ty(*p), Type::Ptr(_)) {
+                let l = self.solve_param(bi, (pi, *p), &edges);
+                self.plin[p.0 as usize] = l.unwrap_or(self.plin[p.0 as usize]);
             }
         }
     }
 
     // TRLC-LINKS: REQ-TC-120
-    /// The relation of pointer parameter `p` with the first integer parameter that fits.
-    fn solve_param(&self, bi: usize, (pi, p): (usize, Value), edges: &[&[Value]]) -> Option<PLin> {
+    /// Whether some comparison is of `v` or of a sum with it.
+    fn tested(&self, v: Value) -> bool {
+        let insts = self.f.blocks.iter().flat_map(|b| &b.insts);
+        insts
+            .filter(|i| i.op == Opcode::Cmp)
+            .flat_map(|i| &i.args)
+            .any(|a| self.ilin[a.0 as usize].root == Some(v))
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The relation of the untested integer parameter `p` with a tested one, when both start at
+    /// constants and move by constants.
+    fn solve_counter(
+        &self,
+        bi: usize,
+        (pi, p): (usize, Value),
+        edges: &[&[Value]],
+    ) -> Option<ILin> {
+        if self.ilin[p.0 as usize].root != Some(p) || self.tested(p) {
+            return None;
+        }
+        let other = |iv: &Value| *iv != p && is32(self.f.ty(*iv)) && self.tested(*iv);
         let params = &self.f.blocks[bi].params;
+        let mut counters = params.iter().enumerate().filter(|(_, iv)| other(iv));
+        counters.find_map(|(ii, iv)| {
+            let mut fit = Fit::default();
+            for args in edges {
+                let (ap, ai) = (
+                    self.ilin[args[pi].0 as usize],
+                    self.ilin[args[ii].0 as usize],
+                );
+                match (ap.root, ai.root) {
+                    (None, None) => fit.pending.push((ap.c, ai.c)),
+                    (Some(x), Some(y)) if (x, y, ap.k, ai.k) == (p, *iv, 1, 1) => {
+                        fit.back.push((ap.c, ai.c));
+                    }
+                    _ => return None,
+                }
+            }
+            fit.apply_back()?;
+            let k = fit.k?;
+            fit.apply_pending(k)?;
+            Some(ILin {
+                root: Some(*iv),
+                k,
+                c: fit.off?,
+            })
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The relation of pointer parameter `p` with the first integer parameter that fits: one that
+    /// needs no other value, if there is one.
+    fn solve_param(&self, bi: usize, (pi, p): (usize, Value), edges: &[&[Value]]) -> Option<PLin> {
+        let params = self.f.blocks[bi].params.iter().enumerate();
         params
-            .iter()
-            .enumerate()
             .filter(|(_, iv)| is32(self.f.ty(**iv)))
-            .find_map(|(ii, iv)| {
+            .filter_map(|(ii, iv)| {
                 let c = Cand {
                     bi,
                     pi,
@@ -370,6 +445,22 @@ impl<'f> Solver<'f> {
                 };
                 self.try_counter(&c, edges)
             })
+            .min_by_key(|l| l.inv.is_some())
+            .map(|l| self.by_tested(l))
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// `l` by the counter that its own one is computed from (`solve_counter`), if there is one: a
+    /// test limits that one alone.
+    fn by_tested(&self, l: PLin) -> PLin {
+        let Some((iv, k)) = l.var else { return l };
+        let of = self.ilin[iv.0 as usize];
+        let Some(root) = of.root else { return l };
+        PLin {
+            off: l.off + k * of.c,
+            var: Some((root, k * of.k)),
+            ..l
+        }
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -378,14 +469,17 @@ impl<'f> Solver<'f> {
         for args in edges {
             self.edge(c, args, &mut fit)?;
         }
+        let entries = edges.len() - fit.back.len();
         fit.apply_back()?;
         let kk = fit.k?;
+        // (every entry starts the counter at the same value: one relation for all)
+        let inv = fit.invariant(kk, entries)?;
         fit.apply_pending(kk)?;
         Some(PLin {
             base: fit.base?,
             off: fit.off?,
             var: Some((c.iv, kk)),
-            inv: fit.inv,
+            inv,
         })
     }
 
@@ -407,16 +501,27 @@ impl<'f> Solver<'f> {
 
     // TRLC-LINKS: REQ-TC-120
     fn entry_edge(&self, c: &Cand, (ap, ai): (PLin, ILin), fit: &mut Fit) -> Option<()> {
+        if let (Some((r, kr)), Some(ri)) = (ap.var, ai.root) {
+            // P = B + o + kr*r, I = r + cI
+            let same = r == ri && ai.k == 1;
+            return same.then(|| fit.same_counter(ap.off - kr * ai.c, kr))?;
+        }
+        self.first_edge(c, (ap, ai), fit)
+            .filter(|()| ap.inv.is_none())
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// An entry edge on which the pointer and the counter do not move with the same value.
+    fn first_edge(&self, c: &Cand, (ap, ai): (PLin, ILin), fit: &mut Fit) -> Option<()> {
         match (ap.var, ai.root) {
-            (Some((r, kr)), Some(ri)) if r == ri && ai.k == 1 => {
-                // P = B + o + kr*r, I = r + cI
-                fit.same_counter(ap.off - kr * ai.c, kr)
-            }
-            (None, None) if ap.inv.is_none() => {
+            (None, None) if fit.start.is_none() => {
                 fit.pending.push((ap.off, ai.c));
                 Some(())
             }
-            (Some((r, kr)), None) if ap.inv.is_none() => {
+            (None, Some(r)) if ai.k == 1 => {
+                fit.counts_from((ap.off, r, ai.c), self.before(r, c.bi) && r != c.iv)
+            }
+            (Some((r, kr)), None) => {
                 // P = B + o + kr*r with r defined before the loop, I = c0
                 fit.set_inv((r, kr), self.before(r, c.bi))?;
                 fit.pending.push((ap.off, ai.c));

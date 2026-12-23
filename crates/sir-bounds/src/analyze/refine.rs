@@ -59,17 +59,20 @@ fn single_offset(p: &Ptr) -> Option<(RegionId, &Int)> {
 /// Two pointers compared: offsets refined in one region, or a test against null.
 fn refine_ptrs(t: &Test, (p, q): (&Ptr, &Ptr), st: &mut St) -> bool {
     match (single_offset(p), single_offset(q)) {
-        (Some(a), Some(b)) => same_region_offsets(t, (a, b), st),
+        (Some(a), Some(b)) => same_region_offsets(t, ((p, a), (q, b)), st),
         _ if q.targets.is_empty() && q.null && !q.any => null_compare(t, p, st),
         _ => true,
     }
 }
 
+/// A pointer with its only region and the offset there.
+type Placed<'a> = (&'a Ptr, (RegionId, &'a Int));
+
 // TRLC-LINKS: REQ-TC-120
 /// Two pointers into the same single region: their offsets compared.
 fn same_region_offsets(
     t: &Test,
-    ((rp, op), (rq, oq)): ((RegionId, &Int), (RegionId, &Int)),
+    ((p, (rp, op)), (q, (rq, oq))): (Placed, Placed),
     st: &mut St,
 ) -> bool {
     if rp != rq {
@@ -79,8 +82,11 @@ fn same_region_offsets(
     if na.is_bot() || nb.is_bot() {
         return false;
     }
-    st.insert(t.x, AbsVal::Ptr(Ptr::to(rp, na)));
-    st.insert(t.y, AbsVal::Ptr(Ptr::to(rq, nb)));
+    let (mut np, mut nq) = (p.clone(), q.clone());
+    np.targets.insert(rp, na);
+    nq.targets.insert(rq, nb);
+    st.insert(t.x, AbsVal::Ptr(np));
+    st.insert(t.y, AbsVal::Ptr(nq));
     true
 }
 
@@ -253,7 +259,11 @@ impl Analyzer<'_> {
         if !matches!(t.cond, Cond::Eq | Cond::Ne) {
             return None;
         }
-        let zero = |v: &AbsVal| matches!(v, AbsVal::Int(i) if i.as_const() == Some(0));
+        let zero = |v: &AbsVal| match v {
+            AbsVal::Int(i) => i.as_const() == Some(0),
+            AbsVal::Ptr(p) => p.only_null(),
+            _ => false,
+        };
         let (pv, _, _) = [(t.x, vx, vy), (t.y, vy, vx)]
             .into_iter()
             .find(|(_, pval, other)| matches!(pval, AbsVal::Ptr(_)) && zero(other))?;
