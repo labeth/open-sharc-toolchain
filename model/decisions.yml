@@ -2772,6 +2772,5 @@ decisions:
   - 'C++ leaves the order of argument evaluation open and Faust numbers its fields by it, so a Faust built by GCC
     ordered the fields of some programs differently than the page, and one source gave two sounds with different ids
     (docs/wasm.md). tools/faust-sir/patches/0004-argument-order.patch gives the order in the calls of four source files
-    that depend on it; a new Faust version may add one, which a
-    comparison of a GCC build with a clang build shows (tools/faust-sir/README.md). A Faust from
-    elsewhere still differs.'
+    that depend on it; a new Faust version may add one, so build-wasm.sh delivers a module only if it agrees with a
+    native Faust built by GCC over all of Faust''s examples. A Faust from elsewhere still differs.'

@@ -293,7 +293,8 @@ SirVal SirInstVisitor::convert(const SirVal& x0, const string& ty)
         return x;
     }
     if (x.ty == "ptr.dm" || ty == "ptr.dm") {
-        unsupported("a conversion between " + x.ty + " and " + ty);
+        // no types: Faust takes the size of the machine it runs on for a pointer's
+        unsupported("a conversion between a pointer and a number");
     }
     // C conversions: int <-> float (truncation toward zero), widening and narrowing.
     return def(ty, "conv " + v(x));
