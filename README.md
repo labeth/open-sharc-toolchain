@@ -220,7 +220,7 @@ Arithmetic on 40-bit values is as fast as on 32-bit ones; what costs time is mov
 from memory. An ordinary `double` array works everywhere, at two memory words a value. An array
 declared with `DOUBLE_DM` or `DOUBLE_PM` from `<sharc40.h>` keeps each value in one 40-bit
 memory word, which is the form for the arrays a filter walks. Loops that compute more than they
-move (a waveshaper, a polynomial) use both arithmetic units in either form:
+move (a waveshaper, a polynomial) use both arithmetic units in either form. An example:
 
 ```c
 #include <math.h>
