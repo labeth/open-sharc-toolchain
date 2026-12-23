@@ -1842,8 +1842,9 @@ requirements:
   - FLOW-TC-COMPILE-PASSES
   verificationMethods:
   - test
-  verificationCriteria: sharc-cc tests/interchange.rs (both paths in the simulator equal the interpreter) and
-    sharc-cc-tv tests/interchange.rs (no counterexample for interchange_cascades).
+  verificationCriteria: sharc-cc tests/interchange.rs (both paths in the simulator equal the interpreter),
+    tests/interchange_places.rs (every buffer moved word by word over the others, zero to five samples, zero to three
+    sections, both processors) and sharc-cc-tv tests/interchange.rs (no counterexample for interchange_cascades).
 - id: REQ-TC-212
   title: Loop versioning keeps the original loop
   text: When the optimiser versions a loop, the toolchain shall run the versioned copy only when its run-time test
@@ -5313,7 +5314,8 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sharc-cc unit tests, sharc-cc-tv -fvalidate on zero-start and `RND(FLOAT BY k)` reproducers
-    (0 counterexamples), and 30/30 bit-identical 2146x avc benchmark hashes including `dknoise`.
+    (0 counterexamples), 30/30 bit-identical 2146x avc benchmark hashes including `dknoise`, and sharc-cc
+    tests/loop_counts.rs (loops of every counting form with constant and variable bounds and guards, run at their limits).
 - id: REQ-TC-622
   title: Entry-twin deduplication, shared alias guard temps, and compact ring disjointness
   text: When the compiler compiles a translation unit, the toolchain shall deduplicate hardware-loop pointers
