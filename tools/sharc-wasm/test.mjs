@@ -5,10 +5,10 @@
 //   node --test tools/sharc-wasm/test.mjs
 //
 // Environment: FAUST_WASM, SHARC_WASM (output directories of the two build scripts), SHARC_BIN
-// (the native sharc-cc and sharc-wcet), PROGRAMS (.dsp files separated by spaces; default
-// every one of crates/sharc-bench/faust). For every program the object, the linked image and
-// the WCET report made in WebAssembly must be the bytes of the native tools; the measurements
-// are printed as test diagnostics.
+// (the native sharc-cc and sharc-wcet), FAUST_SIR (the native faust-sir), PROGRAMS (.dsp files
+// separated by spaces; default every one of crates/sharc-bench/faust). For every program
+// Faust's output, the object, the linked image and the WCET report made in WebAssembly must be
+// the bytes of the native tools; the measurements are printed as test diagnostics.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +22,7 @@ const {
   FAUST_WASM = join(ROOT, 'target/faust-wasm/dist'),
   SHARC_WASM = join(ROOT, 'target/sharc-wasm'),
   SHARC_BIN = join(ROOT, 'target/release'),
+  FAUST_SIR = join(ROOT, 'target/faust-sir/bin/faust-sir'),
   PROGRAMS = '',
 } = process.env;
 const OPTIONS = ['-O2', '-ffast-math', '-fwcet-safe'];
@@ -132,6 +133,72 @@ function sameAsNative(path, t) {
   t.diagnostic(JSON.stringify({ name, object: sound.length, cycles: bound.cycles, ms, nativeMs, memory: tc.memory }));
 }
 for (const path of programs) test(`sameAsNative ${basename(path)}`, (t) => sameAsNative(path, t));
+
+// TRLC-LINKS: REQ-TC-1579
+/** The lines of a Faust output that do not quote the command line, which names the page's paths. */
+const translation = (text) => text.split('\n').filter((l) => !l.includes('-single')).join('\n');
+
+// TRLC-LINKS: REQ-TC-1579
+/** Compares the output of the page's Faust with the native one's, for one program; the page's text. */
+function compareFaust({ source, name, file = `${name}.dsp`, lang, args = [] }) {
+  const page = done(faust.translate({ source, name, file, lang, args })).text;
+  writeFileSync(join(work, file), source);
+  native(FAUST_SIR, ['-lang', lang, '-single', '-cn', name, ...args, file, '-o', 'faust.out']);
+  const text = readFileSync(join(work, 'faust.out'), 'utf8');
+  assert.equal(translation(page), translation(text), `-lang ${lang} ${args}`);
+  return translation(page);
+}
+
+// TRLC-LINKS: REQ-TC-1579
+function sameFaustAsNative(path) {
+  const file = basename(path);
+  const program = { source: readFileSync(path, 'utf8'), name: file.replace(/\.dsp$/, ''), file };
+  compareFaust({ ...program, lang: 'sir' });
+  compareFaust({ ...program, lang: 'c' });
+}
+for (const path of programs) test(`sameFaustAsNative ${basename(path)}`, () => sameFaustAsNative(path));
+
+// TRLC-LINKS: REQ-TC-1579
+function sameFaustOptions() {
+  const program = { source: 'process = @(20);', name: 'late', lang: 'c' };
+  const copied = compareFaust({ ...program, args: ['-mcd', '32'] });
+  assert.notEqual(copied, compareFaust({ ...program, args: ['-mcd', '4'] }), 'the option is used');
+}
+test(sameFaustOptions);
+
+// TRLC-LINKS: REQ-TC-1574
+function linkOptionsAndFiles() {
+  const tc = new Toolchain(sharcModule);
+  const { object } = done(tc.compile({ path: 'a.c', text: 'int main(void) { return 0; }', options: OPTIONS }));
+  const objects = [{ name: 'a.o', bytes: object }];
+  const bare = tc.link({ objects, options: ['-T', 'none.ld'] });
+  assert.match(bare.diagnostics[0].message, /none\.ld: not found/);
+  const wrong = tc.link({ objects, options: ['-T', 'my.ld'], files: { 'my.ld': 'no such command' } });
+  assert.equal(wrong.ok, false, 'the memory description is read');
+  assert.doesNotMatch(wrong.diagnostics[0].message, /not found/);
+}
+test(linkOptionsAndFiles);
+
+// TRLC-LINKS: REQ-TC-1574
+function wcetAnnotations() {
+  const tc = new Toolchain(sharcModule);
+  const text = 'int n; void wait(void) { while (n) n = n >> 1; } int main(void) { wait(); return 0; }';
+  const { object } = done(tc.compile({ path: 'a.c', text, options: OPTIONS }));
+  const { elf } = done(tc.link({ objects: [{ name: 'a.o', bytes: object }] }));
+  const annotations = 'loop _wait#1 = 40';
+  assert.equal(done(tc.wcet({ elf, entry: '_wait' })).cycles, null, 'an open loop has no bound');
+  assert.ok(done(tc.wcet({ elf, entry: '_wait', annotations })).cycles > 0);
+}
+test(wcetAnnotations);
+
+// TRLC-LINKS: REQ-TC-1574
+function compilerErrorsHaveAPlace() {
+  const tc = new Toolchain(sharcModule);
+  const r = tc.compile({ path: 'a.c', text: 'int f(void) {\n  return x;\n}\n', options: OPTIONS });
+  const expected = { severity: 'error', line: 2, col: 10, file: 'a.c', message: "'x' undeclared" };
+  assert.deepEqual(r, { ok: false, diagnostics: [expected] });
+}
+test(compilerErrorsHaveAPlace);
 
 // TRLC-LINKS: REQ-TC-1573
 function refusesASearch() {
@@ -253,7 +320,8 @@ test(faustPatchedLibraries);
 function faustErrors() {
   const r = faust.translate({ source: 'a = 1;\nprocess = nothing;', name: 'bad' });
   assert.equal(r.ok, false);
-  assert.deepEqual([r.diagnostics[0].severity, r.diagnostics[0].line], ['error', 2]);
+  const { severity, file, line } = r.diagnostics[0];
+  assert.deepEqual({ severity, file, line }, { severity: 'error', file: 'bad.dsp', line: 2 });
   assert.match(r.diagnostics[0].message, /undefined symbol : nothing/);
   done(faust.translate({ source: GAIN, name: 'gain' }));
 }
