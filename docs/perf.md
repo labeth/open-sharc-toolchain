@@ -1694,6 +1694,9 @@ and places the switches for the whole function (REQ-TC-1540 to 1544).
 | `FLOAT` (rounds at the 40-bit boundary in either mode), `RND`, integer, shift and fixed-point operations, moves, memory accesses | none (PGR 3-37, 11-33) |
 | calls, returns, assembly | RND32 set |
 
+A load gives a 32-bit value unless its register is marked as 40 bits wide: a native 40-bit word
+keeps its low bits. (v0.3.0 and v0.3.1 took every load for a 32-bit value.)
+
 A `float` sum may not run in 40-bit mode with a `RND` behind it: that rounds twice, which in
 general is harmless only if the first rounding keeps 2 * 24 + 1 = 49 bits (Figueroa 1995), and
 the format has 32. A product has up to 48 bits, with the same result.
@@ -2055,7 +2058,10 @@ loaded machine, ADSP-2146x, with all 40-bit pairing off (`SHARC_CC_NO_PAIR40=1`)
 it is now: one file with the stereo cascade alone 1.2 s and 4.5 s (native), 3.2 s and 17 s
 (default form, where the forms of the section above were tried before this change too);
 the nine kernels of `stereo40_sim.rs` in one file 16 s and 39 s (native), 31 s and 79 s
-(default form). Functions without a loop of 40-bit values are compiled as before.
+(default form). Over random stereo loops compiled on public CI machines, a file took 1.6 times as
+long as with the pairing off at the median, 5 times at the 90th percentile and 37 times in the
+worst case; against v0.3.1, which pairs iterations already, 1.2 times, 2.6 times and 12 times.
+Functions without a loop of 40-bit values are compiled as before.
 
 ## 40-bit division and square root (2026-12-22)
 
