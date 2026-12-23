@@ -191,8 +191,8 @@ fn program(input: &str, arrays: usize) -> String {
 }
 
 /// Kernels, called with arguments the compiler does not know, whose store `a` and load `b` are
-/// pointers: a load before the inner loop, the same with two words per outer iteration, and
-/// loads of the inner loop forwards and backwards.
+/// pointers: a load before the inner loop, the same with stores and loads that move otherwise
+/// (by two words, not at all, downwards), and loads of the inner loop forwards and backwards.
 const SWEPT: &str = r#"
 volatile u at[4] = { 0, 12, 8, 9 };
 #define CALL(f) f(mem + at[0], mem + at[1], at[2], at[3])
@@ -214,6 +214,46 @@ __attribute__((noinline)) void faster(float *a, const float *b, u n, u m)
         for (k = 0; k < m; k++)
             s = 0.5f * s + input[k];
         a[i] = s;
+    }
+}
+__attribute__((noinline)) void fixed(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = b[1];
+        for (k = 0; k < m; k++)
+            s = 0.5f * s + input[k];
+        a[i] = s;
+    }
+}
+__attribute__((noinline)) void falling(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = b[n - i];
+        for (k = 0; k < m; k++)
+            s = 0.5f * s + input[k];
+        a[i] = s;
+    }
+}
+__attribute__((noinline)) void sinking(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = b[i];
+        for (k = 0; k < m; k++)
+            s = 0.5f * s + input[k];
+        a[n - i] = s;
+    }
+}
+__attribute__((noinline)) void wide(float *a, const float *b, u n, u m)
+{
+    u i, k;
+    for (i = 0; i < n; i++) {
+        float s = b[i];
+        for (k = 0; k < m; k++)
+            s = 0.5f * s + input[k];
+        a[2 * i] = s;
     }
 }
 __attribute__((noinline)) void slide(float *a, const float *b, u n, u m)
@@ -238,7 +278,9 @@ __attribute__((noinline)) void back(float *a, const float *b, u n, u m)
 }
 "#;
 
-const SWEPT_NAMES: [&str; 4] = ["track", "faster", "slide", "back"];
+const SWEPT_NAMES: [&str; 8] = [
+    "track", "faster", "fixed", "falling", "sinking", "wide", "slide", "back",
+];
 
 /// The program that runs the kernel `name` of [`SWEPT`] with its store from 12 words before its
 /// load to 48 words after it.
