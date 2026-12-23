@@ -15,7 +15,9 @@
 #   COPYING.txt, SOURCE.txt                 Faust's licence and the exact source of this build
 # Ship all of them together: the compiler is under the LGPL (docs/third-party.md).
 # Environment: JOBS (make -j, default 2), FAUST_GIT (clone URL), FAUST_SIR (the native Faust,
-# default target/faust-sir/bin/faust-sir).
+# default target/faust-sir/bin/faust-sir), FAUST_PROGRAMS (more directories with programs to
+# compare, with ':' between them: your own library of programs, before a new Faust or a changed
+# patch is used for it).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -52,7 +54,8 @@ em++ -O3 -std=c++17 -include cstdint -DEMCC -DFAUST_LIB -DWASM_BUILD "${inc[@]}"
     --bind --preload-file "$OUT/share@usr/share" -o "$OUT/unchecked/libfaust-wasm.mjs" \
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=FaustModule -sDYNAMIC_EXECUTION=0 \
     -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=8MB -sDISABLE_EXCEPTION_CATCHING=1 \
-    -sENVIRONMENT=web,worker,node -sEXPORTED_FUNCTIONS=_malloc,_free,_emscripten_stack_get_current,__emscripten_stack_restore \
+    -sENVIRONMENT=web,worker,node \
+    -sEXPORTED_FUNCTIONS=_malloc,_free,_emscripten_stack_get_current,__emscripten_stack_restore \
     -sEXPORTED_RUNTIME_METHODS=FS,UTF8ToString,stringToUTF8
 cp "$HERE/faust.mjs" "$SRC/COPYING.txt" "$OUT/unchecked/"
 cat > "$OUT/unchecked/SOURCE.txt" << EOF
@@ -64,7 +67,8 @@ with the patches and the SIR backend of tools/faust-sir in open-sharc-toolchain
 (commit $(git -C "$ROOT" rev-parse HEAD)), by tools/faust-sir/build-wasm.sh there with
   $(emcc --version | head -1)
 EOF
-FAUST_WASM="$OUT/unchecked" FAUST_SIR="$FAUST_SIR" FAUST_EXAMPLES="$SRC/examples" \
+FAUST_WASM="$OUT/unchecked" FAUST_SIR="$FAUST_SIR" \
+    FAUST_PROGRAMS="$SRC/examples:${FAUST_PROGRAMS:-}" \
     node --test --test-reporter=tap "$HERE/test.mjs" > "$OUT/test.log" || {
     grep -A25 '^not ok' "$OUT/test.log" >&2
     die "the page's Faust and $FAUST_SIR differ (log: $OUT/test.log; README.md, Upgrading Faust)"

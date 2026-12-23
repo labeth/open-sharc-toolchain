@@ -8,6 +8,9 @@
 /// permissive, or the LGPL with the Faust exception, which frees the compiled code.
 pub const ALLOWED: &[&str] = &["MIT-style STK-4.3 license", "LGPL with exception"];
 
+/// The metadata keys of a licence: the libraries spell it both ways.
+const KEYS: [&str; 2] = ["license", "licence"];
+
 /// Library functions without their own `license` declaration whose licence was checked by hand
 /// in the library source: the section header that covers them.
 pub const UNDECLARED: &[(&str, &str)] = &[
@@ -67,15 +70,25 @@ pub fn metadata(code: &str) -> Vec<Pair> {
 }
 
 // TRLC-LINKS: REQ-TC-055
-/// `lib.lib/function` when `key` names a library function's metadata (`[a-z]+\.lib/[a-z_0-9]+:`).
+/// `lib.lib/function` when `key` names a library function's metadata (`[a-z]+\.lib/[A-Za-z_0-9]+:`).
 fn library_function(key: &str) -> Option<&str> {
     let lib = key.bytes().take_while(u8::is_ascii_lowercase).count();
     let rest = key[lib..].strip_prefix(".lib/").filter(|_| lib > 0)?;
     let name = rest
         .bytes()
-        .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
         .count();
     (name > 0 && rest[name..].starts_with(':')).then(|| &key[..lib + 5 + name])
+}
+
+// TRLC-LINKS: REQ-TC-055
+/// Whether an entry declares a licence: by its key, or a function's whole entry is one
+/// (`filters.lib/lowpass0_highpass1`, "MIT-style STK-4.3 license").
+fn is_licence(key: &str, value: &str) -> bool {
+    let bare = key.contains(".lib/") && !key.contains(':');
+    let value = value.to_lowercase();
+    KEYS.iter()
+        .any(|k| key.ends_with(k) || (bare && value.contains(k)))
 }
 
 // TRLC-LINKS: REQ-TC-055
@@ -83,7 +96,7 @@ fn library_function(key: &str) -> Option<&str> {
 fn library_metadata(code: &str) -> (Vec<Pair>, Vec<String>) {
     let meta = metadata(code);
     let mut licences: Vec<Pair> = Vec::new();
-    for (k, v) in meta.iter().filter(|(k, _)| k.ends_with("license")) {
+    for (k, v) in meta.iter().filter(|(k, v)| is_licence(k, v)) {
         match licences.iter_mut().find(|(k2, _)| k2 == k) {
             Some(slot) => slot.1.clone_from(v),
             None => licences.push((k.clone(), v.clone())),
@@ -121,7 +134,8 @@ pub fn check(code: &str) -> Result<Vec<Pair>, Refused> {
     let declared = |f: &str| {
         let lib = f.split('/').next().unwrap_or(f);
         let has = |k: String| licences.iter().any(|(x, _)| *x == k);
-        has(format!("{f}:license")) || has(format!("{lib}/license"))
+        KEYS.iter()
+            .any(|key| has(format!("{f}:{key}")) || has(format!("{lib}/{key}")))
     };
     let mut bad: Vec<Pair> = licences
         .iter()
@@ -223,6 +237,25 @@ mod tests {
         assert_eq!(bad.len(), 2);
         assert_eq!(bad[0].0, "analyzers.lib/amp_follower_ar");
         assert_eq!(bad[1].1, "GPLv3");
+    }
+
+    // TRLC-LINKS: REQ-TC-055
+    #[test]
+    fn both_spellings_and_names_with_capitals_are_seen() {
+        let gpl = meta(&[
+            ("envelopes.lib/license", "LGPL with exception"),
+            ("envelopes.lib/parallelMax:licence", "GPL-3.0"),
+        ]);
+        let bad = check(&gpl).unwrap_err().0;
+        let item = ("envelopes.lib/parallelMax:licence", "GPL-3.0");
+        assert_eq!(bad, vec![(item.0.into(), item.1.into())]);
+        let none = meta(&[("basics.lib/parallelMax:author", "a")]);
+        assert_eq!(check(&none).unwrap_err().0[0].0, "basics.lib/parallelMax");
+        let bare = meta(&[("basics.lib/f", "GPL-3.0 License")]);
+        assert_eq!(check(&bare).unwrap_err().0[0].0, "basics.lib/f");
+        assert!(check(&meta(&[("basics.lib/name", "Faust Basics")])).is_ok());
+        let own = meta(&[("basics.lib/ifNc:licence", "MIT-style STK-4.3 license")]);
+        assert_eq!(check(&own).unwrap().len(), 1);
     }
 
     // TRLC-LINKS: REQ-TC-055
