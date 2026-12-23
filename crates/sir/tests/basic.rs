@@ -126,6 +126,25 @@ bb0(%0: f32, %1: f32):
 "#;
 
 // TRLC-LINKS: REQ-TC-1591
+/// A pass that adds a block and forgets its end leaves it open, not promised unreachable.
+#[test]
+fn a_new_block_is_open() {
+    let mut m = sir::parse_module("func @f() {\nbb0():\n  ret\n}\n").unwrap();
+    let f = &mut m.funcs[0];
+    let new = f.add_block();
+    assert_eq!(f.block(new).term, sir::Term::Open);
+    f.blocks[0].term = sir::Term::Br(sir::Target {
+        block: new,
+        args: vec![],
+    });
+    let e = sir::verify_module(&m).unwrap_err().to_string();
+    assert!(
+        e.contains("bb1") && e.contains("without a terminator"),
+        "{e}"
+    );
+}
+
+// TRLC-LINKS: REQ-TC-1591
 #[test]
 fn reachable_open_block_is_refused() {
     let src = "func @f(i1) {
