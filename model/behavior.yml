@@ -1523,6 +1523,10 @@ behavior:
     name: Fixpoint pass changed something
     description: A pass over the entries changed the heap or a function result.
     requirements: [REQ-TC-120]
+  - id: EVT-SM-BOUNDS-STEPS-SPENT
+    name: Memory check out of steps
+    description: The check has made as many steps as its configuration allows.
+    requirements: [REQ-TC-1600]
   - id: EVT-SM-BOUNDS-PASS-STABLE
     name: Fixpoint pass changed nothing
     description: A pass over the entries changed neither the heap nor any result.
@@ -2073,12 +2077,11 @@ behavior:
   - id: SM-TC-BOUNDS-RUN
     name: Checking a program's memory accesses
     description: sir-bounds (main.rs run, analyze/fixpoint.rs run and run_frozen, report.rs check_baseline) compiles the
-      sources, iterates passes over the entries to a fixpoint (at most 150), analyses the unreached functions against the
+      sources, iterates passes over the entries to a fixpoint (within a limit of steps), analyses the unreached functions against the
       frozen heap and compares the assumption uses with the baseline.
     owner: FU-TC-SIR-BOUNDS
     initial: STATE-BOUNDS-COMPILING
     variables:
-    - {name: passes, type: Integer, initial: 0}
     - {name: converged, type: Boolean, initial: false}
     - {name: newUses, type: Integer, initial: 0}
     - {name: gated, type: Boolean, initial: false}
@@ -2119,13 +2122,14 @@ behavior:
           REQ-TC-120], description: The module is ready for the analysis.}
     - {id: TR-BOUNDS-ERROR, from: STATE-BOUNDS-COMPILING, to: STATE-BOUNDS-ERROR, on: EVT-SM-BOUNDS-ERROR, requirements: [REQ-TC-120],
       description: A read or compile error ends the run.}
-    - {id: TR-BOUNDS-PASS, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FIXPOINT, on: EVT-SM-BOUNDS-PASS-CHANGED, guard: passes
-        < 149, effect: passes := passes + 1, requirements: [REQ-TC-120], description: Another pass follows.}
-    - {id: TR-BOUNDS-PASS-LIMIT, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FROZEN, on: EVT-SM-BOUNDS-PASS-CHANGED, guard: passes
-        >= 149, effect: passes := passes + 1, requirements: [REQ-TC-120], description: The 150th pass ends the iteration without
-        convergence; the report says NOT CONVERGED.}
-    - {id: TR-BOUNDS-CONVERGED, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FROZEN, on: EVT-SM-BOUNDS-PASS-STABLE, effect: passes
-        := passes + 1; converged := true, requirements: [REQ-TC-120], description: 'Nothing changed, so the results are a fixpoint.'}
+    - {id: TR-BOUNDS-PASS, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FIXPOINT, on: EVT-SM-BOUNDS-PASS-CHANGED,
+      requirements: [REQ-TC-120], description: Another pass follows.}
+    - {id: TR-BOUNDS-STEP-LIMIT, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-STEPS-SPENT,
+      requirements: [REQ-TC-1600], description: The check ends without convergence and without a verdict.}
+    - {id: TR-BOUNDS-CONVERGED, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FROZEN, on: EVT-SM-BOUNDS-PASS-STABLE, effect: converged
+        := true, requirements: [REQ-TC-120], description: 'Nothing changed, so the results are a fixpoint.'}
+    - {id: TR-BOUNDS-FROZEN-LIMIT, from: STATE-BOUNDS-FROZEN, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-STEPS-SPENT, effect: converged
+        := false, requirements: [REQ-TC-1600], description: The functions without a caller take more steps than are left.}
     - {id: TR-BOUNDS-FROZEN-DONE, from: STATE-BOUNDS-FROZEN, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-FROZEN-DONE, requirements: [
           REQ-TC-120], description: Every access has its verdict.}
     - {id: TR-BOUNDS-NEW-USE, from: STATE-BOUNDS-BASELINE, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-USE-NEW, effect: newUses
@@ -2141,10 +2145,10 @@ behavior:
       requirements: [REQ-TC-122]
       expr: (in_state(STATE-BOUNDS-PASSED) and gated) implies (newUses == 0 and converged)
       description: A baseline check passes only when no assumption use exceeds the baseline and the analysis converged.
-    - id: INV-BOUNDS-PASSES-BOUNDED
-      requirements: [REQ-TC-120]
-      expr: passes <= 150
-      description: The fixpoint iteration runs at most 150 passes.
+    - id: INV-BOUNDS-FROZEN-NEEDS-FIXPOINT
+      requirements: [REQ-TC-1600]
+      expr: in_state(STATE-BOUNDS-FROZEN) implies converged
+      description: The functions without a caller are only analysed against a finished heap.
     - id: INV-BOUNDS-FAILED-HAS-CAUSE
       requirements: [REQ-TC-122]
       expr: in_state(STATE-BOUNDS-FAILED) implies (newUses > 0 or not converged)

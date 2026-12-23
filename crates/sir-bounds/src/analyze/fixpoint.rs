@@ -8,8 +8,8 @@ use sir::{Function, Target, Term, Type, Value};
 
 use super::graph::block_order;
 use super::{
-    lookv, meet_facts, Analyzer, At, Ctx, MemKey, PostKey, St, Vals, DENSE_VISITS, MAX_CTX,
-    MAX_PASSES, MAX_VISITS, MEMKEY, SYMKEY,
+    lookv, meet_facts, Analyzer, At, Ctx, MemKey, PostKey, St, Vals, DENSE_VISITS, FACTS_PER_STEP,
+    MAX_CTX, MAX_STEPS, MAX_VISITS, MEMKEY, SYMKEY,
 };
 use crate::dom::*;
 use crate::link::c_name;
@@ -150,18 +150,21 @@ fn fact_ty(f: &Function, k: Value) -> Type {
 }
 
 impl<'m> Analyzer<'m> {
-    // ENGMODEL-LINKS: STATE-BOUNDS-FIXPOINT, TR-BOUNDS-PASS, TR-BOUNDS-PASS-LIMIT, TR-BOUNDS-CONVERGED, EVT-SM-BOUNDS-PASS-CHANGED, EVT-SM-BOUNDS-PASS-STABLE
+    // ENGMODEL-LINKS: STATE-BOUNDS-FIXPOINT, TR-BOUNDS-PASS, TR-BOUNDS-CONVERGED, EVT-SM-BOUNDS-PASS-CHANGED, EVT-SM-BOUNDS-PASS-STABLE
     // TRLC-LINKS: REQ-TC-120
     /// Runs the whole-program fixpoint, then the recording pass.
     pub fn run(&mut self) {
-        for _ in 0..self.cfg.passes.unwrap_or(MAX_PASSES) {
-            if self.fixpoint_pass() {
-                self.converged = true;
-                break;
-            }
-        }
+        while !self.fixpoint_pass() && !self.spent() {}
         self.passes = self.pass;
         self.record_pass(0);
+        self.converged = !self.spent();
+    }
+
+    // ENGMODEL-LINKS: TR-BOUNDS-STEP-LIMIT, TR-BOUNDS-FROZEN-LIMIT, EVT-SM-BOUNDS-STEPS-SPENT
+    // TRLC-LINKS: REQ-TC-1600
+    /// Whether the check has used up its steps: it then ends at once, and proves nothing.
+    fn spent(&self) -> bool {
+        self.steps > self.cfg.steps.unwrap_or(MAX_STEPS)
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -209,15 +212,14 @@ impl<'m> Analyzer<'m> {
         self.regions.frozen = true;
         let first = self.entries.len();
         self.entries.extend(extra);
-        for _ in 0..MAX_PASSES {
+        self.ret_changed = true;
+        while self.ret_changed && !self.spent() {
             self.pass += 1;
             self.ret_changed = false;
             self.call_entries(first);
-            if !self.ret_changed {
-                break;
-            }
         }
         self.record_pass(first);
+        self.converged = !self.spent();
     }
 
     // TRLC-LINKS: REQ-TC-120
@@ -411,7 +413,7 @@ impl<'m> Analyzer<'m> {
         let mut r = self.fn_run(fi, ci);
         let mut heap = (self.regions.version, 0);
         loop {
-            if r.wl.is_empty() && !self.rerun_after_heap_change(&mut r, &mut heap) {
+            if self.spent() || r.wl.is_empty() && !self.rerun_after_heap_change(&mut r, &mut heap) {
                 break;
             }
             let Some((_, b)) = r.wl.pop_first() else {
@@ -506,6 +508,7 @@ impl<'m> Analyzer<'m> {
     /// Evaluates the instructions of block `b`, updating the values and the path facts.
     fn run_insts(&mut self, r: &mut FnRun<'m>, b: usize, st: &mut St) {
         let f = r.f;
+        self.steps += 1;
         for (ii, inst) in f.blocks[b].insts.iter().enumerate() {
             let at = At {
                 fi: r.fi,
@@ -513,6 +516,10 @@ impl<'m> Analyzer<'m> {
                 b,
                 ii,
             };
+            self.steps += 1 + st.len() as u64 / FACTS_PER_STEP;
+            if self.spent() {
+                return;
+            }
             let v = self.eval(at, inst, Vals { env: &r.env, st });
             self.mem_effects(r.fi, inst, (&r.env, &mut *st));
             let Some(res) = inst.result else { continue };

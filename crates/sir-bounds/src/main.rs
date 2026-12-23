@@ -248,7 +248,11 @@ fn update_baseline(f: &str, used: &BTreeMap<String, usize>) -> Result<(), String
 // ENGMODEL-LINKS: STATE-BOUNDS-FAILED, TR-BOUNDS-NEW-USE, TR-BOUNDS-ACCEPTED, TR-BOUNDS-REJECTED, EVT-SM-BOUNDS-USE-NEW, EVT-SM-BOUNDS-COMPARED
 // TRLC-LINKS: REQ-TC-122
 /// Checks the uses against the accepted list `b`; true when nothing failed.
-fn check_baseline(b: &str, used: &BTreeMap<String, usize>, header: &str) -> Result<bool, String> {
+fn check_baseline(
+    b: &str,
+    used: &BTreeMap<String, usize>,
+    converged: bool,
+) -> Result<bool, String> {
     let list = std::fs::read_to_string(b).map_err(|e| format!("{}: {}", b, e))?;
     let (errs, notes) = report::check_baseline(used, &list);
     for e in &errs {
@@ -257,7 +261,6 @@ fn check_baseline(b: &str, used: &BTreeMap<String, usize>, header: &str) -> Resu
     for n in &notes {
         println!("baseline: notice {}", n);
     }
-    let converged = !header.contains("NOT CONVERGED");
     if !converged {
         println!("baseline: FAIL the analysis did not converge");
     }
@@ -272,14 +275,30 @@ fn check_baseline(b: &str, used: &BTreeMap<String, usize>, header: &str) -> Resu
     Ok(errs.is_empty() && converged)
 }
 
+// TRLC-LINKS: REQ-TC-122, REQ-TC-1600
+/// Writes the lists the command asks for; a check that gave up has nothing to list.
+fn write_lists(a: &Args, used: &BTreeMap<String, usize>, converged: bool) -> Result<(), String> {
+    let gave_up = "the check gave up at its limit of steps: no list is written";
+    let done = || converged.then_some(()).ok_or(gave_up);
+    if let Some(w) = &a.write {
+        done()?;
+        write_baseline(w, used)?;
+    }
+    if let Some(f) = &a.update {
+        done()?;
+        update_baseline(f, used)?;
+    }
+    Ok(())
+}
+
 // ENGMODEL-LINKS: IF-TC-BOUNDS-CLI, FLOW-TC-BOUNDS, DO-TC-BOUNDS-BASELINE, DO-TC-BOUNDS-REPORT, SM-TC-BOUNDS-RUN, STATE-BOUNDS-BASELINE, STATE-BOUNDS-PASSED, TR-BOUNDS-UNGATED, EVT-SM-BOUNDS-NO-BASELINE
 // TRLC-LINKS: REQ-TC-120, REQ-TC-122
 fn run(args: &[String]) -> Result<bool, String> {
     let Some(a) = Args::parse(args)? else {
         return Ok(true);
     };
-    let cfg = a.cfg.ok_or("no configuration given")?;
-    let out = run_config(Path::new(&cfg))?;
+    let cfg = a.cfg.as_ref().ok_or("no configuration given")?;
+    let out = run_config(Path::new(cfg))?;
     print!("{}", report::text(&out.results, &out.notes, &out.header));
     print_assumptions(&out.cfg);
     if a.all {
@@ -290,14 +309,9 @@ fn run(args: &[String]) -> Result<bool, String> {
     }
     print_summary(&out.results);
     let used = report::keys(&out.results);
-    if let Some(w) = &a.write {
-        write_baseline(w, &used)?;
-    }
-    if let Some(f) = &a.update {
-        update_baseline(f, &used)?;
-    }
+    write_lists(&a, &used, out.converged)?;
     match &a.baseline {
-        Some(b) => check_baseline(b, &used, &out.header),
+        Some(b) => check_baseline(b, &used, out.converged),
         None => Ok(true),
     }
 }

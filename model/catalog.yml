@@ -241,6 +241,9 @@ catalog:
   - id: EVT-BOUNDS-CHECK
     name: the user checks a program configuration
     definition: The user runs sir-bounds on a configuration that names C sources, entry points, owned memory and accepted assumptions.
+  - id: EVT-BOUNDS-SPENT
+    name: the memory check reaches its limit of steps
+    definition: sir-bounds has evaluated as many steps, instructions and shares of the facts they go over, as its configuration allows.
   - id: EVT-ASSUMPTION-NEW
     name: an assumption use is missing from the baseline
     definition: A memory access is in bounds only under an assumption whose use the sir-bounds baseline does not list.

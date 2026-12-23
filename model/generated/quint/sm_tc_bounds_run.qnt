@@ -2,14 +2,12 @@
 module sm_tc_bounds_run {
   type State = StateBoundsCompiling | StateBoundsFixpoint | StateBoundsFrozen | StateBoundsBaseline | StateBoundsPassed | StateBoundsFailed | StateBoundsError
   var state: State
-  var v_passes: int
   var v_converged: bool
   var v_newUses: int
   var v_gated: bool
   var lastTransition: str
   action init = all {
     state' = StateBoundsCompiling,
-    v_passes' = 0,
     v_converged' = false,
     v_newUses' = 0,
     v_gated' = false,
@@ -19,7 +17,6 @@ module sm_tc_bounds_run {
   action tr_bounds_compiled = all {
     state == StateBoundsCompiling,
     state' = StateBoundsFixpoint,
-    v_passes' = v_passes,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = v_gated,
@@ -29,7 +26,6 @@ module sm_tc_bounds_run {
   action tr_bounds_error = all {
     state == StateBoundsCompiling,
     state' = StateBoundsError,
-    v_passes' = v_passes,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = v_gated,
@@ -38,40 +34,43 @@ module sm_tc_bounds_run {
   // TR-BOUNDS-PASS (EVT-SM-BOUNDS-PASS-CHANGED): Fixpoint iteration -> Fixpoint iteration
   action tr_bounds_pass = all {
     state == StateBoundsFixpoint,
-    v_passes < 149,
     state' = StateBoundsFixpoint,
-    v_passes' = v_passes + 1,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = v_gated,
     lastTransition' = "TR-BOUNDS-PASS",
   }
-  // TR-BOUNDS-PASS-LIMIT (EVT-SM-BOUNDS-PASS-CHANGED): Fixpoint iteration -> Unreached functions
-  action tr_bounds_pass_limit = all {
+  // TR-BOUNDS-STEP-LIMIT (EVT-SM-BOUNDS-STEPS-SPENT): Fixpoint iteration -> Comparing with the baseline
+  action tr_bounds_step_limit = all {
     state == StateBoundsFixpoint,
-    v_passes >= 149,
-    state' = StateBoundsFrozen,
-    v_passes' = v_passes + 1,
+    state' = StateBoundsBaseline,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = v_gated,
-    lastTransition' = "TR-BOUNDS-PASS-LIMIT",
+    lastTransition' = "TR-BOUNDS-STEP-LIMIT",
   }
   // TR-BOUNDS-CONVERGED (EVT-SM-BOUNDS-PASS-STABLE): Fixpoint iteration -> Unreached functions
   action tr_bounds_converged = all {
     state == StateBoundsFixpoint,
     state' = StateBoundsFrozen,
-    v_passes' = v_passes + 1,
     v_converged' = true,
     v_newUses' = v_newUses,
     v_gated' = v_gated,
     lastTransition' = "TR-BOUNDS-CONVERGED",
   }
+  // TR-BOUNDS-FROZEN-LIMIT (EVT-SM-BOUNDS-STEPS-SPENT): Unreached functions -> Comparing with the baseline
+  action tr_bounds_frozen_limit = all {
+    state == StateBoundsFrozen,
+    state' = StateBoundsBaseline,
+    v_converged' = false,
+    v_newUses' = v_newUses,
+    v_gated' = v_gated,
+    lastTransition' = "TR-BOUNDS-FROZEN-LIMIT",
+  }
   // TR-BOUNDS-FROZEN-DONE (EVT-SM-BOUNDS-FROZEN-DONE): Unreached functions -> Comparing with the baseline
   action tr_bounds_frozen_done = all {
     state == StateBoundsFrozen,
     state' = StateBoundsBaseline,
-    v_passes' = v_passes,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = v_gated,
@@ -81,7 +80,6 @@ module sm_tc_bounds_run {
   action tr_bounds_new_use = all {
     state == StateBoundsBaseline,
     state' = StateBoundsBaseline,
-    v_passes' = v_passes,
     v_converged' = v_converged,
     v_newUses' = v_newUses + 1,
     v_gated' = v_gated,
@@ -92,7 +90,6 @@ module sm_tc_bounds_run {
     state == StateBoundsBaseline,
     (v_newUses == 0) and v_converged,
     state' = StateBoundsPassed,
-    v_passes' = v_passes,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = true,
@@ -103,7 +100,6 @@ module sm_tc_bounds_run {
     state == StateBoundsBaseline,
     (v_newUses > 0) or not(v_converged),
     state' = StateBoundsFailed,
-    v_passes' = v_passes,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = true,
@@ -113,7 +109,6 @@ module sm_tc_bounds_run {
   action tr_bounds_ungated = all {
     state == StateBoundsBaseline,
     state' = StateBoundsPassed,
-    v_passes' = v_passes,
     v_converged' = v_converged,
     v_newUses' = v_newUses,
     v_gated' = v_gated,
@@ -123,8 +118,9 @@ module sm_tc_bounds_run {
     tr_bounds_compiled,
     tr_bounds_error,
     tr_bounds_pass,
-    tr_bounds_pass_limit,
+    tr_bounds_step_limit,
     tr_bounds_converged,
+    tr_bounds_frozen_limit,
     tr_bounds_frozen_done,
     tr_bounds_new_use,
     tr_bounds_accepted,
@@ -133,8 +129,8 @@ module sm_tc_bounds_run {
   }
   // INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT protects REQ-TC-122
   val inv_bounds_gate_needs_baseline_and_fixpoint = ((state == StateBoundsPassed) and v_gated) implies ((v_newUses == 0) and v_converged)
-  // INV-BOUNDS-PASSES-BOUNDED protects REQ-TC-120
-  val inv_bounds_passes_bounded = v_passes <= 150
+  // INV-BOUNDS-FROZEN-NEEDS-FIXPOINT protects REQ-TC-1600
+  val inv_bounds_frozen_needs_fixpoint = (state == StateBoundsFrozen) implies v_converged
   // INV-BOUNDS-FAILED-HAS-CAUSE protects REQ-TC-122
   val inv_bounds_failed_has_cause = (state == StateBoundsFailed) implies ((v_newUses > 0) or not(v_converged))
   // Reachability witnesses, one per state
