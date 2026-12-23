@@ -394,7 +394,7 @@ jobs:
     # Quint models of the behavior machines (model/behavior.yml, engquint): quint run on every push,
     # run and verify (Apalache) weekly and on manual dispatch, like kani (ADR-TC-CI-MINUTES). Fails on a
     # violated invariant or a module that differs from the model; the weekly run must reproduce the
-    # committed model/generated/quint/results.json. The model has no dependencies, so no sibling checkout.
+    # committed model/generated/quint/results.json and the evidence model/test-results/quint-formal.json. The model has no dependencies, so no sibling checkout.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -436,12 +436,14 @@ jobs:
         working-directory: open-sharc-toolchain
         run: |
           engquint check --model model/engmod.yml --mode both
-          git diff --exit-code -- model/generated/quint/results.json
+          git diff --exit-code -- model/generated/quint/results.json model/test-results/quint-formal.json
       - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: quint-results
-          path: open-sharc-toolchain/model/generated/quint/results.json
+          path: |
+            open-sharc-toolchain/model/generated/quint/results.json
+            open-sharc-toolchain/model/test-results/quint-formal.json
 
   coverage-build:
     # weekly and manual only (saves Actions minutes). Line coverage per crate (cargo-llvm-cov), a

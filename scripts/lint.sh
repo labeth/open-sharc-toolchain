@@ -11,7 +11,6 @@
 # typos-cli@1.40.0; pip install --user ruff; go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ROOT=$PWD
 
 # ---- per-repository settings ----------------------------------------------------------------
 # Cargo workspaces (directories with a [workspace] Cargo.toml) checked by fmt/clippy/deny/machete.
