@@ -110,7 +110,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/sharc-cc/tests/simd40_sim.rs (every kernel with 0, 1, 2, 3, 7, 8 and 33
-    elements on both processors).
+    elements on both processors); crates/sharc-cc/tests/wide_places.rs (seven kernels, zero to eight iterations).
 - id: REQ-TC-1595
   title: Paired loops of 40-bit values keep the memory order of the source where accesses may meet
   text: When the compiler pairs a loop of 40-bit values in which pairing changes the order of a store relative
@@ -134,7 +134,8 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/src/simd/mixed.rs swapped_accesses_are_tested;
     crates/sharc-cc/tests/simd40_sim.rs (two kernels with pointers 0, 1, 2 and 3 elements apart in both
-    directions).
+    directions); crates/sharc-cc/tests/wide_places.rs (one and two stores, steps up, down, by two and against
+    each other, every stream moved over the others value by value, both memory forms, both processors).
 - id: REQ-TC-1596
   title: Paired loops of 40-bit values give the bits of the source order without -ffast-math
   text: When the compiler pairs a loop of 40-bit values whose additions lack the reassociable mark, the

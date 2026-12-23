@@ -10,9 +10,10 @@
 //! interpreter on the unoptimised IR; the paired loop of arrays apart must also be the one that
 //! runs, which the cycles show.
 
+mod outrun;
 mod simrun;
 
-use sharc_cc::driver::{parse_args, Opts};
+use outrun::{check, opts, with_out, BOTH};
 
 /// A meter whose two state arrays sit in one struct with the indices of its inputs.
 const METER: &str = r#"
@@ -69,9 +70,6 @@ int main(void)
     return 7;
 }
 "#;
-
-/// Words of the result array `out` of every program.
-const OUT: u32 = 128;
 
 /// The inner loop's input of outer iteration `i` (`W`: words of one input): the same words
 /// every time, one word on, a row on, a row by index, and words of the state's own array.
@@ -352,30 +350,6 @@ fn sweep(names: &[&str], kernels: &str) -> String {
     )
 }
 
-fn with_out(src: &str) -> String {
-    format!("#define OUT {OUT}\n{src}")
-}
-
-fn run_interp(m: &sir::Module) -> Vec<u32> {
-    let mut it = sir::Interp::new(m);
-    sharc_cc::legalize::host_helpers(&mut it);
-    it.fuel = 200_000_000;
-    it.call("_main", &[]).unwrap();
-    it.read_global("_out", OUT).unwrap()
-}
-
-fn opts(flags: &[&str]) -> Opts {
-    let args: Vec<String> = ["-S", "x.c"]
-        .iter()
-        .chain(flags)
-        .map(|s| s.to_string())
-        .collect();
-    parse_args(&args).unwrap()
-}
-
-/// The default options for both processors.
-const BOTH: [&[&str]; 2] = [&[], &["-mcpu=adsp-2156x"]];
-
 /// The options that change how a nest is transformed (`-O0` and `-O1` mean `-O2`).
 const OTHER: [&[&str]; 5] = [
     &["-Os"],
@@ -384,22 +358,6 @@ const OTHER: [&[&str]; 5] = [
     &["-fno-unroll-loops"],
     &["-fno-simd"],
 ];
-
-/// `src` compiled with each option set of `options` gives, in the simulator, the results of the
-/// interpreter on its unoptimised IR.
-fn check(name: &str, src: &str, options: &[&[&str]]) {
-    let src = with_out(src);
-    let tu = cfront::parse(&src, "js.c", &cfront::Options::default()).unwrap();
-    let want = run_interp(&cfront::lower::lower_opts(&tu, false, false).unwrap());
-    for flags in options {
-        let (code, _, s, exe) = simrun::run_c_program_opts(&[("js.c", &src)], &opts(flags))
-            .unwrap_or_else(|e| panic!("{name} {flags:?}: {e}"));
-        assert_eq!(code, 7, "{name} {flags:?}");
-        let base = exe.symbols.iter().find(|x| x.name == "_out").unwrap().value;
-        let got: Vec<u32> = (0..OUT).map(|k| s.read_dm32(base + k).unwrap()).collect();
-        assert_eq!(got, want, "{name} {flags:?}");
-    }
-}
 
 // TRLC-LINKS: REQ-TC-1601
 #[test]
