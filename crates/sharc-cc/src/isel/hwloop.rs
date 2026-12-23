@@ -442,7 +442,7 @@ impl FalseTrace {
                 }
                 Some(d.block.0)
             }
-            Term::Ret(_) | Term::Unreachable => None,
+            Term::Ret(_) | Term::Unreachable | Term::Open => None,
         }
     }
 

@@ -257,7 +257,7 @@ fn rewrite_counted(
     // SSA dominance; unused compares in `c.j` vanish under DCE.
     let j_insts = std::mem::take(&mut f.blocks[c.j].insts);
     f.blocks[c.jp].insts.splice(0..0, j_insts);
-    f.blocks[c.j].term = Term::Unreachable;
+    f.blocks[c.j].term = Term::Open;
 
     let h_params = f.blocks[c.h].params.clone();
     let j_cnt = f.new_value(Type::U32);

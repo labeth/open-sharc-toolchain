@@ -211,7 +211,7 @@ pub(crate) fn hoist(f: &mut Function, (g, k): (&Guard, usize), p: &Parts) -> Opt
         .iter()
         .map(|x| o.pair(f, g, x))
         .collect::<Option<_>>()?;
-    let orig_term = std::mem::replace(&mut f.blocks[o.at].term, Term::Unreachable);
+    let orig_term = std::mem::replace(&mut f.blocks[o.at].term, Term::Open);
     let join = f.add_block().0 as usize;
     let ok = f.new_value(Type::I1);
     f.blocks[join].params.push(ok);

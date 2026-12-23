@@ -361,7 +361,7 @@ fn use_counts(f: &Function) -> BTreeMap<Value, usize> {
 fn split_guard(f: &mut Function, g: &Guard, gates: &[Value]) -> usize {
     let fb = f.add_block().0 as usize;
     f.blocks[fb].insts = take_picked(f, g.b, &g.tree);
-    let term = std::mem::replace(&mut f.blocks[g.b].term, Term::Unreachable);
+    let term = std::mem::replace(&mut f.blocks[g.b].term, Term::Open);
     let Term::CondBr(_, _, ref no) = term else {
         unreachable!("a guard ends in cbr")
     };

@@ -386,7 +386,7 @@ fn rewrite(f: &mut Function, (h, c): (usize, Value), s: Shape) {
     for b in s.arms.into_iter().flatten() {
         let bd = &mut f.blocks[b.0 as usize];
         moved.append(&mut bd.insts);
-        bd.term = Term::Unreachable;
+        bd.term = Term::Open;
         bd.prob = None;
     }
     let mut args = Vec::new();

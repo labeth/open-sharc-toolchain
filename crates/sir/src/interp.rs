@@ -55,6 +55,8 @@ impl Val {
 pub enum Trap {
     OutOfFuel,
     Unreachable(String),
+    /// A block without a terminator ([`Term::Open`]) was reached in this function.
+    Open(String),
     UnknownFunction(String),
     UnknownSymbol(String),
     BadIndirectCall(u32),
@@ -552,6 +554,7 @@ impl<'m> Interp<'m> {
                 return Ok(Flow::Ret(r.map(|v| fr.get(v))));
             }
             Term::Unreachable => return Err(Trap::Unreachable(f.name.clone())),
+            Term::Open => return Err(Trap::Open(f.name.clone())),
             term => jump_target(term, fr),
         };
         let to = &f.blocks[t.block.0 as usize].params;
