@@ -832,7 +832,9 @@ pub fn realize(mf: &MFunc, parts: &[MI]) -> Option<Vec<MI>> {
     let comps: Vec<&MI> = parts.iter().filter(|p| packable_comp(p)).collect();
     let (ncomp, nmove) = (comps.len(), parts.len() - comps.len());
     if ncomp == 2 && dual_add_sub(comps[0], comps[1]) {
-        return Some(dual_order(parts));
+        // (one ALU operation in any registers; its moves are those of a single computation)
+        let ordered = dual_order(parts);
+        return ordered.iter().map(|p| encode_part(p, 1, nmove)).collect();
     }
     parts.iter().map(|p| encode_part(p, ncomp, nmove)).collect()
 }
@@ -1046,6 +1048,27 @@ mod tests {
         assert!(MI::Multi(out)
             .asm("f")
             .starts_with("F3 = F1 + F2, F4 = F1 - F2"));
+    }
+
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-242
+    /// A dual add/subtract beside a DM and a PM move: the moves' steps become the constant M
+    /// registers as beside any computation, and a step no M register holds splits the bundle.
+    #[test]
+    fn dual_add_sub_with_two_moves() {
+        let r = |n: u8| Reg::R(n);
+        let ld = |d, (pm, i), step| MI::Ld(r(d), pm, Addr::PostImm(Reg::I(i), step));
+        let parts = |step| {
+            [
+                MI::Comp(None, Comp::Op2(Op2::FAdd, r(7), r(10), r(0))),
+                MI::Comp(None, Comp::Op2(Op2::FSub, r(9), r(10), r(0))),
+                ld(13, (false, 0), step),
+                ld(5, (true, 12), 1),
+            ]
+        };
+        let out = realize(&MFunc::default(), &parts(1)).unwrap();
+        let by_register = |m: &MI| matches!(m, MI::Ld(_, _, Addr::Post(..)));
+        assert!(by_register(&out[2]) && by_register(&out[3]), "{out:?}");
+        assert!(realize(&MFunc::default(), &parts(3)).is_none());
     }
 
     // TRLC-LINKS: REQ-TC-340

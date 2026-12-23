@@ -551,6 +551,7 @@ impl Sel<'_> {
         let mut temps = Vec::new();
         for (_, s, c) in pairs {
             let t = self.mf.vreg(*c);
+            self.mf.copy_width(t, *s);
             self.copy(t, *s, *c);
             temps.push(t);
         }

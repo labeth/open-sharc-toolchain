@@ -56,6 +56,13 @@ pub fn root(mf: &MFunc, r: Reg) -> Option<String> {
     root_at(mf, r, (6, false))
 }
 
+// TRLC-LINKS: REQ-TC-696, REQ-TC-1604
+/// [`root`], also rooting the parameters of a specialised copy at the globals every caller
+/// passes ([`MFunc::objects`]).
+pub fn root_by_objects(mf: &MFunc, r: Reg) -> Option<String> {
+    root_at(mf, r, (6, true))
+}
+
 // TRLC-LINKS: REQ-TC-241, REQ-TC-696
 /// [`root`] searching `depth` copies deep; with `objects`, a parameter of a specialised copy
 /// that every caller passes into one global ([`MFunc::objects`]) is rooted there.

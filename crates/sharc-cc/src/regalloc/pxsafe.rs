@@ -57,16 +57,18 @@ fn touches(mi: &MI, h: usize) -> (bool, bool) {
 }
 
 // TRLC-LINKS: REQ-TC-1566
-/// Whether PX is held before instruction `p` of `insts`, the spill sequence at `g` left
-/// out: on the way from there a half is read before it is written. The way follows the
-/// instructions in their order, once around a hardware loop from its end, and ends at a
-/// call (PX is caller-saved, docs/abi.md).
-fn held(insts: &[MI], p: usize, g: usize) -> bool {
+/// Whether the function's own code holds PX before instruction `p` of `insts`: on the way
+/// from there a half is read before it is written. Every spill sequence is left out (`tags`),
+/// not only the one being placed: a neighbouring one writes PX too, but it may move, and it
+/// destroys the value held there just as well. The way follows the instructions in their
+/// order, once around a hardware loop from its end, and ends at a call (PX is caller-saved,
+/// docs/abi.md).
+fn held(insts: &[MI], tags: &[Tag], p: usize) -> bool {
     (0..2).any(|h| {
         let (mut k, mut wrapped) = (p, Vec::new());
         while let Some(mi) = insts.get(k) {
-            if (g..g + GROUP).contains(&k) {
-                k = g + GROUP;
+            if tags[k] != Tag::Code {
+                k += 1;
                 continue;
             }
             match (mi, touches(mi, h)) {
@@ -123,12 +125,13 @@ impl Placing<'_> {
     // TRLC-LINKS: REQ-TC-1566
     /// The nearest point before the reload at `g` where PX is free, with only code that a
     /// reload may cross in between (not a store to the slot: the reload would read the
-    /// value before it).
+    /// value before it). Other reloads may lie in between, but the point is not inside one.
     fn earlier(&self, g: usize) -> Option<usize> {
         let mut p = g;
         while p > 0 && crossable(&self.insts[p - 1]) && self.tags[p - 1] != Tag::Store {
             p -= 1;
-            if !held(self.insts, p, g) {
+            let whole = self.tags[p] == Tag::Code || run(&self.tags, p);
+            if whole && !held(self.insts, &self.tags, p) {
                 return Some(p);
             }
         }
@@ -143,7 +146,7 @@ impl Placing<'_> {
         let mut p = g + GROUP;
         while p < self.insts.len() && crossable(&self.insts[p]) && self.tags[p] == Tag::Code {
             p += 1;
-            if !held(self.insts, p, g) {
+            if !held(self.insts, &self.tags, p) {
                 return Some(p);
             }
         }
@@ -182,7 +185,7 @@ impl Placing<'_> {
     /// Moves the group at `g`, if PX is held where it sits now, to the point `to` finds;
     /// `None` when there is no such point.
     fn free(&mut self, g: usize, to: fn(&Self, usize) -> Option<usize>) -> Option<()> {
-        if held(self.insts, g + GROUP, g) {
+        if held(self.insts, &self.tags, g + GROUP) {
             let to = to(self, g)?;
             self.shift(g, to);
         }
@@ -286,5 +289,32 @@ mod tests {
         assert!(placed(stuck).is_ok());
         let stuck = vec![code(&[&ld, &lab]), (Tag::Reload, reload(t)), code(&[&both])];
         assert!(placed(stuck).is_err_and(|e| px_spilled(&e)));
+    }
+
+    // TRLC-LINKS: REQ-TC-1566
+    /// Two reloads side by side where PX is held both move out of the way: the first is not
+    /// safe because the second writes PX after it, as the second moves. The same for a reload
+    /// beside a store.
+    #[test]
+    fn spill_code_side_by_side_leaves_a_held_px() {
+        let (a, t, u) = (Reg::R(0), Reg::R(8), Reg::R(9));
+        let put = MI::Mov(None, PX, a);
+        let st = MI::St(PX, false, Addr::Off(Reg::I(4), 2));
+        let code = |m: &MI| (Tag::Code, vec![m.clone()]);
+        let two = [reload(t), reload(u)].concat();
+        let got = placed(vec![code(&put), (Tag::Reload, two.clone()), code(&st)]).unwrap();
+        assert_eq!(got[6..], [put.clone(), st.clone()]);
+        assert_eq!(got.iter().filter(|m| two.contains(m)).count(), 6);
+        // (each reload stays whole)
+        assert!(matches!(got[2], MI::Mov(None, _, PX)) && matches!(got[5], MI::Mov(None, _, PX)));
+        let got = placed(vec![
+            code(&put),
+            (Tag::Reload, reload(t)),
+            (Tag::Store, store(t)),
+            code(&st),
+        ])
+        .unwrap();
+        let want = [reload(t), vec![put, st], store(t)].concat();
+        assert_eq!(got, want);
     }
 }

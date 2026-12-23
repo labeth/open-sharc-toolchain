@@ -117,12 +117,8 @@ fn fresh_stage_reg(
     key @ (_, _, r): (bool, i32, Reg),
 ) -> Reg {
     *map.entry(key).or_insert_with(|| {
-        let c = mf.class_of(r).unwrap();
-        let nr = mf.vreg(c);
+        let nr = mf.vreg_like(r);
         if let (Reg::V(old), Reg::V(new)) = (r, nr) {
-            if mf.wide.contains(&old) {
-                mf.wide.insert(new);
-            }
             if let Some(&mask) = mf.prefs.get(&old) {
                 mf.prefs.insert(new, mask);
             }
@@ -1087,8 +1083,7 @@ fn rename_locals(mf: &mut MFunc, body: &[MI], span: (usize, usize)) -> Vec<MI> {
     let local = loop_local_regs(body, &outside);
     let mut map: BTreeMap<Reg, Reg> = BTreeMap::new();
     for r in &local {
-        let c = mf.class_of(*r).unwrap();
-        map.insert(*r, mf.vreg(c));
+        map.insert(*r, mf.vreg_like(*r));
     }
     body.iter()
         .map(|mi| {

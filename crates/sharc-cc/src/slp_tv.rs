@@ -26,7 +26,7 @@
 //! iterations, and at the exit the code after the loop (`FromS`, pointer moves) must give
 //! every register live there its original value.
 
-use crate::mir::{Addr, Cc, Class, Comp, MFunc, Op2, Reg, BDCST1, BDCST9, MI};
+use crate::mir::{Addr, Cc, Class, Comp, MFunc, Op2, Reg, Sys, BDCST1, BDCST9, MI};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -72,14 +72,78 @@ thread_local! {
     };
 }
 
-// TRLC-LINKS: REQ-TC-241
-/// Records the roots of the pointer registers of `mf` for [`disjoint`].
-fn set_roots(mf: &MFunc, regs: &BTreeSet<Reg>) {
+// TRLC-LINKS: REQ-TC-241, REQ-TC-1605
+/// Records the roots of the pointer registers of `mf` for [`disjoint`]; with `objects`, also
+/// the globals the parameters of a specialised copy point into ([`MFunc::objects`]).
+fn set_roots(mf: &MFunc, regs: &BTreeSet<Reg>, objects: bool) {
+    let root = |r: Reg| match objects {
+        true => crate::ptr_roots::root_by_objects(mf, r),
+        false => crate::ptr_roots::root(mf, r),
+    };
     let roots = regs
         .iter()
-        .filter_map(|r| crate::ptr_roots::root(mf, *r).map(|s| (*r, s)))
+        .filter_map(|r| root(*r).map(|s| (*r, s)))
         .collect();
     ROOTS.with(|x| *x.borrow_mut() = roots);
+}
+
+/// The combined PX register: a long-word access moves it, in either mode (PGR 7-48).
+const PX: Reg = Reg::Sys(Sys::Px);
+
+// TRLC-LINKS: REQ-TC-1605
+/// The term `outer(x)`, or `v` when `x` is `inner(v)`: the two are inverses in that order.
+fn undo(outer: &str, inner: &str, x: T) -> T {
+    match x {
+        T::Op(k, mut args) if k == inner && args.len() == 1 => args.remove(0),
+        x => T::Op(outer.into(), vec![x]),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1605
+/// The long word of the two memory words `lo` and `hi`: the value whose halves they are, if
+/// they are the halves of one value.
+fn long_word(lo: T, hi: T) -> T {
+    match (&lo, &hi) {
+        (T::Op(a, x), T::Op(b, y)) if a == "lw0" && b == "lw1" && x == y => x[0].clone(),
+        _ => T::Op("lw".into(), vec![lo, hi]),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1605
+/// The half `k` (0 or 1) of the long word `v`, as the memory word a store of PX writes.
+fn half(v: &T, k: usize) -> T {
+    match v {
+        T::Op(n, args) if n == "lw" => args[k].clone(),
+        v => T::Op(format!("lw{k}"), vec![v.clone()]),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1605
+/// `PX = DM(a) (LW)`: both words of the long word into PX, which has no complement.
+fn load_long(st: &mut State, a: &Addr) -> Result<(), String> {
+    let (ad, upd) = address(st, a)?;
+    let v = long_word(word(st, &ad)?, word(st, &at(&ad, 1))?);
+    st.set((false, PX), v);
+    if let Some((p, n)) = upd {
+        st.set((false, p), n);
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-1605
+/// `DM(a) = PX (LW)`: the two words of PX, in either mode.
+fn store_long(st: &mut State, a: &Addr) -> Result<(), String> {
+    let (ad, upd) = address(st, a)?;
+    if pool_word(&ad).is_some() {
+        return Err("a long word stored to the invariant pool".into());
+    }
+    let v = st.get((false, PX));
+    st.mem.store(ad.clone(), half(&v, 0));
+    st.mem.store(at(&ad, 1), half(&v, 1));
+    if let Some((p, n)) = upd {
+        st.set((false, p), n);
+    }
+    Ok(())
 }
 
 // TRLC-LINKS: REQ-TC-241
@@ -401,10 +465,19 @@ impl Exec<'_> {
         match mi {
             MI::Loc(..) | MI::Nop | MI::Use(_) => Ok(()),
             MI::Comp(cc, c) => self.comp_cond(st, *cc, c),
+            MI::Ld(PX, _, a) => load_long(st, a),
+            MI::St(PX, _, a) => store_long(st, a),
             MI::Ld(r, pm, a) => self.load(st, (*r, *pm, a)),
-            MI::St(r, _, a) => store(st, (*r, a), self.simd),
+            MI::St(r, _, a) => store(st, (*r, a), self.both(*r)),
             m => self.step_move(st, m),
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-1605
+    /// Whether an access of `r` also moves the next word for PEy: in SIMD mode, unless `r`
+    /// holds a 40-bit word (only the explicit access happens, PGR 7-44).
+    fn both(self, r: Reg) -> bool {
+        self.simd && !self.mf.is_wide(r)
     }
 
     /// Register moves and immediates ([`Exec::step`]).
@@ -534,7 +607,13 @@ impl Exec<'_> {
     /// 4-40..4-44); a destination without a complement is written in PEx only.
     // TRLC-LINKS: REQ-TC-147, REQ-TC-381
     fn mov(self, st: &mut State, d: Reg, s: Reg) {
-        let x = st.get((false, s));
+        // A transfer with PX keeps the 40 bits of a data register and no more of PX: a
+        // register stored through PX and loaded again is itself, PX through a register is not.
+        let x = match (d == PX, s == PX) {
+            (true, false) => T::Op("px".into(), vec![st.get((false, s))]),
+            (false, true) => undo("f40", "px", st.get((false, s))),
+            _ => st.get((false, s)),
+        };
         if self.simd && self.data(d) {
             let y = if self.data(s) {
                 st.get((true, s))
@@ -553,7 +632,8 @@ impl Exec<'_> {
         let bd = broadcast(st, a, pm);
         let v = word(st, &ad)?;
         st.set((false, r), v.clone());
-        if self.simd || bd {
+        // (a 40-bit word reaches both elements only when broadcast, PGR figure 7-26)
+        if self.both(r) || bd {
             // PEy: the next word, or the same one when broadcast (also in SISD, PGR 6-28).
             let w = if bd { v } else { word(st, &at(&ad, 1))? };
             st.set((true, r), w);
@@ -641,6 +721,12 @@ impl Header {
         }
         a
     }
+}
+
+// TRLC-LINKS: REQ-TC-1605
+/// Whether `mi` moves a 40-bit value to or from memory: a native word or the long word of PX.
+fn moves_40(mf: &MFunc, mi: &MI) -> bool {
+    matches!(mi, MI::Ld(r, ..) | MI::St(r, ..) if *r == PX || mf.is_wide(*r))
 }
 
 /// The registers the loop code and the exit mention.
@@ -740,7 +826,7 @@ pub fn check_loop(mf: &MFunc, code: &LoopCode, live_after: &BTreeSet<Reg>) -> Re
     Exec { mf, simd: false }.run(&mut pre, code.prologue)?;
     no_stores("prologue", &pre)?;
     let regs = loop_regs(code, live_after);
-    set_roots(mf, &regs);
+    set_roots(mf, &regs, code.before.iter().any(|m| moves_40(mf, m)));
     let mut rel = candidates(&pre, &regs);
     let hd = Header {
         mask: pre.mask,
@@ -1006,5 +1092,174 @@ mod tests {
             after: &undef,
         };
         assert!(check_straight(&mf, &bad, &BTreeSet::from([d0])).is_err());
+    }
+
+    /// Registers of a loop of two channels: the pointers `p` and `q` (lane 0's and lane
+    /// 1's), the coefficient pointer `k`, and the 40-bit registers `[a, b, c, d, t, g]`.
+    fn stereo_func() -> (MFunc, [Reg; 3], [Reg; 6]) {
+        let mut mf = MFunc::default();
+        let ptrs = [(); 3].map(|()| mf.vreg(Class::I1));
+        let vals = [(); 6].map(|()| mf.vreg(Class::R));
+        for v in vals {
+            if let Reg::V(n) = v {
+                mf.wide.insert(n);
+            }
+        }
+        (mf, ptrs, vals)
+    }
+
+    fn fmul(d: Reg, a: Reg, b: Reg) -> MI {
+        MI::Comp(None, Comp::Op2(Op2::FMul, d, a, b))
+    }
+
+    /// Whether the paired pass `after` (with `mask` of broadcast bits, the prologue
+    /// `setup`) is accepted for the pass `before`.
+    fn accepted(mf: &MFunc, (before, after): (&[MI], &[MI]), (setup, mask): (&[MI], u32)) -> bool {
+        let mut prologue = setup.to_vec();
+        prologue.push(MI::SimdOn(Vec::new(), mask));
+        let code = LoopCode {
+            before,
+            prologue: &prologue,
+            after,
+            epilogue: &[MI::SimdOff(mask)],
+        };
+        check_loop(mf, &code, &BTreeSet::new()).is_ok()
+    }
+
+    // TRLC-LINKS: REQ-TC-1605
+    /// A native 40-bit word moves by the explicit access only (PGR 7-44): PEy's value is
+    /// loaded and exchanged into its lane, and exchanged back to be stored. A pass that
+    /// takes PEy's value from the one load, as a 32-bit access would give it, is refused,
+    /// and so is one that stores PEx's value twice.
+    #[test]
+    fn native_words_move_one_a_time_in_simd_mode() {
+        let (mf, [p, q, _], [a, b, c, d, t, _]) = stereo_func();
+        let (ld, st) = (
+            |r, p, o| MI::Ld(r, false, Addr::Off(p, o)),
+            |r, p, o| MI::St(r, false, Addr::Off(p, o)),
+        );
+        let step = [MI::Modify(p, p, 2), MI::Modify(q, q, 2)];
+        let pass = |ops: &[MI]| [ops, &step[..]].concat();
+        let before = pass(&[
+            ld(a, p, 0),
+            ld(b, q, 0),
+            fmul(c, a, a),
+            fmul(d, b, b),
+            st(c, p, 1),
+            st(d, q, 1),
+        ]);
+        let load = [ld(a, p, 0), ld(t, q, 0), MI::Swap(t, a), fmul(c, a, a)];
+        let good = pass(&[&load[..], &[st(c, p, 1), MI::Swap(c, c), st(c, q, 1)]].concat());
+        let one_load = pass(&[
+            ld(a, p, 0),
+            fmul(c, a, a),
+            st(c, p, 1),
+            MI::Swap(c, c),
+            st(c, q, 1),
+        ]);
+        let one_value = pass(&[&load[..], &[st(c, p, 1), st(c, q, 1)]].concat());
+        let ok = |after: &[MI]| accepted(&mf, (&before, after), (&[], 0));
+        assert_eq!(
+            [ok(&good), ok(&one_load), ok(&one_value)],
+            [true, false, false]
+        );
+    }
+
+    // TRLC-LINKS: REQ-TC-1602, REQ-TC-1605
+    /// A native 40-bit word loaded through I1 with BDCST1 set reaches both elements
+    /// (PGR figure 7-26); through another pointer, or without the bit, PEx only.
+    #[test]
+    fn a_broadcast_load_of_a_native_word_fills_both_elements() {
+        let (mf, [p, q, k], [a, b, c, d, t, g]) = stereo_func();
+        let (ld, st) = (
+            |r, p, o| MI::Ld(r, false, Addr::Off(p, o)),
+            |r, p, o| MI::St(r, false, Addr::Off(p, o)),
+        );
+        let i1 = Reg::I(1);
+        let before = [
+            ld(g, k, 0),
+            ld(a, p, 0),
+            ld(b, q, 0),
+            fmul(c, a, g),
+            fmul(d, b, g),
+            st(c, p, 1),
+            st(d, q, 1),
+        ];
+        let after = |kp: Reg| {
+            vec![
+                ld(g, kp, 0),
+                ld(a, p, 0),
+                ld(t, q, 0),
+                MI::Swap(t, a),
+                fmul(c, a, g),
+                st(c, p, 1),
+                MI::Swap(c, c),
+                st(c, q, 1),
+            ]
+        };
+        let setup = [MI::Mov(None, i1, k)];
+        let through_i1 = accepted(&mf, (&before, &after(i1)), (&setup, BDCST1));
+        let no_bit = accepted(&mf, (&before, &after(i1)), (&setup, 0));
+        let other_pointer = accepted(&mf, (&before, &after(k)), (&[], BDCST1));
+        assert_eq!([through_i1, no_bit, other_pointer], [true, false, false]);
+    }
+
+    // TRLC-LINKS: REQ-TC-1602, REQ-TC-1605
+    /// The long word of the default form goes through the one PX: `Rx = PX` fills both
+    /// elements (PGR table 4-43), `PX = Rx` reads PEx (table 4-44). PEy's value is stored
+    /// after an exchange; without it PEx's value would be stored twice.
+    #[test]
+    fn long_words_move_through_the_one_px() {
+        let (mf, [p, q, _], [a, b, c, d, t, _]) = stereo_func();
+        let ld = |r, p, o| [MI::Ld(PX, false, Addr::Off(p, o)), MI::Mov(None, r, PX)];
+        let st = |r, p, o| [MI::Mov(None, PX, r), MI::St(PX, false, Addr::Off(p, o))];
+        let before = [
+            &ld(a, p, 0)[..],
+            &ld(b, q, 0)[..],
+            &[fmul(c, a, a), fmul(d, b, b)],
+            &st(c, p, 2)[..],
+            &st(d, q, 2)[..],
+        ]
+        .concat();
+        let load = [
+            &ld(a, p, 0)[..],
+            &ld(t, q, 0)[..],
+            &[MI::Swap(t, a), fmul(c, a, a)],
+            &st(c, p, 2)[..],
+        ]
+        .concat();
+        let good = [&load[..], &[MI::Swap(c, c)], &st(c, q, 2)[..]].concat();
+        let no_exchange = [&load[..], &st(c, q, 2)[..]].concat();
+        // A value both lanes read is loaded once: its transfer from PX fills both.
+        let shared_before = [&ld(a, p, 0)[..], &[fmul(c, a, a), fmul(d, a, a)]].concat();
+        let shared_after = [&ld(a, p, 0)[..], &[fmul(c, a, a)]].concat();
+        let ok = |b: &[MI], after: &[MI]| accepted(&mf, (b, after), (&[], 0));
+        assert_eq!(
+            [
+                ok(&before, &good),
+                ok(&before, &no_exchange),
+                ok(&shared_before, &shared_after)
+            ],
+            [true, false, true]
+        );
+    }
+
+    // TRLC-LINKS: REQ-TC-1605
+    /// The halves of a long word that was stored are the value again, and no other two
+    /// words are; a register through PX is itself, PX through a register is not.
+    #[test]
+    fn long_word_terms_fold_only_their_own_halves() {
+        let (v, w) = (T::Const(1), T::Const(2));
+        let whole = long_word(half(&v, 0), half(&v, 1));
+        let mixed = long_word(half(&v, 0), half(&w, 1));
+        let px = T::Op("px".into(), vec![v.clone()]);
+        let key = |t: &T| match t {
+            T::Op(k, _) => k.clone(),
+            _ => String::new(),
+        };
+        assert_eq!((whole, key(&mixed)), (v.clone(), "lw".into()));
+        assert_eq!(half(&mixed, 1), half(&w, 1));
+        assert_eq!(undo("f40", "px", px), v);
+        assert_eq!(key(&undo("f40", "px", w)), "f40");
     }
 }

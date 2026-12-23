@@ -343,7 +343,9 @@ the final instruction reads (a conditional definition counts as a read, `MI::def
 This holds as far as `MI::defs_uses` lists every register an instruction reads and writes, and
 frame slots of distinct stack slots do not overlap (frame.rs). It runs on every allocation in
 debug builds (all the debug test suites), and with `SHARC_CC_CHECK_RA=1` in release builds
-(the gates and the soak). A failure stops the compilation (`register allocation check of
+(the gates and the soak). For functions with 40-bit values it runs in every build: their
+spill code goes through PX, which their own moves use too, and a mistake there gives a wrong
+value without any other sign (v0.3.0 and v0.3.1 had one, `regalloc/pxsafe.rs`). A failure stops the compilation (`register allocation check of
 @f: %vN read from R4, which does not hold it: ...`), except for a trial allocation of the
 SIMD or pipelining decisions that puts stack accesses into a SIMD region: those are always
 discarded (`simd::regions_clean`). The failure is recorded on the function, and choosing such

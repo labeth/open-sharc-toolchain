@@ -1385,9 +1385,12 @@ fn finish_allocation(
     Ok(rewrite_physical_regs(mf, assign))
 }
 
-// TRLC-LINKS: REQ-TC-219
+// TRLC-LINKS: REQ-TC-219, REQ-TC-1607
+/// The independent check of the allocation: always for a function with 40-bit values, whose
+/// spill code shares PX with the function's own moves, and for every function where
+/// [`check_enabled`] says so.
 fn run_ra_check(mf: &mut MFunc, ctx: &AllocCtx, assign: &Assign) -> Result<(), Unsupported> {
-    if !check_enabled() {
+    if ctx.original_wide.is_empty() && !check_enabled() {
         return Ok(());
     }
     let res = check_assignment(&crate::racheck::Allocation {

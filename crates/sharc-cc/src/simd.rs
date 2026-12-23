@@ -117,6 +117,37 @@ fn try_vectorize_loop(mf: &mut MFunc, site: emit::LoopSite) -> Option<Option<u32
     emit::transform(mf, site).map(Some)
 }
 
+// TRLC-LINKS: REQ-TC-1601
+/// The trip count of the loop whose `DO` is at `d` when its count is last set by an immediate
+/// load (a performance hint, emit::const_trip).
+pub(crate) fn passes(mf: &MFunc, d: usize) -> Option<u32> {
+    match mf.insts[d] {
+        crate::mir::MI::Do(cnt, _) => emit::const_trip(mf, d, cnt),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1601
+/// The kernel planned for two iterations of the loop `span` of 40-bit values with its
+/// iterations paired (`mixed`), when a form of that is planned to pay; `mf` is not changed.
+pub(crate) fn planned_pairs(mf: &MFunc, span: crate::slp::LoopSpan) -> Option<i32> {
+    let crate::mir::MI::Do(cnt, _) = mf.insts[span.d] else {
+        return None;
+    };
+    let site = emit::LoopSite {
+        d: span.d,
+        e: span.e,
+        cnt,
+        end: span.end,
+    };
+    let mut m = mf.clone();
+    emit::transform(&mut m, site)?;
+    let paired = m.pair40.contains_key(&span.end);
+    paired
+        .then(|| crate::sched::planned_len(&m, span.end))
+        .flatten()
+}
+
 // TRLC-LINKS: REQ-TC-054
 /// Vectorises the eligible loops for which `want(end label)` holds; returns their end labels.
 /// The scheduler may then pipeline the SIMD loop (it keeps its tests outside the region).
