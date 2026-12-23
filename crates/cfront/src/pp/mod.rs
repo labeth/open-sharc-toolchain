@@ -978,7 +978,7 @@ impl<'o> Preprocessor<'o> {
             return;
         }
         let cands = self.include_candidates(&name, quoted);
-        if let Some(c) = cands.into_iter().find(|c| c.is_file()) {
+        if let Some(c) = cands.into_iter().find(|c| self.has_file(c)) {
             self.include_file(&c, loc);
             return;
         }
@@ -1049,13 +1049,29 @@ impl<'o> Preprocessor<'o> {
         cands
     }
 
+    // TRLC-LINKS: REQ-TC-051, REQ-TC-1570
+    fn has_file(&self, c: &Path) -> bool {
+        match &self.opts.files {
+            Some(m) => m.contains_key(c),
+            None => c.is_file(),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-051, REQ-TC-1570
+    fn read_file(&self, c: &Path) -> std::io::Result<String> {
+        match &self.opts.files {
+            Some(m) => Ok(m.get(c).cloned().unwrap_or_default()),
+            None => std::fs::read_to_string(c),
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-051
     fn include_file(&mut self, c: &Path, loc: Loc) {
         let key = c.to_string_lossy().to_string();
         if self.once.contains(&key) {
             return;
         }
-        match std::fs::read_to_string(c) {
+        match self.read_file(c) {
             Ok(src) => {
                 let id = self.files.intern(&key);
                 let (toks, errs) = lexer::lex(&src, id, self.opts.trigraphs);

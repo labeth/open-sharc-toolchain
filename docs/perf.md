@@ -88,9 +88,9 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 806 | 1.4 per MAC | 32 | 11 806 | 22 815 |
 | FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 256 | 2.2 per tap | 21 | 42 853 | 72 141 |
 | chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 266 | 32.3 per sample | 231 | 8 266 | 10 241 |
-| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 63 964 | 249.9 per sample | 2 999 | 40 324 | 91 571 |
-| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 119 283 | 465.9 per sample | 6 335 | 73 118 | 170 947 |
-| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 140 754 | 549.8 per sample | 10 757 | 99 183 | 281 374 |
+| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 61 916 | 241.9 per sample | 1 975 | 40 324 | 91 571 |
+| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 115 187 | 449.9 per sample | 4 287 | 73 118 | 170 947 |
+| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 136 658 | 533.8 per sample | 8 709 | 99 183 | 281 374 |
 | FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 802 | 175.0 per sample | 263 | 44 802 | 123 060 |
 | piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 779 | 105.4 per string-sample | 26 653 | 323 779 | 447 245 |
 | piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 446 | 116 422 |
@@ -100,9 +100,9 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 271 | 59.7 per sample | 27 | 15 271 | 38 391 |
 | 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 121 090 | 236.5 per voice-sample | 15 423 | 121 090 | 129 497 |
 | 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 795 | 93.3 per voice-sample | 1 747 | 47 795 | 108 333 |
-| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 73 167 | 1143.2 per section set-up | 6 839 | 47 145 | 104 788 |
+| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 70 607 | 1103.2 per section set-up | 5 559 | 47 145 | 104 788 |
 | Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 32 084 |
-| Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 22 115 | 86.4 per sample | 5 038 | 22 115 | 29 591 |
+| Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 20 059 | 78.4 per sample | 4 246 | 20 059 | 29 063 |
 | Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 69 797 | 272.6 per sample | 7 129 | 68 038 | 85 391 |
 | Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 637 | 22.0 per sample | 558 | 5 637 | 13 047 |
 <!-- bench:end -->

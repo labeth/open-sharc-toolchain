@@ -1,0 +1,207 @@
+schemaVersion: 3
+requirements:
+- id: REQ-TC-1570
+  title: A compile in memory gives the bytes of the command line
+  text: When a caller compiles a source in memory, the toolchain shall return the object that sharc-cc writes for the
+    same source, headers and options.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22. No file is read other than the texts of the call and the built-in
+    headers. crates/sharc-embed compile over the driver's own phases, with
+    cfront::Options.files and the driver's Opts.files as the only file system.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the bytes are compared with the driver's path over files, and a header on disk is shown not to be read.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-EMBED
+  - FU-TC-CC-DRIVER
+  - FU-TC-CFRONT
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-embed/tests/in_memory.rs compiles_like_the_command_line and
+    a_header_on_disk_is_not_read.
+- id: REQ-TC-1571
+  title: A link and a WCET analysis in memory give the results of the command line
+  text: When a caller passes binaries to the in-memory toolchain, the toolchain shall return the image or the report that the command-line
+    tools write for the same input.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22. crates/sharc-embed link and wcet.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the image, the map and the bound are compared with the driver's and the command line's.
+  realizes:
+  - CAP-TC-LINK
+  category: functional
+  appliesTo:
+  - FU-TC-EMBED
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-embed/tests/in_memory.rs links_and_bounds_like_the_command_line,
+    a_held_memory_description_is_used_and_its_warning_told and an_annotation_bounds_an_open_loop.
+- id: REQ-TC-1572
+  title: In-memory results carry diagnostics with their place
+  text: When an in-memory call has something to report, the toolchain shall return a diagnostic with the severity, the
+    message and the place.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22. The place is the file, line and column, zero for one that is not known;
+    an editor marks the line from it.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): severity, file, line and column are checked for C, assembly and option errors and for a warning.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-EMBED
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-embed/tests/in_memory.rs errors_and_warnings_have_a_place.
+- id: REQ-TC-1573
+  title: The compiler in WebAssembly refuses a compile that may search clocked kernels
+  text: If a compile in WebAssembly may search clocked kernels, then the toolchain shall report an error instead of an
+    object.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22 under ADR-TC-WASM. The kernel search needs the SAT solver, which is not
+    built for WebAssembly; without the refusal the page would give other code than the native compiler.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): refusing is safer than other code than the native compiler's; checked in the module and in Rust.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-EMBED
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/sharc-wasm/test.mjs refusesASearch (the WebAssembly module); crates/sharc-embed/src/lib.rs
+    tests only_a_bounded_compile_needs_no_search.
+- id: REQ-TC-1574
+  title: The toolchain in WebAssembly gives the native tools' output
+  text: When a page runs the toolchain as a WebAssembly module, the toolchain shall return the bytes that the native tools
+    write for the same input.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22 under ADR-TC-WASM.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): 13 programs compared byte for byte with the native tools.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-EMBED
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/sharc-wasm/test.mjs over the Faust programs of crates/sharc-bench/faust.
+- id: REQ-TC-1575
+  title: Faust in WebAssembly gives SIR, C and WebAssembly output
+  text: When a page translates a Faust program, the toolchain shall return the output of the chosen backend or the error
+    with the line that Faust names.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22 under ADR-TC-WASM. The backends are sir, C and WebAssembly, each with the
+    JSON description of the program's controls. tools/faust-sir/build-wasm.sh and faust.mjs.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): every backend, the polyphonic mode, the control description and an error's line are checked.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-FAUST-SIR
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/sharc-wasm/test.mjs faustOutputs and faustErrors.
+- id: REQ-TC-1579
+  title: Faust gives the same output in a web page and natively
+  text: When a page translates a program that the native Faust translates, the toolchain shall write the module that the
+    native Faust writes.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. Faust numbered its fields in an order that C++ leaves to the compiler;
+    tools/faust-sir/patches/0004-argument-order.patch gives the order (ADR-TC-WASM). Without it one source gives
+    two different sounds, one from the page and one from the command line.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the bench programs and Faust's examples in SIR and C, of which most differ with an unpatched Faust built by GCC.
+    A program nested too deep for Faust's stack is refused, by each build at its own depth (one example).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-FAUST-SIR
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/faust-sir/test.mjs sameFaustAsNative (output or error, in SIR and C), sameFaustLoops and
+    sameFaustOptions against a native Faust built by GCC. tools/faust-sir/build-wasm.sh runs them on every build of the
+    module, over crates/sharc-bench/faust and Faust's examples; no CI job builds Faust.
+- id: REQ-TC-1580
+  title: A used instance gives what a new one gives
+  text: When a page builds another program on the same instances, the toolchain shall write the image that new
+    instances write.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. A native Faust ends after one program, so nothing had shown that the SIR
+    backend remembered the helpers it had written: the second program of a page called one that was not there.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): every bench program is translated again after the others and after an error; the test failed before the backend was mended.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-FAUST-SIR
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/sharc-wasm/test.mjs sameFaustAfterOthers, and sameAsNative, which makes all
+    programs on one instance, over the Faust programs of crates/sharc-bench/faust.
+- id: REQ-TC-1576
+  title: An internal error in WebAssembly ends one call, not the page
+  text: If a call of the WebAssembly toolchain traps, then the toolchain shall report the failure as a diagnostic and stay
+    ready for the next call.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22. A Rust panic is a trap in WebAssembly and leaves its instance unusable, so
+    the next call starts a new one.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): checked with an input that makes the module panic.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-EMBED
+  - FLOW-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: tools/sharc-wasm/test.mjs survivesATrap.
+- id: REQ-TC-1577
+  title: The in-memory toolchain refuses options that name files or processes
+  text: If an in-memory call has an option that needs a file, then the toolchain shall report an error that names
+    the option.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22. crates/sharc-embed REFUSED.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): checked for an output, a profile, a pass with a process and an input.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-EMBED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-embed/tests/in_memory.rs refuses_options_with_files_or_processes.
+- id: REQ-TC-1578
+  title: The run-time library is compiled once per process
+  text: When one process links several programs for the same processor, the toolchain shall compile the run-time library
+    once.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-22. libm and the stdio members were already built once per process, rt.c and
+    softdouble.c with every link: about 3 s of each link in WebAssembly.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the cached objects are those each link built before; shown to be built once for each processor.
+  realizes:
+  - CAP-TC-LINK
+  category: performance
+  appliesTo:
+  - FU-TC-CC-DRIVER
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/runtime_once.rs later_links_do_not_compile_the_library and
+    crates/sharc-cc/tests/libm_link.rs runtime_library_is_built_once.

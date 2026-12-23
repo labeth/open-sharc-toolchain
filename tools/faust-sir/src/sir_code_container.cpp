@@ -183,10 +183,9 @@ void SirCodeContainer::globals(BlockInst* block, SirInstVisitor* producer,
     }
     // A helper (`faustpower2_f`) can be in the global block of the DSP and of a table
     // sub-container; C prints it once too.
-    static set<string> emitted;
     for (auto* s : block->fCode) {
         if (auto* f = dynamic_cast<DeclareFunInst*>(s)) {
-            if (f->fCode && f->fCode->fCode.size() > 0 && emitted.insert(f->fName).second) {
+            if (f->fCode && f->fCode->fCode.size() > 0 && gModule->fHelpers.insert(f->fName).second) {
                 producer->function(f, false);
             }
         }

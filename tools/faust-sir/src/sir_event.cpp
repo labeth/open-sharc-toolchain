@@ -309,11 +309,6 @@ struct HeldSplit : public BasicCloneVisitor {
     }
 };
 
-// Nesting of `rewrite` (it runs once more after splitting held subexpressions out).
-static int gSirHeldDepth = 0;
-// Held subexpression locals made so far (their names).
-static int gSirHeldCount = 0;
-
 // The expression a declaration or store computes (nullptr for other statements).
 // TRLC-LINKS: REQ-TC-311
 static ValueInst** valueSlot(StatementInst* s)
@@ -367,7 +362,7 @@ static bool splitHeld(const vector<StatementInst*>& st, const vector<Access>& ac
             hs.fTake   = [&](ValueInst* e) -> ValueInst* {
                 Typed::VarType vt   = TypingVisitor::getType(e);
                 string         name = string(vt == Typed::kInt32 ? "i" : "f") + "SirHeld" +
-                              to_string(gSirHeldCount++);
+                              to_string(made++);
                 if (getenv("FAUST_SIR_EVENTS_DEBUG")) {
                     cerr << "faust-sir events: held split " << name << " at " << t << " clock "
                          << c.first.first << "\n";
@@ -375,7 +370,6 @@ static bool splitHeld(const vector<StatementInst*>& st, const vector<Access>& ac
                 }
                 code.push_back(IB::genDecStackVar(name, IB::genBasicTyped(vt),
                                                   e->clone(new BasicCloneVisitor())));
-                made++;
                 return IB::genLoadStackVar(name);
             };
             ValueInst* nv = (*slot)->clone(&hs);
@@ -393,7 +387,7 @@ static bool splitHeld(const vector<StatementInst*>& st, const vector<Access>& ac
 
 // TRLC-LINKS: REQ-TC-152, REQ-TC-311
 int SirEventRewrite::rewrite(BlockInst* body, SirLayout* l, set<IfInst*>& rare,
-                             const set<string>& ui, vector<SirEventCache>* caches)
+                             const set<string>& ui, vector<SirEventCache>* caches, bool split)
 {
     vector<StatementInst*> st(body->fCode.begin(), body->fCode.end());
     int                    n = int(st.size());
@@ -533,12 +527,9 @@ int SirEventRewrite::rewrite(BlockInst* body, SirLayout* l, set<IfInst*>& rare,
     // then a held value, and its cache computes it only on events. The local's value is the
     // same expression evaluated at the same place, so the statement's result keeps its bits.
     // Worth it for a select or at least three operations.
-    if (caches && gSirHeldDepth == 0 && splitHeld(st, acc, heldReads, clockDefOf, holds, copyAt,
+    if (caches && split && splitHeld(st, acc, heldReads, clockDefOf, holds, copyAt,
                                                   heldAt, body)) {
-        gSirHeldDepth++;
-        int k = rewrite(body, l, rare, ui, caches);
-        gSirHeldDepth--;
-        return k;
+        return rewrite(body, l, rare, ui, caches, false);
     }
 
     vector<int>    region_of(n, -1);

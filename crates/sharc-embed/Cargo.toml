@@ -1,0 +1,21 @@
+[package]
+name = "sharc-embed"
+description = "The toolchain in memory: Faust output, C, sir and assembly to objects, images and WCET bounds without files or processes; builds for WebAssembly"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[features]
+# The C entry points of a WebAssembly module of this crate alone (src/exports.rs,
+# tools/sharc-wasm/build.sh). Off: a crate that uses the library exports its own.
+exports = []
+
+[dependencies]
+sharc-cc = { path = "../sharc-cc", default-features = false }
+sharc-faust = { path = "../sharc-faust" }
+sharc-obj = { path = "../sharc-obj" }
+sharc-wcet = { path = "../sharc-wcet" }
+
+[lints]
+workspace = true

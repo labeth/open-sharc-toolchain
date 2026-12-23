@@ -317,9 +317,14 @@ pub struct CProgram {
 // TRLC-LINKS: REQ-TC-055
 /// Faust's C output of the request: gated, adapted, reordered with `scalars_first`.
 pub fn c_program(faust: &Path, req: &Request) -> Result<CProgram, Error> {
-    let raw = faust_c(faust, req)?;
-    let notes = licence::check(&raw)?;
-    let mut code = adapt(&raw, &req.name)?;
+    c_program_of(&faust_c(faust, req)?, req)
+}
+
+// TRLC-LINKS: REQ-TC-055
+/// [`c_program`] of Faust's C output `raw`.
+pub fn c_program_of(raw: &str, req: &Request) -> Result<CProgram, Error> {
+    let notes = licence::check(raw)?;
+    let mut code = adapt(raw, &req.name)?;
     if req.scalars_first {
         code = scalars_first(&code, &req.name)?;
     }

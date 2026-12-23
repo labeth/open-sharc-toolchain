@@ -7,11 +7,14 @@
 //! The texts pasted into generated sources are MIT (`mit/`, README Licences); the code here is
 //! GPL-3.0-or-later like the other tools.
 
+// runs programs and compares files: nothing for WebAssembly
+#[cfg(not(target_family = "wasm"))]
 pub mod difftest;
 pub mod gen;
 pub mod json;
 pub mod licence;
 pub mod module;
+#[cfg(not(target_family = "wasm"))]
 pub mod ratio;
 pub mod text;
 
