@@ -357,6 +357,7 @@ impl Sel<'_> {
     fn add_asm_inout(&mut self, c: &str, v: Value, parsed: &mut AsmParsed) {
         let src = self.one(v);
         let r = self.mf.vreg(asm_class(c));
+        self.mf.copy_width(r, src);
         self.emit(MI::Mov(None, r, src));
         parsed.ops.push(AsmOperand::InOut(r));
         parsed.out = Some(r);

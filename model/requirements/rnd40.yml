@@ -31,6 +31,9 @@ requirements:
     Drafted by agent rnd40 on 2026-12-22 under ADR-TC-DOUBLE40. crates/sharc-cc/src/rndmode.rs check, a
     forward data-flow analysis that does not use the cut. Operations are exempt only where sir::arith gives
     the same bits in both modes.
+    Corrected on 2026-12-23: a value loaded from a native 40-bit word was taken for a 32-bit one, so a negation,
+    absolute value, minimum, maximum or comparison of it could run in 32-bit mode (wrong low bits in v0.3.0 and
+    v0.3.1; crates/sharc-cc/tests/reload40_sim.rs loaded_values_keep_40_bits_in_exact_operations).
     AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): 17 loops on both simulated CPUs bit-identical to sir::arith (rnd40_sim); 420 random mixed programs agree; a forward check of every path falls back to the old switches; code without 40-bit operations unchanged (72 of 72 listings).
   realizes:
   - CAP-TC-RUNTIME

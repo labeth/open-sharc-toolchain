@@ -167,7 +167,9 @@ requirements:
     boundary or other spill code of the slot; otherwise the allocation fails with PX_SPILLED and
     FnCompiler::in_order compiles the function again under sched::with_px_in_order (no loop with a move of PX
     pipelined, no run scheduled, no transfer dropped before allocation). A function whose code never reads PX
-    outside spill code is not touched.
+    outside spill code is not touched. Corrected on 2026-12-23: whether PX is held was judged with the other
+    spill sequences of the value counted as writes of PX, so that of two reloads side by side the first stayed
+    where PX is held (wrong values in v0.3.0 and v0.3.1); every spill sequence is left out of that question now.
     AI approved: Claude Opus 5.6 2026-12-22 (AI decides, RISK-TC-AI-DECIDES): spill code is placed where PX is free, else the function is compiled again in source order (spill_code_leaves_a_held_px, px40_sim).
   realizes:
   - CAP-TC-COMPILE
@@ -177,6 +179,69 @@ requirements:
   - FU-TC-CC-SCHED
   verificationMethods:
   - test
-  verificationCriteria: crates/sharc-cc/src/regalloc/pxsafe.rs spill_code_leaves_a_held_px; crates/sharc-cc/tests/px40_sim.rs
+  verificationCriteria: crates/sharc-cc/src/regalloc/pxsafe.rs spill_code_leaves_a_held_px,
+    spill_code_side_by_side_leaves_a_held_px; crates/sharc-cc/tests/reload40_sim.rs; crates/sharc-cc/tests/px40_sim.rs
     half_moves_keep_results_2146x, half_moves_keep_results_2156x (across call, where a value loaded, stored and live
     across a call is spilled while PX carries it to the store).
+- id: REQ-TC-1607
+  title: The allocation of a function with 40-bit values is checked in every build
+  text: When the compiler allocates the registers of a function that computes 40-bit values, the toolchain shall run
+    the independent allocation check in release builds as in debug builds.
+  status: approved
+  notes: |-
+    regalloc/scan.rs run_ra_check. The spill code of a 40-bit value shares PX with the function's own moves; a
+    mistake there gives wrong values without a diagnostic (REQ-TC-1566, corrected 2026-12-23). A failed check stops
+    the compilation. Functions without 40-bit values are checked as before (REQ-TC-219).
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): a wrong value without a diagnostic is worse than a refused compile; the check cost 2 to 4 % on two random programs in a release build.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-REGALLOC
+  verificationMethods:
+  - inspection
+  - test
+  verificationCriteria: Inspection of run_ra_check (the check depends on the function's 40-bit registers only);
+    crates/sharc-cc/tests/ra_check.rs (what the check rejects).
+- id: REQ-TC-1608
+  title: A copy of a 40-bit value is a 40-bit value
+  text: When the compiler gives a 40-bit value a new virtual register, the toolchain shall treat that register as one
+    that holds a 40-bit value.
+  status: approved
+  notes: |-
+    crates/sharc-cc/src/mir.rs MFunc::vreg_like and copy_width; the users: the fallback copy and the stages of a
+    pipelined loop (sched/emit.rs), the pairings (slp.rs, slpblock.rs, simd/emit.rs), loop-variable moves that
+    overlap (isel/term.rs), the operands of inline assembly (isel/call.rs). The allocator spills a register without
+    the mark as 32 bits; the allocation check starts after these passes and cannot see the loss. Found on 2026-12-23
+    by random programs: a value in the fallback copy of a pipelined loop lost its low 8 bits (v0.2.0 to v0.3.1).
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): one function makes the copies, so that a new pass cannot forget the width by omission of a second step.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  - FU-TC-CC-SCHED
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/reload40_sim.rs spilled_loop_copy_keeps_40_bits_2146x,
+    spilled_loop_copy_keeps_40_bits_2156x.
+- id: REQ-TC-1609
+  title: Accesses to native 40-bit memory are not paired in straight-line code
+  text: When the compiler pairs operations of straight-line code into the two processing elements, the toolchain
+    shall leave every load and store of a native 40-bit word as an access of its own.
+  status: approved
+  notes: |-
+    crates/sharc-cc/src/slpblock.rs access, slpblock/gather.rs gather_of. In a memory block set to 48-bit words an
+    access in SIMD mode makes the explicit access only (PGR 6-18, PRM 7-8), so the second word of a pair was not
+    written. The loop pairing (crate::slp) has always refused such accesses. Found on 2026-12-23 (v0.2.0 to v0.3.1).
+    A 40-bit value also pairs with a 40-bit value only, in both pairings.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the hardware performs one access a pair, as REQ-TC-1527 states for loops.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/reload40_sim.rs native_stores_are_no_lanes_2146x,
+    native_stores_are_no_lanes_2156x.

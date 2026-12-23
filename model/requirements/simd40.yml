@@ -178,3 +178,146 @@ requirements:
     paired_loops_fast_math_2156x (the dot product of native 40-bit arrays at one cycle an element on the
     ADSP-2156x needs the two partial sums; results against the SIR interpreter on data whose sums are exact in
     any order).
+- id: REQ-TC-1600
+  title: Two results of 40-bit values computed alike run in both processing elements
+  text: When a loop body computes two results of 40-bit values by the same operations, the toolchain shall be able
+    to compute both in one pass of SIMD mode, moving each 40-bit value by an access of its own.
+  status: approved
+  notes: |-
+    Drafted by agent stereo40 on 2026-12-23. crate::slp, lanes40: the pairing of the 32-bit lane pairer (seeds: carried registers and stores; isomorphic
+    operations), where the two lanes of a 40-bit load or store are any two values of one kind (native word, or
+    long word through PX), not neighbouring words. PEy's value is loaded into the PEx half of a temporary and
+    exchanged in, and exchanged back to be stored (PGR 7-44: only the explicit access of a 40-bit word happens in
+    SIMD mode). Typical: two channels through one biquad cascade with shared coefficients, state in an array for
+    each channel, interleaved, or in structures. A body with no 40-bit access is paired as before, its code
+    unchanged.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the pairing is the reviewed 32-bit one with one access a value, which the manuals allow in SIMD mode; lanes40.rs read in full.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/stereo40_sim.rs stereo_default_form_2146x, stereo_native_2146x,
+    stereo_default_form_2156x, stereo_native_2156x (three cascades paired by choice, the assembly of each holds
+    the exchange).
+- id: REQ-TC-1601
+  title: A loop of 40-bit values is lane-paired only where its kernel is shorter
+  text: When the compiler lane-pairs a loop of 40-bit values, the toolchain shall keep the paired loop only if the
+    kernel it gets after register allocation is shorter than the kernel of the same loop unpaired.
+  status: approved
+  notes: |-
+    Drafted by agent stereo40 on 2026-12-23. lanes40 chosen: the modulo scheduler's planned kernels, paired against plain, must differ by more than the
+    set-up over the passes (four assumed for an unknown count), and the paired iterations of crate::simd must
+    not be shorter. After allocation the driver's comparison of REQ-TC-1591 applies with one iteration a pass
+    (pair40_slower). Loops as long as their memory moves (FIR taps, gain) are left as they are.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the planned and then the allocated kernel decide, so a loop that does not gain keeps its code (stereo40_sim budgets).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/stereo40_sim.rs (the FIR, gain and mixed kernels are paired only with the tests'
+    switch lanes40_always; the cascades are below their budgets and below the unpaired cycles).
+- id: REQ-TC-1602
+  title: A 40-bit value both lanes read is loaded once
+  text: When both lanes of a lane-paired loop read the same 40-bit value from memory, the toolchain shall load it once
+    for both processing elements where the hardware allows, and once for each element otherwise.
+  status: approved
+  notes: |-
+    Drafted by agent stereo40 on 2026-12-23. A native word through a broadcast pointer (I1 with BDCST1, I9 with BDCST9, PGR 6-24 and figure 7-26) when
+    only shared loads go through its pointer; a long word by its transfer from PX, which fills both elements
+    (PGR table 4-43); else the word is loaded for PEx and again for PEy. A word the source loads once for each
+    result (a coefficient read per channel) is one load when no store between the two may write it.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): broadcast loads and the PX transfer are what PGR 6-24, 7-26 and table 4-43 give; other shared words are loaded for each element.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/slp_tv.rs a_broadcast_load_of_a_native_word_fills_both_elements,
+    long_words_move_through_the_one_px; crates/sharc-cc/tests/stereo40_sim.rs (coefficients in program memory,
+    kernel `cross` with a shared value behind a pointer of other loads).
+- id: REQ-TC-1603
+  title: Lane-paired loops of 40-bit values give the bits of the unpaired loop
+  text: When the compiler lane-pairs a loop of 40-bit values, the toolchain shall compute every value by the operations
+    of the source in their order, with or without -ffast-math.
+  status: approved
+  notes: |-
+    Drafted by agent stereo40 on 2026-12-23. Each result is computed in one processing element by its own operations; both elements round to 40 bits
+    under the one MODE1. No sum is split or reordered.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): each lane runs the operations of its result in their order; random programs give the same values paired, unpaired and with every pairing forced.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/stereo40_sim.rs (every word against the SIR interpreter for the program compiled as
+    chosen, with the pairing off, and with every loop paired; data that rounds in every operation).
+- id: REQ-TC-1604
+  title: Lane pairing of 40-bit loops keeps the memory order of the source
+  text: When lane pairing of a loop of 40-bit values changes the order of a store relative to another access, the
+    toolchain shall pair the loop only if the two certainly touch different words.
+  status: approved
+  notes: |-
+    Drafted by agent stereo40 on 2026-12-23. lanes40 order_kept, apart: lane 1's access is placed right after lane 0's. One pointer: the offsets and
+    widths decide (a long word is two words). Two pointers: different objects by crate::ptr_roots, the globals a
+    specialised copy's parameters point into included. Else the loop is not paired (no test before the loop).
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): every reordered pair with a store must differ by offset and width or by object, else the loop is left alone; reviewed in order_kept and apart.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/stereo40_sim.rs (the cascade through unknown pointers, called with separate and
+    with overlapping state, is not paired and right); crates/sharc-cc/src/slp/lanes40.rs
+    accesses_apart_by_offset_and_width.
+- id: REQ-TC-1605
+  title: The translation validation of lane pairing models 40-bit accesses
+  text: When the compiler validates a lane-paired loop, the toolchain shall model a native 40-bit access in SIMD mode
+    as the explicit access only, a broadcast load as filling both elements, and an access of PX as its two
+    words with PX common to both elements.
+  status: approved
+  notes: |-
+    Drafted by agent stereo40 on 2026-12-23. crate::slp_tv: Exec::load and store ask MFunc::is_wide; PX loads the long word of two memory words and
+    stores its two halves; the transfer Rx = PX writes both elements, PX = Rx reads PEx. Pointer roots include
+    the objects of specialised copies only for loops with a 40-bit access, so the validation of 32-bit loops is
+    as before. crate::mirsim: a broadcast load of a native word writes PEy's register too.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the validator follows the manual for explicit-only, broadcast and PX accesses, and its unit tests reject the wrong pairings.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/slp_tv.rs native_words_move_one_a_time_in_simd_mode,
+    a_broadcast_load_of_a_native_word_fills_both_elements, long_words_move_through_the_one_px,
+    long_word_terms_fold_only_their_own_halves.
+- id: REQ-TC-1606
+  title: Loops of 40-bit values with volatile accesses are not lane-paired
+  text: When a loop of 40-bit values has a volatile access, the toolchain shall leave the loop unpaired.
+  status: approved
+  notes: |-
+    Drafted by agent stereo40 on 2026-12-23. MFunc::no_pipeline keeps crate::simd from the loop, as for 32-bit pairing. A build that optimises
+    for size pairs no loop of 40-bit values either (MFunc::opt_size; MFunc::pair40_off for the driver's unpaired
+    compile). A paired loop whose allocation would spill inside the SIMD region is
+    dropped by the trials that judge every SIMD loop (crate::slptrial).
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): volatile accesses keep their order and number (volatile_state_and_size_builds_are_not_paired).
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-ISEL
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/stereo40_sim.rs volatile_state_and_size_builds_are_not_paired.

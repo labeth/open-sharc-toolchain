@@ -128,8 +128,7 @@ Not gaining, and why:
   pointers on the ADSP-2156x).
 - **Loops with a value carried from one iteration to the next** (the biquad cascade, the
   per-sample stereo biquad): no two iterations are independent. Two channels with shared
-  coefficients are lanes of one iteration (`crate::slp`), which still refuses 40-bit
-  accesses; see "Left out".
+  coefficients are lanes of one iteration: "Two results in one iteration" below.
 
 ## What was built
 
@@ -184,16 +183,114 @@ forms replace the loop inside the stretch of 40-bit arithmetic it is in (`crate:
 and the partial sums are added there. A call in a loop makes it no straight-line body, so no
 form applies. An interrupt saves and restores MODE1 and both register files as before.
 
+## Two results in one iteration
+
+A recursive filter allows no pair of iterations, but two channels through one filter are
+two results of one iteration computed by the same operations: lanes of the lane pairer
+(`crate::slp`), which pairs them for 32-bit values and refused every 40-bit access
+(REQ-TC-1600 to 1606, ADR-TC-LANES40).
+
+### The bound
+
+Instructions for one stereo unit (both channels of a section, a tap or a frame). An
+instruction holds one computation of each kind (so `c` lies between the larger count and
+the sum) and beside it one DM move, or a DM and a PM move, or a register exchange. PEy's
+value costs its access and an exchange (`Rt <-> Sx`); a value both lanes read is loaded
+once (broadcast through I1 or I9 for a native word, the transfer `Rx = PX` for a long
+word). "S access" is the bound with explicit accesses of S registers (`Sx = DM(..)`, a
+type 3 move that holds nothing else), which are not built.
+
+| Stereo unit | computations SISD, paired | values: shared, per channel | native: SISD, paired, with S access | default form: SISD, paired |
+|---|---|---|---|---|
+| biquad section (5 coefficients, 2 states loaded and stored a channel) | 10 to 18, 5 to 9 | 5, 4 | 10, 12, 10 | 26, 30 |
+| FIR tap | 2 to 4, 1 to 2 | 1, 1 | 2, 3, 2 | 6, 7 |
+| gain and offset, one frame | 2 to 4, 1 to 2 | 0, 2 | 4, 6, 4 | 8, 10 |
+
+By the bound nothing gains: the moves of both lanes are still there and PEy's cost one
+exchange more each, so the paired unit is never below the best SISD one. The FIR and the
+gain are at their SISD bound in today's code and stay as they are. The biquad section is
+not: its eighteen computations of two channels form one recurrence each, their operand
+registers do not let multiplications and additions share instructions as the bound
+assumes, and the SISD code loads four of the five coefficients again for the second
+channel (a store lies between). Half the computations, with the coefficients loaded once,
+is shorter than what the compiler makes, in both memory forms. That is what was built, and
+the kernel the loop gets decides for each loop.
+
+Cycles for one stereo section on the simulator (`crates/sharc-cc/tests/stereo40_sim.rs`,
+which keeps them as budgets), unpaired and paired:
+
+| Cascade | ADSP-2146x native | ADSP-2146x default form | ADSP-2156x native | ADSP-2156x default form |
+|---|---|---|---|---|
+| a state array for each channel | 23, 21 | 42, 33 | 31, 22 | 48, 37 |
+| interleaved state | 23, 21 | 42, 33 | 31, 22 | 48, 37 |
+| state in structures (default form always; coefficients native or default) | 32, 29 | 42, 33 | 42, 32 | 51, 37 |
+| FIR tap; gain frame (not paired) | 2; 4 | 6; 8 | | |
+
+(The unpaired ADSP-2156x numbers hold its result stalls, which the shorter chains of the
+paired loop mostly avoid.)
+
+### What was built
+
+The rules of `crate::slp` for a body with a 40-bit access (`slp/lanes40.rs`); a body
+without one takes the path it took, its code unchanged.
+
+- **Preparation.** A move through PX and its transfer are one access of the data register
+  (kind *long*); a copy that register allocation would join is forwarded, so that the
+  planned kernel is the one the loop will have; a load of a word an earlier load of the
+  pass already made (a coefficient read once for each channel) is that load, when no store
+  between the two may write the word.
+- **Pairing.** The seeds are the carried registers and the stores, as before. The two lanes
+  of a 40-bit load or store are any two values of one kind, wherever they are: a state
+  array a channel, interleaved state and structures pair alike.
+- **Moves.** Lane 0's access as it is. Lane 1's load into the PEx half of a temporary and
+  an exchange; lane 1's store after an exchange of the stored register with itself, or of a
+  copy when the value is read again. A shared native word through a broadcast pointer when
+  only shared loads go through its pointer, else loaded for each element; a shared long
+  word once (its transfer fills both elements).
+- **Memory order.** Lane 1's access moves to lane 0's place. Every two accesses that change
+  order, one of them a store, must touch different words: by offsets and widths through
+  one pointer, by objects through two (`crate::ptr_roots`, the globals a specialised
+  copy's parameters point into included). Else the loop is not paired: there is no test
+  before the loop in this form.
+- **The choice.** The planned kernel must beat the plain one by more than the set-up over
+  the passes (four assumed for an unknown count), and the paired iterations of the forms
+  above must not be shorter; after allocation the driver's comparison applies with one
+  iteration a pass (`pair40_slower`).
+- **Validation.** `crate::slp_tv` proves every paired loop as before. It now models a native
+  40-bit access in SIMD mode as the explicit access only, a broadcast load as both
+  elements, and PX as one register for both elements that carries the two words of a long
+  word; `crate::mirsim` writes PEy's register on a broadcast load of a native word.
+
+Results are the bits of the unpaired loop with or without `-ffast-math`: nothing is
+reordered. Volatile loops, `-Os`, the rounding mode, interrupts and spills in the region
+are as for the forms above. The tests' switches `lanes40_off` and `lanes40_always`
+(`hooks::inject`) compile a program without this pairing and with every possible pairing
+kept; the simulator test runs each kernel all three ways against the SIR interpreter.
+
+### Not gaining, and left out
+
+- **Stereo FIR and gain**: at their SISD bound already (table above). Paired they would be
+  3 for 2 instructions a tap and 6 for 4 a frame.
+- **Accesses of S registers.** They would take the native section's bound from 12 to 10
+  and its exchanges (four of the 21 instructions) away, at the cost of a machine-IR
+  instruction that defines half a register in the allocator, the scheduler, the checkers
+  and both validators. They give the default form nothing: PX is one register.
+- **Unknown pointers.** Two state pointers that may meet are not paired (no test before
+  the loop), and addresses that may be external move through the halves of PX, which no
+  SIMD form pairs.
+- **Straight-line code** (`crate::slpblock`, two channels without a loop around them): the
+  same moves would apply; not built.
+- **Indexed accesses the middle end leaves as computed addresses** (`o[2 * i]` and
+  `o[2 * i + 1]` of interleaved frames in the default form, `k[5 * i + 1]`): the loop keeps
+  a multiplication for the address in SISD code too, and the pairer refuses a computed
+  address. Stepping pointers and `p[i].member` are reduced and pair.
+
 ## Left out
 
 - **An explicit S-register load** (`Sx = DM(..)`, one instruction for PEy's lane instead of
   two): it defines half a register, which the machine IR has no instruction for
   (`LdC` means the 32-bit pair). It would make the native product sum on the ADSP-2156x 1.5
   cycles in lanes; the unrolled form gives 1 there, so it was not needed for that.
-- **Lane pairing of two channels in one iteration** with 40-bit accesses (`crate::slp`), and
-  broadcast loads of shared 40-bit coefficients: the stereo biquad. The moves are the same
-  as here; the pairing and its translation validation (`slp_tv`) need the 40-bit access
-  semantics added.
 - **32-bit accesses in a paired 40-bit loop** (`double` times `float`): they move two words
   in SIMD mode and need the pointer rules of `crate::simd` beside those of the 40-bit
   lanes. Those loops are as long as their memory moves in any case.

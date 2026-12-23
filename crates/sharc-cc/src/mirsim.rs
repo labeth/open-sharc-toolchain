@@ -1496,8 +1496,12 @@ impl<'a> Sim<'a> {
         let bd = self.broadcast(pm, a);
         let (ad, upd) = self.addr(a)?;
         if let (true, Reg::R(n)) = (self.is_wide(ad), d) {
-            // A data register and a native 40-bit word: all 40 bits (PGR 7-20).
+            // A data register and a native 40-bit word: all 40 bits (PGR 7-20), to PEy's
+            // register too when the load is a broadcast (PGR figure 7-26).
             self.r[n as usize] = self.mem(Self::space(pm)).read40(ad);
+            if bd {
+                self.s[n as usize] = self.r[n as usize];
+            }
             self.post(upd);
             return Ok(());
         }

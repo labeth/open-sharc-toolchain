@@ -2971,12 +2971,17 @@ fn pair40_slower(mf: &MFunc, plain: &MFunc) -> Vec<(u32, u8)> {
         f
     };
     let (mf, plain) = (&split(mf), &split(plain));
-    let slower = |(l, (bound, _)): (&u32, &(i32, u8))| {
-        let twice = do_body(plain, *l).map_or(i64::from(*bound), |(n, _)| 2 * n as i64);
+    let slower = |(l, (bound, form)): (&u32, &(i32, u8))| {
+        // (lane pairing keeps one iteration a pass: its bound is the plain kernel itself)
+        let per = if *form == slp::LANES40 { 1 } else { 2 };
+        if per == 1 && slp::lanes40_always() {
+            return false;
+        }
+        let twice = do_body(plain, *l).map_or(i64::from(*bound), |(n, _)| per * n as i64);
         let got = do_body(mf, *l).map(|x| x.0);
         if std::env::var_os("SHARC_CC_DUMP").is_some() {
             eprintln!(
-                "{}: 40-bit loop {l}: kernel {got:?} for two iterations, plain twice {twice}",
+                "{}: 40-bit loop {l}: kernel {got:?} for {per} of the plain {twice}",
                 mf.name
             );
         }
