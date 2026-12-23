@@ -184,7 +184,8 @@ if one would not let you ship the result. Useful options: `--faust-sir PATH` (or
 if Faust is installed elsewhere; `--exact` for exact floating point (Faust code is compiled with
 fast maths by default); `--faust-via c` to go through Faust's ordinary C output instead, which
 works with any Faust 2.79.3 and computes the same output, word for word. `sharc-faust` is the
-same front end on its own, plus the Faust differential test. See `docs/faust.md`.
+same front end on its own, plus the Faust differential test. See `docs/faust.md`; for Faust and the
+compiler in a web page, `docs/wasm.md`.
 
 ## Floating point
 

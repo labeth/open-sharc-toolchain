@@ -15,7 +15,7 @@ in it (`sharc-faust` applies the same licence gate to both paths).
 
     tools/faust-sir/build.sh [OUT]          # default OUT: target/faust-sir
 
-- clones Faust at tag 2.79.3 (public, read-only, `https://github.com/grame-cncm/faust.git`) and refuses any
+- (with `source.sh`, shared with `build-wasm.sh`) clones Faust at tag 2.79.3 (public, read-only, `https://github.com/grame-cncm/faust.git`) and refuses any
   commit other than `384f648988c05640a42637cb89e7191e9ad7d6eb`;
 - applies `patches/*.patch` and copies `src/` in as `compiler/generator/sir`;
 - fetches faustlibraries at the commit the Faust tree records;
@@ -24,6 +24,9 @@ in it (`sharc-faust` applies the same licence gate to both paths).
 
 Results: `OUT/bin/faust` and `OUT/bin/faust-sir` (the same with `-I OUT/share/faust`, the pinned libraries).
 `DEV=1` links `src/` instead of copying it; after editing it, `make -C OUT/build -j2 faust` rebuilds.
+
+For a web page `build-wasm.sh` builds the same source with Emscripten, with the SIR, C and WebAssembly
+backends (docs/wasm.md).
 
 ## Use
 
@@ -125,16 +128,25 @@ value in LO..=HI, which `--check-facts` confirms. The header reports
 | `src/sir_lanes.{hh,cpp}` | lane groups: independent identical channels, their block layout and `lanes` facts |
 | `src/sir_ranges.{hh,cpp}` | value ranges of the integer fields and their `range` facts |
 | `patches/0001-lang-sir-hooks.patch` | registers the backend: `build/misc/llvm.cmake`, `compiler/libcode.cpp`, `compiler/global.cpp` |
+| `patches/0002-flush-output-file.patch` | the output file is whole when a library call returns |
+| `patches/0003-wasm-json-verbatim.patch` | the WebAssembly factory's JSON keeps quotes and backslashes |
+| `patches/0004-argument-order.patch` | the same output whatever C++ compiler built Faust (docs/wasm.md) |
 | `cmake/backends.cmake`, `cmake/targets.cmake` | build configuration |
-| `build.sh` | fetch, check, patch, build |
+| `source.sh` | fetch, check and patch the source, for both builds |
+| `build.sh`, `build-wasm.sh` | build the command line, build the WebAssembly module |
+| `faust.mjs` | the WebAssembly module's calls for a page |
 
 ## Rebasing on a new Faust release
 
-1. Set `FAUST_VERSION` and `FAUST_COMMIT` in `build.sh` to the new tag and the commit it points to
+1. Set `FAUST_VERSION` and `FAUST_COMMIT` in `source.sh` to the new tag and the commit it points to
    (`git ls-remote https://github.com/grame-cncm/faust.git refs/tags/X.Y.Z^{}`).
 2. Run `build.sh`. If a patch does not apply, apply it with `git apply --3way` in `OUT/faust-X.Y.Z`, fix the
-   conflict (the patch only adds lines next to the C and Template backends' own), and save it with
-   `git diff > patches/0001-lang-sir-hooks.patch`.
+   conflict (0001 only adds lines next to the C and Template backends' own), and save it with `git diff`.
+   Then run `build-wasm.sh` with this Faust, built by GCC: a new call whose arguments both make trees or
+   code shows as a difference in `test.mjs`, and no module is delivered. To find the source file, link the
+   objects of a GCC build and a clang build in halves; then add the call to 0004.
+   The calls that take the results of two others were searched for in all sources the SIR, C and WebAssembly outputs
+   use, except the C++ interface for building programs in code (`box_signal_api.cpp`), which nothing here calls.
 3. Fix compile errors in `src/` from FIR API changes (`compiler/generator/instructions.hh`,
    `code_container.hh`).
    `src/sir_lanes.cpp` compares statements by their `-lang fir` print (`fir_instructions.hh`): a

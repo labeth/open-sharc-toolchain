@@ -3472,6 +3472,7 @@ fn cfront_options(o: &driver::Opts) -> cfront::Options {
             .iter()
             .map(std::path::PathBuf::from)
             .collect(),
+        files: o.files.clone(),
         defines: driver::target_defines(o),
         double: o.double,
         long_double: o.long_double,
@@ -3503,7 +3504,7 @@ pub fn c_lower(src: &str, file: &str, o: &driver::Opts) -> Result<Module, String
             .join("\n")
     })?;
     for w in &tu.warnings {
-        eprintln!("{}", w);
+        driver::say(&w.to_string());
     }
     let mut m = cfront::lower::lower_opts(&tu, o.debug, o.fast_math).map_err(|e| e.to_string())?;
     sir::verify_module(&m)
@@ -3545,7 +3546,7 @@ fn apply_profile(
         if o.werror_profile {
             return Err(format!("{}: error: {}", file, w));
         }
-        eprintln!("{}: warning: {}", file, w);
+        driver::say(&format!("{file}: warning: {w}"));
     }
     Ok(())
 }

@@ -2760,3 +2760,48 @@ decisions:
     lanes. Translation validation reports such a function as not modelled.
   - Native objects are reached through data registers only (no memcpy, no union view, no structure member); the
     pointer types do not convert, which the compiler reports.
+- id: ADR-TC-WASM
+  title: The toolchain in a web page as a WebAssembly module without a SAT solver
+  status: accepted
+  date: '2026-12-23'
+  acceptedBy:
+    actor: Claude Opus 5.6
+    role: ai-decides
+    date: '2026-12-23'
+    statement: 'ADR-TC-WASM is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-23. Rationale: (a) needs no
+      server and no C++ in the compiler''s module, and its output was the native tools'' for every program tried.
+      Options considered: (a) wasm32-unknown-unknown with an in-memory API and no solver (chosen), (b) a WASI or
+      Emscripten run-time library with the solver built in (rejected: a second C++ run-time library in the module
+      for a search that firmware builds switch off anyway), (c) a server (rejected: the page must work without
+      one). For Faust''s field order: a patch that gives the order in the calls that depend on it (chosen), or
+      clang for the native build (rejected: it hides the cause and rests on a habit of one compiler). Cost
+      accepted: no clocked loops and one thread in the page.'
+    independence: same-model
+  context: 'A page without a server has to turn a Faust program into a SHARC object that matches the native tools''
+    object. The compiler links a SAT solver in C++ (CaDiCaL, ADR-TC-KSYN-SAT), starts threads, reads files and asks
+    a clock, and Faust is a C++ program. wasm32-unknown-unknown has none of these. Only the search for the kernels
+    of clocked loops uses the solver, and -fwcet-safe and -Os switch it off. Options: (a) wasm32-unknown-unknown
+    with an in-memory API and no solver; (b) wasm32 with a WASI or Emscripten run-time library and CaDiCaL built in;
+    (c) a server that runs the native tools.'
+  decision: 'Option (a). The crate sharc-embed gives compile, link, WCET analysis and the Faust licence gate as calls
+    from texts to bytes and diagnostics; tools/sharc-wasm builds it as one module. The solver is left out by target
+    and not by a cargo feature, so no choice of features can take it from a native build. In WebAssembly a compile
+    with neither -fwcet-safe nor -Os is refused, and a solve that is reached all the same is an error, so the page
+    never gives other code than the native compiler. Faust stays a program of its own licence: tools/faust-sir
+    builds it with Emscripten as a second module, from the source tree of the native build. A patch of
+    Faust gives the order of the arguments that generate code, so that both write the same module.'
+  consequences:
+  - 'Clocked loops are not available in a page. Firmware and factory builds switch them off too (docs/design/clocking.md
+    4.25), so a page gives the code such a build ships; only a build for the average case can be faster natively.
+    Eight bench kernels (four of them Faust) compile the same with and without -fwcet-safe.'
+  - 'Measured on 2026-12-22 and 23 in Node 22 on a loaded machine: the 13 programs of crates/sharc-bench/faust give
+    the objects, linked images and WCET reports of the native tools built before this change; compiling one takes
+    0.3 to 14 s (native 0.1 to 12 s, with threads), the first link of an instance 4 to 8 s, for the run-time
+    library; the module is 15.9 MB, 3.3 MB with brotli; its memory 38 to 155 MB, 32 MB of it the stack.'
+  - One thread, so a page runs the calls in a worker.
+  - The library, the native tools and the module share one driver; there is no second compiler to keep equal.
+  - 'C++ leaves the order of argument evaluation open and Faust numbers its fields by it, so a Faust built by GCC
+    ordered the fields of some programs differently than the page, and one source gave two sounds with different ids
+    (docs/wasm.md). tools/faust-sir/patches/0004-argument-order.patch gives the order in every call
+    of its tree and code building sources that was found to depend on it; a new Faust version may add one, so build-wasm.sh delivers a module only if it agrees with a
+    native Faust built by GCC over all of Faust''s examples. A Faust from elsewhere still differs.'

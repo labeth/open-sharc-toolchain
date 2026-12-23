@@ -44,6 +44,7 @@ publications:
   - FU-TC-CFRONT
   - FU-TC-RT
   - FU-TC-FAUST-SIR
+  - FU-TC-EMBED
   - CAP-TC-ISA
   - CAP-TC-ASSEMBLE
   - CAP-TC-LINK
@@ -57,6 +58,7 @@ publications:
   - IF-TC-BOOT-STREAM
   - IF-TC-SIR
   - IF-TC-CLI
+  - IF-TC-EMBED
   - IF-TC-LINK-MAP
   - IF-TC-MEMORY-DESC
   - DO-TC-OBJECT
@@ -716,6 +718,17 @@ publications:
   - REQ-TC-1564
   - REQ-TC-1565
   - REQ-TC-1566
+  - REQ-TC-1570
+  - REQ-TC-1571
+  - REQ-TC-1572
+  - REQ-TC-1573
+  - REQ-TC-1574
+  - REQ-TC-1575
+  - REQ-TC-1576
+  - REQ-TC-1577
+  - REQ-TC-1578
+  - REQ-TC-1579
+  - REQ-TC-1580
   - REQ-TC-1590
   - REQ-TC-1591
 inferenceHints:

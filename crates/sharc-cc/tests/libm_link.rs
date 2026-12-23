@@ -52,3 +52,14 @@ fn a_call_pulls_in_only_its_member() {
     let (code, _, _, _) = simrun::run_c_program(&[("t.c", src)]).unwrap();
     assert_eq!(code, 5);
 }
+
+// TRLC-LINKS: REQ-TC-1578
+#[test]
+fn runtime_library_is_built_once() {
+    use sharc_isa::target::Cpu;
+    let of = |cpu| sharc_cc::driver::runtime_library(cpu).unwrap();
+    let (base, plus) = (of(Cpu::Adsp2146x), of(Cpu::Adsp2156x));
+    assert!(std::ptr::eq(base, of(Cpu::Adsp2146x)));
+    assert!(std::ptr::eq(plus, of(Cpu::Adsp2156x)));
+    assert_ne!(base.len(), plus.len(), "each processor has its own library");
+}

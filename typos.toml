@@ -24,6 +24,8 @@ extend-ignore-re = [
 ]
 
 [default.extend-words]
+# a variable of Faust, in the context lines of tools/faust-sir/patches
+larg = "larg"
 # kernel description names in measurements (realk_call_comb_bcak)
 bcak = "bcak"
 # product, formats and DSP terms
