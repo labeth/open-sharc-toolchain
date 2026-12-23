@@ -633,6 +633,28 @@ catalog:
     name: the compiler lowers arithmetic on 40-bit float values with -ffast-math
     definition: The C front end lowers an addition, subtraction or division of 40-bit float values of a translation
       unit compiled with -ffast-math.
+  - id: EVT-CC-LANES40-BODY
+    name: a loop body computes two results of 40-bit values by the same operations
+    definition: The body of a hardware loop stores or carries two values, each computed by operations that match
+      the other's one for one, and loads or stores a 40-bit float (two channels through one filter).
+  - id: EVT-CC-LANES40-PAIR
+    name: the compiler lane-pairs a loop of 40-bit values
+    definition: The lane pairer builds the SIMD form of a loop body with a 40-bit access, one result in each
+      processing element.
+  - id: EVT-CC-LANES40-SHARED
+    name: both lanes of a lane-paired loop read the same 40-bit value from memory
+    definition: A load of a 40-bit float in a lane-paired loop whose value both results use.
+  - id: EVT-CC-LANES40-ORDER
+    name: lane pairing of a loop of 40-bit values changes the order of a store relative to another access
+    definition: The second lane's access of a 40-bit value is placed with the first lane's, across an access that
+      lay between them in the source order, and one of the two is a store.
+  - id: EVT-CC-LANES40-VALIDATE
+    name: the compiler validates a lane-paired loop
+    definition: The translation validation of lane pairing executes the loop body and its paired form
+      symbolically and compares memory and live registers.
+  - id: EVT-CC-LANES40-VOLATILE
+    name: a loop of 40-bit values has a volatile access
+    definition: A hardware loop that loads or stores a 40-bit float and reads or writes a volatile object.
   - id: EVT-LD-FLOAT-ABI-MISMATCH
     name: the linker links objects that record different floating formats
     definition: Two inputs of sharc-ld record different nonzero formats of double, or of long double, in e_flags

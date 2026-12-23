@@ -179,8 +179,8 @@ requirements:
     any order).
 - id: REQ-TC-1600
   title: Two results of 40-bit values computed alike run in both processing elements
-  text: When a loop body computes two results of 40-bit values by the same operations and stores or carries each, the
-    toolchain shall be able to compute both in one pass of SIMD mode, moving each 40-bit value by an access of its own.
+  text: When a loop body computes two results of 40-bit values by the same operations, the toolchain shall be able
+    to compute both in one pass of SIMD mode, moving each 40-bit value by an access of its own.
   status: draft
   notes: |-
     Drafted by agent stereo40 on 2026-12-23. crate::slp, lanes40: the pairing of the 32-bit lane pairer (seeds: carried registers and stores; isomorphic
@@ -258,8 +258,8 @@ requirements:
     chosen, with the pairing off, and with every loop paired; data that rounds in every operation).
 - id: REQ-TC-1604
   title: Lane pairing of 40-bit loops keeps the memory order of the source
-  text: When lane pairing would move a 40-bit access past another access of the body and one of the two is a store,
-    the toolchain shall pair the loop only if the two certainly touch different words.
+  text: When lane pairing of a loop of 40-bit values changes the order of a store relative to another access, the
+    toolchain shall pair the loop only if the two certainly touch different words.
   status: draft
   notes: |-
     Drafted by agent stereo40 on 2026-12-23. lanes40 order_kept, apart: lane 1's access is placed right after lane 0's. One pointer: the offsets and
@@ -297,13 +297,13 @@ requirements:
     a_broadcast_load_of_a_native_word_fills_both_elements, long_words_move_through_the_one_px,
     long_word_terms_fold_only_their_own_halves.
 - id: REQ-TC-1606
-  title: Loops with volatile accesses and size builds are not lane-paired
-  text: When a loop of 40-bit values has a volatile access or the build optimises for size, the toolchain shall leave
-    the loop unpaired.
+  title: Loops of 40-bit values with volatile accesses are not lane-paired
+  text: When a loop of 40-bit values has a volatile access, the toolchain shall leave the loop unpaired.
   status: draft
   notes: |-
-    Drafted by agent stereo40 on 2026-12-23. MFunc::no_pipeline keeps crate::simd from the loop, as for 32-bit pairing; MFunc::opt_size and
-    MFunc::pair40_off switch lanes40 off. A paired loop whose allocation would spill inside the SIMD region is
+    Drafted by agent stereo40 on 2026-12-23. MFunc::no_pipeline keeps crate::simd from the loop, as for 32-bit pairing. A build that optimises
+    for size pairs no loop of 40-bit values either (MFunc::opt_size; MFunc::pair40_off for the driver's unpaired
+    compile). A paired loop whose allocation would spill inside the SIMD region is
     dropped by the trials that judge every SIMD loop (crate::slptrial).
   realizes:
   - CAP-TC-COMPILE
