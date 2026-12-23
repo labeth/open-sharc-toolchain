@@ -2582,6 +2582,34 @@ decisions:
   - The 40-bit libm, printf family and strtod come with the option (docs/libm.md, docs/stdio.md); the long double
     names (sinl ...) follow the format of long double.
   - Constants near a tie of the float or 40-bit format may change value from before (now correctly rounded).
+- id: ADR-TC-OPEN-BLOCK
+  title: A block without an end is its own terminator, distinct from the source's unreachable
+  status: accepted
+  date: '2026-12-23'
+  acceptedBy:
+    actor: Claude Opus 5.6
+    role: ai-decides
+    date: '2026-12-23'
+    statement: 'ADR-TC-OPEN-BLOCK is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-23, not reviewed by
+      the owner. Rationale: only a distinct terminator tells a forgotten edge from a promise of the source, block by
+      block and without a false alarm. Options considered: (1) search the assembly for IDLE (rejected: it cannot
+      tell where an IDLE comes from), (2) count the unreachable blocks before and after the optimiser (rejected:
+      passes copy and drop blocks), (3) a terminator of its own (chosen). Cost accepted: one more case wherever
+      terminators are matched exhaustively.'
+  context: 'A new block of the IR ended in `unreachable` until its builder gave it another end, and the same
+    terminator stood for __builtin_unreachable. The verifier accepts `unreachable`, translation validation excludes
+    the inputs that reach it, and the backend emits IDLE and a jump back to it. So the unroll-and-jam pass, which
+    left one block of a nest without its end, produced code that stopped the processor, and no check noticed
+    (REQ-TC-1590).'
+  decision: 'Alternative 3. `open` (sir::Term::Open) is the end of a new block and of a block a pass has emptied.
+    `unreachable` is written only for the source. The verifier refuses a reachable open block; sharc-cc verifies
+    each module before instruction selection, in release builds too (REQ-TC-1591).'
+  consequences:
+  - A pass that forgets an edge gives a compile error that names the function and the block.
+  - Code after __builtin_unreachable in the same block is dead now; the frontend used to overwrite the promise
+    with the end of the statement that followed.
+  - An edge to a wrong but complete block is not detected; that remains the work of the differential tests and of
+    translation validation.
 - id: ADR-TC-PX-RESOURCE
   title: PX is scheduled as a resource one 40-bit value holds at a time, in loops and in straight-line code
   status: accepted
