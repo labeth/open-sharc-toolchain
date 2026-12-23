@@ -82,6 +82,22 @@ struct Stages<'a> {
 type InnerRange = Option<(Value, Option<Value>)>;
 type PairEmitCtx<'a> = (&'a BTreeMap<Value, Value>, InnerRange, Value, usize);
 
+/// Store and load of a pair and the load's step per inner iteration.
+type Access = (Moving, Moving, i64);
+
+/// What the hoisted test decides about, in values of the outer loop's entry.
+struct Question<'a> {
+    entry: &'a BTreeMap<Value, Value>,
+    /// The outer counter and its bound.
+    outer: (Value, Value),
+    /// The inner counter and its bound, if a pair has a load in the inner loop.
+    inner: Option<(Value, Value)>,
+    /// The pairs with a load before the inner loop, and those with a load in it.
+    pairs: (Vec<Access>, Vec<Access>),
+    /// The outer iterations per jammed pass.
+    k: usize,
+}
+
 impl<'a> Stages<'a> {
     // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602, REQ-TC-1590
     /// Appends a stage: `insts`, then to the join with true when `cond` holds, else with
@@ -107,9 +123,9 @@ impl<'a> Stages<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602
-    fn emit_pairs(&mut self, pairs: &[((Moving, Moving, i64), &Pair)], ctx: PairEmitCtx<'_>) {
+    fn emit_pairs(&mut self, pairs: &[Access], ctx: PairEmitCtx<'_>) {
         let (entry, inner, k1, k) = ctx;
-        for ((s, a, step), _) in pairs {
+        for (s, a, step) in pairs {
             let (cond, insts) = {
                 let mut gen = Gen {
                     f: self.f,
@@ -197,49 +213,60 @@ fn emit_stage0(
     ((ct, cf), (sm, k1, ck), gen.take())
 }
 
-// TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602
-/// The hoisted test of guard `g` for a `k`-way jam, emitted as short-circuiting blocks
-/// ending at a new join preheader `join(ok: i1)` so pair temporaries do not interfere.
-pub(crate) fn hoist(f: &mut Function, (g, k): (&Guard, usize), p: &Parts) -> Option<Hoisted> {
-    if std::env::var_os("SIR_NO_JAM_HOIST").is_some() {
-        return None;
-    }
-    let o = outer(f, p)?;
-    let (t, bound) = outer_trip(f, &o)?;
-    let inner = match g.trip {
-        Some((k, b)) => Some((o.invariant(f, p.init[k])?, o.invariant(f, b)?)),
-        None => None,
-    };
-    let pairs: Vec<_> = g
-        .pairs
-        .iter()
-        .map(|x| o.pair(f, g, x))
-        .collect::<Option<_>>()?;
-    let orig_term = std::mem::replace(&mut f.blocks[o.at].term, Term::Open);
+// TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602, REQ-TC-1590
+/// Appends the test of `q` to block `at` as short-circuiting blocks, so that pair temporaries
+/// do not interfere. They end at a new block `join(ok: i1)`, which takes over the terminator
+/// of `at`; returns the join and `ok`.
+fn emit_test(f: &mut Function, at: usize, q: &Question<'_>) -> (usize, Value) {
+    let orig_term = std::mem::replace(&mut f.blocks[at].term, Term::Open);
     let join = f.add_block().0 as usize;
     let ok = f.new_value(Type::I1);
     f.blocks[join].params.push(ok);
     f.blocks[join].term = orig_term;
-    let ((c_true, c_false), (span_max, k1, c_k), stage0) = emit_stage0(f, (bound, t));
-    let (pre, lp): (Vec<_>, Vec<_>) = pairs
-        .into_iter()
-        .zip(&g.pairs)
-        .partition(|(_, x)| !x.in_loop);
+    let ((c_true, c_false), (span_max, k1, c_k), stage0) = emit_stage0(f, (q.outer.1, q.outer.0));
     let mut st = Stages {
         f,
-        at: o.at,
+        at,
         last: None,
         jt: to_join(join, c_true),
         jf: to_join(join, c_false),
         safe_lo: None,
     };
     st.stage(stage0, c_k);
-    st.emit_pairs(&pre, (&o.entry, None, k1, k));
-    let inner_trip = emit_inner_bound(&mut st, inner, span_max);
-    st.emit_pairs(&lp, (&o.entry, inner_trip, k1, k));
+    st.emit_pairs(&q.pairs.0, (q.entry, None, k1, q.k));
+    let inner_trip = emit_inner_bound(&mut st, q.inner, span_max);
+    st.emit_pairs(&q.pairs.1, (q.entry, inner_trip, k1, q.k));
     st.finish_safe_lo();
+    (join, ok)
+}
+
+// TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602
+/// The hoisted test of guard `g` for a `k`-way jam ([`emit_test`]) in the outer loop's entry.
+pub(crate) fn hoist(f: &mut Function, (g, k): (&Guard, usize), p: &Parts) -> Option<Hoisted> {
+    if std::env::var_os("SIR_NO_JAM_HOIST").is_some() {
+        return None;
+    }
+    let o = outer(f, p)?;
+    let outer = outer_trip(f, &o)?;
+    let inner = match g.trip {
+        Some((k, b)) => Some((o.invariant(f, p.init[k])?, o.invariant(f, b)?)),
+        None => None,
+    };
+    let (mut before, mut within) = (Vec::new(), Vec::new());
+    for x in &g.pairs {
+        let kind = if x.in_loop { &mut within } else { &mut before };
+        kind.push(o.pair(f, g, x)?);
+    }
+    let q = Question {
+        entry: &o.entry,
+        outer,
+        inner,
+        pairs: (before, within),
+        k,
+    };
+    let (at, ok) = emit_test(f, o.at, &q);
     Some(Hoisted {
-        at: join,
+        at,
         insts: Vec::new(),
         ok,
     })
@@ -629,4 +656,96 @@ fn pair_test(g: &mut Gen, ctx: &mut PairCtx<'_>, args: PairArgs<'_>) -> Value {
         .into_iter()
         .flatten()
         .fold(c, |acc, w| and(g, w, acc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interp::Val;
+
+    /// Store address, load address, outer bound, inner bound; the test's answer is returned.
+    const SRC: &str = "func @f(u32, u32, i32, i32) -> i32 {
+bb0(%0: u32, %1: u32, %2: i32, %3: i32):
+  %4: i32 = const 0
+  %5: i32 = const 1
+  br bb1()
+bb1():
+  ret %5
+}
+";
+
+    /// The test's answer for a store that steps by 1 per outer iteration and a load that steps
+    /// by `drift`, and by 1 per inner iteration if `in_loop`: the emitted code, interpreted.
+    fn answer((drift, in_loop): (i64, bool), args: [u32; 4]) -> bool {
+        let mut m = crate::text::parse_module(SRC).unwrap();
+        let f = &mut m.funcs[0];
+        let word = |v: u32, drift: i64| Moving {
+            form: (BTreeMap::from([(Value(v), 1)]), 0),
+            drift,
+        };
+        let pair = vec![(word(0, 1), word(1, drift), i64::from(in_loop))];
+        let q = Question {
+            entry: &BTreeMap::new(),
+            outer: (Value(4), Value(2)),
+            inner: in_loop.then_some((Value(4), Value(3))),
+            pairs: if in_loop {
+                (Vec::new(), pair)
+            } else {
+                (pair, Vec::new())
+            },
+            k: 2,
+        };
+        let (join, ok) = emit_test(f, 0, &q);
+        // The answer is what the function returns.
+        let mut g = Gen { f, out: Vec::new() };
+        let r = g.op((Type::I32, Opcode::Conv, Imm::None), vec![ok]);
+        let insts = g.out;
+        f.blocks[join].insts = insts;
+        f.blocks[join].term = Term::Ret(Some(r));
+        crate::verify_module(&m).unwrap();
+        let mut it = crate::Interp::new(&m);
+        it.call("f", &args.map(Val::W)).unwrap() == Some(Val::W(1))
+    }
+
+    const APART: (u32, u32) = (0x1000, 0x80_0000);
+
+    // TRLC-LINKS: REQ-TC-421, REQ-TC-1590
+    #[test]
+    fn arrays_apart_pass_and_meeting_ones_do_not() {
+        for case in [(1, false), (2, false), (1, true), (2, true)] {
+            assert!(answer(case, [APART.0, APART.1, 8, 9]), "{case:?}");
+            assert!(!answer(case, [0x1000, 0x1000, 8, 9]) || case == (1, false));
+        }
+        // One word: iteration o stores what iteration o + 1 loads, or not.
+        assert!(!answer((1, false), [0x1001, 0x1001, 8, 9]));
+    }
+
+    // TRLC-LINKS: REQ-TC-421
+    #[test]
+    fn trip_counts_beyond_the_hull_arithmetic_do_not_pass() {
+        let most = SPAN_MAX as u32;
+        for (n, m, ok) in [
+            (1, 1, true),
+            (most, most, true),
+            (most + 1, 1, false),
+            (1, most + 1, false),
+            (0, 1, false),
+            (1, 0, false),
+            (1, u32::MAX, false),
+        ] {
+            assert_eq!(answer((1, true), [0x1000, 0x80_0000, n, m]), ok, "{n} {m}");
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-602
+    #[test]
+    fn hulls_that_wrap_around_the_address_space_do_not_pass() {
+        let limit = SAFE_LO_MAX as u32;
+        for case in [(2, false), (1, true), (2, true)] {
+            assert!(answer(case, [0x1000, limit - 1, 8, 9]), "{case:?}");
+            assert!(!answer(case, [0x1000, limit, 8, 9]), "{case:?}");
+            assert!(!answer(case, [0x1000, u32::MAX - 3, 8, 9]), "{case:?}");
+        }
+        assert!(!answer((2, false), [u32::MAX - 3, 0x1000, 8, 9]));
+    }
 }

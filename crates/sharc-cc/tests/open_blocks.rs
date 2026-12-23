@@ -35,6 +35,15 @@ fn an_open_block_of_sir_input_is_refused() {
 }
 
 // TRLC-LINKS: REQ-TC-1591
+/// The verifier refuses such a block first; instruction selection has no code for it either.
+#[test]
+fn instruction_selection_has_no_code_for_an_open_block() {
+    let m = sir::text::parse_module("func @f() export {\nbb0():\n  open\n}\n").unwrap();
+    let e = sharc_cc::isel::select(&m, &m.funcs[0]).err().unwrap();
+    assert!(e.0.contains("bb0 has no terminator"), "{}", e.0);
+}
+
+// TRLC-LINKS: REQ-TC-1591
 #[test]
 fn a_block_that_nothing_reaches_may_stay_open() {
     let src = "func @f() export {\nbb0():\n  ret\nbb1():\n  open\n}\n";
