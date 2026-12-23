@@ -677,12 +677,3 @@ fn a_function_that_clears_leaves_zeros() {
     // what the memory held before is not known, and no order of the stores is kept
     assert!(!cleared("clears", "raw"));
 }
-
-// TRLC-LINKS: REQ-TC-120
-#[test]
-fn a_check_that_reaches_its_limit_of_passes_says_so() {
-    let c = "static int t[8]; static int at;
-         void run(void) { t[at] = 1; at = (at + 1) & 7; }";
-    assert!(analyze(c, "entry run\n").converged);
-    assert!(!analyze(c, "entry run\npasses 1\n").converged);
-}

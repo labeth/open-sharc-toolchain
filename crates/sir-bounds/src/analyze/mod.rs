@@ -47,8 +47,12 @@ mod setup;
 
 /// Contexts per function before calls are merged, unless the configuration gives a number.
 pub const MAX_CTX: usize = 12;
-/// Whole-program iterations before giving up (reported).
-pub const MAX_PASSES: u32 = 150;
+/// So many facts of a path count as one step more: each instruction goes over all of them.
+const FACTS_PER_STEP: u64 = 16;
+/// Steps before the check gives up, unless the configuration gives a number. It is a
+/// count and not a time, so that the verdict is the same on every machine. Three times what the dearest
+/// sound of the library takes.
+pub const MAX_STEPS: u64 = 4_500_000;
 /// Block visits in one function analysis before its loops are forced to the type limits.
 const MAX_VISITS: u32 = 400;
 /// Visits of a loop after which its bounds move to the constants the function compares with and
@@ -173,6 +177,8 @@ pub struct Analyzer<'m> {
     defs: Vec<Vec<Option<(usize, usize)>>>,
     thresholds: Vec<Vec<i128>>,
     pub passes: u32,
+    /// Steps so far: one for each instruction evaluated, and more for the facts it goes over.
+    pub steps: u64,
     pub converged: bool,
     /// Functions whose address is taken (targets of unresolved indirect calls).
     addr_taken: Vec<usize>,
