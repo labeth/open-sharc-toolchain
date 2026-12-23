@@ -317,3 +317,78 @@ fn a_program_without_native_objects_has_no_imdw_start_up() {
         assert!(sym("_start").is_some());
     }
 }
+
+/// Constants stored to native objects at run time (not static initialisers), and one read
+/// back through the store: the conversion of a constant to the native word folds.
+const CONSTS: &str = r#"
+#include <sharc40.h>
+double Q w[4];
+double Q one;
+volatile double Q v;
+double back[1];
+int same;
+__attribute__((noinline)) static void fill(double Q *p, int n)
+{
+    for (int i = 0; i < n; i++)
+        p[i] = -1.0;
+}
+int main(void)
+{
+    fill(w, 2);
+    w[2] = 0x1.00000002p+0;
+    w[3] = 2.5;
+    one = 0x1.fffffffep-3;
+    v = -0x1.23456786p+2;
+    back[0] = w[3] * 2.0;
+    double Q *p = &one;
+    *p = 0.75;
+    same = *p == 0.75;
+    return 0;
+}
+"#;
+
+/// The words of the native objects of [`CONSTS`]. They are written down here, not taken from
+/// the interpreter: it shared the fault the test is for (a constant's low 32 bits only).
+const CONST_WORDS: [(&str, &[u64]); 3] = [
+    (
+        "_w",
+        &[
+            0xBF_8000_0000,
+            0xBF_8000_0000,
+            0x3F_8000_0001,
+            0x40_2000_0000,
+        ],
+    ),
+    ("_one", &[0x3F_4000_0000]),
+    ("_v", &[0xC0_91A2_B3C3]),
+];
+
+fn check_constants(cpu: Cpu, q: &'static str) {
+    let o = opts(cpu, Build { q, ..BOTH });
+    let m = sharc_cc::driver::to_sir(CONSTS, "k.c", &o).unwrap();
+    let mut it = sir::Interp::new(&m);
+    it.call("_main", &[]).unwrap();
+    let (code, _, mut s, exe) = simrun::run_c_program_opts(&[("k.c", CONSTS)], &o).unwrap();
+    assert_eq!(code, 0);
+    let sym = |n: &str| exe.symbols.iter().find(|x| x.name == n).unwrap().value;
+    for (g, want) in CONST_WORDS {
+        let n = want.len() as u32;
+        let interp = it.read_global40(g, n).unwrap();
+        assert_eq!(interp, want, "interpreter: {g}, {q} on {cpu:?}");
+        let words = (0..n).map(|k| simrun::read_dm40(&mut s, sym(g) + k).unwrap());
+        assert_eq!(words.collect::<Vec<_>>(), want, "{g}, {q} on {cpu:?}");
+    }
+    let mut word = |n: &str, k| simrun::read_dm32(&mut s, sym(n) + k).unwrap();
+    let back = sir::arith::f40_from_words(word("_back", 0), word("_back", 1));
+    assert_eq!(back, 0x40_A000_0000, "a value read back, {q} on {cpu:?}");
+    assert_eq!(word("_same", 0), 1, "{q} on {cpu:?}");
+}
+
+// TRLC-LINKS: REQ-TC-1527
+#[test]
+fn constants_stored_to_native_objects() {
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        check_constants(cpu, "DOUBLE_DM");
+        check_constants(cpu, "DOUBLE_PM");
+    }
+}

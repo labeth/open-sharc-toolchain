@@ -16,6 +16,7 @@ const GROUPS: &[(&str, &str)] = &[
     ("trig.c", "LIBM_TRIG"),
     ("atan.c", "LIBM_INVTRIG"),
     ("hyp.c", "LIBM_HYP"),
+    ("invhyp.c", "LIBM_INVHYP"),
     ("pow.c", "LIBM_POW"),
 ];
 

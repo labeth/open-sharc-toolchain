@@ -911,7 +911,8 @@ fn const_val(i: &Inst) -> Val {
     };
     match i.ty.unwrap() {
         Type::I64 | Type::U64 | Type::F64 => Val::D(n as u64),
-        Type::F40 => Val::D(n as u64 & 0xFF_FFFF_FFFF),
+        // (a native 40-bit word is a double word here as its float is: Interp::store)
+        Type::F40 | Type::N40 => Val::D(n as u64 & 0xFF_FFFF_FFFF),
         Type::I1 => Val::W(n as u32 & 1),
         _ => Val::W(n as u32),
     }

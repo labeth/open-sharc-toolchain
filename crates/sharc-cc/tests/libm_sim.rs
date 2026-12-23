@@ -284,6 +284,27 @@ const FNS: &[Fn] = &[
         budget: 178,
     },
     Fn {
+        name: "asinhf",
+        call: "asinhf(a)",
+        binary: false,
+        typical: (-5.0, 5.0),
+        budget: 289,
+    },
+    Fn {
+        name: "acoshf",
+        call: "acoshf(a)",
+        binary: false,
+        typical: (1.0, 6.0),
+        budget: 287,
+    },
+    Fn {
+        name: "atanhf",
+        call: "atanhf(a)",
+        binary: false,
+        typical: (-1.0, 1.0),
+        budget: 258,
+    },
+    Fn {
         name: "powf",
         call: "powf(a, b)",
         binary: true,
@@ -587,7 +608,7 @@ fn over_budget(f: &Fn, c: f64) -> Option<String> {
         .then(|| format!("{}: {:.1} cycles per call, budget {}", f.name, c, f.budget))
 }
 
-// TRLC-LINKS: REQ-TC-062, REQ-TC-070
+// TRLC-LINKS: REQ-TC-062, REQ-TC-070, REQ-TC-1584, REQ-TC-1585, REQ-TC-1586
 #[test]
 fn simulator_equals_host_and_cycles_within_budget() {
     let only = std::env::var("SHARC_LIBM_ONLY").ok();

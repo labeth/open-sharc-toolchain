@@ -69,6 +69,7 @@ pub const LIBM: &[(&str, &str)] = &[
     ("trig.c", include_str!("libm/trig.c")),
     ("atan.c", include_str!("libm/atan.c")),
     ("hyp.c", include_str!("libm/hyp.c")),
+    ("invhyp.c", include_str!("libm/invhyp.c")),
     ("pow.c", include_str!("libm/pow.c")),
 ];
 /// The 40-bit libm sources (the `__sharc_<name>40` functions `<math.h>` names under

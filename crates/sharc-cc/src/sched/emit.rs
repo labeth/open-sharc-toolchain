@@ -341,17 +341,53 @@ fn ii_of(p: &Plan) -> i32 {
 /// `(twin, pointer)` is returned for the copy before the loop). Records for the allocation
 /// driver whether a plainer alternative exists (`varied`).
 fn choose_plan(mf: &mut MFunc, body: Vec<MI>, cx: &PlanCx) -> Option<Chosen> {
+    let ((body, varied), plan, twin_init) = best_plan(mf, body, cx)?;
+    let deep_simd = cx.width == 2 && plan.found.as_ref().is_some_and(|f| f.2 > 1);
+    mark_varied(cx.span.2, varied || deep_simd);
+    mark_apart(cx.span.2, plan.apart);
+    Some((body, plan, twin_init))
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// The shortest of the plans [`choose_plan`] chooses among, with its body (and whether that
+/// was rewritten) and twin pointer copy.
+fn best_plan(mf: &mut MFunc, body: Vec<MI>, cx: &PlanCx) -> Option<Twinned> {
     let plan = plan_of(mf, &body, cx);
     let (body, plan) =
         match coalesced_plan(mf, &body, cx).filter(|(_, cp)| ii_of(cp) < ii_of(&plan)) {
             Some((cb, cp)) => ((cb, true), cp),
             None => ((body, false), plan),
         };
-    let ((body, varied), plan, twin_init) = twin_plan(mf, (body, plan), cx)?;
-    let deep_simd = cx.width == 2 && plan.found.as_ref().is_some_and(|f| f.2 > 1);
-    mark_varied(cx.span.2, varied || deep_simd);
-    mark_apart(cx.span.2, plan.apart);
-    Some((body, plan, twin_init))
+    twin_plan(mf, (body, plan), cx)
+}
+
+// TRLC-LINKS: REQ-TC-1591
+/// The kernel length [`transform`] would give the loop `d..=e` of `mf` (a scratch copy: the
+/// plan may add a register), in instructions per pass: that of the plan it would choose, or
+/// the length of the body where it would leave the loop alone. `None`: no straight-line
+/// body. The planning state of the loop (`varied`, `took_apart`, the operand-group mode)
+/// is left as it was.
+pub(super) fn planned_ii(
+    mf: &mut MFunc,
+    (d, e): (usize, usize),
+    (cnt, end): (Reg, u32),
+) -> Option<i32> {
+    let simd = is_simd_loop(mf, (d, e));
+    let (mut body, _) = body_ops(mf, d, e)?;
+    fold_post_modify(mf, &mut body);
+    postmod::fold_chains(mf, &mut body, &mut |_, _| None);
+    let len = body.len() as i32;
+    // As [`transform`]: a loop it leaves alone keeps its body.
+    let exits = simd || matches!(mf.insts.get(e + 1), Some(MI::Jump(None, _, false)));
+    if !exits || !(2..=MAX_PIPELINE_OPS).contains(&body.len()) {
+        return Some(len);
+    }
+    let strict = STRICT_GROUPS.with(std::cell::Cell::get);
+    let mut cx = plan_cx(mf, (d, e, end), (cnt, simd));
+    record_entry_twins(mf, (d, &body), &mut cx.ms);
+    let found = best_plan(mf, body, &cx).and_then(|(_, plan, _)| plan.found);
+    STRICT_GROUPS.with(|g| g.set(strict));
+    Some(found.map_or(len, |f| f.0))
 }
 
 // TRLC-LINKS: REQ-TC-052

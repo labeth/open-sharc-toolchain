@@ -161,6 +161,9 @@ pub const UNARY: &[(&str, f64)] = &[
     ("sinhf", 2.0),
     ("coshf", 2.0),
     ("tanhf", 2.0),
+    ("asinhf", 1.0),
+    ("acoshf", 1.0),
+    ("atanhf", 1.0),
     ("cbrtf", 1.0),
     ("expm1f", 1.5),
     ("log1pf", 1.5),
@@ -191,7 +194,7 @@ fn check((name, bound): (&str, f64), s: &libmhost::Stats) -> Option<String> {
     (s.max_ulp > bound || anomalies).then(|| format!("{name} (bound {bound}): {s}"))
 }
 
-// TRLC-LINKS: REQ-TC-062
+// TRLC-LINKS: REQ-TC-062, REQ-TC-1584, REQ-TC-1585, REQ-TC-1586
 #[test]
 fn unary_functions_within_bounds() {
     let step = if exhaustive() { 1 } else { 257 };

@@ -1640,7 +1640,7 @@ fn exec_const(c: &mut Ctx, x: &Ins, st: &mut St) {
     };
     let t = x.i.ty.unwrap();
     let v = match t {
-        Type::F40 => c.bv(n as u64 as u128 & 0xFF_FFFF_FFFF, 40),
+        Type::F40 | Type::N40 => c.bv(n as u64 as u128 & 0xFF_FFFF_FFFF, 40),
         Type::I1 => c.bv(n as u128 & 1, 1),
         _ => sem::konst(c, n, t),
     };

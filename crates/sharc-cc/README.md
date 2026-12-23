@@ -143,9 +143,10 @@ Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
   PX (`PX2` = bits 39-8, `PX1` top byte = bits 7-0, PGR 2-10; memory layout as in sir, the two
   halves of PX: word 0 = PX1, bits 7-0 in its top byte, word 1 = PX2, bits 39-8). Division and square root (`__builtin_sqrtf40`) call
   `__sharc_fdiv40` / `__sharc_fsqrt40` (libsharc-rt, correctly rounded at the 40-bit
-  boundary: `sir::arith` with `FMode::EXT`; a 40-bit float estimate from the float
-  reciprocal / square root plus one Newton step, corrected with the exact remainder in 64-bit
-  words; about 1 800 cycles per call, was 6 300). Arguments in R4/R8/R12 and the result in F0, 40 bits each (docs/abi.md);
+  boundary: `sir::arith` with `FMode::EXT`; straight-line assembly: a `RECIPS` / `RSQRTS`
+  seed and Newton steps give a 24-bit estimate, its exact remainder a second digit, and one
+  exact comparison the last bit; about 95 and 78 cycles per call, docs/libm.md, "Division and
+  square root of the 40-bit format"). Arguments in R4/R8/R12 and the result in F0, 40 bits each (docs/abi.md);
   an f40 value live across a call is spilled (callees save registers with 32-bit stores).
   f40 stack arguments (two words through PX), conversions with `u32` (exact via
   `FLOAT (x ^ 2^31) + 2^31`, and back like f32); conversions with 64-bit integers, `_Fract`
@@ -161,6 +162,19 @@ Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
   docs/perf.md, "40-bit memory"). Interrupt handlers
   set RND32 again after `PUSH STS` (an interrupt may arrive inside an f40 region) and save PX
   when they use it.
+- Loops of 40-bit values in both processing elements (`simd/mixed.rs`, docs/design/simd40.md):
+  a 40-bit access moves one value an instruction in SIMD mode too (PGR 7-44, 7-48), so a
+  loop that loads or stores 40-bit values is paired only where its kernel is as long as its
+  computations. Two forms are built and the modulo scheduler's kernel decides between them
+  and the plain loop: *lanes* (the computations of two iterations in PEx and PEy, each
+  40-bit value moved by an access of its own, PEy's through an exchange `Rt <-> Sx`; pointer
+  tests and an odd-count tail as for 32-bit loops) and *unrolled* (the body twice in SISD
+  mode, with a partial sum for the second copy where `-ffast-math` lets a sum be
+  reassociated; the option now marks sums of 40-bit floats too). After allocation the
+  function is also compiled without pairing, and a paired loop whose body is not shorter
+  than twice the plain one is given up. Not paired: bodies that also access 32-bit words,
+  accesses through the halves of PX, loops with a value carried between iterations.
+  `SHARC_CC_NO_PAIR40=1` turns the pairing off (measurements).
 - Not yet: `v2` IR types in SIMD registers.
 
 - Hardware-loop check (`loopcheck.rs`): every finished function's DO loops are verified
@@ -255,11 +269,18 @@ callees no larger than a call).
   memory word and one data-register move a value, docs/double40.md) beside two-word ones and
   deep frames, linked with the default memory files, on the simulator for both processors;
   `tests/mem40_cycles.rs` holds the cycle budgets of the default and the native form.
+- `tests/simd40_sim.rs`: paired loops of 40-bit values (lanes and unrolled, above) on the
+  simulator for both processors and both memory forms, with and without `-ffast-math`: trip
+  counts 0 to 3 and larger, overlapping pointers, every word against the SIR interpreter,
+  and the cycles an element as budgets.
 - `tests/f40_sim.rs`: f40 IR programs (arithmetic, memory, spills) in the interpreter,
   mirsim and the simulator; `random.rs` generates f40 chains too. `tests/f40_c.rs`: `__f40`
   C programs (literals, globals, calls, division, square root, values across calls) in all
   three, and `__sharc_fdiv40` / `__sharc_fsqrt40` on 900 + 1 007 operands against
-  `sir::arith` (`FMode::EXT`).
+  `sir::arith` (`FMode::EXT`). `tests/f40_exact.rs`: the two routines' instruction sequences
+  in `sir::arith` against integer references (random operands, results next to a rounding
+  midpoint, every seed of the documented `RECIPS` / `RSQRTS` accuracy), the routines in the
+  simulator on both processors, and their cycle budgets.
 - `tests/loop_tails.rs`: loops whose bodies end in an if/else (the CRC-32 table loop),
   `continue`, `break`, early `return`, nested, against the interpreter, mirsim and the
   simulator at `-O2`, `-Os`, `-ffast-math`; `random.rs` generates such loops (body ending in

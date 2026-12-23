@@ -2308,15 +2308,21 @@ impl<'c, 'a> FnLower<'c, 'a> {
         Ok(self.b.bin_flags(opc, flags, [x, y]))
     }
 
-    // TRLC-LINKS: REQ-TC-051
+    // TRLC-LINKS: REQ-TC-051, REQ-TC-1597
     /// _Sat fract: saturating; plain fract: add/sub wrap, mul truncates (hardware default
     /// (SSF)), as permitted by TR 18037 for non-saturating types.
     fn arith_flags(&self, opc: Opcode, t: Type, sat: bool) -> Flags {
         let sat_op = matches!(opc, Opcode::Add | Opcode::Sub | Opcode::Mul);
-        let fast_op = matches!(opc, Opcode::Div | Opcode::Add | Opcode::Sub);
+        // -ffast-math: `float` division by a reciprocal iteration, and sums of `float` and
+        // of 40-bit floats in any order (a 40-bit division stays correctly rounded).
+        let fast_op = match t {
+            Type::F32 => matches!(opc, Opcode::Div | Opcode::Add | Opcode::Sub),
+            Type::F40 => matches!(opc, Opcode::Add | Opcode::Sub),
+            _ => false,
+        };
         let flags = Flags {
             sat: sat && sat_op,
-            fast: self.cx.how.fast_math && t == Type::F32 && fast_op,
+            fast: self.cx.how.fast_math && fast_op,
             ..Default::default()
         };
         // -1.0 * -1.0 overflows: plain fract multiply saturates there too, as the

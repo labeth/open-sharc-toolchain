@@ -1866,6 +1866,15 @@ pub struct MFunc {
     pub exclusive: Vec<crate::spillhome::Exclusive>,
     /// Frame streams (crate::fstream), one per DO loop that reads its frame words in order.
     pub fstreams: Vec<FrameStream>,
+    /// The loops of 40-bit values whose iterations were paired (crate::simd, `mixed`), by
+    /// end label: twice the kernel length planned for the unpaired loop, and the form (its
+    /// bit in [`MFunc::no_pair40`]).
+    pub pair40: std::collections::BTreeMap<u32, (i32, u8)>,
+    /// The forms of pairing refused for a loop (end label) of 40-bit values, as bits: the
+    /// loop's kernel in that form came out no shorter than the plain one's.
+    pub no_pair40: std::collections::BTreeMap<u32, u8>,
+    /// No loop of 40-bit values is paired: the function as it is without, to compare with.
+    pub pair40_off: bool,
 }
 
 /// One entry of [`MFunc::private`].
