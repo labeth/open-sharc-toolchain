@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "sharc-embed"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "sharc-cc",
  "sharc-faust",
