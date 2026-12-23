@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The kernel's state per instance and per call (REQ-TC-880..884): no engine-owned static
 //! data in the emitted assembly, and the per-call and always-fire cycles of the emission
-//! tests' kernels (`KSYN_FRAME_REPORT=1` prints them).
+//! tests' kernels (`-- --nocapture` shows them).
 
 mod common;
 
 use common::descriptions;
-use sharc_isa::target::Cpu;
 use sharc_ksyn::emit::{emit, Kernel};
 use sharc_ksyn::{ksd, model::Model, prep::Ctx, search, timing};
 
@@ -27,47 +26,39 @@ fn budget() -> search::Budget {
 }
 
 // TRLC-LINKS: REQ-TC-883
-/// Each description's kernel for `cpu`, with its context and schedule.
-fn kernels(cpu: Cpu) -> Vec<(String, Ctx<'static>, search::Found, Kernel)> {
-    let b = budget();
-    descriptions()
-        .into_iter()
-        .filter_map(|t| {
-            let d: &'static _ = Box::leak(Box::new(ksd::parse(&t).ok()?));
-            let cx = Ctx::new(d, Model::new(cpu));
-            let f = search::search(&cx, b.clone())?;
-            let k = emit(&cx, &f.sched).ok()?;
-            Some((d.name.clone(), cx, f, k))
-        })
-        .collect()
-}
-
-// TRLC-LINKS: REQ-TC-883
-/// `KSYN_FRAME_REPORT=1`: per kernel and CPU, the cycles of a call of [`COUNT`]
-/// iterations, of one of `COUNT + 8`, and of a call whose guard fires in every iteration.
+/// Reports per kernel and CPU the cycles of a call of [`COUNT`] iterations, of one of
+/// `COUNT + 8`, and of a call whose guard fires in every iteration. Every kernel has these
+/// costs, and both the additional iterations and the fires cost cycles.
 #[test]
 fn cost_report() {
-    if std::env::var("KSYN_FRAME_REPORT").is_err() {
-        return;
-    }
-    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
-        for (name, cx, f, k) in kernels(cpu) {
-            let call = timing::call_cycles(&cx, &k, COUNT).unwrap_or(0);
-            let more = timing::call_cycles(&cx, &k, COUNT + 8).unwrap_or(0);
-            let fire = fire_of(&cx, &f, &k);
-            println!("frame-cost {cpu:?} {name} call {call} call+8 {more} fire {fire}");
+    let bad = common::failures(&descriptions(), |text, cpu| {
+        let d = ksd::parse(text).map_err(|e| format!("{e:?}"))?;
+        let cx = Ctx::new(&d, Model::new(cpu));
+        let f = search::search(&cx, budget()).ok_or("no schedule")?;
+        let k = emit(&cx, &f.sched)?;
+        let call = timing::call_cycles(&cx, &k, COUNT)?;
+        let more = timing::call_cycles(&cx, &k, COUNT + 8)?;
+        let fire = fire_of(&cx, &f, &k)?;
+        println!(
+            "frame-cost {cpu:?} {} call {call} call+8 {more} fire {fire:?}",
+            d.name
+        );
+        if call < more && fire.is_none_or(|c| call < c) {
+            return Ok(());
         }
-    }
+        Err(format!("{} {cpu:?}: {call} {more} {fire:?}", d.name))
+    });
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 // TRLC-LINKS: REQ-TC-883
-/// The cycles of a call whose guard fires in every iteration (-1: no guard).
-fn fire_of(cx: &Ctx, f: &search::Found, k: &Kernel) -> i64 {
+/// The cycles of a call whose guard fires in every iteration (`None`: no guard).
+fn fire_of(cx: &Ctx, f: &search::Found, k: &Kernel) -> Result<Option<u64>, String> {
     let guard = |s: &sharc_ksyn::desc::Stmt| matches!(s, sharc_ksyn::desc::Stmt::Guard { .. });
     if !cx.d.stmts.iter().any(guard) {
-        return -1;
+        return Ok(None);
     }
-    timing::fire_cycles(cx, (&f.sched, k), COUNT).map_or(-1, |c| c as i64)
+    timing::fire_cycles(cx, (&f.sched, k), COUNT).map(Some)
 }
 
 // TRLC-LINKS: REQ-TC-880

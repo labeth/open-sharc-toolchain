@@ -167,9 +167,7 @@ fn runtime_parts_mit() {
 #[test]
 fn dependencies_recorded() {
     let root = repo_root();
-    let Ok(lock) = fs::read_to_string(root.join("Cargo.lock")) else {
-        return;
-    };
+    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock");
     // A crate pulled in through a sibling repository's path dependency is recorded by that sibling.
     let mut listed = fs::read_to_string(root.join("docs/third-party.md")).unwrap_or_default();
     for sib in SIBLINGS {

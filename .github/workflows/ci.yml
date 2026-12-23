@@ -18,6 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   CARGO_TERM_COLOR: always
+  SHARC_TEST_REQUIRE: '1'         # a test whose tool is missing fails instead of skipping (repo_policy::needs)
   SIR_CLOCK_CACHE: '0'            # no kernel search cache: every compile searches cold (REQ-TC-1400)
   RUST_VERSION: '1.94.0'          # bump together with the local toolchain
   NIGHTLY: nightly-2026-11-26     # cargo-fuzz only (docs/static-analysis.md)
@@ -88,6 +89,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: open-sharc-toolchain/target/faust-sir
+          key: faust-sir-${{ hashFiles('open-sharc-toolchain/tools/faust-sir/**') }}
+      - name: Faust with the SIR backend (for the tests that generate sources; into the test archive)
+        working-directory: open-sharc-toolchain
+        run: test -x target/faust-sir/bin/faust-sir || JOBS=4 tools/faust-sir/build.sh
       - name: build and archive the tests
         working-directory: open-sharc-toolchain
         run: |
@@ -133,9 +141,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - name: z3, cvc5 (solvers for the proof and translation-validation tests; both legs, ADR-TC-017)
+      # solvers for the proof and translation-validation tests (both legs, ADR-TC-017); MPFR, the
+      # second reference of the 40-bit libm tests
+      - name: z3, cvc5, MPFR
         run: |
-          sudo apt-get update && sudo apt-get install -y z3 cvc5
+          sudo apt-get update && sudo apt-get install -y z3 cvc5 libmpfr-dev
           z3 -version; cvc5 --version | head -1
       - uses: actions/download-artifact@v5
         with:
@@ -143,9 +153,6 @@ jobs:
           path: open-sharc-toolchain/target
       - name: test (slice ${{ matrix.shard }} of ${{ strategy.job-total }})
         working-directory: open-sharc-toolchain
-        env:
-          FV_REQUIRE_Z3: '1'     # a missing solver fails the proof tests instead of skipping them
-          SIR_SMT_REQUIRE: '1'
         # extracted into this checkout, so target/ is where the build job had it (env! paths)
         run: >-
           cargo nextest run --profile ci --archive-file target/nextest-archive.tar.zst
@@ -161,6 +168,46 @@ jobs:
           name: junit-${{ matrix.shard }}
           path: open-sharc-toolchain/target/nextest/ci/junit.xml
           retention-days: 14
+
+  corpus:
+    # weekly and manual only: every pass validated on the full corpus, one source per job
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: test-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 355   # a hosted job ends after 6 h
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - name: z3, cvc5
+        run: sudo apt-get update && sudo apt-get install -y z3 cvc5
+      - uses: actions/download-artifact@v5
+        with:
+          name: nextest-archive
+          path: open-sharc-toolchain/target
+      - name: source ${{ matrix.source }} of ${{ strategy.job-total }}
+        working-directory: open-sharc-toolchain
+        run: >-
+          cargo nextest run --profile corpus --archive-file target/nextest-archive.tar.zst
+          --workspace-remap . --extract-to . --extract-overwrite --run-ignored only
+          -E 'binary_id(sharc-cc-tv::corpus) - test(=extra_corpus_validates)'
+          --partition slice:${{ matrix.source }}/${{ strategy.job-total }}
 
   bench-release:
     # weekly and manual only (ADR-TC-PERF-BENCH): the benchmark budgets of -ffast-math and -Os
@@ -195,14 +242,14 @@ jobs:
     # report, not a gate (ADR-TC-STATIC-ANALYSIS), so it is not here.
     name: all tests passed
     if: always()
-    needs: [clippy, test-build, test-shard, lint, deny, model, quint, bench-release, fuzz, kani]
+    needs: [clippy, test-build, test-shard, lint, deny, model, quint, bench-release, corpus, fuzz, kani]
     runs-on: ubuntu-latest
     steps:
       - name: every job passed (the weekly ones on schedule and dispatch)
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          WEEKLY: bench-release fuzz kani
+          WEEKLY: bench-release corpus fuzz kani
         run: |
           case "$EVENT" in schedule|workflow_dispatch) weekly_run=1 ;; *) weekly_run=0 ;; esac
           bad=0
@@ -252,8 +299,6 @@ jobs:
         run: pipx install ruff==0.17.6
       - name: ratchet, machete, typos, shellcheck, ruff, actionlint
         working-directory: open-sharc-toolchain
-        env:
-          LINT_STRICT: '1'
         run: scripts/lint.sh ratchet machete typos shell python actions c
 
   fuzz:
@@ -410,6 +455,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov@${{ env.LLVM_COV_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: open-sharc-toolchain/target/faust-sir
+          key: faust-sir-${{ hashFiles('open-sharc-toolchain/tools/faust-sir/**') }}
+      - name: Faust with the SIR backend (for the tests that generate sources; into the test archive)
+        working-directory: open-sharc-toolchain
+        run: test -x target/faust-sir/bin/faust-sir || JOBS=4 tools/faust-sir/build.sh
       - name: build and archive the instrumented tests
         working-directory: open-sharc-toolchain
         run: |
@@ -451,8 +503,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      - name: z3, cvc5 (proof tests)
-        run: sudo apt-get update && sudo apt-get install -y z3 cvc5
+      - name: z3, cvc5, MPFR (as test-shard)
+        run: sudo apt-get update && sudo apt-get install -y z3 cvc5 libmpfr-dev
       - uses: actions/download-artifact@v5
         with:
           name: coverage-archive
@@ -460,8 +512,6 @@ jobs:
       - name: test (slice ${{ matrix.shard }} of ${{ strategy.job-total }}), instrumented
         working-directory: open-sharc-toolchain
         env:
-          FV_REQUIRE_Z3: '1'
-          SIR_SMT_REQUIRE: '1'
           # no %p: the processes of one test binary merge into a few files (%4m), not one per test
           LLVM_PROFILE_FILE: ${{ github.workspace }}/profiles/cov-%4m.profraw
         run: |
@@ -555,7 +605,7 @@ jobs:
         run: |
           for l in $(git ls-files '*/Cargo.lock'); do
             d=$(dirname "$l"); echo "== $d"
-            cargo deny --manifest-path "$d/Cargo.toml" --config "$PWD/deny.toml" check licenses
+            cargo deny --manifest-path "$d/Cargo.toml" check --config "$PWD/deny.toml" licenses
           done
 
   model:

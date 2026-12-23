@@ -6,6 +6,7 @@
 //! 18 Csmith programs) validate; real miscompiles involving stack addresses are still
 //! counterexamples.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir::Space;
 use sir_tv::{replay, validate, Cex, Config, Pair, Side, Verdict};
 
@@ -33,11 +34,7 @@ fn check(before: &str, after: &str, name: &str) -> Verdict {
 }
 
 fn solvers() -> bool {
-    let ok = sir_smt::solver::available();
-    if !ok {
-        eprintln!("solvers not found; skipped");
-    }
-    ok
+    have(sir_smt::solver::available(), SOLVERS)
 }
 
 fn proven(v: &Verdict) -> bool {

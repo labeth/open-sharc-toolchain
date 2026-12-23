@@ -5,6 +5,13 @@
 # a test running longer than a minute is reported as SLOW (locally too)
 slow-timeout = { period = "60s" }
 
+# Faust with the SIR backend (tools/faust-sir/build.sh), which tests run, goes into the archive.
+[profile.default.archive]
+include = [
+    { path = "faust-sir/bin", relative-to = "target", on-missing = "ignore" },
+    { path = "faust-sir/share", relative-to = "target", on-missing = "ignore" },
+]
+
 [profile.ci]
 # every test runs and reports, also after a failure
 fail-fast = false
@@ -21,6 +28,13 @@ slow-timeout = { period = "60s", terminate-after = 25 }
 path = "junit.xml"
 
 # The weekly coverage slices: the same tests, instrumented, so slower; twice the time budgets.
+# The full corpus of sharc-cc-tv, weekly: a source takes minutes to hours, and its verdicts are
+# printed when it passes too.
+[profile.corpus]
+inherits = "ci"
+slow-timeout = { period = "30m" }
+success-output = "final"
+
 [profile.coverage]
 inherits = "ci"
 slow-timeout = { period = "120s", terminate-after = 25 }

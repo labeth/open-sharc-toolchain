@@ -1,3 +1,4 @@
+use repo_policy::needs::{have, SOLVERS};
 use sir_tv::{validate, Config, Side, Verdict};
 
 fn check(src_before: &str, src_after: &str, name: &str) -> Verdict {
@@ -19,11 +20,7 @@ fn check(src_before: &str, src_after: &str, name: &str) -> Verdict {
 }
 
 fn solvers() -> bool {
-    let ok = sir_smt::solver::available();
-    if !ok {
-        eprintln!("solvers not found; skipped");
-    }
-    ok
+    have(sir_smt::solver::available(), SOLVERS)
 }
 
 const ADD0: &str = "func @f(i32) -> i32 {\nbb0(%0: i32):\n  %1: i32 = const 0\n  %2: i32 = add %0, %1\n  ret %2\n}\n";
@@ -206,5 +203,42 @@ fn a_model_breaking_a_promise_is_no_counterexample() {
     match check(&before(" noalias 1"), &after(" noalias 1"), "f") {
         Verdict::Unknown(w) => assert!(w.contains("producer promise"), "{}", w),
         v => panic!("{}", v),
+    }
+}
+
+/// Two paths, the second one after a loop.
+const TWO_PATHS: &str = "func @f(i32) -> i32 {
+bb0(%0: i32):
+  %1: i32 = const 0
+  %2: i1 = cmp.gt %0, %1
+  cbr %2, bb1(), bb2(%0)
+bb1():
+  ret %0
+bb2(%3: i32):
+  %4: i32 = const 1
+  %5: i32 = add %3, %4
+  %6: i1 = cmp.lt %5, %1
+  cbr %6, bb2(%5), bb3()
+bb3():
+  ret %5
+}
+";
+
+// TRLC-LINKS: REQ-TC-100, REQ-TC-1591
+/// A path that ends in a block without a terminator is no return and no undefined behaviour:
+/// the pair is refused, whichever side has it. The compiler's verifier refuses such a module
+/// too, but only after the last pass, and the passes are validated one by one before that.
+#[test]
+fn a_reachable_open_block_is_refused() {
+    let whole = sir::parse_module(TWO_PATHS).unwrap();
+    for block in [1, 3] {
+        let mut open = whole.clone();
+        open.funcs[0].blocks[block].term = sir::Term::Open;
+        for (before, after) in [(&whole, &open), (&open, &whole)] {
+            let [before, after] = [before, after].map(|m| Side { m, f: &m.funcs[0] });
+            let v = validate(before, after, Config::default());
+            let refused = "UNKNOWN (reachable block without a terminator)";
+            assert_eq!(v.to_string(), refused, "bb{block}");
+        }
     }
 }

@@ -23,6 +23,7 @@ default = ["egraph"]
 egraph = ["dep:sir-egraph"]
 
 [dev-dependencies]
+repo-policy = { path = "../repo-policy" }
 sharc = { path = "../../../open-sharc-sim/crates/sharc" }
 adsp2146x = { path = "../../../open-sharc-sim/crates/adsp2146x" }
 # the simulator harness the end-to-end tests share with the benchmarks (tests/simrun)

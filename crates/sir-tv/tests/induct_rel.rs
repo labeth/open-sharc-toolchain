@@ -3,16 +3,13 @@
 //! scalar promotion, `mem2reg` and if-conversion of loops reach PROVEN, and the same
 //! passes with an injected miscompile (or a false witness) never do.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir::witness::{HomeHint, Witness};
 use sir::{Function, Module, Opcode, Value};
 use sir_tv::{validate_with, Config, Pair, Side, Verdict};
 
 fn solvers() -> bool {
-    let ok = sir_smt::solver::available();
-    if !ok {
-        eprintln!("solvers not found; skipped");
-    }
-    ok
+    have(sir_smt::solver::available(), SOLVERS)
 }
 
 fn module(src: &str) -> Module {

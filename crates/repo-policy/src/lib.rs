@@ -1,6 +1,8 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-POLICY
 //! Shared helpers for the repository policy tests in `tests/policy.rs`.
 
+pub mod needs;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -28,7 +28,7 @@ rm -rf "$SRC/compiler/generator/sir"
 if [ "${DEV:-0}" = 1 ]; then
     ln -s "$HERE/src" "$SRC/compiler/generator/sir"
 else
-    cp -r "$HERE/src" "$SRC/compiler/generator/sir"
+    cp -R "$HERE/src" "$SRC/compiler/generator/sir"
 fi
 
 # faustlibraries at the commit the Faust tree records (a gitlink, so it is checked by git).

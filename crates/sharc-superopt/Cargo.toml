@@ -8,8 +8,10 @@ version.workspace = true
 [dependencies]
 sir = { path = "../sir" }
 sharc-cc = { path = "../sharc-cc" }
-sir-egraph = { path = "../sir-egraph" }
 sir-smt = { path = "../sir-smt" }
+
+[dev-dependencies]
+repo-policy = { path = "../repo-policy" }
 
 [lints]
 workspace = true

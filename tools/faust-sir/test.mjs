@@ -94,7 +94,9 @@ function sameFaustAsNative(path) {
   for (const lang of ['sir', 'c']) compareFaust({ ...program, lang }, dir);
 }
 for (const root of [join(ROOT, 'crates/sharc-bench/faust'), ...FAUST_PROGRAMS.split(':').filter(Boolean)]) {
-  for (const path of programs(root)) {
+  const found = programs(root);
+  assert.notEqual(found.length, 0, `no program in ${root}`);
+  for (const path of found) {
     test(`sameFaustAsNative ${relative(root, path)}`, () => sameFaustAsNative(path));
   }
 }

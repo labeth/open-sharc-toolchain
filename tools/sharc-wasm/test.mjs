@@ -120,6 +120,7 @@ const bench = join(ROOT, 'crates/sharc-bench/faust');
 // TRLC-LINKS: REQ-TC-1574
 const all = () => readdirSync(bench).filter((f) => f.endsWith('.dsp')).map((f) => join(bench, f));
 const programs = PROGRAMS ? PROGRAMS.split(' ') : all();
+assert.notEqual(programs.length, 0, `no program in ${bench}`);
 
 const usedToolchain = new Toolchain(sharcModule);
 

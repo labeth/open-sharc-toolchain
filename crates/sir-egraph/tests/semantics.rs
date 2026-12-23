@@ -2,7 +2,7 @@
 //! (`sir::interp::eval_pure`, via `lang::eval_op`) on boundary and random operands.
 
 mod common;
-use common::{eval_terms, solver_or_skip, Rng, EDGES};
+use common::{eval_terms, solver, Rng, EDGES};
 use sir::{Cond, Flags, Imm, Inst, Space, Type};
 use sir_egraph::lang::{eval_op, in_domain, model_inst, OpInfo, MODELLED};
 use sir_egraph::proof::arg_tys;
@@ -166,7 +166,7 @@ impl Checks {
 // TRLC-LINKS: REQ-TC-052
 #[test]
 fn encoding_matches_interpreter() {
-    if !solver_or_skip("encoding_matches_interpreter") {
+    if !solver() {
         return;
     }
     let ops = all_ops();

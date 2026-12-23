@@ -14,6 +14,7 @@ sharc-ld = { path = "../sharc-ld" }
 sir-smt = { path = "../sir-smt" }
 
 [dev-dependencies]
+repo-policy = { path = "../repo-policy" }
 sharc = { path = "../../../open-sharc-sim/crates/sharc" }
 
 [lints]

@@ -36,7 +36,7 @@ exe=$(find "$OUT/build" "$SRC/build/bin" -type f -name faust -perm -u+x 2>/dev/n
 [ -n "$exe" ] || die "no faust executable in $OUT/build or $SRC/build/bin"
 cp "$exe" "$OUT/bin/faust"
 rm -rf "$OUT/share/faust"
-cp -r "$SRC/libraries" "$OUT/share/faust"
+cp -R "$SRC/libraries" "$OUT/share/faust"
 # as Faust's install (build/CMakeLists.txt, FAUSTDSPLIBS): the old libraries flat beside the others
 cp "$SRC"/libraries/old/*.lib "$OUT/share/faust/"
 cat > "$OUT/bin/faust-sir" <<EOF

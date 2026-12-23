@@ -14,8 +14,8 @@ engdoc --model model/engmod.yml --code-root "$root" --out "$out/ARCHITECTURE.ado
 # engview does not resolve model dependencies: render the views from a copy without cross-model and code references
 # (ARCHITECTURE.adoc, rendered by engdoc, has the composed views).
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-cp -r model/*.yml model/*.json model/cue.mod "$tmp/"
-if [ -d model/requirements ]; then cp -r model/requirements "$tmp/"; fi
+cp -R model/*.yml model/*.json model/cue.mod "$tmp/"
+if [ -d model/requirements ]; then cp -R model/requirements "$tmp/"; fi
 python3 - "$tmp" <<'PY'
 import sys, yaml, os, re, glob
 d = sys.argv[1]

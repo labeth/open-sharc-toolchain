@@ -2,7 +2,7 @@
 //! the encoding checked by the `semantics` test), and its guard is satisfiable.
 
 mod common;
-use common::{eval_terms, solver_or_skip, Rng};
+use common::{eval_terms, solver, Rng};
 use sir_egraph::proof::{obligation, prove_all, Verdict};
 use sir_egraph::rules::{all, CExpr};
 use sir_egraph::smt::{sanity, Solver};
@@ -33,7 +33,7 @@ fn rules_are_well_formed() {
 // TRLC-LINKS: REQ-TC-104
 #[test]
 fn every_rule_is_proven() {
-    if !solver_or_skip("every_rule_is_proven") {
+    if !solver() {
         return;
     }
     let rules = all();
@@ -56,7 +56,7 @@ fn every_rule_is_proven() {
 /// The guard and constant language's Rust evaluator agrees with its SMT encoding.
 #[test]
 fn guard_language_matches_smt() {
-    if !solver_or_skip("guard_language_matches_smt") {
+    if !solver() {
         return;
     }
     let ops = [
@@ -96,7 +96,7 @@ fn guard_language_matches_smt() {
 /// The solver answers fv-tv's known-bad queries correctly (z3 4.15.8 does not).
 #[test]
 fn solver_sanity() {
-    if !solver_or_skip("solver_sanity") {
+    if !solver() {
         return;
     }
     sanity(Solver::Cvc5).unwrap();

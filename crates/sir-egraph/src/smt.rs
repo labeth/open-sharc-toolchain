@@ -429,10 +429,3 @@ pub fn parse_bv(s: &str) -> Option<u32> {
         None
     }
 }
-
-// TRLC-LINKS: REQ-TC-104
-/// For tests: whether the solvers are required (`FV_REQUIRE_Z3=1`, set in CI) or the proof
-/// tests may be skipped.
-pub fn require_z3() -> bool {
-    std::env::var_os("FV_REQUIRE_Z3").is_some_and(|v| v != "0")
-}

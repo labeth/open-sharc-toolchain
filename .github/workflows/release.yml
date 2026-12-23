@@ -94,7 +94,7 @@ jobs:
             strip "$dist/$name/bin/$b"
           done
           cp README.md LICENSE "$dist/$name/"
-          cp -r LICENSES "$dist/$name/"
+          cp -R LICENSES "$dist/$name/"
           cp docs/releases/INSTALL "$dist/$name/INSTALL"
           cp "docs/releases/$TAG.md" "$dist/$name/RELEASE-NOTES.md"
           tar -C "$dist" --owner=0 --group=0 --sort=name -czf "$dist/$name.tar.gz" "$name"
@@ -125,7 +125,7 @@ jobs:
           }
           EOF
           for t in "$bin"/*; do
-              "$t" --version | grep -qxF "$(basename "$t") (open-sharc-toolchain) ${TAG#v}"
+              grep -qxF "$(basename "$t") (open-sharc-toolchain) ${TAG#v}" <<<"$("$t" --version)"
           done
           sharc-build -o gain.ldr gain.c
           sharc-cc -O2 -S -o gain.s gain.c

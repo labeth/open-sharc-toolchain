@@ -11,6 +11,7 @@
 | `bench-release` | weekly and on manual dispatch: the `-ffast-math` and `-Os` benchmark budgets (`cargo test --release -p sharc-bench -- --ignored`) |
 | `deny` | `cargo deny check` (advisories, licences, bans, sources) against `deny.toml` (this repository's licence allow-list), and `check licenses` for every other workspace with a tracked `Cargo.lock` (`fuzz/`) |
 | `model` | builds the engineering-model-go CLIs at a pinned commit and runs `model/generate.sh` (validation at the model's tier) and uploads the rendered documentation as the artifact `model-docs` |
+| `corpus` | weekly and on manual dispatch: every pass validated on the full corpus of sharc-cc-tv, one source per job (crates/sharc-cc-tv/README.md); unknown verdicts are counted and may not grow |
 | `lint`, `quint`, `fuzz`, `kani` | the remaining `scripts/lint.sh` steps; the Quint models (run per push, run and verify weekly); weekly the fuzzing smoke run and the Kani proofs (docs/static-analysis.md) |
 | `coverage-build`, `coverage-shard`, `coverage` | weekly and on manual dispatch: line coverage per crate, a report in the job summary, not a gate; built and sharded like the tests (below) |
 | `rust` (all tests passed) | the one check of a run: every job above but coverage passed (below) |
@@ -45,6 +46,13 @@ test job hit GitHub's 6-hour job limit. Now:
   the pull request that adds it, not when the suite hits the job limit. Each shard writes its
   slowest tests to the job summary (`scripts/ci-slowest.sh`) and uploads its JUnit report, the
   per-test durations to rebalance and to set the priorities and budgets by.
+- **Nothing skipped unseen.** A test that needs a solver, Faust, MPFR or another tool asks
+  `repo_policy::needs::have`, which names a missing one. With `SHARC_TEST_REQUIRE=1`, which the
+  workflow sets for every job, the test then fails; without it, it passes and has checked
+  nothing. So set it in a local run whose result counts. `test-build` builds Faust with the SIR
+  backend (cached by the content of `tools/faust-sir`) into the archive; the shards install the
+  solvers and MPFR. `scripts/lint.sh` keeps to
+  the same variable for its tools. The policy test `needs` finds a test that skips on its own.
 - **Coverage (weekly).** `coverage-build` builds the same tests with the profile `ci-test`,
   instrumented (`cargo llvm-cov show-env`), into a second archive; `coverage-shard` runs its
   slices with nextest's profile `coverage` (twice the time budgets), every process of a test
@@ -56,7 +64,7 @@ test job hit GitHub's 6-hour job limit. Now:
   finishes (one more waits).
 - **One check.** The job `rust`, named *all tests passed*, needs every job of the run but the
   coverage report and lists their results in its summary. The per-push jobs must pass on every
-  event. The weekly jobs (`bench-release`, `fuzz`, `kani`; the list `WEEKLY` in the job) must pass
+  event. The weekly jobs (`bench-release`, `corpus`, `fuzz`, `kani`; the list `WEEKLY` in the job) must pass
   on the schedule and on manual dispatch and are skipped otherwise; a job that failed, was
   cancelled or did not run when it should have fails the check. So a push, a pull request, the
   weekly run and a dispatch each have one result, and a red weekly run is red in this check too.

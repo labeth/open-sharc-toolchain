@@ -2,15 +2,14 @@
 //! The committed generated Faust sources are what the generator writes today: every file is
 //! regenerated from the command in its header and compared byte for byte. Needs Faust 2.79.3
 //! (`$FAUST`, `target/faust-sir/bin/faust` or `faust` on PATH) and for the SIR files the SIR
-//! backend (`$FAUST_SIR` or `target/faust-sir/bin/faust-sir`, tools/faust-sir/build.sh); without
-//! them the test says so and passes. A Faust from elsewhere may order some fields differently
+//! backend (`$FAUST_SIR` or `target/faust-sir/bin/faust-sir`, tools/faust-sir/build.sh).
+//! A Faust from elsewhere may order some fields differently
 //! and fail it (docs/wasm.md, "The order of Faust's fields").
 //!
-//! One known difference is not a failure: a SIR module's text after the generator's comment
-//! lines is the backend's output, which follows tools/faust-sir (new facts, new statistics
-//! lines); its preamble is compared exactly and a backend difference is printed, not failed. The
-//! `_h.c` declarations, sized from the module's class line, are compared exactly.
+//! A change of tools/faust-sir that changes the backend's output renews the committed modules
+//! in the same commit.
 
+use repo_policy::needs::have;
 use sharc_faust::gen::{self, Request};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,7 +31,11 @@ fn tool(env: &str, file: &str) -> Option<PathBuf> {
     let ok = Command::new(&p).arg("--version").output().is_ok_and(|o| {
         o.status.success() && String::from_utf8_lossy(&o.stdout).contains(gen::FAUST_VERSION)
     });
-    ok.then_some(p)
+    let what = format!(
+        "{file} {} ({env} or tools/faust-sir/build.sh)",
+        gen::FAUST_VERSION
+    );
+    have(ok, &what).then_some(p)
 }
 
 /// The request in the header of a committed file (`sharc-faust NAME DSP -o OUT [--bench]` on
@@ -93,12 +96,8 @@ fn check(rel: &str, faust: &Path, faust_sir: Option<SirCheck>) -> Vec<String> {
     if env.is_empty() && files.decls != read(&h) {
         bad.push(h);
     }
-    let committed_sir = read(sir_as);
-    let preamble = files.sir.len() - sir.len();
-    if committed_sir.get(..preamble) != Some(&files.sir[..preamble]) {
+    if read(sir_as) != files.sir {
         bad.push(sir_as.to_string());
-    } else if committed_sir != files.sir {
-        eprintln!("note: {sir_as}: the SIR backend's output differs from the committed module (tools/faust-sir changed since it was generated)");
     }
     bad
 }
@@ -143,7 +142,6 @@ fn sir_programs_differ(faust: &Path, fs: &Path) -> Vec<String> {
 #[test]
 fn committed_generated_sources_are_reproduced() {
     let Some(faust) = tool("FAUST", "faust") else {
-        eprintln!("skipped: no Faust 2.79.3 (set FAUST or build tools/faust-sir)");
         return;
     };
     let mut bad = Vec::new();
@@ -154,11 +152,8 @@ fn committed_generated_sources_are_reproduced() {
             None,
         ));
     }
-    match tool("FAUST_SIR", "faust-sir") {
-        Some(fs) => bad.extend(sir_programs_differ(&faust, &fs)),
-        None => {
-            eprintln!("SIR files skipped: no faust-sir (set FAUST_SIR or build tools/faust-sir)")
-        }
+    if let Some(fs) = tool("FAUST_SIR", "faust-sir") {
+        bad.extend(sir_programs_differ(&faust, &fs));
     }
     assert!(
         bad.is_empty(),

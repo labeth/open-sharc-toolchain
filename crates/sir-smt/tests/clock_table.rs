@@ -6,6 +6,7 @@
 //! interpreter. `SIR_PROOFS=crates/sir-smt/proofs/obligations.sir SIR_PROOFS_UPDATE=1`
 //! (absolute path) on this test records the obligations of these loops.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir::{Space, Val};
 use std::cell::{Cell, RefCell};
 
@@ -329,8 +330,7 @@ fn wrong_coefficient_is_refused() {
     let refused: Vec<sir::Function> =
         ASKED.with_borrow(|a| a.iter().filter(|x| !x.1).map(|x| x.0.clone()).collect());
     assert!(!refused.is_empty());
-    if !sir_smt::solver::available() {
-        eprintln!("no solver: the refused obligations were not checked for a violation");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let sat = |f: &sir::Function| {
@@ -509,7 +509,7 @@ bb0(%0: f32):
 }
 ";
     let raw = sir::parse_module(raw).unwrap().funcs.remove(0);
-    if sir_smt::solver::available() {
+    if have(sir_smt::solver::available(), SOLVERS) {
         assert!(!sir_smt::oblige::discharged(&raw, 60_000));
     }
 }
@@ -600,7 +600,7 @@ fn a_part_ahead_is_exact_or_refused() {
     })
     .unwrap_or_else(|e| panic!("{e:?}\n{ob}"));
     assert!(!sir_smt::ledger::decide(&ob, 60_000).discharged(), "{ob}");
-    if sir_smt::solver::available() {
+    if have(sir_smt::solver::available(), SOLVERS) {
         assert!(!sir_smt::oblige::discharged(&ob, 60_000), "{ob}");
     }
 }

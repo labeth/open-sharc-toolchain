@@ -1183,7 +1183,7 @@ or the guard's routine, may call it again) and several instances may run interle
   instance's part on that bus; `place OBJ dm frame N`); `Kernel::ctx_operand` / `ctx_frame` / `ctx_inst`
   give them to a producer.
 - Cost: the timing evaluators run the emitted words, so the frame's setup (the reservation, `I12 = I6`, a frame
-  chain's base) is in every call's cycles (`tests/frame.rs`, `KSYN_FRAME_REPORT=1`). The saves take one word per
+  chain's base) is in every call's cycles (`tests/frame.rs`, `cost_report`). The saves take one word per
   instruction: the frame is one memory block, where a DM and PM pair would conflict (the simulator's 2146x adds
   the cycle; the evaluators see no addresses), and two single moves cost what the pair and its conflict cost.
 

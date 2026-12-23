@@ -10,6 +10,7 @@ sir = { path = "../sir" }
 egg = { version = "0.10", default-features = false, features = ["deterministic"] }
 
 [dev-dependencies]
+repo-policy = { path = "../repo-policy" }
 sir-smt = { path = "../sir-smt" }
 
 [lints]

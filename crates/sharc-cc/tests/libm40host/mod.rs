@@ -3,10 +3,11 @@
 //! as C++ over `f40host.hpp` (a 40-bit float type whose operations are sir::arith's
 //! `FMode::EXT` in integers, standing for `__f40`) into `harness.cpp`, which measures them
 //! against the system's x87 long double functions and, when the build finds MPFR, against
-//! MPFR. A missing C++ compiler (`CXX`, default `c++`) is an error; a missing MPFR is not
-//! (`harness mpfr` says which reference the run had).
+//! MPFR. A missing C++ compiler (`CXX`, default `c++`) is an error, a missing MPFR only in a
+//! complete run ([`repo_policy::needs`]; `harness mpfr` says which reference the run had).
 #![allow(dead_code)]
 
+use repo_policy::needs::have;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -77,11 +78,11 @@ fn build_harness() -> PathBuf {
             })
     };
     let no_mpfr = std::env::var_os("SHARC_LIBM40_NO_MPFR").is_some_and(|v| v == "1");
-    if !no_mpfr
-        && compile(&["-DLIBM40_MPFR", "-lmpfr", "-lgmp", "-lm"])
-            .status
-            .success()
-    {
+    let with_mpfr = || {
+        let out = compile(&["-DLIBM40_MPFR", "-lmpfr", "-lgmp", "-lm"]);
+        have(out.status.success(), "MPFR (libmpfr-dev)")
+    };
+    if !no_mpfr && with_mpfr() {
         return exe;
     }
     let out = compile(&["-lm"]);

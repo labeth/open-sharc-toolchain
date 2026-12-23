@@ -3,6 +3,7 @@
 //! with the z3 SAT leg on small formulas, and it is incremental (clauses added between
 //! solves, assumptions).
 
+use repo_policy::needs::{have, SOLVERS};
 use sir_smt::sat::{Effort, Sat, Solver};
 
 /// A budget no formula here reaches.
@@ -83,7 +84,7 @@ fn agrees_with_the_z3_leg() {
         .map(|s| (random_cnf(s, 40, 160 + 4 * s as usize), 40))
         .collect();
     cases.push((pigeons(6), 42));
-    let z3 = solver::available();
+    let z3 = have(solver::available(), SOLVERS);
     for (cnf, n) in &cases {
         let ours = solve(cnf);
         if let Sat::Model(m) = &ours {

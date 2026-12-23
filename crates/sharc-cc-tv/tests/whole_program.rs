@@ -3,6 +3,7 @@
 //! files are checked like those within a file (`inline_calls` with calls to functions
 //! defined in the module, here the imported copies, expanded one level), and proven.
 
+use repo_policy::needs::{have, SOLVERS};
 use sharc_cc::wp::{self, Unit};
 
 const LIB_C: &str = r#"
@@ -24,8 +25,7 @@ float shape(float x, float g) {
 // TRLC-LINKS: REQ-TC-052
 #[test]
 fn cross_file_inlining_is_validated() {
-    if !sir_smt::solver::available() {
-        eprintln!("solvers not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return;
     }
     let v = sharc_cc_tv::install();

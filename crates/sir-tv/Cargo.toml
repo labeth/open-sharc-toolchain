@@ -9,5 +9,8 @@ version.workspace = true
 sir = { path = "../sir" }
 sir-smt = { path = "../sir-smt" }
 
+[dev-dependencies]
+repo-policy = { path = "../repo-policy" }
+
 [lints]
 workspace = true

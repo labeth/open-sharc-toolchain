@@ -6,8 +6,8 @@
 #   scripts/lint.sh clippy deny   only these steps
 #
 # Steps: fmt clippy nostd ratchet deny machete typos shell python actions c
-# A tool that is not installed is skipped with a note; CI sets LINT_STRICT=1, which makes a
-# missing tool an error. Install: cargo install --locked cargo-deny cargo-machete@0.9.1
+# A tool that is not installed is skipped with a note; SHARC_TEST_REQUIRE=1, as in CI and for
+# a run whose result counts, makes a missing tool an error (as for the tests, docs/ci.md). Install: cargo install --locked cargo-deny cargo-machete@0.9.1
 # typos-cli@1.40.0; pip install --user ruff; go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,12 +22,11 @@ NOSTD=(.:sharc-embed:wasm32-unknown-unknown:exports)
 # C checks (compile with warnings, clang-tidy, cppcheck): scripts/c-check.sh, if present.
 # ---------------------------------------------------------------------------------------------
 
-STRICT=${LINT_STRICT:-0}
 FAILED=()
 have() {
     if command -v "$1" >/dev/null 2>&1; then return 0; fi
-    if [ "$STRICT" = 1 ]; then
-        echo "lint: $1 is not installed (LINT_STRICT=1)" >&2
+    if [ "${SHARC_TEST_REQUIRE:-0}" = 1 ]; then
+        echo "lint: $1 is not installed (SHARC_TEST_REQUIRE=1)" >&2
         FAILED+=("$1")
     else
         echo "lint: skip ($1 not installed)"
@@ -78,7 +77,7 @@ s_deny() {
     have cargo-deny || return 0
     local w
     for w in "${WORKSPACES[@]}"; do
-        inws "$w" cargo deny --config "$ROOT/deny.toml" check
+        inws "$w" cargo deny check --config "$ROOT/deny.toml"
     done
 }
 s_machete() {

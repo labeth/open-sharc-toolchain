@@ -4,6 +4,7 @@
 //! reads recorded obligations and starts no solver; update mode proves and records; every
 //! committed entry is discharged again when the solvers are installed.
 
+use repo_policy::needs::{have, SOLVERS};
 use sir_smt::ledger::{Ledger, Proofs, Verdict};
 use std::path::PathBuf;
 
@@ -40,8 +41,7 @@ fn scratch(name: &str) -> PathBuf {
 
 /// The solvers, or `None` (with a note) when they are not installed.
 fn solvers() -> Option<impl FnMut(&sir::Function) -> bool> {
-    if !sir_smt::solver::available() {
-        eprintln!("z3 or cvc5 not found; skipped");
+    if !have(sir_smt::solver::available(), SOLVERS) {
         return None;
     }
     Some(|f: &sir::Function| sir_smt::oblige::discharged(f, 60_000))

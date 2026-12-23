@@ -5,7 +5,7 @@ Every check below runs in CI and locally with one command. Run it before merging
     scripts/lint.sh               # everything
     scripts/lint.sh clippy ratchet   # only some steps
 
-A tool that is not installed is skipped locally with a note; CI (`LINT_STRICT=1`) treats a missing
+A tool that is not installed is skipped locally with a note; CI (`SHARC_TEST_REQUIRE=1`) treats a missing
 tool as an error. Install the tools once:
 
     cargo install --locked cargo-deny cargo-machete@0.9.1 typos-cli@1.40.0 cargo-llvm-cov cargo-fuzz

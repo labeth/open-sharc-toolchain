@@ -76,16 +76,9 @@ fn dump(ext: &str, text: &str) {
 pub const MAX_CLAUSES: usize = 8_000_000;
 
 // TRLC-LINKS: REQ-TC-102
-/// True if the solver binary can be started.
 /// True if the solvers of the default legs (z3 for SAT, cvc5) can be started.
-/// With `SIR_SMT_REQUIRE=1` (CI) a missing solver is an error instead of a skipped test.
 pub fn available() -> bool {
-    let ok = runs(&solver_path(), "-version") && runs(&cvc5_path(), "--version");
-    assert!(
-        ok || !std::env::var("SIR_SMT_REQUIRE").is_ok_and(|v| v == "1"),
-        "SIR_SMT_REQUIRE=1 but z3 or cvc5 cannot be started"
-    );
-    ok
+    runs(&solver_path(), "-version") && runs(&cvc5_path(), "--version")
 }
 
 // TRLC-LINKS: REQ-TC-102
@@ -667,6 +660,7 @@ pub fn prove(ctx: &mut Ctx, t: T, timeout_ms: u64) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use repo_policy::needs::{have, SOLVERS};
 
     // TRLC-LINKS: REQ-TC-102
     #[test]
@@ -682,8 +676,7 @@ mod tests {
     /// for proofs must answer `sat`.
     #[test]
     fn known_bad_z3_query() {
-        if !available() {
-            eprintln!("solvers not found; skipped");
+        if !have(available(), SOLVERS) {
             return;
         }
         let mut c = Ctx::new();
@@ -731,7 +724,7 @@ mod tests {
     /// Constant memories, stores and selects on both legs.
     #[test]
     fn constant_memories() {
-        if !available() {
+        if !have(available(), SOLVERS) {
             return;
         }
         let mut c = Ctx::new();
@@ -758,8 +751,7 @@ mod tests {
     // TRLC-LINKS: REQ-TC-102
     #[test]
     fn solve_small() {
-        if !available() {
-            eprintln!("z3 not found; skipped");
+        if !have(available(), SOLVERS) {
             return;
         }
         let mut c = Ctx::new();

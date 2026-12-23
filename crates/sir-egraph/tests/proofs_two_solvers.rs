@@ -7,6 +7,7 @@
 //! uses, so this checks the rules against fv-tv's semantics, not this crate's own encoding.
 //! `SIR_EGRAPH_PROOF_THREADS` sets the parallelism (default 4).
 
+use repo_policy::needs::{have, SOLVERS};
 use sir::Type;
 use sir_egraph::lang::{imm_of_word, inst_of, parse_sym, Sym};
 use sir_egraph::proof::{arg_tys, parse_tree, type_of, Tree};
@@ -231,12 +232,7 @@ fn prove_all(rules: &[Rule]) -> Vec<String> {
 // TRLC-LINKS: REQ-TC-052
 #[test]
 fn every_rule_is_proven_by_two_solvers() {
-    if !solver::available() {
-        assert!(
-            !sir_egraph::smt::require_z3(),
-            "FV_REQUIRE_Z3 is set but z3 or cvc5 is missing"
-        );
-        eprintln!("skipped: z3 and cvc5 needed");
+    if !have(solver::available(), SOLVERS) {
         return;
     }
     let rules = all();
