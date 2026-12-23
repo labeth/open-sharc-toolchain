@@ -1271,7 +1271,7 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: sir-bounds report.rs tests baseline_counts_only_fall and keys_survive_code_movement.
-- id: REQ-TC-1600
+- id: REQ-TC-1610
   title: A memory check that is not finished gives no verdict
   text: If the memory check reaches its limit of steps, then the toolchain shall end the check, say that it did not
     converge and give no access a verdict.

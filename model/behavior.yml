@@ -1526,7 +1526,7 @@ behavior:
   - id: EVT-SM-BOUNDS-STEPS-SPENT
     name: Memory check out of steps
     description: The check has made as many steps as its configuration allows.
-    requirements: [REQ-TC-1600]
+    requirements: [REQ-TC-1610]
   - id: EVT-SM-BOUNDS-PASS-STABLE
     name: Fixpoint pass changed nothing
     description: A pass over the entries changed neither the heap nor any result.
@@ -2125,11 +2125,11 @@ behavior:
     - {id: TR-BOUNDS-PASS, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FIXPOINT, on: EVT-SM-BOUNDS-PASS-CHANGED,
       requirements: [REQ-TC-120], description: Another pass follows.}
     - {id: TR-BOUNDS-STEP-LIMIT, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-STEPS-SPENT,
-      requirements: [REQ-TC-1600], description: The check ends without convergence and without a verdict.}
+      requirements: [REQ-TC-1610], description: The check ends without convergence and without a verdict.}
     - {id: TR-BOUNDS-CONVERGED, from: STATE-BOUNDS-FIXPOINT, to: STATE-BOUNDS-FROZEN, on: EVT-SM-BOUNDS-PASS-STABLE, effect: converged
         := true, requirements: [REQ-TC-120], description: 'Nothing changed, so the results are a fixpoint.'}
     - {id: TR-BOUNDS-FROZEN-LIMIT, from: STATE-BOUNDS-FROZEN, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-STEPS-SPENT, effect: converged
-        := false, requirements: [REQ-TC-1600], description: The functions without a caller take more steps than are left.}
+        := false, requirements: [REQ-TC-1610], description: The functions without a caller take more steps than are left.}
     - {id: TR-BOUNDS-FROZEN-DONE, from: STATE-BOUNDS-FROZEN, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-FROZEN-DONE, requirements: [
           REQ-TC-120], description: Every access has its verdict.}
     - {id: TR-BOUNDS-NEW-USE, from: STATE-BOUNDS-BASELINE, to: STATE-BOUNDS-BASELINE, on: EVT-SM-BOUNDS-USE-NEW, effect: newUses
@@ -2146,7 +2146,7 @@ behavior:
       expr: (in_state(STATE-BOUNDS-PASSED) and gated) implies (newUses == 0 and converged)
       description: A baseline check passes only when no assumption use exceeds the baseline and the analysis converged.
     - id: INV-BOUNDS-FROZEN-NEEDS-FIXPOINT
-      requirements: [REQ-TC-1600]
+      requirements: [REQ-TC-1610]
       expr: in_state(STATE-BOUNDS-FROZEN) implies converged
       description: The functions without a caller are only analysed against a finished heap.
     - id: INV-BOUNDS-FAILED-HAS-CAUSE

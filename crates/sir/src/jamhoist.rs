@@ -99,7 +99,7 @@ struct Question<'a> {
 }
 
 impl<'a> Stages<'a> {
-    // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602, REQ-TC-1601
+    // TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602, REQ-TC-1611
     /// Appends a stage: `insts`, then to the join with true when `cond` holds, else with
     /// false. The stage before it, which entered the join with true, now enters this one.
     fn stage(&mut self, insts: Vec<Inst>, cond: Value) {
@@ -112,7 +112,7 @@ impl<'a> Stages<'a> {
         self.last = Some(b);
     }
 
-    // TRLC-LINKS: REQ-TC-1601
+    // TRLC-LINKS: REQ-TC-1611
     /// A new block that the stage `prev` enters when its condition holds.
     fn after(&mut self, prev: usize) -> usize {
         let next = self.f.add_block().0 as usize;
@@ -213,7 +213,7 @@ fn emit_stage0(
     ((ct, cf), (sm, k1, ck), gen.take())
 }
 
-// TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602, REQ-TC-1601
+// TRLC-LINKS: REQ-TC-421, REQ-TC-561, REQ-TC-602, REQ-TC-1611
 /// Appends the test of `q` to block `at` as short-circuiting blocks, so that pair temporaries
 /// do not interfere. They end at a new block `join(ok: i1)`, which takes over the terminator
 /// of `at`; returns the join and `ok`.
@@ -766,7 +766,7 @@ bb1():
         })
     }
 
-    // TRLC-LINKS: REQ-TC-421, REQ-TC-602, REQ-TC-1601
+    // TRLC-LINKS: REQ-TC-421, REQ-TC-602, REQ-TC-1611
     #[test]
     fn the_test_passes_exactly_when_the_ranges_are_apart() {
         const FIRST: i64 = 0x1000;

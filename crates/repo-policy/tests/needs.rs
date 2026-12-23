@@ -29,7 +29,7 @@ const NOT_A_SKIP: &[(&str, &str, &str)] = &[
     ),
 ];
 
-// TRLC-LINKS: REQ-TC-1603, REQ-TC-1604
+// TRLC-LINKS: REQ-TC-1613, REQ-TC-1614
 /// The one test of this file that asks [`have`]: no other sees the variable change.
 #[test]
 fn a_missing_tool_is_named_and_fails_a_complete_run() {
@@ -124,7 +124,7 @@ fn test_sources() -> Vec<(String, String)> {
         .collect()
 }
 
-// TRLC-LINKS: REQ-TC-1603, REQ-TC-1604
+// TRLC-LINKS: REQ-TC-1613, REQ-TC-1614
 #[test]
 fn tests_leave_early_only_through_the_helper() {
     let sources = test_sources();
@@ -151,7 +151,7 @@ fn tests_leave_early_only_through_the_helper() {
     );
 }
 
-// TRLC-LINKS: REQ-TC-1603, REQ-TC-1604
+// TRLC-LINKS: REQ-TC-1613, REQ-TC-1614
 /// A part of a test that runs only with a solver asks the helper, and nothing else says that
 /// it skips.
 #[test]
@@ -170,7 +170,7 @@ fn no_test_looks_for_a_solver_or_skips_by_itself() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-// TRLC-LINKS: REQ-TC-1603, REQ-TC-1604
+// TRLC-LINKS: REQ-TC-1613, REQ-TC-1614
 /// scripts/lint.sh keeps to the same switch: cargo-machete is not in the system's directories.
 #[test]
 fn a_missing_lint_tool_is_named_and_fails_a_complete_run() {
@@ -189,7 +189,7 @@ fn a_missing_lint_tool_is_named_and_fails_a_complete_run() {
     assert_eq!([lint("0"), lint("1")], [(true, true), (false, true)]);
 }
 
-// TRLC-LINKS: REQ-TC-1604
+// TRLC-LINKS: REQ-TC-1614
 #[test]
 fn a_silent_skip_is_found() {
     let test =
@@ -203,7 +203,7 @@ fn a_silent_skip_is_found() {
     assert_eq!(askers(text), ["have", "tool"].map(String::from).into());
 }
 
-// TRLC-LINKS: REQ-TC-1604
+// TRLC-LINKS: REQ-TC-1614
 #[test]
 fn ci_runs_are_complete() {
     let file = repo_root().join(".github/workflows/ci.yml");
