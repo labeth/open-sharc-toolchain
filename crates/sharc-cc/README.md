@@ -175,6 +175,16 @@ Long random soak: `crates/sharc-cc/scripts/soak.sh` (below).
   than twice the plain one is given up. Not paired: bodies that also access 32-bit words,
   accesses through the halves of PX, loops with a value carried between iterations.
   `SHARC_CC_NO_PAIR40=1` turns the pairing off (measurements).
+- Two results of 40-bit values in one iteration (`slp/lanes40.rs`, docs/design/simd40.md,
+  "Two results in one iteration"): the lane pairer's rules for a body with a 40-bit access.
+  Two channels through one filter with shared coefficients run in PEx and PEy; the two
+  lanes of a 40-bit load or store are any two values of one kind (native word, or long
+  word through PX), PEy's moved through an exchange, a shared native word by a broadcast
+  load and a shared long word by its transfer from PX. Kept by the planned and then the
+  allocated kernel (one iteration a pass), validated by `slp_tv.rs`, which models the
+  40-bit access semantics. Not paired: accesses that may touch the same words, the halves
+  of PX, loops as long as their moves (stereo FIR, gain). Tests' switches (`hooks::inject`):
+  `lanes40_off`, `lanes40_always`.
 - Not yet: `v2` IR types in SIMD registers.
 
 - Hardware-loop check (`loopcheck.rs`): every finished function's DO loops are verified
@@ -273,6 +283,11 @@ callees no larger than a call).
   simulator for both processors and both memory forms, with and without `-ffast-math`: trip
   counts 0 to 3 and larger, overlapping pointers, every word against the SIR interpreter,
   and the cycles an element as budgets.
+- `tests/stereo40_sim.rs`: two channels of 40-bit values in one iteration (above): biquad
+  cascades with the state in arrays, interleaved and in structures, through unknown and
+  overlapping pointers, a stereo FIR and gain, on the simulator for both processors and
+  both memory forms, each compiled as chosen, with the pairing off and with every pairing
+  kept; every word against the SIR interpreter, and the cycles a section as budgets.
 - `tests/f40_sim.rs`: f40 IR programs (arithmetic, memory, spills) in the interpreter,
   mirsim and the simulator; `random.rs` generates f40 chains too. `tests/f40_c.rs`: `__f40`
   C programs (literals, globals, calls, division, square root, values across calls) in all

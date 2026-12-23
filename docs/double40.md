@@ -76,6 +76,16 @@ Cycles per element on the simulator, for the same C source in the three builds (
   forms, with bit-identical results (docs/perf.md, "40-bit loops in both processing
   elements"). Loops that only move data, or do one or two operations a value, stay as
   they are: nothing can move two 40-bit values in one instruction.
+- **Two channels through one filter use both processing elements**: a loop that computes
+  two results by the same operations (a stereo biquad cascade with shared coefficients,
+  the state in an array for each channel, interleaved, or in structures) runs one channel
+  in PEx and the other in PEy, each 40-bit value moved on its own and the coefficients
+  loaded once for both. A stereo section takes 33 cycles instead of 42 in the default form
+  and 21 instead of 23 in the native form on the ADSP-2146x, and 37 instead of 48 and 22
+  instead of 31 on the ADSP-2156x, with bit-identical results (docs/perf.md, "Two 40-bit
+  channels in both processing elements"). Write the two channels with pointers or arrays
+  the compiler can tell apart (`restrict`, or separate global arrays passed to a static
+  function); a stereo FIR or gain stays as it is, since it only moves data.
 - **`-ffast-math` lets a sum of 40-bit values be added in two partial sums** (as it does for
   `float`): the native dot product then takes one cycle an element on the ADSP-2156x
   instead of two. The sum's rounding differs from the source order's; a 40-bit division

@@ -732,6 +732,13 @@ publications:
   - REQ-TC-1595
   - REQ-TC-1596
   - REQ-TC-1597
+  - REQ-TC-1600
+  - REQ-TC-1601
+  - REQ-TC-1602
+  - REQ-TC-1603
+  - REQ-TC-1604
+  - REQ-TC-1605
+  - REQ-TC-1606
 inferenceHints:
   exclude:
   - target/**

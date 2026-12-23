@@ -2767,3 +2767,35 @@ decisions:
     partial sums.
   - Bodies with 32-bit accesses beside the 40-bit ones, the halves of PX (addresses that may be external), division
     fix-ups and values carried between iterations are not paired with lanes.
+- id: ADR-TC-LANES40
+  title: Two results of 40-bit values in one iteration are lane-paired with exchanges, in the 32-bit lane pairer
+  status: proposed
+  date: '2026-12-23'
+  context: 'ADR-TC-SIMD40 pairs two iterations of a loop of 40-bit values. A recursive filter allows no such pair,
+    but two channels through one filter are two results of one iteration computed by the same operations, which
+    the lane pairer (crate::slp) finds for 32-bit values and refused for 40-bit ones. A 40-bit value moves one an
+    instruction in SIMD mode (PGR 7-44, 7-48). Alternatives for PEy''s value: (1) load it into the PEx half of a
+    temporary and exchange it in, exchange it back to store it (Rt <-> Sx, two parts of instructions a value, each
+    of which can share its instruction with a computation); (2) explicit accesses of S registers (Sx = DM(..), a
+    type 3 move, one instruction a value that holds nothing else), which need a machine-IR instruction that
+    defines half a register, in the allocator, the scheduler, the checkers and both translation validations; (3)
+    a pass of its own beside the lane pairer. For values both lanes read: a broadcast load (native words through
+    I1 or I9), the transfer from PX (long words), or a load for each element.'
+  decision: 'Alternative 1, as rules of the existing lane pairer for bodies with a 40-bit access (crate::slp,
+    lanes40): its seeds, isomorphism, roles, broadcast pointers and translation validation are used as they are,
+    and the validator learns the 40-bit access semantics. Shared native words take a broadcast pointer where one
+    is free, shared long words their PX transfer. The loop is kept by the kernel it gets (ADR-TC-SIMD40). Measured
+    on the stereo biquad cascade, cycles a section, unpaired to paired: default form 42 to 33 on the ADSP-2146x;
+    native 23 to 21 on the ADSP-2146x (docs/design/simd40.md has the table for both processors). Alternative 2 is
+    left out: the bound of the native section is 14 instructions with it against 17 with exchanges, the paired
+    kernel is 21, so at most three or four instructions of 21 for a new instruction kind in about thirty files; it
+    gives the default form nothing, as PX is one register.'
+  consequences:
+  - A body with no 40-bit access takes the path it took; its code is unchanged.
+  - Loops as long as their memory moves (stereo FIR taps, stereo gain) are not paired, as the exchanges of
+    the second lane make them longer.
+  - Two results whose accesses may touch the same words are not paired; there is no test before the loop and no
+    fallback loop in this form.
+  - A function with a loop that is planned to gain is allocated twice (ADR-TC-SIMD40).
+  - Addresses that may be external (the halves of PX) and bodies that also pair 32-bit values through a pool
+    of invariants are not paired.

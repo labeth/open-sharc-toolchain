@@ -2006,6 +2006,57 @@ twice or more (paired, unpaired, and once more for each form given up); other fu
 are compiled as before. The eight kernels of `simd40_sim.rs` in one file: 30 s to 55 s of processor time (native form, ADSP-2146x).
 Code without a 40-bit access in a loop is not looked at.
 
+## Two 40-bit channels in both processing elements (2026-12-23)
+
+A recursive filter has no two independent iterations, so the forms above leave it alone.
+Two channels through one filter are two results of one iteration computed by the same
+operations; the lane pairer (`slp.rs`) now pairs them when their values are 40-bit ones
+(`slp/lanes40.rs`, REQ-TC-1600 to 1606, ADR-TC-LANES40; bound and design in
+docs/design/simd40.md, "Two results in one iteration"). One channel runs in PEx and the
+other in PEy; every 40-bit value still moves by an access of its own, PEy's through an
+exchange, and a value both channels read is loaded once (a broadcast load for a native
+word, the transfer from PX for a long word).
+
+Cycles for one stereo biquad section (five shared coefficients in PM, two states a
+channel), unpaired and paired, `crates/sharc-cc/tests/stereo40_sim.rs` (budgets; "unpaired"
+is the same compiler with the tests' switch `lanes40_off`):
+
+| Cascade | ADSP-2146x native | ADSP-2146x default form | ADSP-2156x native | ADSP-2156x default form |
+|---|---|---|---|---|
+| a state array for each channel | 23 -> 21 | 42 -> 33 | 31 -> 22 | 48 -> 37 |
+| interleaved state | 23 -> 21 | 42 -> 33 | 31 -> 22 | 48 -> 37 |
+| state in structures (default form; coefficients native or default) | 32 -> 29 | 42 -> 33 | 42 -> 32 | 51 -> 37 |
+
+- The default form gains most (about a fifth): the paired pass loads each coefficient once
+  where the plain loop loads four of the five again for the second channel, and holds
+  half the computations.
+- The native form gains two instructions of 23 on the ADSP-2146x: the plain section is
+  short already, and PEy's four state values cost an exchange each. On the ADSP-2156x the
+  plain section also waits for results (31 cycles for 24 instructions), which the paired
+  one mostly does not.
+- By the bound the paired section is not below the best SISD one (12 against 10
+  instructions native, 30 against 26 in the default form): the gain is against the code
+  the compiler makes for eighteen computations in two recurrences. Explicit accesses of S
+  registers would take the exchanges away (bound 10 native); they are not built.
+
+**Not gaining.** A stereo FIR (2 instructions a tap native, 6 in the default form) and a
+stereo gain (4 and 8 a frame) are as long as their moves; paired they would be 3 and 7 a
+tap, 6 and 10 a frame. The planner leaves them alone. Channels through pointers that may
+meet, or that may point into external memory, are not paired.
+
+**Results** are the bits of the unpaired loop, with or without `-ffast-math`: the test
+compares every word with the SIR interpreter for the program compiled as chosen, with the
+pairing off and with every possible pairing kept (the FIR, the gain, a kernel with a
+shared value behind another pointer and one with 32-bit weights included).
+
+**Compile time.** As above: a function with a loop that is planned to gain is allocated
+twice, and the paired form is planned on scratch copies before that. Processor time on a
+loaded machine, ADSP-2146x, with all 40-bit pairing off (`SHARC_CC_NO_PAIR40=1`) and as
+it is now: one file with the stereo cascade alone 1.2 s and 4.5 s (native), 3.2 s and 17 s
+(default form, where the forms of the section above were tried before this change too);
+the nine kernels of `stereo40_sim.rs` in one file 16 s and 39 s (native), 31 s and 79 s
+(default form). Functions without a loop of 40-bit values are compiled as before.
+
 ## 40-bit division and square root (2026-12-22)
 
 `__sharc_fdiv40` and `__sharc_fsqrt40` (libsharc-rt `rt.c`) were C: a float estimate, then

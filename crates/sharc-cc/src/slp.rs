@@ -44,6 +44,10 @@
 use crate::mir::{Addr, Class, Comp, MFunc, Op2, Reg, BDCST1, BDCST9, MI};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod lanes40;
+
+pub(crate) use lanes40::{always as lanes40_always, FORM as LANES40};
+
 /// The instruction span and end label of a hardware loop (`DO` at `d`, `LoopEnd` at `e`).
 #[derive(Clone, Copy, Debug)]
 pub struct LoopSpan {
@@ -61,14 +65,26 @@ enum Role {
     Shared,
 }
 
+/// What one access moves (PGR 7-44, 7-48).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// A 32-bit word: in SIMD mode the access also moves the next word for PEy.
+    Word,
+    /// A native 40-bit word: only the explicit access, in either mode ([`lanes40`]).
+    Wide,
+    /// The long word of a 40-bit value in the default form, through PX ([`lanes40`]).
+    Long,
+}
+
 /// A body memory access: pointer, word offset from the pointer's value at the start of the
-/// iteration, store, PM space.
+/// iteration, store, PM space, and what it moves.
 #[derive(Clone, Copy, Debug)]
 struct Access {
     ptr: Reg,
     off: i64,
     store: bool,
     pm: bool,
+    kind: Kind,
 }
 
 struct Body<'a> {
@@ -192,6 +208,7 @@ fn check_mem_inst(
         off,
         store: matches!(mi, MI::St(..)),
         pm: *pm,
+        kind: Kind::Word,
     })
 }
 
@@ -318,9 +335,16 @@ impl<'a> Body<'a> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-054
+    // TRLC-LINKS: REQ-TC-054, REQ-TC-1600
+    /// Whether the accesses `x` and `y` can be the two lanes of one operation: 32-bit words
+    /// next to each other (one access moves both), or two 40-bit values of one kind, each
+    /// moved by an access of its own wherever it is ([`lanes40`]).
     fn mem_adjacent(&self, x: usize, y: usize) -> bool {
-        matches!((self.mem[x], self.mem[y]), (Some(a), Some(b)) if adjacent_access(a, b))
+        match (self.mem[x], self.mem[y]) {
+            (Some(a), Some(b)) if a.kind != b.kind => false,
+            (Some(a), Some(b)) => a.kind != Kind::Word || adjacent_access(a, b),
+            _ => false,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-054
@@ -1088,6 +1112,10 @@ fn validate_simd_loop(mf: &MFunc, span: LoopSpan, new: &[MI]) -> Option<()> {
 // TRLC-LINKS: REQ-TC-054
 /// Lane-pairs the loop `span` (`DO` at `span.d`, its `LoopEnd` at `span.e`); `Some` if it did.
 pub fn transform_loop(mf: &mut MFunc, span: LoopSpan) -> Option<()> {
+    // A body that moves 40-bit values has rules of its own.
+    if lanes40::wanted(mf, span) {
+        return lanes40::transform(mf, span);
+    }
     // The analysis reads a snapshot; the rewrite below adds registers to `mf`.
     let snap = mf.clone();
     let plan = plan_loop(&snap, span)?;
