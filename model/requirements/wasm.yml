@@ -121,7 +121,8 @@ requirements:
     Drafted by an AI agent on 2026-12-23. Faust numbered its fields in an order that C++ leaves to the compiler;
     tools/faust-sir/patches/0004-argument-order.patch gives the order (ADR-TC-WASM). Without it one source gives
     two different sounds, one from the page and one from the command line.
-    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): 13 programs compared in SIR and C, of which 8 differ with an unpatched Faust built by GCC; 543 programs of a GCC build and a clang build agree.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the bench programs and Faust's examples in SIR and C, of which most differ with an unpatched Faust built by GCC.
+    A program nested too deep for Faust's stack is refused, by each build at its own depth (one example).
   realizes:
   - CAP-TC-COMPILE
   category: functional
@@ -130,8 +131,9 @@ requirements:
   - FLOW-TC-EMBED
   verificationMethods:
   - test
-  verificationCriteria: tools/sharc-wasm/test.mjs sameFaustAsNative over the Faust programs of crates/sharc-bench/faust,
-    and sameFaustOptions.
+  verificationCriteria: tools/faust-sir/test.mjs sameFaustAsNative (output or error, in SIR and C) and sameFaustOptions
+    against a native Faust built by GCC. tools/faust-sir/build-wasm.sh runs them on every build of the module, over
+    crates/sharc-bench/faust and Faust's examples; no CI job builds Faust.
 - id: REQ-TC-1580
   title: A used instance gives what a new one gives
   text: When a page builds another program on the same instances, the toolchain shall write the image that new

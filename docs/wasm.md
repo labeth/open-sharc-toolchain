@@ -60,11 +60,13 @@ order in which arguments are evaluated to the compiler: GCC takes the last first
 Emscripten is) the first. Both outputs were correct, but the fields and with them the object's bytes
 differed. `tools/faust-sir/patches/0004-argument-order.patch` gives the order in Faust's code, so
 a Faust of this repository writes the same output whatever compiler built it. A Faust from elsewhere
-may give other objects than the page.
+may give other objects than the page. A new Faust version can bring a new such call, so
+`build-wasm.sh` compares the module with a native Faust built by GCC (`tools/faust-sir/test.mjs`:
+the bench programs and all of Faust's examples, errors too) and delivers it only if they agree.
 
 ## Test
 
     node --test tools/sharc-wasm/test.mjs
 
 builds each program of `crates/sharc-bench/faust` in WebAssembly and with the native tools and
-compares Faust's output, the objects, the images and the reports; the head of the file names its environment.
+compares the objects, the images and the reports; the head of the file names its environment.

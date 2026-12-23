@@ -142,10 +142,9 @@ value in LO..=HI, which `--check-facts` confirms. The header reports
    (`git ls-remote https://github.com/grame-cncm/faust.git refs/tags/X.Y.Z^{}`).
 2. Run `build.sh`. If a patch does not apply, apply it with `git apply --3way` in `OUT/faust-X.Y.Z`, fix the
    conflict (0001 only adds lines next to the C and Template backends' own), and save it with `git diff`.
-   Then run `node --test tools/sharc-wasm/test.mjs` with the native Faust built by GCC: a new call whose arguments
-   both generate code shows as a difference in `sameFaustAsNative`. Give that test Faust's own examples too (`PROGRAMS`,
-   `OUT/faust-X.Y.Z/examples`, with `--test-name-pattern sameFaustAsNative`): the bench programs alone did not show every such call. To find the source file,
-   link the objects of a GCC build and a clang build in halves.
+   Then run `build-wasm.sh` with this Faust, built by GCC: a new call whose arguments both make trees or
+   code shows as a difference in `test.mjs`, and no module is delivered. To find the source file, link the
+   objects of a GCC build and a clang build in halves; then add the call to 0004.
 3. Fix compile errors in `src/` from FIR API changes (`compiler/generator/instructions.hh`,
    `code_container.hh`).
    `src/sir_lanes.cpp` compares statements by their `-lang fir` print (`fir_instructions.hh`): a
