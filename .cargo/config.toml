@@ -1,0 +1,4 @@
+# The proofs of the largest functions recurse deeper than the 2 MB stack of a test's thread
+# (sharc-cc-tv `sstream_findings`).
+[env]
+RUST_MIN_STACK = "67108864"
