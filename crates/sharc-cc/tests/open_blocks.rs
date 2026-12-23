@@ -74,3 +74,19 @@ fn endless_loops_and_idle_of_the_source_compile() {
     let idle = asm("void f(void) { for (;;) __builtin_idle(); }");
     assert_eq!(idle.matches("IDLE;").count(), 1, "{idle}");
 }
+
+// TRLC-LINKS: REQ-TC-1602, REQ-TC-1606
+/// A main program that waits for interrupts for ever, after work that ends and behind a test.
+#[test]
+fn a_main_program_may_wait_for_ever() {
+    let work = "extern volatile int p[4]; static void init(int n) { int i; for (i = 0; i < n; i++) p[i] = i; }";
+    for wait in [
+        "for (;;) __builtin_idle();",
+        "if (p[0]) for (;;) __builtin_idle();",
+    ] {
+        let a = asm(&format!(
+            "{work} int main(void) {{ init(4); {wait} return 0; }}"
+        ));
+        assert_eq!(a.matches("IDLE;").count(), 1, "{wait}: {a}");
+    }
+}

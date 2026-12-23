@@ -51,3 +51,24 @@ requirements:
     __builtin_unreachable, endless loops and the idle builtin compile); crates/sir/tests/basic.rs
     reachable_open_block_is_refused and a_new_block_is_open; crates/sir-tv/tests/basic.rs
     a_reachable_open_block_is_refused.
+- id: REQ-TC-1606
+  title: Every path of a finished function ends
+  text: When the compiler finishes a function, the toolchain shall fail the compilation if a path runs past the last
+    instruction, or if a path cannot return although every path of the function's IR can.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-23. crates/sharc-cc/src/endcheck.rs, one walk over the finished code of every
+    function, so that a pass over machine code cannot bring back what ADR-TC-OPEN-BLOCK closes for the IR. It follows
+    branches and not values. A function whose source has a path that does not return (`for (;;);`, an idle loop,
+    __builtin_unreachable) is held to the first rule only; a block that a pass left open is no such path.
+    AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): a function that returns in the IR has to return in machine code.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CC-FINISH
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/src/endcheck.rs unit tests (a path that stays, a path past the end, a missing
+    label, sources that are written not to return) and crates/sharc-cc/tests/open_blocks.rs
+    a_main_program_may_wait_for_ever.

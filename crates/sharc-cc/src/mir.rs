@@ -1759,6 +1759,9 @@ pub struct MFunc {
     pub interrupt: bool,
     /// `interrupt("fast")`: runs on the alternate registers (docs/abi.md, [`crate::frame`]).
     pub fast_interrupt: bool,
+    /// Every block of the function's IR that can run can go on to a return
+    /// ([`crate::endcheck`]).
+    pub returns: bool,
     /// Optimised for size (`-Os`, `cold`): the frame may use the shared save/restore
     /// routines (frame.rs).
     pub opt_size: bool,
