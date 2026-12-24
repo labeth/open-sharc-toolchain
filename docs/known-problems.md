@@ -1,13 +1,13 @@
 # Known problems
 
-Sixteen correct programs from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2) make
-wrong code. The README says what triggers each fault. To run one:
+Seventeen correct programs from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
+make wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
 processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 16 were.
+11 to 17 were.
 
 ## 1. A program that stops for ever
 
@@ -330,10 +330,10 @@ int main(void)
 
 ## 11. A ring beside steps of 31
 
-`result` is 1400286. With `-O2`: 3800310, on both processors. With `-Os`: right.
+`result` is 1403696. With `-O2`: 3803720, on both processors. With `-Os`: right.
 
 ```c
-int x[128];
+int x[512];
 int *volatile ring = &x[31], *volatile from = &x[0];
 volatile int size = 31, rounds = 16, place = 0;
 
@@ -354,7 +354,7 @@ int result;
 
 int main(void)
 {
-    for (int i = 0; i < 128; i++)
+    for (int i = 0; i < 512; i++)
         x[i] = i;
     result = f(ring, size, from, rounds, place) + x[32] * 100000;
     return 0;
@@ -542,6 +542,72 @@ int main(void)
     asm("TPERIOD = 1000; TCOUNT = 1000; BIT SET MODE2 0x20;");
     f(where, many);
     result = total;
+    return 0;
+}
+```
+
+## 17. A word that takes the place of the stack
+
+`result` is 7. With `-O2` and with `-Os`: another number, on both processors.
+
+`f` keeps more values than there are registers. The compiler puts some of them back into the words
+of `state` they came from, in every round of the loop, although the program stores there only after the
+loop. The words are `volatile` here, so not one store may be added. Without `volatile` on `w` the
+same happens. With `SHARC_CC_NO_SPILL_HOME=1` in the environment of `sharc-cc`, `result` is 7.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+#define ALL(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) \
+    X(13) X(14) X(15) X(16) X(17) X(18) X(19)
+#define LOAD(k) unsigned x##k = s->w[k];
+#define NEXT(k) x##k = x##k * 3 + k;
+#define STORE(k) s->w[k] = x##k;
+
+struct state {
+    volatile unsigned w[20];
+    volatile int stop;
+} state;
+struct state *volatile where = &state;
+
+unsigned result;
+int ticks;
+
+/* The timer's interrupt: the first writes a word, the third reads it and ends f. */
+void tick(void)
+{
+    volatile unsigned *word = &state.w[19];
+    ticks++;
+    if (ticks == 1)
+        *word = 7;
+    if (ticks == 3) {
+        result = *word;
+        state.stop = 1;
+        asm("BIT CLR MODE2 0x20;");
+    }
+}
+
+__attribute__((noinline)) void f(struct state *s)
+{
+    ALL(LOAD)
+    while (!s->stop) {
+        ALL(NEXT)
+    }
+    ALL(STORE)
+}
+
+int main(void)
+{
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 1000; TCOUNT = 1000; BIT SET MODE2 0x20;");
+    f(where);
     return 0;
 }
 ```

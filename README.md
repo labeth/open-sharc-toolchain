@@ -16,7 +16,7 @@ The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
 > **Known problem: this compiler can turn a correct program into wrong code, at every `-O` setting,
-> `-O0` included.** Sixteen such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
+> `-O0` included.** Seventeen such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
 > rely on its results without checking them. See [Known problems](#known-problems).
 
 ## Why this exists
@@ -368,7 +368,7 @@ verified on a real chip yet.
 The compiler can turn a correct program into wrong code without a message, at every `-O` setting.
 `-O0` does not turn the optimiser off: `-O`, `-O0`, `-O1` and `-O3` all mean `-O2`, the default.
 
-Sixteen faults are known. For each there is a complete program in
+Seventeen faults are known. For each there is a complete program in
 [`docs/known-problems.md`](docs/known-problems.md). All were run in the simulator only, not on a
 chip. The first ten were compiled for the ADSP-2146x with v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
 at every setting; with these releases they were not run for the ADSP-2156x. The five releases gave
@@ -387,7 +387,7 @@ the same results:
 | 9 | the same with an inner loop, and a store just after it | wrong number of rounds | wrong | right |
 | 10 | pointers to overlapping structures or unions that move in a loop | wrong memory contents | wrong | right |
 
-The other six were compiled with the same five releases for both processors, with `-O2` and with
+The other seven were compiled with the same five releases for both processors, with `-O2` and with
 `-Os`. The remaining `-O` settings were not run; they mean `-O2`. Where nothing else is said, the
 five releases gave the same results:
 
@@ -399,11 +399,15 @@ five releases gave the same results:
 | 14 | a cascade whose sections write their output before they read their input, in place | the next section reads the wrong samples | right | right | wrong | right |
 | 15 | a cascade whose loop reads a state word from memory that it stores after the loop | an old value is read | right | right | wrong | right |
 | 16 | `if (c) *p += x;` in a loop, while an interrupt handler or the DMA writes `*p` | the word is written although `c` is false, so what the handler wrote is lost | wrong | wrong | wrong | wrong |
+| 17 | more values loaded from memory than there are registers, in a function that also accesses `volatile` memory | the words they came from get values that the program never stores there, even `volatile` words, so what an interrupt handler wrote is lost | wrong | wrong | wrong | wrong |
 
 In fault 16 the word is also read before the loop although `c` is false. If `p` is not a valid
 address then, that reads whatever is there, a register of the chip for example.
 
-`-Os` is not a way round: it has five of the sixteen faults, and "right" is the result of one
+Fault 17 did not appear in any of the five releases when the environment variable
+`SHARC_CC_NO_SPILL_HOME=1` was set for `sharc-cc`.
+
+`-Os` is not a way round: it has six of the seventeen faults, and "right" is the result of one
 program, not a promise. No setting is known that avoids all of them. The search goes on, so the list
 may grow. Fixed versions follow.
 
