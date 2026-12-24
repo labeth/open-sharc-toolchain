@@ -119,7 +119,7 @@ int main(void)
 
 ## 4. A variable that changes in memory
 
-`result` is 100. With `-O2`: 19. With `-Os`: wrong too.
+`result` is 100. With `-O2`: 25. With `-Os`: wrong too.
 
 ```c
 float st[19] = { 1.0f }, out[8];
@@ -153,7 +153,7 @@ int main(void)
 
 ## 5. An unsigned counter past the middle
 
-`result` is 0. With `-O2`: 100. With `-Os`: right.
+`result` is 0. With `-O2`: 256. With `-Os`: right.
 
 ```c
 float st[64];
