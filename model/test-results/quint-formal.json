@@ -241,7 +241,7 @@
       "invariant": "INV-BOUNDS-FAILED-HAS-CAUSE",
       "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
-      "qntSha256": "bcbc86687b85088ffdda6a9b8edd0b948f25b0d9ea6644f656607bb0646a4510",
+      "qntSha256": "576963bb831d3024a43ef1d28399ed8d573a9fb078366c938331472abc90e33d",
       "notes": "INV-BOUNDS-FAILED-HAS-CAUSE of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
@@ -253,7 +253,7 @@
       "invariant": "INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT",
       "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
-      "qntSha256": "bcbc86687b85088ffdda6a9b8edd0b948f25b0d9ea6644f656607bb0646a4510",
+      "qntSha256": "576963bb831d3024a43ef1d28399ed8d573a9fb078366c938331472abc90e33d",
       "notes": "INV-BOUNDS-GATE-NEEDS-BASELINE-AND-FIXPOINT of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
@@ -269,7 +269,7 @@
       "notes": "INV-SIROPT-DEMOTE-AFTER-PROMOTE of SM-TC-SIR-PIPELINE holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {
-      "requirement": "REQ-TC-1600",
+      "requirement": "REQ-TC-1610",
       "status": "pass",
       "method": "analysis",
       "kind": "formal",
@@ -277,7 +277,7 @@
       "invariant": "INV-BOUNDS-FROZEN-NEEDS-FIXPOINT",
       "mode": "run+verify",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
-      "qntSha256": "bcbc86687b85088ffdda6a9b8edd0b948f25b0d9ea6644f656607bb0646a4510",
+      "qntSha256": "576963bb831d3024a43ef1d28399ed8d573a9fb078366c938331472abc90e33d",
       "notes": "INV-BOUNDS-FROZEN-NEEDS-FIXPOINT of SM-TC-BOUNDS-RUN holds: quint run, typescript backend, max-steps 20, max-samples 10000, seed 1; quint verify, apalache 0.62.4, max-steps 10; quint 0.33.1"
     },
     {

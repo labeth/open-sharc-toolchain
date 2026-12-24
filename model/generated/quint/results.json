@@ -556,7 +556,7 @@
       "machine": "SM-TC-BOUNDS-RUN",
       "module": "sm_tc_bounds_run",
       "qntFile": "generated/quint/sm_tc_bounds_run.qnt",
-      "qntSha256": "bcbc86687b85088ffdda6a9b8edd0b948f25b0d9ea6644f656607bb0646a4510",
+      "qntSha256": "576963bb831d3024a43ef1d28399ed8d573a9fb078366c938331472abc90e33d",
       "quintVersion": "0.33.1",
       "backend": "typescript",
       "modes": [
@@ -593,7 +593,7 @@
           "name": "inv_bounds_frozen_needs_fixpoint",
           "id": "INV-BOUNDS-FROZEN-NEEDS-FIXPOINT",
           "requirements": [
-            "REQ-TC-1600"
+            "REQ-TC-1610"
           ],
           "status": "pass",
           "run": {
