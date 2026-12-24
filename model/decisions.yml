@@ -297,8 +297,8 @@ decisions:
   title: Third-party dependencies under permissive licences only
   status: superseded
   date: '2026-11-28'
-  context: The owner is considering a company and may keep parts closed; until that is decided no third-party copyleft
-    code may enter any repository (WORKTREES.md, Licences). The cargo-deny allow-list admitted MPL-2.0, a file-level
+  context: The licence of the tools was not settled yet, so no third-party copyleft code was to enter the repository
+    until then. The cargo-deny allow-list admitted MPL-2.0, a file-level
     copyleft licence.
   decision: deny.toml allows third-party crates only under MIT, MIT-0, Apache-2.0 (also WITH LLVM-exception), BSD-2-Clause,
     BSD-3-Clause, ISC, Zlib, Unicode-3.0, Unicode-DFS-2016, CC0-1.0 and BSL-1.0 (the Boost Software License, permissive).
@@ -1100,14 +1100,13 @@ decisions:
     actor: '@labeth'
     role: owner
     date: '2026-12-04'
-    statement: 'ADR-TC-LICENCE-GPL is accepted by the owner on 2026-12-04 (owner, to the coordinator: "i can still
-      use the compiler in a company with GPL i dont deliver it. you can relicense it all"; and on its scope: "i dont
+    statement: 'ADR-TC-LICENCE-GPL is accepted by the owner on 2026-12-04 (owner, to the coordinator:
+      everything may be relicensed; and on its scope: "i dont
       want someone to be limited in the product they create using the toolchain").'
     independence: other-person
   context: 'The toolchain was MIT (ADR-TC-005, ADR-TC-009) and took permissive dependencies only
-    (ADR-TC-PERMISSIVE-DEPENDENCIES, 2026-11-28), to keep the owner''s options open for a possible company that
-    might keep parts closed (WORKTREES.md, Licences, 2026-11-27). A company can use a GPL compiler without
-    restriction as long as it does not deliver the compiler, and the compiler is not delivered with products. What
+    (ADR-TC-PERMISSIVE-DEPENDENCIES, 2026-11-28). Anybody can use a GPL compiler without
+    restriction as long as the compiler itself is not delivered, and it is not delivered with products. What
     is delivered is the user''s program: compiler output and the run-time code linked into it, which must not be
     bound by the GPL. Options were staying MIT, GPL for everything, or GPL for the tools with the run-time parts
     MIT (the model of GCC and its run-time library exception).'
