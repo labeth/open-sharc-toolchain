@@ -1,13 +1,13 @@
 # Known problems
 
-Correct programs for the eighteen known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
+Correct programs for the twenty known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
 make wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
 processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 18 were.
+11 to 20 were.
 
 ## 1. A program that stops for ever
 
@@ -708,6 +708,105 @@ int main(void)
         talk.asked = 0;
     }
     asm("BIT CLR MODE2 0x20;");
+    return 0;
+}
+```
+
+## 19. A copy of a `volatile` structure
+
+`result` is 1. With `-O2` and with `-Os`: 0, on both processors. `m = box;` reads the words of `box`
+like ordinary memory, so they are read once before the loop, and the loop waits for a message that
+it can never see. Copying member by member, `m.full = box.full, m.word = box.word;`, gave 1 in all
+five releases, at `-O2` and `-Os`, on both processors.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+struct message { int word, full; };
+volatile struct message box;
+
+/* The timer's interrupt, which comes once while f runs. */
+void tick(void)
+{
+    box.word = 7;
+    box.full = 1;
+    asm("BIT CLR MODE2 0x20;");
+}
+
+/* Whether a message came; gives up after n rounds. */
+__attribute__((noinline)) int f(int n)
+{
+    struct message m;
+    do
+        m = box;
+    while (!m.full && n--);
+    return m.full;
+}
+
+int result;
+volatile int many = 4000;
+
+int main(void)
+{
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 1000; TCOUNT = 1000; BIT SET MODE2 0x20;");
+    result = f(many);
+    return 0;
+}
+```
+
+## 20. An array in a `volatile` structure
+
+`result` is 7. With `-O2` and with `-Os`: 0, on both processors. The elements of an array in a
+`volatile` structure are `volatile` (C11 6.5.2.3 and 6.7.3), but the compiler takes them for
+ordinary words. With `volatile` at the members, `struct { volatile int full, words[4]; } box;`, or
+with `*(volatile int *)&box.words[2]` in the loop, all five releases gave 7, at `-O2` and `-Os`, on
+both processors.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+volatile struct { int full, words[4]; } box;
+
+/* The timer's interrupt, which comes once while f runs. */
+void tick(void)
+{
+    box.words[2] = 7;
+    asm("BIT CLR MODE2 0x20;");
+}
+
+/* Waits for the word; gives up after n rounds. */
+__attribute__((noinline)) int f(int n)
+{
+    int seen;
+    do
+        seen = box.words[2];
+    while (!seen && n--);
+    return seen;
+}
+
+int result;
+volatile int many = 4000;
+
+int main(void)
+{
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 1000; TCOUNT = 1000; BIT SET MODE2 0x20;");
+    result = f(many);
     return 0;
 }
 ```
