@@ -61,6 +61,42 @@ bb3():
     );
 }
 
+// TRLC-LINKS: REQ-TC-053
+/// A counted loop that is entered with 0 from one place and with 2 from another, up to a
+/// constant or an argument. C gives every loop one entry; SIR input need not.
+#[test]
+fn loops_entered_with_two_first_values_in_simulator() {
+    for (first, second) in [(0, 2), (2, 0)] {
+        for bound in ["%4", "%1"] {
+            let src = format!(
+                "func @entries(i32, i32) -> i32 export {{
+bb0(%0: i32, %1: i32):
+  %2: i32 = const {first}
+  %3: i32 = const {second}
+  %4: i32 = const 40
+  %5: i32 = const 1
+  %6: i32 = const 31
+  %7: i1 = cmp.ne %0, %5
+  cbr %7, bb1(%2, %5), bb1(%3, %5)
+bb1(%8: i32, %9: i32):
+  %10: i1 = cmp.lt %8, {bound}
+  cbr %10, bb2(), bb3()
+bb2():
+  %11: i32 = mul %9, %6
+  %12: i32 = add %11, %5
+  %13: i32 = add %8, %5
+  br bb1(%13, %12)
+bb3():
+  ret %9
+}}
+"
+            );
+            let cases = [0, 1, 2, 3, 9].map(|n| [0, 1].map(|a| vec![Val::i32(a), Val::i32(n)]));
+            check(&src, "entries", cases.as_flattened());
+        }
+    }
+}
+
 // TRLC-LINKS: REQ-TC-070, REQ-TC-232
 #[test]
 fn calls_stack_args_and_floats_in_simulator() {

@@ -9,7 +9,8 @@
 mod outrun;
 mod simrun;
 
-use outrun::{check, BOTH};
+use outrun::{check, opts, BOTH};
+use sharc_cc::driver::to_asm;
 
 /// Most iterations of a loop whose first value and bound are arguments.
 const DRIVER: &str = r#"
@@ -86,6 +87,51 @@ fn bounds_that_are_arguments() {
     }
 }
 
+/// The conditional jumps in front of the hardware loop that counts from 0 to a bound `n` of type
+/// `ty`, with `test` before it.
+fn skips(ty: &str, test: &str, cpu: &[&str]) -> Vec<String> {
+    let src = format!(
+        "unsigned f({ty} n) {{ unsigned h = 1u; {test} \
+         for ({ty} i = 0; i < n; i++) h = h * 31u + 7u; return h; }}"
+    );
+    let asm = to_asm(&src, "skips.c", &opts(cpu)).unwrap();
+    let before = asm.split_once("LCNTR = ").expect("a hardware loop").0;
+    let jumps = before.lines().filter(|l| l.contains("IF "));
+    jumps.map(|l| l.trim()[..5].to_string()).collect()
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// An unsigned bound with the highest bit set is no reason to skip the loop: only 0 is. Read off
+/// the code, because such a loop runs two thousand million times.
+#[test]
+fn an_unsigned_bound_skips_the_loop_for_zero_only() {
+    for cpu in BOTH {
+        assert_eq!(skips("unsigned", "", cpu), ["IF EQ"]);
+        assert_eq!(skips("int", "", cpu), ["IF LE"]);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-621
+/// A test that lets no bound but 1 to 0x7ffffffe through saves the test of the loop; one that
+/// lets 0 or a bound below zero through does not.
+#[test]
+fn a_test_that_proves_the_bound_saves_the_one_of_the_loop() {
+    let tests = [
+        ("- 1u >= 8u", 1),
+        ("- 1u >= 0x7ffffffeu", 1),
+        ("- 1u >= 0x80000002u", 2),
+        ("- 1u >= 0xfffffff0u", 2),
+        ("- 0x80000000u >= 8u", 2),
+        ("- 1u < 8u", 2),
+    ];
+    for cpu in BOTH {
+        for (test, jumps) in tests {
+            let first = format!("if ((unsigned)n {test}) return 0u;");
+            assert_eq!(skips("int", &first, cpu).len(), jumps, "{test} {cpu:?}");
+        }
+    }
+}
+
 // TRLC-LINKS: REQ-TC-621
 /// Loops from 0 behind a test of the bound: some prove it positive, some leave 0 or a bound
 /// below zero through.
@@ -116,6 +162,7 @@ fn bounds_that_are_constants() {
         ("u", "0", "40"),
         ("u", "5", "46"),
         ("u", "46", "5"),
+        ("u", "0xfffffff0u", "5"),
         ("u", "0x7ffffff0u", "0x80000018u"),
         ("u", "0xffffffd0u", "0xffffffffu"),
         ("int", "-20", "21"),
