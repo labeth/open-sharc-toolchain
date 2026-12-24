@@ -87,12 +87,12 @@ fn bounds_that_are_arguments() {
     }
 }
 
-/// The conditional jumps in front of the hardware loop that counts from 0 to a bound `n` of type
-/// `ty`, with `test` before it.
-fn skips(ty: &str, test: &str, cpu: &[&str]) -> Vec<String> {
+/// The conditional jumps in front of the hardware loop `head`, with `test` before it; the bound
+/// `n` and another argument `m` have the type `ty`.
+fn skips(ty: &str, (test, head): (&str, &str), cpu: &[&str]) -> Vec<String> {
     let src = format!(
-        "unsigned f({ty} n) {{ unsigned h = 1u; {test} \
-         for ({ty} i = 0; i < n; i++) h = h * 31u + 7u; return h; }}"
+        "volatile int seen; unsigned f({ty} n, {ty} m) {{ unsigned h = 1u; {ty} i; {test} \
+         for ({head}; i++) h = h * 31u + 7u; return h; }}"
     );
     let asm = to_asm(&src, "skips.c", &opts(cpu)).unwrap();
     let before = asm.split_once("LCNTR = ").expect("a hardware loop").0;
@@ -100,34 +100,53 @@ fn skips(ty: &str, test: &str, cpu: &[&str]) -> Vec<String> {
     jumps.map(|l| l.trim()[..5].to_string()).collect()
 }
 
+/// The loop head that counts from 0 to `n`.
+const FROM_0: &str = "i = 0; i < n";
+
 // TRLC-LINKS: REQ-TC-053
 /// An unsigned bound with the highest bit set is no reason to skip the loop: only 0 is. Read off
 /// the code, because such a loop runs two thousand million times.
 #[test]
 fn an_unsigned_bound_skips_the_loop_for_zero_only() {
     for cpu in BOTH {
-        assert_eq!(skips("unsigned", "", cpu), ["IF EQ"]);
-        assert_eq!(skips("int", "", cpu), ["IF LE"]);
+        assert_eq!(skips("unsigned", ("", FROM_0), cpu), ["IF EQ"]);
+        assert_eq!(skips("int", ("", FROM_0), cpu), ["IF LE"]);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Constants that are equal make a loop of no rounds: it is jumped over, not run 0 times.
+#[test]
+fn a_loop_between_equal_constants_is_skipped() {
+    for cpu in BOTH {
+        for ty in ["unsigned", "int"] {
+            let jumps = skips(ty, ("", "i = 5; i < 5"), cpu);
+            assert_eq!(jumps, ["IF GE"], "{ty} {cpu:?}");
+        }
     }
 }
 
 // TRLC-LINKS: REQ-TC-621
-/// A test that lets no bound but 1 to 0x7ffffffe through saves the test of the loop; one that
-/// lets 0 or a bound below zero through does not.
+/// A test that lets no bound but 1 to 0x7ffffffe through saves the test of the loop. One that
+/// lets 0 or a bound below zero through, that is about another value or that a path goes round
+/// does not.
 #[test]
 fn a_test_that_proves_the_bound_saves_the_one_of_the_loop() {
     let tests = [
-        ("- 1u >= 8u", 1),
-        ("- 1u >= 0x7ffffffeu", 1),
-        ("- 1u >= 0x80000002u", 2),
-        ("- 1u >= 0xfffffff0u", 2),
-        ("- 0x80000000u >= 8u", 2),
-        ("- 1u < 8u", 2),
+        ("if ((unsigned)n - 1u >= 8u) return 0u;", 1),
+        ("if ((unsigned)n - 1u >= 0x7ffffffeu) return 0u;", 1),
+        ("if ((unsigned)n - 1u >= 0x80000002u) return 0u;", 2),
+        ("if ((unsigned)n - 1u >= 0xfffffff0u) return 0u;", 2),
+        ("if ((unsigned)n - 0x80000000u >= 8u) return 0u;", 2),
+        ("if ((unsigned)n - 1u < 8u) return 0u;", 2),
+        ("if ((unsigned)m - 1u >= 8u) return 0u;", 2),
+        ("if ((unsigned)n - 1u >= 8u) { if (m) return 0u; seen; }", 3),
+        ("if ((unsigned)n - 1u < 8u) seen; else if (m) return 0u;", 3),
     ];
     for cpu in BOTH {
         for (test, jumps) in tests {
-            let first = format!("if ((unsigned)n {test}) return 0u;");
-            assert_eq!(skips("int", &first, cpu).len(), jumps, "{test} {cpu:?}");
+            let found = skips("int", (test, FROM_0), cpu);
+            assert_eq!(found.len(), jumps, "{test} {cpu:?}: {found:?}");
         }
     }
 }
@@ -163,6 +182,7 @@ fn bounds_that_are_constants() {
         ("u", "5", "46"),
         ("u", "46", "5"),
         ("u", "0xfffffff0u", "5"),
+        ("u", "5", "5"),
         ("u", "0x7ffffff0u", "0x80000018u"),
         ("u", "0xffffffd0u", "0xffffffffu"),
         ("int", "-20", "21"),
@@ -185,7 +205,7 @@ fn bounds_that_are_constants() {
 }
 
 // TRLC-LINKS: REQ-TC-053
-/// Counters that go down, by steps of more than one, or that are tested after the body.
+/// Counters that go down or by steps of more than one, and a bound that the loop changes.
 #[test]
 fn other_ways_to_count() {
     let heads = [
@@ -195,6 +215,7 @@ fn other_ways_to_count() {
         ("u", "for (i = a; i < n; i += 3)"),
         ("int", "for (i = a; i < (int)n; i += 2)"),
         ("int", "for (i = (int)(n - a) - 1; i >= 0; i--)"),
+        ("u", "for (i = a; i < n; i++, n -= h & 1u)"),
     ];
     let test = "if ((int)n < (int)a || n - a > MOST || n + 4u < a) return 0u;";
     let loops = heads.map(|(ty, head)| (ty, test, head.to_string(), "n", false));
