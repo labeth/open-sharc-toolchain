@@ -289,6 +289,10 @@ catalog:
     name: a tool that a test needs is missing
     definition: A test cannot check what it is for, because a solver, Faust, a library such as MPFR or a tool of this
       repository is not on the machine (repo_policy::needs::have).
+  - id: EVT-PROOF-RECORD-STALE
+    name: a committed record of proofs names other sources
+    definition: The hash of a crate or a Quint model in the record of its proofs is not the hash of the committed
+      sources, because they changed after the proofs were recorded.
   - id: EVT-OPT-INTERCHANGE
     name: the optimiser interchanges a filter cascade
     definition: interchange_cascades turns a sample loop around a section loop into a section loop around a sample loop.

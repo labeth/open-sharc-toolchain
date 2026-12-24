@@ -37,3 +37,21 @@ requirements:
   verificationCriteria: crates/repo-policy/tests/needs.rs a_missing_tool_is_named_and_fails_a_complete_run,
     tests_leave_early_only_through_the_helper, a_silent_skip_is_found,
     a_missing_lint_tool_is_named_and_fails_a_complete_run and ci_runs_are_complete.
+- id: REQ-TC-1617
+  title: A record of proofs belongs to the sources it names
+  text: If a committed record of proofs names other sources, then the toolchain shall fail the check of the records and
+    name the record.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-24. scripts/check-records.py, the step `records` of scripts/lint.sh. It compares
+    hashes and runs no proof. Before, a new test in a crate with Kani proofs made its record stale, and only the
+    weekly job showed it.
+    AI approved: Claude Opus 5.6 2026-12-24 (AI decides, RISK-TC-AI-DECIDES): the proofs themselves are run as before.
+  realizes:
+  - CAP-TC-VERIFIED
+  category: functional
+  appliesTo:
+  - FU-TC-POLICY
+  verificationMethods:
+  - test
+  verificationCriteria: crates/repo-policy/tests/records.rs a_record_of_other_sources_is_refused.

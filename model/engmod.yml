@@ -761,6 +761,7 @@ publications:
   - REQ-TC-1614
   - REQ-TC-1615
   - REQ-TC-1616
+  - REQ-TC-1617
 inferenceHints:
   exclude:
   - target/**

@@ -23,12 +23,14 @@ KANI = MODEL / "generated/kani/results.json"
 QUINT = {MODEL / "generated/quint/results.json": "modules", MODEL / "test-results/quint-formal.json": "results"}
 
 
+# TRLC-LINKS: REQ-TC-1617
 def crate_files(crate: pathlib.Path) -> list[str]:
     """The files of a crate that engkani hashes, relative and sorted, as far as git knows them."""
     listed = subprocess.run(["git", "ls-files", "-z"], cwd=crate, check=True, capture_output=True, text=True)
     names = [n for n in listed.stdout.split("\0") if n.endswith(".rs") or n.split("/")[-1] in ("Cargo.toml", "Cargo.lock")]
     nested = [n.removesuffix("Cargo.toml") for n in names if n.endswith("/Cargo.toml")]
 
+    # TRLC-LINKS: REQ-TC-1617
     def hashed(name: str) -> bool:
         folders = name.split("/")[:-1]
         skipped = any(f == "target" or f.startswith(".") for f in folders)
@@ -37,6 +39,7 @@ def crate_files(crate: pathlib.Path) -> list[str]:
     return sorted(filter(hashed, names), key=str.encode)
 
 
+# TRLC-LINKS: REQ-TC-1617
 def crate_hash(crate: pathlib.Path) -> str:
     """engkani's `sourceSha256` of a crate: the names and hashes of its files."""
     total = hashlib.sha256()
@@ -46,6 +49,7 @@ def crate_hash(crate: pathlib.Path) -> str:
     return total.hexdigest()
 
 
+# TRLC-LINKS: REQ-TC-1617
 def stale_crates() -> list[str]:
     """The crates whose Kani record is of other sources."""
     rows = json.loads(KANI.read_text())["harnesses"]
@@ -57,6 +61,7 @@ def stale_crates() -> list[str]:
     ]
 
 
+# TRLC-LINKS: REQ-TC-1617
 def stale_models() -> list[str]:
     """The Quint models whose record is of another text."""
     found = set()
