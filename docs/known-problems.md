@@ -1,9 +1,13 @@
 # Known problems
 
-Ten correct programs from which every release so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
-makes wrong code for the ADSP-2146x. The README says what triggers each fault. To run one:
+Sixteen correct programs from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2) make
+wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
+
+What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
+processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
+11 to 16 were.
 
 ## 1. A program that stops for ever
 
@@ -320,6 +324,221 @@ int main(void)
     all[1].i[1] = 7;
     f(all + zero, all + one, two);
     result = all[1].i[0];
+    return 0;
+}
+```
+
+## 11. A ring beside steps of 31
+
+`result` is 1400286. With `-O2`: 3800310, on both processors. With `-Os`: right.
+
+```c
+int x[128];
+int *volatile ring = &x[31], *volatile from = &x[0];
+volatile int size = 31, rounds = 16, place = 0;
+
+__attribute__((noinline)) int f(int *b, int n, int *q, int r, int p)
+{
+    int s = 0;
+    for (int i = 0; i < r; i++) {
+        int v = *q;
+        s += v;
+        b[p] = v + 7;
+        q += 31;
+        p = p + 1 >= n ? 0 : p + 1;
+    }
+    return s;
+}
+
+int result;
+
+int main(void)
+{
+    for (int i = 0; i < 128; i++)
+        x[i] = i;
+    result = f(ring, size, from, rounds, place) + x[32] * 100000;
+    return 0;
+}
+```
+
+## 12. A store wider than its step
+
+`result` is 56. With `-O2`: 0, on both processors, from v0.2.0 on; v0.1.0 is right. With `-Os`: right.
+
+```c
+int x[64], y[64];
+__f40 d[16], e[16];
+int *volatile a = x, *volatile b = x, *volatile c = y;
+volatile int many = 8;
+
+__attribute__((noinline)) void f(int *a, int *b, int *c, int n)
+{
+    for (int k = 0; k < n; k++) {
+        e[k] = d[k];
+        int v = b[k];
+        v = v * 2 + 1;
+        v = v * 2 + 1;
+        v = v * 2 + 1;
+        a[k] = v;
+        c[k] = b[k];
+    }
+}
+
+int result;
+
+int main(void)
+{
+    f(a, b, c, many);
+    for (int k = 0; k < 8; k++)
+        result += y[k];
+    return 0;
+}
+```
+
+## 13. A count that ends before it starts
+
+`result` is 12345678. With `-O2`: 0 on the ADSP-2146x, right on the ADSP-2156x. With `-Os`: right.
+
+```c
+#define START 2147483640
+
+float in[8], out[8], c[16], z[16];
+float *volatile in_ = in, *volatile out_ = out, *volatile c_ = c, *volatile z_ = z;
+volatile int many = 8, last = -2147483647 - 1 + 4;
+
+__attribute__((noinline)) void f(float *in, float *out, float *c, float *z, int n, int K)
+{
+    for (int i = 0; i < n; i++) {
+        float x = in[i];
+        for (int k = START; k < K; k++) {
+            float y = x * c[k - START] + z[k - START];
+            z[k - START] = x - y * 0.5f;
+            x = y;
+        }
+        out[i] = x;
+    }
+}
+
+int result;
+
+int main(void)
+{
+    for (int i = 0; i < 8; i++)
+        in[i] = i + 1;
+    for (int i = 0; i < 16; i++)
+        c[i] = 2;
+    f(in_, out_, c_, z_, many, last);
+    for (int i = 0; i < 8; i++)
+        result = result * 10 + (int)out[i];
+    return 0;
+}
+```
+
+## 14. Sections that write before they read
+
+`result` is 540. With `-O2`: 12 on the ADSP-2156x, right on the ADSP-2146x. With `-Os`: right.
+
+```c
+float x[4] = {1, 2, 3, 4}, y[4], s[2] = {10, 20}, a[2] = {2, 3};
+float *volatile x_ = x, *volatile y_ = y, *volatile s_ = s, *volatile a_ = a;
+volatile int many = 4, sections = 2;
+
+__attribute__((noinline)) void f(float *x, float *y, float *s, float *a, int n, int ns)
+{
+    float *src = x;
+    for (int k = 0; k < ns; k++) {
+        float z = s[k];
+        for (int i = 0; i < n; i++) {
+            y[i] = z;
+            z = src[i] * a[k];
+        }
+        s[k] = z;
+        src = y;
+    }
+}
+
+int result;
+
+int main(void)
+{
+    f(x_, y_, s_, a_, many, sections);
+    result = (int)y[3];
+    return 0;
+}
+```
+
+## 15. A state word read in the loop
+
+`result` is 3. With `-O2`: 67 on the ADSP-2156x, right on the ADSP-2146x. With `-Os`: right.
+
+```c
+float y[40], s[2] = {1, 2};
+float *volatile y_ = y, *volatile s_ = s;
+volatile int many = 40, sections = 2;
+
+__attribute__((noinline)) void f(float *y, float *s, int n, int ns)
+{
+    for (int k = 0; k < ns; k++) {
+        float z = s[k];
+        for (int i = 0; i < n; i++) {
+            y[i] = y[i] + s[k];
+            z = z + 1.0f;
+        }
+        s[k] = z;
+    }
+}
+
+int result;
+
+int main(void)
+{
+    f(y_, s_, many, sections);
+    result = (int)y[39];
+    return 0;
+}
+```
+
+## 16. A word that an interrupt handler writes
+
+`result` is 7. With `-O2` and with `-Os`: 0, on both processors. The loop never writes the word, but
+the code writes back the value from before the loop.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+int total;
+int *volatile where = &total;
+volatile int many = 4000;
+
+/* The timer's interrupt, which comes once while f runs. */
+void tick(void)
+{
+    *(volatile int *)&total = 7;
+    asm("BIT CLR MODE2 0x20;");
+}
+
+__attribute__((noinline)) void f(int *p, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (i * i == 7)
+            *p += i;
+}
+
+int result;
+
+int main(void)
+{
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 1000; TCOUNT = 1000; BIT SET MODE2 0x20;");
+    f(where, many);
+    result = total;
     return 0;
 }
 ```

@@ -16,7 +16,7 @@ The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
 > **Known problem: this compiler can turn a correct program into wrong code, at every `-O` setting,
-> `-O0` included.** Ten such faults are known in every release so far (v0.1.0 to v0.3.2). Do not
+> `-O0` included.** Sixteen such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
 > rely on its results without checking them. See [Known problems](#known-problems).
 
 ## Why this exists
@@ -368,10 +368,11 @@ verified on a real chip yet.
 The compiler can turn a correct program into wrong code without a message, at every `-O` setting.
 `-O0` does not turn the optimiser off: `-O`, `-O0`, `-O1` and `-O3` all mean `-O2`, the default.
 
-Ten faults are known. For each there is a complete program in
-[`docs/known-problems.md`](docs/known-problems.md). All ten were compiled for the ADSP-2146x with
-v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2 at every setting and run in the simulator. The five
-releases gave the same results:
+Sixteen faults are known. For each there is a complete program in
+[`docs/known-problems.md`](docs/known-problems.md). All were run in the simulator only, not on a
+chip. The first ten were compiled for the ADSP-2146x with v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
+at every setting; with these releases they were not run for the ADSP-2156x. The five releases gave
+the same results:
 
 | | what triggers it | what goes wrong | no option, `-O`, `-O0` to `-O3` | `-Os` |
 |---|---|---|---|---|
@@ -386,9 +387,25 @@ releases gave the same results:
 | 9 | the same with an inner loop, and a store just after it | wrong number of rounds | wrong | right |
 | 10 | pointers to overlapping structures or unions that move in a loop | wrong memory contents | wrong | right |
 
-`-Os` is not a way round: it has four of the ten faults, and "right" is the result of one program,
-not a promise. No setting is known that avoids all ten. The search goes on, so the list may grow.
-Fixed versions follow.
+The other six were compiled with the same five releases for both processors, with `-O2` and with
+`-Os`. The remaining `-O` settings were not run; they mean `-O2`. Where nothing else is said, the
+five releases gave the same results:
+
+| | what triggers it | what goes wrong | 2146x `-O2` | 2146x `-Os` | 2156x `-O2` | 2156x `-Os` |
+|---|---|---|---|---|---|---|
+| 11 | a ring buffer beside a pointer that moves 31 words a round | wrong addresses | wrong | right | wrong | right |
+| 12 | 40-bit values in a loop that also writes through a pointer another one may meet | an old value is read | wrong (v0.1.0: right) | right | wrong (v0.1.0: right) | right |
+| 13 | an inner loop of no rounds, whose start is near the largest integer and whose end is near the smallest | the inner loop runs | wrong | right | right | right |
+| 14 | a cascade whose sections write their output before they read their input, in place | the next section reads the wrong samples | right | right | wrong | right |
+| 15 | a cascade whose loop reads a state word from memory that it stores after the loop | an old value is read | right | right | wrong | right |
+| 16 | `if (c) *p += x;` in a loop, while an interrupt handler or the DMA writes `*p` | the word is written although `c` is false, so what the handler wrote is lost | wrong | wrong | wrong | wrong |
+
+In fault 16 the word is also read before the loop although `c` is false. If `p` is not a valid
+address then, that reads whatever is there, a register of the chip for example.
+
+`-Os` is not a way round: it has five of the sixteen faults, and "right" is the result of one
+program, not a promise. No setting is known that avoids all of them. The search goes on, so the list
+may grow. Fixed versions follow.
 
 Until then, compare the results of your program with those of another compiler or with values you
 know, and do not use its output where a wrong result can do damage.
