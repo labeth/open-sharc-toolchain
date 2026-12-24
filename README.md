@@ -15,6 +15,10 @@ inspect, measure and verify the result. Two chips are supported:
 The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP-2156x, use
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
+> **Known problem: this compiler can turn a correct program into wrong code, at every `-O` setting,
+> `-O0` included.** Ten such faults are known in every release so far (v0.1.0 to v0.3.2). Do not
+> rely on its results without checking them. See [Known problems](#known-problems).
+
 ## Why this exists
 
 The SHARC is a DSP used in audio equipment such as effects processors, mixers and synthesizers.
@@ -358,6 +362,36 @@ verified on a real chip yet.
   `<math.h>` functions and no `printf` of `double`.
 - Clocked loops are on by default (`docs/design/clocking.md`). The first compile of a module
   with such a loop can take minutes (see "Build times and clocked loops" above).
+
+### Known problems
+
+The compiler can turn a correct program into wrong code without a message, at every `-O` setting.
+`-O0` does not turn the optimiser off: `-O`, `-O0`, `-O1` and `-O3` all mean `-O2`, the default.
+
+Ten faults are known. For each there is a complete program in
+[`docs/known-problems.md`](docs/known-problems.md). All ten were compiled for the ADSP-2146x with
+v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2 at every setting and run in the simulator. The five
+releases gave the same results:
+
+| | what triggers it | what goes wrong | no option, `-O`, `-O0` to `-O3` | `-Os` |
+|---|---|---|---|---|
+| 1 | some nested loops over two running values, with work after the inner loop | the program stops for ever | wrong | right |
+| 2 | `for (; i <= n; i++)` with a second way out, `n` the largest integer | the loop does not run | wrong | wrong |
+| 3 | an array index kept from the round before, chosen by a condition on this round's value | an old value is read | wrong | wrong |
+| 4 | many values loaded before a loop, one changed in the loop and not stored | the variable in memory changes | wrong | wrong |
+| 5 | an inner loop with an unsigned counter that passes `0x80000000` | an old value is read | wrong | right |
+| 6 | two pointers to the same word in a loop that copies one to the other | an old value is read | wrong | wrong |
+| 7 | a store through a moving pointer in the test of a loop | wrong memory contents | wrong | right |
+| 8 | a loop whose bound is in memory, with a store in its test that can reach the bound | wrong number of rounds | wrong | right |
+| 9 | the same with an inner loop, and a store just after it | wrong number of rounds | wrong | right |
+| 10 | pointers to overlapping structures or unions that move in a loop | wrong memory contents | wrong | right |
+
+`-Os` is not a way round: it has four of the ten faults, and "right" is the result of one program,
+not a promise. No setting is known that avoids all ten. The search goes on, so the list may grow.
+Fixed versions follow.
+
+Until then, compare the results of your program with those of another compiler or with values you
+know, and do not use its output where a wrong result can do damage.
 
 Known gaps and open questions are in `docs/open-questions.md`. Contributions are welcome: please read
 `CONTRIBUTING.md` first, because everything here must come from public documentation.
