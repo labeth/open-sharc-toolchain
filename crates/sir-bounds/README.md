@@ -1,6 +1,12 @@
 # sir-bounds: static bounds checking over sir
 
-Proves that every load and store of a program stays inside the object it points to, by
+> **A check, not a proof.** Known fault, in every release up to v0.3.2: a loop that can be entered
+> by two ways, with different start pointers, can be judged by only one of them, so an access
+> outside its object can be reported as PROVEN-IN-BOUNDS. It was shown with a program written in
+> `sir`; fourteen loops written in C did not reach it, which does not rule it out for other C code.
+> More tests of this tool are still being written.
+
+Checks that every load and store of a program stays inside the object it points to, by
 abstract interpretation of the program's `sir` (the compiler's middle language), and reports
 each access as PROVEN-IN-BOUNDS, NEEDS-ASSUMPTION (with the assumption stated) or
 POSSIBLE-OUT-OF-BOUNDS (with the call path of the context and the pointer's value).
@@ -32,7 +38,7 @@ allocators, the contracts of assembly functions and the accepted assumptions.
   results per call site and context, contract objects, objects of unknown size behind unknown
   arguments, and the absolute address spaces (checked against the owned ranges). The heap is
   flow-insensitive (each word holds the join of every value stored there and its initial
-  value); it is valid as long as every store stays in its object, which is what is proved.
+  value); it is valid as long as every store stays in its object, which is what is checked.
 - Entries: `entry`, `entry-any` (unknown arguments: the report states the sizes they need),
   `entry-with` (argument objects of a given size, a constant or another argument's value),
   and `blockclass` (every block class of the firmware: state, channel arrays, event words per
