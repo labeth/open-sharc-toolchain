@@ -1,13 +1,13 @@
 # Known problems
 
-Seventeen correct programs from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
+Correct programs for the eighteen known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
 make wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
 processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 17 were.
+11 to 18 were.
 
 ## 1. A program that stops for ever
 
@@ -608,6 +608,106 @@ int main(void)
     __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
     asm("TPERIOD = 1000; TCOUNT = 1000; BIT SET MODE2 0x20;");
     f(where);
+    return 0;
+}
+```
+
+## 18. Two `volatile` accesses in the wrong order
+
+The order of `volatile` accesses is what the other side sees: an interrupt handler, the DMA, the
+other processor, a register of the chip. The compiler may swap two of them when they go to
+different addresses and no jump or call stands between them. An assembly statement between the two,
+`asm("NOP;");`, kept the order in both programs, in all five releases, at `-O2` and `-Os`.
+
+Two stores: `result` is 0. With `-O2` on the ADSP-2146x: 1, the mailbox is full before its word is
+there. With `-Os` and on the ADSP-2156x: right.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+struct mailbox { volatile int kind, word, full; } box;
+struct mailbox *volatile where = &box;
+volatile int one = 1;
+int result;
+
+/* The timer's interrupt: a full mailbox must have its word. */
+void tick(void)
+{
+    if (box.full && !box.word)
+        result = 1;
+}
+
+__attribute__((noinline)) void put(struct mailbox *m, int a, int b)
+{
+    m->word = a * b + a * 7;
+    m->full = 1;
+}
+
+int main(void)
+{
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 211; TCOUNT = 211; BIT SET MODE2 0x20;");
+    for (int k = 0; k < 2000; k++) {
+        put(where, one, one);
+        box.full = 0;
+        box.word = 0;
+    }
+    asm("BIT CLR MODE2 0x20;");
+    return 0;
+}
+```
+
+A store and a load: `result` is 0. With `-O2` and with `-Os` on the ADSP-2156x: 1, the load comes
+before the store. On the ADSP-2146x: right.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+struct talk { volatile int kind, asked, spare, late; } talk;
+struct talk *volatile where = &talk;
+volatile int one = 1;
+int result;
+
+/* The timer's interrupt: who comes before the question says so. */
+void tick(void)
+{
+    if (!talk.asked)
+        talk.late = 1;
+}
+
+/* A `late` that was set before the store of `asked` is seen by the load after it. */
+__attribute__((noinline)) int ask(struct talk *t, int a)
+{
+    t->asked = a * 3;
+    return t->late;
+}
+
+int main(void)
+{
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 223; TCOUNT = 223; BIT SET MODE2 0x20;");
+    for (int k = 0; k < 2000; k++) {
+        int seen = ask(where, one);
+        if (talk.late && !seen)
+            result = 1;
+        talk.late = 0;
+        talk.asked = 0;
+    }
+    asm("BIT CLR MODE2 0x20;");
     return 0;
 }
 ```
