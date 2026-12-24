@@ -19,14 +19,21 @@
 //!   on the entry edge (`i0 < n ? (n - i0 - 1) / s + 1 : 0`, and mirrored downwards). The
 //!   old counter stays an ordinary induction variable of the body.
 //!
-//! Soundness rests on C's rule that signed overflow is undefined (C11 §6.5p5): `i32` in
-//! `sir` is C's `int` (unsigned C types lower to `u32`). The rewritten loop differs from the
-//! original only when the original counter would step past `INT_MAX` or `INT_MIN`: `i <= n`
-//! with `n == INT_MAX`, `i != n` entered with `i > n`, a stride stepping over the bound's
-//! wrap. In the IR's wrapping semantics those originals run for at least 2^31 trips, so
-//! translation validation (bounded at k trips per loop) sees the two sides agree on every
-//! input it checks (`PROVEN-UP-TO-K`). `u32` counters are left alone (their wrap is
-//! defined behaviour). The recorded decision is in model/decisions.yml
+//! Every other step keeps the number of rounds for all values: `trips` counts them without
+//! overflow. Moving a bound by one and reading `!=` as an order do so only while the bound is
+//! not the last value of `int` and the counter starts on the near side of it. Constants show
+//! that directly. With other values the rewrite rests on C's rule that signed overflow is
+//! undefined (C11 §6.5p5; `i32` in `sir` is C's `int`, unsigned C types lower to `u32`), and
+//! the rule helps only if the test is the one way out ([`ends_at_test`]): then `i <= INT_MAX`,
+//! and `i != n` entered with `i > n`, must step the counter past `INT_MAX`. A `break`, a
+//! `return` or a call that does not come back may leave long before that, in a program
+//! without any overflow, and such a loop stays as it is. `u32` counters are left alone (their
+//! wrap is defined behaviour).
+//!
+//! Translation validation finds a loop that wrongly keeps the rewrite and leaves by a second
+//! edge. It leaves out the inputs on which a side runs more than k rounds (`PROVEN-UP-TO-K`),
+//! and takes every call to come back, so it does not see a call that ends the program;
+//! `tests/loops.rs` has that case. The recorded decision is in model/decisions.yml
 //! (ADR-TC-LOOP-CANON).
 
 use crate::ir::*;
@@ -200,6 +207,8 @@ struct Counted {
     inverted: bool,
     /// Already in canonical form.
     canonical: bool,
+    /// See [`ends_at_test`].
+    ends_at_test: bool,
     step: i64,
 }
 
@@ -358,12 +367,57 @@ fn recognise(f: &Function, h: usize) -> Option<Counted> {
         cond,
         inverted,
         canonical: plain && step == 1 && cond == Cond::Lt,
+        ends_at_test: ends_at_test(f, h, &body),
         step,
     })
 }
 
 // TRLC-LINKS: REQ-TC-208
-/// `i <= n` -> `i < n + 1`; `i >= a` -> `i > a - 1` (signed overflow is undefined):
+/// Whether the loop of header `h` ends only when its test says so: no block of `body` leaves it,
+/// it makes no call (which need not come back), and no loop inside it can wait for ever (C lets
+/// us assume that a loop ends unless it accesses volatile objects, C11 §6.8.5p6).
+fn ends_at_test(f: &Function, h: usize, body: &[bool]) -> bool {
+    let blocks = || (0..f.blocks.len()).filter(|b| body[*b]);
+    let stays = |b: usize| {
+        let targets = f.blocks[b].term.targets();
+        !targets.is_empty() && targets.iter().all(|t| body[t.block.0 as usize])
+    };
+    let has = |test: fn(&Inst) -> bool| blocks().any(|b| f.blocks[b].insts.iter().any(test));
+    let calls = has(|i| matches!(i.op, Opcode::Call | Opcode::CallInd));
+    let waits = has(|i| i.flags.vol) && has_inner_loop(f, h, body);
+    !calls && !waits && blocks().all(|b| b == h || stays(b))
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// Whether an edge inside `body` other than that of the latch to `h` goes back.
+fn has_inner_loop(f: &Function, h: usize, body: &[bool]) -> bool {
+    let idom = idoms(f);
+    let back = |b: usize, t: &Target| {
+        t.block.0 as usize != h && dominates(&idom, t.block, Block(b as u32))
+    };
+    (0..f.blocks.len())
+        .filter(|b| body[*b])
+        .any(|b| f.blocks[b].term.targets().iter().any(|t| back(b, t)))
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// Whether the condition of [`bound_adjustment`] holds in the same rounds as that of `l`: by its
+/// constants, or because the loop overflows where it does not.
+fn keeps_rounds(f: &Function, l: &Counted) -> bool {
+    let constant = |v| const_of(f, v).map(|c| c as i32);
+    let by_constants = match (l.cond, constant(l.i0), constant(l.bound)) {
+        (Cond::Lt | Cond::Gt, ..) => true,
+        (Cond::Le, _, Some(n)) => n != i32::MAX,
+        (Cond::Ge, _, Some(n)) => n != i32::MIN,
+        (Cond::Ne, Some(i0), Some(n)) if l.step > 0 => i0 <= n,
+        (Cond::Ne, Some(i0), Some(n)) => i0 >= n,
+        _ => false,
+    };
+    by_constants || l.ends_at_test
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// `i <= n` -> `i < n + 1`; `i >= a` -> `i > a - 1` (where [`keeps_rounds`] allows it):
 /// (bound delta, new condition), or None for an unsupported condition and step.
 fn bound_adjustment(cond: Cond, step: i64) -> Option<(i64, Cond)> {
     match (cond, step > 0) {
@@ -496,7 +550,7 @@ fn canon_one(f: &mut Function, h: usize) -> bool {
     let Some(l) = recognise(f, h) else {
         return false;
     };
-    if l.canonical {
+    if l.canonical || !keeps_rounds(f, &l) {
         return false;
     }
     let Some((delta, ncond)) = bound_adjustment(l.cond, l.step) else {

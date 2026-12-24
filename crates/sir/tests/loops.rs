@@ -157,6 +157,108 @@ fn ne_upward() {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-208
+/// Conditions with a step, a first value and a bound for which the rewritten test would stop
+/// the loop at once: a bound that cannot move by one, a counter beyond the bound of `!=`.
+const ENDS: [(&str, &str, i32, i32); 5] = [
+    ("le", "add", -1, i32::MAX),
+    ("le", "add", i32::MIN, i32::MAX),
+    ("ge", "sub", 1, i32::MIN),
+    ("ne", "add", 5, 3),
+    ("ne", "sub", 3, 5),
+];
+
+/// The loop that counts its rounds in `%6`. `body` goes on to `bb3`, which ends the round, or
+/// elsewhere; `more` are blocks from `bb5` on.
+fn counting(cond: &str, step: &str, (body, more): (&str, &str)) -> sir::Module {
+    let s = format!(
+        "func @f(i32, i32) -> i32 export {{
+bb0(%0: i32, %1: i32):
+  %2: i32 = const 0
+  %9: i32 = const 1
+  br bb1(%0, %2)
+bb1(%3: i32, %4: i32):
+  %5: i1 = cmp.{cond} %3, %1
+  cbr %5, bb2(), bb4()
+bb2():
+  %6: i32 = add %4, %9
+{body}
+bb3():
+  %7: i32 = {step} %3, %9
+  br bb1(%7, %6)
+bb4():
+  ret %4
+{more}}}
+"
+    );
+    sir::parse_module(&s).unwrap_or_else(|e| panic!("{e}\n{s}"))
+}
+
+/// A loop that leaves after two rounds never overflows, so it runs as written.
+// TRLC-LINKS: REQ-TC-208
+#[test]
+fn a_second_way_out_keeps_the_test() {
+    let leave = "  %10: i32 = const 2\n  %11: i1 = cmp.lt %6, %10\n  cbr %11, bb3(), bb5()";
+    for (cond, step, i0, n) in ENDS {
+        let m = counting(cond, step, (leave, "bb5():\n  ret %6\n"));
+        let mut canon = m.clone();
+        assert!(!sir::canon::canon_loops(&mut canon.funcs[0]), "{canon}");
+        let mut all = m.clone();
+        sir::opt::optimize(&mut all);
+        for m in [&m, &all] {
+            let args = [i0, n].map(|v| Val::W(v as u32));
+            let rounds = sir::Interp::new(m).call("f", &args).unwrap();
+            assert_eq!(rounds, Some(Val::W(2)), "{cond} {step} {i0} {n}\n{m}");
+        }
+    }
+}
+
+/// Neither a call nor a wait inside the loop need come back; without them the rewrite stands.
+// TRLC-LINKS: REQ-TC-208
+#[test]
+fn a_round_that_may_not_end_keeps_the_test() {
+    let wait = "bb5():\n  %10: ptr.dm = const 64\n  %11: i32 = load.vol %10\n  \
+                %12: i1 = cmp.ne %11, %2\n  cbr %12, bb3(), bb5()\n";
+    let bodies = [
+        (("  call @stop()\n  br bb3()", ""), false),
+        (("  br bb5()", wait), false),
+        (("  br bb5()", &wait.replace(".vol", "")), true),
+        (("  br bb3()", ""), true),
+    ];
+    for (body, rewritten) in bodies {
+        for (cond, step, ..) in ENDS {
+            let mut m = counting(cond, step, body);
+            let changed = sir::canon::canon_loops(&mut m.funcs[0]);
+            assert_eq!(changed, rewritten, "{m}");
+        }
+    }
+}
+
+/// Constants away from the ends allow the rewrite whatever else leaves the loop.
+// TRLC-LINKS: REQ-TC-208
+#[test]
+fn constants_decide_alone() {
+    let ends = [
+        ("le", "add", 0, i32::MAX - 1, true),
+        ("le", "add", 0, i32::MAX, false),
+        ("ge", "sub", 0, i32::MIN + 1, true),
+        ("ge", "sub", 0, i32::MIN, false),
+        ("ne", "add", 5, 5, true),
+        ("ne", "add", 6, 5, false),
+        ("ne", "sub", 5, 5, true),
+        ("ne", "sub", 4, 5, false),
+    ];
+    for (cond, step, i0, n, rewritten) in ends {
+        let m = counting(cond, step, ("  call @stop()\n  br bb3()", "")).to_string();
+        let consts = format!("  %20: i32 = const {i0}\n  %21: i32 = const {n}\n  br bb1(%20,");
+        let m = m
+            .replace("  br bb1(%0,", &consts)
+            .replace("%3, %1", "%3, %21");
+        let mut m = sir::parse_module(&m).unwrap_or_else(|e| panic!("{e}\n{m}"));
+        let changed = sir::canon::canon_loops(&mut m.funcs[0]);
+        assert_eq!(changed, rewritten, "{cond} {step} {i0} {n}\n{m}");
+    }
+}
+
 #[test]
 fn lt_swapped_and_inverted() {
     let c = up_cases();

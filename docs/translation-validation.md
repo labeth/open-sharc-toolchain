@@ -19,7 +19,8 @@ different?* There are three possible answers:
 
 - **no** — the pass was correct for this function, for every input (`PROVEN`), or for
   every input on which no loop runs more than *k* times (`PROVEN-UP-TO-K`, when the loops
-  could only be checked by unrolling them *k* times);
+  could only be checked by unrolling them *k* times). A call is taken to come back, so a
+  rewrite that is wrong only when a called function ends the program is not found;
 - **yes, here is one** — the solver gives concrete inputs; we run both versions in the
   reference interpreter on those inputs, and if they really differ, compilation stops with
   a `COUNTEREXAMPLE` and a small test case for the compiler developers;

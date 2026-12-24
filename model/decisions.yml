@@ -407,6 +407,34 @@ decisions:
     the original loop run more than 2^31 times.
   - String kernel (kbench) 8 419 -> 6 336 cycles per sample, measured by rewriting the source before.
   - The loop stack keeps the ABI budget of three levels in normal code (docs/abi.md).
+- id: ADR-TC-LOOP-CANON-EXITS
+  title: C's signed-overflow rule moves a loop bound only where the test is the one way out (amends ADR-TC-LOOP-CANON)
+  status: accepted
+  date: '2026-12-24'
+  acceptedBy:
+    actor: Claude Opus 5.6
+    role: ai-decides
+    date: '2026-12-24'
+    statement: 'ADR-TC-LOOP-CANON-EXITS is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-24, not reviewed
+      by the owner. Rationale: the rewrite is wrong without the condition, and loops with another way out cannot
+      become hardware loops anyway. Options considered: (1) never move a variable bound (rejected: `i <= n` is
+      common and would lose the hardware loop), (2) count the rounds in a wider or unsigned value on entry
+      (rejected: more code in every such loop, and the full range of int still does not fit), (3) keep the rewrite
+      where the test is the one way out or constants show it exact (chosen). Cost accepted: a loop with a call or a
+      break and a variable `<=` bound keeps its compare as written.'
+  context: 'ADR-TC-LOOP-CANON turns `i <= n` into `i < n + 1` and `i != n` into `i < n`, because a loop for which that
+    differs would step its int counter past the end of the range, which C does not define. That is so only if the loop
+    runs on until its test fails. A loop that leaves earlier (break, return, a call that does not come back, an inner
+    loop that waits for ever) overflows nothing, but n + 1 wraps and the loop ran no round.'
+  decision: 'Alternative 3: `canon_loops` moves a bound by one, or reads `!=` as an order, only if constants show the
+    number of rounds unchanged, or if no edge of the body leaves the loop, it makes no call, and it has no inner loop
+    together with a volatile access. Every other loop stays as written.'
+  consequences:
+  - A known range of the bound, or a test of it before the loop, is not used yet; such loops stay compare-and-branch.
+  - An inner loop without volatile accesses is taken to end, also one written `while (1)`; if it hangs in the source,
+    the compiled program may go on instead.
+  - Translation validation finds the fault in a loop that leaves by an edge, not in one whose call ends the program
+    (docs/translation-validation.md).
 - id: ADR-TC-IFCONV
   title: If-conversion speculates only pure, cheap arms and loads of words the head already accesses
   status: accepted

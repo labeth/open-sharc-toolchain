@@ -1780,19 +1780,26 @@ requirements:
 - id: REQ-TC-208
   title: Counted-loop canonicalisation
   text: When the optimiser canonicalises a counted loop, the toolchain shall rewrite the loop to a header holding only
-    the exit compare of a counter stepped by one against a loop-invariant bound only where C's signed-overflow rule or
-    the operand types prove the trip count unchanged.
-  status: verified
+    the exit compare of a counter stepped by one against a loop-invariant bound only where the trip count is proven
+    unchanged by constants, by the operand types, or by C's signed-overflow rule in a loop with no way out but its
+    test.
+  status: approved
+  notes: |-
+    Until 2026-12-24 the signed-overflow rule was applied to every loop. A loop that leaves by a break, a return or a
+    call that does not come back overflows nothing, and with a bound at the end of int it ran no round
+    (ADR-TC-LOOP-CANON-EXITS).
+    AI approved: Claude Opus 5.6 2026-12-24 (AI decides, RISK-TC-AI-DECIDES): the wording now names the condition under which the rule holds.
   realizes:
   - CAP-TC-COMPILE
   category: functional
-  rationale: ADR-TC-LOOP-CANON.
+  rationale: ADR-TC-LOOP-CANON, ADR-TC-LOOP-CANON-EXITS.
   appliesTo:
   - FU-TC-SIR-LOOPOPT
   - FLOW-TC-COMPILE-PASSES
   verificationMethods:
   - test
-  verificationCriteria: sir tests/loops.rs (each handled shape and the rejected ones; interpreter equality) and
+  verificationCriteria: sir tests/loops.rs (each handled shape and the rejected ones; bounds at the ends of int in
+    loops with a second way out, a call or a wait; interpreter equality), sharc-cc tests/loop_table.rs and
     sharc-cc-tv tests/corpus.rs on canon_loops.
 - id: REQ-TC-209
   title: Full unrolling budget
@@ -5315,7 +5322,8 @@ requirements:
   - test
   verificationCriteria: sharc-cc unit tests, sharc-cc-tv -fvalidate on zero-start and `RND(FLOAT BY k)` reproducers
     (0 counterexamples), 30/30 bit-identical 2146x avc benchmark hashes including `dknoise`, and sharc-cc
-    tests/loop_counts.rs (loops of every counting form with constant and variable bounds and guards, run at their limits).
+    tests/loop_counts.rs (loops of every counting form with constant and variable bounds and guards, run at their
+    limits) and tests/loop_table.rs (every comparison with every step, sign and way into the loop).
 - id: REQ-TC-622
   title: Entry-twin deduplication, shared alias guard temps, and compact ring disjointness
   text: When the compiler compiles a translation unit, the toolchain shall deduplicate hardware-loop pointers

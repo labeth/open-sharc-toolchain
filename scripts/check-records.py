@@ -64,12 +64,12 @@ def stale_crates() -> list[str]:
 # TRLC-LINKS: REQ-TC-1617
 def stale_models() -> list[str]:
     """The Quint models whose record is of another text."""
-    found = set()
-    for record, key in QUINT.items():
-        for row in json.loads(record.read_text())[key]:
-            text = (MODEL / row["qntFile"]).read_bytes()
-            if hashlib.sha256(text).hexdigest() != row["qntSha256"]:
-                found.add(f"{record.relative_to(ROOT)}: {row['qntFile']} has changed since its runs were recorded")
+    rows = [(record, row) for record, key in QUINT.items() for row in json.loads(record.read_text())[key]]
+    found = {
+        f"{record.relative_to(ROOT)}: {row['qntFile']} has changed since its runs were recorded"
+        for record, row in rows
+        if hashlib.sha256((MODEL / row["qntFile"]).read_bytes()).hexdigest() != row["qntSha256"]
+    }
     return sorted(found)
 
 
