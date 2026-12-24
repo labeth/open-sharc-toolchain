@@ -290,6 +290,16 @@ delayed branch; the loop closes at the end address when no branch is taken or pe
 branch out of a loop body does not pop the loop stack (6 deep). Before `finish_loops`, the
 `LoopEnd` pseudo is the loop end. A return address a call pushes counts as equal on both
 sides (returning after the call sequence is the fact checked, not the code address).
+
+The answer to a condition is kept on a path as long as a side holds the status value or could
+make it again: every value it was computed from is in a register or is a loaded constant (a
+program may load the constant again for each question). When only one side has returned and
+the other comes back to a state it was in, with every condition already answered, that side
+never returns: a counterexample, although no state at a return differs. An endless loop that
+makes a new value in every round reaches the budget instead (`UNKNOWN`).
+`tests/mir_same_question.rs` checks both on the branches of the runtime's
+`__sharc_fdiv_special`, with 96 seeded faults judged by the machine-IR simulator.
+
 `tests/mir_reorder.rs` checks that swaps of independent instructions pass and swaps of
 dependent ones are rejected.
 
