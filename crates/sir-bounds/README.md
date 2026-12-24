@@ -14,8 +14,8 @@
 >    while (i > 0u) { i--; (x + 14)[i + d] = 3.0f; }
 >    ```
 >
-> The first two are in every release up to v0.3.2. The third was found in a later version; the
-> releases were not tried with it. The second and the third occur in ordinary C code. Do not rely on
+> The first two are in every release up to v0.3.2. The third was found in a development
+> version that is not published; the releases were not tried with it yet. The second and the third occur in ordinary C code. Do not rely on
 > a verdict of this tool alone. The faults are being mended, and a test with random programs is being
 > added.
 
