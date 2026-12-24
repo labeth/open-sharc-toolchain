@@ -503,6 +503,9 @@ int main(void)
 `result` is 7. With `-O2` and with `-Os`: 0, on both processors. The loop never writes the word, but
 the code writes back the value from before the loop.
 
+`total` is neither volatile nor atomic. It counts as a fault all the same: the loop never writes the
+word, and a compiler may not add a write that the program does not make (C11 5.1.2.4, note 13).
+
 ```c
 #include <sharc.h>
 
