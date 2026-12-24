@@ -1,13 +1,23 @@
 # sir-bounds: static bounds checking over sir
 
-> **sir-bounds is a check, not a proof.** Two faults are known, in every release up to v0.3.2, in
-> which it reports an access outside its object as PROVEN-IN-BOUNDS:
+> **sir-bounds is a check that finds many mistakes, not a proof.** Three faults are known in which
+> it reports an access outside its object as PROVEN-IN-BOUNDS:
 >
 > 1. a loop that is entered from two places with different start pointers, for example by `goto`;
-> 2. two loops in a row, the second of which goes on with the pointer and the counter of the first.
+> 2. two loops in a row, the second of which goes on with the pointer and the counter of the first;
+> 3. an index that is the sum of an unsigned counter and a value that can be negative, both known
+>    only at run time. This writes `x[-1]` when bit 7 of `v` is clear:
 >
-> The second one occurs in ordinary C code. Do not rely on its verdict alone. Both are being mended,
-> and a test with random programs is being added.
+>    ```c
+>    int d = v & 128u ? -8 : -15;
+>    unsigned i = 13u;
+>    while (i > 0u) { i--; (x + 14)[i + d] = 3.0f; }
+>    ```
+>
+> The first two are in every release up to v0.3.2. The third was found in a later version; the
+> releases were not tried with it. The second and the third occur in ordinary C code. Do not rely on
+> a verdict of this tool alone. The faults are being mended, and a test with random programs is being
+> added.
 
 Checks that every load and store of a program stays inside the object it points to, by
 abstract interpretation of the program's `sir` (the compiler's middle language), and reports
