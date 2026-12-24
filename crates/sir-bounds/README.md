@@ -2,7 +2,7 @@
 
 > **More than ten faults are known in `sir-bounds` that make it report an access as PROVEN-IN-BOUNDS
 > although it can leave its object; a rewrite of its rules is in work, and until then no verdict of
-> it is to be trusted.** Two of them are confirmed in v0.3.2. The others were found in a development
+> it is to be trusted.** Three of them are confirmed in v0.3.2. The others were found in a development
 > version that is not published; the releases were not tried with them yet. Some occur in ordinary C
 > code.
 
