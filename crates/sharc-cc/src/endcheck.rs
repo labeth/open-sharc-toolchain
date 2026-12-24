@@ -134,7 +134,7 @@ pub fn check(mf: &MFunc) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::Cc;
+    use crate::mir::{AsmBlock, Cc};
 
     fn func(returns: bool, insts: Vec<MI>) -> Result<(), String> {
         check(&MFunc {
@@ -183,7 +183,14 @@ mod tests {
             vec![MI::Label(1), MI::Jump(None, 1, true), MI::Nop, MI::Nop],
         )
         .unwrap();
-        func(true, vec![MI::Raw("RTS;".into())]).unwrap();
+        let assembly = AsmBlock {
+            template: "RTS;".into(),
+            ops: Vec::new(),
+            clobbers: Vec::new(),
+        };
+        for last in [MI::Raw("RTS;".into()), MI::Asm(Box::new(assembly))] {
+            func(true, vec![last]).unwrap();
+        }
     }
 
     // TRLC-LINKS: REQ-TC-1616
