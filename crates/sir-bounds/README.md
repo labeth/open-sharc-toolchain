@@ -2,9 +2,7 @@
 
 > **More than ten faults are known in `sir-bounds` that make it report an access as PROVEN-IN-BOUNDS
 > although it can leave its object; a rewrite of its rules is in work, and until then no verdict of
-> it is to be trusted.** Three of them are confirmed in v0.3.2. The others were found in a development
-> version that is not published; the releases were not tried with them yet. Some occur in ordinary C
-> code.
+> it is to be trusted.** All of them are confirmed in v0.3.2, and some occur in ordinary C code.
 
 Checks that every load and store of a program stays inside the object it points to, by
 abstract interpretation of the program's `sir` (the compiler's middle language), and reports
