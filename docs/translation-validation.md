@@ -391,6 +391,26 @@ passes without them:
   source re-enters the body while the result leaves the loop (and its loop stack grows on
   every outer iteration).
 
+### Undecided functions of the run-time library
+
+In `rt.c` the MIR check gives up (`UNKNOWN`: too many states, branches or values) on one or
+more machine steps of these functions: `memcpy`, `memmove`, `memset`, `memcmp`, `strcpy`,
+`strcmp`, `strlen`; the integer divisions and remainders (`__sharc_udiv`, `__sharc_urem`,
+`__sharc_sdiv`, `__sharc_srem`, and `_udivmod64` of the 64-bit ones); `__sharc_fsqrt`; and the
+conversions of `unsigned long long` to `float` and `__f40`. This is no fault found and no
+proof either. What checks them is the simulator, for both processors, with rt.c compiled at
+`-Os` (as in the library) and at `-O2`:
+
+- `crates/sharc-cc/tests/rt_memory_sim.rs`: the memory and string functions, 3544 calls at
+  each level on each processor (every start and length up to 7 words, overlapping where the
+  function allows it) against a model on an array;
+- `crates/sharc-cc/tests/rt_sim.rs`: 22 arithmetic helpers, 40 random argument lists each at
+  each level on each processor, against the interpreter; 488 integers of 64 bits converted to
+  `__f40`, signed and unsigned, likewise; and as the library has them, for
+  each processor, 3196 divisions and 5015 square roots, special operands included.
+
+Tests of chosen values prove nothing about the others.
+
 ### Cost
 
 See `crates/sharc-cc-tv/README.md` for the corpus results and times. Most passes are
