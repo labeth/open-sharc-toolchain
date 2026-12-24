@@ -1,10 +1,10 @@
 # sir-bounds: static bounds checking over sir
 
-> **A check, not a proof.** Known fault, in every release up to v0.3.2: a loop that can be entered
-> by two ways, with different start pointers, can be judged by only one of them, so an access
-> outside its object can be reported as PROVEN-IN-BOUNDS. It was shown with a program written in
-> `sir`; fourteen loops written in C did not reach it, which does not rule it out for other C code.
-> More tests of this tool are still being written.
+> **A check, not a proof.** Known fault, in every release up to v0.3.2: in a loop that is entered
+> from two places with different start pointers, for example by `goto`, an access outside its
+> object can be reported as PROVEN-IN-BOUNDS. It was shown with programs in C and in `sir`. Loops
+> written with `for`, `while`, `do` and `switch` did not reach it in our tests, which does not rule
+> it out for others. More tests of this tool are still being written.
 
 Checks that every load and store of a program stays inside the object it points to, by
 abstract interpretation of the program's `sir` (the compiler's middle language), and reports
