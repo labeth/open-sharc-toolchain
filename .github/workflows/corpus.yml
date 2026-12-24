@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '17 4 * * 1'
   workflow_dispatch:
+  # temporary: a workflow that is not on main yet starts only by a push
+  push:
+    branches: [merge-0.4-ci]
 permissions:
   contents: read
 concurrency:
