@@ -30,6 +30,7 @@ tool as an error. Install the tools once:
 | `shell` | shellcheck `--severity=warning` on tracked `*.sh` | yes | |
 | `python` | ruff on tracked `*.py` | yes | `ruff.toml` |
 | `actions` | actionlint on `.github/workflows` | yes | |
+| `records` | `scripts/check-records.py`: the hashes in the records of the Kani proofs and Quint models against the sources; runs no proof | yes | |
 | `c` | C: host compile with `-Wall -Wextra -Wconversion -Werror`, clang-tidy, cppcheck | yes | `scripts/c-check.sh`, `.clang-tidy` |
 
 CI also runs, in their own jobs: Miri (`scripts/miri.sh`, nightly), a fuzzing smoke run

@@ -5,7 +5,7 @@
 #   scripts/lint.sh            all steps
 #   scripts/lint.sh clippy deny   only these steps
 #
-# Steps: fmt clippy nostd ratchet deny machete typos shell python actions c
+# Steps: fmt clippy nostd ratchet deny machete typos shell python actions records c
 # A tool that is not installed is skipped with a note; SHARC_TEST_REQUIRE=1, as in CI and for
 # a run whose result counts, makes a missing tool an error (as for the tests, docs/ci.md). Install: cargo install --locked cargo-deny@0.22.3 cargo-machete@0.9.1
 # typos-cli@1.40.0; pip install --user ruff; go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7.
@@ -117,12 +117,15 @@ s_actions() {
     [ -d .github/workflows ] || return 0
     run actionlint
 }
+s_records() { # the hashes in the records of the Kani proofs and Quint models; runs no proof
+    run python3 scripts/check-records.py
+}
 s_c() {
     [ -x scripts/c-check.sh ] || return 0
     run scripts/c-check.sh
 }
 
-ALL=(fmt clippy nostd ratchet deny machete typos shell python actions c)
+ALL=(fmt clippy nostd ratchet deny machete typos shell python actions records c)
 STEPS=("$@")
 [ ${#STEPS[@]} -gt 0 ] || STEPS=("${ALL[@]}")
 for CUR in "${STEPS[@]}"; do

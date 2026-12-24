@@ -281,7 +281,7 @@ jobs:
 
   lint:
     # The scripts/lint.sh steps not run above: the lint ratchet (lint-ratchet.toml), unused
-    # dependencies, spelling, shell, Python and workflow checks (docs/static-analysis.md).
+    # dependencies, spelling, shell, Python and workflow checks, stale proof records (docs/static-analysis.md).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -309,9 +309,9 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: ruff
         run: pipx install ruff==0.17.6
-      - name: ratchet, machete, typos, shellcheck, ruff, actionlint
+      - name: ratchet, machete, typos, shellcheck, ruff, actionlint, records of the proofs
         working-directory: open-sharc-toolchain
-        run: scripts/lint.sh ratchet machete typos shell python actions c
+        run: scripts/lint.sh ratchet machete typos shell python actions records c
 
   fuzz:
     # weekly and manual only (saves Actions minutes)
