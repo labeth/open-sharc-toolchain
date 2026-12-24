@@ -2132,6 +2132,9 @@ fn transfer(c: &mut Ctl, jump: Option<(usize, bool)>) -> Option<usize> {
     jump_to(c, jump).or(landed)
 }
 
+/// How many control steps [`Run::circles`] follows.
+const CIRCLE_STEPS: usize = 16;
+
 /// One side of the product: its program and the shared terms.
 struct Run<'a> {
     p: &'a Prog,
@@ -2392,6 +2395,21 @@ impl<'a> Run<'a> {
             }
         }
         Adv::Fail("no control action within 10000 instructions".into())
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// Whether the run from this state comes back to a state it was in without a decision
+    /// that is still open: then nothing can end it.
+    fn circles(&mut self, (c, d): SideRef, dec: &Dec) -> bool {
+        let mut at = (c.clone(), d.clone());
+        let mut seen = HashSet::new();
+        while seen.len() < CIRCLE_STEPS && seen.insert(at.clone()) {
+            match self.advance((&at.0, &at.1), dec) {
+                Adv::Step(c, d) if !c.done => at = (c, d),
+                _ => return false,
+            }
+        }
+        seen.len() < CIRCLE_STEPS
     }
 
     // TRLC-LINKS: REQ-TC-100
@@ -2757,15 +2775,21 @@ fn holder_of(t: &Terms, d: &Data, x: Tid) -> Option<Res> {
 }
 
 // TRLC-LINKS: REQ-TC-100
+/// Whether value `x` is a loaded constant: no register needs to hold it, since a later
+/// instruction can load the same value again.
+fn is_constant(t: &Terms, x: Tid) -> bool {
+    matches!(&t.nodes[x as usize], Node::App(_, _, args) if args.is_empty())
+}
+
+// TRLC-LINKS: REQ-TC-100
 /// Whether flag term `f` can still be read or recomputed from live resources in `d`.
 fn flag_live_in(t: &Terms, d: &Data, f: Tid) -> bool {
     if holder_of(t, d, f).is_some() {
         return true;
     }
+    let available = |&a: &Tid| is_constant(t, a) || holder_of(t, d, a).is_some();
     match &t.nodes[f as usize] {
-        Node::App(_, _, args) => {
-            !args.is_empty() && args.iter().all(|&a| holder_of(t, d, a).is_some())
-        }
+        Node::App(_, _, args) => !args.is_empty() && args.iter().all(available),
         _ => false,
     }
 }
@@ -2790,6 +2814,18 @@ struct Kept {
     /// A "more than k" trip decision (not kept from step to step) was taken while apart: a
     /// difference found then is only UNKNOWN.
     drift: bool,
+}
+
+impl Kept {
+    // TRLC-LINKS: REQ-TC-100
+    /// What is decided on the path to this state.
+    fn decided(&self) -> Dec {
+        Dec {
+            cond: self.cond.iter().map(|(k, (v, _))| (*k, *v)).collect(),
+            count: self.count.clone(),
+            ..Dec::default()
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-100
@@ -2900,19 +2936,48 @@ impl Product<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-100
-    /// Steps both sides under every decision they need.
+    /// One side has returned and the other runs in a circle on this path: the states at the
+    /// return, which are all that is compared otherwise, never come to be compared.
+    fn never_returns(
+        &mut self,
+        ((cb, db), (ca, da)): (SideRef, SideRef),
+        kept: &Kept,
+        trail: &[String],
+    ) -> Option<MirVerdict> {
+        let (p, side, name) = match (cb.done, ca.done) {
+            (true, false) => (self.pa, (ca, da), "after"),
+            (false, true) => (self.pb, (cb, db), "before"),
+            _ => return None,
+        };
+        let mut run = Run::new(p, &mut self.t, self.k);
+        if !run.circles(side, &kept.decided()) {
+            return None;
+        }
+        let text = format!(
+            "{}: only one side returns, {} runs in a circle at {}",
+            show(trail),
+            name,
+            side.0.pc
+        );
+        Some(if kept.drift {
+            MirVerdict::Unknown(text)
+        } else {
+            MirVerdict::Counterexample(text)
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// Steps both sides under every decision they need (none if only one can ever return).
     fn step_all(
         &mut self,
         sides: (SideRef, SideRef),
         kept: &Kept,
         (trail, steps): (&[String], usize),
     ) -> Option<MirVerdict> {
-        let start = Dec {
-            cond: kept.cond.iter().map(|(k, (v, _))| (*k, *v)).collect(),
-            count: kept.count.clone(),
-            ..Dec::default()
-        };
-        let mut decs: Vec<Dec> = vec![start];
+        if let Some(v) = self.never_returns(sides, kept, trail) {
+            return Some(v);
+        }
+        let mut decs: Vec<Dec> = vec![kept.decided()];
         let mut expanded = 0usize;
         while let Some(dec) = decs.pop() {
             expanded += 1;

@@ -257,6 +257,87 @@ fn float_division_many_cases() {
     }
 }
 
+/// `_sharc_fdiv_special` as rt.c has it, under a name of its own.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn special_source() -> String {
+    let from = libsharc_rt::RT_C
+        .find("float _sharc_fdiv_special(")
+        .unwrap();
+    let body = &libsharc_rt::RT_C[from..];
+    let body = &body[..body.find("\n}\n").unwrap() + 3];
+    format!(
+        "typedef unsigned int u32;\ntypedef union {{ float f; u32 u; }} fbits;\n#define F_NAN 0xFFFFFFFFu\nfloat _sharc_fdiv_special(float, float);\n__attribute__((noinline)) {}",
+        body.replace("_sharc_fdiv_special", "special")
+    )
+}
+
+/// Operands of every class that `_sharc_fdiv_special` tells apart: both signs, a biased
+/// exponent of 0, 255 or between, a fraction of zero or not.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn division_classes() -> Vec<u32> {
+    let exponents = [0u32, 1, 127, 254, 255];
+    let fractions = [0u32, 1, 0x40_0000, 0x7F_FFFF];
+    let parts = exponents
+        .iter()
+        .flat_map(|e| fractions.map(|m| (e << 23) | m));
+    parts.flat_map(|x| [x, x | (1 << 31)]).collect()
+}
+
+/// The quotients of all pairs of `xs` by `function`, compiled with `flags`.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn special_quotients(xs: &[u32], function: &str, flags: [&str; 2]) -> Vec<u32> {
+    let n = xs.len();
+    let src = format!(
+        "{}\nu32 x[{n}] = {{ {} }};\nu32 q[{n}][{n}];\nint main(void) {{ for (int i = 0; i < {n}; i++) for (int k = 0; k < {n}; k++) {{ fbits a, b, r; a.u = x[i]; b.u = x[k]; r.f = {function}(a.f, b.f); q[i][k] = r.u; }} return 0; }}\n",
+        special_source(),
+        words(xs)
+    );
+    let o = sharc_cc::driver::parse_args(&flags.map(String::from)).unwrap();
+    let (_, _, s, exe) = simrun::run_c_program_opts(&[("s.c", &src)], &o).unwrap();
+    let q = exe.symbols.iter().find(|x| x.name == "_q").unwrap().value;
+    (0..(n * n) as u32)
+        .map(|k| s.read_dm32(q + k).unwrap())
+        .collect()
+}
+
+/// Compares the quotients of `function` compiled with `flags` with those `sir::arith::fdiv`
+/// defines, for every pair of `xs` with a special operand; returns how many there are.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn compare_special(xs: &[u32], function: &str, flags: [&str; 2]) -> usize {
+    let is_special = |x: u32| matches!((x >> 23) & 0xFF, 0 | 255);
+    let got = special_quotients(xs, function, flags);
+    let pairs = xs.iter().flat_map(|a| xs.iter().map(move |b| (*a, *b)));
+    let mut compared = 0;
+    for ((a, b), got) in pairs.zip(got) {
+        if is_special(a) || is_special(b) {
+            let [wa, wb] = [a, b].map(sir::arith::f32_to_40);
+            let q = sir::arith::fdiv(wa, wb, sir::arith::FMode::ABI);
+            let want = sir::arith::f40_to_32(q);
+            assert_eq!(got, want, "{function} {flags:?}: {a:08X} / {b:08X}");
+            compared += 1;
+        }
+    }
+    compared
+}
+
+/// `_sharc_fdiv_special`, the library's own and its source compiled at every level, for
+/// both processors, for every pair of classes with a special operand.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+#[test]
+fn special_division_of_every_class_at_every_level() {
+    let xs = division_classes();
+    let processors = ["-mcpu=adsp-2146x", "-mcpu=adsp-2156x"];
+    let levels = ["-O0", "-O1", "-O2", "-O3", "-Os"];
+    let flags = processors
+        .iter()
+        .flat_map(|cpu| levels.map(|level| [level, *cpu]));
+    for f in flags {
+        for function in ["special", "_sharc_fdiv_special"] {
+            assert_eq!(compare_special(&xs, function, f), 1024);
+        }
+    }
+}
+
 /// The inputs of the square-root test: specials, random significands over the whole
 /// exponent range, exact squares and inputs next to a rounding midpoint.
 // TRLC-LINKS: REQ-TC-052, REQ-TC-070
