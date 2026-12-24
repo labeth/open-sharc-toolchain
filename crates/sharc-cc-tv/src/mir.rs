@@ -2133,7 +2133,7 @@ fn transfer(c: &mut Ctl, jump: Option<(usize, bool)>) -> Option<usize> {
 }
 
 /// How many control steps [`Run::circles`] follows.
-const CIRCLE_STEPS: usize = 16;
+const CIRCLE_STEPS: usize = 64;
 
 /// One side of the product: its program and the shared terms.
 struct Run<'a> {
@@ -2923,7 +2923,8 @@ impl Product<'_> {
             .seen
             .insert((cb.clone(), ca.clone(), db.clone(), da.clone(), kept.clone()))
         {
-            return None;
+            // A side that runs in a circle comes back to a state like this one.
+            return self.never_returns(((&cb, &db), (&ca, &da)), &kept, &trail);
         }
         *steps += 1;
         if let Some(v) = self.over_budget(*steps) {
@@ -2967,16 +2968,13 @@ impl Product<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-100
-    /// Steps both sides under every decision they need (none if only one can ever return).
+    /// Steps both sides under every decision they need.
     fn step_all(
         &mut self,
         sides: (SideRef, SideRef),
         kept: &Kept,
         (trail, steps): (&[String], usize),
     ) -> Option<MirVerdict> {
-        if let Some(v) = self.never_returns(sides, kept, trail) {
-            return Some(v);
-        }
         let mut decs: Vec<Dec> = vec![kept.decided()];
         let mut expanded = 0usize;
         while let Some(dec) = decs.pop() {
