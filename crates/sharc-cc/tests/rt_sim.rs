@@ -42,11 +42,16 @@ impl Rng {
     }
 }
 
-fn rt_asm() -> String {
-    // As the driver builds it (-Os, hot helpers at -O2).
-    let o = sharc_cc::driver::runtime_opts();
-    let m = sharc_cc::c_to_sir(libsharc_rt::RT_C, "rt.c", &o).unwrap();
-    sharc_cc::compile(&m).unwrap()
+/// The levels and processors rt.c is tested at. The driver builds the library at -Os.
+const RT_BUILDS: [[&str; 2]; 4] = [
+    ["-Os", "-mcpu=adsp-2146x"],
+    ["-O2", "-mcpu=adsp-2146x"],
+    ["-Os", "-mcpu=adsp-2156x"],
+    ["-O2", "-mcpu=adsp-2156x"],
+];
+
+fn rt_asm(o: &sharc_cc::driver::Opts) -> String {
+    sharc_cc::driver::to_asm(libsharc_rt::RT_C, "rt.c", o).unwrap()
 }
 
 fn host(name: &str, args: &[Val]) -> (u32, u32) {
@@ -108,9 +113,10 @@ fn rand_args(rng: &mut Rng, name: &str, tys: &[Type]) -> Vec<Val> {
         .collect()
 }
 
-/// The compiled run-time library and the number of random cases per helper.
+/// The compiled run-time library, its processor and the number of random cases per helper.
 struct RtRun<'a> {
     asm: &'a str,
+    cpu: sharc_isa::target::Cpu,
     n: usize,
 }
 
@@ -119,7 +125,7 @@ struct RtRun<'a> {
 // TRLC-LINKS: REQ-TC-052, REQ-TC-070, REQ-TC-217
 fn helper_fails(run: &RtRun, h: &Helper, rng: &mut Rng) -> Vec<String> {
     let (name, tys, wide) = *h;
-    let l = simrun::build(run.asm, name).unwrap_or_else(|e| panic!("{}", e));
+    let l = simrun::build_for(run.asm, name, run.cpu).unwrap_or_else(|e| panic!("{}", e));
     let mut fails = Vec::new();
     for _ in 0..run.n {
         let args = rand_args(rng, name, tys);
@@ -138,26 +144,91 @@ fn helper_fails(run: &RtRun, h: &Helper, rng: &mut Rng) -> Vec<String> {
     fails
 }
 
+/// Every helper of rt.c compiled at -Os and -O2 for both processors, on random arguments.
 // TRLC-LINKS: REQ-TC-052, REQ-TC-070, REQ-TC-217
 #[test]
 fn runtime_helpers_match_interpreter() {
-    let asm = rt_asm();
     let n: usize = std::env::var("SHARC_RT_CASES")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(40);
-    let run = RtRun { asm: &asm, n };
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
-    let fails: Vec<String> = HELPERS
+    for flags in RT_BUILDS {
+        let o = sharc_cc::driver::parse_args(&flags.map(String::from)).unwrap();
+        let asm = rt_asm(&o);
+        let run = RtRun {
+            asm: &asm,
+            cpu: o.cpu,
+            n,
+        };
+        let fails: Vec<String> = HELPERS
+            .iter()
+            .flat_map(|h| helper_fails(&run, h, &mut rng))
+            .collect();
+        assert!(
+            fails.is_empty(),
+            "{flags:?}: {} mismatches:\n{}",
+            fails.len(),
+            fails[..fails.len().min(30)].join("\n")
+        );
+    }
+}
+
+/// The 40-bit value nearest to `v` (ties to even), negated if `negative`.
+fn f40_of_int(negative: bool, v: u64) -> u64 {
+    if v == 0 {
+        return 0;
+    }
+    let exponent = u64::from(63 - v.leading_zeros());
+    // the leading one at bit 63; the significand is the upper 32 bits
+    let aligned = v << (63 - exponent);
+    let (kept, rest) = (aligned >> 32, aligned & 0xFFFF_FFFF);
+    let up = rest > 1 << 31 || (rest == 1 << 31 && kept & 1 == 1);
+    // a carry out of the significand goes into the exponent
+    let magnitude = ((126 + exponent) << 31) + kept + u64::from(up);
+    (u64::from(negative) << 39) | magnitude
+}
+
+/// The conversions of 64-bit integers to `__f40`, on powers of two, their neighbours, ties
+/// and random values, with rt.c compiled at -Os and -O2 for both processors.
+// TRLC-LINKS: REQ-TC-1464
+#[test]
+fn wide_integers_convert_to_the_nearest_f40() {
+    let mut rng = Rng(0x40B1_7000_0000_0005);
+    let edges = (0..64).flat_map(|k| [1u64 << k, (1 << k) - 1, (1 << k) | 1, (3 << k) >> 1]);
+    let ties = (0..32).map(|k| (0x1_8000_0001u64 << k) | (1 << k >> 1));
+    let random = (0..200).map(|k| rng.next() >> (k % 60));
+    let xs: Vec<u64> = edges.chain(ties).chain(random).collect();
+    let n = xs.len();
+    let halves: Vec<u32> = xs
         .iter()
-        .flat_map(|h| helper_fails(&run, h, &mut rng))
+        .flat_map(|x| [*x as u32, (x >> 32) as u32])
         .collect();
-    assert!(
-        fails.is_empty(),
-        "{} mismatches:\n{}",
-        fails.len(),
-        fails[..fails.len().min(30)].join("\n")
+    let src = format!(
+        "{}\nunsigned x[{}] = {{ {} }};\n__f40 u[{n}], i[{n}];\nint go(void) {{ for (int k = 0; k < {n}; k++) {{ u64 v = (u64)x[2 * k + 1] << 32 | x[2 * k]; u[k] = _sharc_ul2x(v); i[k] = _sharc_l2x((i64)v); }} return 0; }}\n",
+        libsharc_rt::RT_C,
+        2 * n,
+        words(&halves)
     );
+    for flags in RT_BUILDS {
+        let o = sharc_cc::driver::parse_args(&flags.map(String::from)).unwrap();
+        let asm = sharc_cc::driver::to_asm(&src, "rt.c", &o).unwrap();
+        let l = simrun::build_for(&asm, "_go", o.cpu).unwrap();
+        let (_, _, _, s) = simrun::run(&l, &[], 0).unwrap();
+        let read = |name: &str, k: u32| {
+            let at = l.sym(name) + 2 * k;
+            [at, at + 1].map(|a| s.read_dm32(a).unwrap())
+        };
+        for (k, x) in (0u32..).zip(&xs) {
+            let signed = *x as i64;
+            let want = [
+                f40_of_int(false, *x),
+                f40_of_int(signed < 0, signed.unsigned_abs()),
+            ];
+            let want = want.map(sir::arith::f40_words);
+            assert_eq!([read("_u", k), read("_i", k)], want, "{flags:?}: {x:#x}");
+        }
+    }
 }
 
 /// Words as a C initializer list.
@@ -237,7 +308,17 @@ fn float_division_many_cases() {
         words(&xa),
         words(&xb)
     );
-    let (_, cycles, s, exe) = simrun::run_c_program(&[("d.c", &src)]).unwrap();
+    for cpu in ["-mcpu=adsp-2146x", "-mcpu=adsp-2156x"] {
+        compare_divisions(&src, cpu, &pairs);
+    }
+}
+
+/// Runs the division program `src` on processor `cpu` and compares its quotients of `pairs`.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn compare_divisions(src: &str, cpu: &str, pairs: &[(u32, u32)]) {
+    let n = pairs.len();
+    let o = sharc_cc::driver::parse_args(&[cpu.into()]).unwrap();
+    let (_, cycles, s, exe) = simrun::run_c_program_opts(&[("d.c", src)], &o).unwrap();
     eprintln!(
         "{} divisions: {} cycles ({:.0} per division)",
         n,
@@ -391,7 +472,17 @@ fn float_sqrt_many_cases() {
         "union u {{ unsigned w; float f; }};\nfloat _sharc_fsqrt(float);\nunion u xa[{n}] = {{ {} }};\nunsigned q[{n}];\nint main(void) {{ for (int k = 0; k < {n}; k++) {{ union u t; t.f = _sharc_fsqrt(xa[k].f); q[k] = t.w; }} return 0; }}\n",
         words(&xs)
     );
-    let (_, cycles, s, exe) = simrun::run_c_program(&[("s.c", &src)]).unwrap();
+    for cpu in ["-mcpu=adsp-2146x", "-mcpu=adsp-2156x"] {
+        compare_roots(&src, cpu, &xs);
+    }
+}
+
+/// Runs the square-root program `src` on processor `cpu` and compares its roots of `xs`.
+// TRLC-LINKS: REQ-TC-052, REQ-TC-070
+fn compare_roots(src: &str, cpu: &str, xs: &[u32]) {
+    let n = xs.len();
+    let o = sharc_cc::driver::parse_args(&[cpu.into()]).unwrap();
+    let (_, cycles, s, exe) = simrun::run_c_program_opts(&[("s.c", src)], &o).unwrap();
     eprintln!(
         "{} square roots: {} cycles ({:.0} per call)",
         n,
