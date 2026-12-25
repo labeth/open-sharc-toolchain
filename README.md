@@ -16,7 +16,7 @@ The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
 > **Known problem: this compiler can turn a correct program into wrong code, at every `-O` setting,
-> `-O0` included.** Twenty such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
+> `-O0` included.** Twenty-two such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
 > rely on its results without checking them. See [Known problems](#known-problems).
 
 ## Why this exists
@@ -368,7 +368,7 @@ verified on a real chip yet.
 The compiler can turn a correct program into wrong code without a message, at every `-O` setting.
 `-O0` does not turn the optimiser off: `-O`, `-O0`, `-O1` and `-O3` all mean `-O2`, the default.
 
-Twenty faults are known. For each there is a complete program in
+Twenty-two faults are known. For each there is a complete program in
 [`docs/known-problems.md`](docs/known-problems.md). All were run in the simulator only, not on a
 chip. The first ten were compiled for the ADSP-2146x with v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
 at every setting; with these releases they were not run for the ADSP-2156x. The five releases gave
@@ -387,7 +387,7 @@ the same results:
 | 9 | the same with an inner loop, and a store just after it | wrong number of rounds | wrong | right |
 | 10 | pointers to overlapping structures or unions that move in a loop | wrong memory contents | wrong | right |
 
-The other ten were compiled with the same five releases for both processors, with `-O2` and with
+The other twelve were compiled with the same five releases for both processors, with `-O2` and with
 `-Os`. The remaining `-O` settings were not run; they mean `-O2`. Where nothing else is said, the
 five releases gave the same results:
 
@@ -403,6 +403,8 @@ five releases gave the same results:
 | 18 | two `volatile` accesses to different addresses with no jump or call between them | the second comes first, so a "ready" flag is set before the data is there | wrong | right | wrong | wrong |
 | 19 | copying a whole `volatile` structure: `m = box;` | the copy is made as if `box` were not `volatile`: a loop that waits for a new message never sees it | wrong | wrong | wrong | wrong |
 | 20 | an array inside a `volatile` structure: `box.words[2]` | the word is read as if it were not `volatile`: a loop that waits for it never sees it change | wrong | wrong | wrong | wrong |
+| 21 | a loop that reads a word, calls a function that changes it, and uses what it read only behind `if (a \| b)`, where `a` and `b` are products | the new value is used in place of the one read | wrong | wrong | wrong | wrong |
+| 22 | an interrupt during a `float` division, 40-bit arithmetic or a sum of products, whatever its handler does; during a ring buffer or SIMD code, when the handler uses them too | the interrupted code goes on with changed registers and gives a wrong result | wrong | wrong | wrong | wrong |
 
 In fault 16 the word is also read before the loop although `c` is false. If `p` is not a valid
 address then, that reads whatever is there, a register of the chip for example.
@@ -427,7 +429,23 @@ m = box;                                        /* wrong code */
 m.full = box.full, m.word = box.word;           /* right in our program */
 ```
 
-`-Os` is not a way round: it has nine of the twenty faults, and "right" is the result of one
+Fault 21 did not appear in any of the five releases when the environment variable `SIR_EVGATE=0`
+was set for `sharc-cc`.
+
+**Fault 22 concerns every program that installs an interrupt handler.** The error is rare, because the
+interrupt has to come at the wrong moment. Until it is fixed, put the calculation into a function that
+is not inlined, and switch interrupts off around its call:
+
+```c
+__builtin_sysreg_bit_clr(SYSREG_MODE1, 1u << 12);
+float y = calculate(x);
+__builtin_sysreg_bit_set(SYSREG_MODE1, 1u << 12);
+```
+
+An interrupt that comes meanwhile waits until the end. With this the programs for fault 22 gave right
+results with all five releases.
+
+`-Os` is not a way round: it has eleven of the twenty-two faults, and "right" is the result of one
 program, not a promise. No setting is known that avoids all of them. The search goes on, so the list
 may grow. Fixed versions follow.
 
