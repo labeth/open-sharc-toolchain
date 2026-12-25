@@ -133,14 +133,19 @@ struct Waiting {
     s: Sharc,
     symbol: Box<dyn Fn(&str) -> u32>,
     timer: u32,
+    /// The bit of the timer's interrupt of high priority.
+    high_timer: u32,
 }
 
 impl Waiting {
     /// `source` built for `cpu`, run from reset to `_spin`.
     fn new(source: &str, cpu: &str) -> Waiting {
-        let timer = if cpu.ends_with("2156x") { 22 } else { 32 };
+        let plus = cpu.ends_with("2156x");
+        let (timer, high_timer) = if plus { (22, 11) } else { (32, 4) };
         let o = options(&["-O2", cpu]);
-        let source = source.replace("TIMER", &timer.to_string());
+        let source = source
+            .replace("HIGH", &high_timer.to_string())
+            .replace("TIMER", &timer.to_string());
         let asm = sharc_cc::driver::to_asm(&source, "x.c", &o).unwrap();
         let object = sharc_cc::driver::assemble(&asm, "x.c", &o).unwrap();
         let linked = sharc_cc::driver::link(vec![("x.c".into(), object)], &o);
@@ -148,7 +153,12 @@ impl Waiting {
         let s = simrun::load(&exe).unwrap();
         let find = move |n: &str| exe.symbols.iter().find(|x| x.name == n).unwrap().value;
         let symbol = Box::new(find);
-        let mut w = Waiting { s, symbol, timer };
+        let mut w = Waiting {
+            s,
+            symbol,
+            timer,
+            high_timer,
+        };
         w.s.core.pc = (w.symbol)("_start");
         w.until(|w| w.s.core.pc == (w.symbol)("_spin"));
         w
@@ -247,11 +257,32 @@ impl Waiting {
         self.until(|w| w.s.core.isr.is_empty())
     }
 
+    /// An interrupt, and another one of a higher priority `after` cycles later.
+    fn nested(&mut self, after: u32) {
+        self.s.core.irptl |= 1 << 22;
+        self.until(|w| !w.s.core.isr.is_empty());
+        let mut cycles = 0;
+        while cycles < after {
+            cycles += self.s.step(&mut NullBus).unwrap();
+        }
+        assert_eq!(self.s.core.isr.len(), 1, "the first one has returned");
+        self.s.core.irptl |= 1 << self.high_timer;
+        self.until(|w| w.s.core.isr.len() == 2);
+        self.until(|w| w.s.core.isr.is_empty());
+    }
+
     /// The registers that one interrupt of the program changes.
     fn changed(&mut self) -> Vec<String> {
+        self.changed_by(|w| {
+            w.interrupt();
+        })
+    }
+
+    /// The registers that `interrupts` change.
+    fn changed_by(&mut self, interrupts: impl Fn(&mut Waiting)) -> Vec<String> {
         self.fill();
         let before = self.registers();
-        self.interrupt();
+        interrupts(self);
         // The mode that the handler puts back takes effect an instruction later (PGR 4-40).
         let mut steps = 0;
         self.until(|_| {
@@ -259,7 +290,7 @@ impl Waiting {
             steps > 4
         });
         let after = self.registers();
-        assert_eq!(self.s.read_dm32((self.symbol)("_ticks")), Some(1));
+        assert_ne!(self.s.read_dm32((self.symbol)("_ticks")), Some(0));
         let pairs = before.into_iter().zip(after).filter(|(b, a)| b != a);
         pairs
             .map(|((n, b), (_, a))| format!("{n}: {b:#x}, then {a:#x}"))
@@ -273,6 +304,29 @@ fn the_dispatcher_gives_every_register_back() {
     for cpu in CPUS {
         let changed = Waiting::new(TRASH, cpu).changed();
         assert!(changed.is_empty(), "{cpu}: {changed:#?}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1623
+/// The second interrupt comes at every fifth cycle of the first one, its saves and restores
+/// included.
+#[test]
+fn an_interrupt_in_an_interrupt_changes_nothing() {
+    let nestm = "BIT SET MODE1 0x800; .global _spin;";
+    let source = TRASH
+        .replace(".global _spin;", nestm)
+        .replace("1u << 22", "1u << 22 | 1u << HIGH")
+        .replace(
+            "    __builtin",
+            "    sharc_install_isr(HIGH, trash);\n    __builtin",
+        );
+    for cpu in CPUS {
+        let mut w = Waiting::new(&source, cpu);
+        assert_ne!(w.s.core.mode1 & 0x800, 0, "nesting is on");
+        for after in (0..440).step_by(5) {
+            let changed = w.changed_by(|w| w.nested(after));
+            assert!(changed.is_empty(), "{cpu}, after {after}: {changed:#?}");
+        }
     }
 }
 
