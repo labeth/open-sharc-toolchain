@@ -1,10 +1,10 @@
 # sir-bounds: static bounds checking over sir
 
-> **More than ten faults are known in `sir-bounds` that make it report an access as PROVEN-IN-BOUNDS
-> although it can leave its object; a rewrite of its rules is in work, and until then no verdict of
-> it is to be trusted.** All of them are confirmed in v0.3.2, and some occur in ordinary C code.
+> **In this version 31 ways are known in which the check calls an access proven although it can
+> leave its object. Take PROVEN-IN-BOUNDS as the result of a check that finds many mistakes, not as
+> a proof. A rewrite of the rules is in work.** Some of them occur in ordinary C code.
 
-Checks that every load and store of a program stays inside the object it points to, by
+Checks whether every load and store of a program stays inside the object it points to, by
 abstract interpretation of the program's `sir` (the compiler's middle language), and reports
 each access as PROVEN-IN-BOUNDS, NEEDS-ASSUMPTION (with the assumption stated) or
 POSSIBLE-OUT-OF-BOUNDS (with the call path of the context and the pointer's value).

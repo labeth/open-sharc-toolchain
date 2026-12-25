@@ -1,13 +1,13 @@
 # Known problems
 
-Correct programs for the twenty-four known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
+Correct programs for the thirty-seven known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
 make wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
 processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 24 were.
+11 to 37 were. None of the faults is fixed in a release yet.
 
 ## 1. A program that stops for ever
 
@@ -1109,6 +1109,460 @@ int main(void)
 {
     /* Only the first four words are the delay line. */
     result = delay(line, in, 8, 0, 4);
+    return 0;
+}
+```
+
+## 25. A sum made in an inner loop
+
+`result` is 1. With `-O2` and with `-Os`: 9, on both processors.
+
+The inner loop computes `with` again from `sum` in each of its rounds. The compiler puts both into
+one register, so each round adds to the sum of the round before.
+
+The way round: make the variable that is set in the inner loop `volatile`, here `volatile int
+with;`. With it our program gave the right result with all five releases, on both processors, at
+`-O2` and `-Os`.
+
+```c
+int result;
+int list[] = {5, 3, 1};
+volatile int rounds = 1;
+
+/* Adds the last word of each group to `sum`. A group ends with the word 1. */
+__attribute__((noinline)) int ends(const int *next, int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        int with, word;
+        do {
+            word = *next++;
+            with = sum + word;
+        } while (word > 1);
+        sum = with;
+    }
+    return sum;
+}
+
+int main(void)
+{
+    result = ends(list, rounds);
+    return 0;
+}
+```
+
+## 26. An array index stepped before it is used
+
+`result` is 7. With `-O2` and with `-Os`: 14, on both processors.
+
+`word` is the address of `table[at]` before the step. The compiler forms the address only where it
+is used, and by then `at` has its next value. A comparison or a conversion of the old value of a
+counter can go wrong in the same way.
+
+The way round: read the element before the step, `float value = table[at]; at += steps[i]; sum +=
+value;`. With it our program gave the right result with all five releases, on both processors, at
+`-O2` and `-Os`.
+
+```c
+int result;
+float table[] = {1, 2, 4, 8};
+int steps[] = {1, 1, 1};
+volatile int rounds = 3;
+
+__attribute__((noinline)) float add(const float *table, const int *steps, int n)
+{
+    int at = 0;
+    float sum = 0;
+    for (int i = 0; i < n; i++) {
+        const float *word = &table[at];
+        at += steps[i];
+        sum += *word;
+    }
+    return sum;
+}
+
+int main(void)
+{
+    result = add(table, steps, rounds);
+    return 0;
+}
+```
+
+## 27. A value kept from the round before
+
+`result` is 9. With `-O2`: 12, on both processors. With `-Os`: right.
+
+`last` is the value of `at` before the step that ends the loop. The compiler moves the copy behind
+the test, where `at` is already stepped.
+
+The way round: a `for` loop that steps at its end, `for (at = step; at < limit; at += step) last =
+at;`. With it our program gave the right result with all five releases, on both processors, at `-O2`
+and `-Os`.
+
+```c
+int result;
+volatile int step = 3, limit = 10;
+
+/* The largest multiple of `step` below `limit`. */
+__attribute__((noinline)) int largest(int step, int limit)
+{
+    int at = 0, last = 0;
+    while ((at += step) < limit)
+        last = at;
+    return last;
+}
+
+int main(void)
+{
+    result = largest(step, limit);
+    return 0;
+}
+```
+
+## 28. A byte of a 40-bit value just stored
+
+`result` is 6. With `-O2`: 3, on both processors, from v0.3.0 on; v0.1.0 and v0.2.0 are right. With
+`-Os`: right.
+
+A 40-bit value takes two words. The test for overlap in front of the loop looks at the first one
+only, and `*byte` is in the second. So each round reads what the round before has stored.
+
+The way round: make the byte pointer one to `volatile`, `volatile unsigned char *byte`. With it our
+program gave the right result with all five releases, on both processors, at `-O2` and `-Os`.
+
+```c
+int result;
+__f40 to[4], from[16];
+volatile int one = 1, rounds = 3;
+
+/* Each round stores `to[at]` and then reads a byte of it. */
+__attribute__((noinline)) int copy(int at, unsigned char *byte, int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+        to[at] = from[i];
+        sum += *byte;
+    }
+    return sum;
+}
+
+int main(void)
+{
+    for (int i = 0; i < 16; i++)
+        ((int *)&from[i])[1] = i + 1;
+    result = copy(one, (unsigned char *)&to[1] + 1, rounds);
+    return 0;
+}
+```
+
+## 29. A 40-bit value read once before the loop
+
+`result` is 4. With `-O2`: 2, on both processors. With `-Os`: 2 with v0.1.0, right from v0.2.0 on.
+
+The loop writes the second word of `value` through `to`. The test for overlap in front of the loop
+does not cover `value`, which the compiler then reads once only.
+
+The way round: make the byte pointer one to `volatile`, `volatile unsigned char *to`. With it our
+program gave the right result with v0.2.0 to v0.3.2, on both processors, at `-O2` and `-Os`. With
+v0.1.0 it still gave 2; no way round is known there.
+
+```c
+int result;
+struct state {
+    int word, other;
+    __f40 value;
+    int room[4];
+} state;
+struct state *volatile where = &state;
+volatile int rounds = 2;
+
+/* The second word that is written is a part of `value`: 1 becomes 2. */
+__attribute__((noinline)) int run(struct state *s, unsigned char *to, int n)
+{
+    __f40 sum = 0;
+    for (int i = 0; i < n; i++) {
+        *to++ = s->word;
+        sum += s->value;
+    }
+    return (int)sum;
+}
+
+int main(void)
+{
+    state.word = 0x40000000;
+    state.value = 1;
+    result = run(where, (unsigned char *)&where->value + 1, rounds);
+    return 0;
+}
+```
+
+## 30. A function that a handler and `main` both call
+
+`result` is 0. On the ADSP-2146x 63 with `-O2` and 67 with `-Os`. On the ADSP-2156x: right.
+
+The compiler copies the coefficients, which do not fit into the registers, to a table at a fixed
+address, one for all calls. The handler's call writes its own coefficients there, and the
+interrupted call goes on with them.
+
+The way round: give the handler a function of its own, a copy of `f` under another name. With it our
+program gave the right result with all five releases, on both processors, at `-O2` and `-Os`.
+
+```c
+/* The timer's handler and `main` use the same function, each with coefficients of its own. */
+#include <sharc.h>
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+float x[64], mine[20], other[20];
+int result;
+int ticks;
+volatile float sink;
+
+__attribute__((noinline)) float f(const float *x, const float *k)
+{
+    float a = k[0], b = k[1], c = k[2], d = k[3], e = k[4], g = k[5], h = k[6];
+    float l = k[7], m = k[8], o = k[9], p = k[10], q = k[11], a2 = k[12], b2 = k[13];
+    float c2 = k[14], d2 = k[15], e2 = k[16], g2 = k[17], h2 = k[18], l2 = k[19];
+    float s = 0;
+    for (int i = 0; i < 64; i++) {
+        s = s * a + x[i] * 0.3f;
+        s = s * b + 0.7f;
+        s = s * c + 1.1f;
+        s = s * d + 0.11f;
+        s = s * e + 0.13f;
+        s = s * g + h;
+        s = s * l + m;
+        s = s * o + p;
+        s = s * q + a2;
+        s = s * b2 + c2;
+        s = s * d2 + e2;
+        s = s * g2 + h2;
+        s = s * l2 + 0.17f;
+    }
+    return s;
+}
+
+void tick(void)
+{
+    ticks++;
+    sink = f(x, other);
+}
+
+int main(void)
+{
+    for (int i = 0; i < 64; i++)
+        x[i] = 0.01f * i;
+    for (int i = 0; i < 20; i++) {
+        mine[i] = 0.5f + 0.01f * i;
+        other[i] = 0.9f - 0.01f * i;
+    }
+    float right = f(x, mine);
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 7919; TCOUNT = 7919; BIT SET MODE2 0x20;");
+    int wrong = 0;
+    for (int i = 0; i < 200; i++)
+        wrong += f(x, mine) != right;
+    result = ticks < 10 ? 1000 : wrong;
+    return 0;
+}
+```
+
+## 31. The second half of a 64-bit value
+
+`result` is 12. With `-O2`: 10, on both processors. With `-Os`: right.
+
+The compiler passes on what it knows of a variable to the function that gets its address. It does
+not see that a store of 64 bits changes the second word too, and `second` returns the old 5.
+
+The way round: store the two halves one by one, `a.half[0] = (int)word; a.half[1] = (int)(word >>
+32);`. With it our program gave the right result with all five releases, on both processors, at
+`-O2` and `-Os`.
+
+```c
+int result;
+union both {
+    long long whole;
+    int half[2];
+};
+volatile int seven = 7;
+
+__attribute__((noinline)) int second(const union both *p) { return p->half[1]; }
+
+int main(void)
+{
+    union both a;
+    long long word = seven;
+    word |= word << 32;
+    a.half[1] = 5;
+    result = second(&a);
+    a.whole = word;
+    result += second(&a);
+    return 0;
+}
+```
+
+## 32. An array of characters longer than its text
+
+`result` is 0. With `-O2` and with `-Os`: 9, on both processors.
+
+C sets the rest of the array to 0. The compiler left it as it was.
+
+The way round: name the characters, `char text[8] = {'a', 'b'};`, or make the array `static` where
+that is right. With it our program gave the right result with all five releases, on both processors,
+at `-O2` and `-Os`.
+
+```c
+int result;
+volatile int seven = 7;
+
+/* Leaves other values where the array of `last` will be. */
+__attribute__((noinline)) void fill(void)
+{
+    volatile int words[32];
+    for (int i = 0; i < 32; i++)
+        words[i] = 9;
+}
+
+__attribute__((noinline)) int last(int i)
+{
+    char text[8] = "ab";
+    return text[i];
+}
+
+int main(void)
+{
+    fill();
+    result = last(seven);
+    return 0;
+}
+```
+
+## 33. `unsigned _Fract` divided by an integer
+
+`result` is 1. With `-O2` and with `-Os`: 0, on both processors.
+
+The compiler divides as if the value were signed, so a value of 0.5 or more goes wrong.
+
+The way round: divide the bits as an unsigned integer, with `union { unsigned _Fract value; unsigned
+bits; } half;`, `half.value = x; half.bits /= (unsigned)two;`. With it our program gave the right
+result with all five releases, on both processors, at `-O2` and `-Os`. The divisor must be above 0.
+An unsigned divisor alone, `x / (unsigned)two`, still gave 0.
+
+```c
+int result;
+volatile unsigned _Fract x = 0.75ur;
+volatile int two = 2;
+
+int main(void)
+{
+    unsigned _Fract half = x / two;
+    result = half == 0.375ur;
+    return 0;
+}
+```
+
+## 34. A second initialiser for the same member
+
+`result` is 0. With `-O2` and with `-Os`: 2, on both processors.
+
+The last one counts, and what it does not name is 0. The compiler kept 2 from the first one.
+
+The way round: name each member once. With it our program gave the right result with all five
+releases, on both processors, at `-O2` and `-Os`.
+
+```c
+int result;
+struct pair { int a, b; };
+struct pair list[1] = {[0] = {1, 2}, [0] = {3}};
+
+int main(void)
+{
+    result = list[0].b;
+    return 0;
+}
+```
+
+## 35. Constants of `unsigned _Accum`
+
+`result` is 1. With `-O2` and with `-Os`: 0, on both processors.
+
+The constant becomes twice its value.
+
+The way round: a signed constant in a variable that is `volatile`, `volatile _Accum quarter = 0.25k;
+unsigned _Accum a = quarter;`. With it our program gave the right result with all five releases, on
+both processors, at `-O2` and `-Os`. Another suffix alone, `0.25k`, `0.25ur` or `0.25f`, still gave
+0.
+
+```c
+#include <stdfix.h>
+int result;
+volatile int zero;
+
+int main(void)
+{
+    unsigned _Accum a = 0.25uk;
+    if (zero)
+        a = 0;
+    _Fract f = a;
+    result = f == 0.25r;
+    return 0;
+}
+```
+
+## 36. `_Fract` compared with an integer
+
+`result` is 3. With `-O2` and with `-Os`: 2, on both processors.
+
+The compiler turns the integer into a `_Fract` first, which cannot hold 1 or -2 and takes the
+nearest value it has. It should compare the values as they are.
+
+The way round: compare the bits as 64-bit integers. With `static long long scaled(_Fract value) {
+union { _Fract value; int bits; } word; word.value = value; return word.bits; }` write `scaled(x) <
+(long long)one << 31`; for an integer that can be negative `(long long)less * (1LL << 31)`. With it
+our program gave the right result with all five releases, on both processors, at `-O2` and `-Os`. A
+conversion to `float` still gave 2.
+
+```c
+#include <stdfix.h>
+int result;
+volatile _Fract x = FRACT_MAX, y = -1.0r;
+volatile int one = 1, less = -2;
+
+int main(void)
+{
+    result = (x < one) + 2 * (y > less);
+    return 0;
+}
+```
+
+## 37. One value kept in two variables
+
+`result` is 5005. All five releases give 0, with `-O2` and `-Os`, on both processors.
+
+`last` and `kept` get the same value in each round and are read only after the loop. The compiler
+moves such a copy behind the loop and reads it there from the other one. It moved both, so each
+read the other's value from before the loop. The way round: keep one variable in the loop, and copy
+it after the loop.
+
+```c
+int p[8] = {5, 42, 79, 116, 153, 190, 227, 264}, result;
+volatile int rounds = 10;
+__attribute__((noinline)) int f(const int *p, int n)
+{
+    int last = 0, kept = 0, at = 0, i = 0;
+    while (++i < n) {
+        last = p[at];
+        at = (at + 2) & 7;
+        kept = last;
+    }
+    return 1000 * last + kept;
+}
+int main(void)
+{
+    result = f(p, rounds);
     return 0;
 }
 ```

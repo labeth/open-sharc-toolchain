@@ -16,7 +16,7 @@ The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
 > **Known problem: this compiler can turn a correct program into wrong code, at every `-O` setting,
-> `-O0` included.** Twenty-four such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
+> `-O0` included.** Thirty-seven such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
 > rely on its results without checking them. See [Known problems](#known-problems).
 
 ## Why this exists
@@ -369,7 +369,7 @@ verified on a real chip yet.
 The compiler can turn a correct program into wrong code without a message, at every `-O` setting.
 `-O0` does not turn the optimiser off: `-O`, `-O0`, `-O1` and `-O3` all mean `-O2`, the default.
 
-Twenty-four faults are known. For each there is a complete program in
+Thirty-seven faults are known. For each there is a complete program in
 [`docs/known-problems.md`](docs/known-problems.md). All were run in the simulator only, not on a
 chip. The first ten were compiled for the ADSP-2146x with v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
 at every setting; with these releases they were not run for the ADSP-2156x. The five releases gave
@@ -388,7 +388,7 @@ the same results:
 | 9 | the same with an inner loop, and a store just after it | wrong number of rounds | wrong | right |
 | 10 | pointers to overlapping structures or unions that move in a loop | wrong memory contents | wrong | right |
 
-The other fourteen were compiled with the same five releases for both processors, with `-O2` and with
+The other twenty-seven were compiled with the same five releases for both processors, with `-O2` and with
 `-Os`. The remaining `-O` settings were not run; they mean `-O2`. Where nothing else is said, the
 five releases gave the same results:
 
@@ -408,6 +408,19 @@ five releases gave the same results:
 | 22 | an interrupt during a `float` division, 40-bit arithmetic or a sum of products, whatever its handler does; during a ring buffer or SIMD code, when the handler uses them too | the interrupted code goes on with changed registers and gives a wrong result | wrong | wrong | wrong | wrong |
 | 23 | a word is read through one pointer and then written through another, for example in a delay line that reads the oldest word and puts the newest in its place | the read gets the new word | wrong | wrong | wrong | wrong |
 | 24 | a loop that reads and changes the words of a ring buffer in place, with a position that goes back to 0 at its end | the word behind the buffer is read in place of the first one | wrong | right | wrong | right |
+| 25 | an inner loop that forms `sum + x` in each round, and a sum that gets the last of these after it | each round adds to the result of the round before | wrong | wrong | wrong | wrong |
+| 26 | the address of an array element, used after the index is stepped: `p = &table[at]; at += step; x = *p;`; also a comparison or conversion of a counter's old value | the stepped value is used | wrong | wrong | wrong | wrong |
+| 27 | a variable that keeps a counter's value from before its last step | the stepped value is kept | wrong | right | wrong | right |
+| 28 | a loop that stores a 40-bit value and reads one of its bytes through another pointer | an old value is read | wrong from v0.3.0 on | right | wrong from v0.3.0 on | right |
+| 29 | a 40-bit value read in a loop that changes its second word through another pointer | an old value is read | wrong | wrong in v0.1.0 only | wrong | wrong in v0.1.0 only |
+| 30 | an interrupt handler and the program both call a function with more constants than registers | the interrupted call goes on with the handler's values | wrong | wrong | right | right |
+| 31 | a function that gets the address of a union or array and has a 64-bit store to it | the second word keeps its old value | wrong | right | wrong | right |
+| 32 | `char text[8] = "abc"` inside a function | the rest of the array is not set to 0 | wrong | wrong | wrong | wrong |
+| 33 | `unsigned _Fract` of 0.5 or more divided by an integer | wrong quotient | wrong | wrong | wrong | wrong |
+| 34 | a second initialiser for one member, as in `{[0] = {1, 2}, [0] = {3}}` | what the second does not name keeps the value of the first | wrong | wrong | wrong | wrong |
+| 35 | a constant of type `unsigned _Accum` | twice its value | wrong | wrong | wrong | wrong |
+| 36 | `_Fract` compared with an integer | the integer is cut to the range of `_Fract` first | wrong | wrong | wrong | wrong |
+| 37 | a loop that stores one value in two variables that are read only after it | both keep the value from before the loop | wrong | wrong | wrong | wrong |
 
 In fault 16 the word is also read before the loop although `c` is false. If `p` is not a valid
 address then, that reads whatever is there, a register of the chip for example.
@@ -473,9 +486,24 @@ write[0] = last;
 Fault 24 is not fixed yet. Set the environment variable `SHARC_CC_SLOTPAIR=norebase` for `sharc-cc`:
 with it the program gave the right result with all five releases, on both processors.
 
-`-Os` is not a way round: it has twelve of the twenty-four faults, and "right" is the result of one
-program, not a promise. No setting is known that avoids all of them. The search goes on, so the list
-may grow. Fixed versions follow.
+Faults 25 to 37 are not fixed yet either. For each of them
+[`docs/known-problems.md`](docs/known-problems.md) has a way round, a small change of the source with
+which our program was right with all five releases; only for fault 29 in v0.1.0 none is known. Some of
+these faults come from ordinary C:
+
+- **25 to 27, 37:** counters and sums in loops: a value kept from before a step, or one value in two
+  variables.
+- **28, 29, 31:** a value of two words (40 or 64 bits) and an access to one word or byte of it.
+- **30:** a function that an interrupt handler and the program both call. Give the handler a copy of
+  its own.
+- **32 and 34:** initialisers. `char text[8] = "ab";` inside a function leaves the end of the
+  array as it was in memory.
+- **33, 35, 36:** `unsigned _Fract` divided by an integer, constants of `unsigned _Accum`, `_Fract`
+  compared with an integer.
+
+`-Os` is not a way round: it has twenty-two of the thirty-seven faults (one of them in
+v0.1.0 only), and "right" is the result of one program, not a promise. No setting is known that avoids
+all of them. The search goes on, so the list may grow. Fixed versions follow.
 
 Until then, compare the results of your program with those of another compiler or with values you
 know, and do not use its output where a wrong result can do damage.
