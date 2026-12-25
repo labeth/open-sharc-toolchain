@@ -402,9 +402,14 @@ fn reserve_px(mf: &MFunc, body: &[MI], (ops, fres): (&mut [Op], &mut flags::Flag
 /// (from, to, latency). A rebased access and its base's MODIFY keep their order (their
 /// offsets are only adjusted when a loop schedule is emitted). The flags may be live after
 /// the run (a conditional branch right after it tests the compare that ends it), so the last
-/// writer of each flag group stays the last one.
-pub(crate) fn straight_deps(mf: &MFunc, ops: &[MI]) -> Vec<(usize, usize, i32)> {
-    let (built, edges, _) = build(mf, ops, (&Assume::new(), &PlanCx::scalar()));
+/// writer of each flag group stays the last one. `simd`: `ops` run in a SIMD region, where an
+/// access also moves the next word.
+pub(crate) fn straight_deps(mf: &MFunc, (ops, simd): (&[MI], bool)) -> Vec<(usize, usize, i32)> {
+    let cx = PlanCx {
+        width: if simd { 2 } else { 1 },
+        ..PlanCx::scalar()
+    };
+    let (built, edges, _) = build(mf, ops, (&Assume::new(), &cx));
     let mut v: Vec<_> = edges
         .iter()
         .filter(|e| e.dist == 0)

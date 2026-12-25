@@ -13,14 +13,15 @@
 
 use super::{Item, Run};
 use crate::mir::{MFunc, Reg, MI};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most moves per function.
 const ROUNDS: usize = 64;
 
-/// A function being balanced and the facts slot filling uses: whether its frame is private
-/// and its data bases (super::frame_private, super::data_bases).
-type Ctx<'a> = (bool, &'a BTreeMap<Reg, bool>);
+/// The facts slot filling uses of a function being balanced: whether its frame is private, its
+/// data bases (super::frame_private, super::data_bases) and the index registers of its circular
+/// buffers (crate::window::circular_regs).
+type Ctx<'a> = (bool, &'a BTreeMap<Reg, bool>, &'a BTreeSet<Reg>);
 
 /// A function being balanced: its instructions' word offsets and the facts ([`Ctx`]).
 #[derive(Clone, Copy)]
@@ -149,6 +150,7 @@ fn better(v: View, ((s, n), k): ((usize, usize), usize), fills: &Fills) -> Optio
         private: ctx.0,
         simd: false,
         data: ctx.1,
+        circular: ctx.2,
         kills: Vec::new(),
         before: Vec::new(),
         live_out: 0xFFFF,

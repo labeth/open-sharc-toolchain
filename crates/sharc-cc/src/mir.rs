@@ -142,6 +142,12 @@ impl Sys {
     pub fn from_index(i: u32) -> Option<Sys> {
         SYS_BY_INDEX.get(i as usize).copied()
     }
+    // TRLC-LINKS: REQ-TC-1622
+    /// The number of [`Sys::from_index`].
+    pub fn index(self) -> Option<u32> {
+        let place = SYS_BY_INDEX.iter().position(|s| *s == self);
+        place.map(|k| k as u32)
+    }
     /// True for registers written by BIT SET/CLR/TGL (system registers, PGR 9-66).
     pub fn is_sreg(self) -> bool {
         !matches!(
@@ -432,6 +438,10 @@ pub enum MI {
     /// the same cycle (types 1, 3, 4, 5; PGR 9-4..9-22). Parts are independent, so the
     /// listed order is also a valid sequential reading.
     Multi(Vec<MI>),
+    /// A part of an instruction that makes a memory move of a volatile access, with the number
+    /// of the move ([`crate::volorder`]): `Multi([Ld | St, Vol(n)])`. It has no code. No pass
+    /// may move, drop, repeat or pair an instruction with a part it does not know.
+    Vol(u32),
     /// Source position for the line table: `.loc` (file name resolved by the emitter).
     Loc(String, u32, u32),
     /// Start of a SIMD region (PGR 3-40): `(d, s)` copies the data register `s` into the PEy
@@ -903,6 +913,7 @@ fn multi_asm(v: &[MI], func: &str) -> String {
     parts.sort_by_key(|m| multi_rank(m));
     parts
         .iter()
+        .filter(|m| !matches!(m, MI::Vol(_)))
         .map(|m| m.asm(func))
         .collect::<Vec<_>>()
         .join(", ")
@@ -1152,7 +1163,7 @@ impl MI {
     fn lane_asm(&self) -> String {
         match self {
             MI::Asm(a) => a.text(),
-            MI::Use(_) | MI::Def(_) => String::new(),
+            MI::Use(_) | MI::Def(_) | MI::Vol(_) => String::new(),
             MI::SimdOn(rs, extra) => simd_on_asm(rs, *extra),
             MI::ToS(rs) => s_copies_asm(rs).join(";\n    "),
             MI::SimdOff(extra) => simd_off_asm(*extra),
@@ -1806,6 +1817,11 @@ pub struct MFunc {
     /// do not say: no access is dropped or moved past another by the passes for 40-bit moves
     /// (crate::pxfwd, crate::sched::px_runs).
     pub has_volatile: bool,
+    /// The order of the volatile accesses in the IR (crate::volorder).
+    pub order: crate::volorder::Order,
+    /// The function accesses volatile memory or runs an intrinsic (`idle`, a system register):
+    /// it may wait there for an interrupt handler (crate::spillhome).
+    pub waits: bool,
     /// Virtual registers holding 40-bit floats (`f40`): spilled through PX (all 40 bits).
     pub wide: std::collections::BTreeSet<u32>,
     /// Registers defined by reassociable float additions and subtractions (`add.fast`,

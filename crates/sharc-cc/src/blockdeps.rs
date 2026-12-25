@@ -147,33 +147,36 @@ fn flag_deps(ops: &[MI], fl: FlagsAfter, out: &mut Vec<(usize, usize)>) {
 }
 
 // TRLC-LINKS: REQ-TC-175, REQ-TC-312, REQ-TC-356
-/// The dependences through flag group `g`. An operation that reads and writes the group (a
-/// conditional computation, `IF cc Rn = Rx op Ry`) stays a reader for the next writer: that
-/// writer must not move before it, or it would test the wrong flags. When the flags are read
+/// The dependences through flag group `g`: no writer comes between a writer that is read and its
+/// readers. Those before it stay before it, those after its readers stay after them; writers
+/// whose flags nobody reads have no order among themselves. An operation that reads and writes
+/// the group (a conditional computation, `IF cc Rn = Rx op Ry`) is both. When the flags are read
 /// after the run, its last writer of the group stays last.
 fn group_deps(ops: &[MI], (g, fl): (u8, FlagsAfter), out: &mut Vec<(usize, usize)>) {
-    let writes = |k: usize| crate::sched::flags_written(&ops[k]).contains(&g);
     let reads = |mi: &MI| match fl.precise {
         true => flag_groups_read(mi).contains(&g),
         false => reads_flags(mi),
     };
-    let mut last: Option<usize> = None;
-    let mut readers: Vec<usize> = Vec::new();
-    for (k, mi) in ops.iter().enumerate() {
-        let r = reads(mi);
-        if r {
-            out.extend(last.map(|w| (w, k)));
+    let writers: Vec<usize> = (0..ops.len())
+        .filter(|&k| crate::sched::flags_written(&ops[k]).contains(&g))
+        .collect();
+    let readers_in = |from: usize, to: usize| (from..to).filter(|&k| reads(&ops[k]));
+    // The readers of the last writer that is read, and the writers after it.
+    let first = writers.first().map_or(ops.len(), |&w| w + 1);
+    let mut readers: Vec<usize> = readers_in(0, first).collect();
+    let mut unread: Vec<usize> = Vec::new();
+    for (n, &w) in writers.iter().enumerate() {
+        out.extend(readers.iter().filter(|&&r| r != w).map(|&r| (r, w)));
+        let next = writers.get(n + 1).map_or(ops.len(), |&x| x + 1);
+        let mine: Vec<usize> = readers_in(w + 1, next).collect();
+        let read_after = fl.read.contains(&g) && n + 1 == writers.len();
+        if mine.is_empty() && !read_after {
+            unread.push(w);
+            continue;
         }
-        if writes(k) {
-            out.extend(readers.drain(..).map(|j| (j, k)));
-            last = Some(k);
-        }
-        if r {
-            readers.push(k);
-        }
-    }
-    if let (true, Some(l)) = (fl.read.contains(&g), last) {
-        out.extend((0..l).filter(|&k| writes(k)).map(|k| (k, l)));
+        out.extend(unread.drain(..).map(|x| (x, w)));
+        out.extend(mine.iter().map(|&r| (w, r)));
+        readers = mine;
     }
 }
 
@@ -243,5 +246,31 @@ mod tests {
         for e in [(0, 1), (1, 2), (2, 3)] {
             assert!(deps.contains(&e), "{:?} missing in {:?}", e, deps);
         }
+    }
+
+    /// `x = x + 1; COMP; IF GT d = a; IF GT c = b; x = x + 1; x = x + 1`: neither the addition
+    /// before the compare nor the two after its readers may come between them.
+    // TRLC-LINKS: REQ-TC-175, REQ-TC-356
+    #[test]
+    fn no_flag_writer_comes_between_a_compare_and_its_readers() {
+        let (a, b, c, d) = (Reg::R(1), Reg::R(2), Reg::R(3), Reg::R(4));
+        let inc = |r: Reg| MI::Comp(None, Comp::Op1(crate::mir::Op1::Inc, r, r));
+        let ops = vec![
+            inc(Reg::R(5)),
+            MI::Comp(None, Comp::Comp(a, b)),
+            MI::Mov(Some(Cc::Gt), d, a),
+            MI::Mov(Some(Cc::Gt), c, b),
+            inc(Reg::R(6)),
+            inc(Reg::R(7)),
+        ];
+        let fl = FlagsAfter {
+            read: &[],
+            precise: true,
+        };
+        let mut got = Vec::new();
+        flag_deps(&ops, fl, &mut got);
+        got.sort_unstable();
+        let after = [(2, 4), (2, 5), (3, 4), (3, 5)];
+        assert_eq!(got, [&[(0, 1), (1, 2), (1, 3)], &after[..]].concat());
     }
 }

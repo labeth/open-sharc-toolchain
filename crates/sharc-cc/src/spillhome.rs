@@ -30,6 +30,13 @@
 //! through a pointer not derived from the root misses the root's N words (the promise of
 //! `sir::noalias`). Everything else may touch the word.
 //!
+//! The pass leaves out a function that accesses volatile memory or runs an intrinsic
+//! ([`MFunc::waits`]): the instructions do not say which word is volatile, and the function may
+//! wait there. In the others a word that is not the root's alone takes no value ahead of the
+//! program's own store around a loop that may never leave (any but a DO loop). A call, inline
+//! assembly and the function's end need the program's word anyway. Otherwise what an interrupt
+//! handler puts into the word would be lost, though the program never stores it.
+//!
 //! The register allocation checker ([`crate::racheck`]) validates the result independently
 //! (homes as locations next to the slots). `SHARC_CC_NO_SPILL_HOME=1` turns the pass off,
 //! `SHARC_CC_NO_EXCLUSIVE=1` only the use of exclusive words in packing and slot filling,
@@ -490,6 +497,16 @@ impl View<'_> {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-514, REQ-TC-1621
+    /// The edge from block `b` to `s` is the way back of a DO loop, whose rounds are counted.
+    fn counted(&self, b: usize, s: usize) -> bool {
+        let (from, to) = (self.g.blocks[b], self.g.blocks[s].0);
+        let Some(MI::Do(_, end)) = to.checked_sub(1).map(|k| &self.fin[k]) else {
+            return false;
+        };
+        self.fin[from.0..from.1].contains(&MI::LoopEnd(*end))
+    }
+
     // TRLC-LINKS: REQ-TC-514
     /// The candidate slot final instruction `j` loads or stores, with its data register.
     fn slot_ref(&self, j: usize) -> Option<(u32, Reg, bool)> {
@@ -860,6 +877,8 @@ fn step(st: &mut HState, (r, mi): (Role, &MI)) -> Result<bool, ()> {
 struct Flow<'a> {
     v: &'a View<'a>,
     roles: Vec<Role>,
+    /// The home is the root's alone ([`Oracle::owned`]).
+    owned: bool,
 }
 
 impl Flow<'_> {
@@ -885,12 +904,44 @@ impl Flow<'_> {
     /// The fixpoint; the redundant stores, or `Err` if a requirement fails anywhere.
     fn solve(&self) -> Result<BTreeSet<usize>, usize> {
         let ins = self.fixpoint()?;
+        if !self.owned && self.held_for_ever(&ins) {
+            return Err(usize::MAX);
+        }
         let mut red = BTreeSet::new();
         for (b, st) in ins.iter().enumerate() {
             let Some(st) = st else { continue };
             self.block(b, &mut st.clone(), Some(&mut red))?;
         }
         Ok(red)
+    }
+
+    // TRLC-LINKS: REQ-TC-514, REQ-TC-1621
+    /// A loop that is no DO loop may run without end while the word holds a value that the
+    /// program has not stored there; `ins` are the states at the block entries.
+    fn held_for_ever(&self, ins: &[Option<HState>]) -> bool {
+        let ahead = |b: usize| ins[b].as_ref().is_some_and(|st| self.ahead(b, st.clone()));
+        let mut left: BTreeSet<usize> = (0..ins.len()).filter(|b| ahead(*b)).collect();
+        // What remains when blocks that lead to none of the others go is a loop.
+        loop {
+            let goes_on = |b: &usize| {
+                let mut to = self.v.g.succs[*b].iter();
+                to.any(|s| left.contains(s) && !self.v.counted(*b, *s))
+            };
+            let next: BTreeSet<usize> = left.iter().copied().filter(goes_on).collect();
+            if next.len() == left.len() {
+                return !left.is_empty();
+            }
+            left = next;
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-514, REQ-TC-1621
+    /// From state `st` at the entry of block `b` to its end the word is never the program's.
+    fn ahead(&self, b: usize, mut st: HState) -> bool {
+        let (s, e) = self.v.g.blocks[b];
+        let own = |st: &HState| st.names.contains(&None);
+        !own(&st)
+            && (s..e).all(|j| step(&mut st, (self.roles[j], &self.v.fin[j])).is_ok() && !own(&st))
     }
 
     // TRLC-LINKS: REQ-TC-514
@@ -980,6 +1031,7 @@ fn try_home(
     let flow = Flow {
         v,
         roles: (0..v.fin.len()).map(|j| role(v, j, (slots, h))).collect(),
+        owned: v.oracle.owned(h),
     };
     match flow.solve() {
         Ok(redundant) => Some(Accepted {
@@ -1050,7 +1102,7 @@ pub fn enabled() -> bool {
 pub fn apply(a: Final) -> Vec<Home> {
     a.mf.spill_homes.clear();
     a.mf.exclusive.clear();
-    if !enabled() {
+    if !enabled() || a.mf.waits {
         return Vec::new();
     }
     let shadow = shadow_of(a.mf, a.orig);

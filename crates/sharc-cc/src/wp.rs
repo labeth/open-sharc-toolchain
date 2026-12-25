@@ -383,7 +383,7 @@ fn drop_imports(m: &mut Module, imp: Imported) {
 // TRLC-LINKS: REQ-TC-150, REQ-TC-151
 /// Lowers a unit (C or `.sir`) without optimising it.
 fn lower(u: &Unit) -> Result<Module, String> {
-    let src = std::fs::read_to_string(&u.input).map_err(|e| format!("{}: {}", u.input, e))?;
+    let src = driver::read_text(&u.input, &u.opts)?;
     if u.input.ends_with(".sir") {
         let mut m = sir::parse_module(&src).map_err(|e| format!("{}: {}", u.input, e))?;
         sir::verify_module(&m).map_err(|e| format!("{}: {}", u.input, e))?;

@@ -769,7 +769,8 @@ fn trig_err(t: &Trig, xs: &[(u64, u64)]) -> (f64, (u64, u64), usize) {
             exact += 1;
             e = exact_err(t, at, (g.d(), e));
         }
-        if e > worst.0 {
+        // A result that is no number is the worst one, and stays it.
+        if e.is_nan() || e > worst.0 {
             worst = (e, at);
         }
     }
@@ -791,7 +792,7 @@ fn inverse_trig_within_one_ulp() {
             at.1,
             xs.len()
         );
-        if e > 1.0 {
+        if e.is_nan() || e > 1.0 {
             fails.push(format!("{}: {e} ulp at {at:x?}", t.name));
         }
     }

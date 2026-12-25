@@ -346,11 +346,13 @@ fn pin(moved: &BTreeSet<usize>, k: usize, w: Option<usize>) -> Option<usize> {
 
 // TRLC-LINKS: REQ-TC-356
 /// Where the moved operations go in run `a`: before its last flag writer (the flags `a` leaves
-/// to its branch then still come from `a`), or at its end if it writes none.
+/// to its branch then still come from `a`). Not before one that also reads flags (`IF GE Rn =
+/// Rx - Ry`): those of the moved operations would come between it and its compare.
 fn insertion(mf: &MFunc, a: RunAt) -> Option<usize> {
     let ops = &mf.insts[a.0..a.0 + a.1];
     let last = (0..ops.len())
         .rev()
+        .filter(|k| !crate::blockdeps::reads_flags(&ops[*k]))
         .find(|k| !crate::sched::flags_written(&ops[*k]).is_empty());
     last.map(|k| a.0 + k)
 }
@@ -517,6 +519,23 @@ mod tests {
         assert!(dominates(&g, 1, 4));
         assert_eq!(always_reaches(&g, 1, 4), Some([2, 3].into_iter().collect()));
         assert!(!repeats_without(&g, 4, 1));
+    }
+
+    // TRLC-LINKS: REQ-TC-356
+    /// `COMP; IF GE d = a - b`: moved operations go before the compare.
+    #[test]
+    fn nothing_moves_between_a_compare_and_its_conditional_computation() {
+        use crate::mir::{Cc, Comp, Op2};
+        let (a, b, d) = (Reg::R(1), Reg::R(2), Reg::R(3));
+        let mf = MFunc {
+            insts: vec![
+                MI::Nop,
+                MI::Comp(None, Comp::Comp(a, b)),
+                MI::Comp(Some(Cc::Ge), Comp::Op2(Op2::Sub, d, a, b)),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(insertion(&mf, (0, 3, 0)), Some(1));
     }
 
     // TRLC-LINKS: REQ-TC-356

@@ -433,3 +433,31 @@ fn fast_math_marks_40_bit_sums_only() {
     assert_eq!(marks(true), [sir::Opcode::Add, sir::Opcode::Sub]);
     assert!(marks(false).is_empty());
 }
+
+// TRLC-LINKS: REQ-TC-1593
+/// Two pointers that start at one address and step by 1 and by 2: round 3 reads what round 2 wrote,
+/// so the two rounds are not paired.
+#[test]
+fn pointers_from_one_address_with_other_steps_keep_their_order() {
+    const SRC: &str = "__f40 a[16];
+        __attribute__((noinline)) void spread(__f40 *a, int n, __f40 c, __f40 d)
+        {
+            __f40 *p = a, *q = a;
+            for (int i = 0; i < n; i++) {
+                __f40 x = p[1];
+                x = x * c + d; x = x * c + d; x = x * c + d;
+                x = x * c + d; x = x * c + d; x = x * c + d;
+                *q = x;
+                p += 1; q += 2;
+            }
+        }
+        int main(void) { spread(a, 4, 1.0w, 1.0w); return (int)a[6]; }";
+    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+        let o = Opts {
+            cpu,
+            ..Default::default()
+        };
+        let (code, ..) = simrun::run_c_program_opts(&[("spread.c", SRC)], &o).unwrap();
+        assert_eq!(code, 12, "{cpu:?}");
+    }
+}

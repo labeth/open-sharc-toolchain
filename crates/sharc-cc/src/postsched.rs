@@ -340,7 +340,7 @@ fn waits(cx: &Cx, seq: &[MI]) -> Vec<Vec<(usize, i32)>> {
 // TRLC-LINKS: REQ-TC-503, REQ-TC-640
 /// Fallback pairwise dependences when `deps::graph` returns `None` (rebased virtual accesses).
 fn fallback_deps(cx: &Cx, ops: &[MI]) -> Vec<(usize, usize, i32)> {
-    let mut v = crate::sched::straight_deps(cx.mf, ops);
+    let mut v = crate::sched::straight_deps(cx.mf, (ops, cx.simd));
     v.retain(|&(f, t, _)| !apart(&ops[f], &ops[t], cx.objs));
     if !crate::target::cpu().has_dp() {
         deps::extend_flag_order(ops, &mut v);

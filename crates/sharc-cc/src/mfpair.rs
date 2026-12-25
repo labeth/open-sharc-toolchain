@@ -364,7 +364,8 @@ impl<'a> RunSched<'a> {
     // TRLC-LINKS: REQ-TC-341
     fn new(mf: &MFunc, ops: &'a [MI], banned: &'a dyn Fn(usize) -> bool) -> Self {
         let mut preds = vec![Vec::new(); ops.len()];
-        for (f, t, l) in crate::sched::straight_deps(mf, ops) {
+        // Only computations move, so how many words an access moves makes no difference.
+        for (f, t, l) in crate::sched::straight_deps(mf, (ops, false)) {
             preds[t].push((f, l));
         }
         RunSched {

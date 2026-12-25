@@ -1587,7 +1587,7 @@ impl<'a> Sim<'a> {
             }
             MI::Ld(d, pm, a) => self.load_sisd(*d, *pm, a)?,
             MI::St(s, pm, a) => self.store_sisd(pc, (*s, *pm, a))?,
-            MI::Nop | MI::PushSts | MI::PopSts => {}
+            MI::Nop | MI::PushSts | MI::PopSts | MI::Vol(_) => {}
             m => return self.exec_lanes(m),
         }
         Ok(())
@@ -1740,7 +1740,7 @@ impl<'a> Sim<'a> {
                     self.mode_now();
                 }
             }
-            MI::Nop | MI::Use(_) => {}
+            MI::Nop | MI::Use(_) | MI::Vol(_) => {}
             // DAG operations happen once (PGR 6-26); the swap is mode independent (PGR 9-22).
             // MODE1 is shared by both elements.
             MI::Modify(..) | MI::ModifyM(..) | MI::Swap(..) | MI::Bit(..) => {

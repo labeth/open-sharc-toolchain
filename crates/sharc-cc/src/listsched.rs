@@ -110,7 +110,7 @@ fn run_deps(
     ops: &[MI],
     (spans, taken, simd): (&Spans, &BTreeSet<u32>, bool),
 ) -> Vec<(usize, usize, i32)> {
-    let mut deps = crate::sched::straight_deps(mf, ops);
+    let mut deps = crate::sched::straight_deps(mf, (ops, simd));
     if simd {
         return deps;
     }
@@ -185,12 +185,6 @@ fn slot_or_abs_apart(ax: &Addr, ay: &Addr, taken: &BTreeSet<u32>) -> bool {
         (Addr::Slot(s, _), _) | (_, Addr::Slot(s, _)) => !taken.contains(s),
         _ => false,
     }
-}
-
-// TRLC-LINKS: REQ-TC-095
-/// The new order of `ops` (indices into `ops`).
-pub fn schedule(mf: &MFunc, ops: &[MI]) -> Vec<usize> {
-    order(ops.len(), &crate::sched::straight_deps(mf, ops))
 }
 
 // TRLC-LINKS: REQ-TC-095, REQ-TC-260
@@ -941,7 +935,7 @@ mod tests {
             let simd = simd_flags(&simd_mf);
             let ctx = SimdLiveCtx::build(&simd_mf, &simd);
             let press = RunPressure::build(&simd_mf, &ctx, (k, n));
-            let deps = crate::sched::straight_deps(&simd_mf, &simd_mf.insts[k..k + n]);
+            let deps = crate::sched::straight_deps(&simd_mf, (&simd_mf.insts[k..k + n], true));
             let orig: Vec<usize> = (0..n).collect();
             let unb = order(n, &deps);
             assert!(press.simulate_peak(&orig) <= 13);
@@ -967,9 +961,27 @@ mod tests {
             let (plain_mf, pk, pn) = build_hermite_func(false);
             let plain_plans = plan_runs(&plain_mf);
             let (_, plain_ord) = plain_plans.iter().find(|(s, _)| *s == pk).expect("run");
-            let plain_deps = crate::sched::straight_deps(&plain_mf, &plain_mf.insts[pk..pk + pn]);
+            let plain_deps =
+                crate::sched::straight_deps(&plain_mf, (&plain_mf.insts[pk..pk + pn], false));
             assert_eq!(plain_ord, &order(pn, &plain_deps));
         });
+    }
+
+    // TRLC-LINKS: REQ-TC-095
+    /// In a SIMD region a load also reads the next word: a store there comes after it.
+    #[test]
+    fn a_simd_load_stays_before_a_store_to_its_second_word() {
+        let (p, a, b) = (Reg::I(1), Reg::R(1), Reg::R(2));
+        let load = MI::Ld(a, false, Addr::Off(p, 0));
+        let store = |offset: i32| MI::St(b, false, Addr::Off(p, offset));
+        let ordered = |simd: bool, offset: i32| {
+            let ops = [load.clone(), store(offset)];
+            let deps = crate::sched::straight_deps(&MFunc::default(), (&ops, simd));
+            deps.iter().any(|d| (d.0, d.1) == (0, 1))
+        };
+        assert!(ordered(true, 1));
+        assert!(!ordered(true, 2));
+        assert!(!ordered(false, 1));
     }
 
     // TRLC-LINKS: REQ-TC-095, REQ-TC-680
@@ -1002,7 +1014,7 @@ mod tests {
             let n = 4;
             let plans = plan_runs(&mf);
             let (_, got) = plans.iter().find(|(s, _)| *s == k).expect("SIMD run");
-            let deps = crate::sched::straight_deps(&mf, &mf.insts[k..k + n]);
+            let deps = crate::sched::straight_deps(&mf, (&mf.insts[k..k + n], true));
             assert_eq!(got, &order(n, &deps));
             // `Ld(b)` (local 1) hoists before `Ld(a)` (local 0) because `b` heads the longer chain.
             assert_eq!(got[0], 1, "expected critical-path hoist: {got:?}");

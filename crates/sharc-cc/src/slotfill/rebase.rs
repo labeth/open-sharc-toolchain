@@ -8,7 +8,8 @@
 //! position), which otherwise stay where the stream's reads around them hold them. The new
 //! offset must fit six bits (so the move still packs); the two accesses must be independent
 //! with both addresses read before the step (the guest's word against the word the step's
-//! access reaches).
+//! access reaches). Accesses through the index register of a circular buffer stay on their side
+//! of its steps, which wrap.
 
 use super::{Acc, Dir, Item, Run};
 use crate::mir::{Addr, Reg, MI};
@@ -51,8 +52,11 @@ impl Run<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-539, REQ-TC-660
-    fn rebase_enabled(&self) -> bool {
-        !self.simd && super::pair::on("rebase")
+    /// Whether an access through `i` may take another offset to pass a step of `i`: not where
+    /// the step may wrap (a circular buffer, PGR 6-20; the offset of a pre-modify access never
+    /// wraps, so the word after the last one would lie behind the buffer).
+    fn may_rebase(&self, i: Reg) -> bool {
+        !self.simd && !self.circular.contains(&i) && super::pair::on("rebase")
     }
 
     // TRLC-LINKS: REQ-TC-539
@@ -62,14 +66,11 @@ impl Run<'_> {
     /// so, stays encodable, its offsets fit six bits, and the two are independent (`skip`: a
     /// register about to be renamed).
     fn passed_rebased(&self, g: usize, j: usize, (d, skip): (Dir, Option<Reg>)) -> Option<Item> {
-        if !self.rebase_enabled() {
-            return None;
-        }
         let (x, y) = (&self.items[g], &self.items[j]);
         let [part] = x.parts.as_slice() else {
             return None;
         };
-        let (i, c) = own_step(part)?;
+        let (i, c) = own_step(part).filter(|(i, _)| self.may_rebase(*i))?;
         let shift = if d == Dir::Up { -c } else { c };
         let moved = shifted(&y.parts, i, shift)?;
         let new = match moved.as_slice() {
@@ -97,9 +98,6 @@ impl Run<'_> {
     // TRLC-LINKS: REQ-TC-539
     /// [`Run::rebased_past`] for items: `x` rebased to pass `y` in direction `d`.
     pub(super) fn rebased_item(&self, x: &Item, y: &Item, d: Dir) -> Option<Item> {
-        if !self.rebase_enabled() {
-            return None;
-        }
         let [part] = x.parts.as_slice() else {
             return None;
         };
@@ -107,7 +105,7 @@ impl Run<'_> {
             return None;
         };
         let (i, o) = (*i, *o);
-        let (c, at) = step_of(y, i)?;
+        let (c, at) = step_of(y, i).filter(|_| self.may_rebase(i))?;
         // The guest's offset from I as it is before the step, before and after the move.
         let (before, new) = match d {
             Dir::Down => (o, o - c),
@@ -330,5 +328,47 @@ mod tests {
         let reader = MI::Multi(vec![fsub(1, 1, 3), MI::Ld(r(2), false, Addr::Off(i0, -6))]);
         assert_eq!(mf.insts[5], reader);
         assert_eq!(mf.insts.len(), 7);
+    }
+
+    // TRLC-LINKS: REQ-TC-539
+    /// The code of the two tests above, with the index register of a ring: no access takes
+    /// another offset, for after the ring's last word the step goes back to the first one. With
+    /// a pointer that no length makes circular both change.
+    #[test]
+    fn accesses_of_a_ring_stay_on_their_side_of_its_step() {
+        let i0 = Reg::I(0);
+        let fsub = |d: u8, a: u8, b: u8| MI::Comp(None, Comp::Op2(Op2::FSub, r(d), r(a), r(b)));
+        let read = |d: u8| MI::Ld(r(d), false, Addr::PostImm(i0, 1));
+        let store_down = vec![
+            MI::Li(r(12), crate::mir::Imm::Num(3)),
+            MI::St(r(4), false, Addr::Off(i0, -2)),
+            MI::Multi(vec![fadd(2, 1, 2), read(8)]),
+            fadd(5, 8, 3),
+        ];
+        let read_up = vec![
+            MI::Li(r(12), crate::mir::Imm::Num(3)),
+            MI::Li(r(13), crate::mir::Imm::Num(3)),
+            fsub(2, 4, 2),
+            MI::St(r(2), false, Addr::Off(i0, -6)),
+            read(2),
+            MI::Multi(vec![fsub(1, 1, 2), MI::Ld(r(2), false, Addr::Off(i0, -6))]),
+            MI::Li(r(3), crate::mir::Imm::Num(0)),
+        ];
+        let filled = |start: MI, body: &[MI]| {
+            let mut mf = MFunc {
+                name: "f".into(),
+                data_syms: [("_x".to_string(), false)].into(),
+                insts: [&[start], body].concat(),
+                ..Default::default()
+            };
+            with_slotfill(true, || run(&mut mf));
+            mf.insts.split_off(1)
+        };
+        for body in [store_down, read_up] {
+            let pointer = MI::Li(i0, crate::mir::Imm::Sym("_x".into(), 0));
+            assert_ne!(filled(pointer, &body), body);
+            let ring = MI::CircSet(i0, r(9), r(9), r(10));
+            assert_eq!(filled(ring, &body), body);
+        }
     }
 }

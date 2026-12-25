@@ -132,6 +132,8 @@ struct Sel<'a> {
     m: &'a Module,
     f: &'a Function,
     mf: MFunc,
+    /// The numbers of the volatile accesses (crate::volorder).
+    numbers: BTreeMap<(usize, usize), u32>,
     vals: BTreeMap<Value, VR>,
     labels: Vec<u32>,
     /// Defining instruction of each value (block, index).
@@ -230,12 +232,17 @@ fn block_labels(s: &mut Sel) {
 // TRLC-LINKS: REQ-TC-052, REQ-TC-056
 /// Selects instructions for one (legalized) function.
 pub fn select(m: &Module, f: &Function) -> Result<MFunc, Unsupported> {
+    if let Some(why) = &f.attrs.broken {
+        return Err(Unsupported(format!("{}: {why}", f.name)));
+    }
     let mut s = init_sel(m, f);
     note_defs_uses(&mut s, f);
     s.addr_only = find_addr_only(f);
     block_labels(&mut s);
     s.alloc_block_params();
     s.entry()?;
+    // From here on: the entry's own loads of the arguments are not the program's.
+    s.numbers = crate::volorder::numbers(f);
     s.fx_consts();
     s.find_scaled_floats();
     s.loops = hwloop::find_hw_loops(f);
@@ -244,6 +251,7 @@ pub fn select(m: &Module, f: &Function) -> Result<MFunc, Unsupported> {
         s.block(b)?;
     }
     s.flush_stubs();
+    s.mf.order = crate::volorder::Order::of(f, &s.mf);
     Ok(s.mf)
 }
 
@@ -253,6 +261,7 @@ fn init_sel<'a>(m: &'a Module, f: &'a Function) -> Sel<'a> {
         m,
         f,
         mf: init_mfunc(f),
+        numbers: BTreeMap::new(),
         vals: BTreeMap::new(),
         labels: Vec::new(),
         defs: BTreeMap::new(),
@@ -372,6 +381,7 @@ impl Sel<'_> {
 
 // TRLC-LINKS: REQ-TC-052
 fn init_mfunc(f: &Function) -> MFunc {
+    let insts = || f.blocks.iter().flat_map(|b| &b.insts);
     MFunc {
         name: f.name.clone(),
         export: f.attrs.export,
@@ -379,7 +389,8 @@ fn init_mfunc(f: &Function) -> MFunc {
         fast_interrupt: f.attrs.fast_interrupt,
         returns: crate::endcheck::all_return(f),
         opt_size: f.attrs.opt_size,
-        has_volatile: f.blocks.iter().flat_map(|b| &b.insts).any(|i| i.flags.vol),
+        has_volatile: insts().any(|i| i.flags.vol),
+        waits: insts().any(|i| i.flags.vol || i.op == Opcode::Intrin),
         cold_out_of_line: f.attrs.cold_out_of_line,
         fire_scratch: f.attrs.fire_scratch,
         external_code: f
@@ -554,6 +565,23 @@ impl Sel<'_> {
         self.mf.insts.push(i);
     }
 
+    // TRLC-LINKS: REQ-TC-1622
+    /// Emits `mi`, a memory move of the instruction being selected, with its number if the
+    /// access is volatile.
+    fn emit_access(&mut self, mi: MI) {
+        let mi = match self
+            .numbers
+            .get_mut(&(self.cur_block as usize, self.cur_pos))
+        {
+            Some(n) => {
+                *n += 1;
+                MI::Multi(vec![mi, MI::Vol(*n - 1)])
+            }
+            None => mi,
+        };
+        self.emit(mi);
+    }
+
     // TRLC-LINKS: REQ-TC-052
     fn r(&mut self) -> Reg {
         self.mf.vreg(Class::R)
@@ -675,8 +703,8 @@ impl Sel<'_> {
     /// Loads a 40-bit float from its two memory words (`sir::arith::f40_words`: PX1's image,
     /// then PX2's) through the halves of PX (PGR 2-10); any address.
     fn emit_load_f40(&mut self, dst: Reg, pm: bool, a: Addr) {
-        self.emit(MI::Ld(Reg::Sys(Sys::Px1), pm, a.clone()));
-        self.emit(MI::Ld(Reg::Sys(Sys::Px2), pm, add_off(&a, 1)));
+        self.emit_access(MI::Ld(Reg::Sys(Sys::Px1), pm, a.clone()));
+        self.emit_access(MI::Ld(Reg::Sys(Sys::Px2), pm, add_off(&a, 1)));
         self.emit(MI::Mov(None, dst, Reg::Sys(Sys::Px)));
     }
 
@@ -685,8 +713,8 @@ impl Sel<'_> {
     /// halves of PX (PGR 2-10: a data register to PX fills the low 24 bits with zeros).
     fn emit_store_f40(&mut self, src: Reg, pm: bool, a: Addr) {
         self.emit(MI::Mov(None, Reg::Sys(Sys::Px), src));
-        self.emit(MI::St(Reg::Sys(Sys::Px1), pm, a.clone()));
-        self.emit(MI::St(Reg::Sys(Sys::Px2), pm, add_off(&a, 1)));
+        self.emit_access(MI::St(Reg::Sys(Sys::Px1), pm, a.clone()));
+        self.emit_access(MI::St(Reg::Sys(Sys::Px2), pm, add_off(&a, 1)));
     }
 
     // TRLC-LINKS: REQ-TC-1524, REQ-TC-1533
@@ -709,7 +737,7 @@ impl Sel<'_> {
     /// Loads a 40-bit float from an even address (`load.al`): the long word into PX, one
     /// instruction (PGR 6-8).
     fn emit_load_f40_lw(&mut self, dst: Reg, pm: bool, a: Addr) {
-        self.emit(MI::Ld(Reg::Sys(Sys::Px), pm, a));
+        self.emit_access(MI::Ld(Reg::Sys(Sys::Px), pm, a));
         self.emit(MI::Mov(None, dst, Reg::Sys(Sys::Px)));
     }
 
@@ -717,7 +745,7 @@ impl Sel<'_> {
     /// Stores a 40-bit float to an even address (`store.al`): PX as a long word.
     fn emit_store_f40_lw(&mut self, src: Reg, pm: bool, a: Addr) {
         self.emit(MI::Mov(None, Reg::Sys(Sys::Px), src));
-        self.emit(MI::St(Reg::Sys(Sys::Px), pm, a));
+        self.emit_access(MI::St(Reg::Sys(Sys::Px), pm, a));
     }
 
     // TRLC-LINKS: REQ-TC-056

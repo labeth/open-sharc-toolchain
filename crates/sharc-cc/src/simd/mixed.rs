@@ -919,8 +919,8 @@ fn overlap(x: &Placed, y: &Placed) -> bool {
 /// Finds the tests that keep the memory order of a pass as it was laid out (in the order of
 /// the code): one for every two accesses whose order differs from the source's (iteration,
 /// then operation) and of which one is a store. No pairing when two such accesses through
-/// one pointer (or through copies of one pointer, `copies`) meet, or their pointers step by
-/// different amounts and are not known to point into different objects.
+/// one pointer (or through copies of one pointer that step alike, `copies`) meet, or their
+/// pointers step by different amounts and are not known to point into different objects.
 struct Orders<'a> {
     mf: &'a MFunc,
     info: &'a BodyAnalysis,
@@ -953,7 +953,8 @@ impl Orders<'_> {
         if !reordered(x, y) {
             return Order::Free;
         }
-        if root(x.ptr) == root(y.ptr) {
+        let same_step = self.info.wstep[&x.ptr] == self.info.wstep[&y.ptr];
+        if same_step && root(x.ptr) == root(y.ptr) {
             return if overlap(x, y) {
                 Order::Never
             } else {
@@ -963,7 +964,7 @@ impl Orders<'_> {
         if crate::ptr_roots::apart_by_objects(self.mf, x.ptr, y.ptr) {
             return Order::Free;
         }
-        if self.info.wstep[&x.ptr] != self.info.wstep[&y.ptr] {
+        if !same_step {
             return Order::Never;
         }
         // The words meet iff `py - px` is in `lo .. lo + span`.

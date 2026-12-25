@@ -902,6 +902,12 @@ fn dual_order(parts: &[MI]) -> Vec<MI> {
     out
 }
 
+// TRLC-LINKS: REQ-TC-1622
+/// The one memory move of a volatile access, with its number.
+fn is_volatile(mi: &MI) -> bool {
+    matches!(mi, MI::Multi(p) if matches!(p[..], [MI::Ld(..) | MI::St(..), MI::Vol(_)]))
+}
+
 // TRLC-LINKS: REQ-TC-221
 /// After allocation: every bundle becomes encodable or is split into its parts (in their
 /// listed order, which is a valid sequential reading).
@@ -912,6 +918,7 @@ pub fn finalize(mf: &mut MFunc) {
     for mi in old {
         match mi {
             MI::Multi(parts) if parts.len() == 1 => out.extend(parts),
+            mi if is_volatile(&mi) => out.push(mi),
             MI::Multi(parts) => finalize_bundle(mf, parts, &mut out),
             other => out.push(other),
         }
@@ -949,7 +956,7 @@ pub fn check(mf: &MFunc) -> Result<(), String> {
         let MI::Multi(parts) = mi else {
             continue;
         };
-        if realize(mf, parts).as_ref() != Some(parts) {
+        if !is_volatile(mi) && realize(mf, parts).as_ref() != Some(parts) {
             return Err(format!(
                 "{}: bundle not encodable: {}",
                 mf.name,
@@ -1007,6 +1014,24 @@ mod tests {
         // Subtractions keep their order: first operand R8-R11, second R12-R15.
         assert_eq!(mask_of(&p, 42), 0x0F00);
         assert_eq!(mask_of(&p, 43), 0xF000);
+    }
+
+    // TRLC-LINKS: REQ-TC-1622
+    /// Nothing gets into the instruction of a volatile access, and no run that a scheduler
+    /// orders has one; the same access without the mark is free.
+    #[test]
+    fn the_mark_of_a_volatile_access_is_a_wall() {
+        let mf = MFunc::default();
+        let load = MI::Ld(Reg::R(1), false, Addr::Off(Reg::I(4), 1));
+        let add = MI::Comp(None, Comp::Op2(Op2::Add, Reg::R(2), Reg::R(3), Reg::R(5)));
+        let marked = [load.clone(), MI::Vol(0)];
+        assert!(realize(&mf, &[add.clone(), load.clone()]).is_some());
+        assert!(realize(&mf, &marked).is_none());
+        assert!(realize(&mf, &[add, load.clone(), MI::Vol(0)]).is_none());
+        let marked = MI::Multi(marked.to_vec());
+        let ordered = [&load, &marked].map(crate::sched::straight_op);
+        assert_eq!(ordered, [true, false]);
+        assert!(!crate::peep::slot_ok(&marked, false));
     }
 
     // TRLC-LINKS: REQ-TC-242

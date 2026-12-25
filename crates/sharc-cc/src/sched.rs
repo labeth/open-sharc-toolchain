@@ -756,7 +756,7 @@ fn post_form(mf: &MFunc, step: Option<&MI>, p: Reg) -> Option<Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mir::{Imm, MFunc};
+    use crate::mir::{Imm, MFunc, Op1};
 
     // TRLC-LINKS: REQ-TC-052
     #[test]
@@ -779,6 +779,23 @@ mod tests {
         assert_eq!(stall_lat(&mf, &add, &sq), 2);
         let mul = MI::Comp(None, Comp::Op2(Op2::FMul, r2, r0, r1));
         assert_eq!(stall_lat(&mf, &add, &mul), 1);
+    }
+
+    // TRLC-LINKS: REQ-TC-622
+    /// `R1 = R0; R2 = R0; R0 = R0 + 1; R3 = R0`: R1 and R2 are copies of one value, R3 of another.
+    #[test]
+    fn copies_of_an_overwritten_register() {
+        let r = Reg::R;
+        let step = MI::Comp(None, Comp::Op1(Op1::Inc, r(0), r(0)));
+        let mov = |d, s| MI::Mov(None, r(d), r(s));
+        let mf = MFunc {
+            insts: vec![mov(1, 0), mov(2, 0), step, mov(3, 0)],
+            ..MFunc::default()
+        };
+        let origins = alias::entry_copy_origins(&mf, 4);
+        let origin = |a| origins.get(&r(a)).copied().unwrap_or(r(a));
+        assert_eq!((origin(2), origin(3)), (r(1), r(0)));
+        assert_eq!(origin(1), r(1));
     }
 
     // TRLC-LINKS: REQ-TC-052

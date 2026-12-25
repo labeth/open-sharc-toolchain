@@ -169,7 +169,6 @@ fn check_fft(out: &Out, inp: &Inputs) {
         .into_iter()
         .map(f32::from_bits)
         .collect();
-    let mut maxerr = 0f64;
     for k in 0..N {
         let (mut re, mut im) = (0f64, 0f64);
         for t in 0..N {
@@ -178,11 +177,11 @@ fn check_fft(out: &Out, inp: &Inputs) {
             re += xr * a.cos() - xi * a.sin();
             im += xr * a.sin() + xi * a.cos();
         }
-        maxerr = maxerr
-            .max((out[2 * k] as f64 - re).abs())
-            .max((out[2 * k + 1] as f64 - im).abs());
+        for (got, want) in [(out[2 * k], re), (out[2 * k + 1], im)] {
+            let err = (f64::from(got) - want).abs();
+            assert!(err < 1e-4, "bin {k}: {got}, not {want}");
+        }
     }
-    assert!(maxerr < 1e-4, "FFT max error {}", maxerr);
 }
 
 // TRLC-LINKS: REQ-TC-061, REQ-TC-070

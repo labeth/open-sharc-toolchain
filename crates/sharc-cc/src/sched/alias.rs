@@ -122,7 +122,7 @@ pub(super) fn record_entry_twins(mf: &MFunc, (d, body): (usize, &[MI]), ms: &mut
 
 // TRLC-LINKS: REQ-TC-622
 /// Copy origins (`dst -> root_src`) across straight-line instructions reaching `d`.
-fn entry_copy_origins(mf: &MFunc, d: usize) -> BTreeMap<Reg, Reg> {
+pub(super) fn entry_copy_origins(mf: &MFunc, d: usize) -> BTreeMap<Reg, Reg> {
     let start = straight_line_start(mf, d);
     let mut orig: BTreeMap<Reg, Reg> = BTreeMap::new();
     for mi in &mf.insts[start..d] {
@@ -165,13 +165,30 @@ fn has_non_fallthrough_target(insts: &[MI], idx: usize, l: u32) -> bool {
 
 // TRLC-LINKS: REQ-TC-622
 fn step_copy_origin(mi: &MI, orig: &mut BTreeMap<Reg, Reg>) {
+    let root = |r: Reg| orig.get(&r).copied().unwrap_or(r);
     if let MI::Mov(None, dst, src) = *mi {
-        let root = orig.get(&src).copied().unwrap_or(src);
-        orig.insert(dst, root);
+        let of = root(src);
+        // Where `dst` is `src` or a copy of it, it keeps its value.
+        if of != root(dst) {
+            overwrite(dst, orig);
+            orig.insert(dst, of);
+        }
         return;
     }
     for def in mi.defs_uses().0 {
-        orig.remove(&def);
+        overwrite(def, orig);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-622
+/// Forgets the value of `reg`. Its copies keep that value, and count as copies of the first.
+fn overwrite(reg: Reg, orig: &mut BTreeMap<Reg, Reg>) {
+    orig.remove(&reg);
+    let heir = orig.iter().find(|(_, root)| **root == reg).map(|(r, _)| *r);
+    if let Some(heir) = heir {
+        orig.remove(&heir);
+        let copies = orig.values_mut().filter(|root| **root == reg);
+        copies.for_each(|root| *root = heir);
     }
 }
 
@@ -206,7 +223,7 @@ pub(super) struct AliasPair {
 
 // TRLC-LINKS: REQ-TC-053
 /// Whether `s` is 0 or a small power-of-two step (so `s * (n - 1)` shifts without a multiply).
-fn pow2_step(s: i64) -> bool {
+pub(super) fn pow2_step(s: i64) -> bool {
     s == 0 || (s.unsigned_abs().is_power_of_two() && s.abs() <= 1 << 16)
 }
 
@@ -220,6 +237,15 @@ impl AliasPair {
         } else {
             Indep::Full
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-146
+    /// Whether the test of the offset differences ([`CheckEmit::window_check`]) decides the
+    /// pair. Not where an access is wider than the step: accesses at one address then count as
+    /// independent, and the words of the whole loop have to be apart.
+    pub(super) fn by_window(&self) -> bool {
+        let narrow = self.width == 1 || self.s1.abs() >= self.width;
+        self.s1 == self.s2 && self.rings == (None, None) && narrow
     }
 
     // TRLC-LINKS: REQ-TC-053
@@ -652,7 +678,7 @@ pub(super) fn alias_check(
     p: &AliasPair,
     (n, stages, fallback): (Reg, i32, u32),
 ) {
-    if p.s1 == p.s2 && p.rings == (None, None) {
+    if p.by_window() {
         let (r1, r2) = (em.base_as_r(p.b1), em.base_as_r(p.b2));
         em.window_check(p, (r1, r2, stages, fallback));
         return;

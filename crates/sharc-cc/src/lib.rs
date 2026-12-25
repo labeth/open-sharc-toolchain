@@ -68,6 +68,7 @@ pub mod spillidx;
 pub mod splitstore;
 pub mod sstream;
 pub mod target;
+pub mod volorder;
 pub mod wcet;
 pub mod window;
 pub mod wp;
@@ -383,9 +384,33 @@ impl<'a> FnCompiler<'a> {
         f: &sir::Function,
         clobbers: &ipra::Clobbers,
     ) -> Result<Finished, Unsupported> {
+        if f.attrs.no_opt {
+            return circ::with_rings(false, || self.compile_plain(f, clobbers));
+        }
         // Both orders, the rings' and the reserved register's allocations share the SIMD
         // forms their trials build (crate::slptrial).
         slptrial::scope(|| self.compile_both_orders(f, clobbers))
+    }
+
+    // TRLC-LINKS: REQ-TC-1620
+    /// `f` compiled for `-O0`: one allocation, and after it only the passes that the machine
+    /// needs. Nothing is moved, paired or left out.
+    fn compile_plain(
+        &self,
+        f: &sir::Function,
+        clobbers: &ipra::Clobbers,
+    ) -> Result<Finished, Unsupported> {
+        let (mut mf, mut used, ..) = alloc_piped(self.select(f, clobbers)?)?;
+        let pool = constant_pool(&mut mf, &mut used).into_iter().collect();
+        let hk = self.hk;
+        hk.mir_stage("frame", &mut mf, |mf| frame::finish(mf, &used))
+            .map_err(Unsupported)?;
+        hk.mir_stage("bundle_finalize", &mut mf, bundle::finalize)
+            .map_err(Unsupported)?;
+        hk.mir_stage("finish_loops", &mut mf, peep::finish_loops)
+            .map_err(Unsupported)?;
+        finish_checks(&mut mf)?;
+        Ok((mf, pool))
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-220, REQ-TC-470
@@ -1932,6 +1957,7 @@ fn finish_passes_fresh(
     mut mf: MFunc,
     used: &std::collections::BTreeSet<mir::Reg>,
 ) -> Result<MFunc, Unsupported> {
+    volorder::check_stores(&mf).map_err(Unsupported)?;
     let sregs = struct_stream_regs(&mf, used);
     let mut used = used.clone();
     used.extend(sregs.iter().copied());
@@ -1985,6 +2011,7 @@ fn finish_checks(mf: &mut MFunc) -> Result<(), Unsupported> {
     loopcheck::check(mf).map_err(Unsupported)?;
     loopcheck::check_abi(mf).map_err(Unsupported)?;
     endcheck::check(mf).map_err(Unsupported)?;
+    volorder::check(mf).map_err(Unsupported)?;
     if mf.fast_interrupt {
         frame::fast_interrupt_registers(mf)?;
     }
@@ -2819,7 +2846,7 @@ fn constant_pool(
 
 // TRLC-LINKS: REQ-TC-462
 /// The global of a constant stream's table (crate::cstream), in `.pmdata` or a DM data
-/// section: read-only unless the loop's set-up copies frame words in.
+/// section.
 fn stream_table(t: cstream::Table) -> sir::Global {
     sir::Global {
         name: t.sym,
@@ -2828,7 +2855,7 @@ fn stream_table(t: cstream::Table) -> sir::Global {
         align: 1,
         wide: false,
         init: Some(t.words.into_iter().map(InitWord::Word).collect()),
-        readonly: !t.writable,
+        readonly: true,
         export: false,
         section: None,
         facts: Default::default(),
@@ -3551,11 +3578,12 @@ fn cfront_options(o: &driver::Opts) -> cfront::Options {
             .iter()
             .map(std::path::PathBuf::from)
             .collect(),
-        files: o.files.clone(),
+        reads: o.reads.clone(),
         defines: driver::target_defines(o),
         double: o.double,
         long_double: o.long_double,
         opt_size: o.opt_size,
+        no_opt: o.no_opt,
         no_unroll: o.no_unroll,
         no_version: o.no_version,
         no_inline: o.no_inline,
@@ -3563,7 +3591,6 @@ fn cfront_options(o: &driver::Opts) -> cfront::Options {
         no_pipeline: o.no_pipeline,
         circbuf: o.circbuf,
         split_streams: o.split_streams,
-        pair_streams: o.pair_streams,
         no_index_spans: o.no_index_spans,
         no_wrapped_rings: o.no_wrapped_rings,
         wcet_safe: o.wcet_safe,

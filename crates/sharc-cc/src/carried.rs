@@ -155,16 +155,23 @@ impl Body<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-252
-    /// The copies to move behind the loop: (index, loop end, the new copy).
+    /// The copies to move behind the loop: (index, loop end, the new copy). A copy that another
+    /// one is read from after the loop stays in the body.
     fn sinkable(&self, simd: &[bool]) -> Vec<(usize, usize, MI)> {
-        (self.start + 1..self.end)
-            .filter(|m| !simd[*m])
-            .filter_map(|m| {
-                let (q, s) = self.copy(m)?;
-                let p = self.sink_source(m, q, s)?;
-                Some((m, self.end, MI::Mov(None, Reg::V(q), Reg::V(p))))
-            })
-            .collect()
+        let mut stays = BTreeSet::new();
+        let mut out: Vec<(usize, usize, MI)> = Vec::new();
+        for m in (self.start + 1..self.end).filter(|m| !simd[*m]) {
+            let Some((q, s)) = self.copy(m).filter(|_| !stays.contains(&m)) else {
+                continue;
+            };
+            let kept = |k: &usize| !out.iter().any(|moved| moved.0 == *k);
+            let Some((k, p)) = self.sink_source(m, (q, s), kept) else {
+                continue;
+            };
+            stays.insert(k);
+            out.push((m, self.end, MI::Mov(None, Reg::V(q), Reg::V(p))));
+        }
+        out
     }
 
     // TRLC-LINKS: REQ-TC-252
@@ -178,16 +185,24 @@ impl Body<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-252
-    /// The register `p` the copy `q = s` at `m` can be read from after the loop: `q` referred
-    /// to by no other body instruction, and a copy `p = s`, both in the straight end of the
-    /// body that every iteration runs, with neither `s` (after the first of the two) nor `p`
-    /// (after its copy) written up to the end.
-    fn sink_source(&self, m: usize, q: u32, s: u32) -> Option<u32> {
+    /// The copy `p = s` (its index and `p`) that the copy `q = s` at `m` can be read from after
+    /// the loop, among those that are `kept` in the body: `q` referred to by no other body
+    /// instruction, and both copies in the straight end of the body that every iteration runs,
+    /// with neither `s` (after the first of the two) nor `p` (after its copy) written up to the
+    /// end.
+    fn sink_source(
+        &self,
+        m: usize,
+        (q, s): (u32, u32),
+        kept: impl Fn(&usize) -> bool,
+    ) -> Option<(usize, u32)> {
         let alone = (self.start + 1..self.end).all(|i| i == m || !self.refers(i, q));
         if !alone || !self.straight(m) {
             return None;
         }
-        (self.start + 1..self.end).find_map(|k| self.partner(k, (m, q, s)))
+        (self.start + 1..self.end)
+            .filter(kept)
+            .find_map(|k| Some((k, self.partner(k, (m, q, s))?)))
     }
 
     // TRLC-LINKS: REQ-TC-252

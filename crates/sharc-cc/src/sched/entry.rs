@@ -93,11 +93,11 @@ pub(super) fn same_at_entry(mf: &MFunc, d: usize, (a, b): (Reg, Reg)) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-427
-/// Whether the window test of pair `p` ([`super::window_check`]) passes for equal bases: the
-/// steps are equal and every offset difference `c` is 0 or farther than a schedule of
+/// Whether the window test of pair `p` ([`super::window_check`]) decides it and passes for equal
+/// bases: every offset difference `c` is 0 or farther than a schedule of
 /// `stages` stages reorders (with step 0: no `c` is 0).
 pub(super) fn window_passes(p: &AliasPair, stages: i32) -> bool {
-    if p.s1 != p.s2 || p.rings != (None, None) {
+    if !p.by_window() {
         return false;
     }
     let reach = (stages as i64 - 1) * p.s1.abs() + p.width - 1;

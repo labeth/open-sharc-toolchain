@@ -13,6 +13,7 @@ mod simrun;
 use sharc_cc::mir::{Addr, Cc, Class, Comp, MFunc, Op2, Reg, MI};
 use sharc_cc::spillhome::{apply, Final};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 /// `x = s->w[3]; loop { x = x + x; [*q = x] }; s->w[3] = x`, allocated with `x` spilled to
 /// slot 0 (`%v2..%v5` its pieces); with `escape`, the loop also stores through `q` (%v7)
@@ -252,15 +253,18 @@ fn carried_state_spills_to_its_home_with_the_same_results() {
 }
 
 // TRLC-LINKS: REQ-TC-653
+/// A loop of counted rounds that keeps the word 3 of V0 in a register: one that may run for ever
+/// must not hold the word back.
 fn push_versioned_loop(out: &mut Vec<MI>, (lbl, v): (u32, u32)) {
     use Reg::V;
     let w = Addr::Off(V(0), 3);
     out.extend([
         MI::Ld(V(v), false, w.clone()),
         MI::Label(lbl),
+        MI::Do(Reg::R(12), lbl + 10),
         MI::Comp(None, Comp::Op2(Op2::Add, V(v), V(v), V(v))),
         MI::St(V(7), false, Addr::Off(V(7), 0)),
-        MI::Jump(Some(Cc::Lt), lbl, false),
+        MI::LoopEnd(lbl + 10),
         MI::St(V(v), false, w),
         MI::Ret,
     ]);
@@ -279,17 +283,18 @@ fn push_spilled_loop(
         (MI::Ld(V(v), false, w()), Some(base)),
         (MI::St(V(v), false, s()), None),
         (orig[base + 1].clone(), Some(base + 1)),
+        (orig[base + 2].clone(), Some(base + 2)),
         (MI::Ld(V(v + 1), false, s()), None),
         (
             MI::Comp(None, Comp::Op2(Op2::Add, V(v + 2), V(v + 1), V(v + 1))),
-            Some(base + 2),
+            Some(base + 3),
         ),
         (MI::St(V(v + 2), false, s()), None),
-        (orig[base + 3].clone(), Some(base + 3)),
         (orig[base + 4].clone(), Some(base + 4)),
+        (orig[base + 5].clone(), Some(base + 5)),
         (MI::Ld(V(v + 3), false, s()), None),
-        (MI::St(V(v + 3), false, w()), Some(base + 5)),
-        (orig[base + 6].clone(), Some(base + 6)),
+        (MI::St(V(v + 3), false, w()), Some(base + 6)),
+        (orig[base + 7].clone(), Some(base + 7)),
     ]);
 }
 
@@ -313,8 +318,8 @@ fn versioned_spilled() -> (MFunc, MFunc, Vec<Option<usize>>, BTreeMap<u32, Reg>)
         (orig[2].clone(), Some(2)),
     ];
     push_spilled_loop(&mut fin, &orig, (3, 0, 2));
-    fin.push((orig[10].clone(), Some(10)));
-    push_spilled_loop(&mut fin, &orig, (11, 1, 9));
+    fin.push((orig[11].clone(), Some(11)));
+    push_spilled_loop(&mut fin, &orig, (12, 1, 9));
     let mut vclass = vec![Class::R; 13];
     vclass[0] = Class::I1;
     vclass[7] = Class::I1;
@@ -366,4 +371,84 @@ fn component_fallback_homes_fast_loop_slot_when_fallback_loop_aliases() {
         assign: &assign,
     })
     .expect("racheck accepts per-component spill home");
+}
+
+/// Loops that do not end, and one that ends without a store: the head, more work of a round,
+/// and the test before the stores behind it.
+const NOTHING_STORED: [(&str, &str, &str); 7] = [
+    ("while (!s->stop)", "", ""),
+    ("while (1)", "if (x0 == 5 && x3 == 77) break;", ""),
+    ("while (!ready())", "", ""),
+    (
+        "while (1)",
+        "asm(\"nop;\"); if (x0 == 5 && x3 == 77) break;",
+        "",
+    ),
+    ("while (__builtin_sysreg_read(SYSREG_USTAT1) != 9)", "", ""),
+    ("while (x0 != 5 || x3 != 77)", "__builtin_idle();", ""),
+    ("for (int i = 0; i < n; i++)", "", "if (n > 9)"),
+];
+
+/// Twenty words that a loop keeps in registers and on the stack, and the program stores behind
+/// it.
+// TRLC-LINKS: REQ-TC-1621
+fn holding_src((head, work, test): (&str, &str, &str)) -> String {
+    let [mut loads, mut round, mut stores] = [const { String::new() }; 3];
+    for k in 0..20 {
+        writeln!(loads, "    int x{k} = s->w[{k}];").unwrap();
+        writeln!(round, "        x{k} = x{k} * 3 + x{};", (k + 7) % 20).unwrap();
+        writeln!(stores, "        s->w[{k}] = x{k};").unwrap();
+    }
+    format!(
+        "#include <sharc.h>
+struct state {{ int w[20]; volatile int stop; }} words;
+struct state *volatile at = &words;
+volatile int many = 5;
+__attribute__((noinline)) int ready(void) {{ return words.stop; }}
+__attribute__((noinline)) void f(struct state *s, int n) {{
+{loads}    {head} {{
+{round}        {work}
+    }}
+    {test} {{
+{stores}    }}
+}}
+int main(void) {{
+    for (int k = 0; k < 20; k++) words.w[k] = k + 1;
+    f(at, many);
+    return 0;
+}}
+"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-1621
+#[test]
+fn a_word_that_the_program_does_not_store_keeps_its_value() {
+    for (form, flags) in NOTHING_STORED
+        .iter()
+        .flat_map(|x| [["-O2"], ["-Os"]].map(|o| (x, o)))
+    {
+        let o = sharc_cc::driver::parse_args(&flags.map(String::from)).unwrap();
+        let asm = sharc_cc::driver::to_asm(&holding_src(*form), "w.c", &o).unwrap();
+        let object = sharc_cc::driver::assemble(&asm, "w.c", &o).unwrap();
+        let program = sharc_cc::driver::link(vec![("w.c".into(), object)], &o).unwrap();
+        let mut s = simrun::load(&program.exe).unwrap();
+        let sym = |n: &str| {
+            let mut all = program.exe.symbols.iter();
+            all.find(|x| x.name == n).unwrap().value
+        };
+        let state = sym("_words");
+        s.core.pc = sym("_start");
+        let (mut in_f, mut steps) = (0, 0);
+        while !s.core.idle && steps < 20_000 {
+            in_f += u32::from((sym("_f")..sym("_main")).contains(&s.core.pc));
+            s.step(&mut sharc::NullBus).unwrap();
+            steps += 1;
+        }
+        assert!(in_f > 50, "{form:?} {flags:?}: {in_f} instructions of f");
+        let words: Vec<u32> = (state..state + 20)
+            .map(|at| s.read_dm32(at).unwrap())
+            .collect();
+        assert_eq!(words, (1..=20).collect::<Vec<u32>>(), "{form:?} {flags:?}");
+    }
 }

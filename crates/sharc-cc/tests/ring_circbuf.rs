@@ -12,6 +12,7 @@ mod simrun;
 
 use sharc_cc::driver::Opts;
 use sharc_cc::mir::{Reg, Sys, MI};
+use sharc_isa::target::Cpu;
 
 const SRC: &str = r#"
 #define FH 16
@@ -84,20 +85,26 @@ fn base_writes(src: &str, o: &Opts) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// `src` (with `_out` of `n` words) agrees in the interpreter, mirsim and the simulator;
-/// the simulated exit code.
+/// [`agrees_with`] under `-fcircbuf`.
 fn agrees(src: &str, n: u32) -> u32 {
+    agrees_with(src, n, &opts(Opts::default()))
+}
+
+/// `src` (with `_out` of `n` words), built with `o`, agrees in the interpreter, mirsim and the
+/// simulator; the simulated exit code.
+fn agrees_with(src: &str, n: u32, o: &Opts) -> u32 {
     let want = interp_of(src, n);
-    let m = sharc_cc::c_to_sir(src, "rc.c", &opts(Opts::default())).unwrap();
+    let m = sharc_cc::c_to_sir(src, "rc.c", o).unwrap();
     let (lm, funcs) = sharc_cc::compile_mir(&m).unwrap();
     let mut s = sharc_cc::mirsim::Sim::new(&lm, &funcs);
     s.fuel = 10_000_000;
     s.call("_main", &[], &[]).unwrap();
     assert_eq!(s.read_global("_out", n).unwrap(), want, "mirsim");
-    let (code, _, s, exe) =
-        simrun::run_c_program_opts(&[("rc.c", src)], &opts(Opts::default())).unwrap();
+    let (code, _, mut s, exe) = simrun::run_c_program_opts(&[("rc.c", src)], o).unwrap();
     let a = exe.symbols.iter().find(|x| x.name == "_out").unwrap().value;
-    let got: Vec<u32> = (0..n).map(|k| s.read_dm32(a + k).unwrap()).collect();
+    let got: Vec<u32> = (0..n)
+        .map(|k| simrun::read_dm32(&mut s, a + k).unwrap())
+        .collect();
     assert_eq!(got, want, "simulator");
     code
 }
@@ -382,6 +389,96 @@ fn random_ring_shapes() {
         }
     }
     assert!(in_dag > 0, "no shape kept a ring in a DAG register");
+}
+
+/// The loop body of a delay line worked on in place: the word at the position is read, `ops`
+/// random operations use it and the input, and one of the last two results is written back
+/// before the position steps.
+fn in_place_body(x: &mut u64) -> String {
+    let mut pick = |n: usize| (next(x) % n as u64) as usize;
+    let ops = 2 + pick(6);
+    let mut vals = ["v0", "x[k]", "0.5f"].map(String::from).to_vec();
+    let mut body = String::from("float v0 = b[at]; ");
+    for k in 1..=ops {
+        let (a, b) = (pick(vals.len()), pick(vals.len()));
+        let op = ["+", "-", "*"][pick(3)];
+        body += &format!("float v{k} = {} {op} {}; ", vals[a], vals[b]);
+        vals.push(format!("v{k}"));
+    }
+    let last = vals.len();
+    let back = &vals[last - 1 - pick(2)];
+    let sum = &vals[pick(last)];
+    body + &format!("b[at] = {back}; s += {sum};")
+}
+
+/// Loops of the bodies `bodies` over rings of 2 to 5 words with a word on either side, from
+/// every position; `out` gets each ring with its neighbours and the sums.
+fn in_place_src(bodies: &[String]) -> String {
+    let fun = |(n, b): (usize, &String)| {
+        format!(
+            "__attribute__((noinline)) float f{n}(float *restrict b, const float *restrict x,
+    int n, int at, int len)
+{{
+    float s = 0;
+    for (int k = 0; k < n; k++) {{ {b} at++; if (at >= len) at = 0; }}
+    return s;
+}}
+"
+        )
+    };
+    let funs: String = bodies.iter().enumerate().map(fun).collect();
+    let run = |n: usize| {
+        format!(
+            "    for (int len = 2; len < 6; len++)
+        for (int at = 0; at < len; at++) {{
+            for (int k = 0; k < 8; k++) room[k] = 0.25f * k + 1;
+            out[8] += f{n}(room + 1, x, 9, at, len);
+            for (int k = 0; k < 8; k++) out[k] = out[k] * 0.5f + room[k];
+        }}
+"
+        )
+    };
+    let runs: String = (0..bodies.len()).map(run).collect();
+    format!(
+        "float out[9], room[8], x[9];
+{funs}int main(void)
+{{
+    for (int k = 0; k < 9; k++) x[k] = 0.125f * k - 0.5f;
+{runs}    return 3;
+}}
+"
+    )
+}
+
+/// Loops that read, work on and write back the words of a ring (the wrapped position of a delay
+/// line, in index registers without any flag): the read of the next word stays behind the step
+/// to it, so no loop reads or writes a word beside its ring.
+// TRLC-LINKS: REQ-TC-053, REQ-TC-539
+#[test]
+fn rings_worked_on_in_place() {
+    let seeds = std::env::var("SHARC_CC_SEEDS").ok();
+    let n = seeds.and_then(|s| s.parse().ok()).unwrap_or(6u32);
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    for case in 0..n {
+        let bodies: Vec<String> = (0..12).map(|_| in_place_body(&mut x)).collect();
+        let src = in_place_src(&bodies);
+        for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
+            let o = Opts {
+                cpu,
+                ..Opts::default()
+            };
+            let (rings, code) =
+                sharc_cc::target::with(cpu, || (base_writes(&src, &o), agrees_with(&src, 9, &o)));
+            // The copies for known arguments have rings of their own.
+            let lost = |n: &usize| !rings.iter().any(|(f, b)| *f == format!("_f{n}") && *b > 0);
+            let lost: Vec<usize> = (0..bodies.len()).filter(lost).collect();
+            assert!(
+                lost.is_empty(),
+                "case {case}: no index register in {lost:?} of {rings:?}"
+            );
+            assert_eq!(code, 3, "case {case}:\n{src}");
+        }
+    }
 }
 
 /// The ring shape Faust generates: the position is a struct field (`dsp->IOTA`) stepped per

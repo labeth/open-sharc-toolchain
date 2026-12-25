@@ -13,7 +13,7 @@
 //! a host when the bundle is encodable (`bundle::realize`) and the host neither writes what
 //! the guest reads (moving up) nor reads what it writes (moving down): the one parallel
 //! read that remains, of a value the other part overwrites, reads the value the original
-//! order read (`MI::Multi`: all parts read before any writes).
+//! order read (`MI::Multi`: all parts read the registers before any writes one).
 //!
 //! Memory: two accesses are independent when neither stores or their words certainly
 //! differ: one base register with different offsets, two absolute addresses of different
@@ -121,6 +121,7 @@ struct Item {
 struct FillCtx {
     private: bool,
     data: BTreeMap<Reg, bool>,
+    circular: BTreeSet<Reg>,
     priv_tables: BTreeMap<Reg, usize>,
     homes: crate::spillhome::ExclusiveIndex,
     live_out: Vec<u16>,
@@ -144,6 +145,7 @@ fn build_ctx(mf: &MFunc, quick: bool) -> FillCtx {
     FillCtx {
         private: frame_private(mf),
         data: data_bases(mf),
+        circular: crate::window::circular_regs(mf),
         priv_tables: priv_table_bases(mf),
         homes: crate::spillhome::ExclusiveIndex::of(mf),
         live_out,
@@ -251,9 +253,9 @@ pub fn balance_pm_cache(mf: &mut MFunc) {
     if !enabled() || !pair::on("cache") || crate::target::cpu().has_dp() {
         return;
     }
-    let data = data_bases(mf);
+    let (data, circular) = (data_bases(mf), crate::window::circular_regs(mf));
     let mut new = mf.clone();
-    cache::balance(&mut new, (frame_private(mf), &data));
+    cache::balance(&mut new, (frame_private(mf), &data, &circular));
     if new.insts != mf.insts && crate::ordered_cost(&new) <= crate::ordered_cost(mf) {
         *mf = new;
     }
@@ -996,6 +998,9 @@ struct Run<'a> {
     /// Index registers that only ever hold addresses of default-section objects
     /// ([`data_bases`]).
     data: &'a BTreeMap<Reg, bool>,
+    /// Index registers that may step through a circular buffer: their steps wrap, so no
+    /// constant offset makes up for one ([`Run::may_rebase`]).
+    circular: &'a BTreeSet<Reg>,
     /// Writes that end the value of a renamed load's new register (item, register): they
     /// must keep writing it ([`Run::place_renamed`]).
     kills: Vec<(usize, Reg)>,
@@ -1066,6 +1071,7 @@ fn fill(
         private: ctx.private,
         simd: opts.simd,
         data: &ctx.data,
+        circular: &ctx.circular,
         kills: Vec::new(),
         before: before.to_vec(),
         live_out: opts.live_out,

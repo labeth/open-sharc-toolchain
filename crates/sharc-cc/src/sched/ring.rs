@@ -435,6 +435,9 @@ pub(super) fn ring_pairs(
     let mut seen = std::collections::BTreeSet::new();
     pairs.retain(|p| seen.insert(*p));
     let step = |b: Reg| keys.iter().flatten().find(|k| k.0 == b).map_or(0, |k| k.1);
+    // The words of a pointer over the loop are computed with a shift (alias::linear_bounds).
+    let shifts = |b: Reg| rings.contains_key(&b) || super::alias::pow2_step(step(b));
+    pairs.retain(|(b1, b2)| shifts(*b1) && shifts(*b2));
     let range = |b: Reg| ranges.get(&b).copied().unwrap_or((0, 0));
     pairs
         .into_iter()

@@ -315,7 +315,7 @@ impl Sel<'_> {
             self.inst_load_acc(regs[0], pm, a);
         } else {
             for (k, r) in regs.iter().enumerate() {
-                self.emit(MI::Ld(*r, pm, add_off(&a, k as i32)));
+                self.emit_access(MI::Ld(*r, pm, add_off(&a, k as i32)));
             }
         }
         self.set(i.result.unwrap(), vr);
@@ -327,7 +327,7 @@ impl Sel<'_> {
         self.comp(Comp::MrClear(acc));
         for k in 0..3u8 {
             let tr = self.r();
-            self.emit(MI::Ld(tr, pm, add_off(&a, k as i32)));
+            self.emit_access(MI::Ld(tr, pm, add_off(&a, k as i32)));
             self.comp(Comp::MrWrite(acc, k, tr));
         }
     }
@@ -348,11 +348,11 @@ impl Sel<'_> {
             }
             Type::I1 => {
                 let r = self.one(v);
-                self.emit(MI::St(r, pm, a));
+                self.emit_access(MI::St(r, pm, a));
             }
             _ => {
                 for (k, r) in self.vr(v).regs().iter().enumerate() {
-                    self.emit(MI::St(*r, pm, add_off(&a, k as i32)));
+                    self.emit_access(MI::St(*r, pm, add_off(&a, k as i32)));
                 }
             }
         }
@@ -364,7 +364,7 @@ impl Sel<'_> {
         for k in 0..3u8 {
             let tr = self.r();
             self.comp(Comp::MrRead(tr, acc, k));
-            self.emit(MI::St(tr, pm, add_off(&a, k as i32)));
+            self.emit_access(MI::St(tr, pm, add_off(&a, k as i32)));
         }
     }
 
@@ -604,8 +604,9 @@ impl Sel<'_> {
 
     // TRLC-LINKS: REQ-TC-053
     /// Like [`Self::acc_dest`], but also updates a loop-carried accumulator in place when the
-    /// result is what the loop's back edge passes for it and every other use of the old value
-    /// is reached only through the loop header (after the parameter is re-bound).
+    /// result is what the loop's back edge passes for it and every other use of the old value,
+    /// this one in another round of an inner loop included, is reached only through the loop
+    /// header (after the parameter is re-bound).
     fn acc_dest_for(&mut self, a: Value, res: Option<Value>) -> Reg {
         if let Some(reg) = res.and_then(|r| self.acc_loop_inplace(a, r)) {
             return reg;
@@ -626,37 +627,30 @@ impl Sel<'_> {
     // TRLC-LINKS: REQ-TC-053
     fn acc_only_here_or_after_header(&self, a: Value, h: u32) -> bool {
         let cur = self.cur_block;
-        let mut seen_here = 0;
-        for (bi, b) in self.f.blocks.iter().enumerate() {
-            let n = block_uses_of(b, a);
-            if n == 0 {
-                continue;
-            }
-            if bi as u32 == cur {
-                seen_here += n;
-            } else if bi as u32 != h && self.reaches_avoiding(cur, bi as u32, h) {
-                return false;
-            }
-        }
-        seen_here == 1
+        let read_again = self.f.blocks.iter().enumerate().any(|(bi, b)| {
+            let used = bi as u32 != h && block_uses_of(b, a) > 0;
+            used && self.reaches_avoiding(cur, bi as u32, h)
+        });
+        !read_again && block_uses_of(&self.f.blocks[cur as usize], a) == 1
     }
 
     // TRLC-LINKS: REQ-TC-052
     /// For an instruction at `pos` in the current block computing `res` from the block
     /// parameter `p`: if `res` is passed back for `p` on the loop's back edge and no later
-    /// use can still need the old `p`, the result may overwrite `p`'s register.
+    /// use can still need the old `p`, not even this instruction in another round of an inner
+    /// loop, the result may overwrite `p`'s register.
     pub(super) fn in_place_param(&self, p: Value, res: Value, pos: usize) -> Option<Reg> {
         let (h, k) = self.param_location(p)?;
         if h == self.cur_block || !self.passed_back(h, k, res) {
             return None;
         }
-        let fam = self.ptr_family(p, res);
-        if self.fam_used_in_tail(&fam, pos) || self.read_late(&fam, pos) {
+        let fam = self.family(p, res);
+        if self.fam_used_in_tail(&fam, pos) {
             return None;
         }
         // The result must not be used anywhere except as the back-edge argument (its register
         // is p's from now on, which is what the header sees).
-        (!self.fam_used_in_other_block(&fam, h)).then(|| self.one(p))
+        (!self.fam_used_before_header(&fam, h)).then(|| self.one(p))
     }
 
     // TRLC-LINKS: REQ-TC-052
@@ -666,13 +660,13 @@ impl Sel<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-052
-    fn fam_used_in_other_block(&self, fam: &BTreeSet<Value>, h: u32) -> bool {
-        let cur = self.cur_block;
+    /// Whether the code after the current block reads `fam` before it comes to the header `h`,
+    /// where the uses see the re-bound parameter. The current block, which reads the
+    /// parameter, is such code when an inner loop runs it again.
+    fn fam_used_before_header(&self, fam: &BTreeSet<Value>, h: u32) -> bool {
         self.f.blocks.iter().enumerate().any(|(bi, b)| {
-            // Uses in the header see the re-bound parameter.
-            let other = bi as u32 != cur && bi as u32 != h;
             let used = b.insts.iter().any(|i| inst_uses_fam(i, fam)) || term_uses_fam(&b.term, fam);
-            other && used && self.reaches_avoiding(cur, bi as u32, h)
+            bi as u32 != h && used && self.reaches_avoiding(self.cur_block, bi as u32, h)
         })
     }
 
@@ -688,48 +682,39 @@ impl Sel<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-052
-    /// `p` and the pointers derived from it by `ptradd` other than `res` (address-only ones
-    /// are folded into each access as an offset from p's register, `addr_of`, so a later
-    /// access through `ptradd p, 1` would see the stepped register).
-    fn ptr_family(&self, p: Value, res: Value) -> BTreeSet<Value> {
-        let mut fam: BTreeSet<Value> = [p].into_iter().collect();
+    /// `p` and the values other than `res` whose uses read `p`'s register: the pointers derived
+    /// from it by `ptradd` (address-only ones are folded into each access as an offset from it,
+    /// `addr_of`, so a later access through `ptradd p, 1` would see the stepped register), and
+    /// what is selected at its use ([`Self::selected_late`]) from one of them.
+    fn family(&self, p: Value, res: Value) -> BTreeSet<Value> {
+        let mut fam: BTreeSet<Value> = [p].into();
         loop {
-            let n = fam.len();
-            let derived: Vec<Value> = self
-                .f
-                .blocks
-                .iter()
-                .flat_map(|b| b.insts.iter())
-                .filter(|i| {
-                    i.op == Opcode::PtrAdd && fam.contains(&i.args[0]) && i.result != Some(res)
-                })
-                .filter_map(|i| i.result)
+            let reads = |i: &Inst, v: Value| {
+                if i.op == Opcode::PtrAdd && fam.contains(&i.args[0]) {
+                    return true;
+                }
+                self.selected_late(v) && inst_uses_fam(i, &fam)
+            };
+            let insts = self.f.blocks.iter().flat_map(|b| &b.insts);
+            let more: Vec<Value> = insts
+                .filter_map(|i| Some((i, i.result.filter(|v| *v != res)?)))
+                .filter(|(i, v)| !fam.contains(v) && reads(i, *v))
+                .map(|(_, v)| v)
                 .collect();
-            fam.extend(derived);
-            if fam.len() == n {
+            if more.is_empty() {
                 return fam;
             }
+            fam.extend(more);
         }
     }
 
     // TRLC-LINKS: REQ-TC-052
-    /// Compares and conditional computations of the current block are emitted at their (later)
-    /// use and read their operands' registers there: true if one of them reads `fam`.
-    fn read_late(&self, fam: &BTreeSet<Value>, pos: usize) -> bool {
-        let cur = self.cur_block;
-        let compares = self
-            .deferred
-            .iter()
-            .filter(|(v, _)| self.defs.get(v).is_some_and(|d| d.0 == cur && d.1 < pos))
-            .any(|(_, (_, a, b))| fam.contains(a) || fam.contains(b));
-        let ops = self.cond_ops.iter().any(|v| {
-            let (b, k) = self.defs[v];
-            self.f.blocks[b as usize].insts[k]
-                .args
-                .iter()
-                .any(|a| fam.contains(a))
-        });
-        compares || ops
+    /// Whether `v` has no code where it stands: the instruction that uses it reads the registers
+    /// of its operands. A compare, a computation done by its select, a variable index of an
+    /// address, a conversion done by its scaling and the inside of a flag chain.
+    fn selected_late(&self, v: Value) -> bool {
+        let sets = [&self.cond_ops, &self.addr_only, &self.scaled_convs];
+        sets.iter().any(|s| s.contains(&v)) || self.deferred.contains_key(&v) || self.chain_inner(v)
     }
 
     // TRLC-LINKS: REQ-TC-052
