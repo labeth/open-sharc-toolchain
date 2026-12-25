@@ -16,9 +16,9 @@
 //! passed to calls or intrinsics (an escape) is therefore not used at all: a loaded pointer
 //! could then be based on it.
 //!
-//! Users: promotion, load CSE and loop versioning ([`crate::opt`]), demotion
-//! ([`crate::demote`]). The facts stay assumptions: the interpreter checks them
-//! (`--check-facts`), sir-tv reports a counterexample that breaks one as unknown.
+//! Users: promotion, load CSE and loop versioning ([`crate::opt`]). The facts stay
+//! assumptions: the interpreter checks them (`--check-facts`), sir-tv reports a
+//! counterexample that breaks one as unknown.
 //!
 //! Sources: "based on" is the LLVM Language Reference's definition for `noalias` arguments
 //! (§ Pointer Aliasing Rules), as in [`crate::facts`]; the facts are those of the Faust backend
@@ -112,7 +112,7 @@ impl Param {
 /// The values of `f` that may be derived from `p` (every result of an instruction with such
 /// an argument, except a loaded value, and the block parameters they reach); `None` when one
 /// escapes (stored as data, passed to a call or intrinsic).
-fn derived(f: &Function, p: Value) -> Option<Vec<bool>> {
+pub(crate) fn derived(f: &Function, p: Value) -> Option<Vec<bool>> {
     let mut may = vec![false; f.values.len()];
     may[p.0 as usize] = true;
     while sweep(f, &mut may)? {}

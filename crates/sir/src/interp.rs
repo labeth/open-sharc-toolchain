@@ -7,7 +7,7 @@
 
 use crate::arith::{self, Acc, Boundary, FMode, FixMode, MulFmt, Round};
 use crate::ir::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A runtime value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -180,6 +180,21 @@ pub struct Interp<'m> {
     pending_tys: Vec<Type>,
     /// The check of `lanes` facts (fact checks only).
     lanes: crate::lanecheck::LaneCheck,
+    /// Memory that answers for itself, like the registers of a peripheral.
+    pub device: Option<Device>,
+    /// The words that loads and stores reach, recorded when it is set.
+    pub touched: Option<Touched>,
+}
+
+/// Asked at each access of one word with its address and the value of a store, in the order of the
+/// program. `None`: the address is ordinary memory. Otherwise the value of a load.
+pub type Device = Box<dyn FnMut(u32, Option<u32>) -> Option<u32>>;
+
+/// The words that the loads and the stores of a run reach.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Touched {
+    pub loaded: BTreeSet<(Space, u32)>,
+    pub stored: BTreeSet<(Space, u32)>,
 }
 
 /// Rounding mode in force for IR float semantics (docs/abi.md: MODE1 TRUNC = 0, RND32 = 1).
@@ -261,6 +276,8 @@ impl<'m> Interp<'m> {
             pending_provs: Vec::new(),
             pending_tys: Vec::new(),
             lanes: crate::lanecheck::LaneCheck::default(),
+            device: None,
+            touched: None,
         }
     }
 
@@ -769,14 +786,42 @@ impl<'m> Interp<'m> {
             unreachable!()
         };
         let a = cx.args[0].w();
+        let store = cx.inst.op == Opcode::Store;
+        let ty = if store {
+            cx.tys[1]
+        } else {
+            cx.inst.ty.unwrap()
+        };
+        self.touch((s, a), ty.words(), store);
         if cx.inst.flags.al && a & 1 == 1 {
             return Err(Trap::Misaligned(a));
         }
-        if cx.inst.op == Opcode::Load {
-            return Ok(Some(self.load(s, a, cx.inst.ty.unwrap())));
+        let word = store.then(|| cx.args[1]);
+        if let Some(x) = self.ask_device(a, ty, word) {
+            return Ok((!store).then_some(Val::W(x)));
         }
-        self.store((s, a), cx.args[1], cx.tys[1]);
+        let Some(value) = word else {
+            return Ok(Some(self.load(s, a, ty)));
+        };
+        self.store((s, a), value, ty);
         Ok(None)
+    }
+
+    // TRLC-LINKS: REQ-TC-050
+    /// Notes the `words` words from address `a` of space `s` as stored or loaded, if somebody
+    /// wants to know.
+    fn touch(&mut self, (s, a): (Space, u32), words: u32, store: bool) {
+        let Some(t) = &mut self.touched else { return };
+        let set = if store { &mut t.stored } else { &mut t.loaded };
+        set.extend((0..words).map(|k| (s, a.wrapping_add(k))));
+    }
+
+    // TRLC-LINKS: REQ-TC-050
+    /// What the device says to an access of type `ty` at `a` (`stored`: the value of a store).
+    /// It has words only.
+    fn ask_device(&mut self, a: u32, ty: Type, stored: Option<Val>) -> Option<u32> {
+        let ask = self.device.as_mut().filter(|_| ty.words() == 1)?;
+        ask(a, stored.map(|v| v.w()))
     }
 
     // TRLC-LINKS: REQ-TC-050
@@ -1877,10 +1922,8 @@ fn store_words(t: Type, v: Val) -> ([u32; 3], usize) {
             ([w[0], w[1], 0], 2)
         }
         (_, Val::D(x)) => ([x as u32, (x >> 32) as u32, 0], 2),
-        (_, Val::A(acc)) => {
-            let p = acc.parts();
-            ([p[0], p[1], p[2] & 0xFFFF], 3)
-        }
+        // The third word is MR2 as a register file read gives it, sign-extended (PGR 3-15).
+        (_, Val::A(acc)) => (acc.parts(), 3),
         (_, Val::C { ptr, base, len }) => ([ptr, base, len], 3),
         (_, Val::V(x, y)) => ([x, y, 0], 2),
         (_, Val::W(x)) => ([x, 0, 0], 1),
@@ -1890,6 +1933,15 @@ fn store_words(t: Type, v: Val) -> ([u32; 3], usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TRLC-LINKS: REQ-TC-050
+    /// PGR 3-15: the 16 bits of MR2 are read sign-extended, and so stored.
+    #[test]
+    fn the_third_word_of_an_accumulator_is_sign_extended() {
+        let stored = |bits: u128| store_words(Type::Acc, Val::A(Acc::from_bits(bits)));
+        assert_eq!(stored(0x8000 << 64), ([0, 0, 0xFFFF_8000], 3));
+        assert_eq!(stored((0x7FFF << 64) | 5), ([5, 0, 0x7FFF], 3));
+    }
 
     // TRLC-LINKS: REQ-TC-050
     #[test]

@@ -55,9 +55,26 @@ pub struct Facts {
     /// Headers of the new loops (section loop and sample loop): already guarded, so
     /// `version_loops` leaves them alone.
     pub headers: Vec<usize>,
-    /// (sample-loop header, base pointer of a section's words, pointer of another access in
-    /// that loop): proved disjoint by the run-time test.
-    pub assume: Vec<(usize, Value, Value)>,
+    /// (sample-loop header, a section's words, pointer of another access in that loop): proved
+    /// disjoint by the run-time test.
+    pub assume: Vec<(usize, Words, Value)>,
+}
+
+/// The words `[base + lo, base + hi]` that a group of accesses has in one section.
+#[derive(Clone, Copy, Debug)]
+pub struct Words {
+    pub base: Value,
+    pub lo: i64,
+    pub hi: i64,
+}
+
+impl Group {
+    // TRLC-LINKS: REQ-TC-211, REQ-TC-570
+    /// The group's words of the section where its pointer is `base`.
+    pub(crate) fn words(&self, base: Value) -> Words {
+        let (lo, hi) = (self.lo, self.hi);
+        Words { base, lo, hi }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-211
@@ -545,12 +562,16 @@ fn reload((cx, pre): (&Cx, &Pre), l: &Inst, c: &Inst) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-211
-/// The counter: an i32 parameter other than x, starting at a constant, stepping by 1.
+/// The counter: an i32 parameter other than x, starting at a constant, stepping by 1. From a
+/// start near the end of int the guard's `K - k0` could wrap to a small number of rounds.
 fn counter(cx: &Cx, kb: &BlockData, (init, latch, kp): (&[Value], &[Value], usize)) -> Option<i64> {
     if cx.f.ty(kb.params[kp]) != Type::I32 {
         return fail("counter");
     }
     let k0 = *cx.consts.get(&init[kp]).or_else(|| fail("counter start"))?;
+    if k0 > 1 << 30 {
+        return fail("counter start near the end of int");
+    }
     if !cx.plus_one(latch[kp], kb.params[kp]) {
         return fail("counter step");
     }
@@ -831,31 +852,21 @@ impl Gen<'_> {
     }
 }
 
-// TRLC-LINKS: REQ-TC-211, REQ-TC-1247
+// TRLC-LINKS: REQ-TC-211
 /// Section loops of nests the pass would match (their headers): complete unrolling leaves
 /// them alone.
 pub fn section_loops(f: &Function) -> BTreeSet<usize> {
     let (preds, idom) = graph(f);
-    let mut hk: BTreeSet<usize> = (1..f.blocks.len())
+    (1..f.blocks.len())
         .filter_map(|h| find(f, (&preds, &idom), h).map(|n| n.hk))
-        .collect();
-    // Stereo nests that crate::pairstreams takes whole (`-fpair-streams`, REQ-TC-1247).
-    if crate::pairstreams::enabled(f) {
-        hk.extend(crate::pairstreams::section_loops(f));
-    }
-    hk
+        .collect()
 }
 
-// TRLC-LINKS: REQ-TC-211, REQ-TC-1247
+// TRLC-LINKS: REQ-TC-211
 /// Interchanges every matching nest (at most 4 per function); see the module comment.
 pub fn interchange(f: &mut Function) -> Facts {
     let mut facts = Facts::default();
     let mut tried: BTreeSet<usize> = BTreeSet::new();
-    // Two independent streams of a nest side by side in PEx and PEy (`-fpair-streams`); the
-    // split copies it leaves as its fallback stay as they are.
-    if crate::pairstreams::enabled(f) {
-        tried.extend(crate::pairstreams::pair_streams(f, &mut facts));
-    }
     for _ in 0..4 {
         // The graph of the function as it is now (a transform changes it).
         let (preds, idom) = graph(f);
@@ -1656,10 +1667,10 @@ fn group_facts(
     p: &Plan,
     (gp, a_o, a_s): (&[Value], Value, Value),
     (ih, x): (usize, usize),
-) -> Vec<(usize, Value, Value)> {
-    let gx = gp[x];
+) -> Vec<(usize, Words, Value)> {
+    let gx = p.groups[x].words(gp[x]);
     let stores = |y: usize| p.groups[y].store;
-    let mut v: Vec<(usize, Value, Value)> = (0..gp.len())
+    let mut v: Vec<(usize, Words, Value)> = (0..gp.len())
         .filter(|y| *y != x && (stores(x) || stores(*y)))
         .map(|y| (ih, gx, gp[y]))
         .collect();

@@ -6,10 +6,12 @@
 use super::cleanup::dce;
 use super::inject;
 use super::mem::{address_keys, masked_spans, mem2reg, span_misses, Root};
+use super::round::{first_round, lead_around, FirstRound};
+use super::sure::{SureWords, When};
 use super::util::{collect_natural_body, int_consts, plain_inst};
 use super::version::Assumed;
 use crate::ir::*;
-use crate::verify::idoms;
+use crate::verify::{dominates, idoms};
 use crate::witness::{HomeHint, Witness};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -154,9 +156,10 @@ pub(super) fn objects(f: &Function) -> Vec<Obj> {
 /// the slot into a register. Struct state such as `f->ic1` in a filter loop stays in a
 /// register, and invariant fields such as a section count are loaded once.
 ///
-/// The load before the loop happens even if the loop body never runs, and a word only
-/// stored on some paths is written back with its unchanged value: neither is observable by
-/// a program without data races (non-volatile accesses only; MMIO is volatile).
+/// A word that the loop may leave as it is stays in memory: written back unchanged it would undo
+/// what an interrupt handler or the DMA put there meanwhile, and a pointer that the program does
+/// not follow may be to a register ([`super::sure`]). When only a first round makes sure of the
+/// accesses, a test before the load leads around the loop and the write-back if none begins.
 // TRLC-LINKS: REQ-TC-053, REQ-TC-213
 pub fn promote_loop_memory(f: &mut Function) {
     promote_with(f, &Assumed::new());
@@ -262,8 +265,8 @@ impl AddrFacts {
             return true;
         }
         // Proved by the entry test of a versioned loop (`version_loops`).
-        if let Root::Val(p) = &kb.0 {
-            if assume.contains(&(h, ka.0.clone(), *p)) {
+        if let (Root::Val(p), 1) = (&kb.0, words_of(ta)) {
+            if assume.contains(&(h, ka.clone(), *p)) {
                 return true;
             }
         }
@@ -329,7 +332,7 @@ fn loop_body(
     let (latches, entries): (Vec<usize>, Vec<usize>) = preds[h]
         .iter()
         .map(|p| p.0 as usize)
-        .partition(|p| crate::verify::dominates(idom, Block(h as u32), Block(*p as u32)));
+        .partition(|p| dominates(idom, Block(h as u32), Block(*p as u32)));
     let [e] = entries[..] else { return None };
     let enters = matches!(&f.blocks[e].term, Term::Br(t) if t.block.0 as usize == h);
     if latches.is_empty() || !enters {
@@ -408,13 +411,19 @@ fn promote_sweep(f: &mut Function, assume: &Assumed, hints: &mut Vec<HomeHint>) 
             continue;
         }
         let cands = gated_candidates(f, (&facts, assume), &lm);
+        if cands.is_empty() {
+            continue;
+        }
+        let first = first_round(f, &lm);
+        let sure = SureWords::new((f, &idom), &facts, &lm);
+        let cands = sure_words(&sure, first.as_ref(), cands);
         if !cands.is_empty() {
             hints.extend(cands.iter().map(|c| HomeHint {
                 header: lm.h as u32,
-                addr: c.1,
-                ty: c.2,
+                addr: c.word.1,
+                ty: c.word.2,
             }));
-            promote_rewrite(f, (&facts, &lm), cands);
+            promote_rewrite(f, (&facts, &lm), (cands, first));
             touched.extend(blocks);
             any = true;
         }
@@ -440,7 +449,7 @@ fn gated_candidates(
     if base.len() == cands.len() {
         return cands;
     }
-    let live = crate::demote::Pressure::of(f, &lm.body, usize::MAX).max;
+    let live = crate::pressure::peak(f, &lm.body);
     if live + cands.len() > span_pressure() && !scattered(&cands) {
         base
     } else {
@@ -637,52 +646,96 @@ fn candidate_words(
     (state.cands, state.rejected)
 }
 
-// TRLC-LINKS: REQ-TC-053, REQ-TC-213
-/// Promotes one candidate word into a stack slot loaded before `lm` and written back on exit.
-fn promote_one_word(f: &mut Function, (facts, lm): (&AddrFacts, &LoopMem), cand: Cand) {
-    let (k, a, t, stored) = cand;
-    let slot = f.new_value(Type::Ptr(Space::Dm));
-    let st = plain_inst(
-        (Some(slot), Some(Type::Ptr(Space::Dm))),
-        Opcode::Stack,
-        vec![],
-    );
-    let words = Imm::Int(t.words() as i64);
-    f.blocks[0].insts.insert(0, Inst { imm: words, ..st });
-    let v0 = f.new_value(t);
-    let pre = &mut f.blocks[lm.e].insts;
-    pre.push(plain_inst((Some(v0), Some(t)), Opcode::Load, vec![a]));
-    pre.push(plain_inst((None, None), Opcode::Store, vec![slot, v0]));
-    for &b in &lm.body {
-        redirect(&mut f.blocks[b], |x| facts.key_of(x) == k, slot);
-    }
-    if stored {
-        emit_exit_writebacks(f, &lm.exits, (a, t, slot));
-    }
+/// A word to promote, and whether its load before the loop and its write-back wait for the test
+/// of a first round.
+struct SureWord {
+    word: Cand,
+    load_in_round: bool,
+    store_in_round: bool,
 }
 
-// TRLC-LINKS: REQ-TC-053, REQ-TC-213
-/// Inserts load-from-slot and store-to-home at the top of each exit block.
-fn emit_exit_writebacks(
-    f: &mut Function,
-    exits: &BTreeSet<usize>,
-    (a, t, slot): (Value, Type, Value),
-) {
-    for &x in exits {
-        let v = f.new_value(t);
-        let ins = &mut f.blocks[x].insts;
-        ins.insert(0, plain_inst((None, None), Opcode::Store, vec![a, v]));
-        ins.insert(0, plain_inst((Some(v), Some(t)), Opcode::Load, vec![slot]));
-    }
+// TRLC-LINKS: REQ-TC-1621
+/// The words of `cands` that the loop of `sure` reads and writes as promotion would, when
+/// `first` is what is known of its first round.
+fn sure_words(sure: &SureWords, first: Option<&FirstRound>, cands: Vec<Cand>) -> Vec<SureWord> {
+    let in_round = |w: When| match (w, first) {
+        (When::Always, _) | (When::Round, Some(FirstRound::Sure)) => Some(false),
+        (When::Round, Some(FirstRound::Test(_))) => Some(true),
+        _ => None,
+    };
+    let sure_word = |word: Cand| {
+        Some(SureWord {
+            load_in_round: in_round(sure.load(&word.0))?,
+            store_in_round: word.3 && in_round(sure.store(&word.0))?,
+            word,
+        })
+    };
+    cands.into_iter().filter_map(sure_word).collect()
 }
 
-// TRLC-LINKS: REQ-TC-053, REQ-TC-213
+// TRLC-LINKS: REQ-TC-053, REQ-TC-213, REQ-TC-1621
 /// Promotes `cands` of loop `lm`: a slot in the entry block, a load before the loop, the
 /// slot inside, a write-back at the exits ([`mem2reg`] then makes the slot a register).
-fn promote_rewrite(f: &mut Function, (facts, lm): (&AddrFacts, &LoopMem), cands: Vec<Cand>) {
-    for cand in cands {
-        promote_one_word(f, (facts, lm), cand);
+fn promote_rewrite(
+    f: &mut Function,
+    (facts, lm): (&AddrFacts, &LoopMem),
+    (cands, first): (Vec<SureWord>, Option<FirstRound>),
+) {
+    // Loads and stores that always run, and those of a first round.
+    let (mut loads, mut stores) = ([vec![], vec![]], [vec![], vec![]]);
+    for SureWord {
+        word: (k, a, t, stored),
+        load_in_round,
+        store_in_round,
+    } in cands
+    {
+        let slot = new_slot(f, t);
+        for &b in &lm.body {
+            redirect(&mut f.blocks[b], |x| facts.key_of(x) == k, slot);
+        }
+        loads[usize::from(load_in_round)].push((t, a, slot));
+        if stored {
+            stores[usize::from(store_in_round)].push((t, slot, a));
+        }
     }
+    let before = copy_insts(f, &loads[0]);
+    f.blocks[lm.e].insts.extend(before);
+    for &x in &lm.exits {
+        let after = [1, 0].map(|k| copy_insts(f, &stores[k])).concat();
+        f.blocks[x].insts.splice(0..0, after);
+    }
+    let in_round = !(loads[1].is_empty() && stores[1].is_empty());
+    if let (true, Some(FirstRound::Test(test))) = (in_round, first) {
+        let entered = copy_insts(f, &loads[1]);
+        // (a load and a store for each word)
+        lead_around(f, lm, (entered, 2 * stores[1].len(), test));
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// A new stack slot for a value of type `t`.
+fn new_slot(f: &mut Function, t: Type) -> Value {
+    let at = Type::Ptr(Space::Dm);
+    let slot = f.new_value(at);
+    let st = plain_inst((Some(slot), Some(at)), Opcode::Stack, vec![]);
+    let words = Imm::Int(t.words() as i64);
+    f.blocks[0].insts.insert(0, Inst { imm: words, ..st });
+    slot
+}
+
+/// Words to copy: type, from, to.
+type Moves = Vec<(Type, Value, Value)>;
+
+// TRLC-LINKS: REQ-TC-053
+/// The loads and stores that make `moves`.
+fn copy_insts(f: &mut Function, moves: &Moves) -> Vec<Inst> {
+    let mut insts = Vec::new();
+    for &(t, from, to) in moves {
+        let v = f.new_value(t);
+        insts.push(plain_inst((Some(v), Some(t)), Opcode::Load, vec![from]));
+        insts.push(plain_inst((None, None), Opcode::Store, vec![to, v]));
+    }
+    insts
 }
 
 // TRLC-LINKS: REQ-TC-053

@@ -121,3 +121,70 @@ fn only_the_shared_constant_is_specialised() {
     let cp = m.func("scale.cp").unwrap();
     assert_eq!(cp.blocks[0].params.len(), 2, "{m}");
 }
+
+// TRLC-LINKS: REQ-TC-696, REQ-TC-869
+/// A copy keeps the parameters of a function with a reserve, whose fact names one by position.
+#[test]
+fn a_reserve_still_names_its_object() {
+    let text = "global @d: dm 16
+func @init(ptr.dm noalias 12, i32) noinline init reserve %0 8 4 {
+bb0(%0: ptr.dm, %1: i32):
+  store %0, %1
+  ret
+}
+func @run(i32) export {
+bb0(%0: i32):
+  %1: ptr.dm = addr @d
+  %2: i32 = const 48000
+  call @init(%1, %2)
+  ret
+}
+";
+    let mut m = sir::parse_module(text).unwrap();
+    assert_eq!(sir::opt::specialize_calls(&mut m), 1);
+    sir::verify_module(&m).unwrap();
+    let copy = m.func("init.cp").unwrap();
+    let object = copy.blocks[0].params[copy.attrs.reserve.unwrap().param as usize];
+    assert_eq!(copy.ty(object), sir::Type::Ptr(sir::Space::Dm), "{m}");
+    assert_eq!(copy.blocks[0].params.len(), 2, "{m}");
+}
+
+// TRLC-LINKS: REQ-TC-696
+/// A two-word store to an argument block changes its second word as well: the constant stored
+/// there before is not what the second call passes.
+#[test]
+fn a_two_word_store_ends_what_is_known_of_both_words() {
+    let text = "global @out: dm 64
+func @second(ptr.dm) -> i32 noinline {
+bb0(%0: ptr.dm):
+  %1: i32 = const 1
+  %2: ptr.dm = ptradd %0, %1
+  %3: i32 = load %2
+  ret %3
+}
+func @run(i32) export {
+bb0(%0: i32):
+  %1: ptr.dm = stack 2
+  %2: i32 = const 1
+  %3: ptr.dm = ptradd %1, %2
+  %4: i32 = const 5
+  store %3, %4
+  %5: i32 = call @second(%1)
+  %6: i64 = conv %0
+  %7: i64 = mul %6, %6
+  store %1, %7
+  %8: i32 = call @second(%1)
+  %9: ptr.dm = addr @out
+  store %9, %5
+  %10: ptr.dm = ptradd %9, %2
+  store %10, %8
+  ret
+}
+";
+    let mut m = sir::parse_module(text).unwrap();
+    sir::opt::specialize_calls(&mut m);
+    sir::verify_module(&m).unwrap();
+    let mut it = sir::Interp::new(&m);
+    it.call("run", &[Val::W(0x3_0000)]).unwrap();
+    assert_eq!(it.read_global("out", 2).unwrap(), [5, 9], "{m}");
+}

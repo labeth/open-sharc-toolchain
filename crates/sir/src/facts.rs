@@ -28,7 +28,9 @@
 //! `noalias` is the LLVM Language Reference's definition for `noalias` arguments (§ Pointer
 //! Aliasing Rules). Unlike LLVM's `noalias`, `noalias N` also promises that the N words exist
 //! (LLVM's `dereferenceable`): if-conversion may load them speculatively
-//! (ADR-TC-IFCONV-SPECLOAD).
+//! (ADR-TC-IFCONV-SPECLOAD). It excludes every other access during the call, also those of an
+//! interrupt handler, the DMA or a second processor, so that a pass may store a word of the
+//! extent again unchanged ([`crate::opt`]'s promotion).
 
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};

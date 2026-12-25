@@ -97,16 +97,13 @@ thread_local! {
 
 // TRLC-LINKS: REQ-TC-869
 /// Surveys module `m` for the kernels the clocking pass binds in it (on this thread). With
-/// a reserve, the `init` functions that state it are not inlined: their returns mark the
-/// kernels dirty, so their stores stay in them.
+/// a reserve, the functions that state it are not inlined: the returns of `init` mark the kernels
+/// dirty, and a copy of the loop in a caller would change the state without the kernel's words.
 pub fn survey(m: &mut Module) {
     let s = survey_of(m);
     if s.reserve.is_some() {
-        let inits = m
-            .funcs
-            .iter_mut()
-            .filter(|f| f.attrs.init && f.attrs.reserve.is_some());
-        inits.for_each(|f| f.attrs.noinline = true);
+        let stated = m.funcs.iter_mut().filter(|f| f.attrs.reserve.is_some());
+        stated.for_each(|f| f.attrs.noinline = true);
     }
     SURVEY.with(|x| *x.borrow_mut() = s);
 }

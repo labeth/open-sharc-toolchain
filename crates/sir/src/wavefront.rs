@@ -1246,19 +1246,24 @@ fn record_facts(facts: &mut Facts, c: &Cascade, (blks, v, wp): (&WfBlocks, &WfVa
     ]);
     let groups = &c.sec.groups;
     for x in 0..groups.len() {
-        assume_buf_group(facts, (blks, v, wp), x);
+        assume_buf_group(facts, (&groups[x], blks, v, wp), x);
         assume_pair_groups(facts, (groups, blks, v, wp), x);
     }
 }
 
 // TRLC-LINKS: REQ-TC-570
-fn assume_buf_group(facts: &mut Facts, (blks, v, wp): (&WfBlocks, &WfVals, &WfPtrs), x: usize) {
-    for g0 in [v.gp0[x], wp.gp1[x]] {
+fn assume_buf_group(
+    facts: &mut Facts,
+    (group, blks, v, wp): (&Group, &WfBlocks, &WfVals, &WfPtrs),
+    x: usize,
+) {
+    for g0 in [v.gp0[x], wp.gp1[x]].map(|b| group.words(b)) {
         facts.assume.push((blks.wf_h, g0, wp.rp));
         facts.assume.push((blks.wf_h, g0, wp.wp));
     }
-    facts.assume.push((blks.odd_h, v.gp0[x], wp.op_odd));
-    facts.assume.push((blks.odd_h, v.gp0[x], wp.yp_odd));
+    let odd = group.words(v.gp0[x]);
+    facts.assume.push((blks.odd_h, odd, wp.op_odd));
+    facts.assume.push((blks.odd_h, odd, wp.yp_odd));
 }
 
 // TRLC-LINKS: REQ-TC-570
@@ -1277,9 +1282,10 @@ fn assume_pair_groups(
             (wp.gp1[x], v.gp0[y]),
             (wp.gp1[x], wp.gp1[y]),
         ];
+        let words = |b| groups[x].words(b);
         facts
             .assume
-            .extend(pairs.into_iter().map(|(a, b)| (blks.wf_h, a, b)));
-        facts.assume.push((blks.odd_h, v.gp0[x], v.gp0[y]));
+            .extend(pairs.into_iter().map(|(a, b)| (blks.wf_h, words(a), b)));
+        facts.assume.push((blks.odd_h, words(v.gp0[x]), v.gp0[y]));
     }
 }

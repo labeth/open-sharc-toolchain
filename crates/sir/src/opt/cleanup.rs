@@ -205,7 +205,7 @@ fn fold_constants_block(f: &mut Function, bi: usize, consts: &mut BTreeMap<Value
 
 // TRLC-LINKS: REQ-TC-204
 /// Evaluates `i` if it is a foldable scalar op whose operands are all known constants.
-fn try_fold_inst(
+pub(super) fn try_fold_inst(
     f: &Function,
     i: &Inst,
     consts: &BTreeMap<Value, i64>,

@@ -57,9 +57,11 @@ fn inline_candidates(m: &Module, max: usize) -> BTreeMap<String, Function> {
 }
 
 // TRLC-LINKS: REQ-TC-205
-/// Variadic functions, interrupt handlers and `noinline` functions keep their calls.
+/// Variadic functions, interrupt handlers, `noinline` functions and those compiled without the
+/// optimiser keep their calls.
 fn never_inlined(g: &Function) -> bool {
-    g.sig.variadic || g.attrs.interrupt || g.attrs.noinline
+    let a = &g.attrs;
+    [g.sig.variadic, a.interrupt, a.noinline, a.no_opt].contains(&true)
 }
 
 // TRLC-LINKS: REQ-TC-205
@@ -126,6 +128,9 @@ impl InlineAllowance {
 /// Inlines the calls of `f` to the `eligible` functions its allowance admits, first call first,
 /// until none is left (the copies' own calls included).
 fn inline_into(f: &mut Function, eligible: &BTreeMap<String, Function>, max: usize) {
+    if f.attrs.no_opt {
+        return;
+    }
     let mut left = InlineAllowance::of(f, max);
     while inst_count(f) < INLINE_CALLER_MAX {
         let Some((b, k, g)) = next_inline_site(f, eligible, &left) else {

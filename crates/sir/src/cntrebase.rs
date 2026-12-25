@@ -110,9 +110,6 @@ struct RegCounter {
     p_idx: usize,
     param: Value,
     entry_val: Value,
-    /// Loop-disjoint memory home `addr` when `entry_val = load addr`, allowing the header
-    /// parameter to be eliminated completely (matching memory-resident counters).
-    home: Option<Value>,
     up_blk: usize,
     c_inc: Value,
     c_next: Value,
@@ -184,8 +181,7 @@ fn find_loop_counters(f: &Function) -> Option<(LoopInfo, LoopCands)> {
             info: &info,
         };
         let mem = collect_counters(&lcx);
-        let used_keys: BTreeSet<_> = mem.iter().map(|c| cx.facts.key_of(c.addr)).collect();
-        let reg = collect_reg_counters(&lcx, &used_keys);
+        let reg = collect_reg_counters(&lcx);
         let cands = filter_cands(&cx, LoopCands { mem, reg });
         if !cands.mem.is_empty() || !cands.reg.is_empty() {
             return Some((info, cands));
@@ -555,35 +551,11 @@ fn same_ne_flag(cx: &Cx, c: Value, flag: Value) -> bool {
 
 // TRLC-LINKS: REQ-TC-613
 /// Finds all rebaseable SSA loop-carried (header-parameter) counters in `lcx.info`.
-fn collect_reg_counters(
-    lcx: &LoopCx,
-    used_keys: &BTreeSet<(crate::opt::Root, i64)>,
-) -> Vec<RegCounter> {
-    let mut seen_keys = used_keys.clone();
-    let mut out = Vec::new();
-    let params = &lcx.cx.f.blocks[lcx.info.header].params;
-    for (p_idx, &param) in params.iter().enumerate() {
-        let Some(mut rc) = match_reg_counter(lcx, p_idx, param) else {
-            continue;
-        };
-        dedup_reg_home(&lcx.cx.facts, &mut seen_keys, &mut rc);
-        out.push(rc);
-    }
-    out
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Clears `rc.home` if another counter in the same loop already claimed the same address key.
-fn dedup_reg_home(
-    facts: &AddrFacts,
-    seen_keys: &mut BTreeSet<(crate::opt::Root, i64)>,
-    rc: &mut RegCounter,
-) {
-    if let Some(addr) = rc.home {
-        if !seen_keys.insert(facts.key_of(addr)) {
-            rc.home = None;
-        }
-    }
+fn collect_reg_counters(lcx: &LoopCx) -> Vec<RegCounter> {
+    let params = lcx.cx.f.blocks[lcx.info.header].params.iter().enumerate();
+    params
+        .filter_map(|(p_idx, &param)| match_reg_counter(lcx, p_idx, param))
+        .collect()
 }
 
 /// Identified entry/latch/update-block site of an SSA counter candidate.
@@ -625,77 +597,15 @@ fn match_reg_counter(lcx: &LoopCx, p_idx: usize, param: Value) -> Option<RegCoun
         return None;
     }
     let inc_escaped = check_inc_uses(cx, &rm, (site.c_next, site.up_blk))?;
-    let home = find_disjoint_home(lcx, site.entry_val);
     Some(RegCounter {
         p_idx,
         param,
         entry_val: site.entry_val,
-        home,
         up_blk: site.up_blk,
         c_inc: rm.c_inc,
         c_next: site.c_next,
         cond: rm.cond,
         inc_escaped,
-    })
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Returns `Some(addr)` when `entry_val` is a non-volatile `i32` load from `addr` in
-/// `lcx.info.pre` (dominating `pre`), with no conflicting store after it in `pre` and every
-/// memory access inside `lcx.info.body` provably disjoint from `(addr, i32)`.
-fn find_disjoint_home(lcx: &LoopCx, entry_val: Value) -> Option<Value> {
-    let cx = lcx.cx;
-    let li = *cx.defs.get(&entry_val)?;
-    if li.op != Opcode::Load || li.flags.vol || li.ty != Some(Type::I32) {
-        return None;
-    }
-    let addr = li.args[0];
-    let db = *cx.def_blk.get(&entry_val)?;
-    if db != lcx.info.pre || !dom_blk(cx, addr, lcx.info.pre) {
-        return None;
-    }
-    let load_pos = cx.f.blocks[db]
-        .insts
-        .iter()
-        .position(|i| i.result == Some(entry_val))?;
-    let empty = Assumed::new();
-    let pre_clean = cx.f.blocks[db].insts[load_pos + 1..]
-        .iter()
-        .all(|i| pre_inst_disjoint(cx, (&empty, addr), i));
-    let body_clean = lcx
-        .info
-        .body
-        .iter()
-        .all(|&b| body_blk_disjoint(cx, (&empty, addr), b));
-    (pre_clean && body_clean).then_some(addr)
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Whether instruction `i` after the entry load in `pre` cannot alias `(addr, i32)`.
-fn pre_inst_disjoint(cx: &Cx, (empty, addr): (&Assumed, Value), i: &Inst) -> bool {
-    match i.op {
-        Opcode::Store => {
-            !i.flags.vol
-                && cx.facts.disjoint(
-                    (empty, 0),
-                    (addr, Type::I32),
-                    (i.args[0], cx.f.ty(i.args[1])),
-                )
-        }
-        Opcode::Call => i.flags.nomem,
-        o => !o.has_side_effects(),
-    }
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Whether every memory access in loop block `b` is non-volatile and disjoint from `(addr,
-/// i32)`.
-fn body_blk_disjoint(cx: &Cx, (empty, addr): (&Assumed, Value), b: usize) -> bool {
-    cx.f.blocks[b].insts.iter().all(|i| {
-        let Some((a, ty, _)) = mem_access(cx.f, i) else {
-            return true;
-        };
-        !i.flags.vol && cx.facts.disjoint((empty, 0), (addr, Type::I32), (a, ty))
     })
 }
 
@@ -780,7 +690,7 @@ fn all_uses_in_body(lcx: &LoopCx, v: Value) -> bool {
 /// Applies counter rebasing to all memory and SSA counters in `cands` for loop `info`.
 fn apply_loop(f: &mut Function, info: &LoopInfo, cands: LoopCands) {
     let i_step = hoist_iv_step(f, info);
-    let mem_addrs = collect_mem_addrs(&cands);
+    let mem_addrs: Vec<Value> = cands.mem.iter().map(|c| c.addr).collect();
     init_reg_pre(f, info, &cands.reg);
     let ran = (!mem_addrs.is_empty()).then(|| insert_pre_init(f, info, &mem_addrs));
     let exit = ExitRestore {
@@ -791,29 +701,18 @@ fn apply_loop(f: &mut Function, info: &LoopInfo, cands: LoopCands) {
     insert_exit_restore(f, &exit, &mem_addrs);
     rewrite_reads(f, &cands.mem, i_step);
     rewrite_updates(f, (info, i_step), &cands);
-    strip_homed_params(f, info, &cands.reg);
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// All memory addresses needing `ran`-guarded pre-init and exit-restore (`mem` counters plus
-/// home-backed `reg` counters).
-fn collect_mem_addrs(cands: &LoopCands) -> Vec<Value> {
-    let mut addrs: Vec<Value> = cands.mem.iter().map(|c| c.addr).collect();
-    addrs.extend(cands.reg.iter().filter_map(|rc| rc.home));
-    addrs
 }
 
 // TRLC-LINKS: REQ-TC-613
 /// Rebases pure-SSA counter entry arguments on `info.pre -> info.header` to `0 - entry_val`.
 fn init_reg_pre(f: &mut Function, info: &LoopInfo, reg: &[RegCounter]) {
-    let ssa: Vec<&RegCounter> = reg.iter().filter(|rc| rc.home.is_none()).collect();
-    if ssa.is_empty() {
+    if reg.is_empty() {
         return;
     }
     let zero = f.new_value(Type::I32);
     f.blocks[info.pre].insts.push(i32_const(zero, 0));
-    let mut updates = Vec::with_capacity(ssa.len());
-    for rc in ssa {
+    let mut updates = Vec::with_capacity(reg.len());
+    for rc in reg {
         let base_init = f.new_value(Type::I32);
         f.blocks[info.pre]
             .insts
@@ -873,9 +772,8 @@ fn insert_pre_init(f: &mut Function, info: &LoopInfo, addrs: &[Value]) -> Value 
 }
 
 // TRLC-LINKS: REQ-TC-613
-/// Inserts exit restoration on `exit.info.header`'s exit edge: restores pure-SSA counters
-/// `iv - param`, restores memory/home-backed counters under `exit.ran`, and reloads
-/// home-backed counters for outside-loop uses.
+/// Inserts exit restoration on `exit.info.header`'s exit edge: restores SSA counters `iv - param`
+/// and, under `exit.ran`, memory counters.
 fn insert_exit_restore(f: &mut Function, exit: &ExitRestore, mem_addrs: &[Value]) {
     let Term::CondBr(c_loop, t_body, mut t_exit) = f.blocks[exit.info.header].term.clone() else {
         return;
@@ -888,21 +786,8 @@ fn insert_exit_restore(f: &mut Function, exit: &ExitRestore, mem_addrs: &[Value]
         return;
     };
     let exit_do = f.add_block().0 as usize;
-    let has_homed = exit.reg.iter().any(|rc| rc.home.is_some());
-    if has_homed {
-        let exit_done = f.add_block().0 as usize;
-        f.blocks[exit_chk].term = Term::CondBr(ran, plain_tgt(exit_do), plain_tgt(exit_done));
-        emit_mem_exit_restores(
-            f,
-            (exit.info.iv, exit_do),
-            (mem_addrs, plain_tgt(exit_done)),
-        );
-        reload_homed_exits(f, (exit, exit_chk, exit_do, exit_done), &mut t_exit);
-        f.blocks[exit_done].term = Term::Br(t_exit);
-    } else {
-        f.blocks[exit_chk].term = Term::CondBr(ran, plain_tgt(exit_do), t_exit.clone());
-        emit_mem_exit_restores(f, (exit.info.iv, exit_do), (mem_addrs, t_exit));
-    }
+    f.blocks[exit_chk].term = Term::CondBr(ran, plain_tgt(exit_do), t_exit.clone());
+    emit_mem_exit_restores(f, (exit.info.iv, exit_do), (mem_addrs, t_exit));
 }
 
 // TRLC-LINKS: REQ-TC-613
@@ -914,7 +799,7 @@ fn restore_ssa_exits(
     t_exit: &mut Target,
 ) {
     let mut subst = BTreeMap::new();
-    for rc in exit.reg.iter().filter(|rc| rc.home.is_none()) {
+    for rc in exit.reg {
         let cnt = f.new_value(Type::I32);
         f.blocks[exit_chk]
             .insts
@@ -922,27 +807,6 @@ fn restore_ssa_exits(
         subst.insert(rc.param, cnt);
     }
     apply_exit_subst(f, (&exit.info.body, &[exit_chk]), (t_exit, &subst));
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Reloads each home-backed counter from its restored memory home in `exit_done` and
-/// substitutes outside-loop uses of `rc.param`.
-fn reload_homed_exits(
-    f: &mut Function,
-    (exit, exit_chk, exit_do, exit_done): (&ExitRestore, usize, usize, usize),
-    t_exit: &mut Target,
-) {
-    let mut subst = BTreeMap::new();
-    for rc in exit.reg {
-        let Some(addr) = rc.home else {
-            continue;
-        };
-        let val = f.new_value(Type::I32);
-        f.blocks[exit_done].insts.push(load_i32(val, addr));
-        subst.insert(rc.param, val);
-    }
-    let skip = [exit_chk, exit_do, exit_done];
-    apply_exit_subst(f, (&exit.info.body, &skip), (t_exit, &subst));
 }
 
 // TRLC-LINKS: REQ-TC-613
@@ -1063,7 +927,7 @@ fn rewrite_updates(f: &mut Function, (info, i_step): (&LoopInfo, Value), cands: 
             .push(rc);
     }
     let mut tail_blk: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut reg_bases: Vec<(&RegCounter, Option<Value>)> = Vec::new();
+    let mut reg_bases: Vec<(&RegCounter, Value)> = Vec::new();
     for (up_blk, batch) in by_blk {
         let (end_blk, bases) = rewrite_block_updates(f, (up_blk, i_step), &batch);
         tail_blk.insert(up_blk, end_blk);
@@ -1080,7 +944,7 @@ fn rewrite_block_updates<'a>(
     f: &mut Function,
     (up_blk, i_step): (usize, Value),
     batch: &BlockBatch<'a>,
-) -> (usize, Vec<(&'a RegCounter, Option<Value>)>) {
+) -> (usize, Vec<(&'a RegCounter, Value)>) {
     let old = std::mem::take(&mut f.blocks[up_blk].insts);
     let (head, tail) = partition_update_insts(old, up_blk, batch);
     f.blocks[up_blk].insts = head;
@@ -1096,18 +960,9 @@ fn rewrite_block_updates<'a>(
     }
     let mut reg_bases = Vec::with_capacity(batch.reg.len());
     for &rc in &batch.reg {
-        if let Some(addr) = rc.home {
-            cur_blk = emit_cold_reset(
-                f,
-                (cur_blk, i_step),
-                (addr, rc.cond, rc.c_inc, rc.inc_escaped),
-            );
-            reg_bases.push((rc, None));
-        } else {
-            let (next_blk, base_next) = emit_reg_cold_reset(f, (cur_blk, i_step), rc);
-            cur_blk = next_blk;
-            reg_bases.push((rc, Some(base_next)));
-        }
+        let (next_blk, base_next) = emit_reg_cold_reset(f, (cur_blk, i_step), rc);
+        cur_blk = next_blk;
+        reg_bases.push((rc, base_next));
     }
     f.blocks[cur_blk].insts.extend(tail);
     f.blocks[cur_blk].term = orig_term;
@@ -1292,87 +1147,22 @@ fn emit_reg_cold_reset(
 
 // TRLC-LINKS: REQ-TC-613
 /// Rewires pure-SSA counter latch back-edges to `base_next` and materialises `i_step - base`
-/// (from `base_next` or `load home`) at remaining in-loop reads of `rc.c_next`.
+/// at remaining in-loop reads of `rc.c_next`.
 fn finish_reg_rewrites(
     f: &mut Function,
     (header, latch_blk, i_step): (usize, usize, Value),
-    reg_bases: &[(&RegCounter, Option<Value>)],
+    reg_bases: &[(&RegCounter, Value)],
 ) {
+    if reg_bases.is_empty() {
+        return;
+    }
     let latch_updates: Vec<(usize, Value)> = reg_bases
         .iter()
-        .filter_map(|(rc, b)| b.map(|v| (rc.p_idx, v)))
+        .map(|&(rc, base)| (rc.p_idx, base))
         .collect();
-    if !latch_updates.is_empty() {
-        set_edge_args(&mut f.blocks[latch_blk], header, &latch_updates);
-    }
-    // Clear home-backed slots on latch -> header before rewriting other uses of `rc.c_next`,
-    // so `rewrite_homed_reads` does not materialise a dead read for the stripped back-edge.
-    let homed_slots: Vec<(usize, Value)> = reg_bases
-        .iter()
-        .filter(|(rc, _)| rc.home.is_some())
-        .map(|(rc, _)| (rc.p_idx, rc.param))
-        .collect();
-    if !homed_slots.is_empty() {
-        set_edge_args(&mut f.blocks[latch_blk], header, &homed_slots);
-    }
-    for &(rc, base_next) in reg_bases {
-        match (rc.home, base_next) {
-            (Some(addr), None) => rewrite_homed_reads(f, (rc.c_next, addr, i_step)),
-            (None, Some(b)) => rewrite_reg_reads(f, (rc.c_next, b, i_step)),
-            _ => {}
-        }
-    }
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Replaces every remaining use of `c_next` in each block with `b = load addr; v = sub
-/// i_step, b` placed immediately before its first use in that block.
-fn rewrite_homed_reads(f: &mut Function, (c_next, addr, i_step): (Value, Value, Value)) {
-    for bi in 0..f.blocks.len() {
-        let Some(pos) = first_val_use(&f.blocks[bi], c_next) else {
-            continue;
-        };
-        let bval = f.new_value(Type::I32);
-        let v = f.new_value(Type::I32);
-        let subst: BTreeMap<Value, Value> = [(c_next, v)].into_iter().collect();
-        loopcopy::subst_in(&mut f.blocks[bi], &subst);
-        f.blocks[bi].insts.insert(pos, sub_i32(v, i_step, bval));
-        f.blocks[bi].insts.insert(pos, load_i32(bval, addr));
-    }
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Removes header parameters (and matching incoming edge arguments) of home-backed counters.
-fn strip_homed_params(f: &mut Function, info: &LoopInfo, reg: &[RegCounter]) {
-    let mut idxs: Vec<usize> = reg
-        .iter()
-        .filter(|rc| rc.home.is_some())
-        .map(|rc| rc.p_idx)
-        .collect();
-    idxs.sort_unstable();
-    idxs.reverse();
-    let header_blk = Block(info.header as u32);
-    for idx in idxs {
-        remove_header_param(f, header_blk, idx);
-    }
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Removes parameter `idx` from `header_blk` and from every incoming edge targeting it.
-fn remove_header_param(f: &mut Function, header_blk: Block, idx: usize) {
-    f.blocks[header_blk.0 as usize].params.remove(idx);
-    for b in &mut f.blocks {
-        remove_target_arg(b, header_blk, idx);
-    }
-}
-
-// TRLC-LINKS: REQ-TC-613
-/// Removes argument `idx` from any outgoing edge of `b` targeting `dst`.
-fn remove_target_arg(b: &mut BlockData, dst: Block, idx: usize) {
-    for t in b.term.targets_mut() {
-        if t.block == dst {
-            t.args.remove(idx);
-        }
+    set_edge_args(&mut f.blocks[latch_blk], header, &latch_updates);
+    for &(rc, base) in reg_bases {
+        rewrite_reg_reads(f, (rc.c_next, base, i_step));
     }
 }
 
@@ -1736,7 +1526,8 @@ bb6():
         }
     }
 
-    const HOMED_REG_SRC: &str = "global @st: dm 4
+    /// The counter starts from a memory word, and the end stores it there.
+    const LOADED_REG_SRC: &str = "global @st: dm 4
 func @f(ptr.dm noalias 4, i32) -> i32 export {
 bb0(%0: ptr.dm, %1: i32):
   %2: i32 = const 0
@@ -1772,14 +1563,21 @@ bb6():
 ";
 
     // TRLC-LINKS: REQ-TC-613
+    /// A counter that starts from a memory word is counted in a register: the word changes only
+    /// where the program stores to it.
     #[test]
-    fn rebases_homed_ssa_counter_and_strips_header_param() {
-        let m0 = parse_module(HOMED_REG_SRC).unwrap();
+    fn the_word_a_counter_starts_from_is_only_written_by_the_program() {
+        same_result_and_word(LOADED_REG_SRC);
+        same_result_and_word(&LOADED_REG_SRC.replace("  store %5, %9\n", ""));
+    }
+
+    /// The function gives the same result and leaves the same word when its counter is rebased.
+    fn same_result_and_word(src: &str) {
+        let m0 = parse_module(src).unwrap();
         let mut m1 = m0.clone();
         assert!(rebase_counters(&mut m1.funcs[0]));
         crate::opt::dce(&mut m1.funcs[0]);
         verify_module(&m1).unwrap_or_else(|e| panic!("{e}\n{m1}"));
-        assert_eq!(m1.funcs[0].blocks[1].params.len(), 2, "{}", m1);
         let run = |m: &Module, n: i32, init: u32| {
             let mut it = Interp::new(m);
             let base = it.addr_of("st").unwrap();

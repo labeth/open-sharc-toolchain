@@ -441,6 +441,10 @@ fn scan_body_load(
         return None;
     }
     if sample_stream(cx, x.args[0], (i_var, bset)).is_some() {
+        // The section's input comes from the buffer, as it was before the section's store.
+        if acc.stream_store.is_some() {
+            return None;
+        }
         return acc
             .stream_load
             .replace((r, x.args[0]))
@@ -832,14 +836,23 @@ fn build_model(
         let gi = groups.iter().position(|g| Some(g.base) == l.base).unwrap();
         (gi, l.off)
     };
-    let states = st_lins
+    let states: Vec<StateSlot> = st_lins
         .into_iter()
         .map(|(l, ty)| {
             let (gi, off) = slot_of(l);
             StateSlot { gi, off, ty }
         })
         .collect();
-    let inv_slots = inv_lins.into_iter().map(|(r, l)| (r, slot_of(l))).collect();
+    let inv_slots: BTreeMap<_, _> = inv_lins.into_iter().map(|(r, l)| (r, slot_of(l))).collect();
+    // The state is stored after every tile: the sample loop must not read it from memory.
+    let is_state = |&(gi, off): &(usize, i64)| {
+        states
+            .iter()
+            .any(|s| s.gi == gi && (s.off..s.off + s.ty.words() as i64).contains(&off))
+    };
+    if inv_slots.values().any(is_state) {
+        return fail("secmajor state read in the sample loop");
+    }
     Some((groups, states, inv_slots))
 }
 

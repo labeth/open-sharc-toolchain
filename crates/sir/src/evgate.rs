@@ -19,8 +19,8 @@
 //! is zero when the operand it is gated on is), so the original test fails and `N` runs with
 //! the same arguments. Otherwise `F` makes the original test. Exact for every input. The
 //! instructions of `B` that only `F` and the blocks it dominates read (the flags' compares,
-//! conversions, and loads no later store of `B` may overwrite) move into `F`, so the common
-//! path no longer computes them. The rewrite is kept only when at least [`MIN_SUNK`] cycles
+//! conversions, and loads no later store or call of `B` may overwrite) move into `F`, so the
+//! common path no longer computes them. The rewrite is kept only when at least [`MIN_SUNK`] cycles
 //! move.
 //!
 //! `SIR_EVGATE=0` turns the pass off for A/B measurements.
@@ -430,7 +430,7 @@ fn take_picked(f: &mut Function, b: usize, pick: &BTreeSet<usize>) -> Vec<Inst> 
 // TRLC-LINKS: REQ-TC-730
 /// Moves into the front of `fb` (in order) the instructions of `b` whose every use lies in a
 /// block `fb` dominates or in another moved instruction: pure ones, constants, and loads
-/// that no store after them in `b` may overwrite. Returns their estimated cycles.
+/// that no store or call after them in `b` may overwrite. Returns their estimated cycles.
 fn sink_into(f: &mut Function, b: usize, fb: usize) -> u32 {
     let moved = movable_set(f, b, fb);
     let mv = take_picked(f, b, &moved);
@@ -438,6 +438,26 @@ fn sink_into(f: &mut Function, b: usize, fb: usize) -> u32 {
     let tail = std::mem::take(&mut f.blocks[fb].insts);
     f.blocks[fb].insts = mv.into_iter().chain(tail).collect();
     cycles
+}
+
+/// What the instructions behind one may write.
+#[derive(Default)]
+struct Later {
+    stores: Vec<(Value, Type)>,
+    /// Any word: a call, an intrinsic or a volatile access is among them.
+    any: bool,
+}
+
+impl Later {
+    // TRLC-LINKS: REQ-TC-730
+    fn note(&mut self, f: &Function, i: &Inst) {
+        match i.op {
+            _ if i.flags.vol => self.any = true,
+            Opcode::Store => self.stores.push((i.args[0], f.ty(i.args[1]))),
+            Opcode::Call if i.flags.nomem => {}
+            o => self.any |= o.has_side_effects(),
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-730
@@ -448,17 +468,15 @@ fn movable_set(f: &Function, b: usize, fb: usize) -> BTreeSet<usize> {
     let facts = AddrFacts::new(f);
     let insts = &f.blocks[b].insts;
     let mut moved: BTreeSet<usize> = BTreeSet::new();
-    let mut later_stores: Vec<(Value, Type)> = Vec::new();
+    let mut later = Later::default();
     for k in (0..insts.len()).rev() {
         let i = &insts[k];
-        if i.op == Opcode::Store {
-            later_stores.push((i.args[0], f.ty(i.args[1])));
-        }
+        later.note(f, i);
         let only_f = i.result.is_some_and(|r| {
             let uses = users.get(&r).map_or(&[][..], |u| &u[..]);
             uses.iter().all(|u| read_in_f(u, (b, fb), (&idom, &moved)))
         });
-        if only_f && can_move(f, (&facts, &later_stores), i) {
+        if only_f && can_move(f, (&facts, &later), i) {
             moved.insert(k);
         }
     }
@@ -482,16 +500,15 @@ fn read_in_f(
 
 // TRLC-LINKS: REQ-TC-730
 /// Whether `i` may run later, in another block: pure, a constant, or a non-volatile load
-/// disjoint from every store in `later`.
-fn can_move(f: &Function, (facts, later): (&AddrFacts, &[(Value, Type)]), i: &Inst) -> bool {
+/// that nothing in `later` may change.
+fn can_move(f: &Function, (facts, later): (&AddrFacts, &Later), i: &Inst) -> bool {
     match i.op {
         Opcode::Const => true,
         Opcode::Load if !i.flags.vol => {
             let Some(ty) = i.ty else { return false };
             let none = Assumed::new();
-            later
-                .iter()
-                .all(|s| facts.disjoint((&none, 0), (i.args[0], ty), *s))
+            let apart = |s| facts.disjoint((&none, 0), (i.args[0], ty), s);
+            !later.any && later.stores.iter().copied().all(apart)
         }
         _ => crate::sink::movable(f, i),
     }

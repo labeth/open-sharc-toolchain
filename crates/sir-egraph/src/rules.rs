@@ -13,7 +13,7 @@
 //! Families:
 //! * `int`: two's complement identities of add/sub/neg/mul/and/or/xor/not (wrapping).
 //! * `shift`: constant shift combining, multiply by a power of two.
-//! * `sel`: compare and select simplification, select to min/max/abs/clip.
+//! * `sel`: compare and select simplification, select to min/max/abs.
 //! * `frac`: saturating and fractional (1.31) identities.
 //! * `addr`: pointer arithmetic.
 //! * `conv`: round trips through conversions and bit casts.
@@ -720,27 +720,6 @@ const MINMAX: [Simple; 4] = [
     ("max-self", &SIGNED, "(max:{T} ?a ?a)", "?a"),
 ];
 
-const CLIP: [Spec<'static>; 2] = [
-    Spec {
-        name: "clip-minmax",
-        tys: &SIGNED,
-        lhs: "(min:{T} (max:{T} ?a ?d) ?c)",
-        rhs: "(clip:{T} ?a ?c)",
-        consts: &["c", "d"],
-        guard: Some("(land (sle 0 ?c) (eq ?d (neg ?c)))"),
-        computed: &[],
-    },
-    Spec {
-        name: "clip-maxmin",
-        tys: &SIGNED,
-        lhs: "(max:{T} (min:{T} ?a ?c) ?d)",
-        rhs: "(clip:{T} ?a ?c)",
-        consts: &["c", "d"],
-        guard: Some("(land (sle 0 ?c) (eq ?d (neg ?c)))"),
-        computed: &[],
-    },
-];
-
 // TRLC-LINKS: REQ-TC-104
 fn sel_rules(c: &mut Cat) {
     for &t in &CMP_TYS {
@@ -752,7 +731,8 @@ fn sel_rules(c: &mut Cat) {
     c.guarded(&SELECT_CONST);
     c.simple(&SELECT_BOOL);
     // Select of a compare of its own operands: min and max (signed types: MIN/MAX are
-    // signed on the ALU, PGR 11-22), abs and clip.
+    // signed on the ALU, PGR 11-22) and abs. Not clip: the manual does not say what CLIP makes of
+    // 0x80000000, whose absolute value 32 bits do not hold (docs/open-questions.md).
     for m in [
         ("lt", true, "min"),
         ("le", true, "min"),
@@ -769,7 +749,6 @@ fn sel_rules(c: &mut Cat) {
     for (cn, neg_first) in [("lt", true), ("le", true), ("gt", false), ("ge", false)] {
         select_abs(c, cn, neg_first);
     }
-    c.guarded(&CLIP);
 }
 
 // TRLC-LINKS: REQ-TC-104

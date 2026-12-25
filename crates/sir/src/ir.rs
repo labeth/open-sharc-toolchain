@@ -576,6 +576,12 @@ pub struct FuncAttrs {
     /// unrolling, loop versioning or inlining that grows code, no software pipelining or
     /// SIMD loop copies in the backend.
     pub opt_size: bool,
+    /// `-O0`: no optimiser pass touches the function, no call is inlined into it or out of it,
+    /// and code generation does only what the machine needs.
+    pub no_opt: bool,
+    /// Why this function must not be compiled: a pass moved its volatile accesses
+    /// ([`crate::volorder::guarded`]).
+    pub broken: Option<String>,
     /// Individual size controls for speed-optimised code (`-fno-unroll-loops`,
     /// `-fno-version-loops`, `-fno-inline-functions`, `-fno-simd`, `-fno-modulo-sched`): each
     /// turns off one code-growing transformation; `opt_size` turns them all off.
@@ -590,9 +596,6 @@ pub struct FuncAttrs {
     /// `-fsplit-streams`: a loop nest that updates independent recurrences is split into one
     /// nest per stream before complete unrolling (crate::streams); off by default.
     pub split_streams: bool,
-    /// `-fpair-streams`: two independent, isomorphic recurrences of a loop nest run side by
-    /// side in the two processing elements, section-major (crate::pairstreams); off by default.
-    pub pair_streams: bool,
     /// `-fno-index-spans`: the loop memory passes do not use the value ranges of indexes
     /// (`sir::span`) to prove accesses disjoint (as before 2026-12; `-fcircbuf` keeps them).
     pub no_index_spans: bool,
@@ -766,27 +769,28 @@ impl FuncAttrs {
     }
 
     pub fn unroll(&self) -> bool {
-        !self.opt_size && !self.no_unroll
+        !self.no_opt && !self.opt_size && !self.no_unroll
     }
     pub fn version(&self) -> bool {
-        !self.opt_size && !self.no_version
+        !self.no_opt && !self.opt_size && !self.no_version
     }
     /// Inlining of callees larger than a call (inlining that shrinks code stays on).
     pub fn inline_large(&self) -> bool {
-        !self.opt_size && !self.no_inline
+        !self.no_opt && !self.opt_size && !self.no_inline
     }
     /// SIMD code; not in an interrupt handler that works in the interrupted registers, which
     /// does not keep the S half (sharc-cc frame.rs).
     pub fn simd(&self) -> bool {
         let handler = self.interrupt && !self.fast_interrupt;
-        !self.opt_size && !self.no_simd && !handler
+        let kept_out = [self.no_opt, self.opt_size, self.no_simd, handler];
+        !kept_out.contains(&true)
     }
     /// Clocked loops (crate::clock, docs/design/clocking.md 4.25): never in a function
     /// optimised for size (a kernel and its exact iteration grow the code) or one that must
     /// keep its worst case (`-fwcet-safe`).
     // TRLC-LINKS: REQ-TC-945
     pub fn clock(&self) -> bool {
-        !self.opt_size && !self.wcet_safe
+        !self.no_opt && !self.opt_size && !self.wcet_safe
     }
 }
 

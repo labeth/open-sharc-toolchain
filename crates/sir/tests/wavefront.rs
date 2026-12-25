@@ -301,6 +301,23 @@ fn peeled_section_major_wavefront_is_bit_exact() {
     }
 }
 
+/// The sample loop reads the first state word from memory, where it is as the section began: a
+/// section taken in several tiles would read what the tile before stored.
+// TRLC-LINKS: REQ-TC-570
+#[test]
+fn state_read_in_the_sample_loop_is_as_the_section_began() {
+    let src = PEELED_SIR
+        .replace("%34: f32 = load %16", "%34: f32 = load %18")
+        .replace("%71: f32 = load %53", "%71: f32 = load %55");
+    let orig = sir::parse_module(&src).unwrap();
+    let mut opt = orig.clone();
+    with_model(DoubleModel::SharcPlus, || sir::opt::optimize(&mut opt));
+    sir::verify_module(&opt).unwrap();
+    for c in [(2, 2), (3, 5), (8, 32), (9, 33)] {
+        assert_eq!(run_peeled(&orig, c, (0, 64)), run_peeled(&opt, c, (0, 64)));
+    }
+}
+
 // TRLC-LINKS: REQ-TC-570
 #[test]
 fn sample_major_wavefront_is_bit_exact() {

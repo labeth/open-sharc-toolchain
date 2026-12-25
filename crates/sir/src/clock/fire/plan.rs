@@ -133,7 +133,11 @@ fn peel_cmp_zero(dag: &Dag, c: Id, pol: bool) -> Option<(Id, bool)> {
 // TRLC-LINKS: REQ-TC-952
 /// Performs one normalization step on condition `(c, pol)`.
 fn peel_cond_step(dag: &Dag, c: Id, pol: bool) -> Option<(Id, bool)> {
-    if let Some([b]) = dag.args_of(c, Opcode::Not) {
+    // Of a truth value: `not` of an integer turns every bit, and is 0 only for -1.
+    if let Some([b]) = dag
+        .args_of(c, Opcode::Not)
+        .filter(|_| dag.ty(c) == Type::I1)
+    {
         return Some((*b, !pol));
     }
     if let Some(next) = peel_i1_xor_one(dag, c, pol) {
@@ -730,4 +734,33 @@ pub(super) fn promote_guarded_selects(
         );
     }
     promoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // TRLC-LINKS: REQ-TC-952
+    /// `not` of a truth value turns the condition; `not` of an integer turns its bits, and says
+    /// nothing about whether the integer is 0.
+    #[test]
+    fn only_a_truth_value_is_negated() {
+        for (ty, stays) in [(Type::I1, false), (Type::I32, true)] {
+            let mut dag = Dag::default();
+            let x = dag.word(0, ty);
+            let not = dag.plain((Opcode::Not, ty), Imm::None, vec![x]);
+            let zero = dag.konst(ty, 0);
+            let is_set = dag.plain(
+                (Opcode::Cmp, Type::I1),
+                Imm::Cond(Cond::Ne),
+                vec![not, zero],
+            );
+            let want = if stays {
+                GuardKey::Nz(not)
+            } else {
+                GuardKey::Zero(x)
+            };
+            assert!(norm_cond(&dag, is_set, true) == want, "{ty:?}");
+        }
+    }
 }

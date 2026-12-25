@@ -23,9 +23,8 @@
 //! firmware reads `float` state through `uint32_t` pointers, which strict aliasing would
 //! not allow).
 //!
-//! The entry loads happen even when the loop does not run, as with promotion
-//! ([`crate::opt::promote_loop_memory`]): non-volatile reads are unobservable to a program
-//! without data races. Loops with volatile accesses or calls (other than `call.nomem`) are
+//! The entry loads run behind the test that a first round begins, and only a field that such a
+//! round surely reads, or that surely exists, is loaded ([`crate::opt::SureWords`]). Loops with volatile accesses or calls (other than `call.nomem`) are
 //! left alone. Design and measurements: research note asm-vs-c (reason A) and the branch
 //! handoff of agent/structalias.
 //!
@@ -47,7 +46,7 @@
 //! (DO UNTIL, 4-54..4-56). The decision is ADR-TC-FIELD-VERSION.
 
 use crate::ir::*;
-use crate::opt::{loop_mem, AddrFacts, Assumed, LoopMem, Root};
+use crate::opt::{loop_mem, AddrFacts, Assumed, LoopMem, Root, SureWords, When};
 use crate::verify::idoms;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -271,7 +270,7 @@ fn plan_fits(fields: &Fields, streams: &[Stream]) -> bool {
 
 // TRLC-LINKS: REQ-TC-624
 /// Nested counted loops inside `lm` whose bound is loop-invariant or a field in `fields`.
-fn inner_loops(an: &An, lm: &LoopMem, fields: &Fields) -> Vec<(Value, Bound)> {
+fn inner_loops(an: &An, lm: &LoopMem, fields: &Fields) -> Vec<Inner> {
     let mut out = Vec::new();
     for &ih in &lm.body {
         if ih == lm.h {
@@ -290,14 +289,15 @@ fn inner_loops(an: &An, lm: &LoopMem, fields: &Fields) -> Vec<(Value, Bound)> {
         } else {
             continue;
         };
-        out.push((
-            ic.k,
-            Bound::Inner {
+        out.push(Inner {
+            k: ic.k,
+            bound: Bound::Inner {
                 i0: ic.k0,
                 bound,
                 unsigned: an.f.ty(ic.k) == Type::U32,
             },
-        ));
+            rounds: rounds(&ilm),
+        });
     }
     out
 }
@@ -325,7 +325,7 @@ fn gated(cx: &Cx, bound: Value, streams: &[Stream]) -> Option<Fields> {
         .iter()
         .filter(|(k, (_, t))| !needed.contains(*k) && r_word(*t))
         .count();
-    let live = crate::demote::Pressure::of(cx.an.f, &cx.lm.body, usize::MAX).max;
+    let live = crate::pressure::peak(cx.an.f, &cx.lm.body);
     let mut out = cx.fields.clone();
     if live + extra > pressure_budget() {
         out.load_key.retain(|_, k| needed.contains(k));
@@ -389,7 +389,7 @@ fn trace(f: &Function, lm: &LoopMem, (all, kept, streams): (&Fields, &Fields, us
     if std::env::var_os("SIR_FIELDVER_TRACE").is_none() {
         return;
     }
-    let live = crate::demote::Pressure::of(f, &lm.body, usize::MAX).max;
+    let live = crate::pressure::peak(f, &lm.body);
     eprintln!(
         "fieldver {} bb{}: live {} fields {} kept {} streams {}",
         f.name,
@@ -470,7 +470,8 @@ fn const_value(defs: &Defs, v: Value) -> Option<i64> {
 // TRLC-LINKS: REQ-TC-390
 /// The field words of `lm`: one-word, non-volatile loads at addresses defined before the
 /// loop, with one type per word, of words no store of the loop addresses by the same key,
-/// outside the function's own stack slots (see the module documentation).
+/// outside the function's own stack slots (see the module documentation), that may be loaded
+/// ahead of a first round.
 fn fields(an: &An, lm: &LoopMem) -> Fields {
     let mut drop: BTreeSet<Key> = lm
         .acc
@@ -490,6 +491,9 @@ fn fields(an: &An, lm: &LoopMem) -> Fields {
         }
         out.load_key.insert(r, key);
     }
+    let sure = SureWords::new((an.f, &an.idom), &an.facts, lm);
+    let unsure = out.keys.keys().filter(|k| sure.load(k) == When::Perhaps);
+    drop.extend(unsure.cloned());
     out.load_key.retain(|_, k| !drop.contains(k));
     out.keys.retain(|k, _| !drop.contains(k));
     out
@@ -521,29 +525,45 @@ fn field_load(i: &Inst, lm: &LoopMem) -> Option<(Value, Value, Type)> {
     (one && !i.flags.vol && !lm.defined.contains(&a)).then_some((r, a, t))
 }
 
+/// A counted loop inside the versioned one: its counter, the range of the counter in its rounds,
+/// and the blocks of a round.
+struct Inner {
+    k: Value,
+    bound: Bound,
+    rounds: BTreeSet<usize>,
+}
+
+// TRLC-LINKS: REQ-TC-390, REQ-TC-624
+/// The blocks of `lm` that run only after the header's test let a round begin. The counter is
+/// below the bound there; in the header, and behind the loop, it can be the bound itself.
+fn rounds(lm: &LoopMem) -> BTreeSet<usize> {
+    lm.body.iter().copied().filter(|b| *b != lm.h).collect()
+}
+
 /// What the stream analysis of one loop reads.
 struct Cx<'a> {
     an: &'a An<'a>,
     lm: &'a LoopMem,
     fields: &'a Fields,
     k: Value,
-    inners: &'a [(Value, Bound)],
+    inners: &'a [Inner],
 }
 
 // TRLC-LINKS: REQ-TC-390, REQ-TC-624
-/// Matches store address `a` as an affine form of either the outer loop counter or a nested
-/// inner counted loop counter.
-fn match_stream_addr(cx: &Cx, a: Value) -> Option<(Base, i64, i64, Bound)> {
+/// Matches address `a` of a store in block `b` as an affine form of either the outer loop
+/// counter or a nested inner counted loop counter, where the store runs only in the rounds of
+/// that loop.
+fn match_stream_addr(cx: &Cx, (b, a): (usize, Value)) -> Option<(Base, i64, i64, Bound)> {
     if let Some((base, step, off)) = affine(cx, a, 6) {
-        return Some((base, step, off, Bound::Outer));
+        let counts = step == 0 || b != cx.lm.h;
+        return counts.then_some((base, step, off, Bound::Outer));
     }
-    for (ik, ib) in cx.inners {
-        let icx = Cx { k: *ik, ..*cx };
-        if let Some((base, step, off)) = affine(&icx, a, 6) {
-            return Some((base, step, off, ib.clone()));
-        }
-    }
-    None
+    let around = cx.inners.iter().filter(|i| i.rounds.contains(&b));
+    around.into_iter().find_map(|i| {
+        let icx = Cx { k: i.k, ..*cx };
+        let (base, step, off) = affine(&icx, a, 6)?;
+        Some((base, step, off, i.bound.clone()))
+    })
 }
 
 // TRLC-LINKS: REQ-TC-390, REQ-TC-624
@@ -551,18 +571,28 @@ fn match_stream_addr(cx: &Cx, a: Value) -> Option<(Base, i64, i64, Bound)> {
 /// hit a field has an address of another form.
 fn streams(cx: &Cx) -> Option<Vec<Stream>> {
     let mut out: Vec<Stream> = Vec::new();
-    for &(a, t, st) in &cx.lm.acc {
-        if !st || statically_apart(cx, a, t) {
-            continue;
+    for (b, a, t) in stores(cx) {
+        if !statically_apart(cx, a, t) {
+            merge_stream(cx, (b, a, t), &mut out)?;
         }
-        merge_stream(cx, (a, t), &mut out)?;
     }
     Some(out)
 }
 
 // TRLC-LINKS: REQ-TC-390, REQ-TC-624
-fn merge_stream(cx: &Cx, (a, t): (Value, Type), out: &mut Vec<Stream>) -> Option<()> {
-    let (base, step, off, bound) = match_stream_addr(cx, a)?;
+/// Block, address and type of every store of the loop.
+fn stores<'a>(cx: &'a Cx) -> impl Iterator<Item = (usize, Value, Type)> + 'a {
+    let f = cx.an.f;
+    let insts = |b: &'a usize| f.blocks[*b].insts.iter().map(|i| (*b, i));
+    let stores = cx.lm.body.iter().flat_map(insts);
+    stores
+        .filter(|(_, i)| i.op == Opcode::Store)
+        .map(|(b, i)| (b, i.args[0], f.ty(i.args[1])))
+}
+
+// TRLC-LINKS: REQ-TC-390, REQ-TC-624
+fn merge_stream(cx: &Cx, (b, a, t): (usize, Value, Type), out: &mut Vec<Stream>) -> Option<()> {
+    let (base, step, off, bound) = match_stream_addr(cx, (b, a))?;
     if off.abs() > OFFSET_MAX {
         return None;
     }
@@ -822,18 +852,11 @@ fn rewrite(f: &mut Function, p: &Plan) -> usize {
         chain: Vec::new(),
         consts: BTreeMap::new(),
     };
-    let entry: BTreeMap<Key, Value> = p
-        .fields
-        .keys
-        .iter()
-        .map(|(k, (a, t))| (k.clone(), em.op((*t, Opcode::Load, Imm::None), vec![*a])))
-        .collect();
-    let pre = std::mem::take(&mut em.insts);
-    test_chain(&mut em, p, &entry);
+    let entry = test_chain(&mut em, p);
     let chain = em.chain;
     let copy = clone_loop(f, p, &entry);
     join_exit(f, p, &copy);
-    enter(f, p, (pre, chain, copy.header));
+    enter(f, p, (chain, copy.header));
     copy.header
 }
 
@@ -842,19 +865,35 @@ fn rewrite(f: &mut Function, p: &Plan) -> usize {
 /// then per stream `[first, first + span_s]` and field group `[lo, lo + span_g]` the single
 /// wraparound-safe unsigned disjointness test `(u32)(hi - first) >u span_s + span_g` (where
 /// `hi = lo + span_g`), which holds only when no `first + i` (`0 <= i <= span_s`) equals any
-/// `lo + j` (`0 <= j <= span_g`) modulo `2^32`.
-fn test_chain(em: &mut Emit, p: &Plan, entry: &BTreeMap<Key, Value>) {
-    let bounds = emit_trip_guards(em, p, entry);
+/// `lo + j` (`0 <= j <= span_g`) modulo `2^32`. Returns the entry values: the bound is loaded
+/// for the first test, the other fields once a round is sure to begin.
+fn test_chain(em: &mut Emit, p: &Plan) -> BTreeMap<Key, Value> {
+    let c = &p.counted;
+    let load = |em: &mut Emit, k: &Key| {
+        let (a, t) = p.fields.keys[k];
+        em.op((t, Opcode::Load, Imm::None), vec![a])
+    };
+    let bound_key = p.fields.load_key.get(&c.bound);
+    let bound = bound_key.map_or(c.bound, |k| load(em, k));
+    let first = em.trip_guard((bound, em.f.ty(c.k), c.k0));
+    let others = p.fields.keys.keys().filter(|k| Some(*k) != bound_key);
+    let mut entry: BTreeMap<Key, Value> = others.map(|k| (k.clone(), load(em, k))).collect();
+    entry.extend(bound_key.map(|k| (k.clone(), bound)));
+    let mut bounds = BTreeMap::from([(Bound::Outer, (c.k0, first))]);
+    for s in &p.streams {
+        ensure_inner_guard(em, (&s.bound, &entry), &mut bounds);
+    }
     let groups: Vec<(Value, i64)> = root_spans(&p.fields)
         .into_iter()
         .map(|(root, lo_o, hi_o)| (em.ptr_u32_plus(root, hi_o), hi_o - lo_o))
         .collect();
     for s in &p.streams {
-        let b = resolve_base(&s.base, entry);
+        let b = resolve_base(&s.base, &entry);
         let (k0, n1) = bounds[&s.bound];
         let span = stream_u32_span(em, (b, s, k0, n1));
         emit_stream_checks(em, span, &groups);
     }
+    entry
 }
 
 // TRLC-LINKS: REQ-TC-624
@@ -863,27 +902,6 @@ fn resolve_base(base: &Base, entry: &BTreeMap<Key, Value>) -> Value {
         Base::Inv(v) => *v,
         Base::Field(k) => entry[k],
     }
-}
-
-// TRLC-LINKS: REQ-TC-624
-fn emit_trip_guards(
-    em: &mut Emit,
-    p: &Plan,
-    entry: &BTreeMap<Key, Value>,
-) -> BTreeMap<Bound, (i64, Value)> {
-    let c = &p.counted;
-    let kt = em.f.ty(c.k);
-    let outer_bound = p
-        .fields
-        .load_key
-        .get(&c.bound)
-        .map_or(c.bound, |k| entry[k]);
-    let mut bounds: BTreeMap<Bound, (i64, Value)> = BTreeMap::new();
-    bounds.insert(Bound::Outer, (c.k0, em.trip_guard((outer_bound, kt, c.k0))));
-    for s in &p.streams {
-        ensure_inner_guard(em, (&s.bound, entry), &mut bounds);
-    }
-    bounds
 }
 
 // TRLC-LINKS: REQ-TC-624
@@ -1034,11 +1052,10 @@ fn join_exit(f: &mut Function, p: &Plan, copy: &Copy) {
 }
 
 // TRLC-LINKS: REQ-TC-390
-/// Enters the loops through the test chain: the entry block gets the entry loads `pre` and
-/// branches to the chain, whose blocks lead to the copy (header `copy`) or the original loop,
+/// Enters the loops through the test chain: the entry block branches to the chain, whose blocks lead to the copy (header `copy`) or the original loop,
 /// each through its own landing block (so each header keeps a single entry). The tests and
 /// the fallback's landing block form a guard for timing analysis (REQ-TC-160).
-fn enter(f: &mut Function, p: &Plan, (pre, chain, copy): (Vec<Inst>, Chain, usize)) {
+fn enter(f: &mut Function, p: &Plan, (chain, copy): (Chain, usize)) {
     let (h, e) = (p.lm.h, p.lm.e);
     let Term::Br(pre_t) = f.blocks[e].term.clone() else {
         unreachable!("loop_mem: the entry block branches to the header")
@@ -1064,7 +1081,6 @@ fn enter(f: &mut Function, p: &Plan, (pre, chain, copy): (Vec<Inst>, Chain, usiz
             private: Vec::new(),
         });
     }
-    f.blocks[e].insts.extend(pre);
     f.blocks[e].term = Term::Br(target(c0));
     let tests: Vec<usize> = (c0..c0 + len).collect();
     crate::guard::mark(f, (&tests, slow), crate::guard::GuardKind::Disjoint);

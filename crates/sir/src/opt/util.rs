@@ -207,3 +207,17 @@ pub(super) fn defined_in_body(f: &Function, body: &BTreeSet<usize>, v: Value) ->
         blk.params.contains(&v) || blk.insts.iter().any(|i| i.result == Some(v))
     })
 }
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-212
+/// Builds an empty block whose terminator is `term`.
+pub(super) fn bare_block(term: Term) -> BlockData {
+    BlockData {
+        params: vec![],
+        insts: vec![],
+        term,
+        loop_count: None,
+        prob: None,
+        wcet_guard: None,
+        private: Vec::new(),
+    }
+}

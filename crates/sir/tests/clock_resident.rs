@@ -3,7 +3,7 @@
 //! The reserve fact and the survey of who writes an instance (sir::clock::resident,
 //! docs/design/clocking.md 4.16, REQ-TC-869).
 
-use sir::clock::{survey_of, Writes};
+use sir::clock::{survey, survey_of, Writes};
 
 /// A Faust-like module: `init` writes words 0 and 1, `ui` passes out the address of word 2
 /// (a control), `get` reads word 3, `set` writes word 4 through a stack slot (as a front
@@ -94,6 +94,16 @@ fn the_survey_counts_who_writes_what() {
     let want = [words(&[2]), words(&[]), words(&[4]), words(&[5])];
     assert_eq!(by_fn, want);
     assert!(!s.by_fn.contains_key("init"));
+}
+
+// TRLC-LINKS: REQ-TC-869
+/// A copy of a function with the fact inside its caller would change the instance without the
+/// words of the function's kernel: with a reserve none is inlined.
+#[test]
+fn functions_with_a_reserve_stay_whole() {
+    let mut m = sir::parse_module(MODULE).unwrap();
+    survey(&mut m);
+    assert!(m.funcs.iter().all(|f| f.attrs.noinline), "{m}");
 }
 
 // TRLC-LINKS: REQ-TC-869

@@ -35,7 +35,8 @@ pub(crate) struct Ranges<'f> {
     memo: BTreeMap<Value, Range>,
     busy: BTreeSet<Value>,
     /// Ranges assumed inside the arm of a select (the condition's refinement); results
-    /// computed under assumptions are not memoised.
+    /// computed under assumptions are not memoised. They hold for the values as the select
+    /// reads them, so [`Ranges::param_range`] drops them.
     assumed: BTreeMap<Value, Range>,
 }
 
@@ -110,14 +111,18 @@ impl<'f> Ranges<'f> {
     }
 
     // TRLC-LINKS: REQ-TC-144
-    /// A block parameter: the hull of its incoming arguments.
+    /// A block parameter: the hull of its incoming arguments, evaluated without the assumed
+    /// ranges. An argument from a loop's back edge is a value of the round before, for which
+    /// the condition of this round says nothing (`u < 10 ? p : 0` with `p` the last `u`).
     fn param_range(&mut self, v: Value, depth: u32) -> Option<Range> {
         let args = self.incoming.get(&v)?.clone();
+        let assumed = std::mem::take(&mut self.assumed);
         let mut out: Option<Range> = None;
         for a in args {
             let r = self.eval(a, depth);
             out = Some(out.map_or(r, |o| hull(o, r)));
         }
+        self.assumed = assumed;
         out
     }
 

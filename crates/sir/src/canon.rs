@@ -129,7 +129,7 @@ fn offset_counter(f: &mut Function, h: usize) -> bool {
     push_arg(&mut f.blocks[latch], jn);
     f.blocks[h].insts.remove(0);
     for blk in &mut f.blocks {
-        crate::demote::subst_value(blk, o.add, j);
+        crate::pressure::subst_value(blk, o.add, j);
     }
     true
 }

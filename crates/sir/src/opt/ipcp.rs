@@ -232,7 +232,8 @@ fn only_store_address(f: &Function, a: Value) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-696
-/// The stores of `f` to the slot's word addresses `addrs`, per word: (position, value).
+/// The stores of `f` to the slot's word addresses `addrs`, per word: (position, value). A store
+/// of several words is one to each of them.
 fn slot_stores(f: &Function, addrs: &BTreeMap<Value, usize>, words: usize) -> SlotStores {
     let mut stores: SlotStores = vec![Vec::new(); words];
     let insts = f
@@ -240,9 +241,13 @@ fn slot_stores(f: &Function, addrs: &BTreeMap<Value, usize>, words: usize) -> Sl
         .iter()
         .enumerate()
         .flat_map(|(b, blk)| blk.insts.iter().enumerate().map(move |(k, i)| ((b, k), i)));
-    for (at, i) in insts.filter(|(_, i)| i.op == Opcode::Store) {
-        if let Some(&w) = addrs.get(&i.args[0]) {
-            stores[w].push((at, i.args[1]));
+    let to_slot = insts
+        .filter(|(_, i)| i.op == Opcode::Store)
+        .filter_map(|(at, i)| Some((at, *addrs.get(&i.args[0])?, i.args[1])));
+    for (at, first, v) in to_slot {
+        let covered = stores.iter_mut().skip(first);
+        for word in covered.take(f.ty(v).words() as usize) {
+            word.push((at, v));
         }
     }
     stores
@@ -685,10 +690,11 @@ fn redirect_calls(m: &mut Module, (from, to): (&str, &str), keep: &[bool]) {
 // TRLC-LINKS: REQ-TC-696
 /// Removes the parameters of copy `c` that nothing uses any more (every call passed the same
 /// constant or address); returns which parameters stay. Parameters stay when the copy has
-/// region or lane facts, which name parameters by position.
+/// region or lane facts or a reserve, which name parameters by position.
 fn drop_dead_params(c: &mut Function) -> Vec<bool> {
     let params = c.blocks[0].params.clone();
-    if !c.attrs.regions.is_empty() || !c.attrs.lanes.is_empty() {
+    let by_position = !c.attrs.regions.is_empty() || !c.attrs.lanes.is_empty();
+    if by_position || c.attrs.reserve.is_some() {
         return vec![true; params.len()];
     }
     let used = |v: Value| {

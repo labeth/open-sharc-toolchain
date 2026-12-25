@@ -318,3 +318,40 @@ fn held_gates_are_carried_as_one_word() {
     assert_eq!(count_in(&m1, 2, Opcode::Or), 1, "{}", m1);
     assert_eq!(count_in(&m1, 3, Opcode::Or), 1, "{}", m1);
 }
+
+/// A function that raises the bound `@a[1]`.
+const MOVE_BOUND: &str = "func @g() {
+bb0():
+  %0: ptr.dm = addr @a+1
+  %1: i32 = load %0
+  %2: i32 = const 10
+  %3: i32 = add %1, %2
+  store %0, %3
+  ret
+}
+";
+
+/// The bound stays read before a call that raises it, and before a volatile access: only the
+/// arithmetic of the selection flag moves behind the gate.
+// TRLC-LINKS: REQ-TC-730
+#[test]
+fn a_load_stays_before_a_call() {
+    let read = "%22: i32 = load %21\n";
+    for (later, loads) in [("call @g()", 2), ("%62: i32 = load.vol %21", 3)] {
+        let text = src(true)
+            .replace(" noalias 24", "")
+            .replace(read, &format!("{read}  {later}\n"));
+        let m0 = sir::parse_module(&(text + MOVE_BOUND)).unwrap();
+        let mut m1 = m0.clone();
+        let gated = sir::evgate::gate_event_guards(&mut m1.funcs[0]);
+        assert!(gated, "{later}: no change\n{m1}");
+        sir::opt::dce(&mut m1.funcs[0]);
+        sir::verify_module(&m1).unwrap_or_else(|e| panic!("{e}\n{m1}"));
+        assert_eq!(count_in(&m1, 2, Opcode::Load), loads, "{later}\n{m1}");
+        assert_eq!(count_in(&m1, 2, Opcode::Mul), 0, "{later}\n{m1}");
+        for (n, mem) in cases() {
+            let runs = [&m0, &m1].map(|m| run(m, (n, &mem)));
+            assert_eq!(runs[0], runs[1], "{later}: {n} {mem:?}\n{m1}");
+        }
+    }
+}

@@ -133,6 +133,10 @@ fn attempt(
         .filter(|k| escapes(bd, (b, uses), (&inside, *k)))
         .collect();
     let after = after_of(bd, &inside, &exported);
+    // The branch into the region needs its condition before it.
+    if after.iter().any(|k| bd.insts[*k].result == Some(c)) {
+        return None;
+    }
     let work = inside
         .iter()
         .filter(|k| !sels.contains(k))
@@ -319,7 +323,9 @@ pub(crate) fn form(f: &mut Function, (b, branch_prob): (usize, Option<u16>), p: 
 /// terminator moves to the join block: the `cbr` probability and a guard test mark (a
 /// fallback mark stays with the landing block).
 // TRLC-LINKS: REQ-TC-178, REQ-TC-160
-fn take_term_marks(bd: &mut BlockData) -> (Option<u16>, Option<crate::guard::WcetGuard>) {
+pub(crate) fn take_term_marks(
+    bd: &mut BlockData,
+) -> (Option<u16>, Option<crate::guard::WcetGuard>) {
     let test = bd
         .wcet_guard
         .filter(|g| matches!(g.role, crate::guard::GuardRole::Test));

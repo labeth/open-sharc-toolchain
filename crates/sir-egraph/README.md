@@ -16,7 +16,7 @@ by default. Diagnostics: `SIR_EGRAPH_SKIP=prefix,...` leaves rule families out,
   (`sir::interp::eval_pure`; `ptradd`/`ptrdiff` as `Interp::exec` evaluates them).
 * Rules (`src/rules.rs`): wrapping integer algebra, bitwise identities and De Morgan,
   constant shifts and multiply by powers of two, compare/select simplification and
-  select-to-min/max/abs/clip, saturating and 1.31 fractional identities (multiply by -1.0
+  select-to-min/max/abs, saturating and 1.31 fractional identities (multiply by -1.0
   and by 2^-k), pointer arithmetic, conversion and bit-cast round trips. No float rules:
   SHARC float operations flush denormals and map every NaN to all ones, so the usual
   identities are false (even `-(-x) = x`).

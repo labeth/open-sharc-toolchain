@@ -5,14 +5,26 @@
 
 use super::mem::{address_keys, masked_spans, span_misses, Root};
 use super::promote::{objects, span_pressure, Obj};
-use super::util::{collect_natural_body, int_consts, loop_latches, mk, subst_block};
+use super::util::{bare_block, collect_natural_body, int_consts, loop_latches, mk, subst_block};
 use crate::ir::*;
 use crate::verify::idoms;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Pairs proved disjoint by a versioning test, per loop header of the copy that runs under
-/// it: (header block, root of the protected word's address, induction pointer of the copy).
-pub(crate) type Assumed = BTreeSet<(usize, Root, Value)>;
+/// it: (header block, the protected word, induction pointer of the copy). The proof is about
+/// that one word and says nothing of another with the same root.
+pub(crate) type Assumed = BTreeSet<(usize, (Root, i64), Value)>;
+
+/// A memory access of a loop body.
+#[derive(Clone, Copy)]
+struct Access {
+    addr: Value,
+    store: bool,
+    words: i64,
+    /// Whether it runs only after the header's test let a round begin. An access of the header
+    /// also runs once more, when the loop ends, and no range over the rounds covers it.
+    in_round: bool,
+}
 
 /// Symbolic target of a versioning guard check block.
 #[derive(Clone, Copy)]
@@ -334,14 +346,22 @@ fn ver_step_one(env: &VerEnv, k: Value, la: Value) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-212
-/// Collects all non-volatile memory accesses `(addr, store, words)` in `body`; `None` on effects.
-fn collect_ver_accesses(f: &Function, body: &BTreeSet<usize>) -> Option<Vec<(Value, bool, i64)>> {
+/// Collects all non-volatile memory accesses in the body of the loop with header `h`; `None` on
+/// effects.
+fn collect_ver_accesses(f: &Function, (h, body): (usize, &BTreeSet<usize>)) -> Option<Vec<Access>> {
     let mut acc = Vec::new();
-    for i in body.iter().flat_map(|&bi| &f.blocks[bi].insts) {
+    let insts = |&b: &usize| f.blocks[b].insts.iter().map(move |i| (b != h, i));
+    for (in_round, i) in body.iter().flat_map(insts) {
+        let access = |store, t: Type| Access {
+            addr: i.args[0],
+            store,
+            words: t.words() as i64,
+            in_round,
+        };
         match i.op {
             Opcode::Load | Opcode::Store if i.flags.vol => return None,
-            Opcode::Load => acc.push((i.args[0], false, i.ty.unwrap().words() as i64)),
-            Opcode::Store => acc.push((i.args[0], true, f.ty(i.args[1]).words() as i64)),
+            Opcode::Load => acc.push(access(false, i.ty.unwrap())),
+            Opcode::Store => acc.push(access(true, f.ty(i.args[1]))),
             Opcode::Call if i.flags.nomem => {}
             o if o.has_side_effects() => return None,
             _ => {}
@@ -372,20 +392,20 @@ fn induction_ptr(
 fn collect_protected_words(
     f: &Function,
     env: &VerEnv,
-    (lp, acc): (&VerLoop, &[(Value, bool, i64)]),
+    (lp, acc): (&VerLoop, &[Access]),
 ) -> Vec<(Value, bool)> {
     if lp.mode_a {
         return vec![(f.blocks[lp.h].insts[lp.xk.unwrap()].args[0], false)];
     }
     let mut ws: Vec<(Value, bool)> = Vec::new();
-    for &(a, st, w) in acc {
-        if lp.defined.contains(&a) || w != 1 {
+    for x in acc {
+        if lp.defined.contains(&x.addr) || x.words != 1 {
             continue;
         }
-        let ka = env.key_of(f, a);
-        match ws.iter_mut().find(|x| env.key_of(f, x.0) == ka) {
-            Some(x) => x.1 |= st,
-            None => ws.push((a, st)),
+        let key = env.key_of(f, x.addr);
+        match ws.iter_mut().find(|w| env.key_of(f, w.0) == key) {
+            Some(w) => w.1 |= x.store,
+            None => ws.push((x.addr, x.store)),
         }
     }
     ws
@@ -396,7 +416,7 @@ struct GuardCheckCtx<'a> {
     f: &'a Function,
     env: &'a VerEnv,
     lp: &'a VerLoop,
-    acc: &'a [(Value, bool, i64)],
+    acc: &'a [Access],
     spans: &'a BTreeMap<Value, (Root, i64, i64)>,
 }
 
@@ -439,11 +459,12 @@ fn check_protected_word(
     let kp = cx.env.key_of(cx.f, pa);
     let mut mine = Vec::new();
     let mut needs = false;
-    for &(b, st, w) in cx.acc {
-        if !(st || pst) || access_statically_disjoint(cx, (pa, &kp), (b, w)) {
+    for x in cx.acc {
+        if !(x.store || pst) || access_statically_disjoint(cx, (pa, &kp), (x.addr, x.words)) {
             continue;
         }
-        let (ip, s, o) = induction_ptr(cx.f, cx.env, (cx.lp, b)).filter(|_| w == 1)?;
+        let covered = x.words == 1 && x.in_round;
+        let (ip, s, o) = induction_ptr(cx.f, cx.env, (cx.lp, x.addr)).filter(|_| covered)?;
         mine.push((ip, s, o));
         needs = true;
     }
@@ -466,14 +487,13 @@ fn merge_ind_range(ind: &mut Vec<IndRange>, (ip, s, o): (usize, i64, i64)) {
 /// Builds a complete [`VerPlan`] for header `h`, if versioning is sound and worthwhile.
 fn find_ver_plan(f: &Function, env: &VerEnv, h: usize) -> Option<VerPlan> {
     let lp = find_ver_loop(f, env, h)?;
-    let acc = collect_ver_accesses(f, &lp.body)?;
+    let acc = collect_ver_accesses(f, (h, &lp.body))?;
     let key_fn = |v: Value| env.key_of(f, v);
     let mut spans = masked_spans(f, &env.consts, &key_fn);
     let protect = collect_protected_words(f, env, (&lp, &acc));
     let over_budget = !f.attrs.circbuf
         && !spans.is_empty()
-        && crate::demote::Pressure::of(f, &lp.body, usize::MAX).max + protect.len()
-            > span_pressure();
+        && crate::pressure::peak(f, &lp.body) + protect.len() > span_pressure();
     if over_budget {
         spans.clear();
     }
@@ -767,20 +787,6 @@ fn retarget_exit(blk: &mut BlockData, exit: usize, to: usize) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-053, REQ-TC-212
-/// Builds an empty block whose terminator is `term`.
-fn bare_block(term: Term) -> BlockData {
-    BlockData {
-        params: vec![],
-        insts: vec![],
-        term,
-        loop_count: None,
-        prob: None,
-        wcet_guard: None,
-        private: Vec::new(),
-    }
-}
-
 // TRLC-LINKS: REQ-TC-053, REQ-TC-212, REQ-TC-515
 /// Records versioning assumptions and private words for Mode B, or maps bound `x -> nn` for Mode A.
 fn record_assumptions(
@@ -793,10 +799,10 @@ fn record_assumptions(
         return Vec::new();
     }
     for &(pa, _) in &plan.keep {
-        let root = env.key_of(f, pa).0;
+        let word = env.key_of(f, pa);
         for &(ip, ..) in &plan.ind {
             let pc = vmap[&f.blocks[plan.lp.h].params[ip]];
-            assume.insert((h_copy, root.clone(), pc));
+            assume.insert((h_copy, word.clone(), pc));
         }
     }
     let key_fn = |v: Value| env.key_of(f, v);

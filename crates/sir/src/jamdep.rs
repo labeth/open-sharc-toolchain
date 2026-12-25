@@ -214,11 +214,16 @@ impl Parts<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-241
-    /// The constant trip count, if the counter starts and ends at constants.
+    /// The constant trip count, if the counter starts and ends at constants: their distance as
+    /// the counter's type orders them, so 20 from `0x7ffffff6` to `0x8000000a` unsigned.
     fn const_trip(&self, f: &Function) -> Option<i64> {
         let (k, bound) = self.trip(f)?;
         let (s, b) = (linear(f, self.init[k], 8), linear(f, bound, 8));
-        (s.0.is_empty() && b.0.is_empty()).then(|| i64::from(b.1 as i32) - i64::from(s.1 as i32))
+        let value = |bits: u32| match f.ty(bound) {
+            Type::U32 => i64::from(bits),
+            _ => i64::from(bits as i32),
+        };
+        (s.0.is_empty() && b.0.is_empty()).then(|| value(b.1) - value(s.1))
     }
 
     // TRLC-LINKS: REQ-TC-241

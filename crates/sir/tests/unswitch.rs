@@ -364,6 +364,27 @@ fn no_region_across_a_load_after_a_moved_store() {
     assert!(!sir::sink::sink_selects(&mut m.funcs[0]), "{}", m);
 }
 
+/// Two selects whose conditions imply `c`, where `c` itself depends on one of the results: the
+/// largest group would branch on `c` before its definition.
+// TRLC-LINKS: REQ-TC-178
+#[test]
+fn no_region_before_its_own_condition() {
+    let mut tail = String::from("  %399: f32 = add %9, %42\n");
+    for k in 400..440 {
+        tail += &format!("  %{k}: f32 = mul %{}, %41\n", k - 1);
+    }
+    tail += "  %60: i1 = cmp.lt %9, %42
+  %61: f32 = select %60, %439, %4
+  %62: i1 = cmp.gt %11, %42
+  %63: i1 = or %31, %60
+  %64: i1 = or %63, %62
+  %65: f32 = select %64, %61, %9
+  store %8, %65
+";
+    let args: Vec<Vec<Val>> = [0, 1, 3, 64].iter().map(|n| vec![Val::i32(*n)]).collect();
+    check(&sah_src(&tail), sink_only, (&args, &sah_mem()));
+}
+
 /// A loop that calls a function (a per-channel loop around block calls) is not copied.
 // TRLC-LINKS: REQ-TC-177
 #[test]
