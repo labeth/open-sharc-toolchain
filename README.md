@@ -447,17 +447,21 @@ __builtin_sysreg_bit_set(SYSREG_MODE1, 1u << 12);
 An interrupt that comes meanwhile waits until the end. With this the programs for fault 22 gave right
 results with all five releases.
 
-**Fault 23: the simulator hid it, so a program that gives right results there may still fail on a
+**Fault 23: the simulator hid it, so a program that gave right results there may still fail on a
 chip.** One instruction can access memory over two buses, DM and PM. By the manuals the DM
-access comes first; up to now `open-sharc-sim` did the PM access first. To find such places, look in
-the generated assembly (`-S`) for an instruction that stores to DM and loads from PM:
+access comes first. `open-sharc-sim` does it so since 25 December 2026; older versions did the PM
+access first. Update the simulator and run your programs again. With `SHARC_SAME_WORD=1` it names
+each instruction whose two accesses met in one word:
 
 ```text
-DM(I4, M6) = R2, R0 = PM(I13, M14);
+$ SHARC_SAME_WORD=1 ../open-sharc-sim/target/release/sharc-dbg gain.elf
+sharc: same word: DM stores 0xb202f, PM loads 0xb202f at 0x8d6dd: DM(I4, M6) = R2, R0 = PM(I13, M14)
 ```
 
-It is wrong only where both can reach the same word. Until it is fixed, put a barrier between the
-read and the write. With it our program gave the right result with all five releases:
+A store over DM with a load over PM, as here, is what this fault makes. The report sees only what the
+run reaches. For the rest, look in the generated assembly (`-S`) for such instructions. They are
+wrong only where both accesses can reach the same word. Until the compiler is fixed, put a barrier
+between the read and the write. With it our program gave the right result with all five releases:
 
 ```c
 int old = read[0];
