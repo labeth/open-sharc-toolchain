@@ -2,3 +2,6 @@
 # (sharc-cc-tv `sstream_findings`).
 [env]
 RUST_MIN_STACK = "67108864"
+# A difference that translation validation found and could not confirm fails every test that
+# validates (docs/translation-validation.md); the compiler itself only warns.
+SIR_TV_STRICT = "unconfirmed"

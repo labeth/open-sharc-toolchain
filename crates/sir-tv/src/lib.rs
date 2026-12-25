@@ -21,6 +21,7 @@
 //!
 //! The solver work is in `sir-smt` (two independent solvers must agree on `unsat`).
 
+mod callees;
 pub mod encode;
 pub mod induct;
 pub mod rel;
@@ -91,6 +92,10 @@ pub enum Verdict {
     Proven,
     ProvenUpTo(u32),
     Counterexample(Box<Cex>),
+    /// The solver found a difference that the replay did not show, and why not: the pass may
+    /// be wrong.
+    Unconfirmed(String, Box<Cex>),
+    /// Not decided: outside the model, or a limit reached. No difference was found.
     Unknown(String),
 }
 
@@ -105,6 +110,7 @@ impl Verdict {
             Verdict::Proven => "PROVEN".into(),
             Verdict::ProvenUpTo(k) => format!("PROVEN-UP-TO-{}", k),
             Verdict::Counterexample(_) => "COUNTEREXAMPLE".into(),
+            Verdict::Unconfirmed(..) => "UNCONFIRMED".into(),
             Verdict::Unknown(_) => "UNKNOWN".into(),
         }
     }
@@ -114,7 +120,14 @@ impl std::fmt::Display for Verdict {
     // TRLC-LINKS: REQ-TC-100, REQ-TC-101
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Verdict::Counterexample(c) => fmt_cex(c, f),
+            Verdict::Counterexample(c) => {
+                write!(f, "COUNTEREXAMPLE: ")?;
+                fmt_cex(c, f)
+            }
+            Verdict::Unconfirmed(why, c) => {
+                write!(f, "UNCONFIRMED ({why}): ")?;
+                fmt_cex(c, f)
+            }
             Verdict::Unknown(w) => write!(f, "UNKNOWN ({})", w),
             v => write!(f, "{}", v.short()),
         }
@@ -123,7 +136,7 @@ impl std::fmt::Display for Verdict {
 
 // TRLC-LINKS: REQ-TC-100, REQ-TC-101
 fn fmt_cex(c: &Cex, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-    write!(f, "COUNTEREXAMPLE: {}; arguments", c.what)?;
+    write!(f, "{}; arguments", c.what)?;
     for a in &c.args {
         write!(f, " {:x?}", a)?;
     }
@@ -156,7 +169,7 @@ pub fn validate_with(p: Pair, cfg: Config, w: Option<&Witness>) -> Verdict {
         return Verdict::Proven;
     }
     // A timeout at the loop bound k is retried with k = 1 (a weaker but still
-    // useful PROVEN-UP-TO result); a counterexample at any bound is final.
+    // useful PROVEN-UP-TO result); a difference at any bound is final.
     let mut k = cfg.k;
     let mut first: Option<Verdict> = None;
     loop {

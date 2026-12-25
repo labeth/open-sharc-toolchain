@@ -3,22 +3,23 @@
 //!
 //! A model is only reported as a counterexample when both functions, run in
 //! [`sir::Interp`] on the model's arguments and initial memory words, give a different
-//! return value, memory word, or trap. Otherwise the difference came from the abstraction
-//! (uninterpreted floats or calls) and the verdict is `Unknown`. The source runs with the
-//! checks of the producer's promises (`sir::facts`): a pass may rely on them (`noalias`,
-//! `ronly`, ...), so a model that breaks one is reported as `Unknown`, never as a
-//! counterexample.
+//! return value, memory word, or trap. Otherwise the verdict is `Unconfirmed`: the difference
+//! may come from the abstraction (uninterpreted floats or calls), but the replay runs one
+//! callee and one input only, so it does not show that the pass is right. The source runs with
+//! the checks of the producer's promises (`sir::facts`): a pass may rely on them (`noalias`,
+//! `ronly`, ...), so a model that breaks one is `Unconfirmed` too, never a counterexample.
 //!
-//! External functions have no body in the interpreter. Both runs call the same host stand-in
-//! for each ([`hook_externs`]): a function of its arguments only that leaves memory alone,
-//! one of the callees the encoding's uninterpreted calls stand for, so a run goes on past
-//! the call instead of stopping there. Two runs that both stop before their end (an
+//! External functions have no body in the interpreter: both runs call the same stand-in for
+//! each ([`crate::callees`]). When the runs with the module's own callees show no difference,
+//! two more have a stand-in for every function called, one that changes memory: a caller has to
+//! be right for that callee too, and it shows a load that was moved past a call. Two runs that both stop before their end (an
 //! unmodelled callee, fuel, stack depth) compare states in the middle of a run, which a
-//! correct pass may change (a store sunk past a call): that model is `Unknown`.
+//! correct pass may change (a store sunk past a call): that model is `Unconfirmed`.
 
+use crate::callees::{hook_externs, Written};
 use crate::{Cex, Pair, Side, Verdict};
 use sir::interp::{Interp, Layout, Trap, Val};
-use sir::{Extern, Function, Module, Space, Type};
+use sir::{Function, Module, Space};
 use sir_smt::term::Op;
 use sir_smt::{Ctx, T};
 use std::collections::BTreeSet;
@@ -67,11 +68,16 @@ struct Run {
 
 // TRLC-LINKS: REQ-TC-100, REQ-TC-101, REQ-TC-154, REQ-TC-550
 /// Runs one side on the model; `facts`: with the checks of the producer's promises (the
-/// source side: a model that breaks one is no calling context the producer allows).
-fn run(side: Side, (cex, probe): (&Cex, &[(Space, u32)]), (layout, facts): (&Layout, bool)) -> Run {
+/// source side: a model that breaks one is no calling context the producer allows). The
+/// external functions change `written`.
+fn run(
+    side: Side,
+    (cex, probe, written): (&Cex, &[(Space, u32)], &Written),
+    (layout, facts): (&Layout, bool),
+) -> Run {
     let mut it = Interp::with_layout(side.m, layout.clone());
     it.fuel = 5_000_000;
-    hook_externs(&mut it, side.m);
+    hook_externs(&mut it, side.m, written);
     if facts {
         it.enable_fact_checks();
     }
@@ -87,56 +93,6 @@ fn run(side: Side, (cex, probe): (&Cex, &[(Space, u32)]), (layout, facts): (&Lay
         result,
         words,
         low: it.sp_low,
-    }
-}
-
-// TRLC-LINKS: REQ-TC-550
-/// Gives every external function of `m` with a word or double-word result (or none) a host
-/// stand-in: its result is hashed from its name and arguments ([`stand_in`]), and it reads
-/// and writes no memory.
-fn hook_externs(it: &mut Interp, m: &Module) {
-    for e in &m.externs {
-        let Extern::Func(name, sig) = e else { continue };
-        let Some(ret) = stand_in_type(sig.ret) else {
-            continue;
-        };
-        let key = name.clone();
-        it.hook(
-            name,
-            Box::new(move |_, _, args| Ok(ret.map(|t| stand_in(t, &key, args)))),
-        );
-    }
-}
-
-// TRLC-LINKS: REQ-TC-550
-/// The result types a stand-in can return (`Some(None)`: no result). Pointers are left out (a
-/// made-up address is no object the caller may use), and so are accumulators, circular
-/// pointers and lane pairs (no libm or runtime function returns one).
-fn stand_in_type(ret: Option<Type>) -> Option<Option<Type>> {
-    match ret {
-        None => Some(None),
-        Some(Type::Ptr(_) | Type::Acc | Type::Circ(_) | Type::V2(_)) => None,
-        Some(t) => Some(Some(t)),
-    }
-}
-
-// TRLC-LINKS: REQ-TC-550
-/// The stand-in result of type `t` of external function `name` on `args`: a hash of both
-/// (the same on both sides), a finite float of magnitude in [0.5, 1) for float types (so it
-/// does not hide later differences behind a NaN).
-fn stand_in(t: Type, name: &str, args: &[Val]) -> Val {
-    use std::hash::{Hash, Hasher};
-    let mut hs = std::collections::hash_map::DefaultHasher::new();
-    (name, format!("{:?}", args)).hash(&mut hs);
-    let h = hs.finish();
-    let f32_bits = (h as u32 & 0x807F_FFFF) | 0x3F00_0000;
-    match t {
-        Type::I1 => Val::W(h as u32 & 1),
-        Type::F32 => Val::W(f32_bits),
-        Type::F40 | Type::N40 => Val::D((u64::from(f32_bits) << 8) | (h >> 56)),
-        Type::F64 => Val::D((h & 0x800F_FFFF_FFFF_FFFF) | 0x3FE0_0000_0000_0000),
-        Type::I64 | Type::U64 => Val::D(h),
-        _ => Val::W(h as u32),
     }
 }
 
@@ -210,72 +166,80 @@ fn inputs_alias(cex: &Cex, low: u32, top: u32) -> bool {
     args || mem
 }
 
-// ENGMODEL-LINKS: STATE-TV-REPLAYING, TR-TV-REPLAY-CONFIRMS, TR-TV-REPLAY-REFUTES, EVT-SM-TV-REPLAY-DIFFERS, EVT-SM-TV-REPLAY-AGREES
+// ENGMODEL-LINKS: STATE-TV-REPLAYING, TR-TV-REPLAY-CONFIRMS, TR-TV-REPLAY-REFUTES, STATE-TV-UNCONFIRMED, EVT-SM-TV-REPLAY-DIFFERS, EVT-SM-TV-REPLAY-AGREES
 // TRLC-LINKS: REQ-TC-100, REQ-TC-101, REQ-TC-550
-/// Replays the model on both functions; a confirmed difference is a counterexample.
+/// Replays the model on both functions, with the module's own callees and then with callees
+/// that change memory; a confirmed difference is a counterexample.
 pub fn confirm(p: Pair, cex: Cex) -> Verdict {
     // The function names must resolve in their modules: run the given bodies under the
     // module's name for them.
-    let mut mb2 = p.before.m.clone();
-    put(&mut mb2, p.before.f);
-    let mut ma2 = p.after.m.clone();
-    put(&mut ma2, p.after.f);
-    let probe = probe_words(&mb2, &cex);
-    let before = Side {
-        m: &mb2,
-        f: p.before.f,
+    let own = [p.before, p.after].map(|side| {
+        let mut m = side.m.clone();
+        put(&mut m, side.f);
+        m
+    });
+    let probe = probe_words(&own[0], &cex);
+    let differs = |modules: &[Module; 2], written: &Written| {
+        let sides = [(&modules[0], p.before.f), (&modules[1], p.after.f)];
+        let sides = sides.map(|(m, f)| Side { m, f });
+        difference(sides, (&cex, &probe, written))
     };
-    let after = Side {
-        m: &ma2,
-        f: p.after.f,
-    };
-    for layout in layouts(&cex) {
-        let rb = run(before, (&cex, &probe), (&layout, true));
-        let ra = run(after, (&cex, &probe), (&layout, false));
+    let shown = differs(&own, &Written::default()).or_else(|why| {
+        let written = Written::new(&own[0], p.before.f, (&cex.args, &probe)).ok_or(why.clone())?;
+        let outside = own.map(|m| crate::callees::outside(&m, &p.before.f.name));
+        let shown = differs(&outside, &written).map_err(|_| why);
+        shown.map(|(what, top)| (format!("{what} (with callees that change memory)"), top))
+    });
+    match shown {
+        Ok((what, top)) => {
+            let fp = Some(top);
+            Verdict::Counterexample(Box::new(Cex { fp, what, ..cex }))
+        }
+        Err(why) => Verdict::Unconfirmed(why, Box::new(cex)),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-100, REQ-TC-101, REQ-TC-550
+/// What differs between the runs of the source and of the result, and the stack top of these
+/// runs; otherwise why they show nothing.
+fn difference(
+    [before, after]: [Side; 2],
+    on: (&Cex, &[(Space, u32)], &Written),
+) -> Result<(String, u32), String> {
+    for layout in layouts(on.0) {
+        let rb = run(before, on, (&layout, true));
+        let ra = run(after, on, (&layout, false));
         let top = layout.stack_top;
-        if inputs_alias(&cex, rb.low.min(ra.low), top) {
+        if inputs_alias(on.0, rb.low.min(ra.low), top) {
             continue;
         }
-        if let Some(v) = source_refutes(&rb, &cex) {
-            return v;
+        if let Some(why) = source_refutes(&rb) {
+            return Err(why);
         }
         if stopped(&rb.result) && stopped(&ra.result) {
-            return Verdict::Unknown(format!(
-                "solver model not confirmed (neither run reaches its end: {:?}, {:?}): {}",
-                rb.result, ra.result, cex.what
-            ));
+            let (b, a) = (&rb.result, &ra.result);
+            return Err(format!("neither run reaches its end: {b:?}, {a:?}"));
         }
         let what = describe(&rb, &ra, top);
-        if what.is_empty() {
-            return Verdict::Unknown(format!(
-                "solver model not confirmed by the interpreter (abstraction of floats/calls): {}",
-                cex.what
-            ));
-        }
-        let mut cex = cex;
-        cex.what = what;
-        cex.fp = Some(top);
-        return Verdict::Counterexample(Box::new(cex));
+        return match what.is_empty() {
+            true => Err("both runs give the same".into()),
+            false => Ok((what, top)),
+        };
     }
-    Verdict::Unknown(format!(
-        "solver model not replayable (its inputs point into the interpreter's stack frame): {}",
-        cex.what
-    ))
+    Err("the inputs point into the interpreter's stack frame".into())
 }
 
 // TRLC-LINKS: REQ-TC-100, REQ-TC-101, REQ-TC-154
 /// Why the source run `rb` is no valid execution of the model: it reaches `unreachable`, or
 /// it breaks a producer promise (sir::facts) that the pass may rely on.
-fn source_refutes(rb: &Run, cex: &Cex) -> Option<Verdict> {
-    let why = match &rb.result {
-        Err(Trap::Unreachable(_)) => "the source reaches unreachable".to_string(),
-        Err(Trap::Fact(f)) => format!("it breaks a producer promise the pass may rely on: {}", f),
-        _ => return None,
-    };
-    Some(Verdict::Unknown(format!(
-        "solver model not confirmed ({}): {}",
-        why, cex.what
-    )))
+fn source_refutes(rb: &Run) -> Option<String> {
+    match &rb.result {
+        Err(Trap::Unreachable(_)) => Some("the source reaches unreachable".into()),
+        Err(Trap::Fact(f)) => Some(format!(
+            "it breaks a producer promise the pass may rely on: {f}"
+        )),
+        _ => None,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-100, REQ-TC-101
@@ -328,24 +292,6 @@ fn put(m: &mut Module, f: &Function) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // TRLC-LINKS: REQ-TC-550
-    #[test]
-    fn stand_ins_are_functions_of_their_arguments_with_finite_floats() {
-        let a = [Val::W(7)];
-        assert_eq!(
-            stand_in(Type::F32, "_sinf", &a),
-            stand_in(Type::F32, "_sinf", &a)
-        );
-        for k in 0..64 {
-            let x = f32::from_bits(stand_in(Type::F32, "_sinf", &[Val::W(k)]).w());
-            assert!(x.is_finite() && (0.5..1.0).contains(&x.abs()), "{x}");
-            let d = f64::from_bits(stand_in(Type::F64, "_sin", &[Val::W(k)]).d());
-            assert!(d.is_finite() && (0.5..1.0).contains(&d.abs()), "{d}");
-        }
-        assert_eq!(stand_in_type(Some(Type::Ptr(Space::Dm))), None);
-        assert_eq!(stand_in_type(None), Some(None));
-    }
 
     // TRLC-LINKS: REQ-TC-550
     #[test]

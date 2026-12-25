@@ -7,7 +7,7 @@ layout steps `fill_delay_slots` and `finish_loops` are checked; a counterexample
 compilation and writes a test case. Method, model and limits: `docs/translation-validation.md`.
 
 Environment: `SIR_TV_K` (loop bound, 4), `SIR_TV_TIMEOUT_MS` (per query, 30000),
-`SIR_TV_STRICT=1` (UNKNOWN fails too), `SIR_TV_REPORT=<file>` (per-pass table),
+`SIR_TV_STRICT=unconfirmed` or `1` (UNCONFIRMED, or UNKNOWN as well, fails too), `SIR_TV_REPORT=<file>` (per-pass table),
 `SIR_TV_VERBOSE=1`, `SIR_TV_OUT=<dir>` (test cases; default `$TMPDIR/sir-tv-failures`),
 `SIR_TV_DUMP=<pass>:<function>|all` (write the before/after case anyway). A test case is a
 `.sir` module with the function before the pass and a `.after.sir` with it after; check it

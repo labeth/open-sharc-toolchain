@@ -27,9 +27,14 @@
 //! program counter leaves the straight line (a taken branch arrives, a loop goes back) or the
 //! function returns, under one shared
 //! choice of condition values and trip counts (1..=k, or "more than k", which later counts
-//! down from k, so every trip count is covered). Whenever the two abstract states are equal
-//! they are renamed to one canonical state, so the explored state space stays finite for
-//! correct steps. At the returns both states must be equal (every register, memory, status
+//! down from k, so every trip count is covered). A side that reaches the start of a loop or the
+//! end of its round later than the other finds the same answer there ([`Trips`]). Whenever the
+//! two abstract states are equal they are renamed to one canonical state, so the explored state
+//! space stays finite for correct steps. Any choice of the places where a step ends gives a
+//! right answer, but the states are only equal when both sides stop at the same places. Where
+//! that fails (code moved out of line, so that one side jumps where the other goes straight on),
+//! a second run ends the steps at the labels that both programs have ([`meeting_places`]). At
+//! the returns both states must be equal (every register, memory, status
 //! and mode). A run where they differ is a counterexample: the choices on the way are its
 //! inputs, and the differing values show the instructions involved. The result covers all
 //! inputs and trip counts.
@@ -57,7 +62,19 @@ const LOOP_STACK: usize = 6;
 pub enum MirVerdict {
     Proven,
     Counterexample(String),
+    /// A difference on a path whose loop decisions the two sides took apart: it may be one that
+    /// no run takes, or a fault.
+    Unconfirmed(String),
+    /// Not decided: a limit reached. No difference was found.
     Unknown(String),
+}
+
+impl MirVerdict {
+    // TRLC-LINKS: REQ-TC-100
+    /// Whether this is an answer: right, or wrong.
+    fn decided(&self) -> bool {
+        matches!(self, MirVerdict::Proven | MirVerdict::Counterexample(_))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -443,15 +460,87 @@ struct Ctl {
 struct Dec {
     cond: BTreeMap<(&'static str, Tid), bool>,
     count: BTreeMap<Tid, u32>,
-    more: BTreeMap<Tid, bool>,
+    more: BTreeMap<LoopKey, bool>,
 }
 
 enum Adv {
     Step(Ctl, Data),
     NeedCond(&'static str, Tid),
     NeedCount(Tid),
-    NeedMore(Tid),
+    NeedMore(LoopKey),
     Fail(String),
+}
+
+/// The hardware loops on one level of the loop stack that read one count value.
+type LoopKey = (Tid, usize);
+
+/// What a side did at a hardware loop.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum LoopEvent {
+    /// It started the loop with this trip count (0 = more than k).
+    Start(u32),
+    /// At the end of a round with more than k trips left: whether more than k still are.
+    More(bool),
+}
+
+/// The loop events of one [`LoopKey`] that one side has met and the other not yet.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+struct Lead {
+    /// The side that is ahead (0 the original, 1 the transformed function).
+    side: usize,
+    events: VecDeque<LoopEvent>,
+    /// The sides met different events: nothing links their loops any more.
+    lost: bool,
+}
+
+/// The trip decisions one side has used before the other. Each side starts the loops of a
+/// key and ends their rounds in some order; while the two orders agree, equal positions are
+/// the same round of a loop with the same count, so the side behind must find the answers of
+/// the side ahead. (A layout that moves a loop's exit makes one side reach the end of a
+/// round a control step later.)
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+struct Trips(BTreeMap<LoopKey, Lead>);
+
+impl Trips {
+    // TRLC-LINKS: REQ-TC-100
+    /// The next event of `key` for `side`, if the other side has met it already.
+    fn known(&self, side: usize, key: LoopKey) -> Option<LoopEvent> {
+        let lead = self.0.get(&key).filter(|l| l.side != side)?;
+        lead.events.front().copied()
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// `side` meets `event`: the side behind takes it off the list, the side ahead adds to it.
+    fn meet(&mut self, side: usize, (key, event): (LoopKey, LoopEvent)) {
+        let lead = self.0.entry(key).or_default();
+        if lead.lost {
+            return;
+        }
+        if lead.events.is_empty() || lead.side == side {
+            lead.side = side;
+            lead.events.push_back(event);
+            return;
+        }
+        if lead.events.pop_front() != Some(event) {
+            lead.events.clear();
+            lead.lost = true;
+        } else if lead.events.is_empty() {
+            self.0.remove(&key);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    fn lost(&self) -> bool {
+        self.0.values().any(|l| l.lost)
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// Whether one side has started a loop that the other has not: its count value must keep
+    /// its name until the other side reads it.
+    fn started_apart(&self) -> bool {
+        let start = |e: &LoopEvent| matches!(e, LoopEvent::Start(_));
+        self.0.values().any(|l| l.events.iter().any(start))
+    }
 }
 
 /// All 18 PEy resource bits (`S0..S15`, `SFlags`, `SShiftFlags`).
@@ -468,9 +557,21 @@ struct Prog {
     /// Conservative bitmask of PEy resources (`S0..S15`, `SFlags`, `SShiftFlags`) live on
     /// entry to each instruction.
     pey_live: Vec<u32>,
+    /// The instructions before which a step ends, however the run gets there, beside every way
+    /// back; `None`: wherever a jump arrives.
+    meet: Option<HashSet<usize>>,
 }
 
 impl Prog {
+    // TRLC-LINKS: REQ-TC-100
+    /// Whether a step ends when the run goes on at `next` after the instruction at `pc`.
+    fn step_ends(&self, pc: usize, next: usize) -> bool {
+        match &self.meet {
+            Some(places) => next <= pc || places.contains(&next),
+            None => next != pc + 1,
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-662
     fn pey_live_at(&self, pc: usize) -> u32 {
         self.pey_live.get(pc).copied().unwrap_or(PEY_ALL)
@@ -479,6 +580,22 @@ impl Prog {
 
 /// Exclusive home words at an instruction: (base, offset) with (`loads`, scope).
 type ExclAt = BTreeMap<(Reg, i32), (bool, Option<u32>)>;
+
+// TRLC-LINKS: REQ-TC-100
+/// `mi` without the mark of a volatile access: for this check it is an access like any other.
+/// So this check does not see two volatile accesses to different words change places. That is
+/// the subject of `sharc_cc::volorder::check`, which every compilation runs after the last pass
+/// and whose tests swap two such accesses.
+fn unmarked(mi: &MI) -> MI {
+    let MI::Multi(parts) = mi else {
+        return mi.clone();
+    };
+    let kept = parts.iter().filter(|p| !matches!(p, MI::Vol(_)));
+    match kept.cloned().collect::<Vec<_>>() {
+        one if one.len() == 1 => one[0].clone(),
+        more => MI::Multi(more),
+    }
+}
 
 // TRLC-LINKS: REQ-TC-100
 fn prog(f: &MFunc) -> Prog {
@@ -495,7 +612,7 @@ fn prog(f: &MFunc) -> Prog {
                 loop_ends.insert(*l, insts.len());
                 insts.push(mi.clone());
             }
-            m => insts.push(m.clone()),
+            m => insts.push(unmarked(m)),
         }
     }
     linkage_first(&mut insts);
@@ -509,6 +626,22 @@ fn prog(f: &MFunc) -> Prog {
         loop_ends,
         excl: excl_of(f),
         pey_live,
+        meet: None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-100
+/// Sets the places of both programs ([`Prog::meet`]) at the labels that both have. A label
+/// before a plain jump is none: the other program may jump straight to where that one leads.
+fn meeting_places(pb: &mut Prog, pa: &mut Prog) {
+    let own = |p: &Prog| -> BTreeSet<u32> {
+        let hop = |at: &usize| matches!(p.insts.get(*at), Some(MI::Jump(None, _, false)));
+        let labels = p.labels.iter().filter(|(_, at)| !hop(at));
+        labels.map(|(l, _)| *l).collect()
+    };
+    let both = &own(pb) & &own(pa);
+    for p in [pb, pa] {
+        p.meet = Some(both.iter().map(|l| p.labels[l]).collect());
     }
 }
 
@@ -2071,36 +2204,7 @@ enum Exec {
 enum Close {
     Not,
     Back(usize),
-    NeedMore(Tid),
-}
-
-// TRLC-LINKS: REQ-TC-100
-/// The loop on top closes at `pc` when its end instruction executes with no branch taken
-/// or pending: once more (back to its start) or for good (popped).
-fn close_loop(c: &mut Ctl, (pc, no_jump): (usize, bool), (dec, k): (&Dec, u32)) -> Close {
-    let Some(&(start, end, n, cv)) = c.loops.last() else {
-        return Close::Not;
-    };
-    if pc != end || !no_jump || c.pending.is_some() {
-        return Close::Not;
-    }
-    match n {
-        0 => {
-            let Some(more) = dec.more.get(&cv) else {
-                return Close::NeedMore(cv);
-            };
-            c.loops.last_mut().unwrap().2 = if *more { 0 } else { k };
-            Close::Back(start)
-        }
-        1 => {
-            c.loops.pop();
-            Close::Not
-        }
-        n => {
-            c.loops.last_mut().unwrap().2 = n - 1;
-            Close::Back(start)
-        }
-    }
+    NeedMore(LoopKey),
 }
 
 // TRLC-LINKS: REQ-TC-100
@@ -2147,19 +2251,25 @@ struct Run<'a> {
     k: u32,
     /// The branch decisions this run looked up.
     used: Vec<(&'static str, Tid)>,
+    /// Which side this is (0 the original, 1 the transformed function).
+    side: usize,
+    trips: Trips,
     /// The instruction being applied (for its exclusive home words).
     pc: usize,
 }
 
 impl<'a> Run<'a> {
     // TRLC-LINKS: REQ-TC-100, REQ-TC-517
-    /// A run of program `p` on the shared terms `t` (trip counts up to `k`).
-    fn new(p: &'a Prog, t: &'a mut Terms, k: u32) -> Run<'a> {
+    /// A run of program `p` on the shared terms `t` (trip counts up to `k`), as `side` with
+    /// the trip decisions used so far.
+    fn new((p, t): (&'a Prog, &'a mut Terms), k: u32, (side, trips): (usize, Trips)) -> Run<'a> {
         Run {
             p,
             t,
             k,
             used: Vec::new(),
+            side,
+            trips,
             pc: 0,
         }
     }
@@ -2441,19 +2551,55 @@ impl<'a> Run<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-100
+    /// The loop on top closes at `pc` when its end instruction executes with no branch taken
+    /// or pending: once more (back to its start) or for good (popped).
+    fn close_loop(&mut self, c: &mut Ctl, (pc, no_jump): (usize, bool), dec: &Dec) -> Close {
+        let Some(&(start, end, n, cv)) = c.loops.last() else {
+            return Close::Not;
+        };
+        let ends = pc == end && no_jump && c.pending.is_none();
+        let left = match n {
+            _ if !ends => return Close::Not,
+            0 => match self.one_more((cv, c.loops.len()), dec) {
+                Ok(left) => left,
+                Err(key) => return Close::NeedMore(key),
+            },
+            1 => {
+                c.loops.pop();
+                return Close::Not;
+            }
+            n => n - 1,
+        };
+        c.loops.last_mut().unwrap().2 = left;
+        Close::Back(start)
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// The count of loop `key` after a round whose number is not known: 0 when it runs one more
+    /// such round, as the other side did or as decided (or the decision needed).
+    fn one_more(&mut self, key: LoopKey, dec: &Dec) -> Result<u32, LoopKey> {
+        let more = match self.trips.known(self.side, key) {
+            Some(LoopEvent::More(m)) => m,
+            _ => *dec.more.get(&key).ok_or(key)?,
+        };
+        self.trips.meet(self.side, (key, LoopEvent::More(more)));
+        Ok(if more { 0 } else { self.k })
+    }
+
+    // TRLC-LINKS: REQ-TC-100
     /// Loop ends, pending delayed branches and the jump of the instruction at `pc`. A
     /// step ends where the program counter leaves the straight line (taken branch arrival,
-    /// loop back); then both sides are at comparable points.
+    /// loop back) or at a meeting place; then both sides are at comparable points.
     fn after_inst(
-        &self,
+        &mut self,
         pc: usize,
         jump: Option<(usize, bool)>,
         (c, dec): (&mut Ctl, &Dec),
     ) -> Flow {
         let mut next = pc + 1;
-        match close_loop(c, (pc, jump.is_none()), (dec, self.k)) {
+        match self.close_loop(c, (pc, jump.is_none()), dec) {
             Close::Back(start) => next = start,
-            Close::NeedMore(cv) => return Flow::Out(Adv::NeedMore(cv)),
+            Close::NeedMore(key) => return Flow::Out(Adv::NeedMore(key)),
             Close::Not => {}
         }
         match transfer(c, jump) {
@@ -2465,7 +2611,7 @@ impl<'a> Run<'a> {
             None => {}
         }
         c.pc = next;
-        if next != pc + 1 {
+        if self.p.step_ends(pc, next) {
             Flow::Leave
         } else {
             Flow::Straight
@@ -2534,13 +2680,19 @@ impl<'a> Run<'a> {
             return Exec::Out(Adv::Fail(format!("DO end label {} not found", l)));
         };
         let v = d.get(self.t, res(cr));
-        let Some(n) = dec.count.get(&v) else {
-            return Exec::Out(Adv::NeedCount(v));
+        let key = (v, c.loops.len() + 1);
+        let n = match self.trips.known(self.side, key) {
+            Some(LoopEvent::Start(n)) => n,
+            _ => match dec.count.get(&v) {
+                Some(n) => *n,
+                None => return Exec::Out(Adv::NeedCount(v)),
+            },
         };
+        self.trips.meet(self.side, (key, LoopEvent::Start(n)));
         if c.loops.len() >= LOOP_STACK {
             return Exec::Out(Adv::Fail("hardware loop stack overflow".into()));
         }
-        c.loops.push((c.pc + 1, *end, *n, v));
+        c.loops.push((c.pc + 1, *end, n, v));
         Exec::Jump(None)
     }
 
@@ -2808,17 +2960,15 @@ type Item = (Ctl, Data, Ctl, Data, Kept, Vec<String>);
 
 /// Decisions carried to later steps (until both states are equal again): branch conditions
 /// with which sides tested them (bit 0 the original, bit 1 the transformed function; dropped
-/// once both did), and DO trip counts by count value. ("More than k" is decided anew at each
-/// iteration.)
+/// once both did), DO trip counts by count value, and the trip decisions that one side has
+/// still to meet.
 #[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
 struct Kept {
     cond: BTreeMap<(&'static str, Tid), (bool, u8)>,
     count: BTreeMap<Tid, u32>,
-    /// The sides went out of step (a step where they tested different conditions or left
-    /// their hardware loops in different states).
-    apart: bool,
-    /// A "more than k" trip decision (not kept from step to step) was taken while apart: a
-    /// difference found then is only UNKNOWN.
+    trips: Trips,
+    /// A "more than k" trip decision was taken after the sides lost each other
+    /// ([`Lead::lost`]): a difference found then is only UNCONFIRMED.
     drift: bool,
 }
 
@@ -2868,13 +3018,6 @@ fn tested_by(old: &Kept, key: &(&'static str, Tid), used: [&[(&'static str, Tid)
     }
 }
 
-// TRLC-LINKS: REQ-TC-100
-/// Whether the two sides looked up different branch decisions in a step.
-fn tested_apart(used: [&[(&'static str, Tid)]; 2]) -> bool {
-    let [b, a] = used.map(|u| u.iter().copied().collect::<BTreeSet<_>>());
-    b != a
-}
-
 /// The product of both programs, explored breadth first.
 struct Product<'a> {
     pb: &'a Prog,
@@ -2908,6 +3051,23 @@ impl Product<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-100
+    /// Equal states are renamed to the canonical start state (whose values no decision may name
+    /// any more), once every kept branch decision has been tested by both sides and both have
+    /// started the same loops.
+    fn renamed(&mut self, (db, da): (Data, Data), kept: Kept) -> (Data, Data, Kept) {
+        let all_synced = kept.cond.values().all(|(_, s)| *s == 3) && !kept.trips.started_apart();
+        if db != da || !all_synced {
+            return (db, da, kept);
+        }
+        let fresh = canonical(&mut self.t, &db);
+        let kept = Kept {
+            trips: kept.trips,
+            ..Kept::default()
+        };
+        (fresh.clone(), fresh, kept)
+    }
+
+    // TRLC-LINKS: REQ-TC-100
     /// One product state: compared at the returns, else stepped under every decision.
     fn visit(
         &mut self,
@@ -2915,15 +3075,7 @@ impl Product<'_> {
         steps: &mut usize,
     ) -> Option<MirVerdict> {
         self.prune_pair_pey((&cb, &mut db), (&ca, &mut da));
-        // Equal states are renamed to the canonical start state (whose values no decision
-        // may name any more), once every kept branch decision has been tested by both sides.
-        let all_synced = kept.cond.values().all(|(_, s)| *s == 3);
-        let (db, da, kept) = if db == da && all_synced {
-            let fresh = canonical(&mut self.t, &db);
-            (fresh.clone(), fresh, Kept::default())
-        } else {
-            (db, da, kept)
-        };
+        let (db, da, kept) = self.renamed((db, da), kept);
         // Terms are hash-consed, so states are compared by their term numbers.
         if !self
             .seen
@@ -2951,12 +3103,12 @@ impl Product<'_> {
         kept: &Kept,
         trail: &[String],
     ) -> Option<MirVerdict> {
-        let (p, side, name) = match (cb.done, ca.done) {
-            (true, false) => (self.pa, (ca, da), "after"),
-            (false, true) => (self.pb, (cb, db), "before"),
+        let (p, side, (n, name)) = match (cb.done, ca.done) {
+            (true, false) => (self.pa, (ca, da), (1, "after")),
+            (false, true) => (self.pb, (cb, db), (0, "before")),
             _ => return None,
         };
-        let mut run = Run::new(p, &mut self.t, self.k);
+        let mut run = Run::new((p, &mut self.t), self.k, (n, kept.trips.clone()));
         if !run.circles(side, &kept.decided()) {
             return None;
         }
@@ -2967,7 +3119,7 @@ impl Product<'_> {
             side.0.pc
         );
         Some(if kept.drift {
-            MirVerdict::Unknown(text)
+            MirVerdict::Unconfirmed(text)
         } else {
             MirVerdict::Counterexample(text)
         })
@@ -3021,15 +3173,15 @@ impl Product<'_> {
         let ra = return_state(da, self.interrupt);
         let (r, x, y) = differ(&mut self.t, &rb, &ra)?;
         if drift {
-            return Some(MirVerdict::Unknown(format!(
-                "{}: {:?} differs at the return after the sides went out of step",
+            return Some(MirVerdict::Unconfirmed(format!(
+                "{}: {:?} differs at the return after the sides lost each other's loops",
                 show(trail),
                 r
             )));
         }
         let (dx, dy) = first_diff(&self.t, x, y);
         let t = &self.t;
-        Some(MirVerdict::Counterexample(format!(
+        let text = format!(
             "{}: at the return {:?} differs: before {}, after {}; first difference: {} vs {}",
             show(trail),
             r,
@@ -3037,7 +3189,8 @@ impl Product<'_> {
             t.show(y, 0),
             t.show(dx, 0),
             t.show(dy, 0)
-        )))
+        );
+        Some(MirVerdict::Counterexample(text))
     }
 
     // TRLC-LINKS: REQ-TC-100
@@ -3048,7 +3201,7 @@ impl Product<'_> {
         &self,
         data: (&Data, &Data),
         (dec, old): (&Dec, &Kept),
-        (used, loops_apart): ([&[(&'static str, Tid)]; 2], bool),
+        (used, trips): ([&[(&'static str, Tid)]; 2], Trips),
     ) -> Kept {
         let cond: BTreeMap<(&'static str, Tid), (bool, u8)> = dec
             .cond
@@ -3061,13 +3214,11 @@ impl Product<'_> {
                 keep.then_some((*key, (*v, sides)))
             })
             .collect();
-        let pending = cond.values().any(|(_, s)| *s != 3);
-        let apart = [old.apart, loops_apart, tested_apart(used), pending].contains(&true);
         Kept {
             cond,
             count: dec.count.clone(),
-            apart,
-            drift: old.drift || (apart && !dec.more.is_empty()),
+            drift: old.drift || (trips.lost() && !dec.more.is_empty()),
+            trips,
         }
     }
 
@@ -3080,16 +3231,16 @@ impl Product<'_> {
         (decs, trail): (&mut Vec<Dec>, &[String]),
     ) -> Option<MirVerdict> {
         let k = self.k;
-        let mut run_b = Run::new(self.pb, &mut self.t, k);
+        let mut run_b = Run::new((self.pb, &mut self.t), k, (0, old.trips.clone()));
         let rb = run_b.advance((cb, db), dec);
-        let used_b = run_b.used;
+        let (used_b, trips) = (run_b.used, run_b.trips);
         let (nb, ndb) = match split(rb, (dec, k), decs)? {
             Ok(x) => x,
             Err(e) => return Some(MirVerdict::Unknown(format!("before: {}", e))),
         };
-        let mut run_a = Run::new(self.pa, &mut self.t, k);
+        let mut run_a = Run::new((self.pa, &mut self.t), k, (1, trips));
         let ra = run_a.advance((ca, da), dec);
-        let used_a = run_a.used;
+        let (used_a, trips) = (run_a.used, run_a.trips);
         let (na, nda) = match split(ra, (dec, k), decs)? {
             Ok(x) => x,
             Err(e) => {
@@ -3103,12 +3254,7 @@ impl Product<'_> {
         };
         let mut tr = trail.to_vec();
         tr.push(format!("{}b@{} a@{}", dec_text(dec), nb.pc, na.pc));
-        let loops_apart = nb
-            .loops
-            .iter()
-            .map(|l| (l.2, l.3))
-            .ne(na.loops.iter().map(|l| (l.2, l.3)));
-        let kept = self.kept((&ndb, &nda), (dec, old), ([&used_b, &used_a], loops_apart));
+        let kept = self.kept((&ndb, &nda), (dec, old), ([&used_b, &used_a], trips));
         self.work.push_back((nb, ndb, na, nda, kept, tr));
         None
     }
@@ -3119,8 +3265,22 @@ impl Product<'_> {
 /// outcome and DO trip count. `k` is the number of exact trip counts distinguished before
 /// "more than k".
 pub fn check(before: &MFunc, after: &MFunc, k: u32) -> MirVerdict {
-    let pb = prog(before);
-    let pa = prog(after);
+    let (mut pb, mut pa) = (prog(before), prog(after));
+    let at_jumps = explore((before, &pb), (after, &pa), k);
+    if at_jumps.decided() {
+        return at_jumps;
+    }
+    meeting_places(&mut pb, &mut pa);
+    let at_labels = explore((before, &pb), (after, &pa), k);
+    match at_labels {
+        MirVerdict::Unknown(_) => at_jumps,
+        _ => at_labels,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-100
+/// Explores the product of the two programs from their entry.
+fn explore((before, pb): (&MFunc, &Prog), (after, pa): (&MFunc, &Prog), k: u32) -> MirVerdict {
     let start = Ctl {
         pc: 0,
         post: false,
@@ -3129,8 +3289,8 @@ pub fn check(before: &MFunc, after: &MFunc, k: u32) -> MirVerdict {
         done: false,
     };
     let mut x = Product {
-        pb: &pb,
-        pa: &pa,
+        pb,
+        pa,
         t: Terms {
             private: frame_private(before) && frame_private(after),
             entry_frame: entry_frame(before).min(entry_frame(after)),

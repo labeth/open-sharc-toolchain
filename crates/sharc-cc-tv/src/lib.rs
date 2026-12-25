@@ -11,7 +11,11 @@
 //!   the function before the pass, `.after.sir` with it after the pass, and the inputs)
 //!   to `SIR_TV_OUT` (default
 //!   `sir-tv-failures/` in the system temporary directory).
-//! * `UNKNOWN` passes; `SIR_TV_STRICT=1` fails on it too.
+//! * `UNCONFIRMED`: a difference was found, but nothing shows that it is real. The compilation
+//!   goes on with a warning that names the pass and the function; the test case is written.
+//! * `UNKNOWN` (not decided, no difference found) passes silently.
+//!
+//! `SIR_TV_STRICT=unconfirmed` makes `UNCONFIRMED` an error, `SIR_TV_STRICT=1` both.
 //!
 //! Settings: `SIR_TV_K` (loop bound, default 4), `SIR_TV_TIMEOUT_MS` (per query, default
 //! 30000), `SIR_TV_REPORT=<file>` (summary appended at the end), `SIR_TV_ONLY=mir|sir`.
@@ -21,10 +25,35 @@ pub mod mir;
 use sharc_cc::hooks::{self, Event, PassObserver};
 use sir::{Function, Module};
 use sir_tv::{validate_with, Config, Pair, Side, Verdict};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// What fails the compilation besides a counterexample (`SIR_TV_STRICT`), each with what the
+/// one before it does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Strict {
+    #[default]
+    No,
+    /// `unconfirmed`: a difference that nothing confirmed.
+    Unconfirmed,
+    /// `1`: a step that was not decided, too.
+    Unknown,
+}
+
+impl Strict {
+    // TRLC-LINKS: REQ-TC-100
+    /// The setting's value `v`; any other value is an error, so that no misspelt one passes.
+    pub fn parse(v: &str) -> Result<Strict, String> {
+        match v {
+            "" | "0" => Ok(Strict::No),
+            "unconfirmed" => Ok(Strict::Unconfirmed),
+            "1" => Ok(Strict::Unknown),
+            _ => Err(format!("SIR_TV_STRICT={v}: not 0, unconfirmed or 1")),
+        }
+    }
+}
 
 /// Counts per pass.
 #[derive(Clone, Debug, Default)]
@@ -33,6 +62,7 @@ pub struct PassStats {
     pub proven: u32,
     pub proven_up_to: u32,
     pub cex: u32,
+    pub unconfirmed: u32,
     pub unknown: u32,
     pub ms: u128,
 }
@@ -41,13 +71,15 @@ pub struct PassStats {
 pub struct Stats {
     pub passes: BTreeMap<String, PassStats>,
     pub unknown: Vec<String>,
+    /// Each once (a function is compiled several times when variants are weighed).
+    pub unconfirmed: BTreeSet<String>,
     pub cex: Vec<String>,
 }
 
 #[derive(Debug)]
 pub struct Validator {
     pub cfg: Config,
-    pub strict: bool,
+    pub strict: Strict,
     pub stats: Mutex<Stats>,
     out_dir: String,
 }
@@ -84,6 +116,7 @@ fn record(e: &mut PassStats, v: &Verdict, ms: u128) {
         Verdict::Proven => e.proven += 1,
         Verdict::ProvenUpTo(_) => e.proven_up_to += 1,
         Verdict::Counterexample(_) => e.cex += 1,
+        Verdict::Unconfirmed(..) => e.unconfirmed += 1,
         Verdict::Unknown(_) => e.unknown += 1,
     }
 }
@@ -131,7 +164,8 @@ impl Validator {
         };
         Validator {
             cfg,
-            strict: std::env::var("SIR_TV_STRICT").is_ok_and(|v| v == "1"),
+            strict: Strict::parse(&std::env::var("SIR_TV_STRICT").unwrap_or_default())
+                .unwrap_or_else(|e| panic!("{e}")),
             stats: Mutex::new(Stats::default()),
             out_dir: std::env::var("SIR_TV_OUT").unwrap_or_else(|_| {
                 std::env::temp_dir()
@@ -187,8 +221,8 @@ impl Validator {
 
     // ENGMODEL-LINKS: STATE-TV-COUNTEREXAMPLE
     // TRLC-LINKS: REQ-TC-100, REQ-TC-101
-    /// The result of a validated step: a counterexample fails (and writes its test case),
-    /// UNKNOWN fails only when strict.
+    /// The result of a validated step: a counterexample fails, the others only when strict;
+    /// a difference, confirmed or not, writes its test case.
     fn outcome(&self, s: &Step, v: Verdict, st: &mut Stats) -> Result<(), String> {
         match v {
             Verdict::Counterexample(_) => {
@@ -197,17 +231,41 @@ impl Validator {
                 st.cex.push(format!("{}: {}", s.pass, msg));
                 Err(msg)
             }
-            Verdict::Unknown(w) => {
-                st.unknown
-                    .push(format!("{} {}: {}", s.pass, s.before.name, w));
-                if self.strict {
-                    Err(format!("UNKNOWN: {}", w))
-                } else {
-                    Ok(())
-                }
+            Verdict::Unconfirmed(..) => {
+                let path = self.write_case(s, &v);
+                let what = format!("{} {}: {v}", s.pass, s.before.name);
+                self.unconfirmed((what, &path), st)
             }
-            _ => Ok(()),
+            Verdict::Unknown(w) => {
+                let what = format!("{} {}: {w}", s.pass, s.before.name);
+                self.unknown(what, st)
+            }
+            Verdict::Proven | Verdict::ProvenUpTo(_) => Ok(()),
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// Records a step that was not decided.
+    fn unknown(&self, what: String, st: &mut Stats) -> Result<(), String> {
+        let fails = self.strict >= Strict::Unknown;
+        let r = fails.then(|| Err(format!("UNKNOWN: {what}")));
+        st.unknown.push(what);
+        r.unwrap_or(Ok(()))
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// Records a difference that nothing confirmed, with its test case at `path`: an error
+    /// when strict, else a warning, once for each text.
+    fn unconfirmed(&self, (what, path): (String, &str), st: &mut Stats) -> Result<(), String> {
+        let text = format!("{what}; the pass may be wrong; test case {path}");
+        let new = st.unconfirmed.insert(what);
+        if self.strict >= Strict::Unconfirmed {
+            return Err(text);
+        }
+        if new {
+            sharc_cc::driver::say(&format!("sharc-cc: warning: {text}"));
+        }
+        Ok(())
     }
 
     // TRLC-LINKS: REQ-TC-100
@@ -237,12 +295,18 @@ impl Validator {
             Some(mir::MirVerdict::Proven) => e.proven += 1,
             Some(mir::MirVerdict::Unknown(w)) => {
                 e.unknown += 1;
-                st.unknown
-                    .push(format!("mir:{} {}: {}", stage, before.name, w));
+                return self.unknown(format!("mir:{stage} {}: {w}", before.name), &mut st);
+            }
+            Some(mir::MirVerdict::Unconfirmed(w)) => {
+                e.unconfirmed += 1;
+                let path = self.write_mir((stage, before, after), &w);
+                let what = format!("mir:{stage} {}: UNCONFIRMED: {w}", before.name);
+                return self.unconfirmed((what, &path), &mut st);
             }
             Some(mir::MirVerdict::Counterexample(w)) => {
                 e.cex += 1;
-                let msg = self.mir_cex((stage, before, after), &w);
+                let path = self.write_mir((stage, before, after), &w);
+                let msg = format!("COUNTEREXAMPLE: {w}; listing {path}");
                 st.cex.push(format!("mir:{}: {}", stage, msg));
                 return Err(msg);
             }
@@ -251,8 +315,8 @@ impl Validator {
     }
 
     // TRLC-LINKS: REQ-TC-101
-    /// Writes the listings of a machine-IR counterexample; the failure message.
-    fn mir_cex(&self, (stage, before, after): MirStep, w: &str) -> String {
+    /// Writes the listings of a machine-IR step with the difference `w`; the file.
+    fn write_mir(&self, (stage, before, after): MirStep, w: &str) -> String {
         let _ = std::fs::create_dir_all(&self.out_dir);
         let path = format!(
             "{}/{}-{}-{}.mir.txt",
@@ -270,7 +334,7 @@ impl Validator {
                 after.listing()
             ),
         );
-        format!("COUNTEREXAMPLE: {}; listing {}", w, path)
+        path
     }
 
     // ENGMODEL-LINKS: IF-TC-TV-API, FLOW-TC-VALIDATE, DO-TC-TV-CASE
@@ -278,7 +342,7 @@ impl Validator {
     fn write_case(&self, s: &Step, v: &Verdict) -> String {
         let _ = std::fs::create_dir_all(&self.out_dir);
         let mut text = String::new();
-        let _ = writeln!(text, "; translation validation counterexample");
+        let _ = writeln!(text, "; translation validation: a difference");
         let _ = writeln!(text, "; pass: {}", s.pass);
         let _ = writeln!(text, "; function: {}", s.before.name);
         for l in v.to_string().lines() {
@@ -309,18 +373,21 @@ impl Validator {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "{:<22} {:>9} {:>7} {:>9} {:>4} {:>7} {:>9}",
-            "pass", "unchanged", "proven", "up-to-k", "cex", "unknown", "ms"
+            "{:<22} {:>9} {:>7} {:>9} {:>4} {:>11} {:>7} {:>9}",
+            "pass", "unchanged", "proven", "up-to-k", "cex", "unconfirmed", "unknown", "ms"
         );
         for (p, e) in &st.passes {
             let _ = writeln!(
                 s,
-                "{:<22} {:>9} {:>7} {:>9} {:>4} {:>7} {:>9}",
-                p, e.unchanged, e.proven, e.proven_up_to, e.cex, e.unknown, e.ms
+                "{:<22} {:>9} {:>7} {:>9} {:>4} {:>11} {:>7} {:>9}",
+                p, e.unchanged, e.proven, e.proven_up_to, e.cex, e.unconfirmed, e.unknown, e.ms
             );
         }
         for c in &st.cex {
             let _ = writeln!(s, "counterexample: {}", c);
+        }
+        for u in &st.unconfirmed {
+            let _ = writeln!(s, "unconfirmed: {}", u);
         }
         for u in &st.unknown {
             let _ = writeln!(s, "unknown: {}", u);

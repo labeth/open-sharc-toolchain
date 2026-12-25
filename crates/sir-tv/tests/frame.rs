@@ -324,11 +324,11 @@ fn replay_ignores_the_dead_interpreter_frame() {
         what: "DM contents".into(),
     };
     let v = replay::confirm(p, cex(top - 1, vec![]));
-    assert!(matches!(v, Verdict::Unknown(_)), "{}", v);
+    assert!(matches!(v, Verdict::Unconfirmed(..)), "{}", v);
     // An input pointing into the interpreter's frame is not a calling context: replayed at
     // another stack top.
     let v = replay::confirm(p, cex(top - 1, vec![(Space::Dm, 0xB_2000, top - 2)]));
-    assert!(matches!(v, Verdict::Unknown(_)), "{}", v);
+    assert!(matches!(v, Verdict::Unconfirmed(..)), "{}", v);
     // A real difference (a global) is confirmed.
     let (mb, mx) = modules(DEAD_BEFORE, DEAD_AFTER_BUG);
     let p = Pair {

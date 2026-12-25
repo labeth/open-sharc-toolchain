@@ -3,8 +3,8 @@
 # One run of the full corpus (docs/ci.md): scripts/corpus-run.sh SHARC_CC_TV SOURCE OPTIONS
 # validates every pass on SOURCE compiled with OPTIONS, for CORPUS_SECONDS (3600) at most, and
 # prints the count of each verdict and every verdict that is not a proof. Fails on a
-# counterexample and on a compiler error. A run that is stopped at the limit does not fail: its
-# line says so and counts what was decided until then.
+# counterexample, on a difference that nothing confirmed and on a compiler error. A run that is
+# stopped at the limit does not fail: its line says so and counts what was decided until then.
 set -euo pipefail
 tool=$1 src=$2 options=$3
 limit=${CORPUS_SECONDS:-3600}
@@ -21,6 +21,7 @@ SIR_TV_VERBOSE=1 timeout "$limit" "$tool" -fvalidate "${flags[@]}" \
 
 count() { grep -cE "^sir-tv: .*: (Some\()?($1)" "$log" || true; }
 refuted=$(count 'Counterexample|COUNTEREXAMPLE')
+unconfirmed=$(count 'Unconfirmed|UNCONFIRMED')
 case $status in
 0) end="finished" ;;
 124) end="STOPPED at the limit" ;;
@@ -30,5 +31,5 @@ grep -E '^sir-tv: ' "$log" | grep -vE ': (None|Some\(Proven\)|PROVEN(-UP-TO-[0-9
 [ "$status" = 0 ] || [ "$status" = 124 ] || tail -n 20 "$log"
 echo "corpus: $(basename "$src") $options: $end after $((SECONDS - start)) s:" \
     "proven $(count 'Proven|PROVEN \('), up to a bound $(count 'PROVEN-UP-TO')," \
-    "refuted $refuted, unknown $(count 'Unknown|UNKNOWN')"
-[ "$refuted" = 0 ] && { [ "$status" = 0 ] || [ "$status" = 124 ]; }
+    "refuted $refuted, unconfirmed $unconfirmed, unknown $(count 'Unknown|UNKNOWN')"
+[ "$refuted" = 0 ] && [ "$unconfirmed" = 0 ] && { [ "$status" = 0 ] || [ "$status" = 124 ]; }

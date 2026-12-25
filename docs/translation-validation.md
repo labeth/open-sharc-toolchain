@@ -15,7 +15,7 @@ these, but only for the inputs they happen to try. Two real examples from this c
 Translation validation checks each rewrite as it happens. After every optimisation pass, a
 checker takes the function before the pass and the function after it, and asks a
 mathematical solver: *is there any input for which these two compute something
-different?* There are three possible answers:
+different?* There are four possible answers:
 
 - **no** — the pass was correct for this function, for every input (`PROVEN`), or for
   every input on which no loop runs more than *k* times (`PROVEN-UP-TO-K`, when the loops
@@ -24,6 +24,11 @@ different?* There are three possible answers:
 - **yes, here is one** — the solver gives concrete inputs; we run both versions in the
   reference interpreter on those inputs, and if they really differ, compilation stops with
   a `COUNTEREXAMPLE` and a small test case for the compiler developers;
+- **perhaps** (`UNCONFIRMED`) — the solver gives inputs, but the interpreter shows no difference
+  on them. The checker is less exact than the interpreter in some places, so this can be a false
+  alarm; it can also be a real fault that the interpreter does not show, such as a read moved
+  past a call that writes the word. The compiler always prints a warning with the function and
+  the pass, and writes the test case. Every such case needs a person to look at it;
 - **don't know** (`UNKNOWN`) — the question was too hard within the time limit, or it
   involves something the checker does not model exactly (see below).
 
@@ -38,7 +43,8 @@ sharc-cc-tv -fvalidate -O2 -S x.c        # or SHARC_CC_VALIDATE=1 / SHARC_CC_TV=
 SIR_TV_REPORT=report.txt  ...            # per-pass summary appended at the end
 SIR_TV_VERBOSE=1          ...            # one line per checked pass
 SIR_TV_K=4  SIR_TV_TIMEOUT_MS=30000      # loop bound and per-query time limit
-SIR_TV_STRICT=1                          # UNKNOWN fails the compilation too
+SIR_TV_STRICT=unconfirmed                # UNCONFIRMED fails the compilation too
+SIR_TV_STRICT=1                          # UNCONFIRMED and UNKNOWN fail it
 SIR_TV_OUT=dir                           # where counterexample test cases go
 ```
 
@@ -173,8 +179,12 @@ term evaluator, and through both solvers on a sample).
   (no body in the interpreter, e.g. `_sinf`) runs on both sides as the same function of its
   arguments that reads and writes no memory (a hash of its name and arguments; floats finite,
   magnitude in [0.5, 1)), one of the callees the uninterpreted calls stand for, so the runs
-  go on past the call and the source's promise checks see the whole run. Two runs that both
-  stop before their end (a callee without a stand-in, fuel, stack depth) give `UNKNOWN`: a
+  go on past the call and the source's promise checks see the whole run. When these runs show no
+  difference, two more have such a stand-in for every function called, the module's own too, which
+  also changes each word that the runs are compared on. It leaves out constants, words about which
+  the module or the function states a promise, and all words when the call is a `call.nomem`. This
+  shows a load that was moved past a call. Two runs that both
+  stop before their end (a callee without a stand-in, fuel, stack depth) give `UNCONFIRMED`: a
   correct pass may change the memory in the middle of a run (REQ-TC-550; mirror_taps'
   promote_loop_memory was a false counterexample that way).
 
@@ -252,7 +262,7 @@ negation of constants of 32 or more bits with the top bit set (`(bvneg #xffffffc
 same simplifier. The query is kept as the regression test `known_bad_z3_query`, which must
 answer sat on every leg. Every satisfying model is replayed in the interpreter before it
 is called a counterexample; a model the interpreter does not confirm (possible through the
-uninterpreted floats and calls) is `UNKNOWN`. With `-ffast-math`, `div.fast` and
+uninterpreted floats and calls) is `UNCONFIRMED`. With `-ffast-math`, `div.fast` and
 `add.fast`/`sub.fast` are their own uninterpreted functions: a pass that keeps them is
 proven, a pass that reassociated them would need the fast-math relaxation, which no `sir`
 pass does (only the backend's SIMD reduction splitting, not checked here).
@@ -301,8 +311,31 @@ makes a new value in every round reaches the budget instead (`UNKNOWN`).
 `tests/mir_same_question.rs` checks both on the branches of the runtime's
 `__sharc_fdiv_special`, with 96 seeded faults judged by the machine-IR simulator.
 
+A pass may move the exit of a loop out of line, so that one side jumps where the other goes straight
+on, and the two no longer stop at the same places. Two things keep them together:
+
+- When the first run gives no answer, a second one ends every step at the labels that both programs
+  have, however a side gets there, and at every way back. Where the steps end changes only how soon
+  the states are equal, not whether an answer is right.
+- The side ahead leaves its loop decisions (how many rounds, whether more follow) in a queue for that
+  loop, and the side behind takes them from there instead of deciding anew. When the two do not ask
+  the same questions in the same order, the sides have lost each other, and a difference at the
+  return is `UNCONFIRMED`: the choices need not belong to one run.
+
+The check does not follow the tests that compare pointers: a rewrite that is right only behind such
+a test is refuted. An `UNCONFIRMED` difference fails the corpus.
+
+`tests/mir_loop_exits.rs` checks this on a loop whose exit is moved: the layout is proven. Of 32
+faults seeded in it that the machine-IR simulator shows (wrong exits, swapped conditions, lost
+instructions), 29 are refuted. The other three keep the function from returning and reach the limit
+of the check (`UNKNOWN`).
+
 `tests/mir_reorder.rs` checks that swaps of independent instructions pass and swaps of
 dependent ones are rejected.
+
+This check takes a volatile access for a plain one, so it does not see two of them to different words
+change places. That is the subject of the check in "Volatile accesses" below, which every compilation
+runs.
 
 ### The register allocation checker (sharc-cc `regalloc::check_assignment`, `racheck.rs`)
 
@@ -378,6 +411,60 @@ passes without them:
   miscompiles.
 
 `SHARC_CC_RACHECK_TRACE=1` prints the analysis state at every step (debugging).
+
+### Volatile accesses (`sir::volorder`, sharc-cc `volorder.rs`)
+
+Every compilation checks this, not only one that asks for validation (REQ-TC-1622). The front end marks
+each access to a volatile object. Before the passes on the IR each access gets a number. What is
+compared are the pairs "b can be the next one after a", along all paths, with the start and the
+return of the function as ends:
+
+| compared | with |
+|---|---|
+| the IR before the passes | the IR after them, once before and once after inlining |
+| the IR that code is selected from | the machine code after the last pass, delay slots and hardware loops included |
+| the same IR, with the plain stores between two accesses | the machine code after register allocation, without the stores to its own frame |
+
+A pair that the first side does not have is an access that is missing, added or in another place,
+and the compilation ends with an error. The machine code may lack a pair, since a pass may prove a
+path impossible. A loop without an access counts as an event of its own, so an access that was
+taken out of its loop is found. Changes of system registers by the program, `idle` and assembly
+statements are events too, but have no number: two of one kind are taken for one another.
+
+In the machine code the number is a part of the instruction itself, `MI::Vol`. A pass that does not
+know this part leaves the instruction where it is: the passes that move, pair or drop instructions
+name the kinds they handle and stop at every other one.
+
+These are the places that look into an instruction with the mark. None of them takes it apart, moves
+it, or puts something beside it:
+
+| place | what it does there |
+|---|---|
+| `bundle::finalize`, `bundle::check` | the only ones that name the mark: they leave the instruction as it is |
+| slot sharing and layout (`frame.rs`), `pairspill.rs`, windows (`window.rs`) | write another base and offset for the same word |
+| `slotfill/rebase.rs` | asks for an encoding of the instruction with a new offset; with the mark there is none, so the other instruction does not pass it |
+| `sharc-cc-tv` | leaves the mark out ("The MIR check" above) |
+
+What the check does not see:
+
+- the front end (its marks are tested by `crates/cfront/tests/volatile.rs`);
+- inlining and call specialisation, which copy whole bodies;
+- the order of a volatile access and a call, or of a volatile and a plain access;
+- the address and the value of an access: these are the subject of the checks above.
+
+### Limits
+
+- **A call is taken to come back.** A rewrite that is wrong only when the called function ends the
+  program is not found.
+- **Not every machine step is decided.** The MIR check gives up after 20 000 product states. In the
+  corpus run of 24 December 2026 that left 1 120 checks of a function after a step without an
+  answer. This is a gap in what is checked, not a fault found.
+- **The corpus is small.** It is the 16 files of the benchmarks and the run-time library. It holds
+  no program of the size of a complete application.
+- **Memory accesses and calls.** `gate_event_guards` once moved a load past a call that writes the
+  word (docs/known-problems.md). After that we read every pass, on the IR and on the machine code,
+  for one that can move or remove an access across a call, and found no other. That is a reading,
+  not a proof.
 
 ### The two historical bugs as tests
 

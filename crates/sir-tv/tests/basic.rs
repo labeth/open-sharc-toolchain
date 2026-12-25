@@ -139,12 +139,16 @@ fn reads_after_calls() {
         "  %1: i32 = call @h(%0)\n  %2: ptr.dm = addr @g\n  %3: i32 = load %2\n",
         "  %2: ptr.dm = addr @g\n  %3: i32 = load %2\n  %1: i32 = call @h(%0)\n",
     );
+    // The interpreter shows it with a callee that writes the word.
     let v = check(CALL, &moved, "f");
     assert!(
-        !matches!(v, Verdict::Proven | Verdict::ProvenUpTo(_)),
-        "{}",
-        v
+        matches!(&v, Verdict::Counterexample(c) if c.what.contains("callees that change memory")),
+        "{v}"
     );
+    // A callee that never touches memory (`call.nomem`) may be passed.
+    let [before, after] = [CALL, moved.as_str()].map(|t| t.replace("call @h", "call.nomem @h"));
+    let v = check(&before, &after, "f");
+    assert!(matches!(v, Verdict::Proven), "{v}");
 }
 
 // TRLC-LINKS: REQ-TC-100
@@ -201,7 +205,7 @@ fn a_model_breaking_a_promise_is_no_counterexample() {
     }
     assert!(check(&before(""), &after(""), "f").is_cex());
     match check(&before(" noalias 1"), &after(" noalias 1"), "f") {
-        Verdict::Unknown(w) => assert!(w.contains("producer promise"), "{}", w),
+        Verdict::Unconfirmed(w, _) => assert!(w.contains("producer promise"), "{}", w),
         v => panic!("{}", v),
     }
 }

@@ -3,8 +3,8 @@
 //! libsharc-rt, and any extra C source directories named in `SIR_TV_CORPUS_DIRS` (with their
 //! include directories in `SIR_TV_CORPUS_INCLUDES`; both `:`-separated, e.g. an application's
 //! DSP code), at `-O2`, `-Os` and `-O2 -ffast-math`. A counterexample fails the test, and
-//! so do a source that does not compile and more unknown verdicts than recorded; the verdicts are
-//! printed for each file and each pass.
+//! so do a difference that nothing confirmed, a source that does not compile and more unknown
+//! verdicts than recorded; the verdicts are printed for each file and each pass.
 //!
 //! The corpus is slow (up to half an hour for a file), so a plain `cargo test` takes one
 //! benchmark at `-O2`; `cargo test -- --ignored` everything, use `--release`.
@@ -77,6 +77,8 @@ fn validate(src: &Path, mode: &[&str]) -> Result<String, String> {
         .arg(src)
         .args(["-o", "/dev/null"])
         .env("SIR_TV_REPORT", &report)
+        // the report names every unconfirmed difference; an error would stop at the first
+        .env_remove("SIR_TV_STRICT")
         .output()
         .expect("sharc-cc-tv runs");
     let table = std::fs::read_to_string(&report);
@@ -87,11 +89,11 @@ fn validate(src: &Path, mode: &[&str]) -> Result<String, String> {
     table.map_err(|e| e.to_string())
 }
 
-/// The verdicts of one pass or of all: unchanged, proven, proven up to k, refuted, unknown; and
-/// the time in ms.
-type Row = [u32; 6];
+/// The verdicts of one pass or of all: unchanged, proven, proven up to k, refuted, unconfirmed,
+/// unknown; and the time in ms.
+type Row = [u32; 7];
 
-/// The rows of a report (`pass unchanged proven up-to-k cex unknown ms`), by pass.
+/// The rows of a report (`pass unchanged proven up-to-k cex unconfirmed unknown ms`), by pass.
 fn rows(report: &str) -> impl Iterator<Item = (&str, Row)> {
     report.lines().filter_map(|l| {
         let (pass, numbers) = l.split_once(' ')?;
@@ -104,15 +106,15 @@ fn add(sum: &mut Row, row: Row) {
     sum.iter_mut().zip(row).for_each(|(s, x)| *s += x);
 }
 
-fn line(name: &str, [same, proven, up_to_k, refuted, unknown, ms]: Row) -> String {
+fn line(name: &str, [same, proven, up_to_k, refuted, unconfirmed, unknown, ms]: Row) -> String {
     format!(
         "{name:<36} unchanged {same:>4} proven {proven:>4} up-to-k {up_to_k:>4} refuted \
-         {refuted} unknown {unknown:>4} {ms:>8} ms"
+         {refuted} unconfirmed {unconfirmed} unknown {unknown:>4} {ms:>8} ms"
     )
 }
 
-/// Prints the verdicts of a file and checks that something was proven and that no more is
-/// unknown than [`UNKNOWN`] says.
+/// Prints the verdicts of a file and checks that something was proven, that no difference is
+/// left unconfirmed and that no more is unknown than [`UNKNOWN`] says.
 fn check(src: &Path, mode: &str, report: &str) -> Result<(), String> {
     let mut sum = Row::default();
     rows(report).for_each(|(_, r)| add(&mut sum, r));
@@ -122,6 +124,14 @@ fn check(src: &Path, mode: &str, report: &str) -> Result<(), String> {
     let most = known.map_or(0, |u| u.2);
     match sum {
         [_, 0, ..] => Err(format!("{name} {mode}: nothing was proven")),
+        [.., unconfirmed, _, _] if unconfirmed > 0 => Err(format!(
+            "{name} {mode}: {}",
+            report
+                .lines()
+                .filter_map(|l| l.strip_prefix("unconfirmed: "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
         [.., unknown, _] if unknown > most => Err(format!(
             "{name} {mode}: {unknown} unknown verdicts, recorded are {most}"
         )),
@@ -159,20 +169,26 @@ fn quick_corpus_validates() {
 }
 
 // TRLC-LINKS: REQ-TC-100
-/// The check that fails on too many unknown verdicts, and on a report that proves nothing.
+/// The check that fails on too many unknown verdicts, on an unconfirmed difference, and on a
+/// report that proves nothing.
 #[test]
 fn unknown_verdicts_do_not_vanish() {
-    let report = |proven, unknown| {
+    let table = |proven, unconfirmed, unknown| {
         format!(
-            "pass unchanged proven up-to-k cex unknown ms\nmir:pack 1 {proven} 0 0 {unknown} 5\n"
+            "pass unchanged proven up-to-k cex unconfirmed unknown ms\n\
+             mir:pack 1 {proven} 0 0 {unconfirmed} {unknown} 5\n"
         )
     };
+    let report = |proven, unknown| table(proven, 0, unknown);
     let of = |file: &str, r: String| check(Path::new(file), "-O2", &r);
     assert_eq!(of("fir_cab.c", report(3, 8)), Ok(()));
     let more = "fir_cab.c -O2: 9 unknown verdicts, recorded are 8";
     assert_eq!(of("fir_cab.c", report(3, 9)), Err(more.into()));
     let unlisted = "new.c -O2: 1 unknown verdicts, recorded are 0";
     assert_eq!(of("new.c", report(3, 1)), Err(unlisted.into()));
+    let differs = "unconfirmed: mir:pack _f: R0 differs";
+    let unconfirmed = format!("new.c -O2: {}", &differs["unconfirmed: ".len()..]);
+    assert_eq!(of("new.c", table(3, 1, 0) + differs), Err(unconfirmed));
     let empty = "new.c -O2: nothing was proven";
     assert_eq!(of("new.c", report(0, 0)), Err(empty.into()));
 }
