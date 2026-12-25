@@ -371,9 +371,8 @@ impl Set {
     /// Compiler options of this set (`SHARC_BENCH_CIRCBUF=1`: with `-fcircbuf`, to measure
     /// the DAG circular buffers against the default, ADR-TC-CIRCBUF;
     /// `SHARC_BENCH_NO_INDEX_SPANS=1`: with `-fno-index-spans`; `SHARC_BENCH_SPLIT_STREAMS=1`:
-    /// with `-fsplit-streams`; `SHARC_BENCH_PAIR_STREAMS=1`: with `-fpair-streams`;
-    /// `SHARC_BENCH_WCET_SAFE=1`:
-    /// with `-fwcet-safe`, the build of firmware whose budget is the worst case).
+    /// with `-fsplit-streams`; `SHARC_BENCH_WCET_SAFE=1`: with `-fwcet-safe`, the build of
+    /// firmware whose budget is the worst case).
     pub fn opts(self) -> sharc_cc::driver::Opts {
         let knob = |name: &str| std::env::var_os(name).is_some_and(|v| v != "0");
         sharc_cc::driver::Opts {
@@ -381,7 +380,6 @@ impl Set {
             opt_size: self == Set::Os,
             circbuf: knob("SHARC_BENCH_CIRCBUF"),
             split_streams: knob("SHARC_BENCH_SPLIT_STREAMS"),
-            pair_streams: knob("SHARC_BENCH_PAIR_STREAMS"),
             no_index_spans: knob("SHARC_BENCH_NO_INDEX_SPANS"),
             wcet_safe: knob("SHARC_BENCH_WCET_SAFE"),
             ..Default::default()
@@ -575,14 +573,23 @@ pub fn first_diff(a: &[u32], b: &[u32]) -> Option<String> {
 }
 
 // TRLC-LINKS: REQ-TC-071
-/// Largest difference relative to the largest magnitude of `want`.
+/// The largest of `values`, at least `floor`, and NaN as soon as one of them is (`f64::max` would
+/// drop it, and a result that is no number would count as a perfect one).
+fn largest(floor: f64, values: impl Iterator<Item = f64>) -> f64 {
+    values.fold(floor, |m, v| if m.is_nan() || v <= m { m } else { v })
+}
+
+// TRLC-LINKS: REQ-TC-071
+/// Largest difference relative to the largest magnitude of `want`; not finite when a word of
+/// either is not, and when they differ in length.
 pub fn rel_diff(want: &[u32], got: &[u32]) -> f64 {
-    let f = |w: u32| f64::from(f32::from_bits(w));
-    let scale = want.iter().map(|w| f(*w).abs()).fold(1e-30, f64::max);
-    want.iter()
-        .zip(got)
-        .map(|(a, b)| (f(*a) - f(*b)).abs() / scale)
-        .fold(0.0, f64::max)
+    let f = |w: &u32| f64::from(f32::from_bits(*w));
+    let scale = largest(1e-30, want.iter().map(|w| f(w).abs()));
+    if want.len() != got.len() || !scale.is_finite() {
+        return f64::NAN;
+    }
+    let pairs = want.iter().zip(got);
+    largest(0.0, pairs.map(|(a, b)| (f(a) - f(b)).abs() / scale))
 }
 
 /// A checked measurement.
@@ -704,4 +711,31 @@ pub fn threads() -> usize {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // TRLC-LINKS: REQ-TC-071
+    #[test]
+    fn a_result_that_is_no_number_is_no_match() {
+        let words = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let want = words(&[1.0, -4.0, 2.0]);
+        assert_eq!(rel_diff(&want, &want), 0.0);
+        assert_eq!(rel_diff(&want, &words(&[1.0, -4.0, 3.0])), 0.25);
+        assert!(check_fast(&want, &want).is_ok());
+        let nan = f32::NAN;
+        for wrong in [
+            words(&[nan, -4.0, 2.0]),
+            words(&[nan, nan, nan]),
+            words(&[1.0, -4.0, nan]),
+            words(&[1.0, f32::INFINITY, 2.0]),
+            words(&[1.0, -4.0]),
+            words(&[1.0, -4.0, 2.1]),
+        ] {
+            assert!(check_fast(&want, &wrong).is_err(), "{wrong:x?}");
+            assert!(check_fast(&wrong, &want).is_err(), "{wrong:x?}");
+        }
+    }
 }

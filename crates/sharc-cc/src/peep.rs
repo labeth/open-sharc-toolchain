@@ -16,6 +16,8 @@ mod simd_hoist;
 /// The virtual destination of a side-effect-free instruction that [`dce`] may remove if unread.
 fn dce_pure_def(mi: &MI) -> Option<Reg> {
     match mi {
+        // The program asked for the read of a system register.
+        MI::Mov(None, _, Reg::Sys(s)) if s.index().is_some() => None,
         MI::Li(d, _) | MI::Mov(None, d, _) | MI::SlotAddr(d, ..) => Some(*d),
         MI::Modify(d, s, _) if d != s => Some(*d),
         _ => None,

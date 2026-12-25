@@ -10,7 +10,7 @@
 //! overlap falls back to the unmodified loop) and coalesce the recursions in the versioned
 //! copy. `SIR_NO_LATCH_VER=1` turns this off.
 
-use super::{accesses, apply_loop, plan_loop_with, ran_parts, Acc, Pair};
+use super::{accesses, apply_loop, plan_loop_with, ran_parts, Acc, Key, Pair};
 use crate::ir::*;
 use crate::loopcopy::{copy_loop, defined_in, entry_args, Loop};
 use crate::opt::{AddrFacts, Assumed, Root};
@@ -53,6 +53,8 @@ struct VerPlan {
     counted: Counted,
     inds: Vec<IndPtr>,
     spans: Vec<Span>,
+    /// The words inside `spans` that the loop accesses.
+    words: BTreeSet<Key>,
 }
 
 /// Symbolic next target in the check chain.
@@ -142,13 +144,15 @@ fn find_plan(f: &Function, l: &Loop) -> Option<VerPlan> {
         return None;
     }
     let inds = needed_inds(f, (l, &facts, &acc), (&pairs, &cands));
-    let spans = root_spans(f, (l, &acc), &pairs);
+    let words = pair_root_words(f, (l, &acc), &pairs);
+    let spans = root_spans(&words);
     let pre_args = entry_args(f, l);
     let ok = !inds.is_empty() && spans_ok(f, (&spans, &inds), &pre_args);
     ok.then_some(VerPlan {
         counted,
         inds,
         spans,
+        words: words.into_keys().collect(),
     })
 }
 
@@ -280,7 +284,8 @@ fn ptr_step(
 
 // TRLC-LINKS: REQ-TC-580
 /// `(min_off, max_off)` across all accesses keyed to `Root::Val(param)`, or `None` if none
-/// or any offset lies outside `[-MAX_OFF, MAX_OFF]`.
+/// or any offset lies outside `[-MAX_OFF, MAX_OFF]`. The bounds hold for the rounds: the header,
+/// which runs once more, has no access ([`ran_parts`]).
 fn access_bounds(acc: &[Acc], param: Value) -> Option<(i64, i64)> {
     let mut bounds: Option<(i64, i64)> = None;
     for a in acc.iter().filter(|a| a.key.0 == Root::Val(param)) {
@@ -297,22 +302,22 @@ fn access_bounds(acc: &[Acc], param: Value) -> Option<(i64, i64)> {
 }
 
 // TRLC-LINKS: REQ-TC-580
-/// Tentative disjointness assumptions between every invariant access root and every
+/// Tentative disjointness assumptions between every invariant 1-word access and every
 /// candidate induction pointer.
 fn candidate_assumptions(f: &Function, (l, acc): (&Loop, &[Acc]), cands: &[IndPtr]) -> Assumed {
     let defined = defined_in(f, &l.body);
-    let roots: BTreeSet<Root> = acc
+    let words: BTreeSet<Key> = acc
         .iter()
-        .filter(|a| !defined.contains(&a.addr))
-        .map(|a| a.key.0.clone())
+        .filter(|a| !defined.contains(&a.addr) && a.ty.words() == 1)
+        .map(|a| a.key.clone())
         .collect();
     let params = &f.blocks[l.header].params;
-    roots
+    words
         .iter()
-        .flat_map(|r| {
+        .flat_map(|w| {
             cands
                 .iter()
-                .map(move |c| (l.header, r.clone(), params[c.ip]))
+                .map(move |c| (l.header, w.clone(), params[c.ip]))
         })
         .collect()
 }
@@ -349,20 +354,30 @@ fn ind_blocks_any(
 }
 
 // TRLC-LINKS: REQ-TC-580
-/// Builds one `[lo, hi]` span per root touched by `pairs`, covering every invariant 1-word
-/// access of that root in `acc` so `hoist_old_copies` (`x[2] = x[1]`) and `private` marks
-/// are covered by the same range check.
-fn root_spans(f: &Function, (l, acc): (&Loop, &[Acc]), pairs: &[Pair]) -> Vec<Span> {
+/// The invariant 1-word accesses of `acc` whose root a word of `pairs` has, with an address of
+/// each: `hoist_old_copies` (`x[2] = x[1]`) and `private` marks need the same range check.
+fn pair_root_words(
+    f: &Function,
+    (l, acc): (&Loop, &[Acc]),
+    pairs: &[Pair],
+) -> BTreeMap<Key, Value> {
     let defined = defined_in(f, &l.body);
     let roots: BTreeSet<Root> = pairs
         .iter()
         .flat_map(|p| [p.a.0.clone(), p.b.0.clone()])
         .collect();
+    acc.iter()
+        .filter(|a| !defined.contains(&a.addr) && a.ty.words() == 1 && roots.contains(&a.key.0))
+        .map(|a| (a.key.clone(), a.addr))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-580
+/// Builds one `[lo, hi]` span per root of `words`.
+fn root_spans(words: &BTreeMap<Key, Value>) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
-    for a in acc {
-        if !defined.contains(&a.addr) && a.ty.words() == 1 && roots.contains(&a.key.0) {
-            add_to_spans(&mut spans, &a.key, a.addr);
-        }
+    for (key, addr) in words {
+        add_to_spans(&mut spans, key, *addr);
     }
     spans
 }
@@ -431,7 +446,7 @@ fn apply_version(f: &mut Function, l: &Loop, plan: &VerPlan) -> usize {
     let fast_loop = copy.as_loop(&l_orig, p_fast);
     let fast_assume = fast_assumptions(
         fast_h,
-        (&plan.spans, &plan.inds),
+        (&plan.words, &plan.inds),
         (&orig_params, &copy.vals),
     );
     let fast_pairs = plan_loop_with(f, &fast_loop, &fast_assume);
@@ -444,14 +459,14 @@ fn apply_version(f: &mut Function, l: &Loop, plan: &VerPlan) -> usize {
 // TRLC-LINKS: REQ-TC-580
 fn fast_assumptions(
     fast_h: usize,
-    (spans, inds): (&[Span], &[IndPtr]),
+    (words, inds): (&BTreeSet<Key>, &[IndPtr]),
     (orig_params, vals): (&[Value], &BTreeMap<Value, Value>),
 ) -> Assumed {
-    spans
+    words
         .iter()
-        .flat_map(|s| {
+        .flat_map(|w| {
             inds.iter()
-                .map(move |c| (fast_h, s.root.clone(), vals[&orig_params[c.ip]]))
+                .map(move |c| (fast_h, w.clone(), vals[&orig_params[c.ip]]))
         })
         .collect()
 }

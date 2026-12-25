@@ -19,6 +19,9 @@
 //! the loop may call functions (the registers are then callee-saved ones, which the frame
 //! saves). Leaving the loop early leaves the pointer anywhere; every entry sets it again.
 //!
+//! The tables are constants. A function may run in an interrupt while another call of it waits, so
+//! nothing of one call may be kept in them.
+//!
 //! Only immediates that float computations alone read are taken (cpool's rule): loop counts,
 //! bounds and address arithmetic stay immediates for the WCET analysis. Integer immediates and
 //! the loop immediates of other blocks remain crate::cpool's. Which [`Mode`], if any, is
@@ -80,21 +83,12 @@ pub fn modes() -> Vec<Mode> {
     }
 }
 
-/// A table made for a stream: its symbol, space and initial words (one per use point, in
-/// order; 0 for a frame word, which the loop's set-up copies in: the table is then writable).
+/// A table made for a stream: its symbol, space and words (one per use point, in order).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     pub sym: String,
     pub pm: bool,
     pub words: Vec<u32>,
-    pub writable: bool,
-}
-
-/// What a use point reads: an immediate, or a frame word the loop does not store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Word {
-    Imm(u32),
-    Slot(u32, i32),
 }
 
 /// A stream's registers: the index register and the modify register for the step back
@@ -105,10 +99,13 @@ struct Regs {
     back: Reg,
 }
 
+/// A use point: the index of an instruction that loads a float immediate, and that immediate.
+type Use = (usize, u32);
+
 /// An innermost DO loop: the index of its `Do`, and its use points in execution order.
 struct Loop {
     at: usize,
-    uses: Vec<(usize, Word)>,
+    uses: Vec<Use>,
 }
 
 // TRLC-LINKS: REQ-TC-462
@@ -159,14 +156,11 @@ pub fn apply(mf: &mut MFunc, mode: Mode, used: &mut BTreeSet<Reg>) -> Vec<Table>
                 pm,
                 sym: &sym,
             };
-            setup.extend(fill(mf, side, lp.at));
             setup.extend(rewrite(mf, side, r));
-            let word = |w: &Word| if let Word::Imm(v) = w { *v } else { 0 };
             tables.push(Table {
                 sym: sym.clone(),
                 pm,
-                words: uses.iter().map(|u| word(&u.1)).collect(),
-                writable: uses.iter().any(|u| matches!(u.1, Word::Slot(..))),
+                words: uses.iter().map(|u| u.1).collect(),
             });
             mf.data_syms.insert(sym, pm);
         }
@@ -181,27 +175,19 @@ pub fn apply(mf: &mut MFunc, mode: Mode, used: &mut BTreeSet<Reg>) -> Vec<Table>
 }
 
 /// The use points of the tables of one loop, (`.pmdata`, use points in order) each.
-type Sides = Vec<(bool, Vec<(usize, Word)>)>;
+type Sides = Vec<(bool, Vec<Use>)>;
 
 // TRLC-LINKS: REQ-TC-462
 /// The use points of each table and the pairs of instructions (DM read, PM read) to join.
-/// [`Mode::Pm`]: the immediates, all on PM (a frame word gains nothing there: its copy costs
-/// and its read still takes the instruction's one move). [`Mode::Split`]: the first of each
-/// [`pairs`] on DM, everything else on PM.
-fn split_uses(mf: &MFunc, uses: &[(usize, Word)], mode: Mode) -> (Sides, Vec<(usize, usize)>) {
+/// [`Mode::Pm`]: all on PM. [`Mode::Split`]: the first of each [`pairs`] on DM, everything else
+/// on PM.
+fn split_uses(mf: &MFunc, uses: &[Use], mode: Mode) -> (Sides, Vec<(usize, usize)>) {
     match mode {
-        Mode::Pm => {
-            let imms = uses
-                .iter()
-                .filter(|u| matches!(u.1, Word::Imm(_)))
-                .copied()
-                .collect();
-            (vec![(true, imms)], Vec::new())
-        }
+        Mode::Pm => (vec![(true, uses.to_vec())], Vec::new()),
         Mode::Split => {
             let pairs = pairs(mf, uses);
             let first: BTreeSet<usize> = pairs.iter().map(|p| p.0).collect();
-            let side = |pm: bool| -> Vec<(usize, Word)> {
+            let side = |pm: bool| -> Vec<Use> {
                 uses.iter()
                     .filter(|u| first.contains(&u.0) != pm)
                     .copied()
@@ -216,9 +202,9 @@ fn split_uses(mf: &MFunc, uses: &[(usize, Word)], mode: Mode) -> (Sides, Vec<(us
 /// Consecutive use points (i, j) of one block whose second read may move up to the first:
 /// its register differs from the first's and no instruction between them reads or writes
 /// it. Taken greedily in order.
-fn pairs(mf: &MFunc, uses: &[(usize, Word)]) -> Vec<(usize, usize)> {
+fn pairs(mf: &MFunc, uses: &[Use]) -> Vec<(usize, usize)> {
     let reg = |k: usize| match &mf.insts[k] {
-        MI::Li(d, _) | MI::Ld(d, ..) => Some(*d),
+        MI::Li(d, _) => Some(*d),
         _ => None,
     };
     let movable = |i: usize, j: usize| -> bool {
@@ -258,7 +244,7 @@ fn join_pairs(mf: &mut MFunc, pairs: &[(usize, usize)]) {
 /// One table's use points, space and symbol.
 #[derive(Clone, Copy)]
 struct Side<'a> {
-    uses: &'a [(usize, Word)],
+    uses: &'a [Use],
     pm: bool,
     sym: &'a str,
 }
@@ -271,8 +257,8 @@ fn rewrite(mf: &mut MFunc, side: Side, r: Regs) -> Vec<MI> {
     let n = side.uses.len();
     let back = 1 - n as i32;
     for (k, (at, _)) in side.uses.iter().enumerate() {
-        let (MI::Li(d, _) | MI::Ld(d, ..)) = mf.insts[*at] else {
-            unreachable!("use points are immediates and frame loads")
+        let MI::Li(d, _) = mf.insts[*at] else {
+            unreachable!("use points are immediates")
         };
         mf.insts[*at] = MI::Ld(d, side.pm, read_addr(r, k + 1 == n, back));
     }
@@ -292,41 +278,6 @@ fn read_addr(r: Regs, last: bool, back: i32) -> Addr {
         (true, true) => Addr::PostImm(r.index, back),
         (true, false) => Addr::Post(r.index, r.back),
     }
-}
-
-// TRLC-LINKS: REQ-TC-462
-/// The copies of the frame words among the use points of `side` into its table, for the
-/// set-up of the loop whose DO is at `at`: through a data register free there (none free:
-/// there are no frame words, see [`loops`]).
-fn fill(mf: &MFunc, side: Side, at: usize) -> Vec<MI> {
-    let Some(t) = free_data_reg(mf, at) else {
-        return Vec::new();
-    };
-    let (pm, sym) = (side.pm, side.sym);
-    side.uses
-        .iter()
-        .enumerate()
-        .filter_map(|(k, (_, w))| match w {
-            Word::Slot(s, o) => Some([
-                MI::Ld(t, false, Addr::Slot(*s, *o)),
-                MI::St(t, pm, Addr::Abs(sym.to_string(), k as i32)),
-            ]),
-            Word::Imm(_) => None,
-        })
-        .flatten()
-        .collect()
-}
-
-// TRLC-LINKS: REQ-TC-462
-/// A data register that holds no live value from the instruction before `at` into it
-/// (crate::regalloc::segments: use of instruction i at 2i, its definition at 2i + 1).
-fn free_data_reg(mf: &MFunc, at: usize) -> Option<Reg> {
-    let segs = crate::regalloc::segments(mf, &crate::regalloc::cfg(mf));
-    let busy = |r: &Reg| {
-        segs.get(r)
-            .is_some_and(|v| v.iter().any(|(a, b)| *a <= 2 * at && *b + 1 >= 2 * at))
-    };
-    (0..16u8).map(Reg::R).find(|r| !busy(r))
 }
 
 // TRLC-LINKS: REQ-TC-462
@@ -393,31 +344,30 @@ pub(crate) fn loop_end(mf: &MFunc, at: usize) -> usize {
 fn loops(mf: &MFunc) -> Vec<Loop> {
     let g = crate::regalloc::cfg(mf);
     let nat = crate::regalloc::natural_loops(&g);
-    let words = Words {
-        mf,
-        imms: float_immediates(mf).into_iter().collect(),
-        live: crate::peep_proven::liveness(&mf.insts),
-    };
+    let imms: BTreeMap<usize, u32> = float_immediates(mf).into_iter().collect();
     (0..mf.insts.len())
         .filter(|k| matches!(mf.insts[*k], MI::Do(..)))
         .filter_map(|at| {
-            let (spine, body) = loop_spine(mf, (&g, &nat), at)?;
-            let uses = words.uses(&g, at, (&spine, body));
+            let spine = loop_spine(mf, (&g, &nat), at)?;
+            let uses: Vec<Use> = spine
+                .iter()
+                .flat_map(|b| g.blocks[*b].0..g.blocks[*b].1)
+                .filter(|k| !in_simd(mf, *k))
+                .filter_map(|k| Some((k, *imms.get(&k)?)))
+                .collect();
             (uses.len() >= MIN_USES).then_some(Loop { at, uses })
         })
         .collect()
 }
 
 // TRLC-LINKS: REQ-TC-462
-/// The spine and the blocks of the DO loop at `at` if it is an innermost loop of `g`
-/// (natural loops `nat`).
-pub(crate) fn loop_spine<'n>(
+/// The spine of the DO loop at `at` if it is an innermost loop of `g` (natural loops `nat`).
+pub(crate) fn loop_spine(
     mf: &MFunc,
-    (g, nat): (&'n Cfg, &'n [(usize, BTreeSet<usize>)]),
+    (g, nat): (&Cfg, &[(usize, BTreeSet<usize>)]),
     at: usize,
-) -> Option<(Vec<usize>, &'n BTreeSet<usize>)> {
-    let body = loop_body(mf, (g, nat), at)?;
-    Some((body.spine()?, body.blocks))
+) -> Option<Vec<usize>> {
+    loop_body(mf, (g, nat), at)?.spine()
 }
 
 // TRLC-LINKS: REQ-TC-462, REQ-TC-463
@@ -440,109 +390,6 @@ pub(crate) fn loop_body<'n>(
         latch,
         blocks,
     })
-}
-
-/// What the use points of a function may read: its float immediates (by instruction) and the
-/// registers live after each instruction.
-struct Words<'a> {
-    mf: &'a MFunc,
-    imms: BTreeMap<usize, u32>,
-    live: Vec<u32>,
-}
-
-impl Words<'_> {
-    // TRLC-LINKS: REQ-TC-462
-    /// The use points of the loop whose DO is at `at` (its `spine` and `body`), in order.
-    fn uses(
-        &self,
-        g: &Cfg,
-        at: usize,
-        (spine, body): (&[usize], &BTreeSet<usize>),
-    ) -> Vec<(usize, Word)> {
-        let mf = self.mf;
-        let insts: Vec<usize> = body
-            .iter()
-            .flat_map(|b| g.blocks[*b].0..g.blocks[*b].1)
-            .collect();
-        let frame = if at > 0 && free_data_reg(mf, at).is_some() {
-            invariant_slots(mf, &insts)
-        } else {
-            BTreeSet::new()
-        };
-        spine
-            .iter()
-            .flat_map(|b| g.blocks[*b].0..g.blocks[*b].1)
-            .filter(|k| !in_simd(mf, *k))
-            .filter_map(|k| self.word(k, &frame).map(|w| (k, w)))
-            .collect()
-    }
-
-    // TRLC-LINKS: REQ-TC-462
-    /// What instruction `k` reads as a use point: a float immediate, or a float word of one
-    /// of the invariant `frame` slots.
-    fn word(&self, k: usize, frame: &BTreeSet<u32>) -> Option<Word> {
-        if let Some(v) = self.imms.get(&k) {
-            return Some(Word::Imm(*v));
-        }
-        match self.mf.insts[k] {
-            MI::Ld(Reg::R(_), false, Addr::Slot(s, o))
-                if frame.contains(&s)
-                    && crate::cpool::float_operand_only(self.mf, &self.live, k) =>
-            {
-                Some(Word::Slot(s, o))
-            }
-            _ => None,
-        }
-    }
-}
-
-// TRLC-LINKS: REQ-TC-462
-/// The frame slots the instructions `insts` (a loop) only load: no store to them there, and
-/// their address is never taken (`SlotAddr`), so no pointer reaches them either.
-fn invariant_slots(mf: &MFunc, insts: &[usize]) -> BTreeSet<u32> {
-    let slot_of = |a: &Addr| {
-        if let Addr::Slot(s, _) = a {
-            Some(*s)
-        } else {
-            None
-        }
-    };
-    let stored: BTreeSet<u32> = insts
-        .iter()
-        .flat_map(|k| parts(&mf.insts[*k]))
-        .filter_map(|m| match m {
-            MI::St(_, _, a) | MI::StC(_, _, a) => slot_of(&a),
-            _ => None,
-        })
-        .collect();
-    let taken: BTreeSet<u32> = mf
-        .insts
-        .iter()
-        .filter_map(|m| {
-            if let MI::SlotAddr(_, s, _) = m {
-                Some(*s)
-            } else {
-                None
-            }
-        })
-        .collect();
-    insts
-        .iter()
-        .filter_map(|k| match &mf.insts[*k] {
-            MI::Ld(_, false, a) => slot_of(a),
-            _ => None,
-        })
-        .filter(|s| !stored.contains(s) && !taken.contains(s))
-        .collect()
-}
-
-// TRLC-LINKS: REQ-TC-462
-/// The parts of an instruction (a bundle's, or itself).
-fn parts(mi: &MI) -> Vec<MI> {
-    match mi {
-        MI::Multi(v) => v.clone(),
-        m => vec![m.clone()],
-    }
 }
 
 // TRLC-LINKS: REQ-TC-462
@@ -714,7 +561,6 @@ mod tests {
                 sym: "f.cs0p".into(),
                 pm: true,
                 words,
-                writable: false
             }]
         );
         assert!(mf.insts.contains(&li(3, 0x4040_0000)));
@@ -779,35 +625,17 @@ mod tests {
     }
 
     // TRLC-LINKS: REQ-TC-462
+    /// A frame word the loop only reads stays in the frame: the table is one for all calls of
+    /// the function, also for one from an interrupt in the middle of another.
     #[test]
-    fn invariant_frame_words_are_copied_in() {
-        let slot = |s: u32| Addr::Slot(s, 0);
+    fn frame_words_stay_in_the_frame() {
+        let load = MI::Ld(Reg::R(7), false, Addr::Slot(0, 0));
         let mut body = body_with_side_block();
-        // Slot 0 is only loaded (a stream word); slot 1 is stored in the loop (not).
-        body.splice(
-            0..0,
-            [
-                MI::Ld(Reg::R(7), false, slot(0)),
-                fadd(5, 5, 7),
-                fadd(7, 5, 5),
-                MI::Ld(Reg::R(8), false, slot(1)),
-                fadd(5, 5, 8),
-                MI::St(Reg::R(5), false, slot(1)),
-            ],
-        );
+        body.splice(0..0, [load.clone(), fadd(5, 5, 7), fadd(7, 5, 5)]);
         let mut mf = do_loop(body);
-        let t = apply(&mut mf, Mode::Split, &mut BTreeSet::new());
-        // The frame word pairs with 1.0: the DM table's first word, copied in.
-        let dm = t.iter().find(|x| !x.pm).unwrap();
-        assert!(dm.writable);
-        assert_eq!(dm.words[0], 0);
-        assert!(mf
-            .insts
-            .contains(&MI::St(Reg::R(1), false, Addr::Abs("f.cs0d".into(), 0))));
-        // Not in the PM-only mode: there a frame word gains nothing.
-        let mut pm = do_loop(body_with_side_block());
-        let t = apply(&mut pm, Mode::Pm, &mut BTreeSet::new());
-        assert!(!t[0].writable);
-        assert!(mf.insts.contains(&MI::Ld(Reg::R(8), false, slot(1))));
+        let tables = apply(&mut mf, Mode::Split, &mut BTreeSet::new());
+        assert!(mf.insts.contains(&load));
+        assert!(!mf.insts.iter().any(|m| matches!(m, MI::St(..))));
+        assert_eq!(tables.iter().map(|t| t.words.len()).sum::<usize>(), 5);
     }
 }

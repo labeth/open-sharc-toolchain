@@ -13,13 +13,17 @@ mod mem;
 mod promote;
 mod ptradd;
 mod rem;
+mod round;
+mod sure;
 mod unroll;
 mod util;
 mod version;
 
 use crate::ir::*;
+use crate::volorder::guarded;
 use crate::witness::Witness;
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 pub use cleanup::{
     dce, fold_branches, fold_constants, hoist_loop_constants, merge_blocks, remove_dead_params,
@@ -39,6 +43,7 @@ pub use version::version_loop_bounds;
 pub(crate) use iv::linear;
 pub(crate) use mem::Root;
 pub(crate) use promote::{distinct_objects, loop_mem, object_of, AddrFacts, LoopMem, Obj};
+pub(crate) use sure::{SureWords, When};
 pub(crate) use util::{apply_subst, const_of, def_of};
 pub(crate) use version::Assumed;
 
@@ -113,11 +118,22 @@ pub fn optimize_added(m: &mut Module, first: usize) {
         ctx: None,
     };
     for f in &mut m.funcs[first..] {
-        st.early(f);
+        guarded(f, |f| st.early(f));
     }
     for f in &mut m.funcs[first..] {
-        st.function(f);
+        guarded(f, |f| st.function(f));
     }
+}
+
+// TRLC-LINKS: REQ-TC-1619
+/// Whether the pass `name` is switched off: `SIR_PASSES_OFF=canon_loops,licm`.
+fn off(name: &str) -> bool {
+    static OFF: OnceLock<Vec<String>> = OnceLock::new();
+    let names = OFF.get_or_init(|| {
+        let set = std::env::var("SIR_PASSES_OFF").unwrap_or_default();
+        set.split(',').map(String::from).collect()
+    });
+    names.iter().any(|n| n == name)
 }
 
 /// Runs passes on one function and reports each to the observer, if any (then with copies
@@ -168,7 +184,12 @@ impl Steps<'_> {
 
     // TRLC-LINKS: REQ-TC-203
     /// Runs `pass` on `f` and reports it as `name`; returns the pass's value.
-    fn run<R>(&mut self, f: &mut Function, name: &str, pass: impl FnOnce(&mut Function) -> R) -> R {
+    fn run<R: Default>(
+        &mut self,
+        f: &mut Function,
+        name: &str,
+        pass: impl FnOnce(&mut Function) -> R,
+    ) -> R {
         self.run_with(f, name, |f| (pass(f), Witness::default()))
     }
 
@@ -185,13 +206,18 @@ impl Steps<'_> {
 
     // ENGMODEL-LINKS: DO-TC-PASS-STEP
     // TRLC-LINKS: REQ-TC-203
-    /// Runs `pass` on `f` and reports it as `name` with its witness; returns its value.
-    fn run_with<R>(
+    /// Runs `pass` on `f` and reports it as `name` with its witness; returns its value. A pass
+    /// that is switched off ([`off`]) does nothing, and none does anything on a function compiled
+    /// without the optimiser.
+    fn run_with<R: Default>(
         &mut self,
         f: &mut Function,
         name: &str,
         pass: impl FnOnce(&mut Function) -> (R, Witness),
     ) -> R {
+        if f.attrs.no_opt || off(name) {
+            return R::default();
+        }
         match (self.obs.as_mut(), self.ctx.as_ref()) {
             (Some(o), Some(cx)) => {
                 let before = f.clone();
@@ -310,12 +336,9 @@ impl Steps<'_> {
         if f.attrs.version() && !inject::on("no_interchange") {
             let facts = self.run(f, "interchange_cascades", crate::interchange::interchange);
             done.extend(facts.headers);
-            assume.extend(
-                facts
-                    .assume
-                    .into_iter()
-                    .map(|(h, r, p)| (h, Root::Val(r), p)),
-            );
+            assume.extend(facts.assume.into_iter().flat_map(|(h, w, p)| {
+                (w.lo..=w.hi).map(move |off| (h, (Root::Val(w.base), off), p))
+            }));
         }
         // Fields read through pointers (after interchange, whose loops are in `done`),
         // versioned on their entry values (crate::fieldver).
@@ -369,7 +392,7 @@ impl Steps<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-178
-    /// Late select passes on large loop bodies (after promotion, before demotion):
+    /// Late select passes on large loop bodies (after promotion):
     /// memoisation of held-state values, then regions for the work only selects use.
     fn sink(&mut self, f: &mut Function) {
         if self.run(f, "memo_held", crate::memo::memo_held) {
@@ -411,22 +434,17 @@ impl Steps<'_> {
         self.run(f, "dce", dce);
     }
 
-    // TRLC-LINKS: REQ-TC-303, REQ-TC-611, REQ-TC-612, REQ-TC-613, REQ-TC-614
-    /// Event-held hoisting, cold-only demotion, counter rebasing, and event guard merging.
-    fn late_events(&mut self, f: &mut Function, assume: &Assumed) {
+    // TRLC-LINKS: REQ-TC-303, REQ-TC-611, REQ-TC-612, REQ-TC-613
+    /// Event-held hoisting, counter rebasing, and event guard merging.
+    fn late_events(&mut self, f: &mut Function) {
         if self.run(f, "hoist_event_held", crate::evhoist::hoist_event_held) {
-            self.run(f, "dce", dce);
-        }
-        if self.run(f, "demote_cold_carried", |f| {
-            crate::colddemote::demote_cold_carried(f, assume)
-        }) {
             self.run(f, "dce", dce);
         }
         if self.run(f, "rebase_counters", crate::cntrebase::rebase_counters) {
             self.run(f, "dce", dce);
         }
         if self.run(f, "merge_event_guards", crate::evchain::merge_event_guards) {
-            self.post_evchain_cleanup(f, assume);
+            self.post_evchain_cleanup(f);
         }
         // The merged test's flags gated on their held factors; their work leaves the
         // common path.
@@ -436,9 +454,9 @@ impl Steps<'_> {
         }
     }
 
-    // TRLC-LINKS: REQ-TC-303, REQ-TC-612, REQ-TC-614
-    /// Cleanup and second cold-only demotion round after `merge_event_guards`.
-    fn post_evchain_cleanup(&mut self, f: &mut Function, assume: &Assumed) {
+    // TRLC-LINKS: REQ-TC-303, REQ-TC-612
+    /// Cleanup after `merge_event_guards`.
+    fn post_evchain_cleanup(&mut self, f: &mut Function) {
         self.run(f, "fold_constants", fold_constants);
         self.run(f, "simplify", simplify);
         self.run(f, "bool_arith", crate::boolarith::bool_arith);
@@ -447,12 +465,6 @@ impl Steps<'_> {
         self.run(f, "merge_blocks", merge_blocks);
         self.run(f, "remove_dead_params", remove_dead_params);
         self.run(f, "dce", dce);
-        if self.run(f, "demote_cold_carried", |f| {
-            crate::colddemote::demote_cold_carried(f, assume)
-        }) {
-            self.run(f, "remove_dead_params", remove_dead_params);
-            self.run(f, "dce", dce);
-        }
     }
 
     // ENGMODEL-LINKS: STATE-SIROPT-LATE, TR-SIROPT-LOOPS-DONE, TR-SIROPT-FIRST-MEMORY-DONE, TR-SIROPT-REVERSION, TR-SIROPT-NO-VERSION, TR-SIROPT-SECOND-MEMORY-DONE, EVT-SM-SIROPT-LOOPS-DONE, EVT-SM-SIROPT-MEMORY-DONE, EVT-SM-SIROPT-REVERSION, EVT-SM-SIROPT-NO-VERSION
@@ -507,16 +519,12 @@ impl Steps<'_> {
         self.run(f, "remove_dead_cycles", crate::canon::remove_dead_cycles);
         self.run(f, "hoist_loop_constants", hoist_loop_constants);
         self.sink(f);
-        // Promoted words back to their homes where the registers do not hold them.
-        self.run(f, "demote_for_pressure", |f| {
-            crate::demote::demote_assuming(f, &assume)
-        });
         self.run(f, "dce", dce);
         // Two-slot recursions kept in registers: one header parameter each (REQ-TC-512).
         self.run(f, "merge_dup_carried", crate::dupcarry::merge_dup_carried);
         // Two-slot recursions that stay in memory: one home each (Faust's latch copies).
         self.run(f, "coalesce_latches", crate::latch::coalesce_latches);
-        self.late_events(f, &assume);
+        self.late_events(f);
         // Loop copies that unswitching made dead.
         self.run(f, "remove_unreachable", remove_unreachable);
         // Interleave matched isomorphic independent lane chains before compare remat/isel.
@@ -543,10 +551,10 @@ fn inherit_facts(
         if done.contains(h) {
             done.insert(*hc);
         }
-        let mine: Vec<(usize, Root, Value)> = assume
+        let mine: Vec<(usize, (Root, i64), Value)> = assume
             .iter()
             .filter(|(x, ..)| x == h)
-            .map(|(_, r, v)| (*hc, r.clone(), *vm.get(v).unwrap_or(v)))
+            .map(|(_, w, v)| (*hc, w.clone(), *vm.get(v).unwrap_or(v)))
             .collect();
         assume.extend(mine);
     }
@@ -563,7 +571,13 @@ pub fn optimize_observed(m: &mut Module, obs: Option<&mut dyn FnMut(&OptEvent)>)
     crate::pairlayout::reset();
     crate::laneinterleave::reset_plans();
     for f in &mut m.funcs {
-        st.early(f);
+        guarded(f, |f| st.early(f));
+    }
+    // A broken function may be inlined, and its body then no longer be found.
+    if let Some(why) = m.funcs.iter().find_map(|f| f.attrs.broken.clone()) {
+        for f in &mut m.funcs {
+            f.attrs.broken = Some(why.clone());
+        }
     }
     match st.obs.as_mut() {
         Some(o) => {
@@ -592,7 +606,7 @@ pub fn optimize_observed(m: &mut Module, obs: Option<&mut dyn FnMut(&OptEvent)>)
         }
     }
     for f in &mut m.funcs {
-        st.function(f);
+        guarded(f, |f| st.function(f));
     }
     st.pair_layout(m);
 }

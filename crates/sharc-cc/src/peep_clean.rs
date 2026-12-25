@@ -1095,14 +1095,7 @@ fn try_tail_dup_at(mf: &mut MFunc, j: usize, lbl_pos: &BTreeMap<u32, usize>) -> 
     if after_idx >= mf.insts.len() || (t_lbl <= j && j <= after_idx) {
         return None;
     }
-    let p_touched: Vec<Reg> = prefix
-        .iter()
-        .flat_map(|m| {
-            let (d, u) = m.defs_uses();
-            d.into_iter().chain(u)
-        })
-        .collect();
-    let mut sink = find_sinkable_slots(mf, j, &p_touched);
+    let mut sink = find_sinkable_slots(mf, j, &prefix);
     if sink.is_empty() {
         return None;
     }
@@ -1176,11 +1169,18 @@ fn slot_is_sinkable(
 }
 
 // TRLC-LINKS: REQ-TC-600
-fn find_sinkable_slots(mf: &MFunc, j: usize, cmp_uses: &[Reg]) -> Vec<usize> {
+/// The instructions before the jump at `j` that may run after `prefix` instead: they write
+/// nothing that it reads or writes, and read nothing that it writes.
+fn find_sinkable_slots(mf: &MFunc, j: usize, prefix: &[MI]) -> Vec<usize> {
     let lo = j.saturating_sub(3);
     let mut picked = Vec::new();
     let mut blocked_defs = BTreeSet::new();
-    let mut blocked_uses: BTreeSet<Reg> = cmp_uses.iter().copied().collect();
+    let mut blocked_uses = BTreeSet::new();
+    for mi in prefix {
+        let (defs, uses) = mi.defs_uses();
+        blocked_defs.extend(defs);
+        blocked_uses.extend(uses);
+    }
     for k in (lo..j).rev() {
         let mi = &mf.insts[k];
         if stops_sink_scan(mi) {

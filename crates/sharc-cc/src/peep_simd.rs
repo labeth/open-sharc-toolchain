@@ -11,9 +11,6 @@
 use crate::mir::{Addr, Cc, Comp, Imm, MFunc, Op1, Op2, Reg, Sys, MI};
 use std::collections::BTreeSet;
 
-#[path = "peep_simd_pipe.rs"]
-mod pipe;
-
 /// Parsed trip-count / guard structure before the inner `SimdOn`.
 #[derive(Clone, Debug)]
 enum InnerTrip {
@@ -92,9 +89,9 @@ fn try_hoist_at(mf: &mut MFunc, pos: usize) -> Option<usize> {
 
 // TRLC-LINKS: REQ-TC-600
 /// Hoists eligible outer-DO + inner-SLP-SIMD loops in `mf` (disabled for `-Os` or when
-/// `SHARC_CC_NO_OUTER_SIMD=1`).
+/// `SHARC_CC_NO_OUTER_SIMD=1`). It copies loop bodies, so not where memory is volatile.
 pub(super) fn hoist_outer_simd(mf: &mut MFunc) {
-    if mf.opt_size || std::env::var_os("SHARC_CC_NO_OUTER_SIMD").is_some() {
+    if mf.opt_size || mf.has_volatile || std::env::var_os("SHARC_CC_NO_OUTER_SIMD").is_some() {
         return;
     }
     let mut pos = 0;
@@ -984,9 +981,6 @@ fn build_replacement(mf: &mut MFunc, plan: &OuterSimd, live: &LoopLive) -> Optio
     if !liveness_ok(&plan, live) {
         return None;
     }
-    if let Some(piped) = pipe::try_build_pipelined(mf, &plan, live) {
-        return Some(piped);
-    }
     let scratch = pick_scratch(mf, &plan, live)?;
     let mut out = Vec::new();
     let slow_done = emit_trip_setup(mf, (&plan, scratch), &mut out);
@@ -1114,6 +1108,55 @@ fn pack_last_in_pro0(plan: &OuterSimd) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-600
+fn step_zero_reg(mi: &MI, r: Reg, z: bool) -> bool {
+    if !mi.defs_uses().0.contains(&r) {
+        return z;
+    }
+    matches!(mi, MI::Li(d, Imm::Num(0)) if *d == r)
+}
+
+// TRLC-LINKS: REQ-TC-600
+fn transfer_zero_block(mf: &MFunc, (s, e): (usize, usize), (r, z0): (Reg, bool)) -> bool {
+    mf.insts[s..e]
+        .iter()
+        .fold(z0, |z, mi| step_zero_reg(mi, r, z))
+}
+
+// TRLC-LINKS: REQ-TC-600
+fn propagate_zero_succs(succs: &[usize], z: bool, zero_in: &mut [Option<bool>]) -> bool {
+    let mut changed = false;
+    for &succ in succs {
+        let merged = Some(zero_in[succ].map_or(z, |prev| prev && z));
+        if merged != zero_in[succ] {
+            zero_in[succ] = merged;
+            changed = true;
+        }
+    }
+    changed
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// True if `r` is provably constant `0` at instruction `at` on every CFG path.
+fn is_zero_at(mf: &MFunc, at: usize, r: Reg) -> bool {
+    let cfg = crate::regalloc::cfg(mf);
+    let mut zero_in: Vec<Option<bool>> = vec![None; cfg.blocks.len()];
+    zero_in[0] = Some(false);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in 0..cfg.blocks.len() {
+            let Some(z0) = zero_in[b] else { continue };
+            let z = transfer_zero_block(mf, cfg.blocks[b], (r, z0));
+            changed |= propagate_zero_succs(&cfg.succs[b], z, &mut zero_in);
+        }
+    }
+    let Some(b) = cfg.blocks.iter().position(|&(s, e)| at >= s && at < e) else {
+        return false;
+    };
+    zero_in[b].is_some_and(|z0| transfer_zero_block(mf, (cfg.blocks[b].0, at), (r, z0)))
+}
+
+// TRLC-LINKS: REQ-TC-600
 fn emit_dynamic_trip_setup(
     mf: &mut MFunc,
     (plan, r_taps, r_tmp): (&OuterSimd, Reg, Reg),
@@ -1133,7 +1176,7 @@ fn emit_dynamic_trip_setup(
     let done_lbl = mf.new_label();
     let min_fast = (sub_val + peel + 1).max(min_trip);
     let r_taps = match r_k0 {
-        Some(k0) if !pipe::is_zero_at(mf, plan.outer_do, k0) => {
+        Some(k0) if !is_zero_at(mf, plan.outer_do, k0) => {
             out.push(MI::Comp(None, Comp::CompU(k0, r_bound)));
             out.push(MI::Jump(Some(Cc::Ge), slow_lbl, false));
             out.push(MI::Comp(None, Comp::Op2(Op2::Sub, r_taps, r_bound, k0)));

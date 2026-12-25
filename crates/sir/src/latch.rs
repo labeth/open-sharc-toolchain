@@ -30,7 +30,7 @@
 //!
 //! - every access in the body that is not to `A` or `B` provably touches neither word, the
 //!   body has no call other than `call.nomem` and no volatile access, and `A` and `B` are one
-//!   word of the same type at loop-invariant addresses;
+//!   word each, provably two different ones, of the same type at loop-invariant addresses;
 //! - every store to `B` is a copy of `A`'s current value, and the header stores neither word;
 //! - `A` is read only after it was stored on every path (so its value from the previous
 //!   iteration is never read, and `B`, which holds the stored value now, can be read instead);
@@ -51,7 +51,6 @@
 //!
 //! `SIR_NO_LATCH=1` turns the pass off (A/B measurements). Decision: ADR-TC-LATCH-HOME.
 
-mod interf;
 pub(crate) mod ver;
 
 use crate::ir::*;
@@ -173,7 +172,6 @@ pub fn coalesce_latches(f: &mut Function) -> bool {
         };
         any |= hit;
     }
-    any |= interf::demote_interfering(f);
     if any {
         remove_dead_params(f);
         dce(f);
@@ -386,21 +384,20 @@ impl Body<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-320
-    /// Whether every other access of the body provably touches neither `A` nor `B`.
+    /// Whether `A` and `B` provably are two words, and every other access of the body touches
+    /// neither.
     fn isolated(
         &self,
         (facts, assume): (&AddrFacts, &Assumed),
         (aa, ab, ty): (Value, Value, Type),
         (a, b): (&Key, &Key),
     ) -> bool {
-        let h = self.l.header;
-        self.acc
-            .iter()
-            .filter(|x| x.key != *a && x.key != *b)
-            .all(|x| {
-                facts.disjoint((assume, h), (aa, ty), (x.addr, x.ty))
-                    && facts.disjoint((assume, h), (ab, ty), (x.addr, x.ty))
-            })
+        let apart = |x, y| facts.disjoint((assume, self.l.header), x, y);
+        let others = self.acc.iter().filter(|x| x.key != *a && x.key != *b);
+        apart((aa, ty), (ab, ty))
+            && others
+                .map(|x| (x.addr, x.ty))
+                .all(|x| apart((aa, ty), x) && apart((ab, ty), x))
     }
 
     // TRLC-LINKS: REQ-TC-320

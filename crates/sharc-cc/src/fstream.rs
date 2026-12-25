@@ -144,7 +144,7 @@ fn picks(mf: &MFunc) -> Vec<Pick> {
         if cold.contains(&at) {
             continue;
         }
-        let Some(spine) = cstream::loop_spine(mf, (&g, &nat), at).map(|s| s.0) else {
+        let Some(spine) = cstream::loop_spine(mf, (&g, &nat), at) else {
             continue;
         };
         let insts = spine.iter().flat_map(|b| g.blocks[*b].0..g.blocks[*b].1);

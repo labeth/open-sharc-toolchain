@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! Outer hardware-loop SIMD hoisting, SHARC+ rotated 4-way MAC pipelining (REQ-TC-600),
+//! Outer hardware-loop SIMD hoisting (REQ-TC-600),
 //! software-pipelined DM+PM dual-move SIMD pair copy (REQ-TC-601), and compact hoisted jam
 //! alias guards (REQ-TC-602): verifies bit-exact execution across edge tap counts (0..64),
 //! edge block lengths (0..32), overlapping FIR and copy buffers, and generated assembly shape.
