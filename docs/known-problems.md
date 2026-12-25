@@ -1,13 +1,13 @@
 # Known problems
 
-Correct programs for the twenty known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
+Correct programs for the twenty-two known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
 make wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
 processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 20 were.
+11 to 22 were.
 
 ## 1. A program that stops for ever
 
@@ -807,6 +807,218 @@ int main(void)
     __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
     asm("TPERIOD = 1000; TCOUNT = 1000; BIT SET MODE2 0x20;");
     result = f(many);
+    return 0;
+}
+```
+
+## 21. A word read before a call that changes it
+
+`result` is 31672. With `-O2` and with `-Os`: 30444, on both processors. The loop reads `word`
+before the call, but the compiler moved the read behind the test, and so behind the call. It does
+so when only the work behind the test needs the word, the work is long enough, and the numbers
+tested are products or `&` with a factor that stays the same in every round.
+
+Way around: set the environment variable `SIR_EVGATE=0` for `sharc-cc`. With it `result` was 31672
+with all five releases, at `-O2` and `-Os`, on both processors.
+
+```c
+int word = 1, out[4], result;
+volatile int one = 1;
+__attribute__((noinline)) void change(void) { word += 100; }
+__attribute__((noinline)) void f(int n, int g, int h, int *to)
+{
+    for (int i = 0; i < n; i++) {
+        int x = word;
+        change();
+        int a = ((((x ^ i) + 3) ^ 5) + (x >> 2)) * g;
+        int b = ((((x + i) ^ 9) + 7) ^ (x << 1)) * h;
+        if (a | b) {
+            to[0] += a;
+            to[1] ^= b;
+        }
+    }
+}
+int main(void)
+{
+    f(20 * one, one, 2 * one, out);
+    result = out[0] + out[1];
+    return 0;
+}
+```
+
+## 22. An interrupt changes a result of the code that it interrupts
+
+An interrupt whose handler is installed with `sharc_install_isr` (or `sharc_install_sec_isr`) goes
+through a routine of the run-time library that saves the registers and calls the handler. In all
+five releases, on both processors, it does not keep all that the interrupted code needs:
+
+- R0, R1, R2, R4, R8 and R12 lose the lowest 8 of their 40 bits. Compiled code uses all 40 for
+  `/` on `float` and for the 40-bit types.
+- MRF and MRB lose their top 16 bits, which a sum of products (`__builtin_mac`) needs once it
+  passes 1.
+- PX, the B registers (ring buffers), the registers S0 to S15 (SIMD) and USTAT1 to USTAT4 are not
+  saved at all. They change when the handler uses them, which compiled C can do.
+- A handler that uses R3, R5 to R7, R9 to R11 or R13 to R15 saves them itself, but also without the
+  lowest 8 bits.
+
+No wrong code is needed for this in your own functions: a handler that only counts is enough for the
+first two. The error is rare and depends on the moment of the interrupt.
+The three programs below were run with all five releases. Programs for 40-bit arithmetic and for PX
+were wrong with all five as well, one for SIMD code with v0.3.2, the only release it was run with.
+Handlers with the `interrupt` attribute were not run; their code has the same gaps for the data
+registers and for MRF and MRB.
+
+**Way around:** switch interrupts off while such code runs. They are not lost, they wait:
+
+```
+__builtin_sysreg_bit_clr(SYSREG_MODE1, 1u << 12);
+float got = divide(x, y);
+__builtin_sysreg_bit_set(SYSREG_MODE1, 1u << 12);
+```
+
+The calculation has to be in a function of its own that is not inlined, because the compiler may
+move a calculation across these two lines. With this change all three programs below gave 0 with all
+five releases, at `-O2` and `-Os`, on both processors. Keep the function short, since every interrupt
+waits for its end.
+
+`result` is 0 in each program: the number of results that an interrupt changed.
+
+A division. With `-O2`: 12 on the ADSP-2146x and 9 on the ADSP-2156x. With `-Os`: 0.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+int result;
+volatile int ticks;
+volatile float p = 1.1f, q = 0.7f;
+
+/* The timer's interrupt, about every 449 cycles. */
+void tick(void) { ticks++; }
+
+__attribute__((noinline)) float divide(float x, float y) { return x / y; }
+
+/* Counts the quotients that differ from the one computed with interrupts off. */
+int main(void)
+{
+    int wrong = 0;
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 449; TCOUNT = 449; BIT SET MODE2 0x20;");
+    for (int i = 1; i < 4000; i++) {
+        float x = p + i, y = q + i * 3;
+        __builtin_sysreg_bit_clr(SYSREG_MODE1, 1u << 12);
+        float right = divide(x, y);
+        __builtin_sysreg_bit_set(SYSREG_MODE1, 1u << 12);
+        wrong += divide(x, y) != right;
+    }
+    asm("BIT CLR MODE2 0x20;");
+    result = wrong;
+    return 0;
+}
+```
+
+A sum of products. `result` is 0. With `-O2`: 11 on the ADSP-2146x and 7 on the ADSP-2156x. With
+`-Os`: 10 and 7.
+
+```c
+#include <sharc.h>
+#include <stdfix.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+int result;
+volatile int ticks;
+_Fract a[64], b[64];
+
+/* The timer's interrupt, about every thousand cycles. */
+void tick(void) { ticks++; }
+
+/* A sum of products, which passes 1 on the way and is cut to the range of _Fract at its end. */
+__attribute__((noinline)) _Fract sum(const _Fract *x, const _Fract *y, int n)
+{
+    _Accum s = 0;
+    for (int i = 0; i < n; i++)
+        s = __builtin_mac(s, x[i], y[i]);
+    return __builtin_acc_sat_fract(s);
+}
+
+/* Counts the sums that differ from the one computed before the timer started. */
+int main(void)
+{
+    int wrong = 0;
+    for (int i = 0; i < 64; i++) {
+        a[i] = 0.75r;
+        b[i] = 0.5r;
+    }
+    _Fract right = sum(a, b, 64);
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 997; TCOUNT = 997; BIT SET MODE2 0x20;");
+    for (int i = 0; i < 1000; i++)
+        wrong += sum(a, b, 64) != right;
+    asm("BIT CLR MODE2 0x20;");
+    result = wrong;
+    return 0;
+}
+```
+
+A ring buffer in the program and in the handler. `result` is 0. With `-O2`: 43 on the ADSP-2146x and
+48 on the ADSP-2156x. With `-Os`: 0.
+
+```c
+#include <sharc.h>
+
+#ifdef __ADSP2156x__
+#define TIMER 22
+#else
+#define TIMER 32
+#endif
+
+int result;
+float c1[16], d1[16], c2[16], d2[16];
+volatile float sink;
+
+__attribute__((noinline)) float filter(const float *restrict c, const float *restrict d, int at)
+{
+    float s = 0;
+    for (int i = 0; i < 16; i++) {
+        s += c[i] * d[at];
+        at = (at + 1) & 15;
+    }
+    return s;
+}
+
+/* The timer's interrupt, about every thousand cycles. */
+void tick(void) { sink = filter(c2, d2, 5); }
+
+/* Counts the sums that differ from the one computed before the timer started. */
+int main(void)
+{
+    int wrong = 0;
+    for (int i = 0; i < 16; i++) {
+        c1[i] = i;
+        d1[i] = i * i;
+        c2[i] = 1;
+        d2[i] = 1000 + i;
+    }
+    float right = filter(c1, d1, 3);
+    sharc_install_isr(TIMER, tick);
+    __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 22);
+    asm("TPERIOD = 997; TCOUNT = 997; BIT SET MODE2 0x20;");
+    for (int i = 0; i < 1000; i++)
+        wrong += filter(c1, d1, 3) != right;
+    asm("BIT CLR MODE2 0x20;");
+    result = wrong;
     return 0;
 }
 ```
