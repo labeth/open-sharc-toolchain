@@ -240,9 +240,23 @@ literal (`0.5`, `-2.5`, `1e-3`) as a whole 32-bit immediate gives its IEEE singl
 
 `name:` defines a label at the current word offset (several per line allowed). Labels starting
 with `.L` are local and omitted from the symbol table unless a relocation needs them.
-Undefined symbols are external. `.global/.globl`, `.weak`, `.local`, `.extern`,
-`.type sym, @function|@object`, `.size sym, expr`, `.equ NAME, expr`, `.set NAME, expr`
-(`.set` may redefine). A global `.equ` becomes an absolute symbol.
+Undefined symbols are external where the instruction or data word can take a relocation; a
+name without a value in a shift amount, a bit number or a `.size` is an error.
+`.global/.globl`, `.weak`, `.local`, `.extern`, `.type sym, @function|@object`,
+`.size sym, expr`, `.equ NAME, expr`, `.set NAME, expr`. A global `.equ` becomes an absolute symbol.
+
+`.set NAME, expr` may redefine `NAME`. It changes the statements after it, not those before
+it; a use before the first `.set` has the last value, and so has the global symbol. The CCES
+2.9.0 Assembler and Preprocessor Manual (rev 2.3, page 2-75) has only `.SET symbol1, symbol2`,
+by which `symbol1` becomes an alias of `symbol2`; that works here too.
+The manual has no `.EQU` and no second `.SET` of a name: both are additions of this assembler.
+
+`.` in the `expr` of `.equ`, `.set` and `.size` is the place of the directive, wherever the name
+is used. The manual describes no `.` in expressions (pages 2-37 to 2-40); it speaks of the
+"current location counter" only for `.ALIGN` (page 2-51). A distance in a VISA section
+(`.equ len, . - start`) counts the parcels as assembled. The counts of `.space` and `.rept` and
+the operand of `.align` are needed before the instructions have their sizes: a distance there
+that the sizes change is an error.
 
 ## Sections
 
@@ -275,7 +289,7 @@ data in 48-bit words), `nw32`/`dm32`/`pm32`, `sw16`/`dm16`/`pm16`, `lw64`/`dm64`
 | `.float f, ...` | IEEE single; in 40/48-bit sections in bits 47..16 |
 | `.string "s"`, `.asciz` / `.ascii` | one word per character (+ terminating 0 / without) |
 | `.space n`, `.zero n`, `.skip n`, `.fill n, v` | n words of 0 / v |
-| `.align n`, `.balign n`, `.p2align k` | align to n (power of two) / 2^k words |
+| `.align n`, `.balign n`, `.p2align k` | align to n (power of two) / 2^k words; the padding is 0, in a VISA section 16-bit NOPs (0x0001) |
 
 Relocatable data: 32-bit `R_SHARC_DATA32`, 16-bit `R_SHARC_DATA16`, 64-bit `R_SHARC_DATA64_LO`.
 
@@ -292,7 +306,8 @@ are ignored. `sharc-as -g` records the assembly source line of every instruction
 
 ## Macros
 
-`.macro name a, b` ... `.endm`, parameters referenced as `\a`; invoked as `name x, y` (no `;`
+`.macro name a, b` ... `.endm`, parameters referenced as `\a` (of several
+parameters that match, the longest name); invoked as `name x, y` (no `;`
 needed). `.rept n` ... `.endr`.
 
 Expansion is bounded (REQ-TC-920, proposed), because nesting multiplies it: `.macro` calls and

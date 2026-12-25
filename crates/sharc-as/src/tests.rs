@@ -243,6 +243,230 @@ fn symbols_and_expressions() {
     assert_eq!(o.symbols[r.sym].section, SymSection::Undef);
 }
 
+// TRLC-LINKS: REQ-TC-010, REQ-TC-011
+/// A shift amount or bit number has no relocation: a name without a value is an error at its
+/// line, not 0.
+#[test]
+fn undefined_shift_amount_is_an_error() {
+    let f = ".section .text\nr0 = lshift r0 by SHIFT;\nr1 = bset r1 by BIT;\n\
+             r2 = lshift r2 by r16;\nr3 = fext r3 by POS:8;\nf: r4 = ashift r4 by f;\n";
+    let e = asm_err(f);
+    let want = [
+        "t.s:2: error: undefined symbol SHIFT",
+        "t.s:3: error: undefined symbol BIT",
+        "t.s:4: error: undefined symbol r16",
+        "t.s:5: error: undefined symbol POS",
+        "t.s:6: error: 'f' must be a constant",
+    ];
+    assert_eq!(e.len(), want.len(), "{e:?}");
+    for (e, w) in e.iter().zip(want) {
+        assert!(e.starts_with(w), "{e} / {w}");
+    }
+    // the same in short instructions, where the sizes are found first
+    let e = asm_err(&f.replace(".section .text", ".section .vtext, \"ax\", visa"));
+    assert_eq!(e.len(), want.len(), "{e:?}");
+    let e = asm_err(".section .text\nf: nop;\n.size f, f_end - f\n");
+    assert_eq!(e, ["t.s:3: error: .size f: undefined symbol f_end"]);
+    // defined after its use, and a difference of labels, are constants
+    let o = asm(
+        ".section .text\nr0 = lshift r0 by N;\nr0 = lshift r0 by b - a;\n\
+         .equ N, 3\na: nop;\nnop;\nb: nop;\n",
+    );
+    let same =
+        asm(".section .text\nr0 = lshift r0 by 3;\nr0 = lshift r0 by 2;\nnop;\nnop;\nnop;\n");
+    assert_eq!(sec(&o, ".text").data, sec(&same, ".text").data);
+}
+
+// TRLC-LINKS: REQ-TC-010
+/// A use of a `.set` name has the value of the last `.set` before it.
+#[test]
+fn set_changes_only_what_follows() {
+    let src = "nop;\n.set N, 1\nr0 = N;\n.set N, N + 4\nr1 = N;\nr2 = lshift r2 by N;\n";
+    let want = "nop;\nr0 = 1;\nr1 = 5;\nr2 = lshift r2 by 5;\n";
+    for s in [".section .text\n", ".section .vtext, \"ax\", visa\n"] {
+        let (a, b) = (asm(&format!("{s}{src}")), asm(&format!("{s}{want}")));
+        assert_eq!(a.sections[0].data, b.sections[0].data);
+    }
+    let o = asm(
+        ".section .data\n.set i, 0\n.rept 4\n.word i\n.set i, i + 1\n.endr\n.word i\n\
+         .fill 2, i\n.set i, 9\n",
+    );
+    assert_eq!(sec(&o, ".data").data, [0, 1, 2, 3, 4, 4, 4]);
+    // an alias of a label or of an external symbol, a step of an alias, a definition by a name
+    // that changes later, and a use before the only definition
+    let o = asm(
+        ".section .data\nt: .word 1\n.set p, t\n.word p\n.set p, p + 2\n.equ q, p + 1\n\
+         .word p, q\n.set p, ext\n.word p, q, late\n.equ late, 7\n",
+    );
+    let d = sec(&o, ".data");
+    let name = |k: usize| o.symbols[d.relocs[k].sym].name.as_str();
+    let at: Vec<(&str, i64)> = (0..d.relocs.len())
+        .map(|k| (name(k), d.relocs[k].addend))
+        .collect();
+    assert_eq!(
+        at,
+        [
+            (".data", 0),
+            (".data", 2),
+            (".data", 3),
+            ("ext", 0),
+            (".data", 3)
+        ]
+    );
+    assert_eq!(d.data[6], 7);
+    // the symbol of the object has the last value
+    let o = asm(".global G\n.set G, 1\n.set G, 2\n.section .data\n.word 0\n");
+    assert_eq!(sym(&o, "G").value, 2);
+    // a name defined by itself has no value
+    assert!(
+        asm_err(".section .text\n.set a, b\n.set b, a\nr0 = lshift r0 by a;\n")[0]
+            .contains("undefined symbol a")
+    );
+}
+
+// TRLC-LINKS: REQ-TC-010
+/// `.` in a definition is the place of the definition, not of the use.
+#[test]
+fn here_in_a_definition_is_the_place_of_the_definition() {
+    let code = |def: &str, lab: &str, to: &str| {
+        format!(
+            "f: r0 = 4;\n{def}{lab}r0 = r0 - 1;\nif ne jump {to};\nif ne jump (pc, {to});\nrts;\n"
+        )
+    };
+    for s in [".section .text\n", ".section .vtext, \"ax\", visa\n"] {
+        let want = asm(&format!("{s}{}", code("", ".Lagain: ", ".Lagain")));
+        for def in [
+            ".equ again, .\n",
+            ".set again, $\n",
+            ".equ again, . + 1 - 1\n",
+        ] {
+            let got = asm(&format!("{s}{}", code(def, "", "again")));
+            assert_eq!(got.sections[0].data, want.sections[0].data, "{def}");
+            assert_eq!(got.sections[0].relocs.len(), want.sections[0].relocs.len());
+            let addend = |o: &Object| o.sections[0].relocs[0].addend;
+            assert_eq!(addend(&got), addend(&want), "{def}");
+        }
+    }
+    // a table after its name, used in another section; and a size with a later label
+    let o = asm(
+        ".section .data\n.equ tab, . + 2\n.word 1, 2, 3\n.size v, v_end - .\n\
+         .global v\nv: .word 4\nv_end:\n.section .rodata\n.word 0, 0, 0, 0, tab\n",
+    );
+    let r = &sec(&o, ".rodata").relocs[0];
+    assert_eq!((o.symbols[r.sym].name.as_str(), r.addend), (".data", 2));
+    assert_eq!(sym(&o, "v").size, 1);
+    assert_eq!(
+        asm_err(".equ x, .\n.section .data\n.word x\n"),
+        ["t.s:1: error: '.' outside a section"]
+    );
+}
+
+// TRLC-LINKS: REQ-TC-010, REQ-TC-011
+/// A distance in VISA code counts the parcels as assembled, not three for each instruction.
+#[test]
+fn visa_distance_follows_the_instruction_sizes() {
+    let code = "start: r2 = r2 + r3;\nrts;\n";
+    let s = format!(".section .vtext, \"ax\", visa\n{code}");
+    let o = asm(&format!(
+        "{s}.equ len, . - start\n.equ twice, 2 * len\nend: r0 = lshift r0 by len;\n\
+         .global glen\n.equ glen, end - start\n.section .data\n.word len, twice, end - start\n"
+    ));
+    let n = sym(&o, "end").value;
+    assert!(n < 6, "{n}");
+    assert_eq!(sec(&o, ".data").data, [n as u64, 2 * n as u64, n as u64]);
+    assert_eq!(sym(&o, "glen").value, n);
+    let shift = asm(&format!("{s}r0 = lshift r0 by {n};\n"));
+    assert_eq!(sec(&o, ".vtext").data, sec(&shift, ".vtext").data);
+    // pass 1 needs a count at once: an error where the sizes change it, and none where they
+    // do not (words of data between the labels; 48-bit forms only; other sections)
+    for d in [
+        ".space 16 - (. - start)",
+        ".rept . - start\nnop;\n.endr",
+        ".equ k, . - start\n.space k",
+    ] {
+        let e = asm_err(&format!("{s}{d}\n"));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].contains("depends on the size of VISA instructions"),
+            "{e:?}"
+        );
+    }
+    let o = asm(&format!("{s}tab: .word 1, 2\n.space 8 - (. - tab)\n"));
+    assert_eq!(sec(&o, ".vtext").size, n + 8);
+    let long = Options {
+        visa_long: true,
+        ..Default::default()
+    };
+    let o = asm_opts(&format!("{s}.space 16 - (. - start)\n"), &long);
+    assert_eq!(sec(&o, ".vtext").size, 16);
+    let o = asm(&format!(".section .text\n{code}.space 16 - (. - start)\n"));
+    assert_eq!(sec(&o, ".text").size, 16);
+}
+
+// TRLC-LINKS: REQ-TC-010
+/// `.align` in running VISA code: the padding is whole instructions, and the one after it stays.
+#[test]
+fn visa_align_pads_with_short_nops() {
+    use sharc_isa::target::Cpu;
+    for (cpu, a, pad) in [
+        (Cpu::Adsp2146x, 2, 1),
+        (Cpu::Adsp2146x, 4, 3),
+        (Cpu::Adsp2156x, 2, 1),
+        (Cpu::Adsp2156x, 4, 3),
+    ] {
+        let opts = Options {
+            cpu,
+            ..Default::default()
+        };
+        let src = format!(
+            ".section .vtext, \"ax\", visa\nr2 = r2 + r3;\n.align {a}\nr1 = 0x12345678;\nrts;\n"
+        );
+        let o = asm_opts(&src, &opts);
+        let t = sec(&o, ".vtext");
+        assert_eq!(t.data[1..=pad], vec![1; pad], "NOP is 0x0001 (PGR 10-26)");
+        let load = asm_opts(".section .vtext, \"ax\", visa\nr1 = 0x12345678;\n", &opts);
+        assert_eq!(t.data[1 + pad..4 + pad], load.sections[0].data);
+        if cpu == Cpu::Adsp2146x {
+            let v = visa_insns(t);
+            assert!(
+                v.iter()
+                    .any(|(at, s, _)| *at == 1 + pad as u32 && s.contains("0x12345678")),
+                "{v:?}"
+            );
+        }
+    }
+    // the last instructions of a loop must be 48-bit forms (PGR 4-54): the padding is seen
+    let e = asm_err(
+        ".section .vtext, \"ax\", visa\nr2 = r2 + r3;\nlcntr = 5, do e until lce;\nnop;\n\
+         nop;\nnop;\nnop;\nr2 = r2 + r3;\n.align 4\nnop;\ne: nop;\nnop;\nrts;\n",
+    );
+    assert!(e.iter().any(|m| m.contains("t.s:9:")), "{e:?}");
+}
+
+// TRLC-LINKS: REQ-TC-010
+/// A macro parameter whose name begins with the name of another one.
+#[test]
+fn macro_parameters_with_a_common_start() {
+    let data = |def: &str| {
+        sec(&asm(&format!(".section .data\n{def}")), ".data")
+            .data
+            .clone()
+    };
+    for params in ["x, x1", "x1, x"] {
+        let args = if params == "x, x1" { "1, 7" } else { "7, 1" };
+        let m = format!(".macro two {params}\n.word \\x1, \\x, \\x + 1\n.endm\ntwo {args}\n");
+        assert_eq!(data(&m), [7, 1, 2], "{params}");
+    }
+    // a name followed by other text, and a parameter without an argument
+    assert_eq!(
+        data(".macro lab n, v\n.equ l_\\n, 2\n.word l_\\n, \\v 5\n.endm\nlab a\n"),
+        [2, 5]
+    );
+    // an argument that is written like a parameter is not replaced by the next one
+    let e = asm_err(".macro m a, b\n.string \"\\a\"\n.word \\c\n.endm\n.section .data\nm 1, 2\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+}
+
 // TRLC-LINKS: REQ-TC-010, REQ-TC-012
 #[test]
 fn relocations_per_operand_kind() {

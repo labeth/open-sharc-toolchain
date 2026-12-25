@@ -1,7 +1,7 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-AS
 //! VISA relaxation (instruction sizes and label offsets) and the DWARF line table.
 
-use super::{Assembler, Def, Item, Loc, Sec};
+use super::{Assembler, Def, Item, Loc, Put, Sec};
 use crate::parse::{self, Ctx};
 use sharc_isa::{Kind, Space};
 use sharc_obj::debug::{write_line_program, Row, Sequence, DEBUG_LINE};
@@ -38,15 +38,16 @@ struct Relax {
 impl Assembler {
     // TRLC-LINKS: REQ-TC-010
     /// Size of an item in its section's words, at offset `off` (section `si`, item `k`).
-    fn item_size(&self, (si, k, off): (usize, usize, u32), item: &Item) -> u32 {
-        match item {
+    fn item_size(&self, (si, k, off): (usize, usize, u32), it: &Put) -> u32 {
+        match &it.item {
             Item::Insn(toks, _) => {
-                let ev = self.ev(Some((si, off)));
+                let ev = self.ev_at(Some((si, off)), it.at);
                 let cx = Ctx {
                     env: &ev,
                     sec: si,
                     off: off as i64,
                     allow_undef: true,
+                    layout: true,
                     space: Space::Visa,
                     long_only: self.visa_long || self.long_items.contains(&(si, k)),
                     cpu: self.cpu,
@@ -74,6 +75,7 @@ impl Assembler {
                 self.relax_section(si);
             }
         }
+        self.check_early();
     }
 
     // ENGMODEL-LINKS: SM-TC-AS-RELAX, STATE-AS-RELAX-STABLE, TR-AS-RELAX-FREE-ROUND, TR-AS-RELAX-START-GROW, TR-AS-RELAX-GROW-ROUND, TR-AS-RELAX-ROUND-LIMIT, TR-AS-RELAX-FREE-FIXED, TR-AS-RELAX-GROW-FIXED
@@ -104,7 +106,7 @@ impl Assembler {
         let (new_sizes, offs) = self.layout(r, round);
         let marked = self.mark_loop_tails(r.si, &offs);
         let items = &self.secs[r.si].items;
-        let moved = items.iter().zip(&offs).any(|(it, o)| it.1 != *o);
+        let moved = items.iter().zip(&offs).any(|(it, o)| it.off != *o);
         let changed = marked || new_sizes != r.sizes || moved;
         r.sizes = new_sizes;
         self.apply_layout(r, &offs);
@@ -119,7 +121,7 @@ impl Assembler {
         let mut new_sizes = Vec::with_capacity(items.len());
         let mut off = 0u32;
         let mut offs = Vec::with_capacity(items.len() + 1);
-        for (k, (_, _, it)) in items.iter().enumerate() {
+        for (k, it) in items.iter().enumerate() {
             offs.push(off);
             let mut sz = self.item_size((r.si, k, off), it);
             if round >= 16 {
@@ -150,15 +152,16 @@ impl Assembler {
     /// `k` is no DO with a known end).
     fn loop_tail(&self, si: usize, k: usize, offs: &[u32]) -> Vec<usize> {
         let items = &self.secs[si].items;
-        let Item::Insn(toks, _) = &items[k].2 else {
+        let Item::Insn(toks, _) = &items[k].item else {
             return Vec::new();
         };
-        let ev = self.ev(Some((si, offs[k])));
+        let ev = self.ev_at(Some((si, offs[k])), items[k].at);
         let cx = Ctx {
             env: &ev,
             sec: si,
             off: offs[k] as i64,
             allow_undef: true,
+            layout: true,
             space: Space::Visa,
             long_only: true,
             cpu: self.cpu,
@@ -178,7 +181,7 @@ impl Assembler {
             return Vec::new();
         };
         let insns: Vec<usize> = (k + 1..=e)
-            .filter(|&j| matches!(items[j].2, Item::Insn(..)))
+            .filter(|&j| matches!(items[j].item, Item::Insn(..)))
             .collect();
         let tail = if self.cpu.core() == sharc_isa::target::Core::SharcPlus {
             11
@@ -193,7 +196,7 @@ impl Assembler {
     fn apply_layout(&mut self, r: &Relax, offs: &[u32]) {
         let s = &mut self.secs[r.si];
         for (it, o) in s.items.iter_mut().zip(offs) {
-            it.1 = *o;
+            it.off = *o;
         }
         s.sec.size = *offs.last().unwrap();
         for (n, idx) in &r.labels {
@@ -223,9 +226,11 @@ impl Assembler {
     /// The line rows of a code section (a row where the position changes).
     fn line_rows(&self, s: &Sec, files: &mut FileNames) -> Vec<Row> {
         let mut rows: Vec<Row> = Vec::new();
-        for (l, off, item) in &s.items {
-            let Item::Insn(_, src) = item else { continue };
-            let Some((file, line, col)) = self.row_pos((l, src), files) else {
+        for it in &s.items {
+            let Item::Insn(_, src) = &it.item else {
+                continue;
+            };
+            let Some((file, line, col)) = self.row_pos((&it.l, src), files) else {
                 continue;
             };
             if rows
@@ -235,7 +240,7 @@ impl Assembler {
                 continue;
             }
             rows.push(Row {
-                off: *off,
+                off: it.off,
                 file,
                 line,
                 col,

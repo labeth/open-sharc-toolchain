@@ -1,7 +1,7 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-AS
 //! Pass 1 directives (`docs/assembler.md`): sections, symbols, data and source positions.
 
-use super::{section_kind, tok_text, Assembler, Def, Item, SecSpec, Stmt};
+use super::{section_kind, tok_text, Assembler, Item, SecSpec, Stmt};
 use crate::expr::{eval, Val};
 use crate::lex::{split_commas, Tok};
 use sharc_obj::{SymKind, Width};
@@ -308,45 +308,37 @@ impl Assembler {
         let (Some(n), Some(e)) = (ident(&p, 0), p.get(1)) else {
             return self.err(x.l, ".size sym, expr");
         };
-        if self.cur.is_some_and(|c| self.is_visa(c)) {
-            self.size_visa(n, e);
-        } else {
-            self.size_now((n, e), x.l);
+        let toks = match self.fix_here(e, x.l) {
+            Ok(t) => t,
+            Err(m) => return self.err(x.l, m),
+        };
+        if matches!(eval(&toks, &self.ev(None), false), Ok(v) if v.abs().is_none()) {
+            return self.err(x.l, ".size must be constant");
         }
-    }
-
-    // TRLC-LINKS: REQ-TC-012
-    /// VISA offsets move during relaxation: `.` becomes a hidden label here.
-    fn size_visa(&mut self, n: &str, e: &[Tok]) {
-        let c = self.cur.unwrap();
-        let here = format!(".L.here.{}", self.label_items.len());
-        let off = self.secs[c].sec.size;
-        self.defs.insert(here.clone(), Def::Label { sec: c, off });
-        self.label_items
-            .insert(here.clone(), (c, self.secs[c].items.len()));
-        let e: Vec<Tok> = e
-            .iter()
-            .map(|t| {
-                if t.is_kw(".") || t.is_kw("$") {
-                    Tok::Id(here.clone())
-                } else {
-                    t.clone()
-                }
-            })
-            .collect();
-        self.info.entry(n.to_string()).or_default().size = Some(e);
-    }
-
-    // TRLC-LINKS: REQ-TC-012
-    /// Evaluate now so `.` means this location.
-    fn size_now(&mut self, (n, e): (&str, &[Tok]), l: &super::Loc) {
-        let here = self.cur.map(|c| (c, self.secs[c].sec.size));
-        let size = match eval(e, &self.ev(here), false) {
-            Ok(Val::Abs(v)) => vec![Tok::Num(v)],
-            Ok(_) => return self.err(l, ".size must be constant"),
-            Err(_) => e.to_vec(),
+        let size = super::EquDef {
+            toks,
+            l: x.l.clone(),
+            at: self.clock,
         };
         self.info.entry(n.to_string()).or_default().size = Some(size);
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// `e` with `.` as a hidden label here: the expression means this place wherever it is
+    /// evaluated, and in a VISA section the label moves with the instructions.
+    pub(super) fn fix_here(&mut self, e: &[Tok], l: &super::Loc) -> Result<Vec<Tok>, String> {
+        let is_here = |t: &Tok| t.is_kw(".") || t.is_kw("$");
+        if !e.iter().any(is_here) {
+            return Ok(e.to_vec());
+        }
+        let c = self.cur.ok_or("'.' outside a section")?;
+        let here = format!(".L.here.{}", self.label_items.len());
+        self.label_here(&here, c, l);
+        let named = |t: &Tok| match is_here(t) {
+            true => Tok::Id(here.clone()),
+            false => t.clone(),
+        };
+        Ok(e.iter().map(named).collect())
     }
 
     // TRLC-LINKS: REQ-TC-010, REQ-TC-012
@@ -358,16 +350,20 @@ impl Assembler {
         if p[0].len() != 1 {
             return self.err(x.l, format!("{} NAME, expr", x.d));
         }
-        // `.set` may redefine; resolve `.` now
-        let here = self.cur.map(|c| (c, self.secs[c].sec.size));
-        let v = match eval(e, &self.ev(here), false) {
-            Ok(Val::Abs(v)) => vec![Tok::Num(v)],
-            _ => e.clone(),
+        let e = match self.fix_here(e, x.l) {
+            Ok(e) => e,
+            Err(m) => return self.err(x.l, m),
+        };
+        // a distance in VISA code is known only when its instructions have their sizes
+        let ev = self.ev(None);
+        let v = match eval(&e, &ev, false) {
+            Ok(Val::Abs(v)) if !ev.moves.get() => vec![Tok::Num(v)],
+            _ => e,
         };
         if x.d == ".equ" && self.defs.contains_key(n) {
             return self.err(x.l, format!("symbol {n} defined twice"));
         }
-        self.define(n, Def::Equ(v, x.l.clone()), x.l);
+        self.define_equ(n, v, x.l);
     }
 
     // TRLC-LINKS: REQ-TC-010
@@ -420,8 +416,7 @@ impl Assembler {
         let Some(nt) = p.first() else {
             return self.err(x.l, format!("{} count", x.d));
         };
-        let here = self.cur.map(|c| (c, self.secs[c].sec.size));
-        let n = match self.const_expr(nt, here) {
+        let n = match self.const_now(nt, x.l) {
             Ok(n) if (0..=0x0100_0000).contains(&n) => n as u32,
             Ok(n) => return self.err(x.l, format!("{} count {n} out of range", x.d)),
             Err(e) => return self.err(x.l, e),
@@ -432,7 +427,7 @@ impl Assembler {
 
     // TRLC-LINKS: REQ-TC-010
     fn dir_align(&mut self, x: &Dir) {
-        let a = match self.const_expr(x.args, None) {
+        let a = match self.const_now(x.args, x.l) {
             Ok(n) => alignment(x.d, n),
             Err(e) => return self.err(x.l, e),
         };

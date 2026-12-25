@@ -50,15 +50,37 @@ enum Item {
     Align(u32),
 }
 
+/// An item in its section.
+struct Put {
+    l: Loc,
+    off: u32,
+    /// The definitions made before it ([`Assembler::clock`]).
+    at: u32,
+    item: Item,
+}
+
 struct Sec {
     sec: Section,
-    items: Vec<(Loc, u32, Item)>,
+    items: Vec<Put>,
+}
+
+/// One `.equ` or `.set` of a name.
+#[derive(Clone)]
+struct EquDef {
+    toks: Vec<Tok>,
+    l: Loc,
+    /// Its number among all definitions, from 1 ([`Assembler::clock`]).
+    at: u32,
 }
 
 #[derive(Clone)]
 enum Def {
-    Label { sec: usize, off: u32 },
-    Equ(Vec<Tok>, Loc),
+    Label {
+        sec: usize,
+        off: u32,
+    },
+    /// The definitions in source order: one, or more by `.set`.
+    Equ(Vec<EquDef>),
 }
 
 #[derive(Default)]
@@ -66,7 +88,8 @@ struct SymInfo {
     global: bool,
     weak: bool,
     kind: Option<SymKind>,
-    size: Option<Vec<Tok>>,
+    /// `.size`: the expression and where it stands.
+    size: Option<EquDef>,
 }
 
 pub struct Assembler {
@@ -112,6 +135,12 @@ pub struct Assembler {
     /// `.equ` is evaluated.
     equ_over: RefCell<Option<Loc>>,
     equ_reported: bool,
+    /// The number of `.equ` and `.set` so far. An expression sees the definitions before it, so
+    /// that a later `.set` does not change it.
+    clock: u32,
+    /// Values pass 1 had to use while the instructions before them had no final size: the
+    /// expression, its text and the value ([`Assembler::check_early`]).
+    early: Vec<(EquDef, String, i64)>,
 }
 
 /// The statements and bytes of statement text that `.macro` calls and `.rept` repetitions
@@ -136,10 +165,15 @@ struct Expanded {
 struct Ev<'a> {
     a: &'a Assembler,
     here: Option<(usize, u32)>,
-    busy: RefCell<HashSet<String>>,
+    /// The definitions the expression sees ([`Assembler::clock`]).
+    at: Cell<u32>,
+    /// The expression used a label that VISA relaxation may move.
+    moves: Cell<bool>,
+    /// The definitions being evaluated: name and index.
+    busy: RefCell<HashSet<(String, usize)>>,
     /// `.equ` values found without meeting a recursive definition (REQ-TC-920): the same
     /// for every later lookup at `here`, so a symbol used many times is evaluated once.
-    memo: RefCell<HashMap<String, Option<Val>>>,
+    memo: RefCell<HashMap<(String, usize), Option<Val>>>,
     /// Lookups that met a symbol being evaluated (a recursive definition).
     cycles: Cell<usize>,
     /// `.equ` evaluations so far, against [`EQU_MAX_EVALS`].
@@ -151,39 +185,63 @@ struct Ev<'a> {
 /// exponential in their number.
 const EQU_MAX_EVALS: usize = 1 << 16;
 
+impl Ev<'_> {
+    // TRLC-LINKS: REQ-TC-010
+    /// The value of `name` from its `.equ` definitions `defs`: the last one before the
+    /// expression; a use before the first sees the last.
+    fn equ(&self, name: &str, defs: &[EquDef]) -> Option<Val> {
+        let before = defs.partition_point(|d| d.at <= self.at.get());
+        let n = if before > 0 { before } else { defs.len() } - 1;
+        let key = (name.to_string(), n);
+        if let Some(v) = self.memo.borrow().get(&key) {
+            return v.clone();
+        }
+        if self.a.equ_over.borrow().is_some() {
+            return None;
+        }
+        if !self.busy.borrow_mut().insert(key.clone()) {
+            self.cycles.set(self.cycles.get() + 1);
+            return None; // recursive definition
+        }
+        let cycles = self.cycles.get();
+        let v = self.evaluated(&defs[n]);
+        self.busy.borrow_mut().remove(&key);
+        let over = self.a.equ_over.borrow().is_some();
+        if !over && self.cycles.get() == cycles {
+            self.memo.borrow_mut().insert(key, v.clone());
+        }
+        v
+    }
+
+    // TRLC-LINKS: REQ-TC-010, REQ-TC-920
+    /// The value of the definition `d`, unless the expression has used up its evaluations.
+    fn evaluated(&self, d: &EquDef) -> Option<Val> {
+        self.evals.set(self.evals.get() + 1);
+        if self.evals.get() > EQU_MAX_EVALS {
+            *self.a.equ_over.borrow_mut() = Some(d.l.clone());
+            return None;
+        }
+        let at = self.at.replace(d.at - 1);
+        let v = eval(&d.toks, self, true).ok();
+        self.at.set(at);
+        v
+    }
+}
+
 impl Env for Ev<'_> {
     // TRLC-LINKS: REQ-TC-010
     fn lookup(&self, name: &str) -> Option<Val> {
         match self.a.defs.get(name)? {
-            Def::Label { sec, off } => Some(Val::Sec {
-                sec: *sec,
-                off: *off as i64,
-            }),
-            Def::Equ(t, l) => {
-                if let Some(v) = self.memo.borrow().get(name) {
-                    return v.clone();
+            Def::Label { sec, off } => {
+                if self.a.is_visa(*sec) && !self.a.visa_long {
+                    self.moves.set(true);
                 }
-                if self.a.equ_over.borrow().is_some() {
-                    return None;
-                }
-                if !self.busy.borrow_mut().insert(name.to_string()) {
-                    self.cycles.set(self.cycles.get() + 1);
-                    return None; // recursive definition
-                }
-                self.evals.set(self.evals.get() + 1);
-                if self.evals.get() > EQU_MAX_EVALS {
-                    *self.a.equ_over.borrow_mut() = Some(l.clone());
-                    self.busy.borrow_mut().remove(name);
-                    return None;
-                }
-                let cycles = self.cycles.get();
-                let v = eval(t, self, true).ok();
-                self.busy.borrow_mut().remove(name);
-                if self.cycles.get() == cycles {
-                    self.memo.borrow_mut().insert(name.to_string(), v.clone());
-                }
-                v
+                Some(Val::Sec {
+                    sec: *sec,
+                    off: *off as i64,
+                })
             }
+            Def::Equ(defs) => self.equ(name, defs),
         }
     }
     // TRLC-LINKS: REQ-TC-010
@@ -345,6 +403,15 @@ fn tok_text(t: &[Tok]) -> String {
         .join(" ")
 }
 
+// TRLC-LINKS: REQ-TC-010
+/// The value of `t`, which must be a constant.
+fn constant(t: &[Tok], ev: &Ev) -> Result<i64, String> {
+    match eval(t, ev, false)? {
+        Val::Abs(v) => Ok(v),
+        _ => Err(format!("'{}' must be a constant", tok_text(t))),
+    }
+}
+
 /// One statement: where it is, its text and its tokens.
 struct Stmt {
     l: Loc,
@@ -486,13 +553,29 @@ impl Splitter {
 }
 
 // TRLC-LINKS: REQ-TC-010
-/// A macro body line with the parameters `pnames` (`\name`) replaced by `args`.
+/// A macro body line with the parameters `pnames` (`\name`) replaced by `args`: at each `\` the
+/// longest parameter name that stands there (`\x1` is `x1` where there is one, else `x` and a
+/// `1`). The text of an argument is not searched again.
 fn expand_macro_line(t: &str, pnames: &[String], args: &[String]) -> String {
-    let mut t = t.to_string();
-    for (p, v) in pnames.iter().zip(args) {
-        t = t.replace(p.as_str(), v);
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(k) = rest.find('\\') {
+        out.push_str(&rest[..k]);
+        rest = &rest[k + 1..];
+        let named = pnames
+            .iter()
+            .zip(args)
+            .filter(|(p, _)| rest.starts_with(p.as_str()));
+        match named.max_by_key(|(p, _)| p.len()) {
+            Some((p, v)) => {
+                out.push_str(v);
+                rest = &rest[p.len()..];
+            }
+            None => out.push('\\'),
+        }
     }
-    t
+    out.push_str(rest);
+    out
 }
 
 impl Default for Assembler {
@@ -523,6 +606,8 @@ impl Assembler {
             expanded: Expanded::default(),
             equ_over: RefCell::new(None),
             equ_reported: false,
+            clock: 0,
+            early: Vec::new(),
             long_items: HashSet::new(),
             loop_check: true,
             strict_dag: false,
@@ -540,11 +625,19 @@ impl Assembler {
     }
 
     // TRLC-LINKS: REQ-TC-010
-    /// The expression environment at `here` (section, offset).
+    /// The expression environment at `here` (section, offset), after all definitions so far.
     fn ev(&self, here: Option<(usize, u32)>) -> Ev<'_> {
+        self.ev_at(here, self.clock)
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// The expression environment at `here` after the first `at` definitions.
+    fn ev_at(&self, here: Option<(usize, u32)>, at: u32) -> Ev<'_> {
         Ev {
             a: self,
             here,
+            at: Cell::new(at),
+            moves: Cell::new(false),
             busy: RefCell::new(HashSet::new()),
             memo: RefCell::new(HashMap::new()),
             cycles: Cell::new(0),
@@ -612,7 +705,12 @@ impl Assembler {
         let Some(s) = self.cur_sec(l) else { return };
         let off = self.secs[s].sec.size;
         self.secs[s].sec.size += words;
-        self.secs[s].items.push((l.clone(), off, item));
+        self.secs[s].items.push(Put {
+            l: l.clone(),
+            off,
+            at: self.clock,
+            item,
+        });
     }
 
     // TRLC-LINKS: REQ-TC-010, REQ-TC-011
@@ -627,6 +725,21 @@ impl Assembler {
     }
 
     // TRLC-LINKS: REQ-TC-010
+    /// A definition of `name` by `.equ` or `.set`, after those it has.
+    fn define_equ(&mut self, name: &str, toks: Vec<Tok>, l: &Loc) {
+        self.clock += 1;
+        let d = EquDef {
+            toks,
+            l: l.clone(),
+            at: self.clock,
+        };
+        match self.defs.get_mut(name) {
+            Some(Def::Equ(defs)) => defs.push(d),
+            _ => self.define(name, Def::Equ(vec![d]), l),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
     /// Label `name` at the current end of section `sec` (also for VISA relaxation).
     fn label_here(&mut self, name: &str, sec: usize, l: &Loc) {
         let off = self.secs[sec].sec.size;
@@ -637,10 +750,49 @@ impl Assembler {
 
     // TRLC-LINKS: REQ-TC-010
     fn const_expr(&self, t: &[Tok], here: Option<(usize, u32)>) -> Result<i64, String> {
-        match eval(t, &self.ev(here), false)? {
-            Val::Abs(v) => Ok(v),
-            _ => Err(format!("'{}' must be a constant", tok_text(t))),
+        constant(t, &self.ev(here))
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// The constant `t` of a directive that pass 1 needs now (a count or an alignment).
+    fn const_now(&mut self, t: &[Tok], l: &Loc) -> Result<i64, String> {
+        let toks = self.fix_here(t, l)?;
+        let ev = self.ev(None);
+        let v = constant(&toks, &ev)?;
+        if ev.moves.get() {
+            let d = EquDef {
+                toks,
+                l: l.clone(),
+                at: self.clock,
+            };
+            self.early.push((d, tok_text(t), v));
         }
+        Ok(v)
+    }
+
+    // TRLC-LINKS: REQ-TC-010, REQ-TC-011
+    /// After VISA relaxation: a count that pass 1 used and that has another value now is an
+    /// error.
+    fn check_early(&mut self) {
+        for (d, text, v) in std::mem::take(&mut self.early) {
+            let now = self.const_at(&d.toks, d.at);
+            if now != Ok(v) {
+                let now = now.map_or_else(|e| e, |n| n.to_string());
+                self.err(
+                    &d.l,
+                    format!(
+                        "'{text}' depends on the size of VISA instructions, which is not known \
+                         here ({v} with 48-bit instructions, {now} as assembled)"
+                    ),
+                );
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// The constant `t` after the first `at` definitions.
+    fn const_at(&self, t: &[Tok], at: u32) -> Result<i64, String> {
+        constant(t, &self.ev_at(None, at))
     }
 
     // ENGMODEL-LINKS: STATE-AS-PASS1
@@ -781,7 +933,7 @@ impl Assembler {
     // TRLC-LINKS: REQ-TC-010
     /// `.rept n` ... `.endr`.
     fn rept(&mut self, cur: &mut Stmts, st: &Stmt, (macros, depth): (&mut Macros, usize)) {
-        let n = match self.const_expr(&st.toks[1..], None) {
+        let n = match self.const_now(&st.toks[1..], &st.l) {
             Ok(n) if (0..=100_000).contains(&n) => n,
             Ok(_) => {
                 self.err(&st.l, ".rept count out of range");
@@ -828,7 +980,6 @@ impl Assembler {
         }
         let mut a = args;
         a.resize(params.len(), String::new());
-        let pnames: Vec<String> = params.iter().map(|p| format!("\\{p}")).collect();
         let exp: Vec<(Loc, String)> = body
             .iter()
             .map(|(bl, t)| {
@@ -836,7 +987,7 @@ impl Assembler {
                     file: bl.file.clone(),
                     line: st.l.line,
                 };
-                (l, expand_macro_line(t, &pnames, &a))
+                (l, expand_macro_line(t, &params, &a))
             })
             .collect();
         if self.charge(&st.l, &exp) {

@@ -679,6 +679,63 @@ fn sharc_plus_full_region_needs_following_code() {
     assert!(e.0.contains("fills region IVT"), "{}", e.0);
 }
 
+// TRLC-LINKS: REQ-TC-022, REQ-TC-132
+/// SHARC+: every overlay with code ends with the pad, in its run image and in its load image,
+/// as the words after it in the run area are of an overlay that was there before.
+#[test]
+fn sharc_plus_overlays_end_with_branch_pad() {
+    let map = |last: &str| {
+        let text = include_str!("../mem/adsp21569.mem").to_string()
+            + &format!(
+                "memory OV internal base 0x300000 normal 0x300000 .. 0x300FFF\n\
+                 region RUN OV nw32 0x300000 .. {last}\n\
+                 region LOAD OV nw32 0x300800 .. 0x300FFF\noverlay RUN LOAD .ov1 .ov2 .ovd\n"
+            );
+        MemoryMap::parse(&text).unwrap()
+    };
+    let mut o = Object {
+        flags: EF_SHARC_PLUS,
+        ..Object::default()
+    };
+    for (n, k) in [(".ov1", 3), (".ov2", 5)] {
+        let mut t = code(n);
+        for w in 0..k {
+            t.push(0x1000 + w);
+        }
+        o.sections.push(t);
+    }
+    let mut d = Section::new(
+        ".ovd",
+        Width::W32,
+        SecFlags {
+            alloc: true,
+            ..Default::default()
+        },
+    );
+    d.push(7);
+    o.sections.push(d);
+    let input = [Input {
+        name: "o".into(),
+        obj: o,
+    }];
+    let out = link(&input, &map("0x3007FF"), &Options::default()).unwrap();
+    let sec = |n: &str| out.exe.sections[out.exe.section_index(n).unwrap()].clone();
+    let (s1, s2, d) = (sec(".ov1"), sec(".ov2"), sec(".ovd"));
+    assert_eq!(
+        (s1.size, s2.size, d.size),
+        (4 + BRANCH_PAD, 6 + BRANCH_PAD, 1)
+    );
+    assert!(s1.data[3..].iter().all(|&w| w == 0));
+    // 16 instructions are 24 packed words, and 18 are 27
+    let lma = |s: &Section| s.lma.unwrap() - 0x30_0800;
+    assert_eq!((lma(&s1), lma(&s2), lma(&d)), (0, 24, 24 + 27));
+    // room for the code of the overlay (6 instructions, 9 words), but not for the pad
+    let e = link(&input, &map("0x30000B"), &Options::default())
+        .err()
+        .unwrap();
+    assert!(e.0.contains("fills region RUN"), "{}", e.0);
+}
+
 mod map;
 
 // TRLC-LINKS: REQ-TC-1466

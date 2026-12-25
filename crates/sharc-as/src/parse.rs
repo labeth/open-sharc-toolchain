@@ -55,8 +55,10 @@ pub struct Ctx<'a> {
     /// Section index and word offset of this instruction.
     pub sec: usize,
     pub off: i64,
-    /// Pass 1: unknown symbols are fine (values are placeholders).
+    /// Unknown symbols are fine: where the instruction can take a relocation they are external.
     pub allow_undef: bool,
+    /// Only the size matters (VISA relaxation): a constant without a value counts as 0.
+    pub layout: bool,
     /// Code space: ISA (48-bit only) or VISA (shortest of 16/32/48-bit, PGR 10-1).
     pub space: Space,
     /// VISA: use only 48-bit forms (the "force ISA encodings" option).
@@ -74,6 +76,7 @@ impl<'a> Ctx<'a> {
             sec,
             off,
             allow_undef,
+            layout: false,
             space: Space::Isa,
             long_only: false,
             cpu: Cpu::default(),
@@ -205,10 +208,15 @@ impl P<'_, '_> {
         eval(t, self.cx.env, self.cx.allow_undef)
     }
     // TRLC-LINKS: REQ-TC-010
+    /// An operand that no relocation can fill: its value must be known here.
     fn konst(&self, t: &[Tok]) -> R<i64> {
         match self.val(t)? {
             Val::Abs(v) => Ok(v),
-            _ if self.cx.allow_undef => Ok(0),
+            _ if self.cx.layout => Ok(0),
+            Val::Sym { name, .. } => Err(format!(
+                "undefined symbol {name}: '{}' must be a constant",
+                text(t)
+            )),
             _ => Err(format!("'{}' must be a constant", text(t))),
         }
     }
@@ -783,6 +791,7 @@ fn cjump(p: &mut P, first: &[Tok]) -> R<Insn> {
 fn try_compute(p: &mut P, parts: &[Vec<Tok>]) -> R<Option<(Op, usize)>> {
     for n in (1..=3.min(parts.len())).rev() {
         if let Some(o) = p.compute(&join(&parts[..n]))? {
+            p.late = None;
             return Ok(Some((o, n)));
         }
     }
@@ -1059,8 +1068,11 @@ fn generic(p: &mut P, parts: &[Vec<Tok>]) -> R<Insn> {
         }
         let t = &parts[k];
         k += 1;
-        if !g.part(p, t, parts.len())? {
-            return Err(cannot_parse(p, t));
+        // a compute with a bad operand is reported as that, not as the move it is not either
+        match g.part(p, t, parts.len()) {
+            Ok(true) => {}
+            Ok(false) => return Err(cannot_parse(p, t)),
+            Err(e) => return Err(p.late.take().unwrap_or(e)),
         }
     }
     g.finish()

@@ -72,18 +72,20 @@ impl SharcBus for Bus {
         }
         Some(self.1.get(&addr).copied().unwrap_or(0))
     }
-    /// ISA fetch from external memory: instruction L is the 16-bit locations 3L..3L+2, low
-    /// half first (HWR table 4-9); a 32-bit word D is locations 2D (low) and 2D+1.
+    /// Fetch from external memory. ISA instruction L is the 16-bit locations 3L..3L+2, low
+    /// half first (HWR table 4-9); VISA short word S is location S, the most significant parcel
+    /// first (HWR 4-47); a 32-bit word D is locations 2D (low) and 2D+1.
     fn ext_fetch(&mut self, addr: u32, visa: bool, side: &mut CoreSide) -> Option<u64> {
-        if visa {
-            return None;
-        }
         if !self.0.ext_access(addr, false, &mut Link(side)) {
             self.2.push(addr);
         }
         let loc = |u: u64| {
             (self.1.get(&((u / 2) as u32)).copied().unwrap_or(0) >> (16 * (u % 2))) & 0xFFFF
         };
+        if visa {
+            let u = addr as u64;
+            return Some(loc(u) << 32 | loc(u + 1) << 16 | loc(u + 2));
+        }
         let u = addr as u64 * 3;
         Some(loc(u) | loc(u + 1) << 16 | loc(u + 2) << 32)
     }
@@ -372,6 +374,7 @@ fn loaded((core, bus): (&Sharc, &Bus), width: Width, a: u32) -> u64 {
             let u = a as u64 * 3;
             loc(u) | loc(u + 1) << 16 | loc(u + 2) << 32
         }
+        Width::W16 => loc(a as u64),
         _ => core.side.mem.read(a, view(width)).unwrap(),
     }
 }
@@ -515,6 +518,59 @@ fn boot_stream_loads_and_runs_a_program_with_40_bit_data() {
 
 /// The last instructions and events of a core, kept by its trace hook.
 type TraceLog = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>;
+
+/// A program with 16-bit (VISA) code in DDR2: two sections with odd sizes, one with a run of
+/// zeros that becomes a ZERO block.
+const APP_EXT_VISA: &str = r#"
+.global _start
+.section .ivt
+            nop; nop; nop; nop;
+            nop;                        // reset vector: overwritten by the FINAL_INIT patch
+            jump _start;
+            .space 0x30 - 6
+            nop;                        // P1I vector: saved in the FINAL_INIT header
+            .space 0x100 - 0x31
+.section .text
+_start:     r7 = 1;
+            call xv1;
+            call xv2;
+            dm(out) = r7;
+done:       jump done;
+.section .xvtext.a, "ax", visa
+xv1:        r7 = 0x12345678;
+            r8 = 9;
+            r7 = r7 + r8;
+            rts;
+            nop;
+.section .xvtext.b, "ax", visa
+            .space 40
+xv2:        r7 = r7 + r8;
+            rts;
+.section .data
+val:        .word 21
+out:        .space 1
+            .space 40                   // room for the DDR2 power-up padding of the stream
+            .word 4
+"#;
+
+// TRLC-LINKS: REQ-TC-030, REQ-TC-031
+/// VISA code in external memory is stored by the kernel's core writes at its own place, and runs.
+#[test]
+fn boot_stream_loads_and_runs_visa_code_in_external_memory() {
+    let map = sharc_ld::memory::ADSP21469
+        .replace("pm48 0x200000 .. 0x2FFFFF", "pm48 0x200000 .. 0x27FFFF")
+        + "region XVC DDR2 sw16 0x780000 .. 0x781FFF\nplace .xvtext.a .xvtext.b XVC\n";
+    let (exe, words) = build(APP_EXT_VISA, &map);
+    let sym = |n: &str| exe.symbols.iter().find(|s| s.name == n).unwrap().value;
+    assert!((0x78_0000..0x78_2000).contains(&sym("xv2")));
+    let (mut core, mut bus) = boot_stream(&words, &[]);
+    let e = core.run(&mut bus, 200_000, None);
+    assert!(matches!(e.reason, sharc::Stop::Budget), "{:?}", e.reason);
+    check_sections(&exe, (&core, &bus), true);
+    assert_eq!(core.core.pc, sym("done"));
+    assert_eq!(core.read_dm32(sym("out")), Some(0x1234_5678 + 18));
+    assert!(bus.2.is_empty(), "{:x?}", bus.2);
+}
 
 fn traced(core: &mut Sharc) -> TraceLog {
     let log: TraceLog = Default::default();

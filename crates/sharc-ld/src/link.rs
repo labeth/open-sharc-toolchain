@@ -39,8 +39,9 @@ pub(crate) struct Linker<'a> {
 
 /// SHARC+: "After every branch there should be at least 12 48-bit valid instructions in the
 /// code. This extra code should not cross a memory boundary" (PRM 4-13, restrictions related
-/// to the branch predictor). The linker ends each code output section with twelve 48-bit NOPs
-/// (inside its region, so inside one memory block), so the last branch of the code has them.
+/// to the branch predictor). The linker ends each code output section, and each overlay with
+/// code, with twelve 48-bit NOPs (inside its region, so inside one memory block), so the last
+/// branch of the code has them.
 /// A section that fills its region (the IVT) is not padded; another code section must then
 /// start right after it in the same memory.
 pub(crate) const BRANCH_PAD: u32 = 12;
@@ -368,9 +369,9 @@ impl<'a> Linker<'a> {
         let (width, flags, mut align) = merged_attrs(self.inputs, name, members)?;
         let region = &self.mem.regions[ri];
         let m = &self.mem.memories[region.memory];
-        // External ISA code: whole instruction pairs (three 32-bit words each), so the loader
-        // can store it as data words (HWR table 4-9 layout).
-        let ext_code = m.external && width == Width::W48;
+        // External code: whole instruction pairs (three 32-bit words each) or parcel pairs (one
+        // word), so the loader can store it as data words (HWR table 4-9 and page 4-47).
+        let ext_code = m.external && matches!(width, Width::W48 | Width::W16);
         if ext_code {
             align = align.max(2);
         }
@@ -389,7 +390,8 @@ impl<'a> Linker<'a> {
             self.pad(&mut out, ri, ustart);
         }
         if ext_code && out.size % 2 == 1 {
-            out.push(0); // NOP
+            // a NOP: all zeros, or the 16-bit form (PGR 10-26, types 21a and 21c)
+            out.push(u64::from(width == Width::W16 && !flags.nobits));
         }
         self.cursor[ri] = region_end(region, &out, ustart)?;
         self.outs.push(OutSec {
@@ -465,7 +467,12 @@ impl<'a> Linker<'a> {
     fn place_overlay(&mut self, ov: &memory::Overlay, r: Ref, run0: u64) -> Result<u64, LinkError> {
         let s = &self.inputs[r.0].obj.sections[r.1];
         self.check_overlay(r.0, s)?;
-        let (mut out, ustart, uend) = overlay_run_image((self.mem, ov.run), s, run0)?;
+        let (mut out, ustart, mut uend) = overlay_run_image((self.mem, ov.run), s, run0)?;
+        if self.pad_branches {
+            // part of the image: what follows the overlay in the run area is of another one
+            self.pad(&mut out, ov.run, ustart);
+            uend = ustart + u64::from(out.size) * u64::from(out.width.units());
+        }
         let packed = packed_words(s.width, out.size);
         let lma = self.load_image(ov.load, packed, &s.name)?;
         out.lma = Some(lma);

@@ -293,6 +293,28 @@ impl Stream {
     }
 
     // TRLC-LINKS: REQ-TC-030
+    /// VISA code in external memory: short word S is a half of the data word S/2, the lower
+    /// half for an even S (HWR 4-46 to 4-47: the port passes these addresses as they are), so
+    /// it goes out as data words. INIT_L16 has only the short-word views of internal memory.
+    /// The linker gives such sections even start and size.
+    fn external_visa(&mut self, s: &sharc_obj::Section) -> Result<(), BuildError> {
+        if s.addr % 2 == 1 {
+            return Err(BuildError(format!(
+                "section {}: external 16-bit code must start at an even address",
+                s.name
+            )));
+        }
+        let at = (Width::W32, s.addr / 2);
+        if s.flags.nobits {
+            self.zero(at, s.size.div_ceil(2));
+        } else {
+            let words: Vec<u64> = pack16(&s.data).into_iter().map(u64::from).collect();
+            self.section_words(at, &words);
+        }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-030
     /// The words `lo..hi` of a section at `addr`.
     fn contents(&mut self, s: &sharc_obj::Section, (addr, lo, hi): (u32, usize, usize)) {
         if s.flags.nobits {
@@ -319,6 +341,9 @@ impl Stream {
         }
         if external && s.width == Width::W48 {
             return self.external_code(s, (addr, lo, hi));
+        }
+        if external && s.width == Width::W16 {
+            return self.external_visa(s);
         }
         self.contents(s, (addr, lo, hi));
         Ok(())

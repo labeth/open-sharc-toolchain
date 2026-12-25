@@ -136,11 +136,31 @@ impl ItemCx<'_> {
             Item::Data { exprs, hi32 } => self.data(exprs, *hi32, so),
             Item::Float(vals) => self.floats(vals, so),
             Item::Raw(w) => so.out.extend(w.iter().map(|x| x & so.width.mask())),
-            Item::Align(a) => {
-                let pad = (a - self.off % a) % a;
-                so.out.extend(std::iter::repeat_n(0, pad as usize));
-            }
+            Item::Align(a) => self.align(*a, so),
             Item::Fill { n, val } => self.fill(*n, val, so),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-010
+    /// Alignment padding in a VISA section: 16-bit NOPs (PGR 10-26, type 21c), as the code
+    /// before may run into it. A parcel of zeros would be the first of a 48-bit NOP and take
+    /// the instruction after the padding with it.
+    fn align(&self, a: u32, so: &mut SecOut) {
+        let end = self.off.next_multiple_of(a);
+        for off in self.off..end {
+            let cx = Ctx {
+                env: &self.ev,
+                sec: so.si,
+                off: off as i64,
+                allow_undef: false,
+                layout: false,
+                space: Space::Visa,
+                long_only: false,
+                cpu: self.ev.a.cpu,
+            };
+            let nop = parse::assemble(&[Tok::Id("NOP".into())], &cx).expect("NOP parses");
+            debug_assert_eq!(nop.size, 1);
+            self.assembled(&nop, (off, true), so);
         }
     }
 
@@ -153,12 +173,13 @@ impl ItemCx<'_> {
             sec: so.si,
             off: self.off as i64,
             allow_undef: true,
+            layout: false,
             space: if visa { Space::Visa } else { Space::Isa },
             long_only: a.visa_long || a.long_items.contains(&(so.si, self.k)),
             cpu: a.cpu,
         };
         match parse::assemble(toks, &cx) {
-            Ok(x) => self.assembled(&x, visa, so),
+            Ok(x) => self.assembled(&x, (self.off, visa), so),
             Err(m) => {
                 so.b.errors
                     .push(self.err(format!("{m} in '{}'", tok_text(toks))));
@@ -169,15 +190,16 @@ impl ItemCx<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-010, REQ-TC-131
-    fn assembled(&self, x: &Assembled, visa: bool, so: &mut SecOut) {
+    /// The instruction `x` at `off`.
+    fn assembled(&self, x: &Assembled, (off, visa): (u32, bool), so: &mut SecOut) {
         if self.ev.a.cpu.has_dp() && x.reloc.is_some() && matches!(x.insn.kind, Kind::Do { .. }) {
             // bit 23 of the offset field is the loop mode (PRM 15-23), which a 24-bit
             // relocation would overwrite; the body could not be checked either
             so.b.errors
                 .push(self.err("SHARC+: the end of a DO loop must be a label of the same section"));
         }
-        so.code.push(loop_view(x, (self.off, so.si)));
-        so.locs.insert(self.off, self.l.clone());
+        so.code.push(loop_view(x, (off, so.si)));
+        so.locs.insert(off, self.l.clone());
         if let Some(r) = &x.reloc {
             self.insn_reloc(r, (x.size, visa), so);
         }
@@ -439,8 +461,8 @@ impl Assembler {
             .defs
             .iter()
             .filter_map(|(n, d)| match d {
-                Def::Equ(_, l) if self.info.get(n).is_some_and(|i| i.global) => {
-                    Some((n.clone(), l.clone()))
+                Def::Equ(defs) if self.info.get(n).is_some_and(|i| i.global) => {
+                    Some((n.clone(), defs.last()?.l.clone()))
                 }
                 _ => None,
             })
@@ -473,16 +495,16 @@ impl Assembler {
             code: Vec::new(),
             locs: HashMap::new(),
         };
-        for (k, (l, off, item)) in items.iter().enumerate() {
+        for (k, it) in items.iter().enumerate() {
             let ic = ItemCx {
-                ev: self.ev(Some((si, *off))),
-                l,
-                off: *off,
+                ev: self.ev_at(Some((si, it.off)), it.at),
+                l: &it.l,
+                off: it.off,
                 k,
             };
             if !nobits {
-                ic.encode(item, &mut so);
-            } else if !zero_fill(item, &ic.ev) {
+                ic.encode(&it.item, &mut so);
+            } else if !zero_fill(&it.item, &ic.ev) {
                 so.b.errors
                     .push(ic.err("initialised data in a NOBITS section"));
             }
@@ -561,12 +583,17 @@ impl Assembler {
     // TRLC-LINKS: REQ-TC-012
     /// Symbol sizes from `.size`.
     fn symbol_sizes(&self, b: &mut ObjBuild) {
-        for (n, i) in &self.info {
-            let (Some(t), Some(&k)) = (&i.size, b.symidx.get(n)) else {
+        let mut info: Vec<(&String, &SymInfo)> = self.info.iter().collect();
+        info.sort_by_key(|(n, _)| *n);
+        for (n, i) in info {
+            let (Some(d), Some(&k)) = (&i.size, b.symidx.get(n)) else {
                 continue;
             };
-            if let Ok(v) = self.const_expr(t, None) {
-                b.obj.symbols[k].size = v as u32;
+            match self.const_at(&d.toks, d.at) {
+                Ok(v) => b.obj.symbols[k].size = v as u32,
+                Err(m) => b
+                    .errors
+                    .push(format!("{}:{}: error: .size {n}: {m}", d.l.file, d.l.line)),
             }
         }
     }
