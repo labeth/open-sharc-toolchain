@@ -1,13 +1,15 @@
 # Known problems
 
-Correct programs for the thirty-seven known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
-make wrong code. The README says what triggers each fault. To run one:
+Correct programs for thirty-seven faults, from which v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
+make wrong code. `main` compiles all of them right, no release does yet: the test `known_problems` of
+`sharc-cc` runs each at `-O0`, `-O2`, `-Os` and with `-ffast-math`, and for the ADSP-2156x. The ways
+round are for these releases. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
-processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 37 were. None of the faults is fixed in a release yet.
+processor is named; in them `-O0` is the same as `-O2`. Programs 1 to 10 were not run with these
+releases for the ADSP-2156x, programs 11 to 37 were.
 
 ## 1. A program that stops for ever
 
@@ -330,10 +332,10 @@ int main(void)
 
 ## 11. A ring beside steps of 31
 
-`result` is 1403696. With `-O2`: 3803720, on both processors. With `-Os`: right.
+`result` is 1400286. With `-O2`: 3800310, on both processors. With `-Os`: right.
 
 ```c
-int x[512];
+int x[128];
 int *volatile ring = &x[31], *volatile from = &x[0];
 volatile int size = 31, rounds = 16, place = 0;
 
@@ -354,7 +356,7 @@ int result;
 
 int main(void)
 {
-    for (int i = 0; i < 512; i++)
+    for (int i = 0; i < 128; i++)
         x[i] = i;
     result = f(ring, size, from, rounds, place) + x[32] * 100000;
     return 0;
@@ -550,7 +552,7 @@ int main(void)
 
 `result` is 7. With `-O2` and with `-Os`: another number, on both processors.
 
-`f` keeps more values than there are registers. The compiler puts some of them back into the words
+`f` keeps more values than there are registers. These releases put some of them back into the words
 of `state` they came from, in every round of the loop, although the program stores there only after the
 loop. The words are `volatile` here, so not one store may be added. Without `volatile` on `w` the
 same happens. With `SHARC_CC_NO_SPILL_HOME=1` in the environment of `sharc-cc`, `result` is 7.
@@ -615,7 +617,7 @@ int main(void)
 ## 18. Two `volatile` accesses in the wrong order
 
 The order of `volatile` accesses is what the other side sees: an interrupt handler, the DMA, the
-other processor, a register of the chip. The compiler may swap two of them when they go to
+other processor, a register of the chip. These releases may swap two of them when they go to
 different addresses and no jump or call stands between them. An assembly statement between the two,
 `asm("NOP;");`, kept the order in both programs, in all five releases, at `-O2` and `-Os`.
 
@@ -714,9 +716,9 @@ int main(void)
 
 ## 19. A copy of a `volatile` structure
 
-`result` is 1. With `-O2` and with `-Os`: 0, on both processors. `m = box;` reads the words of `box`
-like ordinary memory, so they are read once before the loop, and the loop waits for a message that
-it can never see. Copying member by member, `m.full = box.full, m.word = box.word;`, gave 1 in all
+`result` is 1. With `-O2` and with `-Os`: 0, on both processors. `m = box;` read the words of `box`
+like ordinary memory: once, before the loop, which then waited for a message that it could never
+see. Copying member by member, `m.full = box.full, m.word = box.word;`, gave 1 in all
 five releases, at `-O2` and `-Os`, on both processors.
 
 ```c
@@ -765,7 +767,7 @@ int main(void)
 ## 20. An array in a `volatile` structure
 
 `result` is 7. With `-O2` and with `-Os`: 0, on both processors. The elements of an array in a
-`volatile` structure are `volatile` (C11 6.5.2.3 and 6.7.3), but the compiler takes them for
+`volatile` structure are `volatile` (C11 6.5.2.3 and 6.7.3), but these releases take them for
 ordinary words. With `volatile` at the members, `struct { volatile int full, words[4]; } box;`, or
 with `*(volatile int *)&box.words[2]` in the loop, all five releases gave 7, at `-O2` and `-Os`, on
 both processors.
@@ -868,7 +870,7 @@ were wrong with all five as well, one for SIMD code with v0.3.2, the only releas
 Handlers with the `interrupt` attribute were not run; their code has the same gaps for the data
 registers and for MRF and MRB.
 
-**Way around:** switch interrupts off while such code runs. They are not lost, they wait:
+**Way around in these releases:** switch interrupts off while such code runs. They are not lost, they wait:
 
 ```
 __builtin_sysreg_bit_clr(SYSREG_MODE1, 1u << 12);
@@ -881,9 +883,9 @@ move a calculation across these two lines. With this change all three programs b
 five releases, at `-O2` and `-Os`, on both processors. Keep the function short, since every interrupt
 waits for its end.
 
-`result` is 0 in each program: the number of results that an interrupt changed.
+Each program counts in `result` how many of its results an interrupt changed.
 
-A division. With `-O2`: 12 on the ADSP-2146x and 9 on the ADSP-2156x. With `-Os`: 0.
+A division. `result` is 0. With `-O2`: 12 on the ADSP-2146x and 9 on the ADSP-2156x. With `-Os`: 0.
 
 ```c
 #include <sharc.h>
@@ -1026,7 +1028,7 @@ int main(void)
 ## 23. A word read after it is overwritten
 
 `result` is 828. With `-O2` and with `-Os`: 0, on both processors. The loop reads a word and then
-writes a new value to the same place. The compiler puts both into one instruction,
+writes a new value to the same place. The compiler put both into one instruction,
 `DM(I4, M6) = R2, R0 = PM(I13, M14)`, as if every instruction read memory before it writes. But the
 access over the DM bus comes before the one over the PM bus, so the read gets the new value. The
 other way round, a load over DM and a store over PM, is right. This order follows from the rules for
@@ -1035,9 +1037,8 @@ two accesses to one memory block. For the ADSP-2146x the Programming Reference 2
 the ADSP-2156x the SHARC+ Core Programming Reference 1.5, page 7-14, lists the DM bus before the PM
 bus. Neither shows an example in which both reach the same word.
 
-`open-sharc-sim` has the order of the manuals since 25 December 2026 (commit 21f9ec6). Older
-versions did the PM access first: there this program prints 828, so they hid the fault. With
-`SHARC_SAME_WORD=1` the simulator names the instruction. This was not run on a chip.
+The simulator of that time (`open-sharc-sim`) did the PM access first, and there this program
+prints 828 with these releases too. The 0 comes from the simulator with the order of the manuals.
 
 Way around: a barrier between the read and the write, `asm("" : : : "memory");`. With it `result`
 was 828 in both simulators with all five releases, at `-O2` and `-Os`, on both processors. Making
@@ -1074,16 +1075,16 @@ int main(void)
 
 ## 24. A ring buffer that is changed in place
 
-`result` is 36. With `-O2`: 1033, on both processors. With `-Os`: right. The position goes
-back to 0 at the end of the buffer, and the compiler keeps such a ring in an index register of the
-processor, which goes back by itself. To save an instruction it reads the next word before the step
-to it, as `DM(1, I4)`. That address does not go back: after the last word the program reads the word
-behind the buffer, here the 1000, in place of the first one.
+`result` is 36. With `-O2`: 1033, on both processors. With `-Os`: right. The position goes back to
+0 at the end of the buffer, and the compiler keeps such a ring in an index register of the
+processor, which goes back by itself. To save an instruction these releases read the next word before
+the step to it, as `DM(1, I4)`. That address does not go back: after the last word the program read the
+word behind the buffer, here the 1000, in place of the first one.
 
 By reading the compiler, a write could in the same way reach the word before the buffer. No program
 that does so has been seen.
 
-This is not fixed yet. Way around: set the environment variable `SHARC_CC_SLOTPAIR=norebase` for
+Way around: set the environment variable `SHARC_CC_SLOTPAIR=norebase` for
 `sharc-cc`. With it `result` was 36 with all five releases, at `-O2` and `-Os`, on both processors.
 
 ```c

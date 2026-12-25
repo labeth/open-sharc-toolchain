@@ -48,15 +48,17 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
    because inputs have their 8 LSBs cleared). `int -> float` relies on `FLOAT` (exact at the
    40-bit boundary, PGR 11-37) followed by `RND`. The simulator owner agrees (sharc 4d7791a);
    the other float operations keep the PGR 3-37 input truncation.
+   If the chip cuts the input first, a conversion truncates (one unit in the last place). PGR 3-37
+   cuts inputs only with RND32 set, so `RND` with RND32 clear would not depend on the reading.
 2. **Register-to-register moves (type 5) carry all 40 bits** of a data register (used to
    select between two extended values before `RND`). Not stated explicitly in the PGR.
 3. **`COMP(Fx, Fy)` with a NaN operand (PGR 11-29)**: AZ and AN are assumed cleared (AI set);
    the simulator makes the same assumption.
    The backend only tests EQ, NE, LT and LE after a float compare (operands swapped for > and
    >=), so C relational operators are false and `!=` true for NaN under that assumption.
-4. **Multiplier rounding tie-break (PGR 3-16, 3-38)**: "round to nearest" at bit 32 is
-   modelled as ties-to-even, per the IEEE wording of the rounding-mode section. ADSP-21xx
-   parts used biased rounding; if SHARC does too, `(SSFR)`/`RND MRF` differ on exact ties.
+4. **Multiplier rounding tie-break (PGR 3-39; resolved)**: a result exactly halfway goes to the
+   value "that has an LSB equal to zero", and the modes "also apply for fixed-point multiplier
+   operations on fractional data": ties to even, as `sir::arith` has it.
 5. **`MRF = Rx * Ry (SSFR)` into MR**: whether the low 32 bits are cleared after rounding is
    not stated; the compiler only extracts bits 63..32 after rounding, which is the same
    either way.
@@ -70,8 +72,10 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
 9. **`MIN`/`MAX` with NaN (PGR 11-46, 11-47)**: NaN returns all ones (stated). +0/-0 is
    resolved by the text: MIN returns -0 and MAX +0 (denormals flushed first); `sir::arith`
    follows it (it used to return Fy, found by the array-loop random tests in the simulator).
-10. **Circular-buffer wrap test (PGR 6-22)**: the comparison symbol is lost in the text; we
-    use `I + M >= B + L` for positive M and `I + M < B` for negative M.
+10. **Circular-buffer wrap test (PGR 6-23; resolved)**: the comparison symbol is lost in the text
+    taken out of the manual, but stands on the printed page (rev 2.4): a positive M wraps when
+    `I + M >= B + L`, a negative M when `I + M < B`, and |M| must be less than L. The compiler and
+    the simulator do that.
 11. **Accelerators (HWR rev 1.1), libsharc-rt `accel.c`**: (a) chain pointer target: tables
     3-19..3-22 list CP+0x0..+0xC, page 3-35 says CP points to the highest TCB address (used);
     (b) ICFIR/ICIIR is called "count" in the TCB tables but drawn as a circular length in
@@ -117,6 +121,7 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
     mode. Table 2-3 lists Sn as universal registers; we assume the transfer moves all 40 bits
     like `Rx = Ry` (only the upper 32 matter for 32-bit floats; the default rounding mode
     keeps the low 8 bits zero).
+    The swap `Rx <-> Sy` is stated to move 40 bits (PGR 2-7), a transfer is not.
 14. **Alias checks and address wrap-around**: the versioned-loop checks compare 32-bit
     word addresses with signed `COMP`; a pointer range that would wrap past address 0 or
     2^31 over the trip count (not possible for arrays in the 2146x memory map) is not handled.
@@ -150,13 +155,14 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
     the wrapped difference. `__sharc_fdiv` computes its remainder modulo 2^32 and uses `PASS`
     (AV cleared) before testing. mirsim evaluates `LT` as `AN and not AZ`; the compiler only
     branches on `COMP`/`PASS` results and float compares, where the two agree.
-21. **Scalar promotion of loop memory (sir `promote_loop_memory`)**: the word is loaded
-    before the loop even when the body never runs, and written back at the exits even when
-    no iteration stored it (with its unchanged value). Both are invisible to a program
-    without data races (non-volatile accesses only; volatile and MMIO accesses are never
-    promoted), but an interrupt handler that writes the same non-volatile word while the loop
-    runs would see its write lost. Pointers are assumed to stay inside the object they were
-    derived from (C11 6.5.6p8).
+21. **Scalar promotion of loop memory (sir `promote_loop_memory`, resolved)**: until 2026-12-24
+    the word was loaded before the loop even when no round read it, and stored at the exits even
+    when no round stored it. The one read a register of the chip where `p` was null in
+    `if (p) *p += x;`, the other undid what an interrupt handler had written (problem 16 of
+    docs/known-problems.md). Now a word is stored only on ways on which the loop stores it, and
+    loaded ahead only where it surely exists (REQ-TC-1621). A word of a `noalias` parameter may be
+    stored again: that promise excludes a handler too. Pointers are assumed to stay inside the
+    object they were derived from (C11 6.5.6p8).
 22. **f40 and loop promotion (resolved)**: random simulator seed 5075 failed because the
     optimised IR differed from the unoptimised one, not because of the simulator: the
     promoted f40 word was loaded before a loop that never stored it and written back after,
@@ -207,6 +213,19 @@ against the `sharc` simulator where possible (`crates/sharc-cc/tests/arith_vs_si
     `fold_ptradd_of_constant_pointer` are the regressions. A scan of the project's application
     and libsharc-rt C at -O2, -Os and -ffast-math found no fold that fired: their MMIO goes through
     `*pREG` pointers without offsets or integer address arithmetic.
+27. **Precautions without a program that needs them**: (a) `latch/ver.rs` compares the ranges
+    that the accesses of a loop's rounds span. A header runs once more than the rounds, but only
+    loops whose header has no memory access come that far (`ran_parts`), so no access lies
+    outside the ranges. (b) `clock/resident.rs` places a kernel in the reserve of the function
+    without a test that the loop's instance is the object the reserve names. That takes a
+    function with two `noalias` parameters and a reserve, which only SIR text can state: C has
+    no way to say either.
+28. **CLIP of 0x80000000 (PGR 11-22)**: the manual compares "the absolute value of the operand in
+    Rx" with that of Ry and does not say what happens to 0x80000000, whose absolute value 32 bits
+    do not hold. The simulator, `sir` and the proofs take the limit with the sign, `-|y|`; a chip
+    whose absolute value wraps would leave 0x80000000 as it is. The compiler makes no integer
+    CLIP from C: a clamp is MIN and MAX, which are defined for every value. (`-fegraph` made one
+    of a clamp to -n..n up to v0.3.2.) Only `clip` in SIR text still becomes the instruction.
 
 
 ## sharc-wcet (WCET analysis)

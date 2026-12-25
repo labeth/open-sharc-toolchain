@@ -15,9 +15,10 @@ inspect, measure and verify the result. Two chips are supported:
 The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP-2156x, use
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
-> **Known problem: this compiler can turn a correct program into wrong code, at every `-O` setting,
-> `-O0` included.** Thirty-seven such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
-> rely on its results without checking them. See [Known problems](#known-problems).
+> **Do not use v0.1.0 to v0.3.2.** They can turn a correct program into wrong code, at every `-O`
+> setting. The thirty-seven known faults are corrected in this source, but not in a release yet:
+> build the tools from here ([Known problems](#known-problems)). Compile your sources again: object
+> files made with a release keep the wrong code.
 
 ## Why this exists
 
@@ -64,7 +65,7 @@ cd open-sharc-toolchain
 cargo build --release          # the tools land in target/release/
 ```
 
-Or download a release instead of building: each
+A release can be downloaded instead, but every release so far has the faults named above. Each
 [release](https://github.com/labeth/open-sharc-toolchain/releases) has an archive of the
 tools for x86-64 Linux and a `SHA256SUMS` file. The tools need no other files: the run-time
 library, headers and memory descriptions are built into them.
@@ -76,7 +77,7 @@ export PATH=$PWD/open-sharc-toolchain-v0.3.2-x86_64-linux/bin:$PATH
 ```
 
 Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each
-release contains is in `docs/releases/` (the latest: `docs/releases/v0.3.2.md`).
+release contains is in `docs/releases/` (for the coming one: `docs/releases/v0.4.0.md`).
 
 ### Your first program
 
@@ -146,6 +147,25 @@ backtrace).
 
 To measure instead of debug, `sharc-dbg --profile gain.elf` prints the cycle count, where the
 stalls came from, and the cycles spent in each function and hardware loop.
+
+### Settings
+
+| setting | code |
+|---|---|
+| none, `-O`, `-O1`, `-O2`, `-O3` | for speed |
+| `-Os` | for size |
+| `-O0` | without the optimiser: large and slow, to compare the results of the others with |
+| `-ffast-math`, with any of them | quick division of `float`, sums in another order |
+
+The run-time library is the same at every setting. With `-ffast-math` a quotient of two `float`
+values is up to 3 units in the last place off in the simulator and up to 4 on a chip, and `x / 0` is
+not a number. A whole quotient can therefore come out just below the whole number, and
+`(int)(a / b)` or `floorf(a / b)` one lower than without it. Add half a step before you round down, or
+leave the option out where that counts.
+
+Compiling a source from somebody else? It can name any file that you may read, with `#include` or in
+an `asm`. `sharc-cc --read-within=DIR` reads files in that folder and below it only; give it once for
+each folder. It does not reach Faust programs: Faust opens any file and address that one names.
 
 ### Audio programs written in Faust
 
@@ -366,16 +386,15 @@ verified on a real chip yet.
 
 ### Known problems
 
-The compiler can turn a correct program into wrong code without a message, at every `-O` setting.
-`-O0` does not turn the optimiser off: `-O`, `-O0`, `-O1` and `-O3` all mean `-O2`, the default.
+v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2 have the thirty-seven faults below: they turn a correct
+program into wrong code without a message. **Each of the thirty-seven is corrected on `main`; no release
+has the corrections yet.** Until there is one, build the tools from `main`, or use the way round
+where [`docs/known-problems.md`](docs/known-problems.md) gives one. It has a complete program for each; a test runs all of them at every setting, on
+both processors. The runs were in the simulator, not on a chip. The first ten were compiled for the
+ADSP-2146x at every setting; with these releases they were not run for the ADSP-2156x. The five
+releases gave the same results:
 
-Thirty-seven faults are known. For each there is a complete program in
-[`docs/known-problems.md`](docs/known-problems.md). All were run in the simulator only, not on a
-chip. The first ten were compiled for the ADSP-2146x with v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
-at every setting; with these releases they were not run for the ADSP-2156x. The five releases gave
-the same results:
-
-| | what triggers it | what goes wrong | no option, `-O`, `-O0` to `-O3` | `-Os` |
+| | what triggers it | what goes wrong | no option, `-O` to `-O3`, `-O0` | `-Os` |
 |---|---|---|---|---|
 | 1 | some nested loops over two running values, with work after the inner loop | the program stops for ever | wrong | right |
 | 2 | `for (; i <= n; i++)` with a second way out, `n` the largest integer | the loop does not run | wrong | wrong |
@@ -388,7 +407,7 @@ the same results:
 | 9 | the same with an inner loop, and a store just after it | wrong number of rounds | wrong | right |
 | 10 | pointers to overlapping structures or unions that move in a loop | wrong memory contents | wrong | right |
 
-The other twenty-seven were compiled with the same five releases for both processors, with `-O2` and with
+The others were compiled with the same five releases for both processors, with `-O2` and with
 `-Os`. The remaining `-O` settings were not run; they mean `-O2`. Where nothing else is said, the
 five releases gave the same results:
 
@@ -422,91 +441,20 @@ five releases gave the same results:
 | 36 | `_Fract` compared with an integer | the integer is cut to the range of `_Fract` first | wrong | wrong | wrong | wrong |
 | 37 | a loop that stores one value in two variables that are read only after it | both keep the value from before the loop | wrong | wrong | wrong | wrong |
 
-In fault 16 the word is also read before the loop although `c` is false. If `p` is not a valid
-address then, that reads whatever is there, a register of the chip for example.
+In fault 16 the word was also read before the loop although `c` is false. If `p` is not a valid
+address then, that read whatever is there, a register of the chip for example. Fault 18 stands for
+two programs, one that is wrong on the ADSP-2146x and one on the ADSP-2156x. The simulator of that
+time hid fault 23: it did the PM access of an instruction before the DM access. Tests that
+passed there with these releases do not rule it out.
 
-Fault 17 did not appear in any of the five releases when the environment variable
-`SHARC_CC_NO_SPILL_HOME=1` was set for `sharc-cc`.
+The compiler now follows the `volatile` accesses of each function from the front end to the last
+instruction. If a pass changes their number or their order, it ends with an error instead of
+writing code ([`docs/translation-validation.md`](docs/translation-validation.md) says what this
+check does not see).
 
-Fault 18 matters to everybody who writes a driver, a mailbox or a DMA set-up. Its row stands for two
-programs, one that is wrong on the ADSP-2146x and one on the ADSP-2156x; "right" does not mean that
-the setting keeps the order. Until it is fixed, put `asm("NOP;");` between two `volatile` accesses
-whose order matters, and look at the generated assembly (`-S`). It kept the order in both programs.
-
-**Faults 19 and 20: if you have a `volatile` structure with an array in it, or copy a `volatile`
-structure, `volatile` does not work there.** Both are common in drivers. Write `volatile` at the
-members instead, and copy member by member:
-
-```c
-volatile struct { int full, words[4]; } box;    /* wrong code for box.words[k] */
-struct { volatile int full, words[4]; } box;    /* right in our program */
-
-m = box;                                        /* wrong code */
-m.full = box.full, m.word = box.word;           /* right in our program */
-```
-
-Fault 21 did not appear in any of the five releases when the environment variable `SIR_EVGATE=0`
-was set for `sharc-cc`.
-
-**Fault 22 concerns every program that installs an interrupt handler.** The error is rare, because the
-interrupt has to come at the wrong moment. Until it is fixed, put the calculation into a function that
-is not inlined, and switch interrupts off around its call:
-
-```c
-__builtin_sysreg_bit_clr(SYSREG_MODE1, 1u << 12);
-float y = calculate(x);
-__builtin_sysreg_bit_set(SYSREG_MODE1, 1u << 12);
-```
-
-An interrupt that comes meanwhile waits until the end. With this the programs for fault 22 gave right
-results with all five releases.
-
-**Fault 23: the simulator hid it, so a program that gave right results there may still fail on a
-chip.** One instruction can access memory over two buses, DM and PM. By the manuals the DM
-access comes first. `open-sharc-sim` does it so since 25 December 2026; older versions did the PM
-access first. Update the simulator and run your programs again. With `SHARC_SAME_WORD=1` it names
-each instruction whose two accesses met in one word:
-
-```text
-$ SHARC_SAME_WORD=1 ../open-sharc-sim/target/release/sharc-dbg gain.elf
-sharc: same word: DM stores 0xb202f, PM loads 0xb202f at 0x8d6dd: DM(I4, M6) = R2, R0 = PM(I13, M14)
-```
-
-A store over DM with a load over PM, as here, is what this fault makes. The report sees only what the
-run reaches. For the rest, look in the generated assembly (`-S`) for such instructions. They are
-wrong only where both accesses can reach the same word. Until the compiler is fixed, put a barrier
-between the read and the write. With it our program gave the right result with all five releases:
-
-```c
-int old = read[0];
-asm("" : : : "memory");
-write[0] = last;
-```
-
-Fault 24 is not fixed yet. Set the environment variable `SHARC_CC_SLOTPAIR=norebase` for `sharc-cc`:
-with it the program gave the right result with all five releases, on both processors.
-
-Faults 25 to 37 are not fixed yet either. For each of them
-[`docs/known-problems.md`](docs/known-problems.md) has a way round, a small change of the source with
-which our program was right with all five releases; only for fault 29 in v0.1.0 none is known. Some of
-these faults come from ordinary C:
-
-- **25 to 27, 37:** counters and sums in loops: a value kept from before a step, or one value in two
-  variables.
-- **28, 29, 31:** a value of two words (40 or 64 bits) and an access to one word or byte of it.
-- **30:** a function that an interrupt handler and the program both call. Give the handler a copy of
-  its own.
-- **32 and 34:** initialisers. `char text[8] = "ab";` inside a function leaves the end of the
-  array as it was in memory.
-- **33, 35, 36:** `unsigned _Fract` divided by an integer, constants of `unsigned _Accum`, `_Fract`
-  compared with an integer.
-
-`-Os` is not a way round: it has twenty-two of the thirty-seven faults (one of them in
-v0.1.0 only), and "right" is the result of one program, not a promise. No setting is known that avoids
-all of them. The search goes on, so the list may grow. Fixed versions follow.
-
-Until then, compare the results of your program with those of another compiler or with values you
-know, and do not use its output where a wrong result can do damage.
+Other faults of this kind may exist. To look for one in your own program, compile it also with
+`-O0`, which leaves the optimiser out, and compare the results; "Settings" above says what else may
+differ. Do not use the output where a wrong result can do damage.
 
 Known gaps and open questions are in `docs/open-questions.md`. Contributions are welcome: please read
 `CONTRIBUTING.md` first, because everything here must come from public documentation.

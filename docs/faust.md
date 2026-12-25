@@ -220,8 +220,13 @@ translates Faust's imperative IR to sir with C's meaning: binary32, the evaluati
 the C text Faust prints (a right-nested `a + (b + c)` that Faust prints without parentheses is
 computed `(a + b) + c`, as the C compiler does), and the C library through `<math.h>` wrappers
 (sharc-cc `.sir` input, `crates/sharc-cc/src/sirin.rs`). It states what Faust knows as sir facts
-(REQ-TC-150): `noalias` on the DSP and buffer pointers, `ronly` on the fields `compute` does not
-write, `ring` on power-of-two delay lines, `private init_const` tables, `init` functions.
+(REQ-TC-150): `noalias` on the DSP pointer and on the two arrays of buffer pointers, `ronly` on the
+fields `compute` does not write, `ring` on power-of-two delay lines, `private init_const` tables,
+`init` functions.
+
+`noalias` is a promise that the program has to keep: no interrupt handler, no DMA and no second
+processor touches this memory during the call. The compiler may keep its words in registers and store
+them again unchanged. Write the controls and read the meters between two calls of `compute`.
 
 **Event regions** (REQ-TC-152). A state word that changes only when a clock is set
 (`X[0] = c ? e : X[1]`, Faust's sample-and-hold) is updated inside `if (c)` together with the
