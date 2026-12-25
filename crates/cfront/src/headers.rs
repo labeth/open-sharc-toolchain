@@ -375,7 +375,7 @@ const STDFIX: &str = r#"#ifndef __CFRONT_STDFIX_H
 #define __CFRONT_STDFIX_H
 /* ISO/IEC TR 18037 fixed-point types on this target:
    all _Fract sizes are 1.31 signed (0.32 unsigned), one word;
-   _Accum is the 80-bit multiplier accumulator, s16.63 (unsigned 16.64), three words. */
+   _Accum is the 80-bit multiplier accumulator, s16.63 (unsigned 16.63), three words. */
 #define fract _Fract
 #define accum _Accum
 #define sat _Sat
@@ -388,9 +388,9 @@ const STDFIX: &str = r#"#ifndef __CFRONT_STDFIX_H
 #define SACCUM_FBIT 63
 #define ACCUM_FBIT 63
 #define LACCUM_FBIT 63
-#define USACCUM_FBIT 64
-#define UACCUM_FBIT 64
-#define ULACCUM_FBIT 64
+#define USACCUM_FBIT 63
+#define UACCUM_FBIT 63
+#define ULACCUM_FBIT 63
 #define SACCUM_IBIT 16
 #define ACCUM_IBIT 16
 #define LACCUM_IBIT 16
@@ -416,7 +416,7 @@ const STDFIX: &str = r#"#ifndef __CFRONT_STDFIX_H
 #define ACCUM_MAX 65536.0k
 #define ACCUM_EPSILON 0.000000000000000000108420217248550443400745280086994171142578125k
 #define UACCUM_MAX 65536.0uk
-#define UACCUM_EPSILON 0.0000000000000000000542101086242752217003726400434970855712890625uk
+#define UACCUM_EPSILON 0.000000000000000000108420217248550443400745280086994171142578125uk
 #endif
 "#;
 

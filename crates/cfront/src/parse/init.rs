@@ -38,11 +38,52 @@ struct Slot<'t> {
     bf: Option<BitField>,
 }
 
+/// The stores of one initializer, in the order of its list.
+#[derive(Default)]
+struct Stores {
+    /// Each store with its size in words.
+    items: Vec<(InitItem, u64)>,
+    /// The end of the words stored so far.
+    end: u64,
+    /// The member each union (by word offset and type) was last given.
+    member: BTreeMap<(u64, RecordId), usize>,
+}
+
+impl Stores {
+    // TRLC-LINKS: REQ-TC-051
+    fn push(&mut self, item: InitItem, size: u64) {
+        self.end = self.end.max(item.offset + size);
+        self.items.push((item, size));
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// Forgets what the `size` words from `off` on were given: the initializer that follows is
+    /// for all of them, and what it leaves out is zero (6.7.9p19, p21). `zero` stores a zero in
+    /// a word that the copy of a larger object covers, and so stays.
+    fn restart(&mut self, (off, size): (u64, u64), zero: impl Fn(u64) -> InitItem) {
+        if off >= self.end {
+            return;
+        }
+        let range = off..off + size;
+        let inside = |i: &InitItem, n: u64| i.offset >= range.start && i.offset + n <= range.end;
+        self.items.retain(|(i, n)| !inside(i, *n));
+        self.member.retain(|(o, _), _| !range.contains(o));
+        let copied = |k: u64| {
+            let mut left = self.items.iter();
+            left.any(|(i, n)| (i.offset..i.offset + n).contains(&k))
+        };
+        let zeros: Vec<InitItem> = range.clone().filter(|k| copied(*k)).map(zero).collect();
+        for z in zeros {
+            self.push(z, 1);
+        }
+    }
+}
+
 /// The entries of one brace list being consumed (`pos` the next one) and the stores produced.
 struct Feed<'a> {
     entries: &'a [InitEntry],
     pos: usize,
-    out: &'a mut Vec<InitItem>,
+    out: &'a mut Stores,
 }
 
 impl Feed<'_> {
@@ -91,6 +132,16 @@ impl RecInit {
         }
         let union_done = self.rec.kind == RecordKind::Union && self.done_union;
         union_done || (self.rec.flexible && self.fi == self.rec.fields.len() - 1)
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// Member `fi` has been initialised: on to the next one.
+    fn leave_member(&mut self, out: &mut Stores) {
+        if self.rec.kind == RecordKind::Union {
+            out.member.insert((self.off, self.rid), self.fi);
+        }
+        self.fi += 1;
+        self.done_union = true;
     }
 }
 
@@ -211,7 +262,9 @@ impl Parser<'_> {
             self.add_global(id);
             None
         } else {
-            let zero_fill = matches!(syn, InitSyn::List(..));
+            // A brace list or a string shorter than the array: the rest is zero (6.7.9p21).
+            let short = ty.is_array() && self.size_of(&ty).is_some_and(|n| n > items.len() as u64);
+            let zero_fill = short || matches!(syn, InitSyn::List(..));
             Some(LocalDecl {
                 sym: id,
                 init: Some(Init { zero_fill, items }),
@@ -228,17 +281,17 @@ impl Parser<'_> {
         syn: InitSyn,
         loc: Loc,
     ) -> (Type, Vec<InitItem>) {
-        let mut out = Vec::new();
+        let mut out = Stores::default();
         let ty = ty.clone();
         if !self.can_initialize(&ty, loc) {
-            return (ty, out);
+            return (ty, Vec::new());
         }
         let unknown = matches!(ty.kind, TypeKind::Array(_, None));
         let ty = match self.resolve_syn(&ty, syn, &mut out) {
             Some(n) if unknown => with_len(&ty, n),
             _ => ty,
         };
-        (ty, out)
+        (ty, out.items.into_iter().map(|(i, _)| i).collect())
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -259,7 +312,7 @@ impl Parser<'_> {
     // TRLC-LINKS: REQ-TC-051
     /// The stores of `syn` for an object of type `ty`; the array length used by a string or a
     /// brace list for an aggregate.
-    fn resolve_syn(&mut self, ty: &Type, syn: InitSyn, out: &mut Vec<InitItem>) -> Option<u64> {
+    fn resolve_syn(&mut self, ty: &Type, syn: InitSyn, out: &mut Stores) -> Option<u64> {
         let slot = Slot {
             ty,
             off: 0,
@@ -290,7 +343,7 @@ impl Parser<'_> {
         &mut self,
         slot: Slot,
         (entries, l): (Vec<InitEntry>, Loc),
-        out: &mut Vec<InitItem>,
+        out: &mut Stores,
     ) -> Option<u64> {
         let ty = slot.ty;
         if let Some(e) = self.braced_string(ty, &entries) {
@@ -309,12 +362,7 @@ impl Parser<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    fn braced_scalar(
-        &mut self,
-        slot: Slot,
-        (entries, l): (Vec<InitEntry>, Loc),
-        out: &mut Vec<InitItem>,
-    ) {
+    fn braced_scalar(&mut self, slot: Slot, (entries, l): (Vec<InitEntry>, Loc), out: &mut Stores) {
         let mut it = entries.into_iter();
         let Some(first) = it.next() else {
             self.zero_scalar(slot, l, out);
@@ -337,7 +385,7 @@ impl Parser<'_> {
 
     // TRLC-LINKS: REQ-TC-051
     /// `{}` for a scalar: zero.
-    fn zero_scalar(&mut self, slot: Slot, l: Loc, out: &mut Vec<InitItem>) {
+    fn zero_scalar(&mut self, slot: Slot, l: Loc, out: &mut Stores) {
         let z = Expr {
             kind: ExprKind::IntConst(0),
             ty: Type::int_(),
@@ -345,12 +393,7 @@ impl Parser<'_> {
             loc: l,
         };
         let v = self.convert_to(z, slot.ty);
-        out.push(InitItem {
-            offset: slot.off,
-            ty: item_type(slot.ty),
-            bitfield: slot.bf,
-            value: v,
-        });
+        self.store(slot, v, out);
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -387,7 +430,7 @@ impl Parser<'_> {
     // TRLC-LINKS: REQ-TC-051
     /// Stores a string literal into a character array; returns the length
     /// used for an unknown-size array.
-    fn string_init(&mut self, (ty, off): (&Type, u64), e: Expr, out: &mut Vec<InitItem>) -> u64 {
+    fn string_init(&mut self, (ty, off): (&Type, u64), e: Expr, out: &mut Stores) -> u64 {
         let ExprKind::StringLit(sid) = e.skip_noop().kind else {
             return 0;
         };
@@ -405,31 +448,46 @@ impl Parser<'_> {
         let k = el.int_kind().unwrap_or(IntKind::Char);
         for (i, &v) in vals.iter().take(n as usize).enumerate() {
             let val = crate::parse::consteval::norm_int(v as i128, k);
-            out.push(InitItem {
+            let value = Expr {
+                kind: ExprKind::IntConst(val),
+                ty: el.clone(),
+                lvalue: false,
+                loc: e.loc,
+            };
+            let item = InitItem {
                 offset: off + i as u64,
                 ty: el.clone(),
                 bitfield: None,
-                value: Expr {
-                    kind: ExprKind::IntConst(val),
-                    ty: el.clone(),
-                    lvalue: false,
-                    loc: e.loc,
-                },
-            });
+                value,
+            };
+            out.push(item, 1);
         }
         len
     }
 
     // TRLC-LINKS: REQ-TC-051
-    fn scalar_or_record(&mut self, slot: Slot, e: Expr, out: &mut Vec<InitItem>) {
+    fn scalar_or_record(&mut self, slot: Slot, e: Expr, out: &mut Stores) {
         let e = self.rvalue(e);
         let v = self.assign_convert(e, slot.ty, "initialization");
-        out.push(InitItem {
+        self.store(slot, v, out);
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The store of `value` to `slot`.
+    fn store(&self, slot: Slot, value: Expr, out: &mut Stores) {
+        let item = InitItem {
             offset: slot.off,
             ty: item_type(slot.ty),
             bitfield: slot.bf,
-            value: v,
-        });
+            value,
+        };
+        out.push(item, self.size_of(slot.ty).unwrap_or(1));
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// [`Stores::restart`] for the sub-object of type `ty` at `off`.
+    fn restart(&self, (ty, off): (&Type, u64), out: &mut Stores) {
+        out.restart((off, self.size_of(ty).unwrap_or(0)), zero_word);
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -474,15 +532,12 @@ impl Parser<'_> {
 
     // TRLC-LINKS: REQ-TC-051
     /// [`Self::init_sub`] from a brace list.
-    fn braced_sub(
-        &mut self,
-        slot: Slot,
-        (inner, l): (Vec<InitEntry>, Loc),
-        out: &mut Vec<InitItem>,
-    ) {
+    fn braced_sub(&mut self, slot: Slot, (inner, l): (Vec<InitEntry>, Loc), out: &mut Stores) {
         if let Some(e) = self.braced_string(slot.ty, &inner) {
+            self.restart((slot.ty, slot.off), out);
             self.string_init((slot.ty, slot.off), e, out);
         } else if slot.ty.is_array() || slot.ty.is_record() {
+            self.restart((slot.ty, slot.off), out);
             let mut feed = Feed {
                 entries: &inner,
                 pos: 0,
@@ -521,6 +576,7 @@ impl Parser<'_> {
     fn array_from_expr(&mut self, slot: Slot, e: Expr, feed: &mut Feed) {
         if self.is_string_for_array(slot.ty, &e) {
             feed.pos += 1;
+            self.restart((slot.ty, slot.off), feed.out);
             self.string_init((slot.ty, slot.off), e, feed.out);
             return;
         }
@@ -669,9 +725,9 @@ impl Parser<'_> {
                         off: r.off + f.offset,
                         bf: f.bitfield,
                     };
+                    self.enter_member(r, feed.out);
                     self.init_sub(slot, feed, d);
-                    r.fi += 1;
-                    r.done_union = true;
+                    r.leave_member(feed.out);
                 }
             }
         }
@@ -704,6 +760,7 @@ impl Parser<'_> {
     fn init_member_path(&mut self, r: &mut RecInit, (path, d): (&[usize], usize), feed: &mut Feed) {
         r.fi = path[0];
         let f = r.rec.fields[r.fi].clone();
+        self.enter_member(r, feed.out);
         if path.len() > 1 {
             // Inside an anonymous member: let it resolve the name.
             self.init_aggregate((&f.ty, r.off + f.offset), feed, (false, Some(d)));
@@ -715,8 +772,16 @@ impl Parser<'_> {
             };
             self.init_sub(slot, feed, d + 1);
         }
-        r.fi += 1;
-        r.done_union = true;
+        r.leave_member(feed.out);
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// Member `r.fi` is initialised next: a union that held another member starts again.
+    fn enter_member(&self, r: &RecInit, out: &mut Stores) {
+        let held = out.member.get(&(r.off, r.rid));
+        if r.rec.kind == RecordKind::Union && held.is_some_and(|m| *m != r.fi) {
+            self.restart((&Type::new(TypeKind::Record(r.rid)), r.off), out);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -899,6 +964,24 @@ fn elided_depth(feed: &Feed, owner: bool, start: Option<usize>) -> Option<usize>
     }
     let n = feed.entries.get(feed.pos)?.desig.len();
     (n > 0).then_some(n)
+}
+
+// TRLC-LINKS: REQ-TC-051
+/// A zero stored to the word at `offset`.
+fn zero_word(offset: u64) -> InitItem {
+    let ty = Type::int_();
+    let value = Expr {
+        kind: ExprKind::IntConst(0),
+        ty: ty.clone(),
+        lvalue: false,
+        loc: Loc::default(),
+    };
+    InitItem {
+        offset,
+        ty,
+        bitfield: None,
+        value,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-051

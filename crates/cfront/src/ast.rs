@@ -37,6 +37,8 @@ pub struct Target {
     pub long_double: FloatFormat,
     /// Functions are optimised for size unless their attributes say otherwise (`-Os`).
     pub opt_size: bool,
+    /// No function goes through the optimiser (sir `FuncAttrs::no_opt`).
+    pub no_opt: bool,
     /// File-wide size controls copied to every function (`sir::FuncAttrs`):
     /// `-fno-unroll-loops`, `-fno-version-loops`, `-fno-inline-functions`, `-fno-simd`,
     /// `-fno-modulo-sched`.
@@ -49,8 +51,6 @@ pub struct Target {
     pub circbuf: bool,
     /// `-fsplit-streams` (sir `split_streams`).
     pub split_streams: bool,
-    /// `-fpair-streams` (sir `pair_streams`).
-    pub pair_streams: bool,
     /// `-fno-index-spans` (sir `span`).
     pub no_index_spans: bool,
     /// `-fno-wrapped-rings` (sir `wrapped_rings` off without `-fcircbuf`).

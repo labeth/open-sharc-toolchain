@@ -17,6 +17,7 @@ use sir::build::{Builder, InstHead};
 use sir::{Block, Cond, Flags, Imm, InitWord, Opcode, Sig, Space, Type, Value};
 use std::collections::BTreeMap;
 
+mod fixed;
 mod floatabi;
 
 /// A lowering error (construct not supported yet).
@@ -270,6 +271,20 @@ impl<'a> Cx<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-051
+    /// Whether `t` is volatile, or a member or an element of it is.
+    fn volatile_inside(&self, t: &CType) -> bool {
+        t.quals.is_volatile
+            || match &t.kind {
+                TypeKind::Array(elem, _) => self.volatile_inside(elem),
+                TypeKind::Record(id) => {
+                    let mut members = self.tu.record(*id).fields.iter();
+                    members.any(|f| self.volatile_inside(&f.ty))
+                }
+                _ => false,
+            }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
     /// The `sir` signature of a function type. Aggregate parameters are passed by address,
     /// an aggregate result through a hidden first pointer parameter.
     fn sig_of(&self, t: &CType) -> Result<Sig, String> {
@@ -458,6 +473,7 @@ fn set_fn_attrs(attrs: &mut sir::FuncAttrs, fsym: &Symbol, t: &Target) {
     attrs.fast_interrupt = fast_interrupt(fsym);
     attrs.noreturn = fsym.noreturn;
     attrs.opt_size = opt_size_of(&fsym.attrs, t.opt_size);
+    attrs.no_opt = t.no_opt;
     attrs.no_unroll = t.no_unroll;
     attrs.no_version = t.no_version;
     attrs.no_inline = t.no_inline;
@@ -465,7 +481,6 @@ fn set_fn_attrs(attrs: &mut sir::FuncAttrs, fsym: &Symbol, t: &Target) {
     attrs.no_pipeline = t.no_pipeline;
     attrs.circbuf = t.circbuf && !attrs.opt_size;
     attrs.split_streams = t.split_streams && !attrs.opt_size;
-    attrs.pair_streams = t.pair_streams && !attrs.opt_size;
     attrs.no_index_spans = t.no_index_spans;
     attrs.no_wrapped_rings = t.no_wrapped_rings;
     attrs.wcet_safe = t.wcet_safe;
@@ -509,6 +524,19 @@ const ARITH_OPS: [(BinOp, Opcode); 10] = [
     (BinOp::BitXor, Opcode::Xor),
     (BinOp::BitOr, Opcode::Or),
 ];
+
+// TRLC-LINKS: REQ-TC-051
+/// The condition that the comparison `op` tests.
+fn cond_of(op: BinOp) -> Cond {
+    match op {
+        BinOp::Lt => Cond::Lt,
+        BinOp::Gt => Cond::Gt,
+        BinOp::Le => Cond::Le,
+        BinOp::Ge => Cond::Ge,
+        BinOp::Eq => Cond::Eq,
+        _ => Cond::Ne,
+    }
+}
 
 // TRLC-LINKS: REQ-TC-051
 /// A lowering error without a location (the caller's expression is not at hand).
@@ -562,8 +590,32 @@ struct LVal {
 #[derive(Clone, Copy)]
 enum RVal {
     Scalar(Value),
-    Agg(Value),
+    Agg(Agg),
     Void,
+}
+
+/// The flags of a memory access that is volatile or not.
+// TRLC-LINKS: REQ-TC-051
+fn volatile(vol: bool) -> Flags {
+    Flags {
+        vol,
+        ..Default::default()
+    }
+}
+
+/// An aggregate in memory. The accesses of a copy are volatile if the object is, or a member is.
+#[derive(Clone, Copy)]
+struct Agg {
+    addr: Value,
+    vol: bool,
+}
+
+impl Agg {
+    /// An object of the compiler's own, or one whose words are not volatile.
+    // TRLC-LINKS: REQ-TC-051
+    fn plain(addr: Value) -> Agg {
+        Agg { addr, vol: false }
+    }
 }
 
 struct FnLower<'c, 'a> {
@@ -821,8 +873,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         for d in ds {
             if let Some(init) = &d.init {
                 let addr = self.locals[&d.sym];
-                let sz = self.cx.size(&self.cx.tu.sym(d.sym).ty);
-                self.init(addr, sz, init)?;
+                self.init(addr, &self.cx.tu.sym(d.sym).ty, init)?;
             }
         }
         Ok(())
@@ -1068,7 +1119,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
                     .sret
                     .ok_or_else(|| self.err(e, "aggregate return without result slot"))?;
                 let n = self.cx.size(&e.ty);
-                self.copy(dst, a, n);
+                self.copy(Agg::plain(dst), a, n);
                 Ok(None)
             }
             RVal::Void => Ok(None),
@@ -1183,23 +1234,26 @@ impl<'c, 'a> FnLower<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// Performs an automatic initializer into the object at `addr` of `size` words.
-    fn init(&mut self, addr: Value, size: u32, init: &Init) -> R<()> {
+    /// Performs an automatic initializer into the object of type `ty` at `addr`.
+    fn init(&mut self, addr: Value, ty: &CType, init: &Init) -> R<()> {
+        let vol = self.cx.volatile_inside(ty);
+        let to = Agg { addr, vol };
         if init.zero_fill {
-            self.zero_words(addr, size);
+            self.zero_words(to, self.cx.size(ty));
         }
         for it in &init.items {
-            self.init_item(addr, it)?;
+            self.init_item(to, it)?;
         }
         Ok(())
     }
 
     // TRLC-LINKS: REQ-TC-051
-    fn zero_words(&mut self, addr: Value, size: u32) {
+    fn zero_words(&mut self, to: Agg, size: u32) {
         let z = self.b.iconst(Type::I32, 0);
+        let store = InstHead::new(Opcode::Store, None).flags(volatile(to.vol));
         self.for_words(size, |me, o| {
-            let p = me.b.ptradd(addr, o);
-            me.b.store(p, z);
+            let p = me.b.ptradd(to.addr, o);
+            me.b.inst(store.clone(), &[p, z]);
         });
     }
 
@@ -1231,20 +1285,20 @@ impl<'c, 'a> FnLower<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// One store of an automatic initializer of the object at `addr`.
-    fn init_item(&mut self, addr: Value, it: &InitItem) -> R<()> {
+    /// One store of an automatic initializer of the object `to`.
+    fn init_item(&mut self, Agg { addr, vol }: Agg, it: &InitItem) -> R<()> {
         let o = self.i32c(it.offset as i64);
         let p = self.b.ptradd(addr, o);
         let lv = LVal {
             addr: p,
             bf: it.bitfield,
-            vol: false,
+            vol,
         };
         match self.rvalue(&it.value)? {
             RVal::Scalar(v) => self.store_lval(lv, v, &it.ty)?,
             RVal::Agg(a) => {
                 let n = self.cx.size(&it.ty);
-                self.copy(p, a, n);
+                self.copy(Agg { addr: p, vol }, a, n);
             }
             RVal::Void => {}
         }
@@ -1253,12 +1307,14 @@ impl<'c, 'a> FnLower<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-051
     /// Word-by-word copy of `n` words (a loop for large objects, [`FnLower::for_words`]).
-    fn copy(&mut self, dst: Value, src: Value, n: u32) {
+    fn copy(&mut self, dst: Agg, src: Agg, n: u32) {
+        let load = InstHead::new(Opcode::Load, Some(Type::U32)).flags(volatile(src.vol));
+        let store = InstHead::new(Opcode::Store, None).flags(volatile(dst.vol));
         self.for_words(n, |me, o| {
-            let s = me.b.ptradd(src, o);
-            let d = me.b.ptradd(dst, o);
-            let w = me.b.load(Type::U32, s);
-            me.b.store(d, w);
+            let s = me.b.ptradd(src.addr, o);
+            let d = me.b.ptradd(dst.addr, o);
+            let w = me.b.inst(load.clone(), &[s]).unwrap();
+            me.b.inst(store.clone(), &[d, w]);
         });
     }
 
@@ -1345,24 +1401,20 @@ impl<'c, 'a> FnLower<'c, 'a> {
     fn compare(&mut self, op: BinOp, a: &Expr, b: &Expr) -> R<Value> {
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;
-        let (x, y) = self.same_ty(x, y);
-        let c = match op {
-            BinOp::Lt => Cond::Lt,
-            BinOp::Gt => Cond::Gt,
-            BinOp::Le => Cond::Le,
-            BinOp::Ge => Cond::Ge,
-            BinOp::Eq => Cond::Eq,
-            _ => Cond::Ne,
-        };
-        if self.b.ty(x) == Type::Acc {
+        let c = cond_of(op);
+        let (tx, ty) = (self.b.ty(x), self.b.ty(y));
+        if tx == Type::Acc || ty == Type::Acc {
             return Err(self.err(a, "comparison of _Accum values is not supported yet"));
         }
+        if tx != ty && (tx.is_fract() || ty.is_fract()) {
+            return Ok(self.compare_fract(c, (x, y)));
+        }
+        let (x, y) = self.same_ty(x, y);
         Ok(self.b.cmp(c, x, y))
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// Makes two operands the same sir type (pointer spaces, fixed/int mixes are handled by
-    /// callers).
+    /// Makes two operands the same sir type (pointer spaces).
     fn same_ty(&mut self, x: Value, y: Value) -> (Value, Value) {
         let (tx, ty) = (self.b.ty(x), self.b.ty(y));
         if tx == ty {
@@ -1378,8 +1430,6 @@ impl<'c, 'a> FnLower<'c, 'a> {
                 let x2 = self.b.conv(x, Type::U32);
                 (self.b.bitcast(x2, ty), y)
             }
-            (Type::Q31 | Type::UQ32, Type::I32 | Type::U32) => (x, self.b.conv(y, tx)),
-            (Type::I32 | Type::U32, Type::Q31 | Type::UQ32) => (self.b.conv(x, ty), y),
             _ => (x, self.b.conv(y, tx)),
         }
     }
@@ -1441,7 +1491,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             ExprKind::Deref(p) => self.deref_addr(p),
             ExprKind::CompoundLit(id, init) => self.compound_lit(e, *id, init.as_deref()),
             _ => match self.rvalue(e)? {
-                RVal::Agg(a) => Ok(a),
+                RVal::Agg(a) => Ok(a.addr),
                 _ => Err(self.err(e, "expression is not an lvalue")),
             },
         }
@@ -1489,17 +1539,25 @@ impl<'c, 'a> FnLower<'c, 'a> {
             }
         };
         if let Some(i) = init {
-            let n = self.cx.size(&e.ty);
-            self.init(a, n, i)?;
+            self.init(a, &e.ty, i)?;
         }
         Ok(a)
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The aggregate of type `ty` at `lv`.
+    fn agg(&self, lv: LVal, ty: &CType) -> Agg {
+        Agg {
+            addr: lv.addr,
+            vol: lv.vol || self.cx.volatile_inside(ty),
+        }
     }
 
     // TRLC-LINKS: REQ-TC-051
     fn load_lval(&mut self, lv: LVal, ty: &CType) -> R<RVal> {
         let st = match self.cx.scalar(ty) {
             Some(t) => t,
-            None => return Ok(RVal::Agg(lv.addr)),
+            None => return Ok(RVal::Agg(self.agg(lv, ty))),
         };
         if ty.quals.space.native40() {
             return Ok(RVal::Scalar(self.load_native40(&lv)));
@@ -1532,10 +1590,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
     /// The value of a native 40-bit object: one memory word holds it, so the load of the
     /// word (`n40`), then its float.
     fn load_native40(&mut self, lv: &LVal) -> Value {
-        let flags = Flags {
-            vol: lv.vol,
-            ..Default::default()
-        };
+        let flags = volatile(lv.vol);
         let head = InstHead::new(Opcode::Load, Some(Type::N40)).flags(flags);
         let w = self.b.inst(head, &[lv.addr]).unwrap();
         self.b.conv(w, Type::F40)
@@ -1544,10 +1599,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
     // TRLC-LINKS: REQ-TC-1526
     /// Stores `v` to a native 40-bit object: its word, then the store of the word.
     fn store_native40(&mut self, lv: &LVal, v: Value) {
-        let flags = Flags {
-            vol: lv.vol,
-            ..Default::default()
-        };
+        let flags = volatile(lv.vol);
         let w = self.b.conv(v, Type::N40);
         let head = InstHead::new(Opcode::Store, None).flags(flags);
         self.b.inst(head, &[lv.addr, w]);
@@ -1618,7 +1670,10 @@ impl<'c, 'a> FnLower<'c, 'a> {
             | ExprKind::Var(_)
             | ExprKind::Deref(_)
             | ExprKind::Member { .. }
-            | ExprKind::CompoundLit(..) => Ok(RVal::Agg(self.lvalue(e)?.addr)),
+            | ExprKind::CompoundLit(..) => {
+                let lv = self.lvalue(e)?;
+                Ok(RVal::Agg(self.agg(lv, &e.ty)))
+            }
             ExprKind::Cast(k, x) => self.cast(e, *k, x),
             ExprKind::Unary(..) | ExprKind::AddrOf(_) | ExprKind::IncDec(..) => self.unary_expr(e),
             ExprKind::Binary(..) | ExprKind::PtrAdd(..) | ExprKind::PtrDiff(..) => {
@@ -1885,17 +1940,13 @@ impl<'c, 'a> FnLower<'c, 'a> {
         match self.rvalue(r)? {
             RVal::Scalar(v) => {
                 self.store_lval(lv, v, &l.ty)?;
-                if lv.bf.is_some() {
-                    // The value of the assignment is the stored (truncated) field.
-                    self.load_lval(lv, &l.ty)
-                } else {
-                    Ok(RVal::Scalar(v))
-                }
+                Ok(RVal::Scalar(self.stored_value(lv, v, &l.ty)))
             }
             RVal::Agg(a) => {
                 let n = self.cx.size(&l.ty);
-                self.copy(lv.addr, a, n);
-                Ok(RVal::Agg(lv.addr))
+                let to = self.agg(lv, &l.ty);
+                self.copy(to, a, n);
+                Ok(RVal::Agg(to))
             }
             RVal::Void => Ok(RVal::Void),
         }
@@ -1937,25 +1988,27 @@ impl<'c, 'a> FnLower<'c, 'a> {
             None => Some(Type::Ptr(Space::Dm)),
         };
         let p = pt.map(|t| self.b.block_param(j, t));
+        let mut vol = false;
         for (blk, x) in [(t, a), (f, b)] {
-            self.cond_arm(blk, x, (j, pt))?;
+            vol |= self.cond_arm(blk, x, (j, pt))?;
         }
         self.b.switch_to(j);
         Ok(match (p, st) {
             (Some(p), Some(_)) => RVal::Scalar(p),
-            (Some(p), None) => RVal::Agg(p),
+            (Some(p), None) => RVal::Agg(Agg { addr: p, vol }),
             _ => RVal::Void,
         })
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// One arm of `?:`: evaluates `x` in `blk` and jumps to `j` with it (of type `pt`).
-    fn cond_arm(&mut self, blk: Block, x: &Expr, (j, pt): (Block, Option<Type>)) -> R<()> {
+    /// One arm of `?:`: evaluates `x` in `blk` and jumps to `j` with it (of type `pt`). Says
+    /// whether it is a volatile aggregate.
+    fn cond_arm(&mut self, blk: Block, x: &Expr, (j, pt): (Block, Option<Type>)) -> R<bool> {
         self.b.switch_to(blk);
         let v = self.rvalue(x)?;
         let arg = match (v, pt) {
             (RVal::Scalar(v), Some(t)) => vec![self.coerce(v, t)],
-            (RVal::Agg(a), Some(_)) => vec![a],
+            (RVal::Agg(a), Some(_)) => vec![a.addr],
             _ => vec![],
         };
         let arg = match pt {
@@ -1963,7 +2016,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             _ => arg,
         };
         self.b.br(j, &arg);
-        Ok(())
+        Ok(matches!(v, RVal::Agg(a) if a.vol))
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -2077,6 +2130,9 @@ impl<'c, 'a> FnLower<'c, 'a> {
             let c = self.nonzero(v)?;
             return Ok(self.b.conv(c, tt));
         }
+        if let (Type::Acc, Some(k)) = (tt, to.fixed_kind().filter(|k| k.sat)) {
+            return self.sat_acc(v, k.unsigned);
+        }
         if self.b.ty(v) == tt {
             return Ok(v);
         }
@@ -2167,7 +2223,12 @@ impl<'c, 'a> FnLower<'c, 'a> {
         if sir::verify::conv_ok(ft, tt) {
             return Ok(self.b.conv(v, tt));
         }
-        if fract_and_int(ft, tt) || fract_and_int(tt, ft) {
+        if tt.is_fract() && ft.is_int() {
+            let near = self.clamped(v, (-1, 1));
+            let near = self.b.conv(near, Type::I32);
+            return Ok(self.b.conv(near, tt));
+        }
+        if fract_and_int(ft, tt) {
             let w = self.b.conv(v, Type::I32);
             return Ok(self.b.conv(w, tt));
         }
@@ -2213,7 +2274,6 @@ impl<'c, 'a> FnLower<'c, 'a> {
     fn arith(&mut self, e: &Expr, (op, ty): (BinOp, &CType), (x, y): (Value, Value)) -> R<Value> {
         let t = self.cx.scalar(ty).unwrap();
         let sat = ty.fixed_kind().is_some_and(|f| f.sat);
-        let yt = self.b.ty(y);
         let opc = ARITH_OPS
             .iter()
             .find(|(b, _)| *b == op)
@@ -2226,67 +2286,47 @@ impl<'c, 'a> FnLower<'c, 'a> {
             ));
         }
         if matches!(opc, Opcode::Shl | Opcode::Shr) {
-            let amt = self.b.conv(y, Type::I32);
-            let x = if self.b.ty(x) != t {
-                self.b.conv(x, t)
-            } else {
-                x
-            };
-            return Ok(self.b.bin(opc, x, amt));
+            return Ok(self.shift((opc, t, sat), (x, y)));
         }
-        // fixed op integer: TR 18037 exact semantics for * and /.
-        if matches!(t, Type::Q31 | Type::UQ32) && yt.is_int() {
-            return Ok(self.fixed_int_op(opc, (x, y), (t, sat)));
+        if let Some(r) = self.fract_and_whole((opc, t, sat), (x, y)) {
+            return Ok(r);
         }
         self.same_type_op(e, (opc, t, sat), (x, y))
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// Fract `x` op integer `y`.
-    fn fixed_int_op(
-        &mut self,
-        opc: Opcode,
-        (x, y): (Value, Value),
-        (t, sat): (Type, bool),
-    ) -> Value {
-        match opc {
-            Opcode::Mul => self.fixed_int_mul((x, y), (t, sat)),
-            Opcode::Div => {
-                let yi = self.b.conv(y, Type::I32);
-                let xi = self.b.bitcast(x, Type::I32);
-                let r = self.b.bin(Opcode::Div, xi, yi);
-                self.b.bitcast(r, t)
-            }
-            _ => {
-                let yf = self.b.conv(y, t);
-                self.b.bin_flags(
-                    opc,
-                    Flags {
-                        sat: true,
-                        ..Default::default()
-                    },
-                    [x, yf],
-                )
-            }
+    /// `x` in type `t`, shifted by `y`.
+    fn shift(&mut self, (opc, t, sat): (Opcode, Type, bool), (x, y): (Value, Value)) -> Value {
+        let amt = self.b.conv(y, Type::I32);
+        let x = if self.b.ty(x) != t {
+            self.b.conv(x, t)
+        } else {
+            x
+        };
+        if sat && opc == Opcode::Shl {
+            return self.sat_shl((x, amt));
         }
+        self.b.bin(opc, x, amt)
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// Fract `x` times integer `y`, exact (saturating for a `_Sat` type).
-    fn fixed_int_mul(&mut self, (x, y): (Value, Value), (t, sat): (Type, bool)) -> Value {
-        let yi = self.b.conv(y, Type::I32);
-        let xi = self
-            .b
-            .bitcast(x, if t == Type::Q31 { Type::I32 } else { Type::U32 });
-        let xi = self.b.bitcast(xi, Type::I32);
-        let r = if sat {
-            let a = self.zero(Type::Acc);
-            let a = self.b.mac([a, xi, yi], sir::arith::MulFmt::SSI, false);
-            self.acc_sat_get(a, (sir::arith::MulFmt::SSI, Type::I32))
-        } else {
-            self.b.bin(Opcode::Mul, xi, yi)
-        };
-        self.b.bitcast(r, t)
+    /// `x op y` in fract type `t` when one of them is an integer: computed from the values of
+    /// both (lower/fixed.rs).
+    fn fract_and_whole(
+        &mut self,
+        (opc, t, sat): (Opcode, Type, bool),
+        (x, y): (Value, Value),
+    ) -> Option<Value> {
+        if !t.is_fract() {
+            return None;
+        }
+        if self.b.ty(y).is_int() {
+            return self.fract_whole(opc, (x, y), sat);
+        }
+        if self.b.ty(x).is_int() {
+            return self.whole_fract(opc, (x, y), sat);
+        }
+        None
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -2368,7 +2408,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             }
         };
         Ok(match (r, sret) {
-            (_, Some(s)) => RVal::Agg(s),
+            (_, Some(s)) => RVal::Agg(Agg::plain(s)),
             (Some(v), _) => RVal::Scalar(v),
             _ => RVal::Void,
         })
@@ -2396,7 +2436,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             RVal::Agg(p) => {
                 let n = self.cx.size(&a.ty);
                 let s = self.slot_of(&a.ty);
-                self.copy(s, p, n);
+                self.copy(Agg::plain(s), p, n);
                 Ok(s)
             }
             RVal::Void => Err(self.err(a, "void argument")),
@@ -2702,7 +2742,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
                 let p = self.retype_ptr(ap, Some(Type::Ptr(Space::Dm)));
                 RVal::Scalar(self.b.load(stt, p))
             }
-            None => RVal::Agg(self.b.load(Type::Ptr(Space::Dm), ap)),
+            None => RVal::Agg(Agg::plain(self.b.load(Type::Ptr(Space::Dm), ap))),
         })
     }
 }

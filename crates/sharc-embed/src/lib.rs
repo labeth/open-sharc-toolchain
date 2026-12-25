@@ -12,7 +12,7 @@
 //! On WebAssembly [`compile`] needs `-fwcet-safe` or `-Os`: without them the compiler may bind
 //! a loop to a searched kernel, and that search needs a SAT solver that is not built there.
 
-use sharc_cc::driver::{self, Files, Opts};
+use sharc_cc::driver::{self, Files, Opts, Reads};
 use std::path::PathBuf;
 
 #[cfg(feature = "exports")]
@@ -192,7 +192,7 @@ fn options(args: &[&str], files: &[File]) -> Result<Opts, String> {
     let held = files
         .iter()
         .map(|f| (PathBuf::from(&f.path), f.text.clone()));
-    o.files = Some(Files::new(held.collect()));
+    o.reads = Reads::Held(Files::new(held.collect()));
     Ok(o)
 }
 

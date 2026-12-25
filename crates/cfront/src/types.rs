@@ -287,7 +287,8 @@ pub enum FixedSize {
 
 /// A TR 18037 fixed-point type. On this target every `_Fract` is one word
 /// (signed 1.31, unsigned 0.32); every `_Accum` is three words
-/// (signed s16.63, unsigned 16.64; the 80-bit multiplier result register).
+/// (signed s16.63, unsigned 16.63; the 80-bit multiplier result register, whose sign bit is a
+/// padding bit of the unsigned types, TR 18037 6.2.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FixedKind {
     /// `_Accum` rather than `_Fract`.
@@ -307,8 +308,7 @@ impl FixedKind {
         match (self.accum, self.unsigned) {
             (false, false) => 31,
             (false, true) => 32,
-            (true, false) => 63,
-            (true, true) => 64,
+            (true, _) => 63,
         }
     }
     // TRLC-LINKS: REQ-TC-051

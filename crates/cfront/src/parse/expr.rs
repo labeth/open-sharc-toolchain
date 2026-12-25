@@ -987,6 +987,10 @@ impl Parser<'_> {
         loc: Loc,
     ) -> Option<(Expr, Expr, Type)> {
         if l.ty.is_arith() && r.ty.is_arith() {
+            if fracts_of_two_signs(&l.ty, &r.ty) {
+                let t = l.ty.clone();
+                return Some((l, r, t));
+            }
             return Some(self.usual_arith(l, r));
         }
         let eq = matches!(op, BinOp::Eq | BinOp::Ne);
@@ -1584,10 +1588,7 @@ impl Parser<'_> {
             let f = self.tu.records[rid as usize].fields[idx].clone();
             let q = e.ty.quals;
             let lv = e.lvalue;
-            let ty = f.ty.qualified(Quals {
-                is_restrict: false,
-                ..q
-            });
+            let ty = member_type(&f.ty, q);
             e = mkv(
                 ExprKind::Member {
                     base: bx(e),
@@ -2284,6 +2285,14 @@ fn same_int_repr(a: IntKind, b: IntKind) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-051
+/// A signed and an unsigned fract. They compare by value, unconverted (TR 18037 4.1.6.2.3):
+/// neither type holds all values of the other.
+fn fracts_of_two_signs(a: &Type, b: &Type) -> bool {
+    let sign = |t: &Type| t.fixed_kind().filter(|k| !k.accum).map(|k| k.unsigned);
+    matches!((sign(a), sign(b)), (Some(x), Some(y)) if x != y)
+}
+
+// TRLC-LINKS: REQ-TC-051
 /// [`Parser::cast_kind`] from or to a fixed-point type (no pointer).
 fn fixed_cast_kind(from: &Type, to: &Type) -> CastKind {
     use TypeKind as T;
@@ -2635,6 +2644,22 @@ fn suffix_kind(s: FloatSuffix) -> FloatKind {
         FloatSuffix::L => FloatKind::LongDouble,
         FloatSuffix::W => FloatKind::Ext40,
     }
+}
+
+// TRLC-LINKS: REQ-TC-051, REQ-TC-1622
+/// The type of a member declared as `t` of a structure or union with the qualifiers `q`
+/// (6.5.2.3p3). The elements of an array have them too (6.7.3p9); their address space follows
+/// from the array's.
+fn member_type(t: &Type, q: Quals) -> Type {
+    let mut out = t.qualified(Quals {
+        is_restrict: false,
+        ..q
+    });
+    if let TypeKind::Array(e, _) = &mut out.kind {
+        let space = AddrSpace::Default;
+        **e = member_type(e, Quals { space, ..q });
+    }
+    out
 }
 
 // TRLC-LINKS: REQ-TC-1526

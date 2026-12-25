@@ -8,7 +8,7 @@
 //! sharc-cc a.c b.o c.s -o prog.elf   compile/assemble as needed and link with crt0 and the
 //!                                    run-time library on the default ADSP-21469 memory map
 //! options: -mcpu=adsp-2146x (default) | adsp-2156x,
-//!          -I dir, -D name[=value], -Os | -O2, -fno-unroll-loops, -fno-version-loops,
+//!          -I dir, -D name[=value], -O0 | -Os | -O2, -fno-unroll-loops, -fno-version-loops,
 //!          -fno-inline-functions, -fno-simd, -fno-modulo-sched, -ffast-math,
 //!          -fdouble=32|40|64 (-fdouble64), -flong-double=32|40, -fwcet-safe,
 //!          -fkernel-cache=FILE, -fno-kernel-cache (the kernel search cache, crate::clockk),
@@ -17,7 +17,7 @@
 //!          file exists and neither -fclock-profile-use nor -fno-clock-profile is given),
 //!          --emit-sir,
 //!          -nostdlib, -lm (libm even with -nostdlib), -T memfile,
-//!          -Map file, -e entry,
+//!          -Map file, -e entry, --read-within=DIR (what a source may read, cfront::reads),
 //!          --whole-program, --units FILE (crate::wp), -fipa-ra (crate::ipra)
 //! ```
 
@@ -29,10 +29,14 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
                                           libsharc-rt on the default memory map
   -mcpu=adsp-2146x (default) | adsp-2156x
   -I dir, -D name[=value], -T memfile, -Map file, -e entry, -nostdlib, -lm, -g
-  -O2 (default: speed) | -Os (size)
+  -O2 (default: speed) | -Os (size) | -O0 (no optimiser: slow and large, to compare with; the
+                                 run-time library is the same). -O, -O1 and -O3 are -O2
   -fno-unroll-loops, -fno-version-loops, -fno-inline-functions, -fno-simd,
   -fno-modulo-sched              one code-growing transformation off each
-  -ffast-math
+  -ffast-math                    quick float division: up to 3 units in the last place off in
+                                 the simulator, 4 on a chip, so that int(a / b) of a whole
+                                 quotient can come out one lower; x / 0 is NaN. Sums may be
+                                 added in another order
   -fdouble=32|40|64              double is IEEE single (32, the default), the SHARC 40-bit
                                  extended float (40) or IEEE double (64; -fdouble64 too).
                                  long double follows it. Objects of different double formats
@@ -62,14 +66,19 @@ usage: sharc-cc -S x.c [-o x.s]           C or .sir to assembly
   -fcircbuf, -fno-wrapped-rings, -fno-index-spans, -fipa-ra, -fno-ipa-ra
   -fsplit-streams                independent recurrences of a loop nest in nests of their own
                                  (off by default)
-  -fpair-streams                 two independent recurrences of a loop nest side by side in
-                                 the two processing elements (off by default)
+  --read-within=DIR              for sources from somebody else: inputs, all that they
+                                 include (an asm in them too), -T and X.clockprof are read
+                                 only from DIR and below; give it once for each folder. A
+                                 link counts by the file it leads to. The headers of the
+                                 compiler are there as always. Files named by -fprofile-use,
+                                 -fclock-profile-use, --units and -fkernel-cache are not
+                                 limited
   --emit-sir, --whole-program, --units FILE
 ";
 
 use std::path::Path;
 
-pub use cfront::{Files, FloatFormat};
+pub use cfront::{Files, FloatFormat, Reads};
 
 /// The default memory description (crates/sharc-ld/mem/adsp21469.mem).
 pub const DEFAULT_MEM: &str = include_str!("../../sharc-ld/mem/adsp21469.mem");
@@ -136,6 +145,9 @@ pub struct Opts {
     /// `-Os`: optimise for size by default (functions marked `hot` or
     /// `__attribute__((optimize("O2")))` still for speed); `-O2` (the default) the reverse.
     pub opt_size: bool,
+    /// `-O0`: no optimiser, and of code generation only what the machine needs: slow code to
+    /// compare the optimised code with.
+    pub no_opt: bool,
     /// `-fno-unroll-loops`, `-fno-version-loops`, `-fno-inline-functions`, `-fno-simd`,
     /// `-fno-modulo-sched`: one code-growing transformation off each (for `-O2` code).
     pub no_unroll: bool,
@@ -150,11 +162,6 @@ pub struct Opts {
     /// channels, a filter bank) becomes one nest per stream, under a run-time test where the
     /// streams' memory is not disjoint by construction (sir `split_streams`); off by default.
     pub split_streams: bool,
-    /// `-fpair-streams`: two independent recurrences of a loop nest that are the same
-    /// computation (a stereo cascade with its own coefficients per channel) run side by side,
-    /// one per processing element, section-major over an interleaved buffer, under a run-time
-    /// test (sir `pair_streams`); off by default.
-    pub pair_streams: bool,
     /// `-fno-index-spans`: the loop memory passes ignore index value ranges (sir `span`:
     /// masks, remainders, clamps) and prove ring buffers disjoint from struct fields only
     /// with `-fcircbuf`, as before 2026-12 (owner decision D6 pending).
@@ -223,9 +230,10 @@ pub struct Opts {
     /// kernel search cache of the `sharc-cc` command over `SIR_CLOCK_CACHE` and the
     /// per-user default (crate::clockk, docs/design/clocking.md 4.25).
     pub kernel_cache: Option<Option<String>>,
-    /// The files includes and `-T` may read, by path (`None`: those on disk). Set by callers
-    /// that hold their sources in memory (crates/sharc-embed), by no option.
-    pub files: Option<Files>,
+    /// The files that are read: inputs, what they include (an `asm` in them too), `-T` and the
+    /// profile beside a source. `--read-within=DIR` limits them to folders; callers that hold
+    /// their sources in memory (crates/sharc-embed) give those.
+    pub reads: Reads,
 }
 
 impl Opts {
@@ -267,7 +275,9 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
     (&["-flong-double=32"], |o, _| {
         o.long_double = Some(FloatFormat::F32)
     }),
-    (&["-Os", "-Oz"], |o, _| o.opt_size = true),
+    (&["-Os", "-Oz"], |o, _| {
+        (o.opt_size, o.no_opt) = (true, false)
+    }),
     (&["-fno-unroll-loops"], |o, _| o.no_unroll = true),
     (&["-fno-version-loops"], |o, _| o.no_version = true),
     (&["-fno-inline-functions"], |o, _| o.no_inline = true),
@@ -284,9 +294,6 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
     (&["-fcircbuf"], |o, _| o.circbuf = true),
     (&["-fsplit-streams", "-fno-split-streams"], |o, a| {
         o.split_streams = a == "-fsplit-streams"
-    }),
-    (&["-fpair-streams", "-fno-pair-streams"], |o, a| {
-        o.pair_streams = a == "-fpair-streams"
     }),
     (&["-fwrapped-rings", "-fno-wrapped-rings"], |o, a| {
         o.no_wrapped_rings = a.starts_with("-fno-")
@@ -317,8 +324,9 @@ const FLAGS: &[(&[&str], fn(&mut Opts, &str))] = &[
     }),
     (&["-fno-whole-program"], |o, _| o.whole_program = false),
     (&["-fno-kernel-cache"], |o, _| o.kernel_cache = Some(None)),
-    (&["-O", "-O0", "-O1", "-O2", "-O3"], |o, _| {
-        o.opt_size = false
+    (&["-O0"], |o, _| (o.opt_size, o.no_opt) = (false, true)),
+    (&["-O", "-O1", "-O2", "-O3"], |o, _| {
+        (o.opt_size, o.no_opt) = (false, false)
     }),
 ];
 
@@ -365,6 +373,7 @@ const PREFIX_OPTS: &[(&str, fn(&mut Opts, &str) -> Result<(), String>)] = &[
     ("-fwhole-program-inline=", opt_wp_inline),
     ("-fsearch-seed=", opt_search_seed),
     ("-fkernel-cache=", opt_kernel_cache),
+    ("--read-within=", opt_read_within),
 ];
 
 /// The number after `prefix` in argument `s`; the error names it as `what`.
@@ -397,6 +406,14 @@ fn opt_clock_profile_use(o: &mut Opts, s: &str) -> Result<(), String> {
     let p = crate::clockprof::Profile::parse(&text).map_err(|e| format!("{}: {}", path, e))?;
     o.clock_profile = Some(p);
     Ok(())
+}
+
+/// `--read-within=DIR`: one more folder that files are read from, and from no other.
+// TRLC-LINKS: REQ-TC-1640
+fn opt_read_within(o: &mut Opts, s: &str) -> Result<(), String> {
+    let dir = &s["--read-within=".len()..];
+    let allowed = o.reads.allow(Path::new(dir));
+    allowed.map_err(|e| format!("--read-within: {dir}: {e}"))
 }
 
 /// `-fprofile-hot=N`.
@@ -586,13 +603,13 @@ pub fn mark_float_abi(obj: &mut sharc_obj::Object, abi: sir::FloatAbi) {
     obj.flags |= sharc_obj::float_abi_flags(abi.double, abi.long_double);
 }
 
-/// The files of [`Opts::files`] as the assembler reads them.
-struct Held<'a>(&'a Files);
+/// The files of [`Opts::reads`] as the assembler reads them.
+struct Named<'a>(&'a Reads);
 
-impl sharc_as::pp::Fs for Held<'_> {
-    // TRLC-LINKS: REQ-TC-1570
+impl sharc_as::pp::Fs for Named<'_> {
+    // TRLC-LINKS: REQ-TC-1570, REQ-TC-1640
     fn read(&self, path: &Path) -> Option<String> {
-        self.0.get(path).cloned()
+        self.0.text(path)?.ok()
     }
 }
 
@@ -603,7 +620,7 @@ thread_local! {
 
 // TRLC-LINKS: REQ-TC-1572
 /// Reports a warning: to standard error, or to the caller of [`hearing`].
-pub(crate) fn say(w: &str) {
+pub fn say(w: &str) {
     let mine = HEARD.with(|h| match h.borrow_mut().as_mut() {
         Some(v) => {
             v.push(w.to_string());
@@ -644,10 +661,7 @@ pub fn assemble(text: &str, name: &str, o: &Opts) -> Result<sharc_obj::Object, S
         no_f1_loops: o.no_f1_loops,
         ..Default::default()
     };
-    let (obj, d) = match &o.files {
-        Some(m) => sharc_as::assemble_with_fs((Path::new(name), text), &opts, &Held(m)),
-        None => sharc_as::assemble_str(name, text, &opts),
-    };
+    let (obj, d) = sharc_as::assemble_with_fs((Path::new(name), text), &opts, &Named(&o.reads));
     for w in &d.warnings {
         say(w);
     }
@@ -819,10 +833,12 @@ fn libm_build_of(
 /// Turns any input file into an object.
 pub fn input_object(path: &str, o: &Opts) -> Result<sharc_obj::Object, String> {
     if path.ends_with(".o") {
-        let b = std::fs::read(path).map_err(|e| format!("{}: {}", path, e))?;
+        let file = o.reads.on_disk(Path::new(path));
+        let file = file.ok_or_else(|| missing(path, o))?;
+        let b = std::fs::read(file).map_err(|e| format!("{}: {}", path, e))?;
         return sharc_obj::Object::parse(&b).map_err(|e| format!("{}: {:?}", path, e));
     }
-    let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?;
+    let src = read_text(path, o)?;
     if path.ends_with(".s") || path.ends_with(".asm") {
         return assemble(&src, path, o);
     }
@@ -840,11 +856,12 @@ pub fn input_object(path: &str, o: &Opts) -> Result<sharc_obj::Object, String> {
 /// which profile is used.
 pub fn beside_profile<'a>(path: &str, o: &'a Opts) -> Result<std::borrow::Cow<'a, Opts>, String> {
     let p = format!("{path}.clockprof");
-    if !reads_beside(o) || !Path::new(&p).is_file() {
+    let beside = reads_beside(o).then(|| o.reads.on_disk(Path::new(&p)));
+    let Some(file) = beside.flatten() else {
         return Ok(std::borrow::Cow::Borrowed(o));
-    }
+    };
     let text =
-        std::fs::read_to_string(&p).map_err(|e| format!("cannot read clock profile {p}: {e}"))?;
+        std::fs::read_to_string(file).map_err(|e| format!("cannot read clock profile {p}: {e}"))?;
     let prof = crate::clockprof::Profile::parse(&text).map_err(|e| format!("{p}: {e}"))?;
     eprintln!(
         "sharc-cc: note: clock profile {p} (beside the source; -fno-clock-profile ignores it)"
@@ -890,15 +907,20 @@ pub fn link(objs: Vec<(String, sharc_obj::Object)>, o: &Opts) -> Result<sharc_ld
 }
 
 // TRLC-LINKS: REQ-TC-1570
-/// The text of file `f`: of [`Opts::files`] when given, else on disk.
-fn read_text(f: &str, o: &Opts) -> Result<String, String> {
-    match &o.files {
-        Some(m) => m
-            .get(Path::new(f))
-            .cloned()
-            .ok_or(format!("{f}: not found")),
-        None => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}")),
-    }
+/// What is said of a file that [`Opts::reads`] does not give.
+fn missing(f: &str, o: &Opts) -> String {
+    let limit = match &o.reads {
+        Reads::Within(_) => " in the folders of --read-within",
+        _ => "",
+    };
+    format!("{f}: not found{limit}")
+}
+
+// TRLC-LINKS: REQ-TC-226, REQ-TC-1570, REQ-TC-1640
+/// The text of file `f` ([`Opts::reads`]).
+pub(crate) fn read_text(f: &str, o: &Opts) -> Result<String, String> {
+    let text = o.reads.text(Path::new(f)).ok_or_else(|| missing(f, o))?;
+    text.map_err(|e| format!("{f}: {e}"))
 }
 
 /// The memory map of `-T` (or the target's default map).
@@ -1007,7 +1029,7 @@ fn separate_outputs(o: &Opts) -> bool {
 /// One input of a per-file `--emit-sir`, `-S` or `-c` run, written to `-o` or next to it.
 // TRLC-LINKS: REQ-TC-226
 fn compile_one(input: &str, o: &Opts) -> Result<(), String> {
-    let src = std::fs::read_to_string(input).map_err(|e| format!("{}: {}", input, e))?;
+    let src = read_text(input, o)?;
     let out = |ext: &str| o.output.clone().unwrap_or_else(|| with_ext(input, ext));
     if o.emit_sir {
         let m = to_sir(&src, input, o)?;

@@ -114,7 +114,7 @@ objects of at most 2^32-1 words.
 ## Decisions (made where the specification was loose)
 
 - `size_t` is `unsigned int` (same size as `unsigned long`).
-- `_Accum` is s16.63 (unsigned 16.64), i.e. the 80-bit multiplier result
+- `_Accum` is s16.63 (unsigned 16.63), i.e. the 80-bit multiplier result
   register with 63 fraction bits; stored in 3 words, least significant first,
   top word sign-extended. All `_Fract` sizes are 1.31 (0.32 unsigned).
 - Fixed-point arithmetic (simplified TR 18037): fixed op fixed converts

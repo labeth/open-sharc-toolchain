@@ -18,7 +18,7 @@
 //! | `__f40` | SHARC 40-bit extended float: sign, 8-bit exponent, 31-bit fraction (PGR 3-37); literals with suffix `w`/`W` | 2 |
 //! | pointers (word addresses) | 32 | 1 |
 //! | `_Fract` (all sizes): signed 1.31, unsigned 0.32 | 32 | 1 |
-//! | `_Accum` (all sizes): signed s16.63, unsigned 16.64 | 80 | 3 |
+//! | `_Accum` (all sizes): signed s16.63, unsigned 16.63 | 80 | 3 |
 //!
 //! Plain `char` is signed. `size_t` is `unsigned int`, `ptrdiff_t` and
 //! `wchar_t` are `int`, `char16_t`/`char32_t` are `unsigned int`. Every
@@ -64,24 +64,23 @@ pub mod literal;
 pub mod lower;
 mod parse;
 pub mod pp;
+pub mod reads;
 pub mod types;
 
 use std::path::PathBuf;
 
 pub use diag::{Diag, Level, Loc};
 pub use pp::{Token, TokenKind};
+pub use reads::{Files, Reads};
 pub use types::FloatFormat;
-
-/// Texts of files held in memory, by path.
-pub type Files = std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>;
 
 /// Translation options.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     /// Directories searched by `#include` (in order), before the built-in headers.
     pub include_dirs: Vec<PathBuf>,
-    /// The files `#include` may read, by path (`None`: those on disk).
-    pub files: Option<Files>,
+    /// The files `#include` may read.
+    pub reads: Reads,
     /// `-D` definitions: name and optional replacement (`None` means `1`).
     pub defines: Vec<(String, Option<String>)>,
     /// `-U` names, applied after `defines`.
@@ -95,6 +94,8 @@ pub struct Options {
     /// `__attribute__((optimize("O2")))` / `hot` for speed, `optimize("Os")` / `cold` for
     /// size).
     pub opt_size: bool,
+    /// `-O0`: every function without the optimiser (sir `FuncAttrs::no_opt`).
+    pub no_opt: bool,
     /// Size controls for speed-optimised functions (see [`ast::Target`]).
     pub no_unroll: bool,
     pub no_version: bool,
@@ -106,9 +107,6 @@ pub struct Options {
     /// `-fsplit-streams`: independent recurrences of a loop nest in nests of their own (sir
     /// `split_streams`).
     pub split_streams: bool,
-    /// `-fpair-streams`: two independent recurrences of a loop nest side by side in the two
-    /// processing elements (sir `pair_streams`).
-    pub pair_streams: bool,
     /// `-fno-index-spans`: no index value ranges in the loop memory passes (sir `span`).
     pub no_index_spans: bool,
     /// `-fno-wrapped-rings`: wrapped ring positions stay as written (sir `wrapped_rings`).
@@ -213,6 +211,7 @@ fn parse_impl(src: &str, file: &str, opts: &Options) -> Result<ast::TranslationU
         double,
         long_double,
         opt_size: opts.opt_size,
+        no_opt: opts.no_opt,
         no_unroll: opts.no_unroll,
         no_version: opts.no_version,
         no_inline: opts.no_inline,
@@ -220,7 +219,6 @@ fn parse_impl(src: &str, file: &str, opts: &Options) -> Result<ast::TranslationU
         no_pipeline: opts.no_pipeline,
         circbuf: opts.circbuf,
         split_streams: opts.split_streams,
-        pair_streams: opts.pair_streams,
         no_index_spans: opts.no_index_spans,
         no_wrapped_rings: opts.no_wrapped_rings,
         wcet_safe: opts.wcet_safe,
