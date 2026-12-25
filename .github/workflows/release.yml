@@ -22,6 +22,7 @@ on:
         default: false
 permissions:
   contents: read
+  actions: read   # the test run of the commit
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
@@ -31,7 +32,7 @@ env:
   # The simulator commit the release is built against: sharc-cc, sharc-ldr and sharc-wcet link crates of
   # open-sharc-sim by path (../open-sharc-sim). A full commit, so the release is reproducible; move it to the
   # simulator's main that CI tested before tagging (or pass sim_ref when dispatching).
-  SIM_REF: 823d6d8ef2acc3e6ab879d4ae61f046bb8cf4eeb
+  SIM_REF: 21f9ec6ec5e7acc8e500daea01cc4d5ca5d6cca7
   TARGET: x86_64-linux
 jobs:
   build:
@@ -60,6 +61,12 @@ jobs:
           ref: ${{ github.event.inputs.sim_ref || env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
+      - name: the tests of this commit passed, with this simulator
+        if: github.event_name == 'push' || github.event.inputs.publish == 'true'
+        working-directory: open-sharc-toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-tested.sh "$(git rev-parse HEAD)" "$(git -C ../open-sharc-sim rev-parse HEAD)"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
@@ -78,6 +85,7 @@ jobs:
         # development tools that read the source tree
         run: >-
           cargo build --release --locked
+          --config "target.'cfg(all())'.rustflags=$(scripts/build-paths.sh flags)"
           -p sharc-binutils -p sharc-cc -p sharc-cc-tv -p sharc-as -p sharc-ld -p sharc-ldr
           -p sharc-wcet -p sharc-faust --bins
       - name: package
@@ -97,6 +105,7 @@ jobs:
           cp -R LICENSES "$dist/$name/"
           cp docs/releases/INSTALL "$dist/$name/INSTALL"
           cp "docs/releases/$TAG.md" "$dist/$name/RELEASE-NOTES.md"
+          scripts/build-paths.sh check "$dist/$name"
           tar -C "$dist" --owner=0 --group=0 --sort=name -czf "$dist/$name.tar.gz" "$name"
           (cd "$dist" && sha256sum "$name.tar.gz" > SHA256SUMS && cat SHA256SUMS)
           echo "ARCHIVE=$dist/$name.tar.gz" >> "$GITHUB_ENV"
@@ -133,6 +142,15 @@ jobs:
           sharc-objdump -d gain.elf > /dev/null
           sharc-wcet gain.elf --entry _main > /dev/null
           ls -l gain.ldr gain.elf gain.map gain.s gain_plus.s
+          # 18.0, on both processors
+          sharc-cc -mcpu=adsp-2156x -O2 -o gain_plus.elf gain.c
+          (cd "$GITHUB_WORKSPACE/open-sharc-sim" && cargo build --release -p sharc-tools --bin sharc-dbg)
+          for run in "adsp-2146x gain.elf" "adsp-2156x gain_plus.elf"; do
+              read -r cpu program <<<"$run"
+              printf 'b __sharc_halt\nc\nx _result 1 w32\nq\n' |
+                  "$GITHUB_WORKSPACE/open-sharc-sim/target/release/sharc-dbg" "-mcpu=$cpu" "$program" | tee run.txt
+              grep -q ': 0x41900000 ' run.txt
+          done
       - uses: actions/upload-artifact@v5
         with:
           name: release

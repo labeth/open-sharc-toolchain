@@ -9,7 +9,7 @@
 | `test-build` | compiles every test of the workspace once with the Cargo profile `ci-test` (below) and archives them with `cargo nextest archive`; runs the doctests, which nextest does not |
 | `test-shard` | one job per slice of the archived tests (`--partition slice:k/n`), all running at once; see below |
 | `wasm` | builds the toolchain and Faust as WebAssembly modules and compares what they write with the native tools, byte for byte (docs/wasm.md); Faust's module is kept in the cache until its sources change |
-| `bench-release` | weekly and on manual dispatch: the `-ffast-math` and `-Os` benchmark budgets (`cargo test --release -p sharc-bench -- --ignored`) |
+| `bench-release` | weekly and on manual dispatch: the `-ffast-math` and `-Os` benchmark budgets (`cargo test --release -p sharc-bench -- --ignored`), the long proofs of division, square root and the 40-bit library, and the random programs of `loop_table`, `meeting_pointers` and `volatile_order` with new seeds |
 | `deny` | `cargo deny check` (advisories, licences, bans, sources) against `deny.toml` (this repository's licence allow-list), and `check licenses` for every other workspace with a tracked `Cargo.lock` (`fuzz/`) |
 | `model` | builds the engineering-model-go CLIs at a pinned commit and runs `model/generate.sh` (validation at the model's tier) and uploads the rendered documentation as the artifact `model-docs` |
 | `lint`, `quint`, `fuzz`, `kani` | the remaining `scripts/lint.sh` steps; the Quint models (run per push, run and verify weekly); weekly the fuzzing smoke run and the Kani proofs (docs/static-analysis.md) |
@@ -18,8 +18,9 @@
 
 `.github/workflows/corpus.yml` runs weekly and on manual dispatch: `sharc-cc-tv` validates every
 pass on the full corpus, the benchmarks and the run-time library, one job for each source and
-option set, six at a time (`scripts/corpus-run.sh`). A counterexample fails the job. A run stops
-after 60 minutes; that is not a failure, and its last line tells what was decided until then.
+option set, six at a time (`scripts/corpus-run.sh`). A counterexample fails the
+job, and so does an unconfirmed difference. A run stops after 60 minutes; that is not a failure,
+and its last line tells what was decided until then.
 
 ## Tests: built once, run in shards (ADR-TC-CI-SHARDS)
 
@@ -84,17 +85,26 @@ other.
 A tag `v*` (or a manual dispatch naming a tag) runs the release workflow, with
 `permissions: contents: read` but for its last job:
 
-- **build**: checks that the tag is `v` plus the workspace version and that
+- **build**: before a release, `scripts/release-tested.sh` asks whether ci.yml ended with success
+  for exactly this commit, and with the simulator commit of `SIM_REF` (each run that passes keeps
+  the one it used as the artifact `simulator`, for 90 days); checks that the tag is `v` plus the
+  workspace version and that
   `docs/releases/<tag>.md` exists; builds the user-facing tools (`--release --locked`, Rust
   `RUST_VERSION` as in ci.yml) against open-sharc-sim at `SIM_REF`, a full commit pinned in the
   workflow (a dispatch may pass `sim_ref`); packages `open-sharc-toolchain-<tag>-x86_64-linux.tar.gz`
   (`bin/` with the stripped tools, README.md, LICENSE, LICENSES/, `docs/releases/INSTALL` as
-  `INSTALL`, the notes as `RELEASE-NOTES.md`) and `SHA256SUMS`; unpacks the archive outside
-  the checkout and builds the README's first program with it (smoke test); uploads both files
+  `INSTALL`, the notes as `RELEASE-NOTES.md`) and `SHA256SUMS`; the directories of the build
+  computer are mapped to `/src` and `/cargo`, and `scripts/build-paths.sh check` ends the job if
+  a file to be packed still holds one; unpacks the archive outside
+  the checkout, builds the README's first program with it and runs it in the simulator, on both
+  processors (smoke test); uploads both files
   as the artifact `release`.
 - **release** (on a tag push, or a dispatch with `publish`): the only job with
   `contents: write`; `gh release create <tag>` with the archive and `SHA256SUMS`, the notes
   from `docs/releases/<tag>.md`.
+
+Every encoding of a function of the 40-bit library (`exhaustive_sweep` with `SHARC_LIBM40_STEP=1`)
+takes days of one core for each function. No job runs that; the weekly one takes every 65 537th.
 
 A dispatch without `publish` is the dry run to make before tagging: it needs no tag, builds the
 commit it was dispatched on and stops after **build**.
@@ -102,7 +112,8 @@ commit it was dispatched on and stops after **build**.
 The tools need no files of the source tree at run time: the run-time library, the built-in C
 headers, the memory descriptions and the boot kernel are compiled into them, and `sharc-build`
 runs the `sharc-cc` next to itself. To release: write `docs/releases/<tag>.md`, set the
-workspace version, move `SIM_REF` to the simulator commit CI tested, merge, then tag `main`.
+workspace version, move `SIM_REF` to the simulator commit CI tested, merge, wait until ci.yml has
+passed for that commit of `main`, then tag it.
 
 ## Sibling repository
 

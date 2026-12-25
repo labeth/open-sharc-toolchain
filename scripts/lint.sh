@@ -83,7 +83,8 @@ s_machete() {
     have cargo-machete || return 0
     # Findings listed in machete-allow.txt ("crate dependency  # reason, date") are accepted.
     local out new
-    out=$(for w in "${WORKSPACES[@]}"; do (cd "$w" && cargo machete 2>/dev/null || true); done |
+    # it ends with 1 when it has found some, and with more when it broke
+    out=$(for w in "${WORKSPACES[@]}"; do (cd "$w" && cargo machete 2>/dev/null || [ $? = 1 ] || echo "$w -- machete" $'\n\tbroke'); done |
         awk '/ -- /{c=$1; next} /^\t/{gsub(/\t/,""); print c, $0}')
     new=$(printf '%s\n' "$out" | while read -r c d; do
         [ -n "$c" ] || continue

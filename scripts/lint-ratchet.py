@@ -6,7 +6,8 @@
 Lints we want enforced but that main is not yet clean for live in `lint-ratchet.toml` with a
 per-crate count of findings. This script runs clippy with those lints as warnings, counts the
 findings per crate, and fails when a count rises above its baseline or a crate without a
-baseline gets findings. When counts drop, `--update` lowers the baselines (never raises them).
+baseline gets findings. It fails as well when a count drops, until `--update` has lowered the
+baseline (it never raises one): else new findings could take the place of the old ones.
 A lint whose baselines are all zero is ready to move into `[workspace.lints]` (or the crate's
 own lint table) and out of the ratchet.
 
@@ -218,8 +219,10 @@ def finish(args, cfg, outcome):
         write_config(args.config, cfg)
     elif lowered:
         print("Counts went down: run scripts/lint-ratchet.py --update and commit lint-ratchet.toml")
-    if failed:
+        failed = True
+    if outcome[0]:
         print("A ratcheted lint has new findings: fix them (or allow one locally with a reason).")
+    if failed:
         sys.exit(1)
 
 

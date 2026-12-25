@@ -71,12 +71,15 @@ jobs:
     # archive that the test-shard jobs run.
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      simulator: ${{ steps.simulator.outputs.commit }}
     steps:
       - uses: actions/checkout@v5
         with:
           path: open-sharc-toolchain
           persist-credentials: false
-      - uses: actions/checkout@v5
+      - id: simulator
+        uses: actions/checkout@v5
         with:
           repository: labeth/open-sharc-sim
           path: open-sharc-sim
@@ -135,6 +138,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: labeth/open-sharc-sim
+          ref: ${{ needs.test-build.outputs.simulator }}   # the one the tests were built against
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -222,7 +226,8 @@ jobs:
           node --test tools/sharc-wasm/test.mjs
 
   bench-release:
-    # weekly and manual only (ADR-TC-PERF-BENCH): the benchmark budgets of -ffast-math and -Os
+    # weekly and manual only (ADR-TC-PERF-BENCH): the benchmark budgets of -ffast-math and -Os,
+    # and the random programs of the per-push tests with new seeds
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -245,6 +250,24 @@ jobs:
       - name: benchmark budgets, -ffast-math and -Os
         working-directory: open-sharc-toolchain
         run: cargo test --release -p sharc-bench -- --ignored
+      - name: long proofs of division, square root and the 40-bit library
+        working-directory: open-sharc-toolchain
+        # `f40_c` and `div_const` run whole only in a release build. Every encoding of the library's
+        # functions would take days: `exhaustive_sweep` takes every 65 537th here.
+        run: |
+          cargo test --release -p sir --test div_const -- --include-ignored
+          cargo test --release -p sharc-cc --test f40_c
+          cargo test --release -p sharc-cc --test f40_exact --test fdiv_bound --test faust_gap \
+            --test libm40_host --test libm40b -- --ignored
+      - name: random programs that no earlier run had
+        working-directory: open-sharc-toolchain
+        # A failure prints its seed; the same seed fails on any machine.
+        run: |
+          export SHARC_CC_LOOP_SEED0=$((GITHUB_RUN_NUMBER * 100)) SHARC_CC_LOOP_SEEDS=20
+          export SHARC_CC_MEETING_SEED0=$((GITHUB_RUN_NUMBER * 100000)) SHARC_CC_MEETING_SEEDS=30000
+          export SHARC_CC_ORDER_SEED0=$((GITHUB_RUN_NUMBER * 1000)) SHARC_CC_ORDER_SEEDS=300
+          cargo test --release -p sharc-cc \
+            --test loop_table --test meeting_pointers --test volatile_order
 
   rust:
     # The one check of a run (docs/ci.md): every job below passed. The per-push jobs must pass on
@@ -278,6 +301,16 @@ jobs:
             esac
           done < <(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS")
           exit "$bad"
+      - name: the simulator commit of the tests (release.yml asks for it)
+        env:
+          SIMULATOR: ${{ needs.test-build.outputs.simulator }}
+        run: echo "${SIMULATOR:?}" > simulator
+      - uses: actions/upload-artifact@v5
+        with:
+          name: simulator
+          path: simulator
+          if-no-files-found: error
+          retention-days: 90
 
   lint:
     # The scripts/lint.sh steps not run above: the lint ratchet (lint-ratchet.toml), unused
