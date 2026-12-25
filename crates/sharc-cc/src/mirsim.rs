@@ -1379,16 +1379,14 @@ impl<'a> Sim<'a> {
     /// Executes the parts of a multifunction instruction in parallel: every part reads the
     /// registers as they were before the instruction, and the writes land together. The
     /// software-pipelined listings of PGR 3-34 (3-4, 3-5) rely on this: `MRF = MRF - R5 * R6,
-    /// R5 = DM(I1, M2)` multiplies the previous R5. Memory reads happen before memory writes
-    /// (a DM/PM access pair to one address in one instruction is never generated).
+    /// R5 = DM(I1, M2)` multiplies the previous R5. The DM access is complete before the PM
+    /// access (PGR 7-20).
     // TRLC-LINKS: REQ-TC-052
     fn exec_parallel(&mut self, parts: &[MI], pc: usize) -> Result<(), Stop> {
         let s0: Regs = (self.r, self.i, self.m, self.mr, self.fl, self.s, self.fl_y);
         let mut out = s0;
-        let st = |p: &&MI| matches!(p, MI::St(..) | MI::StC(..));
-        let mut order: Vec<&MI> = parts.iter().filter(|p| !st(p)).collect();
-        order.extend(parts.iter().filter(|p| st(p)));
-        for p in order {
+        let (pm, dm): (Vec<&MI>, Vec<&MI>) = parts.iter().partition(|p| p.on_pm());
+        for p in dm.into_iter().chain(pm) {
             (self.r, self.i, self.m, self.mr, self.fl, self.s, self.fl_y) = s0;
             self.exec_simple(p, pc)?;
             self.merge_changes(&s0, &mut out);

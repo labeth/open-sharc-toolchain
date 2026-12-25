@@ -3,11 +3,11 @@
 //! (PGR Table 4-37 footnotes 1-4, p. 4-93): with ALUSAT clear an overflow (AV) inverts AN
 //! for LT, LE, GE and GT; with ALUSAT set the saturated result's AN stands.
 
+mod probe;
 mod simrun;
 
-use sharc_cc::mir::{Addr, Cc, Comp, Imm, MFunc, Op2, Reg, Sys, MI};
-use sir::interp::Val;
-use sir::{Module, Sig, Term, Type};
+use probe::{mirsim, simulator};
+use sharc_cc::mir::{Addr, Cc, Comp, Imm, Op2, Reg, Sys, MI};
 
 const CONDS: [Cc; 6] = [Cc::Eq, Cc::Ne, Cc::Lt, Cc::Ge, Cc::Le, Cc::Gt];
 const ALUSAT: u32 = 1 << 13;
@@ -44,58 +44,6 @@ fn probe(op: Op2, (x, y): (u32, u32), sat: bool) -> Vec<MI> {
     p
 }
 
-/// The conditions mirsim gives for `seq`.
-fn mirsim(seq: Vec<MI>) -> Vec<u32> {
-    let sig = Sig {
-        params: vec![],
-        ret: None,
-        variadic: false,
-    };
-    let mut f = sir::Function::new("probe", sig.clone());
-    f.blocks[0].term = Term::Ret(None);
-    let mut m = Module::default();
-    m.globals.push(sir::Global {
-        name: "out".into(),
-        space: sir::Space::Dm,
-        words: 8,
-        align: 1,
-        wide: false,
-        init: None,
-        readonly: false,
-        export: true,
-        section: None,
-        facts: Default::default(),
-    });
-    m.funcs.push(f);
-    let (lm, mut funcs): (Module, Vec<MFunc>) = sharc_cc::compile_mir(&m).unwrap();
-    let at = funcs[0]
-        .insts
-        .iter()
-        .position(|m| !matches!(m, MI::Label(_) | MI::Loc(..)))
-        .unwrap();
-    funcs[0].insts.splice(at..at, seq);
-    let mut sim = sharc_cc::mirsim::Sim::new(&lm, &funcs);
-    let none: [Val; 0] = [];
-    sim.call("probe", &none, &[] as &[Type]).unwrap();
-    sim.read_global("out", CONDS.len() as u32).unwrap()
-}
-
-/// The conditions the simulator gives for `seq` (assembled as sharc-cc prints it).
-fn simulator(seq: &[MI]) -> Vec<u32> {
-    let mut asm = String::from(".section .data;\n.global out;\nout: .space 8;\n");
-    asm += ".section .text;\n.global _probe;\n_probe:\n";
-    for mi in seq {
-        asm += &format!("    {};\n", mi.asm("_probe"));
-    }
-    asm += "    I12 = DM(-1, I6);\n    JUMP (M14, I12) (DB);\n    NOP;\n    RFRAME;\n";
-    let l = simrun::build(&asm, "_probe").unwrap_or_else(|e| panic!("{e}\n{asm}"));
-    let (_, _, _, s) = simrun::run(&l, &[0, 0, 0], 0).unwrap();
-    let out = l.sym("out");
-    (0..CONDS.len() as u32)
-        .map(|k| s.read_dm32(out + k).unwrap())
-        .collect()
-}
-
 // TRLC-LINKS: REQ-TC-052
 #[test]
 fn add_and_subtract_conditions_match_the_simulator() {
@@ -106,7 +54,7 @@ fn add_and_subtract_conditions_match_the_simulator() {
     let bad: Vec<String> = cases
         .filter_map(|((op, p), sat)| {
             let seq = probe(op, p, sat);
-            let (want, got) = (simulator(&seq), mirsim(seq));
+            let (want, got) = (simulator(&seq), mirsim(&seq));
             (want != got)
                 .then(|| format!("{op:?} {p:x?} sat {sat}: simulator {want:?} mirsim {got:?}"))
         })

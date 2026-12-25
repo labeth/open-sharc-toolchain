@@ -561,9 +561,6 @@ pub(crate) fn is_call(m: &MI) -> bool {
     }
 }
 
-/// True if `b` may join an instruction that also performs `a` (listed before it): no RAW and
-/// no WAW. A WAR pair is fine, because all parts read before any writes (mirsim
-/// `exec_parallel`), which equals the sequential reading.
 /// Known objects of pointer registers before an instruction: register to global symbol.
 pub(crate) type Objs = BTreeMap<Reg, String>;
 
@@ -581,11 +578,13 @@ fn pack_facts(mf: &MFunc) -> PackFacts {
 }
 
 // TRLC-LINKS: REQ-TC-242, REQ-TC-517
-/// [`independent`], with the objects the registers are known to point into (`objs`, before
-/// the group): a store and a later access through pointers into different globals never
-/// meet (C11 6.5.6p8: pointer arithmetic stays inside its object); an exclusive home word
-/// (`homes` at instruction `at`, crate::spillhome) never meets an access at another address
-/// that cannot touch it.
+/// True if `b` may join an instruction that also performs `a` (listed before it): no RAW and
+/// no WAW between registers (a WAR pair is fine: all parts read the registers before any
+/// writes one), and no two accesses of memory that may meet, one of them a store. Accesses
+/// through pointers into different globals never meet (`objs` before the group; C11 6.5.6p8:
+/// pointer arithmetic stays inside its object); an exclusive home word (`homes` at
+/// instruction `at`, crate::spillhome) never meets an access at another address that cannot
+/// touch it.
 fn independent_objs(a: &MI, b: &MI, (facts, at): (&PackFacts, usize)) -> bool {
     let (objs, homes) = (&facts.0[at], &facts.1);
     let (da, _) = a.defs_uses();
@@ -593,17 +592,17 @@ fn independent_objs(a: &MI, b: &MI, (facts, at): (&PackFacts, usize)) -> bool {
     if da.iter().any(|r| ub.contains(r) || db.contains(r)) {
         return false;
     }
-    // Memory: the parts of a multifunction instruction read before they write, so a store
-    // of `a` followed by an access of `b` to the same word would see the old value (or the
-    // writes collide). Pack them only if the addresses certainly differ (an application's
-    // -fegraph chorus miscompile: `DM(I4, M6) = R8, R12 = PM(I9, M14)` with I4 = I9).
+    // Memory: an instruction completes its DM access before its PM access (PGR 7-20), not the
+    // earlier one before the later one. Pack two accesses of which one stores only if the
+    // addresses certainly differ (docs/known-problems.md, 23: `DM(I4, M6) = R8,
+    // R0 = PM(I13, M14)` with I4 = I13 loads R8, also when the load came first).
     let (ma, mb) = (mem_accesses(a), mem_accesses(b));
     let excl = |x: &Addr, (ys, y): (bool, &Addr), xs: bool| {
         homes.apart(at, (x, y), ys) || homes.apart(at, (y, x), xs)
     };
-    ma.iter().filter(|(st, _)| *st).all(|(_, x)| {
-        mb.iter().all(|(ys, y)| {
-            addr_distinct(x, y) || objects_differ(x, y, objs) || excl(x, (*ys, y), true)
+    ma.iter().all(|(xs, x)| {
+        mb.iter().filter(|(ys, _)| *xs || *ys).all(|(ys, y)| {
+            addr_distinct(x, y) || objects_differ(x, y, objs) || excl(x, (*ys, y), *xs)
         })
     })
 }

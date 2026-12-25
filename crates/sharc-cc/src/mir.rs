@@ -1210,6 +1210,15 @@ impl MI {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-242
+    /// An access of memory over the PM bus.
+    pub fn on_pm(&self) -> bool {
+        matches!(
+            self,
+            MI::Ld(_, true, _) | MI::St(_, true, _) | MI::LdC(_, true, _) | MI::StC(_, true, _)
+        )
+    }
+
     // TRLC-LINKS: REQ-TC-056, REQ-TC-170
     /// Registers read and written. Physical and virtual alike.
     pub fn defs_uses(&self) -> (Vec<Reg>, Vec<Reg>) {

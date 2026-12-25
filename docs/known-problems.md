@@ -1030,9 +1030,10 @@ writes a new value to the same place. The compiler puts both into one instructio
 `DM(I4, M6) = R2, R0 = PM(I13, M14)`, as if every instruction read memory before it writes. But the
 access over the DM bus comes before the one over the PM bus, so the read gets the new value. The
 other way round, a load over DM and a store over PM, is right. This order follows from the rules for
-two accesses to one memory block: Programming Reference 2.4, pages 4-110 and 7-20, for the
-ADSP-2146x, and SHARC+ Core Programming Reference 1.4, pages 7-13 and 7-14, for the ADSP-2156x.
-Neither shows an example in which both reach the same word.
+two accesses to one memory block. For the ADSP-2146x the Programming Reference 2.4, page 7-20, says:
+"conflict is always resolved in favor of DM, with the PM access occurring in the second cycle". For
+the ADSP-2156x the SHARC+ Core Programming Reference 1.5, page 7-14, lists the DM bus before the PM
+bus. Neither shows an example in which both reach the same word.
 
 `open-sharc-sim` has the order of the manuals since 25 December 2026 (commit 21f9ec6). Older
 versions did the PM access first: there this program prints 828, so they hid the fault. With

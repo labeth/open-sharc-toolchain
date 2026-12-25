@@ -1,9 +1,7 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! `peep::pack` never puts a store and a later access to a possibly equal word into one
-//! multifunction instruction: its parts read before they write, so the load would see the
-//! old value. an application's -fegraph chorus miscompile (`_chorus_proc`, toolchain
-//! 7e1ad29): `l[i] = dry * x[i]; r[i] = l[i];` with the two `l` pointers in I4 (DM bus) and
-//! I9 (PM bus) became `DM(I4, M6) = R8, R12 = PM(I9, M14)`.
+//! `peep::pack` puts two accesses of memory, one of them a store, into one multifunction
+//! instruction only if they cannot meet: the instruction completes its DM access before its PM
+//! access (PGR 7-20), whichever was first in the program (docs/known-problems.md, 23).
 
 use sharc_cc::mir::{Addr, Imm, MFunc, Reg, MI};
 
@@ -18,26 +16,30 @@ fn packed(insts: Vec<MI>) -> Vec<MI> {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-221
+/// Whichever comes first and over which bus; two loads always share an instruction.
 #[test]
-fn store_then_load_through_other_registers_stays_apart() {
-    let st = MI::St(Reg::R(8), false, Addr::Post(Reg::I(4), Reg::M(6)));
-    let ld = MI::Ld(Reg::R(12), true, Addr::Post(Reg::I(9), Reg::M(14)));
-    let out = packed(vec![st.clone(), ld.clone()]);
-    assert_eq!(
-        out,
-        vec![st, ld],
-        "a store and a load that may meet were packed"
-    );
-}
-
-#[test]
-fn load_then_store_and_distinct_words_still_pack() {
-    // Reads come first in a multifunction instruction: load then store keeps its meaning.
-    let ld = MI::Ld(Reg::R(12), true, Addr::Post(Reg::I(9), Reg::M(14)));
-    let st = MI::St(Reg::R(8), false, Addr::Post(Reg::I(4), Reg::M(6)));
-    let out = packed(vec![ld, st]);
-    assert_eq!(out.len(), 1, "{:?}", out);
-    assert!(matches!(out[0], MI::Multi(_)));
+fn accesses_that_may_meet_stay_apart() {
+    let (a, b) = (Reg::I(4), Reg::I(12));
+    let to = |pm: bool| Addr::PostImm(if pm { b } else { a }, 1);
+    let ld = |r, pm| MI::Ld(Reg::R(r), pm, to(pm));
+    let st = |r, pm| MI::St(Reg::R(r), pm, to(pm));
+    let at = |r, s: &str| MI::Li(r, Imm::Sym(s.into(), 0));
+    let share = |known: &[MI], pair: &[MI; 2]| {
+        let insts = packed([known, pair].concat());
+        insts.len() == known.len() + 1
+    };
+    for pm in [false, true] {
+        for pair in [
+            [ld(0, pm), st(8, !pm)],
+            [st(8, pm), ld(0, !pm)],
+            [st(8, pm), st(2, !pm)],
+        ] {
+            assert!(!share(&[], &pair), "{pair:?}");
+            assert!(!share(&[at(a, "x"), at(b, "x")], &pair), "{pair:?}");
+            assert!(share(&[at(a, "x"), at(b, "y")], &pair), "{pair:?}");
+        }
+        assert!(share(&[], &[ld(0, pm), ld(1, !pm)]));
+    }
 }
 
 /// Pointers into two different globals (set from their addresses, stepped by MODIFY) never
