@@ -11,7 +11,8 @@
 #   crates/sharc-cc/scripts/soak.sh [-j JOBS] [-o OUTDIR] [-m "O2 Os fast"]
 #                                   [-i IR_FIRST:IR_COUNT] [-s SIM_FIRST:SIM_COUNT] [-c CHUNK]
 #
-# Defaults: all cores, OUTDIR target/soak, modes "O2 Os fast", IR seeds 0:100000, simulator
+# Defaults: all cores, OUTDIR target/soak/COMMITS (the toolchain's and the simulator's, so that no
+# result counts for another compiler; with uncommitted changes -o has to name one), modes "O2 Os fast", IR seeds 0:100000, simulator
 # seeds 5000:5000, chunk 2000 IR seeds (100 simulator seeds). A failing chunk's log names
 # the seed (`seed N failed`); rerun one seed with
 #   SHARC_CC_MODE=Os SHARC_CC_SEED0=N SHARC_CC_SEEDS=1 cargo test --release -p sharc-cc --test random
@@ -63,7 +64,20 @@ done
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 cd "$ROOT"
 TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
-OUT=${OUT:-$TARGET/soak}
+# The simulator this soak runs against (the sibling checkout the random test is built with).
+SIMDIR=$ROOT/../open-sharc-sim
+revision() {
+    printf %s "$(git -C "$1" rev-parse --short HEAD)"
+    [ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ] || printf '+dirty'
+}
+REV=$(revision "$ROOT")
+SIMREV=$(revision "$SIMDIR")
+if [ -z "$OUT" ]; then
+    case "$REV $SIMREV" in
+    *+dirty*) echo "soak: uncommitted changes: name a new folder with -o" >&2; exit 2 ;;
+    esac
+    OUT=$TARGET/soak/$REV-$SIMREV
+fi
 mkdir -p "$OUT"
 
 # Build the test binary once and find it.
@@ -71,10 +85,6 @@ BIN=$(cargo test --release -p sharc-cc --test random --no-run --message-format=j
     sed -n 's/.*"executable":"\([^"]*random[^"]*\)".*/\1/p' | tail -1)
 [ -x "$BIN" ] || { echo "soak: cannot build the random test binary" >&2; exit 2; }
 
-# The simulator this soak runs against (the sibling checkout the random test is built with).
-SIMDIR=$ROOT/../open-sharc-sim
-SIMREV=$(git -C "$SIMDIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
-[ -z "$(git -C "$SIMDIR" status --porcelain --untracked-files=no 2>/dev/null)" ] || SIMREV="$SIMREV+dirty"
 # Preflight: the simulator and sir::arith must share the RECIPS seed model (sharc_isa::seed;
 # the toolchain's random programs use div.fast). A skewed pair (e.g. a simulator from before
 # the shared model) would report wrong results for every program with a fast division, so the
@@ -117,7 +127,7 @@ total=$(wc -l < "$JOBLIST")
 done_n=$(cat "$OUT"/*.result 2>/dev/null | wc -l)
 fails=$(cat "$OUT"/*.result 2>/dev/null | grep -c '^FAIL' || true)
 {
-    echo "sharc-cc soak $(date -u +%Y-%m-%dT%H:%M:%SZ) at $(git rev-parse --short HEAD), simulator $SIMREV"
+    echo "sharc-cc soak $(date -u +%Y-%m-%dT%H:%M:%SZ) at $REV, simulator $SIMREV"
     echo "modes: $MODES; IR seeds $IR; simulator seeds $SIM; chunks $total, finished $done_n, failed $fails"
     grep -h '^FAIL' "$OUT"/*.result 2>/dev/null || true
 } > "$SUM"

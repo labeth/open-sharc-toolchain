@@ -4,6 +4,7 @@
 //! It depends only on `sir`.
 #![allow(dead_code)]
 
+mod edges;
 pub mod f40;
 
 use sir::arith::MulFmt;
@@ -60,6 +61,8 @@ struct Gen<'r> {
     /// generator only formed pointers from `addr`, so constant folding of `ptradd` was never
     /// exercised).
     cptr: Option<Rng>,
+    /// Its counted loops count in every direction and at the ends of the value range (`edges`).
+    edges: bool,
 }
 
 /// Flags with saturation and rounding as given.
@@ -554,6 +557,9 @@ impl Gen<'_> {
     /// A counted loop carrying an accumulator.
     // TRLC-LINKS: REQ-TC-052
     fn counted_loop(&mut self, depth: u32) {
+        if self.edges {
+            return self.edge_loop(depth);
+        }
         let trips = self.rng.below(6) as i64;
         let (h, body, exit) = (self.b.block(), self.b.block(), self.b.block());
         let zero = self.b.iconst(Type::I32, 0);
@@ -1168,6 +1174,8 @@ fn gen_func(rng: &mut Rng, sig: &Sig, spec: &FuncSpec) -> Function {
         // One seed in four (not those of the named regressions, which keep their
         // programs).
         cptr: (seed % 4 == 1).then(|| Rng(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93) | 1)),
+        // One in four, none of the named regressions here either.
+        edges: matches!(seed % 8, 3 | 6),
     };
     let (p0, p1) = (g.b.param(0), g.b.param(1));
     g.pool.push((Type::I32, p0));
