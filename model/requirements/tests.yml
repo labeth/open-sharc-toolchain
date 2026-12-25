@@ -55,6 +55,117 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/repo-policy/tests/records.rs a_record_of_other_sources_is_refused.
+- id: REQ-TC-1618
+  title: Every pass keeps the memory of random functions
+  text: When the optimiser changes a function, the toolchain shall keep the result and every word of memory that the
+    function leaves, also where its pointers name the same word, words beside each other or parts of one union, where
+    a loop writes its bound or the values it keeps, where a function that a loop calls writes a word that the loop
+    has read, and where a counter runs to an end of its type.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-24, after ten faults of the released compilers of which each needed one of these
+    shapes. Random C functions run in the interpreter as they are lowered and as the optimiser leaves them; for one
+    that differs, and one in twenty of the others, that is checked after every pass, which names the pass.
+    AI approved: Claude Opus 5.6 2026-12-24 (AI decides, RISK-TC-AI-DECIDES): the coordinating agent asked for a
+    generator that finds the ten faults by itself.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc tests/meeting_pointers.rs (2000 functions, ten calls each, at -O2 and -Os).
+- id: REQ-TC-1619
+  title: A pass of the optimiser can be switched off by its name
+  text: Where the environment variable SIR_PASSES_OFF names passes of the optimiser, the toolchain shall run only the
+    other passes on a function.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-24, to measure what a pass brings and to find the pass that a fault needs.
+    crates/sir/src/opt.rs off. The names are those that an observer sees, separated by commas.
+    AI approved: Claude Opus 5.6 2026-12-24 (AI decides, RISK-TC-AI-DECIDES): one switch for all passes.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc tests/no_optimiser.rs a_pass_is_switched_off_by_name.
+- id: REQ-TC-1620
+  title: No optimiser at -O0
+  text: Where a file is compiled with -O0, the toolchain shall leave its functions as the front end lowered them, inline
+    no call, and run after register allocation only the passes that the processor needs.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-24. Until then -O0 was the same as -O2, so that nobody could compare a result
+    with that of code without the optimiser. sir FuncAttrs::no_opt; crates/sharc-cc/src/lib.rs compile_plain (frame,
+    bundle_finalize, finish_loops and the checks). The run-time library stays as it is.
+    AI approved: Claude Opus 5.6 2026-12-24 (AI decides, RISK-TC-AI-DECIDES): the coordinating agent asked for what
+    users expect of -O0.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc tests/no_optimiser.rs (the sir is the lowered one, the calls are there) and
+    tests/known_problems.rs (every program of docs/known-problems.md is right).
+- id: REQ-TC-1621
+  title: The optimiser touches only the words that the program touches
+  text: When the optimiser moves a load or a store, the toolchain shall store a word only on ways on which the program
+    stores it or where nobody else can reach it, and load a word ahead only where the program loads it or the word
+    surely exists.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-24, after the sixteenth known fault: a loop with `if (c) *p += x;` stored the
+    word also where c was false, and undid what an interrupt handler had written (C11 5.1.2.4, note 13). A word of
+    a `noalias` parameter may be stored again: the promise excludes every other access during the call, also those of
+    a handler, the DMA or a second processor (docs/faust.md). crates/sir/src/opt/sure.rs, and
+    round.rs for the way around a loop that runs no round. The register
+    allocator kept the rule neither: it spilled a changed value to the word that the program loaded it from, also in a
+    loop that waits for ever (sharc-cc spillhome.rs).
+    AI approved: Claude Opus 5.6 2026-12-24 (AI decides, RISK-TC-AI-DECIDES): the coordinating agent set the rule.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-SIR
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sir tests/sure_accesses.rs; sharc-cc tests/meeting_pointers.rs (after every pass) and
+    tests/meeting_machine.rs (the finished program, whose accesses the simulator lists) and tests/spillhome.rs (a loop
+    that waits for ever stores nothing).
+- id: REQ-TC-1622
+  title: Volatile accesses keep their number and order
+  text: The toolchain shall make every access that the source makes to a volatile object, in the source's order and as often
+    as the source makes it, or end the compilation with an error.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-24, after three known faults: two volatile accesses to different addresses changed
+    places, a volatile structure was copied with ordinary accesses, and the elements of an array in a volatile structure
+    were taken for ordinary words. The front end marks the accesses (cfront lower/mod.rs); sir/src/volorder.rs compares
+    them before and after the passes on the IR, sharc-cc src/volorder.rs after the last pass on the machine code, across
+    jumps and loops. System registers that the source changes, idle and assembly statements keep their place among them.
+    Not compared: the copying of whole bodies by inlining and call specialisation, and the order of a volatile access and
+    a call.
+    AI approved: Claude Opus 5.6 2026-12-24 (AI decides, RISK-TC-AI-DECIDES): the coordinating agent asked for the mark and the comparison.
+  realizes:
+  - CAP-TC-COMPILE
+  category: functional
+  appliesTo:
+  - FU-TC-CFRONT
+  - FU-TC-SIR
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: cfront tests/volatile.rs (the marks), the unit tests of both volorder.rs (swapped, missing, repeated and
+    added accesses, delay slots, hardware loops), sharc-cc tests/volatile_order.rs (random functions that talk to a device)
+    and tests/known_problems.rs.
 - id: REQ-TC-1623
   title: An interrupt changes nothing in the code it interrupts
   text: The toolchain shall give every register that the interrupted code can use back unchanged, with all of its bits,

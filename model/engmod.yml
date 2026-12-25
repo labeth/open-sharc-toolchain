@@ -122,7 +122,6 @@ publications:
   - REQ-TC-142
   - REQ-TC-143
   - REQ-TC-144
-  - REQ-TC-145
   - REQ-TC-252
   - REQ-TC-253
   - REQ-TC-320
@@ -308,13 +307,11 @@ publications:
   - REQ-TC-590
   - REQ-TC-591
   - REQ-TC-580
-  - REQ-TC-581
   - REQ-TC-582
   - REQ-TC-610
   - REQ-TC-611
   - REQ-TC-612
   - REQ-TC-613
-  - REQ-TC-614
   - REQ-TC-595
   - REQ-TC-596
   - REQ-TC-597
@@ -603,15 +600,6 @@ publications:
   - REQ-TC-1225
   - REQ-TC-1226
   - REQ-TC-1227
-  - REQ-TC-1240
-  - REQ-TC-1241
-  - REQ-TC-1242
-  - REQ-TC-1243
-  - REQ-TC-1244
-  - REQ-TC-1245
-  - REQ-TC-1246
-  - REQ-TC-1247
-  - REQ-TC-1248
   - REQ-TC-1270
   - REQ-TC-1271
   - REQ-TC-1272
@@ -762,6 +750,13 @@ publications:
   - REQ-TC-1615
   - REQ-TC-1616
   - REQ-TC-1617
+  - REQ-TC-1618
+  - REQ-TC-1619
+  - REQ-TC-1620
+  - REQ-TC-1621
+  - REQ-TC-1622
+  - REQ-TC-1623
+  - REQ-TC-1640
 inferenceHints:
   exclude:
   - target/**

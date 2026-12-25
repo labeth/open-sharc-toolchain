@@ -8,7 +8,7 @@ requirements:
   notes: |-
     Drafted by an AI agent on 2026-12-22. No file is read other than the texts of the call and the built-in
     headers. crates/sharc-embed compile over the driver's own phases, with
-    cfront::Options.files and the driver's Opts.files as the only file system.
+    cfront::Options.reads and the driver's Opts.reads as the only file system.
     AI approved: Claude Opus 5.6 2026-12-23 (AI decides, RISK-TC-AI-DECIDES): the bytes are compared with the driver's path over files, and a header on disk is shown not to be read.
   realizes:
   - CAP-TC-COMPILE
@@ -206,3 +206,23 @@ requirements:
   - test
   verificationCriteria: crates/sharc-cc/tests/runtime_once.rs later_links_do_not_compile_the_library and
     crates/sharc-cc/tests/libm_link.rs runtime_library_is_built_once.
+- id: REQ-TC-1640
+  title: A source is read only within the folders that are named
+  text: When a compile is limited to folders, the toolchain shall read no source, included file, memory map or profile
+    beside a source whose real path is outside them.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-25, for sources from other people: an #include or an .include in an asm named
+    any file of the user, by an absolute path, .. or a link. Files that the command itself names (-fprofile-use,
+    -fclock-profile-use, --units, the kernel cache) are not limited. A folder that is changed while the compiler
+    runs is not covered.
+    AI approved: Claude Opus 5.6 2026-12-25 (AI decides, RISK-TC-AI-DECIDES): the tests try every way to name a file.
+  realizes:
+  - CAP-TC-COMPILE
+  category: constraint
+  appliesTo:
+  - FU-TC-CC-DRIVER
+  - FU-TC-CFRONT
+  verificationMethods:
+  - test
+  verificationCriteria: crates/sharc-cc/tests/read_within.rs, every way to name a file with and without the limit.

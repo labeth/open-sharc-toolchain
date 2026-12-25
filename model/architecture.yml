@@ -193,7 +193,7 @@ architecture:
       if-conversion, load_cse, div_pow2, div_const, hoist_loop_constants, canon_loops, the loop passes, the memory
       passes, the induction passes (rem_counters, licm, combine_offsets, strength_reduce, merge_pointer_ivs,
       jam_outer_pairs) and the
-      late cleanup (if-conversion, bool_arith, canon_loops, remove_dead_cycles, demote_for_pressure, dce). Every pass
+      late cleanup (if-conversion, bool_arith, canon_loops, remove_dead_cycles, dce). Every pass
       preserves the interpreter semantics; the order is ADR-TC-LOOP-PASS-ORDER.'
     tags:
     - crate:sir

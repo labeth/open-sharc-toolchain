@@ -63,7 +63,7 @@ catalog:
     definition: A satisfiability question as DIMACS CNF or SMT-LIB2 text that asks whether two computations can differ.
   - id: TERM-TV-VERDICT
     name: validation verdict
-    definition: PROVEN, PROVEN-UP-TO-K, COUNTEREXAMPLE or UNKNOWN for one function and one pass.
+    definition: PROVEN, PROVEN-UP-TO-K, COUNTEREXAMPLE, UNCONFIRMED or UNKNOWN for one function and one pass.
   - id: TERM-TV-CASE
     name: counterexample case
     definition: A sir module holding a function before a pass and its .after.sir companion holding it after the pass, written when validation finds a counterexample.
@@ -299,9 +299,6 @@ catalog:
   - id: EVT-OPT-SPLIT-STREAMS
     name: the optimiser splits a loop nest into streams
     definition: split_streams replaces a loop nest that updates independent recurrences by one copy of the nest per recurrence.
-  - id: EVT-OPT-PAIR-STREAMS
-    name: the optimiser pairs the streams of a loop nest
-    definition: pair_streams replaces a loop nest that updates two independent recurrences of the same computation by one section-major nest that runs them side by side in the two processing elements.
   - id: EVT-OPT-VERSION
     name: the optimiser versions a loop
     definition: version_loops or version_loop_bounds puts a run-time test before a copy of a loop.
@@ -789,6 +786,17 @@ catalog:
   - id: EVT-CC-LINK-LIBC
     name: the driver links a program with the run-time library
     definition: sharc-cc links an executable without -nostdlib.
+  - id: EVT-SIR-FUNCTION-CHANGED
+    name: the optimiser changes a function
+    definition: A pass of the optimiser replaces, moves or removes instructions of a function.
+  - id: EVT-SIR-ACCESS-MOVED
+    name: the optimiser moves a load
+    aliases: [a store]
+    definition: A pass puts a load or a store of a loop before or behind it, or register allocation puts a value back
+      to the word that it was loaded from.
+  - id: EVT-CC-READ-LIMITED
+    name: a compile is limited to folders
+    definition: sharc-cc runs with --read-within=DIR, once or more often (cfront::reads).
   features:
   - id: FEAT-TEST-COMPLETE
     name: every test must run
@@ -952,3 +960,9 @@ catalog:
     definition: sharc-ksyn runs with KSYN_EFFORT above 0 (sharc-cc with SIR_CLOCK_EFFORT above 0, in millions of
       steps), which bounds the constructive core's search by the engine steps it counts (crates/sharc-ksyn/src/effort.rs,
       docs/design/ksyn.md 5.8).
+  - id: FEAT-SIR-PASSES-OFF
+    name: the environment variable SIR_PASSES_OFF names passes of the optimiser
+    definition: SIR_PASSES_OFF has the names of passes, separated by commas (crates/sir/src/opt.rs off).
+  - id: FEAT-O0
+    name: a file is compiled with -O0
+    definition: The last -O option of sharc-cc is -O0 (sir FuncAttrs::no_opt).

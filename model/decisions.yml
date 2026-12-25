@@ -418,7 +418,7 @@ decisions:
     role: ai-decides
     date: '2026-12-24'
     statement: 'ADR-TC-LOOP-CANON-EXITS is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-24, not reviewed
-      by the owner. Rationale: the rewrite is wrong without the condition, and loops with another way out cannot
+      by a person. Rationale: the rewrite is wrong without the condition, and loops with another way out cannot
       become hardware loops anyway. Options considered: (1) never move a variable bound (rejected: `i <= n` is
       common and would lose the hardware loop), (2) count the rounds in a wider or unsigned value on entry
       (rejected: more code in every such loop, and the full range of int still does not fit), (3) keep the rewrite
@@ -483,8 +483,8 @@ decisions:
     instructions) that change only when held state changes (`x = c ? new : x`) a carried copy and recomputes them
     under the change predicate; sir `sink` then moves the pure work that only feeds the selected operands of one
     condition into an inline region (`cbr c, R, J`), only for cones of at least 8 cycles, so neither path takes
-    more cycles than the if-converted code and no WCET bound rises. Both run after promotion and if-conversion and
-    before demotion. If-conversion keeps its speculation rules and always converts arms up to 4 instructions (16 in
+    more cycles than the if-converted code and no WCET bound rises. Both run after promotion and if-conversion.
+    If-conversion keeps its speculation rules and always converts arms up to 4 instructions (16 in
     loops); larger arms only where the selects cost fewer cycles than the branch both on average and on the slower
     path. Every rewrite is exact; sharc-cc-tv validates each pass (CFG changes bounded).'
   consequences:
@@ -1259,7 +1259,7 @@ decisions:
     Faust delay line `d->fVec[(IOTA - k) & m]` beside the state proved that only with -fcircbuf (the mask rule was
     gated to keep default code as it was). Measured on the six Faust programs (fast): span-proven promotion alone
     gives flanger -12 % and shimmer -12 %, but rotary +9 % and tape_echo +29 % (their loops hold 100+ more words
-    than the register file; the excess goes to stack slots). Demotion to the struct (REQ-TC-145) lost at every
+    than the register file; the excess goes to stack slots). Demotion to the struct (a pass taken out later) lost at every
     budget because the struct accesses then use the PM bus.'
   decision: 'Index ranges (crates/sir/src/span.rs: masks, remainders, add/sub, mul/shl/shr scaling, min/max,
     selects narrowed by their compare, block-parameter hulls) are on in default builds; -fno-index-spans restores the
@@ -2628,7 +2628,7 @@ decisions:
     role: ai-decides
     date: '2026-12-23'
     statement: 'ADR-TC-OPEN-BLOCK is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-23, not reviewed by
-      the owner. Rationale: only a distinct terminator tells a forgotten edge from a promise of the source, block by
+      a person. Rationale: only a distinct terminator tells a forgotten edge from a promise of the source, block by
       block and without a false alarm. Options considered: (1) search the assembly for IDLE (rejected: it cannot
       tell where an IDLE comes from), (2) count the unreachable blocks before and after the optimiser (rejected:
       passes copy and drop blocks), (3) a terminator of its own (chosen). Cost accepted: one more case wherever
@@ -2917,3 +2917,26 @@ decisions:
   - A function with a loop that is planned to gain is allocated twice (ADR-TC-SIMD40).
   - Addresses that may be external (the halves of PX) and bodies that also pair 32-bit values through a pool
     of invariants are not paired.
+- id: ADR-TC-CSTREAM-CONSTANTS
+  title: The tables of a loop hold constants only
+  status: accepted
+  date: '2026-12-25'
+  acceptedBy:
+    actor: Claude Opus 5.6
+    role: ai-decides
+    date: '2026-12-25'
+    statement: 'ADR-TC-CSTREAM-CONSTANTS is accepted under AI decides (RISK-TC-AI-DECIDES) on 2026-12-25. Rationale:
+      the frame words in a table at a fixed address made wrong code. Cost accepted: a loop that read frame words from
+      such a table reads them from the frame again; its cycles are not measured yet.'
+  context: 'ADR-TC-CSTREAM lets a loop read the frame words that it does not change from a table at a fixed address,
+    into which the code before the loop copies them. There is one table for a function, not one for a call. When an
+    interrupt handler calls the function while another call of it is in the loop, the table gets the words of the
+    handler''s call and the interrupted call goes on with them. A program with a timer interrupt gave a wrong result
+    in 63 of 65 interrupted calls (docs/known-problems.md, 30). Alternatives: (1) constants only; (2) frame words as
+    well in a function that no handler can reach, which needs the whole program, and the compiler sees one file;
+    (3) the table in the frame, which leaves the PM bus without a use.'
+  decision: 'Alternative 1. It takes the place of the part of ADR-TC-CSTREAM about frame words and its writable tables.
+    The rest of that decision stands. The frame streams of ADR-TC-FSTREAM lie in the frame of each call and stay.'
+  consequences:
+  - The tables are read-only and hold the same words in every call.
+  - The split form alternates the constants alone between the DM and the PM bus.

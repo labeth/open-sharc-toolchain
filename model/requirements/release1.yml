@@ -3,7 +3,7 @@ requirements:
 - id: REQ-TC-1410
   title: A release archive of the tools that works outside the source tree
   text: The toolchain shall publish for each release tag a checksummed archive of its user-facing tools for x86-64
-    Linux that builds a C program without files of the source tree.
+    Linux that builds a C program without files of the source tree and names no directory of the computer it was built on.
   status: approved
   notes: |-
     Drafted by agent release1 on 2026-12-21 for the first release, v0.1.0. .github/workflows/release.yml (on a v*
@@ -30,5 +30,6 @@ requirements:
   verificationCriteria: The release workflow's smoke test unpacks the archive outside the checkout and runs the
     README's first program with sharc-build, sharc-cc for both CPUs, sharc-objdump and sharc-wcet from it; the job
     fails when the tag differs from the workspace version or docs/releases/<tag>.md is missing;
-    crates/repo-policy/tests/release.rs only_the_release_job_writes, release_rust_is_ci_rust, packaged_tools_exist. Inspection of the
+    crates/repo-policy/tests/release.rs only_the_release_job_writes, release_rust_is_ci_rust, packaged_tools_exist,
+    no_directory_of_the_build_computer_is_packed. Inspection of the
     published release shows the archive, SHA256SUMS and the notes.

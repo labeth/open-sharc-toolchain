@@ -815,7 +815,7 @@ behavior:
       sourceRef: FU-TC-SIR-OPT
       destinationRef: FU-TC-SIR-MEMOPT
       interfaceRef: IF-TC-SIR-PASS
-      action: 'The late cleanup runs if-conversion, bool_arith, canon_loops and remove_dead_cycles, and demote_for_pressure moves promoted words back to their homes under the loop facts.'
+      action: 'The late cleanup runs if-conversion, bool_arith, canon_loops and remove_dead_cycles under the loop facts.'
       dataRefs:
       - DO-TC-SIR-MODULE
       - DO-TC-LOOP-FACTS
@@ -1978,8 +1978,8 @@ behavior:
     name: Validating one function after one pass
     description: sir-tv validate (lib.rs validate_with, validate_k, attempt; replay.rs confirm; induct.rs prove) and the
       verdict handling of sharc-cc-tv (outcome). The unbounded inductive proof runs first; the bounded check finds
-      differences and is the fallback. compilationFailed is the effect of the default mode; SIR_TV_STRICT=1 also fails on
-      UNKNOWN.
+      differences and is the fallback. compilationFailed is the effect of the default mode; SIR_TV_STRICT=unconfirmed also
+      fails on UNCONFIRMED, SIR_TV_STRICT=1 on UNKNOWN too.
     owner: FU-TC-SIR-TV
     initial: STATE-TV-INDUCTING
     variables:
@@ -2018,6 +2018,12 @@ behavior:
       description: The interpreter confirmed a difference; the compilation fails and a test case is written.
       final: true
       requirements: [REQ-TC-101]
+    - id: STATE-TV-UNCONFIRMED
+      name: UNCONFIRMED
+      description: The solver found a difference that the interpreter did not show; a warning names function and pass, and
+        a test case is written.
+      final: true
+      requirements: [REQ-TC-100, REQ-TC-101]
     - id: STATE-TV-UNKNOWN
       name: UNKNOWN
       description: Neither a proof nor a confirmed difference; reported per pass.
@@ -2054,9 +2060,9 @@ behavior:
     - {id: TR-TV-REPLAY-CONFIRMS, from: STATE-TV-REPLAYING, to: STATE-TV-COUNTEREXAMPLE, on: EVT-SM-TV-REPLAY-DIFFERS, effect: replayConfirmed
         := true; compilationFailed := true, requirements: [REQ-TC-101], description: The compilation fails and the case is
         written.}
-    - {id: TR-TV-REPLAY-REFUTES, from: STATE-TV-REPLAYING, to: STATE-TV-UNKNOWN, on: EVT-SM-TV-REPLAY-AGREES, requirements: [REQ-TC-101,
+    - {id: TR-TV-REPLAY-REFUTES, from: STATE-TV-REPLAYING, to: STATE-TV-UNCONFIRMED, on: EVT-SM-TV-REPLAY-AGREES, requirements: [REQ-TC-101,
           REQ-TC-103, REQ-TC-550], description: A difference the interpreter does not reproduce (or that two runs both stopped
-          before their end show) is no counterexample.}
+          before their end show) is reported apart from UNKNOWN because it may be a real one.}
     invariants:
     - id: INV-TV-PROOF-NEEDS-BOTH-SOLVERS
       requirements: [REQ-TC-100, REQ-TC-102]
@@ -2192,9 +2198,9 @@ behavior:
       description: rem_counters, licm, strength_reduce, merge_pointer_ivs, jam_outer_pairs, load_cse and dce.
       requirements: [REQ-TC-200, REQ-TC-210, REQ-TC-216]
     - id: STATE-SIROPT-LATE
-      name: Late cleanup and demotion
-      description: if_convert, bool_arith, canon_loops, remove_dead_cycles, hoist_loop_constants, demote_for_pressure and dce.
-      requirements: [REQ-TC-200, REQ-TC-145]
+      name: Late cleanup
+      description: if_convert, bool_arith, canon_loops, remove_dead_cycles, hoist_loop_constants and dce.
+      requirements: [REQ-TC-200]
     - id: STATE-SIROPT-DONE
       name: Optimised
       description: The function is optimised and every observer accepted every pass.
@@ -2240,10 +2246,10 @@ behavior:
       requirements: [REQ-TC-200, REQ-TC-212]
       expr: memoryRounds <= 2
       description: Versioning and promotion run at most twice per function.
-    - id: INV-SIROPT-DEMOTE-AFTER-PROMOTE
-      requirements: [REQ-TC-200, REQ-TC-145]
+    - id: INV-SIROPT-LATE-AFTER-MEMORY
+      requirements: [REQ-TC-200]
       expr: in_state(STATE-SIROPT-LATE) implies memoryRounds >= 1
-      description: Demotion runs only after promotion.
+      description: The late cleanup runs only after versioning and promotion.
     - id: INV-SIROPT-FAILURE-NOT-LOST
       requirements: [REQ-TC-203]
       expr: (in_state(STATE-SIROPT-DONE) implies not observerFailed) and (in_state(STATE-SIROPT-REJECTED) implies observerFailed)
