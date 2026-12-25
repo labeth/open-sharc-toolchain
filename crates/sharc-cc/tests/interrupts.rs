@@ -43,25 +43,27 @@ fn run(program: &str, flags: &[&str], period: u32) -> (u32, u32) {
 // TRLC-LINKS: REQ-TC-1623
 #[test]
 fn no_result_depends_on_the_moment_of_an_interrupt() {
-    let mut wrong = Vec::new();
-    for (name, program) in PROGRAMS {
-        for cpu in CPUS {
-            for level in ["-O2", "-Os"] {
-                let mut flags = vec![level, cpu];
-                if name == "simd" {
-                    flags.push("-ffast-math"); // a sum becomes SIMD code when its order is free
-                }
-                let runs = PERIODS.map(|p| run(program, &flags, p));
-                let sum = |f: fn(&(u32, u32)) -> u32| runs.iter().map(f).sum::<u32>();
-                let (changed, ticks) = (sum(|r| r.0), sum(|r| r.1));
-                assert!(ticks > 150, "{name} {flags:?}: {ticks} interrupts");
-                if changed != 0 {
-                    wrong.push(format!("{name} {flags:?}: {changed} of {ticks}"));
-                }
-            }
-        }
-    }
+    let builds = CPUS.iter().flat_map(|c| [["-O2", c], ["-Os", c]]);
+    let all = PROGRAMS
+        .iter()
+        .flat_map(|p| builds.clone().map(move |b| (p, b)));
+    let wrong: Vec<String> = all
+        .filter_map(|(program, build)| changed_results(program, &build))
+        .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// How often an interrupt changed a result of the program `name` built with `build`, if one did.
+fn changed_results((name, program): &(&str, &str), build: &[&str]) -> Option<String> {
+    let mut flags = build.to_vec();
+    if *name == "simd" {
+        flags.push("-ffast-math"); // a sum becomes SIMD code when its order is free
+    }
+    let runs = PERIODS.map(|p| run(program, &flags, p));
+    let sum = |f: fn(&(u32, u32)) -> u32| runs.iter().map(f).sum::<u32>();
+    let (changed, ticks) = (sum(|r| r.0), sum(|r| r.1));
+    assert!(ticks > 150, "{name} {flags:?}: {ticks} interrupts");
+    (changed != 0).then(|| format!("{name} {flags:?}: {changed} of {ticks}"))
 }
 
 /// A handler for the dispatcher that changes every register an ordinary function may change.

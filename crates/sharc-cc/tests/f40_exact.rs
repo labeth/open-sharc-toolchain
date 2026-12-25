@@ -1,5 +1,5 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-RT
-//! `__sharc_fdiv40` and `__sharc_fsqrt40` (libsharc-rt rt.c, assembly) are correctly rounded
+//! `__sharc_fdiv40` and `__sharc_fsqrt40` (libsharc-rt rt40.c, assembly) are correctly rounded
 //! (docs/libm.md "Division and square root of the 40-bit format").
 //!
 //! - The assembly's sequence step for step in `sir::arith` (24-bit float operations with

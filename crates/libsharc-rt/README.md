@@ -12,7 +12,9 @@ Written in C and SHARC assembly for our own toolchain (no vendor run-time source
   `sharc_install_isr(irq, handler)`.
 - `src/rt.c`: helpers called by the backend (`__sharc_udiv`/`sdiv`/`urem`/`srem`, 64-bit
   multiply, divide, shifts, compares, `__sharc_fdiv`, `__sharc_fsqrt`, integer/fract <->
-  float conversions), `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`.
+  float conversions), `memcpy`, `memmove`, `memset`, `memcmp`. A program that links the sources
+  itself takes `src/rt40.c` (the 40-bit float helpers) and `src/string.c` (`strlen`, `strcmp`,
+  `strcpy`) only when it uses them; the driver links all of them.
   Every helper reproduces the `sir` interpreter's bits; `crates/sharc-cc/tests/rt_sim.rs`
   checks them in the simulator on random and edge-case inputs. `__sharc_fdiv` is
   hand-written assembly (file-scope `asm` in `rt.c`) for two normal operands: `RECIPS` seed
@@ -25,13 +27,13 @@ Written in C and SHARC assembly for our own toolchain (no vendor run-time source
   loops run at most 7 times (`crates/sharc-cc/tests/fdiv_bound.rs`). `__sharc_fsqrt` estimates in float (reciprocal square root by a linear
   seed and Newton steps) and corrects with the exact integer remainder (about 200 cycles).
   `__sharc_fdiv40` and `__sharc_fsqrt40` (40-bit division and square root, correctly rounded)
-  are assembly too, without loops: `RECIPS` / `RSQRTS` and Newton steps in 24-bit floats give
-  a 24-bit estimate, the integer multiplier its exact remainder modulo 2^32, that a second
+  are assembly too, in `rt40.c`, without loops: `RECIPS` / `RSQRTS` and Newton steps in 24-bit
+  floats give a 24-bit estimate, the integer multiplier its exact remainder modulo 2^32, that a second
   digit, and a comparison of exact 64-bit products the last bit; 95 and 78 cycles per call
   (103 and 93 on the adsp-2156x), for any seed table of the documented accuracy
   (`crates/sharc-cc/tests/f40_exact.rs`; derivation in docs/libm.md). Operands that are not
   normal numbers go to `_sharc_fdiv40_special` / `_sharc_fsqrt40_special` (C).
-- The driver builds `rt.c` and `softdouble.c` with `-Os` (sharc-cc
+- The driver builds `rt.c`, `rt40.c`, `string.c` and `softdouble.c` with `-Os` (sharc-cc
   `driver::runtime_opts`); the division, multiplication and square-root helpers carry
   `__attribute__((hot))` and stay at `-O2`. The `dsp.c`/`accel.c` block kernels are `hot` too.
 - `src/dsp.c`: `sharc_fir_fr` (1.31 block FIR with 80-bit accumulation, bit-exact against a

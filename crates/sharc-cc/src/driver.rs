@@ -701,22 +701,34 @@ pub fn runtime_library(
     built.as_deref().map_err(Clone::clone)
 }
 
-/// The ADSP-2146x run-time library: crt0, rt.c and softdouble.c.
-fn runtime_objects_base() -> Result<Vec<(String, sharc_obj::Object)>, String> {
-    let ro = runtime_opts();
-    let a = Opts::default();
-    let rt = to_asm(libsharc_rt::RT_C, "libsharc-rt/rt.c", &ro)?;
-    let sd = to_asm(libsharc_rt::SOFTDOUBLE_C, "libsharc-rt/softdouble.c", &ro)?;
-    let crt0 = assemble(libsharc_rt::CRT0_S, "libsharc-rt/crt0.s", &a)?;
-    let sd = assemble(&sd, "libsharc-rt/softdouble.s", &a)?;
-    Ok(vec![
-        ("crt0.o".into(), crt0),
-        ("rt.o".into(), assemble(&rt, "libsharc-rt/rt.s", &a)?),
-        ("softdouble.o".into(), sd),
-    ])
+/// The C of the run-time library that every program is linked with, on both processors.
+const RUNTIME_C: [(&str, &str); 4] = [
+    ("rt", libsharc_rt::RT_C),
+    ("softdouble", libsharc_rt::SOFTDOUBLE_C),
+    ("rt40", libsharc_rt::RT40_C),
+    ("string", libsharc_rt::STRING_C),
+];
+
+/// The objects of [`RUNTIME_C`], compiled with `ro` and assembled with `a`.
+fn runtime_c_objects(ro: &Opts, a: &Opts) -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    let object = |(name, src): (&str, &str)| {
+        let asm = to_asm(src, &format!("libsharc-rt/{name}.c"), ro)?;
+        let obj = assemble(&asm, &format!("libsharc-rt/{name}.s"), a)?;
+        Ok((format!("{name}.o"), obj))
+    };
+    RUNTIME_C.into_iter().map(object).collect()
 }
 
-/// The SHARC+ run-time library: its crt0 (L1 IVT, caches, SEC), rt.c, softdouble.c without the
+/// The ADSP-2146x run-time library: crt0 and [`RUNTIME_C`].
+fn runtime_objects_base() -> Result<Vec<(String, sharc_obj::Object)>, String> {
+    let a = Opts::default();
+    let crt0 = assemble(libsharc_rt::CRT0_S, "libsharc-rt/crt0.s", &a)?;
+    let mut objects = vec![("crt0.o".into(), crt0)];
+    objects.extend(runtime_c_objects(&runtime_opts(), &a)?);
+    Ok(objects)
+}
+
+/// The SHARC+ run-time library: its crt0 (L1 IVT, caches, SEC), [`RUNTIME_C`] without the
 /// helpers dp.s computes natively, and the SEC dispatch.
 fn runtime_objects_plus(
     cpu: sharc_isa::target::Cpu,
@@ -731,16 +743,10 @@ fn runtime_objects_plus(
     };
     let c = |src: &str, name: &str| assemble(&to_asm(src, name, &ro)?, name, &a);
     let crt0 = libsharc_rt::CRT0_PLUS_S;
-    Ok(vec![
-        (
-            "crt0.o".into(),
-            assemble(crt0, "libsharc-rt/sharcplus/crt0.s", &a)?,
-        ),
-        ("rt.o".into(), c(libsharc_rt::RT_C, "libsharc-rt/rt.c")?),
-        (
-            "softdouble.o".into(),
-            c(libsharc_rt::SOFTDOUBLE_C, "libsharc-rt/softdouble.c")?,
-        ),
+    let crt0 = assemble(crt0, "libsharc-rt/sharcplus/crt0.s", &a)?;
+    let mut objects = vec![("crt0.o".into(), crt0)];
+    objects.extend(runtime_c_objects(&ro, &a)?);
+    objects.extend([
         (
             "sec.o".into(),
             c(libsharc_rt::SEC_PLUS_C, "libsharc-rt/sharcplus/sec.c")?,
@@ -749,7 +755,8 @@ fn runtime_objects_plus(
             "dp.o".into(),
             assemble(libsharc_rt::DP_PLUS_S, "libsharc-rt/sharcplus/dp.s", &a)?,
         ),
-    ])
+    ]);
+    Ok(objects)
 }
 
 /// Options libm is built with, whatever the program's flags: `-O2`, no fast math, so its

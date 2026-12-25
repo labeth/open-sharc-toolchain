@@ -63,6 +63,8 @@ jobs:
           - sharc-cc/tests/bench/wavenet_layers
           - libsharc-rt/src/dsp
           - libsharc-rt/src/accel
+          - libsharc-rt/src/string
+          - libsharc-rt/src/rt40
           - libsharc-rt/src/rt
           - libsharc-rt/src/softdouble
         options: ['-Os', '-O2', '-O2 -ffast-math']

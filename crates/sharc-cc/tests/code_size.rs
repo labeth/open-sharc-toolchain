@@ -39,7 +39,10 @@ const BUDGET: &[(&str, u32, u32)] = &[
     // -O2 700 measured with the inline divisions (646 before).
     // 680 / 746 measured after run-3 inline-helper and spill-home changes (`sharc_biquad_f` is `hot`).
     ("dsp.c", 714, 784),
-    ("rt.c", 3416, 3889),
+    // Together 2 981 / 3 605 measured.
+    ("rt.c", 1410, 1715),
+    ("rt40.c", 1663, 2005),
+    ("string.c", 59, 68),
     ("softdouble.c", 3831, 6160),
 ];
 

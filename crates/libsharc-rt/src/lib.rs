@@ -6,8 +6,9 @@
 //! * [`CRT0_S`]: reset entry `_start`, interrupt vector table (section `.ivt`), interrupt
 //!   dispatcher.
 //! * [`RT_C`]: helper routines the backend calls (32/64-bit division, 64-bit shifts and
-//!   compares, float division and square root, conversions), the string functions and
-//!   `sharc_install_isr`.
+//!   compares, float division and square root, conversions), the memory functions and
+//!   `sharc_install_isr`. [`RT40_C`]: the 40-bit float helpers. [`STRING_C`]: the string
+//!   functions.
 //! * [`SOFTDOUBLE_C`]: IEEE binary64 helpers for `-fdouble64` (`__sharc_d*`).
 //! * [`DSP_C`]: DSP kernels (FIR, biquad IIR, FFT).
 //! * [`ACCEL_C`], [`ACCEL_H`]: polling drivers for the ADSP-2146x FIR, IIR and FFT
@@ -37,8 +38,12 @@ pub const CRT0_S: &str = concat!(
 /// Start-up code of a program with native 40-bit objects, for both processors (assembly): a
 /// lazy link member the linker pulls into such a program (sharc_ld IMDW_INIT).
 pub const IMDW_S: &str = include_str!("imdw.s");
-/// Compiler helper routines and the minimal C library (C).
+/// Compiler helper routines and the memory functions (C).
 pub const RT_C: &str = include_str!("rt.c");
+/// The compiler's helper routines for 40-bit floats (C); they call those of [`RT_C`].
+pub const RT40_C: &str = include_str!("rt40.c");
+/// The string functions (C).
+pub const STRING_C: &str = include_str!("string.c");
 /// Soft double (IEEE binary64) helper routines (C).
 pub const SOFTDOUBLE_C: &str = include_str!("softdouble.c");
 /// DSP kernels: FIR (fract), biquad cascade (float), radix-2 FFT (float).

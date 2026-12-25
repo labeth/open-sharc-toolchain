@@ -137,6 +137,14 @@ fn check_ir_args(m: &Module, args: &[Val]) {
     }
 }
 
+/// The assembly of sources of the run-time library as the driver builds them (-Os, hot helpers
+/// at -O2).
+fn rt_asm(sources: &[&str]) -> String {
+    let o = sharc_cc::driver::runtime_opts();
+    let asm = |src: &&str| sharc_cc::driver::to_asm(src, "rt.c", &o).unwrap();
+    sources.iter().map(asm).collect()
+}
+
 /// The same random programs, compiled, linked with the C run-time helpers and run in the
 /// `sharc` simulator; result and memory must equal the interpreter's.
 // TRLC-LINKS: REQ-TC-052, REQ-TC-070
@@ -146,9 +154,7 @@ fn random_programs_agree_in_simulator() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(40);
-    // The run-time library as the driver builds it (-Os, hot helpers at -O2).
-    let o = sharc_cc::driver::runtime_opts();
-    let rt = sharc_cc::driver::to_asm(libsharc_rt::RT_C, "rt.c", &o).unwrap();
+    let rt = rt_asm(&[libsharc_rt::RT_C]);
     let first: u64 = std::env::var("SHARC_CC_SIM_SEED0")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -211,8 +217,7 @@ fn check_sim_seed(seed: u64, md: Mode, rt: &str) {
 fn random_f40_programs_agree() {
     let get = |name: &str, or: u64| std::env::var(name).map_or(or, |s| s.parse().unwrap());
     let first = get("SHARC_CC_F40_SEED0", 1);
-    let o = sharc_cc::driver::runtime_opts();
-    let rt = sharc_cc::driver::to_asm(libsharc_rt::RT_C, "rt.c", &o).unwrap();
+    let rt = rt_asm(&[libsharc_rt::RT_C, libsharc_rt::RT40_C]);
     for seed in first..first + get("SHARC_CC_F40_SEEDS", 120) {
         let m = f40::gen_module(seed);
         verify_module(&m).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{m}"));
@@ -262,8 +267,7 @@ fn soak_regressions() {
     ] {
         check_ir_seed(seed, md);
     }
-    let rt = sharc_cc::driver::to_asm(libsharc_rt::RT_C, "rt.c", &sharc_cc::driver::runtime_opts())
-        .unwrap();
+    let rt = rt_asm(&[libsharc_rt::RT_C]);
     for md in [Mode::O2, Mode::Os, Mode::Fast] {
         check_sim_seed(9312, md, &rt);
     }

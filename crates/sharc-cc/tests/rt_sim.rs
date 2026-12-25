@@ -190,7 +190,7 @@ fn f40_of_int(negative: bool, v: u64) -> u64 {
 }
 
 /// The conversions of 64-bit integers to `__f40`, on powers of two, their neighbours, ties
-/// and random values, with rt.c compiled at -Os and -O2 for both processors.
+/// and random values, with rt40.c compiled at -Os and -O2 for both processors.
 // TRLC-LINKS: REQ-TC-1464
 #[test]
 fn wide_integers_convert_to_the_nearest_f40() {
@@ -206,13 +206,13 @@ fn wide_integers_convert_to_the_nearest_f40() {
         .collect();
     let src = format!(
         "{}\nunsigned x[{}] = {{ {} }};\n__f40 u[{n}], i[{n}];\nint go(void) {{ for (int k = 0; k < {n}; k++) {{ u64 v = (u64)x[2 * k + 1] << 32 | x[2 * k]; u[k] = _sharc_ul2x(v); i[k] = _sharc_l2x((i64)v); }} return 0; }}\n",
-        libsharc_rt::RT_C,
+        libsharc_rt::RT40_C,
         2 * n,
         words(&halves)
     );
     for flags in RT_BUILDS {
         let o = sharc_cc::driver::parse_args(&flags.map(String::from)).unwrap();
-        let asm = sharc_cc::driver::to_asm(&src, "rt.c", &o).unwrap();
+        let asm = sharc_cc::driver::to_asm(&src, "rt40.c", &o).unwrap() + &rt_asm(&o);
         let l = simrun::build_for(&asm, "_go", o.cpu).unwrap();
         let (_, _, _, s) = simrun::run(&l, &[], 0).unwrap();
         let read = |name: &str, k: u32| {

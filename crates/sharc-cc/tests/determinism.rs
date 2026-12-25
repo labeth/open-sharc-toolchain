@@ -55,7 +55,14 @@ fn sources(dir: &Path) -> Vec<PathBuf> {
         .collect();
     v.sort();
     let rt = Path::new(ROOT).join("../libsharc-rt/src");
-    for f in ["dsp.c", "rt.c", "softdouble.c", "accel.c"] {
+    for f in [
+        "dsp.c",
+        "rt.c",
+        "rt40.c",
+        "string.c",
+        "softdouble.c",
+        "accel.c",
+    ] {
         v.push(rt.join(f));
     }
     for (n, s) in [("dsp_main.c", DSP_MAIN), ("dot.c", DOT)] {

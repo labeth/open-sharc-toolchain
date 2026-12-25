@@ -293,7 +293,7 @@ tests/libm40b.rs writes all of them and the C carries its output between `@gener
 ## Division and square root of the 40-bit format
 
 `a / b` and `sqrt` on the 40-bit type are the run-time routines `__sharc_fdiv40` and
-`__sharc_fsqrt40` (libsharc-rt `rt.c`), correctly rounded: the result is the exact quotient or
+`__sharc_fsqrt40` (libsharc-rt `rt40.c`), correctly rounded: the result is the exact quotient or
 root rounded to nearest, 0.5 ulp, for every operand. Both are straight-line assembly, the same
 on the two processors, about 95 and 78 cycles a call on the adsp-2146x and 103 and 93 on the adsp-2156x, call and
 return included (before: C with 64-bit integers and a digit loop, 361 and 1147 cycles on the

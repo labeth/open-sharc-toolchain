@@ -1,5 +1,5 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! The memory and string functions of libsharc-rt (rt.c), compiled at -Os and -O2 for both
+//! The memory and string functions of libsharc-rt (rt.c, string.c), compiled at -Os and -O2 for both
 //! processors and run in the `sharc` simulator, against a model of each on an array: every
 //! small distance and length, overlapping where the function allows it. The translation
 //! validation leaves several machine steps of these loops undecided
@@ -146,10 +146,10 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
-/// Runs every case with rt.c compiled with `flags` and compares it with its model.
+/// Runs every case with the library compiled with `flags` and compares it with its model.
 fn compare(cases: &[Case], flags: [&str; 2]) {
     let o = sharc_cc::driver::parse_args(&flags.map(String::from)).unwrap();
-    let src = format!("{}{DRIVER}", libsharc_rt::RT_C);
+    let src = format!("{}{}{DRIVER}", libsharc_rt::RT_C, libsharc_rt::STRING_C);
     let asm = sharc_cc::driver::to_asm(&src, "rt.c", &o).unwrap();
     let l = simrun::build_for(&asm, "_go", o.cpu).unwrap();
     let arena = l.sym("_arena");

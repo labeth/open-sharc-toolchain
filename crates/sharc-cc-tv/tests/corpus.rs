@@ -211,7 +211,7 @@ const FULL_MODES: &[&[&str]] = &[&["-O2"], &["-Os"], &["-O2", "-ffast-math"]];
 
 full_corpus! {
     biquad_cascade bq_block conv_cmac fir_cab fir_cab_pm lstm_cell node_mix svf_voices
-    wavenet_layers wn1x1 wn1x1_io wn1x1_pair accel dsp rt softdouble
+    wavenet_layers wn1x1 wn1x1_io wn1x1_pair accel dsp rt rt40 softdouble string
 }
 
 // TRLC-LINKS: REQ-TC-100

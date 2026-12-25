@@ -259,6 +259,7 @@ fn constants_decide_alone() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-052, REQ-TC-208
 #[test]
 fn lt_swapped_and_inverted() {
     let c = up_cases();

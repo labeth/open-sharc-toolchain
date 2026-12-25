@@ -182,6 +182,8 @@ fn kernel_jobs() -> Vec<(String, Job)> {
 fn runtime_jobs() -> Vec<(String, Job)> {
     let rt = [
         ("rt.c", libsharc_rt_src::RT_C),
+        ("rt40.c", libsharc_rt_src::RT40_C),
+        ("string.c", libsharc_rt_src::STRING_C),
         ("softdouble.c", libsharc_rt_src::SOFTDOUBLE_C),
         ("dsp.c", libsharc_rt_src::DSP_C),
     ];
@@ -250,6 +252,8 @@ mod libsharc_rt_src {
         include_str!("../../libsharc-rt/src/dispatch.s")
     );
     pub const RT_C: &str = include_str!("../../libsharc-rt/src/rt.c");
+    pub const RT40_C: &str = include_str!("../../libsharc-rt/src/rt40.c");
+    pub const STRING_C: &str = include_str!("../../libsharc-rt/src/string.c");
     pub const SOFTDOUBLE_C: &str = include_str!("../../libsharc-rt/src/softdouble.c");
     pub const DSP_C: &str = include_str!("../../libsharc-rt/src/dsp.c");
     pub const PGR_EXAMPLES_S: &str = include_str!("../../sharc-as/tests/data/pgr_examples.s");

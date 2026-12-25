@@ -7,7 +7,7 @@ requirements:
     that overflows, and the zeros, infinities and NaNs of the division it replaces.
   status: approved
   notes: |-
-    Drafted by agent sqrt40 on 2026-12-22. __sharc_fdiv40 (crates/libsharc-rt/src/rt.c) is assembly: RECIPS on the
+    Drafted by agent sqrt40 on 2026-12-22. __sharc_fdiv40 (crates/libsharc-rt/src/rt40.c) is assembly: RECIPS on the
     24-bit head of the divisor, two Newton steps, a 24-bit quotient estimate, its exact remainder in 32-bit
     fixed point, a second quotient digit from that remainder, and one comparison of q mb + mb/2 against the
     dividend that decides the last bit (the Tuckerman test of Markstein and of Cornea et al.). A quotient of two
@@ -36,7 +36,7 @@ requirements:
     encoding, infinity for positive infinity and NaN for a negative operand or NaN.
   status: approved
   notes: |-
-    Drafted by agent sqrt40 on 2026-12-22. __sharc_fsqrt40 (crates/libsharc-rt/src/rt.c) is assembly: RSQRTS on
+    Drafted by agent sqrt40 on 2026-12-22. __sharc_fsqrt40 (crates/libsharc-rt/src/rt40.c) is assembly: RSQRTS on
     the 24-bit head of the operand scaled to [2^44, 2^46) by the parity of its exponent, two Newton steps and a
     third folded into the root estimate, a 24-bit estimate G, the exact remainder N/2^16 - G^2 modulo 2^32, a
     second digit from it, and one comparison of q^2 + q against N for the last bit (the square root of an

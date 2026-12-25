@@ -93,7 +93,7 @@ requirements:
     sir::interp::convert defines.
   status: approved
   notes: |-
-    Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/rt.c (__sharc_l2x,
+    Drafted by agent double40-1 on 2026-12-21 under ADR-TC-DOUBLE40. crates/libsharc-rt/src/rt40.c (__sharc_l2x,
     ul2x, x2l, x2ul, d2x, x2d, q2x, uq2x, x2q, x2uq: original MIT code, word arithmetic only);
     crates/sharc-cc/src/legalize.rs (CONVS); crates/sir/src/interp.rs (float_to_fract keeps all 32 bits of an
     unsigned _Fract from the 40-bit format). These conversions were a compile-time error before.
