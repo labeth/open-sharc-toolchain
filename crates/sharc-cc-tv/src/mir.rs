@@ -1627,16 +1627,25 @@ fn restack(t: &mut Terms, k: Tid, below: Tid) -> Tid {
 type StoreOf = (u32, Option<Desc>, Vec<Tid>);
 
 // TRLC-LINKS: REQ-TC-100
-/// Puts a store on top of `m`, ordering stores to different words canonically so that
-/// independent stores give the same memory in either order.
+/// Puts a store on top of `m`. Stores to different words may trade places, so one memory has
+/// many chains; this keeps the one normal form of them (lexicographic, least address lowest).
+/// Of the stores on top that all trade places with the new one, it goes below the lowest that
+/// has a greater address, also when smaller ones lie between them.
 fn store(t: &mut Terms, (text, desc, inputs): StoreOf, m: Tid) -> Tid {
-    if let Node::Store(x, sd, xi, prev) = t.nodes[m as usize].clone() {
-        if distinct(t, (sd, desc), true) && sd > desc {
-            let below = store(t, (text, desc, inputs), prev);
-            return t.mk(Node::Store(x, sd, xi, below));
+    let (mut above, mut passed, mut below, mut cur) = (Vec::new(), 0, m, m);
+    while let Node::Store(_, sd, _, prev) = t.nodes[cur as usize] {
+        if !distinct(t, (sd, desc), true) {
+            break;
+        }
+        above.push(cur);
+        cur = prev;
+        if sd > desc {
+            (passed, below) = (above.len(), cur);
         }
     }
-    t.mk(Node::Store(text, desc, inputs, m))
+    let new = t.mk(Node::Store(text, desc, inputs, below));
+    let moved = above[..passed].iter().rev();
+    moved.fold(new, |below, k| restack(t, *k, below))
 }
 
 // TRLC-LINKS: REQ-TC-100
@@ -1815,15 +1824,11 @@ fn stored_vals(
 }
 
 // TRLC-LINKS: REQ-TC-100
-/// The parts of a multifunction instruction in execution order: memory reads happen
-/// before memory writes, stores in listed order.
-fn store_last(parts: &[MI]) -> Vec<&MI> {
-    let is_store = |m: &MI| matches!(m, MI::St(..) | MI::StC(..));
-    parts
-        .iter()
-        .filter(|m| !is_store(m))
-        .chain(parts.iter().filter(|m| is_store(m)))
-        .collect()
+/// The parts of a multifunction instruction in the order in which they reach memory: the DM
+/// access is complete before the PM access (PGR 7-20).
+fn dm_first(parts: &[MI]) -> impl Iterator<Item = &MI> {
+    let on = |pm: bool| parts.iter().filter(move |m| m.on_pm() == pm);
+    on(false).chain(on(true))
 }
 
 // TRLC-LINKS: REQ-TC-334
@@ -2314,20 +2319,21 @@ impl<'a> Run<'a> {
 
     // TRLC-LINKS: REQ-TC-100
     /// A multifunction instruction (mirsim `exec_parallel`): every part reads the state
-    /// before the instruction, register writes land together, memory reads happen before
-    /// memory writes, stores in listed order.
+    /// before the instruction, register writes land together, and the DM access is complete
+    /// before the PM access.
     fn apply_multi(&mut self, parts: &[MI], d: &mut Data) {
         let d0 = d.clone();
         let mem0 = d0.get(self.t, Res::Mem);
         let mut mem = mem0;
         let mut writes: Vec<(Res, Tid)> = Vec::new();
-        for part in store_last(parts) {
+        for part in dm_first(parts) {
             if let Some((r, v)) =
                 linear_modify(self.t, &d0, part).or_else(|| sym_load(self.t, part))
             {
                 writes.push((r, v));
             } else {
-                self.apply_part(part, (&d0, mem0), (&mut mem, &mut writes));
+                let seen = mem;
+                self.apply_part(part, (&d0, seen), (&mut mem, &mut writes));
             }
         }
         for (r, v) in writes {
@@ -3386,6 +3392,65 @@ mod tests {
         let c1 = plain(vec![s1.clone(), rd.clone(), s2.clone()]);
         let c2 = plain(vec![s1, s2, rd]);
         assert!(matches!(check(&c1, &c2, 4), MirVerdict::Counterexample(_)));
+    }
+
+    /// All orders of the numbers below `n`.
+    fn orders(n: usize) -> Vec<Vec<usize>> {
+        let Some(last) = n.checked_sub(1) else {
+            return vec![Vec::new()];
+        };
+        let put = |o: &Vec<usize>, at: usize| [&o[..at], &[last], &o[at..]].concat();
+        let shorter = orders(last);
+        let longer = shorter
+            .iter()
+            .flat_map(|o| (0..n).map(move |at| put(o, at)));
+        longer.collect()
+    }
+
+    // TRLC-LINKS: REQ-TC-100
+    /// Every order of seven stores: two orders give one memory exactly when each two stores that
+    /// may meet keep their order. One pointer walks through `_a` and may meet its words only,
+    /// another one may meet all but the word beside its own.
+    #[test]
+    fn stores_have_one_normal_form() {
+        let mut t = Terms::default();
+        let [a, b, c] = ["_a", "_b", "_c"].map(|name| t.text(name));
+        let nodes = [
+            Node::Sym(a),
+            Node::Sym(b),
+            Node::InSym(a, Res::Reg(Reg::I(13))),
+            Node::Sym(c),
+            Node::Base(Res::Reg(Reg::I(4))),
+        ];
+        let [a, b, in_a, c, p] = nodes.map(|n| t.mk(n));
+        let to: [Desc; 7] = [
+            (a, 0, 1),
+            (a, 1, 1),
+            (b, 0, 1),
+            (in_a, 0, 1),
+            (c, 0, 1),
+            (p, 0, 1),
+            (p, 1, 1),
+        ];
+        let start = t.mk(Node::Base(Res::Mem));
+        let meet = |t: &Terms, x: usize, y: usize| !distinct(t, (Some(to[x]), Some(to[y])), true);
+        let mut memory_of = BTreeMap::new();
+        for order in orders(to.len()) {
+            let memory = order.iter().fold(start, |m, &k| {
+                let text = t.text(&format!("store {k}"));
+                store(&mut t, (text, Some(to[k]), Vec::new()), m)
+            });
+            let pairs = (0..order.len()).flat_map(|j| (0..j).map(move |i| (i, j)));
+            let kept: BTreeSet<_> = pairs
+                .map(|(i, j)| (order[i], order[j]))
+                .filter(|&(x, y)| meet(&t, x, y))
+                .collect();
+            let first = *memory_of.entry(kept).or_insert(memory);
+            assert_eq!(memory, first, "{order:?}");
+        }
+        let memories: BTreeSet<_> = memory_of.values().collect();
+        assert_eq!(memories.len(), memory_of.len(), "two memories in one");
+        assert!((100..5040).contains(&memories.len()), "{}", memories.len());
     }
 
     // TRLC-LINKS: REQ-TC-100, REQ-TC-332
