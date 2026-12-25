@@ -1,13 +1,13 @@
 # Known problems
 
-Correct programs for the twenty-three known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
+Correct programs for the twenty-four known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
 make wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
 processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 23 were.
+11 to 24 were.
 
 ## 1. A program that stops for ever
 
@@ -1068,6 +1068,47 @@ int main(void)
         line[i] = 100 + i;
     for (int i = 0; i < 8; i++)
         result += delay(line + i, line + i, out + i, rounds);
+    return 0;
+}
+```
+
+## 24. A ring buffer that is changed in place
+
+`result` is 36. With `-O2`: 1033, on both processors. With `-Os`: right. The position goes
+back to 0 at the end of the buffer, and the compiler keeps such a ring in an index register of the
+processor, which goes back by itself. To save an instruction it reads the next word before the step
+to it, as `DM(1, I4)`. That address does not go back: after the last word the program reads the word
+behind the buffer, here the 1000, in place of the first one.
+
+By reading the compiler, a write could in the same way reach the word before the buffer. No program
+that does so has been seen.
+
+This is not fixed yet. Way around: set the environment variable `SHARC_CC_SLOTPAIR=norebase` for
+`sharc-cc`. With it `result` was 36 with all five releases, at `-O2` and `-Os`, on both processors.
+
+```c
+int result;
+float line[5] = {1, 2, 3, 4, 1000}, in[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+
+/* A delay line of `size` words in place: each round reads a word, and writes it back changed. */
+__attribute__((noinline)) float delay(float *restrict words, const float *restrict from,
+                                      int n, int at, int size)
+{
+    float sum = 0;
+    for (int i = 0; i < n; i++) {
+        float mixed = words[at] + from[i];
+        words[at] = mixed + from[i];
+        sum += mixed;
+        if (++at >= size)
+            at = 0;
+    }
+    return sum;
+}
+
+int main(void)
+{
+    /* Only the first four words are the delay line. */
+    result = delay(line, in, 8, 0, 4);
     return 0;
 }
 ```

@@ -16,7 +16,7 @@ The one-step driver, `sharc-build`, builds for the ADSP-2146x only. For the ADSP
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
 > **Known problem: this compiler can turn a correct program into wrong code, at every `-O` setting,
-> `-O0` included.** Twenty-three such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
+> `-O0` included.** Twenty-four such faults are known in the releases so far (v0.1.0 to v0.3.2). Do not
 > rely on its results without checking them. See [Known problems](#known-problems).
 
 ## Why this exists
@@ -369,7 +369,7 @@ verified on a real chip yet.
 The compiler can turn a correct program into wrong code without a message, at every `-O` setting.
 `-O0` does not turn the optimiser off: `-O`, `-O0`, `-O1` and `-O3` all mean `-O2`, the default.
 
-Twenty-three faults are known. For each there is a complete program in
+Twenty-four faults are known. For each there is a complete program in
 [`docs/known-problems.md`](docs/known-problems.md). All were run in the simulator only, not on a
 chip. The first ten were compiled for the ADSP-2146x with v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
 at every setting; with these releases they were not run for the ADSP-2156x. The five releases gave
@@ -388,7 +388,7 @@ the same results:
 | 9 | the same with an inner loop, and a store just after it | wrong number of rounds | wrong | right |
 | 10 | pointers to overlapping structures or unions that move in a loop | wrong memory contents | wrong | right |
 
-The other thirteen were compiled with the same five releases for both processors, with `-O2` and with
+The other fourteen were compiled with the same five releases for both processors, with `-O2` and with
 `-Os`. The remaining `-O` settings were not run; they mean `-O2`. Where nothing else is said, the
 five releases gave the same results:
 
@@ -407,6 +407,7 @@ five releases gave the same results:
 | 21 | a loop that reads a word, calls a function that changes it, and uses what it read only behind `if (a \| b)`, where `a` and `b` are products | the new value is used in place of the one read | wrong | wrong | wrong | wrong |
 | 22 | an interrupt during a `float` division, 40-bit arithmetic or a sum of products, whatever its handler does; during a ring buffer or SIMD code, when the handler uses them too | the interrupted code goes on with changed registers and gives a wrong result | wrong | wrong | wrong | wrong |
 | 23 | a word is read through one pointer and then written through another, for example in a delay line that reads the oldest word and puts the newest in its place | the read gets the new word | wrong | wrong | wrong | wrong |
+| 24 | a loop that reads and changes the words of a ring buffer in place, with a position that goes back to 0 at its end | the word behind the buffer is read in place of the first one | wrong | right | wrong | right |
 
 In fault 16 the word is also read before the loop although `c` is false. If `p` is not a valid
 address then, that reads whatever is there, a register of the chip for example.
@@ -469,7 +470,10 @@ asm("" : : : "memory");
 write[0] = last;
 ```
 
-`-Os` is not a way round: it has twelve of the twenty-three faults, and "right" is the result of one
+Fault 24 is not fixed yet. Set the environment variable `SHARC_CC_SLOTPAIR=norebase` for `sharc-cc`:
+with it the program gave the right result with all five releases, on both processors.
+
+`-Os` is not a way round: it has twelve of the twenty-four faults, and "right" is the result of one
 program, not a promise. No setting is known that avoids all of them. The search goes on, so the list
 may grow. Fixed versions follow.
 
