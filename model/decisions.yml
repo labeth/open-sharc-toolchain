@@ -227,9 +227,11 @@ decisions:
   date: '2026-11-27'
   context: C interrupt handlers need the ABI machine state (MODE1, L registers 0) that an interrupt can break.
   decision: A common dispatcher saves state with PUSH STS, clears the L registers and calls the C handler registered
-    in a table with sharc_install_isr.
+    in a table with sharc_install_isr. The handler is known at run time only, so the dispatcher saves every register
+    that a C function may change, the data registers of both processing elements with all 40 bits.
   consequences:
-  - Handlers are plain C functions; the dispatcher's entry cost is paid per interrupt.
+  - Handlers are plain C functions; the dispatcher's entry cost is paid per interrupt (docs/abi.md has the cycles).
+  - A function with the interrupt attribute saves only what it uses, and may not call functions.
 - id: ADR-TC-017
   title: Translation validation with two independent solvers, own bit-blasting, solvers as processes
   status: accepted

@@ -1,6 +1,6 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-RT
 // SPDX-License-Identifier: MIT
-// libsharc-rt start-up code and interrupt dispatch for the ADSP-2146x (docs/abi.md).
+// libsharc-rt start-up code and interrupt vectors for the ADSP-2146x (docs/abi.md).
 //
 // Interrupt vector table: 42 vectors of 4 instructions (PGR Table B-2, B-2..B-4), placed in
 // section .ivt (0x8C000 by the default memory map). The boot stream's final-init block
@@ -8,8 +8,8 @@
 // _start (loader manual, final init).
 //
 // Every vector except EMUI (0) and RSTI (1) pushes the status stack and jumps to its entry
-// stub, which leaves SIMD mode, pushes R0, loads the interrupt number and enters the common
-// dispatcher, which calls the C handler registered with sharc_install_isr().
+// stub, which leaves SIMD mode, pushes PX and R0, loads the interrupt number and enters the common
+// dispatcher (dispatch.s), which calls the C handler registered with sharc_install_isr().
 
     .section .ivt;
     .global __sharc_ivt;
@@ -346,479 +346,405 @@ __sharc_halt:
 // broadcast, saturation, truncation and secondary-register modes before the first store
 // (in SIMD mode a store also writes the PEy complement into the next word, PGR 3-41;
 // BDCST9/BDCST1 are MODE1 bits 22/23, PGR Table A-1), then enter the dispatcher with the
-// interrupt number in R0 and the interrupted R0 pushed. POP STS restores MODE1.
+// interrupt number in R0; PX and the first half of the interrupted R0 (through PX: 40 bits) are
+// pushed. POP STS restores MODE1.
 __sharc_vec_2:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 2;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_3:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 3;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_4:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 4;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_5:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 5;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_6:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 6;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_7:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 7;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_8:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 8;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_9:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 9;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_10:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 10;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_11:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 11;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_12:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 12;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_13:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 13;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_14:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 14;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_15:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 15;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_16:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 16;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_17:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 17;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_18:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 18;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_19:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 19;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_20:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 20;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_21:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 21;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_22:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 22;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_23:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 23;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_24:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 24;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_25:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 25;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_26:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 26;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_27:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 27;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_28:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 28;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_29:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 29;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_30:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 30;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_31:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 31;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_32:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 32;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_33:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 33;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_34:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 34;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_35:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 35;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_36:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 36;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_37:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 37;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_38:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 38;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_39:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 39;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_40:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 40;
-    NOP;
+    DM(I7, M7) = PX1;
 __sharc_vec_41:
     BIT CLR MODE1 0x00E0A4FF;
     BIT SET MODE1 0x01010000;
     NOP;
-    DM(I7, M7) = R0;
+    DM(I7, M7) = PX1;
+    DM(I7, M7) = PX2;
+    PX = R0;
     JUMP __sharc_dispatch (DB);
     R0 = 41;
-    NOP;
-
-// Common interrupt dispatcher. Entry: status stack pushed, ABI MODE1 bits set, R0 = interrupt
-// number, the interrupted R0 pushed.
-// Saves the caller-saved state (docs/abi.md), clears every L register so compiled code sees
-// linear DAGs, and calls handler(irq) from __sharc_isr_table if one is installed.
-// DAG1 registers go through R1 (saved first, restored last): a DAG1 register is not the data
-// of an I7 access (same DAG, PGR 9-13, 9-56, 6-15; sharc-as rule R1).
-    .global __sharc_dispatch;
-    .type __sharc_dispatch, @function;
-__sharc_dispatch:
-    DM(I7, M7) = R1;
-    DM(I7, M7) = R2;
-    DM(I7, M7) = R4;
-    DM(I7, M7) = R8;
-    DM(I7, M7) = R12;
-    R1 = I4;
-    DM(I7, M7) = R1;
-    DM(I7, M7) = I12;
-    DM(I7, M7) = I13;
-    R1 = M4;
-    DM(I7, M7) = R1;
-    DM(I7, M7) = M12;
-    R1 = L0;
-    DM(I7, M7) = R1;
-    L0 = 0;
-    R1 = L1;
-    DM(I7, M7) = R1;
-    L1 = 0;
-    R1 = L2;
-    DM(I7, M7) = R1;
-    L2 = 0;
-    R1 = L3;
-    DM(I7, M7) = R1;
-    L3 = 0;
-    R1 = L4;
-    DM(I7, M7) = R1;
-    L4 = 0;
-    R1 = L5;
-    DM(I7, M7) = R1;
-    L5 = 0;
-    DM(I7, M7) = L8;
-    L8 = 0;
-    DM(I7, M7) = L9;
-    L9 = 0;
-    DM(I7, M7) = L10;
-    L10 = 0;
-    DM(I7, M7) = L11;
-    L11 = 0;
-    DM(I7, M7) = L12;
-    L12 = 0;
-    DM(I7, M7) = L13;
-    L13 = 0;
-    DM(I7, M7) = L14;
-    L14 = 0;
-    DM(I7, M7) = L15;
-    L15 = 0;
-    R1 = MR0F;
-    DM(I7, M7) = R1;
-    R1 = MR1F;
-    DM(I7, M7) = R1;
-    R1 = MR2F;
-    DM(I7, M7) = R1;
-    R1 = MR0B;
-    DM(I7, M7) = R1;
-    R1 = MR1B;
-    DM(I7, M7) = R1;
-    R1 = MR2B;
-    DM(I7, M7) = R1;
-    // handler = __sharc_isr_table[irq]
-    I4 = __sharc_isr_table;
-    M4 = R0;
-    R1 = DM(M4, I4);
-    R1 = PASS R1;
-    IF EQ JUMP .Ldisp_none;
-    I13 = R1;
-    R4 = R0;
-    R2 = I6;
-    I6 = I7;
-    JUMP (M13, I13) (DB);
-    DM(I7, M7) = R2;
-    DM(I7, M7) = PC;
-.Ldisp_none:
-    R1 = DM(1, I7);
-    MR2B = R1;
-    R1 = DM(2, I7);
-    MR1B = R1;
-    R1 = DM(3, I7);
-    MR0B = R1;
-    R1 = DM(4, I7);
-    MR2F = R1;
-    R1 = DM(5, I7);
-    MR1F = R1;
-    R1 = DM(6, I7);
-    MR0F = R1;
-    MODIFY(I7, 6);
-    MODIFY(I7, 1);
-    L15 = DM(0, I7);
-    MODIFY(I7, 1);
-    L14 = DM(0, I7);
-    MODIFY(I7, 1);
-    L13 = DM(0, I7);
-    MODIFY(I7, 1);
-    L12 = DM(0, I7);
-    MODIFY(I7, 1);
-    L11 = DM(0, I7);
-    MODIFY(I7, 1);
-    L10 = DM(0, I7);
-    MODIFY(I7, 1);
-    L9 = DM(0, I7);
-    MODIFY(I7, 1);
-    L8 = DM(0, I7);
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    L5 = R1;
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    L4 = R1;
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    L3 = R1;
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    L2 = R1;
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    L1 = R1;
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    L0 = R1;
-    MODIFY(I7, 1);
-    M12 = DM(0, I7);
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    M4 = R1;
-    MODIFY(I7, 1);
-    I13 = DM(0, I7);
-    MODIFY(I7, 1);
-    I12 = DM(0, I7);
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    I4 = R1;
-    MODIFY(I7, 1);
-    R12 = DM(0, I7);
-    MODIFY(I7, 1);
-    R8 = DM(0, I7);
-    MODIFY(I7, 1);
-    R4 = DM(0, I7);
-    MODIFY(I7, 1);
-    R2 = DM(0, I7);
-    MODIFY(I7, 1);
-    R1 = DM(0, I7);
-    MODIFY(I7, 1);
-    R0 = DM(0, I7);
-    POP STS;
-    RTI;
+    DM(I7, M7) = PX1;

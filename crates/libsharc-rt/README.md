@@ -6,9 +6,10 @@ Written in C and SHARC assembly for our own toolchain (no vendor run-time source
   PGR Table B-2), reset entry `_start` (ABI machine state of docs/abi.md: MODE1, MMASK,
   constant M registers, L registers, the alternate DAG registers that fast interrupt
   handlers use, stack at `__stack_end`, `.bss` cleared), calls
-  `_main` and stores its result in `__sharc_exit_code`, then idles. The common interrupt
-  dispatcher saves the caller-saved state, clears the L registers and calls the C handler
-  registered with `sharc_install_isr(irq, handler)`.
+  `_main` and stores its result in `__sharc_exit_code`, then idles.
+- `src/dispatch.s`: the common interrupt dispatcher of both processors. It saves every register
+  that a C function may change, clears the L registers and calls the C handler registered with
+  `sharc_install_isr(irq, handler)`.
 - `src/rt.c`: helpers called by the backend (`__sharc_udiv`/`sdiv`/`urem`/`srem`, 64-bit
   multiply, divide, shifts, compares, `__sharc_fdiv`, `__sharc_fsqrt`, integer/fract <->
   float conversions), `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`.

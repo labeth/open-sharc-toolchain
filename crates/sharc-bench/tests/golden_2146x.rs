@@ -245,7 +245,10 @@ fn jobs() -> Vec<(String, Job)> {
 
 /// The sources, embedded by path (no new dependency of this crate).
 mod libsharc_rt_src {
-    pub const CRT0_S: &str = include_str!("../../libsharc-rt/src/crt0.s");
+    pub const CRT0_S: &str = concat!(
+        include_str!("../../libsharc-rt/src/crt0.s"),
+        include_str!("../../libsharc-rt/src/dispatch.s")
+    );
     pub const RT_C: &str = include_str!("../../libsharc-rt/src/rt.c");
     pub const SOFTDOUBLE_C: &str = include_str!("../../libsharc-rt/src/softdouble.c");
     pub const DSP_C: &str = include_str!("../../libsharc-rt/src/dsp.c");

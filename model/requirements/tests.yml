@@ -55,3 +55,25 @@ requirements:
   verificationMethods:
   - test
   verificationCriteria: crates/repo-policy/tests/records.rs a_record_of_other_sources_is_refused.
+- id: REQ-TC-1623
+  title: An interrupt changes nothing in the code it interrupts
+  text: The toolchain shall give every register that the interrupted code can use back unchanged, with all of its bits,
+    after an interrupt handled by a C function that sharc_install_isr installed or by a function with the interrupt
+    attribute.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2026-12-25, after a known fault of v0.1.0 to v0.3.2: the dispatcher saved six data registers
+    with 32 of their 40 bits, lost the top 16 bits of the accumulators and did not keep PX, the B registers, S0-S15 and
+    USTAT. The handler is known at run time only, so the dispatcher keeps all that a C function may change. A function
+    with the interrupt attribute keeps what it uses; it cannot call functions, and sharc-cc refuses one that does.
+    AI approved: Claude Opus 5.6 2026-12-25 (AI decides, RISK-TC-AI-DECIDES): the coordinating agent agreed to both.
+  realizes:
+  - CAP-TC-RUNTIME
+  category: functional
+  appliesTo:
+  - FU-TC-RT
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc tests/interrupts.rs, on both processors (every register compared around one interrupt,
+    and programs that a timer interrupts at many moments).

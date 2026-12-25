@@ -13,9 +13,11 @@ void timer_isr(void)
 
 void __attribute__((interrupt)) sport_isr(void) { ticks += 2; }
 
+static void on_timer(void) { flag = true; }
+
 void __attribute__((noreturn)) idle_loop(void)
 {
-    sharc_install_isr(4, timer_isr);
+    sharc_install_isr(4, on_timer);
     __builtin_sysreg_bit_set(SYSREG_IMASK, 1u << 4);
     __builtin_sysreg_bit_set(SYSREG_MODE1, 0x1000);
     for (;;) {

@@ -50,7 +50,8 @@ int g(int);
 int (*fp)(int) = g;
 int g(int x) { return x + 1; }
 int h(int x) { int a[4]; for (int i = 0; i < 4; i++) a[i] = fp(x + i); return a[1] + a[3]; }
-__attribute__((interrupt)) void isr(void) { fp(3); }
+volatile int n;
+__attribute__((interrupt)) void isr(void) { n++; }
 "#;
     sharc_cc::driver::to_asm(src, "a.c", &Default::default()).unwrap();
 }
@@ -93,7 +94,8 @@ __attribute__((cold)) float many(float *a, float *b, float *c, float *d, float *
     for (int i = 0; i < n; i++) t += a[i] * b[i] + c[i] * d[i] + e[i] + sum(0, 0);
     return t;
 }
-__attribute__((interrupt)) void isr(void) { many(0, 0, 0, 0, 0, 1); }
+struct s *volatile now;
+__attribute__((interrupt)) void isr(void) { now->a = now->b + now->n; }
 "#;
 
 /// Compiles [`DAG_SRC`] with or without `-fdag-same-loads` and assembles it under sharc-as's

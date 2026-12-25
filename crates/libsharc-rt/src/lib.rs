@@ -27,8 +27,13 @@
 //!
 //! The sources are embedded so the driver can build them without a file-system layout.
 
-/// Start-up code and interrupt dispatch (assembly).
-pub const CRT0_S: &str = include_str!("crt0.s");
+/// Start-up code and interrupt dispatch (assembly). The vectors push the status stack, so the
+/// dispatcher pops it.
+pub const CRT0_S: &str = concat!(
+    include_str!("crt0.s"),
+    include_str!("dispatch.s"),
+    "    POP STS;\n    RTI;\n"
+);
 /// Start-up code of a program with native 40-bit objects, for both processors (assembly): a
 /// lazy link member the linker pulls into such a program (sharc_ld IMDW_INIT).
 pub const IMDW_S: &str = include_str!("imdw.s");
@@ -44,7 +49,12 @@ pub const ACCEL_C: &str = include_str!("accel.c");
 pub const ACCEL_H: &str = include_str!("accel.h");
 
 /// SHARC+ (-mcpu=adsp-2156x) start-up code, vector table and dispatcher (assembly).
-pub const CRT0_PLUS_S: &str = include_str!("sharcplus/crt0.s");
+/// `RTI` pops the status stack (PRM 4-74).
+pub const CRT0_PLUS_S: &str = concat!(
+    include_str!("sharcplus/crt0.s"),
+    include_str!("dispatch.s"),
+    "    RTI;\n"
+);
 /// SHARC+ System Event Controller dispatch (C).
 pub const SEC_PLUS_C: &str = include_str!("sharcplus/sec.c");
 /// SHARC+ native binary64 helpers that replace their softdouble.c versions (assembly).

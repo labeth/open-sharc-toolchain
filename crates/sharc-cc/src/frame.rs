@@ -17,16 +17,16 @@ fn callee_saved(r: Reg) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-456
-/// Registers an interrupt handler saves: everything it may change.
+/// Registers an interrupt handler saves in its frame: everything it may change, except PX and
+/// the save temporary R2, which its entry keeps ([`isr_entry`]).
 fn isr_saved(r: Reg) -> bool {
     match r {
-        Reg::R(_) => true,
+        Reg::R(_) => r != TMP,
         Reg::I(n) => n != 6 && n != 7,
         Reg::M(n) => !matches!(n, 5..=7 | 13..=15),
         Reg::Mr(_) => true,
-        // PX (f40 transfers) is not banked.
-        Reg::Sys(Sys::Px1 | Sys::Px2) => true,
-        _ => false,
+        Reg::Sys(s) => matches!(s, Sys::Ustat1 | Sys::Ustat2 | Sys::Ustat3 | Sys::Ustat4),
+        Reg::V(_) => false,
     }
 }
 
@@ -604,6 +604,9 @@ struct Saves {
     saved: Vec<Reg>,
     /// The L registers an interrupt handler saves and clears.
     lregs: Vec<u8>,
+    /// The data registers are saved with all 40 bits: an interrupt handler's, because the
+    /// interrupted code may compute with 40.
+    wide: bool,
     /// Data registers the shared routine saves (the first of `SHARED_SAVE`).
     shared: usize,
     /// Index registers the shared routines save (the first of `SHARED_ISAVE`).
@@ -614,9 +617,14 @@ struct Saves {
 
 impl Saves {
     // TRLC-LINKS: REQ-TC-052, REQ-TC-456
-    /// The words of the save area (an accumulator needs three).
+    /// The words of the save area (an accumulator needs three, all 40 bits of a data
+    /// register two).
     fn words(&self) -> u32 {
-        let words = |r: &Reg| if matches!(r, Reg::Mr(_)) { 3 } else { 1 };
+        let words = |r: &Reg| match r {
+            Reg::Mr(_) => 3,
+            Reg::R(_) if self.wide => 2,
+            _ => 1,
+        };
         self.saved.iter().map(words).sum::<u32>() + self.lregs.len() as u32
     }
 
@@ -631,8 +639,8 @@ impl Saves {
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
 /// The registers and L registers a function saves, the shared-routine counts and the
 /// return kind.
-fn plan_saves(mf: &MFunc, used: &BTreeSet<Reg>, has_calls: bool) -> Saves {
-    let mut saved = saved_regs(mf, used, has_calls);
+fn plan_saves(mf: &MFunc, used: &BTreeSet<Reg>) -> Saves {
+    let mut saved = saved_regs(mf, used);
     saved.sort();
     // -Os: the data registers go through the shared routines of libsharc-rt when that
     // saves at least SHARED_MIN instructions: the first `shared` registers of SHARED_SAVE
@@ -650,7 +658,8 @@ fn plan_saves(mf: &MFunc, used: &BTreeSet<Reg>, has_calls: bool) -> Saves {
     }
     Saves {
         saved,
-        lregs: isr_lregs(mf, used, has_calls),
+        lregs: isr_lregs(mf, used),
+        wide: mf.interrupt && !mf.fast_interrupt,
         shared,
         shared_i,
         shared_ret,
@@ -659,54 +668,24 @@ fn plan_saves(mf: &MFunc, used: &BTreeSet<Reg>, has_calls: bool) -> Saves {
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
 /// The registers a function saves, in register order.
-fn saved_regs(mf: &MFunc, used: &BTreeSet<Reg>, has_calls: bool) -> Vec<Reg> {
+fn saved_regs(mf: &MFunc, used: &BTreeSet<Reg>) -> Vec<Reg> {
     if mf.fast_interrupt {
         // Alternate registers: only the multiplier results are shared (SRCU swaps MRF and
         // MRB, so the handler's MRF is the interrupted code's MRB). R2, the save temporary, is
         // an alternate register itself.
         used.iter()
             .copied()
-            .filter(|r| matches!(r, Reg::Mr(_) | Reg::Sys(Sys::Px1 | Sys::Px2)))
+            .filter(|r| {
+                matches!(*r, Reg::Mr(_) | PX1 | PX2) || matches!(r, Reg::Sys(_)) && isr_saved(*r)
+            })
             .collect()
     } else if mf.interrupt {
-        isr_saved_regs(used, has_calls)
+        used.iter().copied().filter(|r| isr_saved(*r)).collect()
     } else {
         // A fire's routine does not keep its scratch data registers (REQ-TC-1150).
         let scratch = |r: &Reg| matches!(r, Reg::R(n) if mf.fire_scratch >> n & 1 != 0);
         let kept = |r: &Reg| callee_saved(*r) && !scratch(r);
         used.iter().copied().filter(kept).collect()
-    }
-}
-
-// TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// The registers an interrupt handler saves: the ones it uses and, when it calls, every
-/// caller-saved one and both accumulators; R2 too when an accumulator goes through it.
-fn isr_saved_regs(used: &BTreeSet<Reg>, has_calls: bool) -> Vec<Reg> {
-    let mut s: Vec<Reg> = used.iter().copied().filter(|r| isr_saved(*r)).collect();
-    if has_calls {
-        // The callee may clobber every caller-saved register.
-        let regs = (0..16)
-            .map(Reg::R)
-            .chain([4, 12, 13].map(Reg::I))
-            .chain([4, 12].map(Reg::M));
-        for r in regs.filter(|r| caller_saved(*r)) {
-            push_new(&mut s, r);
-        }
-        for b in [false, true] {
-            push_new(&mut s, Reg::Mr(b));
-        }
-    }
-    if s.iter().any(|r| matches!(r, Reg::Mr(_))) {
-        push_new(&mut s, Reg::R(2));
-    }
-    s
-}
-
-// TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// Appends `r` to `s` unless it is there already.
-fn push_new(s: &mut Vec<Reg>, r: Reg) {
-    if !s.contains(&r) {
-        s.push(r);
     }
 }
 
@@ -725,15 +704,15 @@ fn shared_first(saved: &[Reg], shared: usize, shared_i: usize) -> Vec<Reg> {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// Interrupt handlers also save and clear the L register of every I register that they or
-/// their callees may use, so interrupted circular buffers do not leak in.
-fn isr_lregs(mf: &MFunc, used: &BTreeSet<Reg>, has_calls: bool) -> Vec<u8> {
+/// Interrupt handlers also save and clear the L register of every I register that they use,
+/// so interrupted circular buffers do not leak in.
+fn isr_lregs(mf: &MFunc, used: &BTreeSet<Reg>) -> Vec<u8> {
     if !mf.interrupt || mf.fast_interrupt {
         return Vec::new();
     }
     (0u8..16)
         .filter(|n| *n != 6 && *n != 7)
-        .filter(|n| has_calls || used.contains(&Reg::I(*n)))
+        .filter(|n| used.contains(&Reg::I(*n)))
         .collect()
 }
 
@@ -758,19 +737,24 @@ fn fast_isr_entry() -> Vec<MI> {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// The entry of an interrupt handler.
+/// The entry of an interrupt handler. Above the frame it keeps PX and then, through PX, all 40
+/// bits of R2, the save temporary; [`isr_return`] takes them back.
 fn isr_entry() -> Vec<MI> {
+    let push = |r| MI::St(r, false, Addr::Post(Reg::I(7), Reg::M(7)));
     vec![
         MI::PushSts,
         // MMASK cleared the temporary modes on the push; RND32 (cleared around f40 code)
         // must be set again (PGR A-5).
         MI::Bit("SET", Sys::Mode1, RND32),
         MI::Nop,
-        // I6 through R2 (same-DAG transfers are not allowed, PGR 9-13); the interrupted
-        // R2 goes first, above the frame, and comes back after RFRAME.
-        MI::St(Reg::R(2), false, Addr::Post(Reg::I(7), Reg::M(7))),
-        MI::Mov(None, Reg::R(2), Reg::I(6)),
-        MI::St(Reg::R(2), false, Addr::Post(Reg::I(7), Reg::M(7))),
+        push(PX1),
+        push(PX2),
+        MI::Mov(None, PX, TMP),
+        push(PX1),
+        push(PX2),
+        // I6 through R2 (same-DAG transfers are not allowed, PGR 9-13).
+        MI::Mov(None, TMP, Reg::I(6)),
+        push(TMP),
         MI::Modify(Reg::I(6), Reg::I(7), 1),
         MI::Modify(Reg::I(7), Reg::I(7), -1),
     ]
@@ -801,19 +785,35 @@ fn frame_entry(mf: &MFunc, sv: &Saves, below: u32) -> Vec<MI> {
 }
 
 /// One saved word: its index in the save area, the register, and how it is restored
-/// (`None` directly, `Some(u8::MAX)` through R2, `Some(p)` accumulator part `p` through R2).
-type Restore = (i32, Reg, Option<u8>);
+/// back.
+type Restore = (i32, Reg, Way);
+
+/// How a saved register goes to and from its words.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Direct,
+    /// Through R2.
+    Tmp,
+    /// An accumulator, its three parts through R2, in this word and the next two.
+    Parts,
+    /// All 40 bits through PX, in this word and the next one.
+    Px,
+}
 
 /// The save area as the prologue fills it: word k at I6 - save_top - k.
 struct SaveArea {
     st: i32,
     k: i32,
+    wide: bool,
     pro: Vec<MI>,
     restore: Vec<Restore>,
 }
 
 /// The save temporary.
 const TMP: Reg = Reg::R(2);
+const PX: Reg = Reg::Sys(Sys::Px);
+const PX1: Reg = Reg::Sys(Sys::Px1);
+const PX2: Reg = Reg::Sys(Sys::Px2);
 
 impl SaveArea {
     // TRLC-LINKS: REQ-TC-052, REQ-TC-456
@@ -827,6 +827,7 @@ impl SaveArea {
     fn save(&mut self, r: Reg, skip: usize) {
         match r {
             Reg::Mr(_) => self.save_mr(r),
+            Reg::R(_) if self.wide => self.save_wide(r),
             _ if (self.k as usize) < skip => self.k += 1,
             // DAG registers through R2 (not the data of an I6 access, PGR 9-13); R2 is
             // free here (caller-saved, or already saved by an interrupt handler).
@@ -839,11 +840,11 @@ impl SaveArea {
     /// An accumulator, its three parts through R2, which is saved first when the handler
     /// saves Mr (R regs sort before Mr in `saved`).
     fn save_mr(&mut self, r: Reg) {
+        self.restore.push((self.k, r, Way::Parts));
         for p in 0..3u8 {
             self.pro
                 .push(MI::Comp(None, crate::mir::Comp::MrRead(TMP, r, p)));
             self.pro.push(MI::St(TMP, false, self.at()));
-            self.restore.push((self.k, r, Some(p)));
             self.k += 1;
         }
     }
@@ -853,7 +854,7 @@ impl SaveArea {
     fn save_via_tmp(&mut self, r: Reg) {
         self.pro.push(MI::Mov(None, TMP, r));
         self.pro.push(MI::St(TMP, false, self.at()));
-        self.restore.push((self.k, r, Some(u8::MAX)));
+        self.restore.push((self.k, r, Way::Tmp));
         self.k += 1;
     }
 
@@ -861,8 +862,19 @@ impl SaveArea {
     /// A register stored directly.
     fn save_direct(&mut self, r: Reg) {
         self.pro.push(MI::St(r, false, self.at()));
-        self.restore.push((self.k, r, None));
+        self.restore.push((self.k, r, Way::Direct));
         self.k += 1;
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-456
+    /// All 40 bits of a data register, through PX.
+    fn save_wide(&mut self, r: Reg) {
+        self.restore.push((self.k, r, Way::Px));
+        self.pro.push(MI::Mov(None, PX, r));
+        for half in [PX1, PX2] {
+            self.pro.push(MI::St(half, false, self.at()));
+            self.k += 1;
+        }
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-456
@@ -895,37 +907,51 @@ pub(crate) fn save_restore_cost(r: Reg) -> u64 {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// The loads of the epilogue: the accumulator parts and DAG1 registers through R2 (in
-/// reverse save order), before R2 itself is restored, then the direct ones.
+/// The loads of the epilogue: the ones through R2 or PX (in reverse save order), before R2
+/// itself is restored, then the direct ones.
 fn restore_code(restore: &[Restore], st: i32) -> Vec<MI> {
     let mut epi = Vec::new();
     for e in restore.iter().rev() {
-        restore_via_tmp(&mut epi, *e, st);
+        restore_indirect(&mut epi, *e, st);
     }
-    for (k, r, _) in restore.iter().filter(|e| e.2.is_none()) {
+    for (k, r, _) in restore.iter().filter(|e| e.2 == Way::Direct) {
         epi.push(MI::Ld(*r, false, Addr::Off(Reg::I(6), -st - k)));
     }
     epi
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// The epilogue loads of one save word that goes through R2 (none for a direct one).
-fn restore_via_tmp(epi: &mut Vec<MI>, (k, r, part): Restore, st: i32) {
-    let at = Addr::Off(Reg::I(6), -st - k);
-    match part {
-        Some(u8::MAX) if !crate::dagsplit::strict_loads() => {
-            epi.push(MI::Ld(r, false, at));
+/// The epilogue loads of one saved register that goes through R2 or PX (none for a direct one).
+fn restore_indirect(epi: &mut Vec<MI>, (k, r, way): Restore, st: i32) {
+    let at = |k: i32| Addr::Off(Reg::I(6), -st - k);
+    match way {
+        Way::Tmp if !crate::dagsplit::strict_loads() => {
+            epi.push(MI::Ld(r, false, at(k)));
         }
-        Some(u8::MAX) => {
-            epi.push(MI::Ld(TMP, false, at));
+        Way::Tmp => {
+            epi.push(MI::Ld(TMP, false, at(k)));
             epi.push(MI::Mov(None, r, TMP));
         }
-        Some(p) => {
-            epi.push(MI::Ld(TMP, false, at));
-            epi.push(MI::Comp(None, crate::mir::Comp::MrWrite(r, p, TMP)));
+        // MR2 last: a write to MR1 extends its sign into MR2 (PGR 3-15).
+        Way::Parts => {
+            for p in 0..3u8 {
+                epi.push(MI::Ld(TMP, false, at(k + i32::from(p))));
+                epi.push(MI::Comp(None, crate::mir::Comp::MrWrite(r, p, TMP)));
+            }
         }
-        None => {}
+        Way::Px => epi.extend(wide_load(r, at(k), at(k + 1))),
+        Way::Direct => {}
     }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-456
+/// All 40 bits of `r` from the two words that hold the halves of PX.
+fn wide_load(r: Reg, px1: Addr, px2: Addr) -> [MI; 3] {
+    [
+        MI::Ld(PX1, false, px1),
+        MI::Ld(PX2, false, px2),
+        MI::Mov(None, r, PX),
+    ]
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
@@ -950,9 +976,12 @@ fn return_code(mf: &MFunc, sv: &Saves) -> Vec<MI> {
 fn isr_return(mf: &MFunc) -> Vec<MI> {
     let mut epi = vec![MI::Rframe];
     if !mf.fast_interrupt {
-        // The interrupted R2, saved above the frame by the prologue.
-        epi.push(MI::Ld(Reg::R(2), false, Addr::Off(Reg::I(7), 1)));
-        epi.push(MI::Modify(Reg::I(7), Reg::I(7), 1));
+        // R2 and PX as isr_entry pushed them.
+        let at = |k| Addr::Off(Reg::I(7), k);
+        epi.extend(wide_load(TMP, at(2), at(1)));
+        epi.push(MI::Ld(PX1, false, at(4)));
+        epi.push(MI::Ld(PX2, false, at(3)));
+        epi.push(MI::Modify(Reg::I(7), Reg::I(7), 4));
     }
     epi.push(MI::PopSts);
     epi.push(MI::Rti);
@@ -977,6 +1006,7 @@ fn frame_code(mf: &MFunc, sv: &Saves, (below, st): (u32, i32)) -> (Vec<MI>, Vec<
     let mut area = SaveArea {
         st,
         k: 0,
+        wide: sv.wide,
         pro: frame_entry(mf, sv, below),
         restore: Vec::new(),
     };
@@ -994,11 +1024,15 @@ fn frame_code(mf: &MFunc, sv: &Saves, (below, st): (u32, i32)) -> (Vec<MI>, Vec<
 // TRLC-LINKS: REQ-TC-052
 /// A slot address in the frame layout.
 fn fix_slot(mi: &mut MI, layout: &Layout) {
-    if let MI::Ld(_, _, a) | MI::St(_, _, a) = mi {
-        if let Addr::Slot(s, w) = a {
-            let (b, o) = layout.slot[*s as usize];
-            *a = Addr::Off(b, o + *w);
+    match mi {
+        MI::Multi(v) => v.iter_mut().for_each(|p| fix_slot(p, layout)),
+        MI::Ld(_, _, a) | MI::St(_, _, a) => {
+            if let Addr::Slot(s, w) = a {
+                let (b, o) = layout.slot[*s as usize];
+                *a = Addr::Off(b, o + *w);
+            }
         }
+        _ => {}
     }
 }
 
@@ -1041,11 +1075,7 @@ fn expand_inst(mut mi: MI, (layout, epi): (&Layout, &[MI]), out: &mut Vec<MI>) {
 /// Lays out the frame and expands `Ret`, `Call`, `CallInd`, slot addresses.
 pub fn finish(mf: &mut MFunc, used: &BTreeSet<Reg>) {
     let used = &px_halves(used);
-    let has_calls = mf
-        .insts
-        .iter()
-        .any(|m| matches!(m, MI::Call(_) | MI::CallInd(_)));
-    let sv = plan_saves(mf, used, has_calls);
+    let sv = plan_saves(mf, used);
     mf.frame_saves = sv.saved.clone();
     let nsaved = sv.words();
     // Hot slots first in the two imm6 windows, or creation order (plan_frame).

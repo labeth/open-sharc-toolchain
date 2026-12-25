@@ -775,8 +775,11 @@ impl FuncAttrs {
     pub fn inline_large(&self) -> bool {
         !self.opt_size && !self.no_inline
     }
+    /// SIMD code; not in an interrupt handler that works in the interrupted registers, which
+    /// does not keep the S half (sharc-cc frame.rs).
     pub fn simd(&self) -> bool {
-        !self.opt_size && !self.no_simd
+        let handler = self.interrupt && !self.fast_interrupt;
+        !self.opt_size && !self.no_simd && !handler
     }
     /// Clocked loops (crate::clock, docs/design/clocking.md 4.25): never in a function
     /// optimised for size (a kernel and its exact iteration grow the code) or one that must

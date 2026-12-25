@@ -707,7 +707,7 @@ impl<'a> FnCompiler<'a> {
         base.call_clobbers = clobbers.clone();
         base.data_syms = default_section_objects(self.m);
         self.observe("isel", None, &base)?;
-        check_fast_interrupt_calls(&base)?;
+        check_interrupt_calls(&base)?;
         prepare_allocation(&mut base, f.values.contains(&sir::Type::F40));
         Ok(base)
     }
@@ -1638,16 +1638,17 @@ impl Choice<'_> {
 }
 
 // TRLC-LINKS: REQ-TC-222
-/// A fast interrupt handler (`interrupt("fast")`) must not call functions.
-fn check_fast_interrupt_calls(base: &MFunc) -> Result<(), Unsupported> {
+/// A function with the `interrupt` attribute must not call functions.
+fn check_interrupt_calls(base: &MFunc) -> Result<(), Unsupported> {
     let calls = base
         .insts
         .iter()
         .any(|i| matches!(i, mir::MI::Call(_) | mir::MI::CallInd(_)));
-    if base.fast_interrupt && calls {
+    if (base.interrupt || base.fast_interrupt) && calls {
         return Err(Unsupported(format!(
-            "{}: a fast interrupt handler cannot call functions (also run-time helpers \
-             such as float division): callees would use the primary registers",
+            "{}: an interrupt handler with the interrupt attribute cannot call functions (also \
+             run-time helpers such as integer division): it does not keep every register that \
+             they may change; install an ordinary function with sharc_install_isr instead",
             base.name
         )));
     }

@@ -277,8 +277,8 @@ Word 1 is the IEEE single the value truncates to, for a value in the range of `f
 words are otherwise only meaningful together, and library code reads them through
 `__sharc_fp_from40` / `__sharc_fp_to40` (libc) and `lm40_hi` / `lm40_lo` / `lm40_make` (libm),
 never by position. A stack argument and a variadic argument are two words in the same image.
-PX belongs to the 40-bit moves of compiled code: it is caller-saved, and an interrupt handler
-that moves a 40-bit value saves and restores it (see "Interrupt handlers").
+PX belongs to the 40-bit moves of compiled code: it is caller-saved, and interrupt handling saves
+and restores it (see "Interrupt handlers").
 
 ### Alignment and the long-word move
 
@@ -467,15 +467,18 @@ with `RTI`.
 
 * Default (`interrupt`): nestable. The prologue executes `PUSH STS;` (saving ASTATx,
   ASTATy, MODE1 and applying MMASK, PGR 4-40), then `BIT SET MODE1 RND32` (compiled code
-  runs with RND32 clear in stretches of 40-bit float code, and MMASK can only clear bits), saves on the DM stack every register it
-  uses including scratch registers, the loop/MR registers it touches, and USTAT/ASTAT
-  contents implicitly via the status stack. To set up its frame it pushes the interrupted R2
-  and then, through R2, the interrupted I6: `DM(I7, M7) = R2; R2 = I6; DM(I7, M7) = R2`.
-  I6 cannot be stored through I7 directly (same DAG, see above). After `RFRAME` the
-  epilogue reloads R2 from `DM(1, I7)` and pops it. The epilogue restores the saved registers, executes
-  `POP STS;` and `RTI;`. For IRQ2-0 and timer interrupts the hardware also pushes the
+  runs with RND32 clear in stretches of 40-bit float code, and MMASK can only clear bits). It
+  pushes PX1 and PX2, then the interrupted R2 through PX, and through R2 the interrupted I6 (I6
+  cannot be stored through I7 directly, same DAG, see above). It saves in its frame every other
+  register that it uses: data registers with all 40 bits through PX, two words each, the
+  accumulators in three words, USTAT, and the I, M and L registers. The epilogue restores them
+  (MR2 after MR1, whose write extends its sign into MR2, PGR 3-15) and executes `POP STS;` and
+  `RTI;`. For IRQ2-0 and timer interrupts the hardware also pushes the
   status stack on entry and pops it on `RTI` (PGR 4-15); the explicit push/pop pair nests
   inside, so the same handler works on every vector.
+  It cannot call functions, run-time helpers included: it does not keep every register that they
+  may change, so sharc-cc rejects calls. It has no SIMD code and no ring buffers in index registers,
+  so it leaves S0-S15 and the B registers alone; its inline assembly has to do the same.
 * Fast (`interrupt("fast")`): not nestable (`NESTM` must stay clear while it runs). After
   `PUSH STS;` it sets `SRRFH | SRRFL | SRD1L | SRD2H | SRD2L | SRCU` in MODE1 and works in
   the alternate (secondary) register files (PGR 2-14), saving nothing else. `I4-I7` and
@@ -492,10 +495,27 @@ with `RTI`.
   was inside a temporary mode change.
 
 Vectors: `libsharc-rt` provides the IVT (section `.ivt`, interrupt numbers per PGR Table
-B-2). Each vector pushes R0, loads its number and enters a common dispatcher that saves the
-caller-saved state and the L registers (cleared while the handler runs) and calls the
-ordinary C function registered with `sharc_install_isr(irq, handler)`, passing the
-interrupt number as its argument. `interrupt` functions are for hand-written vector tables
+B-2). Each vector pushes PX and R0, loads its number and enters a common dispatcher
+(`dispatch.s`, the same on both processors) that calls the ordinary C function registered with
+`sharc_install_isr(irq, handler)`, passing the interrupt number as its argument. The handler may
+be any C function, so the dispatcher keeps everything that one may change, in 117 stack words:
+
+| kept | how |
+|---|---|
+| R0-R15, S0-S15 | all 40 bits, through PX. The handler's own saves of R3, R5.. keep only 32 |
+| MRF, MRB and their S halves | all 80 bits; MR2 is restored after MR1 |
+| PX, USTAT1-4, STKYx, STKYy | in words |
+| I4, I12, I13, M4, M12 | in words; the handler keeps the other I and M registers |
+| L0-L5, L8-L15 | in words, 0 while the handler runs |
+| B0-B5, B8-B15 | in words; a write to a B register changes its I register, which is put back |
+| ASTATx, ASTATy, MODE1 | on the status stack |
+
+The handler starts in the ABI mode: SISD, round to nearest, RND32 and CBUFEN set, primary
+registers. Not kept, because C code cannot change them unnoticed: I6, I7, M5-M7, M13-M15 (constant or
+balanced) and the other system registers (MODE2, IMASK, FLAGS ..), which belong to the whole
+program. Nested interrupts work: every level keeps its own frame, and the restores read it from
+above I7. An interrupt with a handler that does nothing takes 442 cycles on
+the ADSP-2146x and 467 on the ADSP-2156x in the simulator, code and stack in internal memory. `interrupt` functions are for hand-written vector tables
 (`JUMP _handler;` in a vector): they must not be installed with `sharc_install_isr`.
 Unmasking (IMASK/LIRPTL) is left to the program.
 
