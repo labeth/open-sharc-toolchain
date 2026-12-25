@@ -1034,9 +1034,9 @@ two accesses to one memory block: Programming Reference 2.4, pages 4-110 and 7-2
 ADSP-2146x, and SHARC+ Core Programming Reference 1.4, pages 7-13 and 7-14, for the ADSP-2156x.
 Neither shows an example in which both reach the same word.
 
-`open-sharc-sim` did the PM access first up to now, and there this program prints 828. The 0 comes
-from a simulator with the order of the manual; that correction is not published yet. This was not
-run on a chip.
+`open-sharc-sim` has the order of the manuals since 25 December 2026 (commit 21f9ec6). Older
+versions did the PM access first: there this program prints 828, so they hid the fault. With
+`SHARC_SAME_WORD=1` the simulator names the instruction. This was not run on a chip.
 
 Way around: a barrier between the read and the write, `asm("" : : : "memory");`. With it `result`
 was 828 in both simulators with all five releases, at `-O2` and `-Os`, on both processors. Making
