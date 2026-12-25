@@ -1,13 +1,13 @@
 # Known problems
 
-Correct programs for the twenty-two known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
+Correct programs for the twenty-three known faults, from which the releases so far (v0.1.0, v0.2.0, v0.3.0, v0.3.1, v0.3.2)
 make wrong code. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of
 `main` and print `result` ("Run it on the simulator" in the README).
 
 What a program says of `-O2` and `-Os` is what all five releases gave, for the ADSP-2146x where no
 processor is named. Programs 1 to 10 were not run with these releases for the ADSP-2156x, programs
-11 to 22 were.
+11 to 23 were.
 
 ## 1. A program that stops for ever
 
@@ -1019,6 +1019,54 @@ int main(void)
         wrong += filter(c1, d1, 3) != right;
     asm("BIT CLR MODE2 0x20;");
     result = wrong;
+    return 0;
+}
+```
+
+## 23. A word read after it is overwritten
+
+`result` is 828. With `-O2` and with `-Os`: 0, on both processors. The loop reads a word and then
+writes a new value to the same place. The compiler puts both into one instruction,
+`DM(I4, M6) = R2, R0 = PM(I13, M14)`, as if every instruction read memory before it writes. But the
+access over the DM bus comes before the one over the PM bus, so the read gets the new value. The
+other way round, a load over DM and a store over PM, is right. This order follows from the rules for
+two accesses to one memory block: Programming Reference 2.4, pages 4-110 and 7-20, for the
+ADSP-2146x, and SHARC+ Core Programming Reference 1.4, pages 7-13 and 7-14, for the ADSP-2156x.
+Neither shows an example in which both reach the same word.
+
+`open-sharc-sim` did the PM access first up to now, and there this program prints 828. The 0 comes
+from a simulator with the order of the manual; that correction is not published yet. This was not
+run on a chip.
+
+Way around: a barrier between the read and the write, `asm("" : : : "memory");`. With it `result`
+was 828 in both simulators with all five releases, at `-O2` and `-Os`, on both processors. Making
+`write` a pointer to `volatile` did not help.
+
+```c
+int result;
+int line[12], out[8];
+volatile int rounds = 1;
+
+/* A delay: each round reads the oldest word, and then writes the newest one. */
+__attribute__((noinline)) int delay(int *write, const int *read, int *to, int n)
+{
+    int last = 0;
+    for (int i = 0; i < n; i++) {
+        to[0] = last;
+        int old = read[0];
+        write[0] = last;
+        last = old + i;
+        write += 1, read += 1, to += 1;
+    }
+    return last;
+}
+
+int main(void)
+{
+    for (int i = 0; i < 12; i++)
+        line[i] = 100 + i;
+    for (int i = 0; i < 8; i++)
+        result += delay(line + i, line + i, out + i, rounds);
     return 0;
 }
 ```
