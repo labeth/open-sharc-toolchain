@@ -131,16 +131,13 @@ fn frame_modify((id, is): (u8, u8), m: Option<u8>, imm: i32) -> bool {
 fn names_index(x: &Insn, n: u8) -> bool {
     let reg = Ureg(0x10 | n);
     let by_kind = match x.kind {
-        Kind::UregMove { dst, src } => dst == reg || src == reg,
+        Kind::UregMove { dst, src } => [dst, src].contains(&reg),
         Kind::LoadImm { dst, .. } => dst == reg,
-        Kind::Modify { is, id, .. } => is == n || id == n,
+        Kind::Modify { is, id, .. } => [is, id].contains(&n),
         _ => false,
     };
-    by_kind
-        || x.mv
-            .iter()
-            .flatten()
-            .any(|m| m.addr.ireg() == Some(n) || m.reg == MoveReg::Reg(reg))
+    let by_move = |m: &sharc_isa::Move| m.addr.ireg() == Some(n) || m.reg == MoveReg::Reg(reg);
+    by_kind || x.mv.iter().flatten().any(by_move)
 }
 
 /// The instruction may continue elsewhere than at the next address, or start a loop.
@@ -302,16 +299,15 @@ impl Abi<'_> {
         let Kind::Modify { is, id, m, imm, .. } = self.x.insn.kind else {
             return;
         };
-        let into_frame = matches!(id, 6 | 7);
-        let allowed = frame_modify((id, is), m, imm) || self.in_place.frame_set_up;
-        if into_frame && !allowed {
-            self.bad(
-                RULE_FRAME,
-                format!("MODIFY into I{id} outside the frame discipline"),
-            );
-        }
-        let linkage_word = m.is_none() && matches!(imm, 0 | -1);
-        if is == 6 && !into_frame && linkage_word {
+        if matches!(id, 6 | 7) {
+            let allowed = frame_modify((id, is), m, imm) || self.in_place.frame_set_up;
+            if !allowed {
+                self.bad(
+                    RULE_FRAME,
+                    format!("MODIFY into I{id} outside the frame discipline"),
+                );
+            }
+        } else if matches!((is, m, imm), (6, None, 0 | -1)) {
             self.bad(
                 RULE_LINKAGE,
                 format!("I{id} = MODIFY(I6, {imm}) points at a linkage word"),

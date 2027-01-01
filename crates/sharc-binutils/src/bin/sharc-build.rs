@@ -244,23 +244,37 @@ const SLOTS: &[Slot] = &[
     ("--faust-header", |c| &mut c.faust_header),
 ];
 
+/// An option without a value and its setting.
+type Switch = (&'static str, fn(&mut Cli) -> &mut bool);
+
+/// The options without a value that sharc-build itself obeys.
+const SWITCHES: &[Switch] = &[
+    ("--nostdlib", |c| &mut c.nostdlib),
+    ("-nostdlib", |c| &mut c.nostdlib),
+    ("-lm", |c| &mut c.libm),
+    ("--strict-dag", |c| &mut c.opts.strict_dag),
+    ("--exact", |c| &mut c.exact),
+];
+
 impl Cli {
     // TRLC-LINKS: REQ-TC-030, REQ-TC-947
-    /// The options without a value (false: `a` is none of them).
+    /// The options without a value and `-mcpu=` (false: `a` is none of them).
     fn flag(&mut self, a: &str) -> bool {
-        match a {
-            "--nostdlib" | "-nostdlib" => self.nostdlib = true,
-            "-lm" => self.libm = true,
-            "--strict-dag" => self.opts.strict_dag = true,
-            "--exact" => self.exact = true,
-            "-g" => {
-                self.opts.debug = true;
-                self.cflags.push(a.to_string());
-            }
-            _ if passed_to_cc(a) => self.cflags.push(a.to_string()),
-            _ => return false,
+        if let Some(name) = a.strip_prefix("-mcpu=") {
+            self.processor(name);
+            return true;
         }
-        true
+        if let Some((_, switch)) = SWITCHES.iter().find(|(name, _)| *name == a) {
+            *switch(self) = true;
+            return true;
+        }
+        let debug = a == "-g";
+        self.opts.debug |= debug;
+        let known = debug || passed_to_cc(a);
+        if known {
+            self.cflags.push(a.to_string());
+        }
+        known
     }
 
     // TRLC-LINKS: REQ-TC-030
@@ -271,19 +285,21 @@ impl Cli {
     }
 
     // TRLC-LINKS: REQ-TC-030
+    /// `-mcpu=`: the processor of the assembler and the C compiler.
+    fn processor(&mut self, name: &str) {
+        self.opts.cpu = sharc_isa::target::Cpu::parse(name)
+            .filter(|cpu| !cpu.has_dp())
+            .unwrap_or_else(|| {
+                fail(format!(
+                    "unsupported processor {name} (adsp-2146x, adsp-2137x, adsp-21489)"
+                ))
+            });
+        self.cflags.push(format!("-mcpu={name}"));
+    }
+
+    // TRLC-LINKS: REQ-TC-030
     /// One argument (false: `--help`).
     fn arg(&mut self, a: String, it: &mut impl Iterator<Item = String>) -> bool {
-        if let Some(name) = a.strip_prefix("-mcpu=") {
-            self.opts.cpu = sharc_isa::target::Cpu::parse(name)
-                .filter(|cpu| !cpu.has_dp())
-                .unwrap_or_else(|| {
-                    fail(format!(
-                        "unsupported processor {name} (adsp-2146x, adsp-2137x, adsp-21489)"
-                    ))
-                });
-            self.cflags.push(a);
-            return true;
-        }
         if self.flag(&a) {
             return true;
         }
@@ -558,6 +574,13 @@ fn check_image(exe: &sharc_obj::Object, (elf, strict_dag): (&Path, bool)) {
     }
 }
 
+// TRLC-LINKS: REQ-TC-030
+/// The object or executable at `path`; exits on an error.
+fn read_object(path: &Path) -> sharc_obj::Object {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+    sharc_obj::Object::parse(&bytes).unwrap_or_else(|e| fail(e))
+}
+
 // ENGMODEL-LINKS: IF-TC-BINUTILS-CLI, DO-TC-EXECUTABLE, DO-TC-BOOT-STREAM
 // TRLC-LINKS: REQ-TC-030
 fn main() {
@@ -577,11 +600,7 @@ fn main() {
     let (objs, have_c) = cli.objects(&tmp, &faust);
     let elf = out.with_extension("elf");
     let map = out.with_extension("map");
-    let first =
-        std::fs::read(&objs[0]).unwrap_or_else(|e| fail(format!("{}: {e}", objs[0].display())));
-    let flags = sharc_obj::Object::parse(&first)
-        .unwrap_or_else(|e| fail(e))
-        .flags;
+    let flags = read_object(&objs[0]).flags;
     if cli.cflags.iter().any(|f| f.starts_with("-mcpu="))
         && flags & 0xff != cli.opts.cpu.elf_family()
     {
@@ -593,8 +612,7 @@ fn main() {
     }
     let mem = cli.memory_map(flags);
     cli.link((&objs, have_c, &tmp), &mem, (&elf, &map));
-    let b = std::fs::read(&elf).unwrap_or_else(|e| fail(format!("{}: {e}", elf.display())));
-    let exe = sharc_obj::Object::parse(&b).unwrap_or_else(|e| fail(e));
+    let exe = read_object(&elf);
     check_image(&exe, (&elf, cli.opts.strict_dag));
     let (words, blocks) = cli.boot_stream(&exe, &out);
     if cli.keep.is_none() {
