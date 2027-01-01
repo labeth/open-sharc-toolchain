@@ -123,9 +123,10 @@ fn size_callers_inline_call_sized_only() {
 #[test]
 fn a_handler_takes_every_callee() {
     for (attrs, sites) in [(" interrupt", 80), (" opt_size interrupt_fast", 3)] {
-        let src = module(sites, attrs)
-            .to_string()
-            .replace("func @fmx(f32, f32) -> f32 {", "func @fmx(f32, f32) -> f32 no_simd {");
+        let src = module(sites, attrs).to_string().replace(
+            "func @fmx(f32, f32) -> f32 {",
+            "func @fmx(f32, f32) -> f32 no_simd {",
+        );
         let m0 = sir::parse_module(&src).unwrap();
         assert!(m0.func("fmx").unwrap().attrs.no_simd, "{src}");
         let mut m = m0.clone();

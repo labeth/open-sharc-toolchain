@@ -48,7 +48,8 @@ const SYSCTL_ADDR: u32 = 0x3_0024;
 /// example) does the same in both modes (PGR table 4-39, note 2). Only for a move without an
 /// arithmetic condition: each element has flags of its own.
 fn mode_free_move(i: &Insn) -> bool {
-    !astat_cond(i.cond) && matches!(i.kind, Kind::UregMove { dst, src }
+    !astat_cond(i.cond)
+        && matches!(i.kind, Kind::UregMove { dst, src }
         if dst.complement().is_none() && src.complement().is_none())
 }
 
