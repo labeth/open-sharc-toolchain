@@ -783,6 +783,14 @@ fn isr_entry() -> Vec<MI> {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
+/// Whether a prologue may allocate its frame by pushing the saved registers. It saves an
+/// instruction where program memory is small; elsewhere the frame stays one `MODIFY(I7, -n)`,
+/// the form stack checks of assembly listings follow (docs/abi.md).
+fn saves_by_push() -> bool {
+    crate::target::cpu().small_program_memory()
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-456
 /// The prologue up to the save area: the handler entry, the frame allocation of `below`
 /// words and the calls of the shared save routines.
 fn frame_entry(mf: &MFunc, sv: &Saves, below: u32) -> Vec<MI> {
@@ -798,7 +806,7 @@ fn frame_entry(mf: &MFunc, sv: &Saves, below: u32) -> Vec<MI> {
     }
     // At most two pushes can replace MODIFY + CALL without growing the
     // prologue. Keep the shared restore: the slot order is unchanged.
-    if sv.shared > 0 && sv.shared <= 2 && below == sv.shared as u32 && crate::target::five_stage() {
+    if sv.shared > 0 && sv.shared <= 2 && below == sv.shared as u32 && saves_by_push() {
         return SHARED_R
             .prefix(sv.shared)
             .map(|r| MI::St(r, false, Addr::Post(Reg::I(7), Reg::M(7))))
@@ -1061,7 +1069,7 @@ fn frame_code(mf: &MFunc, sv: &Saves, (below, st): (u32, i32)) -> (Vec<MI>, Vec<
     }
     // After the two linkage pushes I7 is I6-2 (docs/abi.md). A single data
     // register save can allocate its own word by post-decrementing I7.
-    if crate::target::five_stage() {
+    if saves_by_push() {
         if let [MI::Modify(Reg::I(7), Reg::I(7), -1), MI::St(r @ Reg::R(_), false, Addr::Off(Reg::I(6), -2))] =
             area.pro.as_slice()
         {

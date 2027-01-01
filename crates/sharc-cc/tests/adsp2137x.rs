@@ -680,3 +680,29 @@ fn volatile_pointers_load_and_store() {
     let o = parse_args(&[]).unwrap();
     to_asm(src, "t.c", &o).unwrap();
 }
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-456
+/// Only the processor with small program memory makes its frame by pushing saved registers. The
+/// others keep `MODIFY(I7, -n)`: checks of the stack in a listing follow that form.
+#[test]
+fn frames_are_pushed_only_where_program_memory_is_small() {
+    let src = "int next(int);
+        int one(int a) { return next(a) + a; }
+        int two(int a, int b) { return next(a + b) + a * b; }
+        int loop(int *p, int n) { int s = 0; while (n--) s += next(p[n]); return s; }";
+    for (cpu, pushes) in [
+        ("adsp-21371", true),
+        ("adsp-21489", false),
+        ("adsp-21469", false),
+        ("adsp-21569", false),
+    ] {
+        for level in ["-Os", "-O2"] {
+            let opts = parse_args(&[format!("-mcpu={cpu}"), level.into()]).unwrap();
+            let asm = to_asm(src, "frames.c", &opts).unwrap();
+            let saved = |l: &str| l.contains("DM(I7, M7) = R") && !l.contains("DM(I7, M7) = R2;");
+            let pushed = asm.lines().any(saved);
+            assert!(pushes || !pushed, "{cpu} {level}\n{asm}");
+            assert!(!pushes || level == "-O2" || pushed, "{cpu} {level}\n{asm}");
+        }
+    }
+}
