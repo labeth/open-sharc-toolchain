@@ -5,7 +5,7 @@ use adsp2146x::{Adsp2146x, AudioClockPins, AudioPeer, Config, ExtAudioClock, Fra
 use sharc::Sharc;
 use sharc_isa::target::Cpu;
 use sharc_obj::Object;
-use sharc_tools::adsp21371::{Board, Link};
+use sharc_tools::board::{Board, Link};
 use sim_core::{signal::AudioFrame, Ps, PS_PER_S};
 use std::{cell::RefCell, rc::Rc};
 
@@ -83,10 +83,13 @@ fn main() {
     let mut core = Sharc::new(98_304_000);
     core.set_cpu(Cpu::Adsp21489);
     let mut board = Board {
-        chip: Adsp2146x::new_21489(Config {
-            clkin_hz: 12_288_000,
-            ..Config::default()
-        }),
+        chip: Adsp2146x::for_chip(
+            adsp2146x::Chip::Adsp21489,
+            Config {
+                clkin_hz: 12_288_000,
+                ..Config::default()
+            },
+        ),
         peers: Default::default(),
     };
     board

@@ -339,15 +339,9 @@ fn boot_stream_on(cpu: Cpu, words: &[u32], dirty: &[u32]) -> (Sharc, Bus) {
 
     let mut core = Sharc::new(150_000_000);
     core.strict = true;
+    let chip = adsp2146x::Chip::from_elf_flags(cpu.elf_family()).unwrap();
     let mut bus = Bus(
-        match cpu {
-            Cpu::Adsp21489 => Adsp2146x::new_21489(Config::default()),
-            Cpu::Adsp2137x => Adsp2146x::new(Config {
-                ivt_nw: adsp2146x::IVT_NW_2137X,
-                ..Config::default()
-            }),
-            _ => Adsp2146x::new(Config::default()),
-        },
+        Adsp2146x::for_chip(chip, Config::default()),
         Default::default(),
         Vec::new(),
         Vec::new(),
