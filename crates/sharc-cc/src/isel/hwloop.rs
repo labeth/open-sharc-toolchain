@@ -54,7 +54,6 @@ struct LoopShape<'a> {
 /// nesting levels per docs/abi.md.
 pub(super) fn find_hw_loops(sel: &super::Sel<'_>) -> BTreeMap<u32, HwLoop> {
     let f = sel.f;
-    let mut out = BTreeMap::new();
     let cold = sir::freq::cold_blocks(f);
     let preds = f.preds();
     let ctx = HwLoopCtx {
@@ -63,65 +62,70 @@ pub(super) fn find_hw_loops(sel: &super::Sel<'_>) -> BTreeMap<u32, HwLoop> {
         preds: &preds,
         idom: &sel.idom,
     };
-    for h in 0..f.blocks.len() {
-        if let Some(hw) = ctx.candidate(h) {
-            out.insert(h as u32, hw);
-        }
-    }
+    let mut out: BTreeMap<u32, HwLoop> = (0..f.blocks.len())
+        .filter_map(|h| Some((h as u32, ctx.candidate(h)?)))
+        .collect();
     keep_innermost_three(&mut out);
-    if out.len() > 1 {
-        let heads = out.keys().copied().collect::<BTreeSet<_>>();
-        for (&h, l) in &mut out {
-            prefer_main_arm(sel, (h, l), &ctx, &heads);
+    if out.len() <= 1 {
+        return out;
+    }
+    let heads = out.keys().copied().collect::<BTreeSet<_>>();
+    for (&h, l) in &mut out {
+        if let Some(arms) = short_tail_arms(sel, (h, l), &ctx) {
+            put_main_arm_first(arms, &mut l.body, (&ctx, &heads));
         }
     }
     out
 }
 
+/// The arms of a leading `if (i < split)` of a loop body.
+struct SplitArms {
+    /// The first iterations.
+    yes: u32,
+    /// The tail.
+    no: u32,
+}
+
 // TRLC-LINKS: REQ-TC-053
-/// For a leading `if (i < split)` with a short tail, put the common arm
-/// first. Swap only contiguous, separately dominated arms, leaving their
-/// join and the DO latch in place. Explicit probabilities take priority.
-/// A plain diamond pays an extra jump to the join on the common path;
-/// restrict this to nested DOs whose loop exits can absorb that jump.
-fn prefer_main_arm(
+/// The arms of a leading `if (i < split)` with a short tail that stands first. Explicit
+/// probabilities take priority.
+fn short_tail_arms(
     sel: &super::Sel<'_>,
-    (h, l): (u32, &mut HwLoop),
+    (h, l): (u32, &HwLoop),
     ctx: &HwLoopCtx,
-    heads: &BTreeSet<u32>,
-) {
+) -> Option<SplitArms> {
     let [first, second, ..] = l.body.as_slice() else {
-        return;
+        return None;
     };
     let b = &sel.f.blocks[*first as usize];
-    let Some((c, yes, no)) = header_cond_br(&b.term) else {
-        return;
-    };
-    if b.prob.is_some()
-        || *second != no
-        || [yes, no].iter().any(|&a| ctx.preds[a as usize].len() != 1)
-    {
-        return;
+    let (c, yes, no) = header_cond_br(&b.term)?;
+    let separate = [yes, no].iter().all(|&a| ctx.preds[a as usize].len() == 1);
+    if b.prob.is_some() || *second != no || !separate {
+        return None;
     }
-    let Some(cmp) = b.insts.iter().find(|i| i.result == Some(c)) else {
-        return;
-    };
+    let cmp = b.insts.iter().find(|i| i.result == Some(c))?;
     if cmp.op != Opcode::Cmp || cmp.imm != sir::Imm::Cond(Cond::Lt) || cmp.args[0] != l.i {
-        return;
+        return None;
     }
-    let (Some(end), Some(split), Some(count)) = (
-        sel.const_of(l.n),
-        sel.const_of(cmp.args[1]),
-        sel.known_loop_count(h, l),
-    ) else {
-        return;
-    };
+    let (end, split) = (sel.const_of(l.n)?, sel.const_of(cmp.args[1])?);
+    let count = sel.known_loop_count(h, l)?;
     let tail = (end as u32).wrapping_sub(split as u32);
-    if tail == 0 || tail > count / 3 {
-        return;
-    }
-    let n = l.body.len();
-    let arms = &mut l.body[1..n - 1];
+    (1..=count / 3)
+        .contains(&tail)
+        .then_some(SplitArms { yes, no })
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Puts the common arm of a loop body first. Swaps only contiguous, separately dominated arms,
+/// leaving their join and the DO latch in place. A plain diamond pays an extra jump to the join
+/// on the common path; only nested DOs (`heads`), whose loop exits can absorb that jump, swap.
+fn put_main_arm_first(
+    SplitArms { yes, no }: SplitArms,
+    body: &mut [u32],
+    (ctx, heads): (&HwLoopCtx, &BTreeSet<u32>),
+) {
+    let n = body.len();
+    let arms = &mut body[1..n - 1];
     let dominated = |a, x| sir::verify::dominates(ctx.idom, Block(a), Block(x));
     let mid = arms.iter().take_while(|&&x| dominated(no, x)).count();
     if arms.get(mid) != Some(&yes) {

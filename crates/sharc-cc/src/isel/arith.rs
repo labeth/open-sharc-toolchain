@@ -4,7 +4,7 @@
 
 use super::{Sel, VR};
 use crate::legalize::Unsupported;
-use crate::mir::{Cc, Class, Comp, Op1, Op2, Reg, MI};
+use crate::mir::{Cc, Class, Comp, Imm, Op1, Op2, Reg, MI};
 use sir::arith::MulFmt;
 use sir::{Inst, Opcode, Type, Value};
 
@@ -297,21 +297,29 @@ impl Sel<'_> {
             (Div | Sqrt, y) => self.arith_div_sqrt(i, (x, y), t),
             (Mul, Some(y)) => self.arith_mul(i, (x, y), t),
             (Neg | Abs | Not | Clz, None) => Ok(self.arith_unary(i, x, t)),
-            (And, Some(y)) if self.mf.opt_size && matches!(i.ty, Some(Type::U32 | Type::I32)) => {
-                if let Some(mask) = self.const_of(i.args[1]) {
-                    let bits = (mask as u32).trailing_ones();
-                    if (1..32).contains(&bits) && mask as u32 == (1u32 << bits) - 1 {
-                        return Ok(self.op1(Op1::Fext(0, bits as u8, false), x));
-                    }
-                }
-                Ok(self.arith_bin_other(i.op, (x, y), t))
-            }
             (Min | Max | Clip | Copysign | Scalb | And | Or | Xor, Some(y)) => {
-                Ok(self.arith_bin_other(i.op, (x, y), t))
+                Ok(self.arith_bin_other(i, (x, y), t))
             }
             (Shl | Shr | Rotl, Some(y)) => Ok(self.arith_shift(i, (x, y), t)),
             _ => Err(Unsupported(sir::text::inst_str(i))),
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Whether `i` is the 32-bit integer operation `op` and the size level compiles it.
+    fn is_small_word_op(&self, i: &Inst, op: Opcode) -> bool {
+        self.mf.opt_size && i.op == op && matches!(i.ty, Some(Type::U32 | Type::I32))
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// The width of the low field that `i` masks, when an extract can replace the mask register.
+    fn low_mask_bits(&self, i: &Inst) -> Option<u8> {
+        if !self.is_small_word_op(i, Opcode::And) {
+            return None;
+        }
+        let mask = self.const_of(i.args[1])? as u32;
+        let bits = mask.trailing_ones();
+        ((1..32).contains(&bits) && mask == (1u32 << bits) - 1).then_some(bits as u8)
     }
 
     // TRLC-LINKS: REQ-TC-052
@@ -323,22 +331,26 @@ impl Sel<'_> {
         if i.flags.sat && matches!(t, Type::U32 | Type::UQ32) {
             return self.arith_add_sub_sat_unsigned(is_add, x, y);
         }
-        if self.mf.opt_size && is_add && !i.flags.sat && matches!(i.ty, Some(Type::U32 | Type::I32))
-        {
-            if let (Some(&(b, k)), Some(c)) = (self.defs.get(&i.args[0]), self.const_of(i.args[1]))
-            {
-                let cast = &self.f.blocks[b as usize].insts[k];
-                if let Some(addr) = self.integer_address(cast, c as i32) {
-                    let d = self.r();
-                    self.emit(MI::Li(d, addr));
-                    return d;
-                }
-            }
+        if let Some(addr) = self.address_sum(i) {
+            let d = self.r();
+            self.emit(MI::Li(d, addr));
+            return d;
         }
         if !i.flags.sat && self.is_int_unit_add_sub(i, t) {
             return self.arith_inc_dec(i, x);
         }
         self.arith_add_sub_int(is_add, (x, y), i.flags.sat)
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// The link-time constant that an address cast to an integer plus a constant is.
+    fn address_sum(&self, i: &Inst) -> Option<Imm> {
+        if i.flags.sat || !self.is_small_word_op(i, Opcode::Add) {
+            return None;
+        }
+        let &(b, k) = self.defs.get(&i.args[0])?;
+        let c = self.const_of(i.args[1])?;
+        self.integer_address(&self.f.blocks[b as usize].insts[k], c as i32)
     }
 
     // TRLC-LINKS: REQ-TC-052
@@ -397,13 +409,12 @@ impl Sel<'_> {
         (x, y): (Reg, Option<Reg>),
         t: Type,
     ) -> Result<Reg, Unsupported> {
-        match (i.op, y) {
-            (Opcode::Div, Some(y)) if t == Type::F32 && !i.flags.fast => self.fdiv_exact(x, y),
-            (Opcode::Sqrt, None) if t == Type::F32 && i.flags.fast => self.fsqrt_fast(x),
-            (Opcode::Sqrt, None) if t == Type::F32 => self.fsqrt_exact(x),
-            (Opcode::Div, Some(y)) if is_float_scalar(t) && i.flags.fast => {
-                Ok(self.arith_div_fast(x, y))
-            }
+        let single = t == Type::F32;
+        match (i.op, y, i.flags.fast) {
+            (Opcode::Div, Some(y), false) if single => self.fdiv_exact(x, y),
+            (Opcode::Div, Some(y), true) if is_float_scalar(t) => Ok(self.arith_div_fast(x, y)),
+            (Opcode::Sqrt, None, true) if single => self.fsqrt_fast(x),
+            (Opcode::Sqrt, None, false) if single => self.fsqrt_exact(x),
             _ => Err(Unsupported(sir::text::inst_str(i))),
         }
     }
@@ -427,25 +438,28 @@ impl Sel<'_> {
     fn arith_mul(&mut self, i: &Inst, (x, y): (Reg, Reg), t: Type) -> Result<Reg, Unsupported> {
         match t {
             Type::F32 | Type::F40 => Ok(self.op2(Op2::FMul, x, y)),
-            Type::I32 | Type::U32 => {
-                // LSHIFT embeds a power-of-two word stride without a factor
-                // register. Only the low word of a wrapping product matters.
-                if self.mf.opt_size && !i.flags.sat {
-                    for (factor, src) in [(i.args[1], x), (i.args[0], y)] {
-                        if let Some(n) = self
-                            .const_of(factor)
-                            .map(|v| v as u32)
-                            .filter(|n| n.is_power_of_two())
-                        {
-                            return Ok(self.op1(Op1::LshiftI(n.trailing_zeros() as i8), src));
-                        }
-                    }
-                }
-                Ok(self.op2(Op2::Mul(MulFmt::SSI, false), x, y))
-            }
+            Type::I32 | Type::U32 => Ok(match self.word_stride(i, (x, y)) {
+                Some((shift, src)) => self.op1(Op1::LshiftI(shift), src),
+                None => self.op2(Op2::Mul(MulFmt::SSI, false), x, y),
+            }),
             Type::Q31 | Type::UQ32 => Ok(self.arith_mul_fixed(i, (x, y), t == Type::Q31)),
             _ => Err(Unsupported(sir::text::inst_str(i))),
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// LSHIFT embeds a power-of-two word stride without a factor register: the shift and the
+    /// other operand. Only the low word of a wrapping product matters.
+    fn word_stride(&self, i: &Inst, (x, y): (Reg, Reg)) -> Option<(i8, Reg)> {
+        if !self.mf.opt_size || i.flags.sat {
+            return None;
+        }
+        [(i.args[1], x), (i.args[0], y)]
+            .into_iter()
+            .find_map(|(factor, src)| {
+                let n = self.const_of(factor)? as u32;
+                n.is_power_of_two().then(|| (n.trailing_zeros() as i8, src))
+            })
     }
 
     // TRLC-LINKS: REQ-TC-052
@@ -478,35 +492,8 @@ impl Sel<'_> {
     // TRLC-LINKS: REQ-TC-052
     fn arith_neg_abs(&mut self, i: &Inst, x: Reg, t: Type) -> Reg {
         let is_neg = i.op == Opcode::Neg;
-        // ABS (Fx +/- Fy) rounds the sum exactly as the separate instructions do.
-        // A cast can share a register with a different, still-live value, so check
-        // the single-use SSA producer as well as the preceding machine instruction.
-        let v = i.args[0];
-        if !is_neg
-            && t == Type::F32
-            && self.uses.get(&v) == Some(&1)
-            && self.defs.get(&v).is_some_and(|&(b, k)| {
-                b == self.cur_block
-                    && matches!(
-                        self.f.blocks[b as usize].insts[k].op,
-                        Opcode::Add | Opcode::Sub
-                    )
-            })
-        {
-            if let Some(MI::Comp(None, Comp::Op2(op, dst, ..))) = self.mf.insts.last_mut() {
-                if *dst == x && matches!(op, Op2::FAdd | Op2::FSub) {
-                    *op = if *op == Op2::FAdd {
-                        Op2::FAbsAdd
-                    } else {
-                        Op2::FAbsSub
-                    };
-                    self.mf.reassoc.remove(&x);
-                    return x;
-                }
-            }
-        }
         if is_float_scalar(t) {
-            return self.op1(if is_neg { Op1::FNeg } else { Op1::FAbs }, x);
+            return self.float_neg_abs(i, x, t);
         }
         let op = if is_neg { Op1::Neg } else { Op1::Abs };
         if i.flags.sat {
@@ -519,9 +506,57 @@ impl Sel<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-052
-    fn arith_bin_other(&mut self, op: Opcode, (x, y): (Reg, Reg), t: Type) -> Reg {
-        match op {
-            Opcode::Min | Opcode::Max => self.arith_min_max(op == Opcode::Min, (x, y), t),
+    fn float_neg_abs(&mut self, i: &Inst, x: Reg, t: Type) -> Reg {
+        if i.op == Opcode::Neg {
+            return self.op1(Op1::FNeg, x);
+        }
+        if t == Type::F32 && self.fuse_abs_of_sum(i.args[0], x) {
+            return x;
+        }
+        self.op1(Op1::FAbs, x)
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Turns the sum or difference just emitted for `v` in `x` into ABS (Fx +/- Fy), which rounds
+    /// exactly as the separate instructions do. A cast can share a register with a different,
+    /// still-live value, so the single-use SSA producer is checked as well as the preceding
+    /// machine instruction.
+    fn fuse_abs_of_sum(&mut self, v: Value, x: Reg) -> bool {
+        if self.uses.get(&v) != Some(&1) || !self.is_sum_of_block(v) {
+            return false;
+        }
+        let Some(MI::Comp(None, Comp::Op2(op, dst, ..))) = self.mf.insts.last_mut() else {
+            return false;
+        };
+        let fused = match op {
+            Op2::FAdd => Op2::FAbsAdd,
+            Op2::FSub => Op2::FAbsSub,
+            _ => return false,
+        };
+        if *dst != x {
+            return false;
+        }
+        *op = fused;
+        self.mf.reassoc.remove(&x);
+        true
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Whether an addition or subtraction of the current block defines `v`.
+    fn is_sum_of_block(&self, v: Value) -> bool {
+        self.defs.get(&v).is_some_and(|&(b, k)| {
+            let op = self.f.blocks[b as usize].insts[k].op;
+            b == self.cur_block && matches!(op, Opcode::Add | Opcode::Sub)
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn arith_bin_other(&mut self, i: &Inst, (x, y): (Reg, Reg), t: Type) -> Reg {
+        if let Some(bits) = self.low_mask_bits(i) {
+            return self.op1(Op1::Fext(0, bits, false), x);
+        }
+        match i.op {
+            Opcode::Min | Opcode::Max => self.arith_min_max(i.op == Opcode::Min, (x, y), t),
             Opcode::Clip => self.op2(
                 if is_float_scalar(t) {
                     Op2::FClip
@@ -531,7 +566,7 @@ impl Sel<'_> {
                 x,
                 y,
             ),
-            _ => self.op2(plain_op2(op), x, y),
+            op => self.op2(plain_op2(op), x, y),
         }
     }
 

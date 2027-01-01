@@ -5,8 +5,8 @@
 
 use super::{Sel, VR};
 use crate::legalize::Unsupported;
-use crate::mir::{self, Cc, Comp, Op1, Op2, MI};
-use sir::{Function, Inst, Opcode, Type, Value};
+use crate::mir::{self, Cc, Comp, Op1, Op2, Reg, MI};
+use sir::{Block, Cond, Function, Inst, Opcode, Target, Type, Value};
 use std::collections::BTreeSet;
 
 // TRLC-LINKS: REQ-TC-052
@@ -75,6 +75,15 @@ fn reads_floats(i: &Inst) -> bool {
             | Opcode::Max
             | Opcode::Cmp
     )
+}
+
+/// A branch to `yes` when `cond(index, limit)` holds, else to `no`.
+struct DeferredBranch {
+    yes: Block,
+    no: Block,
+    cond: Cond,
+    index: Value,
+    limit: Value,
 }
 
 impl Sel<'_> {
@@ -290,89 +299,122 @@ impl Sel<'_> {
     /// A loop counter can have no global range yet be exact in its guarded body.
     /// Check the incoming edge, not just the predecessor: both arms can join here.
     fn guarded_float_index(&self, a: Value) -> bool {
-        let preds = self.preds.get_or_init(|| self.f.preds());
+        let Some((header, edge_block)) = self.guard_edge() else {
+            return false;
+        };
+        let Some(branch) = self.deferred_branch(header) else {
+            return false;
+        };
+        let DeferredBranch {
+            yes,
+            no,
+            cond,
+            index,
+            limit,
+        } = branch;
+        let within = |lo, hi| self.const_of(limit).is_some_and(|n| (lo..=hi).contains(&n));
+        let body = match cond {
+            Cond::Lt => return yes.0 == edge_block && index == a && within(1, (1 << 24) + 1),
+            Cond::Eq => no,
+            Cond::Ne => yes,
+            _ => return false,
+        };
+        within(0, 1 << 24) && self.counts_predicates(header, body, (index, a))
+    }
+
+    // TRLC-LINKS: REQ-TC-414
+    /// The branch on a deferred comparison that ends `b`, with two different targets.
+    fn deferred_branch(&self, b: Block) -> Option<DeferredBranch> {
+        let sir::Term::CondBr(c, yes, no) = &self.f.block(b).term else {
+            return None;
+        };
+        let &(cond, index, limit) = self.deferred.get(c)?;
+        (yes.block != no.block).then_some(DeferredBranch {
+            yes: yes.block,
+            no: no.block,
+            cond,
+            index,
+            limit,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-414
+    fn block_preds(&self) -> &[Vec<Block>] {
+        self.preds.get_or_init(|| self.f.preds())
+    }
+
+    // TRLC-LINKS: REQ-TC-414
+    /// The block whose branch alone leads to the current block, and the target of that branch:
+    /// a split edge may separate the loop test from the conversion.
+    fn guard_edge(&self) -> Option<(Block, u32)> {
+        if self.cur_block == 0 {
+            return None;
+        }
+        let preds = self.block_preds();
         let [p] = preds[self.cur_block as usize].as_slice() else {
-            return false;
+            return None;
         };
-        // A split edge may separate the loop test from the conversion.
-        let (p, edge_block) = if p.0 != 0 && matches!(self.f.block(*p).term, sir::Term::Br(_)) {
-            let [header] = preds[p.0 as usize].as_slice() else {
-                return false;
-            };
-            (header, p.0)
-        } else {
-            (p, self.cur_block)
-        };
-        let sir::Term::CondBr(c, yes, no) = &self.f.block(*p).term else {
-            return false;
-        };
-        if self.cur_block == 0 || no.block == yes.block {
+        if p.0 == 0 || !matches!(self.f.block(*p).term, sir::Term::Br(_)) {
+            return Some((*p, self.cur_block));
+        }
+        match preds[p.0 as usize].as_slice() {
+            [header] => Some((*header, p.0)),
+            _ => None,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-414
+    /// In or after a zero-based unit-step loop over an unsigned `index`, a `count` of true
+    /// predicates cannot exceed the trip count. Both initial values must be zero.
+    fn counts_predicates(
+        &self,
+        header: Block,
+        body: Block,
+        (index, count): (Value, Value),
+    ) -> bool {
+        if self.f.ty(index) != Type::U32 {
             return false;
         }
-        let Some(&(cond, index, limit)) = self.deferred.get(c) else {
+        let Some((init, next)) = self.straight_loop_edges(header, body) else {
             return false;
         };
-        let taken = yes.block.0 == edge_block;
-        if matches!(cond, sir::Cond::Eq | sir::Cond::Ne)
-            && self.f.ty(index) == Type::U32
-            && self
-                .const_of(limit)
-                .is_some_and(|n| (0..=1 << 24).contains(&n))
-        {
-            // In or after a zero-based unit-step loop, a count of true
-            // predicates cannot exceed the trip count. Require a single
-            // straight-line latch and prove both initial values are zero.
-            let header = self.f.block(*p);
-            let body = if cond == sir::Cond::Eq {
-                no.block
-            } else {
-                yes.block
-            };
-            let sir::Term::Br(edge) = &self.f.block(body).term else {
-                return false;
-            };
-            let latch = if edge.block == *p {
-                body
-            } else if edge.block.0 != 0 && preds[edge.block.0 as usize] == [body] {
-                edge.block
-            } else {
-                return false;
-            };
-            let incoming = &preds[p.0 as usize];
-            if p.0 == 0
-                || body.0 == 0
-                || incoming.len() != 2
-                || !incoming.contains(&latch)
-                || preds[body.0 as usize] != [*p]
-            {
-                return false;
+        let step = |v| {
+            let k = self.f.block(header).params.iter().position(|&x| x == v)?;
+            if self.const_of(init.args[k]) != Some(0) {
+                return None;
             }
-            let Some(&entry) = incoming.iter().find(|&&b| b != latch) else {
-                return false;
-            };
-            let (sir::Term::Br(init), sir::Term::Br(next)) =
-                (&self.f.block(entry).term, &self.f.block(latch).term)
-            else {
-                return false;
-            };
-            let step = |v| {
-                let k = header.params.iter().position(|&x| x == v)?;
-                if self.const_of(init.args[k]) != Some(0) {
-                    return None;
-                }
-                let &(b, j) = self.defs.get(&next.args[k])?;
-                let add = &self.f.blocks[b as usize].insts[j];
-                (add.op == Opcode::Add && add.args[0] == v).then(|| add.args[1])
-            };
-            return step(index).and_then(|s| self.const_of(s)) == Some(1)
-                && step(a).is_some_and(|s| self.ranges.is_bool(s));
+            let &(b, j) = self.defs.get(&next.args[k])?;
+            let add = &self.f.blocks[b as usize].insts[j];
+            (add.op == Opcode::Add && add.args[0] == v).then(|| add.args[1])
+        };
+        step(index).and_then(|s| self.const_of(s)) == Some(1)
+            && step(count).is_some_and(|s| self.ranges.is_bool(s))
+    }
+
+    // TRLC-LINKS: REQ-TC-414
+    /// The entry edge and the back edge of a loop whose `body` is one block, or a block and a
+    /// single straight-line latch.
+    fn straight_loop_edges(&self, header: Block, body: Block) -> Option<(&Target, &Target)> {
+        let br = |b: Block| match &self.f.block(b).term {
+            sir::Term::Br(t) => Some(t),
+            _ => None,
+        };
+        let preds = self.block_preds();
+        let only_from = |b: Block, p: Block| b.0 != 0 && preds[b.0 as usize] == [p];
+        let after = br(body)?.block;
+        let latch = match after {
+            _ if after == header => body,
+            _ if only_from(after, body) => after,
+            _ => return None,
+        };
+        if header.0 == 0 || !only_from(body, header) {
+            return None;
         }
-        taken
-            && cond == sir::Cond::Lt
-            && index == a
-            && self
-                .const_of(limit)
-                .is_some_and(|n| (1..=(1 << 24) + 1).contains(&n))
+        let entry = match preds[header.0 as usize].as_slice() {
+            [e, l] | [l, e] if *l == latch && *e != latch => *e,
+            _ => return None,
+        };
+        Some((br(entry)?, br(latch)?))
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-414
@@ -459,30 +501,8 @@ impl Sel<'_> {
     /// sticky bit with FEXT (PGR 11-74), avoiding constants and a conditional scale move.
     fn conv_u32_to_f32(&mut self, a: Value) -> VR {
         let x = self.one(a);
-        if let Some(&(b, k)) = self.defs.get(&a) {
-            let i = &self.f.blocks[b as usize].insts[k];
-            if i.op == Opcode::Conv && self.f.ty(i.args[0]) == Type::F32 {
-                // Above 2^31 the input spacing is already 256. The signed
-                // representative is exact except for the positive overflow
-                // sentinel INT_MAX, which needs RND before it can spill.
-                let f = self.op1(Op1::Float, x);
-                let clamped = self.clamped_index(i.args[0]);
-                let f = if clamped {
-                    f
-                } else {
-                    let wide = self.wide40(f);
-                    self.op1(Op1::Rnd, wide)
-                };
-                let bias = self.li(0x4f80_0000);
-                self.op1(Op1::Pass, x);
-                if clamped {
-                    // Only NaN produces a negative word here (-1 rounds up after bias).
-                    self.emit(MI::Mov(Some(Cc::Lt), f, bias));
-                } else {
-                    self.emit(MI::Comp(Some(Cc::Lt), Comp::Op2(Op2::FAdd, f, f, bias)));
-                }
-                return VR::One(f);
-            }
+        if let Some(clamped) = self.converted_float(a).map(|v| self.clamped_index(v)) {
+            return VR::One(self.float_of_converted(x, clamped));
         }
         let h = self.op1(Op1::LshiftI(-1), x);
         let lsb = self.op1(Op1::Fext(0, 1, false), x);
@@ -494,6 +514,37 @@ impl Sel<'_> {
         let f = self.op2(Op2::FloatBy, t, s);
         let f = self.wide40(f);
         VR::One(self.op1(Op1::Rnd, f))
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// The binary32 value that `a` is the conversion of.
+    fn converted_float(&self, a: Value) -> Option<Value> {
+        let &(b, k) = self.defs.get(&a)?;
+        let i = &self.f.blocks[b as usize].insts[k];
+        (i.op == Opcode::Conv && self.f.ty(i.args[0]) == Type::F32).then(|| i.args[0])
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// FLOAT of an unsigned word that came from a binary32 value. Above 2^31 the input spacing
+    /// is already 256. The signed representative is exact except for the positive overflow
+    /// sentinel INT_MAX, which needs RND before it can spill.
+    fn float_of_converted(&mut self, x: Reg, clamped: bool) -> Reg {
+        let f = self.op1(Op1::Float, x);
+        let f = if clamped {
+            f
+        } else {
+            let wide = self.wide40(f);
+            self.op1(Op1::Rnd, wide)
+        };
+        let bias = self.li(0x4f80_0000);
+        self.op1(Op1::Pass, x);
+        if clamped {
+            // Only NaN produces a negative word here (-1 rounds up after bias).
+            self.emit(MI::Mov(Some(Cc::Lt), f, bias));
+        } else {
+            self.emit(MI::Comp(Some(Cc::Lt), Comp::Op2(Op2::FAdd, f, f, bias)));
+        }
+        f
     }
 
     // TRLC-LINKS: REQ-TC-052

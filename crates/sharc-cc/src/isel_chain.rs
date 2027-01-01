@@ -132,10 +132,7 @@ impl Sel<'_> {
             Some(&bd.insts[k])
         };
         let mut node = take(v)?;
-        if node.op == Opcode::Cmp
-            && node.imm == sir::Imm::Cond(Cond::Ne)
-            && self.const_of(node.args[1]) == Some(0)
-        {
+        if self.is_nonzero_test(node) {
             node = take(node.args[0])?;
             while node.op == Opcode::Conv && matches!(node.ty, Some(Type::I32 | Type::U32)) {
                 node = take(node.args[0])?;
@@ -171,6 +168,13 @@ impl Sel<'_> {
             condition: cc,
             operands: [first, second],
         })
+    }
+
+    // TRLC-LINKS: REQ-TC-134
+    fn is_nonzero_test(&self, i: &Inst) -> bool {
+        i.op == Opcode::Cmp
+            && i.imm == sir::Imm::Cond(Cond::Ne)
+            && self.const_of(i.args[1]) == Some(0)
     }
 
     // TRLC-LINKS: REQ-TC-134

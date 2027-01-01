@@ -6,7 +6,7 @@
 use super::hwloop::HwLoop;
 use super::{Sel, VR};
 use crate::legalize::Unsupported;
-use crate::mir::{Cc, Class, Comp, Op2, Reg, MI};
+use crate::mir::{Cc, Class, Comp, Op1, Op2, Reg, MI};
 use sir::{Inst, Opcode, Term, Type, Value};
 
 // TRLC-LINKS: REQ-TC-053
@@ -87,31 +87,42 @@ impl Sel<'_> {
                 let cc = self.compare(cond, a, b);
                 let xl = clr.unwrap_or(self.labels[l.exit as usize]);
                 self.emit(MI::Jump(Some(cc.invert()), xl, false));
-                if let Some(step) = self.relative_loop_count(h, l) {
-                    self.li(step)
-                } else {
-                    let (ir, nr) = (self.as_r(l.i), self.as_r(l.n));
-                    self.op2(Op2::Sub, nr, ir)
-                }
+                self.emit_loop_distance(h, l)
             }
         };
         let end = self.mf.new_label();
         if self.not_pipelined(h, l) {
             self.mf.no_pipeline.insert(end);
-        } else if let Some(test) = self.f.blocks[h as usize]
-            .insts
-            .iter()
-            .find(|i| i.result == Some(c))
-        {
-            if test.flags.vector_for {
-                self.mf.vector_for.insert(end);
-            }
-            if test.flags.streams {
-                self.mf.streams.insert(end);
-            }
+        } else {
+            self.keep_loop_promises(c, end);
         }
         self.emit(MI::Do(cnt, end));
         self.latch_end.insert(l.latch, end);
+    }
+
+    // TRLC-LINKS: REQ-TC-053
+    /// The trip count `n - i` of a loop whose entry test has succeeded.
+    fn emit_loop_distance(&mut self, h: u32, l: &HwLoop) -> Reg {
+        if let Some(step) = self.relative_loop_count(h, l) {
+            return self.li(step);
+        }
+        let (ir, nr) = (self.as_r(l.i), self.as_r(l.n));
+        self.op2(Op2::Sub, nr, ir)
+    }
+
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-426
+    /// Hands what the header's test `c` promises about the iterations on to the loop's end label.
+    fn keep_loop_promises(&mut self, c: Value, end: u32) {
+        let header = &self.f.blocks[self.cur_block as usize];
+        let Some(test) = header.insts.iter().find(|i| i.result == Some(c)) else {
+            return;
+        };
+        if test.flags.vector_for {
+            self.mf.vector_for.insert(end);
+        }
+        if test.flags.streams {
+            self.mf.streams.insert(end);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-053
@@ -148,7 +159,7 @@ impl Sel<'_> {
         let nr = self.as_r(l.n);
         if !self.known_positive_bound(h, l.latch, l.n) {
             let t = self.r();
-            self.comp(Comp::Op1(crate::mir::Op1::Pass, t, nr));
+            self.comp(Comp::Op1(Op1::Pass, t, nr));
             let xl = clr.unwrap_or(self.labels[l.exit as usize]);
             let skip = if l.unsigned { Cc::Eq } else { Cc::Le };
             self.emit(MI::Jump(Some(skip), xl, false));
@@ -337,36 +348,17 @@ impl Sel<'_> {
 
     // TRLC-LINKS: REQ-TC-052
     fn term_switch(&mut self, v: Value, d: &sir::Target, cases: &[(i64, sir::Target)]) {
-        use crate::mir::Op1;
-
         let x = self.as_r(v);
-        let mut order: Vec<_> = cases.iter().collect();
-        if self.f.attrs.opt_size {
-            // Keep the last case last: it can fall through after branch inversion.
-            if let Some(&(last, _)) = cases.last() {
-                let first = (last as u32).wrapping_add(1);
-                order.sort_by_key(|(k, _)| (*k as u32).wrapping_sub(first));
-            }
-        }
-        // In a run of adjacent keys, keep x - key (mod 2^32) in a temporary.
-        // DEC sets EQ for the next case without loading another constant. Start
-        // afresh at each gap so isolated keys need no extra live register.
+        let order = self.case_order(cases);
         let mut prev = None;
         for (i, &(k, tg)) in order.iter().enumerate() {
             let key = *k as u32;
             let next = order
                 .get(i + 1)
                 .is_some_and(|(n, _)| *n as u32 == key.wrapping_add(1));
-            if self.f.attrs.opt_size && (prev.is_some() || next || key <= 1) {
-                let diff = match (prev, key) {
-                    (Some(r), _) => self.op1(Op1::Dec, r),
-                    (None, 0) => self.op1(Op1::Pass, x),
-                    (None, 1) => self.op1(Op1::Dec, x),
-                    _ => {
-                        let kr = self.li(key);
-                        self.op2(Op2::Sub, x, kr)
-                    }
-                };
+            let by_distance = prev.is_some() || next || key <= 1;
+            if self.f.attrs.opt_size && by_distance {
+                let diff = self.case_distance(x, key, prev);
                 prev = next.then_some(diff);
             } else {
                 let kr = self.li(key);
@@ -379,6 +371,34 @@ impl Sel<'_> {
         let l = self.labels[d.block.0 as usize];
         self.emit(MI::Jump(None, l, false));
         self.flush_stubs();
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// The order in which a switch tests its cases. The size level sorts them into runs of
+    /// adjacent keys and keeps the last case last: it can fall through after branch inversion.
+    fn case_order<'t>(&self, cases: &'t [(i64, sir::Target)]) -> Vec<&'t (i64, sir::Target)> {
+        let mut order: Vec<_> = cases.iter().collect();
+        if let Some(&(last, _)) = cases.last().filter(|_| self.f.attrs.opt_size) {
+            let first = (last as u32).wrapping_add(1);
+            order.sort_by_key(|(k, _)| (*k as u32).wrapping_sub(first));
+        }
+        order
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Sets EQ when `x` is `key` and returns `x - key` (mod 2^32). In a run of adjacent keys
+    /// `prev` is the distance of the key before: DEC then needs no other constant. A run starts
+    /// afresh at each gap so isolated keys need no extra live register.
+    fn case_distance(&mut self, x: Reg, key: u32, prev: Option<Reg>) -> Reg {
+        match (prev, key) {
+            (Some(r), _) => self.op1(Op1::Dec, r),
+            (None, 0) => self.op1(Op1::Pass, x),
+            (None, 1) => self.op1(Op1::Dec, x),
+            _ => {
+                let kr = self.li(key);
+                self.op2(Op2::Sub, x, kr)
+            }
+        }
     }
 
     // TRLC-LINKS: REQ-TC-052

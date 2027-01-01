@@ -286,15 +286,11 @@ fn init_sel<'a>(m: &'a Module, f: &'a Function) -> Sel<'a> {
         ranges: sir::vrange::ranges(f),
         preds: Default::default(),
         idom: sir::verify::idoms(f),
-        tight_dm: f.blocks.iter().flat_map(|b| &b.insts).any(|i| {
-            let sir::Imm::Name(n) = &i.imm else {
-                return false;
-            };
-            n.strip_prefix("asmop:")
-                .and_then(|s| s.split(':').nth(1))
-                .and_then(|s| call::parse_asm_clobbers(s).ok())
-                .is_some_and(|regs| regs.iter().filter(|r| matches!(r, Reg::I(0..=5))).count() >= 4)
-        }),
+        tight_dm: f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(asm_takes_most_dm_pointers),
         last_cmp: None,
         cur_block: 0,
         pending: Vec::new(),
@@ -317,6 +313,18 @@ fn init_sel<'a>(m: &'a Module, f: &'a Function) -> Sel<'a> {
         stack_slots: BTreeMap::new(),
         internal: internal::internal_pointers(m, f),
     }
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// Whether inline assembly clobbers four or more of I0 to I5.
+fn asm_takes_most_dm_pointers(i: &Inst) -> bool {
+    let sir::Imm::Name(n) = &i.imm else {
+        return false;
+    };
+    n.strip_prefix("asmop:")
+        .and_then(|s| s.split(':').nth(1))
+        .and_then(|s| call::parse_asm_clobbers(s).ok())
+        .is_some_and(|regs| regs.iter().filter(|r| matches!(r, Reg::I(0..=5))).count() >= 4)
 }
 
 // TRLC-LINKS: REQ-TC-621
@@ -380,29 +388,31 @@ impl Sel<'_> {
 
     // TRLC-LINKS: REQ-TC-621
     fn match_scaled_mul(&self, bi: u32, x: Value, y: Value) -> Option<(Value, i32)> {
-        for (cv, kv) in [(x, y), (y, x)] {
-            let Some(exp) = f32_pow2_exp(self.f, &self.defs, kv) else {
-                continue;
-            };
-            if self.uses.get(&cv).copied().unwrap_or(0) != 1 {
-                continue;
-            }
-            let Some(&(cb, ck)) = self.defs.get(&cv) else {
-                continue;
-            };
-            if cb != bi {
-                continue;
-            }
-            let ci = &self.f.blocks[cb as usize].insts[ck];
-            if ci.op == Opcode::Conv
-                && ci.ty == Some(Type::F32)
-                && (matches!(self.ty(ci.args[0]), Type::I32 | Type::I1)
-                    || (self.ty(ci.args[0]) == Type::U32 && self.magnitude_bits(ci.args[0])))
-            {
-                return Some((cv, exp));
-            }
+        [(x, y), (y, x)].into_iter().find_map(|(cv, kv)| {
+            let exp = f32_pow2_exp(self.f, &self.defs, kv)?;
+            self.is_scalable_conv(bi, cv).then_some((cv, exp))
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-621
+    /// Whether `cv` is a single-use integer conversion of block `bi` that `FLOAT BY` can do.
+    fn is_scalable_conv(&self, bi: u32, cv: Value) -> bool {
+        if self.uses.get(&cv) != Some(&1) {
+            return false;
         }
-        None
+        let Some(&(cb, ck)) = self.defs.get(&cv) else {
+            return false;
+        };
+        let ci = &self.f.blocks[cb as usize].insts[ck];
+        if cb != bi || ci.op != Opcode::Conv || ci.ty != Some(Type::F32) {
+            return false;
+        }
+        let src = ci.args[0];
+        match self.ty(src) {
+            Type::I32 | Type::I1 => true,
+            Type::U32 => self.magnitude_bits(src),
+            _ => false,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-621
@@ -414,22 +424,29 @@ impl Sel<'_> {
         }
         while let Some(&(b, k)) = self.defs.get(&v) {
             let i = &self.f.blocks[b as usize].insts[k];
-            match i.op {
-                Opcode::Bitcast => v = i.args[0],
-                Opcode::Mul if i.ty == Some(Type::F32) => {
-                    if f32_pow2_exp(self.f, &self.defs, i.args[1]).is_some() {
-                        v = i.args[0];
-                    } else if f32_pow2_exp(self.f, &self.defs, i.args[0]).is_some() {
-                        v = i.args[1];
-                    } else {
-                        return false;
-                    }
-                }
+            let source = match i.op {
+                Opcode::Bitcast => Some(i.args[0]),
+                Opcode::Mul if i.ty == Some(Type::F32) => self.pow2_scaled(i),
                 Opcode::Sqrt | Opcode::Abs => return i.ty == Some(Type::F32),
-                _ => return false,
-            }
+                _ => None,
+            };
+            let Some(x) = source else {
+                return false;
+            };
+            v = x;
         }
         false
+    }
+
+    // TRLC-LINKS: REQ-TC-621
+    /// The operand that the product `i` scales by a power of two.
+    fn pow2_scaled(&self, i: &Inst) -> Option<Value> {
+        let is_pow2 = |v| f32_pow2_exp(self.f, &self.defs, v).is_some();
+        match (i.args[0], i.args[1]) {
+            (x, k) if is_pow2(k) => Some(x),
+            (k, x) if is_pow2(k) => Some(x),
+            _ => None,
+        }
     }
 }
 
@@ -910,13 +927,7 @@ impl Sel<'_> {
         let l = self.labels[b.0 as usize];
         self.emit(MI::Label(l));
         let bd = self.f.block(b).clone();
-        // A loop bound only on a block that is still in a cycle (a loop the passes reduced to
-        // straight-line code has none: its marker would land in an enclosing loop).
-        if let Some((max, min)) = bd.loop_count {
-            if hwloop::in_cycle(self.f, b) {
-                self.emit(MI::Loc(format!("{}{}", WCET_LOOP, b.0), max, min));
-            }
-        }
+        self.loop_bound(b, bd.loop_count);
         if let Some(kind) = sir::guard::fallback_kind(self.f, b.0 as usize) {
             self.mf.guards.push((l, kind.code()));
         }
@@ -935,6 +946,18 @@ impl Sel<'_> {
             self.inst(i)?;
         }
         self.term(&bd.term)
+    }
+
+    // TRLC-LINKS: REQ-TC-052, REQ-TC-160
+    /// A loop bound only on a block that is still in a cycle (a loop the passes reduced to
+    /// straight-line code has none: its marker would land in an enclosing loop).
+    fn loop_bound(&mut self, b: Block, count: Option<(u32, u32)>) {
+        let Some((max, min)) = count else {
+            return;
+        };
+        if hwloop::in_cycle(self.f, b) {
+            self.emit(MI::Loc(format!("{}{}", WCET_LOOP, b.0), max, min));
+        }
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-170
