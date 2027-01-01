@@ -16,7 +16,12 @@ Processor Programming Reference (PGR rev 2.4) where it depends on hardware behav
 | `_Accum` | 3 | the 80-bit multiplier accumulator image: MR0, MR1, MR2 |
 | pointers | 1 | word address; `__pm` pointers address PM data, others DM |
 
-No padding: every object is word aligned and structure members are consecutive words.
+No padding: every object is word aligned and structure members are consecutive words, except
+for the 40-bit type ("Alignment and the long-word move" below) and where the program asks:
+`_Alignas(n)`, `__attribute__((aligned(n)))` and `#pragma align n` (`n` in words, a power of 2;
+plain `aligned` is 2, a long word) hold for static and automatic objects, structure members
+(padding before the member and at the end of the structure), structure types and typedef names.
+An automatic object with `n` above 2 takes up to `n - 1` more words of stack.
 
 Static objects go to `.data`, `.rodata`, `.bss` (DM) or `.pmdata` (`__pm`).
 `__attribute__((section("x")))` on an object puts it in output section `x` instead, initial
@@ -285,7 +290,8 @@ and restores it (see "Interrupt handlers").
 
 ### Alignment and the long-word move
 
-The alignment of the 40-bit type is 2 words (`_Alignof(__f40)` is 2; every other type has 1):
+The alignment of the 40-bit type is 2 words (`_Alignof(__f40)` is 2; every other type has 1
+unless the program asks for more):
 an object of the type, an array of it and a structure or union with such a member start at
 an even address, a structure pads before such a member and at its end, and `sizeof` of the
 structure is even. Static objects are aligned by the assembler (`.align 2`), automatic

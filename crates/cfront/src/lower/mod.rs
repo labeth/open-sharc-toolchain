@@ -706,7 +706,8 @@ impl<'c, 'a> FnLower<'c, 'a> {
         }
         for l in &f.locals {
             let s = me.cx.tu.sym(*l);
-            let slot = me.slot_of(&s.ty);
+            let align = me.cx.tu.align_of(&s.ty).max(s.align.unwrap_or(1));
+            let slot = me.slot_aligned(me.cx.size(&s.ty), align);
             me.locals.insert(*l, slot);
         }
         me.b.br(body_block, &[]);
@@ -811,12 +812,22 @@ impl<'c, 'a> FnLower<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-1523
-    /// The stack slot of an object of type `ty`: at an even address (`stack.al`) when the
-    /// type holds a 40-bit float, whose lvalues are read as long words.
+    /// The stack slot of an object of type `ty`.
     fn slot_of(&mut self, ty: &CType) -> Value {
-        let words = self.cx.size(ty).max(1);
-        if self.cx.tu.align_of(ty) < 2 {
+        self.slot_aligned(self.cx.size(ty), self.cx.tu.align_of(ty))
+    }
+
+    // TRLC-LINKS: REQ-TC-1523
+    /// A stack slot of `words` words at a multiple of `align`: an even address (`stack.al`) for
+    /// 2, as the lvalues of a 40-bit float are read as long words. The stack keeps no larger
+    /// alignment, so the slot for one has room to round its address up.
+    fn slot_aligned(&mut self, words: u32, align: u64) -> Value {
+        let words = words.max(1);
+        if align < 2 {
             return self.slot(words);
+        }
+        if align > 2 {
+            return self.slot_rounded(words, align as i64);
         }
         let cur = self.b.cur;
         self.b.switch_to(Block(0));
@@ -827,6 +838,23 @@ impl<'c, 'a> FnLower<'c, 'a> {
                 ..Default::default()
             });
         let v = self.b.inst(head, &[]).unwrap();
+        self.b.switch_to(cur);
+        v
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// [`Self::slot_aligned`] for an `align` above 2: the first multiple in a larger slot.
+    fn slot_rounded(&mut self, words: u32, align: i64) -> Value {
+        let cur = self.b.cur;
+        self.b.switch_to(Block(0));
+        let p = self.b.stack(words.saturating_add(align as u32 - 1));
+        let at = self.b.bitcast(p, Type::U32);
+        let zero = self.b.iconst(Type::U32, 0);
+        let mask = self.b.iconst(Type::U32, align - 1);
+        let below = self.b.bin(Opcode::Sub, zero, at);
+        let up = self.b.bin(Opcode::And, below, mask);
+        let up = self.b.bitcast(up, Type::I32);
+        let v = self.b.ptradd(p, up);
         self.b.switch_to(cur);
         v
     }

@@ -29,9 +29,25 @@ pub(super) struct DeclSpec {
     pub ty: Type,
     pub attrs: Vec<Attribute>,
     pub align: Option<u64>,
+    /// Alignment of the typedef name that is the type (`typedef .. aligned(n)`).
+    pub type_align: Option<u64>,
     pub loc: Loc,
     /// A type specifier was given (otherwise implicit int).
     pub explicit_type: bool,
+}
+
+impl DeclSpec {
+    // TRLC-LINKS: REQ-TC-051
+    /// The alignment these specifiers ask for an object of type `ty` declared with them: a
+    /// typedef's holds for objects of its type and arrays of them, not for pointers to it.
+    fn object_align(&self, ty: &Type) -> Option<u64> {
+        let mut base = ty;
+        while let (false, TypeKind::Array(e, _)) = (base.kind == self.ty.kind, &base.kind) {
+            base = e;
+        }
+        let of_type = self.type_align.filter(|_| base.kind == self.ty.kind);
+        self.align.max(of_type)
+    }
 }
 
 /// A parameter in a parameter type list.
@@ -76,6 +92,8 @@ struct Counts {
     accum: u32,
     sat: u32,
     other: Option<Type>,
+    /// Alignment of the typedef name in `other`.
+    align: Option<u64>,
     any: bool,
 }
 
@@ -316,6 +334,11 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        if let ("aligned", Some(AttrArg::Int(v))) = (name.as_str(), args.first()) {
+            if bad_alignment(*v) {
+                self.error(loc, "requested alignment is not a positive power of 2");
+            }
+        }
         Some(Attribute { name, args, loc })
     }
 
@@ -373,6 +396,7 @@ impl Parser<'_> {
                 ty: Type::int_(),
                 attrs: vec![],
                 align: None,
+                type_align: None,
                 loc,
                 explicit_type: false,
             },
@@ -524,9 +548,10 @@ impl Parser<'_> {
             return false;
         }
         let id = self.lookup(s).unwrap();
-        let t = self.sym(id).ty.clone();
+        let (t, align) = (self.sym(id).ty.clone(), self.sym(id).align);
         self.bump();
         self.set_other(c, t, l);
+        c.align = align;
         true
     }
 
@@ -535,6 +560,7 @@ impl Parser<'_> {
     fn finish_decl_spec(&mut self, st: SpecParse, loc: Loc) -> DeclSpec {
         let SpecParse { c, q, mut spec, .. } = st;
         spec.explicit_type = c.any;
+        spec.type_align = c.align;
         let mut ty = self.resolve_type(&c, loc);
         ty.quals = ty.quals.union(q);
         if q.is_restrict && !ty.is_pointer() {
@@ -646,10 +672,20 @@ impl Parser<'_> {
             self.defining.push(id);
             self.nested_record_body(id);
             self.defining.pop();
-            let mut a = Vec::new();
-            self.attributes(&mut a);
+            self.attributes(&mut attrs);
+            self.align_record(id, &attrs);
         }
         Type::new(TypeKind::Record(id))
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// `aligned(n)` on the definition of record `id`: the type's alignment and with it its size.
+    fn align_record(&mut self, id: RecordId, attrs: &[Attribute]) {
+        let r = &mut self.tu.records[id as usize];
+        if let Some(n) = aligned_attr(attrs) {
+            r.align = r.align.max(n);
+            r.size = r.size.next_multiple_of(r.align);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -762,6 +798,8 @@ impl Parser<'_> {
     // TRLC-LINKS: REQ-TC-051
     fn record_body(&mut self, id: RecordId) {
         let mut lay = Layout::new(self.tu.records[id as usize].kind);
+        // The pragmas in front of the record belong to what the whole declaration declares.
+        let outer = std::mem::take(&mut self.pending_pragmas);
         while !self.is("}") && !self.at_eof() && !self.too_many_errors() {
             let start = self.pos;
             self.take_pragmas();
@@ -771,6 +809,7 @@ impl Parser<'_> {
                 self.member_declaration(&mut lay, start);
             }
         }
+        self.pending_pragmas.splice(0..0, outer);
         self.expect("}");
         self.finish_record(id, lay);
     }
@@ -791,14 +830,29 @@ impl Parser<'_> {
             self.bump();
             return;
         }
+        let pragma = self.member_pragma_align();
         loop {
-            self.member_declarator(lay, &spec);
+            self.member_declarator(lay, (&spec, pragma));
             if !self.eat(",") {
                 break;
             }
         }
         self.expect(";");
         self.progress_from(start);
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The `#pragma align n` in front of a member declaration.
+    fn member_pragma_align(&mut self) -> Option<u64> {
+        let (here, rest) = std::mem::take(&mut self.pending_pragmas)
+            .into_iter()
+            .partition(|p| p.name == "align");
+        self.pending_pragmas = rest;
+        let here: Vec<Pragma> = here;
+        for p in here.iter().filter(|p| p.align_arg().is_none()) {
+            self.error(p.loc, "#pragma align takes a power of two");
+        }
+        here.iter().filter_map(Pragma::align_arg).max()
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -818,7 +872,8 @@ impl Parser<'_> {
             return;
         }
         let size = self.size_of(&spec.ty).unwrap_or(0);
-        let off = lay.place_anonymous(size, self.align_of(&spec.ty));
+        let align = spec.align.max(aligned_attr(&spec.attrs)).unwrap_or(1);
+        let off = lay.place_anonymous(size, self.align_of(&spec.ty).max(align));
         lay.fields.push(Field {
             name: None,
             ty: spec.ty.clone(),
@@ -830,7 +885,7 @@ impl Parser<'_> {
 
     // TRLC-LINKS: REQ-TC-051
     /// One struct-declarator: a member or a bit-field.
-    fn member_declarator(&mut self, lay: &mut Layout, spec: &DeclSpec) {
+    fn member_declarator(&mut self, lay: &mut Layout, (spec, pragma): (&DeclSpec, Option<u64>)) {
         let d = if self.is(":") {
             Declarator {
                 name: None,
@@ -849,11 +904,18 @@ impl Parser<'_> {
         } else {
             None
         };
-        let mut a = Vec::new();
+        let mut a = d.attrs;
         self.attributes(&mut a);
+        let asked = [
+            pragma,
+            spec.object_align(&d.ty),
+            aligned_attr(&spec.attrs),
+            aligned_attr(&a),
+        ];
         let m = Member {
             loc: d.name.as_ref().map(|n| n.1).unwrap_or(d.loc),
             name: d.name.as_ref().map(|n| n.0.clone()),
+            align: asked.into_iter().flatten().max().unwrap_or(1),
             ty: d.ty,
         };
         self.check_member_name(lay, &m);
@@ -905,6 +967,7 @@ impl Parser<'_> {
             return;
         }
         let w = w as u32;
+        lay.align_bits(m.align);
         let (off, bit) = lay.place_bits(w);
         if m.name.is_some() {
             lay.fields.push(Field {
@@ -940,7 +1003,7 @@ impl Parser<'_> {
                 "a member cannot be a native 40-bit object ('__dm40', '__pm40')",
             );
         }
-        let off = lay.place_field(size, self.align_of(&m.ty));
+        let off = lay.place_field(size, self.align_of(&m.ty).max(m.align));
         lay.fields.push(Field {
             name: m.name,
             ty: m.ty,
@@ -1720,6 +1783,7 @@ impl Parser<'_> {
             ty: Type::int_(),
             attrs: vec![],
             align: None,
+            type_align: None,
             loc,
             explicit_type: false,
         }
@@ -1977,7 +2041,7 @@ impl Parser<'_> {
             Ok(id) => id,
             Err(done) => return done,
         };
-        if let Some(a) = spec.align {
+        if let Some(a) = spec.object_align(&d.ty) {
             let s = self.sym_mut(id);
             s.align = Some(s.align.unwrap_or(1).max(a));
         }
@@ -2733,12 +2797,9 @@ const COUNT_WORDS: &[(&str, CountSlot)] = &[
 ];
 
 // TRLC-LINKS: REQ-TC-051
-/// `_Alignas` of `v` is not a positive power of 2 (0 is accepted)?
+/// `_Alignas` of `v` is not a positive power of 2 within the address space (0 is accepted)?
 fn bad_alignment(v: i64) -> bool {
-    if v < 0 {
-        return true;
-    }
-    (v & (v - 1)) != 0 && v != 0
+    v != 0 && !(u32::try_from(v).is_ok_and(u32::is_power_of_two))
 }
 
 // TRLC-LINKS: REQ-TC-051
@@ -2874,6 +2935,8 @@ fn int_spec_kinds(c: &Counts) -> (IntKind, IntKind) {
 struct Member {
     name: Option<String>,
     ty: Type,
+    /// The alignment asked for in words (1: none).
+    align: u64,
     loc: Loc,
 }
 
@@ -2933,6 +2996,16 @@ impl Layout {
         };
         self.max = self.max.max(size);
         off
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// A bit-field with an alignment of its own starts a new unit there.
+    fn align_bits(&mut self, align: u64) {
+        if align > 1 {
+            self.align = self.align.max(align);
+            self.close_unit();
+            self.next = self.next.next_multiple_of(align);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -3032,12 +3105,23 @@ fn apply_attr(s: &mut Symbol, a: &Attribute) {
     }
 }
 
-/// The alignment of `aligned(n)` (1 without a positive argument).
+/// Words of plain `__attribute__((aligned))`, the largest alignment an access asks for: a long
+/// word (PGR 6-8).
+const LARGEST_ALIGNMENT: u64 = 2;
+
+/// The alignment of `aligned(n)` (1 when `n` is 0 or an error).
 fn attr_alignment(a: &Attribute) -> u64 {
     match a.args.first() {
-        Some(AttrArg::Int(v)) if *v > 0 => *v as u64,
+        None => LARGEST_ALIGNMENT,
+        Some(AttrArg::Int(v)) if *v > 0 && !bad_alignment(*v) => *v as u64,
         _ => 1,
     }
+}
+
+/// The largest `aligned` of `attrs`.
+fn aligned_attr(attrs: &[Attribute]) -> Option<u64> {
+    let aligned = attrs.iter().filter(|a| a.name == "aligned");
+    aligned.map(attr_alignment).max()
 }
 
 /// A declarator being declared: name, type, location and whether an initializer follows.
