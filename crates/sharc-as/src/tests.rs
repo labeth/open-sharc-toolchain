@@ -1023,3 +1023,40 @@ fn section_qualifiers_combine() {
     assert!(sec(&o, "code").flags.exec);
     assert!(!sec(&o, "values").flags.exec);
 }
+
+// TRLC-LINKS: REQ-TC-010, REQ-TC-011
+/// After a PEYEN change: a move between index registers needs no mode, a compute only runs once
+/// more in PEy (a warning); what the old mode changes in PEx stays an error.
+#[test]
+fn peyen_hazards_are_errors_only_where_the_result_changes() {
+    const CLR: &str = "bit clr mode1 0x200000;";
+    const SET: &str = "bit set mode1 0x200000;";
+    const CLR_RND32: &str = "bit clr mode1 0x210000;";
+    let judged = |change: &str, next: &str| {
+        let src = format!(".section .text\nf: {change}\n{next}\nnop;\nnop;\n");
+        let (_, d) = assemble_str("t.s", &src, &Options::default());
+        let hazard = |v: &[String]| v.iter().any(|m| m.contains("MODE1 change"));
+        (hazard(&d.errors), hazard(&d.warnings))
+    };
+    let cases = [
+        (CLR, "i4 = i5;", (false, false)),
+        (SET, "m4 = i5;", (false, false)),
+        (CLR, "i4 = r5;", (true, false)),
+        (CLR, "r4 = i5;", (true, false)),
+        (CLR, "if eq i4 = i5;", (true, false)),
+        (CLR, "r0 = r1 + r2;", (false, true)),
+        (CLR, "if eq r0 = r1 + r2;", (false, true)),
+        (SET, "r0 = r1 + r2;", (true, false)),
+        (CLR, "r0 = r1 + r2, i4 = i5;", (true, false)),
+        (CLR, "r0 = r1 + r2, r3 = dm(i4, m4);", (true, false)),
+        (CLR, "jump (m14, i12), r0 = r1 + r2;", (false, true)),
+        (CLR, "if eq jump (m14, i12), r0 = r1 + r2;", (true, false)),
+        (CLR, "if eq r0 = r1 + r2, modify(i4, m4);", (true, false)),
+        (CLR, "r0 = r1 + r2, modify(i4, m4);", (false, true)),
+        (CLR_RND32, "f0 = f1 + f2;", (true, false)),
+        (CLR_RND32, "r0 = lshift r1 by 3;", (false, true)),
+    ];
+    for (change, next, want) in cases {
+        assert_eq!(judged(change, next), want, "{change} {next}");
+    }
+}

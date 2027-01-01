@@ -45,18 +45,21 @@ const SYSCTL_ADDR: u32 = 0x3_0024;
 
 // TRLC-LINKS: REQ-TC-010, REQ-TC-011
 /// A move between two registers without a SIMD complement (the index and modify registers, for
-/// example) does the same in both modes (PGR table 4-39, note 2).
+/// example) does the same in both modes (PGR table 4-39, note 2). Only for a move without an
+/// arithmetic condition: each element has flags of its own.
 fn mode_free_move(i: &Insn) -> bool {
-    matches!(i.kind, Kind::UregMove { dst, src }
+    !astat_cond(i.cond) && matches!(i.kind, Kind::UregMove { dst, src }
         if dst.complement().is_none() && src.complement().is_none())
 }
 
 // TRLC-LINKS: REQ-TC-010, REQ-TC-011
 /// `x` leaves SIMD mode and `y` only computes: the results in PEx are the same, PEy writes its
-/// registers once more (PGR 3-40).
+/// registers once more (PGR 3-40). Not so for a branch or an index register update with an
+/// arithmetic condition: SIMD mode joins the conditions of both elements (PGR table 4-39).
 fn extra_lane_only(x: &Insn, y: &Insn) -> bool {
-    let clears = |i: &Insn| matches!(i.kind, Kind::Bit { op: BitOp::Clr, .. });
-    clears(x) && !has_move(y)
+    let clears = matches!(x.kind, Kind::Bit { op: BitOp::Clr, .. });
+    let joint = astat_cond(y.cond) && (is_branch(y) || matches!(y.kind, Kind::Modify { .. }));
+    clears && !has_move(y) && !joint
 }
 
 /// What an instruction changes, for the hazard rules.
@@ -514,16 +517,23 @@ impl Hz<'_> {
         for (j, step) in self.window(k, lat_mode) {
             let y = &self.code[j];
             let deps = mode1_deps(&y.insn);
-            let Some((bit, what)) = deps.into_iter().find(|(b, _)| b & bits != 0) else {
+            let extra = extra_lane_only(&x.insn, &y.insn);
+            let harmless = |d: &Dep| d.0 == PEYEN && extra;
+            let old_mode = |d: &&Dep| d.0 & bits != 0;
+            // A dependency that changes the result hides behind no harmless one.
+            let Some(dep) = (deps.iter().filter(old_mode).find(|d| !harmless(d)))
+                .or_else(|| deps.iter().find(old_mode))
+            else {
                 continue;
             };
+            let what = dep.1;
             let msg = format!(
                 "{what} {step} instruction(s) after a MODE1 change{how} at {:#x}: still runs with the old mode (effect latency {lat_mode}, PGR A-33, A-34, 4-40)",
                 x.addr
             );
             out.push(Finding {
                 addr: y.addr,
-                error: known && !(bit == PEYEN && extra_lane_only(&x.insn, &y.insn)),
+                error: known && !harmless(dep),
                 msg,
             });
         }
