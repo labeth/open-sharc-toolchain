@@ -375,13 +375,12 @@ fn in_region_def(mf: &MFunc, ctx: &SpillCtx) -> bool {
 fn hoist_enabled(mf: &MFunc, ctx: &SpillCtx) -> bool {
     match ctx.src {
         Source::Const(_) => std::env::var_os("SHARC_CC_NO_REMAT_HOIST").is_none(),
+        Source::Slot(_) if std::env::var_os("SHARC_CC_SPILL_HOIST").is_some() => true,
         Source::Slot(_) => {
-            std::env::var_os("SHARC_CC_SPILL_HOIST").is_some()
-                || (crate::target::five_stage()
-                    && !mf.opt_size
-                    && ctx.refs.iter().zip(&mf.insts).all(|((_, used), mi)| {
-                        !used || matches!(mi, MI::Comp(None, Comp::FComp(..)))
-                    }))
+            let compares = |mi: &MI| matches!(mi, MI::Comp(None, Comp::FComp(..)));
+            let mut refs = ctx.refs.iter().zip(&mf.insts);
+            let speed = crate::target::five_stage() && !mf.opt_size;
+            speed && refs.all(|((_, used), mi)| !used || compares(mi))
         }
     }
 }
