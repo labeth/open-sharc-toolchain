@@ -1,7 +1,7 @@
 # Known problems
 
 Correct programs for thirty-seven faults, from which v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2
-make wrong code. `main` compiles all of them right, no release does yet: the test `known_problems` of
+make wrong code. v0.4.0 is the first release that compiles all of them right: the test `known_problems` of
 `sharc-cc` runs each at `-O0`, `-O2`, `-Os` and with `-ffast-math`, and for the ADSP-2156x. The ways
 round are for these releases. The README says what triggers each fault. To run one:
 `sharc-cc -O2 program.c -o program.elf`, then let it run in the simulator's debugger to the end of

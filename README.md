@@ -23,9 +23,8 @@ The one-step driver, `sharc-build`, builds for the ADSP-2137x, ADSP-2146x and AD
 `sharc-cc` and `sharc-romldr` ("Build for the ADSP-2156x" below).
 
 > **Do not use v0.1.0 to v0.3.2.** They can turn a correct program into wrong code, at every `-O`
-> setting. The thirty-seven known faults are corrected in this source, but not in a release yet:
-> build the tools from here ([Known problems](#known-problems)). Compile your sources again: object
-> files made with a release keep the wrong code.
+> setting. The thirty-seven known faults are corrected in v0.4.0 ([Known problems](#known-problems)).
+> Compile your sources again: object files made with an older release keep the wrong code.
 
 ## Why this exists
 
@@ -72,19 +71,19 @@ cd open-sharc-toolchain
 cargo build --release          # the tools land in target/release/
 ```
 
-A release can be downloaded instead, but every release so far has the faults named above. Each
+A release can be downloaded instead; take v0.4.0 or later, for the faults named above. Each
 [release](https://github.com/labeth/open-sharc-toolchain/releases) has an archive of the
 tools for x86-64 Linux and a `SHA256SUMS` file. The tools need no other files: the run-time
 library, headers and memory descriptions are built into them.
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS    # in the directory you downloaded both to
-tar xzf open-sharc-toolchain-v0.3.2-x86_64-linux.tar.gz
-export PATH=$PWD/open-sharc-toolchain-v0.3.2-x86_64-linux/bin:$PATH
+tar xzf open-sharc-toolchain-v0.4.0-x86_64-linux.tar.gz
+export PATH=$PWD/open-sharc-toolchain-v0.4.0-x86_64-linux/bin:$PATH
 ```
 
 Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each
-release contains is in `docs/releases/` (for the coming one: `docs/releases/v0.4.0.md`).
+release contains is in `docs/releases/`.
 
 ### Your first program
 
@@ -421,7 +420,7 @@ The design decisions are recorded in `docs/architecture.md` and `model/decisions
 ## Status
 
 Usable and tested, still young. Both chips are supported from C to boot stream. The latest
-release is v0.3.2. All testing so far is on the simulator: nothing in this repository has been
+release is v0.4.0. All testing so far is on the simulator: nothing in this repository has been
 verified on a real chip yet.
 
 - The ADSP-2146x is the most complete target. Its benchmark output is held byte for byte by a
@@ -440,9 +439,8 @@ verified on a real chip yet.
 ### Known problems
 
 v0.1.0, v0.2.0, v0.3.0, v0.3.1 and v0.3.2 have the thirty-seven faults below: they turn a correct
-program into wrong code without a message. **Each of the thirty-seven is corrected on `main`; no release
-has the corrections yet.** Until there is one, build the tools from `main`, or use the way round
-where [`docs/known-problems.md`](docs/known-problems.md) gives one. It has a complete program for each; a test runs all of them at every setting, on
+program into wrong code without a message. **Each of the thirty-seven is corrected in v0.4.0.**
+Upgrade, or use the way round where [`docs/known-problems.md`](docs/known-problems.md) gives one. It has a complete program for each; a test runs all of them at every setting, on
 both processors. The runs were in the simulator, not on a chip. The first ten were compiled for the
 ADSP-2146x at every setting; with these releases they were not run for the ADSP-2156x. The five
 releases gave the same results:
