@@ -10,7 +10,7 @@ concurrency:
   group: corpus-${{ github.ref }}
 env:
   # The simulator commit to test against (release.yml has the same); '' is its main again.
-  SIM_REF: d452a93dcf1351f8017afcf84dc5204ec90d8641
+  SIM_REF: 0e56641637b8e7d09e2cbf49cd66d8e3a4d1ae5b
   CARGO_TERM_COLOR: always
   RUST_VERSION: '1.94.0'          # as in ci.yml
 jobs:

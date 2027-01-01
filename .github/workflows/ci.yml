@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   # The simulator commit to test against (release.yml has the same); '' is its main again.
-  SIM_REF: d452a93dcf1351f8017afcf84dc5204ec90d8641
+  SIM_REF: 0e56641637b8e7d09e2cbf49cd66d8e3a4d1ae5b
   CARGO_TERM_COLOR: always
   SHARC_TEST_REQUIRE: '1'         # a test whose tool is missing fails instead of skipping (repo_policy::needs)
   SIR_CLOCK_CACHE: '0'            # no kernel search cache: every compile searches cold (REQ-TC-1400)
