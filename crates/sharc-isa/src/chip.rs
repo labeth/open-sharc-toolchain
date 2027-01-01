@@ -176,6 +176,7 @@ pub static CHIPS: [Chip; Cpu::ALL.len()] = [
     },
 ];
 
+// TRLC-LINKS: REQ-TC-091
 /// The part macros the C front end and the assembler define by themselves (the default target's).
 pub fn default_macros() -> (&'static [&'static str], &'static [&'static str]) {
     let c = Cpu::default().chip();
