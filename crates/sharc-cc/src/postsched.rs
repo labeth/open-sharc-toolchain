@@ -263,20 +263,36 @@ fn reschedule(mf: &MFunc, (k, n): (usize, usize), facts: &RunFacts) -> Vec<MI> {
         let cand = bundles(&cx, &unbroken);
         (best, best_cyc) = pick_faster((best, best_cyc), (&cx, cand), (short, reps));
     }
-    for _ in 0..RENAME_ROUNDS {
-        let Some(renamed) = rename::rename_for_mf(&cx, &best, (live_out, facts.allowed_r)) else {
-            break;
-        };
-        let prev = (best_cyc, best.len());
-        let cand = bundles(&cx, &renamed);
-        (best, best_cyc) = pick_faster((best, best_cyc), (&cx, cand), (short, reps));
-        if (best_cyc, best.len()) == prev {
-            break;
-        }
-    }
+    best = rename_rounds(
+        (best, best_cyc),
+        (&cx, (live_out, facts.allowed_r)),
+        (short, reps),
+    );
     if crate::target::five_stage() && !short && !simd {
         pair_sums(mf, &mut best);
         separate_fixed_compare(mf, &mut best);
+    }
+    best
+}
+
+// TRLC-LINKS: REQ-TC-500, REQ-TC-503, REQ-TC-517, REQ-TC-640
+/// `best` with its registers renamed for multifunction instructions, for as long as that is
+/// estimated faster.
+fn rename_rounds(
+    (mut best, mut best_cyc): (Vec<MI>, i32),
+    (cx, regs): (&Cx, (rename::Live, u16)),
+    rule: (bool, usize),
+) -> Vec<MI> {
+    for _ in 0..RENAME_ROUNDS {
+        let Some(renamed) = rename::rename_for_mf(cx, &best, regs) else {
+            break;
+        };
+        let prev = (best_cyc, best.len());
+        let cand = bundles(cx, &renamed);
+        (best, best_cyc) = pick_faster((best, best_cyc), (cx, cand), rule);
+        if (best_cyc, best.len()) == prev {
+            break;
+        }
     }
     best
 }
@@ -322,16 +338,15 @@ fn pair_sums(mf: &MFunc, ops: &mut Vec<MI>) {
     };
     let mut i = 0;
     while i + 2 < ops.len() {
-        let pair = matches!(&ops[i..i+3], [
+        let dual = matches!(&ops[i..i+3], [
             MI::Comp(None, Bin(FAdd, d, x, y)),
             MI::Comp(None, Bin(FSub, _, a, b)),
             MI::Comp(None, Bin(FAdd | FSub, ..)),
         ] if x == a && y == b && d != x && d != y);
-        if pair {
-            if let Some(parts) = crate::bundle::realize(mf, &ops[i..i + 2]) {
-                ops[i] = MI::Multi(parts);
-                ops.remove(i + 1);
-            }
+        let parts = dual.then(|| crate::bundle::realize(mf, &ops[i..i + 2]));
+        if let Some(parts) = parts.flatten() {
+            ops[i] = MI::Multi(parts);
+            ops.remove(i + 1);
         }
         i += 1;
     }
