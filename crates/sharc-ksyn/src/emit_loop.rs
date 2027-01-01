@@ -325,13 +325,11 @@ impl Em<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-781, REQ-TC-821
-    /// Classic SIMD duplicates a DAG source into both words. Keep the scheduled
-    /// capture (the data register may already be reused), but store it in SISD.
+    /// SIMD duplicates a DAG source into both words, on every core: the two PEs share the
+    /// DAG registers (PGR 2-13, 6-4; PRM 7-4). Keep the scheduled capture (the data register
+    /// may already be reused), but store it in SISD.
     fn scalar_store(&mut self, mem: &str, scratch: Option<String>, r: u8, y: bool) -> String {
         let store = match scratch {
-            Some(u) if self.cx.m.cpu.core() == sharc_isa::target::Core::SharcPlus => {
-                return format!("{mem} = {u}");
-            }
             Some(u) => format!("{mem} = {u}"),
             None => text::store(mem, r, y),
         };
