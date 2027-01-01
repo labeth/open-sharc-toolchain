@@ -226,7 +226,7 @@ not reported.
 `.include "f"`), `#define` (object- and function-like, with `#param` stringising and `a ## b`
 token pasting, C11 6.10.3.2-3), `#undef`, `#if/#ifdef/#ifndef/#elif/
 #else/#endif` with `defined()`, `#error`. Predefined: `__ASSEMBLER__`, `__SHARC__`,
-`__ADSP2146X__`, `__ADSP21469__`. The ADSP-2137x replaces the last two with
+`__ADSP2146X__`, `__ADSP21469__` (on SHARC+ also `__SHARC_PLUS__`). The ADSP-2137x replaces the last two with
 `__ADSP2137X__`, and the ADSP-21489 replaces them with `__ADSP2148X__`, `__ADSP21489__`.
 Include search: the including file's directory, then `-I`.
 

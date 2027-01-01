@@ -151,7 +151,7 @@ for the clock **during boot**, before `main` runs. The loader does not set the P
 Board clocks, audio routing and transferring the image to each DSP are up to the board
 software. Boot on WING hardware has not been verified.
 
-### FIR filters on the ADSP-21371 and ADSP-21489
+### FIR filters
 
 At `-O2`, when a SIMD loop broadcasts taps alongside loads from a different global
 array, the compiler marks the taps for a separate SRAM block (PGR 4-110). The default

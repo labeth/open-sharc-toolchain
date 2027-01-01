@@ -581,12 +581,20 @@ inline assembly is not checked.
 
 ## ADSP-21489 (`-mcpu=adsp-21489`)
 
-The calling convention and 214xx instruction set are those of the ADSP-2146x. Silicon handling
-is **processor-specific**, not a property of every 214xx core. The source for the following
+The calling convention and 214xx instruction set are those of the ADSP-2146x.
+
+### Silicon anomalies of the ADSP-214xx
+
+Which anomalies the compiler works around is a fact of each processor, in its description
+(crates/sharc-isa/src/chip.rs). The ADSP-21467/21469 and the ADSP-21489 have the same three:
+15000003, 15000004 and 15000010. For the former the source is ADI's list NR003870L (January 2018,
+revisions 0.0 and 0.2). **That list was not read in full for this text**, only found by its
+entries: whoever has it at hand should check its other rows against the audit below and the
+revisions of 15000003. The audit is that of the ADSP-21489. The source for the following
 complete audit is ADI's [ADSP-21483/21486/21487/21488/21489 Silicon Anomaly List,
 NR004008L, revision L, January 2018][21489-anomalies]. Its summary has 17 entries (p. 2), all
 present on revisions 0.2 and 0.3. Page 1 lists **only revision 0.2 for ADSP-21489**; 0.3 is for
-ADSP-21486/21487. There is no silicon-revision switch: the 21489 target always enables the
+ADSP-21486/21487. There is no silicon-revision switch: the targets always enable the
 applicable workarounds, including in code placed in external memory.
 
 | Anomaly | Source page | Compiler audit and disposition |
@@ -595,7 +603,7 @@ applicable workarounds, including in code placed in external memory.
 | 15000003 | 3 | Implemented in `silicon::separate`: insert an instruction between a possible external access and an IOP access. Absolute IOP addresses and volatile accesses through unknown non-stack pointers count as IOP. Such accesses are excluded from branch delay-slot filling (`silicon::slot_ok`). Branch entry labels and hardware-loop back edges are accounted for. |
 | 15000004 | 4 | Implemented in `silicon::separate`: keep external data accesses out of the two instructions after explicit MODE1/2, MMASK, ASTATx/y and STKYx/y writes or `POP STS`. SIMD on/off expansion and filled effect-latency slots are accounted for. The first two loop instructions are conservatively protected against mode writes on back edges. SYSCTL and BRKCTL are also listed by ADI, but MIR has no such system-register operands; writes in start-up/assembly remain the author's responsibility. |
 | 15000005 | 4 | Avoided by construction: compiler hardware loops load LCNTR through a data register (`MI::Do`); normal code has no memory-to-CURLCNTR/LADDR operation. System-register C builtins select a data-register value before writing LCNTR. Assembly that directly loads any of these registers must instead use a temporary data register or avoid DMA block conflicts. |
-| 15000010 | 5 | Implemented in `silicon::pad_modifies`: enhanced immediate/register MODIFY with different source and destination is followed by a NOP, including when it ends a hardware loop (the end moves to the NOP). Such MODIFYs are excluded from branch delay-slot filling. In-place MODIFY needs no workaround. MIR has no enhanced BITREV form. |
+| 15000010 | 5 | Implemented in `silicon::pad_modifies`: enhanced immediate/register MODIFY with different source and destination is followed by a NOP unless the next instruction on every path is a plain one without the result; also when it ends a hardware loop (the end moves to the NOP). Such MODIFYs are excluded from branch delay-slot filling. In-place MODIFY needs no workaround. MIR has no enhanced BITREV form. |
 | 15000012 | 5 | Avoided by construction: `mir::Cc` has no external FLAG conditions, so compiler-selected post-modify accesses cannot use them. Assembly must separate a FLAG-conditional post-modify from the next dependent index use by two NOPs. |
 | 15000014 | 6 | Peripheral/PLL responsibility, not a compiler transform. ADI restricts MediaLB applicability to ADSP-2148xW (p. 1). DMA-driven MediaLB requires clock disable/re-enable integrated into the 15000020 sequence, in internal assembly with interrupts and active DMA disabled. No generic claim of PLL/MediaLB safety is made. |
 | 15000018 | 7 | SPORT driver/link placement responsibility: all buffers and chaining TCBs for SPORT channels in one group must be wholly internal or wholly external under the documented concurrent-DMA conditions. The compiler does not know active SPORT groups or DMA descriptors and does not enforce this. |
@@ -611,10 +619,10 @@ applicable workarounds, including in code placed in external memory.
 
 The pass runs after final scheduling, packing, delay-slot filling and SIMD mode-slot filling
 (`lib.rs::finish_function` pipeline), so later instruction motion cannot remove its separators.
-It does not require the internal-only SIMD target's `extmem::Places`: on 21489 all unknown
-non-stack pointers and symbols are conservatively potentially external. This deliberately
-does not disable external SIMD, does not assume `-finternal-pointers`, and can insert NOPs
-for accesses that eventually resolve internally. I6/I7 stack/frame accesses and known
+Unknown non-stack pointers are potentially external, so it can insert NOPs for accesses that
+eventually resolve internally; `-finternal-pointers` says that they are not (above), and the
+globals of the same file outside the `.ext*` sections are internal. This does not disable
+external SIMD. I6/I7 stack/frame accesses and known
 internal absolute addresses remain internal. Correct placement of the stack in internal
 memory is an ABI requirement, not something this pass proves.
 
