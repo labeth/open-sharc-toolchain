@@ -129,12 +129,9 @@ fn deltas(c: &Chain) -> Option<Vec<i32>> {
     // rewind to the next frame with a single loop-invariant M register.
     let (&rewind, steps) = d.split_last()?;
     let short = |x: &i32| (-32..=31).contains(x);
-    (steps.iter().all(short)
-        && (short(&rewind)
-            || (steps.len() >= 3
-                && steps.iter().all(|s| *s == steps[0])
-                && (-32768..=32767).contains(&rewind))))
-    .then_some(d)
+    let regular = steps.len() >= 3 && steps.iter().all(|s| *s == steps[0]);
+    let rewinds = short(&rewind) || (regular && (-32768..=32767).contains(&rewind));
+    (rewinds && steps.iter().all(short)).then_some(d)
 }
 
 // TRLC-LINKS: REQ-TC-428
