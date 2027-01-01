@@ -130,9 +130,9 @@ passed for that commit of `main`, then tag it.
 
 The workspace depends on the simulator `open-sharc-sim` by path (`../open-sharc-sim`, dev-only:
 the tests run what the toolchain builds). Jobs that need it check out
-`OpenMixerProject/open-sharc-sim` at `combined` next to this repository with `actions/checkout`.
-The test shard instead checks out the exact simulator commit recorded by its test build. Releases
-use the pinned `SIM_REF` (or the manual dispatch override) from the same fork.
+`labeth/open-sharc-sim` at the commit `SIM_REF` names (one in each workflow, the same) next to
+this repository with `actions/checkout`. The test shard instead checks out the exact simulator
+commit recorded by its test build; a release may name another one when dispatched by hand.
 
 Credentials are not persisted in the checkouts (`persist-credentials: false`). Cargo builds are
 cached with `Swatinem/rust-cache`.

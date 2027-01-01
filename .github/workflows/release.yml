@@ -31,8 +31,8 @@ env:
   RUST_VERSION: '1.94.0'   # the pinned toolchain of ci.yml; bump the two together
   # The simulator commit the release is built against: sharc-cc, sharc-ldr and sharc-wcet link crates of
   # open-sharc-sim by path (../open-sharc-sim). A full commit, so the release is reproducible; move it to the
-  # simulator's combined branch that CI tested before tagging (or pass sim_ref when dispatching).
-  SIM_REF: 713c0edccb2d7101a2f28d81c0ce467ea0263772
+  # simulator's main that CI tested before tagging (or pass sim_ref when dispatching).
+  SIM_REF: d452a93dcf1351f8017afcf84dc5204ec90d8641
   TARGET: x86_64-linux
 jobs:
   build:
@@ -57,7 +57,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
+          repository: labeth/open-sharc-sim
           ref: ${{ github.event.inputs.sim_ref || env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false

@@ -4,7 +4,7 @@ All results are from simulators. We have not tested on a real X32. Both the open
 
 ## What works
 
-- The compiler, assembler, linker and SPI boot tools target ADSP-21371 and ADSP-21489. The [simulator](https://github.com/OpenMixerProject/open-sharc-sim/tree/combined) distinguishes their memory maps, clocks and SDRAM controllers.
+- The compiler, assembler, linker and SPI boot tools target ADSP-21371 and ADSP-21489. The [simulator](https://github.com/labeth/open-sharc-sim) distinguishes their memory maps, clocks and SDRAM controllers.
 - The [C runtime](../crates/libsharc-rt/README.md) provides startup, allocation, memory, string and math functions. Independent [audio kernels](dsp-audio.md) cover selected ADI library operations, including filters, vector math and windows.
 - The experimental [C++17 frontend](../tools/sharc-cxx/README.md) builds freestanding audio code through Clang, LLVM and the SHARC C backend.
 - X32 DSP1 used fewer cycles than CCES in all four scenes: 20,933 / 26,561 / 28,917 / 57,590 versus 22,520 / 28,144 / 30,509 / 59,259 at the same clocks and SDRAM settings. The image used 4,831 program words versus 5,085. Gate and compressor processing beat CCES on both targets.

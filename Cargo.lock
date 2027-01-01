@@ -6,6 +6,7 @@ version = 4
 name = "adsp2146x"
 version = "0.1.0"
 dependencies = [
+ "sharc-chip",
  "sim-core",
 ]
 
@@ -665,6 +666,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "sharc-chip",
  "sharc-isa",
  "sharc-obj",
  "sim-core",
@@ -738,6 +740,10 @@ dependencies = [
  "sir-smt",
  "sir-tv",
 ]
+
+[[package]]
+name = "sharc-chip"
+version = "0.1.0"
 
 [[package]]
 name = "sharc-embed"
@@ -816,6 +822,7 @@ version = "0.1.0"
 dependencies = [
  "adsp2146x",
  "sharc",
+ "sharc-chip",
  "sharc-isa",
  "sim-core",
 ]

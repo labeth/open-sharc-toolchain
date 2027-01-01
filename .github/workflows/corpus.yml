@@ -9,6 +9,8 @@ permissions:
 concurrency:
   group: corpus-${{ github.ref }}
 env:
+  # The simulator commit to test against (release.yml has the same); '' is its main again.
+  SIM_REF: d452a93dcf1351f8017afcf84dc5204ec90d8641
   CARGO_TERM_COLOR: always
   RUST_VERSION: '1.94.0'          # as in ci.yml
 jobs:
@@ -22,8 +24,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master

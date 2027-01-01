@@ -17,6 +17,8 @@ concurrency:
   # a newer push replaces a branch's run; main runs every commit to the end (one waits at most)
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
+  # The simulator commit to test against (release.yml has the same); '' is its main again.
+  SIM_REF: d452a93dcf1351f8017afcf84dc5204ec90d8641
   CARGO_TERM_COLOR: always
   SHARC_TEST_REQUIRE: '1'         # a test whose tool is missing fails instead of skipping (repo_policy::needs)
   SIR_CLOCK_CACHE: '0'            # no kernel search cache: every compile searches cold (REQ-TC-1400)
@@ -39,8 +41,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -82,8 +84,8 @@ jobs:
       - id: simulator
         uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -139,7 +141,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
+          repository: labeth/open-sharc-sim
           ref: ${{ needs.test-build.outputs.simulator }}   # the one the tests were built against
           path: open-sharc-sim
           persist-credentials: false
@@ -189,8 +191,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -240,8 +242,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -336,8 +338,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -373,8 +375,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -410,8 +412,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -509,8 +511,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -563,8 +565,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -613,8 +615,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
@@ -660,8 +662,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
-          repository: OpenMixerProject/open-sharc-sim
-          ref: combined
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
           path: open-sharc-sim
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
