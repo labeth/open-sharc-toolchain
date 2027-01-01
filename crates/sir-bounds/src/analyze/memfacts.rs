@@ -641,7 +641,13 @@ impl Analyzer<'_> {
         let l = self.rels[fi].plin.get(v.0 as usize)?;
         // (a sum `P + x` with two steps, a counter's and `x`, is its own base)
         let Some((iv, k)) = l.var else {
-            let sum = self.def_of(fi, l.base).filter(|d| d.op == Opcode::PtrAdd)?;
+            let base = self.def_of(fi, l.base)?;
+            if base.op == Opcode::Bitcast {
+                // (a constant place in a marked array: the mark stands on a stepped row)
+                let row = self.stepped(fi, l.base, vals)?;
+                return self.moved(&row, &Int::konst(0), l.off);
+            }
+            let sum = Some(base).filter(|d| d.op == Opcode::PtrAdd)?;
             let AbsVal::Int(x) = vals.get(sum.args[1]) else {
                 return None;
             };

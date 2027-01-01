@@ -701,3 +701,36 @@ fn a_place_of_a_table_in_each_row_of_a_loop() {
         assert!(!control_in_each_voice(voices, 15), "{voices} voices");
     }
 }
+
+/// Filters in rows of `per` in an array of `rows` rows, all set in one loop over the rows; the
+/// helper has branches, so its code is in many blocks of the loop.
+fn filters_in_rows(rows: u32, turns: u32) -> bool {
+    let c = format!(
+        "typedef struct {{ float g, h, a, m0, m1, m2, s1, s2; }} filt;
+         typedef struct {{ int kind; float hz, q; }} spec;
+         typedef struct {{ float v[4]; filt row[{rows}][2]; float end; }} tank; static tank s;
+         static inline void mix(filt *f, float a, float b, float c) {{
+           f->m0 = a; f->m1 = b; f->m2 = c; }}
+         static inline void set(filt *f, const spec *p) {{
+           float g = p->hz * 3.0f, k = 1.0f / p->q;
+           switch (p->kind) {{
+           case 0: mix(f, 0.0f, 0.0f, 1.0f); break;
+           case 1: mix(f, 1.0f, -k, -1.0f); break;
+           default: g *= k; mix(f, k, g, 2.0f); }}
+           f->g = g; f->h = g + k; f->a = 1.0f / (1.0f + g * f->h); }}
+         static void tune(tank *t) {{ spec low = {{0, 1000.0f * t->v[1], 0.5f}};
+           for (unsigned k = 0; k < {turns}u; k++) {{
+             low.q = 0.54f; set(&t->row[k][0], &low); low.q = 1.3f; set(&t->row[k][1], &low); }} }}
+         void run(void) {{ tune(&s); }}"
+    );
+    proven(&c, "entry run\n", "run")
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn filters_set_in_a_loop_over_their_rows() {
+    for rows in [2, 3, 8] {
+        assert!(filters_in_rows(rows, rows), "{rows} rows");
+        assert!(!filters_in_rows(rows, rows + 1), "{rows} rows");
+    }
+}
