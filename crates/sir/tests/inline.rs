@@ -117,6 +117,28 @@ fn size_callers_inline_call_sized_only() {
     assert_eq!(results(&m), results(&m0));
 }
 
+// TRLC-LINKS: REQ-TC-205
+/// An interrupt handler cannot call, so it takes every function it reaches, whatever the
+/// callee's size, its `no_simd` (the handler is scalar then) or the number of calls.
+#[test]
+fn a_handler_takes_every_callee() {
+    for (attrs, sites) in [(" interrupt", 80), (" opt_size interrupt_fast", 3)] {
+        let src = module(sites, attrs)
+            .to_string()
+            .replace("func @fmx(f32, f32) -> f32 {", "func @fmx(f32, f32) -> f32 no_simd {");
+        let m0 = sir::parse_module(&src).unwrap();
+        assert!(m0.func("fmx").unwrap().attrs.no_simd, "{src}");
+        let mut m = m0.clone();
+        inline_calls(&mut m, INLINE_MAX);
+        sir::verify_module(&m).unwrap();
+        let run = m.func("run").unwrap();
+        let left = run.blocks.iter().flat_map(|b| &b.insts);
+        assert!(left.clone().all(|i| i.op != Opcode::Call), "{attrs}");
+        assert!(run.attrs.no_simd && !run.attrs.simd(), "{attrs}");
+        assert_eq!(results(&m), results(&m0));
+    }
+}
+
 /// `h1` is called, `h2` is not (it alone calls `h3`), `h4`'s address is a global's initial
 /// word, `h5` is named in the module's `asm`, `h6` is an interrupt handler, `h7` calls itself.
 const UNUSED: &str = r#"

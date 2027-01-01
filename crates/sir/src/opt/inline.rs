@@ -123,7 +123,12 @@ impl InlineAllowance {
         };
         InlineAllowance {
             limit,
-            budget: INLINE_BUDGET,
+            // A call left in a handler is an error, not a slower handler.
+            budget: if f.attrs.interrupt {
+                usize::MAX
+            } else {
+                INLINE_BUDGET
+            },
             free: INLINE_FREE,
         }
     }
@@ -170,9 +175,10 @@ fn inline_into(f: &mut Function, eligible: &BTreeMap<String, Function>, max: usi
 
 // TRLC-LINKS: REQ-TC-205
 /// Whether the code of `g`, which must stay scalar (`#pragma no_vectorization`), would become
-/// part of a function that may be vectorised.
+/// part of a function that may be vectorised. An interrupt handler takes it in, since it cannot
+/// call it, and then stays scalar itself ([`inline_one`]).
 fn loses_no_simd(f: &Function, g: &Function) -> bool {
-    g.attrs.no_simd && !f.attrs.no_simd
+    g.attrs.no_simd && !f.attrs.no_simd && !f.attrs.interrupt
 }
 
 // TRLC-LINKS: REQ-TC-205, REQ-TC-520
@@ -380,6 +386,7 @@ fn split_call_block(
 // TRLC-LINKS: REQ-TC-205, REQ-TC-520
 /// Inlines callee `g` at call instruction `(b, k)` inside caller `f`.
 fn inline_one(f: &mut Function, (b, k): (usize, usize), g: &Function) {
+    f.attrs.no_simd |= g.attrs.no_simd;
     let call = f.blocks[b].insts[k].clone();
     let (vmap, direct) = build_inline_vmap(f, g, &call);
     let base = f.blocks.len() as u32;
