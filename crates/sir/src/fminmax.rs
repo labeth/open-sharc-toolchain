@@ -94,69 +94,85 @@ fn rewrite_block(f: &mut Function, bi: usize, defs: &BTreeMap<Value, Inst>) -> b
 }
 
 // TRLC-LINKS: REQ-TC-610
+/// The two operands of `v` if it is the operation `op`.
+fn binary(v: Value, op: Opcode, defs: &BTreeMap<Value, Inst>) -> Option<(Value, Value)> {
+    let i = defs.get(&v).filter(|i| i.op == op)?;
+    Some((i.args[0], i.args[1]))
+}
+
+// TRLC-LINKS: REQ-TC-610
+/// The `x` of `q = x * x` with `x` clamped between constants. |x| <= 2^63 keeps the square
+/// finite even for the largest input.
+fn clamped_square(q: Value, defs: &BTreeMap<Value, Inst>) -> Option<Value> {
+    let (x, y) = binary(q, Opcode::Mul, defs)?;
+    let (lower, hi) = binary(x, Opcode::Min, defs)?;
+    let (_, lo) = binary(lower, Opcode::Max, defs)?;
+    let small = |v| f32_const_bits(v, defs).is_some_and(|b| b & 0x7fff_ffff <= 0x5f00_0000);
+    (x == y && small(lo) && small(hi)).then_some(x)
+}
+
+// TRLC-LINKS: REQ-TC-610
+/// `v` is `select(_, neg x, x)`.
+fn maybe_negated(v: Value, x: Value, defs: &BTreeMap<Value, Inst>) -> bool {
+    let is = |v, op| defs.get(&v).filter(|i: &&Inst| i.op == op);
+    is(v, Opcode::Select)
+        .filter(|sel| sel.args[2] == x)
+        .and_then(|sel| is(sel.args[1], Opcode::Neg))
+        .is_some_and(|neg| neg.args[0] == x)
+}
+
+// TRLC-LINKS: REQ-TC-610
+/// The `v` of a term `v * +0.0`.
+fn zero_term(term: Value, defs: &BTreeMap<Value, Inst>) -> Option<Value> {
+    let (v, zero) = binary(term, Opcode::Mul, defs)?;
+    (f32_const_bits(zero, defs)? == POS_ZERO_BITS).then_some(v)
+}
+
+// TRLC-LINKS: REQ-TC-610
+/// `v` is a normal constant: adding either signed zero leaves it unchanged.
+fn normal_const(v: Value, defs: &BTreeMap<Value, Inst>) -> bool {
+    f32_const_bits(v, defs).is_some_and(|b| f32::from_bits(b).is_normal())
+}
+
+// TRLC-LINKS: REQ-TC-610
+/// The normal constant to which `sum` only adds zero multiples of `x`, `-x` or `q`.
+fn without_zero_terms(
+    mut sum: Value,
+    (x, q): (Value, Value),
+    defs: &BTreeMap<Value, Inst>,
+) -> Option<Value> {
+    while let Some((prev, term)) = binary(sum, Opcode::Add, defs) {
+        let v = zero_term(term, defs)?;
+        if ![x, q].contains(&v) && !maybe_negated(v, x, defs) {
+            return None;
+        }
+        sum = prev;
+    }
+    normal_const(sum, defs).then_some(sum)
+}
+
+// TRLC-LINKS: REQ-TC-610
 /// In q * (c + x*0 + ...), q = x*x, either x is bounded and adding
 /// either signed zero leaves normal c unchanged, or q propagates NaN.
 /// Only bypass the additions at this use: c alone would lose the NaN.
 fn clamped_square_coefficient(i: &Inst, defs: &BTreeMap<Value, Inst>) -> Option<(usize, Value)> {
-    use Opcode::*;
-    if !matches!(i.op, Mul | Add) || i.ty != Some(Type::F32) {
+    if !matches!(i.op, Opcode::Mul | Opcode::Add) || i.ty != Some(Type::F32) {
         return None;
     }
-    let binary = |v, op| match defs.get(&v)? {
-        Inst {
-            op: actual, args, ..
-        } if *actual == op => Some((args[0], args[1])),
-        _ => None,
-    };
     // Fold the linear zero term in (c + x*0) + q*k only when k also
     // reduces to a constant. Otherwise keep the longer pipeline intact.
-    let (q, coeff) = if i.op == Add {
-        binary(i.args[1], Mul)?
+    let (q, coeff) = if i.op == Opcode::Add {
+        binary(i.args[1], Opcode::Mul, defs)?
     } else {
         (i.args[0], i.args[1])
     };
-    let (x, y) = binary(q, Mul)?;
-    if x != y {
-        return None;
-    }
-    let (lower, hi) = binary(x, Min)?;
-    let (_, lo) = binary(lower, Max)?;
-    // |x| <= 2^63 keeps the square finite even for the largest input.
-    for limit in [lo, hi] {
-        if f32_const_bits(limit, defs)? & 0x7fff_ffff > 0x5f00_0000 {
-            return None;
-        }
-    }
-    let mut sum = coeff;
-    while let Some((prev, term)) = binary(sum, Add) {
-        let (v, zero) = binary(term, Mul)?;
-        if f32_const_bits(zero, defs)? != POS_ZERO_BITS {
-            return None;
-        }
-        if v != x && v != q {
-            let sel = defs.get(&v)?;
-            if sel.op != Select || sel.args[2] != x {
-                return None;
-            }
-            let neg = defs.get(&sel.args[1])?;
-            if neg.op != Neg || neg.args[0] != x {
-                return None;
-            }
-        }
-        sum = prev;
-    }
-    if !f32::from_bits(f32_const_bits(sum, defs)?).is_normal() {
-        return None;
-    }
-    if i.op == Mul {
+    let x = clamped_square(q, defs)?;
+    let sum = without_zero_terms(coeff, (x, q), defs)?;
+    if i.op == Opcode::Mul {
         return (sum != coeff).then_some((1, sum));
     }
-    let (c, term) = binary(i.args[0], Add)?;
-    let (v, zero) = binary(term, Mul)?;
-    (v == x
-        && f32_const_bits(zero, defs)? == POS_ZERO_BITS
-        && f32::from_bits(f32_const_bits(c, defs)?).is_normal())
-    .then_some((0, c))
+    let (c, term) = binary(i.args[0], Opcode::Add, defs)?;
+    (zero_term(term, defs)? == x && normal_const(c, defs)).then_some((0, c))
 }
 
 // TRLC-LINKS: REQ-TC-610
@@ -209,8 +225,14 @@ fn match_numeric_square(f: &Function, i: &Inst, defs: &BTreeMap<Value, Inst>) ->
     if square.op != Opcode::Mul || p != q {
         return None;
     }
-    // Induction over every incoming edge. An ordered min/max can only
-    // replace the accumulator with a value that compared ordered.
+    numeric_accumulator(f, p, defs)?.then_some(m)
+}
+
+// TRLC-LINKS: REQ-TC-610
+/// Whether the block parameter `p` starts from a number that is not NaN and never becomes one:
+/// induction over every incoming edge. An ordered min/max can only replace the accumulator
+/// with a value that compared ordered.
+fn numeric_accumulator(f: &Function, p: Value, defs: &BTreeMap<Value, Inst>) -> Option<bool> {
     let (block, slot) = f
         .blocks
         .iter()
@@ -231,7 +253,7 @@ fn match_numeric_square(f: &Function, i: &Inst, defs: &BTreeMap<Value, Inst>) ->
             return None;
         }
     }
-    seeded.then_some(m)
+    Some(seeded)
 }
 
 // TRLC-LINKS: REQ-TC-610

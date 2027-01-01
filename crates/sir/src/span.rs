@@ -334,6 +334,37 @@ fn scale(r: Range, c: i64) -> Range {
     (x.min(y), x.max(y))
 }
 
+/// `x < n` holds in `block`, which is entered only over the true edge of that unsigned test.
+struct Bounded {
+    block: Block,
+    x: Value,
+    n: i64,
+}
+
+// TRLC-LINKS: REQ-TC-144
+/// What block `b`'s branch proves about a counter in its first target.
+fn bounded(
+    (f, preds): (&Function, &[Vec<Block>]),
+    ranges: &Ranges,
+    (b, consts): (&BlockData, &BTreeMap<Value, i64>),
+) -> Option<Bounded> {
+    let Term::CondBr(c, yes, no) = &b.term else {
+        return None;
+    };
+    let block = yes.block;
+    let own_edge = block != no.block && preds[block.0 as usize].len() == 1;
+    let cmp = ranges.def.get(c).filter(|i| i.op == Opcode::Cmp)?;
+    let x = cmp.args[0];
+    let less = cmp.imm == Imm::Cond(Cond::Lt) && f.ty(x) == Type::U32;
+    if block.0 == 0 || !own_edge || !less {
+        return None;
+    }
+    let &n = consts.get(&cmp.args[1])?;
+    (1..SPAN_LIMIT)
+        .contains(&n)
+        .then_some(Bounded { block, x, n })
+}
+
 // TRLC-LINKS: REQ-TC-144
 /// Word spans of indexed addresses: for `ptradd b, x` with a non-constant `x` in
 /// `[lo, hi]` (both below 2^24 in magnitude) and `key_of(b) = (root, off)`, the span
@@ -348,34 +379,17 @@ pub(crate) fn index_spans<R: Clone + Ord>(
     // taken block is bounded. The unsigned counter can reach N at the exit.
     let preds = f.preds();
     for b in &f.blocks {
-        let Term::CondBr(c, yes, no) = &b.term else {
+        let Some(Bounded { block, x, n }) = bounded((f, &preds), &ranges, (b, consts)) else {
             continue;
         };
-        if yes.block.0 == 0 || yes.block == no.block || preds[yes.block.0 as usize].len() != 1 {
-            continue;
-        }
-        let Some(cmp) = ranges.def.get(c) else {
-            continue;
-        };
-        if cmp.op != Opcode::Cmp || cmp.imm != Imm::Cond(Cond::Lt) || f.ty(cmp.args[0]) != Type::U32
-        {
-            continue;
-        }
-        let Some(&n) = consts.get(&cmp.args[1]) else {
-            continue;
-        };
-        if !(1..SPAN_LIMIT).contains(&n) {
-            continue;
-        }
-        for i in &f.block(yes.block).insts {
-            if i.op == Opcode::Conv
-                && i.ty == Some(Type::I32)
-                && i.args[0] == cmp.args[0]
-                && !i.flags.sat
-            {
-                ranges.memo.insert(i.result.unwrap(), (0, n - 1));
-            }
-        }
+        let signed = f
+            .block(block)
+            .insts
+            .iter()
+            .filter(|i| i.op == Opcode::Conv && i.ty == Some(Type::I32) && !i.flags.sat);
+        let index = signed.filter(|i| i.args[0] == x);
+        let range = index.map(|i| (i.result.unwrap(), (0, n - 1)));
+        ranges.memo.extend(range);
     }
     let mut out: BTreeMap<Value, (R, i64, i64)> = BTreeMap::new();
     let ptradds: Vec<&Inst> = f

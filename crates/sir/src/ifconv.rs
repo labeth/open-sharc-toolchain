@@ -417,12 +417,31 @@ fn rewrite(f: &mut Function, (h, c): (usize, Value), s: Shape) {
     });
 }
 
+// TRLC-LINKS: REQ-TC-300, REQ-TC-612
+/// The longest arm of fork `s` at block `h` that is always converted.
+fn arm_limit(f: &Function, cyc: &[bool], (h, s): (usize, &Shape)) -> usize {
+    if !cyc[h] {
+        return ARM_MAX;
+    }
+    // A second in-loop fork still prevents straight-line pipelining.
+    // Don't speculate a long one-sided chain just to remove the first.
+    let fork = matches!(&f.blocks[s.join.0 as usize].term, Term::CondBr(_, a, b)
+        if cyc[a.block.0 as usize] && cyc[b.block.0 as usize]);
+    if fork && s.arms.contains(&None) {
+        // A skipped arm no longer than the taken jump cannot save
+        // issue cycles, even before pairing loads with arithmetic.
+        TAKEN as usize
+    } else {
+        ARM_MAX_LOOP
+    }
+}
+
 // TRLC-LINKS: REQ-TC-052, REQ-TC-179, REQ-TC-300, REQ-TC-612
 /// `cyc`: blocks on a cycle (unchanged by conversions, which only remove blocks).
 fn convert_one(f: &mut Function, cyc: &[bool]) -> bool {
     let preds = f.preds();
     let cold = crate::freq::cold_blocks(f);
-    for (h, &in_cycle) in cyc.iter().enumerate() {
+    for h in 0..cyc.len() {
         let Term::CondBr(c, ..) = f.blocks[h].term else {
             continue;
         };
@@ -437,19 +456,7 @@ fn convert_one(f: &mut Function, cyc: &[bool]) -> bool {
         if keeps_cold_event_arm(f, &cold, (h, &s)) {
             continue;
         }
-        // A second in-loop fork still prevents straight-line pipelining.
-        // Don't speculate a long one-sided chain just to remove the first.
-        let fork = matches!(&f.blocks[s.join.0 as usize].term, Term::CondBr(_, a, b)
-            if cyc[a.block.0 as usize] && cyc[b.block.0 as usize]);
-        let always = if !in_cycle {
-            ARM_MAX
-        } else if fork && s.arms.contains(&None) {
-            // A skipped arm no longer than the taken jump cannot save
-            // issue cycles, even before pairing loads with arithmetic.
-            TAKEN as usize
-        } else {
-            ARM_MAX_LOOP
-        };
+        let always = arm_limit(f, cyc, (h, &s));
         let fits = match s.spec {
             Spec::Head => arm_lens(f, &s).iter().all(|n| *n <= always) || pays(f, &s),
             Spec::Wide => never_slower(f, &s),

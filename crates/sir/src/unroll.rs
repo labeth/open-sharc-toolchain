@@ -281,6 +281,26 @@ fn find_at(
 }
 
 // TRLC-LINKS: REQ-TC-209
+/// The counter of loop `l` indexes two local arrays of two words.
+fn indexes_pairs(f: &Function, l: &Loop) -> bool {
+    let counters = &f.blocks[l.h].params;
+    let indexed: BTreeSet<_> = l
+        .blocks
+        .iter()
+        .flat_map(|b| &f.blocks[*b].insts)
+        .filter(|i| i.op == Opcode::PtrAdd && counters.contains(&i.args[1]))
+        .map(|i| i.args[0])
+        .collect();
+    f.blocks[0]
+        .insts
+        .iter()
+        .filter(|i| i.op == Opcode::Stack && i.imm == Imm::Int(2))
+        .filter(|i| i.result.is_some_and(|s| indexed.contains(&s)))
+        .nth(1)
+        .is_some()
+}
+
+// TRLC-LINKS: REQ-TC-209
 /// Worth unrolling. A loop holding inner loops: always (its copies' inner bounds fold to
 /// constants, and the inner loops are then unrolled or pipelined on their own; shaper2's
 /// two polyphase branches -15 %, the FDN butterfly). A single-block (or chain) body: only
@@ -306,23 +326,7 @@ fn worth(f: &Function, l: &Loop) -> bool {
         return true;
     }
     if l.trips == 2 {
-        let indexed: BTreeSet<_> = l
-            .blocks
-            .iter()
-            .flat_map(|b| &f.blocks[*b].insts)
-            .filter(|i| i.op == Opcode::PtrAdd && f.blocks[l.h].params.contains(&i.args[1]))
-            .map(|i| i.args[0])
-            .collect();
-        return f.blocks[0]
-            .insts
-            .iter()
-            .filter(|i| {
-                i.op == Opcode::Stack
-                    && i.imm == Imm::Int(2)
-                    && i.result.is_some_and(|s| indexed.contains(&s))
-            })
-            .nth(1)
-            .is_some();
+        return indexes_pairs(f, l);
     }
     l.trips > 4 && addresses_slot(f, l, i64::MIN..=i64::MAX)
 }
@@ -355,34 +359,39 @@ fn addresses_slot(f: &Function, l: &Loop, words: std::ops::RangeInclusive<i64>) 
 }
 
 // TRLC-LINKS: REQ-TC-209
+/// The instructions of the copies of loop `l`. Two trips over a local pair copy just the
+/// header for the final one; if that is over the budget, invariant calculations are hoisted
+/// first, once instead of in each copy. None if the copies still exceed the budget then.
+fn copies_size(f: &mut Function, l: &Loop) -> Option<usize> {
+    let body = |f: &Function| -> usize {
+        let blocks = l.blocks.iter();
+        blocks.map(|b| f.blocks[*b].insts.len() + 1).sum()
+    };
+    if l.trips != 2 || !addresses_slot(f, l, 2..=2) {
+        return Some(body(f) * (l.trips as usize + 1));
+    }
+    let copies = |f: &Function| 2 * body(f) + f.blocks[l.h].insts.len() + 1;
+    if copies(f) > LOOP_BUDGET && worth(f, l) {
+        // LICM preserves block indices and edges. Keep the original
+        // layout if the two copies still exceed the instruction cap.
+        let mut trial = f.clone();
+        crate::opt::licm(&mut trial);
+        if copies(&trial) > LOOP_BUDGET {
+            return None;
+        }
+        *f = trial;
+    }
+    Some(copies(f))
+}
+
+// TRLC-LINKS: REQ-TC-209
 fn unroll_one(f: &mut Function, cap: usize) -> bool {
     let mut cands = find(f, &BTreeSet::new());
     // Outermost first: the loop with most blocks.
     cands.sort_by_key(|l| std::cmp::Reverse(l.blocks.len()));
     for l in cands {
-        let body = |f: &Function| {
-            l.blocks
-                .iter()
-                .map(|b| f.blocks[*b].insts.len() + 1)
-                .sum::<usize>()
-        };
-        let grown = if l.trips == 2 && addresses_slot(f, &l, 2..=2) {
-            // The final trip copies just the header.
-            let copies = |f: &Function| 2 * body(f) + f.blocks[l.h].insts.len() + 1;
-            if copies(f) > LOOP_BUDGET && worth(f, &l) {
-                // Hoist invariant calculations once instead of duplicating them.
-                // LICM preserves block indices and edges. Keep the original
-                // layout if the two copies still exceed the instruction cap.
-                let mut trial = f.clone();
-                crate::opt::licm(&mut trial);
-                if copies(&trial) > LOOP_BUDGET {
-                    continue;
-                }
-                *f = trial;
-            }
-            copies(f)
-        } else {
-            body(f) * (l.trips as usize + 1)
+        let Some(grown) = copies_size(f, &l) else {
+            continue;
         };
         let capped = !addresses_slot(f, &l, 2..=16) && size(f) + grown > cap;
         if grown > LOOP_BUDGET || capped || !worth(f, &l) {

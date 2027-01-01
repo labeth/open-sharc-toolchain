@@ -101,6 +101,36 @@ pub(super) fn reduce_pressure(f: &mut Function) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-582
+/// The plain float loads of a block and their positions.
+fn float_loads(b: &BlockData) -> BTreeMap<Value, usize> {
+    b.insts
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.op == Opcode::Load && i.ty == Some(Type::F32) && !i.flags.vol)
+        .map(|(k, i)| (i.result.unwrap(), k))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-582
+/// A compare, or a pure float operation that reduces loaded words.
+fn reduces(i: &Inst) -> bool {
+    use Opcode::*;
+    i.op == Cmp || (matches!(i.op, Add | Sub | Mul | Select) && i.ty == Some(Type::F32))
+}
+
+// TRLC-LINKS: REQ-TC-582
+/// The position after which `i` can run in the block whose values are `ready`, if it reduces
+/// only those.
+fn ready_after(i: &Inst, ready: &BTreeMap<Value, usize>) -> Option<usize> {
+    if !reduces(i) {
+        return None;
+    }
+    i.args
+        .iter()
+        .try_fold(0, |k, v| Some(k.max(*ready.get(v)?)))
+}
+
+// TRLC-LINKS: REQ-TC-582
 /// Reduce a group of entry loads before carrying it across a loop or call.
 /// Only move pure operations on already loaded words. Keep the original
 /// expression tree and insert each operation after its last operand.
@@ -108,12 +138,7 @@ fn reduce_entry_loads(f: &mut Function) -> bool {
     let Some(entry) = f.blocks.first() else {
         return false;
     };
-    let mut ready = BTreeMap::new();
-    for (k, i) in entry.insts.iter().enumerate() {
-        if i.op == Opcode::Load && i.ty == Some(Type::F32) && !i.flags.vol {
-            ready.insert(i.result.unwrap(), k);
-        }
-    }
+    let mut ready = float_loads(entry);
     if ready.len() < 4 {
         return false;
     }
@@ -125,24 +150,9 @@ fn reduce_entry_loads(f: &mut Function) -> bool {
     };
     let targets = [yes.block, no.block];
     let mut moved = BTreeMap::<usize, Vec<Inst>>::new();
-    for target in targets {
-        if target.0 == 0 {
-            continue;
-        }
+    for target in targets.into_iter().filter(|t| t.0 != 0) {
         f.blocks[target.0 as usize].insts.retain(|i| {
-            if !(i.op == Opcode::Cmp
-                || (matches!(
-                    i.op,
-                    Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Select
-                ) && i.ty == Some(Type::F32)))
-            {
-                return true;
-            }
-            let Some(pos) = i
-                .args
-                .iter()
-                .try_fold(0, |k, v| Some(k.max(*ready.get(v)?)))
-            else {
+            let Some(pos) = ready_after(i, &ready) else {
                 return true;
             };
             ready.insert(i.result.unwrap(), pos);

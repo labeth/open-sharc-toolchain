@@ -245,16 +245,11 @@ fn plan(an: &An, lm: LoopMem) -> Option<Plan> {
         return None;
     }
     // A known first iteration makes the selected field loads safe on entry.
-    // No fallback is needed if every potentially conflicting store goes to
-    // nonescaping local scratch that none of those addresses derives from.
-    if const_value(&an.defs, counted.bound).is_some_and(|n| n > counted.k0 && n < TRIPS_MAX)
-        && streams.iter().all(|s| {
-            let Base::Inv(v) = s.base else { return false };
-            frame_slot(an, v)
-                .and_then(|slot| crate::noalias::derived(an.f, slot))
-                .is_some_and(|may| fields.keys.values().all(|(a, _)| !may[a.0 as usize]))
-        })
-    {
+    // No fallback is needed then if no store can reach a field.
+    let first = counted.k0.saturating_add(1);
+    let runs =
+        const_value(&an.defs, counted.bound).is_some_and(|n| (first..TRIPS_MAX).contains(&n));
+    if runs && streams.iter().all(|s| only_scratch(an, &fields, s)) {
         streams.clear();
     }
     Some(Plan {
@@ -263,6 +258,15 @@ fn plan(an: &An, lm: LoopMem) -> Option<Plan> {
         fields,
         streams,
     })
+}
+
+// TRLC-LINKS: REQ-TC-624
+/// The stream stores to nonescaping local scratch that no address of a field derives from.
+fn only_scratch(an: &An, fields: &Fields, s: &Stream) -> bool {
+    let Base::Inv(v) = s.base else { return false };
+    frame_slot(an, v)
+        .and_then(|slot| crate::noalias::derived(an.f, slot))
+        .is_some_and(|may| fields.keys.values().all(|(a, _)| !may[a.0 as usize]))
 }
 
 // TRLC-LINKS: REQ-TC-390, REQ-TC-624

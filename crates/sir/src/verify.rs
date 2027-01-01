@@ -126,6 +126,7 @@ impl Ck<'_> {
             .collect::<Result<_, _>>()?;
         self.result_ok(i)?;
         self.sat_rnd_vol_ok(i)?;
+        self.compare_flags_ok(i)?;
         self.nomem_sub_ok(i)?;
         OpCk { ck: self, i, a }.check()
     }
@@ -152,7 +153,12 @@ impl Ck<'_> {
         if i.flags.vol && !matches!(i.op, Load | Store) {
             return self.err(".vol is only for load and store");
         }
-        if (i.flags.vector_for || i.flags.streams) && i.op != Cmp {
+        Ok(())
+    }
+    // TRLC-LINKS: REQ-TC-450
+    /// `.vector_for` and `.streams` only on compares.
+    fn compare_flags_ok(&self, i: &Inst) -> VResult {
+        if (i.flags.vector_for || i.flags.streams) && i.op != Opcode::Cmp {
             return self.err(".vector_for and .streams are only for loop comparisons");
         }
         Ok(())
