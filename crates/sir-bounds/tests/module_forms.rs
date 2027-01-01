@@ -677,3 +677,27 @@ fn a_function_that_clears_leaves_zeros() {
     // what the memory held before is not known, and no order of the stores is kept
     assert!(!cleared("clears", "raw"));
 }
+
+/// A control written in `voices` voices of 15 words (20 words of state), at the place a table
+/// gives: the address of the voice steps with the loop, the place is another value.
+fn control_in_each_voice(voices: u32, last: u32) -> bool {
+    let c = format!(
+        "typedef struct {{ unsigned dirty; float a[4]; float v[{voices}][15]; }} st; static st s;
+         static const unsigned at[3] = {{3u, 0xffffffffu, {last}u}};
+         __attribute__((cold)) void run(unsigned c, float x) {{ unsigned k, p; st *q = &s;
+           if (c >= 3u) return;
+           p = at[c];
+           if (p != 0xffffffffu) {{
+             for (k = 0; k < {voices}u; k++) ((float *)&q->v[k])[p] = x; q->dirty = 1u; }} }}"
+    );
+    proven(&c, "entry run\n", "run")
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn a_place_of_a_table_in_each_row_of_a_loop() {
+    for voices in [1, 2, 8] {
+        assert!(control_in_each_voice(voices, 14), "{voices} voices");
+        assert!(!control_in_each_voice(voices, 15), "{voices} voices");
+    }
+}

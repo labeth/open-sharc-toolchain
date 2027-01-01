@@ -70,8 +70,15 @@ fn meet_off(o: &Int, po: Option<&Int>, any: bool) -> Option<Int> {
 // TRLC-LINKS: REQ-TC-120
 /// The arrays of `p`, their offsets met with those another description of the pointer gives.
 pub(super) fn meet_arrays(p: &Ptr, alt: &Ptr) -> BTreeMap<Array, Int> {
+    // (where the one cannot tell the array from others of its size, the other may)
+    let sized = |n: &Array| {
+        let of_size = alt.arrays.iter().filter(|(a, _)| a.words == n.words);
+        let mut of_size = of_size.map(|(_, o)| o);
+        of_size.next().filter(|_| n.at.is_none() && of_size.next().is_none())
+    };
     let met = |(n, o): (&Array, &Int)| {
-        let m = alt.arrays.get(n).and_then(|a| meet_off(a, Some(o), false));
+        let a = alt.arrays.get(n).or_else(|| sized(n));
+        let m = a.and_then(|a| meet_off(a, Some(o), false));
         (*n, m.unwrap_or_else(|| o.clone()))
     };
     p.arrays.iter().map(met).collect()
@@ -630,15 +637,48 @@ impl Analyzer<'_> {
     /// The pointer `v`'s linear relation `B + O + k * I` gives at this point.
     pub(super) fn lin_ptr(&self, fi: usize, v: Value, vals: Vals) -> Option<Ptr> {
         let l = self.rels[fi].plin.get(v.0 as usize)?;
-        let (iv, k) = l.var?;
+        // (a sum `P + x` with two steps, a counter's and `x`, is its own base)
+        let Some((iv, k)) = l.var else {
+            let sum = self.def_of(fi, l.base).filter(|d| d.op == Opcode::PtrAdd)?;
+            let AbsVal::Int(x) = vals.get(sum.args[1]) else {
+                return None;
+            };
+            let row = self.stepped(fi, sum.args[0], vals)?;
+            return self.moved(&row, &x, l.off);
+        };
         let (AbsVal::Ptr(b), AbsVal::Int(i)) = (vals.get(l.base), vals.get(iv)) else {
             return None;
         };
-        if b.any || b.targets.is_empty() || i.is_bot() {
+        let b = self.stepped(fi, l.base, vals).unwrap_or(b);
+        if i.is_bot() {
             return None;
         }
         let ki = self.lin_offset(fi, (l, &i, k), vals)?;
-        Some(b.add(&add_int(&ki, &Int::konst(l.off), &self.syms), &self.syms))
+        self.moved(&b, &ki, l.off)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The pointer `b + x + off`.
+    fn moved(&self, b: &Ptr, x: &Int, off: i128) -> Option<Ptr> {
+        let known = !b.any && !b.targets.is_empty() && !x.is_bot();
+        known.then(|| b.add(&add_int(x, &Int::konst(off), &self.syms), &self.syms))
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The base `b` of a relation by its own relation: the address of a row, stepped by the loop
+    /// (strength reduction) and marked as the start of an array, to which another value is the
+    /// index.
+    fn stepped(&self, fi: usize, b: Value, vals: Vals) -> Option<Ptr> {
+        let AbsVal::Ptr(own) = vals.get(b) else {
+            return None;
+        };
+        let cast = self.def_of(fi, b).filter(|d| d.op == Opcode::Bitcast);
+        let alt = match cast {
+            Some(d) => self.stepped(fi, d.args[0], vals).map(|p| self.at_mark(p, d)),
+            None if self.rels[fi].plin.get(b.0 as usize)?.base == b => None,
+            None => self.lin_ptr(fi, b, vals),
+        };
+        Some(alt.and_then(|a| meet_ptr(&own, &a)).unwrap_or(own))
     }
 
     // TRLC-LINKS: REQ-TC-120

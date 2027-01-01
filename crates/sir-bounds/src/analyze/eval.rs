@@ -539,9 +539,18 @@ impl Analyzer<'_> {
     // TRLC-LINKS: REQ-TC-120
     /// The pointer `x`, at the start of an array when the cast marks one.
     fn marked(&self, x: AbsVal, inst: &Inst) -> AbsVal {
-        match (x, array_words(inst)) {
-            (AbsVal::Ptr(p), Some(n)) => AbsVal::Ptr(p.in_array(n, &self.syms)),
-            (x, _) => x,
+        match x {
+            AbsVal::Ptr(p) => AbsVal::Ptr(self.at_mark(p, inst)),
+            x => x,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// [`Self::marked`] for a pointer.
+    pub(super) fn at_mark(&self, p: Ptr, inst: &Inst) -> Ptr {
+        match array_words(inst) {
+            Some(n) => p.in_array(n, &self.syms),
+            None => p,
         }
     }
 
