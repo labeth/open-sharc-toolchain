@@ -581,13 +581,16 @@ fn is_nan(w: u32) -> bool {
 
 // TRLC-LINKS: REQ-TC-062
 #[test]
-fn trig_reduction_2137x() {
-    let opts = sharc_cc::driver::parse_args(&[
-        "-mcpu=adsp-2137x".into(),
-        "-O2".into(),
-        "--gc-sections".into(),
-    ])
-    .unwrap();
+fn trig_reduction() {
+    for cpu in ["-mcpu=adsp-21371", "-mcpu=adsp-21469", "-mcpu=adsp-21569"] {
+        trig_reduction_on(cpu);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-062
+fn trig_reduction_on(cpu: &str) {
+    let opts =
+        sharc_cc::driver::parse_args(&[cpu.into(), "-O2".into(), "--gc-sections".into()]).unwrap();
     for f in FNS
         .iter()
         .filter(|f| matches!(f.name, "sinf" | "cosf" | "tanf"))
