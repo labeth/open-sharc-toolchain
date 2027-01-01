@@ -498,83 +498,164 @@ fn iop_step(mi: &MI) -> bool {
     }
 }
 
+/// A constant loaded for the next instruction alone.
+struct Site {
+    /// The index of the load, its register, and the next site with the same constant.
+    at: usize,
+    reg: Reg,
+    again: Option<usize>,
+}
+
 // TRLC-LINKS: REQ-TC-1350, REQ-TC-1353
-/// Give repeated masks and store data their own unused caller-saved registers.
-/// Only redirect a single reader followed by a definite overwrite in this run:
-/// every register live on exit keeps its value. Never change a memory operation,
-/// its order marker, or the computation that sets flags.
-fn cache_iop_run(run: &mut [MI], scratch: &[Reg], drop: &mut [bool]) {
+/// The loads in `run` of constants that only the next instruction reads before a definite
+/// overwrite in the run, in order.
+fn constant_sites(run: &[MI]) -> Vec<Site> {
     let mut dead = std::collections::BTreeSet::new();
     let mut next = BTreeMap::new();
     let mut sites = Vec::new();
     for k in (1..run.len()).rev() {
         let (defs, uses) = run[k].defs_uses();
-        if let MI::Li(r, Imm::Num(v)) = run[k - 1] {
-            if uses.contains(&r) && (defs.contains(&r) || dead.contains(&r)) {
-                sites.push((k - 1, r, next.insert(v, k - 1)));
-            }
+        let single = |r: &Reg| uses.contains(r) && (defs.contains(r) || dead.contains(r));
+        match run[k - 1] {
+            MI::Li(reg, Imm::Num(v)) if single(&reg) => sites.push(Site {
+                at: k - 1,
+                reg,
+                again: next.insert(v, k - 1),
+            }),
+            _ => {}
         }
         dead.extend(defs);
         for r in uses {
             dead.remove(&r);
         }
     }
-    // Index holders by their next use. When full, discard the most distant one.
-    let mut held = BTreeMap::new();
-    let mut free = scratch.to_vec();
-    for (i, r, again) in sites.into_iter().rev() {
-        let q = if let Some(q) = held.remove(&i) {
-            drop[i] = true;
-            q
-        } else {
-            let Some(j) = again else { continue };
-            let Some(q) = free.pop().or_else(|| {
-                held.last_entry()
-                    .filter(|entry| *entry.key() > j)
-                    .map(|entry| entry.remove())
-            }) else {
-                continue;
-            };
-            run[i].map_regs(&mut |_, _| q);
-            q
+    sites.reverse();
+    sites
+}
+
+/// The constants in the scratch registers.
+struct Holders {
+    /// By the next site that reads them.
+    held: BTreeMap<usize, Reg>,
+    free: Vec<Reg>,
+}
+
+impl Holders {
+    // TRLC-LINKS: REQ-TC-1350, REQ-TC-1353
+    /// A register for a constant read again at site `j`. When full, discard the most distant
+    /// one.
+    fn take(&mut self, j: usize) -> Option<Reg> {
+        self.free.pop().or_else(|| {
+            self.held
+                .last_entry()
+                .filter(|entry| *entry.key() > j)
+                .map(|entry| entry.remove())
+        })
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1350, REQ-TC-1353
+/// Give repeated masks and store data their own unused caller-saved registers.
+/// Only redirect a single reader followed by a definite overwrite in this run:
+/// every register live on exit keeps its value. Never change a memory operation,
+/// its order marker, or the computation that sets flags.
+fn cache_iop_run(run: &mut [MI], scratch: &[Reg], drop: &mut [bool]) {
+    let mut regs = Holders {
+        held: BTreeMap::new(),
+        free: scratch.to_vec(),
+    };
+    for Site { at, reg, again } in constant_sites(run) {
+        let holder = regs.held.remove(&at);
+        drop[at] = holder.is_some();
+        let Some(q) = holder.or_else(|| regs.take(again?)) else {
+            continue;
         };
-        run[i + 1].map_regs(&mut |x, def| if !def && x == r { q } else { x });
+        if !drop[at] {
+            run[at].map_regs(&mut |_, _| q);
+        }
+        run[at + 1].map_regs(&mut |x, def| if !def && x == reg { q } else { x });
         if let Some(j) = again {
-            held.insert(j, q);
+            regs.held.insert(j, q);
         } else {
-            free.push(q);
+            regs.free.push(q);
         }
     }
 }
 
 // TRLC-LINKS: REQ-TC-1350, REQ-TC-1353
 fn cache_iop_constants(mf: &mut MFunc) {
+    let touched: std::collections::BTreeSet<Reg> = mf
+        .insts
+        .iter()
+        .map(MI::defs_uses)
+        .flat_map(|(d, u)| d.into_iter().chain(u))
+        .collect();
     let mut scratch = crate::regalloc::order(crate::mir::Class::R);
-    scratch.retain(|&r| crate::regalloc::caller_saved(r));
-    for mi in &mf.insts {
-        let (d, u) = mi.defs_uses();
-        scratch.retain(|r| !d.contains(r) && !u.contains(r));
-        if scratch.is_empty() {
-            return;
-        }
+    scratch.retain(|r| crate::regalloc::caller_saved(*r) && !touched.contains(r));
+    if scratch.is_empty() {
+        return;
     }
-    let sisd = sisd_flags(mf);
     let mut drop = vec![false; mf.insts.len()];
-    let mut start = 0;
-    for end in 0..=mf.insts.len() {
-        if end < mf.insts.len() && sisd[end] && iop_step(&mf.insts[end]) {
-            continue;
-        }
-        if end >= start + 4
-            && mf.insts[start..end]
-                .iter()
-                .any(|m| matches!(m, MI::Multi(_)))
-        {
-            cache_iop_run(&mut mf.insts[start..end], &scratch, &mut drop[start..end]);
-        }
-        start = end + 1;
+    for run in iop_runs(mf) {
+        cache_iop_run(&mut mf.insts[run.clone()], &scratch, &mut drop[run]);
     }
     remove_marked(mf, &drop);
+}
+
+// TRLC-LINKS: REQ-TC-1350, REQ-TC-1353
+/// The runs of at least four IOP steps in SISD mode with a memory access among them.
+fn iop_runs(mf: &MFunc) -> Vec<std::ops::Range<usize>> {
+    let sisd = sisd_flags(mf);
+    let steps = (0..mf.insts.len()).filter(|&k| !(sisd[k] && iop_step(&mf.insts[k])));
+    let mut runs = Vec::new();
+    let mut start = 0;
+    for end in steps.chain([mf.insts.len()]) {
+        runs.push(start..end);
+        start = end + 1;
+    }
+    let accesses = |run: &std::ops::Range<usize>| {
+        run.len() >= 4
+            && mf.insts[run.clone()]
+                .iter()
+                .any(|m| matches!(m, MI::Multi(_)))
+    };
+    runs.retain(accesses);
+    runs
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Drops immediate loads of `mf` that repeat an earlier one (`SHARC_CC_DROP_IMM=0`: none).
+fn drop_repeated(mf: &mut MFunc, handler: bool) {
+    let off = std::env::var("SHARC_CC_DROP_IMM").is_ok_and(|v| v == "0");
+    match sir::clock::settings::switch_on("SHARC_CC_IMM_FLOW") {
+        _ if off => {}
+        true => drop_repeated_flow(mf, handler),
+        false if handler => {}
+        false => {
+            drop_repeated_immediates(mf);
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-1350, REQ-TC-1353
+/// [`drop_repeated`] over the whole control flow.
+fn drop_repeated_flow(mf: &mut MFunc, handler: bool) {
+    // Handlers save exactly the registers used before this pass. They
+    // may omit redundant loads, but cannot take another scratch register.
+    let size_iop = mf.opt_size && accesses_iop(&mf.insts);
+    if size_iop || !handler {
+        drop_repeated_immediates_flow(mf);
+    }
+    if size_iop && !handler {
+        cache_iop_constants(mf);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1350, REQ-TC-1353
+/// Whether `code` has a volatile access to a memory-mapped register.
+fn accesses_iop(code: &[MI]) -> bool {
+    code.iter()
+        .any(|m| matches!(m, MI::Multi(_)) && iop_step(m))
 }
 
 // TRLC-LINKS: REQ-TC-053
@@ -582,25 +663,7 @@ fn cache_iop_constants(mf: &mut MFunc) {
 /// index register is free.
 pub fn pool(mf: &mut MFunc, sym: &str) -> Option<Pool> {
     let handler = mf.interrupt || mf.fast_interrupt;
-    if std::env::var("SHARC_CC_DROP_IMM").map_or(true, |v| v != "0") {
-        if sir::clock::settings::switch_on("SHARC_CC_IMM_FLOW") {
-            let size_iop = mf.opt_size
-                && mf
-                    .insts
-                    .iter()
-                    .any(|m| matches!(m, MI::Multi(_)) && iop_step(m));
-            // Handlers save exactly the registers used before this pass. They
-            // may omit redundant loads, but cannot take another scratch register.
-            if !handler || size_iop {
-                drop_repeated_immediates_flow(mf);
-            }
-            if size_iop && !handler {
-                cache_iop_constants(mf);
-            }
-        } else if !handler {
-            drop_repeated_immediates(mf);
-        }
-    }
+    drop_repeated(mf, handler);
     if handler {
         return None;
     }
