@@ -11,6 +11,9 @@ use crate::ir::*;
 use crate::verify::idoms;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod runtime;
+use runtime::{reduce_runtime_stride, share_runtime_index};
+
 /// Single-latch natural loop with plain `br` entry and latch edges.
 struct SimpleLoop {
     h: usize,
@@ -76,174 +79,6 @@ fn strength_reduce_one(f: &mut Function) -> bool {
         }
     }
     false
-}
-
-// TRLC-LINKS: REQ-TC-053, REQ-TC-216
-/// When two streams use both j and j + gap with a runtime increment,
-/// bias their bases once so all four accesses can use one modifier.
-fn share_runtime_index(f: &mut Function, lp: &SimpleLoop) -> bool {
-    let &[entry] = lp.entries.as_slice() else {
-        return false;
-    };
-    let Term::Br(next) = &f.blocks[lp.latch].term else {
-        return false;
-    };
-    for (k, &p) in f.blocks[lp.h].params.iter().enumerate() {
-        if f.ty(p) != Type::U32 {
-            continue;
-        }
-        let Some((block, pos)) = def_of(f, next.args[k]) else {
-            continue;
-        };
-        let step = &f.blocks[block].insts[pos];
-        if step.op != Opcode::Add
-            || step.flags.sat
-            || step.args[0] != p
-            || const_of(f, step.args[1]).is_some()
-            || defined_in_body(f, &lp.body, step.args[1])
-        {
-            continue;
-        }
-        for &b in &lp.body {
-            let mut plain = BTreeSet::new();
-            let mut shifted = BTreeMap::<Value, BTreeMap<Value, Vec<usize>>>::new();
-            for (j, i) in f.blocks[b].insts.iter().enumerate() {
-                if i.op != Opcode::PtrAdd || defined_in_body(f, &lp.body, i.args[0]) {
-                    continue;
-                }
-                let base = i.args[0];
-                match match_ptradd_index(f, (&lp.body, p, Type::U32), i.args[1]) {
-                    Some((1, None, false, true)) => {
-                        plain.insert(base);
-                    }
-                    Some((1, Some(gap), false, true)) if const_of(f, gap).is_none() => {
-                        shifted
-                            .entry(gap)
-                            .or_default()
-                            .entry(base)
-                            .or_default()
-                            .push(j);
-                    }
-                    _ => {}
-                }
-            }
-            for (gap, bases) in shifted {
-                if bases.len() != 2 || !bases.keys().all(|base| plain.contains(base)) {
-                    continue;
-                }
-                let mut index = Vec::new();
-                let idx = Emitter { f, out: &mut index }.push(Opcode::Conv, Type::I32, vec![p]);
-                let mut out = Vec::new();
-                let mut em = Emitter { f, out: &mut out };
-                let off = em.push(Opcode::Conv, Type::I32, vec![gap]);
-                for (base, uses) in bases {
-                    let ptr = em.push(Opcode::PtrAdd, em.f.ty(base), vec![base, off]);
-                    for j in uses {
-                        em.f.blocks[b].insts[j].args = vec![ptr, idx];
-                    }
-                }
-                f.blocks[entry].insts.extend(out);
-                f.blocks[b].insts.splice(0..0, index);
-                super::licm(f);
-                return true;
-            }
-        }
-    }
-    false
-}
-
-// TRLC-LINKS: REQ-TC-053, REQ-TC-216
-/// For a zero-based unit counter, `base + (i * stride) * width` starts at
-/// base. Compute the word stride once, sharing one pointer across fields.
-fn reduce_runtime_stride(f: &mut Function, lp: &SimpleLoop) -> bool {
-    let &[entry] = lp.entries.as_slice() else {
-        return false;
-    };
-    let (Term::Br(init), Term::Br(next)) = (&f.blocks[entry].term, &f.blocks[lp.latch].term) else {
-        return false;
-    };
-    for &b in &lp.body {
-        for pa in &f.blocks[b].insts {
-            if pa.op != Opcode::PtrAdd || defined_in_body(f, &lp.body, pa.args[0]) {
-                continue;
-            }
-            let Some((stride, width)) = runtime_stride(f, lp, (init, next), pa.args[1]) else {
-                continue;
-            };
-            let (base, pt) = (pa.args[0], pa.ty.unwrap());
-            let fields: BTreeSet<_> = lp
-                .body
-                .iter()
-                .flat_map(|&j| &f.blocks[j].insts)
-                .filter(|i| {
-                    i.op == Opcode::PtrAdd
-                        && i.args[0] == base
-                        && runtime_stride(f, lp, (init, next), i.args[1]) == Some((stride, width))
-                })
-                .filter_map(|i| i.result)
-                .collect();
-            let mut out = Vec::new();
-            let mut em = Emitter { f, out: &mut out };
-            let s = if em.f.ty(stride) == Type::U32 {
-                em.push(Opcode::Conv, Type::I32, vec![stride])
-            } else {
-                stride
-            };
-            let width = em.konst(Type::I32, width);
-            let step = em.push(Opcode::Mul, Type::I32, vec![s, width]);
-            f.blocks[entry].insts.extend(out);
-            let q = f.add_param(Block(lp.h as u32), pt);
-            let map = fields
-                .into_iter()
-                .map(|v| (v, q))
-                .collect::<BTreeMap<_, _>>();
-            for &j in &lp.body {
-                f.blocks[j]
-                    .insts
-                    .retain(|i| !i.result.is_some_and(|v| map.contains_key(&v)));
-            }
-            apply_subst(f, &map);
-            let mut out = Vec::new();
-            let qn = Emitter { f, out: &mut out }.push(Opcode::PtrAdd, pt, vec![q, step]);
-            f.blocks[lp.latch].insts.extend(out);
-            for (j, v) in [(entry, base), (lp.latch, qn)] {
-                if let Term::Br(t) = &mut f.blocks[j].term {
-                    t.args.push(v);
-                }
-            }
-            return true;
-        }
-    }
-    false
-}
-
-// TRLC-LINKS: REQ-TC-053, REQ-TC-216
-fn runtime_stride(
-    f: &Function,
-    lp: &SimpleLoop,
-    (init, next): (&Target, &Target),
-    idx: Value,
-) -> Option<(Value, i64)> {
-    let inst = |v| def_of(f, v).map(|(b, k)| &f.blocks[b].insts[k]);
-    let scale = inst(idx)?;
-    if scale.op != Opcode::Mul || scale.flags.sat || scale.ty != Some(Type::I32) {
-        return None;
-    }
-    let width = const_of(f, scale.args[1])?;
-    let mut mul = inst(scale.args[0])?;
-    if mul.op == Opcode::Conv && f.ty(mul.args[0]) == Type::U32 && !mul.flags.sat {
-        mul = inst(mul.args[0])?;
-    }
-    if mul.op != Opcode::Mul || mul.flags.sat {
-        return None;
-    }
-    let (p, stride) = (mul.args[0], mul.args[1]);
-    let k = f.blocks[lp.h].params.iter().position(|&v| v == p)?;
-    (matches!(f.ty(p), Type::U32 | Type::I32)
-        && const_of(f, init.args[k]) == Some(0)
-        && counter_step(f, p, next.args[k]) == Some(1)
-        && !defined_in_body(f, &lp.body, stride))
-    .then_some((stride, width))
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-216
@@ -445,17 +280,24 @@ fn match_ptradd_index(
         let (sign, inv, inv_minus) = linear_index(f, (body, p), i.args[0])?;
         return Some((sign, inv, inv_minus, true));
     }
-    // Struct indexing converts the unsigned subscript before scaling by
-    // the row size. Modular multiplication preserves the same low 32 bits
-    // whether the conversion is before or after the multiply.
+    let (c, minus) = scaled_cast(f, p, (idx, i))?;
+    Some((c, None, minus, true))
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// The factor of `idx`, the instruction `i` on the converted counter `p`, and whether it is a
+/// negation. Struct indexing converts the unsigned subscript before scaling by the row size.
+/// Modular multiplication preserves the same low 32 bits whether the conversion is before or
+/// after the multiply.
+fn scaled_cast(f: &Function, p: Value, (idx, i): (Value, &Inst)) -> Option<(i64, bool)> {
     if !matches!(i.op, Opcode::Neg | Opcode::Mul | Opcode::Shl) || i.flags.sat {
         return None;
     }
     let cast = *i.args.iter().find(|&&a| counter_cast(f, a, p))?;
     if i.op == Opcode::Neg {
-        return Some((-1, None, true, true));
+        return Some((-1, true));
     }
-    scaled_counter(f, cast, idx).map(|c| (c, None, false, true))
+    scaled_counter(f, cast, idx).map(|c| (c, false))
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-216
@@ -770,6 +612,35 @@ pub fn merge_pointer_ivs(f: &mut Function) {
 }
 
 // TRLC-LINKS: REQ-TC-243
+/// The two local arrays that `a` and `b` allocate, and their size, if it is small and the
+/// same and neither needs a special alignment.
+fn equal_arrays(a: &Inst, b: &Inst) -> Option<(Value, Value, i64)> {
+    let plain = |i: &Inst| i.op == Opcode::Stack && !i.flags.al;
+    match a.imm {
+        Imm::Int(n @ 2..=31) if plain(a) && plain(b) && a.imm == b.imm => {
+            Some((a.result?, b.result?, n))
+        }
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-243
+/// The addresses derived from array `v` serve only plain loads, stores and offsets.
+fn only_accessed(f: &Function, v: Value) -> bool {
+    use Opcode::*;
+    let Some(may) = crate::noalias::derived(f, v) else {
+        return false;
+    };
+    let derived = |p: &Value| may[p.0 as usize];
+    let access = |i: &Inst| !i.flags.al && matches!(i.op, PtrAdd | Load | Store);
+    let returned = |b: &BlockData| matches!(&b.term, Term::Ret(Some(r)) if derived(r));
+    f.blocks.iter().all(|b| {
+        let mut users = b.insts.iter().filter(|i| i.args.iter().any(derived));
+        !returned(b) && users.all(access)
+    })
+}
+
+// TRLC-LINKS: REQ-TC-243
 /// Two small, private arrays traversed in lockstep can share a cursor if we
 /// give them a fixed displacement. Never expose the new layout to address
 /// comparisons, escaping pointers or accesses requiring special alignment.
@@ -783,38 +654,14 @@ fn pack_local_streams(f: &mut Function, lp: &MergeLoop) {
             (offset == 0 && terms.len() == 1 && terms.get(&slot) == Some(&1)).then_some(stride)
         })
     };
-    let private = |v| {
-        crate::noalias::derived(f, v).is_some_and(|may| {
-            let derived = |p: &Value| may[p.0 as usize];
-            f.blocks.iter().all(|b| {
-                !matches!(&b.term, Term::Ret(Some(r)) if derived(r))
-                    && b.insts.iter().all(|i| {
-                        !i.args.iter().any(derived)
-                            || (!i.flags.al
-                                && matches!(i.op, Opcode::PtrAdd | Opcode::Load | Opcode::Store))
-                    })
-            })
-        })
-    };
     let pair = f.blocks[0]
         .insts
         .windows(2)
         .enumerate()
         .find_map(|(idx, w)| {
-            let (a, b) = (&w[0], &w[1]);
-            if a.op != Opcode::Stack
-                || b.op != Opcode::Stack
-                || a.flags.al
-                || b.flags.al
-                || a.imm != b.imm
-            {
-                return None;
-            }
-            let Imm::Int(n @ 2..=31) = a.imm else {
-                return None;
-            };
-            let (x, y) = (a.result?, b.result?);
-            (step(x)? == step(y)? && private(x) && private(y)).then_some((idx, x, n))
+            let (x, y, n) = equal_arrays(&w[0], &w[1])?;
+            let lockstep = step(x)? == step(y)?;
+            (lockstep && only_accessed(f, x) && only_accessed(f, y)).then_some((idx, x, n))
         });
     let Some((idx, x, n)) = pair else { return };
     let offset = f.new_value(Type::I32);
