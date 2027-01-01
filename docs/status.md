@@ -1,6 +1,10 @@
 # Mixer firmware status
 
-All results are from simulators. We have not tested on a real X32. Both the open toolchain and CCES built the X32 firmware with the same change to how it clears memory.
+**All results are from simulators. Nothing here has run on a real X32, WING or any other board.** Both the open toolchain and CCES built the X32 firmware with the same change to how it clears memory.
+
+The cycle and size comparisons with CCES below were measured by the authors of the mixer
+firmware (reported in commit b64a576, 31 December 2026). Passes changed since then and the
+comparisons were not repeated.
 
 ## What works
 
@@ -10,7 +14,7 @@ All results are from simulators. We have not tested on a real X32. Both the open
 - X32 DSP1 used fewer cycles than CCES in all four scenes: 20,933 / 26,561 / 28,917 / 57,590 versus 22,520 / 28,144 / 30,509 / 59,259 at the same clocks and SDRAM settings. The image used 4,831 program words versus 5,085. Gate and compressor processing beat CCES on both targets.
 - X32 DSP2 used fewer cycles than CCES at peak and on average in all 22 scenes. The full rack peaked at 27,983 cycles per block versus 29,510. The image used 11,987 program words versus 12,037. All 40 output files matched the reference run, with no glitches.
 - All four [WING bypass images](../tools/wing/README.md) booted in simulation, passed the audio transfer checks and stopped transmitting on overrun. Mixer and effects callbacks also run in separate test programs.
-- The workspace suite passed, including separate host comparisons using glibc for decimal formatting, x86-64 for reference audio kernels and GCC for bit-field promotion rules.
+- The test suite has separate host comparisons, using glibc for decimal formatting, x86-64 for reference audio kernels and GCC for bit-field promotion rules.
 
 ## What is missing
 

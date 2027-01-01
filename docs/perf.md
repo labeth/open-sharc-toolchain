@@ -935,7 +935,7 @@ same output.
 - WaveNet's convolution loop still computes `w[i*K + t]` for t = 1, 2 as `i*3 + t` with an
   integer multiply in every iteration. Offsets 1 and 2 from the stepped pointer would save
   about 8 of its 19 instructions (sir strength reduction, not the allocator).
-- On ADSP-2137x and ADSP-21489, speed builds reload a spilled threshold before a loop
+- On the processors with the five-stage pipeline, speed builds reload a spilled threshold before a loop
   when only scalar floating-point comparisons read it and the loop never defines it.
   Hoisting other slots too (`SHARC_CC_SPILL_HOIST=1`) can displace loop-carried values:
   LSTM took 450 017 cycles and WaveNet 1 486 141 with that setting.

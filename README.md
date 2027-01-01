@@ -207,7 +207,8 @@ stalls came from, and the cycles spent in each function and hardware loop.
 | `-ffast-math`, with any of them | quick division of `float`, sums in another order |
 
 The run-time library is the same at every setting. With `-ffast-math` a quotient of two `float`
-values is up to 3 units in the last place off in the simulator and up to 4 on a chip, and `x / 0` is
+values is up to 3 units in the last place off in the simulator; with any start value the manual
+allows a chip it is at most 4. And `x / 0` is
 not a number. A whole quotient can therefore come out just below the whole number, and
 `(int)(a / b)` or `floorf(a / b)` one lower than without it. Add half a step before you round down, or
 leave the option out where that counts.
@@ -419,7 +420,7 @@ The design decisions are recorded in `docs/architecture.md` and `model/decisions
 
 ## Status
 
-Usable and tested, still young. Both chips are supported from C to boot stream. The latest
+Usable and tested, still young. All four processors are supported from C to boot stream. The latest
 release is v0.4.0. All testing so far is on the simulator: nothing in this repository has been
 verified on a real chip yet.
 
