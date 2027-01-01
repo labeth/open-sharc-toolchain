@@ -1608,6 +1608,21 @@ impl Parser<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-051
+    /// Folds the count of a call of the block operation `callee`: counts such as
+    /// BLOCK * sizeof(float) are constants for block lowering then.
+    fn fold_block_count(&mut self, callee: &Expr, args: &mut [Expr]) {
+        let (Some(id), [_, _, count]) = (callee.direct_callee(), args) else {
+            return;
+        };
+        if !self.sym(id).attrs.iter().any(|a| a.name == "sharc_block") {
+            return;
+        }
+        if let Some((n, _)) = self.eval_int(count) {
+            count.kind = ExprKind::IntConst(n);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
     fn call(&mut self, callee: Expr, loc: Loc) -> Expr {
         let args = self.call_arguments();
         let f = self.rvalue(callee);
@@ -1630,14 +1645,7 @@ impl Parser<'_> {
             );
         }
         let mut conv = self.convert_arguments(&ft, args);
-        // Expose counts such as BLOCK * sizeof(float) to block lowering.
-        if let (Some(id), [_, _, count]) = (f.direct_callee(), conv.as_mut_slice()) {
-            if self.sym(id).attrs.iter().any(|a| a.name == "sharc_block") {
-                if let Some((n, _)) = self.eval_int(count) {
-                    count.kind = ExprKind::IntConst(n);
-                }
-            }
-        }
+        self.fold_block_count(&f, &mut conv);
         let ret = ft.ret.clone();
         if !ret.is_void() && !self.is_complete(&ret) {
             self.error(loc, "calling function with incomplete return type");

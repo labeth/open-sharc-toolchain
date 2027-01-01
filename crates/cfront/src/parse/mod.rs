@@ -507,20 +507,25 @@ impl<'f> Parser<'f> {
     // ---------------------------------------------------------------
 
     // TRLC-LINKS: REQ-TC-051
+    /// General optimization pragmas set a file default, not a property
+    /// of the next symbol (which may only be a prototype).
+    fn note_size_pragmas(&mut self) {
+        for p in &self.pending_pragmas {
+            match p.name.as_str() {
+                "optimize_for_space" => self.pragma_size = Some(true),
+                "optimize_for_speed" => self.pragma_size = Some(false),
+                "optimize_as_cmd_line" => self.pragma_size = None,
+                _ => {}
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
     pub fn translation_unit(&mut self) {
         while !self.at_eof() && !self.too_many_errors() {
             let start = self.pos;
             self.take_pragmas();
-            // General optimization pragmas set a file default, not a property
-            // of the next symbol (which may only be a prototype).
-            for p in &self.pending_pragmas {
-                match p.name.as_str() {
-                    "optimize_for_space" => self.pragma_size = Some(true),
-                    "optimize_for_speed" => self.pragma_size = Some(false),
-                    "optimize_as_cmd_line" => self.pragma_size = None,
-                    _ => {}
-                }
-            }
+            self.note_size_pragmas();
             if self.at_eof() {
                 break;
             }
