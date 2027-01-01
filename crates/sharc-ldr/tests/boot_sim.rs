@@ -665,6 +665,40 @@ fn adsp21489_starts_sdram_before_the_first_store() {
     assert_eq!(core.read_dm32(0xb2000), Some(0x12345678));
 }
 
+/// A program with more zeroed data than the SPI receive buffer bridges.
+const APP_ZEROS: &str = r#"
+.global _start
+.section .ivt
+            nop; nop; nop; nop; nop;
+            jump _start;
+            .space 0x100 - 6
+.section .text
+_start:     r0 = dm(val);
+            dm(out) = r0;
+done:       jump done;
+.section .bss
+zbuf:       .space 5000                 // the host sends on while the kernel stores this
+.section .data
+val:        .word 21
+out:        .space 1
+            .space 40                   // room for the DDR2 power-up padding of the stream
+            .word 4
+"#;
+
+// TRLC-LINKS: REQ-TC-030, REQ-TC-031
+/// The SPI host does not wait while the kernel stores zeros: no word of the next block is lost.
+#[test]
+fn boot_stream_with_many_zeros_loses_no_word() {
+    let (exe, words) = build(APP_ZEROS, sharc_ld::memory::ADSP21469, DDR2);
+    let (mut core, mut bus) = boot_stream(&words, &[]);
+    core.run(&mut bus, 200_000, None);
+    let sym = |n: &str| exe.symbols.iter().find(|s| s.name == n).unwrap().value;
+    assert_eq!(core.core.pc, sym("done"));
+    assert_eq!(core.read_dm32(sym("out")), Some(21));
+    let zeros = (0..5000).map(|k| core.read_dm32(sym("zbuf") + k));
+    assert!(zeros.into_iter().all(|v| v == Some(0)));
+}
+
 /// The last instructions and events of a core, kept by its trace hook.
 type TraceLog = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>;
 
