@@ -32,49 +32,70 @@ pub type Window = (Reg, Reg, i32);
 /// Give dense argument fields a signed six-bit window before allocation. An
 /// argument used only for field reads can then reuse its own index register.
 pub(crate) fn argument_windows(mf: &mut MFunc) {
-    use crate::mir::Class;
-    if !crate::target::five_stage() || !enabled() || mf.interrupt || mf.fast_interrupt {
+    if !crate::target::five_stage() || !enabled() {
         return;
     }
-    let mut args = Vec::new();
-    for (k, mi) in mf.insts.iter().enumerate().skip(1) {
-        let MI::Mov(None, r @ Reg::V(_), Reg::R(_)) = mi else {
-            break;
-        };
-        if matches!(mf.class_of(*r), Some(Class::I1 | Class::I2)) {
-            args.push((k, *r));
-        }
-    }
+    let args = argument_pointers(mf);
     if args.is_empty() || !circular_regs(mf).is_empty() {
         return;
     }
     for (k, base) in args.into_iter().rev() {
-        // Keep sparse fields on the original base: extending a second
-        // pointer's lifetime can cost more spills than the loads save.
-        let far = mf
-            .insts
-            .iter()
-            .filter(|mi| matches!(mi, MI::Ld(_, _, Addr::Off(b, 32..=63)) if *b == base))
-            .count();
-        if far <= 16
-            || mf.insts[k + 1..].iter().any(|mi| {
-                matches!(mi, MI::St(_, _, Addr::Off(b, _)) if *b == base)
-                    || mi.defs_uses().0.contains(&base)
-            })
-        {
-            continue;
+        if dense_reads(&mf.insts, k, base) {
+            move_reads(mf, k, base);
         }
-        let w = mf.vreg_like(base);
-        for mi in &mut mf.insts[k + 1..] {
-            if let MI::Ld(_, _, Addr::Off(b, o @ 0..=63)) = mi {
-                if *b == base {
-                    *b = w;
-                    *o -= 32;
-                }
-            }
-        }
-        mf.insts.insert(k + 1, MI::Modify(w, base, 32));
     }
+}
+
+// TRLC-LINKS: REQ-TC-334
+/// Lets the short reads through `base` after `k` go through a window 32 words on.
+fn move_reads(mf: &mut MFunc, k: usize, base: Reg) {
+    let w = mf.vreg_like(base);
+    for mi in &mut mf.insts[k + 1..] {
+        match mi {
+            MI::Ld(_, _, Addr::Off(b, o @ 0..=63)) if *b == base => {
+                *b = w;
+                *o -= 32;
+            }
+            _ => {}
+        }
+    }
+    mf.insts.insert(k + 1, MI::Modify(w, base, 32));
+}
+
+// TRLC-LINKS: REQ-TC-334
+/// The pointer arguments of `mf`: where each gets its virtual register, and that register. An
+/// interrupt handler has none.
+fn argument_pointers(mf: &MFunc) -> Vec<(usize, Reg)> {
+    use crate::mir::Class;
+    if mf.interrupt || mf.fast_interrupt {
+        return Vec::new();
+    }
+    mf.insts
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map_while(|(k, mi)| match mi {
+            MI::Mov(None, r @ Reg::V(_), Reg::R(_)) => Some((k, *r)),
+            _ => None,
+        })
+        .filter(|(_, r)| matches!(mf.class_of(*r), Some(Class::I1 | Class::I2)))
+        .collect()
+}
+
+// TRLC-LINKS: REQ-TC-334
+/// Whether the argument `base`, set at `k`, is only read through, and at many far fields.
+/// Keep sparse fields on the original base: extending a second
+/// pointer's lifetime can cost more spills than the loads save.
+fn dense_reads(insts: &[MI], k: usize, base: Reg) -> bool {
+    let far = insts
+        .iter()
+        .filter(|mi| matches!(mi, MI::Ld(_, _, Addr::Off(b, 32..=63)) if *b == base))
+        .count();
+    let changes = |mi: &MI| {
+        matches!(mi, MI::St(_, _, Addr::Off(b, _)) if *b == base)
+            || mi.defs_uses().0.contains(&base)
+    };
+    far > 16 && !insts[k + 1..].iter().any(changes)
 }
 
 thread_local! {
