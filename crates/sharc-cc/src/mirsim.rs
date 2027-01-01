@@ -314,10 +314,18 @@ fn float2(op: &Op2, (fa, fb): (u64, u64), fm: FMode) -> u64 {
         Op2::FSub => arith::fsub(fa, fb, fm),
         Op2::FAbsAdd => arith::fabs(arith::fadd(fa, fb, fm), b),
         Op2::FAbsSub => arith::fabs(arith::fsub(fa, fb, fm), b),
+        Op2::FMul => arith::fmul(fa, fb, fm),
+        _ => fselect(op, (fa, fb), b),
+    }
+}
+
+/// The two-operand float computations that pick one of the operands or its sign.
+// TRLC-LINKS: REQ-TC-052
+fn fselect(op: &Op2, (fa, fb): (u64, u64), b: arith::Boundary) -> u64 {
+    match op {
         Op2::FMin => arith::fmin(fa, fb, b),
         Op2::FMax => arith::fmax(fa, fb, b),
         Op2::FCopysign => arith::fcopysign(fa, fb, b),
-        Op2::FMul => arith::fmul(fa, fb, fm),
         _ => fclip(fa, fb, b),
     }
 }
@@ -640,10 +648,17 @@ impl<'a> Sim<'a> {
             Reg::R(n) => fixr(self.r[n as usize]),
             Reg::I(n) => self.i[n as usize],
             Reg::M(n) => self.m[n as usize],
-            Reg::Sys(Sys::L(n)) => self.l[n as usize],
-            Reg::Sys(Sys::B(n)) => self.b[n as usize],
-            Reg::Sys(s) => *self.sys.get(&s).unwrap_or(&0),
+            Reg::Sys(s) => self.sys_read(s),
             _ => 0,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    fn sys_read(&self, s: Sys) -> u32 {
+        match s {
+            Sys::L(n) => self.l[n as usize],
+            Sys::B(n) => self.b[n as usize],
+            s => *self.sys.get(&s).unwrap_or(&0),
         }
     }
 
@@ -725,11 +740,7 @@ impl<'a> Sim<'a> {
 
     fn addr(&mut self, a: &Addr) -> Result<(u32, Option<(u8, u32)>), Stop> {
         Ok(match a {
-            Addr::Abs(s, o) if s.is_empty() => (*o as u32, None),
-            Addr::Abs(s, o) => match self.sym.get(s) {
-                Some(x) => (x.1.wrapping_add(*o as u32), None),
-                None => return Err(Stop::Error(format!("unknown symbol {}", s))),
-            },
+            Addr::Abs(s, o) => (self.symbol(s)?.wrapping_add(*o as u32), None),
             Addr::Off(Reg::I(n), o) => (self.i[*n as usize].wrapping_add(*o as u32), None),
             Addr::Post(Reg::I(n), Reg::M(m)) => {
                 (self.i[*n as usize], Some((*n, self.m[*m as usize])))
@@ -740,6 +751,16 @@ impl<'a> Sim<'a> {
             }
             a => return Err(Stop::Error(format!("bad address {:?}", a))),
         })
+    }
+
+    /// The address of the symbol `s` (0 for none: an absolute address).
+    // TRLC-LINKS: REQ-TC-052
+    fn symbol(&self, s: &str) -> Result<u32, Stop> {
+        if s.is_empty() {
+            return Ok(0);
+        }
+        let known = self.sym.get(s).map(|x| x.1);
+        known.ok_or_else(|| Stop::Error(format!("unknown symbol {}", s)))
     }
 
     fn post(&mut self, upd: Option<(u8, u32)>) {
@@ -1594,15 +1615,29 @@ impl<'a> Sim<'a> {
                 let v = self.imm(imm)?;
                 self.reg_write(*d, v);
             }
-            MI::Ld(d, pm, a) => self.load_sisd(*d, *pm, a)?,
-            MI::LdIf(cc, d, pm, a) => {
-                if self.cond(*cc) {
-                    self.load_sisd(*d, *pm, a)?;
-                }
-            }
-            MI::St(s, pm, a) => self.store_sisd(pc, (*s, *pm, a))?,
             MI::Nop | MI::PushSts | MI::PopSts | MI::Vol(_) => {}
+            m => return self.exec_memory(m, pc),
+        }
+        Ok(())
+    }
+
+    /// The loads and stores of SISD mode ([`Self::exec_sisd`]).
+    // TRLC-LINKS: REQ-TC-052
+    fn exec_memory(&mut self, mi: &MI, pc: usize) -> Result<(), Stop> {
+        match mi {
+            MI::Ld(d, pm, a) => self.load_sisd(*d, *pm, a)?,
+            MI::LdIf(cc, d, pm, a) => self.load_if(*cc, (*d, *pm, a))?,
+            MI::St(s, pm, a) => self.store_sisd(pc, (*s, *pm, a))?,
             m => return self.exec_lanes(m),
+        }
+        Ok(())
+    }
+
+    /// A load where `cc` holds.
+    // TRLC-LINKS: REQ-TC-052
+    fn load_if(&mut self, cc: Cc, (d, pm, a): (Reg, bool, &Addr)) -> Result<(), Stop> {
+        if self.cond(cc) {
+            self.load_sisd(d, pm, a)?;
         }
         Ok(())
     }
