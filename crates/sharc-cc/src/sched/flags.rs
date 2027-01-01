@@ -11,7 +11,8 @@
 //! reader. A dead write must only stay out of the live ranges (from a live write to its last
 //! reader): it keeps its place between the reader before it and the live write after it
 //! (the reader may share its instruction, as all parts read before any part writes,
-//! PGR 3-34; a conditional computation both reads and writes and is never dead). The live
+//! PGR 3-34; a conditional computation both reads and writes and is never dead; an addition
+//! with carry reads, whether its own write is dead or not). The live
 //! writes and their readers keep the full register-like order among themselves, so the
 //! live ranges stay in their cyclic order across iterations and each dead write stays in
 //! its gap.
@@ -69,16 +70,6 @@ fn collect_flag_spans(body: &[MI], (w, g): (usize, u8), spans: &mut Vec<(u8, usi
 /// An unconditional computation (a conditional one may leave the flags unchanged).
 fn writes_always(mi: &MI, g: u8) -> bool {
     !matches!(mi, MI::Comp(Some(_), _)) && flags_written(mi).contains(&g)
-}
-
-// TRLC-LINKS: REQ-TC-423
-/// What operation `k` does to group `g`: read (including a conditional write), write, or
-/// nothing.
-fn event(mi: &MI, g: u8) -> Option<bool> {
-    if flag_read(mi) == Some(g) {
-        return Some(true);
-    }
-    flags_written(mi).contains(&g).then_some(false)
 }
 
 // TRLC-LINKS: REQ-TC-423
@@ -141,8 +132,8 @@ pub(super) fn gap_edges(body: &[MI], dead: &Dead) -> Vec<Edge> {
 /// schedules) and before the next live write after `k`.
 fn gap_of((body, dead): (&[MI], &Dead), (k, g): (usize, u8)) -> Vec<Edge> {
     let n = body.len();
-    let live = |j: usize| event(&body[j], g).is_some() && !dead[j].contains(&g);
-    let writes = |j: usize| flags_written(&body[j]).contains(&g);
+    let writes = |j: usize| flags_written(&body[j]).contains(&g) && !dead[j].contains(&g);
+    let live = |j: usize| writes(j) || flag_read(&body[j]) == Some(g);
     let mut out = Vec::new();
     for d in 1..n {
         let j = (k + n - d) % n;
@@ -211,5 +202,18 @@ mod tests {
         for want in [[2, 3, 1, 0], [3, 1, 1, 1], [2, 0, 1, 1], [0, 1, 1, 0]] {
             assert!(got.contains(&want), "{:?} not in {:?}", want, got);
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-423
+    #[test]
+    fn nothing_comes_between_a_carry_and_its_addition() {
+        // 0: R0 = R0 + R1 (live: the carry); 1: R2 = R2 + R3 + CI (reads it; its own write is
+        // dead); 2: R4 = R4 + R1 (dead)
+        let high = Comp::Op2(Op2::AddCi, Reg::R(2), Reg::R(2), Reg::R(3));
+        let body = vec![alu(0, 0, 1), MI::Comp(None, high), alu(4, 4, 1)];
+        let dead = dead_writes(&body);
+        assert!(dead[0].is_empty() && !dead[1].is_empty());
+        let e = gap_edges(&body, &dead);
+        assert!(e.iter().any(|x| (x.from, x.to, x.dist) == (1, 2, 0)));
     }
 }
