@@ -270,7 +270,6 @@ const unsigned __sharc_libm_atan_k[] = {
     0x3ee00000u, 0x3f800000u, 0x3f300000u, /* 7/16, 1, 11/16 */
     0x3d386934u, 0xbdab2b1au, 0x3de1c1b3u, 0xbe123adcu, 0x3e4ccc63u, 0xbeaaaaaau,
     0xb33bbd2eu, 0x3fc90fdbu,
-    0x40000000u, 0x32000000u, 103u,
 };
 
 /* For a > 16/7 the reduction is just 1/a. Use the compiler's biased
@@ -330,7 +329,7 @@ ATAN_POLY(", R6 = DM(-4, I6)")
 "    R12 = 0x40124926;\n" /* first a with RN(7a/16) > 1 */
 "    COMP(R0, R12), R12 = R0;\n"
 "    IF LT JUMP .L_atan_mid (DB);\n"
-"    I4 = ___sharc_libm_atan_k + 11;\n"
+"    I4 = ___sharc_libm_atan2_k + 9;\n"
 "    R2 = 0x4d800000;\n"
 "    COMP(R12, R2), R8 = DM(I4, M6);\n"
 "    IF GE JUMP .L_atan_limit;\n"
@@ -401,7 +400,7 @@ ATAN_POLY("")
 const unsigned __sharc_libm_atan2_k[] = {
     0x2b800000u, 0x53800000u, 0x3ee00000u, 0x3f300000u, 0x3f000000u,
     0x3eed6338u, 0x31ac376au, 0x3f490fdbu, 0xb2bbbd2eu,
-    0x40000000u, 0x32000000u,
+    0x40000000u, 0x32000000u, 103u, /* atanf reads the three too */
 };
 asm(
 "    .global _atan2f;\n"

@@ -209,18 +209,20 @@ float log1pf(float x)
 
 #ifdef __SHARC__
 /* Constants in DM load order: range check, reduction, ln2 head and tail,
- * polynomial. The PM port walks the bin while DM supplies coefficients. */
-#define LOG_CONSTANTS \
-    0x00800000u, 0x7f000000u, 0x3f340000u, 3u, 0xff800000u, 0xfffffe00u, \
-    0x3f800000u, 0x3f317200u, 0x35bfbe8eu, \
-    0x3e4ccccdu, 0xbe800000u, 0x3eaaaaabu, 0xbf000000u
-/* Both log kernels read the same prefix. Keep the stream independently
- * placeable from instruction fetch; only log10f reads the last four words. */
-__attribute__((section(".rodata.logf"))) const unsigned __sharc_libm_logf_k[] = {
-    LOG_CONSTANTS,
-    /* mask, 1/ln10 head (0x1.bccp-2), tail, rounded sum (decimal: spell checker) */
-    0xfffff000u, 1054760960u, 0xb804ead9u, 1054759897u,
+ * polynomial, then for log10f, log2f and powf the mask and one triple:
+ * 1/ln 10 or 1/ln 2 as head, tail and rounded sum. The PM port walks the
+ * bin while DM supplies coefficients. */
+const unsigned __sharc_libm_log_k[] = {
+    0x00800000u, 0x7f000000u, 0x3f340000u, 3u, 0xff800000u, 0xfffffe00u,
+    0x3f800000u, 0x3f317200u, 0x35bfbe8eu,
+    0x3e4ccccdu, 0xbe800000u, 0x3eaaaaabu, 0xbf000000u,
+    0xfffff000u,
+    0x3fb8b000u, 0xb9389ad4u, 0x3fb8aa3bu, /* 0x1.716p+0 */
+    1054760960u, 0xb804ead9u, 1054759897u, /* 0x1.bccp-2 (decimal: spell checker) */
 };
+/* Step over the mask to the triple. */
+#define LOG_TO_LOG2 "1"
+#define LOG_TO_LOG10 "4"
 
 /* Keep R4 intact until the tail jump to the C special cases. */
 #define LOG_CHECK \
@@ -265,7 +267,7 @@ asm(
 "    .global _logf;\n"
 "    .type _logf, @function;\n"
 "_logf:\n"
-"    I4 = ___sharc_libm_logf_k;\n"
+"    I4 = ___sharc_libm_log_k;\n"
 LOG_CHECK
 LOG_PAIR
 "    F4 = F4 + F8, R13 = USTAT2;\n"
@@ -279,9 +281,9 @@ LOG_PAIR
 
 /* Finish lo in parallel with the head product, then libm_mul_split up
  * to the final add. powf keeps the two addends. */
-#define LOG_SPLIT \
+#define LOG_SPLIT(triple) \
 LOG_PAIR \
-"    F4 = F4 + F8, R0 = DM(I4, M6);\n" \
+"    F4 = F4 + F8, R0 = DM(I4, " triple ");\n" \
 "    F13 = F3 + F4, R4 = DM(I4, M6);\n" \
 "    R1 = R12 AND R0, R3 = DM(I4, M6);\n" \
 "    F0 = F1 * F4, F9 = F9 + F13;\n" \
@@ -294,25 +296,22 @@ asm(
 "    .global _log10f;\n"
 "    .type _log10f, @function;\n"
 "_log10f:\n"
-"    I4 = ___sharc_libm_logf_k;\n"
+"    I4 = ___sharc_libm_log_k;\n"
 LOG_CHECK
-LOG_SPLIT
+LOG_SPLIT(LOG_TO_LOG10)
 "    JUMP (M14, I12) (DB);\n"
 "    F0 = F0 + F1, R3 = DM(-2, I6);\n"
 "    RFRAME;\n"
 "    .size _log10f, . - _log10f;\n"
 );
 
-const unsigned __sharc_libm_powlog_k[] = {
-    LOG_CONSTANTS, 0xfffff000u, 0x3fb8b000u, 0xb9389ad4u, 0x3fb8aa3bu,
-};
 asm(
 "    .global _log2f;\n"
 "    .type _log2f, @function;\n"
 "_log2f:\n"
-"    I4 = ___sharc_libm_powlog_k;\n"
+"    I4 = ___sharc_libm_log_k;\n"
 LOG_CHECK
-LOG_SPLIT
+LOG_SPLIT(LOG_TO_LOG2)
 "    JUMP (M14, I12) (DB);\n"
 "    F0 = F0 + F1, R3 = DM(-2, I6);\n"
 "    RFRAME;\n"
@@ -325,7 +324,7 @@ asm(
 "    .global ___sharc_libm_powlog;\n"
 "    .type ___sharc_libm_powlog, @function;\n"
 "___sharc_libm_powlog:\n"
-LOG_SPLIT
+LOG_SPLIT(LOG_TO_LOG2)
 "    RTS (DB);\n"
 "    F2 = F0 + F1, R8 = DM(-2, I6);\n"
 "    F4 = F2 - F0;\n"

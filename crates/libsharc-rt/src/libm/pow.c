@@ -140,7 +140,7 @@ asm(
 "    .global _powf;\n"
 "    .type _powf, @function;\n"
 "_powf:\n"
-"    I4 = ___sharc_libm_powlog_k;\n"
+"    I4 = ___sharc_libm_log_k;\n"
 "    R0 = DM(I4, M6);\n"
 "    R2 = R4 - R0, R1 = DM(I4, M6);\n"
 "    COMPU(R2, R1);\n"
