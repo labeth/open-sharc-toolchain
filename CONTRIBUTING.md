@@ -15,6 +15,12 @@ linker description files, run-time sources), vendor firmware or anything derived
 vendor symbol names. Compatibility with public syntax (instruction mnemonics and register names
 as printed in the manuals) is fine.
 
+Facts learnt by observing how the vendor's tools behave (results of their simulator, or the
+layout of files they write) may be implemented, provided no vendor code, headers, libraries,
+linker files, disassembly or copied tables enter this repository. Every such fact must be
+marked in code and documentation as observed, naming the tool and version, and stating that it
+is not in a public manual and not confirmed on hardware.
+
 Every encoding or behaviour cites its manual page in a comment (e.g. `// PGR 10-12`).
 Ambiguities go to `docs/open-questions.md` with the page.
 

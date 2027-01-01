@@ -11,9 +11,12 @@
 //!   in [1, 2) (times 2) rounded to 23 fraction bits: |seed * x - 1| <= 1/257 < 2^-8 for every
 //!   input. Seed exponent -e - 1 (e: unbiased input exponent); every mantissa is below 2.
 //! - RSQRTS: indexed by the LSB of the biased exponent and the 6 MSBs of the fraction; entry is
-//!   1/sqrt of the lower endpoint, normalized and truncated to 7 fraction bits. This rounding
-//!   matches the CCES simulator in ADSP-21371 and ADSP-21489 tests, not yet confirmed on hardware.
-//!   PGR 11-43 specifies 4-bit accuracy, not rounding. Seed exponent -floor(e/2) - 1.
+//!   1/sqrt of the lower endpoint, normalized and truncated to 7 fraction bits: error < 2^-6.
+//!   Seed exponent -floor(e/2) - 1. PGR 11-43 gives an accuracy of 4 bits, not the values.
+//!   Observed: the results of the simulator of CrossCore Embedded Studio for the ADSP-21371 and
+//!   the ADSP-21489 (version not recorded; the other comparisons here name 2.12.1) are those of
+//!   this formula. It is not in a public manual and not confirmed on hardware. The compiler's
+//!   iterations need the 4 bits only, and no correctly rounded result depends on the seed.
 
 /// RECIPS seed fractions (23 bits), by the 7 MSBs of the input fraction:
 /// round((255 - 2k) * 2^23 / (257 + 2k)), that is round((4/(a+b) - 1) * 2^23).
@@ -109,7 +112,7 @@ mod tests {
                 let x = value(e, frac31);
                 let (se, sf) = rsqrts(e, frac31);
                 let r = (value(se, sf) * x.sqrt() - 1.0).abs();
-                assert!(r < 1.0 / 16.0, "RSQRTS e {e} frac {frac31:#x}: {r}");
+                assert!(r < 1.0 / 64.0, "RSQRTS e {e} frac {frac31:#x}: {r}");
             }
         }
         assert_eq!(recips(126, 0), None);
@@ -125,6 +128,55 @@ mod tests {
                 let scaled = 128.0 / (lower.sqrt() * 2f64.powi(se));
                 assert_eq!(value(0, sf) * 128.0, scaled.floor().min(255.0));
             }
+        }
+    }
+
+    /// The RSQRTS seed this model had before: the interval's midpoint, rounded to 4 fraction
+    /// bits. Another reading of the same 4 bits of accuracy.
+    fn midpoint_seed(e: i32, frac31: u64) -> f64 {
+        let m = 1.0 + ((frac31 >> 25) as f64 + 0.5) / 64.0;
+        let m = if e & 1 == 0 { m } else { 2.0 * m };
+        value(-e.div_euclid(2) - 1, 0) * (32.0 / m.sqrt()).round().min(31.0) / 16.0
+    }
+
+    /// Largest and mean error, relative to 2^-24, of `steps` steps of PGR 11-43 in single
+    /// precision.
+    fn newton(steps: u32, seed: impl Fn(i32, u64) -> f64) -> (f64, f64) {
+        let (mut state, mut worst, mut sum) = (1u64, 0f64, 0f64);
+        const N: u32 = 400_000;
+        for _ in 0..N {
+            state = state
+                .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                .wrapping_add(0x1405_7B7E_F767_814F);
+            #[allow(clippy::cast_possible_truncation, reason = "0..=252")]
+            let e = ((state >> 32) % 253) as i32 - 126;
+            let frac31 = state >> 41 << 8;
+            #[allow(clippy::cast_possible_truncation, reason = "single precision is meant")]
+            let (x, mut y) = (value(e, frac31) as f32, seed(e, frac31) as f32);
+            for _ in 0..steps {
+                y = 0.5 * y * (3.0 - x * y * y);
+            }
+            let error = (f64::from(y) * value(e, frac31).sqrt() - 1.0).abs() * 2f64.powi(24);
+            (worst, sum) = (worst.max(error), sum + error);
+        }
+        (worst, sum / f64::from(N))
+    }
+
+    // TRLC-LINKS: REQ-TC-050
+    #[test]
+    fn newton_steps_are_as_accurate_as_from_the_rounded_midpoint() {
+        let seed = |e, frac31| {
+            let (se, sf) = rsqrts(e, frac31);
+            value(se, sf)
+        };
+        for steps in 0..=3 {
+            let (new, old) = (newton(steps, seed), newton(steps, midpoint_seed));
+            eprintln!("{steps} steps: {new:?} from this seed, {old:?} from the midpoint");
+            // (rounding alone is left after three steps: the same within a hundredth)
+            assert!(
+                new.0 <= old.0 * 1.01 && new.1 <= old.1 * 1.01,
+                "{steps} steps"
+            );
         }
     }
 }
