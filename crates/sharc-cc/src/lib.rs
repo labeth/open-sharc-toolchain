@@ -1993,17 +1993,7 @@ fn finish_passes_fresh(
     used.extend(sregs.iter().copied());
     let wins = window_regs_with(&mf, &used, &sregs);
     used.extend(wins.iter().copied());
-    let used = &used;
-    hk.mir_stage("frame", &mut mf, |mf| frame::finish(mf, used))
-        .map_err(Unsupported)?;
-    hk.mir_stage("fstream", &mut mf, fstream::apply)
-        .map_err(Unsupported)?;
-    if !sregs.is_empty() {
-        hk.mir_stage("sstream", &mut mf, |mf| sstream::apply(mf, &sregs))
-            .map_err(Unsupported)?;
-    }
-    hk.mir_stage("windows", &mut mf, |mf| window::apply(mf, &wins))
-        .map_err(Unsupported)?;
+    frame_stages(hk, &mut mf, (&used, &sregs, &wins))?;
     hk.mir_stage("fold_dag", &mut mf, dagsplit::fold)
         .map_err(Unsupported)?;
     hk.mir_stage("peep", &mut mf, peep::run)
@@ -2018,29 +2008,58 @@ fn finish_passes_fresh(
         .map_err(Unsupported)?;
     let early = early_dagdist_pays(&mf);
     dagdist::with_early(early, || dag_and_pack(hk, &mut mf))?;
-    hk.mir_stage("drop_empty_simd", &mut mf, peep::drop_empty_simd)
-        .map_err(Unsupported)?;
-    hk.mir_stage("fill_delay_slots", &mut mf, peep::fill_delay_slots)
-        .map_err(Unsupported)?;
-    hk.mir_stage("fill_from_target", &mut mf, branch::fill_from_target)
-        .map_err(Unsupported)?;
-    if target::five_stage() && !mf.opt_size && !mf.external_code {
-        branch::sink_entry_constants(&mut mf);
-        branch::share_dag_setup(&mut mf);
-        branch::copy_prefix(&mut mf);
-    }
-    hk.mir_stage("finish_loops", &mut mf, peep::finish_loops)
-        .map_err(Unsupported)?;
-    if target::five_stage() {
-        hk.mir_stage("pack_entry_zero", &mut mf, frame::pack_entry_zero)
-            .map_err(Unsupported)?;
-    }
-    hk.mir_stage("return_address", &mut mf, frame::hoist_return_address)
-        .map_err(Unsupported)?;
+    last_stages(hk, &mut mf)?;
     // Not a hook stage: the MIR validator's SIMD model knows no filled toggles.
     modefill::run(&mut mf);
     finish_checks(&mut mf)?;
     Ok(mf)
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-171, REQ-TC-335
+/// The frame, and the streams and windows that take registers `used` counts with it.
+fn frame_stages(
+    hk: &hooks::Active,
+    mf: &mut MFunc,
+    (used, sregs, wins): (
+        &std::collections::BTreeSet<mir::Reg>,
+        &[mir::Reg],
+        &[mir::Reg],
+    ),
+) -> Result<(), Unsupported> {
+    hk.mir_stage("frame", mf, |mf| frame::finish(mf, used))
+        .map_err(Unsupported)?;
+    hk.mir_stage("fstream", mf, fstream::apply)
+        .map_err(Unsupported)?;
+    if !sregs.is_empty() {
+        hk.mir_stage("sstream", mf, |mf| sstream::apply(mf, sregs))
+            .map_err(Unsupported)?;
+    }
+    hk.mir_stage("windows", mf, |mf| window::apply(mf, wins))
+        .map_err(Unsupported)
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-386, REQ-TC-232
+/// The stages after packing: delay slots, the function's entry and its return.
+fn last_stages(hk: &hooks::Active, mf: &mut MFunc) -> Result<(), Unsupported> {
+    hk.mir_stage("drop_empty_simd", mf, peep::drop_empty_simd)
+        .map_err(Unsupported)?;
+    hk.mir_stage("fill_delay_slots", mf, peep::fill_delay_slots)
+        .map_err(Unsupported)?;
+    hk.mir_stage("fill_from_target", mf, branch::fill_from_target)
+        .map_err(Unsupported)?;
+    if target::five_stage() && !mf.opt_size && !mf.external_code {
+        branch::sink_entry_constants(mf);
+        branch::share_dag_setup(mf);
+        branch::copy_prefix(mf);
+    }
+    hk.mir_stage("finish_loops", mf, peep::finish_loops)
+        .map_err(Unsupported)?;
+    if target::five_stage() {
+        hk.mir_stage("pack_entry_zero", mf, frame::pack_entry_zero)
+            .map_err(Unsupported)?;
+    }
+    hk.mir_stage("return_address", mf, frame::hoist_return_address)
+        .map_err(Unsupported)
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-091, REQ-TC-222, REQ-TC-386, REQ-TC-1620
@@ -3115,6 +3134,49 @@ pub(crate) fn pipe_alloc(
     pipe_alloc_with_pre(base, keep).map(|(r, _)| r)
 }
 
+// TRLC-LINKS: REQ-TC-053
+/// SIMD and pipelining have finished adjusting the trip count. Use the
+/// sequencer's 16-bit immediate instead of allocating a register for it.
+/// Leave nested loops to the allocator and outer-loop SIMD hoister: changing
+/// their live ranges can cost more callee saves than the loads we remove.
+/// Returns whether any loop changed.
+fn fold_trip_counts(mf: &mut MFunc) -> bool {
+    use mir::{Imm, Reg, MI};
+    let mut folded = false;
+    for k in lone_loops(&mf.insts) {
+        match &mut mf.insts[k - 1..=k] {
+            [MI::Li(r, Imm::Num(n @ 1..=65535)), MI::Do(c, _)] if r == c && r.is_virtual() => {
+                *c = Reg::LoopImm(*n as u16);
+                folded = true;
+            }
+            _ => {}
+        }
+    }
+    folded
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The `DO`s after the first instruction of the loops neither inside another nor around one.
+fn lone_loops(insts: &[mir::MI]) -> Vec<usize> {
+    let mut depth = 0;
+    let mut nested = false;
+    let mut lone = Vec::new();
+    for (k, mi) in insts.iter().enumerate().skip(1).rev() {
+        match mi {
+            mir::MI::LoopEnd(_) => {
+                nested = depth > 0;
+                depth += 1;
+            }
+            mir::MI::Do(..) => {
+                depth -= 1;
+                lone.extend((depth == 0 && !nested).then_some(k));
+            }
+            _ => {}
+        }
+    }
+    lone
+}
+
 // TRLC-LINKS: REQ-TC-053, REQ-TC-218
 /// [`pipe_alloc`] together with the pre-allocation `DO` loop body lengths (so `loop_gain`
 /// measures what the shorter loop saves without double-counting in-loop spills).
@@ -3124,35 +3186,7 @@ fn pipe_alloc_with_pre(
 ) -> Result<(PipeAlloc, std::collections::BTreeMap<u32, usize>), Unsupported> {
     let mut piped = base.clone();
     sched::pipeline(&mut piped, keep);
-    // SIMD and pipelining have finished adjusting the trip count. Use the
-    // sequencer's 16-bit immediate instead of allocating a register for it.
-    // Leave nested loops to the allocator and outer-loop SIMD hoister: changing
-    // their live ranges can cost more callee saves than the loads we remove.
-    let mut depth = 0;
-    let mut nested = false;
-    let mut folded = false;
-    for k in (1..piped.insts.len()).rev() {
-        match piped.insts[k] {
-            mir::MI::LoopEnd(_) => {
-                nested = depth > 0;
-                depth += 1;
-                continue;
-            }
-            mir::MI::Do(..) => depth -= 1,
-            _ => continue,
-        }
-        if depth != 0 || nested {
-            continue;
-        }
-        if let [mir::MI::Li(r, mir::Imm::Num(n @ 1..=65535)), mir::MI::Do(c, _)] =
-            &mut piped.insts[k - 1..=k]
-        {
-            if r == c && r.is_virtual() {
-                *c = mir::Reg::LoopImm(*n as u16);
-                folded = true;
-            }
-        }
-    }
+    let folded = fold_trip_counts(&mut piped);
     // (Not at -Os: what the pipeliner left helps the allocation there: fir128.c has 53
     // stack accesses then and not 85.)
     if folded || (target::five_stage() && !piped.opt_size) {
@@ -3427,7 +3461,8 @@ fn judge_pipelined(base: &MFunc, trial: &[u32], best: &Best) -> Option<Kept> {
     );
     // Compare schedules against the same number of input iterations. A
     // deeper pipeline processes some of them in its fill and drain.
-    let score = if keep && target::five_stage() && !sched::paired(l) && sched::varied(l) {
+    let deepened = target::five_stage() && !sched::paired(l) && sched::varied(l);
+    let score = if keep && deepened {
         loop_gain((&best.pre_lens, &pre_lens), &best.mf, l)
     } else {
         gain
