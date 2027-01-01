@@ -170,16 +170,29 @@ fn masked_gather_keeps_wrapped_taps_in_order() {
     }
 }
 
-// TRLC-LINKS: REQ-TC-054, REQ-TC-091
-#[test]
-fn short_reductions_keep_ordered_peaks_and_strict_sums() {
-    let peak = "#include <math.h>
+const PEAK: &str = "#include <math.h>
         float peak(const float *p, float best) {
             for (int i=0; i<16; ++i) {
                 float v=fabsf(p[i]); if (v>best) best=v;
             }
             return best;
         }";
+
+const ENERGY: &str = "float energy(const float *p) { float s=0;
+        for(int i=0;i<16;++i) s+=p[i]*p[i]; return s; }";
+
+// TRLC-LINKS: REQ-TC-054
+/// Whether `src` compiles to a loop with both processing elements on.
+fn paired(src: &str, flags: &[String]) -> bool {
+    to_asm(src, "block.c", &parse_args(flags).unwrap())
+        .unwrap()
+        .contains("BIT SET MODE1")
+}
+
+// TRLC-LINKS: REQ-TC-054, REQ-TC-091
+/// The peak of 16 samples with NaN, infinity, denormal and zero ties returns 42; one that reads
+/// 17 samples fails the first check.
+fn check_peaks(opts: &Opts, cpu: &str) {
     let main = "float peak(const float *, float);
         float a[17]; union Bits {unsigned bits; float f;} nanval = {0x7fc00000u};
         int main(void) {
@@ -196,47 +209,49 @@ fn short_reductions_keep_ordered_peaks_and_strict_sums() {
             v.f=peak(a,nanval.f); if (v.bits!=nanval.bits) return 6;
             return 42;
         }";
-    let sum = "float energy(const float *p) { float s=0;
-        for(int i=0;i<16;++i) s+=p[i]*p[i]; return s; }";
-    for cpu in ["21371", "21489"] {
-        let mut flags = vec![format!("-mcpu=adsp-{cpu}"), "-O2".into()];
-        let paired = |src: &str, opts: &Opts| {
-            to_asm(src, "block.c", opts)
-                .unwrap()
-                .contains("BIT SET MODE1")
-        };
-        if cpu == "21371" {
-            assert!(!paired(peak, &parse_args(&flags).unwrap()));
-        }
-        flags.push("-finternal-pointers".into());
-        let opts = parse_args(&flags).unwrap();
-        assert!(paired(peak, &opts), "{cpu}");
-        for (count, expected) in [(16, 42), (17, 1)] {
-            let src = peak.replace("i<16", &format!("i<{count}"));
-            let (result, ..) = sharc_bench::simrun::run_c_program_opts(
-                &[("main.c", main), ("peak.c", &src)],
-                &opts,
-            )
-            .unwrap();
-            assert_eq!(result, expected, "{cpu}, {count}");
-        }
-        assert!(!paired(sum, &opts));
-        // Each unit square rounds away after 4096^2. An even/odd split
-        // instead retains the odd lane's units. Exercise the drain with a
-        // distinct final square and a sentinel beyond the input.
-        let check = "float energy(const float *); float x[17];
+    for (count, expected) in [(16, 42), (17, 1)] {
+        let src = PEAK.replace("i<16", &format!("i<{count}"));
+        let (result, ..) =
+            sharc_bench::simrun::run_c_program_opts(&[("main.c", main), ("peak.c", &src)], opts)
+                .unwrap();
+        assert_eq!(result, expected, "{cpu}, {count}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-054, REQ-TC-091
+/// Each unit square rounds away after 4096^2. An even/odd split
+/// instead retains the odd lane's units. Exercise the drain with a
+/// distinct final square and a sentinel beyond the input.
+fn check_strict_sum(opts: &Opts, cpu: &str) {
+    let main = "float energy(const float *); float x[17];
             int main(void) {
                 x[0]=4096; for(int i=1;i<15;i++) x[i]=1; x[15]=-2; x[16]=99;
                 if (energy(x)!=16777220.0f) return 1;
                 for(int i=0;i<16;i++) x[i]=i+1;
                 return energy(x)==1496 ? 42 : 2;
             }";
-        let (result, ..) =
-            sharc_bench::simrun::run_c_program_opts(&[("main.c", check), ("sum.c", sum)], &opts)
-                .unwrap();
-        assert_eq!(result, 42, "{cpu}");
+    let (result, ..) =
+        sharc_bench::simrun::run_c_program_opts(&[("main.c", main), ("sum.c", ENERGY)], opts)
+            .unwrap();
+    assert_eq!(result, 42, "{cpu}");
+}
+
+// TRLC-LINKS: REQ-TC-054, REQ-TC-091
+#[test]
+fn short_reductions_keep_ordered_peaks_and_strict_sums() {
+    for cpu in ["21371", "21489"] {
+        let mut flags = vec![format!("-mcpu=adsp-{cpu}"), "-O2".into()];
+        if cpu == "21371" {
+            assert!(!paired(PEAK, &flags));
+        }
+        flags.push("-finternal-pointers".into());
+        let opts = parse_args(&flags).unwrap();
+        assert!(paired(PEAK, &flags), "{cpu}");
+        check_peaks(&opts, cpu);
+        assert!(!paired(ENERGY, &flags));
+        check_strict_sum(&opts, cpu);
         flags.push("-ffast-math".into());
-        assert!(paired(sum, &parse_args(&flags).unwrap()));
+        assert!(paired(ENERGY, &flags));
     }
 }
 
@@ -344,26 +359,23 @@ fn send_matrix_pairs_adjacent_buses_only() {
         }"#;
     for cpu in ["21371", "21489"] {
         let o = parse_args(&[format!("-mcpu=adsp-{cpu}"), "-O2".into()]).unwrap();
-        for (stride, index) in [(1, "j"), (2, "(2*j)%16")] {
+        for (stride, index, limit) in [(1, "j", 32 * 32 * 16), (2, "(2*j)%16", u32::MAX)] {
             let src = route.replace("send[c][j]", &format!("send[c][{index}]"));
             let (cycles, _, sim, exe) =
                 sharc_bench::simrun::run_c_program_opts(&[("main.c", main), ("route.c", &src)], &o)
                     .unwrap();
             let bus = exe.symbols.iter().find(|s| s.name == "_bus").unwrap().value;
-            for i in 0..32 {
-                for j in 0..16 {
-                    let col = j * stride % 16;
-                    let sum: i32 = (0..32).map(|c| (i - 2 * c) * (3 * col - c)).sum();
-                    assert_eq!(
-                        sim.read_dm32(bus + (16 * i + j) as u32),
-                        Some((sum as f32).to_bits()),
-                        "{cpu}: {i},{j} stride {stride}"
-                    );
-                }
-            }
-            if stride == 1 {
-                assert!(cycles > 0 && cycles < 32 * 32 * 16, "{cpu}: {cycles}");
-            }
+            (0..32 * 16).for_each(|word| {
+                let (i, j) = (word / 16, word % 16);
+                let col = j * stride % 16;
+                let sum: i32 = (0..32).map(|c| (i - 2 * c) * (3 * col - c)).sum();
+                assert_eq!(
+                    sim.read_dm32(bus + word as u32),
+                    Some((sum as f32).to_bits()),
+                    "{cpu}: {i},{j} stride {stride}"
+                );
+            });
+            assert!(cycles > 0 && cycles < limit, "{cpu}: {cycles}");
         }
     }
 }

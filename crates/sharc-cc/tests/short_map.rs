@@ -86,6 +86,14 @@ void map(float *dst, const float *src, float scale) {
     for (int i = 0; i < 8; i++) dst[i] = scale * src[i];
 }";
 
+// TRLC-LINKS: REQ-TC-054
+/// The `n` words of DM from `base` on.
+fn words(sim: &mut sharc::Sharc, base: u32, n: u32) -> Vec<u32> {
+    (base..base + n)
+        .map(|a| simrun::read_dm32(sim, a).unwrap())
+        .collect()
+}
+
 // TRLC-LINKS: REQ-TC-054, REQ-TC-1280
 #[test]
 fn adjacent_maps_keep_both_lanes_and_their_own_gain() {
@@ -106,13 +114,11 @@ fn adjacent_maps_keep_both_lanes_and_their_own_gain() {
         let linked = simrun::build_for(&asm, "_pair", Cpu::Adsp2137x).unwrap();
         let (_, _, _, mut sim) =
             simrun::run(&linked, &[0.25f32.to_bits(), (-0.5f32).to_bits()], 0).unwrap();
-        for i in 0..16 {
-            let expected = (i + 1) as f32 * if i < 8 { 0.25 } else { second };
-            assert_eq!(
-                simrun::read_dm32(&mut sim, linked.sym("_result") + i),
-                Some(expected.to_bits())
-            );
-        }
+        let expected = (0..16).map(|i| (i + 1) as f32 * [0.25, second][i / 8]);
+        assert_eq!(
+            words(&mut sim, linked.sym("_result"), 16),
+            expected.map(f32::to_bits).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -142,6 +148,7 @@ fn short_map_needs_internal_memory_and_simd_permission() {
 // TRLC-LINKS: REQ-TC-054, REQ-TC-091
 #[test]
 fn short_map_preserves_forward_overlap_and_operand_order() {
+    let apply = |op: &str, x: f32| if op == "*" { 2.0 * x } else { 2.0 - x };
     for op in ["*", "-"] {
         let asm = compile(
             &MAP.replace("#pragma vector_for", "")
@@ -153,16 +160,11 @@ fn short_map_preserves_forward_overlap_and_operand_order() {
         let base = linked.sym("_arena");
         for dst in 0..=16 {
             let mut expected: [f32; 24] = std::array::from_fn(|i| (i + 1) as f32);
-            for i in 0..8 {
-                let x = expected[8 + i];
-                expected[dst + i] = if op == "*" { 2.0 * x } else { 2.0 - x };
-            }
+            (0..8).for_each(|i| expected[dst + i] = apply(op, expected[8 + i]));
             let args = [base + dst as u32, base + 8, 2f32.to_bits()];
             let (_, _, _, mut sim) = simrun::run(&linked, &args, 0).unwrap();
-            for (i, x) in expected.iter().enumerate() {
-                let got = simrun::read_dm32(&mut sim, base + i as u32);
-                assert_eq!(got, Some(x.to_bits()), "{op} dst={dst} word={i}\n{asm}");
-            }
+            let got = words(&mut sim, base, 24);
+            assert_eq!(got, expected.map(f32::to_bits), "{op} dst={dst}\n{asm}");
         }
     }
 }

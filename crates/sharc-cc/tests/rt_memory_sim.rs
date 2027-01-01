@@ -246,6 +246,45 @@ int main(void) {
     assert!(!exe.symbols.iter().any(|s| s.name == "_memcpy"));
 }
 
+/// The words of DM from `start` on.
+fn read_words(sim: &sharc::Sharc, start: u32, n: usize) -> Vec<u32> {
+    (start..start + n as u32)
+        .map(|a| sim.read_dm32(a).unwrap())
+        .collect()
+}
+
+/// Steps `sim` until `done` and returns the cycles, which stay below `bound`.
+fn cycles_until(sim: &mut sharc::Sharc, bound: u32, done: impl Fn(&sharc::Sharc) -> bool) -> u32 {
+    let mut cycles = 0;
+    while !done(sim) {
+        cycles += sim.step(&mut sharc::NullBus).unwrap();
+        assert!(cycles < bound);
+    }
+    cycles
+}
+
+/// Scales the 16 words from word 17 on, copies them to word `dst` of the arena and returns the
+/// cycles of the call.
+fn scale_and_copy(linked: &simrun::Linked, dst: u32) -> u32 {
+    let start = linked.sym("_arena");
+    let mut sim = simrun::load(&linked.exe).unwrap();
+    let mut words: Vec<_> = (0..52).map(|i| (i as f32 - 22.5).to_bits()).collect();
+    sim.write_dm32(start, &words).unwrap();
+    let args = [start + 17, start + dst, 0.75f32.to_bits()];
+    sim.write_dm32(linked.sym("__t_args"), &args).unwrap();
+    for v in &mut words[17..33] {
+        *v = (f32::from_bits(*v) * 0.75).to_bits();
+    }
+    // A forward copy reads the words it has already stored.
+    for i in 0..16 {
+        words[dst as usize + i] = words[17 + i];
+    }
+    sim.core.pc = linked.sym("_start");
+    let cycles = cycles_until(&mut sim, 1000, |s| s.core.idle);
+    assert_eq!(read_words(&sim, start, words.len()), words, "dst={dst}");
+    cycles
+}
+
 /// Forwarding the map result must not turn a forward copy into a snapshot
 /// when the destination overlaps the source. Include odd starts and canaries.
 // TRLC-LINKS: REQ-TC-052, REQ-TC-054
@@ -266,41 +305,17 @@ void scale(float *left, float *right, float gain) {
         let asm = sharc_cc::driver::to_asm(src, "scale.c", &opts).unwrap();
         assert_eq!(asm.contains("BIT SET MODE1"), internal, "{asm}");
         let linked = simrun::build_for(&asm, "_scale", opts.cpu).unwrap();
-        let start = linked.sym("_arena");
-        for dst in [0, 1, 2, 16, 17, 18, 19, 32, 33, 34] {
-            let mut sim = simrun::load(&linked.exe).unwrap();
-            let mut words: Vec<_> = (0..52).map(|i| (i as f32 - 22.5).to_bits()).collect();
-            sim.write_dm32(start, &words).unwrap();
-            sim.write_dm32(
-                linked.sym("__t_args"),
-                &[start + 17, start + dst, 0.75f32.to_bits()],
-            )
-            .unwrap();
-            for v in &mut words[17..33] {
-                *v = (f32::from_bits(*v) * 0.75).to_bits();
-            }
-            for i in 0..16 {
-                words[dst as usize + i] = words[17 + i];
-            }
-            sim.core.pc = linked.sym("_start");
-            let mut cycles = 0;
-            while !sim.core.idle {
-                cycles += sim.step(&mut sharc::NullBus).unwrap();
-                assert!(cycles < 1000);
-            }
-            // Includes the common indirect-call stub. A separate copy loop
-            // costs another 16 reads and fails either budget.
-            if dst.abs_diff(17) >= 16 {
-                let limit = if internal { 110 } else { 125 };
-                assert!(cycles <= limit, "internal={internal}: {cycles} > {limit}");
-            }
-            for (i, w) in words.iter().enumerate() {
-                assert_eq!(
-                    sim.read_dm32(start + i as u32).unwrap(),
-                    *w,
-                    "internal={internal} dst={dst} word={i}"
-                );
-            }
+        // Includes the common indirect-call stub. A separate copy loop
+        // costs another 16 reads and fails either budget.
+        let budget = if internal { 110 } else { 125 };
+        let limit = |dst: u32| if dst.abs_diff(17) >= 16 { budget } else { 1000 };
+        for dst in [0u32, 1, 2, 16, 17, 18, 19, 32, 33, 34] {
+            let cycles = scale_and_copy(&linked, dst);
+            assert!(
+                cycles <= limit(dst),
+                "internal={internal} dst={dst}: {cycles} > {}",
+                limit(dst)
+            );
         }
     }
 }
@@ -394,6 +409,95 @@ int main(void) {
     }
 }
 
+/// More cycles than any block function takes here.
+const ENDLESS: u32 = 20000;
+
+/// A block function and its entry-to-return ceilings at 1, 16, 63, 64 and 256 words (~10%
+/// slack) on the classic processors and on SHARC+.
+struct BlockFunction {
+    name: &'static str,
+    classic: [u32; 5],
+    plus: [u32; 5],
+}
+
+const BLOCK_FUNCTIONS: [BlockFunction; 4] = [
+    BlockFunction {
+        name: "_memcpy",
+        classic: [17, 47, 111, 100, 311],
+        plus: [29, 59, 81, 74, 179],
+    },
+    BlockFunction {
+        name: "_memset",
+        classic: [13, 29, 55, 56, 162],
+        plus: [23, 40, 53, 54, 160],
+    },
+    BlockFunction {
+        name: "_memmove",
+        classic: [17, 55, 120, 109, 320],
+        plus: [29, 71, 94, 86, 192],
+    },
+    BlockFunction {
+        name: "_memcmp",
+        classic: [25, 70, 210, 190, 666],
+        plus: [33, 85, 201, 177, 547],
+    },
+];
+
+impl BlockFunction {
+    /// The most cycles for `n` words on `cpu`.
+    fn limit(&self, cpu: &str, n: usize) -> u32 {
+        let point = [1, 16, 63, 64, 256].iter().position(|&p| p == n);
+        // SDRAM dispatch and the 09000014-safe store outside the delay slot.
+        let dispatch = if self.name == "_memset" { 6 } else { 4 };
+        match (cpu, point) {
+            ("-mcpu=adsp-2156x", Some(k)) => self.plus[k],
+            ("-mcpu=adsp-2137x", Some(k)) => self.classic[k] + dispatch,
+            ("-mcpu=adsp-2137x", None) if self.name == "_memcpy" && matches!(n, 5 | 8) => 32,
+            (_, Some(k)) => self.classic[k],
+            (_, None) => ENDLESS,
+        }
+    }
+
+    /// Checks the cycles of every length on `cpu`.
+    fn check(&self, cpu: &str, l: &simrun::Linked) {
+        let name = self.name;
+        for n in [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 31, 63, 64, 255, 256] {
+            let (cycles, limit) = (self.run(l, n), self.limit(cpu, n));
+            assert!(cycles <= limit, "{cpu} {name} {n}: {cycles} > {limit}");
+            eprintln!("{cpu} {name} {n}: {cycles}");
+        }
+    }
+
+    /// Runs the function on `n` words, checks the whole arena and returns the cycles from its
+    /// entry to the caller's first instruction.
+    fn run(&self, l: &simrun::Linked, n: usize) -> u32 {
+        let mut sim = simrun::load(&l.exe).unwrap();
+        let a = l.sym("_arena");
+        let mut data: Vec<u32> = (0..520).map(|i| 0x80000000 + i).collect();
+        let set = self.name == "_memset";
+        let d = if self.name == "_memmove" { 2 } else { 261 };
+        let b = if set { 0x87654321 } else { a + 1 };
+        if self.name == "_memcmp" {
+            data.copy_within(1..1 + n, d);
+        }
+        sim.write_dm32(a, &data).unwrap();
+        sim.write_dm32(l.sym("__t_args"), &[a + d as u32, b, n as u32])
+            .unwrap();
+        sim.core.pc = l.sym("_start");
+        let entry = l.sym(self.name);
+        cycles_until(&mut sim, ENDLESS, |s| s.core.pc == entry);
+        let ret = sim.read_dm32(sim.core.dag.i[6] - 1).unwrap() + 1;
+        let cycles = cycles_until(&mut sim, ENDLESS, |s| s.core.pc == ret);
+        if set {
+            data[d..d + n].fill(b);
+        } else {
+            data.copy_within(1..1 + n, d);
+        }
+        assert_eq!(read_words(&sim, a, data.len()), data, "{} {n}", self.name);
+        cycles
+    }
+}
+
 /// Count core cycles from entry to the caller's first instruction. Use the
 /// normal runtime build and same-bank DM, including all prologue and tail work.
 // TRLC-LINKS: REQ-TC-475
@@ -404,70 +508,9 @@ fn block_memory_cycles() {
         o.cpu = sharc_cc::driver::parse_args(&[cpu.into()]).unwrap().cpu;
         let src = format!("{}\nunsigned arena[520];", libsharc_rt::RT_C);
         let asm = sharc_cc::driver::to_asm(&src, "rt.c", &o).unwrap();
-        // Entry-to-return ceilings at 1, 16, 63, 64 and 256 words (~10% slack).
-        for (name, classic, plus) in [
-            ("_memcpy", [17, 47, 111, 100, 311], [29, 59, 81, 74, 179]),
-            ("_memset", [13, 29, 55, 56, 162], [23, 40, 53, 54, 160]),
-            ("_memmove", [17, 55, 120, 109, 320], [29, 71, 94, 86, 192]),
-            ("_memcmp", [25, 70, 210, 190, 666], [33, 85, 201, 177, 547]),
-        ] {
-            let budgets = if cpu == "-mcpu=adsp-2156x" {
-                plus
-            } else if cpu == "-mcpu=adsp-2137x" {
-                // SDRAM dispatch and the 09000014-safe store outside the delay slot.
-                classic.map(|limit| limit + if name == "_memset" { 6 } else { 4 })
-            } else {
-                classic
-            };
-            let l = simrun::build_for(&asm, name, o.cpu).unwrap();
-            for n in [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 31, 63, 64, 255, 256] {
-                let mut sim = simrun::load(&l.exe).unwrap();
-                let a = l.sym("_arena");
-                let mut data: Vec<u32> = (0..520).map(|i| 0x80000000 + i).collect();
-                let d = if name == "_memmove" { 2 } else { 261 };
-                let b = if name == "_memset" { 0x87654321 } else { a + 1 };
-                if name == "_memcmp" {
-                    data.copy_within(1..1 + n, d);
-                }
-                sim.write_dm32(a, &data).unwrap();
-                sim.write_dm32(l.sym("__t_args"), &[a + d as u32, b, n as u32])
-                    .unwrap();
-                sim.core.pc = l.sym("_start");
-                let mut bus = sharc::NullBus;
-                let entry = l.sym(name);
-                while sim.core.pc != entry {
-                    sim.step(&mut bus).unwrap();
-                }
-                let ret = sim.read_dm32(sim.core.dag.i[6] - 1).unwrap() + 1;
-                let mut cycles = 0;
-                while sim.core.pc != ret {
-                    cycles += sim.step(&mut bus).unwrap();
-                    assert!(cycles < 20000, "{name} {n}");
-                }
-                let limit = match n {
-                    1 => budgets[0],
-                    5 | 8 if cpu == "-mcpu=adsp-2137x" && name == "_memcpy" => 32,
-                    16 => budgets[1],
-                    63 => budgets[2],
-                    64 => budgets[3],
-                    256 => budgets[4],
-                    _ => 20000,
-                };
-                assert!(cycles <= limit, "{cpu} {name} {n}: {cycles} > {limit}");
-                eprintln!("{cpu} {name} {n}: {cycles}");
-                if name == "_memset" {
-                    data[d..d + n].fill(b);
-                } else {
-                    data.copy_within(1..1 + n, d);
-                }
-                for (i, word) in data.iter().enumerate() {
-                    assert_eq!(
-                        sim.read_dm32(a + i as u32),
-                        Some(*word),
-                        "{cpu} {name} {n} word {i}"
-                    );
-                }
-            }
+        for function in &BLOCK_FUNCTIONS {
+            let l = simrun::build_for(&asm, function.name, o.cpu).unwrap();
+            function.check(cpu, &l);
         }
     }
 }

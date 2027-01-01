@@ -34,29 +34,56 @@ fn approximate_sqrt_is_a_separate_opt_in() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-052
+/// Both sides of integer-to-float rounding midpoints, including the carry to 2^32.
+fn conversion_midpoints() -> impl Iterator<Item = u32> {
+    (24..32).flat_map(|shift| {
+        (0..=258).flat_map(move |delta| {
+            let power = 1u32 << shift;
+            [power.wrapping_add(delta), power.wrapping_sub(delta)]
+        })
+    })
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-056
+/// Every exponent, positive and negative, plus NaNs and signed subnormals.
+fn float_classes() -> impl Iterator<Item = u32> {
+    (0..256).flat_map(|exp| {
+        [0, 1, 0x3f_ffff, 0x7f_fffe, 0x7f_ffff]
+            .into_iter()
+            .flat_map(move |mant| [(exp << 23) | mant, 0x8000_0000 | (exp << 23) | mant])
+    })
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-056
+/// The elements of a C initializer for `words`.
+fn initializer(words: &[u32]) -> String {
+    words
+        .iter()
+        .map(|w| format!("{w}u"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-056
+fn address(exe: &sharc_obj::Object, name: &str) -> u32 {
+    exe.symbols.iter().find(|s| s.name == name).unwrap().value
+}
+
+// TRLC-LINKS: REQ-TC-056
+/// The exact root of a binary32 encoding, as the ABI defines it.
+fn exact_root(w: u32) -> u32 {
+    arith::f40_to_32(arith::fsqrt(arith::f32_to_40(w), FMode::ABI))
+}
+
 // TRLC-LINKS: REQ-TC-052, REQ-TC-056
 #[test]
 fn sqrt_and_unsigned_conversion_bits_and_cycles() {
     let mut words = vec![0, 1, u32::MAX, 0x8000_0000, 0x7fff_ffff];
-    // Both sides of integer-to-float rounding midpoints, including the carry to 2^32.
-    for shift in 24..32 {
-        for delta in 0..=258 {
-            words.push((1u32 << shift).wrapping_add(delta));
-            words.push((1u32 << shift).wrapping_sub(delta));
-        }
-    }
-    // Every exponent, positive and negative, plus NaNs and signed subnormals.
-    for exp in 0..256 {
-        for mant in [0, 1, 0x3f_ffff, 0x7f_fffe, 0x7f_ffff] {
-            words.extend([(exp << 23) | mant, 0x8000_0000 | (exp << 23) | mant]);
-        }
-    }
+    words.extend(conversion_midpoints());
+    words.extend(float_classes());
     let n = words.len();
-    let data = words
-        .iter()
-        .map(|w| format!("{w}u"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let data = initializer(&words);
     let main = format!(
         "unsigned input[{n}] __attribute__((section(\".ext\"))) = {{{data}}};
          unsigned converted[{n}] __attribute__((section(\".extbss\")));
@@ -91,22 +118,39 @@ fn sqrt_and_unsigned_conversion_bits_and_cycles() {
         // The budget includes external-memory accesses and exceptional-operand fixups,
         // while rejecting extra conversion setup or another reciprocal-root multiply.
         assert!(cycles <= n as u32 * 51 + 128, "{cpu}: {cycles}");
-        let addr = |name: &str| exe.symbols.iter().find(|s| s.name == name).unwrap().value;
+        let (converted, rooted) = (address(&exe, "_converted"), address(&exe, "_rooted"));
         for (i, &w) in words.iter().enumerate() {
-            assert_eq!(
-                sharc_bench::simrun::read_dm32(&mut sim, addr("_converted") + i as u32),
-                Some((w as f32).to_bits()),
-                "{cpu}: conversion {w:08x}"
-            );
-            let expected = arith::f40_to_32(arith::fsqrt(arith::f32_to_40(w), FMode::ABI));
-            assert_eq!(
-                sharc_bench::simrun::read_dm32(&mut sim, addr("_rooted") + i as u32),
-                Some(expected),
-                "{cpu}: sqrt {w:08x}"
-            );
+            let mut word = |base| sharc_bench::simrun::read_dm32(&mut sim, base + i as u32);
+            let results = [word(converted), word(rooted)];
+            let expected = [(w as f32).to_bits(), exact_root(w)].map(Some);
+            assert_eq!(results, expected, "{cpu}: conversion and sqrt of {w:08x}");
         }
     }
 }
+
+/// The values of [`clamped_indices_keep_nan_and_unsigned_boundaries`]: seven inputs clamped to
+/// 8190, to 2^31 and not at all.
+const CLAMPED: [[u32; 7]; 3] = [
+    [0, 3, 8190, 8190, u32::MAX, 8190, 8190],
+    [
+        0,
+        3,
+        0x7fff_ff80,
+        0x8000_0000,
+        u32::MAX,
+        0x8000_0000,
+        0x8000_0000,
+    ],
+    [
+        0xffff_fffc,
+        3,
+        0x7fff_ff80,
+        0x8000_0000,
+        u32::MAX,
+        0xffff_ff00,
+        0x7fff_ffff,
+    ],
+];
 
 // TRLC-LINKS: REQ-TC-052
 #[test]
@@ -131,36 +175,8 @@ fn clamped_indices_keep_nan_and_unsigned_boundaries() {
         let opts = parse_args(&[format!("-mcpu=adsp-{cpu}"), "-O2".into()]).unwrap();
         let (_, _, mut sim, exe) =
             sharc_bench::simrun::run_c_program_opts(&[("main.c", src)], &opts).unwrap();
-        let base = exe
-            .symbols
-            .iter()
-            .find(|s| s.name == "_output")
-            .unwrap()
-            .value;
-        let expected = [
-            0,
-            3,
-            8190,
-            8190,
-            u32::MAX,
-            8190,
-            8190,
-            0,
-            3,
-            0x7fff_ff80,
-            0x8000_0000,
-            u32::MAX,
-            0x8000_0000,
-            0x8000_0000,
-            0xffff_fffc,
-            3,
-            0x7fff_ff80,
-            0x8000_0000,
-            u32::MAX,
-            0xffff_ff00,
-            0x7fff_ffff,
-        ];
-        for (i, n) in expected.into_iter().enumerate() {
+        let base = address(&exe, "_output");
+        for (i, n) in CLAMPED.into_iter().flatten().enumerate() {
             assert_eq!(
                 sharc_bench::simrun::read_dm32(&mut sim, base + i as u32),
                 Some((n as f32).to_bits()),
@@ -323,20 +339,27 @@ fn scalar_latency(relaxed: bool) {
 }
 
 // TRLC-LINKS: REQ-TC-056
+/// The approximate root of `w`: within the error bound for positive normal numbers, exact
+/// otherwise.
+fn approximate_root(w: u32) -> u32 {
+    let root = arith::f40_to_32(arith::fsqrt_fast(arith::f32_to_40(w)));
+    if w.wrapping_sub(0x0080_0000) <= 0x7eff_ffff {
+        let exact = f64::from(f32::from_bits(w)).sqrt();
+        let error = (f64::from(f32::from_bits(root)) / exact - 1.0).abs();
+        assert!(error < 2f64.powi(-21), "{w:08x}: {error}");
+    } else {
+        assert_eq!(root, exact_root(w));
+    }
+    root
+}
+
+// TRLC-LINKS: REQ-TC-056
 #[test]
 fn approximate_sqrt_simulator_classes() {
-    let mut words = Vec::new();
-    for exp in 0..256 {
-        for mant in [0, 1, 0x3f_ffff, 0x7f_fffe, 0x7f_ffff] {
-            words.extend([(exp << 23) | mant, 0x8000_0000 | (exp << 23) | mant]);
-        }
-    }
+    let words: Vec<u32> = float_classes().collect();
+    let expected: Vec<u32> = words.iter().map(|&w| approximate_root(w)).collect();
     let n = words.len();
-    let data = words
-        .iter()
-        .map(|w| format!("{w}u"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let data = initializer(&words);
     let main = format!(
         "unsigned input[{n}] __attribute__((section(\".ext\"))) = {{{data}}};
          unsigned output[{n}] __attribute__((section(\".extbss\")));
@@ -363,32 +386,28 @@ fn approximate_sqrt_simulator_classes() {
                 &opts,
             )
             .unwrap();
-            let out = exe
-                .symbols
-                .iter()
-                .find(|s| s.name == "_output")
-                .unwrap()
-                .value;
-            for (i, &w) in words.iter().enumerate() {
-                let expected = arith::f40_to_32(arith::fsqrt_fast(arith::f32_to_40(w)));
-                assert_eq!(
-                    sharc_bench::simrun::read_dm32(&mut sim, out + i as u32),
-                    Some(expected),
-                    "{cpu} {mode} {w:08x}"
-                );
-                if w.wrapping_sub(0x0080_0000) <= 0x7eff_ffff {
-                    let exact = f64::from(f32::from_bits(w)).sqrt();
-                    let error = (f64::from(f32::from_bits(expected)) / exact - 1.0).abs();
-                    assert!(error < 2f64.powi(-21), "{w:08x}: {error}");
-                } else {
-                    assert_eq!(
-                        expected,
-                        arith::f40_to_32(arith::fsqrt(arith::f32_to_40(w), FMode::ABI))
-                    );
-                }
-            }
+            let out = address(&exe, "_output");
+            let got: Vec<u32> = (out..out + n as u32)
+                .map(|a| sharc_bench::simrun::read_dm32(&mut sim, a).unwrap())
+                .collect();
+            assert_eq!(got, expected, "{cpu} {mode}");
         }
     }
+}
+
+// TRLC-LINKS: REQ-TC-056
+/// The root of `x` by the ordered binary32 operations from an estimate `y` of its reciprocal.
+fn refined_root(x: f32, mut y: f32) -> f32 {
+    for _ in 0..2 {
+        let g = x * y;
+        let t = g * y;
+        let hy = 0.5 * y;
+        let r = 3.0 - t;
+        assert!([g, t, hy, r].iter().all(|v| v.is_normal()));
+        y = hy * r;
+    }
+    let g = x * y;
+    (0.5 * g) * (3.0 - g * y)
 }
 
 // TRLC-LINKS: REQ-TC-056
@@ -412,21 +431,11 @@ fn approximate_sqrt_four_bit_error_bound() {
         for mant in (0..0x80_0000).step_by(8191) {
             let x = f32::from_bits((exp << 23) | mant);
             let exact = f64::from(x).sqrt();
-            for offset in -16..=16 {
-                let mut y = ((1.0 + f64::from(offset) / 256.0) / exact) as f32;
-                for _ in 0..2 {
-                    let g = x * y;
-                    let t = g * y;
-                    let hy = 0.5 * y;
-                    let r = 3.0 - t;
-                    assert!([g, t, hy, r].iter().all(|v| v.is_normal()));
-                    y = hy * r;
-                }
-                let g = x * y;
-                let root = (0.5 * g) * (3.0 - g * y);
-                let error = (f64::from(root) / exact - 1.0).abs();
+            (-16..=16).for_each(|offset| {
+                let seed = ((1.0 + f64::from(offset) / 256.0) / exact) as f32;
+                let error = (f64::from(refined_root(x, seed)) / exact - 1.0).abs();
                 assert!(error < 2f64.powi(-21), "{exp} {mant} {offset}: {error}");
-            }
+            });
         }
     }
 }

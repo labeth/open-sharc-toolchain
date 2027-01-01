@@ -214,20 +214,25 @@ fn larger_import_limit_keeps_local_limit_and_private_state() {
     let inputs = |flags: &[&str]| units(&d, &[("lib.c", &lib, &["-O2"]), ("main.c", &main, flags)]);
     let speed = inputs(&["-O2"]);
     let separate = per_file(&speed);
-    assert!(!separate[1].1.contains("CJUMP _tick"));
-    assert!(!separate[1].1.contains("CJUMP _channel"));
-    assert!(separate[1].1.contains("CJUMP _local"));
     let small = per_file(&inputs(&["-Os"]));
-    assert!(small[1].1.contains("CJUMP _tick"));
-    assert!(small[1].1.contains("CJUMP _channel"));
     let normal = whole(&speed);
     let larger = whole(&inputs(&["-O2", "-fwhole-program-inline=300"]));
-    assert!(normal[1].1.contains("CJUMP _remote"));
-    assert!(normal[1].1.contains("CJUMP _tick"));
-    assert!(!larger[1].1.contains("CJUMP _tick"));
-    assert!(!larger[1].1.contains("CJUMP _remote"));
-    assert!(larger[1].1.contains("CJUMP _local"));
-    assert!(larger[1].1.contains("CJUMP _next"));
+    for (build, asm, callee, called) in [
+        ("separate", &separate, "_tick", false),
+        ("separate", &separate, "_channel", false),
+        ("separate", &separate, "_local", true),
+        ("small", &small, "_tick", true),
+        ("small", &small, "_channel", true),
+        ("normal", &normal, "_remote", true),
+        ("normal", &normal, "_tick", true),
+        ("larger", &larger, "_tick", false),
+        ("larger", &larger, "_remote", false),
+        ("larger", &larger, "_local", true),
+        ("larger", &larger, "_next", true),
+    ] {
+        let calls = asm[1].1.contains(&format!("CJUMP {callee}"));
+        assert_eq!(calls, called, "{build}: {callee}");
+    }
     let expected = run_asm(&normal).0;
     assert_eq!(run_asm(&separate).0, expected);
     assert_eq!(run_asm(&larger).0, expected);

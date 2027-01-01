@@ -246,11 +246,11 @@ fn compact_speed_division_21371() {
         .into_iter()
         .flat_map(|a| CLASSES.map(|b| (a, b)))
         .collect();
-    for j in 0..128 {
-        for (a, b) in near_midpoint(0x800001 + j * 65536) {
-            pairs.push((0xbf00_0000 | a, 0x3f00_0000 | b));
-        }
-    }
+    pairs.extend(
+        (0..128)
+            .flat_map(|j| near_midpoint(0x800001 + j * 65536))
+            .map(|(a, b)| (0xbf00_0000 | a, 0x3f00_0000 | b)),
+    );
     let n = pairs.len();
     let src = format!(
         "union u {{ unsigned w; float f; }};\n\
