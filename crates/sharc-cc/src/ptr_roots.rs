@@ -42,19 +42,20 @@ fn def_kind(mi: &MI, r: Reg) -> Def {
         MI::SlotAddr(_, slot, _) => Def::Base(Object::Slot(*slot)),
         MI::Mov(None, _, q) | MI::Modify(_, q, _) | MI::ModifyM(_, q, _) if *q == r => Def::Step,
         MI::Mov(None, _, q) | MI::Modify(_, q, _) | MI::ModifyM(_, q, _) => Def::From(*q),
-        MI::Ld(x, _, Addr::Post(i, _) | Addr::PostImm(i, _))
-        | MI::LdC(x, _, Addr::Post(i, _) | Addr::PostImm(i, _))
-            if *i == r && *x != r =>
-        {
-            Def::Step
-        }
-        MI::St(_, _, Addr::Post(i, _) | Addr::PostImm(i, _))
-        | MI::StC(_, _, Addr::Post(i, _) | Addr::PostImm(i, _))
-            if *i == r =>
-        {
-            Def::Step
-        }
+        _ if post_modifies(mi, r) => Def::Step,
         _ => Def::Unknown,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-241
+/// Whether `mi` is an access that steps its pointer `r` and does not load `r`.
+fn post_modifies(mi: &MI, r: Reg) -> bool {
+    match mi {
+        MI::Ld(x, _, Addr::Post(i, _) | Addr::PostImm(i, _))
+        | MI::LdC(x, _, Addr::Post(i, _) | Addr::PostImm(i, _)) => *i == r && *x != r,
+        MI::St(_, _, Addr::Post(i, _) | Addr::PostImm(i, _))
+        | MI::StC(_, _, Addr::Post(i, _) | Addr::PostImm(i, _)) => *i == r,
+        _ => false,
     }
 }
 
