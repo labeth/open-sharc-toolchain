@@ -739,105 +739,162 @@ fn disabled() -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-696
+/// The local function `name` keeps no address derived from its argument `k`.
+fn forgets_arg(m: &Module, name: &str, k: usize) -> bool {
+    let Some(g) = m.func(name) else { return false };
+    if g.attrs.export || g.sig.ret.is_some() || g.sig.variadic {
+        return false;
+    }
+    let param = g.blocks[0].params.get(k);
+    param.is_some_and(|p| crate::noalias::derived(g, *p).is_some())
+}
+
+/// A slot and the addresses made from it with one offset.
+struct SlotAddresses {
+    slot: Value,
+    all: BTreeSet<Value>,
+}
+
+impl SlotAddresses {
+    // TRLC-LINKS: REQ-TC-696
+    /// Whether `i` uses the slot only by a load, a store, an offset, or as the argument of a
+    /// call that forgets it.
+    fn used_privately(&self, m: &Module, i: &Inst) -> bool {
+        let mut uses = i.args.iter().enumerate();
+        let Some((k, &v)) = uses.find(|(_, v)| self.all.contains(v)) else {
+            return true;
+        };
+        if uses.any(|(_, v)| self.all.contains(v)) {
+            return false;
+        }
+        match (&i.op, &i.imm) {
+            (Opcode::Load | Opcode::Store, _) => k == 0,
+            (Opcode::PtrAdd, _) => k == 0 && v == self.slot,
+            (Opcode::Call, Imm::Sym(name, 0)) => v == self.slot && forgets_arg(m, name, k),
+            _ => false,
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-696
 /// A caller may read back a small output slot and reuse it across several
 /// helpers. Each call still has exclusive access if no helper retains it and
 /// the caller uses derived addresses only for its own loads and stores.
-fn private_output(m: &Module, cx: &Caller, s: Value) -> Option<u32> {
-    let words = slot_size(cx, s)? as u32;
+fn private_output(m: &Module, cx: &Caller, slot: Value) -> Option<u32> {
+    let words = slot_size(cx, slot)? as u32;
     let insts = cx.f.blocks.iter().flat_map(|b| &b.insts);
-    let mut addresses = BTreeSet::from([s]);
-    for i in insts
+    let offsets = insts
         .clone()
-        .filter(|i| i.op == Opcode::PtrAdd && i.args[0] == s)
-    {
-        addresses.insert(i.result?);
+        .filter(|i| i.op == Opcode::PtrAdd && i.args[0] == slot)
+        .filter_map(|i| i.result);
+    let addresses = SlotAddresses {
+        slot,
+        all: offsets.chain([slot]).collect(),
+    };
+    let mut ends = cx.f.blocks.iter().flat_map(|b| b.term.uses());
+    let escapes = ends.any(|v| addresses.all.contains(&v));
+    let mut body = insts;
+    (!escapes && body.all(|i| addresses.used_privately(m, i))).then_some(words)
+}
+
+// TRLC-LINKS: REQ-TC-696
+/// The pointer arguments of call `i` and their positions.
+fn pointer_args<'a>(f: &'a Function, i: &'a Inst) -> impl Iterator<Item = (usize, Value)> + 'a {
+    let args = i.args.iter().copied().enumerate();
+    args.filter(|(_, a)| matches!(f.ty(*a), Type::Ptr(_)))
+}
+
+// TRLC-LINKS: REQ-TC-696
+/// An instruction that names a symbol, with the name and the offset.
+fn named(i: &Inst) -> Option<(&Inst, &String, i64)> {
+    match &i.imm {
+        Imm::Sym(name, off) => Some((i, name, *off)),
+        _ => None,
     }
-    if cx
-        .f
-        .blocks
-        .iter()
-        .any(|b| b.term.uses().iter().any(|v| addresses.contains(v)))
-    {
-        return None;
+}
+
+/// What the calls of a module show about its functions.
+#[derive(Default)]
+struct CallFacts {
+    /// Functions whose address is taken: not all their callers are known.
+    hidden: BTreeSet<String>,
+    /// Private words behind pointer argument `k` in every call of a function (0: none).
+    words: BTreeMap<(String, usize), u32>,
+}
+
+impl CallFacts {
+    // TRLC-LINKS: REQ-TC-696
+    fn of(m: &Module) -> CallFacts {
+        let mut facts = CallFacts::default();
+        let words = m.globals.iter().flat_map(|g| g.init.iter().flatten());
+        facts.hidden.extend(words.filter_map(|w| match w {
+            InitWord::Addr(name, _) => Some(name.clone()),
+            _ => None,
+        }));
+        m.funcs.iter().for_each(|f| facts.caller(m, f));
+        facts
     }
-    for i in insts {
-        let mut uses = i
-            .args
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| addresses.contains(v));
-        let Some((k, &v)) = uses.next() else { continue };
-        if uses.next().is_some() {
-            return None;
-        }
-        match (&i.op, &i.imm) {
-            (Opcode::Load | Opcode::Store, _) if k == 0 => (),
-            (Opcode::PtrAdd, _) if k == 0 && v == s => (),
-            (Opcode::Call, Imm::Sym(name, 0)) if v == s => {
-                let g = m.func(name)?;
-                if g.attrs.export || g.sig.ret.is_some() || g.sig.variadic {
-                    return None;
-                }
-                crate::noalias::derived(g, *g.blocks[0].params.get(k)?)?;
+
+    // TRLC-LINKS: REQ-TC-696
+    /// Adds the calls and the other uses of symbols in `f`.
+    fn caller(&mut self, m: &Module, f: &Function) {
+        let cx = std::cell::LazyCell::new(|| Caller::new(f));
+        let insts = f.blocks.iter().flat_map(|b| &b.insts);
+        for (i, name, off) in insts.filter_map(named) {
+            if i.op == Opcode::Call && off == 0 {
+                self.call(name, pointer_args(f, i), |a| private_output(m, &cx, a));
+            } else {
+                self.hidden.insert(name.clone());
             }
-            _ => return None,
         }
     }
-    Some(words)
+
+    // TRLC-LINKS: REQ-TC-696
+    /// Intersects the extents known for `name` with those of a call that passes the pointers
+    /// `args`; `private`: the private words at an address of the caller.
+    fn call(
+        &mut self,
+        name: &str,
+        args: impl Iterator<Item = (usize, Value)>,
+        private: impl Fn(Value) -> Option<u32>,
+    ) {
+        for (k, a) in args {
+            let n = self.words.entry((name.to_string(), k)).or_insert(u32::MAX);
+            if *n != 0 {
+                *n = (*n).min(private(a).unwrap_or(0));
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-696
+    /// Every caller of `f` is a direct call in this module.
+    fn all_calls_known(&self, f: &Function, asm: &[String]) -> bool {
+        let entered = f.attrs.export || f.attrs.interrupt || f.attrs.init;
+        let named = self.hidden.contains(&f.name) || asm.iter().any(|a| a.contains(&f.name));
+        !entered && !named
+    }
+
+    // TRLC-LINKS: REQ-TC-696
+    /// Marks the parameters of `f` whose private words every call shows.
+    fn annotate(&self, f: &mut Function) {
+        for k in 0..f.sig.params.len() {
+            let words = self.words.get(&(f.name.clone(), k)).copied().unwrap_or(0);
+            if words > 0 && f.attrs.noalias_of(k as u32).is_none() {
+                f.attrs.noalias.push((k as u32, words));
+                f.attrs.noalias.sort();
+            }
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-696
 /// Only local, directly called helpers have a closed set of callers. Intersect
 /// slot extents across all their calls before annotating the original body.
 fn infer_private_outputs(m: &mut Module) {
-    let mut hidden = BTreeSet::new();
-    for word in m.globals.iter().flat_map(|g| g.init.iter().flatten()) {
-        if let InitWord::Addr(name, _) = word {
-            hidden.insert(name.clone());
-        }
-    }
-    let mut facts = BTreeMap::<(String, usize), u32>::new();
-    for f in &m.funcs {
-        let cx = std::cell::LazyCell::new(|| Caller::new(f));
-        for i in f.blocks.iter().flat_map(|b| &b.insts) {
-            let Imm::Sym(name, off) = &i.imm else {
-                continue;
-            };
-            if i.op != Opcode::Call || *off != 0 {
-                hidden.insert(name.clone());
-                continue;
-            }
-            for (k, &a) in i
-                .args
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| matches!(f.ty(**a), Type::Ptr(_)))
-            {
-                let n = facts.entry((name.clone(), k)).or_insert(u32::MAX);
-                if *n != 0 {
-                    *n = (*n).min(private_output(m, &cx, a).unwrap_or(0));
-                }
-            }
-        }
-    }
-    for f in &mut m.funcs {
-        if f.attrs.export
-            || f.attrs.interrupt
-            || f.attrs.init
-            || hidden.contains(&f.name)
-            || m.asm.iter().any(|a| a.contains(&f.name))
-        {
-            continue;
-        }
-        for k in 0..f.sig.params.len() {
-            if let Some(&n) = facts.get(&(f.name.clone(), k)) {
-                if n > 0 && f.attrs.noalias_of(k as u32).is_none() {
-                    f.attrs.noalias.push((k as u32, n));
-                    f.attrs.noalias.sort();
-                }
-            }
-        }
-    }
+    let facts = CallFacts::of(m);
+    let asm = &m.asm;
+    let known = m.funcs.iter_mut().filter(|f| facts.all_calls_known(f, asm));
+    known.for_each(|f| facts.annotate(f));
 }
 
 /// Gives every `noinline` function of `m` whose direct calls agree on a constant, a global

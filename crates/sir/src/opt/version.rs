@@ -491,10 +491,7 @@ fn find_ver_plan(f: &Function, env: &VerEnv, h: usize) -> Option<VerPlan> {
     let key_fn = |v: Value| env.key_of(f, v);
     let mut spans = masked_spans(f, &env.consts, &key_fn);
     let protect = collect_protected_words(f, env, (&lp, &acc));
-    let over_budget = !f.attrs.circbuf
-        && !spans.is_empty()
-        && crate::pressure::peak(f, &lp.body) + protect.len() > span_pressure();
-    if over_budget {
+    if !spans.is_empty() && over_budget(f, &lp, protect.len()) {
         spans.clear();
     }
     let cx = GuardCheckCtx {
@@ -507,31 +504,44 @@ fn find_ver_plan(f: &Function, env: &VerEnv, h: usize) -> Option<VerPlan> {
     let (keep, ind) = resolve_guarded_words(&cx, &protect)?;
     // A stereo pair cannot amortize copying a bank of read-only coefficients
     // to spills. SHARC has only 16 data registers, before the body needs any.
-    if keep.iter().filter(|(_, stored)| !stored).count() > 16
-        && env
-            .consts
-            .get(&lp.x)
-            .zip(env.consts.get(&lp.k0))
-            .is_some_and(|(&end, &start)| {
-                (1..=2).contains(&(i64::from(end as i32) - i64::from(start as i32)))
-            })
-    {
+    let bank = keep.iter().filter(|(_, stored)| !stored).count() > 16;
+    if bank && known_trips(env, &lp).is_some_and(|n| (1..=2).contains(&n)) {
         return None;
     }
     // A variable-length tail needs both a trip guard and an overlap test.
     // Hoisting one read saves at most 15 loads on a 16-word tail, often
     // already paired with arithmetic. Keep the original loop instead.
-    if matches!(keep.as_slice(), [(_, false)])
-        && !env.consts.contains_key(&lp.k0)
-        && env.consts.get(&lp.x).is_some_and(|&end| {
-            crate::span::Ranges::new(f)
-                .range(lp.k0)
-                .is_some_and(|(start, _)| (1..=16).contains(&(end.saturating_sub(start))))
-        })
-    {
+    if matches!(keep.as_slice(), [(_, false)]) && short_tail(f, env, &lp) {
         return None;
     }
     Some(VerPlan { lp, keep, ind })
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-144
+/// The loop has no registers left for the addresses and values of `words` promoted words.
+fn over_budget(f: &Function, lp: &VerLoop, words: usize) -> bool {
+    !f.attrs.circbuf && crate::pressure::peak(f, &lp.body) + words > span_pressure()
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-212
+/// The iterations of `lp` when both ends are constants (negative when it does not run).
+fn known_trips(env: &VerEnv, lp: &VerLoop) -> Option<i64> {
+    let end = env.consts.get(&lp.x)?;
+    let start = env.consts.get(&lp.k0)?;
+    Some(i64::from(*end as i32) - i64::from(*start as i32))
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-212
+/// `lp` runs from a variable start to a constant end at most 16 above its lowest value.
+fn short_tail(f: &Function, env: &VerEnv, lp: &VerLoop) -> bool {
+    let Some(&end) = env.consts.get(&lp.x) else {
+        return false;
+    };
+    let variable = !env.consts.contains_key(&lp.k0);
+    variable
+        && crate::span::Ranges::new(f)
+            .range(lp.k0)
+            .is_some_and(|(start, _)| (1..=16).contains(&(end.saturating_sub(start))))
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-212
@@ -685,43 +695,55 @@ fn u32_offset(f: &mut Function, (x, off): (Value, i64), insts: &mut Vec<Inst>) -
     s
 }
 
-// TRLC-LINKS: REQ-TC-053, REQ-TC-212
-/// Emits a single wraparound-safe modular-`u32` check block proving `[a_lo, a_hi]` (`a_hi = a_lo + span_g`)
-/// and `[p0 + lo_o, p0 + n1 * step + hi_o]` are disjoint modulo `2^32`:
-/// `(u32)(a_hi - (p0 + lo_o)) >u n1 * step + (hi_o - lo_o) + span_g`.
-fn push_pair_checks(
-    f: &mut Function,
-    ((a_hi, span_g), (p0, n1)): ((Value, i64), (Value, Value)),
-    ((step, lo_o, hi_o), ok, chks): ((i64, i64, i64), Next, &mut Vec<CheckBlock>),
-    high_word: &mut Option<Value>,
-) {
-    let mut insts = Vec::new();
-    let (p0_u, ip0) = mk(f, (Type::U32, Opcode::Bitcast, Imm::None), vec![p0]);
-    insts.push(ip0);
-    let ahi_u = *high_word.get_or_insert_with(|| {
-        let (v, inst) = mk(f, (Type::U32, Opcode::Bitcast, Imm::None), vec![a_hi]);
-        insts.push(inst);
-        v
-    });
-    let first = u32_offset(f, (p0_u, lo_o), &mut insts);
-    let (diff, idiff) = mk(f, (Type::U32, Opcode::Sub, Imm::None), vec![ahi_u, first]);
-    insts.push(idiff);
-    let step_span = if step == 1 {
-        n1
-    } else {
-        let (cst, ic) = mk(f, (Type::U32, Opcode::Const, Imm::Int(step)), vec![]);
-        let (sp, im) = mk(f, (Type::U32, Opcode::Mul, Imm::None), vec![n1, cst]);
-        insts.extend([ic, im]);
-        sp
-    };
-    let lim = u32_offset(f, (step_span, (hi_o - lo_o) + span_g), &mut insts);
-    let (apart, icmp) = mk(
-        f,
-        (Type::I1, Opcode::Cmp, Imm::Cond(Cond::Gt)),
-        vec![diff, lim],
-    );
-    insts.push(icmp);
-    chks.push((insts, apart, ok, Next::Slow));
+/// The guard tests of a versioned loop as they are built; `last`: its iterations minus one.
+struct CheckChain<'a> {
+    f: &'a mut Function,
+    last: Value,
+    checks: Vec<CheckBlock>,
+}
+
+impl CheckChain<'_> {
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-212
+    /// Emits a single wraparound-safe modular-`u32` check block proving `[a_lo, a_hi]` (`a_hi = a_lo + span_g`)
+    /// and `[p0 + lo_o, p0 + last * step + hi_o]` are disjoint modulo `2^32`:
+    /// `(u32)(a_hi - (p0 + lo_o)) >u last * step + (hi_o - lo_o) + span_g`.
+    /// `high_word`: `a_hi` as a word once a check of the same span has made it.
+    fn pair(
+        &mut self,
+        (a_hi, span_g): (Value, i64),
+        (p0, (step, lo_o, hi_o)): (Value, (i64, i64, i64)),
+        high_word: &mut Option<Value>,
+    ) {
+        let f = &mut *self.f;
+        let mut insts = Vec::new();
+        let (p0_u, ip0) = mk(f, (Type::U32, Opcode::Bitcast, Imm::None), vec![p0]);
+        insts.push(ip0);
+        let ahi_u = *high_word.get_or_insert_with(|| {
+            let (v, inst) = mk(f, (Type::U32, Opcode::Bitcast, Imm::None), vec![a_hi]);
+            insts.push(inst);
+            v
+        });
+        let first = u32_offset(f, (p0_u, lo_o), &mut insts);
+        let (diff, idiff) = mk(f, (Type::U32, Opcode::Sub, Imm::None), vec![ahi_u, first]);
+        insts.push(idiff);
+        let step_span = if step == 1 {
+            self.last
+        } else {
+            let (cst, ic) = mk(f, (Type::U32, Opcode::Const, Imm::Int(step)), vec![]);
+            let (sp, im) = mk(f, (Type::U32, Opcode::Mul, Imm::None), vec![self.last, cst]);
+            insts.extend([ic, im]);
+            sp
+        };
+        let lim = u32_offset(f, (step_span, (hi_o - lo_o) + span_g), &mut insts);
+        let (apart, icmp) = mk(
+            f,
+            (Type::I1, Opcode::Cmp, Imm::Cond(Cond::Gt)),
+            vec![diff, lim],
+        );
+        insts.push(icmp);
+        let next = Next::Chk(self.checks.len() + 1);
+        self.checks.push((insts, apart, next, Next::Slow));
+    }
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-212
@@ -743,38 +765,58 @@ fn checked_ranges(f: &Function, env: &VerEnv, plan: &VerPlan) -> Vec<IndRange> {
         .collect()
 }
 
+/// The trip count of a versioned loop: the instructions before the tests, the loop's end, the
+/// test for no iteration at all, the iterations minus one and the first tests of the chain.
+struct TripGuard {
+    pre: Vec<Inst>,
+    end: Value,
+    none: Option<Value>,
+    last: Value,
+    checks: Vec<CheckBlock>,
+}
+
 // TRLC-LINKS: REQ-TC-053, REQ-TC-212
-/// Builds the guard check chain: unsigned trip-count `< 2^20` unless
-/// statically known, then one modular compare per remaining range pair.
+/// The [`TripGuard`]: an unsigned trip-count test `< 2^20` unless the count is statically
+/// known.
+fn trip_guard(f: &mut Function, env: &VerEnv, plan: &VerPlan) -> TripGuard {
+    let trips = known_trips(env, &plan.lp).filter(|n| (1..1 << 20).contains(n));
+    if let Some(n) = trips {
+        let (last, c) = mk(f, (Type::U32, Opcode::Const, Imm::Int(n - 1)), vec![]);
+        return TripGuard {
+            pre: vec![c],
+            end: plan.lp.x,
+            none: None,
+            last,
+            checks: Vec::new(),
+        };
+    }
+    let (pre, end, nu, none) = emit_preheader_init(f, plan);
+    let (lim, j1) = mk(f, (Type::U32, Opcode::Const, Imm::Int(1 << 20)), vec![]);
+    let (small, j2) = mk(
+        f,
+        (Type::I1, Opcode::Cmp, Imm::Cond(Cond::Lt)),
+        vec![nu, lim],
+    );
+    let (one, j3) = mk(f, (Type::U32, Opcode::Const, Imm::Int(1)), vec![]);
+    let (last, j4) = mk(f, (Type::U32, Opcode::Sub, Imm::None), vec![nu, one]);
+    TripGuard {
+        pre,
+        end,
+        none: Some(none),
+        last,
+        checks: vec![(vec![j1, j2, j3, j4], small, Next::Chk(1), Next::Slow)],
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-212
+/// Builds the guard check chain: the trip-count test, if one is needed, then one modular
+/// compare per remaining range pair.
 fn build_check_chain(
     f: &mut Function,
     env: &VerEnv,
     plan: &VerPlan,
 ) -> (Vec<Inst>, Value, Option<Value>, Vec<CheckBlock>) {
-    let mut chks = Vec::new();
-    let trips = env
-        .consts
-        .get(&plan.lp.x)
-        .zip(env.consts.get(&plan.lp.k0))
-        .map(|(&end, &start)| i64::from(end as i32) - i64::from(start as i32))
-        .filter(|n| (1..1 << 20).contains(n));
-    let (pre, nn, none, n1) = if let Some(n) = trips {
-        let (last, c) = mk(f, (Type::U32, Opcode::Const, Imm::Int(n - 1)), vec![]);
-        (vec![c], plan.lp.x, None, last)
-    } else {
-        let (pre, nn, nu, none) = emit_preheader_init(f, plan);
-        let (lim, j1) = mk(f, (Type::U32, Opcode::Const, Imm::Int(1 << 20)), vec![]);
-        let (small, j2) = mk(
-            f,
-            (Type::I1, Opcode::Cmp, Imm::Cond(Cond::Lt)),
-            vec![nu, lim],
-        );
-        let (one, j3) = mk(f, (Type::U32, Opcode::Const, Imm::Int(1)), vec![]);
-        let (n1, j4) = mk(f, (Type::U32, Opcode::Sub, Imm::None), vec![nu, one]);
-        chks.push((vec![j1, j2, j3, j4], small, Next::Chk(1), Next::Slow));
-        (pre, nn, Some(none), n1)
-    };
-
+    let guard = trip_guard(f, env, plan);
     let ranges = checked_ranges(f, env, plan);
     let ind = if ranges.is_empty() {
         &plan.ind
@@ -782,26 +824,29 @@ fn build_check_chain(
         &ranges
     };
     let spans = group_root_spans(f, env, &plan.keep);
-    for (r, (_, lo, hi)) in spans.iter().enumerate() {
+    let mut chain = CheckChain {
+        f,
+        last: guard.last,
+        checks: guard.checks,
+    };
+    for (_, lo, hi) in spans {
         // The first check dominates all later checks of the same span.
         // Keep its high address in a data register across the chain.
         let mut high_word = None;
-        for (q, &(ip, step, lo_o, hi_o)) in ind.iter().enumerate() {
-            let ok = if r + 1 == spans.len() && q + 1 == ind.len() {
-                Next::Fast
-            } else {
-                Next::Chk(chks.len() + 1)
-            };
+        for &(ip, step, lo_o, hi_o) in ind {
             let p0 = plan.lp.pre_t.args[ip];
-            push_pair_checks(
-                f,
-                ((hi.1, hi.0 - lo.0), (p0, n1)),
-                ((step, lo_o, hi_o), ok, &mut chks),
+            chain.pair(
+                (hi.1, hi.0 - lo.0),
+                (p0, (step, lo_o, hi_o)),
                 &mut high_word,
             );
         }
     }
-    (pre, nn, none, chks)
+    let mut checks = chain.checks;
+    if let Some((_, _, ok, _)) = checks.last_mut() {
+        *ok = Next::Fast;
+    }
+    (guard.pre, guard.end, guard.none, checks)
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-212

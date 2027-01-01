@@ -251,37 +251,32 @@ impl AddrFacts {
         (a, ta): (Value, Type),
         (b, tb): (Value, Type),
     ) -> bool {
-        let words_of = |t: Type| t.words() as i64;
+        let (wa, wb) = (ta.words() as i64, tb.words() as i64);
         let (ka, kb) = (self.key_of(a), self.key_of(b));
-        let same =
-            (ka.0 == kb.0).then(|| ka.1 + words_of(ta) <= kb.1 || kb.1 + words_of(tb) <= ka.1);
-        if let Some(miss) =
-            span_misses(&self.spans, (&ka, words_of(ta)), (b, words_of(tb))).or(same)
-        {
+        let same = (ka.0 == kb.0).then(|| ka.1 + wa <= kb.1 || kb.1 + wb <= ka.1);
+        if let Some(miss) = span_misses(&self.spans, (&ka, wa), (b, wb)).or(same) {
             return miss;
         }
         // One access inside a `noalias` object, the other through a pointer not based on it.
-        // An indexed store such as out[n & 1] stays private only when the
-        // entire span, including the last access's width, fits the extent.
-        let private_span = |v, ty, other: &Root| {
-            self.span_of(v).is_some_and(|(root, lo, hi)| {
-                self.noalias
-                    .separates(&(root.clone(), *lo), hi - lo + words_of(ty), other)
-            })
-        };
-        if self.noalias.apart((&ka, words_of(ta)), (&kb, words_of(tb)))
-            || private_span(b, tb, &ka.0)
-            || private_span(a, ta, &kb.0)
-        {
+        let apart = self.noalias.apart((&ka, wa), (&kb, wb));
+        if apart || self.private_span((b, wb), &ka.0) || self.private_span((a, wa), &kb.0) {
             return true;
         }
         // Proved by the entry test of a versioned loop (`version_loops`).
-        if let (Root::Val(p), 1) = (&kb.0, words_of(ta)) {
-            if assume.contains(&(h, ka.clone(), *p)) {
-                return true;
-            }
-        }
-        distinct_objects(&self.obj, a, b)
+        let assumed = matches!((&kb.0, wa), (Root::Val(p), 1)
+            if assume.contains(&(h, ka.clone(), *p)));
+        assumed || distinct_objects(&self.obj, a, b)
+    }
+
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-213
+    /// The indexed access of `words` words at `v` stays inside a `noalias` object that `other`
+    /// is not based on. A store such as out[n & 1] is private only when the entire span,
+    /// including the last access's width, fits the extent.
+    fn private_span(&self, (v, words): (Value, i64), other: &Root) -> bool {
+        self.span_of(v).is_some_and(|(root, lo, hi)| {
+            self.noalias
+                .separates(&(root.clone(), *lo), hi - lo + words, other)
+        })
     }
 }
 
@@ -507,23 +502,21 @@ fn f40_store_blocked(c: &Cand, f40_store_ok: bool) -> bool {
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-213
 /// Returns whether candidate `c` is provably disjoint from all conflicting accesses in `lm`.
+/// `incoming`: its root is a pointer that the caller passed.
 fn cand_disjoint(
-    f: &Function,
     (facts, assume): (&AddrFacts, &Assumed),
     lm: &LoopMem,
-    c: &Cand,
+    (c, incoming): (&Cand, bool),
 ) -> bool {
     let (k, a, t, stored) = c;
     if *stored && !lm.dedicated {
         return false;
     }
-    // A pointer passed by the caller cannot point into this invocation's stack frame.
-    let incoming = matches!(&k.0, Root::Val(p) if f.params().contains(p));
-    lm.acc.iter().all(|&(b, tb, sb)| {
-        let same_or_ro = facts.key_of(b) == *k || !(sb || *stored);
-        same_or_ro
-            || (incoming && matches!(facts.obj[b.0 as usize], Obj::Slot(_)))
-            || facts.disjoint((assume, lm.h), (*a, *t), (b, tb))
+    let conflicting =
+        |&&(b, _, sb): &&(Value, Type, bool)| facts.key_of(b) != *k && (sb || *stored);
+    lm.acc.iter().filter(conflicting).all(|&(b, tb, _)| {
+        let frame = incoming && matches!(facts.obj[b.0 as usize], Obj::Slot(_));
+        frame || facts.disjoint((assume, lm.h), (*a, *t), (b, tb))
     })
 }
 
@@ -549,7 +542,11 @@ fn promotion_candidates(
         paired_lane_words(f)
     };
     cands.retain(|c| hot.contains(&c.0) && !paired.contains(&c.0));
-    cands.retain(|c| cand_disjoint(f, (facts, assume), lm, c));
+    cands.retain(|c| {
+        // A pointer passed by the caller cannot point into this invocation's stack frame.
+        let incoming = matches!(&c.0 .0, Root::Val(p) if f.params().contains(p));
+        cand_disjoint((facts, assume), lm, (c, incoming))
+    });
     cands
 }
 
