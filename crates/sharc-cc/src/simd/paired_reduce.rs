@@ -4,6 +4,17 @@
 
 use crate::mir::{Addr, Comp, MFunc, Op2, Reg, MI};
 
+/// The registers of two ordered sums of squares and the instructions that load the next samples.
+pub(crate) struct SquareSums {
+    /// The samples of the two rows.
+    pub samples: [Reg; 2],
+    /// Both sums, one per processing element.
+    pub acc: Reg,
+    pub scratch: [Reg; 2],
+    /// The load of each row and the swap that transposes them.
+    pub refill: [MI; 3],
+}
+
 // TRLC-LINKS: REQ-TC-054, REQ-TC-221
 /// The caller enables SIMD, seeds both halves of `acc`, and executes `refill`
 /// once before entry. Each row cursor advances by two words per load. The swap
@@ -11,14 +22,15 @@ use crate::mir::{Addr, Comp, MFunc, Op2, Reg, MI};
 /// `count` includes the preloaded pair. Leave both sums in `acc` in SIMD mode.
 pub(crate) fn paired_ordered_squares(
     mf: &mut MFunc,
-    samples: [Reg; 2],
-    acc: Reg,
-    scratch: [Reg; 2],
+    sums: SquareSums,
     count: u16,
-    refill: [MI; 3],
 ) -> Option<Vec<MI>> {
-    let [a, b] = samples;
-    let [x, y] = scratch;
+    let SquareSums {
+        samples: [a, b],
+        acc,
+        scratch: [x, y],
+        refill,
+    } = sums;
     let regs = [a, b, acc, x, y];
     if count < 4
         || !count.is_multiple_of(2)
@@ -64,57 +76,57 @@ pub(crate) fn paired_ordered_squares(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simd::paired_ordered_squares;
+    use crate::simd::{paired_ordered_squares, SquareSums};
     use sharc_bench::simrun::{build_for, run};
     use sharc_isa::target::Cpu;
 
+    const SAMPLES: [Reg; 2] = [Reg::R(2), Reg::R(3)];
+    const ACC: Reg = Reg::R(0);
+
     // TRLC-LINKS: REQ-TC-054
-    #[test]
-    fn paired_energy_preserves_each_seeds_rounding_order() {
-        let [a, b, acc, x, y] = [2, 3, 0, 8, 9].map(Reg::R);
-        let refill = [
+    fn refill() -> [MI; 3] {
+        let [a, b] = SAMPLES;
+        [
             MI::Ld(a, true, Addr::Post(Reg::I(14), Reg::M(12))),
             MI::Ld(b, true, Addr::Post(Reg::I(15), Reg::M(12))),
             MI::Swap(b, a),
-        ];
-        let mut mf = MFunc::default();
-        let reduce = |mf: &mut MFunc, count| {
-            paired_ordered_squares(mf, [a, b], acc, [x, y], count, refill.clone())
+        ]
+    }
+
+    // TRLC-LINKS: REQ-TC-054
+    fn reduce(mf: &mut MFunc, count: u16, refill: [MI; 3]) -> Option<Vec<MI>> {
+        let sums = SquareSums {
+            samples: SAMPLES,
+            acc: ACC,
+            scratch: [Reg::R(8), Reg::R(9)],
+            refill,
         };
-        assert!(reduce(&mut mf, 2).is_none());
-        assert!(reduce(&mut mf, 5).is_none());
-        let mut reversed = refill.clone();
-        reversed[2] = MI::Swap(a, b);
-        assert!(paired_ordered_squares(&mut mf, [a, b], acc, [x, y], 4, reversed).is_none());
-        for count in [4, 16] {
-            // Each unit square rounds away separately at 2^24. A pairwise
-            // sum or a horizontal merge would change the first result.
-            let left = [1.0f32; 16];
-            let right = std::array::from_fn::<_, 16, _>(|i| i as f32 - 3.25);
-            let words = |row: &[f32]| {
-                row.iter()
-                    .map(|v| format!(".word 0x{:x};\n", v.to_bits()))
-                    .collect::<String>()
-            };
-            let body = reduce(&mut mf, count).unwrap();
-            mf.insts = vec![MI::SimdOn(vec![(acc, Reg::R(8))], 0)];
-            mf.insts.extend(refill.clone());
-            mf.insts.extend(body);
-            mf.insts.extend([MI::SimdOff(0), MI::FromS(Reg::R(1), acc)]);
-            crate::peep::finish_loops(&mut mf);
-            let code = mf
-                .insts
-                .iter()
-                .map(|m| {
-                    format!(
-                        "{}{}\n",
-                        m.asm("probe"),
-                        if matches!(m, MI::Label(_)) { "" } else { ";" }
-                    )
-                })
-                .collect::<String>();
-            let asm = format!(
-                ".section .data;
+        paired_ordered_squares(mf, sums, count)
+    }
+
+    // TRLC-LINKS: REQ-TC-054
+    /// A function that returns the two sums of `count` squares of the rows, with both seeds in
+    /// its arguments.
+    fn probe(count: u16, left: &[f32], right: &[f32]) -> String {
+        let words = |row: &[f32]| {
+            row.iter()
+                .map(|v| format!(".word 0x{:x};\n", v.to_bits()))
+                .collect::<String>()
+        };
+        let mut mf = MFunc::default();
+        let body = reduce(&mut mf, count, refill()).unwrap();
+        mf.insts = vec![MI::SimdOn(vec![(ACC, Reg::R(8))], 0)];
+        mf.insts.extend(refill());
+        mf.insts.extend(body);
+        mf.insts.extend([MI::SimdOff(0), MI::FromS(Reg::R(1), ACC)]);
+        crate::peep::finish_loops(&mut mf);
+        let line = |m: &MI| {
+            let end = if matches!(m, MI::Label(_)) { "" } else { ";" };
+            format!("{}{end}\n", m.asm("probe"))
+        };
+        let code = mf.insts.iter().map(line).collect::<String>();
+        format!(
+            ".section .data;
 left:
 {}right:
 {}
@@ -124,9 +136,26 @@ probe:
 I14 = left; I15 = right; M12 = 2; R0 = R4;
 {code}
 I12 = DM(-1, I6); JUMP (M14, I12) (DB); NOP; RFRAME;",
-                words(&left),
-                words(&right)
-            );
+            words(left),
+            words(right)
+        )
+    }
+
+    // TRLC-LINKS: REQ-TC-054
+    #[test]
+    fn paired_energy_preserves_each_seeds_rounding_order() {
+        let mut mf = MFunc::default();
+        assert!(reduce(&mut mf, 2, refill()).is_none());
+        assert!(reduce(&mut mf, 5, refill()).is_none());
+        let mut reversed = refill();
+        reversed[2] = MI::Swap(SAMPLES[0], SAMPLES[1]);
+        assert!(reduce(&mut mf, 4, reversed).is_none());
+        for count in [4, 16] {
+            // Each unit square rounds away separately at 2^24. A pairwise
+            // sum or a horizontal merge would change the first result.
+            let left = [1.0f32; 16];
+            let right = std::array::from_fn::<_, 16, _>(|i| i as f32 - 3.25);
+            let asm = probe(count, &left, &right);
             for cpu in [Cpu::Adsp2137x, Cpu::Adsp21489] {
                 let exe = build_for(&asm, "probe", cpu).unwrap();
                 let (l, r, _, _) =

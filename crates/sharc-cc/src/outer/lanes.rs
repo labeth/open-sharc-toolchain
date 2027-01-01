@@ -396,14 +396,13 @@ pub(super) fn emit(
             ]);
             let refill = [load(R(0), left), load(R(1), right), MI::Swap(R(1), R(0))];
             out.extend(refill.clone());
-            out.extend(crate::simd::paired_ordered_squares(
-                mf,
-                [R(0), R(1)],
-                R(11),
-                [R(2), R(3)],
-                n as u16,
+            let sums = crate::simd::SquareSums {
+                samples: [R(0), R(1)],
+                acc: R(11),
+                scratch: [R(2), R(3)],
                 refill,
-            )?);
+            };
+            out.extend(crate::simd::paired_ordered_squares(mf, sums, n as u16)?);
         }
     }
     if counts[0] != counts[1] {

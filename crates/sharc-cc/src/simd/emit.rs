@@ -5,6 +5,7 @@
 
 use super::analyse::{analyse, fixup_setter, is_conditional, BodyAnalysis, Reduction};
 use super::is_r;
+use super::peak::pair_peak;
 use crate::mir::{Addr, Cc, Class, Comp, Fixup, Imm, MFunc, Op1, Op2, Reg, MI};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,100 +25,6 @@ pub(super) struct LoopSite {
     pub e: usize,
     pub cnt: Reg,
     pub end: u32,
-}
-
-// TRLC-LINKS: REQ-TC-054
-/// Transpose two frames at a time. The C restrict proof permits reading
-/// the second frame early; the word offsets below prove the physical layout.
-pub(super) fn deinterleave(mf: &mut MFunc, site: LoopSite) -> Option<()> {
-    let LoopSite { d, e, cnt, end } = site;
-    if !mf.streams.contains(&end) || !crate::target::five_stage() {
-        return None;
-    }
-    let (body, locs) = crate::sched::body_ops_pub(mf, d, e)?;
-    let [ref copies @ .., MI::Modify(src, s, width), MI::Modify(dst, t, 1)] = body[..] else {
-        return None;
-    };
-    let [_, _, _, MI::St(_, false, Addr::Off(_, pitch)), ..] = *copies else {
-        return None;
-    };
-    let n = crate::sched::const_reg(mf, cnt)?;
-    if src != s
-        || dst != t
-        || src == dst
-        || !(2..=30).contains(&width)
-        || width % 2 != 0
-        || copies.len() != 2 * width as usize
-        || !(4..=31).contains(&pitch)
-        || !(4..=pitch as u32).contains(&n)
-        || n % 2 != 0
-    {
-        return None;
-    }
-    let mut temps = BTreeSet::new();
-    for (k, pair) in copies.chunks_exact(2).enumerate() {
-        let [MI::Ld(x, false, Addr::Off(p, i)), MI::St(y, false, Addr::Off(q, j))] = *pair else {
-            return None;
-        };
-        if (p, q, i, j) != (src, dst, k as i32, k as i32 * pitch)
-            || x != y
-            || !x.is_virtual()
-            || mf.class_of(x) != Some(Class::R)
-            || mf.is_wide(x)
-        {
-            return None;
-        }
-        temps.insert(x);
-    }
-    if used_outside(mf, &temps, (d, e)) {
-        return None;
-    }
-    let mut code = Vec::new();
-    let rewind = 2 - (width - 1) * pitch;
-    let last_store = if rewind >= -32 {
-        Addr::PostImm(dst, rewind)
-    } else {
-        if crate::isel::FIXED_M.with(|c| c.get()) {
-            return None;
-        }
-        let m = mf.vreg(Class::M1);
-        code.push(MI::Li(m, Imm::Num(rewind as u32)));
-        Addr::Post(dst, m)
-    };
-    let a = mf.vreg(Class::R);
-    let b = mf.vreg(Class::R);
-    code.extend([
-        MI::SimdOn(Vec::new(), 0),
-        MI::Do(Reg::LoopImm((n / 2) as u16), end),
-    ]);
-    code.extend(locs);
-    // Exchange Rb with Sa (PGR 2-7, 9-22): [a0,b0], [a1,b1] become [a0,a1], [b0,b1].
-    // The final tile advances the cursors by two frames and two samples.
-    for k in (0..width).step_by(2) {
-        let last = k + 2 == width;
-        code.extend([
-            MI::Ld(a, false, Addr::PostImm(src, width)),
-            MI::Ld(
-                b,
-                false,
-                Addr::PostImm(src, if last { 2 } else { 2 - width }),
-            ),
-            MI::Swap(b, a),
-            MI::St(a, false, Addr::PostImm(dst, pitch)),
-            MI::St(
-                b,
-                false,
-                if last {
-                    last_store.clone()
-                } else {
-                    Addr::PostImm(dst, pitch)
-                },
-            ),
-        ]);
-    }
-    code.extend([MI::LoopEnd(end), MI::SimdOff(0)]);
-    mf.insts.splice(d..=e, code);
-    Some(())
 }
 
 #[derive(Clone, Copy)]
@@ -319,6 +226,16 @@ struct Emitter<'a> {
 /// compare and the conditional move of a clamp read the same bound): one register live a
 /// little longer against one load less.
 const POOL_REUSE: usize = 2;
+
+/// A loop that only copies words upwards in DM.
+#[derive(Clone, Copy)]
+struct DmCopy {
+    src: Reg,
+    dst: Reg,
+    val: Reg,
+    /// The distance of the store from the load when one pointer serves both.
+    offset: Option<i32>,
+}
 
 /// Parameters for emitting a software-pipelined DM+PM dual-move SIMD copy loop.
 struct DualCopy<'a> {
@@ -993,23 +910,36 @@ fn post_step_one(a: &Addr) -> Option<Reg> {
 }
 
 // TRLC-LINKS: REQ-TC-601
-/// Matches a pure 2-instruction upward DM copy loop `r = DM(src, 1); DM(dst, 1) = r`.
-fn match_dm_copy(
-    mf: &MFunc,
-    body: &[MI],
-    info: &BodyAnalysis,
-) -> Option<(Reg, Reg, Reg, Option<i32>)> {
+/// Matches a pure upward DM copy loop.
+fn match_dm_copy(mf: &MFunc, body: &[MI], info: &BodyAnalysis) -> Option<DmCopy> {
     if !dual_copy_allowed(mf, info) {
         return None;
     }
-    if let [MI::Ld(r, false, Addr::Off(p, 0)), MI::St(v, false, Addr::Off(q, off)), MI::Modify(a, b, 1)] =
-        body
-    {
-        // Preloading the next pair before storing the current one is unsafe
-        // for forward dependences at distances one through three.
-        return (r == v && is_r(mf, *r) && p == q && p == a && p == b && (*off < 0 || *off >= 4))
-            .then_some((*p, *p, *r, Some(*off)));
-    }
+    match_block_copy(mf, body).or_else(|| match_stream_copy(mf, body))
+}
+
+// TRLC-LINKS: REQ-TC-601
+/// Matches `r = DM(0, p); DM(off, p) = r; MODIFY(p, 1)`.
+fn match_block_copy(mf: &MFunc, body: &[MI]) -> Option<DmCopy> {
+    let [MI::Ld(r, false, Addr::Off(p, 0)), MI::St(v, false, Addr::Off(q, off)), MI::Modify(a, b, 1)] =
+        *body
+    else {
+        return None;
+    };
+    // Preloading the next pair before storing the current one is unsafe
+    // for forward dependences at distances one through three.
+    let same = (v, q, a, b) == (r, p, p, p);
+    (same && is_r(mf, r) && !(0..4).contains(&off)).then_some(DmCopy {
+        src: p,
+        dst: p,
+        val: r,
+        offset: Some(off),
+    })
+}
+
+// TRLC-LINKS: REQ-TC-601
+/// Matches `r = DM(src, 1); DM(dst, 1) = r`.
+fn match_stream_copy(mf: &MFunc, body: &[MI]) -> Option<DmCopy> {
     let [MI::Ld(r1, false, a_src), MI::St(r2, false, a_dst)] = body else {
         return None;
     };
@@ -1017,7 +947,12 @@ fn match_dm_copy(
         return None;
     }
     let (src, dst) = (post_step_one(a_src)?, post_step_one(a_dst)?);
-    (src != dst).then_some((src, dst, *r1, None))
+    (src != dst).then_some(DmCopy {
+        src,
+        dst,
+        val: *r1,
+        offset: None,
+    })
 }
 
 // TRLC-LINKS: REQ-TC-054, REQ-TC-601
@@ -1028,7 +963,13 @@ fn emit_paired_body(
     (labels, info, body, marks): (PairLabels, &BodyAnalysis, &[MI], &[MI]),
 ) {
     let dual = match_dm_copy(em.mf, body, info);
-    let dual_odd = dual.and_then(|(src, dst, val, offset)| {
+    let dual_odd = dual.and_then(|copy| {
+        let DmCopy {
+            src,
+            dst,
+            val,
+            offset,
+        } = copy;
         let dst_dead =
             offset.is_some() || !used_outside(em.mf, &BTreeSet::from([dst]), (site.d, site.e));
         let dc = DualCopy {
@@ -1060,55 +1001,38 @@ fn emit_paired_body(
 }
 
 // TRLC-LINKS: REQ-TC-054
-/// SHARC FABS returns all ones for NaN and nonnegative magnitudes otherwise.
-/// Signed integer MAX orders these as -1 below every numeric result. Seed
-/// each lane from its first sample, then compare once with the original
-/// seed: an all-NaN block, a NaN seed and zero ties all keep the seed.
-fn pair_peak(mf: &mut MFunc, site: LoopSite, body: &[MI], locs: &[MI]) -> Option<u32> {
-    let [MI::Ld(x, pm, Addr::PostImm(p, 1)), MI::Comp(None, Comp::Op1(Op1::FAbs, mag, src)), MI::Mov(None, tmp, acc), MI::Comp(None, Comp::FComp(a, b)), MI::Mov(Some(Cc::Lt), dst, val), MI::Mov(None, out, next)] =
-        *body
-    else {
-        return None;
-    };
-    if (src, a, b, dst, val, out, next) != (x, acc, mag, tmp, mag, acc, tmp)
-        || !p.is_virtual()
-        || [x, mag, tmp, acc]
-            .iter()
-            .any(|&r| !r.is_virtual() || !is_r(mf, r) || mf.is_wide(r))
-        || BTreeSet::from([x, mag, tmp, acc]).len() != 4
-        || used_outside(mf, &BTreeSet::from([x, mag, tmp]), (site.d, site.e))
-    {
+/// One stream of squares cannot use a multifunction multiply-add: the multiplier inputs need
+/// different register groups. Its independent products pair when reassociation is allowed
+/// (checked by [`analyse`]).
+fn pairs_squares(mf: &MFunc, site: LoopSite, body: &[MI]) -> bool {
+    let squares = matches!(body, [MI::Ld(r, _, _), MI::Comp(None, Comp::Op2(Op2::FMul, _, x, y)), MI::Comp(None, Comp::Op2(Op2::FAdd, ..))] if r == x && x == y);
+    let allowed = crate::target::five_stage() && min_paired_work() == MIN_PAIRED_WORK;
+    let trip = exact_trip(mf, site.d, site.cnt);
+    squares && allowed && trip.is_some_and(|n| n >= 16 && n.is_multiple_of(2))
+}
+
+// TRLC-LINKS: REQ-TC-054, REQ-TC-601
+/// The analysis of a body whose iterations can run in pairs and gain by it: by its work
+/// (`pays`) or by one of the forms that gain with less.
+fn analyse_pairable(
+    mf: &MFunc,
+    site: LoopSite,
+    (body, pays): (&[MI], bool),
+) -> Option<BodyAnalysis> {
+    let gains = pays || pairs_squares(mf, site, body);
+    let copy_like = body.len() == 3 && const_trip(mf, site.d, site.cnt).is_none();
+    if !gains && !copy_like {
         return None;
     }
-    let n = exact_trip(mf, site.d, site.cnt)?;
-    if n < 12 || n % 2 != 0 {
+    let info = analyse(mf, body)?;
+    let block_copy = || match_dm_copy(mf, body, &info).is_some_and(|c| c.offset.is_some());
+    if !gains && !block_copy() {
         return None;
     }
-    let pairs = Reg::LoopImm(u16::try_from(n / 2 - 2).ok()?);
-    let load = MI::Ld(x, pm, Addr::PostImm(p, 2));
-    let reduce = MI::Comp(None, Comp::Op2(Op2::Max, tmp, tmp, mag));
-    let first = MI::Comp(None, Comp::Op1(Op1::FAbs, tmp, x));
-    let mut code = vec![
-        MI::SimdOn(Vec::new(), 0),
-        load.clone(),
-        MI::Multi(vec![first, load.clone()]),
-        MI::Do(pairs, site.end),
-    ];
-    code.extend_from_slice(locs);
-    code.extend([
-        MI::Multi(vec![body[1].clone(), load]),
-        reduce.clone(),
-        MI::LoopEnd(site.end),
-        body[1].clone(),
-        reduce,
-        MI::SimdOff(0),
-        MI::FromS(x, tmp),
-        MI::Comp(None, Comp::Op2(Op2::Max, tmp, tmp, x)),
-        MI::Comp(None, Comp::FComp(acc, tmp)),
-        MI::Mov(Some(Cc::Lt), acc, tmp),
-    ]);
-    mf.insts.splice(site.d..=site.e, code);
-    Some(site.end)
+    // Values defined in the body must not be used after the loop (each lane holds a
+    // different iteration's value); reductions are combined after it.
+    let defs = non_red_defs(mf, body, &info.reds);
+    (!used_outside(mf, &defs, (site.d, site.e))).then_some(info)
 }
 
 // TRLC-LINKS: REQ-TC-054, REQ-TC-601
@@ -1122,34 +1046,14 @@ pub(super) fn transform(mf: &mut MFunc, site: LoopSite) -> Option<u32> {
     if super::mixed::is_wide_body(mf, &body) {
         return super::mixed::transform(mf, site, (exit, body, locs));
     }
-    let hint = const_trip(mf, site.d, site.cnt);
-    let pays = pairing_pays(hint, body.len());
+    let pays = pairing_pays(const_trip(mf, site.d, site.cnt), body.len());
     crate::sched::fold_post_modify_pub(mf, &mut body);
-    let packs = crate::target::five_stage();
-    if packs && pays {
-        if let Some(end) = pair_peak(mf, site, &body, &locs) {
+    if pays && crate::target::five_stage() {
+        if let Some(end) = pair_peak(mf, site, (&body, &locs)) {
             return Some(end);
         }
     }
-    // One stream of squares cannot use a multifunction multiply-add: the
-    // multiplier inputs need different register groups. Pair its independent
-    // products when reassociation is allowed (checked by analyse).
-    let squares = packs
-        && min_paired_work() == MIN_PAIRED_WORK
-        && matches!(&body[..], [MI::Ld(r, _, _), MI::Comp(None, Comp::Op2(Op2::FMul, _, x, y)), MI::Comp(None, Comp::Op2(Op2::FAdd, ..))] if r == x && x == y)
-        && exact_trip(mf, site.d, site.cnt).is_some_and(|n| n >= 16 && n % 2 == 0);
-    if !pays && !squares && (hint.is_some() || body.len() != 3) {
-        return None;
-    }
-    let info = analyse(mf, &body)?;
-    if !pays && !squares && !matches!(match_dm_copy(mf, &body, &info), Some((_, _, _, Some(_)))) {
-        return None;
-    }
-    // Values defined in the body must not be used after the loop (each lane holds a
-    // different iteration's value); reductions are combined after it.
-    if used_outside(mf, &non_red_defs(mf, &body, &info.reds), (site.d, site.e)) {
-        return None;
-    }
+    let info = analyse_pairable(mf, site, (&body, pays))?;
     let labels = PairLabels {
         fb: mf.new_label(),
         tail: mf.new_label(),
