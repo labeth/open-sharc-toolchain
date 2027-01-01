@@ -175,8 +175,8 @@ zero_data:  r1 = pass r1;
             r1 = r1 + r1;
 zd_go:      i1 = r2;
             r4 = 0;
-zd_loop:    r1 = r1 - 1, dm(i1, m6) = r4;
-            if ne jump zd_loop;
+            lcntr = r1, do zd_loop until lce;   // one word a cycle: the host keeps sending
+zd_loop:    dm(i1, m6) = r4;
             jump next;
 
 // ---- ZERO_L48: count 48-bit words ----
@@ -186,8 +186,8 @@ zero48:     r1 = pass r1;
             r4 = 0;
             px1 = r4;
             px2 = r4;
-z48_loop:   r1 = r1 - 1, pm(i9, m14) = px;
-            if ne jump z48_loop;
+            lcntr = r1, do z48_loop until lce;
+z48_loop:   pm(i9, m14) = px;
             jump next;
 
 // ---- INIT blocks ----

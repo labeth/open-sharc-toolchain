@@ -18,8 +18,10 @@ pub const IVT_START: u32 = 0x8C000;
 /// Largest payload (in 32-bit words) we put in one INIT block; keeps every DMA count of our
 /// kernel within 15 bits. Our choice, not a format limit.
 pub const MAX_PAYLOAD_WORDS: usize = 0x7FFE;
-/// Largest count of one ZERO block (our choice; multiple of 4).
-pub const MAX_ZERO_COUNT: u32 = 0xFFFC;
+/// Largest count of one ZERO block (our choice; multiple of 4). The SPI host does not wait
+/// while the kernel stores the zeros, so one block has to be done before the receive buffer
+/// overruns: a few hundred core cycles.
+pub const MAX_ZERO_COUNT: u32 = 0x80;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -554,8 +556,18 @@ mod tests {
         let s = walk(&b.words, KERNEL_WORDS).unwrap();
         assert!(s.problems.is_empty(), "{:?}", s.problems);
         assert_eq!(s.kernel, k);
-        let tags: Vec<(Tag, u32, u32)> =
-            s.blocks.iter().map(|b| (b.tag, b.count, b.addr)).collect();
+        let mut tags: Vec<(Tag, u32, u32)> = Vec::new();
+        for b in &s.blocks {
+            match tags.last_mut() {
+                // a zeroed run comes in full blocks that follow each other, then the rest
+                Some((Tag::ZeroLdata, n, at)) if b.tag == Tag::ZeroLdata => {
+                    assert_eq!((*n % MAX_ZERO_COUNT, *at + *n), (0, b.addr));
+                    assert!(b.count <= MAX_ZERO_COUNT);
+                    *n += b.count;
+                }
+                _ => tags.push((b.tag, b.count, b.addr)),
+            }
+        }
         assert_eq!(
             tags,
             vec![
@@ -563,14 +575,16 @@ mod tests {
                 (Tag::ZeroL48, 20, 0x8C10A),
                 (Tag::InitL48, 11, 0x8C11E),
                 (Tag::InitL32, 1, 0xB2000),
-                (Tag::ZeroLdata, 0xFFFC, 0xB2001),
-                (Tag::ZeroLdata, 70000 - 0xFFFC, 0xB2001 + 0xFFFC),
+                (Tag::ZeroLdata, 70000, 0xB2001),
                 (Tag::InitL16, 3, 0x164000),
                 (Tag::FinalInit, 0xCB43_0000, 0x063E_0008),
             ]
         );
         assert_eq!(s.blocks[2].words(), (31..=41).collect::<Vec<u64>>());
-        assert_eq!(s.blocks[6].words(), vec![0x1111, 0x2222, 0x3333]);
+        assert_eq!(
+            s.blocks[s.blocks.len() - 2].words(),
+            vec![0x1111, 0x2222, 0x3333]
+        );
         let f = s.final_block().unwrap();
         assert_eq!(f.saved_instruction(), 0x063E_0008_CB43);
         let ivt = f.words();

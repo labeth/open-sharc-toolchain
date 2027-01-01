@@ -15,7 +15,7 @@ little-endian 32-bit words (the LSB-first SPI order).
 
 Builder: sections are emitted in executable order with logical addresses and counts in the
 section's own view; NOBITS and zero runs >= `--min-zero-run` (default 16) words become ZERO
-blocks; INIT payloads are split at 0x7FFE words and ZERO counts at 0xFFFC (our limits).
+blocks; INIT payloads are split at 0x7FFE words and ZERO counts at 0x80 (our limits).
 
 Walker/verifier: lists every block (offset, tag, count, address, payload), checks tags,
 truncation, payload lengths, trailing data after FINAL_INIT, the FINAL_INIT patches; non-zero
