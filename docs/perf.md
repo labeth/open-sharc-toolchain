@@ -80,7 +80,7 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | FIR float, 32 samples x 512 taps | `fir_cab.c` | 8 914 | 0.5 per tap | 15 | 17 122 | 34 234 |
 | FIR float, 32 samples x 512 taps, coefficients in PM | `fir_cab_pm.c` | 8 914 | 0.5 per tap | 15 | 8 923 | 17 852 |
 | graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 6 934 | 9.0 per node-sample | 29 | 7 081 | 14 374 |
-| LSTM H=16, 32 samples | `lstm_cell.c` | 181 432 | 5.2 per gate MAC | 3 947 | 158 464 | 370 394 |
+| LSTM H=16, 32 samples | `lstm_cell.c` | 181 432 | 5.2 per gate MAC | 3 947 | 158 464 | 371 930 |
 | WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 429 941 | 3.2 per MAC | 7 371 | 419 733 | 1 503 710 |
 | partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 264 | 7.9 per bin-partition | 46 | 17 264 | 31 856 |
 | WaveNet residual 1x1 alone, C=16, 32 frames | `wn1x1.c` | 22 759 | 2.8 per MAC | 15 | 22 759 | 22 270 |
@@ -95,9 +95,9 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 | piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 322 752 | 105.1 per string-sample | 26 653 | 322 752 | 439 804 |
 | piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 71 342 | 115 133 |
 | waveshaper 2x oversampled, tanhf (libm), 8 x 32 samples | `shaper_tanh.c` | 68 817 | 134.4 per tanh | 6 477 | 68 817 | 78 960 |
-| waveshaper 2x oversampled, tanhf_fast, 8 x 32 samples | `shaper_tanh_fast.c` | 78 951 | 154.2 per tanh | 10 823 | 78 951 | 120 390 |
+| waveshaper 2x oversampled, tanhf_fast, 8 x 32 samples | `shaper_tanh_fast.c` | 78 951 | 154.2 per tanh | 10 823 | 78 951 | 124 998 |
 | compressor, dB gain computer by log10f / expf (libm), 8 x 32 samples | `comp_db.c` | 31 506 | 123.1 per sample | 3 417 | 31 506 | 31 977 |
-| compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 262 | 59.6 per sample | 27 | 15 262 | 35 558 |
+| compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 262 | 59.6 per sample | 27 | 15 262 | 37 862 |
 | 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 106 286 | 207.6 per voice-sample | 14 863 | 106 286 | 114 559 |
 | 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 532 | 92.8 per voice-sample | 1 747 | 47 532 | 108 333 |
 | EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 52 352 | 818.0 per section set-up | 1 605 | 32 682 | 76 807 |
