@@ -168,30 +168,38 @@ impl Statements {
     /// One statement (its words `t`; `val(k)`: word k as a number).
     fn line(&mut self, t: &[&str], val: Val) -> Result<(), String> {
         match t[0] {
-            "epctl" => self.epctl = Some(val(1)?),
-            "sdctl" => self.sdctl = Some(val(1)?),
-            "sdrrc" => self.sdrrc = Some(val(1)?),
             "ddr2_banks" => self.banks = Some(bank_mask(&t[1..])?),
-            "ddr2rrc" => self.rrc = Some(val(1)?),
             "rdiv" => self.rrc = Some(rdiv_rrc(&t[1..])?),
-            k if k.starts_with("ddr2ctl") => {
-                let n = ctl_index(k)?;
-                self.ctl[n] = Some(val(1)?);
+            k => {
+                let setting = self.register(k)?;
+                *setting = Some(val(1)?);
             }
-            k => self.other(k, val)?,
         }
         Ok(())
     }
 
     // TRLC-LINKS: REQ-TC-030
-    fn other(&mut self, k: &str, val: Val) -> Result<(), String> {
+    /// The setting that the one number of statement `k` goes to.
+    fn register(&mut self, k: &str) -> Result<&mut Option<u32>, String> {
+        Ok(match k {
+            "epctl" => &mut self.epctl,
+            "sdctl" => &mut self.sdctl,
+            "sdrrc" => &mut self.sdrrc,
+            "ddr2rrc" => &mut self.rrc,
+            _ if k.starts_with("ddr2ctl") => &mut self.ctl[ctl_index(k)?],
+            _ => self.power_up(k)?,
+        })
+    }
+
+    // TRLC-LINKS: REQ-TC-030
+    /// The settings of the DDR2 power-up check and its padding.
+    fn power_up(&mut self, k: &str) -> Result<&mut Option<u32>, String> {
         match k {
-            "wait_mask" => self.wm = Some(val(1)?),
-            "wait_value" => self.wv = Some(val(1)?),
-            "delay_words" => self.delay = Some(val(1)?),
-            k => return Err(format!("unknown statement '{k}'")),
+            "wait_mask" => Ok(&mut self.wm),
+            "wait_value" => Ok(&mut self.wv),
+            "delay_words" => Ok(&mut self.delay),
+            _ => Err(format!("unknown statement '{k}'")),
         }
-        Ok(())
     }
 
     // TRLC-LINKS: REQ-TC-030
@@ -228,14 +236,17 @@ impl Statements {
     }
 
     // TRLC-LINKS: REQ-TC-030
+    /// Whether any setting of the DDR2 controller is given.
+    fn has_ddr2(&self) -> bool {
+        [self.banks, self.rrc, self.wm, self.wv, self.delay]
+            .iter()
+            .chain(&self.ctl)
+            .any(Option::is_some)
+    }
+
+    // TRLC-LINKS: REQ-TC-030
     fn sdram(self) -> Result<ExtInit, &'static str> {
-        if self.banks.is_some()
-            || self.rrc.is_some()
-            || self.ctl.iter().any(Option::is_some)
-            || self.wm.is_some()
-            || self.wv.is_some()
-            || self.delay.is_some()
-        {
+        if self.has_ddr2() {
             return Err("cannot mix SDRAM and DDR2 settings");
         }
         let ep = self.epctl.ok_or("epctl is required for SDRAM")?;

@@ -661,8 +661,9 @@ fn adsp21489_starts_sdram_before_the_first_store() {
             (0x200000, Some(0x12345678)),
         ]
     );
-    assert_eq!(core.run(&mut bus, 100_000, None).reason, sharc::Stop::Idle);
-    assert_eq!(core.read_dm32(0xb2000), Some(0x12345678));
+    let end = core.run(&mut bus, 100_000, None).reason;
+    let out = core.read_dm32(0xb2000);
+    assert_eq!((end, out), (sharc::Stop::Idle, Some(0x12345678)));
 }
 
 /// A program with more zeroed data than the SPI receive buffer bridges.
