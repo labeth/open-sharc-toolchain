@@ -142,7 +142,16 @@ const BSS_RANGES_END: &str = "__sharc_bss_ranges_end";
 
 // TRLC-LINKS: REQ-TC-058, REQ-TC-060
 fn split_bss(s: &Section) -> bool {
-    s.flags.alloc && s.flags.nobits && s.width == Width::W32 && s.name.starts_with(".bss.")
+    let zeroed = s.flags.alloc && s.flags.nobits;
+    zeroed && s.width == Width::W32 && s.name.starts_with(".bss.")
+}
+
+/// Where a statement puts sections: the region, the patterns that order the groups of one
+/// name, and whether it takes only what fits (`prefer`).
+struct Destination<'p> {
+    region: usize,
+    patterns: &'p [String],
+    prefer: bool,
 }
 
 // TRLC-LINKS: REQ-TC-058, REQ-TC-060
@@ -372,7 +381,12 @@ impl<'a> Linker<'a> {
     /// by first appearance); each group becomes one output section.
     pub(crate) fn place(&mut self, pl: &memory::Place) -> Result<(), LinkError> {
         let refs = self.unplaced_matching(&pl.patterns);
-        self.place_refs(pl.region, &pl.patterns, refs, pl.prefer)
+        let to = Destination {
+            region: pl.region,
+            patterns: &pl.patterns,
+            prefer: pl.prefer,
+        };
+        self.place_refs(&to, refs)
     }
 
     // TRLC-LINKS: REQ-TC-020
@@ -386,19 +400,17 @@ impl<'a> Linker<'a> {
             .filter(|(_, s)| s.flags.exec == o.code)
             .map(|(r, _)| r)
             .collect();
-        self.place_refs(o.region, &[], refs, false)
+        let to = Destination {
+            region: o.region,
+            patterns: &[],
+            prefer: false,
+        };
+        self.place_refs(&to, refs)
     }
 
     // TRLC-LINKS: REQ-TC-020
-    /// Places sections `refs` in region `ri`, grouped by name (groups ordered by the first of
-    /// `patterns` each matches, then by first appearance).
-    fn place_refs(
-        &mut self,
-        ri: usize,
-        patterns: &[String],
-        refs: Vec<Ref>,
-        prefer: bool,
-    ) -> Result<(), LinkError> {
+    /// The sections `refs` grouped by name, in order of first appearance.
+    fn by_name(&self, refs: Vec<Ref>) -> Vec<(String, Vec<Ref>)> {
         let mut groups: Vec<(String, Vec<Ref>)> = Vec::new();
         for (i, j) in refs {
             let name = &self.inputs[i].obj.sections[j].name;
@@ -407,15 +419,24 @@ impl<'a> Linker<'a> {
                 None => groups.push((name.clone(), vec![(i, j)])),
             }
         }
+        groups
+    }
+
+    // TRLC-LINKS: REQ-TC-020
+    /// Places sections `refs`, grouped by name (groups ordered by the first pattern each
+    /// matches, then by first appearance).
+    fn place_refs(&mut self, to: &Destination, refs: Vec<Ref>) -> Result<(), LinkError> {
+        let ri = to.region;
+        let mut groups = self.by_name(refs);
         let rank = |n: &str| {
-            patterns
+            to.patterns
                 .iter()
                 .position(|p| glob(p, n))
                 .unwrap_or(usize::MAX)
         };
         groups.sort_by_key(|g| rank(&g.0));
         for (name, members) in groups {
-            if !prefer {
+            if !to.prefer {
                 self.place_overflowing(ri, &name, members)?;
             } else if self.fits_data(ri, &name, &members)? {
                 self.place_group(ri, &name, &members)?;
@@ -424,30 +445,37 @@ impl<'a> Linker<'a> {
         Ok(())
     }
 
+    // TRLC-LINKS: REQ-TC-460
+    /// Whether region `ri` holds normal words of internal memory and a group of `width` and
+    /// `flags` is initialised data of them.
+    fn plain_data(&self, ri: usize, (width, flags): (Width, SecFlags)) -> bool {
+        let region = &self.mem.regions[ri];
+        let normal = width == Width::W32 && region.view == width;
+        let internal = !self.mem.memories[region.memory].external;
+        let initialised_data = !flags.exec && !flags.nobits;
+        normal && internal && initialised_data
+    }
+
     // TRLC-LINKS: REQ-TC-020, REQ-TC-460
     /// Simulate the group and member alignments without advancing the cursor. Leave
     /// zero-fill ranges, code and non-normal views to their mandatory rules.
     fn fits_data(&self, ri: usize, name: &str, members: &[Ref]) -> Result<bool, LinkError> {
         let (width, flags, align) = merged_attrs(self.inputs, name, members)?;
+        if !self.plain_data(ri, (width, flags)) {
+            return Ok(false);
+        }
         let region = &self.mem.regions[ri];
         let m = &self.mem.memories[region.memory];
-        if width != Width::W32 || region.view != width || m.external || flags.exec || flags.nobits {
-            return Ok(false);
-        }
-        let Some(mut end) = m.align_unit(width, self.cursor[ri], align) else {
-            return Ok(false);
-        };
-        for &(i, j) in members {
+        let end_after = |at: u64, &(i, j): &Ref| {
             let s = &self.inputs[i].obj.sections[j];
-            let Some(start) = m.align_unit(width, end, s.align) else {
-                return Ok(false);
-            };
-            end = start + u64::from(s.size) * u64::from(width.units());
-            if end > region.uend {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+            let start = m.align_unit(width, at, s.align)?;
+            let end = start + u64::from(s.size) * u64::from(width.units());
+            (end <= region.uend).then_some(end)
+        };
+        let end = m
+            .align_unit(width, self.cursor[ri], align)
+            .and_then(|start| members.iter().try_fold(start, end_after));
+        Ok(end.is_some())
     }
 
     // TRLC-LINKS: REQ-TC-020
