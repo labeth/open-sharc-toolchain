@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Constant edges into a guard (`bypass_constant_guard`): they skip the guard only when its
-//! branch tests the compare of the block parameter.
+//! branch tests the compare of the block parameter (docs/architecture.md, the cleanup passes).
 
 use super::bypass_constant_guard;
 use crate::interp::{Interp, Val};
