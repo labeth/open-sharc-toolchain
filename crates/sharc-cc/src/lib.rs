@@ -572,8 +572,9 @@ impl<'a> FnCompiler<'a> {
         let short = stream_register_short(&mf, &used);
         if std::env::var_os("SHARC_CC_NOSIMD").is_none()
             && std::env::var_os("SHARC_CC_NOPIPE").is_none()
+            && outer::version(self.m, &a.base, &mut mf)
         {
-            outer::version(self.m, &a.base, &mut mf, &mut used);
+            used.extend(mf.insts.iter().flat_map(|m| m.defs_uses().0));
         }
         let done = finish_function(self.hk, mf, &used)?;
         Ok((self.with_streams(a, (done, pool))?, short))
