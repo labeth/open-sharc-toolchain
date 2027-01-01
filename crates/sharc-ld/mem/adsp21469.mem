@@ -40,8 +40,9 @@ region EXT2    DDR2   nw32 0x480000 .. 0x3FFFFFF
 place .ivt IVT
 place .text .text.* CODE
 place .vtext .vtext.* CODE
-place .data .data.* .rodata .rodata.* .bss .bss.* DATA
 [!pm40] place .pmdata .pmdata.* PMDATA
+[!pm40] prefer .data.autopm.* PMDATA
+place .data .data.* .rodata .rodata.* .bss .bss.* DATA
 [pm40] [!dm40] place .pmdata .pmdata.* DATA3
 [pm40] [dm40]  place .pmdata .pmdata.* DATA
 [pm40]  place .pmdata40 .pmbss40 PMDATA40

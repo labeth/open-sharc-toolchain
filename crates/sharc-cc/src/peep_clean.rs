@@ -14,8 +14,7 @@ type Cfg = crate::regalloc::Cfg;
 /// Runs all post-allocation local clean-ups before `fold_post_modify` and `fill_delay_slots`.
 pub(super) fn run(mf: &mut MFunc) {
     fold_zero_trip(mf);
-    use sharc_isa::target::Cpu;
-    if matches!(crate::target::cpu(), Cpu::Adsp2137x | Cpu::Adsp21489) {
+    if crate::target::five_stage() {
         fold_constant_setup(mf);
         fold_pointer_steps(mf);
     }
@@ -26,7 +25,7 @@ pub(super) fn run(mf: &mut MFunc) {
         fold_dom_dec_bound(mf);
         sink_cold_imm(mf);
         demote_nondual_pm(mf);
-        if crate::target::short_audio_loops() {
+        if crate::target::five_stage() {
             predicate_indexed_loads(mf);
         }
         tail_dup_cmp_branch(mf);
@@ -664,7 +663,7 @@ fn try_prop_copy_in_block(
     if k > s
         && matches!(mf.insts[k - 1],
             MI::Ld(r, ..) | MI::Comp(None, Comp::Op2(Op2::Add | Op2::Sub, r, ..)) if r == src)
-        && crate::target::short_audio_loops()
+        && crate::target::five_stage()
         && !crate::cstream::in_simd(mf, k)
         && !live_after(mf, (cfg, live_in), k).contains(&src)
         && !spaces_dag_use(&mf.insts, k)
@@ -680,7 +679,7 @@ fn try_prop_copy_in_block(
     };
     // A signedness cast before scaling an index needs no data-register copy.
     if matches!(mf.insts[u], MI::Comp(None, Comp::Op2(Op2::Mul(..), dst, ..)) if dst == tmp)
-        && crate::target::cpu() == sharc_isa::target::Cpu::Adsp21489
+        && crate::target::five_stage()
         && !crate::cstream::in_simd(mf, k)
         && !spaces_dag_use(&mf.insts, k)
     {
@@ -692,7 +691,7 @@ fn try_prop_copy_in_block(
     // register stays live for a floating comparison. No bundle constraints
     // apply to these standalone reads. Stop before either register changes.
     if matches!(mf.insts[u], MI::Comp(None, Comp::Op1(Op1::LshiftI(_), ..)))
-        && crate::target::short_audio_loops()
+        && crate::target::five_stage()
         && !crate::cstream::in_simd(mf, k)
         && !spaces_dag_use(&mf.insts, k)
     {

@@ -109,15 +109,8 @@ pub fn build_for(asm: &str, func: &str, cpu: sharc_isa::target::Cpu) -> Result<L
             None => return Err(format!("{}: {}", name, d.errors.join("\n"))),
         }
     }
-    let map = match cpu {
-        sharc_isa::target::Cpu::Adsp2156x => "adsp21569.mem",
-        sharc_isa::target::Cpu::Adsp2146x => "adsp21469.mem",
-        sharc_isa::target::Cpu::Adsp21489 => "adsp21489.mem",
-        sharc_isa::target::Cpu::Adsp2137x => "adsp21371.mem",
-    };
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../sharc-ld/mem/");
-    let memtext = std::fs::read_to_string(format!("{dir}{map}")).map_err(|e| e.to_string())?;
-    let mem = sharc_ld::memory::MemoryMap::parse(&memtext).map_err(|e| format!("{:?}", e))?;
+    let mem = sharc_ld::memory::MemoryMap::parse(cpu.chip().memory_map)
+        .map_err(|e| format!("{:?}", e))?;
     let out =
         sharc_ld::link(&inputs, &mem, &sharc_ld::Options::default()).map_err(|e| e.to_string())?;
     Ok(Linked { exe: out.exe })

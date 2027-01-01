@@ -26,6 +26,9 @@ const EXTERNAL_END: u32 = 0x1000_0000;
 /// Where the objects a function names lie.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Places {
+    /// SIMD accesses reach external memory: nothing is barred from them, and only the silicon
+    /// anomalies ask where an access goes ([`crate::silicon`]).
+    pub simd_reaches: bool,
     /// `-finternal-pointers`.
     pub assume_internal: bool,
     /// Globals of this module in internal memory.
@@ -36,21 +39,18 @@ pub struct Places {
 
 impl Places {
     // TRLC-LINKS: REQ-TC-091
-    /// The places of the globals of `m`; `None` when the target's SIMD accesses reach external
-    /// memory too.
-    pub fn of(m: &sir::Module, assume_internal: bool) -> Option<Places> {
-        if crate::target::cpu().external_simd() {
-            return None;
-        }
+    /// The places of the globals of `m`.
+    pub fn of(m: &sir::Module, assume_internal: bool) -> Places {
         let external =
             |g: &&sir::Global| g.section.as_deref().is_some_and(|s| s.starts_with(".ext"));
         let (far, near): (Vec<_>, Vec<_>) = m.globals.iter().partition(external);
         let names = |v: Vec<&sir::Global>| v.into_iter().map(|g| g.name.clone()).collect();
-        Some(Places {
+        Places {
+            simd_reaches: crate::target::cpu().external_simd(),
             assume_internal,
             near: names(near),
             far: names(far),
-        })
+        }
     }
 
     // TRLC-LINKS: REQ-TC-091
@@ -214,10 +214,10 @@ fn step_of(mi: &MI) -> Option<Reg> {
 }
 
 // TRLC-LINKS: REQ-TC-091
-/// The index registers of `mf` through which a SIMD access may leave internal memory (none on a
-/// target whose SIMD accesses reach external memory).
+/// The index registers of `mf` through which an access may leave internal memory.
 pub fn far_pointers(mf: &MFunc) -> BTreeSet<Reg> {
-    let Some(places) = &mf.places else {
+    let asked = |p: &&Places| !p.simd_reaches || p.assume_internal;
+    let Some(places) = mf.places.as_ref().filter(asked) else {
         return BTreeSet::new();
     };
     let mut s = Scan {
@@ -235,10 +235,22 @@ pub fn far_pointers(mf: &MFunc) -> BTreeSet<Reg> {
 }
 
 // TRLC-LINKS: REQ-TC-091
+/// The places of `mf` where some of them are out of a SIMD access's reach.
+fn barring(mf: &MFunc) -> Option<&Places> {
+    mf.places.as_ref().filter(|p| !p.simd_reaches)
+}
+
+// TRLC-LINKS: REQ-TC-091
+/// Whether a SIMD access must not go through `r` ([`MFunc::far`]).
+pub fn barred(mf: &MFunc, r: &Reg) -> bool {
+    barring(mf).is_some() && mf.far.contains(r)
+}
+
+// TRLC-LINKS: REQ-TC-091
 /// Whether an access of `insts` may leave internal memory where a SIMD access must not:
 /// through a register of [`MFunc::far`] or to a global not known to be internal.
 pub fn leaves(mf: &MFunc, insts: &[MI]) -> bool {
-    let Some(places) = &mf.places else {
+    let Some(places) = barring(mf) else {
         return false;
     };
     let out = |mi: &MI| match address(mi) {
@@ -260,6 +272,7 @@ mod tests {
         let set = |s: &str| BTreeSet::from([s.to_string()]);
         MFunc {
             places: Some(Places {
+                simd_reaches: false,
                 assume_internal,
                 near: set("_in"),
                 far: set("_ext"),

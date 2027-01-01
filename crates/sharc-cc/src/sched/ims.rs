@@ -516,7 +516,7 @@ impl<'a> SchedCtx<'a> {
                 return self.ims(&prio).or_else(|| {
                     // A sample load placed too early can keep a carried multiply
                     // from sharing the ALU slot. Try placing the recurrence first.
-                    if self.ii > 3 || n > 8 || !crate::target::short_audio_loops() {
+                    if self.ii > 3 || n > 8 || !crate::target::five_stage() {
                         return None;
                     }
                     let mut compute_first = prio.clone();

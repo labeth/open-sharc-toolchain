@@ -487,11 +487,11 @@ pub(crate) fn layout_core(mf: &mut MFunc) {
         }
     }
     drop_unused_labels(mf);
-    if mf.opt_size && crate::target::cpu().small_program_memory() {
+    if mf.opt_size && crate::target::five_stage() {
         thread_zero_exits(mf);
         share_call_tails(mf);
     }
-    if crate::target::short_audio_loops() {
+    if crate::target::five_stage() {
         predicate_loads(mf);
         drop_unused_labels(mf);
         fold_skip_defaults(mf);
@@ -1337,9 +1337,9 @@ fn drop_unused_labels(mf: &mut MFunc) {
 /// the same work (PGR 4-20). The copies must be allowed in a delay slot (no control flow,
 /// mode or stack change; `peep::slot_ok`), and the new target must not be the end of a DO
 /// body (a label there would cost the loop a NOP, `peep::finish_loops`). At `-Os`
-/// on 2137x only replace NOPs already reserved for delayed jumps.
+/// only replace NOPs already reserved for delayed jumps.
 pub fn fill_from_target(mf: &mut MFunc) {
-    if !enabled() || (mf.opt_size && !crate::target::cpu().small_program_memory()) {
+    if !enabled() || (mf.opt_size && !crate::target::five_stage()) {
         return;
     }
     fill_from_target_core(mf);
@@ -1356,7 +1356,7 @@ pub(crate) fn fill_from_target_core(mf: &mut MFunc) {
         return;
     }
     inline_return_jumps(mf);
-    if crate::target::short_audio_loops() {
+    if crate::target::five_stage() {
         fold_copy_slots(mf);
     }
 }

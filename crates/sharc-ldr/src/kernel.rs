@@ -8,14 +8,18 @@ use sharc_obj::Object;
 
 pub const SOURCE: &str = include_str!("../kernel/spi_slave.s");
 
-/// Memory description for the kernel: the 256 IVT instructions only.
-const MEMORY: &str = "memory BLOCK0 internal base 0x80000 normal 0x92000 .. 0x9DFFF\n\
-                      region KERNEL BLOCK0 pm48 0x8C000 .. 0x8C0FF\n\
-                      place .ivt KERNEL\n";
-/// The same on the ADSP-2137x (HWR rev 2.2, 17-27; ADSP-21371 data sheet table 3).
-const MEMORY_2137X: &str = "memory BLOCK0 internal base 0x80000 normal 0x98000 .. 0x99FFF\n\
-                      region KERNEL BLOCK0 pm48 0x90000 .. 0x900FF\n\
-                      place .ivt KERNEL\n";
+// TRLC-LINKS: REQ-TC-031
+/// Memory description for the kernel: block 0 and the 256 IVT instructions of the processor's
+/// memory map only.
+fn memory(cpu: Cpu) -> String {
+    let lines = cpu.chip().memory_map.lines();
+    let first = |what: &str| {
+        let words = |l: &str| l.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        lines.clone().find(|l| words(l) == what).unwrap_or_default()
+    };
+    let (block, ivt) = (first("memory BLOCK0"), first("region IVT"));
+    format!("{block}\n{ivt}\nplace .ivt IVT\n")
+}
 
 /// Instruction offset where the kernel's scratch area begins (see the source).
 pub const SCRATCH_OFFSET: u32 = 0xFA;
@@ -29,10 +33,6 @@ pub fn kernel_exe() -> Result<Object, BuildError> {
 // TRLC-LINKS: REQ-TC-031
 /// The kernel for `cpu` assembled with preprocessor definitions (e.g. `DDR2_WAIT_MASK`).
 pub fn kernel_exe_with(cpu: Cpu, defines: &[(String, String)]) -> Result<Object, BuildError> {
-    let memory = match cpu {
-        Cpu::Adsp2137x => MEMORY_2137X,
-        _ => MEMORY,
-    };
     let opts = sharc_as::Options {
         cpu,
         defines: defines.to_vec(),
@@ -41,7 +41,8 @@ pub fn kernel_exe_with(cpu: Cpu, defines: &[(String, String)]) -> Result<Object,
     let (obj, d) = sharc_as::assemble_str("spi_slave.s", SOURCE, &opts);
     let obj = obj
         .ok_or_else(|| BuildError(format!("kernel does not assemble: {}", d.errors.join("; "))))?;
-    let mem = sharc_ld::memory::MemoryMap::parse(memory).map_err(|e| BuildError(e.to_string()))?;
+    let mem =
+        sharc_ld::memory::MemoryMap::parse(&memory(cpu)).map_err(|e| BuildError(e.to_string()))?;
     let out = sharc_ld::link(
         &[sharc_ld::Input {
             name: "spi_slave.o".into(),
@@ -82,7 +83,7 @@ pub fn kernel_words_for(
     ext: Option<&crate::ext::ExtInit>,
 ) -> Result<Vec<u32>, BuildError> {
     let cpu = match Cpu::from_elf_flags(e_flags) {
-        Some(c @ (Cpu::Adsp2146x | Cpu::Adsp2137x | Cpu::Adsp21489)) => c,
+        Some(c) if c.chip().boot.is_some() => c,
         _ => {
             return Err(BuildError(format!(
                 "no SPI boot kernel for processor family {} (e_flags)",

@@ -8,15 +8,21 @@ use sharc_cc::{silicon, target};
 use sharc_isa::target::Cpu;
 
 // TRLC-LINKS: REQ-TC-091
+/// What both 214xx parts get: NR003870L lists the same three for the ADSP-21467/21469.
 fn after(insts: Vec<MI>) -> Vec<MI> {
-    target::with(Cpu::Adsp21489, || {
-        let mut mf = MFunc {
-            insts,
-            ..MFunc::default()
-        };
-        silicon::run(&mut mf);
-        mf.insts
-    })
+    let on = |cpu| {
+        target::with(cpu, || {
+            let mut mf = MFunc {
+                insts: insts.clone(),
+                ..MFunc::default()
+            };
+            silicon::run(&mut mf);
+            mf.insts
+        })
+    };
+    let out = on(Cpu::Adsp21489);
+    assert_eq!(on(Cpu::Adsp2146x), out);
+    out
 }
 
 // TRLC-LINKS: REQ-TC-091
@@ -106,6 +112,18 @@ fn enhanced_modify_is_padded_but_in_place_modify_is_not() {
             vec![enhanced, MI::Nop, load(4)]
         );
     }
+    // (the next instruction is the separator when it is a plain one without the result)
+    let other = MI::Modify(Reg::I(4), Reg::I(3), 1);
+    for (next, nop) in [
+        (load(5), false),
+        (MI::Mov(None, Reg::R(1), Reg::I(4)), true),
+        (MI::Mov(None, Reg::I(4), Reg::R(1)), true),
+        (MI::JumpInd(Reg::M(13), Reg::I(13), true), true),
+    ] {
+        let out = after(vec![other.clone(), next.clone()]);
+        assert_eq!(out.len(), 2 + usize::from(nop), "{next:?}");
+        assert_eq!(out.last(), Some(&next));
+    }
     let same = MI::Modify(Reg::I(4), Reg::I(4), 2);
     assert_eq!(after(vec![same.clone(), load(4)]), vec![same, load(4)]);
 }
@@ -194,18 +212,16 @@ fn delay_slots_stay_atomic_and_the_2137x_multiplier_rule_is_not_inherited() {
 
 // TRLC-LINKS: REQ-TC-091
 #[test]
-fn other_external_simd_targets_are_unchanged() {
-    for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
-        target::with(cpu, || {
-            let original = vec![MI::Bit("SET", Sys::Mode1, 1), load(4), iop()];
-            let mut mf = MFunc {
-                insts: original.clone(),
-                ..MFunc::default()
-            };
-            silicon::run(&mut mf);
-            assert_eq!(mf.insts, original);
-        });
-    }
+fn a_processor_without_the_anomalies_is_unchanged() {
+    target::with(Cpu::Adsp2156x, || {
+        let original = vec![MI::Bit("SET", Sys::Mode1, 1), load(4), iop()];
+        let mut mf = MFunc {
+            insts: original.clone(),
+            ..MFunc::default()
+        };
+        silicon::run(&mut mf);
+        assert_eq!(mf.insts, original);
+    });
 }
 
 // TRLC-LINKS: REQ-TC-091

@@ -229,7 +229,7 @@ fn plan_cx(mf: &MFunc, (d, e, end): (usize, usize, u32), (cnt, simd): (Reg, bool
     let width = if simd { 2 } else { 1 };
     // For short recursive envelopes a split multiplier/ALU bundle can cost
     // more than the entire pipeline fill. Don't plan impossible groups.
-    let short = crate::target::short_audio_loops()
+    let short = crate::target::five_stage()
         && const_reg(mf, cnt).is_some_and(|n| n <= 32)
         && mf.insts[d + 1..e]
             .iter()
@@ -429,7 +429,7 @@ fn twin_plan(
     // cycles for the deeper pipeline: three extra save/restore pairs and
     // three setup/drain cycles in the interleaved one-pole loop. A scalar
     // gain envelope has the same dependence through the in-place buffer.
-    if !varied && crate::target::short_audio_loops() {
+    if !varied && crate::target::five_stage() {
         let best = ii_of(&up).min(ii_of(&plan));
         let pays = |(_, cp): &(Vec<MI>, Plan)| i64::from(best - ii_of(cp)) * i64::from(cx.trip) > 9;
         if let Some((cb, cp)) = coalesced_plan(mf, &ub, &cx2).filter(pays) {
@@ -1151,7 +1151,7 @@ pub(super) fn transform(
     super::mark(&super::PAIRED, end, false);
     if !simd
         && cx.vary
-        && crate::target::short_audio_loops()
+        && crate::target::five_stage()
         && twin_init.is_none()
         && (square_pairs(mf, span, &body, &locs).is_some()
             || gather_pairs(mf, span, &body, &locs).is_some())
@@ -1193,7 +1193,7 @@ fn coalesce_carried_copies(mf: &MFunc, body: &mut Vec<MI>, (d, e): (usize, usize
         body[..]
     {
         let i = body.len() - 4;
-        if crate::target::short_audio_loops()
+        if crate::target::five_stage()
             && t == dest
             && t == val
             && a == out

@@ -74,7 +74,9 @@ pub(super) fn meet_arrays(p: &Ptr, alt: &Ptr) -> BTreeMap<Array, Int> {
     let sized = |n: &Array| {
         let of_size = alt.arrays.iter().filter(|(a, _)| a.words == n.words);
         let mut of_size = of_size.map(|(_, o)| o);
-        of_size.next().filter(|_| n.at.is_none() && of_size.next().is_none())
+        of_size
+            .next()
+            .filter(|_| n.at.is_none() && of_size.next().is_none())
     };
     let met = |(n, o): (&Array, &Int)| {
         let a = alt.arrays.get(n).or_else(|| sized(n));
@@ -674,7 +676,9 @@ impl Analyzer<'_> {
         };
         let cast = self.def_of(fi, b).filter(|d| d.op == Opcode::Bitcast);
         let alt = match cast {
-            Some(d) => self.stepped(fi, d.args[0], vals).map(|p| self.at_mark(p, d)),
+            Some(d) => self
+                .stepped(fi, d.args[0], vals)
+                .map(|p| self.at_mark(p, d)),
             None if self.rels[fi].plin.get(b.0 as usize)?.base == b => None,
             None => self.lin_ptr(fi, b, vals),
         };

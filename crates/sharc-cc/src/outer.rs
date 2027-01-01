@@ -454,7 +454,7 @@ pub(super) fn version(
     if mf.opt_size
         || mf.external_code
         || mf.interrupt
-        || !crate::target::short_audio_loops()
+        || !crate::target::five_stage()
         || !mf.circ.is_empty()
     {
         return;

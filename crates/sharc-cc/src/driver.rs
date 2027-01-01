@@ -86,18 +86,13 @@ use std::path::Path;
 pub use cfront::{Files, FloatFormat, Reads};
 
 /// The default memory description (crates/sharc-ld/mem/adsp21469.mem).
-pub const DEFAULT_MEM: &str = include_str!("../../sharc-ld/mem/adsp21469.mem");
+pub const DEFAULT_MEM: &str = sharc_ld::memory::ADSP21469;
 /// The default memory description for SHARC+ (crates/sharc-ld/mem/adsp21569.mem).
-pub const DEFAULT_MEM_PLUS: &str = include_str!("../../sharc-ld/mem/adsp21569.mem");
+pub const DEFAULT_MEM_PLUS: &str = sharc_ld::memory::ADSP21569;
 
 /// The default memory description of a target.
 pub fn default_mem(cpu: sharc_isa::target::Cpu) -> &'static str {
-    match cpu {
-        sharc_isa::target::Cpu::Adsp2146x => DEFAULT_MEM,
-        sharc_isa::target::Cpu::Adsp21489 => sharc_ld::memory::ADSP21489,
-        sharc_isa::target::Cpu::Adsp2156x => DEFAULT_MEM_PLUS,
-        sharc_isa::target::Cpu::Adsp2137x => sharc_ld::memory::ADSP21371,
-    }
+    cpu.chip().memory_map
 }
 
 /// The C predefined macros of the target beyond cfront's own: `__SHARC_PLUS__` and
@@ -109,29 +104,21 @@ pub fn target_defines(o: &Opts) -> Vec<(String, Option<String>)> {
     if o.fast_math {
         d.push(("__FAST_MATH__".into(), Some("1".into())));
     }
-    if o.cpu == sharc_isa::target::Cpu::Adsp21489 {
-        d.push(("__ADSP21489__".into(), Some("1".into())));
-        d.push(("__ADSP2148X__".into(), Some("1".into())));
-    }
-    if o.cpu.has_dp() {
-        d.push(("__SHARC_PLUS__".into(), Some("1".into())));
-        d.push(("__ADSP2156x__".into(), Some("1".into())));
-    }
-    if o.cpu == sharc_isa::target::Cpu::Adsp2137x {
-        d.push(("__ADSP2137x__".into(), Some("1".into())));
+    let own = o.cpu.chip().c_macros.iter();
+    let new = own.filter(|m| !sharc_isa::chip::default_macros().0.contains(m));
+    d.extend(new.map(|m| (m.to_string(), Some("1".into()))));
+    if !o.cpu.external_simd() {
+        d.push(("__SHARC_INTERNAL_SIMD__".into(), Some("1".into())));
     }
     d
 }
 
 // TRLC-LINKS: REQ-TC-091
-/// Remove the default part macro on other classic SHARC targets.
+/// The default target's part macros that are not the target's.
 pub fn target_undefines(o: &Opts) -> Vec<String> {
-    use sharc_isa::target::Cpu;
-    if matches!(o.cpu, Cpu::Adsp21489 | Cpu::Adsp2137x) {
-        vec!["__ADSP21469__".into()]
-    } else {
-        Vec::new()
-    }
+    let default = sharc_isa::chip::default_macros().0.iter();
+    let other = default.filter(|m| !o.cpu.chip().c_macros.contains(m));
+    other.map(|m| m.to_string()).collect()
 }
 
 /// Parsed options.

@@ -271,7 +271,7 @@ fn init_sel<'a>(m: &'a Module, f: &'a Function) -> Sel<'a> {
         m,
         f,
         mf: MFunc {
-            places: crate::extmem::Places::of(m, f.attrs.internal_pointers),
+            places: Some(crate::extmem::Places::of(m, f.attrs.internal_pointers)),
             ..init_mfunc(f)
         },
         numbers: BTreeMap::new(),
@@ -409,7 +409,7 @@ impl Sel<'_> {
     /// Magnitudes usually have a clear sign bit. This only chooses a fast
     /// path: negative zero and NaNs still use the exact unsigned fix-up.
     fn magnitude_bits(&self, mut v: Value) -> bool {
-        if self.mf.opt_size || !crate::target::short_audio_loops() {
+        if self.mf.opt_size || !crate::target::five_stage() {
             return false;
         }
         while let Some(&(b, k)) = self.defs.get(&v) {

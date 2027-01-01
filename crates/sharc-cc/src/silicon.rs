@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-CC
-//! Workarounds for the silicon anomalies of the ADSP-21371/21375 that compiled code can meet
-//! (Silicon Anomaly List NR003347G, revision 0.0). All are about accesses to external memory:
+//! Workarounds for the silicon anomalies that compiled code can meet. Which of them a processor
+//! has is in its description ([`sharc_isa::chip::Anomalies`]), from the lists NR003347G
+//! (ADSP-21371/21375, revision 0.0), NR003870L (ADSP-21467/21469, revisions 0.0 and 0.2) and
+//! NR004008L (ADSP-21483/21486/21487/21488/21489, revisions 0.2 and 0.3), January 2018:
 //!
 //! - 09000018: a multiplier operation with MRF or MRB as its destination is no part of an
-//!   instruction with such an access ([`split`]);
-//! - 09000021: an access to a memory-mapped register does not directly follow such an access;
-//! - 09000022: a write of MODE1, MODE2, MMASK, ASTATx/y or STKYx/y takes effect one
-//!   instruction later for such an access, so it is none of the two that follow the write.
+//!   instruction with an access to external memory ([`split`]);
+//! - 09000021 / 15000003: an access to a memory-mapped register does not directly follow such an
+//!   access;
+//! - 09000022 / 15000004: a write of MODE1, MODE2, MMASK, ASTATx/y or STKYx/y takes effect one
+//!   instruction later for such an access, so it is none of the two that follow the write;
+//! - 15000010: the result of an enhanced MODIFY is not for the next instruction
+//!   ([`pad_modifies`]).
 //!
 //! Compiled code has no conditional access in a delay slot (09000014), leaves an interrupt
 //! handler by a plain `RTI` (09000015), loads LCNTR from a data register only (09000023) and
@@ -19,11 +24,8 @@
 //! module in internal memory. With `-finternal-pointers` a function without a known external
 //! access needs nothing. Inline assembly is the author's.
 //!
-//! ADSP-21489: NR004008L (January 2018), pp. 3-5, anomalies 15000003/4/10.
-//! https://www.analog.com/media/en/dsp-documentation/integrated-circuit-anomalies/adsp-21483_21486_21487_21488_21489_sharc-anomaly.pdf
-//! The external-access separators are shared with the 2137x; enhanced MODIFY gets an
-//! independent instruction after it. Other entries, including VISA-only hazards and the
-//! multiplier-status/bit-FIFO conditions absent from MIR, are audited in docs/abi.md.
+//! Other entries, including VISA-only hazards and the multiplier-status/bit-FIFO conditions
+//! absent from MIR, are audited in docs/abi.md.
 
 use crate::mir::{Addr, MFunc, Reg, Sys, MI, REGISTERS_END};
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,26 +110,21 @@ fn writes_mode(mi: &MI) -> bool {
 /// Whether the workarounds may let `mi` stand in a delay slot, where nothing can be put before
 /// it and it cannot be split.
 pub fn slot_ok(mi: &MI) -> bool {
-    if crate::target::cpu() == sharc_isa::target::Cpu::Adsp21489 {
-        // NR004008L p. 5, 15000010: a separator cannot be inserted inside branch slots.
-        // p. 3, 15000003: an IOP access must remain available for separation as well.
-        return !may_be_register(mi) && !parts(mi).iter().any(enhanced_modify);
-    }
-    if crate::target::cpu().external_simd() {
-        return true;
-    }
-    let accesses = parts(mi).iter().any(|p| address(p).is_some());
-    !(may_be_register(mi) || accesses && parts(mi).iter().any(sets_mr))
+    let a = crate::target::cpu().chip().anomalies;
+    let accesses = || parts(mi).iter().any(|p| address(p).is_some());
+    !(a.around_external && may_be_register(mi)
+        || a.modify_result && parts(mi).iter().any(enhanced_modify)
+        || a.mr_with_external && accesses() && parts(mi).iter().any(sets_mr))
 }
 
 /// Which accesses of a function may be external.
-struct Reach<'a> {
-    places: &'a crate::extmem::Places,
+struct Reach {
+    places: crate::extmem::Places,
     /// An access through a pointer register.
     pointers: bool,
 }
 
-impl Reach<'_> {
+impl Reach {
     // TRLC-LINKS: REQ-TC-091
     fn external(&self, mi: &MI) -> bool {
         parts(mi).iter().filter_map(address).any(|a| match a {
@@ -142,30 +139,31 @@ impl Reach<'_> {
 }
 
 // TRLC-LINKS: REQ-TC-091
-/// Applies the workarounds to a finished function (no-op on other processors).
+/// Applies the workarounds the processor needs ([`sharc_isa::chip::Anomalies`]).
 pub fn run(mf: &mut MFunc) {
-    if crate::target::cpu() == sharc_isa::target::Cpu::Adsp21489 {
-        // NR004008L pp. 3-4, 15000003/4. `places` serves internal-only SIMD targets;
-        // the 21489 supports external SIMD and normally has none. Treat all non-stack
-        // pointers and symbols conservatively rather than disabling its SIMD analysis.
-        let places = mf.places.clone().unwrap_or_default();
-        let reach = Reach {
-            pointers: true,
-            places: &places,
-        };
-        separate(&mut mf.insts, &reach);
-        pad_modifies(mf);
-        return;
+    let chip = crate::target::cpu().chip();
+    let a = chip.anomalies;
+    if let Some(reach) = reach(mf, chip.external_simd).filter(|_| a != Default::default()) {
+        if a.mr_with_external {
+            split(&mut mf.insts, &reach);
+        }
+        if a.around_external {
+            separate(&mut mf.insts, &reach);
+        }
     }
-    let Some(places) = mf.places.clone() else {
-        return;
-    };
-    let reach = Reach {
-        pointers: !places.assume_internal || !mf.far.is_empty(),
-        places: &places,
-    };
-    split(&mut mf.insts, &reach);
-    separate(&mut mf.insts, &reach);
+    if a.modify_result {
+        pad_modifies(mf);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-091
+/// What of `mf` may be external; None: nothing, as far as is known. `reaches`: SIMD accesses
+/// reach external memory, so a function without [`MFunc::places`] may use any.
+fn reach(mf: &MFunc, reaches: bool) -> Option<Reach> {
+    let known = mf.places.clone();
+    let places = known.or_else(|| reaches.then(Default::default))?;
+    let pointers = !places.assume_internal || !mf.far.is_empty();
+    Some(Reach { places, pointers })
 }
 
 // TRLC-LINKS: REQ-TC-091
@@ -176,9 +174,8 @@ fn enhanced_modify(mi: &MI) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-091
-/// NR004008L p. 5, 15000010: one independent instruction after enhanced MODIFY.
-/// Use a NOP even if the next instruction is independent: this also covers a loop's
-/// back edge. If MODIFY ended a hardware loop, move that end onto the NOP so it runs
+/// 15000010: one independent instruction after enhanced MODIFY: the next one where it is
+/// ([`independent`]), a NOP otherwise, and always at a loop's end for the back edge. If MODIFY ended a hardware loop, move that end onto the NOP so it runs
 /// on every iteration, not just after the loop. Branch-target labels stay on MODIFY.
 fn pad_modifies(mf: &mut MFunc) {
     let ends = end_labels(&mf.insts);
@@ -190,7 +187,9 @@ fn pad_modifies(mf: &mut MFunc) {
             mf.next_label = mf.next_label.max(*l);
         }
     }
-    for mi in std::mem::take(&mut mf.insts) {
+    let insts = std::mem::take(&mut mf.insts);
+    for (k, mi) in insts.iter().enumerate() {
+        let mi = mi.clone();
         if !parts(&mi).iter().any(enhanced_modify) {
             out.push(mi);
             continue;
@@ -203,6 +202,10 @@ fn pad_modifies(mf: &mut MFunc) {
                 _ => None,
             })
             .collect();
+        if end.is_empty() && independent(&mi, &insts[k + 1..]) {
+            out.push(mi);
+            continue;
+        }
         out.push(mi);
         // A jump to an old loop-end label must still execute MODIFY. Only the DO
         // changes target; its new end label names the following separator.
@@ -221,6 +224,23 @@ fn pad_modifies(mf: &mut MFunc) {
         }
     }
     mf.insts = out;
+}
+
+// TRLC-LINKS: REQ-TC-091
+/// Whether the instruction that follows the enhanced MODIFY `mi` on every path is a plain one
+/// that does not touch its result.
+fn independent(mi: &MI, rest: &[MI]) -> bool {
+    let result = |m: &MI| match m {
+        MI::Modify(d, ..) | MI::ModifyM(d, ..) => Some(*d),
+        _ => None,
+    };
+    rest.iter().find(|m| !pseudo(m)).is_some_and(|next| {
+        crate::dagdist::simple(next)
+            && parts(mi).iter().filter_map(result).all(|d| {
+                let (defs, uses) = next.defs_uses();
+                !defs.contains(&d) && !uses.contains(&d)
+            })
+    })
 }
 
 // TRLC-LINKS: REQ-TC-091
@@ -370,6 +390,7 @@ mod tests {
     fn after(assume_internal: bool, insts: Vec<MI>) -> Vec<MI> {
         let mut mf = MFunc {
             places: Some(Places {
+                simd_reaches: false,
                 assume_internal,
                 near: BTreeSet::from(["_in".to_string()]),
                 far: BTreeSet::from(["_ext".to_string()]),
@@ -377,7 +398,7 @@ mod tests {
             insts,
             ..MFunc::default()
         };
-        run(&mut mf);
+        crate::target::with(sharc_isa::target::Cpu::Adsp2137x, || run(&mut mf));
         mf.insts
     }
 

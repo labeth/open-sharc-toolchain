@@ -12,6 +12,7 @@ pub mod ureg;
 pub use compute::Compute;
 pub use ureg::Ureg;
 pub mod btb;
+pub mod chip;
 pub mod cond;
 pub mod dis;
 pub mod dp;

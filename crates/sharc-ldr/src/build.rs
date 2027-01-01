@@ -8,24 +8,26 @@
 //! Addresses and counts are logical (the section's own view), as the "L" tags require.
 
 use crate::stream::*;
+use sharc_isa::chip::{Boot, BootMemory};
+use sharc_isa::target::Cpu;
 use sharc_obj::{Object, Width};
 use std::fmt;
 
 /// First instruction address of the interrupt vector table on the ADSP-2146x
 /// (HWR 24-27: IVT_Start_Addr = 0x8C000, IVT_End_Addr = 0x8C0FF).
 pub const IVT_START: u32 = 0x8C000;
-/// The same on the ADSP-2137x (ADSP-2137x HWR rev 2.2, 17-27: IVT_Start_Addr = 0x90000,
-/// IVT_End_Addr = 0x900FF).
-pub const IVT_START_2137X: u32 = 0x9_0000;
 
 // TRLC-LINKS: REQ-TC-030
 /// First instruction address of the interrupt vector table of the processor in the ELF
 /// `e_flags` of an executable; the boot DMA loads the kernel there.
 pub fn ivt_start(e_flags: u32) -> u32 {
-    match e_flags & 0xFF {
-        sharc_obj::EF_SHARC_2137X => IVT_START_2137X,
-        _ => IVT_START,
-    }
+    boot(e_flags).map_or(IVT_START, |b| b.ivt)
+}
+
+// TRLC-LINKS: REQ-TC-030
+/// How the processor of an executable's `e_flags` boots.
+fn boot(e_flags: u32) -> Option<Boot> {
+    Cpu::from_elf_flags(e_flags).and_then(|c| c.chip().boot)
 }
 
 /// Largest payload (in 32-bit words) we put in one INIT block; keeps every DMA count of our
@@ -224,16 +226,6 @@ impl Stream {
     /// External memory controller first: one INIT_L32 block per register (IOP addresses are
     /// stored by the kernel's core-store path), then the power-up padding.
     fn ext_init(&mut self, exe: &Object, x: &crate::ext::ExtInit) -> Result<(), BuildError> {
-        // The ADSP-2137x has an SDRAM controller instead, with other registers (HWR 3-16); the
-        // program starts it.
-        if sharc_isa::target::Cpu::from_elf_flags(exe.flags)
-            == Some(sharc_isa::target::Cpu::Adsp2137x)
-        {
-            return Err(BuildError(
-                "the DDR2 description is for the ADSP-2146x: this processor has no DDR2 controller"
-                    .into(),
-            ));
-        }
         for &(a, v) in &x.writes {
             self.header(Tag::InitL32, 1, a);
             self.out.push(v);
@@ -417,13 +409,18 @@ impl Stream {
 // TRLC-LINKS: REQ-TC-030
 // ENGMODEL-LINKS: IF-TC-BOOT-STREAM, DO-TC-BOOT-STREAM
 pub fn build(exe: &Object, kernel: &[u32], opts: &Options) -> Result<Built, BuildError> {
-    // ADSP-2148x data sheet rev I p. 9: SDRAM, not the 2146x DDR2 controller.
-    let adsp21489 = exe.flags & 0xff == sharc_obj::EF_SHARC_21489;
+    let memory = boot(exe.flags).map_or(BootMemory::None, |b| b.memory);
     if let Some(init) = &opts.ext_init {
-        if init.sdram != adsp21489 {
-            return Err(BuildError(
-                "SDRAM --ext-init requires ADSP-21489; DDR2 requires ADSP-2146x".into(),
-            ));
+        let described = if init.sdram {
+            BootMemory::Sdram
+        } else {
+            BootMemory::Ddr2
+        };
+        if memory != described {
+            return Err(BuildError(format!(
+                "--ext-init describes {described:?}, and the boot of this processor can start \
+                 {memory:?} (ADSP-2146x: DDR2, ADSP-21489: SDRAM)"
+            )));
         }
     }
     if !kernel.is_empty() && kernel.len() != KERNEL_WORDS {
@@ -449,7 +446,7 @@ pub fn build(exe: &Object, kernel: &[u32], opts: &Options) -> Result<Built, Buil
         .filter(|s| s.flags.alloc && s.size > 0 && s.width != Width::W8);
     for s in sections {
         let load = s.lma.unwrap_or(s.addr);
-        if adsp21489 && load >= 0x20_0000 {
+        if memory == BootMemory::Sdram && load >= 0x20_0000 {
             if !st.ext_ready {
                 return Err(BuildError(format!("{} needs SDRAM --ext-init", s.name)));
             }

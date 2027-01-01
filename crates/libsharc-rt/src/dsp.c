@@ -49,7 +49,7 @@ void sharc_vec_offset_f(const float *a, float offset, float *out, int n)
  * State is [z1,z2] per section; f1=-a1, f2=-a2. Derived from the difference
  * equation y=b0*x+z1, z1'=b1*x+f1*y+z2, z2'=b2*x+f2*y.
  * The original sharc_biquad_f below intentionally retains its different API. */
-#if defined(__ADSP2137x__) && defined(__SHARC__)
+#if defined(__SHARC__) && !defined(__SHARC_PLUS__)
 /* PGR 4-70, 9-22: keep the five multiplications in parallel with the
  * four ordered additions and sample transfers. Prime x and b0*x, then
  * drain the last sample separately: no speculative load beyond the block.

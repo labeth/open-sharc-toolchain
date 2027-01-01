@@ -34,9 +34,11 @@ pub fn cpu() -> Cpu {
 }
 
 // TRLC-LINKS: REQ-TC-054, REQ-TC-090
-/// Targets with measured short audio-block scheduling costs.
-pub(crate) fn short_audio_loops() -> bool {
-    matches!(cpu(), Cpu::Adsp2137x | Cpu::Adsp21489)
+/// The target has the five-stage pipeline and may move and compute in one instruction
+/// ([`Cpu::five_stage`]): the passes that fill such instructions and shorten the code around
+/// loops pay there.
+pub(crate) fn five_stage() -> bool {
+    cpu().five_stage()
 }
 
 // TRLC-LINKS: REQ-TC-095

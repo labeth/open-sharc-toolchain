@@ -61,7 +61,7 @@ u64 _sharc_lshr64(u64 a, int n);
 
 /* ------------------------------------------------------------------ 32-bit division */
 
-#if defined(__ADSP2137x__) || defined(__ADSP21489__)
+#ifndef __SHARC_PLUS__
 /* R4 holds the residual, R8 the divisor, R12 the result sign. Align the
  * leading ones, then descend only the possible quotient bits. BSET updates
  * shifter flags, preserving COMPU for the conditional subtraction. Each
@@ -383,7 +383,7 @@ float _sharc_fdiv_special(float a, float b)
     return r.f;
 }
 
-#ifdef __ADSP2137x__
+#ifndef __SHARC_PLUS__
 /* Match the compiler's exact inline division (isel/fdiv.rs). MANT gives
  * A << 8 and B << 8 for normal inputs, zero or -1 otherwise. Check before
  * touching the arguments, stack or RND32 so the special path can tail jump.
@@ -543,7 +543,7 @@ asm(
 
 /* Keep the extra entries out of programs with only small frames. The last
  * index transfer fits in the delay slots of the jump to the data helper. */
-#ifdef __ADSP2137x__
+#ifndef __SHARC_PLUS__
 asm(
 "    .extern __sharc_save_r10, __sharc_restore_r10;\n"
 "    .global __sharc_save_r15, __sharc_save_r14, __sharc_save_r13;\n"
@@ -611,7 +611,7 @@ asm(
 "__sharc_save_r3:\n"
 "    DM(-4, I6) = R6;\n"
 "__sharc_save_r2:\n"
-#ifdef __ADSP2137x__
+#ifndef __SHARC_PLUS__
 "    RTS (DB);\n"
 "    DM(-3, I6) = R5;\n"
 "    DM(-2, I6) = R3;\n"
@@ -699,7 +699,7 @@ asm(
 "    R2 = I1;\n"
 "    DM(-1, I4) = R2;\n"
 "__sharc_save_i1:\n"
-#ifdef __ADSP2137x__
+#ifndef __SHARC_PLUS__
 "    RTS (DB);\n"
 "    R2 = I0;\n"
 "    DM(0, I4) = R2;\n"
@@ -740,7 +740,7 @@ asm(
 "    R2 = DM(-1, I4);\n"
 "    I1 = R2;\n"
 "__sharc_restore_i1:\n"
-#ifdef __ADSP2137x__
+#ifndef __SHARC_PLUS__
 "    RTS (DB);\n"
 "    R2 = DM(0, I4);\n"
 "    I0 = R2;\n"
@@ -966,12 +966,13 @@ unsigned _Fract _sharc_f2uq(float f)
 /* Leaf functions, docs/abi.md: R4 = destination, R8 = source/value, R12 = word count.
  * Only caller-saved registers. A SIMD normal-word move transfers [i,i+1] (PGR 6-26,
  * table 6-4), even walking backwards. Keep one instruction after each PEYEN change
- * (PGR 4-40). Never enter a zero-trip hardware loop (PGR 4-45). */
+ * (PGR 4-40). Never enter a zero-trip hardware loop (PGR 4-45).
+ * __SHARC_INTERNAL_SIMD__: SIMD accesses reach internal memory only (sharc-isa chip.rs). */
 // Assembly implementations of memcpy and memmove for REQ-TC-475.
 void *memcpy(void *restrict, const void *restrict, unsigned);
 void *memmove(void *, const void *, unsigned);
 asm(
-#ifdef __ADSP2137x__
+#ifdef __SHARC_INTERNAL_SIMD__
 /* Short forward copies need neither an SDRAM check nor a mode switch.
  * One scalar word in flight also handles external memory. Keep this entry
  * independent so a memcpy-only link can drop the backward walk. */
@@ -1036,7 +1037,7 @@ asm(
 "    JUMP .Lcopy_pairs (DB);\n"
 "    I13 = R2;\n"
 "    M12 = -2;\n"
-#ifndef __ADSP2137x__
+#ifndef __SHARC_INTERNAL_SIMD__
 "    .size _memmove, . - _memmove;\n"
 "    .global _memcpy;\n"
 "    .type _memcpy, @function;\n"
@@ -1051,8 +1052,8 @@ asm(
 "    M12 = 2;\n"
 ".Lcopy_pairs:\n"
 "    I12 = DM(-1, I6);\n"
-#ifdef __ADSP2137x__
-/* External SDRAM only services the explicit lane on 2137x (PGR 4-103). */
+#ifdef __SHARC_INTERNAL_SIMD__
+/* External SDRAM only services the explicit lane there (PGR 4-103). */
 "    R2 = R4 OR R8;\n"
 "    R2 = LSHIFT R2 BY -21;\n"
 "    IF NOT SZ JUMP .Lcopy_external;\n"
@@ -1087,7 +1088,7 @@ asm(
 ".Lcopy_small:\n"
 "    I12 = DM(-1, I6);\n"
 "    R12 = PASS R12;\n"
-#ifdef __ADSP2137x__
+#ifdef __SHARC_INTERNAL_SIMD__
 /* 09000014: no conditional memory access in either branch delay slot. */
 "    IF NE R2 = DM(I4, M5);\n"
 "    IF NE PM(I13, M13) = R2;\n"
@@ -1118,7 +1119,7 @@ asm(
 "    IF NE PM(I13, M13) = R2;\n"
 #endif
 "    RFRAME;\n"
-#ifdef __ADSP2137x__
+#ifdef __SHARC_INTERNAL_SIMD__
 "    .size _memmove, . - _memmove;\n"
 #else
 "    .size _memcpy, . - _memcpy;\n"
@@ -1136,7 +1137,7 @@ asm(
 "    IF SZ JUMP .Lfill_tail (DB);\n"
 "    R0 = PASS R4, I4 = R4;\n"
 "    BTST R12 BY 0;\n"
-#ifdef __ADSP2137x__
+#ifdef __SHARC_INTERNAL_SIMD__
 "    R2 = LSHIFT R4 BY -21;\n"
 "    IF NOT SZ JUMP .Lfill_external (DB);\n"
 "    BTST R12 BY 0;\n"
@@ -1148,7 +1149,7 @@ asm(
 ".Lfill_body:\n"
 "    DM(I4, M4) = R8;\n"
 "    BIT CLR MODE1 0x200000;\n"
-#ifdef __ADSP2137x__
+#ifdef __SHARC_INTERNAL_SIMD__
 "    NOP;\n"
 ".Lfill_tail:\n"
 "    IF NOT SZ DM(I4, M5) = R8;\n"
@@ -1186,7 +1187,7 @@ asm(
 "    IF SZ JUMP .Lcmp_tail (DB);\n"
 "    I4 = R4;\n"
 "    I13 = R8;\n"
-#ifdef __ADSP2137x__
+#ifdef __SHARC_INTERNAL_SIMD__
 "    R2 = R4 OR R8;\n"
 "    R2 = LSHIFT R2 BY -21;\n"
 "    IF NOT SZ JUMP .Lcmp_scalar;\n"

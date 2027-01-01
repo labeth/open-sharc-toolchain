@@ -92,7 +92,7 @@ pub fn run(mf: &mut MFunc) {
     if !enabled() || mf.external_code {
         return;
     }
-    if crate::target::short_audio_loops() {
+    if crate::target::five_stage() {
         join_maps(mf);
     }
     let mut k = 0;
@@ -267,7 +267,7 @@ fn fill(mf: &mut MFunc, (k, bits): (usize, u32)) -> usize {
             let extra = pm_misses(&moved).saturating_sub(*misses.get_or_init(|| pm_misses(mf)));
             let pays = extra == 0
                 || (bits == RND32
-                    && crate::target::short_audio_loops()
+                    && crate::target::five_stage()
                     && extra < crate::regalloc::frequencies(mf)[k]);
             pays.then_some((after as i64 - before as i64, j, moved, at))
         })

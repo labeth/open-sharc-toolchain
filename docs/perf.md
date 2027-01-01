@@ -74,37 +74,37 @@ runs the same kernels with the same checks and gives the same cycles; `SHARC_CC_
 <!-- bench:begin -->
 | kernel | file | -O2 cycles | per inner-loop unit | -O2 stack accesses | -ffast-math cycles | -Os cycles |
 |---|---|---|---|---|---|---|
-| biquad cascade (struct), 32 samples x 8 sections | `biquad_cascade.c` | 1 574 | 6.1 per section | 46 | 1 574 | 6 978 |
-| bq_block (locals), 8 filters x 32 samples | `bq_block.c` | 1 622 | 6.3 per sample | 27 | 1 622 | 3 309 |
-| SVF tick, 16 voices x 32 samples | `svf_voices.c` | 6 526 | 12.7 per voice-sample | 27 | 6 526 | 39 460 |
-| FIR float, 32 samples x 512 taps | `fir_cab.c` | 17 116 | 1.0 per tap | 17 | 17 122 | 34 238 |
-| FIR float, 32 samples x 512 taps, coefficients in PM | `fir_cab_pm.c` | 8 924 | 0.5 per tap | 17 | 8 930 | 17 888 |
-| graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 8 825 | 11.5 per node-sample | 37 | 7 182 | 17 104 |
-| LSTM H=16, 32 samples | `lstm_cell.c` | 183 564 | 5.3 per gate MAC | 4 651 | 161 521 | 438 590 |
-| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 468 788 | 3.5 per MAC | 21 803 | 430 933 | 1 905 971 |
-| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 264 | 7.9 per bin-partition | 46 | 17 264 | 31 868 |
-| WaveNet residual 1x1 alone, C=16, 32 frames | `wn1x1.c` | 22 792 | 2.8 per MAC | 15 | 22 792 | 22 817 |
-| WaveNet 1x1, two channels per pass in C, paired weights in PM | `wn1x1_pair.c` | 11 469 | 1.4 per MAC | 19 | 11 469 | 13 561 |
-| WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 806 | 1.4 per MAC | 32 | 11 806 | 22 815 |
-| FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 71 256 | 2.2 per tap | 21 | 42 853 | 72 141 |
+| biquad cascade (struct), 32 samples x 8 sections | `biquad_cascade.c` | 1 574 | 6.1 per section | 37 | 1 574 | 6 944 |
+| bq_block (locals), 8 filters x 32 samples | `bq_block.c` | 1 581 | 6.2 per sample | 25 | 1 581 | 3 297 |
+| SVF tick, 16 voices x 32 samples | `svf_voices.c` | 6 492 | 12.7 per voice-sample | 27 | 6 492 | 35 359 |
+| FIR float, 32 samples x 512 taps | `fir_cab.c` | 8 914 | 0.5 per tap | 15 | 17 122 | 34 234 |
+| FIR float, 32 samples x 512 taps, coefficients in PM | `fir_cab_pm.c` | 8 914 | 0.5 per tap | 15 | 8 923 | 17 852 |
+| graph node: gain ramp + crossfade + accumulate, 24 nodes x 32 | `node_mix.c` | 6 934 | 9.0 per node-sample | 29 | 7 081 | 14 374 |
+| LSTM H=16, 32 samples | `lstm_cell.c` | 181 432 | 5.2 per gate MAC | 3 947 | 158 464 | 370 394 |
+| WaveNet C=16 K=3, 4 layers x 32 frames | `wavenet_layers.c` | 429 941 | 3.2 per MAC | 7 371 | 419 733 | 1 503 710 |
+| partitioned conv complex MAC, 64 partitions x 34 bins | `conv_cmac.c` | 17 264 | 7.9 per bin-partition | 46 | 17 264 | 31 856 |
+| WaveNet residual 1x1 alone, C=16, 32 frames | `wn1x1.c` | 22 759 | 2.8 per MAC | 15 | 22 759 | 22 270 |
+| WaveNet 1x1, two channels per pass in C, paired weights in PM | `wn1x1_pair.c` | 11 436 | 1.4 per MAC | 19 | 11 436 | 13 525 |
+| WaveNet 1x1, input-major weights in PM | `wn1x1_io.c` | 11 804 | 1.4 per MAC | 31 | 11 804 | 22 269 |
+| FIR float, 128 taps, doubled history, 8 x 32 samples | `fir128.c` | 70 991 | 2.2 per tap | 21 | 42 853 | 72 076 |
 | chorus: modulated delay, linear interpolation, 8 x 32 samples | `chorus.c` | 8 266 | 32.3 per sample | 231 | 8 266 | 10 241 |
-| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 61 916 | 241.9 per sample | 1 975 | 40 324 | 91 571 |
-| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 115 187 | 449.9 per sample | 4 287 | 73 406 | 170 947 |
-| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 136 658 | 533.8 per sample | 8 709 | 99 183 | 281 374 |
-| FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 44 802 | 175.0 per sample | 263 | 44 802 | 123 060 |
-| piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 323 779 | 105.4 per string-sample | 26 653 | 323 779 | 447 245 |
-| piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 72 446 | 116 422 |
+| waveshaper, 2x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os2.c` | 58 988 | 230.4 per sample | 935 | 40 324 | 80 454 |
+| waveshaper, 4x oversampled (polyphase FIRs), 8 x 32 samples | `shaper_os4.c` | 110 218 | 430.5 per sample | 1 975 | 73 406 | 149 574 |
+| NAM WaveNet layer, C=4 K=3 dilation 8, rational tanh, 8 x 32 samples | `nam_layer.c` | 130 674 | 510.4 per sample | 7 917 | 96 913 | 246 549 |
+| FDN reverb, 8 lines, Hadamard mix, 8 x 32 samples | `fdn8.c` | 42 525 | 166.1 per sample | 263 | 42 525 | 120 722 |
+| piano waveguide strings: 4 notes x 3 strings, 12 dispersion allpasses, 8 x 32 samples | `piano_string.c` | 322 752 | 105.1 per string-sample | 26 653 | 322 752 | 439 804 |
+| piano longitudinal modes: 2 notes x (16 + 12) resonators, 8 x 32 samples | `piano_longit.c` | 112 814 | 220.3 per voice-sample | 163 | 71 342 | 115 133 |
 | waveshaper 2x oversampled, tanhf (libm), 8 x 32 samples | `shaper_tanh.c` | 68 817 | 134.4 per tanh | 6 477 | 68 817 | 78 960 |
-| waveshaper 2x oversampled, tanhf_fast, 8 x 32 samples | `shaper_tanh_fast.c` | 78 951 | 154.2 per tanh | 10 823 | 78 951 | 126 300 |
-| compressor, dB gain computer by log10f / expf (libm), 8 x 32 samples | `comp_db.c` | 36 882 | 144.1 per sample | 3 417 | 36 882 | 37 370 |
-| compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 271 | 59.7 per sample | 27 | 15 271 | 38 391 |
-| 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 121 090 | 236.5 per voice-sample | 15 423 | 121 090 | 129 497 |
-| 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 795 | 93.3 per voice-sample | 1 747 | 47 795 | 108 333 |
-| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 70 607 | 1103.2 per section set-up | 5 559 | 47 145 | 104 788 |
-| Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 32 084 |
+| waveshaper 2x oversampled, tanhf_fast, 8 x 32 samples | `shaper_tanh_fast.c` | 78 951 | 154.2 per tanh | 10 823 | 78 951 | 120 390 |
+| compressor, dB gain computer by log10f / expf (libm), 8 x 32 samples | `comp_db.c` | 31 506 | 123.1 per sample | 3 417 | 31 506 | 31 977 |
+| compressor, dB gain computer by gain_to_dbf / db_to_gainf, 8 x 32 samples | `comp_db_fast.c` | 15 262 | 59.6 per sample | 27 | 15 262 | 35 558 |
+| 2 sine voices, per-sample vibrato by exp2f / sinf (libm), 8 x 32 samples | `osc_vibrato.c` | 106 286 | 207.6 per voice-sample | 14 863 | 106 286 | 114 559 |
+| 2 sine voices, per-sample vibrato by exp2f_fast / sin2pif_fast, 8 x 32 samples | `osc_vibrato_fast.c` | 47 532 | 92.8 per voice-sample | 1 747 | 47 532 | 108 333 |
+| EQ, 8 peaking sections recomputed per block by powf / sinf / cosf, 8 x 32 samples | `eq_setup.c` | 52 352 | 818.0 per section set-up | 1 605 | 32 682 | 76 807 |
+| Faust: Schroeder reverb (4 combs, 2 allpasses), 8 x 32 samples | `faust_schroeder.c` | 14 763 | 57.7 per sample | 494 | 14 763 | 29 714 |
 | Faust: high-pass, 2 peaking EQs, 4th-order low-pass, Moog ladder, 8 x 32 samples | `faust_eqchain.c` | 20 059 | 78.4 per sample | 4 246 | 20 059 | 29 063 |
-| Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 69 797 | 272.6 per sample | 7 129 | 68 038 | 85 391 |
-| Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 637 | 22.0 per sample | 558 | 5 637 | 13 047 |
+| Faust: compressor, dB gain computer (log10f, powf), 8 x 32 samples | `faust_comp.c` | 47 929 | 187.2 per sample | 3 769 | 46 151 | 64 075 |
+| Faust: plucked-string waveguide (fractional delay, loss filter), 8 x 32 samples | `faust_string.c` | 5 589 | 21.8 per sample | 558 | 5 589 | 13 047 |
 <!-- bench:end -->
 
 ### Rises against the old field-by-field rows (2026-12-14)

@@ -166,8 +166,7 @@ pub fn vectorize(mf: &mut MFunc, want: &dyn Fn(u32) -> bool) -> Vec<u32> {
         if !want(end) || mf.names_circ(body) {
             continue;
         }
-        use sharc_isa::target::Cpu;
-        if slp_enabled() && matches!(crate::target::cpu(), Cpu::Adsp2137x | Cpu::Adsp21489) {
+        if slp_enabled() && crate::target::five_stage() {
             if let Some(trial) = crate::slp::pair_columns(mf, crate::slp::LoopSpan { d, e, end }) {
                 *mf = trial;
                 changed.push(end);

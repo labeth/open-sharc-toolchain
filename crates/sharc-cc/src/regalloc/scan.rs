@@ -496,7 +496,7 @@ fn run_round(
         let converged = st.spills.is_empty() && st.splits.is_empty();
         if converged {
             view.recolor_assign(&mut st.assign);
-            if crate::target::short_audio_loops() && !mf.opt_size {
+            if crate::target::five_stage() && !mf.opt_size {
                 restores = view.borrow_constants(st.assign.map_mut());
             }
         }
@@ -834,7 +834,7 @@ impl<'a> RoundView<'a> {
             let (start, end) = self.data.g.blocks[b];
             let kernel = &self.mf.insts[start..end];
             if n > 1
-                || !crate::target::short_audio_loops()
+                || !crate::target::five_stage()
                 || self.mf.opt_size
                 || !self.data.consts.contains_key(&w)
                 || !kernel.iter().any(|m| matches!(m, MI::LoopEnd(_)))
@@ -1001,7 +1001,7 @@ impl<'a> RoundView<'a> {
         let pos = s / 2;
         let feeds_kernel = match self.mf.insts.get(pos..) {
             Some([MI::Multi(_), MI::Do(_, label), body @ ..])
-                if crate::target::short_audio_loops()
+                if crate::target::five_stage()
                     && !self.mf.opt_size
                     && !crate::cstream::in_simd(self.mf, pos) =>
             {

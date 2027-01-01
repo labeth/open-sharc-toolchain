@@ -377,7 +377,7 @@ fn hoist_enabled(mf: &MFunc, ctx: &SpillCtx) -> bool {
         Source::Const(_) => std::env::var_os("SHARC_CC_NO_REMAT_HOIST").is_none(),
         Source::Slot(_) => {
             std::env::var_os("SHARC_CC_SPILL_HOIST").is_some()
-                || (crate::target::short_audio_loops()
+                || (crate::target::five_stage()
                     && !mf.opt_size
                     && ctx.refs.iter().zip(&mf.insts).all(|((_, used), mi)| {
                         !used || matches!(mi, MI::Comp(None, Comp::FComp(..)))

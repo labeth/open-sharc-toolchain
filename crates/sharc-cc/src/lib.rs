@@ -2023,17 +2023,14 @@ fn finish_passes_fresh(
         .map_err(Unsupported)?;
     hk.mir_stage("fill_from_target", &mut mf, branch::fill_from_target)
         .map_err(Unsupported)?;
-    if target::short_audio_loops() && !mf.opt_size && !mf.external_code {
+    if target::five_stage() && !mf.opt_size && !mf.external_code {
         branch::sink_entry_constants(&mut mf);
         branch::share_dag_setup(&mut mf);
         branch::copy_prefix(&mut mf);
     }
     hk.mir_stage("finish_loops", &mut mf, peep::finish_loops)
         .map_err(Unsupported)?;
-    if matches!(
-        target::cpu(),
-        sharc_isa::target::Cpu::Adsp2137x | sharc_isa::target::Cpu::Adsp21489
-    ) {
+    if target::five_stage() {
         hk.mir_stage("pack_entry_zero", &mut mf, frame::pack_entry_zero)
             .map_err(Unsupported)?;
     }
@@ -3155,7 +3152,9 @@ fn pipe_alloc_with_pre(
             }
         }
     }
-    if folded || target::short_audio_loops() {
+    // (Not at -Os: what the pipeliner left helps the allocation there: fir128.c has 53
+    // stack accesses then and not 85.)
+    if folded || (target::five_stage() && !piped.opt_size) {
         peep::dce(&mut piped);
     }
     // Multiplier/ALU pairs whose groups the allocation cannot serve are left out and the
@@ -3427,7 +3426,7 @@ fn judge_pipelined(base: &MFunc, trial: &[u32], best: &Best) -> Option<Kept> {
     );
     // Compare schedules against the same number of input iterations. A
     // deeper pipeline processes some of them in its fill and drain.
-    let score = if keep && target::short_audio_loops() && !sched::paired(l) && sched::varied(l) {
+    let score = if keep && target::five_stage() && !sched::paired(l) && sched::varied(l) {
         loop_gain((&best.pre_lens, &pre_lens), &best.mf, l)
     } else {
         gain

@@ -33,7 +33,7 @@ pub type Window = (Reg, Reg, i32);
 /// argument used only for field reads can then reuse its own index register.
 pub(crate) fn argument_windows(mf: &mut MFunc) {
     use crate::mir::Class;
-    if !crate::target::short_audio_loops() || !enabled() || mf.interrupt || mf.fast_interrupt {
+    if !crate::target::five_stage() || !enabled() || mf.interrupt || mf.fast_interrupt {
         return;
     }
     let mut args = Vec::new();

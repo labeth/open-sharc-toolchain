@@ -31,7 +31,7 @@ pub(super) struct LoopSite {
 /// the second frame early; the word offsets below prove the physical layout.
 pub(super) fn deinterleave(mf: &mut MFunc, site: LoopSite) -> Option<()> {
     let LoopSite { d, e, cnt, end } = site;
-    if !mf.streams.contains(&end) || !crate::target::short_audio_loops() {
+    if !mf.streams.contains(&end) || !crate::target::five_stage() {
         return None;
     }
     let (body, locs) = crate::sched::body_ops_pub(mf, d, e)?;
@@ -357,9 +357,7 @@ impl<'a> Emitter<'a> {
 
     // TRLC-LINKS: REQ-TC-054, REQ-TC-601
     fn separate_buffers(&self, src: Reg, dst: Reg) -> bool {
-        use sharc_isa::target::Cpu;
-        matches!(crate::target::cpu(), Cpu::Adsp2137x | Cpu::Adsp21489)
-            && crate::ptr_roots::apart(self.mf, src, dst)
+        crate::target::five_stage() && crate::ptr_roots::apart(self.mf, src, dst)
     }
 
     // TRLC-LINKS: REQ-TC-054
@@ -490,7 +488,7 @@ impl<'a> Emitter<'a> {
         let (cnt, tail) = entry;
         let pairs = self.mf.vreg(Class::R);
         if let Some(n) = self.trip.filter(|n| {
-            (2..=32).contains(n) && !info.reds.is_empty() && crate::target::short_audio_loops()
+            (2..=32).contains(n) && !info.reds.is_empty() && crate::target::five_stage()
         }) {
             self.out.push(MI::Li(pairs, Imm::Num(n / 2)));
         } else {
@@ -1127,8 +1125,8 @@ pub(super) fn transform(mf: &mut MFunc, site: LoopSite) -> Option<u32> {
     let hint = const_trip(mf, site.d, site.cnt);
     let pays = pairing_pays(hint, body.len());
     crate::sched::fold_post_modify_pub(mf, &mut body);
-    let mixer = crate::target::short_audio_loops();
-    if mixer && pays {
+    let packs = crate::target::five_stage();
+    if packs && pays {
         if let Some(end) = pair_peak(mf, site, &body, &locs) {
             return Some(end);
         }
@@ -1136,7 +1134,7 @@ pub(super) fn transform(mf: &mut MFunc, site: LoopSite) -> Option<u32> {
     // One stream of squares cannot use a multifunction multiply-add: the
     // multiplier inputs need different register groups. Pair its independent
     // products when reassociation is allowed (checked by analyse).
-    let squares = mixer
+    let squares = packs
         && min_paired_work() == MIN_PAIRED_WORK
         && matches!(&body[..], [MI::Ld(r, _, _), MI::Comp(None, Comp::Op2(Op2::FMul, _, x, y)), MI::Comp(None, Comp::Op2(Op2::FAdd, ..))] if r == x && x == y)
         && exact_trip(mf, site.d, site.cnt).is_some_and(|n| n >= 16 && n % 2 == 0);

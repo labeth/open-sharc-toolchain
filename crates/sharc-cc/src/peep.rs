@@ -228,7 +228,7 @@ impl DelaySlotFiller {
         let ok = self.out.last().is_some_and(|last| {
             let mul = matches!(c, Some(Cc::Eq | Cc::Ne))
                 && matches!(last, MI::Comp(None, Comp::Op2(Op2::FMul, ..)))
-                && crate::target::cpu() == sharc_isa::target::Cpu::Adsp2137x;
+                && crate::target::five_stage();
             slot_ok(last, c.is_some() && !mul)
         });
         ok.then(|| self.out.pop().unwrap())
@@ -252,7 +252,7 @@ impl DelaySlotFiller {
             // pointer setup. Put a second independent setup in the flag
             // latency slot rather than adding a padded delayed branch.
             let n = self.out.len();
-            if cond && n >= self.pinned_until + 2 && crate::target::short_audio_loops() {
+            if cond && n >= self.pinned_until + 2 && crate::target::five_stage() {
                 let (setup, test) = (&self.out[n - 2], &self.out[n - 1]);
                 use crate::mir::{Comp, Op1};
                 let pass = |m: &MI| matches!(m, MI::Comp(None, Comp::Op1(Op1::Pass, _, _)));
@@ -357,7 +357,7 @@ pub fn fill_delay_slots(mf: &mut MFunc) {
         filler.push(mi);
     }
     mf.insts = filler.out;
-    if crate::target::short_audio_loops() && !mf.opt_size {
+    if crate::target::five_stage() && !mf.opt_size {
         fill_float_guards(mf);
     }
 }
@@ -543,6 +543,15 @@ fn set_post_imm(mi: &mut MI, ix: Reg, c: i32) {
 }
 
 // TRLC-LINKS: REQ-TC-053
+/// The offset `off` after its index register has stepped by `c`. None when it leaves the 6-bit
+/// range of the forms that go beside a compute (PGR 9-17): the 32-bit offset form would cost a
+/// slot for the one the step saves. An offset already beyond the range may stay there.
+fn rebased_offset(off: i32, c: i32) -> Option<i32> {
+    let short = |n: i32| (-32..=31).contains(&n);
+    off.checked_sub(c).filter(|&n| short(n) || !short(off))
+}
+
+// TRLC-LINKS: REQ-TC-053
 /// Step on an unconditional read, rebasing subsequent fields in the same
 /// stream. Predicated taps have no branch to rejoin after the read.
 fn fold_guarded_step(
@@ -579,7 +588,7 @@ fn fold_guarded_step(
             }
             MI::Label(l) if Some(l) == target => joined = true,
             MI::Ld(Reg::R(_), _, Addr::Off(p, off)) | MI::St(Reg::R(_), _, Addr::Off(p, off))
-                if *p == ix && off.checked_sub(c).is_some() => {}
+                if *p == ix && rebased_offset(*off, c).is_some() => {}
             _ if ends_post_modify_scan(mi) || touches_reg(mi, ix) => return None,
             _ => {}
         }
@@ -1301,6 +1310,46 @@ mod tests {
         assert_eq!(mf.insts[3], MI::Ld(R(4), false, Addr::Off(I(0), 0)));
         assert_eq!(mf.insts[4], MI::St(R(3), false, Addr::Off(I(0), 6)));
         assert_eq!(mf.insts[5], MI::LoopEnd(1));
+    }
+
+    // TRLC-LINKS: REQ-TC-053
+    /// A field keeps its short offset form: the step folds only when every rebased offset
+    /// stays within six bits (PGR 9-17).
+    #[test]
+    fn a_guarded_step_keeps_short_offsets() {
+        use crate::mir::Cc;
+        use Reg::{I, R};
+        let cases = [
+            (-4, 28, true),
+            (-4, 29, false),
+            (30, -1, true),
+            (30, -2, false),
+            (40, 1, true),
+            (i32::MIN, 1, false),
+        ];
+        for (off, step, folds) in cases {
+            let mut mf = MFunc {
+                insts: vec![
+                    MI::Do(Reg::LoopImm(8), 1),
+                    MI::Ld(R(2), false, Addr::Off(I(0), 0)),
+                    MI::Jump(Some(Cc::Ge), 2, false),
+                    MI::Ld(R(4), false, Addr::Off(I(0), off)),
+                    MI::Label(2),
+                    MI::Modify(I(0), I(0), step),
+                    MI::LoopEnd(1),
+                ],
+                ..Default::default()
+            };
+            fold_post_modify(&mut mf);
+            let (first, field) = if folds {
+                (Addr::PostImm(I(0), step), off - step)
+            } else {
+                (Addr::Off(I(0), 0), off)
+            };
+            assert_eq!(mf.insts[1], MI::Ld(R(2), false, first), "{off} {step}");
+            let field = MI::Ld(R(4), false, Addr::Off(I(0), field));
+            assert_eq!(mf.insts[3], field, "{off} {step}");
+        }
     }
 
     // TRLC-LINKS: REQ-TC-052

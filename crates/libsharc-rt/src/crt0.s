@@ -300,7 +300,7 @@ __sharc_start:
     R1 = 0;
     R0 = PASS R0;
     IF EQ JUMP .Lcrt_bss_done;
-#if defined(__ADSP2137X__) || defined(__ADSP21489__)
+#ifndef __SHARC_PLUS__
     // PGR 4-58..4-59: a register-counted hardware loop needs no branch per word.
     LCNTR = R0, DO .Lcrt_bss UNTIL LCE;
 .Lcrt_bss:

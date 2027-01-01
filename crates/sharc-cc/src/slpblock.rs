@@ -163,7 +163,7 @@ fn access(mf: &MFunc, mi: &MI) -> Option<Access> {
     let (MI::Ld(r, pm, Addr::Off(p, o)) | MI::St(r, pm, Addr::Off(p, o))) = mi else {
         return None;
     };
-    (is_lane_word(mf, *r) && p.is_virtual() && !mf.far.contains(p)).then_some(Access {
+    (is_lane_word(mf, *r) && p.is_virtual() && !crate::extmem::barred(mf, p)).then_some(Access {
         ptr: *p,
         off: *o,
         store: matches!(mi, MI::St(..)),

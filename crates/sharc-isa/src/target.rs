@@ -78,34 +78,23 @@ impl Cpu {
     // TRLC-LINKS: REQ-TC-091, REQ-TC-092
     /// The `-mcpu=` name.
     pub fn name(self) -> &'static str {
-        match self {
-            Cpu::Adsp2146x => "adsp-2146x",
-            Cpu::Adsp2156x => "adsp-2156x",
-            Cpu::Adsp2137x => "adsp-2137x",
-            Cpu::Adsp21489 => "adsp-21489",
-        }
+        self.chip().name
     }
 
     // TRLC-LINKS: REQ-TC-091, REQ-TC-092
     /// Parse a `-mcpu=` value: the family name or a part number of it.
     pub fn parse(s: &str) -> Option<Cpu> {
-        match s.to_ascii_lowercase().as_str() {
-            "adsp-2146x" | "adsp-21467" | "adsp-21469" => Some(Cpu::Adsp2146x),
-            "adsp-21489" => Some(Cpu::Adsp21489),
-            "adsp-2137x" | "adsp-21371" | "adsp-21375" => Some(Cpu::Adsp2137x),
-            "adsp-2156x" | "adsp-21562" | "adsp-21563" | "adsp-21565" | "adsp-21566"
-            | "adsp-21567" | "adsp-21569" => Some(Cpu::Adsp2156x),
-            _ => None,
-        }
+        let named = |c: &Cpu| {
+            let chip = c.chip();
+            let mut names = chip.parts.iter().chain([&chip.name]);
+            names.any(|n| n.eq_ignore_ascii_case(s))
+        };
+        Cpu::ALL.into_iter().find(named)
     }
 
     // TRLC-LINKS: REQ-TC-091
     pub fn core(self) -> Core {
-        match self {
-            Cpu::Adsp2146x | Cpu::Adsp21489 => Core::Sharc214xx,
-            Cpu::Adsp2156x => Core::SharcPlus,
-            Cpu::Adsp2137x => Core::Sharc2137x,
-        }
+        self.chip().core
     }
 
     // TRLC-LINKS: REQ-TC-091
@@ -130,16 +119,22 @@ impl Cpu {
     }
 
     // TRLC-LINKS: REQ-TC-091
-    /// Four internal blocks of 32 KiB each (ADSP-21371 data sheet, table 3): room for 5461
-    /// instructions in one, so the whole run-time library would take a third of it.
+    /// [`crate::chip::Chip::small_program_memory`].
     pub fn small_program_memory(self) -> bool {
-        self.core() == Core::Sharc2137x
+        self.chip().small_program_memory
     }
 
     // TRLC-LINKS: REQ-TC-091
-    /// SIMD accesses reach external memory (PGR 4-103 names the ADSP-214xx only).
+    /// [`crate::chip::Chip::external_simd`].
     pub fn external_simd(self) -> bool {
-        self.core() != Core::Sharc2137x
+        self.chip().external_simd
+    }
+
+    // TRLC-LINKS: REQ-TC-091
+    /// The five-stage pipeline of the classic cores: every result is ready for the next
+    /// instruction (PGR 3-34, 4-109), and moves share an instruction with its computation.
+    pub fn five_stage(self) -> bool {
+        self.core() != Core::SharcPlus
     }
 
     // TRLC-LINKS: REQ-TC-091
@@ -151,12 +146,7 @@ impl Cpu {
     // TRLC-LINKS: REQ-TC-012, REQ-TC-091
     /// The processor-family value of the ELF `e_flags` low byte (sharc-obj).
     pub fn elf_family(self) -> u32 {
-        match self {
-            Cpu::Adsp2146x => 1,
-            Cpu::Adsp2156x => 2,
-            Cpu::Adsp2137x => 3,
-            Cpu::Adsp21489 => 4,
-        }
+        self.chip().elf_family
     }
 
     // TRLC-LINKS: REQ-TC-012, REQ-TC-091
@@ -170,12 +160,7 @@ impl Cpu {
     // TRLC-LINKS: REQ-TC-095, REQ-TC-110
     /// The timing model of the target (crate::machine).
     pub fn machine(self) -> &'static dyn crate::machine::Machine {
-        match self {
-            Cpu::Adsp2146x => &crate::machine::Adsp2146x,
-            Cpu::Adsp2156x => &crate::machine::SharcPlus,
-            Cpu::Adsp2137x => &crate::machine::Adsp2137x,
-            Cpu::Adsp21489 => &crate::machine::Adsp21489,
-        }
+        self.chip().timing
     }
 }
 

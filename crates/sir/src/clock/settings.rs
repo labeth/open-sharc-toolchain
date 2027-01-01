@@ -26,17 +26,17 @@
 //! `SIR_CLOCK_TRACE`, `SIR_CLOCK_DUMP`, `SIR_CLOCK_KSD`, `SIR_CLOCK_KSD_DIR`, `SIR_CLOCK_CACHE`
 //! (the kernel search cache file, `0` none; sharc-cc's `clockk`).
 
-use sharc_isa::target::Cpu;
+use sharc_isa::target::{Core, Cpu};
 
 /// One setting: its variable, its default and what it does.
 #[derive(Clone, Copy, Debug)]
 pub struct Setting {
     /// The environment variable.
     pub name: &'static str,
-    /// The value when the variable is not set (on a CPU of [`Setting::cpu`], that CPU's).
+    /// The value when the variable is not set (on a core of [`Setting::core`], that core's).
     pub default: &'static str,
-    /// The defaults on particular CPUs, over [`Setting::default`] (REQ-TC-1180).
-    pub cpu: &'static [(Cpu, &'static str)],
+    /// The defaults on particular cores, over [`Setting::default`] (REQ-TC-1180).
+    pub core: &'static [(Core, &'static str)],
     /// What the setting does (with the section of docs/design/clocking.md, or of ksyn.md).
     pub what: &'static str,
 }
@@ -47,7 +47,7 @@ const fn s(name: &'static str, default: &'static str, what: &'static str) -> Set
     Setting {
         name,
         default,
-        cpu: &[],
+        core: &[],
         what,
     }
 }
@@ -56,7 +56,7 @@ impl Setting {
     // TRLC-LINKS: REQ-TC-1180
     /// The value when the variable is not set, on `cpu` when one is given.
     pub fn default_on(&self, cpu: Option<Cpu>) -> &'static str {
-        let own = cpu.and_then(|c| self.cpu.iter().find(|x| x.0 == c));
+        let own = cpu.and_then(|c| self.core.iter().find(|x| x.0 == c.core()));
         own.map_or(self.default, |x| x.1)
     }
 }
@@ -321,7 +321,7 @@ pub const SETTINGS: &[Setting] = &[
          (ksyn.md 5.10, clocking.md 4.42); 0 off",
     ),
     Setting {
-        cpu: &[(Cpu::Adsp2156x, "1")],
+        core: &[(Core::SharcPlus, "1")],
         ..s(
             "SIR_CLOCK_UNPIN",
             "0",
@@ -413,11 +413,7 @@ pub const CODEGEN: &[Setting] = &[
          conditional branch it is (REQ-TC-1352)",
     ),
     Setting {
-        cpu: &[
-            (Cpu::Adsp2146x, "1"),
-            (Cpu::Adsp2137x, "1"),
-            (Cpu::Adsp21489, "1"),
-        ],
+        core: &[(Core::Sharc214xx, "1"), (Core::Sharc2137x, "1")],
         ..s(
             "SHARC_CC_PM_ENTRY",
             "0",
@@ -427,11 +423,7 @@ pub const CODEGEN: &[Setting] = &[
         )
     },
     Setting {
-        cpu: &[
-            (Cpu::Adsp2146x, "1"),
-            (Cpu::Adsp2137x, "1"),
-            (Cpu::Adsp21489, "1"),
-        ],
+        core: &[(Core::Sharc214xx, "1"), (Core::Sharc2137x, "1")],
         ..s(
             "SHARC_CC_WINDOW_LOOP",
             "0",
@@ -455,11 +447,10 @@ pub const CODEGEN: &[Setting] = &[
         "delay-line taps of one write position share `x + c` (REQ-TC-1282)",
     ),
     Setting {
-        cpu: &[
-            (Cpu::Adsp2156x, "1"),
-            (Cpu::Adsp2146x, "1"),
-            (Cpu::Adsp2137x, "1"),
-            (Cpu::Adsp21489, "1"),
+        core: &[
+            (Core::SharcPlus, "1"),
+            (Core::Sharc214xx, "1"),
+            (Core::Sharc2137x, "1"),
         ],
         ..s(
             "SIR_STEADY_REENTRY",

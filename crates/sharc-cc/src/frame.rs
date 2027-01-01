@@ -640,7 +640,7 @@ impl Saves {
     fn combined(&self) -> bool {
         self.shared == SHARED_SAVE.len()
             && (3..=5).contains(&self.shared_i)
-            && crate::target::cpu().small_program_memory()
+            && crate::target::five_stage()
     }
 }
 
@@ -659,7 +659,7 @@ fn plan_saves(mf: &MFunc, used: &BTreeSet<Reg>) -> Saves {
     // cost more than an iteration. Limit expansion to register-only loops
     // with one return, so the inline restore is never duplicated.
     let hot_leaf = mf.compact_calls
-        && crate::target::cpu().small_program_memory()
+        && crate::target::five_stage()
         && mf.slots.is_empty()
         && saved.iter().all(|r| matches!(r, Reg::R(_)))
         && mf.insts.iter().any(|m| matches!(m, MI::Do(..)))
@@ -798,11 +798,7 @@ fn frame_entry(mf: &MFunc, sv: &Saves, below: u32) -> Vec<MI> {
     }
     // At most two pushes can replace MODIFY + CALL without growing the
     // prologue. Keep the shared restore: the slot order is unchanged.
-    if sv.shared > 0
-        && sv.shared <= 2
-        && below == sv.shared as u32
-        && crate::target::cpu().small_program_memory()
-    {
+    if sv.shared > 0 && sv.shared <= 2 && below == sv.shared as u32 && crate::target::five_stage() {
         return SHARED_R
             .prefix(sv.shared)
             .map(|r| MI::St(r, false, Addr::Post(Reg::I(7), Reg::M(7))))
@@ -812,7 +808,7 @@ fn frame_entry(mf: &MFunc, sv: &Saves, below: u32) -> Vec<MI> {
         pro.push(MI::SaveRegs((sv.shared + sv.shared_i) as u8));
         return pro;
     }
-    if sv.shared == 1 && crate::target::cpu().small_program_memory() {
+    if sv.shared == 1 && crate::target::five_stage() {
         pro.push(MI::St(
             Reg::R(SHARED_SAVE[0]),
             false,
@@ -1065,8 +1061,7 @@ fn frame_code(mf: &MFunc, sv: &Saves, (below, st): (u32, i32)) -> (Vec<MI>, Vec<
     }
     // After the two linkage pushes I7 is I6-2 (docs/abi.md). A single data
     // register save can allocate its own word by post-decrementing I7.
-    use sharc_isa::target::Cpu;
-    if matches!(crate::target::cpu(), Cpu::Adsp2137x | Cpu::Adsp21489) {
+    if crate::target::five_stage() {
         if let [MI::Modify(Reg::I(7), Reg::I(7), -1), MI::St(r @ Reg::R(_), false, Addr::Off(Reg::I(6), -2))] =
             area.pro.as_slice()
         {
@@ -1366,8 +1361,7 @@ pub(crate) fn pack_entry_zero(mf: &mut MFunc) {
 /// 2146x). Also hoists `I12 = DM(-1, I6)` across pure store-free instructions preceding a
 /// conditional branch into a return block when `I12` is unused elsewhere in the function.
 pub fn hoist_return_address(mf: &mut MFunc) {
-    use sharc_isa::target::Cpu;
-    let data = if matches!(crate::target::cpu(), Cpu::Adsp2137x | Cpu::Adsp21489) {
+    let data = if crate::target::five_stage() {
         crate::slotfill::data_bases(mf)
     } else {
         BTreeMap::new()

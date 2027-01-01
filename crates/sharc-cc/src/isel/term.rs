@@ -118,7 +118,7 @@ impl Sel<'_> {
     /// `i = start; i < start + step` runs exactly `step` times after the
     /// entry test succeeds. An unsigned wrap still takes the zero-trip exit.
     fn relative_loop_count(&self, h: u32, l: &HwLoop) -> Option<u32> {
-        if !l.unsigned || !crate::target::short_audio_loops() {
+        if !l.unsigned || !crate::target::five_stage() {
             return None;
         }
         let &(b, k) = self.defs.get(&l.n)?;

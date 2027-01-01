@@ -1219,8 +1219,7 @@ pub fn transform_loop(mf: &mut MFunc, span: LoopSpan) -> Option<()> {
     let plan = plan_loop(&snap, span)?;
     let new = emit_simd_loop(mf, &plan, span.end);
     validate_simd_loop(mf, span, &new)?;
-    use sharc_isa::target::Cpu;
-    if matches!(crate::target::cpu(), Cpu::Adsp2137x | Cpu::Adsp21489) && !mf.opt_size {
+    if crate::target::five_stage() && !mf.opt_size {
         mf.prefer_pm.extend(broadcast_object(&plan));
     }
     mf.insts.splice(span.d..=span.e, new);

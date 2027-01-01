@@ -91,7 +91,7 @@ impl<'a> Emitter<'a> {
                 && !f.interrupt
                 && !f.external_code
                 && !self.records.wcet_info
-                && crate::target::cpu().small_program_memory()
+                && crate::target::five_stage()
                 && matches!(f.insts.last(), Some(MI::RestoreRet(_)))
                 && f.insts.iter().any(|i| matches!(i, MI::Call(_)))
                 && f.insts.iter().all(|i| {

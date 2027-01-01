@@ -274,7 +274,7 @@ fn reschedule(mf: &MFunc, (k, n): (usize, usize), facts: &RunFacts) -> Vec<MI> {
             break;
         }
     }
-    if crate::target::cpu() == sharc_isa::target::Cpu::Adsp2137x && !short && !simd {
+    if crate::target::five_stage() && !short && !simd {
         pair_sums(mf, &mut best);
         separate_fixed_compare(mf, &mut best);
     }
