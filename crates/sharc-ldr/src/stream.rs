@@ -346,6 +346,8 @@ pub const OPC_FINAL_PATCH: u64 = 0x3973_2D80_2000;
 /// Vector offset of P1I (SPIHI at reset; PGR Table B-2, HWR 24-21).
 pub const SPI_VECTOR: usize = 0x30;
 pub const RESET_VECTOR: usize = 0x04;
+/// First instruction of the loop around the patch: a NOP (EE-345 listing 7).
+pub const FINAL_LOOP_TOP: usize = 0x03;
 
 // TRLC-LINKS: REQ-TC-032
 /// The IVT words FINAL_INIT patches.

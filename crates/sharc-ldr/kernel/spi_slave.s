@@ -61,7 +61,7 @@
 ivt:        nop;                // 0x00
             nop;
             nop;
-            nop;
+final_top:  nop;                // 0x03: first instruction of the FINAL_INIT loop
 reset_vec:  nop;                // 0x04: not executed at boot; the FINAL_INIT patch goes here
             jump start;         // 0x05: execution starts here after the boot interrupt
 
@@ -332,14 +332,18 @@ final:      px1 = r1;
             dm(CSPI) = r6;
             r9 = pass r9;               // AZ = 0: the loop below must not end yet
             do reset_vec until eq;      // loop end = reset vector; the patch sets AZ
-            pcstk = reset_vec;          // top of loop = reset vector, run once more at the end
+            // The patch rewrites its own address. The instructions after it are in the pipeline
+            // by then, and a loop of one instruction ends after three more passes (PGR 4-58):
+            // all of them would run the old word, and the P1I vector would keep its RTI. With
+            // the NOP in front (EE-345 listing 7) the last pass fetches the new word.
+            pcstk = final_top;
             bit clr irptl P1I_BIT;
             bit set imask P1I_BIT;
             bit set mode1 IRPTEN;
             flush cache;
             r6 = DMA_RX_INT;
             dm(SPIDMAC) = r6;           // the last DMA overwrites this code with the IVT
-            jump reset_vec (db);
-            idle;                       // P1I at DMA end: RTI (new IVT) returns to reset_vec
+            jump final_top (db);
+            idle;                       // P1I at DMA end: RTI (new IVT) returns to final_top
             imask = 0;
 kernel_end:

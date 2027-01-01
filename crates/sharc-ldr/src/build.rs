@@ -360,6 +360,14 @@ impl Stream {
                 "IVT+{RESET_VECTOR:#x} holds {rv:#014x}; it is overwritten by the FINAL_INIT patch (use NOP or IDLE)"
             ));
         }
+        let top = self.ivt[FINAL_LOOP_TOP];
+        // the RTI that ends an unused vector is no loss
+        if top != 0 && top != OPC_RTI {
+            self.warnings.push(format!(
+                "IVT+{FINAL_LOOP_TOP:#x} holds {top:#014x}; it runs with the FINAL_INIT patch and becomes a NOP"
+            ));
+        }
+        self.ivt[FINAL_LOOP_TOP] = 0;
         self.ivt[SPI_VECTOR] = OPC_RTI;
         self.ivt[RESET_VECTOR] = OPC_FINAL_PATCH;
         self.header(
