@@ -36,6 +36,7 @@ CSMITH_OPTS = [
 
 # name -> sharc-cc options (the program and -I/-o are added). "tv" runs sharc-cc-tv.
 CONFIGS = {
+    "O0": ["-O0"],
     "O2": [],
     "Os": ["-Os"],
     "fast": ["-ffast-math"],
@@ -45,6 +46,15 @@ CONFIGS = {
     "plus": ["-mcpu=adsp-2156x"],
     "tv": ["-fvalidate"],
 }
+
+
+
+# TRLC-LINKS: REQ-TC-052
+def config(name):
+    """The options of configuration `name`, `NAME@CPU` for another processor (Os@adsp-21489)."""
+    base, at, cpu = name.partition("@")
+    return CONFIGS[base] + ([f"-mcpu={cpu}"] if at else [])
+
 
 # SSE arithmetic: x87 excess precision would differ from IEEE single precision.
 GCC = [
@@ -90,7 +100,7 @@ class Hunt:
         self.a = a
         self.out = Path(a.out)
         self.bins = Path(a.bins)
-        self.configs = {k: CONFIGS[k] for k in a.configs.split(",")}
+        self.configs = {k: config(k) for k in a.configs.split(",")}
         self.out.mkdir(parents=True, exist_ok=True)
         self.rt = prepare_rt(self.out, a.csmith_include)
         self.done = load_done(self.out / "results.jsonl")
@@ -421,7 +431,7 @@ def parse_args():
     ap.add_argument(
         "--configs",
         default=",".join(CONFIGS),
-        help="sharc-cc configurations (fast reassociates float sums: not for --gen dsp)",
+        help="sharc-cc configurations, each with @CPU for another processor (fast reassociates float sums: not for --gen dsp)",
     )
     ap.add_argument("--gen", choices=["csmith", "dsp"], default="csmith")
     ap.add_argument("--csmith", default="", help="extra csmith options")

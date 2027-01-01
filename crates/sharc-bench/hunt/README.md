@@ -11,10 +11,11 @@ disagreement:
   goes to the globals `bh_crc`/`bh_done` instead of `printf`.
 - **Oracles**: the x86 build (`gcc -m32 -ffreestanding`, `rt/host_rt.c`; `-O0` and `-O2` must
   agree, else the program is skipped as undefined), the `sir` interpreter on the unoptimised
-  and the optimised IR (`sharc-hunt interp`), and each sharc-cc configuration (`-O2`, `-Os`,
+  and the optimised IR (`sharc-hunt interp`), and each sharc-cc configuration (`-O0`, `-O2`, `-Os`,
   `-ffast-math`, `--whole-program`, `-fipa-ra`, `-fcircbuf`, `-mcpu=adsp-2156x`,
   translation validation `-fvalidate` through `sharc-cc-tv`) linked and run from `_start` in
-  the simulator (`sharc-hunt sim`).
+  the simulator (`sharc-hunt sim`). `NAME@CPU` runs a configuration for another processor:
+  `--configs O2,Os@adsp-21371,O0@adsp-21489`.
 - **DSP loops** (`--gen dsp`, `dspgen.py`): random loop kernels over global arrays (unsigned
   and float arithmetic, division by constants and variables, reductions, 64-bit
   accumulators, if/else bodies, early exits, short inner loops, ring-buffer writes with the
