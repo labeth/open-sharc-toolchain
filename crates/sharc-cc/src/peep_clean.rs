@@ -39,12 +39,10 @@ fn fold_pointer_steps(mf: &mut MFunc) {
     let mut live = None;
     let mut steps = Vec::new();
     for (i, window) in mf.insts.windows(3).enumerate() {
-        let [MI::Mov(None, ix @ Reg::I(0..=5), src @ Reg::R(_)), MI::Modify(d, s, 1), MI::Mov(None, dst @ Reg::R(_), from)] =
-            *window
-        else {
+        let Some((ix, dst, src)) = pointer_step(window) else {
             continue;
         };
-        if ix != d || ix != s || ix != from || has_lreg(mf, ix) || crate::cstream::in_simd(mf, i) {
+        if has_lreg(mf, ix) || crate::cstream::in_simd(mf, i) {
             continue;
         }
         let ((cfg, ins), flags) = live
@@ -62,57 +60,79 @@ fn fold_pointer_steps(mf: &mut MFunc) {
 }
 
 // TRLC-LINKS: REQ-TC-600
+/// `dst = src + 1` through an index register: that register, `dst` and `src`.
+fn pointer_step(code: &[MI]) -> Option<(Reg, Reg, Reg)> {
+    match *code {
+        [MI::Mov(None, ix @ Reg::I(0..=5), src @ Reg::R(_)), MI::Modify(d, s, 1), MI::Mov(None, dst @ Reg::R(_), from)]
+            if [d, s, from] == [ix; 3] =>
+        {
+            Some((ix, dst, src))
+        }
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-600
 /// Capture the index before the default can overwrite it. If the modifier
 /// is dead at the join, scheduling its write alongside the compare hides
 /// DAG latency. The memory read always remains conditional.
 fn predicate_indexed_loads(mf: &mut MFunc) {
     let refs = crate::branch::label_ref_counts(&mf.insts);
     let mut liveness = None;
-    let mut simd = false;
-    for k in (0..mf.insts.len()).rev() {
-        match &mf.insts[k..] {
-            [MI::SimdOff(_), ..] => simd = true,
-            [MI::SimdOn(..), ..] => simd = false,
-            // A split skip edge around two reloads. Neither read changes ASTAT.
-            [MI::Jump(Some(cc), skip, false), MI::Jump(None, arm, false), MI::Label(s), MI::Jump(None, end, false), MI::Label(l), MI::Ld(a @ Reg::R(_), pa, x @ Addr::Off(Reg::I(_), -32..=31)), MI::Ld(b @ Reg::R(_), pb, y @ Addr::Off(Reg::I(_), -32..=31)), MI::Label(join), ..]
-                if !simd
-                    && skip == s
-                    && arm == l
-                    && end == join
-                    && refs.get(s) == Some(&1)
-                    && refs.get(l) == Some(&1) =>
-            {
-                let pair = [
-                    MI::LdIf(cc.invert(), *a, *pa, x.clone()),
-                    MI::LdIf(cc.invert(), *b, *pb, y.clone()),
-                ];
-                mf.insts.splice(k..k + 7, pair);
-            }
-            [MI::Jump(Some(cc), arm, false), default @ MI::Mov(None, d @ Reg::R(_), Reg::R(_)), MI::Jump(None, end, false), MI::Label(l), MI::Mov(None, m @ Reg::M(_), index @ Reg::R(_)), MI::Ld(dst, pm, addr @ Addr::PreM(Reg::I(_), modifier)), MI::Label(join), ..]
-                if !simd
-                    && arm == l
-                    && end == join
-                    && refs.get(l) == Some(&1)
-                    && m == modifier
-                    && d == dst =>
-            {
-                // Walk backwards: earlier block starts retain their original indices.
-                let (cfg, live) = liveness.get_or_insert_with(|| block_liveness(mf));
-                let dead = cfg
-                    .blocks
-                    .iter()
-                    .position(|&(s, _)| s == k + 6)
-                    .is_some_and(|b| !live[b].contains(m));
-                let seq = [
-                    MI::Mov((!dead).then_some(*cc), *m, *index),
-                    default.clone(),
-                    MI::LdIf(*cc, *d, *pm, addr.clone()),
-                ];
-                mf.insts.splice(k..k + 6, seq);
-            }
-            _ => {}
+    for k in crate::branch::sisd_jumps(&mf.insts) {
+        if let Some(pair) = reload_pair(&mf.insts[k..], &refs) {
+            mf.insts.splice(k..k + 7, pair);
+            continue;
         }
+        let Some((modifier, mut seq)) = indexed_load(&mf.insts[k..], &refs) else {
+            continue;
+        };
+        // Walk backwards: earlier block starts retain their original indices.
+        let (cfg, live) = liveness.get_or_insert_with(|| block_liveness(mf));
+        let join = cfg.blocks.iter().position(|&(s, _)| s == k + 6);
+        let dead = join.is_some_and(|b: usize| !live[b].contains(&modifier));
+        if let (true, MI::Mov(cc, ..)) = (dead, &mut seq[0]) {
+            *cc = None;
+        }
+        mf.insts.splice(k..k + 6, seq);
     }
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// A split skip edge around two reloads, as two guarded loads. Neither read changes ASTAT.
+fn reload_pair(code: &[MI], refs: &BTreeMap<u32, usize>) -> Option<[MI; 2]> {
+    let [MI::Jump(Some(cc), skip, false), MI::Jump(None, arm, false), MI::Label(s), MI::Jump(None, end, false), MI::Label(l), MI::Ld(a @ Reg::R(_), pa, x @ Addr::Off(Reg::I(_), -32..=31)), MI::Ld(b @ Reg::R(_), pb, y @ Addr::Off(Reg::I(_), -32..=31)), MI::Label(join), ..] =
+        code
+    else {
+        return None;
+    };
+    let alone = [s, l].iter().all(|l| refs.get(l) == Some(&1));
+    (alone && [skip, arm, end] == [s, l, join]).then(|| {
+        [
+            MI::LdIf(cc.invert(), *a, *pa, x.clone()),
+            MI::LdIf(cc.invert(), *b, *pb, y.clone()),
+        ]
+    })
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// A load through a modifier register on one arm and a default on the other: the modifier, and
+/// its write, the default and the load without branches.
+fn indexed_load(code: &[MI], refs: &BTreeMap<u32, usize>) -> Option<(Reg, [MI; 3])> {
+    let [MI::Jump(Some(cc), arm, false), fallback @ MI::Mov(None, d @ Reg::R(_), Reg::R(_)), MI::Jump(None, end, false), MI::Label(l), MI::Mov(None, m @ Reg::M(_), index @ Reg::R(_)), MI::Ld(dst, pm, addr @ Addr::PreM(Reg::I(_), modifier)), MI::Label(join), ..] =
+        code
+    else {
+        return None;
+    };
+    let alone = (arm, end) == (l, join) && refs.get(l) == Some(&1);
+    (alone && (m, d) == (modifier, dst)).then(|| {
+        let seq = [
+            MI::Mov(Some(*cc), *m, *index),
+            fallback.clone(),
+            MI::LdIf(*cc, *d, *pm, addr.clone()),
+        ];
+        (*m, seq)
+    })
 }
 
 // TRLC-LINKS: REQ-TC-600
@@ -124,65 +144,14 @@ fn fold_constant_setup(mf: &mut MFunc) {
     let mut constants = BTreeMap::new();
     let mut dead = Vec::new();
     for i in 0..mf.insts.len() {
+        let never = !simd && never_taken(&mf.insts[i..], &constants);
+        dead.extend(never.then_some(i + 1));
+        if let Some(mi) = folded_setup(mf, i, &constants).filter(|_| !simd) {
+            mf.insts[i] = mi;
+        }
         match mf.insts[i] {
-            MI::SimdOn(..) => simd = true,
-            MI::SimdOff(..) => simd = false,
-            MI::Do(r, end) => {
-                // After SIMD hoisting, pipelined inner loops can still reload a
-                // constant on every outer iteration. Let strip_dead_imms keep
-                // the load if another use or a DAG latency slot needs it.
-                if !simd {
-                    if let Some(&n @ 1..=65535) = constants.get(&r) {
-                        mf.insts[i] = MI::Do(Reg::LoopImm(n as u16), end);
-                    }
-                }
-                constants.clear();
-            }
-            MI::Label(_) | MI::LoopEnd(_) | MI::Jump(..) => constants.clear(),
-            MI::Comp(None, Comp::Op2(Op2::FMul, dst, a, b)) if !simd => {
-                // A completed sqrt/div already flushed subnormals and canonicalized
-                // NaNs. Raw loads do not have this property, even at unit scale.
-                if let [.., MI::Comp(_, Comp::Fixup(_, x, _)), MI::Li(k, Imm::Num(0x3f80_0000))] =
-                    &mf.insts[..i]
-                {
-                    if x != k
-                        && ((a, b) == (*x, *k) || (b, a) == (*x, *k))
-                        && flags_dead_after(mf, i + 1)
-                    {
-                        mf.insts[i] = MI::Mov(None, dst, *x);
-                    }
-                }
-            }
-            MI::Mov(None, dst @ Reg::R(_), r) if !simd => {
-                if let Some(&value) = constants.get(&r) {
-                    mf.insts[i] = MI::Li(dst, Imm::Num(value));
-                }
-            }
-            // A clamp can select the bound still held by its comparison.
-            // Let strip_dead_imms decide whether the second load can go.
-            MI::Mov(Some(cc), dst @ Reg::R(_), src @ Reg::R(_)) if !simd => {
-                if let [.., MI::Comp(None, Comp::FComp(a, b)), MI::Li(r, Imm::Num(v))] =
-                    &mf.insts[..i]
-                {
-                    if *r == src {
-                        if let Some(&bound) = [*a, *b]
-                            .iter()
-                            .find(|&&x| x != src && constants.get(&x) == Some(v))
-                        {
-                            mf.insts[i] = MI::Mov(Some(cc), dst, bound);
-                        }
-                    }
-                }
-            }
-            MI::Comp(None, Comp::Op1(Op1::Pass, _, r)) if !simd => {
-                if let Some(&value) = constants.get(&r) {
-                    let never = if value == 0 { Cc::Ne } else { Cc::Eq };
-                    if matches!(mf.insts.get(i + 1), Some(MI::Jump(Some(cc), _, false)) if *cc == never)
-                    {
-                        dead.push(i + 1);
-                    }
-                }
-            }
+            MI::SimdOn(..) | MI::SimdOff(..) => simd = matches!(mf.insts[i], MI::SimdOn(..)),
+            MI::Do(..) | MI::Label(_) | MI::LoopEnd(_) | MI::Jump(..) => constants.clear(),
             _ => {}
         }
         step_const(&mf.insts[i], &mut constants);
@@ -190,6 +159,65 @@ fn fold_constant_setup(mf: &mut MFunc) {
     for i in dead.into_iter().rev() {
         mf.insts.remove(i);
     }
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// The instruction at `i` with what is known of its operands folded in.
+fn folded_setup(mf: &MFunc, i: usize, constants: &BTreeMap<Reg, u32>) -> Option<MI> {
+    match mf.insts[i] {
+        // After SIMD hoisting, pipelined inner loops can still reload a
+        // constant on every outer iteration. Let strip_dead_imms keep
+        // the load if another use or a DAG latency slot needs it.
+        MI::Do(r, end) => {
+            let n = *constants.get(&r).filter(|n| (1..=65535).contains(*n))?;
+            Some(MI::Do(Reg::LoopImm(n as u16), end))
+        }
+        MI::Comp(None, Comp::Op2(Op2::FMul, dst, a, b)) => {
+            let x = canonical_by_one(&mf.insts[..i], (a, b))?;
+            flags_dead_after(mf, i + 1).then_some(MI::Mov(None, dst, x))
+        }
+        MI::Mov(None, dst @ Reg::R(_), r) => Some(MI::Li(dst, Imm::Num(*constants.get(&r)?))),
+        MI::Mov(Some(cc), dst @ Reg::R(_), src @ Reg::R(_)) => {
+            let bound = held_bound(&mf.insts[..i], src, constants)?;
+            Some(MI::Mov(Some(cc), dst, bound))
+        }
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// The other factor of a product by one that `before` ends with the setup of.
+/// A completed sqrt/div already flushed subnormals and canonicalized
+/// NaNs. Raw loads do not have this property, even at unit scale.
+fn canonical_by_one(before: &[MI], (a, b): (Reg, Reg)) -> Option<Reg> {
+    let [.., MI::Comp(_, Comp::Fixup(_, x, _)), MI::Li(k, Imm::Num(0x3f80_0000))] = before else {
+        return None;
+    };
+    let product = [(a, b), (b, a)].contains(&(*x, *k));
+    (x != k && product).then_some(*x)
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// A clamp can select the bound still held by its comparison instead of its copy in `src`.
+/// Let strip_dead_imms decide whether the second load can go.
+fn held_bound(before: &[MI], src: Reg, constants: &BTreeMap<Reg, u32>) -> Option<Reg> {
+    match before {
+        [.., MI::Comp(None, Comp::FComp(a, b)), MI::Li(r, Imm::Num(v))] if *r == src => [*a, *b]
+            .into_iter()
+            .find(|x| *x != src && constants.get(x) == Some(v)),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// Whether `code` starts with a test of a constant and a jump that it never takes.
+fn never_taken(code: &[MI], constants: &BTreeMap<Reg, u32>) -> bool {
+    let [MI::Comp(None, Comp::Op1(Op1::Pass, _, r)), MI::Jump(Some(cc), _, false), ..] = code
+    else {
+        return false;
+    };
+    let never = |&value: &u32| if value == 0 { Cc::Ne } else { Cc::Eq };
+    constants.get(r).map(never) == Some(*cc)
 }
 
 // TRLC-LINKS: REQ-TC-600
@@ -643,7 +671,28 @@ fn prop_dead_copy(mf: &mut MFunc) {
     while prop_dead_copy_step(mf) {}
 }
 
+/// A register copy `tmp = src` at index `k`.
+#[derive(Clone, Copy)]
+struct RegCopy {
+    k: usize,
+    tmp: Reg,
+    src: Reg,
+}
+
+impl RegCopy {
+    // TRLC-LINKS: REQ-TC-600
+    /// Whether the copy may go as far as the schedule is concerned: scalar code, and no DAG
+    /// stall appears without it.
+    fn removable(self, mf: &MFunc) -> bool {
+        crate::target::five_stage()
+            && !crate::cstream::in_simd(mf, self.k)
+            && !spaces_dag_use(&mf.insts, self.k)
+    }
+}
+
 // TRLC-LINKS: REQ-TC-600
+/// Whether the copy at `k` of the block `s..e` can go, after a change of its source's
+/// definition or of its uses. `touched` holds the registers changed in this block so far.
 fn try_prop_copy_in_block(
     mf: &mut MFunc,
     (s, k, e): (usize, usize, usize),
@@ -658,70 +707,94 @@ fn try_prop_copy_in_block(
     if touched.contains(&tmp) || touched.contains(&src) {
         return false;
     }
-    // Write a scalar result directly into the next register group when
-    // the copy is the temporary's last use. Keep arithmetic flag effects.
-    if k > s
-        && matches!(mf.insts[k - 1],
-            MI::Ld(r, ..) | MI::Comp(None, Comp::Op2(Op2::Add | Op2::Sub, r, ..)) if r == src)
-        && crate::target::five_stage()
-        && !crate::cstream::in_simd(mf, k)
-        && !live_after(mf, (cfg, live_in), k).contains(&src)
-        && !spaces_dag_use(&mf.insts, k)
-    {
-        if let MI::Ld(r, ..) | MI::Comp(None, Comp::Op2(_, r, ..)) = &mut mf.insts[k - 1] {
-            *r = tmp;
-        }
+    let copy = RegCopy { k, tmp, src };
+    let gone = (k > s && define_in_copy(mf, copy, (cfg, live_in)))
+        || use_source(mf, (copy, e), (cfg, live_in));
+    if gone {
         touched.extend([tmp, src]);
-        return true;
     }
+    gone
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// Write a scalar result directly into the next register group when
+/// the copy is the temporary's last use. Keep arithmetic flag effects.
+fn define_in_copy(mf: &mut MFunc, copy: RegCopy, (cfg, live_in): (&Cfg, &[BTreeSet<Reg>])) -> bool {
+    let RegCopy { k, tmp, src } = copy;
+    let defines = matches!(mf.insts[k - 1],
+        MI::Ld(r, ..) | MI::Comp(None, Comp::Op2(Op2::Add | Op2::Sub, r, ..)) if r == src);
+    let last_use = || !live_after(mf, (cfg, live_in), k).contains(&src);
+    if !(defines && copy.removable(mf) && last_use()) {
+        return false;
+    }
+    if let MI::Ld(r, ..) | MI::Comp(None, Comp::Op2(_, r, ..)) = &mut mf.insts[k - 1] {
+        *r = tmp;
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// Lets the uses of the copy before index `e` read its source, if they can.
+fn use_source(
+    mf: &mut MFunc,
+    (copy, e): (RegCopy, usize),
+    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+) -> bool {
+    let RegCopy { k, tmp, src } = copy;
     let Some(u) = find_single_copy_use(mf, (k + 1, e), (tmp, src)) else {
         return false;
     };
-    // A signedness cast before scaling an index needs no data-register copy.
-    if matches!(mf.insts[u], MI::Comp(None, Comp::Op2(Op2::Mul(..), dst, ..)) if dst == tmp)
-        && crate::target::five_stage()
-        && !crate::cstream::in_simd(mf, k)
-        && !spaces_dag_use(&mf.insts, k)
-    {
-        mf.insts[u].map_regs(&mut |r, def| if !def && r == tmp { src } else { r });
-        touched.extend([tmp, src]);
-        return true;
+    let uses = direct_uses(mf, (copy, u..e), (cfg, live_in));
+    if uses == 0 || !copy.removable(mf) {
+        let dead = !live_after(mf, (cfg, live_in), u).contains(&tmp);
+        return rewrite_copy_use(&mut mf.insts[u], (tmp, src), dead);
     }
-    // A word bitcast can feed several scalar shifts while the original
-    // register stays live for a floating comparison. No bundle constraints
-    // apply to these standalone reads. Stop before either register changes.
-    if matches!(mf.insts[u], MI::Comp(None, Comp::Op1(Op1::LshiftI(_), ..)))
-        && crate::target::five_stage()
-        && !crate::cstream::in_simd(mf, k)
-        && !spaces_dag_use(&mf.insts, k)
-    {
-        let mut end = u;
-        for mi in &mf.insts[u..e] {
-            let dst = match mi {
-                MI::Comp(None, Comp::Op1(Op1::LshiftI(_) | Op1::Fext(..), d, _))
-                | MI::Comp(None, Comp::Op2(Op2::Or, d, ..))
-                | MI::Mov(_, d @ Reg::R(_), _) => *d,
-                _ => break,
-            };
-            if dst == src || dst == tmp {
-                break;
+    for mi in &mut mf.insts[u..u + uses] {
+        mi.map_regs(&mut |r, def| if !def && r == tmp { src } else { r });
+    }
+    true
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// How many instructions from the first use of the copy on, the start of `code`, can read the
+/// source instead, where no bundle constrains them.
+fn direct_uses(
+    mf: &MFunc,
+    (copy, code): (RegCopy, std::ops::Range<usize>),
+    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+) -> usize {
+    let u = code.start;
+    match mf.insts[u] {
+        // A signedness cast before scaling an index needs no data-register copy.
+        MI::Comp(None, Comp::Op2(Op2::Mul(..), dst, ..)) if dst == copy.tmp => 1,
+        MI::Comp(None, Comp::Op1(Op1::LshiftI(_), ..)) => {
+            let n = shifts(&mf.insts[code], copy);
+            let dead = n > 0 && !live_after(mf, (cfg, live_in), u + n - 1).contains(&copy.tmp);
+            if dead {
+                n
+            } else {
+                0
             }
-            end += 1;
         }
-        if end > u && !live_after(mf, (cfg, live_in), end - 1).contains(&tmp) {
-            for mi in &mut mf.insts[u..end] {
-                mi.map_regs(&mut |r, def| if !def && r == tmp { src } else { r });
-            }
-            touched.extend([tmp, src]);
-            return true;
-        }
+        _ => 0,
     }
-    let dead = !live_after(mf, (cfg, live_in), u).contains(&tmp);
-    let ok = rewrite_copy_use(&mut mf.insts[u], (tmp, src), dead);
-    if ok {
-        touched.extend([tmp, src]);
-    }
-    ok
+}
+
+// TRLC-LINKS: REQ-TC-600
+/// How many of `code` are standalone shifts, ORs and moves that change neither register of
+/// the copy. A word bitcast can feed several scalar shifts while the original
+/// register stays live for a floating comparison. No bundle constraints
+/// apply to these standalone reads.
+fn shifts(code: &[MI], copy: RegCopy) -> usize {
+    let result = |mi: &MI| match mi {
+        MI::Comp(None, Comp::Op1(Op1::LshiftI(_) | Op1::Fext(..), d, _))
+        | MI::Comp(None, Comp::Op2(Op2::Or, d, ..))
+        | MI::Mov(_, d @ Reg::R(_), _) => Some(*d),
+        _ => None,
+    };
+    code.iter()
+        .take_while(|mi| result(mi).is_some_and(|d| d != copy.src && d != copy.tmp))
+        .count()
 }
 
 // TRLC-LINKS: REQ-TC-600
