@@ -135,6 +135,19 @@ fn kept_words_stored_before_the_call_have_a_serial_schedule() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-783
+/// The cycles of `d`'s classic lane stores in an emitted body. The default model has no TF
+/// stores: each lane store adds two mode changes (two cycles each), two delay slots and one
+/// scalar write.
+fn lane_store_cycles(d: &sharc_ksyn::desc::Desc, cpu: Cpu) -> i32 {
+    if cpu != Cpu::Adsp2146x {
+        return 0;
+    }
+    let lane_store =
+        |stmt: &&_| matches!(stmt, sharc_ksyn::desc::Stmt::Store { lane: Some(_), .. });
+    7 * d.stmts.iter().filter(lane_store).count() as i32
+}
+
 // TRLC-LINKS: REQ-TC-783, REQ-TC-876
 /// The first feasible schedule for each shared and generated description must run
 /// at its II plus classic scalar-store overhead.
@@ -158,16 +171,7 @@ fn core_schedules_run_at_their_ii() {
         let Ok(k) = emit(&cx, &s) else {
             return Ok(());
         };
-        // The default model has no TF stores. Each classic lane store adds two
-        // mode changes (two cycles each), two delay slots and one scalar write.
-        let mut expected = ii;
-        if cpu == Cpu::Adsp2146x {
-            for stmt in &d.stmts {
-                if matches!(stmt, sharc_ksyn::desc::Stmt::Store { lane: Some(_), .. }) {
-                    expected += 7;
-                }
-            }
-        }
+        let expected = ii + lane_store_cycles(&d, cpu);
         let steady = sharc_ksyn::timing::steady(&cx, &k);
         if k.body_cycles == expected && steady == Ok(i64::from(expected)) {
             Ok(())

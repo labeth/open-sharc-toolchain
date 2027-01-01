@@ -108,6 +108,42 @@ void run(float *out, const float *in, const float *k, int n)
 "#;
 
 // TRLC-LINKS: REQ-TC-467
+/// An immediate of the assembly text as a signed word.
+fn immediate(value: &str) -> Option<i32> {
+    match value.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16).ok().map(|n| n as i32),
+        None => value.parse::<i32>().ok(),
+    }
+}
+
+// TRLC-LINKS: REQ-TC-467
+/// What the parts of `line` last load into modify register `m`: whether it is negative.
+fn sets_negative(line: &str, m: usize) -> Option<bool> {
+    let set = format!("M{m}=");
+    let value = line
+        .split([',', ';'])
+        .filter_map(|part| part.strip_prefix(&set))
+        .next_back()?;
+    Some(immediate(value).is_some_and(|n| n < 0))
+}
+
+// TRLC-LINKS: REQ-TC-467
+/// A load `DM(Ix, My)` whose modify register is negative. Tracks the register's set-up and
+/// matches a load's right side, not e.g. DM(I4,M4) = R0 with M4 = 2 (an unrelated SIMD store).
+fn loads_backwards(asm: &str) -> bool {
+    let mut negative = [false; 5];
+    asm.lines().any(|l| {
+        let line: String = l.chars().filter(|c| !c.is_whitespace()).collect();
+        for (m, is_negative) in negative.iter_mut().enumerate() {
+            *is_negative = sets_negative(&line, m).unwrap_or(*is_negative);
+        }
+        negative.iter().enumerate().any(|(m, &is_negative)| {
+            is_negative && (0..8).any(|i| line.contains(&format!("=DM(I{i},M{m})")))
+        })
+    })
+}
+
+// TRLC-LINKS: REQ-TC-467
 /// The stream variant is forced (`SHARC_CC_FSTREAM=only`, `SHARC_CC_CSTREAM_TRACE=force`) and
 /// validated without SIMD; its last read is `DM(Ix, My)` with a negative modifier.
 #[test]
@@ -126,25 +162,5 @@ fn long_frame_stream_validates() {
     let proof = stats.passes.get("mir:fstream").expect("fstream checked");
     assert!(proof.proven > 0, "no proven frame-stream transformation");
     assert_eq!(proof.unknown + proof.unconfirmed + proof.cex, 0);
-    // Track the modify-register setup and match a load's RHS, not e.g. DM(I4,M4) = R0
-    // with M4 = 2 (an unrelated SIMD store).
-    let mut negative = [false; 5];
-    let back = asm.lines().any(|l| {
-        let line: String = l.chars().filter(|c| !c.is_whitespace()).collect();
-        for (m, is_negative) in negative.iter_mut().enumerate() {
-            for part in line.split([',', ';']) {
-                if let Some(value) = part.strip_prefix(&format!("M{m}=")) {
-                    let value = match value.strip_prefix("0x") {
-                        Some(hex) => u32::from_str_radix(hex, 16).ok().map(|n| n as i32),
-                        None => value.parse::<i32>().ok(),
-                    };
-                    *is_negative = value.is_some_and(|n| n < 0);
-                }
-            }
-        }
-        negative.iter().enumerate().any(|(m, &is_negative)| {
-            is_negative && (0..8).any(|i| line.contains(&format!("=DM(I{i},M{m})")))
-        })
-    });
-    assert!(back, "no long stream step back in\n{asm}");
+    assert!(loads_backwards(&asm), "no long stream step back in\n{asm}");
 }
