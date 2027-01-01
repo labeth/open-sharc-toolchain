@@ -102,7 +102,7 @@ class Hunt:
         self.bins = Path(a.bins)
         self.configs = {k: config(k) for k in a.configs.split(",")}
         self.out.mkdir(parents=True, exist_ok=True)
-        self.rt = prepare_rt(self.out, a.csmith_include)
+        self.rt = prepare_rt(self.out, a.csmith_include if a.gen == "csmith" else None)
         self.done = load_done(self.out / "results.jsonl")
         self.lock = threading.Lock()
 
@@ -141,7 +141,7 @@ class Hunt:
                     str(self.rt),
                     str(c),
                     str(self.rt / "host_rt.c"),
-                    "-lgcc",
+                    *(["-lgcc"] if self.a.gen == "csmith" else []),
                     "-o",
                     str(exe),
                 ],
@@ -400,11 +400,15 @@ def deletable(s):
 # TRLC-LINKS: REQ-TC-052
 def prepare_rt(out, csmith_include):
     """OUT/rt: this directory's rt/ files and Csmith's safe_math.h without its float and double
-    helpers (they need <float.h> and <math.h>; the programs use no floating point)."""
+    helpers (they need <float.h> and <math.h>; the programs use no floating point). None: an
+    empty one, for programs that are not Csmith's."""
     rt = out / "rt"
     rt.mkdir(parents=True, exist_ok=True)
     for f in (HERE / "rt").iterdir():
         shutil.copy(f, rt / f.name)
+    if csmith_include is None:
+        (rt / "safe_math.h").write_text("")
+        return rt
     text = (Path(csmith_include) / "safe_math.h").read_text()
     cut = text.index("#ifdef __STDC__\nfloat fabsf(float);")
     (rt / "safe_math.h").write_text(text[:cut] + "\n#endif\n")
