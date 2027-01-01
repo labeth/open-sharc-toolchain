@@ -195,6 +195,7 @@ fn bypass_constant_guard(f: &mut Function, first: Block) {
         || b.loop_count.is_some()
         || !matches!(f.ty(*p), Type::I32 | Type::U32)
         || cmp.op != Opcode::Cmp
+        || cmp.result != Some(*c)
         || cmp.imm != Imm::Cond(Cond::Ne)
         || cmp.args[0] != *p
         || !yes.args.is_empty()
@@ -827,3 +828,7 @@ fn keep_indices(vals: &[Value], drop: &[usize]) -> Vec<Value> {
         .map(|(_, v)| *v)
         .collect()
 }
+
+#[cfg(test)]
+#[path = "cleanup_tests.rs"]
+mod tests;
