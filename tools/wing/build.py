@@ -15,6 +15,39 @@ REV = 'c9ae6824ff52d99168b0b8c5ead3dbbc5b65aba7'
 
 
 # TRLC-LINKS: REQ-TC-1642
+def port_registers(p):
+    bank = 'R' if p % 2 else 'T'
+    names = ((f'SPCTL{p}', f'CONTROL_ADDR({p})'),
+             (f'SPMCTL{p}', f'TDM_ADDR({p})'),
+             (f'M{bank}{p}CS0', f'SELECT_ADDR({p},0)'),
+             (f'M{bank}{p}CCS0', f'COMPAND_ADDR({p},0)'),
+             (f'CPSP{p}A', f'CHAIN_ADDR({p},0)'),
+             (f'CPSP{p}B', f'CHAIN_ADDR({p},1)'))
+    return [f'#define p{name} SHARC21489_REG(SHARC21489_{addr})' for name, addr in names]
+
+
+# TRLC-LINKS: REQ-TC-1642
+def port_routes(p):
+    routes = [f'#define CONNECT_SPORT{p}_{signal}_I(s) SHARC21489_{dest}_FROM_PIN({p}, PIN_##s)'
+              for signal, dest in (('CLK', 'CLOCK'), ('FS', 'FRAME'))]
+    for channel, ab in enumerate('AB'):
+        routes.append(f'#define CONNECT_SPORT{p}_D{ab}_I(s) '
+                      f'SHARC21489_DATA_FROM_PIN({p}, {channel}, PIN_##s)')
+        routes.append(f'#define SOURCE_SPORT{p}_D{ab}_O SHARC21489_SERIAL_SOURCE({p},{channel})')
+    return routes
+
+
+# TRLC-LINKS: REQ-TC-1642
+def pin_routes(pin):
+    # The board macros use padded tokens, including 08 and 09.
+    return [f'#define PIN_DAI_PB{pin:02}_O {pin}u',
+            f'#define CONNECT_PBEN{pin:02}_I(s) SHARC21489_PIN_DRIVE({pin}u, LEVEL_##s)',
+            f'#define CONNECT_DAI_PB{pin:02}_I(s) '
+            f'SHARC21489_ROUTE(SHARC21489_PIN_ADDR({pin}u), '
+            f'SHARC21489_PIN_SHIFT({pin}u), 7u, SOURCE_##s)']
+
+
+# TRLC-LINKS: REQ-TC-1642
 def adapters(directory):
     # These are application spellings. All register facts and volatile field
     # updates come from the public-manual implementation in sharc21489_io.h.
@@ -22,27 +55,10 @@ def adapters(directory):
     routes = ['#define SRU(src,dst) CONNECT_##dst(src)',
               '#define LEVEL_LOW 0u', '#define LEVEL_HIGH 1u']
     for p in range(8):
-        bank = 'R' if p % 2 else 'T'
-        for name, addr in ((f'SPCTL{p}', f'CONTROL_ADDR({p})'),
-                           (f'SPMCTL{p}', f'TDM_ADDR({p})'),
-                           (f'M{bank}{p}CS0', f'SELECT_ADDR({p},0)'),
-                           (f'M{bank}{p}CCS0', f'COMPAND_ADDR({p},0)')):
-            regs.append(f'#define p{name} SHARC21489_REG(SHARC21489_{addr})')
-        for signal, dest in [('CLK', 'CLOCK'), ('FS', 'FRAME')]:
-            routes.append(f'#define CONNECT_SPORT{p}_{signal}_I(s) '
-                          f'SHARC21489_{dest}_FROM_PIN({p}, PIN_##s)')
-        for channel, ab in enumerate('AB'):
-            regs.append(f'#define pCPSP{p}{ab} SHARC21489_REG(SHARC21489_CHAIN_ADDR({p},{channel}))')
-            routes.append(f'#define CONNECT_SPORT{p}_D{ab}_I(s) '
-                          f'SHARC21489_DATA_FROM_PIN({p}, {channel}, PIN_##s)')
-            routes.append(f'#define SOURCE_SPORT{p}_D{ab}_O SHARC21489_SERIAL_SOURCE({p},{channel})')
+        regs += port_registers(p)
+        routes += port_routes(p)
     for pin in range(1, 21):
-        # The board macros use padded tokens, including 08 and 09.
-        routes.append(f'#define PIN_DAI_PB{pin:02}_O {pin}u')
-        routes.append(f'#define CONNECT_PBEN{pin:02}_I(s) SHARC21489_PIN_DRIVE({pin}u, LEVEL_##s)')
-        routes.append(f'#define CONNECT_DAI_PB{pin:02}_I(s) '
-                      f'SHARC21489_ROUTE(SHARC21489_PIN_ADDR({pin}u), '
-                      f'SHARC21489_PIN_SHIFT({pin}u), 7u, SOURCE_##s)')
+        routes += pin_routes(pin)
     for name, field in dict(NCH15='SLOT_COUNT(16)', MFD1='FRAME_DELAY(1)', MCEA='TDM_A',
                             MCEB='TDM_B', SLEN32='WORD_BITS(32)', FSR='FRAME_REQUIRED',
                             SDEN_A='DMA_A', SCHEN_A='CHAIN_A', SDEN_B='DMA_B',
