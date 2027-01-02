@@ -7,6 +7,7 @@
 
 use super::{tracked, Cfg};
 use crate::mir::{MFunc, Reg};
+use crate::regs::Regs;
 use std::collections::BTreeMap;
 
 /// Dense numbers for the tracked registers of a function.
@@ -90,7 +91,7 @@ fn numbered(mf: &MFunc, ids: &mut Ids) -> Refs {
         .iter()
         .map(|mi| {
             let (d, u) = mi.defs_uses();
-            let mut num = |v: Vec<Reg>| -> Vec<usize> {
+            let mut num = |v: Regs| -> Vec<usize> {
                 v.into_iter()
                     .filter(|r| tracked(*r))
                     .map(|r| ids.of(r))

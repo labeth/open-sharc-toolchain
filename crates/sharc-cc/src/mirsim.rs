@@ -1078,8 +1078,8 @@ impl<'a> Sim<'a> {
     // TRLC-LINKS: REQ-TC-170
     /// A SHARC+ 64-bit operation (crate::dp::eval) on the 32-bit fields of its registers.
     fn dp(&mut self, k: crate::dp::DpKind, regs: &[Reg]) {
-        let mut d = Vec::new();
-        let mut u = Vec::new();
+        let mut d = crate::regs::Regs::default();
+        let mut u = crate::regs::Regs::default();
         crate::dp::defs_uses(k, regs, (&mut d, &mut u));
         let field = |r: &Reg| match r {
             Reg::R(n) => fixr(self.r[*n as usize]),

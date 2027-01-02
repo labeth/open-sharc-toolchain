@@ -1064,10 +1064,21 @@ fn step_object_part(st: &mut Objs, pre: &Objs, mi: &MI) {
 
 // TRLC-LINKS: REQ-TC-242
 fn step_objects(st: &mut Objs, mi: &MI) {
-    let pre = st.clone();
     match mi {
-        MI::Multi(v) => v.iter().for_each(|p| step_object_part(st, &pre, p)),
-        m => step_object_part(st, &pre, m),
+        MI::Multi(v) => {
+            let pre = st.clone();
+            v.iter().for_each(|p| step_object_part(st, &pre, p));
+        }
+        m => {
+            // Only the source of a copy is read.
+            let source = match m {
+                MI::Mov(None, _, s) | MI::Modify(_, s, _) | MI::ModifyM(_, s, _) => Some(s),
+                _ => None,
+            };
+            let known = source.and_then(|s| st.get_key_value(s));
+            let pre: Objs = known.map(|(r, o)| (*r, o.clone())).into_iter().collect();
+            step_object_part(st, &pre, m);
+        }
     }
 }
 

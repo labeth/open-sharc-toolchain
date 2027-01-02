@@ -248,25 +248,29 @@ fn is_clean_def(r: &RawRef, (s, e): (usize, usize), straight: bool) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-671
-fn has_use_outside(mf: &MFunc, target: Reg, (on, last_froms): (usize, usize)) -> bool {
-    mf.insts
-        .iter()
-        .enumerate()
-        .any(|(i, mi)| (i < on || i > last_froms) && mi.defs_uses().1.contains(&target))
+/// The first and last instruction that reads each virtual register.
+fn read_spans(mf: &MFunc) -> BTreeMap<u32, (usize, usize)> {
+    let mut reads: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    let insts = mf.insts.iter().enumerate();
+    for (i, r) in insts.flat_map(|(i, mi)| mi.defs_uses().1.into_iter().map(move |r| (i, r))) {
+        if let Reg::V(v) = r {
+            reads.entry(v).or_insert((i, i)).1 = i;
+        }
+    }
+    reads
 }
 
 // TRLC-LINKS: REQ-TC-670, REQ-TC-671
 fn summarize_ref(
-    mf: &MFunc,
+    (mf, reads): (&MFunc, &BTreeMap<u32, (usize, usize)>),
     (ri, s, e, straight): (usize, usize, usize, bool),
     (v, r): (u32, &RawRef),
 ) -> RegionRef {
     let read_only = r.def_count == 0;
     let clean = is_clean_def(r, (s, e), straight);
     let target = Reg::V(v);
-    let deferrable_def = clean
-        && scan_trailing_froms(mf, e, target)
-            .is_some_and(|last| has_use_outside(mf, target, (s, last)));
+    let read_outside = |last: usize| reads.get(&v).is_some_and(|(a, b)| *a < s || *b > last);
+    let deferrable_def = clean && scan_trailing_froms(mf, e, target).is_some_and(read_outside);
     RegionRef {
         ri,
         straight,
@@ -371,12 +375,13 @@ impl SimdInfo {
             return Self::default();
         }
         let (spans, inst_region) = collect_spans(mf);
+        let reads = read_spans(mf);
         let mut vregs: BTreeMap<u32, Vec<RegionRef>> = BTreeMap::new();
         let mut raws = RegionRaws::new();
         let pairs = crate::pairspill::enabled();
         for (ri, &(s, e, straight)) in spans.iter().enumerate() {
             for (v, raw) in scan_span_refs(mf, (s, e)) {
-                let rr = summarize_ref(mf, (ri, s, e, straight), (v, &raw));
+                let rr = summarize_ref((mf, &reads), (ri, s, e, straight), (v, &raw));
                 vregs.entry(v).or_default().push(rr);
                 raws.entry(v).or_default().push(((s, e, straight), raw));
             }

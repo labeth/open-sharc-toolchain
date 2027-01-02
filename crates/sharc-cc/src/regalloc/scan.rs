@@ -314,6 +314,8 @@ struct RoundView<'a> {
     data: &'a RoundData,
     segix: SegIndex<'a>,
     prefs: PrefStarts<'a>,
+    /// The instructions each value is live across (`RoundData::crossed`), by its number.
+    crossed: Vec<&'a [usize]>,
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-170, REQ-TC-514, REQ-TC-541, REQ-TC-651
@@ -744,6 +746,7 @@ impl<'a> RoundView<'a> {
             ctx,
             data,
             segix: SegIndex::new(&data.vseg),
+            crossed: index::by_number(&data.crossed),
             prefs: PrefStarts::new(&data.pref_ivals),
         }
     }
@@ -755,7 +758,7 @@ impl<'a> RoundView<'a> {
 
     // TRLC-LINKS: REQ-TC-052
     fn across(&self, v: u32) -> &'a [usize] {
-        self.data.crossed.get(&v).map(Vec::as_slice).unwrap_or(&[])
+        self.crossed.get(v as usize).copied().unwrap_or(&[])
     }
 
     // TRLC-LINKS: REQ-TC-052
@@ -890,9 +893,9 @@ impl<'a> RoundView<'a> {
         if pick.is_some() {
             return pick;
         }
-        let least = self.least_demand(st, (v, s, e));
-        self.pick_hinted(st, ((v, s, e), least))
-            .or_else(|| self.pick_free(st, ((v, s, e), least)))
+        let free = self.least_wanted(st, (v, s, e));
+        self.pick_hinted(st, v, &free)
+            .or_else(|| self.pick_free(st, (v, s), free))
     }
 
     // TRLC-LINKS: REQ-TC-053
@@ -1103,51 +1106,36 @@ impl<'a> RoundView<'a> {
     }
 
     // TRLC-LINKS: REQ-TC-053
-    fn least_demand(&self, st: &ScanState, (v, s, e): (u32, usize, usize)) -> usize {
+    /// The free candidates of `v` that the fewest later intervals want ([`Self::demand`]), in
+    /// the order of the candidates.
+    fn least_wanted(&self, st: &ScanState, (v, s, e): (u32, usize, usize)) -> Vec<Reg> {
         let class = self.mf.vclass[v as usize];
-        self.ctx
+        let free: Vec<(Reg, usize)> = self
+            .ctx
             .prefs
             .cands(v, class)
-            .iter()
-            .filter(|&&r| self.ok(v, (r, &st.active)))
-            .map(|&r| self.demand((v, s, e), r))
-            .min()
-            .unwrap_or(0)
+            .into_iter()
+            .filter(|&r| self.ok(v, (r, &st.active)))
+            .map(|r| (r, self.demand((v, s, e), r)))
+            .collect();
+        let least = free.iter().map(|x| x.1).min().unwrap_or(0);
+        let wanted = free.into_iter().filter(|x| x.1 <= least);
+        wanted.map(|x| x.0).collect()
     }
 
     // TRLC-LINKS: REQ-TC-052
-    fn pick_hinted(
-        &self,
-        st: &ScanState,
-        ((v, s, e), least): ((u32, usize, usize), usize),
-    ) -> Option<Reg> {
-        let cs = self.ctx.prefs.cands(v, self.mf.vclass[v as usize]);
+    fn pick_hinted(&self, st: &ScanState, v: u32, free: &[Reg]) -> Option<Reg> {
         self.data
             .hints
             .get(&v)?
             .iter()
             .filter_map(|&h| resolve_hint(h, &st.assign))
-            .find(|&hr| {
-                cs.contains(&hr)
-                    && self.ok(v, (hr, &st.active))
-                    && self.demand((v, s, e), hr) <= least
-            })
+            .find(|hr| free.contains(hr))
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-096, REQ-TC-202
-    fn pick_free(
-        &self,
-        st: &ScanState,
-        ((v, s, e), least): ((u32, usize, usize), usize),
-    ) -> Option<Reg> {
+    fn pick_free(&self, st: &ScanState, (v, s): (u32, usize), mut free: Vec<Reg>) -> Option<Reg> {
         let class = self.mf.vclass[v as usize];
-        let mut free: Vec<Reg> = self
-            .ctx
-            .prefs
-            .cands(v, class)
-            .into_iter()
-            .filter(|&r| self.ok(v, (r, &st.active)) && self.demand((v, s, e), r) <= least)
-            .collect();
         if rotate_m(class) {
             // Modify registers whose last value died just before go last.
             free.sort_by_cached_key(|&r| self.recently_used_m(&st.assign, r, s));
@@ -1187,10 +1175,9 @@ impl<'a> RoundView<'a> {
     // TRLC-LINKS: REQ-TC-096
     fn recently_used_m(&self, assign: &Assign, r: Reg, s: usize) -> bool {
         let window = rotate_window();
-        self.data
-            .intervals
-            .iter()
-            .any(|&(w, _, ew)| assign.get(&w) == Some(&r) && ew < s && ew + 2 * window >= s)
+        let just_before = |ew: usize| ew < s && ew + 2 * window >= s;
+        let end = |w: u32| self.data.ival.get(&w).map(|iv| iv.1);
+        assign.holding(r).filter_map(end).any(just_before)
     }
 
     // TRLC-LINKS: REQ-TC-053

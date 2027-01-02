@@ -144,6 +144,31 @@ requirements:
   verificationCriteria: sir tests/sure_accesses.rs; sharc-cc tests/meeting_pointers.rs (after every pass) and
     tests/meeting_machine.rs (the finished program, whose accesses the simulator lists) and tests/spillhome.rs (a loop
     that waits for ever stores nothing).
+- id: REQ-TC-1630
+  title: The schedulers search each loop body and each run once
+  text: When the compiler compiles a function, the toolchain shall search the modulo schedule of each distinct loop body
+    and schedule each distinct straight-line run after allocation at most once, and shall start the search at the
+    first initiation interval that the processor's resources allow, with the same assembly as without the reuse.
+  status: approved
+  notes: |-
+    Drafted by an AI agent on 2027-01-02, after small programs with ring buffers took over a minute of processor time.
+    The trials of the SIMD forms scheduled one loop body dozens of times, each time from an initiation interval of one
+    instruction, and the trials and estimates of the finished function scheduled its unchanged runs again. sharc-cc
+    sched/graph.rs holds a loop body without its registers (equal for most trials), postsched/memo.rs a run with
+    everything its schedule depends on: the run scheduler gets the function without its instructions, so nothing else
+    can matter. With -fsearch-seed every search is made, in order. The guard counts work, not time.
+    AI approved: Claude Opus 5.6 2027-01-02 (AI decides, RISK-TC-AI-DECIDES): the coordinating agent asked for the
+    cause to be mended in general, without a change of the output, and for a guard that counts work.
+  realizes:
+  - CAP-TC-COMPILE
+  category: performance
+  appliesTo:
+  - FU-TC-CC-SCHED
+  - FU-TC-CC
+  verificationMethods:
+  - test
+  verificationCriteria: sharc-cc tests/search_work.rs (the places tried and the runs scheduled for a small ring program
+    stay under fixed counts); the golden listings, the benchmark kernels and the library of sounds stay byte-identical.
 - id: REQ-TC-1622
   title: Volatile accesses keep their number and order
   text: The toolchain shall make every access that the source makes to a volatile object, in the source's order and as often

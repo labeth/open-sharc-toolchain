@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const PAIR_WINDOW: usize = 32;
 
 /// Physical data register liveness masks (`r`: PEx `R0..R15`, `s`: PEy `S0..S15`).
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Live {
     pub r: u16,
     pub s: u16,

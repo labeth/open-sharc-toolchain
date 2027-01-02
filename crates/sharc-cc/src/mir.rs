@@ -5,6 +5,7 @@
 //! multifunction instruction). Syntax follows PGR chapters 9 and 11.
 
 use crate::modefill::FILLED;
+use crate::regs::Regs;
 use sir::arith::MulFmt;
 use std::fmt::{self, Write};
 
@@ -1102,6 +1103,30 @@ impl MI {
         }
     }
 
+    /// Whether the assembly form is surely one statement: most instructions, told without
+    /// writing the text (the cost estimates count the words of every instruction).
+    // TRLC-LINKS: REQ-TC-330, REQ-TC-1312
+    pub(crate) fn one_statement(&self) -> bool {
+        match self {
+            MI::Comp(_, c) => !matches!(c, Comp::Dp(..)),
+            MI::Multi(v) => v.iter().all(MI::one_statement),
+            MI::Mov(..)
+            | MI::Li(..)
+            | MI::Ld(..)
+            | MI::St(..)
+            | MI::LdIf(..)
+            | MI::LdC(..)
+            | MI::StC(..)
+            | MI::Modify(..)
+            | MI::ModifyM(..)
+            | MI::Jump(..)
+            | MI::Do(..)
+            | MI::Bit(..)
+            | MI::Nop => true,
+            _ => false,
+        }
+    }
+
     /// Labels, jumps and hardware loops as assembly.
     // TRLC-LINKS: REQ-TC-052, REQ-TC-053
     fn flow_asm(&self, func: &str) -> String {
@@ -1258,7 +1283,7 @@ impl MI {
     }
 
     /// Registers of the shared save and restore sequences (`defs_uses`).
-    fn frame_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn frame_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             MI::SaveRegs(n) => {
                 u.extend(shared_regs(*n));
@@ -1304,9 +1329,9 @@ impl MI {
 
     // TRLC-LINKS: REQ-TC-056, REQ-TC-170
     /// Registers read and written. Physical and virtual alike.
-    pub fn defs_uses(&self) -> (Vec<Reg>, Vec<Reg>) {
-        let mut d = Vec::new();
-        let mut u = Vec::new();
+    pub fn defs_uses(&self) -> (Regs, Regs) {
+        let mut d = Regs::default();
+        let mut u = Regs::default();
         self.own_defs_uses(&mut d, &mut u);
         self.base_loads_index(&mut d, &mut u);
         (d, u)
@@ -1315,7 +1340,7 @@ impl MI {
     /// The registers the instruction names (`defs_uses` before the B-to-I rule), appended
     /// to `d` (written) and `u` (read), both empty on entry.
     // TRLC-LINKS: REQ-TC-056, REQ-TC-170
-    fn own_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn own_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             MI::Comp(c, comp) => {
                 comp.defs_uses_into(d, u);
@@ -1346,7 +1371,7 @@ impl MI {
 
     /// `own_defs_uses` of register moves, immediate loads and memory accesses.
     // TRLC-LINKS: REQ-TC-052
-    fn data_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn data_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             MI::Mov(c, x, s) => {
                 d.push(*x);
@@ -1374,7 +1399,7 @@ impl MI {
     /// `own_defs_uses` of MODIFY, calls, indirect jumps, the shared frame routines and the
     /// circular-buffer pseudos.
     // TRLC-LINKS: REQ-TC-052, REQ-TC-053
-    fn other_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn other_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             MI::Modify(x, s, _) => {
                 d.push(*x);
@@ -1396,7 +1421,7 @@ impl MI {
 
     /// `own_defs_uses` of the register-list pseudos, the accumulator copy and SIMD starts.
     // TRLC-LINKS: REQ-TC-052, REQ-TC-053
-    fn pseudo_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn pseudo_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             MI::Use(v) => u.extend(v.iter().copied()),
             MI::Def(v) => d.extend(v.iter().copied()),
@@ -1415,7 +1440,7 @@ impl MI {
 
     /// `own_defs_uses` of DO and of the transfers between the processing elements.
     // TRLC-LINKS: REQ-TC-052, REQ-TC-053
-    fn lane_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn lane_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             MI::Do(Reg::LoopImm(_), _) => {}
             MI::Do(c, _) => u.push(*c),
@@ -1435,7 +1460,7 @@ impl MI {
     // TRLC-LINKS: REQ-TC-053
     /// Registers of the circular-buffer pseudos (`defs_uses`): the index register, and once
     /// it is physical, the B and L registers its expansion writes.
-    fn circ_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn circ_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             MI::CircSet(i, b, p, l) => {
                 d.push(*i);
@@ -1457,9 +1482,12 @@ impl MI {
     // TRLC-LINKS: REQ-TC-053
     /// A write of Bn also loads In (PGR 6-23): In is written too (and, for a conditional
     /// write, read, as it may keep its value).
-    fn base_loads_index(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn base_loads_index(&self, d: &mut Regs, u: &mut Regs) {
+        if !d.iter().any(|r| matches!(r, Reg::Sys(Sys::B(_)))) {
+            return;
+        }
         let cond = matches!(self, MI::Mov(Some(_), ..) | MI::Comp(Some(_), _));
-        let loaded: Vec<Reg> = d
+        let loaded: Regs = d
             .iter()
             .filter_map(|r| match r {
                 Reg::Sys(Sys::B(n)) => Some(Reg::I(*n)),
@@ -1595,7 +1623,7 @@ impl MI {
     }
 }
 
-fn addr_regs(a: &Addr, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+fn addr_regs(a: &Addr, d: &mut Regs, u: &mut Regs) {
     match a {
         Addr::Abs(..) | Addr::Slot(..) => {}
         Addr::Off(i, _) => u.push(*i),
@@ -1632,7 +1660,7 @@ fn map_addr_regs(a: &mut Addr, f: &mut dyn FnMut(Reg, bool) -> Reg) {
 impl Comp {
     /// The registers of a computation, appended to `d` (written) and `u` (read).
     // TRLC-LINKS: REQ-TC-056, REQ-TC-170
-    fn defs_uses_into(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn defs_uses_into(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             Comp::Op2(_, x, a, b) => {
                 d.push(*x);
@@ -1655,7 +1683,7 @@ impl Comp {
 
     /// `defs_uses_into` of the accumulator operations.
     // TRLC-LINKS: REQ-TC-052, REQ-TC-053
-    fn mr_defs_uses(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn mr_defs_uses(&self, d: &mut Regs, u: &mut Regs) {
         match self {
             Comp::MrMul(acc, a, b, ..) => {
                 d.push(*acc);
@@ -1819,7 +1847,7 @@ impl AsmBlock {
     /// The registers of the statement, appended to `d` (written: outputs and clobbers) and
     /// `u` (read).
     // TRLC-LINKS: REQ-TC-052
-    fn defs_uses_into(&self, d: &mut Vec<Reg>, u: &mut Vec<Reg>) {
+    fn defs_uses_into(&self, d: &mut Regs, u: &mut Regs) {
         for o in &self.ops {
             match o {
                 AsmOperand::In(r) => u.push(*r),

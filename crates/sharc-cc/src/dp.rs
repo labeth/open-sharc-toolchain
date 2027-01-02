@@ -15,6 +15,7 @@
 //! which the interpreter and constant folding use for this target (REQ-TC-094).
 
 use crate::mir::{Comp, MFunc, Reg, MI};
+use crate::regs::Regs;
 use sharc_isa::dp::{DpOp, DP_OPS};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,10 +124,10 @@ pub fn pairs(k: DpKind, regs: &[Reg]) -> Vec<(Reg, Reg, bool)> {
 // TRLC-LINKS: REQ-TC-170, REQ-TC-056
 /// Registers read and written (crate::mir `defs_uses`): the result's, plus MRF and MRB for
 /// a multiply (64-bit multiplies leave the MR register invalid, PRM 3-25).
-pub fn defs_uses(k: DpKind, regs: &[Reg], (d, u): (&mut Vec<Reg>, &mut Vec<Reg>)) {
+pub fn defs_uses(k: DpKind, regs: &[Reg], (d, u): (&mut Regs, &mut Regs)) {
     let (_, n) = span(k, 0);
-    d.extend_from_slice(&regs[..n]);
-    u.extend_from_slice(&regs[n..]);
+    d.extend(regs[..n].iter().copied());
+    u.extend(regs[n..].iter().copied());
     if k.is_mul() {
         d.extend([Reg::Mr(false), Reg::Mr(true)]);
     }

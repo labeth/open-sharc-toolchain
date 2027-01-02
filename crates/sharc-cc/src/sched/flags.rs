@@ -27,7 +27,7 @@ pub(super) type Dead = Vec<Vec<u8>>;
 /// writer, reader, dist)` and each operation's dead-written flag groups. The webs of PX are
 /// reserved the same way ([`super::pxweb`]): a span per web and reader, and per operation
 /// the groups of the halves of PX it writes.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
 pub(super) struct FlagRes {
     pub(super) spans: Vec<(u8, usize, usize, i32)>,
     pub(super) dead: Dead,
@@ -117,30 +117,40 @@ fn flag_lat(after_write: bool) -> i32 {
 /// before it (a reader, latency 0; a conditional writer, latency 1) and before the next live
 /// write after it (latency 1), around the loop (distance 1 when the neighbour wraps).
 pub(super) fn gap_edges(body: &[MI], dead: &Dead) -> Vec<Edge> {
+    let events = FLAG_ALL.map(|g| (g, flag_events(body, dead, g)));
+    let of = |g: u8| events.iter().find(|e| e.0 == g).map_or(&[][..], |e| &e.1);
     let mut out = Vec::new();
     for (k, gs) in dead.iter().enumerate() {
         for g in gs {
-            out.extend(gap_of((body, dead), (k, *g)));
+            out.extend(gap_of(of(*g), k));
         }
     }
     out
 }
 
 // TRLC-LINKS: REQ-TC-423
+/// The live events of flag group `g` in order: the operations that write it (true; not
+/// those whose write is dead) or only read it.
+fn flag_events(body: &[MI], dead: &Dead, g: u8) -> Vec<(usize, bool)> {
+    let event = |(j, mi): (usize, &MI)| {
+        let writes = flags_written(mi).contains(&g) && !dead[j].contains(&g);
+        (writes || flag_read(mi) == Some(g)).then_some((j, writes))
+    };
+    body.iter().enumerate().filter_map(event).collect()
+}
+
+// TRLC-LINKS: REQ-TC-423
 /// The edges that keep dead write `k` of group `g` in its gap ([`gap_edges`]): after every
 /// live reader of the preceding live span (since independent readers can reorder in straight-line
 /// schedules) and before the next live write after `k`.
-fn gap_of((body, dead): (&[MI], &Dead), (k, g): (usize, u8)) -> Vec<Edge> {
-    let n = body.len();
-    let writes = |j: usize| flags_written(&body[j]).contains(&g) && !dead[j].contains(&g);
-    let live = |j: usize| writes(j) || flag_read(&body[j]) == Some(g);
+///
+/// `events` are the group's live events ([`flag_events`]).
+fn gap_of(events: &[(usize, bool)], k: usize) -> Vec<Edge> {
+    let before = events.partition_point(|e| e.0 < k);
+    let (front, rest) = events.split_at(before);
+    let others = || rest.iter().chain(front).filter(|e| e.0 != k);
     let mut out = Vec::new();
-    for d in 1..n {
-        let j = (k + n - d) % n;
-        if !live(j) {
-            continue;
-        }
-        let w = writes(j);
+    for &(j, w) in others().rev() {
         out.push(Edge {
             from: j,
             to: k,
@@ -151,8 +161,7 @@ fn gap_of((body, dead): (&[MI], &Dead), (k, g): (usize, u8)) -> Vec<Edge> {
             break;
         }
     }
-    let after = (1..n).map(|d| (k + d) % n).find(|&j| live(j));
-    if let Some(j) = after.filter(|&j| writes(j)) {
+    if let Some(&(j, true)) = others().next() {
         out.push(Edge {
             from: k,
             to: j,

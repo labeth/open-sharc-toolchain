@@ -59,6 +59,17 @@ impl<'a> SegIndex<'a> {
 }
 
 // TRLC-LINKS: REQ-TC-541
+/// The lists of `m` by the number of their value (empty for a value without one).
+pub(super) fn by_number(m: &BTreeMap<u32, Vec<usize>>) -> Vec<&[usize]> {
+    let top = m.keys().next_back().map_or(0, |v| *v as usize + 1);
+    let mut out: Vec<&[usize]> = vec![&[]; top];
+    for (v, list) in m {
+        out[*v as usize] = list;
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-541
 /// Whether some value of `vals` satisfies `f` (`Iterator::any` for an iterator object).
 pub(super) fn any_of(vals: &mut dyn Iterator<Item = u32>, mut f: impl FnMut(u32) -> bool) -> bool {
     for v in vals {

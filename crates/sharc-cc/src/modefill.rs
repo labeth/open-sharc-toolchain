@@ -257,7 +257,7 @@ fn fill(mf: &mut MFunc, (k, bits): (usize, u32)) -> usize {
         .collect();
     let misses = std::cell::OnceCell::new();
     let weighs_misses = bits == RND32 && crate::target::five_stage();
-    let best = cands
+    let mut found: Vec<_> = cands
         .into_iter()
         .filter_map(|j| {
             let (moved, at, end) = moved(mf, (j, k));
@@ -268,11 +268,16 @@ fn fill(mf: &mut MFunc, (k, bits): (usize, u32)) -> usize {
             if after > before {
                 return None;
             }
-            let extra = pm_misses(&moved).saturating_sub(*misses.get_or_init(|| pm_misses(mf)));
-            let pays = extra == 0 || (weighs_misses && extra < crate::regalloc::frequencies(mf)[k]);
-            pays.then_some((after as i64 - before as i64, j, moved, at))
+            Some((after as i64 - before as i64, j, moved, at))
         })
-        .min_by_key(|c| (c.0, c.1));
+        .collect();
+    found.sort_by_key(|c| (c.0, c.1));
+    // The misses of the whole function are counted from the best move on, up to one that pays.
+    let pays = |moved: &MFunc| {
+        let extra = pm_misses(moved).saturating_sub(*misses.get_or_init(|| pm_misses(mf)));
+        extra == 0 || (weighs_misses && extra < crate::regalloc::frequencies(mf)[k])
+    };
+    let best = found.into_iter().find(|c| pays(&c.2));
     let Some((_, _, moved, at)) = best else {
         return k;
     };
@@ -410,6 +415,9 @@ fn parts(mi: &MI) -> &[MI] {
 /// The PM-bus accesses of `mf` whose conflict the instruction cache does not hold
 /// (crate::pm_cached), weighted by their estimated executions.
 fn pm_misses(mf: &MFunc) -> u64 {
+    if !mf.insts.iter().any(crate::is_pm_access) {
+        return 0;
+    }
     let cached = crate::pm_cached(mf);
     let freq = crate::regalloc::frequencies(mf);
     (0..mf.insts.len())

@@ -39,6 +39,32 @@ pub fn persistent(c: PmConflict, fills: &[u32], addr: u32) -> bool {
     fills.iter().filter(|a| set_of(c, **a) == set).count() <= c.ways as usize
 }
 
+/// How many of the instructions a loop can load each cache set gets: [`persistent`] for
+/// many addresses against one list.
+#[derive(Debug)]
+pub struct SetLoad {
+    c: PmConflict,
+    per: Vec<usize>,
+}
+
+impl SetLoad {
+    // TRLC-LINKS: REQ-TC-330
+    /// The load of `fills` (distinct addresses).
+    pub fn of(c: PmConflict, fills: &[u32]) -> SetLoad {
+        let mut per = vec![0; c.sets as usize];
+        for a in fills {
+            per[set_of(c, *a) as usize] += 1;
+        }
+        SetLoad { c, per }
+    }
+
+    // TRLC-LINKS: REQ-TC-330
+    /// Whether the instruction at `addr`, one of them, stays cached ([`persistent`]).
+    pub fn keeps(&self, addr: u32) -> bool {
+        self.per[set_of(self.c, addr) as usize] <= self.c.ways as usize
+    }
+}
+
 // TRLC-LINKS: REQ-TC-330
 /// Whether every instruction a loop can load (`fills`, distinct addresses) stays cached.
 pub fn all_persistent(c: PmConflict, fills: &[u32]) -> bool {
@@ -63,5 +89,7 @@ mod tests {
         let three = [0x100, 0x110, 0x120, 0x101];
         assert!(!all_persistent(c, &three) && !persistent(c, &three, 0x100));
         assert!(persistent(c, &three, 0x101));
+        let load = SetLoad::of(c, &three);
+        assert!(!load.keeps(0x100) && load.keeps(0x101) && load.keeps(0x102));
     }
 }

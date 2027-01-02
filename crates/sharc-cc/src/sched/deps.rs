@@ -45,7 +45,7 @@ pub(super) struct Op {
 
 /// A dependence: `to` of iteration j + `dist` may start no earlier than `lat` instructions
 /// after `from` of iteration j.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) struct Edge {
     pub(super) from: usize,
     pub(super) to: usize,
