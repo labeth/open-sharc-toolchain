@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "check.h"
 #include <builtins.h>
 
+namespace streams {
 // Force real, potentially overlapping pointer arguments at the loop boundary.
 __attribute__((noinline)) void scale(float *dst, const float *src) {
     for (int i = 0; i < 12; ++i) dst[i] = src[i] * 2.f;
@@ -175,7 +177,8 @@ __attribute__((noinline, minsize)) void delayRamp(float *ring, const float *in, 
     }
 }
 
-int main() {
+// Returns 73, or the number of the first check that failed.
+int run() {
     // Each wrapped read can see a preceding write into the same ring.
     float ring[] = {1, 2, 4, 8, 16, 32, 64, 128};
     DelayLine lines[] = {{ring,8,0,1}, {ring,8,1,1}, {ring,8,4,1}, {ring,8,0,6},
@@ -319,3 +322,5 @@ int main() {
     }
     return 73;
 }
+Test test("streams", [] { put(run()); });
+} // namespace streams

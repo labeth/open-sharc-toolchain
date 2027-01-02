@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "check.h"
 #include <string.h>
 
+namespace scatter {
 #pragma optimize_for_speed
 __attribute__((noinline)) unsigned nextIndex(unsigned index) {
     unsigned bit = 256;
@@ -256,7 +258,8 @@ __attribute__((noinline)) void stereoGain(float *a, float *b, const float *gain)
     }
 }
 
-int main() {
+// Returns 73, or the number of the first check that failed.
+int run() {
     // With (1,2) on both sides, the rotated pair is (c+2s,2c-s).
     // Stages 1 and 4 each have one single-trip loop; 5 has zero table step.
     float table[16], x[64];
@@ -411,3 +414,5 @@ int main() {
         if (src[(i+1)%4] != 6+3*i || filters[i].state != 2+i || filters[i].head != (i+2)%4) return 47;
     return 73;
 }
+Test test("scatter", [] { put(run()); });
+} // namespace scatter

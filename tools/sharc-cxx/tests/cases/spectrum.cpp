@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "check.h"
+
+namespace spectrum {
 struct Spectrum { float pad, bins[16], table[9], power[9]; };
 
 __attribute__((noinline, minsize)) static int reverseIndex(int x, int size) {
@@ -126,7 +129,8 @@ __attribute__((noinline, minsize)) void tick(Record *rows, int *age) {
         if (age[i] < 17) ++age[i];
 }
 
-int main() {
+// Returns 73, or the number of the first check that failed.
+int run() {
     Record records[6];
     for (int i = 0; i < 6; ++i) records[i] = {i+1, 42, i+8};
     int age[] = {88, -2, 16, 17, 18, 2147483647, 0, 99};
@@ -202,3 +206,5 @@ int main() {
         if (spectrum.power[i] != powers[i]) return 12;
     return 73;
 }
+Test test("spectrum", [] { put(run()); });
+} // namespace spectrum
