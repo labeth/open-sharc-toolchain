@@ -3,6 +3,8 @@
 
 mod simrun;
 
+use sharc_cc::driver::{FloatFormat, Opts};
+
 // TRLC-LINKS: REQ-TC-060, REQ-TC-070, REQ-TC-226
 #[test]
 fn hello_program_runs_from_reset() {
@@ -36,7 +38,7 @@ int scale(int x, int d) { return x * 100 / d - x % d; }
 #[test]
 fn line_info_with_g() {
     let src = "int f(int n) {\n    int s = 0;\n    for (int i = 0; i < n; i++)\n        s += i * i;\n    return s;\n}\nint main(void) { return f(10); }\n";
-    let o = sharc_cc::driver::Opts {
+    let o = Opts {
         debug: true,
         ..Default::default()
     };
@@ -107,6 +109,65 @@ int fl(float x) { return (int)(x * 4.0f); }
 "#;
     let (code, _, _, _) = simrun::run_c_program(&[("main.c", main_c), ("lib.c", lib_c)]).unwrap();
     assert_eq!(code, 34 + 500 + 10);
+}
+
+/// Old-style functions, called before and after their definitions and from another file.
+const OLD_STYLE: &str = r#"
+int id();
+int mixed();
+int big();
+int truth();
+double half(double);
+struct pair { int a, b; } swap();
+int before(void) {
+    return id(7) + mixed((char)3, (short)-4, 2.5f) + big(6) + truth(4);
+}
+int id(a) int a; { return a; }
+int mixed(c, s, x) char c; short s; float x; { return c * 100 + s * 10 + (int)(x * 4.0f); }
+int big(u) unsigned u; { return u - 7 > 5; }
+int truth(b) _Bool b; { return b; }
+double half(x) float x; { return x / 2; }
+struct pair swap(p, x) struct pair p; float x; {
+    struct pair q = {p.b, p.a + (int)x};
+    return q;
+}
+int id();
+int after(void) {
+    struct pair p = {1, 2};
+    p = swap(p, 8.5f);
+    return id(8) + mixed((char)3, (short)-4, 2.5f) + big(9) + truth(-2)
+        + (int)half(6.0f) + p.a * 10 + p.b;
+}
+"#;
+
+/// A definition with a parameter list but no prototype completes `int f();`, and its
+/// parameters arrive in the promoted types, whatever the format of `double` (C11 6.2.7p3,
+/// 6.5.2.2p6, 6.7.6.3p15, 6.9.1p10).
+// TRLC-LINKS: REQ-TC-051, REQ-TC-060, REQ-TC-070
+#[test]
+fn old_style_definitions_take_promoted_arguments() {
+    let main_c = r#"
+int before(void), after(void), mixed();
+int main(void) {
+    return before() * 1000000 + after() * 1000 + mixed((char)3, (short)-4, 2.5f);
+}
+"#;
+    let mixed = 300 - 40 + 10;
+    let before = 7 + mixed + 1 + 1;
+    let after = 8 + mixed + 1 + 3 + 29;
+    for double in [FloatFormat::F32, FloatFormat::F40, FloatFormat::F64] {
+        for no_opt in [false, true] {
+            let o = Opts {
+                double,
+                no_opt,
+                ..Default::default()
+            };
+            let files = [("main.c", main_c), ("old.c", OLD_STYLE)];
+            let (code, _, _, _) = simrun::run_c_program_opts(&files, &o).unwrap();
+            let want = before * 1_000_000 + after * 1000 + mixed;
+            assert_eq!(code, want, "{double:?}, no_opt {no_opt}");
+        }
+    }
 }
 
 /// `__attribute__((section(".ext")))` places an object in that output section, here DDR2 (the
@@ -270,7 +331,7 @@ void bench_run(void) {
 "#;
     let host = sharc_bench::host::run(src, "sec.c", 10).unwrap();
     for o in [
-        sharc_cc::driver::Opts::default(),
+        Opts::default(),
         sharc_cc::driver::parse_args(&["-mcpu=adsp-2156x".to_string()]).unwrap(),
     ] {
         let sim = sharc_bench::sim::run((src, "sec.c"), (10, 0), &o).unwrap();

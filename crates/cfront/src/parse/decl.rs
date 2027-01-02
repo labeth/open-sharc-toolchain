@@ -2380,8 +2380,8 @@ impl Parser<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// The K&R declaration list: the function type with the declared parameter types and the
-    /// parameters (`int` when not declared).
+    /// The K&R declaration list: the function type with the promoted parameter types and the
+    /// parameters as declared (`int` when not declared).
     fn knr_parameters(&mut self, names: &[(String, Loc)], ty: &Type) -> (Type, Vec<ParamInfo>) {
         let decls = self.knr_declarations(names);
         for (n, l) in names {
@@ -2665,9 +2665,11 @@ impl Parser<'_> {
                 kind: TypeKind::Pointer(Box::new(self.composite(x, y))),
                 quals: a.quals,
             },
-            // The prototype wins over an old-style declaration.
-            (TypeKind::Function(f), TypeKind::Function(g)) if g.prototype && !f.prototype => {
-                b.clone()
+            // The prototype wins over an old-style declaration, and the parameters of a K&R
+            // definition over an empty list.
+            (TypeKind::Function(f), TypeKind::Function(g)) if !f.prototype => {
+                let more = g.prototype || f.params.is_empty();
+                if more { b } else { a }.clone()
             }
             _ => a.clone(),
         }
@@ -3159,13 +3161,14 @@ fn knr_param_type(decls: &[(String, Type, Loc)], n: &str) -> Type {
 }
 
 // TRLC-LINKS: REQ-TC-051
-/// Function type `ty` with the (unqualified) types of `params`.
+/// Function type `ty` of a K&R definition with parameters `params`: a caller passes each in
+/// its default-promoted type (6.5.2.2p6, 6.7.6.3p15).
 fn with_param_types(ty: &Type, params: &[ParamInfo]) -> Type {
     let TypeKind::Function(f) = &ty.kind else {
         return ty.clone();
     };
     let mut f2 = (**f).clone();
-    f2.params = params.iter().map(|p| p.ty.unqual()).collect();
+    f2.params = params.iter().map(|p| default_promoted(&p.ty)).collect();
     Type::new(TypeKind::Function(Arc::new(f2)))
 }
 

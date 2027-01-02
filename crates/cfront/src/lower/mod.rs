@@ -12,7 +12,7 @@
 //! unique suffix (`.N`).
 
 use crate::ast::*;
-use crate::types::{FixedKind, FloatKind, IntKind, Type as CType, TypeKind};
+use crate::types::{FixedKind, FloatKind, FuncType, IntKind, Type as CType, TypeKind};
 use sir::build::{Builder, InstHead};
 use sir::{Block, Cond, Flags, Imm, InitWord, Opcode, Sig, Space, Type, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -732,7 +732,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
             is_main: fsym.name == "main",
             va_area: None,
         };
-        me.params(f, &ft.ret);
+        me.params(f, &ft)?;
         if sig.variadic {
             let v =
                 me.b.intrin("va.start", Some(Type::Ptr(Space::Dm)), &[])
@@ -751,18 +751,20 @@ impl<'c, 'a> FnLower<'c, 'a> {
 
     // TRLC-LINKS: REQ-TC-051
     /// Parameters: aggregates arrive by address (callee owns the copy made by the caller);
-    /// scalars are stored into slots. An aggregate result `ret` takes a hidden first one.
-    fn params(&mut self, f: &FunctionDef, ret: &CType) {
+    /// scalars are stored into slots. An aggregate result takes a hidden first one. `ft` has
+    /// the types that the caller passes, for a K&R definition the promoted ones.
+    fn params(&mut self, f: &FunctionDef, ft: &FuncType) -> R<()> {
         let mut k = 0;
-        if !ret.is_void() && self.cx.scalar(ret).is_none() {
+        if !ft.ret.is_void() && self.cx.scalar(&ft.ret).is_none() {
             self.sret = Some(self.b.param(0));
             k = 1;
         }
-        for p in &f.params {
+        for (p, passed) in f.params.iter().zip(&ft.params) {
             let ps = self.cx.tu.sym(*p);
             let v = self.b.param(k);
             k += 1;
             let local = if self.cx.scalar(&ps.ty).is_some() {
+                let v = self.passed_value(v, passed, &ps.ty)?;
                 let slot = self.slot_of(&ps.ty);
                 // The slot of a 40-bit parameter is aligned: one long-word store.
                 let flags = Flags {
@@ -777,6 +779,22 @@ impl<'c, 'a> FnLower<'c, 'a> {
             };
             self.locals.insert(*p, local);
         }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The argument `v` of type `passed` as the value of a parameter of type `t`, converted
+    /// as if by assignment (6.9.1p10).
+    fn passed_value(&mut self, v: Value, passed: &CType, t: &CType) -> R<Value> {
+        let boolean = |t: &CType| matches!(t.kind, TypeKind::Int(IntKind::Bool));
+        if boolean(t) && !boolean(passed) {
+            let c = self.nonzero(v)?;
+            return Ok(self.b.conv(c, int_type(IntKind::Bool)));
+        }
+        Ok(match self.cx.scalar(t) {
+            Some(st) => self.coerce(v, st),
+            None => v,
+        })
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -2610,13 +2628,28 @@ impl<'c, 'a> FnLower<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-051
+    /// The signature of a call through `callee` of type `fty`. Without a prototype in scope
+    /// the parameters are those of the function's whole declaration, which can follow: an
+    /// argument may differ from its parameter in signedness (6.5.2.2p6).
+    fn call_sig(&self, callee: &Expr, fty: &CType) -> Result<Sig, String> {
+        let sig = self.cx.sig_of(fty)?;
+        match callee.direct_callee() {
+            Some(id) if fty.func().is_some_and(|f| !f.prototype) => Ok(Sig {
+                params: self.cx.sig_of(&self.cx.tu.sym(id).ty)?.params,
+                ..sig
+            }),
+            _ => Ok(sig),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
     fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) -> R<RVal> {
         let fty = callee
             .ty
             .pointee()
             .cloned()
             .unwrap_or_else(|| callee.ty.clone());
-        let sig = self.cx.sig_of(&fty).map_err(|m| self.err(e, &m))?;
+        let sig = self.call_sig(callee, &fty).map_err(|m| self.err(e, &m))?;
         let ret_scalar = self.cx.scalar(&e.ty);
         let in_memory = !e.ty.is_void() && ret_scalar.is_none();
         let sret = in_memory.then(|| self.slot_of(&e.ty));
