@@ -15,7 +15,7 @@ You need Rust, Python 3.10, a C++20 compiler, `make` and LLVM 18 to 23 with Clan
 Ubuntu 24.04 and other Debian systems:
 
 ```sh
-sudo apt install llvm-18-dev libclang-18-dev clang-18
+sudo apt install llvm-18-dev libclang-18-dev libclang-cpp18-dev clang-18
 ```
 
 Newer versions are at <https://apt.llvm.org>. macOS: `brew install llvm`.

@@ -19,6 +19,9 @@ endif
 ifeq ($(wildcard $(INCLUDE)/clang/AST/ASTConsumer.h),)
 $(error there are no Clang headers in $(INCLUDE): install libclang-$(MAJOR)-dev. See README.md)
 endif
+ifeq ($(wildcard $(LIB)/libclang-cpp.so $(LIB)/libclang-cpp.dylib),)
+$(error there is no libclang-cpp in $(LIB): install libclang-cpp$(MAJOR)-dev. See README.md)
+endif
 CXXFLAGS := $(shell $(LLVM_CONFIG) --cxxflags) -std=c++20 -O2 -Wall
 # The headers of LLVM are not ours to warn about.
 CXXFLAGS := $(subst -I$(INCLUDE),-isystem $(INCLUDE),$(CXXFLAGS))

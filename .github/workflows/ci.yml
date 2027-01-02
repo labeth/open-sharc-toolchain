@@ -320,7 +320,7 @@ jobs:
             echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM main" | sudo tee /etc/apt/sources.list.d/llvm.list
           fi
           sudo apt-get update
-          sudo apt-get install -y "llvm-$LLVM-dev" "libclang-$LLVM-dev" "clang-$LLVM"
+          sudo apt-get install -y "llvm-$LLVM-dev" "libclang-$LLVM-dev" "libclang-cpp$LLVM-dev" "clang-$LLVM"
       - name: build
         run: |
           cargo build --release --manifest-path open-sharc-toolchain/Cargo.toml -p sharc-cc
