@@ -862,7 +862,13 @@ compute (`tests/wide.rs`). What does not hold yet:
   `tests/routine.rs routine_sets_btf_back_for_conditional_lane_stores` (mutation: without the bit operations the
   routine is refused). Not yet: a store whose place moves (a type-3 `DM(Mb, Ii)` with a modify register would reach
   it), a residual call (a call stub that sets BTF again), and the graph's edge to the store still counts the transfer's
-  early read (one cycle of latency more than the form needs).
+  early read (one cycle of latency more than the form needs). On by default since 2027-01-02 (`KSYN_TF=0`,
+  `SIR_CLOCK_TF=0` turn it off): in SIMD a store of a DAG register writes both words (PGR 2-13, 6-4; PRM 7-4), so the
+  other form has its store in SISD between two mode changes, 7 cycles on the 2146x and 15 on the 2156x. It stays for
+  the places named above and for a kernel that calls another routine. The source of the conditional form is a data
+  register, never a DAG register: each PE then stores its own word on its own condition (PGR rev. 2.4, table 4-45,
+  p. 4-104; SHARC+ PRM rev. 1.4, chapter 4, register-to-memory moves, complementary pairs: with the condition true in
+  PEx and false in PEy, `r2 transfers to location I0`, no move from s2).
 - Best exact times when the effort is spent (2026-12-14, REQ-TC-903, draft). The exact times phase keeps the best
   times it solved that keep every edge but break register-row bounds (the fewest broken). When the run's effort is
   spent, those times stand in the table instead of no times, and the colouring judges them: register bounds are a

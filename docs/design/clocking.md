@@ -1480,7 +1480,8 @@ spill rounds, the core), never a time, so a kernel does not depend on the machin
 | `SIR_CLOCK_FIRE_RATE`, `SIR_CLOCK_FIRE_RATES`, `SIR_CLOCK_BLOCK` | (new) | `call` (one fire a call), none, 32 (4.27; were 125 per mille and 16) | the fire rate the decision assumes, per loop, samples a call |
 | `SIR_CLOCK_UNPROFILED` | (new) | 2 | a kernel at the default rate kept only when every sample firing costs at most this many times the plain loop; `call`: no bound (4.30) |
 | `SIR_CLOCK_RECORD` | off | on (4.31) | the hot path's instance words as a record (4.17) |
-| `SIR_CLOCK_PM`, `_EXACT`, `_TF`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
+| `SIR_CLOCK_PM`, `_EXACT`, `_WARM`, `_CHOOSE`, `_LEVELS`, `_ROWS`, `_FIRE` | off | off | unchanged |
+| `SIR_CLOCK_TF` | off | on (REQ-TC-902) | lane stores as one conditional store on the bit test flag (ksyn.md 5.5) |
 | `SIR_CLOCK_TABLE`, `_ATTEMPTS`, `_STAGES`, `_SPILLS`, `_MIN_II` | on, 40, 3, 0, 0 | the same | unchanged |
 | `SIR_CLOCK_WRITE_THROUGH` | (new) | on (REQ-TC-1174) | the record's words kept in the kernel's instance and written through after every call (4.40) |
 | `SIR_CLOCK_PRESEARCH` | (new) | on | the gain decision weighs what it can before the search and skips the search of a loop it would refuse (4.35) |

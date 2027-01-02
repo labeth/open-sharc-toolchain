@@ -42,7 +42,13 @@ fn serial_kernel_on(d: &Desc, m: Model) -> (Kernel, Desc) {
 // TRLC-LINKS: REQ-TC-890
 /// The searched kernel of `d` (the default addressing).
 fn searched_kernel(d: &Desc, cpu: Cpu) -> Kernel {
-    let cx = Ctx::new(d, Model::new(cpu));
+    searched_kernel_on(d, Model::new(cpu))
+}
+
+// TRLC-LINKS: REQ-TC-890, REQ-TC-902
+/// [`searched_kernel`] on model `m`.
+fn searched_kernel_on(d: &Desc, m: Model) -> Kernel {
+    let cx = Ctx::new(d, m);
     let b = search::Budget {
         attempts: 40,
         ii_span: 24,
@@ -52,7 +58,7 @@ fn searched_kernel(d: &Desc, cpu: Cpu) -> Kernel {
     };
     let f = search::search(&cx, b).expect("schedules");
     let rd = spill::apply_rounds(d, &f.spills);
-    let rcx = Ctx::rewritten(&rd, d, Model::new(cpu));
+    let rcx = Ctx::rewritten(&rd, d, m);
     let k = emit(&rcx, &f.sched).expect("emits");
     validate::validate(&rcx, &f.sched, &k).expect("validates");
     k
@@ -144,7 +150,8 @@ fn conditional_lane_stores_compute_the_searched_words() {
         let d = ksd::parse(&scattered_in(seed, 31)).expect("parses");
         for cpu in [Cpu::Adsp2146x, Cpu::Adsp2156x] {
             let (wk, wd) = serial_kernel_on(&d, Model::new(cpu).with_tf(true));
-            let sk = searched_kernel(&d, cpu);
+            let sk = searched_kernel_on(&d, Model::new(cpu).with_tf(false));
+            assert!(!sk.asm.contains("IF TF "), "{} {cpu:?}", d.name);
             tf += wk.asm.matches("IF TF ").count();
             assert_eq!(run(&wk, &wd, cpu), run(&sk, &d, cpu), "{} {cpu:?}", d.name);
         }

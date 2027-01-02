@@ -28,7 +28,9 @@ pub struct Model {
     /// Registers allowed in each role (bit r = register r), from the encoder's rule.
     groups: [u16; 4],
     /// Lane stores as one conditional store each (`IF TF DM(..) = R`, BTF set in PEx only,
-    /// REQ-TC-902) where [`crate::prep::Ctx::tf_lane`] allows; off by default.
+    /// REQ-TC-902) where [`crate::prep::Ctx::tf_lane`] allows; on by default: the
+    /// other form stores a DAG register, which SIMD writes to both words, so it costs two mode
+    /// changes.
     pub tf: bool,
     /// [`Model::clear_dist`] of each hazard (by [`hazard_index`]), [`Model::result_lat`] and
     /// [`Model::load_lat`], read once from the shared model (REQ-TC-1060): the scheduler asks
@@ -113,7 +115,7 @@ impl Model {
             cpu,
             m,
             groups,
-            tf: false,
+            tf: true,
             clear: HAZARDS.map(|h| clear_of(m, h)),
             result: m.latency(Dep::TwoCycleResult),
             load: m.latency(Dep::True),

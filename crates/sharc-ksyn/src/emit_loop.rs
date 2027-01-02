@@ -246,7 +246,8 @@ impl Em<'_> {
     // TRLC-LINKS: REQ-TC-902
     /// The text of a conditional lane store's part: `IF TF` (lane x) or `IF NOT TF` (lane y)
     /// before the pair store of its value at the pair's first word (BTF is set in PEx only,
-    /// so only that lane's PE stores; PEy's word is the next), by an offset without update.
+    /// so only that lane's PE stores; PEy's word is the next: PGR table 4-45, and the PRM's for
+    /// complementary pairs, both for a data register as here), by an offset without update.
     fn tf_text(&mut self, p: usize, lane: u8, bus: Bus) -> String {
         let cc = if lane == 0 { "TF" } else { "NOT TF" };
         let mem = self.mem(p, bus);

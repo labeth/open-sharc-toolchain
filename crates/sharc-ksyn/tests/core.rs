@@ -137,7 +137,7 @@ fn kept_words_stored_before_the_call_have_a_serial_schedule() {
 
 // TRLC-LINKS: REQ-TC-783, REQ-TC-876
 /// The first feasible schedule for each shared and generated description must run
-/// at its II plus classic scalar-store overhead.
+/// at its II plus the overhead of the lane stores that run in SISD.
 /// A unary ALU operation counts its unused operand field (R0 as encoded) as read on
 /// the 2156x, so a two-cycle result just written there stalls it: the select description
 /// ran at 11 for its II 10 before the registers kept such results out of R0.
@@ -158,16 +158,20 @@ fn core_schedules_run_at_their_ii() {
         let Ok(k) = emit(&cx, &s) else {
             return Ok(());
         };
-        // The default model has no TF stores. Each classic lane store adds two
-        // mode changes (two cycles each), two delay slots and one scalar write.
-        let mut expected = ii;
-        if cpu == Cpu::Adsp2146x {
-            for stmt in &d.stmts {
-                if matches!(stmt, sharc_ksyn::desc::Stmt::Store { lane: Some(_), .. }) {
-                    expected += 7;
-                }
-            }
-        }
+        // A lane store on the bit test flag takes its one instruction. Another one is a
+        // DAG register's, in SISD: two mode changes with a slot each and the store.
+        let toggle = cpu
+            .machine()
+            .extra(sharc_isa::machine::Extra::SimdModeToggle);
+        let in_sisd = |&o: &usize| {
+            let lane = matches!(
+                cx.g.ops[o].kind,
+                sharc_ksyn::ir::Kind::Store { lane: Some(_), .. }
+            );
+            lane && !cx.tf_lane(o)
+        };
+        let sisd = (0..cx.g.ops.len()).filter(in_sisd).count() as i32;
+        let expected = ii + sisd * (5 + 2 * toggle as i32);
         let steady = sharc_ksyn::timing::steady(&cx, &k);
         if k.body_cycles == expected && steady == Ok(i64::from(expected)) {
             Ok(())
@@ -339,7 +343,7 @@ fn register_bounds_do_not_refute_the_times() {
 
 // TRLC-LINKS: REQ-TC-906
 /// A run after a repair starts from the exact times of the run before it: on a record of
-/// scattered words (SHARC+, II 26, effort 2000 per run) the core's repairs reach a kernel
+/// scattered words (SHARC+, II 25, effort 2000 per run) the core's repairs reach a kernel
 /// that validates, and its cache record replays from the times it holds to the same
 /// schedule. Mutation: without the carried times every run starts cold and the core gives
 /// up at this II.
@@ -347,7 +351,7 @@ fn register_bounds_do_not_refute_the_times() {
 fn repairs_carry_the_exact_times() {
     let d = ksd::parse(&scattered(3)).expect("parses");
     let cx = Ctx::new(&d, Model::new(Cpu::Adsp2156x));
-    let ii = 26;
+    let ii = 25;
     let start = core::Start {
         params: sharc_ksyn::rows::Params {
             warm: true,

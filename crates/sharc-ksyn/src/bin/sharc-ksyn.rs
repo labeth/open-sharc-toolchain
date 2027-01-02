@@ -135,7 +135,7 @@ fn main() {
     let a = parse_args();
     let text = std::fs::read_to_string(&a.file).expect("read description");
     let d = ksd::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", a.file));
-    let model = Model::new(a.cpu).with_tf(env("KSYN_TF", 0) != 0);
+    let model = Model::new(a.cpu).with_tf(env("KSYN_TF", 1) != 0);
     let cx = Ctx::new(&d, model);
     let stages = budget(a.attempts).stages;
     eprintln!(

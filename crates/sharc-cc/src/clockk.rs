@@ -28,8 +28,8 @@
 //! `SIR_CLOCK_CORE` its constructive core (0 off, 1 before the searches, 2 alone, the
 //! default: the core and the serial schedule when nothing better stands),
 //! `SIR_CLOCK_EXACT` the effort of its exact times phase in SAT conflicts per run (0 off; an
-//! effort, so the kernel never depends on the machine), `SIR_CLOCK_TF=1` lane stores as one
-//! conditional store on BTF where the engine may (REQ-TC-902), `SIR_CLOCK_MIN_II` the II its
+//! effort, so the kernel never depends on the machine), `SIR_CLOCK_TF` lane stores as one
+//! conditional store on BTF where the engine may (1, the default; REQ-TC-902), `SIR_CLOCK_MIN_II` the II its
 //! search starts at when above the bound (0), `SIR_CLOCK_WARM=1` starts each run of the core
 //! after a repair from the exact times of the run before it (REQ-TC-906), `SIR_CLOCK_CHAINS`
 //! (on) counts the index registers by the chains' steps and lays out and addresses by them

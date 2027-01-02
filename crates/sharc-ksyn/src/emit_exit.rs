@@ -531,9 +531,8 @@ impl Em<'_> {
         let keep = std::mem::take(&mut self.lines);
         let (lo, hi) = self.stages;
         self.exit_label(&few_label(m));
-        if self.track.is_some() {
-            self.set_btf();
-        }
+        // the routine of the fire before may have changed the flag
+        self.set_btf();
         self.set_mode(true);
         self.pins();
         self.track_entry();

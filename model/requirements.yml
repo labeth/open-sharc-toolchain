@@ -8922,6 +8922,8 @@ requirements:
     AI approved: Claude Opus 5.5 2026-12-14 (AI decides, RISK-TC-AI-DECIDES): a one-instruction lane store under BTF,
     off by default (KSYN_TF=1), checked bit-exact in the simulator on both CPUs with a mutation test for BTF at the
     routine return; -O2, -O2 -ffast-math and -Os listings unchanged (192 compared).
+    On by default since 2027-01-02: a SIMD store of a DAG register writes both words, so the two-instruction form
+    needs SISD around its store.
   realizes:
   - CAP-TC-COMPILE
   category: functional

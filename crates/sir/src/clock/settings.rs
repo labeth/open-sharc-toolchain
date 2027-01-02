@@ -217,7 +217,7 @@ pub const SETTINGS: &[Setting] = &[
     ),
     s(
         "SIR_CLOCK_TF",
-        "0",
+        "1",
         "lane stores as one conditional store on BTF",
     ),
     s(
