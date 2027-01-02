@@ -388,3 +388,19 @@ fn emit_sir_round_trips_section_names() {
         Some(".text.hot-path")
     );
 }
+
+/// A function `start` is not the program's entry `_start`, called or through a pointer.
+// TRLC-LINKS: REQ-TC-051, REQ-TC-052
+#[test]
+fn a_function_may_be_called_start() {
+    let unit = "int start(int x) { return x + 1; }\n";
+    let main = "int start(int);\nint (*volatile f)(int) = start;\n\
+                int main(void) { return start(40) + f(1); }\n";
+    for family in ["adsp-2146x", "adsp-2137x", "adsp-21489", "adsp-2156x"] {
+        let args = [format!("-mcpu={family}"), "-Os".into()];
+        let opts = sharc_cc::driver::parse_args(&args).unwrap();
+        let sources = [("unit.c", unit), ("main.c", main)];
+        let (status, ..) = sharc_bench::simrun::run_c_program_opts(&sources, &opts).unwrap();
+        assert_eq!(status, 43, "{family}");
+    }
+}

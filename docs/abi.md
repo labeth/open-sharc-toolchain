@@ -534,7 +534,8 @@ the ADSP-2146x and 467 on the ADSP-2156x in the simulator, code and stack in int
 Unmasking (IMASK/LIRPTL) is left to the program.
 
 Symbols: every C identifier with linkage is prefixed with `_` in assembly (`main` is
-`_main`), so C names cannot collide with register names or assembler keywords.
+`_main`), so C names cannot collide with register names or assembler keywords. The one
+exception is the name `start`, which is `_start.c`: `_start` is the entry of every program.
 
 ## Run-time helper routines
 

@@ -148,14 +148,14 @@ class Boundary(Case):
 
     # TRLC-LINKS: REQ-TC-1641
     def test_constructors_from_c(self):
-        """With main() in C the program says when the static objects are made."""
+        """With main() in C the program says when the static objects are made, in a function of any name."""
         unit = self.source('''#include <sharc_cxx.h>
             extern "C" int seed();
             struct Value { int x; Value(int v) : x(v) {} } value(seed());
-            extern "C" void begin() { sharc_run_constructors(); }
+            extern "C" void start() { sharc_run_constructors(); }
             extern "C" int get() { return value.x; }''')
-        main = self.source('''int get(void); void begin(void); int seed(void) { return 40; }
-            int main(void) { int before = get(); begin(); return get() + (before == 0); }''', 'main.c')
+        main = self.source('''int get(void); void start(void); int seed(void) { return 40; }
+            int main(void) { int before = get(); start(); return get() + (before == 0); }''', 'main.c')
         self.returns(41, unit, main)
 
     # TRLC-LINKS: REQ-TC-1641

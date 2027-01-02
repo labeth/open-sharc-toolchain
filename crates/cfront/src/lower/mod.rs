@@ -47,9 +47,13 @@ impl std::error::Error for LowerError {}
 type R<T> = Result<T, LowerError>;
 
 // TRLC-LINKS: REQ-TC-051
-/// The assembly-level name of a C identifier with linkage.
+/// The assembly-level name of a C identifier with linkage. `_start` is the entry of every
+/// program (docs/abi.md, "Symbols"), so a function `start` has another name.
 pub fn c_name(name: &str) -> String {
-    format!("_{}", name)
+    match name {
+        "start" => "_start.c".into(),
+        _ => format!("_{}", name),
+    }
 }
 
 /// Lowers a translation unit to a `sir` module.
