@@ -526,6 +526,7 @@ fn find_post_modify(
 ) -> Option<(usize, i32)> {
     let past = past_other_modifies();
     let mut fields = Vec::new();
+    let field = |mi: &MI| field_of(mi, ix).filter(|_| !rings.contains(&ix));
     for (j, mi) in insts
         .iter()
         .enumerate()
@@ -539,9 +540,7 @@ fn find_post_modify(
                 return follow.then_some((j, c));
             }
             Some(None) if !past => return None,
-            None if !rings.contains(&ix) && field_of(mi, ix).is_some() => {
-                fields.extend(field_of(mi, ix));
-            }
+            None if field(mi).is_some() => fields.extend(field(mi)),
             _ if ends_post_modify_scan(mi) || touches_reg(mi, ix) => return None,
             _ => {}
         }
