@@ -3,6 +3,7 @@
 // One LLVM instruction as one C expression.
 #include "lower.h"
 #include <llvm/IR/InlineAsm.h>
+#include <llvm/IR/PatternMatch.h>
 
 using namespace llvm;
 using std::string, std::to_string;
@@ -66,9 +67,20 @@ constexpr Idiom intrinsics[] = {
     {"llvm.nearbyint", "nearbyintf($0)"},
     {"llvm.fmuladd", "$0*$1+$2"},
 };
-// Of these only the 32-bit form exists in the prelude.
+// The prelude works on whole words. The text for a value of `bits` bits, which a word holds with
+// zeros above it, or nothing if there is none.
 // TRLC-LINKS: REQ-TC-1641
-bool needsWord(StringRef text) { return text.contains('_') || text.contains("~0u"); }
+std::optional<string> onBits(string text, unsigned bits) {
+    StringRef s = text;
+    bool ofWord = s.contains('_') || s.contains("~0u");
+    if (bits == 32 || !ofWord || (bits < 32 && s.contains("_count_ones")))
+        return text;
+    if (bits < 32 && s.contains("_reverse_bits"))
+        return text + ">>" + to_string(32 - bits);
+    if (bits < 32 && s.contains("_leading_zeros"))
+        return text + "-" + to_string(32 - bits) + "u";
+    return std::nullopt;
+}
 
 // TRLC-LINKS: REQ-TC-1641
 const char *comparison(CmpInst::Predicate p) {
@@ -123,8 +135,15 @@ template <class Unsigned, class Signed> string expand(StringRef text, Unsigned p
 }
 } // namespace
 
+// Compares `a - b` with 0 as `a` with `b`: the subtraction sets the flags of the comparison,
+// which those of its result lose when it overflows. Here it does not.
 // TRLC-LINKS: REQ-TC-1641
 string Lower::compare(CmpInst &i) {
+    using namespace PatternMatch;
+    Value *a, *b;
+    if (i.isSigned() && match(i.getOperand(0), m_NSWSub(m_Value(a), m_Value(b))) && match(i.getOperand(1), m_Zero()))
+        return expand(comparison(i.getPredicate()), [&](int n) { return val(n ? b : a); },
+                      [&](int n) { return asSigned(n ? b : a); });
     return expand(comparison(i.getPredicate()), [&](int n) { return val(i.getOperand(n)); },
                   [&](int n) { return asSigned(i.getOperand(n)); });
 }
@@ -132,7 +151,7 @@ string Lower::compare(CmpInst &i) {
 // TRLC-LINKS: REQ-TC-1641
 string Lower::binary(BinaryOperator &i) {
     if (counters.contains(&i))
-        return name(i.getOperand(0)) + "+1";
+        return name(i.getOperand(0)) + "+" + asSigned(i.getOperand(1));
     using I = Instruction;
     struct Operation {
         unsigned opcode;
@@ -301,9 +320,10 @@ string Lower::intrinsic(CallInst &c) {
     if (i == std::end(intrinsics))
         unsupported(&c);
     auto *t = c.arg_empty() ? c.getType() : c.getArgOperand(0)->getType();
-    if (needsWord(i->text) && !t->isIntegerTy(32))
+    auto text = onBits(i->text, t->isIntegerTy() ? t->getIntegerBitWidth() : 32);
+    if (!text)
         unsupported(&c, "this operation on other than 32 bits");
-    return masked(c.getType(), expand(i->text, [&](int n) { return val(c.getArgOperand(n)); },
+    return masked(c.getType(), expand(*text, [&](int n) { return val(c.getArgOperand(n)); },
                                       [&](int n) { return asSigned(c.getArgOperand(n)); }));
 }
 

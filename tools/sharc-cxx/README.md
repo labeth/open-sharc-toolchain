@@ -113,7 +113,7 @@ python3 tools/sharc-cxx/tests/check.py -k 21489 -v
 ```
 
 `tests/cases` run on this computer and on the simulator, for every processor, at `-O0`, `-O2` and `-Os`, and
-must give the same values: 4,555 of them. The ADSP-2137x has too little memory for `-O0`. The other
+must give the same values: 4,709 of them. The ADSP-2137x has too little memory for `-O0`. The other
 tests cover C callers, interrupts, sections, the command line and each refusal above.
 
 All tests pass with LLVM 18 and 23, which CI repeats. With LLVM 19 to 22 only those of the ADSP-2146x ran.

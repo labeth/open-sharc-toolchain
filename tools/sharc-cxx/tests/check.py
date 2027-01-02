@@ -24,7 +24,7 @@ PROCESSORS = ('adsp-2146x', 'adsp-2137x', 'adsp-21489', 'adsp-2156x')
 LEVELS = ('-O0', '-O2', '-Os')
 # The cases that fit into one image. The ADSP-2137x has room for one case, without -O0, and for
 # the largest case only at -Os.
-IMAGES = (('floats', 'integers', 'memory'), ('library', 'objects', 'text'), ('planes', 'spectrum', 'streams'), ('scatter',))
+IMAGES = (('floats', 'integers', 'memory'), ('library', 'loops', 'objects', 'text'), ('planes', 'spectrum', 'streams'), ('scatter',))
 SMALL = 'adsp-2137x'
 
 

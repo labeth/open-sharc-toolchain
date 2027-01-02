@@ -4,20 +4,25 @@
 #include "lower.h"
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/Dominators.h>
+#include <llvm/IR/PatternMatch.h>
 
 using namespace llvm;
 
 namespace sharc {
 namespace {
-// The instruction `i + 1` that ends each round of a loop, or null.
+// The instruction `i + step` that ends each round of a loop, or null. A step other than 1 must
+// not wrap: then `i < n` still ends the loop.
 // TRLC-LINKS: REQ-TC-1641
 BinaryOperator *increment(const Loop &loop, PHINode &i) {
     auto *latch = loop.getLoopLatch();
     auto *next = latch && i.getParent() == loop.getHeader() ? dyn_cast<BinaryOperator>(i.getIncomingValueForBlock(latch)) : nullptr;
-    if (!next || next->getOpcode() != Instruction::Add || next->getOperand(0) != &i)
+    if (!next || next->getOpcode() != Instruction::Add || !i.getType()->isIntegerTy(32))
         return nullptr;
+    if (next->getOperand(0) != &i)
+        next->swapOperands();
     auto *step = dyn_cast<ConstantInt>(next->getOperand(1));
-    return step && step->isOne() && i.getType()->isIntegerTy(32) ? next : nullptr;
+    bool known = (step && step->isOne()) || (next->hasNoSignedWrap() && loop.isLoopInvariant(next->getOperand(1)));
+    return known && next->getOperand(0) == &i ? next : nullptr;
 }
 
 // Turns the test of a header into "another round if $0 < $1".
@@ -33,10 +38,10 @@ void normalize(const Loop &loop, Instruction &branch, CmpInst &test) {
         test.swapOperands();
 }
 
-// A counter that must not wrap reaches its end from below, so `!=` means `<`.
+// A counter by 1 that must not wrap reaches its end from below, so `!=` means `<`.
 // TRLC-LINKS: REQ-TC-1641
 void orderByFlags(CmpInst &test, const BinaryOperator &next) {
-    if (test.getPredicate() != CmpInst::ICMP_NE)
+    if (test.getPredicate() != CmpInst::ICMP_NE || !match(next.getOperand(1), PatternMatch::m_One()))
         return;
     if (next.hasNoSignedWrap())
         test.setPredicate(CmpInst::ICMP_SLT);
