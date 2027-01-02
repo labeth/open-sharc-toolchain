@@ -284,6 +284,51 @@ jobs:
           cargo test --release -p sharc-cc \
             --test loop_table --test meeting_pointers --test volatile_order
 
+  cxx:
+    # The C++ front end (tools/sharc-cxx/README.md) with the oldest and the newest LLVM it supports.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: [18, 23]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          ref: ${{ env.SIM_REF }}
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            open-sharc-toolchain -> target
+            open-sharc-sim -> target
+      - name: LLVM ${{ matrix.llvm }} (Ubuntu has 18, apt.llvm.org the newer ones)
+        env:
+          LLVM: ${{ matrix.llvm }}
+        run: |
+          if [ "$LLVM" != 18 ]; then
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+            echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          fi
+          sudo apt-get update
+          sudo apt-get install -y "llvm-$LLVM-dev" "libclang-$LLVM-dev" "clang-$LLVM"
+      - name: build
+        run: |
+          cargo build --release --manifest-path open-sharc-toolchain/Cargo.toml -p sharc-cc
+          cargo build --release --manifest-path open-sharc-sim/Cargo.toml --bin sharc-dbg
+          make -C open-sharc-toolchain/tools/sharc-cxx -j4 LLVM_CONFIG=llvm-config-${{ matrix.llvm }}
+      - name: test
+        run: python3 open-sharc-toolchain/tools/sharc-cxx/tests/check.py -v
+
   rust:
     # The one check of a run (docs/ci.md): every job below passed. The per-push jobs must pass on
     # every event; the weekly ones (WEEKLY, the jobs whose `if:` limits them to schedule and
@@ -292,7 +337,7 @@ jobs:
     # report, not a gate (ADR-TC-STATIC-ANALYSIS), so it is not here.
     name: all tests passed
     if: always()
-    needs: [clippy, test-build, test-shard, wasm, lint, deny, model, quint, bench-release, fuzz, kani]
+    needs: [clippy, test-build, test-shard, cxx, wasm, lint, deny, model, quint, bench-release, fuzz, kani]
     runs-on: ubuntu-latest
     steps:
       - name: every job passed (the weekly ones on schedule and dispatch)

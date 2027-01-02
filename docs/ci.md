@@ -9,6 +9,7 @@
 | `test-build` | compiles every test of the workspace once with the Cargo profile `ci-test` (below) and archives them with `cargo nextest archive`; runs the doctests, which nextest does not |
 | `test-shard` | one job per slice of the archived tests (`--partition slice:k/n`), all running at once; see below |
 | `wasm` | builds the toolchain and Faust as WebAssembly modules and compares what they write with the native tools, byte for byte (docs/wasm.md); Faust's module is kept in the cache until its sources change |
+| `cxx` | builds the C++ front end with the oldest and the newest LLVM it supports (18 from Ubuntu, 23 from apt.llvm.org) and runs its tests in the simulator (tools/sharc-cxx/README.md) |
 | `bench-release` | weekly and on manual dispatch: the `-ffast-math` and `-Os` benchmark budgets (`cargo test --release -p sharc-bench -- --ignored`), the long proofs of division, square root and the 40-bit library, and the random programs of `loop_table`, `meeting_pointers` and `volatile_order` (below) |
 | `deny` | `cargo deny check` (advisories, licences, bans, sources) against `deny.toml` (this repository's licence allow-list), and `check licenses` for every other workspace with a tracked `Cargo.lock` (`fuzz/`) |
 | `model` | builds the engineering-model-go CLIs at a pinned commit and runs `model/generate.sh` (validation at the model's tier) and uploads the rendered documentation as the artifact `model-docs` |
