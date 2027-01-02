@@ -57,13 +57,15 @@ fn base_write_defines_index() {
     let (d, u) = MI::Mov(Some(sharc_cc::mir::Cc::Eq), B0, Reg::R(1)).defs_uses();
     assert!(d.contains(&Reg::I(0)) && u.contains(&Reg::I(0)));
     let (d, u) = MI::CircSet(Reg::I(0), Reg::R(1), Reg::R(2), Reg::R(3)).defs_uses();
-    assert_eq!(d, vec![Reg::I(0), B0, L0]);
-    assert_eq!(u, vec![Reg::R(1), Reg::R(2), Reg::R(3)]);
+    assert_eq!(d, [Reg::I(0), B0, L0]);
+    assert_eq!(u, [Reg::R(1), Reg::R(2), Reg::R(3)]);
     let (d, u) = MI::CircClr(Reg::I(0)).defs_uses();
-    assert_eq!((d, u), (vec![L0], vec![Reg::I(0)]));
+    assert_eq!(d, [L0]);
+    assert_eq!(u, [Reg::I(0)]);
     // Before allocation: only the index register.
     let (d, u) = MI::CircClr(Reg::V(7)).defs_uses();
-    assert_eq!((d, u), (vec![], vec![Reg::V(7)]));
+    assert_eq!(d, []);
+    assert_eq!(u, [Reg::V(7)]);
 }
 
 // TRLC-LINKS: REQ-TC-052

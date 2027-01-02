@@ -14,12 +14,12 @@ fn v(n: u32) -> Reg {
 /// Results first, then operands; a multiply also writes MRF and MRB (PRM 3-25).
 #[test]
 fn operand_layout() {
-    let (mut d, mut u) = (Vec::new(), Vec::new());
+    let (mut d, mut u) = (Regs::default(), Regs::default());
     let regs = [v(0), v(1), v(2), v(3), v(4), v(5)];
     defs_uses(DpKind::Mul, &regs, (&mut d, &mut u));
     assert_eq!(d, [v(0), v(1), Reg::Mr(false), Reg::Mr(true)]);
     assert_eq!(u, [v(2), v(3), v(4), v(5)]);
-    let (mut d, mut u) = (Vec::new(), Vec::new());
+    let (mut d, mut u) = (Regs::default(), Regs::default());
     defs_uses(DpKind::Comp, &regs[..4], (&mut d, &mut u));
     assert!(d.is_empty());
     assert_eq!(u.len(), 4);

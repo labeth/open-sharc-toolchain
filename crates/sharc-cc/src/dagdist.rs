@@ -18,6 +18,7 @@
 //! work moves between them.
 
 use crate::mir::{MFunc, Reg, MI};
+use crate::regs::Regs;
 
 /// How many operations after the stalling one may move ahead of it.
 pub const WINDOW: usize = 16;
@@ -130,13 +131,9 @@ pub(crate) fn stalls<'a>(ops: impl Iterator<Item = &'a MI>) -> u64 {
             let next: Vec<_> = (1..=crate::dag_window())
                 .map(|d| v.get(j + d).copied())
                 .collect();
-            let mul: u64 = next
-                .iter()
-                .enumerate()
-                .filter(|_| mul_dist() && !crate::postsched::enabled())
-                .filter_map(|(d, x)| Some(crate::costsim::mul_fresh_at(v[j], (*x)?, d + 1)))
-                .sum();
-            crate::dag_stall(v[j], &next) + mul
+            let after = next.iter().enumerate();
+            let mul = after.filter_map(|(d, x)| Some(mul_stall_at(v[j], (*x)?, d + 1)));
+            crate::dag_stall(v[j], &next) + mul.sum::<u64>()
         })
         .sum()
 }
@@ -147,12 +144,17 @@ pub(crate) fn stalls<'a>(ops: impl Iterator<Item = &'a MI>) -> u64 {
 /// computes of `p` wrote (crate::costsim::mul_fresh_at; PGR 4-111). Not with crate::postsched
 /// (SHARC+): there every result stall is its business, and this order sees none of the others.
 fn stall_at(p: &MI, x: &MI, d: usize) -> u64 {
-    let mul = if mul_dist() && !crate::postsched::enabled() {
-        crate::costsim::mul_fresh_at(p, x, d)
-    } else {
-        0
-    };
-    crate::dag_stall_at(p, x, d) + mul
+    crate::dag_stall_at(p, x, d) + mul_stall_at(p, x, d)
+}
+
+// TRLC-LINKS: REQ-TC-1333
+/// The part of [`stall_at`] for the operands of a multiplication. The switches are read last:
+/// few pairs of instructions stall so.
+fn mul_stall_at(p: &MI, x: &MI, d: usize) -> u64 {
+    match crate::costsim::mul_fresh_at(p, x, d) {
+        n if n > 0 && !crate::postsched::enabled() && mul_dist() => n,
+        _ => 0,
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1333
@@ -297,8 +299,8 @@ fn parts(mi: &MI) -> &[MI] {
 // TRLC-LINKS: REQ-TC-096
 /// What an instruction touches, for [`depends`].
 struct Touch {
-    defs: Vec<Reg>,
-    uses: Vec<Reg>,
+    defs: Regs,
+    uses: Regs,
     /// Some(stores) for a memory access.
     mem: Option<bool>,
     /// Per flag group (crate::sched::FLAG_ALL): written, read.

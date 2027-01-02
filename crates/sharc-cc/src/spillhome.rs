@@ -45,6 +45,7 @@
 use crate::addrspan::Spans;
 use crate::mir::{Addr, Class, MFunc, Reg, MI};
 use crate::regalloc::{cfg, segments, Cfg};
+use crate::regs::Regs;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Word `off` of the object `root` (a virtual register defined once, in the entry block)
@@ -199,13 +200,13 @@ fn derive_pass(orig: &[MI], set: &mut BTreeSet<u32>, esc: &mut bool) -> bool {
 // TRLC-LINKS: REQ-TC-514
 /// The registers `mi`, which reads a register of `set`, defines as derived pointers, and
 /// whether it lets one escape (a store of one, a call, inline assembly).
-fn derived_defs(mi: &MI, set: &BTreeSet<u32>) -> (Vec<Reg>, bool) {
+fn derived_defs(mi: &MI, set: &BTreeSet<u32>) -> (Regs, bool) {
     let d = mi.defs_uses().0;
     let updates = |a: &Addr| addr_regs(a).into_iter().filter(|r| d.contains(r)).collect();
     match mi {
         MI::Ld(_, _, a) | MI::LdC(_, _, a) => (updates(a), false),
         MI::St(x, _, a) | MI::StC(x, _, a) => (updates(a), is_in(set, x)),
-        MI::Call(_) | MI::CallInd(_) | MI::Asm(_) | MI::Raw(_) => (Vec::new(), true),
+        MI::Call(_) | MI::CallInd(_) | MI::Asm(_) | MI::Raw(_) => (Regs::default(), true),
         _ => (d.clone(), false),
     }
 }

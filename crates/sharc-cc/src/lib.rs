@@ -56,6 +56,7 @@ pub mod pxfwd;
 pub mod racheck;
 pub mod recolor;
 pub mod regalloc;
+pub mod regs;
 pub mod rndmode;
 pub mod sched;
 pub mod seed;
@@ -2500,8 +2501,8 @@ pub(crate) fn is_pm_access(m: &mir::MI) -> bool {
 // TRLC-LINKS: REQ-TC-052, REQ-TC-536
 /// The index and modify registers `m` uses to address memory (conditional accesses too) or
 /// to MODIFY (by an immediate or a modify register), as crate::sched counts them.
-fn addr_uses(m: &mir::MI) -> Vec<mir::Reg> {
-    let mut v = Vec::new();
+fn addr_uses(m: &mir::MI) -> regs::Regs {
+    let mut v = regs::Regs::default();
     for x in mi_parts(m) {
         part_addr_uses(x, &mut v);
     }
@@ -2510,7 +2511,7 @@ fn addr_uses(m: &mir::MI) -> Vec<mir::Reg> {
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-536
 /// Appends the index and modify registers used for addressing by one non-bundle instruction.
-fn part_addr_uses(x: &mir::MI, v: &mut Vec<mir::Reg>) {
+fn part_addr_uses(x: &mir::MI, v: &mut regs::Regs) {
     use mir::{Addr, MI};
     match x {
         MI::Ld(_, _, a)
@@ -2570,18 +2571,22 @@ fn dag_hit(m: &mir::MI, x: &mir::MI) -> bool {
     if matches!(m, mir::MI::Call(_) | mir::MI::CallInd(_)) {
         return false;
     }
-    let defs: Vec<mir::Reg> = mi_parts(m).iter().flat_map(dag_loads).collect();
-    !defs.is_empty() && addr_uses(x).iter().any(|r| defs.contains(r))
+    let uses = addr_uses(x);
+    if uses.is_empty() {
+        return false;
+    }
+    let mut defs = mi_parts(m).iter().flat_map(dag_loads);
+    defs.any(|r| uses.contains(&r))
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-466
 /// The index and modify registers one instruction `p` (no bundle) loads: every write of
 /// one but an access's post-modify update, which stalls nothing (PGR 4-111; sharc-wcet
 /// `pipe::dag_loads`, crate::sched).
-fn dag_loads(p: &mir::MI) -> Vec<mir::Reg> {
+fn dag_loads(p: &mir::MI) -> regs::Regs {
     use mir::{Addr, MI};
     if call_linkage_end(p) {
-        return vec![mir::Reg::I(6), mir::Reg::I(7)];
+        return [mir::Reg::I(6), mir::Reg::I(7)].into_iter().collect();
     }
     let update = match p {
         MI::Ld(_, _, a) | MI::St(_, _, a) | MI::LdC(_, _, a) | MI::StC(_, _, a) => match a {
@@ -2783,11 +2788,12 @@ fn pm_verdicts((calls, pm): &(bool, Vec<(usize, u32)>)) -> Vec<(usize, bool)> {
     use sharc_isa::icache;
     let c = target::machine().pm_conflict();
     let fills: Vec<u32> = pm.iter().map(|p| p.1).collect();
+    let load = icache::SetLoad::of(c, &fills);
     let hit = |a: u32| {
         if calls {
             pm.len() <= icache::capacity(c)
         } else {
-            icache::persistent(c, &fills, a)
+            load.keeps(a)
         }
     };
     pm.iter().map(|(k, a)| (*k, hit(*a))).collect()
@@ -2844,13 +2850,12 @@ fn loop_pm_scoped(
         .collect::<std::collections::BTreeSet<u32>>()
         .into_iter()
         .collect();
+    let load = icache::SetLoad::of(c, &fills);
     let hit = |k: usize| {
         if calls {
             pm.len() <= icache::capacity(c)
         } else {
-            fetches[&k]
-                .iter()
-                .all(|a| icache::persistent(c, &fills, *a))
+            fetches[&k].iter().all(|a| load.keeps(*a))
         }
     };
     pm.iter().map(|(k, _)| (*k, hit(*k))).collect()
@@ -2875,11 +2880,18 @@ fn emitted_words(m: &mir::MI, func: &str) -> u32 {
     if is_marker(m) || matches!(m, mir::MI::LoopEnd(_)) {
         return 0;
     }
-    let text = m.asm(func);
-    if cost_sim() {
-        return costsim::words(&text);
+    let words = || {
+        let text = m.asm(func);
+        if cost_sim() {
+            return costsim::words(&text);
+        }
+        (text.matches(';').count() as u32).max(1)
+    };
+    if m.one_statement() {
+        debug_assert_eq!(words(), 1, "{m:?}");
+        return 1;
     }
-    (text.matches(';').count() as u32).max(1)
+    words()
 }
 
 // TRLC-LINKS: REQ-TC-1311, REQ-TC-1335

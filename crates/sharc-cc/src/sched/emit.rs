@@ -16,6 +16,7 @@ use super::{
 };
 use crate::bundle;
 use crate::mir::{Addr, Cc, Class, Comp, Imm, MFunc, Op1, Op2, Reg, MI};
+use crate::regs::Regs;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where an emitted instance lies: prologue at absolute time T (iteration 0 starts at 0),
@@ -1312,7 +1313,7 @@ fn same_class_vregs(mf: &MFunc, x: Reg, y: Reg) -> bool {
 /// Allows `y` to be defined by an unconditional first definition `j0` followed by optional
 /// conditional refinements (e.g. `y = a; IF cc y = b; x = y`).
 fn coalescible(body: &[MI], k: usize, (x, y): (Reg, Reg)) -> bool {
-    let du: Vec<(Vec<Reg>, Vec<Reg>)> = body.iter().map(|m| m.defs_uses()).collect();
+    let du: Vec<(Regs, Regs)> = body.iter().map(|m| m.defs_uses()).collect();
     let defs_of =
         |r: Reg| -> Vec<usize> { (0..body.len()).filter(|i| du[*i].0.contains(&r)).collect() };
     let ydefs = defs_of(y);
@@ -1369,7 +1370,7 @@ fn regs_outside(mf: &MFunc, (d, e): (usize, usize)) -> BTreeSet<Reg> {
 /// Records virtual registers whose first reference in `body` is a definition in `dd` and
 /// that do not appear in `outside`.
 fn record_local_defs(
-    dd: Vec<Reg>,
+    dd: Regs,
     outside: &BTreeSet<Reg>,
     (seen, local): (&mut BTreeSet<Reg>, &mut BTreeSet<Reg>),
 ) {

@@ -29,6 +29,7 @@
 
 use crate::bundle;
 use crate::mir::{Addr, MFunc, Reg, MI};
+use crate::regs::Regs;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod cache;
@@ -106,8 +107,8 @@ struct Acc {
 #[derive(Clone, Debug)]
 struct Item {
     parts: Vec<MI>,
-    defs: Vec<Reg>,
-    uses: Vec<Reg>,
+    defs: Regs,
+    uses: Regs,
     mem: Vec<Acc>,
     /// A move-only instruction that may move.
     guest: bool,

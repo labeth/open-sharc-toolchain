@@ -13,6 +13,7 @@
 
 use super::{Lifted, Need};
 use crate::mir::{Comp, MFunc, Reg, MI};
+use crate::regs::Regs;
 use crate::sched::FLAG_ALL;
 
 /// Longer runs keep their order (the dependences are pairwise).
@@ -149,8 +150,8 @@ fn flags_read_after(rest: &[MI]) -> bool {
 
 /// What decides which instructions keep their order, flags apart.
 struct Touch {
-    defs: Vec<Reg>,
-    uses: Vec<Reg>,
+    defs: Regs,
+    uses: Regs,
     /// It touches PX or another system register.
     system: bool,
     memory: bool,
