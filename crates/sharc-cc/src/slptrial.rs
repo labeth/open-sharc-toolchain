@@ -142,7 +142,7 @@ pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
         }
         open
     });
-    let out = slpblock::memo::scope(f);
+    let out = slpblock::memo::scope(|| crate::sched::remembering(f));
     if opened {
         if let Some(forms) = FORMS.with(|c| c.borrow_mut().take()) {
             forms.carry();

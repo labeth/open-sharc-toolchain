@@ -38,6 +38,7 @@ mod emit;
 mod entry;
 pub(crate) use entry::adjacent_at_entry;
 mod flags;
+mod graph;
 mod ims;
 mod postmod;
 mod pxrun;
@@ -47,6 +48,7 @@ mod straight;
 
 pub(crate) use deps::straight_deps;
 pub(crate) use emit::const_reg;
+pub(crate) use graph::{scope as remembering, TRIED};
 pub(crate) use straight::{max_latency, View};
 
 // Re-exports for sibling submodules (`entry`, `flags`, `postmod`, `ring`, `straight`).
@@ -189,6 +191,14 @@ thread_local! {
 /// Number of loop bodies skipped for size on this thread so far.
 pub fn skipped_large() -> u64 {
     SKIPPED_LARGE.with(|c| c.get())
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The work of the searches for a modulo schedule on this thread so far: how many times an
+/// instruction was tried for an operation. A count, so a test can bound the compile time of
+/// a program whatever the machine.
+pub fn slots_tried() -> u64 {
+    TRIED.with(|c| c.get())
 }
 
 /// ALU flags AZ, AN, AC, AV, AS, AI, AF: written by every ALU operation (PGR A-17..A-18,

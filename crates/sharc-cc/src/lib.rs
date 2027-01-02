@@ -36,6 +36,7 @@ pub mod hooks;
 mod init_table;
 pub mod ipra;
 pub mod isel;
+mod kept;
 pub mod legalize;
 pub mod listsched;
 pub mod loopcheck;
