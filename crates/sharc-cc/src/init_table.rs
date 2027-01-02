@@ -17,12 +17,13 @@ fn constant(i: &Inst, ty: Type) -> Option<u32> {
 }
 
 // TRLC-LINKS: REQ-TC-1622
-fn computes(i: &Inst, op: Opcode, args: &[Value]) -> bool {
-    i.op == op && i.args == args
+/// Whether `i` is `op` of these results; an instruction without a result is none of them.
+fn computes(i: &Inst, op: Opcode, args: &[Option<Value>]) -> bool {
+    i.op == op && i.args.iter().map(|a| Some(*a)).eq(args.iter().copied())
 }
 
 // TRLC-LINKS: REQ-TC-1622
-fn volatile(i: &Inst, op: Opcode, args: &[Value]) -> bool {
+fn volatile(i: &Inst, op: Opcode, args: &[Option<Value>]) -> bool {
     i.flags.vol && computes(i, op, args)
 }
 
@@ -36,22 +37,22 @@ fn update(code: &[Inst]) -> Option<([u32; 3], usize)> {
     let addr = constant(dst, ptr)?;
     if constant(src, ptr)? != addr
         || read.ty != Some(Type::U32)
-        || !volatile(read, Opcode::Load, &[src.result?])
+        || !volatile(read, Opcode::Load, &[src.result])
     {
         return None;
     }
-    if !computes(and, Opcode::And, &[read.result?, mask.result?]) {
+    if !computes(and, Opcode::And, &[read.result, mask.result]) {
         return None;
     }
     let (bits, value, store, n) = match rest {
-        [x, or, st, ..] if computes(or, Opcode::Or, &[and.result?, x.result?]) => {
-            (constant(x, Type::U32)?, or.result?, st, 8)
+        [x, or, st, ..] if computes(or, Opcode::Or, &[and.result, x.result]) => {
+            (constant(x, Type::U32)?, or.result, st, 8)
         }
-        [st, ..] => (0, and.result?, st, 6),
+        [st, ..] => (0, and.result, st, 6),
         _ => return None,
     };
     let row = [addr, constant(mask, Type::U32)?, bits];
-    volatile(store, Opcode::Store, &[dst.result?, value]).then_some((row, n))
+    volatile(store, Opcode::Store, &[dst.result, value]).then_some((row, n))
 }
 
 // TRLC-LINKS: REQ-TC-1622
@@ -155,4 +156,65 @@ fn update_from_row(b: &mut Builder, p: Value, one: Value) -> Value {
         &[addr, result],
     );
     next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sir::Sig;
+
+    // TRLC-LINKS: REQ-TC-1622
+    /// `n` volatile updates of registers, every second one without bits to set.
+    fn updates_of(n: u32) -> Module {
+        let sig = Sig {
+            params: vec![],
+            ret: None,
+            variadic: false,
+        };
+        let mut b = Builder::new("f", sig);
+        b.func.attrs.opt_size = true;
+        let vol = Flags {
+            vol: true,
+            ..Flags::default()
+        };
+        for k in 0..n {
+            let ptr = Type::Ptr(Space::Dm);
+            let dst = b.iconst(ptr, i64::from(0x2400 + k));
+            let src = b.iconst(ptr, i64::from(0x2400 + k));
+            let load = InstHead::new(Opcode::Load, Some(Type::U32)).flags(vol);
+            let read = b.inst(load, &[src]).unwrap();
+            let mask = b.iconst(Type::U32, 0xF0);
+            let mut value = b.bin(Opcode::And, read, mask);
+            if k % 2 == 0 {
+                let bits = b.iconst(Type::U32, i64::from(k + 1));
+                value = b.bin(Opcode::Or, value, bits);
+            }
+            let store = InstHead::new(Opcode::Store, None).flags(vol);
+            b.inst(store, &[dst, value]);
+        }
+        b.ret(None);
+        let mut m = Module::default();
+        m.funcs.push(b.finish());
+        m
+    }
+
+    // TRLC-LINKS: REQ-TC-1622
+    #[test]
+    fn updates_with_and_without_bits_share_a_table() {
+        let block = &updates_of(16).funcs[0].blocks[0];
+        let (start, words) = updates(block).expect("a table");
+        assert_eq!((start, words.len()), (0, 48));
+        assert_eq!(words[..6], [0x2400, 0xF0, 1, 0x2401, 0xF0, 0]);
+        let mut m = updates_of(16);
+        compact(&mut m);
+        assert_eq!(m.globals.len(), 1);
+    }
+
+    // TRLC-LINKS: REQ-TC-1622
+    #[test]
+    fn few_updates_stay_code() {
+        let mut m = updates_of(15);
+        compact(&mut m);
+        assert!(m.globals.is_empty());
+    }
 }
