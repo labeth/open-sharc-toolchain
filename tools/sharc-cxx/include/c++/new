@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+// Sizes are words, like every size of this compiler.
+#pragma once
+#include <cstddef>
+namespace std {
+struct nothrow_t { explicit nothrow_t() = default; };
+inline constexpr nothrow_t nothrow{};
+}
+void *operator new(size_t);
+void *operator new[](size_t);
+void *operator new(size_t, const std::nothrow_t &) noexcept;
+void *operator new[](size_t, const std::nothrow_t &) noexcept;
+void operator delete(void *) noexcept;
+void operator delete[](void *) noexcept;
+void operator delete(void *, size_t) noexcept;
+void operator delete[](void *, size_t) noexcept;
+// TRLC-LINKS: REQ-TC-1641
+inline void *operator new(size_t, void *p) noexcept { return p; }
+// TRLC-LINKS: REQ-TC-1641
+inline void *operator new[](size_t, void *p) noexcept { return p; }

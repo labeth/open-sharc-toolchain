@@ -20,9 +20,10 @@ requirements:
   category: functional
   appliesTo: [FU-TC-CXX]
   verificationMethods: [test]
-  verificationCriteria: tools/sharc-cxx/tests/check.py runs words, lifetime, streams, planes, scatter and spectrum
-    in simulation, including separate and inline cosine tables. Callback checks use separate test programs
-    with an external application checkout.
+  verificationCriteria: tools/sharc-cxx/tests/check.py runs the programs of tests/cases on the host and, for
+    every processor of sharc-cc and several optimization levels, in simulation, and compares each value.
+    Further tests cover C callers, interrupts, sections, the command line and the refusal of unsupported C++.
+    The CI job cxx runs them with the oldest and the newest supported LLVM.
 - id: REQ-TC-1642
   title: WING bypass in ADSP-21489 simulation
   text: The toolchain shall build WING bypass images that boot in simulation, transfer

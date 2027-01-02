@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+#pragma once
+#include <stdio.h>
+namespace std {
+using ::size_t;
+using ::printf;
+using ::putchar;
+using ::puts;
+using ::snprintf;
+using ::sprintf;
+}

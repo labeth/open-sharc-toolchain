@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+#pragma once
+#include <math.h>
+namespace std {
+template <class T> class complex {
+    T re, im;
+
+  public:
+    using value_type = T;
+    constexpr complex(T re = T(), T im = T()) : re(re), im(im) {}
+    constexpr T real() const { return re; }
+    constexpr T imag() const { return im; }
+    constexpr void real(T x) { re = x; }
+    constexpr void imag(T x) { im = x; }
+    constexpr complex &operator+=(const complex &z) { return *this = *this + z; }
+    constexpr complex &operator-=(const complex &z) { return *this = *this - z; }
+    constexpr complex &operator*=(const complex &z) { return *this = *this * z; }
+    constexpr complex &operator/=(const complex &z) { return *this = *this / z; }
+    friend constexpr complex operator+(const complex &a, const complex &b) { return {a.re + b.re, a.im + b.im}; }
+    friend constexpr complex operator-(const complex &a, const complex &b) { return {a.re - b.re, a.im - b.im}; }
+    friend constexpr complex operator-(const complex &a) { return {-a.re, -a.im}; }
+    // The plain formulas: infinite factors give NaN, and the squares may overflow.
+    friend constexpr complex operator*(const complex &a, const complex &b) {
+        return {a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re};
+    }
+    friend constexpr complex operator/(const complex &a, const complex &b) {
+        T scale = T(1) / (b.re * b.re + b.im * b.im);
+        return {(a.re * b.re + a.im * b.im) * scale, (a.im * b.re - a.re * b.im) * scale};
+    }
+    friend constexpr bool operator==(const complex &a, const complex &b) { return a.re == b.re && a.im == b.im; }
+    friend constexpr bool operator!=(const complex &a, const complex &b) { return !(a == b); }
+};
+template <class T> constexpr T real(const complex<T> &z) { return z.real(); }
+template <class T> constexpr T imag(const complex<T> &z) { return z.imag(); }
+template <class T> constexpr T norm(const complex<T> &z) { return z.real() * z.real() + z.imag() * z.imag(); }
+template <class T> constexpr complex<T> conj(const complex<T> &z) { return {z.real(), -z.imag()}; }
+template <class T> T abs(const complex<T> &z) { return hypotf(z.real(), z.imag()); }
+template <class T> T arg(const complex<T> &z) { return atan2f(z.imag(), z.real()); }
+template <class T> complex<T> polar(T size, T angle) { return {size * cosf(angle), size * sinf(angle)}; }
+template <class T> complex<T> exp(const complex<T> &z) { return polar(T(expf(z.real())), z.imag()); }
+}

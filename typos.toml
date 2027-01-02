@@ -11,7 +11,6 @@ extend-exclude = [
     "crates/adsp2146x-defs/include/",
     "tests/data/",
     "crates/sharc-bench/tests/golden_2146x.txt", # FNV-1a hashes
-    "tools/sharc-cxx/tests/rack-vectors.txt", # hexadecimal settings and PCM samples
     "dsp/renders/",
     "node_modules/",
 ]

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+#pragma once
+#include <stdlib.h>
+namespace std {
+using ::size_t;
+using ::abort;
+using ::abs;
+using ::atoi;
+using ::atol;
+using ::calloc;
+using ::exit;
+using ::free;
+using ::malloc;
+using ::rand;
+using ::realloc;
+using ::srand;
+using ::strtof;
+using ::strtol;
+using ::strtoul;
+}

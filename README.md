@@ -6,7 +6,7 @@ processors (DSPs), written in Rust from the public manuals.
 See [mixer firmware status](docs/status.md) for working targets and remaining gaps.
 
 For experimental freestanding OpenAudioDSP C++ builds, see
-[sharc-cxx](tools/sharc-cxx/README.md). It needs a matching Clang and LLVM installation.
+[sharc-cxx](tools/sharc-cxx/README.md). It needs Clang and LLVM, version 18 to 23.
 
 It turns C (or a [Faust](https://faust.grame.fr) audio program) into a program a SHARC chip can
 boot from: a C compiler, an assembler, a linker and a boot-stream builder, plus tools to

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+#undef assert
+#ifdef NDEBUG
+#define assert(condition) ((void)0)
+#else
+extern "C" [[noreturn]] void __sharc_assert_fail(const char *, const char *, int, const char *);
+#define assert(condition) ((condition) ? (void)0 : __sharc_assert_fail(#condition, __FILE__, __LINE__, ""))
+#endif
