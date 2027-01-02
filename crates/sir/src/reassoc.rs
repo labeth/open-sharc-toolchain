@@ -87,7 +87,7 @@ fn chain(f: &Function, i: &Inst, uses: &BTreeMap<Value, usize>) -> Option<Lin> {
 
 // TRLC-LINKS: REQ-TC-235
 /// How often each value is an operand (instructions and terminators).
-fn use_counts(f: &Function) -> BTreeMap<Value, usize> {
+pub(crate) fn use_counts(f: &Function) -> BTreeMap<Value, usize> {
     let mut n: BTreeMap<Value, usize> = BTreeMap::new();
     for b in &f.blocks {
         let args = b.insts.iter().flat_map(|i| i.args.iter().copied());

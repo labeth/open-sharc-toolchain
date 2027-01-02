@@ -3,6 +3,8 @@
 //! dead-code elimination and removal of unreachable blocks. Every pass preserves the
 //! interpreter semantics.
 
+#[cfg(test)]
+mod address_tests;
 mod cleanup;
 mod div;
 mod guards;
@@ -10,7 +12,10 @@ mod inline;
 mod ipcp;
 mod iv;
 mod licm;
+mod loadearly;
 mod mem;
+mod offsets;
+mod onepointer;
 mod promote;
 mod ptradd;
 mod rem;
@@ -283,6 +288,7 @@ impl Steps<'_> {
     /// After inlining: cleanup, if-conversion, divisions, counted loops.
     fn cleanup(&mut self, f: &mut Function) {
         self.run(f, "mem2reg", mem2reg);
+        self.run(f, "one_pointer", onepointer::one_pointer);
         for _ in 0..3 {
             self.run(f, "fold_constants", fold_constants);
             self.run(f, "combine_offsets", crate::reassoc::combine_offsets);
@@ -434,6 +440,11 @@ impl Steps<'_> {
         self.run(f, "licm", licm);
         // Index chains `i + c1 - c2` that unrolling and promotion left, as `i + c`.
         self.run(f, "combine_offsets", crate::reassoc::combine_offsets);
+        if self.run(f, "int_offsets", offsets::int_offsets) {
+            self.run(f, "dce", dce);
+            self.run(f, "licm", licm);
+        }
+        self.run(f, "load_early", loadearly::load_early);
         self.run(f, "strength_reduce", strength_reduce);
         // Fold separate unsigned-to-offset conversions of the same constant
         // start before comparing streams, or each looks like a distinct root.

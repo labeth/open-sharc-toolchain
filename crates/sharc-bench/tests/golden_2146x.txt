@@ -45,7 +45,7 @@ kernel/Os/faust_comp.c	89270dcbaa148d39
 kernel/Os/faust_eqchain.c	206028441707159d
 kernel/Os/faust_schroeder.c	115d15b28c7d7810
 kernel/Os/faust_string.c	4c1bdafdff3f2485
-kernel/Os/fdn8.c	0e39637fce95ad3f
+kernel/Os/fdn8.c	008f39e8c8259594
 kernel/Os/fir128.c	2fce0aedff4c308f
 kernel/Os/fir_cab.c	514e315ece6cae20
 kernel/Os/fir_cab_pm.c	9ff02c831b5dbc81
