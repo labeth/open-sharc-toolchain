@@ -84,11 +84,8 @@ fn pow2_divisor(i: &Inst, consts: &BTreeMap<Value, i64>) -> Option<(u32, Type)> 
     if ty == Type::F32 {
         // Both the divisor and its exact reciprocal must survive flush-to-zero.
         let exp = (c >> 23) & 255;
-        return (i.op == Opcode::Div
-            && !i.flags.fast
-            && c & 0x7fffff == 0
-            && (1..=253).contains(&exp))
-        .then_some((c, ty));
+        let exact = c & 0x7fffff == 0 && (1..=253).contains(&exp);
+        return (i.op == Opcode::Div && !i.flags.fast && exact).then_some((c, ty));
     }
     let signed = ty == Type::I32;
     (c.is_power_of_two() && !(signed && c == 1 << 31)).then_some((c, ty))

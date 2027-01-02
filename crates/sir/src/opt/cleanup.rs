@@ -11,230 +11,6 @@ use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 // TRLC-LINKS: REQ-TC-204
-/// Thread two successive diamonds testing the same SSA operands. Move the
-/// first join's parameters to the second join only if all uses remain dominated.
-pub(super) fn thread_equal_guards(f: &mut Function) -> bool {
-    use crate::verify::{dominates, idoms};
-    let dom = idoms(f);
-    let preds = f.preds();
-    let block = |b: Block| &f.blocks[b.0 as usize];
-    let exits = |join: Block, yes: Block, no: Block| {
-        let [a, b] = preds[join.0 as usize].as_slice() else {
-            return None;
-        };
-        let other = if *a == no {
-            *b
-        } else if *b == no {
-            *a
-        } else {
-            return None;
-        };
-        if !dominates(&dom, yes, other) {
-            return None;
-        }
-        let Term::Br(t) = &block(other).term else {
-            return None;
-        };
-        let Term::Br(u) = &block(no).term else {
-            return None;
-        };
-        Some((other, t.args.clone(), u.args.clone()))
-    };
-    for (idx, mid) in f.blocks.iter().enumerate() {
-        let [prefix @ .., cmp] = mid.insts.as_slice() else {
-            continue;
-        };
-        let Term::CondBr(c, yes, no) = &mid.term else {
-            continue;
-        };
-        if cmp.op != Opcode::Cmp
-            || cmp.result != Some(*c)
-            || mid.wcet_guard.is_some()
-            || !yes.args.is_empty()
-            || !no.args.is_empty()
-        {
-            continue;
-        }
-        let Some(first) = dom[idx] else { continue };
-        let Term::CondBr(prev, a, b) = &block(first).term else {
-            continue;
-        };
-        if !block(first).insts.iter().any(|i| {
-            i.result == Some(*prev)
-                && i.op == cmp.op
-                && i.imm == cmp.imm
-                && i.args == cmp.args
-                && i.flags == cmp.flags
-        }) {
-            continue;
-        }
-        let m = Block(idx as u32);
-        if [
-            (a.block, first),
-            (b.block, first),
-            (yes.block, m),
-            (no.block, m),
-        ]
-        .iter()
-        .any(|&(child, parent)| preds[child.0 as usize] != [parent] || child == Block(0))
-        {
-            continue;
-        }
-        // A small shared store may consume the join parameter before the
-        // repeated test. Keep it on both paths, in the original order. No
-        // definition from the join may be needed after the split.
-        if !prefix.is_empty() {
-            let Some((_, _, x)) = exits(m, b.block, a.block) else {
-                continue;
-            };
-            let left = a.block;
-            if mid.loop_count.is_some()
-                || prefix.len() > 4
-                || !prefix.iter().all(|i| {
-                    matches!(
-                        i.op,
-                        Opcode::Load | Opcode::PtrAdd | Opcode::Conv | Opcode::Store
-                    )
-                })
-            {
-                continue;
-            }
-            let local: BTreeSet<_> = mid
-                .params
-                .iter()
-                .copied()
-                .chain(mid.insts.iter().filter_map(|i| i.result))
-                .collect();
-            if f.blocks.iter().enumerate().any(|(k, blk)| {
-                k != idx
-                    && blk
-                        .insts
-                        .iter()
-                        .flat_map(|i| &i.args)
-                        .copied()
-                        .chain(blk.term.uses())
-                        .any(|v| local.contains(&v))
-            }) {
-                continue;
-            }
-            let (take, tail) = (yes.clone(), no.clone());
-            let mut copy = mid.clone();
-            copy.insts.pop();
-            copy.term = Term::Br(take);
-            let mut map: BTreeMap<_, _> = copy.params.drain(..).zip(x).collect();
-            for i in &mut copy.insts {
-                if let Some(v) = &mut i.result {
-                    let fresh = f.new_value(f.ty(*v));
-                    map.insert(*v, fresh);
-                    *v = fresh;
-                }
-            }
-            super::util::subst_block(&mut copy, &map);
-            f.blocks[left.0 as usize].insts.extend(copy.insts);
-            f.blocks[left.0 as usize].term = copy.term;
-            f.blocks[idx].insts.pop();
-            f.blocks[idx].term = Term::Br(tail);
-            f.blocks[idx].prob = None;
-            bypass_constant_guard(f, first);
-            merge_blocks(f);
-            return true;
-        }
-        let Term::Br(end) = &block(no.block).term else {
-            continue;
-        };
-        let join = end.block;
-        if dom[join.0 as usize] != Some(m) {
-            continue;
-        }
-        let Some((left, x, y)) = exits(m, a.block, b.block) else {
-            continue;
-        };
-        let Some((right, _, _)) = exits(join, yes.block, no.block) else {
-            continue;
-        };
-        if f.blocks.iter().enumerate().any(|(k, blk)| {
-            blk.insts
-                .iter()
-                .flat_map(|i| &i.args)
-                .copied()
-                .chain(blk.term.uses())
-                .any(|v| {
-                    (v == *c && k != idx)
-                        || (mid.params.contains(&v) && !dominates(&dom, join, Block(k as u32)))
-                })
-        }) {
-            continue;
-        }
-        let (skip, take, tail) = (b.block, yes.clone(), no.clone());
-        let params = std::mem::take(&mut f.blocks[idx].params);
-        f.blocks[join.0 as usize].params.extend(params);
-        for (exit, args) in [(right, x), (tail.block, y)] {
-            let Term::Br(t) = &mut f.blocks[exit.0 as usize].term else {
-                unreachable!()
-            };
-            t.args.extend(args);
-        }
-        f.blocks[skip.0 as usize].term = Term::Br(tail);
-        f.blocks[left.0 as usize].term = Term::Br(take);
-        remove_unreachable(f);
-        return true;
-    }
-    false
-}
-
-// TRLC-LINKS: REQ-TC-204
-/// After threading, the first test may be the only use of a materialized
-/// boolean. Send each constant incoming edge straight to its known target.
-fn bypass_constant_guard(f: &mut Function, first: Block) {
-    let b = &f.blocks[first.0 as usize];
-    let ([p], [cmp], Term::CondBr(c, yes, no)) = (&b.params[..], &b.insts[..], &b.term) else {
-        return;
-    };
-    if first == Block(0)
-        || b.wcet_guard.is_some()
-        || b.loop_count.is_some()
-        || !matches!(f.ty(*p), Type::I32 | Type::U32)
-        || cmp.op != Opcode::Cmp
-        || cmp.result != Some(*c)
-        || cmp.imm != Imm::Cond(Cond::Ne)
-        || cmp.args[0] != *p
-        || !yes.args.is_empty()
-        || !no.args.is_empty()
-        || f.blocks.iter().enumerate().any(|(k, blk)| {
-            k != first.0 as usize
-                && blk
-                    .insts
-                    .iter()
-                    .flat_map(|i| &i.args)
-                    .copied()
-                    .chain(blk.term.uses())
-                    .any(|v| v == *p || v == *c)
-        })
-    {
-        return;
-    }
-    let constants = int_consts(f);
-    let Some(&rhs) = constants.get(&cmp.args[1]) else {
-        return;
-    };
-    let (yes, no) = (yes.clone(), no.clone());
-    for blk in &mut f.blocks {
-        if let Term::Br(t) = &mut blk.term {
-            if t.block == first {
-                if let Some(&lhs) = constants.get(&t.args[0]) {
-                    *t = if lhs as u32 != rhs as u32 {
-                        yes.clone()
-                    } else {
-                        no.clone()
-                    };
-                }
-            }
-        }
-    }
-    remove_unreachable(f);
-}
-
-// TRLC-LINKS: REQ-TC-204
 /// Moves constants defined in blocks that lie on a cycle to the entry block, so loops do
 /// not rematerialise them on every iteration (SHARC computations take no immediates).
 pub fn hoist_loop_constants(f: &mut Function) {
@@ -340,17 +116,21 @@ pub fn simplify(f: &mut Function) {
 }
 
 // TRLC-LINKS: REQ-TC-201
+/// The float load that the cast back of the integer `v` only repeats. Promoted mixed-type
+/// stack slots can wrap a loaded sample in a pair of inverse casts; the load already supplied
+/// an exact 32-bit word.
+fn inverse_cast(f: &Function, v: Value) -> Option<Value> {
+    let def = |v| super::util::def_of(f, v).map(|(b, j)| &f.blocks[b].insts[j]);
+    let inner = def(v).filter(|i| i.op == Opcode::Bitcast)?;
+    let x = inner.args[0];
+    (f.ty(x) == Type::F32 && def(x)?.op == Opcode::Load).then_some(x)
+}
+
+// TRLC-LINKS: REQ-TC-201
 /// The operand instruction `i` only forwards ([`simplify`]), if it is such an identity.
 fn forwarded(f: &Function, i: &Inst, consts: &BTreeMap<Value, i64>) -> Option<Value> {
-    // Promoted mixed-type stack slots can wrap a loaded sample in a pair
-    // of inverse casts. The load already supplied an exact 32-bit word.
     if i.op == Opcode::Bitcast && i.ty == Some(Type::F32) && f.ty(i.args[0]).is_int() {
-        let (b, j) = super::util::def_of(f, i.args[0])?;
-        let inner = &f.blocks[b].insts[j];
-        if inner.op == Opcode::Bitcast && f.ty(inner.args[0]) == Type::F32 {
-            let (b, j) = super::util::def_of(f, inner.args[0])?;
-            return (f.blocks[b].insts[j].op == Opcode::Load).then_some(inner.args[0]);
-        }
+        return inverse_cast(f, i.args[0]);
     }
     let int = i.ty.is_some_and(is_int_or_ptr);
     let plain = int && !i.flags.sat;
@@ -828,7 +608,3 @@ fn keep_indices(vals: &[Value], drop: &[usize]) -> Vec<Value> {
         .map(|(_, v)| *v)
         .collect()
 }
-
-#[cfg(test)]
-#[path = "cleanup_tests.rs"]
-mod tests;

@@ -49,16 +49,10 @@ pub struct Diagnostics {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
 }
-
-// ENGMODEL-LINKS: SM-TC-AS-ASSEMBLE, STATE-AS-OBJECT, STATE-AS-NO-OBJECT, TR-AS-PP-DONE, TR-AS-PP-ERROR, TR-AS-PASS1-DONE, TR-AS-PASS1-ERROR, TR-AS-RELAX-DONE, TR-AS-PASS2-DONE, TR-AS-PASS2-ERROR, EVT-SM-AS-STAGE-DONE, EVT-SM-AS-ERROR
-// TRLC-LINKS: REQ-TC-011, REQ-TC-012
-/// Assemble source text (as if read from `path`). Returns the object only if there was no error.
-pub fn assemble_with_fs(
-    (path, text): (&Path, &str),
-    opts: &Options,
-    fs: &dyn pp::Fs,
-) -> (Option<sharc_obj::Object>, Diagnostics) {
-    let mut p = pp::Pp::new(fs);
+// TRLC-LINKS: REQ-TC-011
+/// The predefined macros of the processor (and only its own), the include directories and the
+/// `-D` macros.
+fn predefine(p: &mut pp::Pp, opts: &Options) {
     let own = opts.cpu.chip().asm_macros;
     for m in sharc_isa::chip::default_macros().1 {
         if !own.contains(m) {
@@ -72,6 +66,18 @@ pub fn assemble_with_fs(
     for (n, v) in &opts.defines {
         p.define(n, v);
     }
+}
+
+// ENGMODEL-LINKS: SM-TC-AS-ASSEMBLE, STATE-AS-OBJECT, STATE-AS-NO-OBJECT, TR-AS-PP-DONE, TR-AS-PP-ERROR, TR-AS-PASS1-DONE, TR-AS-PASS1-ERROR, TR-AS-RELAX-DONE, TR-AS-PASS2-DONE, TR-AS-PASS2-ERROR, EVT-SM-AS-STAGE-DONE, EVT-SM-AS-ERROR
+// TRLC-LINKS: REQ-TC-011, REQ-TC-012
+/// Assemble source text (as if read from `path`). Returns the object only if there was no error.
+pub fn assemble_with_fs(
+    (path, text): (&Path, &str),
+    opts: &Options,
+    fs: &dyn pp::Fs,
+) -> (Option<sharc_obj::Object>, Diagnostics) {
+    let mut p = pp::Pp::new(fs);
+    predefine(&mut p, opts);
     p.run(path, text);
     let mut d = Diagnostics {
         errors: p.errors.clone(),

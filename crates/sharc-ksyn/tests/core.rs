@@ -135,6 +135,24 @@ fn kept_words_stored_before_the_call_have_a_serial_schedule() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-783
+/// The cycles that lane stores add to an emitted body. One on the bit test flag takes its one
+/// instruction. Another one is a DAG register's, in SISD: two mode changes with a slot each and
+/// the store.
+fn lane_store_cycles(cx: &Ctx, cpu: Cpu) -> i32 {
+    let toggle = cpu
+        .machine()
+        .extra(sharc_isa::machine::Extra::SimdModeToggle);
+    let in_sisd = |&o: &usize| {
+        let lane = matches!(
+            cx.g.ops[o].kind,
+            sharc_ksyn::ir::Kind::Store { lane: Some(_), .. }
+        );
+        lane && !cx.tf_lane(o)
+    };
+    (0..cx.g.ops.len()).filter(in_sisd).count() as i32 * (5 + 2 * toggle as i32)
+}
+
 // TRLC-LINKS: REQ-TC-783, REQ-TC-876
 /// The first feasible schedule for each shared and generated description must run
 /// at its II plus the overhead of the lane stores that run in SISD.
@@ -158,20 +176,7 @@ fn core_schedules_run_at_their_ii() {
         let Ok(k) = emit(&cx, &s) else {
             return Ok(());
         };
-        // A lane store on the bit test flag takes its one instruction. Another one is a
-        // DAG register's, in SISD: two mode changes with a slot each and the store.
-        let toggle = cpu
-            .machine()
-            .extra(sharc_isa::machine::Extra::SimdModeToggle);
-        let in_sisd = |&o: &usize| {
-            let lane = matches!(
-                cx.g.ops[o].kind,
-                sharc_ksyn::ir::Kind::Store { lane: Some(_), .. }
-            );
-            lane && !cx.tf_lane(o)
-        };
-        let sisd = (0..cx.g.ops.len()).filter(in_sisd).count() as i32;
-        let expected = ii + sisd * (5 + 2 * toggle as i32);
+        let expected = ii + lane_store_cycles(&cx, cpu);
         let steady = sharc_ksyn::timing::steady(&cx, &k);
         if k.body_cycles == expected && steady == Ok(i64::from(expected)) {
             Ok(())

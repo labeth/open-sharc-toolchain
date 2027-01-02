@@ -404,6 +404,69 @@ impl Stream {
     }
 }
 
+// TRLC-LINKS: REQ-TC-030
+/// The external memory set-up must describe the memory that this processor's boot can start.
+fn check_ext_init(memory: BootMemory, init: &crate::ext::ExtInit) -> Result<(), BuildError> {
+    let described = if init.sdram {
+        BootMemory::Sdram
+    } else {
+        BootMemory::Ddr2
+    };
+    if memory != described {
+        return Err(BuildError(format!(
+            "--ext-init describes {described:?}, and the boot of this processor can start \
+             {memory:?} (ADSP-2146x: DDR2, ADSP-21489: SDRAM)"
+        )));
+    }
+    Ok(())
+}
+
+/// Start of SDRAM bank 0 in normal and instruction words.
+const SDRAM_START: u32 = 0x20_0000;
+
+// TRLC-LINKS: REQ-TC-030
+/// The part of SDRAM bank 0 that the section's load address must stay in (start, end) and the
+/// addresses it takes (ADSP-2148x data sheet rev I, tables 7–8). Overlays have packed
+/// normal-word load addresses, even for code in another view.
+fn sdram_extent(s: &sharc_obj::Section) -> Option<((u32, u64), u64)> {
+    let size = u64::from(s.size);
+    Some(match (s.lma, s.width) {
+        (Some(_), Width::W48 | Width::W40) => ((SDRAM_START, 0x400_0000), size.div_ceil(2) * 3),
+        (Some(_), _) => (
+            (SDRAM_START, 0x400_0000),
+            (size * u64::from(s.width.units())).div_ceil(2),
+        ),
+        (None, Width::W32) => ((SDRAM_START, 0x400_0000), size),
+        (None, Width::W48) => ((SDRAM_START, 0x60_0000), size),
+        (None, Width::W16) => ((0x60_0000, 0x100_0000), size),
+        _ => return None,
+    })
+}
+
+// TRLC-LINKS: REQ-TC-030
+/// A section loaded to SDRAM needs the controller's set-up and must fit in bank 0.
+fn check_sdram(s: &sharc_obj::Section, ready: bool) -> Result<(), BuildError> {
+    let load = s.lma.unwrap_or(s.addr);
+    if load < SDRAM_START {
+        return Ok(());
+    }
+    if !ready {
+        return Err(BuildError(format!("{} needs SDRAM --ext-init", s.name)));
+    }
+    let ((start, end), count) = sdram_extent(s)
+        .ok_or_else(|| BuildError(format!("{}: unsupported SDRAM width", s.name)))?;
+    if load < start || u64::from(load) + count > end {
+        return Err(BuildError(format!("{} is outside SDRAM bank 0", s.name)));
+    }
+    Ok(())
+}
+
+// TRLC-LINKS: REQ-TC-030
+/// Whether section `s` of an executable is sent.
+fn is_loaded(s: &sharc_obj::Section) -> bool {
+    s.flags.alloc && s.size > 0 && s.width != Width::W8
+}
+
 /// Build the stream. `kernel` must be 384 words (the packed 256-instruction kernel), or
 /// empty to build a stream without kernel.
 // TRLC-LINKS: REQ-TC-030
@@ -411,17 +474,7 @@ impl Stream {
 pub fn build(exe: &Object, kernel: &[u32], opts: &Options) -> Result<Built, BuildError> {
     let memory = boot(exe.flags).map_or(BootMemory::None, |b| b.memory);
     if let Some(init) = &opts.ext_init {
-        let described = if init.sdram {
-            BootMemory::Sdram
-        } else {
-            BootMemory::Ddr2
-        };
-        if memory != described {
-            return Err(BuildError(format!(
-                "--ext-init describes {described:?}, and the boot of this processor can start \
-                 {memory:?} (ADSP-2146x: DDR2, ADSP-21489: SDRAM)"
-            )));
-        }
+        check_ext_init(memory, init)?;
     }
     if !kernel.is_empty() && kernel.len() != KERNEL_WORDS {
         return Err(BuildError(format!(
@@ -440,35 +493,9 @@ pub fn build(exe: &Object, kernel: &[u32], opts: &Options) -> Result<Built, Buil
     if let Some(x) = &opts.ext_init {
         st.ext_init(exe, x)?;
     }
-    let sections = exe
-        .sections
-        .iter()
-        .filter(|s| s.flags.alloc && s.size > 0 && s.width != Width::W8);
-    for s in sections {
-        let load = s.lma.unwrap_or(s.addr);
-        if memory == BootMemory::Sdram && load >= 0x20_0000 {
-            if !st.ext_ready {
-                return Err(BuildError(format!("{} needs SDRAM --ext-init", s.name)));
-            }
-            // ADSP-2148x data sheet rev I, tables 7–8. Overlays have packed
-            // normal-word load addresses, even for code in another view.
-            let (start, end, count) = match (s.lma, s.width) {
-                (Some(_), Width::W48 | Width::W40) => {
-                    (0x20_0000, 0x400_0000, u64::from(s.size).div_ceil(2) * 3)
-                }
-                (Some(_), _) => (
-                    0x20_0000,
-                    0x400_0000,
-                    (u64::from(s.size) * u64::from(s.width.units())).div_ceil(2),
-                ),
-                (None, Width::W32) => (0x20_0000, 0x400_0000, u64::from(s.size)),
-                (None, Width::W48) => (0x20_0000, 0x60_0000, u64::from(s.size)),
-                (None, Width::W16) => (0x60_0000, 0x100_0000, u64::from(s.size)),
-                _ => return Err(BuildError(format!("{}: unsupported SDRAM width", s.name))),
-            };
-            if load < start || u64::from(load) + count > end {
-                return Err(BuildError(format!("{} is outside SDRAM bank 0", s.name)));
-            }
+    for s in exe.sections.iter().filter(|s| is_loaded(s)) {
+        if memory == BootMemory::Sdram {
+            check_sdram(s, st.ext_ready)?;
         }
         st.section(s)?;
     }

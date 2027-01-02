@@ -362,10 +362,8 @@ bb0(%0: ptr.dm, %1: u32, %2: i32):
     }
 }
 
-// TRLC-LINKS: REQ-TC-143
-#[test]
-fn guarded_index_distance_excludes_only_disjoint_words() {
-    let src = "global @s: dm 6 = [2, 3, 5, 7, 11, 13]
+/// Loads of `@s` at index `%0` around a store at index `%0 + %1`, below the guard `0 < %1`.
+const GUARDED_INDEX: &str = "global @s: dm 6 = [2, 3, 5, 7, 11, 13]
 func @f(u32, u32) -> i32 export {
 bb0(%0: u32, %1: u32):
   %2: ptr.dm = addr @s
@@ -394,13 +392,18 @@ bb2():
   %20: i32 = const 0
   ret %20
 }";
+
+// TRLC-LINKS: REQ-TC-143
+#[test]
+fn guarded_index_distance_excludes_only_disjoint_words() {
     for (cond, loads, delta, expected) in [
         ("lt", 3, 2, 11),
         ("lt", 3, 1, 6),
         ("lt", 3, u32::MAX, 6), // 1 + delta wraps to word zero
         ("le", 4, 0, 5),
     ] {
-        let mut m = sir::parse_module(&src.replace("cmp.lt", &format!("cmp.{cond}"))).unwrap();
+        let mut m =
+            sir::parse_module(&GUARDED_INDEX.replace("cmp.lt", &format!("cmp.{cond}"))).unwrap();
         sir::opt::load_cse(&mut m.funcs[0]);
         sir::opt::dce(&mut m.funcs[0]);
         sir::verify_module(&m).unwrap();
@@ -745,12 +748,11 @@ fn scattered_words_are_promoted_under_pressure() {
     assert_eq!(spread_loads(64), 0);
 }
 
-// TRLC-LINKS: REQ-TC-143, REQ-TC-213
-#[test]
-fn map_setup_reuse_respects_store_aliases() {
-    for dst in ["s", "out"] {
-        let mut m = sir::parse_module(&format!(
-            "global @s: dm 2
+// TRLC-LINKS: REQ-TC-213
+/// A vector map that stores to `@{dst}` between two loads of `@s`, and a second map.
+fn two_maps(dst: &str) -> String {
+    format!(
+        "global @s: dm 2
 global @out: dm 2
 func @f() -> i32 export {{
 bb0():
@@ -781,8 +783,14 @@ bb6():
   %13: i32 = add %1, %9
   ret %13
 }}"
-        ))
-        .unwrap();
+    )
+}
+
+// TRLC-LINKS: REQ-TC-143, REQ-TC-213
+#[test]
+fn map_setup_reuse_respects_store_aliases() {
+    for dst in ["s", "out"] {
+        let mut m = sir::parse_module(&two_maps(dst)).unwrap();
         let f = &mut m.funcs[0];
         f.attrs.heat = Some(100);
         sir::opt::load_cse(f);

@@ -27,7 +27,7 @@
 
 use crate::compute::{ShiftImm, ShiftOp};
 use crate::dp::DpOp;
-use crate::insn::{Cores, EncodeError, Insn, Kind, Move, Op, Space, Undefined, FORMS};
+use crate::insn::{Cores, EncodeError, Form, Insn, Kind, Move, Op, Space, Undefined, FORMS};
 use crate::Compute;
 use core::fmt;
 
@@ -303,11 +303,9 @@ impl TInsn {
         }
     }
 
-    /// Encode into the MSB-aligned 48-bit frame (as [`Insn::encode`]).
-    // ENGMODEL-LINKS: IF-TC-ISA-API
     // TRLC-LINKS: REQ-TC-091, REQ-TC-131
-    pub fn encode(&self) -> Result<u64, EncodeError> {
-        let f = self.insn.form();
+    /// An error when this processor lacks the form or the instruction.
+    fn check_available(&self, f: &Form) -> Result<(), EncodeError> {
         if !f.cores.has(self.cpu.core().cores()) {
             return Err(EncodeError::Invalid("form not available on this processor"));
         }
@@ -316,6 +314,15 @@ impl TInsn {
                 "instruction not available on the ADSP-2137x",
             ));
         }
+        Ok(())
+    }
+
+    /// Encode into the MSB-aligned 48-bit frame (as [`Insn::encode`]).
+    // ENGMODEL-LINKS: IF-TC-ISA-API
+    // TRLC-LINKS: REQ-TC-091, REQ-TC-131
+    pub fn encode(&self) -> Result<u64, EncodeError> {
+        let f = self.insn.form();
+        self.check_available(f)?;
         if !f.cores.has(Cores::C214XX) {
             let v = codec::fields(self)?;
             return Ok(f.pack(&v)? | (self.insn.reserved & f.reserved_mask()));
@@ -375,6 +382,28 @@ fn plus_do(w: u64, mut t: TInsn) -> TInsn {
     t
 }
 
+// TRLC-LINKS: REQ-TC-091
+/// Decode for the ADSP-2137x: the 2146x instructions without VISA and the later additions.
+fn decode_2137x(w: u64, space: Space, cpu: Cpu) -> Result<TInsn, Undefined> {
+    let i = crate::insn::decode(w, space)?;
+    if space == Space::Visa || missing_on_2137x(&i).is_some() {
+        return Err(Undefined { word: w, space });
+    }
+    Ok(TInsn::new(cpu, i))
+}
+
+// TRLC-LINKS: REQ-TC-091, REQ-TC-131
+/// The word `w` read as form `f` of a SHARC+ processor.
+fn build_plus(f: &Form, w: u64, cpu: Cpu) -> Option<TInsn> {
+    let v = f.extract(w);
+    let reserved = w & f.reserved_mask();
+    if f.cores.has(Cores::C214XX) {
+        crate::insn::build(f, &v, reserved).map(|i| plus_do(w, TInsn::new(cpu, i)))
+    } else {
+        codec::build(f, &v, reserved).map(|(insn, ext)| TInsn { cpu, insn, ext })
+    }
+}
+
 /// Decode the instruction at the top of the 48-bit frame `w` for `cpu`. For the ADSP-2146x
 /// this is [`crate::decode`].
 // ENGMODEL-LINKS: IF-TC-ISA-API
@@ -384,30 +413,15 @@ pub fn decode(w: u64, space: Space, cpu: Cpu) -> Result<TInsn, Undefined> {
         return crate::insn::decode(w, space).map(|i| TInsn::new(cpu, i));
     }
     if cpu.core() == Core::Sharc2137x {
-        let i = crate::insn::decode(w, space)?;
-        if space == Space::Visa || missing_on_2137x(&i).is_some() {
-            return Err(Undefined { word: w, space });
-        }
-        return Ok(TInsn::new(cpu, i));
+        return decode_2137x(w, space, cpu);
     }
     let w = w & 0xFFFF_FFFF_FFFF;
     let on = cpu.core().cores();
-    for f in FORMS {
-        if !f.matches_on(w, space, on) {
-            continue;
-        }
-        let v = f.extract(w);
-        let reserved = w & f.reserved_mask();
-        let t = if f.cores.has(Cores::C214XX) {
-            crate::insn::build(f, &v, reserved).map(|i| plus_do(w, TInsn::new(cpu, i)))
-        } else {
-            codec::build(f, &v, reserved).map(|(insn, ext)| TInsn { cpu, insn, ext })
-        };
-        if let Some(t) = t {
-            return Ok(t);
-        }
-    }
-    Err(Undefined { word: w, space })
+    FORMS
+        .iter()
+        .filter(|f| f.matches_on(w, space, on))
+        .find_map(|f| build_plus(f, w, cpu))
+        .ok_or(Undefined { word: w, space })
 }
 
 // TRLC-LINKS: REQ-TC-091, REQ-TC-040

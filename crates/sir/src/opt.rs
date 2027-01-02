@@ -5,6 +5,7 @@
 
 mod cleanup;
 mod div;
+mod guards;
 mod inline;
 mod ipcp;
 mod iv;
@@ -237,6 +238,22 @@ impl Steps<'_> {
         }
     }
 
+    // ENGMODEL-LINKS: DO-TC-PASS-STEP
+    // TRLC-LINKS: REQ-TC-203
+    /// Runs `pass` on the module and reports it as `name`.
+    fn module(&mut self, m: &mut Module, name: &str, pass: impl FnOnce(&mut Module)) {
+        let Some(o) = self.obs.as_mut() else {
+            return pass(m);
+        };
+        let before = m.clone();
+        pass(m);
+        o(&OptEvent::Module {
+            pass: name,
+            before: &before,
+            after: m,
+        });
+    }
+
     // TRLC-LINKS: REQ-TC-207
     /// `if_convert` and, if it changed anything, the cleanup after it.
     fn if_convert(&mut self, f: &mut Function, simplify_after: bool) {
@@ -309,9 +326,12 @@ impl Steps<'_> {
     /// keeps) and the cleanup after it.
     fn unroll(&mut self, f: &mut Function) {
         self.split_streams(f);
-        let small = f.attrs.unroll() && self.run(f, "unroll_small_loops", unroll_small_loops);
+        if !f.attrs.unroll() {
+            return;
+        }
+        let small = self.run(f, "unroll_small_loops", unroll_small_loops);
         // Nested and multi-block loops with constant trips, outer loops first.
-        let full = f.attrs.unroll() && self.run(f, "full_unroll", crate::unroll::full_unroll);
+        let full = self.run(f, "full_unroll", crate::unroll::full_unroll);
         if small || full {
             self.run(f, "remove_unreachable", remove_unreachable);
             self.run(f, "fold_constants", fold_constants);
@@ -319,7 +339,7 @@ impl Steps<'_> {
             self.run(f, "dce", dce);
         }
         // Inlining can expose constant field offsets even when the loop stays rolled.
-        if f.attrs.unroll() && self.run(f, "split_slots", crate::unroll::split_slots) {
+        if self.run(f, "split_slots", crate::unroll::split_slots) {
             self.run(f, "mem2reg", mem2reg);
             self.run(f, "dce", dce);
         } else if !(small || full) {
@@ -474,25 +494,35 @@ impl Steps<'_> {
     // ENGMODEL-LINKS: STATE-SIROPT-LATE, TR-SIROPT-LOOPS-DONE, TR-SIROPT-FIRST-MEMORY-DONE, TR-SIROPT-REVERSION, TR-SIROPT-NO-VERSION, TR-SIROPT-SECOND-MEMORY-DONE, EVT-SM-SIROPT-LOOPS-DONE, EVT-SM-SIROPT-MEMORY-DONE, EVT-SM-SIROPT-REVERSION, EVT-SM-SIROPT-NO-VERSION
     // TRLC-LINKS: REQ-TC-053, REQ-TC-177, REQ-TC-178, REQ-TC-303, REQ-TC-200
     /// The per-function pipeline after inlining.
-    fn function(&mut self, f: &mut Function, tables: &BTreeMap<&str, &[InitWord]>) {
-        if !tables.is_empty() {
-            self.run(f, "fold_coefficients", |f| {
-                mem::fold_coefficients(f, tables, 1)
-            });
-        }
+    fn function(&mut self, f: &mut Function, tables: &ConstTables) {
+        self.coefficients(f, tables, 1);
         self.cleanup(f);
         self.unroll(f);
         // Section indices become constant only after unrolling a cascade.
         // Keep short tap tables in memory: materializing two or three
         // constants here costs more than the bundled loads it replaces.
-        if !tables.is_empty()
-            && self.run(f, "fold_coefficients", |f| {
-                mem::fold_coefficients(f, tables, 4)
-            })
-        {
+        if self.coefficients(f, tables, 4) {
             self.run(f, "simplify", simplify);
             self.run(f, "dce", dce);
         }
+        let assume = self.loops_and_memory(f);
+        self.scalars(f);
+        self.late(f, &assume);
+    }
+
+    // TRLC-LINKS: REQ-TC-204
+    /// Reads of constant tables of at least `min_words` words as constants.
+    fn coefficients(&mut self, f: &mut Function, tables: &ConstTables, min_words: usize) -> bool {
+        !tables.is_empty()
+            && self.run(f, "fold_coefficients", |f| {
+                mem::fold_coefficients(f, tables, min_words)
+            })
+    }
+
+    // TRLC-LINKS: REQ-TC-053, REQ-TC-177, REQ-TC-178, REQ-TC-200
+    /// Loop-invariant code, loop versioning, promotion, rings and induction variables. Returns
+    /// what the tests of the versioned loops proved.
+    fn loops_and_memory(&mut self, f: &mut Function) -> Assumed {
         self.run(f, "licm", licm);
         // Bounds that licm made loop-invariant (`k <= f->n`).
         self.run(f, "canon_loops", crate::canon::canon_loops);
@@ -516,6 +546,12 @@ impl Steps<'_> {
             // pointers).
             self.run(f, "ring_idioms", crate::ring::ring_idioms);
         }
+        assume
+    }
+
+    // TRLC-LINKS: REQ-TC-200, REQ-TC-412, REQ-TC-610
+    /// Delay-line taps, selects and flags that promotion exposed.
+    fn scalars(&mut self, f: &mut Function) {
         // Delay-line taps of the promoted positions: masked indices without inner masks,
         // mirrored lines read from one anchor (ADR-TC-DELAYTAP-MIRROR); with
         // `SIR_SHARE_OFFSETS=1`, one `x + c` for the taps `(x - y) + c` of one position.
@@ -534,6 +570,12 @@ impl Steps<'_> {
         if self.run(f, "bool_arith", crate::boolarith::bool_arith) | ranged {
             self.run(f, "dce", dce);
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-200, REQ-TC-303, REQ-TC-512
+    /// The last passes: loops in their final form, words that stay in memory, event branches
+    /// and compares.
+    fn late(&mut self, f: &mut Function, assume: &Assumed) {
         // Bounds that promotion and versioning made loop-invariant.
         self.run(f, "canon_loops", crate::canon::canon_loops);
         // Old counters that a trip counter replaced and strength reduction emptied.
@@ -554,13 +596,27 @@ impl Steps<'_> {
         // Interleave matched isomorphic independent lane chains before compare remat/isel.
         if f.attrs.simd() && !crate::laneinterleave::disabled() {
             self.run(f, "lane_interleave", |f| {
-                crate::laneinterleave::interleave_lanes_assuming(f, &assume)
+                crate::laneinterleave::interleave_lanes_assuming(f, assume)
             });
         }
         // Flags that cross blocks as compares at their uses (sharc-cc defers them there).
         self.run(f, "remat_compares", crate::cmpremat::remat_compares);
-        self.run(f, "thread_equal_guards", cleanup::thread_equal_guards);
+        self.run(f, "thread_equal_guards", guards::thread_equal_guards);
     }
+}
+
+/// The words of constant global tables by name.
+type ConstTables<'a> = BTreeMap<&'a str, &'a [InitWord]>;
+
+// TRLC-LINKS: REQ-TC-204
+/// The tables whose words nothing outside the module can read, place or change.
+fn const_tables(globals: &[Global]) -> ConstTables<'_> {
+    globals
+        .iter()
+        .filter(|g| g.readonly && !g.export)
+        .filter(|g| !g.wide && g.section.is_none())
+        .filter_map(|g| Some((g.name.as_str(), g.init.as_deref()?)))
+        .collect()
 }
 
 // ENGMODEL-LINKS: DO-TC-LOOP-FACTS
@@ -614,41 +670,19 @@ pub fn optimize_with_imports(
             f.attrs.broken = Some(why.clone());
         }
     }
-    let before = st.obs.as_ref().map(|_| m.clone());
-    if let Some((names, limit)) = imports {
-        inline::inline_with_limits(m, limit.max(INLINE_MAX), |name| names.contains(name));
-    } else {
-        inline::inline_with_limits(m, inline::INLINE_MARKED_MAX, |_| false);
-    }
-    if let (Some(o), Some(before)) = (st.obs.as_mut(), before) {
-        o(&OptEvent::Module {
-            pass: "inline_calls",
-            before: &before,
-            after: m,
-        });
-    }
-    match st.obs.as_mut() {
-        Some(o) => {
-            let before = m.clone();
-            specialize_calls(m);
-            o(&OptEvent::Module {
-                pass: "specialize_calls",
-                before: &before,
-                after: m,
-            });
-            // The functions now call copies that the module did not have.
-            st.ctx = Some(m.clone());
+    st.module(m, "inline_calls", |m| {
+        if let Some((names, limit)) = imports {
+            inline::inline_with_limits(m, limit.max(INLINE_MAX), |name| names.contains(name));
+        } else {
+            inline::inline_with_limits(m, inline::INLINE_MARKED_MAX, |_| false);
         }
-        None => {
-            specialize_calls(m);
-        }
-    }
-    let tables: BTreeMap<_, _> = m
-        .globals
-        .iter()
-        .filter(|g| g.readonly && !g.export && !g.wide && g.section.is_none())
-        .filter_map(|g| Some((g.name.as_str(), g.init.as_deref()?)))
-        .collect();
+    });
+    st.module(m, "specialize_calls", |m| {
+        specialize_calls(m);
+    });
+    // The functions now call copies that the module did not have.
+    st.ctx = st.obs.as_ref().map(|_| m.clone());
+    let tables = const_tables(&m.globals);
     for f in &mut m.funcs {
         guarded(f, |f| st.function(f, &tables));
     }

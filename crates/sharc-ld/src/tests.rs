@@ -322,36 +322,50 @@ fn overflow_accounts_for_absolute_alignment_and_exact_fits() {
     }
 }
 
+// TRLC-LINKS: REQ-TC-058
+/// A zero-filled section of `size` normal words.
+fn bss(name: &str, size: u32) -> Section {
+    let mut bss = data(name, Width::W32);
+    bss.flags.nobits = true;
+    bss.size = size;
+    bss
+}
+
 // TRLC-LINKS: REQ-TC-058, REQ-TC-060
-#[test]
-fn bss_range_table_tracks_each_input_and_keeps_legacy_bounds() {
-    let mut first = Object {
-        sections: vec![filled(code(".text"), 1)],
+/// Two objects with zero-filled sections, one of a name that both have; the first asks for the
+/// table of ranges.
+fn bss_inputs() -> [Input; 2] {
+    let first = Object {
+        sections: vec![
+            filled(code(".text"), 1),
+            bss(".bss", 4),
+            bss(".bss._a", 3000),
+            bss(".bss._empty", 0),
+        ],
         symbols: vec![global("_start", 0, 0), undef("__sharc_bss_ranges")],
         ..Default::default()
     };
-    for (name, size) in [(".bss", 4), (".bss._a", 3000), (".bss._empty", 0)] {
-        let mut bss = data(name, Width::W32);
-        bss.flags.nobits = true;
-        bss.size = size;
-        first.sections.push(bss);
-    }
-    let mut second = Object::default();
-    let mut bss = data(".bss._a", Width::W32);
-    bss.flags.nobits = true;
-    bss.size = 3000;
-    second.sections.push(bss);
+    let second = Object {
+        sections: vec![bss(".bss._a", 3000)],
+        ..Default::default()
+    };
+    [
+        Input {
+            name: "a.o".into(),
+            obj: first,
+        },
+        Input {
+            name: "b.o".into(),
+            obj: second,
+        },
+    ]
+}
+
+// TRLC-LINKS: REQ-TC-058, REQ-TC-060
+#[test]
+fn bss_range_table_tracks_each_input_and_keeps_legacy_bounds() {
     let out = link(
-        &[
-            Input {
-                name: "a.o".into(),
-                obj: first,
-            },
-            Input {
-                name: "b.o".into(),
-                obj: second,
-            },
-        ],
+        &bss_inputs(),
         &MemoryMap::parse(memory::ADSP21371).unwrap(),
         &Options::default(),
     )
@@ -379,10 +393,15 @@ fn bss_range_table_tracks_each_input_and_keeps_legacy_bounds() {
             3000
         ]
     );
-    assert_eq!(sym("__sharc_bss_ranges"), table.addr);
-    assert_eq!(sym("__sharc_bss_ranges_end"), table.addr + 6);
-    assert_eq!(sym("__start_bss"), sec(".bss").addr);
-    assert_eq!(sym("__stop_bss"), sec(".bss").addr + 4);
+    let legacy = sec(".bss").addr;
+    for (name, value) in [
+        ("__sharc_bss_ranges", table.addr),
+        ("__sharc_bss_ranges_end", table.addr + 6),
+        ("__start_bss", legacy),
+        ("__stop_bss", legacy + 4),
+    ] {
+        assert_eq!(sym(name), value, "{name}");
+    }
 }
 
 /// An orphan (no `place` matches) is an error naming it and its kind when the memory file has

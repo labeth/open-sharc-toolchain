@@ -12,13 +12,15 @@
 //! unique suffix (`.N`).
 
 use crate::ast::*;
-use crate::types::{FixedKind, FloatKind, IntKind, Type as CType, TypeKind};
+use crate::types::{FixedKind, FloatKind, FuncType, IntKind, Type as CType, TypeKind};
 use sir::build::{Builder, InstHead};
 use sir::{Block, Cond, Flags, Imm, InitWord, Opcode, Sig, Space, Type, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod fixed;
 mod floatabi;
+mod lookup;
+mod streams;
 
 /// A lowering error (construct not supported yet).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +118,21 @@ pub struct Lowering {
 }
 
 // TRLC-LINKS: REQ-TC-051
+/// Adds the functions that block `b` calls without a constant argument to `busy`.
+fn note_variable_calls(b: &sir::BlockData, busy: &mut BTreeSet<String>) {
+    let mut constants = BTreeSet::new();
+    for i in &b.insts {
+        if i.op == Opcode::Const {
+            constants.insert(i.result.unwrap());
+        }
+        let variable = !i.args.iter().any(|v| constants.contains(v));
+        if let (Opcode::Call, Imm::Sym(name, _), true) = (i.op, &i.imm, variable) {
+            busy.insert(name.clone());
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-051
 /// Lowers a translation unit as `how` says.
 pub fn lower_as(tu: &TranslationUnit, how: Lowering) -> R<sir::Module> {
     let mut cx = Cx {
@@ -137,18 +154,8 @@ pub fn lower_as(tu: &TranslationUnit, how: Lowering) -> R<sir::Module> {
     let mut busy = BTreeSet::new();
     for f in &tu.functions {
         let func = FnLower::lower(&mut cx, f)?;
-        for block in func.blocks.iter().filter(|b| b.insts.len() > 16) {
-            let mut constants = BTreeSet::new();
-            for i in &block.insts {
-                if i.op == Opcode::Const {
-                    constants.insert(i.result.unwrap());
-                } else if let (Opcode::Call, Imm::Sym(name, _)) = (i.op, &i.imm) {
-                    if !i.args.iter().any(|v| constants.contains(v)) {
-                        busy.insert(name.clone());
-                    }
-                }
-            }
-        }
+        let large = func.blocks.iter().filter(|b| b.insts.len() > 16);
+        large.for_each(|b| note_variable_calls(b, &mut busy));
         cx.m.funcs.push(func);
     }
     for (f, def) in cx.m.funcs.iter_mut().zip(&tu.functions) {
@@ -499,6 +506,22 @@ fn fast_interrupt(fsym: &Symbol) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-051, REQ-TC-053
+/// The target options of a function under an optimisation pragma (`size`: for space). A speed
+/// region in a size-oriented unit keeps shared call sequences.
+fn fn_target(mut target: Target, size: Option<bool>, attrs: &mut sir::FuncAttrs) -> Target {
+    let Some(size) = size else { return target };
+    if !size && target.opt_size {
+        attrs.compact_calls = true;
+        target.no_unroll = true;
+        target.no_version = true;
+        target.no_inline = true;
+    }
+    target.opt_size = size;
+    target.no_opt = false;
+    target
+}
+
+// TRLC-LINKS: REQ-TC-051, REQ-TC-053
 /// The attributes of the function `fsym` from its declaration and the target options.
 fn set_fn_attrs(attrs: &mut sir::FuncAttrs, fsym: &Symbol, t: &Target) {
     attrs.export = fsym.linkage == Linkage::External;
@@ -530,6 +553,19 @@ fn set_fn_attrs(attrs: &mut sir::FuncAttrs, fsym: &Symbol, t: &Target) {
             .any(|a| a.name.trim_matches('_') == "always_inline");
     attrs.section = fsym.section.clone();
 }
+
+// TRLC-LINKS: REQ-TC-051
+/// At most one output, or two in data registers.
+fn supported_outputs(a: &AsmStmt) -> bool {
+    match &a.outputs[..] {
+        [] | [_] => true,
+        pair @ [_, _] => pair.iter().all(|(c, _)| c.trim().ends_with('r')),
+        _ => false,
+    }
+}
+
+/// An output operand of an `asm`: its lvalue, C type and `sir` type.
+type AsmOutput = (LVal, CType, Type);
 
 /// The `init; cond; step` of a `for` statement.
 type ForHead<'s> = (Option<&'s Stmt>, Option<&'s Expr>, Option<&'s Expr>);
@@ -657,28 +693,28 @@ struct FnLower<'c, 'a> {
     sret: Option<Value>,
     ret_ty: Option<Type>,
     is_main: bool,
-    entry_slots: Vec<sir::Inst>,
     va_area: Option<Value>,
 }
 
 impl<'c, 'a> FnLower<'c, 'a> {
+    // TRLC-LINKS: REQ-TC-051
+    /// A stack slot for each local object.
+    fn local_slots(&mut self, locals: &[SymbolId]) {
+        for l in locals {
+            let s = self.cx.tu.sym(*l);
+            let align = self.cx.tu.align_of(&s.ty).max(s.align.unwrap_or(1));
+            let slot = self.slot_aligned(self.cx.size(&s.ty), align);
+            self.locals.insert(*l, slot);
+        }
+    }
+
     // TRLC-LINKS: REQ-TC-051
     fn lower(cx: &'c mut Cx<'a>, f: &FunctionDef) -> R<sir::Function> {
         let fsym = cx.tu.sym(f.sym);
         let sig = cx.sig_of(&fsym.ty).map_err(|e| cx.err(f.loc, &e))?;
         let name = cx.names[&f.sym].clone();
         let mut b = Builder::new(&name, sig.clone());
-        let mut target = cx.tu.target;
-        if let Some(size) = f.pragma_size {
-            if !size && target.opt_size {
-                b.func.attrs.compact_calls = true;
-                target.no_unroll = true;
-                target.no_version = true;
-                target.no_inline = true;
-            }
-            target.opt_size = size;
-            target.no_opt = false;
-        }
+        let target = fn_target(cx.tu.target, f.pragma_size, &mut b.func.attrs);
         set_fn_attrs(&mut b.func.attrs, fsym, &target);
         let body_block = b.block();
         let ft = fsym.ty.func().unwrap().clone();
@@ -694,48 +730,41 @@ impl<'c, 'a> FnLower<'c, 'a> {
             sret: None,
             ret_ty: sig.ret,
             is_main: fsym.name == "main",
-            entry_slots: Vec::new(),
             va_area: None,
         };
-        me.params(f, &ft.ret);
+        me.params(f, &ft)?;
         if sig.variadic {
             let v =
                 me.b.intrin("va.start", Some(Type::Ptr(Space::Dm)), &[])
                     .unwrap();
             me.va_area = Some(v);
         }
-        for l in &f.locals {
-            let s = me.cx.tu.sym(*l);
-            let align = me.cx.tu.align_of(&s.ty).max(s.align.unwrap_or(1));
-            let slot = me.slot_aligned(me.cx.size(&s.ty), align);
-            me.locals.insert(*l, slot);
-        }
+        me.local_slots(&f.locals);
         me.b.br(body_block, &[]);
         me.b.switch_to(body_block);
         me.stmt(&f.body)?;
         me.fall_off_end();
         let mut func = me.b.finish();
-        // Stack slots were appended at the end of the entry block's instruction list before
-        // the `br`; move them to the front so they dominate everything.
-        let _ = &me.entry_slots;
         func.attrs.variadic = sig.variadic;
         Ok(func)
     }
 
     // TRLC-LINKS: REQ-TC-051
     /// Parameters: aggregates arrive by address (callee owns the copy made by the caller);
-    /// scalars are stored into slots. An aggregate result `ret` takes a hidden first one.
-    fn params(&mut self, f: &FunctionDef, ret: &CType) {
+    /// scalars are stored into slots. An aggregate result takes a hidden first one. `ft` has
+    /// the types that the caller passes, for a K&R definition the promoted ones.
+    fn params(&mut self, f: &FunctionDef, ft: &FuncType) -> R<()> {
         let mut k = 0;
-        if !ret.is_void() && self.cx.scalar(ret).is_none() {
+        if !ft.ret.is_void() && self.cx.scalar(&ft.ret).is_none() {
             self.sret = Some(self.b.param(0));
             k = 1;
         }
-        for p in &f.params {
+        for (p, passed) in f.params.iter().zip(&ft.params) {
             let ps = self.cx.tu.sym(*p);
             let v = self.b.param(k);
             k += 1;
             let local = if self.cx.scalar(&ps.ty).is_some() {
+                let v = self.passed_value(v, passed, &ps.ty)?;
                 let slot = self.slot_of(&ps.ty);
                 // The slot of a 40-bit parameter is aligned: one long-word store.
                 let flags = Flags {
@@ -750,6 +779,22 @@ impl<'c, 'a> FnLower<'c, 'a> {
             };
             self.locals.insert(*p, local);
         }
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The argument `v` of type `passed` as the value of a parameter of type `t`, converted
+    /// as if by assignment (6.9.1p10).
+    fn passed_value(&mut self, v: Value, passed: &CType, t: &CType) -> R<Value> {
+        let boolean = |t: &CType| matches!(t.kind, TypeKind::Int(IntKind::Bool));
+        if boolean(t) && !boolean(passed) {
+            let c = self.nonzero(v)?;
+            return Ok(self.b.conv(c, int_type(IntKind::Bool)));
+        }
+        Ok(match self.cx.scalar(t) {
+            Some(st) => self.coerce(v, st),
+            None => v,
+        })
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -896,6 +941,22 @@ impl<'c, 'a> FnLower<'c, 'a> {
     // ---------------------------------------------------------------- statements
 
     // TRLC-LINKS: REQ-TC-051
+    /// A block; `restricted` holds its own restrict declarations meanwhile.
+    fn compound(&mut self, stmts: &[Stmt]) -> R<()> {
+        let outer = std::mem::take(&mut self.restricted);
+        for x in stmts {
+            self.stmt(x)?;
+            if let StmtKind::Decl(ds) = &x.kind {
+                let restrict = |id: &SymbolId| self.cx.tu.sym(*id).ty.quals.is_restrict;
+                let declared = ds.iter().map(|d| d.sym).filter(restrict);
+                self.restricted.extend(declared);
+            }
+        }
+        self.restricted = outer;
+        Ok(())
+    }
+
+    // TRLC-LINKS: REQ-TC-051
     fn stmt(&mut self, s: &Stmt) -> R<()> {
         if self.b.is_terminated() {
             // Code after return/break/goto: may still be reached through labels.
@@ -903,21 +964,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         }
         self.debug_loc(s);
         match &s.kind {
-            StmtKind::Compound(v) => {
-                let outer = std::mem::take(&mut self.restricted);
-                for x in v {
-                    self.stmt(x)?;
-                    if let StmtKind::Decl(ds) = &x.kind {
-                        self.restricted.extend(
-                            ds.iter()
-                                .map(|d| d.sym)
-                                .filter(|&id| self.cx.tu.sym(id).ty.quals.is_restrict),
-                        );
-                    }
-                }
-                self.restricted = outer;
-                Ok(())
-            }
+            StmtKind::Compound(v) => self.compound(v),
             StmtKind::Decl(ds) => self.decl(ds),
             StmtKind::Expr(e) => self.rvalue(e).map(drop),
             StmtKind::Null => Ok(()),
@@ -1102,91 +1149,17 @@ impl<'c, 'a> FnLower<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// Interleave or deinterleave restricted streams: copy between frame[k]
-    /// and row[i], then frame += width. Only use restrict declarations
-    /// from the same block: a nested restricted pointer may derive from an outer one.
-    fn separate_streams(&self, cond: Option<&Expr>, step: Option<&Expr>, body: &Stmt) -> bool {
-        use ExprKind::*;
-        fn bare(mut e: &Expr) -> &ExprKind {
-            while let Cast(_, inner) = &e.kind {
-                e = inner;
-            }
-            &e.kind
+    /// The compare by which header `h` chooses between the body `bd` and the exit `x`.
+    fn loop_test(&mut self, h: Block, (bd, x): (Block, Block)) -> Option<&mut sir::Inst> {
+        let header = &mut self.b.func.blocks[h.0 as usize];
+        let sir::Term::CondBr(c, yes, no) = &header.term else {
+            return None;
+        };
+        if (yes.block, no.block) != (bd, x) {
+            return None;
         }
-        fn indexed(e: &Expr) -> Option<(SymbolId, &ExprKind)> {
-            let Deref(ptr) = bare(e) else { return None };
-            let PtrAdd(base, index) = &ptr.kind else {
-                return None;
-            };
-            let Var(id) = bare(base) else { return None };
-            Some((*id, bare(index)))
-        }
-        // The scheduler applies this fact to the entire hardware loop, so
-        // neither the test nor the latch may introduce another memory stream.
-        let Some(Binary(BinOp::Lt, iv, bound)) = cond.map(bare) else {
-            return false;
-        };
-        let Some(IncDec(crate::ast::IncDec::PostInc | crate::ast::IncDec::PreInc, counter)) =
-            step.map(|e| &e.kind)
-        else {
-            return false;
-        };
-        let Var(index) = &counter.kind else {
-            return false;
-        };
-        if !matches!(bare(iv), Var(i) if i == index)
-            || !matches!(bare(bound), IntConst(_))
-            || counter.ty.quals.is_volatile
-            || self.restricted.contains(index)
-        {
-            return false;
-        }
-        let StmtKind::Compound(stmts) = &body.kind else {
-            return false;
-        };
-        let Some((last, lanes)) = stmts.split_last() else {
-            return false;
-        };
-        let StmtKind::Expr(step) = &last.kind else {
-            return false;
-        };
-        let CompoundAssign {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } = &step.kind
-        else {
-            return false;
-        };
-        let Var(frame) = &lhs.kind else { return false };
-        if !self.restricted.contains(frame)
-            || !matches!(bare(rhs), IntConst(n) if *n == lanes.len() as i64)
-        {
-            return false;
-        }
-        [false, true].into_iter().any(|split| {
-            let mut written = Vec::new();
-            for (k, stmt) in lanes.iter().enumerate() {
-                let StmtKind::Expr(e) = &stmt.kind else { return false };
-                let Assign(to, from) = &e.kind else { return false };
-                let (packed, planar) = if split { (from, to) } else { (to, from) };
-                let Some((row, Var(i))) = indexed(planar) else { return false };
-                if i != index || row == *frame || !self.restricted.contains(&row)
-                    || !matches!(indexed(packed), Some((p, IntConst(off))) if p == *frame && *off == k as i64)
-                {
-                    return false;
-                }
-                // Only read-only rows can occur more than once.
-                if split {
-                    if written.contains(&row) || to.ty.quals.is_volatile || from.ty.quals.is_volatile {
-                        return false;
-                    }
-                    written.push(row);
-                }
-            }
-            true
-        })
+        let mut insts = header.insts.iter_mut();
+        insts.find(|i| i.result == Some(*c) && i.op == Opcode::Cmp)
     }
 
     // TRLC-LINKS: REQ-TC-051
@@ -1214,20 +1187,9 @@ impl<'c, 'a> FnLower<'c, 'a> {
             .pragmas
             .iter()
             .any(|p| p.name == "vector_for" && p.args.is_empty());
-        if vector || streams {
-            let header = &mut self.b.func.blocks[h.0 as usize];
-            if let sir::Term::CondBr(c, yes, no) = &header.term {
-                if yes.block == bd && no.block == x {
-                    if let Some(cmp) = header
-                        .insts
-                        .iter_mut()
-                        .find(|i| i.result == Some(*c) && i.op == Opcode::Cmp)
-                    {
-                        cmp.flags.vector_for = vector;
-                        cmp.flags.streams = streams;
-                    }
-                }
-            }
+        if let Some(cmp) = self.loop_test(h, (bd, x)) {
+            cmp.flags.vector_for = vector;
+            cmp.flags.streams = streams;
         }
         self.b.switch_to(bd);
         self.loop_body(body, (x, st))?;
@@ -1336,9 +1298,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
     /// isel documents the constraints): arguments are the `+` outputs' old values and the
     /// inputs. Two data-register results travel as the low and high words of a U64.
     fn asm_operands(&mut self, loc: crate::Loc, a: &AsmStmt) -> R<()> {
-        if a.outputs.len() > 2
-            || (a.outputs.len() == 2 && a.outputs.iter().any(|(c, _)| !c.trim().ends_with('r')))
-        {
+        if !supported_outputs(a) {
             return Err(self
                 .cx
                 .err(loc, "asm: expected one output or two data-register outputs"));
@@ -1358,33 +1318,44 @@ impl<'c, 'a> FnLower<'c, 'a> {
             clob.join(","),
             a.template.replace('\n', ";")
         );
-        let pair = outputs.len() == 2;
-        if pair
-            && outputs
-                .iter()
-                .any(|o| !sir::verify::bitcast_ok(Type::U32, o.2))
-        {
-            return Err(self
-                .cx
-                .err(loc, "asm: paired outputs must be 32-bit scalars"));
+        let result = self.asm_result(loc, &outputs)?;
+        match self.b.intrin(&name, result, &ops.args) {
+            Some(r) => self.store_asm(r, outputs),
+            None => Ok(()),
         }
-        let result = outputs.first().map(|o| if pair { Type::U64 } else { o.2 });
-        if let Some(r) = self.b.intrin(&name, result, &ops.args) {
-            for (i, (lv, ty, t)) in outputs.into_iter().enumerate() {
-                let word = if i == 0 {
-                    r
-                } else {
-                    let shift = self.b.iconst(Type::I32, 32);
-                    self.b.bin(Opcode::Shr, r, shift)
-                };
-                let value = if pair {
-                    let bits = self.b.conv(word, Type::U32);
-                    self.b.bitcast(bits, t)
-                } else {
-                    word
-                };
-                self.store_lval(lv, value, &ty)?;
-            }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The type of the value of an `asm` with these `outputs`: two share a double word.
+    fn asm_result(&self, loc: crate::Loc, outputs: &[AsmOutput]) -> R<Option<Type>> {
+        let word = |o: &AsmOutput| sir::verify::bitcast_ok(Type::U32, o.2);
+        match outputs {
+            [] => Ok(None),
+            [one] => Ok(Some(one.2)),
+            pair if pair.iter().all(word) => Ok(Some(Type::U64)),
+            _ => Err(self
+                .cx
+                .err(loc, "asm: paired outputs must be 32-bit scalars")),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// Stores `r` to its output, or its low and its high word to the two `outputs`.
+    fn store_asm(&mut self, r: Value, mut outputs: Vec<AsmOutput>) -> R<()> {
+        if outputs.len() == 1 {
+            let (lv, ty, _) = outputs.remove(0);
+            return self.store_lval(lv, r, &ty);
+        }
+        for (i, (lv, ty, t)) in outputs.into_iter().enumerate() {
+            let word = if i == 0 {
+                r
+            } else {
+                let shift = self.b.iconst(Type::I32, 32);
+                self.b.bin(Opcode::Shr, r, shift)
+            };
+            let bits = self.b.conv(word, Type::U32);
+            let value = self.b.bitcast(bits, t);
+            self.store_lval(lv, value, &ty)?;
         }
         Ok(())
     }
@@ -1401,7 +1372,7 @@ impl<'c, 'a> FnLower<'c, 'a> {
         loc: crate::Loc,
         (c, e): (&String, &Expr),
         ops: &mut AsmOps,
-    ) -> R<(LVal, CType, Type)> {
+    ) -> R<AsmOutput> {
         let c = c.trim();
         if !matches!(c, "=r" | "+r" | "=i" | "+i") {
             return Err(self.cx.err(
@@ -1468,11 +1439,12 @@ impl<'c, 'a> FnLower<'c, 'a> {
     // TRLC-LINKS: REQ-TC-051
     fn zero_words(&mut self, to: Agg, size: u32) {
         let z = self.b.iconst(Type::I32, 0);
-        self.fill_words(to, z, size, STRAIGHT_WORDS);
+        self.fill_words(to, z, (size, STRAIGHT_WORDS));
     }
 
     // TRLC-LINKS: REQ-TC-051
-    fn fill_words(&mut self, to: Agg, z: Value, size: u32, straight: u32) {
+    /// Stores `z` to `size` words, a straight line of up to `straight` ([`FnLower::for_words`]).
+    fn fill_words(&mut self, to: Agg, z: Value, (size, straight): (u32, u32)) {
         let store = InstHead::new(Opcode::Store, None).flags(volatile(to.vol));
         self.for_words(size, straight, |me, o| {
             let p = me.b.ptradd(to.addr, o);
@@ -1535,11 +1507,12 @@ impl<'c, 'a> FnLower<'c, 'a> {
     // TRLC-LINKS: REQ-TC-051
     /// Word-by-word copy of `n` words (a loop for large objects, [`FnLower::for_words`]).
     fn copy(&mut self, dst: Agg, src: Agg, n: u32) {
-        self.copy_words(dst, src, n, STRAIGHT_WORDS);
+        self.copy_words(dst, src, (n, STRAIGHT_WORDS));
     }
 
     // TRLC-LINKS: REQ-TC-051
-    fn copy_words(&mut self, dst: Agg, src: Agg, n: u32, straight: u32) {
+    /// Copies `n` words, a straight line of up to `straight` ([`FnLower::for_words`]).
+    fn copy_words(&mut self, dst: Agg, src: Agg, (n, straight): (u32, u32)) {
         let load = InstHead::new(Opcode::Load, Some(Type::U32)).flags(volatile(src.vol));
         let store = InstHead::new(Opcode::Store, None).flags(volatile(dst.vol));
         self.for_words(n, straight, |me, o| {
@@ -2273,138 +2246,12 @@ impl<'c, 'a> FnLower<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-051
-    /// A private, nonvolatile unsigned lookup. Check element qualifiers here:
-    /// the outer array type need not carry the element's const qualifier.
-    fn unsigned_lookup<'e>(&self, x: &'e Expr) -> Option<(&sir::Global, &'e Expr)> {
-        use ExprKind::{Cast, Deref, PtrAdd, Var};
-        if self.b.func.attrs.no_opt || self.b.func.attrs.opt_size || self.cx.how.array_marks {
-            return None;
-        }
-        let Deref(p) = &x.kind else { return None };
-        let PtrAdd(base, index) = &p.kind else {
-            return None;
-        };
-        let Cast(CastKind::ArrayToPointer, array) = &base.kind else {
-            return None;
-        };
-        let Var(outer) = array.kind else { return None };
-        let g = self.cx.m.global(self.cx.names.get(&outer)?)?;
-        (matches!(x.ty.kind, TypeKind::Int(IntKind::UInt))
-            && x.ty.quals.is_const
-            && !x.ty.quals.is_volatile
-            && !g.export
-            && !g.wide
-            && g.space == Space::Dm
-            && g.section.is_none())
-        .then_some((g, index))
-    }
-
-    // TRLC-LINKS: REQ-TC-051
-    /// A regular sequence needs no table cursor. Work modulo 2^32 so a
-    /// descending or wrapping progression is exact for every valid index.
-    fn linear_lookup<'e>(&self, x: &'e Expr) -> Option<(&'e Expr, u32, u32)> {
-        let (g, index) = self.unsigned_lookup(x)?;
-        let data = g.init.as_deref()?;
-        let [InitWord::Word(a), InitWord::Word(b), _, ..] = data else {
-            return None;
-        };
-        let step = b.wrapping_sub(*a);
-        (data.len() == g.words as usize
-            && data
-                .iter()
-                .enumerate()
-                .all(|(k, w)| *w == InitWord::Word(a.wrapping_add(step.wrapping_mul(k as u32)))))
-        .then_some((index, *a, step))
-    }
-
-    // TRLC-LINKS: REQ-TC-051
-    /// Compose `values[indices[i][j]]` while the declared row strides and
-    /// element qualifiers are still available. Only the two reads disappear:
-    /// the original index expressions still run once each, in order.
-    fn composed_lookup<'e>(&mut self, x: &'e Expr) -> Option<(String, Vec<(&'e Expr, u32)>)> {
-        use ExprKind::{Cast, Deref, PtrAdd, Var};
-        let (values, index) = self.unsigned_lookup(x)?;
-        let Cast(CastKind::LValueToRValue, item) = &index.kind else {
-            return None;
-        };
-        if !matches!(item.ty.kind, TypeKind::Int(IntKind::UInt))
-            || !item.ty.quals.is_const
-            || item.ty.quals.is_volatile
-        {
-            return None;
-        }
-        let mut offsets = vec![];
-        let mut cursor = item.as_ref();
-        while let Deref(p) = &cursor.kind {
-            let PtrAdd(base, sub) = &p.kind else {
-                return None;
-            };
-            let Cast(CastKind::ArrayToPointer, a) = &base.kind else {
-                return None;
-            };
-            offsets.push((sub.as_ref(), self.cx.size(&cursor.ty)));
-            cursor = a;
-        }
-        let Var(inner) = cursor.kind else { return None };
-        if offsets.is_empty() {
-            return None;
-        }
-        let table = |id| {
-            let g = self.cx.m.global(self.cx.names.get(&id)?)?;
-            (!g.export && !g.wide && g.space == Space::Dm && g.section.is_none()).then_some(g)
-        };
-        let indices = table(inner)?;
-        if indices.words > 256 {
-            return None;
-        }
-        let name = format!("{}.via.{}", values.name, indices.name);
-        if self.cx.m.global(&name).is_none() {
-            let data = values.init.as_ref()?;
-            let init = indices
-                .init
-                .as_ref()?
-                .iter()
-                .map(|i| {
-                    let InitWord::Word(n) = i else { return None };
-                    let InitWord::Word(bits) = data.get(*n as usize)? else {
-                        return None;
-                    };
-                    Some(InitWord::Word(*bits))
-                })
-                .collect::<Option<Vec<_>>>()?;
-            self.cx.m.globals.push(sir::Global {
-                name: name.clone(),
-                init: Some(init),
-                readonly: true,
-                facts: Default::default(),
-                ..indices.clone()
-            });
-        }
-        Some((name, offsets))
-    }
-
-    // TRLC-LINKS: REQ-TC-051
     fn cast(&mut self, e: &Expr, k: CastKind, x: &Expr) -> R<RVal> {
         let st = self.cx.scalar(&e.ty);
         match k {
             CastKind::LValueToRValue => {
-                if let Some((name, offsets)) = self.composed_lookup(x) {
-                    let mut p = self.b.addr(Space::Dm, &name, 0);
-                    for (sub, stride) in offsets.into_iter().rev() {
-                        let v = self.scalar(sub)?;
-                        let i = self.b.conv(v, Type::I32);
-                        let off = self.scale_index(i, stride);
-                        p = self.b.ptradd(p, off);
-                    }
-                    return Ok(RVal::Scalar(self.b.load(Type::U32, p)));
-                }
-                if let Some((index, first, step)) = self.linear_lookup(x) {
-                    let i = self.scalar(index)?;
-                    let i = self.b.conv(i, Type::U32);
-                    let stride = self.b.iconst(Type::U32, i64::from(step));
-                    let offset = self.b.bin(Opcode::Mul, i, stride);
-                    let start = self.b.iconst(Type::U32, i64::from(first));
-                    return Ok(RVal::Scalar(self.b.bin(Opcode::Add, offset, start)));
+                if let Some(v) = self.table_read(x)? {
+                    return Ok(v);
                 }
                 let lv = self.lvalue(x)?;
                 self.load_lval(lv, &x.ty)
@@ -2736,22 +2583,77 @@ impl<'c, 'a> FnLower<'c, 'a> {
     }
 
     // TRLC-LINKS: REQ-TC-051
+    /// `dst` is a local object of `n` words.
+    fn is_local_object(&self, dst: Value, n: i64) -> bool {
+        let mut entry = self.b.func.blocks[0].insts.iter();
+        entry.any(|i| i.op == Opcode::Stack && i.result == Some(dst) && i.imm == Imm::Int(n))
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// A call of the block operation `id` on a few words in place: its value, the
+    /// destination. None for other functions and for blocks that stay a call.
+    fn block_call(
+        &mut self,
+        e: &Expr,
+        id: SymbolId,
+        (args, argv): (&[Expr], &[Value]),
+    ) -> R<Option<Value>> {
+        let sym = self.cx.tu.sym(id);
+        if sym.defined || !sym.attrs.iter().any(|a| a.name == "sharc_block") {
+            return Ok(None);
+        }
+        let (&[dst, src, _], Some(&ExprKind::IntConst(n @ 0..=32))) =
+            (argv, args.get(2).map(|a| &a.kind))
+        else {
+            return Ok(None);
+        };
+        // Up to three words are a straight line.
+        let words = (n as u32, 3);
+        match sym.name.as_str() {
+            // Keep a whole local object's fill out of line when
+            // expanding it would add a loop to the caller.
+            "memset" if n > 3 && self.is_local_object(dst, n) => return Ok(None),
+            "memset" => self.fill_words(Agg::plain(dst), src, words),
+            "memcpy" => {
+                // sharc-lower represents C++ pointers as unsigned word
+                // addresses. Only the copy needs pointers; the expression
+                // still returns the original destination value.
+                let d = self.coerce(dst, Type::Ptr(Space::Dm));
+                let s = self.coerce(src, Type::Ptr(Space::Dm));
+                self.copy_words(Agg::plain(d), Agg::plain(s), words);
+            }
+            _ => return Err(self.err(e, "unknown block operation")),
+        }
+        Ok(Some(dst))
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// The signature of a call through `callee` of type `fty`. Without a prototype in scope
+    /// the parameters are those of the function's whole declaration, which can follow: an
+    /// argument may differ from its parameter in signedness (6.5.2.2p6).
+    fn call_sig(&self, callee: &Expr, fty: &CType) -> Result<Sig, String> {
+        let sig = self.cx.sig_of(fty)?;
+        match callee.direct_callee() {
+            Some(id) if fty.func().is_some_and(|f| !f.prototype) => Ok(Sig {
+                params: self.cx.sig_of(&self.cx.tu.sym(id).ty)?.params,
+                ..sig
+            }),
+            _ => Ok(sig),
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-051
     fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) -> R<RVal> {
         let fty = callee
             .ty
             .pointee()
             .cloned()
             .unwrap_or_else(|| callee.ty.clone());
-        let sig = self.cx.sig_of(&fty).map_err(|m| self.err(e, &m))?;
+        let sig = self.call_sig(callee, &fty).map_err(|m| self.err(e, &m))?;
         let ret_scalar = self.cx.scalar(&e.ty);
-        let mut argv = Vec::new();
-        let sret = if !e.ty.is_void() && ret_scalar.is_none() {
-            let s = self.slot_of(&e.ty);
-            argv.push(s);
-            Some(s)
-        } else {
-            None
-        };
+        let in_memory = !e.ty.is_void() && ret_scalar.is_none();
+        let sret = in_memory.then(|| self.slot_of(&e.ty));
+        let mut argv = Vec::from_iter(sret);
         self.note_variadic_float_abi(&fty, args);
         for (k, a) in args.iter().enumerate() {
             let want = sig.params.get(k + sret.is_some() as usize).copied();
@@ -2760,53 +2662,33 @@ impl<'c, 'a> FnLower<'c, 'a> {
         }
         let r = match callee.direct_callee() {
             Some(id) => {
-                let sym = self.cx.tu.sym(id);
-                if !sym.defined && sym.attrs.iter().any(|a| a.name == "sharc_block") {
-                    if let ([dst, src, _], Some(ExprKind::IntConst(n @ 0..=32))) =
-                        (argv.as_slice(), args.get(2).map(|a| &a.kind))
-                    {
-                        // Keep a whole local object's fill out of line when
-                        // expanding it would add a loop to the caller.
-                        let local_fill = sym.name == "memset"
-                            && *n > 3
-                            && self.b.func.blocks[0].insts.iter().any(|i| {
-                                i.op == Opcode::Stack
-                                    && i.result == Some(*dst)
-                                    && i.imm == Imm::Int(*n)
-                            });
-                        if !local_fill {
-                            let to = Agg::plain(*dst);
-                            match sym.name.as_str() {
-                                "memcpy" => {
-                                    // sharc-lower represents C++ pointers as unsigned word
-                                    // addresses. Only the copy needs pointers; the expression
-                                    // still returns the original destination value.
-                                    let d = self.coerce(*dst, Type::Ptr(Space::Dm));
-                                    let s = self.coerce(*src, Type::Ptr(Space::Dm));
-                                    self.copy_words(Agg::plain(d), Agg::plain(s), *n as u32, 3);
-                                }
-                                "memset" => self.fill_words(to, *src, *n as u32, 3),
-                                _ => return Err(self.err(e, "unknown block operation")),
-                            }
-                            return Ok(RVal::Scalar(*dst));
-                        }
-                    }
+                if let Some(dst) = self.block_call(e, id, (args, &argv))? {
+                    return Ok(RVal::Scalar(dst));
                 }
                 self.direct_call(id, (&fty, sig), &argv)
             }
-            None => {
-                let f = self.scalar(callee)?;
-                let f = self.coerce(f, Type::Ptr(Space::Pm));
-                let mut all = vec![f];
-                all.extend(argv);
-                self.b.inst(InstHead::new(Opcode::CallInd, sig.ret), &all)
-            }
+            None => self.indirect_call(callee, sig.ret, argv)?,
         };
         Ok(match (r, sret) {
             (_, Some(s)) => RVal::Agg(Agg::plain(s)),
             (Some(v), _) => RVal::Scalar(v),
             _ => RVal::Void,
         })
+    }
+
+    // TRLC-LINKS: REQ-TC-051
+    /// A call through the function pointer `callee`.
+    fn indirect_call(
+        &mut self,
+        callee: &Expr,
+        ret: Option<Type>,
+        argv: Vec<Value>,
+    ) -> R<Option<Value>> {
+        let f = self.scalar(callee)?;
+        let f = self.coerce(f, Type::Ptr(Space::Pm));
+        let mut all = vec![f];
+        all.extend(argv);
+        Ok(self.b.inst(InstHead::new(Opcode::CallInd, ret), &all))
     }
 
     // TRLC-LINKS: REQ-TC-1465

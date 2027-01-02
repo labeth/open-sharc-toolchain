@@ -230,6 +230,20 @@ pub(crate) fn foldable(i: &Inst) -> bool {
     scalar && op && !i.args.is_empty()
 }
 
+/// The blocks that can follow `block` once the values of `constants` are known.
+// TRLC-LINKS: REQ-TC-177
+fn successors(block: &BlockData, constants: &BTreeMap<Value, i64>) -> Vec<usize> {
+    let targets = match &block.term {
+        Term::CondBr(c, yes, no) => match constants.get(c) {
+            Some(0) => vec![no],
+            Some(_) => vec![yes],
+            None => vec![yes, no],
+        },
+        t => t.targets(),
+    };
+    targets.into_iter().map(|t| t.block.0 as usize).collect()
+}
+
 /// A previous split can hide the only use of a nested switch. Follow
 /// constant branches before deciding whether a second copy earns its test.
 // TRLC-LINKS: REQ-TC-177
@@ -245,42 +259,48 @@ fn reaches_test(f: &Function, l: &Loop, v: Value) -> bool {
         if tested(block).contains(&v) {
             return true;
         }
-        if let Term::CondBr(c, yes, no) = &block.term {
-            if let Some(&value) = constants.get(c) {
-                pending.push(if value == 0 { no } else { yes }.block.0 as usize);
-                continue;
-            }
-        }
-        pending.extend(block.term.targets().into_iter().map(|t| t.block.0 as usize));
+        pending.extend(successors(block, &constants));
     }
     false
 }
+
+/// A loop or a copy of it, with the names its values have there.
+type Renamed = (Loop, BTreeMap<Value, Value>);
 
 /// Unswitches `l` on `picked` in order, skipping unreachable tests.
 // TRLC-LINKS: REQ-TC-177
 fn apply(f: &mut Function, l: Loop, picked: &[Cand]) -> Vec<Copied> {
     let mut copied = Vec::new();
-    let mut loops: Vec<(Loop, BTreeMap<Value, Value>)> = vec![(l, BTreeMap::new())];
+    let mut loops: Vec<Renamed> = vec![(l, BTreeMap::new())];
     for c in picked {
         let mut next = Vec::new();
         // Re-entry only for the last split: no copy of the original is made after it.
         let reenter = reentry_on() && matches!(c, Cand::Steady(..)) && Some(c) == picked.last();
         for (mut lp, vm) in loops {
             let cc = rename(*c, &vm);
-            if !copied.is_empty() && matches!(cc, Cand::Cond(v) if !reaches_test(f, &lp, v)) {
-                next.push((lp, vm));
-                continue;
-            }
-            let (copy, cl) = version(f, (&mut lp, reenter), cc);
-            copied.push((lp.header, cl.header, copy.vals.clone()));
-            let mut cvm = vm.clone();
-            cvm.extend(copy.vals);
+            let split = copied.is_empty() || tests(f, &lp, cc);
+            let copy = split.then(|| version(f, (&mut lp, reenter), cc));
+            let copy = copy.map(|(copy, cl)| {
+                copied.push((lp.header, cl.header, copy.vals.clone()));
+                let mut cvm = vm.clone();
+                cvm.extend(copy.vals);
+                (cl, cvm)
+            });
             next.push((lp, vm));
-            next.push((cl, cvm));
+            next.extend(copy);
         }
         loops = next;
     }
     copied
+}
+
+/// Whether loop `l` still tests `c`: a condition by a branch that it can reach.
+// TRLC-LINKS: REQ-TC-177
+fn tests(f: &Function, l: &Loop, c: Cand) -> bool {
+    match c {
+        Cand::Cond(v) => reaches_test(f, l, v),
+        Cand::Steady(..) => true,
+    }
 }
 
 /// A candidate of the original loop for a copy whose values `vm` renamed.

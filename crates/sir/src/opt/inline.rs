@@ -74,10 +74,9 @@ fn inline_candidates(
         .iter()
         .filter(|g| {
             let n = inst_count(g);
-            n <= max
-                && (n <= INLINE_MAX || g.attrs.always_inline || extended(&g.name))
-                && !never_inlined(g)
-                && !calls_itself_or_va(g)
+            let wanted = n <= INLINE_MAX || g.attrs.always_inline || extended(&g.name);
+            let possible = !never_inlined(g) && !calls_itself_or_va(g);
+            n <= max && wanted && possible
         })
         .map(|g| (g.name.clone(), g.clone()))
         .collect()

@@ -53,56 +53,71 @@ pub fn canon_loops(f: &mut Function) -> bool {
     any
 }
 
+/// A header test `i < end` whose true edge leads to a second test `i < n` in `second`; both
+/// failures leave the loop with identical values. `next`: where the loop goes on.
+struct TwoBounds {
+    second: usize,
+    entry: usize,
+    bounds: [Value; 2],
+    next: Target,
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// The compare and the edges of a block that holds only `c = cmp.lt a, b; cbr c`.
+fn lt_test(b: &BlockData) -> Option<(&Inst, &Target, &Target)> {
+    let (Term::CondBr(c, yes, no), [i]) = (&b.term, &b.insts[..]) else {
+        return None;
+    };
+    let lt = i.op == Opcode::Cmp && i.imm == Imm::Cond(Cond::Lt);
+    (lt && i.result == Some(*c) && b.wcet_guard.is_none()).then_some((i, yes, no))
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// Block `j` takes no values, is entered from one place, and the two `tests` are used only
+/// once, by their branches.
+fn only_follows(f: &Function, j: usize, tests: [Value; 2]) -> bool {
+    let plain = f.blocks[j].params.is_empty() && f.preds()[j].len() == 1;
+    plain && tests.iter().all(|t| uses(f, *t) == 1)
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// The [`TwoBounds`] of the loop with header `h`.
+fn two_bounds(f: &Function, h: usize) -> Option<TwoBounds> {
+    let (a, t, exit) = lt_test(&f.blocks[h])?;
+    let j = t.block.0 as usize;
+    let (b, next, no) = lt_test(&f.blocks[j])?;
+    let i = a.args[0];
+    let counter = f.ty(i) == Type::I32 && f.blocks[h].params.contains(&i);
+    let same = (i, exit) == (b.args[0], no);
+    if !counter || !same || !only_follows(f, j, [a.result?, b.result?]) {
+        return None;
+    }
+    let (_, entry, body) = loop_edges(f, h)?;
+    let bounds = [a.args[1], b.args[1]];
+    let inside = body[j] && !body[exit.block.0 as usize];
+    let invariant = !bounds.iter().any(|v| defined_in(f, &body, *v));
+    (inside && invariant).then(|| TwoBounds {
+        second: j,
+        entry,
+        bounds,
+        next: next.clone(),
+    })
+}
+
 // TRLC-LINKS: REQ-TC-208
 /// `i < end && i < n` has one invariant upper bound when both failures
 /// leave with identical values. Keep the signed minimum in the preheader.
 fn combine_bounds(f: &mut Function, h: usize) -> Option<()> {
-    let header = &f.blocks[h];
-    let Term::CondBr(c, t, exit) = &header.term else {
-        return None;
-    };
-    let j = t.block.0 as usize;
-    let other = &f.blocks[j];
-    let Term::CondBr(d, yes, no) = &other.term else {
-        return None;
-    };
-    let ([a], [b]) = (&header.insts[..], &other.insts[..]) else {
-        return None;
-    };
-    let lt =
-        |i: &Inst, v| i.op == Opcode::Cmp && i.imm == Imm::Cond(Cond::Lt) && i.result == Some(v);
-    if !lt(a, *c)
-        || !lt(b, *d)
-        || a.args[0] != b.args[0]
-        || exit != no
-        || f.ty(a.args[0]) != Type::I32
-        || !header.params.contains(&a.args[0])
-        || !other.params.is_empty()
-        || other.wcet_guard.is_some()
-        || header.wcet_guard.is_some()
-        || f.preds()[j].len() != 1
-        || uses(f, *c) != 1
-        || uses(f, *d) != 1
-    {
-        return None;
-    }
-    let (_, entry, body) = loop_edges(f, h)?;
-    if !body[j]
-        || body[exit.block.0 as usize]
-        || defined_in(f, &body, a.args[1])
-        || defined_in(f, &body, b.args[1])
-    {
-        return None;
-    }
-    let next = yes.clone();
-    let bounds = vec![a.args[1], b.args[1]];
-    let (limit, min) = mk(f, (Type::I32, Opcode::Min, Imm::None), bounds);
-    f.blocks[entry].insts.push(min);
+    let two = two_bounds(f, h)?;
+    let min = (Type::I32, Opcode::Min, Imm::None);
+    let (limit, min) = mk(f, min, two.bounds.to_vec());
+    f.blocks[two.entry].insts.push(min);
     f.blocks[h].insts[0].args[1] = limit;
     f.blocks[h].prob = None;
-    f.blocks[j].insts.clear();
-    f.blocks[j].term = Term::Br(next);
-    f.blocks[j].prob = None;
+    let second = &mut f.blocks[two.second];
+    second.insts.clear();
+    second.term = Term::Br(two.next);
+    second.prob = None;
     Some(())
 }
 
@@ -530,6 +545,34 @@ fn set_header(f: &mut Function, l: &Counted, (a, n): (Value, Value)) {
 type End = (Value, Option<i64>);
 
 // TRLC-LINKS: REQ-TC-208
+/// The trip count of [`trip_count`] for constant ends.
+fn const_trips(lo: i32, hi: i32, s: u32) -> u32 {
+    if lo < hi {
+        (hi as u32).wrapping_sub(lo as u32).wrapping_sub(1) / s + 1
+    } else {
+        0
+    }
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// `n / s` as unsigned words. Canonicalisation runs after div_pow2. Keep the unsigned distance
+/// unsigned even when the signed endpoints straddle zero.
+fn divide(f: &mut Function, pre: &mut Vec<Inst>, (n, s): (Value, u32)) -> Value {
+    if s == 1 {
+        return n;
+    }
+    let (op, ty, rhs) = if s.is_power_of_two() {
+        (Opcode::Shr, Type::I32, s.trailing_zeros())
+    } else {
+        (Opcode::Div, Type::U32, s)
+    };
+    let (sv, svi) = mk(f, (ty, Opcode::Const, Imm::Int(rhs as i64)), vec![]);
+    let (q, qi) = mk(f, (Type::U32, op, Imm::None), vec![n, sv]);
+    pre.extend([svi, qi]);
+    q
+}
+
+// TRLC-LINKS: REQ-TC-208
 /// Trip count `lo < hi ? (hi - lo - 1) / s + 1 : 0` as a `u32` value, folded when both
 /// ends are constants.
 fn trip_count(
@@ -538,12 +581,7 @@ fn trip_count(
     ((lo, lo_c), (hi, hi_c), s): (End, End, u32),
 ) -> Value {
     if let (Some(l), Some(h)) = (lo_c, hi_c) {
-        let (l, h) = (l as i32, h as i32);
-        let t = if l < h {
-            ((h as u32).wrapping_sub(l as u32).wrapping_sub(1)) / s + 1
-        } else {
-            0
-        };
+        let t = const_trips(l as i32, h as i32, s);
         let (v, i) = mk(f, (Type::U32, Opcode::Const, Imm::Int(t as i64)), vec![]);
         pre.push(i);
         return v;
@@ -559,21 +597,7 @@ fn trip_count(
     let (zero, zeroi) = mk(f, (Type::U32, Opcode::Const, Imm::Int(0)), vec![]);
     let (m1, m1i) = mk(f, (Type::U32, Opcode::Sub, Imm::None), vec![du, one]);
     pre.extend([lti, di, dui, onei, zeroi, m1i]);
-    let q = if s == 1 {
-        m1
-    } else {
-        // Canonicalisation runs after div_pow2. Keep the unsigned distance
-        // unsigned even when the signed endpoints straddle zero.
-        let (op, ty, rhs) = if s.is_power_of_two() {
-            (Opcode::Shr, Type::I32, s.trailing_zeros())
-        } else {
-            (Opcode::Div, Type::U32, s)
-        };
-        let (sv, svi) = mk(f, (ty, Opcode::Const, Imm::Int(rhs as i64)), vec![]);
-        let (q, qi) = mk(f, (Type::U32, op, Imm::None), vec![m1, sv]);
-        pre.extend([svi, qi]);
-        q
-    };
+    let q = divide(f, pre, (m1, s));
     let (p1, p1i) = mk(f, (Type::U32, Opcode::Add, Imm::None), vec![q, one]);
     let (t, ti) = mk(
         f,

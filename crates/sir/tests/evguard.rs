@@ -7,10 +7,8 @@
 
 use sir::{Opcode, Space, Term, Val};
 
-// TRLC-LINKS: REQ-TC-204
-#[test]
-fn repeated_guards_keep_both_results_on_each_path() {
-    let src = r#"
+/// Two diamonds that test the same operands; the first one chooses `%5`.
+const REPEATED_GUARDS: &str = r#"
 global @a: dm 2 = [0, 0] export
 func @f(ptr.dm, i32) -> i32 export {
 bb0(%0: ptr.dm, %1: i32):
@@ -38,6 +36,11 @@ bb6(%7: i32):
   ret %8
 }
 "#;
+
+// TRLC-LINKS: REQ-TC-204
+#[test]
+fn repeated_guards_keep_both_results_on_each_path() {
+    let src = REPEATED_GUARDS;
     let store = src.replace(
         "  %6: i1 = cmp.lt",
         "  %9: ptr.dm = ptradd %0, %2\n  store.vol %9, %5\n  %6: i1 = cmp.lt",

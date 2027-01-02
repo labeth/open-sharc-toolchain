@@ -240,7 +240,11 @@ impl Em<'_> {
             return scratch.map_or(String::new(), |u| format!("{u} = {file}{r}"));
         };
         let mem = self.mem(p, bus);
-        self.scalar_store(&mem, scratch, self.store_src(p), lane == 1)
+        let store = scratch.map_or_else(
+            || text::store(&mem, self.store_src(p), lane == 1),
+            |u| format!("{mem} = {u}"),
+        );
+        self.scalar_store(store)
     }
 
     // TRLC-LINKS: REQ-TC-902
@@ -319,21 +323,21 @@ impl Em<'_> {
     /// it in an instruction before; without one, the store runs alone in SISD before the
     /// instruction (empty text).
     fn one_word(&mut self, mem: &str, r: u8) -> String {
-        if let Some(u) = self.scratch.clone() {
-            self.push(format!("{u} = R{r}"));
-        }
-        self.scalar_store(mem, self.scratch.clone(), r, false)
+        let store = match self.scratch.clone() {
+            Some(u) => {
+                self.push(format!("{u} = R{r}"));
+                format!("{mem} = {u}")
+            }
+            None => text::store(mem, r, false),
+        };
+        self.scalar_store(store)
     }
 
     // TRLC-LINKS: REQ-TC-781, REQ-TC-821
     /// SIMD duplicates a DAG source into both words, on every core: the two PEs share the
     /// DAG registers (PGR 2-13, 6-4; PRM 7-4). Keep the scheduled capture (the data register
-    /// may already be reused), but store it in SISD.
-    fn scalar_store(&mut self, mem: &str, scratch: Option<String>, r: u8, y: bool) -> String {
-        let store = match scratch {
-            Some(u) => format!("{mem} = {u}"),
-            None => text::store(mem, r, y),
-        };
+    /// may already be reused), but run the store in SISD before the instruction (empty text).
+    fn scalar_store(&mut self, store: String) -> String {
         if self.site == Site::Body {
             let stall = self
                 .cx
