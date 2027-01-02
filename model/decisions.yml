@@ -2978,11 +2978,14 @@ decisions:
     scheduling problems in ADR-TC-001.'
   decision: 'Use Clang to instantiate C++ and link LLVM IR before lowering to C for the existing Rust tools.
     Represent a normal word as four LLVM bytes. Convert source sizes before constant evaluation, preserve
-    runtime address casts through optimization and translate byte offsets during lowering.'
+    runtime address casts through optimization and translate byte offsets during lowering. Emit plain C
+    and leave every instruction to sharc-cc: no pattern of a known program becomes assembly. Support the
+    LLVM releases from that of the current Ubuntu LTS to the newest, with the differences in one header.'
   consequences:
-  - Only the optional driver needs matching Clang and LLVM versions. The C toolchain stays independent.
-  - The frontend rejects sub-word size queries and constant pointer casts. It cannot model arbitrary byte layouts.
-  - C++ units must be supplied together. Mixed-language calls use the SHARC C ABI.
+  - Only the optional driver needs a Clang with the LLVM it was built for. The C toolchain stays independent.
+  - The frontend has one layout, that of sharc-cc's C. What has no lowering ends with a message.
+  - Separate compilation keeps LLVM bitcode, which only the driver links. Mixed-language calls use the SHARC C ABI.
+  - Loops that the removed patterns turned into hand-written assembly run slower until sharc-cc improves them.
 - id: ADR-TC-BSS-RANGES
   title: Startup clears per-object BSS with a linker-generated range table
   status: proposed

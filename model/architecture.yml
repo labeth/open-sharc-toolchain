@@ -151,7 +151,7 @@ architecture:
     name: Experimental C++ frontend
     group: FG-TC-COMPILER
     prose: 'tools/sharc-cxx translates a freestanding C++17 subset through Clang and LLVM to the C backend.
-      It maps object layouts and addresses to SHARC words. Callback programs are separate from board images.'
+      It maps object layouts and addresses to SHARC words for every processor of sharc-cc. It builds with LLVM 18 to 23.'
     tags:
     - tool:sharc-cxx
   - id: FU-TC-WING
