@@ -95,6 +95,13 @@ pub struct Query<'a> {
     pub most: &'a dyn Fn(Value) -> Option<i128>,
 }
 
+impl std::fmt::Debug for Query<'_> {
+    // TRLC-LINKS: REQ-TC-120
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Query").finish_non_exhaustive()
+    }
+}
+
 impl Query<'_> {
     // TRLC-LINKS: REQ-TC-120
     fn inst(&self, v: Value) -> Option<&Inst> {
