@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+#pragma once
+#include <math.h>
+#include <stdlib.h>
+namespace std {
+using ::fabs, ::fabsf;
+using ::trunc, ::truncf;
+using ::floor, ::floorf;
+using ::ceil, ::ceilf;
+using ::round, ::roundf;
+using ::rint, ::rintf;
+using ::nearbyint, ::nearbyintf;
+using ::logb, ::logbf;
+using ::sqrt, ::sqrtf;
+using ::exp, ::expf;
+using ::exp2, ::exp2f;
+using ::log, ::logf;
+using ::log2, ::log2f;
+using ::log10, ::log10f;
+using ::sin, ::sinf;
+using ::cos, ::cosf;
+using ::tan, ::tanf;
+using ::atan, ::atanf;
+using ::asin, ::asinf;
+using ::acos, ::acosf;
+using ::sinh, ::sinhf;
+using ::cosh, ::coshf;
+using ::tanh, ::tanhf;
+using ::asinh, ::asinhf;
+using ::acosh, ::acoshf;
+using ::atanh, ::atanhf;
+using ::cbrt, ::cbrtf;
+using ::expm1, ::expm1f;
+using ::log1p, ::log1pf;
+using ::copysign, ::copysignf;
+using ::fmin, ::fminf;
+using ::fmax, ::fmaxf;
+using ::fdim, ::fdimf;
+using ::fmod, ::fmodf;
+using ::remainder, ::remainderf;
+using ::nextafter, ::nextafterf;
+using ::atan2, ::atan2f;
+using ::pow, ::powf;
+using ::hypot, ::hypotf;
+using ::abs, ::frexp, ::isfinite, ::isinf, ::isnan, ::ldexp, ::lrint, ::lround, ::modf, ::signbit;
+}

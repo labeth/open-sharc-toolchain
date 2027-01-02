@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+#pragma once
+#include <cstddef>
+namespace std {
+// Clang fills in the two members: where the elements begin, and how many they are.
+template <class T> class initializer_list {
+    const T *first = nullptr;
+    size_t count = 0;
+
+  public:
+    using value_type = T;
+    using iterator = const T *;
+    using const_iterator = const T *;
+    constexpr initializer_list() noexcept = default;
+    constexpr size_t size() const noexcept { return count; }
+    constexpr const T *begin() const noexcept { return first; }
+    constexpr const T *end() const noexcept { return first + count; }
+};
+}

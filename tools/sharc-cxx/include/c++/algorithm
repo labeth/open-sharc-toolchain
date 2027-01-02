@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+// ENGMODEL-OWNER-UNIT: FU-TC-CXX
+#pragma once
+#include <initializer_list>
+#include <utility>
+namespace std {
+template <class T> constexpr const T &min(const T &a, const T &b) { return b < a ? b : a; }
+template <class T> constexpr const T &max(const T &a, const T &b) { return a < b ? b : a; }
+template <class T> constexpr T min(initializer_list<T> list) {
+    T least = *list.begin();
+    for (const T &x : list) least = min(least, x);
+    return least;
+}
+template <class T> constexpr T max(initializer_list<T> list) {
+    T most = *list.begin();
+    for (const T &x : list) most = max(most, x);
+    return most;
+}
+template <class T> constexpr const T &clamp(const T &x, const T &low, const T &high) {
+    return x < low ? low : high < x ? high : x;
+}
+template <class I, class T> constexpr void fill(I at, I end, const T &x) { for (; at != end; ++at) *at = x; }
+template <class I, class N, class T> constexpr I fill_n(I at, N n, const T &x) {
+    for (; n > 0; --n) *at++ = x;
+    return at;
+}
+template <class I, class O> constexpr O copy(I at, I end, O to) {
+    for (; at != end; ++at) *to++ = *at;
+    return to;
+}
+template <class I, class N, class O> constexpr O copy_n(I at, N n, O to) {
+    for (; n > 0; --n) *to++ = *at++;
+    return to;
+}
+template <class I, class O, class F> constexpr O transform(I at, I end, O to, F f) {
+    for (; at != end; ++at) *to++ = f(*at);
+    return to;
+}
+template <class I, class F> constexpr F for_each(I at, I end, F f) {
+    for (; at != end; ++at) f(*at);
+    return f;
+}
+template <class I, class F> constexpr I find_if(I at, I end, F f) {
+    while (at != end && !f(*at)) ++at;
+    return at;
+}
+template <class I, class T> constexpr I find(I at, I end, const T &x) {
+    while (at != end && !(*at == x)) ++at;
+    return at;
+}
+template <class I, class F> constexpr bool any_of(I at, I end, F f) { return find_if(at, end, f) != end; }
+template <class I, class F> constexpr bool all_of(I at, I end, F f) {
+    for (; at != end; ++at)
+        if (!f(*at)) return false;
+    return true;
+}
+template <class I> constexpr void reverse(I at, I end) { while (at != end && at != --end) swap(*at++, *end); }
+// The elements that are not below x begin here, in a sorted range.
+template <class I, class T> constexpr I lower_bound(I at, I end, const T &x) {
+    for (auto n = end - at; n > 0;) {
+        auto half = n / 2;
+        if (at[half] < x) at += half + 1, n -= half + 1;
+        else n = half;
+    }
+    return at;
+}
+// Shell sort: no recursion, no memory, short.
+template <class I, class F> constexpr void sort(I begin, I end, F less) {
+    int n = end - begin;
+    for (int gap = n / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < n; ++i) {
+            auto x = std::move(begin[i]);
+            int j = i;
+            for (; j >= gap && less(x, begin[j - gap]); j -= gap) begin[j] = std::move(begin[j - gap]);
+            begin[j] = std::move(x);
+        }
+}
+template <class I> constexpr void sort(I begin, I end) {
+    sort(begin, end, [](const auto &a, const auto &b) { return a < b; });
+}
+}

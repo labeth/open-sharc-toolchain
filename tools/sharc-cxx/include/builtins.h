@@ -2,12 +2,8 @@
 // ENGMODEL-OWNER-UNIT: FU-TC-CXX
 #pragma once
 #ifdef __cplusplus
-extern "C" {
-float frecipsf(float) __attribute__((const));
-float frsqrtsf(float) __attribute__((const));
-float fclipf(float, float) __attribute__((const));
-}
-#else
+extern "C" float __builtin_fclipf(float, float) __attribute__((const));
+#endif
 // Reciprocal and reciprocal square root seeds (PGR 11-41, 11-43).
 // TRLC-LINKS: REQ-TC-1641
 static inline float frecipsf(float x) {
@@ -22,7 +18,4 @@ static inline float frsqrtsf(float x) {
     return y;
 }
 // TRLC-LINKS: REQ-TC-1641
-static inline float fclipf(float x, float limit) {
-    return __builtin_fclipf(x, limit);
-}
-#endif
+static inline float fclipf(float x, float limit) { return __builtin_fclipf(x, limit); }
