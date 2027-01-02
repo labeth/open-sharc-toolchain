@@ -502,13 +502,15 @@ fn touches_reg(mi: &MI, ix: Reg) -> bool {
 // TRLC-LINKS: REQ-TC-053, REQ-TC-1281
 /// Finds the first live `MODIFY` after `start` before anything else stops the scan or touches
 /// `ix` (with [`past_other_modifies`], the first that steps `ix`), returning `(index, step)`
-/// when it folds into a post-modify of `ix`.
+/// when it folds into a post-modify of `ix`. Fields of the same pointer in between may follow
+/// the step ([`field_of`], [`rebased_offset`]).
 fn find_post_modify(
     insts: &[MI],
     kill: &[bool],
     (start, ix): (usize, Reg),
 ) -> Option<(usize, i32)> {
     let past = past_other_modifies();
+    let mut fields = Vec::new();
     for (j, mi) in insts
         .iter()
         .enumerate()
@@ -517,10 +519,44 @@ fn find_post_modify(
     {
         let step = matches!(mi, MI::Modify(..)).then(|| post_modify_step(mi, ix));
         match step {
-            Some(Some(c)) => return Some((j, c)),
+            Some(Some(c)) => {
+                let follow = fields.iter().all(|&f| rebased_offset(f, c).is_some());
+                return follow.then_some((j, c));
+            }
             Some(None) if !past => return None,
+            None if field_of(mi, ix).is_some() => fields.extend(field_of(mi, ix)),
             _ if ends_post_modify_scan(mi) || touches_reg(mi, ix) => return None,
             _ => {}
+        }
+    }
+    None
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The offset of an access through `ix` whose data is in a data register; none of the frame,
+/// whose pointers only the linkage steps (docs/abi.md).
+fn field_of(mi: &MI, ix: Reg) -> Option<i32> {
+    match mi {
+        _ if matches!(ix, Reg::I(6 | 7)) => None,
+        MI::Ld(Reg::R(_), _, Addr::Off(p, off)) | MI::St(Reg::R(_), _, Addr::Off(p, off)) => {
+            (*p == ix).then_some(*off)
+        }
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The access that takes the step `MODIFY(ix, c)` at `k`: the next one through `ix`, when it is
+/// at `-c`, the place before the step. Returns (index, `ix`, `c`).
+fn access_after_step(insts: &[MI], kill: &[bool], k: usize) -> Option<(usize, Reg, i32)> {
+    let MI::Modify(ix, _, _) = &insts[k] else {
+        return None;
+    };
+    let c = post_modify_step(&insts[k], *ix).filter(|_| !kill[k])?;
+    let later = insts.iter().enumerate().skip(k + 1);
+    for (j, mi) in later.filter(|(j, _)| !kill[*j]) {
+        if ends_post_modify_scan(mi) || touches_reg(mi, *ix) {
+            return (field_of(mi, *ix) == c.checked_neg()).then_some((j, *ix, c));
         }
     }
     None
@@ -610,7 +646,8 @@ fn fold_guarded_step(
 // TRLC-LINKS: REQ-TC-053
 /// Post-modify folding: `Rn = DM(0, Ix); ...; MODIFY(Ix, c)` becomes `Rn = DM(Ix, c)` when
 /// nothing in between touches Ix and `c` fits the 6-bit immediate of the type 4 form
-/// (PGR 9-17); likewise for stores.
+/// (PGR 9-17); likewise for stores. Other fields of Ix in between keep their place by a smaller
+/// offset, and `MODIFY(Ix, c); ...; Rn = DM(-c, Ix)` becomes the same.
 pub fn fold_post_modify(mf: &mut MFunc) {
     let n = mf.insts.len();
     let mut kill = vec![false; n];
@@ -663,6 +700,19 @@ pub fn fold_post_modify(mf: &mut MFunc) {
         if let Some((j, c)) = find_post_modify(&mf.insts, &kill, (i + 1, ix)) {
             set_post_imm(&mut mf.insts[i], ix, c);
             kill[j] = true;
+            for mi in &mut mf.insts[i + 1..j] {
+                if let MI::Ld(_, _, Addr::Off(p, off)) | MI::St(_, _, Addr::Off(p, off)) = mi {
+                    if *p == ix {
+                        *off -= c;
+                    }
+                }
+            }
+        }
+    }
+    for k in 0..n {
+        if let Some((j, ix, c)) = access_after_step(&mf.insts, &kill, k) {
+            set_post_imm(&mut mf.insts[j], ix, c);
+            kill[k] = true;
         }
     }
     let mut k = 0;
@@ -1310,6 +1360,56 @@ mod tests {
         assert_eq!(mf.insts[3], MI::Ld(R(4), false, Addr::Off(I(0), 0)));
         assert_eq!(mf.insts[4], MI::St(R(3), false, Addr::Off(I(0), 6)));
         assert_eq!(mf.insts[5], MI::LoopEnd(1));
+    }
+
+    // TRLC-LINKS: REQ-TC-053
+    /// Two streams through one pointer: the first access takes the step, the field follows it;
+    /// and an access at the place before the step takes it from there.
+    #[test]
+    fn a_step_folds_past_a_field_and_into_a_later_access() {
+        use Reg::{I, R};
+        let off = |o| MI::St(R(2), false, Addr::Off(I(4), o));
+        let post = |c| MI::St(R(2), false, Addr::PostImm(I(4), c));
+        let step = |c| MI::Modify(I(4), I(4), c);
+        let cases = [
+            (vec![off(0), off(736), step(2)], vec![post(2), off(734)]),
+            (vec![off(0), off(8), step(2)], vec![post(2), off(6)]),
+            (vec![off(735), step(1), off(-1)], vec![off(735), post(1)]),
+            (vec![step(1), off(-2)], vec![step(1), off(-2)]),
+            // the field would need the long form
+            (
+                vec![off(0), off(-31), step(2)],
+                vec![off(0), off(-31), step(2)],
+            ),
+            // the pointer itself is read or stored in between
+            (
+                vec![step(1), MI::Mov(None, R(1), I(4)), off(-1)],
+                vec![step(1), MI::Mov(None, R(1), I(4)), off(-1)],
+            ),
+            // the stack pointer
+            (
+                vec![
+                    MI::Modify(I(7), I(7), -2),
+                    MI::St(R(2), false, Addr::Off(I(7), 2)),
+                ],
+                vec![
+                    MI::Modify(I(7), I(7), -2),
+                    MI::St(R(2), false, Addr::Off(I(7), 2)),
+                ],
+            ),
+            (
+                vec![step(1), MI::Label(3), off(-1)],
+                vec![step(1), MI::Label(3), off(-1)],
+            ),
+        ];
+        for (insts, want) in cases {
+            let mut mf = MFunc {
+                insts,
+                ..Default::default()
+            };
+            fold_post_modify(&mut mf);
+            assert_eq!(mf.insts, want);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-053
