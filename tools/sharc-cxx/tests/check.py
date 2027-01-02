@@ -112,6 +112,14 @@ class Values(Case):
         self.compare('adsp-2146x', IMAGES[0], '-O2', *objects)
 
     # TRLC-LINKS: REQ-TC-1641
+    def test_strict_aliasing(self):
+        """Programs that keep to the type rule compute the same with it."""
+        for processor in PROCESSORS:
+            for names in (('loops',), ('objects',)):
+                with self.subTest(processor=processor, names=names):
+                    self.compare(processor, names, '-Os', '-fstrict-aliasing', *sources(names))
+
+    # TRLC-LINKS: REQ-TC-1641
     def test_whole_program(self):
         """Nothing is called from outside but main()."""
         self.compare('adsp-21489', ('objects',), '-O2', '-fwhole-program', *sources(('objects',)))
@@ -258,6 +266,16 @@ class Driver(Case):
                 #endif
                 static_assert(__CHAR_BIT__ == 32 && __SIZEOF_POINTER__ == sizeof(void *));''')
             run(CXX, f'-mcpu={processor}', '-c', unit, '-o', self.directory / 'unit.o')
+
+    # TRLC-LINKS: REQ-TC-1641
+    def test_types_tell_objects_apart(self):
+        """A float is no int, but a char may be part of everything."""
+        known = {}
+        for other in ('float', 'char'):
+            unit = self.source(f'int f({other} *a, int *b) {{ *b = 77; *a = 2; return *b; }}')
+            for option in ('-fstrict-aliasing', '-fno-strict-aliasing'):
+                known[other, option] = 'return 77u;' in run(CXX, '-Os', option, '--emit-c', unit)
+        self.assertEqual([key for key, value in known.items() if value], [('float', '-fstrict-aliasing')])
 
     # TRLC-LINKS: REQ-TC-1641
     def test_dependencies(self):

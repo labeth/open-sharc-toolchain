@@ -81,7 +81,8 @@ def is_bitcode(path):
 # Options by who reads them: with the value in the next word, and by how they begin.
 VALUES = {'preprocess': ('-I', '-D', '-U', '-include', '-isystem'), 'clang': ('-MF', '-MT', '-MQ'),
           'backend': ('-T', '-Map', '-e')}
-PREFIXES = {'preprocess': ('-I', '-D', '-U'), 'clang': ('-std=', '-W', '-M', '-pedantic')}
+PREFIXES = {'preprocess': ('-I', '-D', '-U'),
+            'clang': ('-std=', '-W', '-M', '-pedantic', '-fstrict-aliasing', '-fno-strict-aliasing')}
 
 
 # TRLC-LINKS: REQ-TC-1641
@@ -141,7 +142,7 @@ def processor(backend):
     return name
 
 
-LANGUAGE = ('-std=', '-W', '-pedantic')  # Clang's options that are not about a make rule
+LANGUAGE = ('-std=', '-W', '-pedantic', '-f')  # Clang's options that are not about a make rule
 
 
 # TRLC-LINKS: REQ-TC-1641
