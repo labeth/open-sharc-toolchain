@@ -38,6 +38,7 @@ real chip yet** ([Status](#status)).
 > **Do not use v0.1.0 to v0.3.2.** They can turn a correct program into wrong code, at every `-O`
 > setting. The thirty-seven known faults are corrected in v0.4.0 ([Known problems](#known-problems)).
 > Compile your sources again: object files made with an older release keep the wrong code.
+> And the SPI boot loader of every release before v0.5.0 can leave an ADSP-2146x that does not start.
 
 ## Why this exists
 
@@ -85,16 +86,17 @@ cd open-sharc-toolchain
 cargo build --release          # the tools land in target/release/
 ```
 
-A release can be downloaded instead; take v0.4.0 or later, for the faults named above. The
-ADSP-2137x, the ADSP-21489 and C++ came after v0.4.0: for those, build from source as above. Each
+A release can be downloaded instead; take v0.5.0 or later. Each
 [release](https://github.com/labeth/open-sharc-toolchain/releases) has an archive of the
-tools for x86-64 Linux and a `SHA256SUMS` file. The tools need no other files: the run-time
-library, headers and memory descriptions are built into them.
+tools for Linux, macOS and Windows, each for x86-64 and for ARM, and a `SHA256SUMS` file. The
+tools need no other files: the run-time library, headers and memory descriptions are built into
+them. C++ and the Faust compiler are built from source. On x86-64 Linux (`INSTALL` in the archive
+has the other systems):
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS    # in the directory you downloaded both to
-tar xzf open-sharc-toolchain-v0.4.0-x86_64-linux.tar.gz
-export PATH=$PWD/open-sharc-toolchain-v0.4.0-x86_64-linux/bin:$PATH
+tar xzf open-sharc-toolchain-v0.5.0-x86_64-linux.tar.gz
+export PATH=$PWD/open-sharc-toolchain-v0.5.0-x86_64-linux/bin:$PATH
 ```
 
 Then use `sharc-build` and `sharc-cc` below without the `target/release/` prefix. What each
@@ -427,7 +429,7 @@ The design decisions are recorded in `docs/architecture.md` and `model/decisions
 ## Status
 
 Usable and tested, still young. All four processors are supported from C to boot stream. The latest
-release is v0.4.0. All testing so far is on the simulator: nothing in this repository has been
+release is v0.5.0. All testing so far is on the simulator: nothing in this repository has been
 verified on a real chip yet.
 
 - The ADSP-2146x is the most complete target. Its benchmark output is held byte for byte by a

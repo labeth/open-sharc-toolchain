@@ -218,8 +218,15 @@ jobs:
       - name: every system compiles the same, byte for byte
         working-directory: dist
         run: |
-          linux=$(ls ./*-x86_64-linux.compiled)
-          for f in *.compiled; do diff "$linux" "$f" && echo "$f: the same $(wc -l < "$f") files"; done
+          export LC_ALL=C   # each system lists the files in an order of its own
+          test "$(find . -name '*.compiled' | wc -l)" = 6
+          sort ./*-x86_64-linux.compiled > linux
+          test "$(wc -l < linux)" = 106
+          for f in *.compiled; do
+            sort "$f" | diff linux -
+            echo "$f: the same"
+          done
+          rm linux
           rm ./*.compiled
           sha256sum -- *.tar.gz *.zip | tee SHA256SUMS
           test "$(wc -l < SHA256SUMS)" = 6

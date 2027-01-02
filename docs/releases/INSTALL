@@ -1,18 +1,35 @@
 open-sharc-toolchain: installing a release archive
 ==================================================
 
-This archive holds the tools built for x86-64 Linux (glibc). They need no other files: the
-run-time library, the C headers, the memory descriptions and the boot kernel are built into
-them, so the directory can live anywhere.
+This archive holds the tools built for the system in its name:
+
+    x86_64-linux, aarch64-linux       glibc 2.35 or later (Ubuntu 22.04, Debian 12, ...)
+    x86_64-macos, aarch64-macos       Intel, and Apple's own processors
+    x86_64-windows, aarch64-windows   a .zip
+
+They need no other files: the run-time library, the C headers, the memory descriptions and the
+boot kernel are built into them, so the directory can live anywhere.
 
 1. Check the download against SHA256SUMS (published with the release):
 
-       sha256sum -c --ignore-missing SHA256SUMS
+       sha256sum -c --ignore-missing SHA256SUMS        # Linux
+       shasum -a 256 -c --ignore-missing SHA256SUMS    # macOS
+       Get-FileHash <archive>                          # Windows PowerShell; compare by eye
 
 2. Unpack and put bin/ on your PATH:
 
-       tar xzf open-sharc-toolchain-<tag>-x86_64-linux.tar.gz
-       export PATH=$PWD/open-sharc-toolchain-<tag>-x86_64-linux/bin:$PATH
+       tar xzf open-sharc-toolchain-<tag>-<system>.tar.gz
+       export PATH=$PWD/open-sharc-toolchain-<tag>-<system>/bin:$PATH
+
+   In Windows PowerShell:
+
+       Expand-Archive open-sharc-toolchain-<tag>-<system>.zip .
+       $env:PATH = "$PWD\open-sharc-toolchain-<tag>-<system>\bin;$env:PATH"
+
+   The programs are not signed. macOS stops programs that a browser downloaded; this lifts it
+   for this directory:
+
+       xattr -dr com.apple.quarantine open-sharc-toolchain-<tag>-<system>
 
 3. Build a program (the first example of README.md):
 
@@ -31,7 +48,8 @@ External programs, needed only by these tools:
   through Faust's C backend with --faust-via c and Faust 2.79.3.
 
 sharc-cc keeps the kernel searches of clocked loops in a per-user cache,
-$XDG_CACHE_HOME/sharc-cc/ksyn-cache (~/.cache/sharc-cc/ksyn-cache by default);
+$XDG_CACHE_HOME/sharc-cc/ksyn-cache (by default below ~/.cache, on macOS ~/Library/Caches, on
+Windows %LOCALAPPDATA%);
 -fno-kernel-cache or SIR_CLOCK_CACHE=0 turns it off.
 
 To run and debug programs on a PC you need the simulator, open-sharc-sim

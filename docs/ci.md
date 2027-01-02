@@ -97,29 +97,31 @@ other.
 A tag `v*` (or a manual dispatch naming a tag) runs the release workflow, with
 `permissions: contents: read` but for its last job:
 
-- **build**: before a release, `scripts/release-tested.sh` asks whether ci.yml ended with success
+- **tested**: before a release, `scripts/release-tested.sh` asks whether ci.yml ended with success
   for exactly this commit, and with the simulator commit of `SIM_REF` (each run that passes keeps
   the one it used as the artifact `simulator`, for 90 days); checks that the tag is `v` plus the
-  workspace version and that
-  `docs/releases/<tag>.md` exists; builds the user-facing tools (`--release --locked`, Rust
-  `RUST_VERSION` as in ci.yml) against open-sharc-sim at `SIM_REF`, a full commit pinned in the
-  workflow (a dispatch may pass `sim_ref`); packages `open-sharc-toolchain-<tag>-x86_64-linux.tar.gz`
-  (`bin/` with the stripped tools, README.md, LICENSE, LICENSES/, `docs/releases/INSTALL` as
-  `INSTALL`, the notes as `RELEASE-NOTES.md`) and `SHA256SUMS`; the directories of the build
-  computer are mapped to `/src` and `/cargo`, and `scripts/build-paths.sh check` ends the job if
-  a file to be packed still holds one; unpacks the archive outside
-  the checkout, builds the README's first program with it and runs it in the simulator, on both
-  processors (smoke test); uploads both files
-  as the artifact `release`.
+  workspace version and that `docs/releases/<tag>.md` exists.
+- **build**, once each for Linux, macOS and Windows on x86-64 and on ARM: builds the user-facing
+  tools (`--release --locked`, Rust `RUST_VERSION` as in ci.yml) against open-sharc-sim at
+  `SIM_REF`, a full commit pinned in the workflow (a dispatch may pass `sim_ref`); packages
+  `open-sharc-toolchain-<tag>-<system>.tar.gz`, for Windows `.zip` (`bin/` with the stripped tools,
+  README.md, LICENSE, LICENSES/, `docs/releases/INSTALL` as `INSTALL`, the notes as
+  `RELEASE-NOTES.md`); the directories of the build computer are mapped to `/src` and `/cargo`, and
+  `scripts/build-paths.sh check` ends the job if a file to be packed still holds one; unpacks the
+  archive outside the checkout, builds the README's first program with it and runs it in the
+  simulator, on both processors (smoke test); compiles the kernels of `crates/sharc-cc/tests/bench`
+  for every processor at `-O2` and `-Os` and keeps the sums of the results.
+- **compare**: ends the run unless every system compiled the same as x86-64 Linux, byte for byte:
+  the tests of ci.yml run there. Writes `SHA256SUMS` and uploads all as the artifact `release`.
 - **release** (on a tag push, or a dispatch with `publish`): the only job with
-  `contents: write`; `gh release create <tag>` with the archive and `SHA256SUMS`, the notes
+  `contents: write`; `gh release create <tag>` with the archives and `SHA256SUMS`, the notes
   from `docs/releases/<tag>.md`.
 
 Every encoding of a function of the 40-bit library (`exhaustive_sweep` with `SHARC_LIBM40_STEP=1`)
 takes days of one core for each function. No job runs that; the weekly one takes every 65 537th.
 
 A dispatch without `publish` is the dry run to make before tagging: it needs no tag, builds the
-commit it was dispatched on and stops after **build**.
+commit it was dispatched on and stops after **compare**.
 
 The tools need no files of the source tree at run time: the run-time library, the built-in C
 headers, the memory descriptions and the boot kernel are compiled into them, and `sharc-build`
