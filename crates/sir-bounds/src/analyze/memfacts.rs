@@ -436,25 +436,6 @@ impl Analyzer<'_> {
     }
 
     // TRLC-LINKS: REQ-TC-120
-    /// The stride of an access through `p` = `base + off + k*i` into one object at a
-    /// constant base offset: (|k|, residue of the offsets mod |k|).
-    pub(super) fn stride_of(&self, fi: usize, p: Value, vals: Vals) -> Option<(i128, i128)> {
-        let l = self.rels[fi].plin[p.0 as usize];
-        let (_, k) = l.var?;
-        if l.inv.is_some() || k.abs() < 2 {
-            return None;
-        }
-        let AbsVal::Ptr(b) = vals.get(l.base) else {
-            return None;
-        };
-        if b.any || b.targets.len() != 1 {
-            return None;
-        }
-        let c = b.targets.values().next()?.as_const()?;
-        Some((k.abs(), (c + l.off).rem_euclid(k.abs())))
-    }
-
-    // TRLC-LINKS: REQ-TC-120
     /// The regions and offsets of the word a fact key names, at this point.
     fn key_cells(&self, mk: MemKey, vals: Vals) -> Option<Vec<(RegionId, Int)>> {
         let ptr_cells = |v: Value, o: &Int| -> Option<Vec<(RegionId, Int)>> {
@@ -503,12 +484,17 @@ impl Analyzer<'_> {
     // TRLC-LINKS: REQ-TC-120
     /// Memory facts after an instruction: a store kills the facts of every word it may
     /// write and sets the fact of the word it writes exactly; calls and assembly kill all.
-    pub(super) fn mem_effects(&self, fi: usize, inst: &Inst, (env, st): (&[AbsVal], &mut St)) {
+    pub(super) fn mem_effects(
+        &self,
+        (fi, b): (usize, usize),
+        inst: &Inst,
+        (env, st): (&[AbsVal], &mut St),
+    ) {
         let dbg = self.kill_text(fi, inst, Vals { env, st });
         match inst.op {
             Opcode::Call | Opcode::CallInd => self.call_effects(inst, (env, st), &dbg),
             Opcode::Intrin if asm_text(inst).is_some() => kill_all(st, &dbg),
-            Opcode::Store => self.store_effects((fi, inst), (env, st), &dbg),
+            Opcode::Store => self.store_effects(((fi, b), inst), (env, st), &dbg),
             _ => {}
         }
     }
@@ -566,12 +552,12 @@ impl Analyzer<'_> {
     // TRLC-LINKS: REQ-TC-120
     fn store_effects(
         &self,
-        (fi, inst): (usize, &Inst),
+        ((fi, b), inst): ((usize, usize), &Inst),
         (env, st): (&[AbsVal], &mut St),
         dbg: &Option<String>,
     ) {
         let words = self.m.funcs[fi].ty(inst.args[1]).words() as i128;
-        let p = self.sharpened(fi, inst.args[0], Vals { env, st });
+        let p = self.sharpened((fi, b), inst.args[0], Vals { env, st });
         let AbsVal::Ptr(pv) = &p else {
             kill_all(st, dbg);
             return;
@@ -623,10 +609,10 @@ impl Analyzer<'_> {
     // TRLC-LINKS: REQ-TC-120
     /// The pointer of an access, met with its linear relation (only at accesses: in transfer
     /// functions the meet with a loop value still growing would stop its growth).
-    pub(super) fn sharpened(&self, fi: usize, v: Value, vals: Vals) -> AbsVal {
+    pub(super) fn sharpened(&self, at: (usize, usize), v: Value, vals: Vals) -> AbsVal {
         let x = vals.get(v);
         let AbsVal::Ptr(p) = &x else { return x };
-        let Some(alt) = self.lin_ptr(fi, v, vals) else {
+        let Some(alt) = self.lin_ptr(at, v, vals) else {
             return x;
         };
         match meet_ptr(p, &alt) {
@@ -637,31 +623,32 @@ impl Analyzer<'_> {
 
     // TRLC-LINKS: REQ-TC-120
     /// The pointer `v`'s linear relation `B + O + k * I` gives at this point.
-    pub(super) fn lin_ptr(&self, fi: usize, v: Value, vals: Vals) -> Option<Ptr> {
+    pub(super) fn lin_ptr(&self, at: (usize, usize), v: Value, vals: Vals) -> Option<Ptr> {
+        let fi = at.0;
         let l = self.rels[fi].plin.get(v.0 as usize)?;
         // (a sum `P + x` with two steps, a counter's and `x`, is its own base)
         let Some((iv, k)) = l.var else {
             let base = self.def_of(fi, l.base)?;
             if base.op == Opcode::Bitcast {
                 // (a constant place in a marked array: the mark stands on a stepped row)
-                let row = self.stepped(fi, l.base, vals)?;
+                let row = self.stepped(at, l.base, vals)?;
                 return self.moved(&row, &Int::konst(0), l.off);
             }
             let sum = Some(base).filter(|d| d.op == Opcode::PtrAdd)?;
             let AbsVal::Int(x) = vals.get(sum.args[1]) else {
                 return None;
             };
-            let row = self.stepped(fi, sum.args[0], vals)?;
+            let row = self.stepped(at, sum.args[0], vals)?;
             return self.moved(&row, &x, l.off);
         };
         let (AbsVal::Ptr(b), AbsVal::Int(i)) = (vals.get(l.base), vals.get(iv)) else {
             return None;
         };
-        let b = self.stepped(fi, l.base, vals).unwrap_or(b);
+        let b = self.stepped(at, l.base, vals).unwrap_or(b);
         if i.is_bot() {
             return None;
         }
-        let ki = self.lin_offset(fi, (l, &i, k), vals)?;
+        let ki = self.lin_offset(at, (l, &i, k), vals)?;
         self.moved(&b, &ki, l.off)
     }
 
@@ -676,17 +663,18 @@ impl Analyzer<'_> {
     /// The base `b` of a relation by its own relation: the address of a row, stepped by the loop
     /// (strength reduction) and marked as the start of an array, to which another value is the
     /// index.
-    fn stepped(&self, fi: usize, b: Value, vals: Vals) -> Option<Ptr> {
+    fn stepped(&self, at: (usize, usize), b: Value, vals: Vals) -> Option<Ptr> {
+        let fi = at.0;
         let AbsVal::Ptr(own) = vals.get(b) else {
             return None;
         };
         let cast = self.def_of(fi, b).filter(|d| d.op == Opcode::Bitcast);
         let alt = match cast {
             Some(d) => self
-                .stepped(fi, d.args[0], vals)
+                .stepped(at, d.args[0], vals)
                 .map(|p| self.at_mark(p, d)),
             None if self.rels[fi].plin.get(b.0 as usize)?.base == b => None,
-            None => self.lin_ptr(fi, b, vals),
+            None => self.lin_ptr(at, b, vals),
         };
         Some(alt.and_then(|a| meet_ptr(&own, &a)).unwrap_or(own))
     }
@@ -694,7 +682,12 @@ impl Analyzer<'_> {
     // TRLC-LINKS: REQ-TC-120
     /// The offset `k * I` (plus the invariant term) of a linear relation (exact modulo 2^32;
     /// the value range of I is the current one).
-    fn lin_offset(&self, fi: usize, (l, i, k): (&PLin, &Int, i128), vals: Vals) -> Option<Int> {
+    fn lin_offset(
+        &self,
+        (fi, b): (usize, usize),
+        (l, i, k): (&PLin, &Int, i128),
+        vals: Vals,
+    ) -> Option<Int> {
         let mut ki = scale(i, k);
         if k == 1 {
             ki.ub = i.ub;
@@ -711,7 +704,12 @@ impl Analyzer<'_> {
             (1, -1, Some((s, d)), Some(ls)) if s == *ls => Some(Int::range(-d, wi.hi - i.lo)),
             _ => None,
         };
-        Some(rel.unwrap_or_else(|| add_int(&scale(&wi, kw), &ki, &self.syms)))
+        let sum = rel.unwrap_or_else(|| add_int(&scale(&wi, kw), &ki, &self.syms));
+        // I + V with I below the rest N - V: at most N
+        let most = |v: Value| self.most_of(v, vals);
+        let both = l.var.filter(|_| (kw, k) == (1, 1));
+        let end = both.and_then(|(iv, _)| self.order_at(fi, &most).sum_most(b, (iv, w)));
+        Some(end.map_or(sum.clone(), |e| sum.clamp(i128::MIN, e)))
     }
 
     // TRLC-LINKS: REQ-TC-120

@@ -535,7 +535,7 @@ impl<'m> Analyzer<'m> {
                 return;
             }
             let v = self.eval(at, inst, Vals { env: &r.env, st });
-            self.mem_effects(r.fi, inst, (&r.env, &mut *st));
+            self.mem_effects((r.fi, b), inst, (&r.env, &mut *st));
             let Some(res) = inst.result else { continue };
             st.remove(&res);
             self.drop_base(st, &[res]);
@@ -658,7 +658,7 @@ impl<'m> Analyzer<'m> {
     ) -> AbsVal {
         let mut v = self.widen(old, new, (r.f.ty(p), self.loop_thresholds(r, s)));
         if r.visits[s] <= DENSE_VISITS {
-            self.keep_to_counter(r, p, (old, &mut v));
+            self.keep_to_counter(r, (s, p), (old, &mut v));
         }
         v
     }
@@ -667,12 +667,17 @@ impl<'m> Analyzer<'m> {
     /// Keeps the pointer `p` of a loop header, once `old` and now `new`, to the offsets that its
     /// relation to a counter gives. (The counter was joined first, so it covers this edge.) Not
     /// for ever: where the counter's own start moves in an outer loop, the limit moves with it.
-    fn keep_to_counter(&self, r: &FnRun, p: Value, (old, new): (&AbsVal, &mut AbsVal)) {
+    fn keep_to_counter(
+        &self,
+        r: &FnRun,
+        (s, p): (usize, Value),
+        (old, new): (&AbsVal, &mut AbsVal),
+    ) {
         let (AbsVal::Ptr(old), AbsVal::Ptr(new)) = (old, new) else {
             return;
         };
         let (env, st) = (&r.env[..], &St::new());
-        if let Some(lin) = self.lin_ptr(r.fi, p, Vals { env, st }) {
+        if let Some(lin) = self.lin_ptr((r.fi, s), p, Vals { env, st }) {
             new.limit(old, &lin, &self.syms);
         }
     }
