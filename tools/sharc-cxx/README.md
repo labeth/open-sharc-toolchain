@@ -105,6 +105,8 @@ There is no debug information for C++ lines, and no compatibility with objects o
 
 ## Tests
 
+**macOS is untested.** The tool ran on Linux only; nobody has built it or run its tests on a Mac.
+
 ```sh
 python3 tools/sharc-cxx/tests/check.py            # all, about twenty minutes on one core
 python3 tools/sharc-cxx/tests/check.py -k 21489 -v
@@ -115,7 +117,6 @@ must give the same values: 4,555 of them. The ADSP-2137x has too little memory f
 tests cover C callers, interrupts, sections, the command line and each refusal above.
 
 All tests pass with LLVM 18 and 23, which CI repeats. With LLVM 19 to 22 only those of the ADSP-2146x ran.
-macOS is not tested.
 
 ## How it works
 
