@@ -97,6 +97,8 @@ jobs:
       TAG: ${{ needs.tested.outputs.tag }}
       NAME: open-sharc-toolchain-${{ needs.tested.outputs.tag }}-${{ matrix.target }}
       EXE: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+      # CaDiCaL names the prefetch of x86 for every Microsoft compiler; on ARM it is called so.
+      CXXFLAGS: ${{ matrix.target == 'aarch64-windows' && '-D_m_prefetch=__prefetch' || '' }}
     steps:
       - name: line ends as in the repository
         run: git config --global core.autocrlf false
@@ -189,7 +191,8 @@ jobs:
           for c in *.c; do for cpu in adsp-2146x adsp-21371 adsp-21489 adsp-2156x; do for o in -O2 -Os; do
               sharc-cc "-mcpu=$cpu" "$o" -ffast-math -c -o "out/${c%.c}-$cpu$o.o" "$c"
           done; done; done
-          (cd out && shasum -b -a 256 -- * | tr -d '\r') > "$top/dist/$NAME.compiled"
+          sum=$(command -v sha256sum || echo shasum -a 256)   # macOS has the second
+          (cd out && $sum -b -- * | tr -d '\r') > "$top/dist/$NAME.compiled"
           wc -l "$top/dist/$NAME.compiled"
       - uses: actions/upload-artifact@v5
         with:
