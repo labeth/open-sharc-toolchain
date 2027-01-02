@@ -39,10 +39,23 @@ fn drain(p: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Strin
 }
 
 // TRLC-LINKS: REQ-TC-070
+/// The signal that ended a process, where the platform has signals.
+fn signal(st: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(&st)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = st;
+        None
+    }
+}
+
+// TRLC-LINKS: REQ-TC-070
 /// The status text of an exit status.
 fn status_text(st: std::process::ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match (st.code(), st.signal()) {
+    match (st.code(), signal(st)) {
         (Some(c), _) => format!("exit {c}"),
         (None, Some(s)) => format!("exit -{s}"),
         _ => "exit ?".into(),

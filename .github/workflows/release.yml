@@ -1,5 +1,5 @@
-# Release: builds the tools for x86-64 Linux, packages them with the licences and docs/releases/INSTALL,
-# writes SHA256SUMS and creates the GitHub release of the tag with docs/releases/<tag>.md as its notes (docs/ci.md, Releases).
+# Release: builds the tools for Linux, macOS and Windows, on x86-64 and on ARM, packages them with the licences and
+# docs/releases/INSTALL, compares what the systems compile, writes SHA256SUMS and creates the GitHub release of the tag with docs/releases/<tag>.md as its notes (docs/ci.md, Releases).
 # The tools need no files of the source tree at run time (the run-time library, headers, memory descriptions and boot
 # kernel are compiled into them), so the archive holds the binaries alone.
 # TRLC-LINKS: REQ-TC-1410
@@ -33,11 +33,13 @@ env:
   # open-sharc-sim by path (../open-sharc-sim). A full commit, so the release is reproducible; move it to the
   # simulator's main that CI tested before tagging (or pass sim_ref when dispatching).
   SIM_REF: 0e56641637b8e7d09e2cbf49cd66d8e3a4d1ae5b
-  TARGET: x86_64-linux
+defaults:
+  run:
+    shell: bash
 jobs:
-  build:
+  tested:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 15
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -67,9 +69,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-tested.sh "$(git rev-parse HEAD)" "$(git -C ../open-sharc-sim rev-parse HEAD)"
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
       - name: check the tag against the workspace version and the notes
         working-directory: open-sharc-toolchain
         env:
@@ -79,45 +78,79 @@ jobs:
             jq -r '.packages[] | select(.name == "sharc-cc") | .version')
           test "v$version" = "$TAG" || { echo "tag $TAG, workspace version $version"; exit 1; }
           test -s "docs/releases/$TAG.md" || { echo "no release notes docs/releases/$TAG.md"; exit 1; }
+  build:
+    needs: tested
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux on the oldest system there is: a program runs with its C library and every newer one.
+        include:
+          - {target: x86_64-linux, os: ubuntu-22.04}
+          - {target: aarch64-linux, os: ubuntu-22.04-arm}
+          - {target: x86_64-macos, os: macos-15-intel}
+          - {target: aarch64-macos, os: macos-15}
+          - {target: x86_64-windows, os: windows-2025}
+          - {target: aarch64-windows, os: windows-11-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      TAG: ${{ needs.tested.outputs.tag }}
+      NAME: open-sharc-toolchain-${{ needs.tested.outputs.tag }}-${{ matrix.target }}
+      EXE: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+    steps:
+      - name: line ends as in the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          # a dry run (dispatched, publish off) comes before the tag exists: it builds the dispatched commit
+          ref: ${{ github.event.inputs.publish == 'false' && github.sha || format('refs/tags/{0}', needs.tested.outputs.tag) }}
+          path: open-sharc-toolchain
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: labeth/open-sharc-sim
+          ref: ${{ github.event.inputs.sim_ref || env.SIM_REF }}
+          path: open-sharc-sim
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       - name: build
         working-directory: open-sharc-toolchain
         # the user-facing tools only; sharc-bench, sharc-hunt, sharc-ksyn, sharc-mine and sir-bounds are
         # development tools that read the source tree
         run: >-
-          cargo build --release --locked
+          cargo build --release --locked --config 'profile.release.strip="symbols"'
           --config "target.'cfg(all())'.rustflags=$(scripts/build-paths.sh flags)"
           -p sharc-binutils -p sharc-cc -p sharc-cc-tv -p sharc-as -p sharc-ld -p sharc-ldr
           -p sharc-wcet -p sharc-faust --bins
       - name: package
         working-directory: open-sharc-toolchain
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          name="open-sharc-toolchain-$TAG-$TARGET"
-          dist="$RUNNER_TEMP/dist"
-          mkdir -p "$dist/$name/bin"
+          dist="$(cd .. && pwd)/dist"
+          mkdir -p "$dist/$NAME/bin"
           for b in sharc-build sharc-cc sharc-cc-tv sharc-as sharc-ld sharc-ldr sharc-romldr \
                    sharc-objdump sharc-nm sharc-size sharc-addr2line sharc-loopcheck sharc-wcet sharc-faust; do
-            install -m 0755 "target/release/$b" "$dist/$name/bin/$b"
-            strip "$dist/$name/bin/$b"
+            cp "target/release/$b$EXE" "$dist/$NAME/bin/"
           done
-          cp README.md LICENSE "$dist/$name/"
-          cp -R LICENSES "$dist/$name/"
-          cp docs/releases/INSTALL "$dist/$name/INSTALL"
-          cp "docs/releases/$TAG.md" "$dist/$name/RELEASE-NOTES.md"
-          scripts/build-paths.sh check "$dist/$name"
-          tar -C "$dist" --owner=0 --group=0 --sort=name -czf "$dist/$name.tar.gz" "$name"
-          (cd "$dist" && sha256sum "$name.tar.gz" > SHA256SUMS && cat SHA256SUMS)
-          echo "ARCHIVE=$dist/$name.tar.gz" >> "$GITHUB_ENV"
-          echo "DIST=$dist" >> "$GITHUB_ENV"
+          cp README.md LICENSE "$dist/$NAME/"
+          cp -R LICENSES "$dist/$NAME/"
+          cp docs/releases/INSTALL "$dist/$NAME/INSTALL"
+          cp "docs/releases/$TAG.md" "$dist/$NAME/RELEASE-NOTES.md"
+          scripts/build-paths.sh check "$dist/$NAME"
+          if [ -n "$EXE" ]; then
+            (cd "$dist" && 7z a -bso0 "$NAME.zip" "$NAME")
+          else
+            tar=$(command -v gtar || command -v tar)   # GNU's, also on macOS
+            $tar -C "$dist" --owner=0 --group=0 --sort=name -czf "$dist/$NAME.tar.gz" "$NAME"
+          fi
       - name: smoke test (the README's first program, outside the source tree, from the archive)
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          work="$RUNNER_TEMP/smoke"
+          top=$PWD
+          work="$(cd "$RUNNER_TEMP" && pwd)/smoke"
           mkdir -p "$work" && cd "$work"
-          tar xzf "$ARCHIVE"
-          bin="$work/$(basename "$ARCHIVE" .tar.gz)/bin"
+          if [ -n "$EXE" ]; then 7z x -bso0 "$top/dist/$NAME.zip"; else tar xzf "$top/dist/$NAME.tar.gz"; fi
+          bin="$work/$NAME/bin"
           export PATH="$bin:$PATH"
           cat > gain.c <<'EOF'
           float buf[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -134,35 +167,69 @@ jobs:
           }
           EOF
           for t in "$bin"/*; do
-              grep -qxF "$(basename "$t") (open-sharc-toolchain) ${TAG#v}" <<<"$("$t" --version)"
+              grep -qxF "$(basename "$t" "$EXE") (open-sharc-toolchain) ${TAG#v}" <<<"$("$t" --version)"
           done
           sharc-build -o gain.ldr gain.c
           sharc-cc -O2 -S -o gain.s gain.c
-          sharc-cc -mcpu=adsp-2156x -O2 -S -o gain_plus.s gain.c
           sharc-objdump -d gain.elf > /dev/null
           sharc-wcet gain.elf --entry _main > /dev/null
-          ls -l gain.ldr gain.elf gain.map gain.s gain_plus.s
           # 18.0, on both processors
           sharc-cc -mcpu=adsp-2156x -O2 -o gain_plus.elf gain.c
-          (cd "$GITHUB_WORKSPACE/open-sharc-sim" && cargo build --release -p sharc-tools --bin sharc-dbg)
+          sharc-romldr build gain_plus.elf -o gain_plus.ldr
+          (cd "$top/open-sharc-sim" && cargo build --release -p sharc-tools --bin sharc-dbg)
           for run in "adsp-2146x gain.elf" "adsp-2156x gain_plus.elf"; do
               read -r cpu program <<<"$run"
               printf 'b __sharc_halt\nc\nx _result 1 w32\nq\n' |
-                  "$GITHUB_WORKSPACE/open-sharc-sim/target/release/sharc-dbg" "-mcpu=$cpu" "$program" | tee run.txt
+                  "$top/open-sharc-sim/target/release/sharc-dbg" "-mcpu=$cpu" "$program" | tee run.txt
               grep -q ': 0x41900000 ' run.txt
           done
+          # What this system compiles: job compare holds it against Linux, where all tests ran.
+          mkdir out && cp gain.ldr gain_plus.ldr out/
+          cp "$top"/open-sharc-toolchain/crates/sharc-cc/tests/bench/*.c "$top"/open-sharc-toolchain/crates/sharc-cc/tests/bench/*.h . 2> /dev/null || true
+          for c in *.c; do for cpu in adsp-2146x adsp-21371 adsp-21489 adsp-2156x; do for o in -O2 -Os; do
+              sharc-cc "-mcpu=$cpu" "$o" -ffast-math -c -o "out/${c%.c}-$cpu$o.o" "$c"
+          done; done; done
+          (cd out && shasum -b -a 256 -- * | tr -d '\r') > "$top/dist/$NAME.compiled"
+          wc -l "$top/dist/$NAME.compiled"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: part-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.compiled
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0   # compressed already
+
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: part-*
+          path: dist
+          merge-multiple: true
+      - name: every system compiles the same, byte for byte
+        working-directory: dist
+        run: |
+          linux=$(ls ./*-x86_64-linux.compiled)
+          for f in *.compiled; do diff "$linux" "$f" && echo "$f: the same $(wc -l < "$f") files"; done
+          rm ./*.compiled
+          sha256sum -- *.tar.gz *.zip | tee SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" = 6
       - uses: actions/upload-artifact@v5
         with:
           name: release
-          path: |
-            ${{ env.DIST }}/*.tar.gz
-            ${{ env.DIST }}/SHA256SUMS
+          path: dist
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0   # gzip already
+          compression-level: 0
 
   release:
-    needs: build
+    needs: [tested, compare]
     if: github.event_name == 'push' || github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -170,7 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: refs/tags/${{ needs.build.outputs.tag }}
+          ref: refs/tags/${{ needs.tested.outputs.tag }}
           persist-credentials: false
       - uses: actions/download-artifact@v5
         with:
@@ -179,9 +246,9 @@ jobs:
       - name: create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.tested.outputs.tag }}
         run: >-
-          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS
+          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS
           --repo "$GITHUB_REPOSITORY" --verify-tag
           --title "open-sharc-toolchain $TAG"
           --notes-file "docs/releases/$TAG.md"

@@ -64,7 +64,7 @@ fn sharc_cc() -> PathBuf {
         return PathBuf::from(p);
     }
     if let Ok(me) = std::env::current_exe() {
-        let p = me.with_file_name("sharc-cc");
+        let p = me.with_file_name(format!("sharc-cc{}", std::env::consts::EXE_SUFFIX));
         if p.exists() {
             return p;
         }
