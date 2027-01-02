@@ -76,43 +76,49 @@ fn division_2137x_classes_and_exponent_edges() {
     }
 }
 
+/// The dividends whose quotient by `divisor` lies closest to a midpoint, each in [2^23, 2^24).
+///
 /// For B = g*b (g a power of two, b odd), normalize the numerator to
 /// T = A or 2A in [B,2B). The distance |T*2^24 - (2q+1)*B| is an odd
 /// multiple of g. Enumerate *all* solutions at distance g: divide by g,
 /// then halve 1 modulo b repeatedly to solve T*2^24/g = +/-1 mod b.
 /// The multiplier of B is automatically odd. Of complementary offsets,
 /// at least one yields a valid T (above 2^24 only even T are possible).
+fn closest_dividends(divisor: u32) -> impl Iterator<Item = u32> {
+    let shift = divisor.trailing_zeros();
+    let odd = divisor >> shift;
+    let r = (shift..24).fold(1 % odd, |r, _| (r + (r & 1) * odd) >> 1);
+    // For B = 2^23 every dividend is exactly representable, so both
+    // signs give the same class and need only one traversal.
+    let offsets = [r, odd - r].into_iter().take(if odd == 1 { 1 } else { 2 });
+    offsets
+        .flat_map(move |offset| (divisor + offset..2 * divisor).step_by(odd as usize))
+        .filter(|t| *t < 1 << 24 || t & 1 == 0)
+        .map(move |t| {
+            let distance =
+                ((u64::from(t) << 24) % u64::from(2 * divisor)).abs_diff(u64::from(divisor));
+            assert_eq!(distance, 1 << shift);
+            if t >= 1 << 24 {
+                t / 2
+            } else {
+                t
+            }
+        })
+}
+
 #[test]
 #[ignore = "all 2^23 divisors; run in release mode"]
 fn division_2137x_every_closest_midpoint() {
     let mut worst = (0.0, 0, 0);
     let mut count = 0u64;
     for divisor in 0x80_0000u32..0x100_0000 {
-        let shift = divisor.trailing_zeros();
-        let odd = divisor >> shift;
-        let mut r = 1 % odd;
-        for _ in shift..24 {
-            r = (r + (r & 1) * odd) >> 1;
-        }
         let before = count;
-        // For B = 2^23 every dividend is exactly representable, so both
-        // signs give the same class and need only one traversal.
-        for offset in [r, odd - r].into_iter().take(if odd == 1 { 1 } else { 2 }) {
-            for t in (divisor + offset..2 * divisor).step_by(odd as usize) {
-                if t >= 1 << 24 && t & 1 != 0 {
-                    continue;
-                }
-                let a = if t >= 1 << 24 { t / 2 } else { t };
-                let distance =
-                    ((u64::from(t) << 24) % u64::from(2 * divisor)).abs_diff(u64::from(divisor));
-                assert_eq!(distance, 1 << shift);
-                let error = check_2137x(0x3f00_0000 | a, 0x3f00_0000 | divisor);
-                if error > worst.0 {
-                    worst = (error, a, divisor);
-                }
-                count += 1;
-            }
-        }
+        worst = closest_dividends(divisor)
+            .inspect(|_| count += 1)
+            .map(|a| (check_2137x(0x3f00_0000 | a, 0x3f00_0000 | divisor), a))
+            .filter(|(error, _)| *error > worst.0)
+            .max_by(|x, y| x.0.total_cmp(&y.0))
+            .map_or(worst, |(error, a)| (error, a, divisor));
         assert!(count > before, "no midpoint for {divisor:x}");
     }
     eprintln!(

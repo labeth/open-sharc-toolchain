@@ -37,10 +37,12 @@
 //! `pb - pa == s` at loop entry.
 
 mod analyse;
+mod deinterleave;
 mod emit;
 mod forward;
 mod mixed;
 mod paired_reduce;
+mod peak;
 mod short_map;
 mod verify;
 
@@ -48,7 +50,7 @@ use crate::mir::{Class, MFunc, Reg};
 use std::collections::BTreeSet;
 
 pub(crate) use emit::has_lanes_fixup;
-pub(crate) use paired_reduce::paired_ordered_squares;
+pub(crate) use paired_reduce::{paired_ordered_squares, SquareSums};
 pub(crate) use verify::simd_states;
 pub(crate) use verify::stack_access_of;
 pub use verify::{check_stack_free, regions_clean};
@@ -153,6 +155,29 @@ pub(crate) fn planned_pairs(mf: &MFunc, span: crate::slp::LoopSpan) -> Option<i3
 }
 
 // TRLC-LINKS: REQ-TC-054
+/// Rewrites one loop by the first form that fits it. The inner value is the end label of a
+/// further loop that must stay as it is.
+fn vectorize_loop(mf: &mut MFunc, site: emit::LoopSite) -> Option<Option<u32>> {
+    let emit::LoopSite { d, e, end, .. } = site;
+    if slp_enabled() && crate::target::five_stage() {
+        if let Some(trial) = crate::slp::pair_columns(mf, crate::slp::LoopSpan { d, e, end }) {
+            *mf = trial;
+            return Some(None);
+        }
+    }
+    if let Some(second) = forward::fuse(mf, site) {
+        return Some(Some(second));
+    }
+    if crate::extmem::leaves(mf, &mf.insts[d..=e]) {
+        return None;
+    }
+    deinterleave::deinterleave(mf, site)
+        .or_else(|| short_map::unroll(mf, site))
+        .map(|()| None)
+        .or_else(|| try_vectorize_loop(mf, site))
+}
+
+// TRLC-LINKS: REQ-TC-054
 /// Vectorises the eligible loops for which `want(end label)` holds; returns their end labels.
 /// The scheduler may then pipeline the SIMD loop (it keeps its tests outside the region).
 pub fn vectorize(mf: &mut MFunc, want: &dyn Fn(u32) -> bool) -> Vec<u32> {
@@ -166,29 +191,9 @@ pub fn vectorize(mf: &mut MFunc, want: &dyn Fn(u32) -> bool) -> Vec<u32> {
         if !want(end) || mf.names_circ(body) {
             continue;
         }
-        if slp_enabled() && crate::target::five_stage() {
-            if let Some(trial) = crate::slp::pair_columns(mf, crate::slp::LoopSpan { d, e, end }) {
-                *mf = trial;
-                changed.push(end);
-                continue;
-            }
-        }
-        let site = emit::LoopSite { d, e, cnt, end };
-        if let Some(second) = forward::fuse(mf, site) {
+        if let Some(kept) = vectorize_loop(mf, emit::LoopSite { d, e, cnt, end }) {
             changed.push(end);
-            done.insert(second);
-            continue;
-        }
-        if crate::extmem::leaves(mf, &mf.insts[d..=e]) {
-            continue;
-        }
-        if emit::deinterleave(mf, site).is_some() || short_map::unroll(mf, site).is_some() {
-            changed.push(end);
-            continue;
-        }
-        if let Some(fb) = try_vectorize_loop(mf, site) {
-            changed.push(end);
-            done.extend(fb);
+            done.extend(kept);
         }
     }
     // Then lanes in straight-line code outside the SIMD loops (crate::slpblock).

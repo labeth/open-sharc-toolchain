@@ -103,22 +103,28 @@ ATTR void handler(void) {
 // TRLC-LINKS: REQ-TC-205, REQ-TC-1623
 #[test]
 fn a_handler_takes_in_scalar_helpers() {
+    for attr in [
+        "__attribute__((interrupt))",
+        "__attribute__((interrupt(\"fast\")))",
+        "#pragma interrupt\n",
+    ] {
+        check_handler(&HANDLER.replace("ATTR", attr), attr);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-205, REQ-TC-1623
+/// The handler of `src` calls nothing and stays out of SIMD mode on every processor.
+fn check_handler(src: &str, attr: &str) {
     for cpu in CPUS {
         for level in ["-O2", "-Os"] {
-            for attr in [
-                "__attribute__((interrupt))",
-                "__attribute__((interrupt(\"fast\")))",
-                "#pragma interrupt\n",
-            ] {
-                let o = parse_args(&[format!("-mcpu=adsp-{cpu}"), level.into()]).unwrap();
-                let text = to_asm(&HANDLER.replace("ATTR", attr), "h.c", &o)
-                    .unwrap_or_else(|e| panic!("{cpu} {level} {attr}: {e}"));
-                assert!(!text.contains("CJUMP"), "{cpu} {level} {attr}:\n{text}");
-                assert!(
-                    !text.contains("PEYEN") && !text.contains("0x200000"),
-                    "{text}"
-                );
-            }
+            let o = parse_args(&[format!("-mcpu=adsp-{cpu}"), level.into()]).unwrap();
+            let text =
+                to_asm(src, "h.c", &o).unwrap_or_else(|e| panic!("{cpu} {level} {attr}: {e}"));
+            assert!(!text.contains("CJUMP"), "{cpu} {level} {attr}:\n{text}");
+            assert!(
+                !text.contains("PEYEN") && !text.contains("0x200000"),
+                "{text}"
+            );
         }
     }
 }

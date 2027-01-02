@@ -54,19 +54,24 @@ fn rt_asm(o: &sharc_cc::driver::Opts) -> String {
     sharc_cc::driver::to_asm(libsharc_rt::RT_C, "rt.c", o).unwrap()
 }
 
-// TRLC-LINKS: REQ-TC-217
-#[test]
-fn aligned_word_division() {
+/// Dividends around each end of the range and around every divisor at or next to a power of two.
+fn division_operands() -> Vec<(u32, u32)> {
     let mut rng = Rng(0x1234_5678_abcd_ef01);
     let mut pairs = Vec::new();
     for k in 0..32 {
         let d = 1u32 << k;
         for y in [d - 1, d, d + 1, d.wrapping_neg(), rng.word()] {
-            for x in [0, 0x8000_0000, u32::MAX, y.wrapping_sub(1), y, rng.word()] {
-                pairs.push((x, y));
-            }
+            let dividends = [0, 0x8000_0000, u32::MAX, y.wrapping_sub(1), y, rng.word()];
+            pairs.extend(dividends.map(|x| (x, y)));
         }
     }
+    pairs
+}
+
+// TRLC-LINKS: REQ-TC-217
+#[test]
+fn aligned_word_division() {
+    let pairs = division_operands();
     for cpu in ["adsp-2137x", "adsp-21489"] {
         let opts = sharc_cc::driver::parse_args(&[format!("-mcpu={cpu}"), "-Os".into()]).unwrap();
         let asm = rt_asm(&opts);
@@ -77,11 +82,11 @@ fn aligned_word_division() {
             "__sharc_srem",
         ] {
             let linked = simrun::build_for(&asm, name, opts.cpu).unwrap();
-            for &(x, y) in &pairs {
+            pairs.iter().for_each(|&(x, y)| {
                 let want = host(name, &[Val::W(x), Val::W(y)]).0;
                 let got = simrun::run(&linked, &[x, y, 0], 0).unwrap().0;
                 assert_eq!(got, want, "{cpu} {name}({x:#x}, {y:#x})");
-            }
+            });
         }
     }
 }

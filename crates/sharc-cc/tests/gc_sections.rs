@@ -26,10 +26,15 @@ fn only_live_references_extract_libm() {
     o.gc_sections = true;
     let gc = link(inputs, &o).unwrap();
     assert!(!gc.map.contains("libm/"));
-    assert!(gc.exe.symbols.iter().any(|s| s.name == "__sharc_sdiv"));
-    assert!(!gc.exe.symbols.iter().any(|s| s.name == "__sharc_srem"));
-    assert!(!gc.exe.symbols.iter().any(|s| s.name == "_fx"));
-    assert!(gc.exe.symbols.iter().any(|s| s.name == "_main"));
+    for (name, live) in [
+        ("__sharc_sdiv", true),
+        ("__sharc_srem", false),
+        ("_fx", false),
+        ("_main", true),
+    ] {
+        let linked = gc.exe.symbols.iter().any(|s| s.name == name);
+        assert_eq!(linked, live, "{name}");
+    }
 }
 
 // TRLC-LINKS: REQ-TC-1644

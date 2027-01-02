@@ -126,10 +126,8 @@ int main(void) {
     }
 }
 
-// TRLC-LINKS: REQ-TC-054
-#[test]
-fn tagged_rows_keep_order_and_independent_state() {
-    let source = r#"
+/// 24 rows of an in-place leveller, each with its own parameters and state.
+const TAGGED_ROWS: &str = r#"
 typedef struct { float rate, scale, bias, trim; } Params;
 typedef struct { float z; int age; } State;
 float data[24][32];
@@ -165,13 +163,18 @@ int main(void) {
     cycles=b-a;
     return 0;
 }"#;
+
+// TRLC-LINKS: REQ-TC-054
+#[test]
+fn tagged_rows_keep_order_and_independent_state() {
     let opts = sharc_cc::driver::parse_args(&[
         "-mcpu=adsp-21489".into(),
         "-O2".into(),
         "-finternal-pointers".into(),
     ])
     .unwrap();
-    let (_, _, machine, exe) = simrun::run_c_program_opts(&[("rows.c", source)], &opts).unwrap();
+    let (_, _, machine, exe) =
+        simrun::run_c_program_opts(&[("rows.c", TAGGED_ROWS)], &opts).unwrap();
     let addr = |name: &str| exe.symbols.iter().find(|s| s.name == name).unwrap().value;
     let word = |address| machine.read_dm32(address).unwrap();
     for i in 0..24 {
@@ -240,52 +243,59 @@ int main(void) {{
             ("_last", std::slice::from_ref(&state)),
         ] {
             let base = exe.symbols.iter().find(|s| s.name == name).unwrap().value;
-            for (i, x) in want.iter().enumerate() {
-                assert_eq!(
-                    machine.read_dm32(base + i as u32).unwrap(),
-                    x.to_bits(),
-                    "{cpu} {name}[{i}]"
-                );
-            }
+            let got: Vec<_> = (0..want.len() as u32)
+                .map(|i| machine.read_dm32(base + i).unwrap())
+                .collect();
+            let want: Vec<_> = want.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(got, want, "{cpu} {name}");
         }
         assert!(cycles <= 140, "{cpu}: {cycles} cycles");
     }
 }
 
 // TRLC-LINKS: REQ-TC-061
-#[test]
-fn paired_pm_cascade_streaming() {
-    for sections in [0, 1, 2, 3, 4, 5] {
-        let input: Vec<f32> = (0..32)
-            .map(|i| ((i * 13 % 29) as f32 - 14.0) / 16.0)
-            .collect();
-        let mut packed = vec![0.0; (sections * 5).max(1)];
-        let mut want = input.clone();
-        for s in 0..sections {
-            let c = [0.75, 0.125, -0.0625, 0.25 + s as f32 / 64.0, -0.125];
-            let stride = if s == sections - 1 && s % 2 == 0 {
-                1
-            } else {
-                2
-            };
-            let base = s / 2 * 10 + s % 2;
-            for k in 0..5 {
-                packed[base + k * stride] = c[k];
-            }
-            // Independent direct-form-I difference equation, zero initial history.
-            let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
-            for v in &mut want {
-                let x = *v;
-                let y = c[0] * x + c[1] * x1 + c[2] * x2 + c[3] * y1 + c[4] * y2;
-                x2 = x1;
-                x1 = x;
-                y2 = y1;
-                y1 = y;
-                *v = y;
-            }
+/// The coefficients of section `s` of the test cascade.
+fn section(s: usize) -> [f32; 5] {
+    [0.75, 0.125, -0.0625, 0.25 + s as f32 / 64.0, -0.125]
+}
+
+// TRLC-LINKS: REQ-TC-061
+/// The coefficients of a cascade in the paired layout: two sections interleaved, a last odd
+/// one by itself.
+fn packed_sections(sections: usize) -> Vec<f32> {
+    let mut packed = vec![0.0; (sections * 5).max(1)];
+    for s in 0..sections {
+        let alone = s == sections - 1 && s % 2 == 0;
+        let stride = if alone { 1 } else { 2 };
+        let base = s / 2 * 10 + s % 2;
+        for (k, c) in section(s).into_iter().enumerate() {
+            packed[base + k * stride] = c;
         }
-        let source = format!(
-            r#"
+    }
+    packed
+}
+
+// TRLC-LINKS: REQ-TC-061
+/// Independent direct-form-I difference equation, zero initial history.
+fn direct_form_1(c: [f32; 5], samples: &mut [f32]) {
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+    for v in samples {
+        let x = *v;
+        let y = c[0] * x + c[1] * x1 + c[2] * x2 + c[3] * y1 + c[4] * y2;
+        x2 = x1;
+        x1 = x;
+        y2 = y1;
+        y1 = y;
+        *v = y;
+    }
+}
+
+// TRLC-LINKS: REQ-TC-061
+/// Filters `input` in one block, in blocks of several sizes and through the paired routine.
+fn cascade_source(input: &[f32], sections: usize) -> String {
+    let packed = packed_sections(sections);
+    format!(
+        r#"
 #include <sharc_dsp.h>
 float a[32] = {{{input}}};
 float b[32] = {{{input}}};
@@ -304,51 +314,71 @@ int main(void) {{
     return 1234;
 }}
 "#,
-            input = values(&input),
-            nc = packed.len(),
-            coef = values(&packed),
-            nz = (sections * 2).max(1)
+        input = values(input),
+        nc = packed.len(),
+        coef = values(&packed),
+        nz = (sections * 2).max(1)
+    )
+}
+
+// TRLC-LINKS: REQ-TC-061
+/// Runs `source` with `flags`; its outputs must agree with each other and with `want`.
+fn check_cascade(source: &str, sections: usize, (want, flags): (&[f32], [&str; 2])) {
+    let opts = sharc_cc::driver::parse_args(&flags.map(String::from)).unwrap();
+    let (code, _, machine, exe) =
+        simrun::run_c_program_opts(&[("audio.c", source), ("dsp.c", libsharc_rt::DSP_C)], &opts)
+            .unwrap();
+    assert_eq!(code, 1234);
+    let read = |name: &str, n: usize| {
+        if n == 0 {
+            return Vec::new();
+        }
+        let addr = exe
+            .symbols
+            .iter()
+            .find(|s| s.name == format!("_{name}"))
+            .unwrap()
+            .value;
+        (0..n)
+            .map(|i| machine.read_dm32(addr + i as u32).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read("a", 32), read("b", 32), "block continuity {flags:?}");
+    assert_eq!(read("za", sections * 2), read("zb", sections * 2));
+    assert_eq!(read("a", 32), read("p", 32), "paired output {flags:?}");
+    let mut paired = read("za", sections * 2);
+    for pair in paired.chunks_exact_mut(4) {
+        pair.swap(1, 2);
+    }
+    assert_eq!(paired, read("zp", sections * 2), "paired state {flags:?}");
+    for (i, (bits, expected)) in read("a", 32).iter().zip(want).enumerate() {
+        let got = f32::from_bits(*bits);
+        assert!(
+            (got - expected).abs() < 2e-6,
+            "{flags:?} sections={sections} i={i}: {got} != {expected}"
         );
-        for cpu in ["adsp-21371", "adsp-21489"] {
-            for opt in ["-O2", "-Os"] {
-                let opts =
-                    sharc_cc::driver::parse_args(&[format!("-mcpu={cpu}"), opt.into()]).unwrap();
-                let (code, _, machine, exe) = simrun::run_c_program_opts(
-                    &[("audio.c", &source), ("dsp.c", libsharc_rt::DSP_C)],
-                    &opts,
-                )
-                .unwrap();
-                assert_eq!(code, 1234);
-                let read = |name: &str, n: usize| {
-                    if n == 0 {
-                        return Vec::new();
-                    }
-                    let addr = exe
-                        .symbols
-                        .iter()
-                        .find(|s| s.name == format!("_{name}"))
-                        .unwrap()
-                        .value;
-                    (0..n)
-                        .map(|i| machine.read_dm32(addr + i as u32).unwrap())
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(read("a", 32), read("b", 32), "block continuity {cpu} {opt}");
-                assert_eq!(read("za", sections * 2), read("zb", sections * 2));
-                assert_eq!(read("a", 32), read("p", 32), "paired output {cpu} {opt}");
-                let mut paired = read("za", sections * 2);
-                for pair in paired.chunks_exact_mut(4) {
-                    pair.swap(1, 2);
-                }
-                assert_eq!(paired, read("zp", sections * 2), "paired state {cpu} {opt}");
-                for (i, (bits, expected)) in read("a", 32).iter().zip(&want).enumerate() {
-                    let got = f32::from_bits(*bits);
-                    assert!(
-                        (got - expected).abs() < 2e-6,
-                        "{cpu} {opt} sections={sections} i={i}: {got} != {expected}"
-                    );
-                }
-            }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-061
+#[test]
+fn paired_pm_cascade_streaming() {
+    let input: Vec<f32> = (0..32)
+        .map(|i| ((i * 13 % 29) as f32 - 14.0) / 16.0)
+        .collect();
+    for sections in 0..=5 {
+        let mut want = input.clone();
+        for s in 0..sections {
+            direct_form_1(section(s), &mut want);
+        }
+        let source = cascade_source(&input, sections);
+        for flags in [
+            ["-mcpu=adsp-21371", "-O2"],
+            ["-mcpu=adsp-21371", "-Os"],
+            ["-mcpu=adsp-21489", "-O2"],
+            ["-mcpu=adsp-21489", "-Os"],
+        ] {
+            check_cascade(&source, sections, (&want, flags));
         }
     }
 }

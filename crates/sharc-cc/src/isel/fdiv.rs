@@ -53,6 +53,39 @@ pub(super) struct Consts {
     kmax: Option<Reg>,
 }
 
+/// The operands of an inline division `a / b` in the forms its steps need.
+struct DivOperands {
+    a: Reg,
+    b: Reg,
+    /// The significands A and B, with bit 31 set.
+    ma: Reg,
+    mb: Reg,
+    /// 2A and 2B.
+    a2: Reg,
+    b2: Reg,
+    /// 2B as a 40-bit float.
+    fd: Reg,
+    early: Option<DivEarly>,
+}
+
+/// What an expanded loop computes before the estimate, a compact region after it.
+struct DivEarly {
+    /// The difference of the exponents.
+    e: Reg,
+    /// B.
+    bb: Reg,
+    /// 2A as a 40-bit float.
+    fnum: Reg,
+}
+
+/// The estimate of a division: the quotient `q` scaled by 2^`k`, never above the exact one.
+struct DivEstimate {
+    k: Reg,
+    q: Reg,
+    /// `a * b`, which has the sign, in expanded loops; the exponent of `a` in compact regions.
+    temp: Reg,
+}
+
 // TRLC-LINKS: REQ-TC-056
 /// The blocks of `f` on a cycle (each reaches itself).
 fn cyclic(f: &Function) -> Vec<bool> {
@@ -210,36 +243,75 @@ impl Sel<'_> {
         self.inplace = None;
         let k23 = self.fx_li(self.fx.k23, 23);
         let two = self.fx_li(self.fx.two, 0x4000_0000);
+        let o = self.fdiv_operands(a, b);
+        let est = self.fdiv_estimate(&o, (k23, two))?;
+        let (f0, sg) = self.fdiv_round(&o, &est);
+        let d = self.op2(Op2::FCopysign, f0, sg);
+        // MANT is 0 (zero, denormal) or all ones (inf, NaN) for a special operand, and has
+        // bit 31 set otherwise: MAX(Ma, Mb) + 1 >= 0 iff an operand is special.
+        let m = self.op2(Op2::Max, o.ma, o.mb);
+        let _ = self.op1(Op1::Inc, m);
+        self.emit(MI::Comp(
+            Some(Cc::Ge),
+            Comp::Fixup(Fixup::Div, d, vec![a, b, o.ma]),
+        ));
+        Ok(d)
+    }
+
+    // TRLC-LINKS: REQ-TC-056
+    /// An integer below 2^25 as an exact 40-bit float.
+    fn fdiv_widen(&mut self, x: Reg) -> Reg {
+        let f = self.op1(Op1::Float, x);
+        self.wide40(f)
+    }
+
+    // TRLC-LINKS: REQ-TC-056
+    /// Compact speed regions disable unrolling and inlining. The exponent and the midpoint are
+    /// deferred there; the same schedule spills in expanded loops (WaveNet).
+    fn fdiv_operands(&mut self, a: Reg, b: Reg) -> DivOperands {
         let ma = self.op1(Op1::Mant, a);
         let mb = self.op1(Op1::Mant, b);
-        // Compact speed regions disable unrolling and inlining. Defer the exponent
-        // and midpoint there; the same schedule spills in expanded loops (WaveNet).
-        let exponent = |me: &mut Self| {
-            let ea = me.op1(Op1::Fext(23, 8, false), a);
-            let eb = me.op1(Op1::Fext(23, 8, false), b);
-            me.op2(Op2::Sub, ea, eb)
-        };
-        let widen = |me: &mut Self, x| {
-            let f = me.op1(Op1::Float, x);
-            me.wide40(f)
-        };
         let (a2, b2, fd, early) = if self.f.attrs.compact_calls {
             let b2 = self.op1(Op1::LshiftI(-7), mb);
-            let fd = widen(self, b2);
+            let fd = self.fdiv_widen(b2);
             let a2 = self.op1(Op1::LshiftI(-7), ma);
             (a2, b2, fd, None)
         } else {
-            let e = exponent(self);
+            let ea = self.op1(Op1::Fext(23, 8, false), a);
+            let eb = self.op1(Op1::Fext(23, 8, false), b);
+            let e = self.op2(Op2::Sub, ea, eb);
             let a2 = self.op1(Op1::LshiftI(-7), ma);
             let b2 = self.op1(Op1::LshiftI(-7), mb);
             let bb = self.op1(Op1::LshiftI(-8), mb);
-            (a2, b2, widen(self, b2), Some((e, bb, widen(self, a2))))
+            let fd = self.fdiv_widen(b2);
+            let fnum = self.fdiv_widen(a2);
+            (a2, b2, fd, Some(DivEarly { e, bb, fnum }))
         };
+        DivOperands {
+            a,
+            b,
+            ma,
+            mb,
+            a2,
+            b2,
+            fd,
+            early,
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-056
+    /// The truncated quotient of the mantissas from a RECIPS seed and two refinements.
+    fn fdiv_estimate(
+        &mut self,
+        o: &DivOperands,
+        (k23, two): (Reg, Reg),
+    ) -> Result<DivEstimate, Unsupported> {
         let (k, q, temp) = (self.r(), self.r(), self.r());
+        let (fd, early) = (o.fd, o.early.as_ref());
         self.with_rnd40(|me| {
             // 2A is even and below 2^25, so the conversion is exact in either
             // mode. Its integer shift can fill the RND32 transition slot.
-            let fnum = early.map_or_else(|| widen(me, a2), |(_, _, f)| f);
+            let fnum = early.map_or_else(|| me.fdiv_widen(o.a2), |e| e.fnum);
             let s = me.op1(Op1::Recips, fd);
             let d1 = me.op2(Op2::FMul, s, fd);
             let (n1, r1) = me.fx_pair((s, fnum), (two, d1));
@@ -248,10 +320,10 @@ impl Sel<'_> {
             // Separate the paired results from their simultaneous use. Compact
             // loops can pair the sign product with the final FLOAT instead.
             if early.is_some() {
-                me.comp(Comp::Op2(Op2::FMul, temp, a, b));
+                me.comp(Comp::Op2(Op2::FMul, temp, o.a, o.b));
             } else {
                 // LOGB is independent and avoids the fixed-after-FMUL stall.
-                me.comp(Comp::Op1(Op1::Logb, temp, a));
+                me.comp(Comp::Op1(Op1::Logb, temp, o.a));
             }
             let est = me.op2(Op2::FMul, r2, n2);
             let l = me.op1(Op1::Logb, est); // -1 or 0
@@ -259,11 +331,17 @@ impl Sel<'_> {
             me.comp(Comp::Op2(Op2::TruncBy, q, est, k));
             Ok(())
         })?;
-        // t = A 2^(k+1) - B - 2 q0 B (mod 2^32); q0 += 1 iff t > 0 (t != 0).
-        let t1 = self.op2(Op2::Lshift, a2, k);
-        let p = self.op2(Op2::Mul(MulFmt::SSI, false), q, b2);
-        let bb = early.map_or_else(|| self.op1(Op1::LshiftI(-8), mb), |(_, b, _)| b);
-        let (sg, f0) = if let Some((e, _, _)) = early {
+        Ok(DivEstimate { k, q, temp })
+    }
+
+    // TRLC-LINKS: REQ-TC-056
+    /// Rounds the quotient and scales it: the magnitude and a register with the sign.
+    /// t = A 2^(k+1) - B - 2 q0 B (mod 2^32); q0 += 1 iff t > 0 (t != 0).
+    fn fdiv_round(&mut self, o: &DivOperands, est: &DivEstimate) -> (Reg, Reg) {
+        let &DivEstimate { k, q, temp } = est;
+        let t1 = self.op2(Op2::Lshift, o.a2, k);
+        let p = self.op2(Op2::Mul(MulFmt::SSI, false), q, o.b2);
+        if let Some(&DivEarly { e, bb, .. }) = o.early.as_ref() {
             // Consume B before the product in expanded loops to avoid extending
             // its live range (WaveNet). PASS clears the wrapped subtraction's AV.
             let t2 = self.op2(Op2::Sub, t1, bb);
@@ -271,26 +349,18 @@ impl Sel<'_> {
             let _ = self.op1(Op1::Pass, t3);
             self.emit(MI::Comp(Some(Cc::Ge), Comp::Op1(Op1::Inc, q, q)));
             let ek = self.op2(Op2::Sub, e, k);
-            (temp, self.op2(Op2::FloatBy, q, ek))
+            (self.op2(Op2::FloatBy, q, ek), temp)
         } else {
+            let bb = self.op1(Op1::LshiftI(-8), o.mb);
             let remainder = self.op2(Op2::Sub, t1, p);
             self.comp(Comp::Comp(remainder, bb));
             self.emit(MI::Comp(Some(Cc::Gt), Comp::Op1(Op1::Inc, q, q)));
-            let eb = self.op1(Op1::Logb, b);
+            let eb = self.op1(Op1::Logb, o.b);
             let e = self.op2(Op2::Sub, temp, eb);
             let ek = self.op2(Op2::Sub, e, k);
-            self.fx_mul_alu((a, b), Op2::FloatBy, (q, ek))
-        };
-        let d = self.op2(Op2::FCopysign, f0, sg);
-        // MANT is 0 (zero, denormal) or all ones (inf, NaN) for a special operand, and has
-        // bit 31 set otherwise: MAX(Ma, Mb) + 1 >= 0 iff an operand is special.
-        let m = self.op2(Op2::Max, ma, mb);
-        let _ = self.op1(Op1::Inc, m);
-        self.emit(MI::Comp(
-            Some(Cc::Ge),
-            Comp::Fixup(Fixup::Div, d, vec![a, b, ma]),
-        ));
-        Ok(d)
+            let (sg, f0) = self.fx_mul_alu((o.a, o.b), Op2::FloatBy, (q, ek));
+            (f0, sg)
+        }
     }
 
     // TRLC-LINKS: REQ-TC-056

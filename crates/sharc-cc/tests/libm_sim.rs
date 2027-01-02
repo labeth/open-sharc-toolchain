@@ -430,12 +430,9 @@ fn class_inputs(n: usize, binary: bool, name: &str) -> Vec<(u32, u32)> {
             v.extend([(x - 1, 0), (x, 0), (x + 1, 0)]);
         }
     }
-    while v.len() < n {
-        let p = random_pair(&mut rng, (int_b, binary));
-        if usable(p.0) {
-            v.push(p);
-        }
-    }
+    let missing = n.saturating_sub(v.len());
+    let random = std::iter::repeat_with(|| random_pair(&mut rng, (int_b, binary)));
+    v.extend(random.filter(|p| usable(p.0)).take(missing));
     v
 }
 
@@ -587,6 +584,19 @@ fn trig_reduction() {
     }
 }
 
+/// The values around which the trigonometric functions change their reduction.
+const TRIG_EDGES: [f32; 9] = [
+    1.0 / 4096.0,
+    std::f32::consts::FRAC_PI_4,
+    1.0,
+    std::f32::consts::FRAC_PI_2,
+    2.34375,
+    f32::from_bits(0x4016_cbe4),
+    std::f32::consts::PI,
+    3.875,
+    256.0,
+];
+
 // TRLC-LINKS: REQ-TC-062
 fn trig_reduction_on(cpu: &str) {
     let opts =
@@ -596,22 +606,12 @@ fn trig_reduction_on(cpu: &str) {
         .filter(|f| matches!(f.name, "sinf" | "cosf" | "tanf"))
     {
         let mut args = class_inputs(192, false, f.name);
-        for edge in [
-            1.0 / 4096.0,
-            std::f32::consts::FRAC_PI_4,
-            1.0,
-            std::f32::consts::FRAC_PI_2,
-            2.34375,
-            f32::from_bits(0x4016_cbe4),
-            std::f32::consts::PI,
-            3.875,
-            256.0,
-        ] {
+        args.extend(TRIG_EDGES.iter().flat_map(|edge| {
             let bits = edge.to_bits();
-            for x in [bits - 1, bits, bits + 1] {
-                args.extend([(x, 0), (x | 0x8000_0000, 0)]);
-            }
-        }
+            [bits - 1, bits, bits + 1]
+                .into_iter()
+                .flat_map(|x| [(x, 0), (x | 0x8000_0000, 0)])
+        }));
         let src = program(f, &args);
         let (code, _, s, exe) =
             simrun::run_c_program_opts(&[("t.c", &src), ("main.c", MAIN_RUN)], &opts).unwrap();
@@ -619,9 +619,12 @@ fn trig_reduction_on(cpu: &str) {
         let out = exe.symbols.iter().find(|s| s.name == "_out").unwrap().value;
         for (i, expected) in libmhost::eval(f.name, &args).into_iter().enumerate() {
             let got = s.read_dm32(out + i as u32).unwrap();
-            if !is_nan(expected) || !is_nan(got) {
-                assert_eq!(got, expected, "{}({:#x})", f.name, args[i].0);
-            }
+            let same = got == expected || is_nan(got) && is_nan(expected);
+            assert!(
+                same,
+                "{}({:#x}): {got:#x} != {expected:#x}",
+                f.name, args[i].0
+            );
         }
     }
 }
@@ -653,7 +656,8 @@ fn check(f: &Fn, args: &[(u32, u32)]) -> Result<f64, String> {
     let want = libmhost::eval(f.name, args);
     let preserve_payload = matches!(f.name, "fabsf" | "copysignf" | "floorf" | "ceilf");
     for (k, (g, w)) in got.iter().zip(&want).enumerate() {
-        if g != w && (preserve_payload || !is_nan(*g) || !is_nan(*w)) {
+        let same_nan = !preserve_payload && is_nan(*g) && is_nan(*w);
+        if g != w && !same_nan {
             return Err(format!(
                 "{}({:#010x}, {:#010x}): simulator {g:#010x} ({:e}), host {w:#010x} ({:e})",
                 f.name,

@@ -114,16 +114,7 @@ impl Sel<'_> {
             return None;
         }
         let base = self.one(i.args[0]);
-        let mut index = i.args[1];
-        if let Some(&(b, k)) = self.defs.get(&index) {
-            let conv = &self.f.blocks[b as usize].insts[k];
-            if conv.op == Opcode::Conv
-                && conv.ty == Some(Type::I32)
-                && self.ty(conv.args[0]) == Type::U32
-            {
-                index = conv.args[0];
-            }
-        }
+        let index = self.same_word_source(i.args[1]).unwrap_or(i.args[1]);
         if let Some(&m) = self.index_mods.get(&(index, pm)) {
             return Some(Addr::PreM(base, m));
         }
@@ -135,6 +126,15 @@ impl Sel<'_> {
             self.index_mods.insert((index, pm), m);
         }
         Some(Addr::PreM(base, m))
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// The unsigned word that `v` only reinterprets as a signed one.
+    fn same_word_source(&self, v: Value) -> Option<Value> {
+        let &(b, k) = self.defs.get(&v)?;
+        let conv = &self.f.blocks[b as usize].insts[k];
+        let signed = conv.op == Opcode::Conv && conv.ty == Some(Type::I32);
+        (signed && self.ty(conv.args[0]) == Type::U32).then(|| conv.args[0])
     }
 
     // TRLC-LINKS: REQ-TC-052
@@ -537,27 +537,12 @@ impl Sel<'_> {
             self.set(i.result.unwrap(), vr);
             return;
         }
-        // Repeated field accesses can cast the same word address to a fresh pointer
-        // each time. Only reuse a dominating copy, never a sibling branch's index.
         if matches!(i.ty, Some(Type::Ptr(_))) && matches!(self.ty(i.args[0]), Type::U32 | Type::I32)
         {
             let key = (i.args[0], space_pm(i.ty.unwrap()));
-            if let Some(&(block, prev)) = self.pointer_casts.get(&key) {
-                // Across wide asm, a long-lived object base can displace its
-                // hot field cursor from DAG1 to PM. Keep local field reuse.
-                let tight = self.tight_dm && !key.1 && !self.defs.contains_key(&i.args[0]);
-                if block == 0
-                    || block == self.cur_block
-                    || (!tight
-                        && sir::verify::dominates(
-                            &self.idom,
-                            sir::Block(block),
-                            sir::Block(self.cur_block),
-                        ))
-                {
-                    self.set(i.result.unwrap(), prev);
-                    return;
-                }
+            if let Some(prev) = self.reusable_pointer(key) {
+                self.set(i.result.unwrap(), prev);
+                return;
             }
             self.pointer_casts.insert(key, (self.cur_block, vr));
         }
@@ -565,6 +550,21 @@ impl Sel<'_> {
             self.emit(MI::Mov(None, *d, s));
         }
         self.set(i.result.unwrap(), vr);
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Repeated field accesses can cast the same word address to a fresh pointer each time.
+    /// Only a dominating copy is reused, never a sibling branch's index.
+    fn reusable_pointer(&self, (word, pm): (Value, bool)) -> Option<VR> {
+        let &(block, prev) = self.pointer_casts.get(&(word, pm))?;
+        if block == 0 || block == self.cur_block {
+            return Some(prev);
+        }
+        // Across wide asm, a long-lived object base can displace its
+        // hot field cursor from DAG1 to PM. Keep local field reuse.
+        let tight = self.tight_dm && !pm && !self.defs.contains_key(&word);
+        let (from, here) = (sir::Block(block), sir::Block(self.cur_block));
+        (!tight && sir::verify::dominates(&self.idom, from, here)).then_some(prev)
     }
 
     // TRLC-LINKS: REQ-TC-053

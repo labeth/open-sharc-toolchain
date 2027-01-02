@@ -103,11 +103,10 @@ fn automatic_objects() {
 
 // TRLC-LINKS: REQ-TC-051
 #[test]
-fn members_types_and_values() {
+fn members_and_types() {
     returns_zero(
         r#"
         #include <stddef.h>
-        #define AT(p, n) (((unsigned)(p) & ((n) - 1u)) == 0u)
         struct row { int tag; float v[3] __attribute__((aligned(4))); int after; };
         struct whole { int a, b, c; } __attribute__((aligned(8)));
         struct __attribute__((aligned(4))) front { int a; };
@@ -122,6 +121,31 @@ fn members_types_and_values() {
         union both { int i; int j[3] __attribute__((aligned(4))); };
         typedef int quad __attribute__((aligned(4)));
         struct typed { int a; quad b; quad *p; };
+        int main(void) {
+            if (offsetof(struct row, v) != 4 || offsetof(struct row, after) != 7) return 1;
+            if (sizeof(struct row) != 8 || _Alignof(struct row) != 4) return 2;
+            if (sizeof(struct whole) != 8 || _Alignof(struct whole) != 8) return 3;
+            if (sizeof(struct front) != 4) return 4;
+            if (offsetof(struct held, w) != 8 || offsetof(struct held, y) != 16) return 5;
+            if (sizeof(struct held) != 24) return 6;
+            if (sizeof(struct bits) != 4) return 7;
+            if (offsetof(struct marked, b) != 4 || offsetof(struct marked, c) != 8) return 8;
+            if (offsetof(struct marked, d) != 9) return 9;
+            if (sizeof(union both) != 4) return 10;
+            if (offsetof(struct typed, b) != 4 || offsetof(struct typed, p) != 5) return 11;
+            return 0;
+        }"#,
+    );
+}
+
+// TRLC-LINKS: REQ-TC-051
+#[test]
+fn objects_and_values_of_aligned_types() {
+    returns_zero(
+        r#"
+        #define AT(p, n) (((unsigned)(p) & ((n) - 1u)) == 0u)
+        struct whole { int a, b, c; } __attribute__((aligned(8)));
+        typedef int quad __attribute__((aligned(4)));
         #pragma align 16
         struct late { int a; } first;
         int pad = 1;
@@ -138,17 +162,6 @@ fn members_types_and_values() {
             int odd = 1;
             struct whole s = make(3);
             quad local = 4;
-            if (offsetof(struct row, v) != 4 || offsetof(struct row, after) != 7) return 1;
-            if (sizeof(struct row) != 8 || _Alignof(struct row) != 4) return 2;
-            if (sizeof(struct whole) != 8 || _Alignof(struct whole) != 8) return 3;
-            if (sizeof(struct front) != 4) return 4;
-            if (offsetof(struct held, w) != 8 || offsetof(struct held, y) != 16) return 5;
-            if (sizeof(struct held) != 24) return 6;
-            if (sizeof(struct bits) != 4) return 7;
-            if (offsetof(struct marked, b) != 4 || offsetof(struct marked, c) != 8) return 8;
-            if (offsetof(struct marked, d) != 9) return 9;
-            if (sizeof(union both) != 4) return 10;
-            if (offsetof(struct typed, b) != 4 || offsetof(struct typed, p) != 5) return 11;
             if (!AT(&first, 16) || sizeof first != 1) return 12;
             if (!AT(q, 4) || !AT(&w[1], 8) || &w[1] - &w[0] != 1) return 13;
             if (!AT(&s, 8) || !AT(&local, 4)) return 14;

@@ -130,38 +130,31 @@ fn enhanced_modify_is_padded_but_in_place_modify_is_not() {
 
 // TRLC-LINKS: REQ-TC-091
 #[test]
-fn loop_back_edges_and_branch_entry_labels_execute_the_separators() {
-    let modify = MI::Modify(Reg::I(4), Reg::I(3), 1);
-    assert_eq!(
-        after(vec![
-            MI::Do(Reg::R(1), 9),
-            load(4),
-            MI::Jump(None, 9, false),
-            MI::Nop,
-            MI::Nop,
-            MI::Nop,
-            MI::Label(8),
-            MI::Label(9),
-            modify.clone(),
-        ]),
-        vec![
-            MI::Do(Reg::R(1), 10),
-            load(4),
-            MI::Jump(None, 9, false),
-            MI::Nop,
-            MI::Nop,
-            MI::Nop,
-            MI::Label(8),
-            MI::Label(9),
-            modify,
-            MI::Label(10),
-            MI::Nop,
-        ]
-    );
+fn loop_ends_and_branch_entry_labels_execute_the_separators() {
+    let mut code = vec![
+        MI::Do(Reg::R(1), 9),
+        load(4),
+        MI::Jump(None, 9, false),
+        MI::Nop,
+        MI::Nop,
+        MI::Nop,
+        MI::Label(8),
+        MI::Label(9),
+        MI::Modify(Reg::I(4), Reg::I(3), 1),
+    ];
+    let padded = after(code.clone());
+    code[0] = MI::Do(Reg::R(1), 10);
+    code.extend([MI::Label(10), MI::Nop]);
+    assert_eq!(padded, code);
     assert_eq!(
         after(vec![load(4), MI::Label(8), iop()]),
         vec![load(4), MI::Label(8), MI::Nop, iop()]
     );
+}
+
+// TRLC-LINKS: REQ-TC-091
+#[test]
+fn loop_back_edges_execute_the_separators() {
     // A mode change at the loop's end cannot affect the next iteration's first access.
     let mode = MI::Bit("SET", Sys::Mode1, 1);
     // A penultimate write reaches only the first slot, even across labels.
