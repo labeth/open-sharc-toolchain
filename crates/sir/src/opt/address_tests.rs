@@ -145,6 +145,34 @@ bb0(%0: i32, %1: u32):
     assert!(after(&with_table(&plain), offsets::int_offsets, &[]).is_none());
 }
 
+// TRLC-LINKS: REQ-TC-053
+#[test]
+fn a_term_that_may_be_zero_makes_the_sum_conditional() {
+    for choice in ["select %3, %1, %2", "select %3, %2, %1"] {
+        let src = format!(
+            "func @f(i32, i32) -> i32 export {{
+bb0(%0: i32, %1: i32):
+  %2: i32 = const 0
+  %3: i1 = cmp.lt %0, %2
+  %4: i32 = {choice}
+  %5: i32 = add %0, %4
+  ret %5
+}}
+"
+        );
+        let args: &[&[u32]] = &[&[3, 7], &[-3i32 as u32, 7], &[0, 1], &[1 << 31, 1 << 31]];
+        let f = after(&src, condsum::conditional_sums, args).unwrap();
+        let last = f.blocks[0].insts.last().unwrap();
+        assert!(
+            last.op == Opcode::Select && last.args.contains(&Value(0)),
+            "{f}"
+        );
+        // A term that something else needs too stays.
+        let shared = src.replace("ret %5", "%6: i32 = mul %5, %4\n  ret %6");
+        assert!(after(&shared, condsum::conditional_sums, args).is_none());
+    }
+}
+
 // TRLC-LINKS: REQ-TC-053, REQ-TC-216
 #[test]
 fn a_step_known_at_run_time_moves_a_pointer() {

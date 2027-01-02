@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod address_tests;
 mod cleanup;
+mod condsum;
 mod div;
 mod guards;
 mod inline;
@@ -268,6 +269,9 @@ impl Steps<'_> {
             if simplify_after {
                 self.run(f, "simplify", simplify);
             }
+            self.run(f, "dce", dce);
+        }
+        if self.run(f, "conditional_sums", condsum::conditional_sums) {
             self.run(f, "dce", dce);
         }
     }
