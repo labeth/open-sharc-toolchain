@@ -3002,3 +3002,18 @@ decisions:
   - Old startup objects and links without startup do not acquire the table or change their BSS symbols.
   - New startup requires the matching linker and costs two initialized words per per-object BSS section.
   - Restarting startup clears all those ranges without relying on loader initialization.
+- id: ADR-TC-LOOP-CANON-UNSIGNED
+  title: Unsigned counters between constants and steps by a power of two become hardware loops (amends ADR-TC-LOOP-CANON)
+  status: proposed
+  date: '2027-01-02'
+  context: 'ADR-TC-LOOP-CANON never rewrites a `u32` counter, because it may wrap as C defines it, and rewrites a step
+    only if it is a constant. LLVM makes counters unsigned, and the stages of a Fourier transform step by `1 << stage`.
+    Both stayed loops of compare and branch.'
+  decision: 'canon_loops counts the rounds of a `u32` counter when its start, its end and its step are constants and the
+    count shows that it does not wrap. A step `1 << s`, or the counter `m` of an outer `m <<= 1`, is a power of two: the
+    rounds are then a shift by `31 - clz(m)`. That is done for innermost loops only; around another loop it cost more
+    words than it saved. Any other step of run time stays, since counting its rounds takes a division. Alternatives: (1)
+    versioning each loop on a test that it does not wrap (rejected: twice the code); (2) a division on entry (rejected:
+    about as long as the loops it would serve).'
+  consequences:
+  - A step of 0, or one whose bit is shifted out, is taken not to happen (C11 6.5.7p4, 6.8.5p6).

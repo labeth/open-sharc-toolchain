@@ -19,6 +19,9 @@
 //!   on the entry edge (`i0 < n ? (n - i0 - 1) / s + 1 : 0`, and mirrored downwards). The
 //!   old counter stays an ordinary induction variable of the body.
 //!
+//! * `i < n`, step a power of two that the loop leaves alone (`1 << s`, or `m` of an outer
+//!   `m <<= 1`): the same counter `j`, the division a shift ([`power`]).
+//!
 //! Every other step keeps the number of rounds for all values: `trips` counts them without
 //! overflow. Moving a bound by one and reading `!=` as an order do so only while the bound is
 //! not the last value of `int` and the counter starts on the near side of it. Constants show
@@ -27,8 +30,9 @@
 //! the rule helps only if the test is the one way out ([`ends_at_test`]): then `i <= INT_MAX`,
 //! and `i != n` entered with `i > n`, must step the counter past `INT_MAX`. A `break`, a
 //! `return` or a call that does not come back may leave long before that, in a program
-//! without any overflow, and such a loop stays as it is. `u32` counters are left alone (their
-//! wrap is defined behaviour).
+//! without any overflow, and such a loop stays as it is. The wrap of a `u32` counter is defined
+//! behaviour: it is rewritten only if its constant ends show that it reaches the bound without one
+//! ([`unsigned_trips`]).
 //!
 //! Translation validation finds a loop that wrongly keeps the rewrite and leaves by a second
 //! edge. It leaves out the inputs on which a side runs more than k rounds (`PROVEN-UP-TO-K`),
@@ -39,6 +43,8 @@
 use crate::ir::*;
 use crate::opt::{const_of, def_of};
 use crate::verify::{dominates, idoms};
+
+mod power;
 
 // TRLC-LINKS: REQ-TC-208
 // ENGMODEL-LINKS: IF-TC-SIR-PASS, FLOW-TC-COMPILE-PASSES
@@ -162,7 +168,8 @@ fn offset_shape(f: &Function, h: usize) -> Option<Offset> {
     let (latch, _, body) = loop_edges(f, h)?;
     let ipos = f.blocks[h].params.iter().position(|p| *p == ai.args[0])?;
     let ty = f.ty(ai.args[0]);
-    let steps_by_one = step_of(f, &body, (ai.args[0], br_args(f, latch)[ipos])) == Some(1);
+    let steps_by_one =
+        step_of(f, &body, (ai.args[0], br_args(f, latch)[ipos])) == Some(Step::By(1));
     let inside = exit_on_true(&body, h, (tb, xb)) == Some(false);
     let counter = matches!(ty, Type::I32 | Type::U32) && steps_by_one;
     let bound_ok = const_of(f, ai.args[1]).is_some() && !defined_in(f, &body, ci.args[1]);
@@ -278,7 +285,16 @@ struct Counted {
     canonical: bool,
     /// See [`ends_at_test`].
     ends_at_test: bool,
-    step: i64,
+    /// Accesses a volatile object, so that it may run for ever.
+    volatile: bool,
+    step: Step,
+}
+
+/// What a round adds to the counter: a constant, or a power of two the loop does not change.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    By(i64),
+    Power(Value),
 }
 
 // TRLC-LINKS: REQ-TC-208
@@ -307,7 +323,7 @@ fn header_compare(f: &Function, h: usize) -> Option<(Cond, Value, Value, usize, 
     let Imm::Cond(cond) = ci.imm else {
         return None;
     };
-    if f.ty(ci.args[0]) != Type::I32 || uses(f, *c) != 1 {
+    if !matches!(f.ty(ci.args[0]), Type::I32 | Type::U32) || uses(f, *c) != 1 {
         return None;
     }
     Some((
@@ -355,9 +371,16 @@ fn br_args(f: &Function, b: usize) -> &[Value] {
 }
 
 // TRLC-LINKS: REQ-TC-208
+/// The step of counter `iv` from the back-edge value `next`.
+fn step_of(f: &Function, body: &[bool], ends: (Value, Value)) -> Option<Step> {
+    let constant = constant_step(f, body, ends).map(Step::By);
+    constant.or_else(|| power::step(f, body, ends).map(Step::Power))
+}
+
+// TRLC-LINKS: REQ-TC-208
 /// The constant step of counter `iv` from the back-edge value `next` (`add`/`sub` with a
 /// constant inside the loop).
-fn step_of(f: &Function, body: &[bool], (iv, next): (Value, Value)) -> Option<i64> {
+fn constant_step(f: &Function, body: &[bool], (iv, next): (Value, Value)) -> Option<i64> {
     let (db, dk) = def_of(f, next)?;
     let di = &f.blocks[db].insts[dk];
     if !body[db] || di.flags.sat || di.args.first() != Some(&iv) {
@@ -435,8 +458,9 @@ fn recognise(f: &Function, h: usize) -> Option<Counted> {
         bound: b,
         cond,
         inverted,
-        canonical: plain && step == 1 && cond == Cond::Lt,
+        canonical: plain && step == Step::By(1) && cond == Cond::Lt,
         ends_at_test: ends_at_test(f, h, &body),
+        volatile: accesses_volatile(f, &body),
         step,
     })
 }
@@ -451,10 +475,16 @@ fn ends_at_test(f: &Function, h: usize, body: &[bool]) -> bool {
         let targets = f.blocks[b].term.targets();
         !targets.is_empty() && targets.iter().all(|t| body[t.block.0 as usize])
     };
-    let has = |test: fn(&Inst) -> bool| blocks().any(|b| f.blocks[b].insts.iter().any(test));
-    let calls = has(|i| matches!(i.op, Opcode::Call | Opcode::CallInd));
-    let waits = has(|i| i.flags.vol) && has_inner_loop(f, h, body);
+    let call = |i: &Inst| matches!(i.op, Opcode::Call | Opcode::CallInd);
+    let calls = blocks().any(|b| f.blocks[b].insts.iter().any(call));
+    let waits = accesses_volatile(f, body) && has_inner_loop(f, h, body);
     !calls && !waits && blocks().all(|b| b == h || stays(b))
+}
+
+// TRLC-LINKS: REQ-TC-208
+fn accesses_volatile(f: &Function, body: &[bool]) -> bool {
+    let blocks = (0..f.blocks.len()).filter(|b| body[*b]);
+    blocks.flat_map(|b| &f.blocks[b].insts).any(|i| i.flags.vol)
 }
 
 // TRLC-LINKS: REQ-TC-208
@@ -472,13 +502,13 @@ fn has_inner_loop(f: &Function, h: usize, body: &[bool]) -> bool {
 // TRLC-LINKS: REQ-TC-208
 /// Whether the condition of [`bound_adjustment`] holds in the same rounds as that of `l`: by its
 /// constants, or because the loop overflows where it does not.
-fn keeps_rounds(f: &Function, l: &Counted) -> bool {
+fn keeps_rounds(f: &Function, l: &Counted, step: i64) -> bool {
     let constant = |v| const_of(f, v).map(|c| c as i32);
     let by_constants = match (l.cond, constant(l.i0), constant(l.bound)) {
         (Cond::Lt | Cond::Gt, ..) => true,
         (Cond::Le, _, Some(n)) => n != i32::MAX,
         (Cond::Ge, _, Some(n)) => n != i32::MIN,
-        (Cond::Ne, Some(i0), Some(n)) if l.step > 0 => i0 <= n,
+        (Cond::Ne, Some(i0), Some(n)) if step > 0 => i0 <= n,
         (Cond::Ne, Some(i0), Some(n)) => i0 >= n,
         _ => false,
     };
@@ -555,12 +585,26 @@ fn const_trips(lo: i32, hi: i32, s: u32) -> u32 {
 }
 
 // TRLC-LINKS: REQ-TC-208
+/// What [`divide`] divides by: a constant, or a power of two by its exponent.
+#[derive(Clone, Copy)]
+enum Divisor {
+    By(u32),
+    Power(Value),
+}
+
+// TRLC-LINKS: REQ-TC-208
 /// `n / s` as unsigned words. Canonicalisation runs after div_pow2. Keep the unsigned distance
 /// unsigned even when the signed endpoints straddle zero.
-fn divide(f: &mut Function, pre: &mut Vec<Inst>, (n, s): (Value, u32)) -> Value {
-    if s == 1 {
-        return n;
-    }
+fn divide(f: &mut Function, pre: &mut Vec<Inst>, (n, s): (Value, Divisor)) -> Value {
+    let s = match s {
+        Divisor::By(1) => return n,
+        Divisor::By(s) => s,
+        Divisor::Power(e) => {
+            let (q, qi) = mk(f, (Type::U32, Opcode::Shr, Imm::None), vec![n, e]);
+            pre.push(qi);
+            return q;
+        }
+    };
     let (op, ty, rhs) = if s.is_power_of_two() {
         (Opcode::Shr, Type::I32, s.trailing_zeros())
     } else {
@@ -573,14 +617,26 @@ fn divide(f: &mut Function, pre: &mut Vec<Inst>, (n, s): (Value, u32)) -> Value 
 }
 
 // TRLC-LINKS: REQ-TC-208
+/// `hi - lo` as a `u32` and its instructions.
+fn unsigned_distance(f: &mut Function, (lo, hi): (Value, Value)) -> (Value, Vec<Inst>) {
+    let ty = f.ty(lo);
+    let (d, di) = mk(f, (ty, Opcode::Sub, Imm::None), vec![hi, lo]);
+    if ty == Type::U32 {
+        return (d, vec![di]);
+    }
+    let (du, dui) = mk(f, (Type::U32, Opcode::Bitcast, Imm::None), vec![d]);
+    (du, vec![di, dui])
+}
+
+// TRLC-LINKS: REQ-TC-208
 /// Trip count `lo < hi ? (hi - lo - 1) / s + 1 : 0` as a `u32` value, folded when both
 /// ends are constants.
 fn trip_count(
     f: &mut Function,
     pre: &mut Vec<Inst>,
-    ((lo, lo_c), (hi, hi_c), s): (End, End, u32),
+    ((lo, lo_c), (hi, hi_c), s): (End, End, Divisor),
 ) -> Value {
-    if let (Some(l), Some(h)) = (lo_c, hi_c) {
+    if let (Some(l), Some(h), Divisor::By(s)) = (lo_c, hi_c, s) {
         let t = const_trips(l as i32, h as i32, s);
         let (v, i) = mk(f, (Type::U32, Opcode::Const, Imm::Int(t as i64)), vec![]);
         pre.push(i);
@@ -591,12 +647,13 @@ fn trip_count(
         (Type::I1, Opcode::Cmp, Imm::Cond(Cond::Lt)),
         vec![lo, hi],
     );
-    let (d, di) = mk(f, (Type::I32, Opcode::Sub, Imm::None), vec![hi, lo]);
-    let (du, dui) = mk(f, (Type::U32, Opcode::Bitcast, Imm::None), vec![d]);
+    let (du, distance) = unsigned_distance(f, (lo, hi));
     let (one, onei) = mk(f, (Type::U32, Opcode::Const, Imm::Int(1)), vec![]);
     let (zero, zeroi) = mk(f, (Type::U32, Opcode::Const, Imm::Int(0)), vec![]);
     let (m1, m1i) = mk(f, (Type::U32, Opcode::Sub, Imm::None), vec![du, one]);
-    pre.extend([lti, di, dui, onei, zeroi, m1i]);
+    pre.push(lti);
+    pre.extend(distance);
+    pre.extend([onei, zeroi, m1i]);
     let q = divide(f, pre, (m1, s));
     let (p1, p1i) = mk(f, (Type::U32, Opcode::Add, Imm::None), vec![q, one]);
     let (t, ti) = mk(
@@ -631,30 +688,90 @@ fn add_counter(f: &mut Function, l: &Counted, (mut pre, trips): (Vec<Inst>, Valu
 }
 
 // TRLC-LINKS: REQ-TC-208
+/// The rounds of a loop with a `u32` counter between constant ends, None if the counter would
+/// wrap on the way or the ends are not constants.
+fn unsigned_trips(f: &Function, l: &Counted, step: i64) -> Option<u32> {
+    let end = |v| Some(const_of(f, v)? as u32 as i64);
+    let (i0, s) = (end(l.i0)?, step.abs());
+    let n = open_end(l.cond, step, (i0, end(l.bound)?))?;
+    let way = if step > 0 { n - i0 } else { i0 - n };
+    let trips = (way.max(0) + s - 1) / s;
+    let last = i0 + step * trips;
+    let wraps = !(0..=u32::MAX as i64).contains(&last);
+    (!wraps).then_some(trips as u32)
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// The first value that ends the loop `i0, i0 + step, ...` with this condition and the bound `n`.
+fn open_end(cond: Cond, step: i64, (i0, n): (i64, i64)) -> Option<i64> {
+    let up = step > 0;
+    match (cond, up) {
+        (Cond::Lt, true) | (Cond::Gt, false) => Some(n),
+        (Cond::Le, true) => Some(n + 1),
+        (Cond::Ge, false) => Some(n - 1),
+        // The counter must hit the end: from the near side and in whole steps.
+        (Cond::Ne, _) => ((n - i0) % step == 0 && (n - i0) / step >= 0).then_some(n),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// Gives the loop `l` with a `u32` counter a new one from 0 by 1.
+fn canon_unsigned(f: &mut Function, l: &Counted, step: i64) -> bool {
+    let Some(trips) = unsigned_trips(f, l, step) else {
+        return false;
+    };
+    let of = (Type::U32, Opcode::Const, Imm::Int(trips as i64));
+    let (t, ti) = mk(f, of, vec![]);
+    add_counter(f, l, (vec![ti], t));
+    true
+}
+
+// TRLC-LINKS: REQ-TC-208
 fn canon_one(f: &mut Function, h: usize) -> bool {
     let Some(l) = recognise(f, h) else {
         return false;
     };
-    if l.canonical || !keeps_rounds(f, &l) {
+    if l.canonical {
         return false;
     }
-    let Some((delta, ncond)) = bound_adjustment(l.cond, l.step) else {
+    let step = match l.step {
+        Step::By(step) => step,
+        Step::Power(m) => return power::canon(f, &l, m),
+    };
+    if f.ty(l.iv) == Type::U32 {
+        return canon_unsigned(f, &l, step);
+    }
+    canon_signed(f, &l, step)
+}
+
+// TRLC-LINKS: REQ-TC-208
+/// Brings the loop `l` with an `i32` counter to `i < n`, or gives it a new counter.
+fn canon_signed(f: &mut Function, l: &Counted, step: i64) -> bool {
+    if !keeps_rounds(f, l, step) {
+        return false;
+    }
+    let Some((delta, ncond)) = bound_adjustment(l.cond, step) else {
         return false;
     };
     let mut pre: Vec<Inst> = Vec::new();
     let (bound, bound_c) = adjusted_bound(f, &mut pre, (l.bound, delta));
-    if l.step == 1 && ncond == Cond::Lt {
+    if step == 1 && ncond == Cond::Lt {
         // Same counter, compare rewritten.
-        set_header(f, &l, (l.iv, bound));
+        set_header(f, l, (l.iv, bound));
         f.blocks[l.e].insts.extend(pre);
         return true;
     }
     // A new u32 counter j < trips with (lo, hi) = (i0, n) upwards and (n, i0) downwards.
     let i0 = (l.i0, const_of(f, l.i0));
     let n = (bound, bound_c);
-    let (lo, hi) = if l.step > 0 { (i0, n) } else { (n, i0) };
-    let trips = trip_count(f, &mut pre, (lo, hi, l.step.unsigned_abs() as u32));
-    add_counter(f, &l, (pre, trips));
+    let (lo, hi) = if step > 0 { (i0, n) } else { (n, i0) };
+    let trips = trip_count(
+        f,
+        &mut pre,
+        (lo, hi, Divisor::By(step.unsigned_abs() as u32)),
+    );
+    add_counter(f, l, (pre, trips));
     true
 }
 
