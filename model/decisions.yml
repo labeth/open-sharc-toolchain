@@ -3017,3 +3017,14 @@ decisions:
     about as long as the loops it would serve).'
   consequences:
   - A step of 0, or one whose bit is shifted out, is taken not to happen (C11 6.5.7p4, 6.8.5p6).
+- id: ADR-TC-IFCONV-WITNESS
+  title: If-conversion may load a word between two words of an object that both paths access (amends ADR-TC-IFCONV-SPECLOAD)
+  status: proposed
+  date: '2027-01-02'
+  context: 'A field `c ? d->x : y` is loaded ahead of its test only if the head accesses it or a `noalias N` names the
+    size of the object. C++ passes references without a size.'
+  decision: 'A load at a constant offset from a root is speculated if the head and the join access words of that root on
+    both sides of it. An object has no holes (C11 6.5.6p8), so the word exists. A root with a volatile access has no such
+    witnesses, as it may be a block of registers. The rule of ADR-TC-IFCONV-SPECLOAD that no path gets slower holds.'
+  consequences:
+  - The join counts only up to its first call, which may end the program.

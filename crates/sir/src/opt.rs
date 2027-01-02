@@ -42,10 +42,10 @@ pub use unroll::{unroll_small_loops, UNROLL_TRIPS};
 pub use version::version_loop_bounds;
 
 pub(crate) use iv::linear;
-pub(crate) use mem::Root;
+pub(crate) use mem::{address_keys, Root};
 pub(crate) use promote::{distinct_objects, loop_mem, object_of, AddrFacts, LoopMem, Obj};
 pub(crate) use sure::{SureWords, When};
-pub(crate) use util::{apply_subst, const_of, def_of};
+pub(crate) use util::{apply_subst, const_of, def_of, int_consts};
 pub(crate) use version::Assumed;
 
 use promote::promote_with;

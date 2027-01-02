@@ -21,7 +21,8 @@
 //!   same space (so the word is accessed whenever the arm could run): a speculative read
 //!   of a peripheral register, an unmapped address or external memory is never created;
 //!   or ([`Spec::Wide`]) from an address inside a `noalias N` parameter's extent (the
-//!   caller's object, ADR-TC-IFCONV-SPECLOAD); such arms convert only where the selects
+//!   caller's object, ADR-TC-IFCONV-SPECLOAD) or between two words of one object that both
+//!   paths access ([`Witnesses`]); such arms convert only where the selects
 //!   are no slower than either path ([`never_slower`]), so a rare arm (the event side of a
 //!   Faust select, research asm-ref/trk/GAP2.md row G) is never speculated on the common
 //!   path;
@@ -38,6 +39,11 @@
 //! model/decisions.yml.
 
 use crate::ir::*;
+use crate::opt::{address_keys, int_consts, Root};
+use std::collections::BTreeMap;
+
+/// Root and offset of the addresses of a function.
+type Keys = BTreeMap<Value, (Root, i64)>;
 
 /// Largest arm (instructions) always converted.
 pub const ARM_MAX: usize = 4;
@@ -171,8 +177,8 @@ fn wide_operands(f: &Function, i: &Inst) -> bool {
 enum Spec {
     /// Every load reads a word the head itself accesses (the original rule).
     Head,
-    /// Some load needs [`known_word`]: a word inside a `noalias` parameter's extent. Such arms convert only where
-    /// the selects are no slower than either path ([`never_slower`]).
+    /// Some load needs [`known_word`] or [`Witnesses`]: a word that surely exists. Such arms
+    /// convert only where the selects are no slower than either path ([`never_slower`]).
     Wide,
 }
 
@@ -235,6 +241,47 @@ fn const_int(f: &Function, v: Value) -> Option<i64> {
         })
 }
 
+/// The words that run on both paths of a branch access, by the root of their address: the least
+/// and the greatest offset.
+type Witnesses = BTreeMap<Root, (i64, i64)>;
+
+// TRLC-LINKS: REQ-TC-300
+/// The words that head `h` accesses, and those its join does before anything else can end the
+/// path. A root with a volatile access anywhere may be a block of registers, and has none.
+fn witnesses(f: &Function, keys: &Keys, (h, join): (usize, usize)) -> Witnesses {
+    let key = |a: Value| keys.get(&a).cloned().unwrap_or((Root::Val(a), 0));
+    let access = |i: &&Inst| matches!(i.op, Opcode::Load | Opcode::Store);
+    let plain = |i: &&Inst| !matches!(i.op, Opcode::Call | Opcode::CallInd | Opcode::Intrin);
+    let (head, after) = (f.blocks[h].insts.iter(), f.blocks[join].insts.iter());
+    let mut out = Witnesses::new();
+    for i in head.chain(after.take_while(plain)).filter(access) {
+        let (root, at) = key(i.args[0]);
+        let (lo, hi) = out.entry(root).or_insert((at, at));
+        (*lo, *hi) = ((*lo).min(at), (*hi).max(at));
+    }
+    let all = f.blocks.iter().flat_map(|b| &b.insts).filter(access);
+    for i in all.filter(|i| i.flags.vol) {
+        out.remove(&key(i.args[0]).0);
+    }
+    out
+}
+
+// TRLC-LINKS: REQ-TC-300
+/// The word of load `i` lies between two witnesses, so in one object with them: C has no pointer
+/// from one object to another (ISO C11 6.5.6p8).
+fn witnessed(f: &Function, (h, arm): (usize, &BlockData), i: &Inst) -> bool {
+    let Term::Br(join) = &arm.term else {
+        return false;
+    };
+    let keys = address_keys(f, &int_consts(f));
+    let around = witnesses(f, &keys, (h, join.block.0 as usize));
+    let word = keys.get(&i.args[0]);
+    word.is_some_and(|(root, at)| {
+        let found = around.get(root);
+        found.is_some_and(|(lo, hi)| (lo..=hi).contains(&at))
+    })
+}
+
 // TRLC-LINKS: REQ-TC-179, REQ-TC-300
 /// Instructions of `arm` that may run although the branch would not have taken it, and by
 /// which rule ([`Spec`]); `None` if some may not.
@@ -249,7 +296,7 @@ fn safe(f: &Function, (h, arm): (usize, &BlockData)) -> Option<Spec> {
 // TRLC-LINKS: REQ-TC-179, REQ-TC-300
 /// The rule under which arm instruction `i` may be speculated, if any: a load of the same
 /// address and width as an access of the head (`touched`) needs nothing more (the word is
-/// accessed anyway), another single-word load needs [`known_word`].
+/// accessed anyway), another single-word load needs [`known_word`] or [`witnessed`].
 fn inst_spec(
     f: &Function,
     (h, arm): (usize, &BlockData),
@@ -266,7 +313,7 @@ fn inst_spec(
     if touched.contains(&(k, i.ty)) {
         return Some(Spec::Head);
     }
-    known_word(f, i).then_some(Spec::Wide)
+    (known_word(f, i) || witnessed(f, (h, arm), i)).then_some(Spec::Wide)
 }
 
 // TRLC-LINKS: REQ-TC-179

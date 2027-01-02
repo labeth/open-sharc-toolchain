@@ -24,7 +24,7 @@ pub(crate) enum Root {
 // TRLC-LINKS: REQ-TC-053
 /// Root and constant word offset of every address built by `addr` and `ptradd` with
 /// constant offsets (through any number of them), in block order.
-pub(super) fn address_keys(
+pub(crate) fn address_keys(
     f: &Function,
     consts: &BTreeMap<Value, i64>,
 ) -> BTreeMap<Value, (Root, i64)> {

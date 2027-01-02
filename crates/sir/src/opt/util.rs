@@ -95,7 +95,7 @@ pub(crate) fn apply_subst(f: &mut Function, map: &BTreeMap<Value, Value>) {
 
 // TRLC-LINKS: REQ-TC-053
 /// Constant integer values defined in `f`.
-pub(super) fn int_consts(f: &Function) -> BTreeMap<Value, i64> {
+pub(crate) fn int_consts(f: &Function) -> BTreeMap<Value, i64> {
     f.blocks
         .iter()
         .flat_map(|b| b.insts.iter())
