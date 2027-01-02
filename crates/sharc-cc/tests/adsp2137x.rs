@@ -8,11 +8,13 @@ use sharc_cc::driver::{assemble, link, parse_args, to_asm, Opts};
 #[test]
 fn unsigned_predicate_counts_need_a_proven_bound() {
     let opts = parse_args(&["-mcpu=adsp-21371".into(), "-Os".into()]).unwrap();
-    for (seed, exact) in [("0u", true), ("0x80000000u", false)] {
+    let ends = ["i!=32", "i<32"];
+    let seeds = [("0u", true), ("0x80000000u", false)];
+    for (end, (seed, exact)) in ends.iter().flat_map(|e| seeds.map(|s| (e, s))) {
         let src = format!(
             "float count(unsigned bits) {{
             unsigned n = {seed};
-            for (unsigned i=0; i!=32; ++i) n += (bits & (1u << i)) != 0;
+            for (unsigned i=0; {end}; ++i) n += (bits & (1u << i)) != 0;
             return (float)n;
         }}"
         );

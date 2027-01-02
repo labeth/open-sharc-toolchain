@@ -313,10 +313,12 @@ impl Sel<'_> {
             limit,
         } = branch;
         let within = |lo, hi| self.const_of(limit).is_some_and(|n| (lo..=hi).contains(&n));
+        if cond == Cond::Lt && index == a {
+            return yes.0 == edge_block && within(1, (1 << 24) + 1);
+        }
         let body = match cond {
-            Cond::Lt => return yes.0 == edge_block && index == a && within(1, (1 << 24) + 1),
             Cond::Eq => no,
-            Cond::Ne => yes,
+            Cond::Ne | Cond::Lt => yes,
             _ => return false,
         };
         within(0, 1 << 24) && self.counts_predicates(header, body, (index, a))
