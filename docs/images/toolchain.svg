@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 610" role="img" aria-labelledby="title desc">
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<title id="title">From sources to boot images</title>
+<desc id="desc">C++ goes through sharc-cxx and becomes C. C goes through cfront, Faust through faust-sir; both become sir, which is optimised and turned into assembly by sharc-cc. Assembly goes straight to sharc-as. sharc-ld links the objects with the run-time library into one ELF program. That runs in the simulator, and sharc-ldr or sharc-romldr turns it into a boot image for each of the four processor families.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5b6675"/></marker></defs>
+<style>
+text{font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;fill:#1c2430}
+.h{font-size:19px;font-weight:600;fill:#4a5565}
+.t{font-size:20px;font-weight:700} .s{font-size:16px;fill:#3d4756} .n{font-size:17px;fill:#3d4756}
+.t.d{fill:#fff} .s.d{fill:#dbe6f5}
+.l{fill:none;stroke:#5b6675;stroke-width:2.5}
+.bg{fill:#f7f8fa;stroke:#d5dae1} .panel{fill:#dfe7f2} .core{fill:#1f4e86}
+.src{fill:#fff;stroke:#8fa1b8;stroke-width:2} .fr{fill:#e1f0ea;stroke:#4f9a7d;stroke-width:2}
+.as{fill:#e6ecf6;stroke:#5d7fb0;stroke-width:2} .sim{fill:#fff;stroke:#8fa1b8;stroke-width:2;stroke-dasharray:6 4}
+.out{fill:#fdebd3;stroke:#c98a2e;stroke-width:2}
+</style>
+<rect class="bg" x="1" y="1" width="1238" height="608" rx="16"/>
+<text class="h" x="30" y="50">Your sources</text>
+<text class="h" x="252" y="50">Front ends</text>
+<text class="h" x="474" y="50">Optimiser and code</text>
+<text class="h" x="786" y="50">Assemble and link</text>
+<text class="h" x="1040" y="50">Boot images</text>
+<rect class="src" x="30" y="76" width="170" height="84" rx="10"/>
+<text class="t" x="46" y="109">C++</text>
+<text class="s" x="46" y="133">gain.cpp (early)</text>
+<rect class="src" x="30" y="188" width="170" height="84" rx="10"/>
+<text class="t" x="46" y="221">C</text>
+<text class="s" x="46" y="245">gain.c</text>
+<rect class="src" x="30" y="300" width="170" height="84" rx="10"/>
+<text class="t" x="46" y="333">Faust</text>
+<text class="s" x="46" y="357">gain.dsp</text>
+<rect class="src" x="30" y="446" width="170" height="84" rx="10"/>
+<text class="t" x="46" y="479">Assembly</text>
+<text class="s" x="46" y="503">fir.s</text>
+<rect class="fr" x="252" y="76" width="170" height="84" rx="10"/>
+<text class="t" x="268" y="109">sharc-cxx</text>
+<text class="s" x="268" y="133">Clang and LLVM</text>
+<rect class="fr" x="252" y="188" width="170" height="84" rx="10"/>
+<text class="t" x="268" y="221">cfront</text>
+<text class="s" x="268" y="245">reads C11</text>
+<rect class="fr" x="252" y="300" width="170" height="84" rx="10"/>
+<text class="t" x="268" y="333">faust-sir</text>
+<text class="s" x="268" y="357">straight, not via C</text>
+<rect class="panel" x="474" y="76" width="256" height="308" rx="14"/>
+<rect class="core" x="490" y="92" width="224" height="118" rx="10"/>
+<text class="t d" x="506" y="125">sir</text>
+<text class="s d" x="506" y="149">one form for all languages;</text>
+<text class="s d" x="506" y="170">most optimising happens</text>
+<text class="s d" x="506" y="191">here</text>
+<rect class="core" x="490" y="236" width="224" height="132" rx="10"/>
+<text class="t d" x="506" y="269">sharc-cc</text>
+<text class="s d" x="506" y="293">two lanes at once (SIMD),</text>
+<text class="s d" x="506" y="314">loops without overhead,</text>
+<text class="s d" x="506" y="335">several operations in one</text>
+<text class="s d" x="506" y="356">instruction</text>
+<path class="l" d="M602 210 V231" marker-end="url(#a)"/>
+<rect class="sim" x="786" y="76" width="170" height="84" rx="10"/>
+<text class="t" x="802" y="109">Simulator</text>
+<text class="s" x="802" y="133">run, debug, time</text>
+<rect class="as" x="786" y="188" width="170" height="84" rx="10"/>
+<text class="t" x="802" y="221">sharc-as</text>
+<text class="s" x="802" y="245">makes objects</text>
+<rect class="as" x="786" y="300" width="170" height="84" rx="10"/>
+<text class="t" x="802" y="333">sharc-ld</text>
+<text class="s" x="802" y="357">links the program</text>
+<rect class="as" x="786" y="446" width="170" height="84" rx="10"/>
+<text class="t" x="802" y="479">libsharc-rt</text>
+<text class="s" x="802" y="503">run-time library</text>
+<rect class="out" x="1040" y="76" width="170" height="84" rx="10"/>
+<text class="t" x="1056" y="109">ADSP-2146x</text>
+<text class="s" x="1056" y="133">sharc-ldr</text>
+<rect class="out" x="1040" y="188" width="170" height="84" rx="10"/>
+<text class="t" x="1056" y="221">ADSP-2137x</text>
+<text class="s" x="1056" y="245">sharc-ldr</text>
+<rect class="out" x="1040" y="300" width="170" height="84" rx="10"/>
+<text class="t" x="1056" y="333">ADSP-21489</text>
+<text class="s" x="1056" y="357">sharc-ldr</text>
+<rect class="out" x="1040" y="446" width="170" height="84" rx="10"/>
+<text class="t" x="1056" y="479">ADSP-2156x</text>
+<text class="s" x="1056" y="503">sharc-romldr</text>
+<path class="l" d="M200 118 H246" marker-end="url(#a)"/>
+<path class="l" d="M200 230 H246" marker-end="url(#a)"/>
+<path class="l" d="M200 342 H246" marker-end="url(#a)"/>
+<path class="l" d="M337 160 V182" marker-end="url(#a)"/>
+<path class="l" d="M422 230 H468" marker-end="url(#a)"/>
+<path class="l" d="M422 342 H468" marker-end="url(#a)"/>
+<path class="l" d="M730 218 H780" marker-end="url(#a)"/>
+<path class="l" d="M200 488 H756 V244 H780" marker-end="url(#a)"/>
+<path class="l" d="M871 272 V294" marker-end="url(#a)"/>
+<path class="l" d="M871 446 V390" marker-end="url(#a)"/>
+<path class="l" d="M956 342 H998"/>
+<path class="l" d="M998 118 V488"/>
+<path class="l" d="M998 118 H962" marker-end="url(#a)"/>
+<path class="l" d="M998 118 H1034" marker-end="url(#a)"/>
+<path class="l" d="M998 230 H1034" marker-end="url(#a)"/>
+<path class="l" d="M998 342 H1034" marker-end="url(#a)"/>
+<path class="l" d="M998 488 H1034" marker-end="url(#a)"/>
+<text class="n" x="962" y="332">ELF</text>
+<text class="n" x="30" y="580">One ELF file runs in the simulator and becomes the boot image. sharc-build does all of it in one command, except C++ and the ADSP-2156x.</text>
+</svg>
