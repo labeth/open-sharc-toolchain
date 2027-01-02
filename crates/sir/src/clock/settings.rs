@@ -27,6 +27,9 @@
 //! (the kernel search cache file, `0` none; sharc-cc's `clockk`).
 
 use sharc_isa::target::{Core, Cpu};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// One setting: its variable, its default and what it does.
 #[derive(Clone, Copy, Debug)]
@@ -465,7 +468,11 @@ pub const CODEGEN: &[Setting] = &[
 // TRLC-LINKS: REQ-TC-943, REQ-TC-1334
 /// The setting `name` of [`SETTINGS`] or [`CODEGEN`].
 fn find(name: &str) -> Option<&'static Setting> {
-    SETTINGS.iter().chain(CODEGEN).find(|x| x.name == name)
+    // Passes ask for a switch per instruction: the table is searched once.
+    static BY_NAME: OnceLock<BTreeMap<&'static str, &'static Setting>> = OnceLock::new();
+    let table = || SETTINGS.iter().chain(CODEGEN).rev();
+    let by_name = BY_NAME.get_or_init(|| table().map(|x| (x.name, x)).collect());
+    by_name.get(name).copied()
 }
 
 thread_local! {
@@ -491,7 +498,7 @@ pub fn with_cpu<T>(cpu: Cpu, f: impl FnOnce() -> T) -> T {
 ///
 /// When `name` is in neither table.
 pub fn switch_on(name: &str) -> bool {
-    value_in(name, CPU.with(std::cell::Cell::get)) == "1"
+    text_in(name, CPU.with(std::cell::Cell::get)) == "1"
 }
 
 thread_local! {
@@ -582,27 +589,33 @@ pub fn value_on(name: &str, cpu: Cpu) -> String {
 // TRLC-LINKS: REQ-TC-943, REQ-TC-1180
 /// The value of setting `name`, with the default of `cpu` if one is given.
 fn value_in(name: &str, cpu: Option<Cpu>) -> String {
+    text_in(name, cpu).into_owned()
+}
+
+// TRLC-LINKS: REQ-TC-943, REQ-TC-1180
+/// [`value_in`] without a copy of a default or of a value set by [`with`].
+fn text_in(name: &str, cpu: Option<Cpu>) -> Cow<'static, str> {
     let Some(d) = find(name) else {
         panic!("{name} is not a setting");
     };
     let over = OVER.with(|o| o.borrow().iter().rev().find(|x| x.0 == name).map(|x| x.1));
     if let Some(v) = over {
-        return v.to_string();
+        return Cow::Borrowed(v);
     }
-    std::env::var(name).unwrap_or_else(|_| d.default_on(cpu).to_string())
+    std::env::var(name).map_or_else(|_| Cow::Borrowed(d.default_on(cpu)), Cow::Owned)
 }
 
 // TRLC-LINKS: REQ-TC-943
 /// Whether switch `name` is on: its value is `1`.
 pub fn on(name: &str) -> bool {
-    value(name) == "1"
+    text_in(name, None) == "1"
 }
 
 // TRLC-LINKS: REQ-TC-943
 /// Whether switch `name` is not off: its value is not `0` (a switch that is on unless
 /// turned off).
 pub fn not_off(name: &str) -> bool {
-    value(name) != "0"
+    text_in(name, None) != "0"
 }
 
 // TRLC-LINKS: REQ-TC-943
