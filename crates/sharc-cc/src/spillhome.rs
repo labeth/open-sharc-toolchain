@@ -1247,19 +1247,26 @@ impl ExclusiveIndex {
         if std::env::var_os("SHARC_CC_NO_EXCLUSIVE").is_some() {
             return ExclusiveIndex { words: Vec::new() };
         }
+        if mf.exclusive.is_empty() {
+            return ExclusiveIndex { words: Vec::new() };
+        }
+        let mut writes: BTreeMap<Reg, usize> = BTreeMap::new();
+        for mi in &mf.insts {
+            let defs = mi.defs_uses().0;
+            let new = |(i, d): &(usize, &Reg)| !defs[..*i].contains(d);
+            for (_, d) in defs.iter().enumerate().filter(new) {
+                *writes.entry(*d).or_default() += 1;
+            }
+        }
+        let mut loops: BTreeMap<u32, Option<(usize, usize)>> = BTreeMap::new();
+        let mut range = |l: u32| *loops.entry(l).or_insert_with(|| do_range(mf, l));
         let words = mf
             .exclusive
             .iter()
-            .filter(|e| {
-                mf.insts
-                    .iter()
-                    .filter(|m| m.defs_uses().0.contains(&e.base))
-                    .count()
-                    == 1
-            })
+            .filter(|e| writes.get(&e.base) == Some(&1))
             .filter_map(|e| match e.scope {
                 None => Some((*e, None)),
-                Some(l) => do_range(mf, l).map(|r| (*e, Some(r))),
+                Some(l) => range(l).map(|r| (*e, Some(r))),
             })
             .collect();
         ExclusiveIndex { words }

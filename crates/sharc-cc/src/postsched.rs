@@ -20,10 +20,12 @@
 use crate::mir::{Addr, MFunc, Reg, MI};
 use crate::peep::Objs;
 use crate::spillhome::ExclusiveIndex;
+use memo::Asked;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
 mod deps;
+pub(crate) mod memo;
 mod rename;
 mod webs;
 
@@ -48,6 +50,13 @@ pub fn enabled() -> bool {
     crate::target::cpu().has_dp() && !postsched_off()
 }
 
+// TRLC-LINKS: REQ-TC-500
+/// The straight-line runs this thread has scheduled afresh: a count of the work of a
+/// compile that does not depend on the computer.
+pub fn runs_scheduled() -> u64 {
+    memo::FRESH.with(|n| n.get())
+}
+
 /// Function-wide alias, liveness, allowed-register, and SIMD facts computed once before scheduling.
 struct RunFacts {
     objs: Vec<Objs>,
@@ -56,6 +65,23 @@ struct RunFacts {
     simd: Vec<bool>,
     live_out: Vec<rename::Live>,
     allowed_r: u16,
+}
+
+impl RunFacts {
+    // TRLC-LINKS: REQ-TC-500
+    /// The facts of `mf` as it is now.
+    fn of(mf: &MFunc) -> RunFacts {
+        let simd = simd_flags(mf);
+        let live_out = rename::live_out_table(mf, &simd);
+        RunFacts {
+            objs: crate::peep::pointer_objects(mf),
+            private: crate::slotfill::frame_private(mf),
+            excl: ExclusiveIndex::of(mf),
+            simd,
+            live_out,
+            allowed_r: rename::allowed_r_mask(mf),
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-500, REQ-TC-503, REQ-TC-517, REQ-TC-605, REQ-TC-606, REQ-TC-640
@@ -68,19 +94,13 @@ pub fn run(mf: &mut MFunc) {
     let sharc_plus = crate::target::cpu().has_dp();
     let check_pm = !sharc_plus && mf.insts.iter().any(crate::is_pm_access);
     let orig = check_pm.then(|| (crate::ordered_cost(mf), mf.insts.clone()));
-    let simd = simd_flags(mf);
-    let live_out = rename::live_out_table(mf, &simd);
-    let facts = RunFacts {
-        objs: crate::peep::pointer_objects(mf),
-        private: crate::slotfill::frame_private(mf),
-        excl: ExclusiveIndex::of(mf),
-        simd,
-        live_out,
-        allowed_r: rename::allowed_r_mask(mf),
-    };
+    let facts = RunFacts::of(mf);
+    let around = memo::surroundings(mf);
+    let number = memo::number_of(&around);
     // From the last run back, so the facts keep their indices.
     for (k, n) in runs(mf).into_iter().rev() {
-        let new = reschedule(mf, (k, n), &facts);
+        let asked = asked(mf, (k, n), (&facts, number));
+        let new = memo::remembered(asked, |a| reschedule(&around, a));
         mf.insts.splice(k..k + n, new);
     }
     maybe_revert_pm(mf, orig);
@@ -228,44 +248,58 @@ fn is_marker(m: &MI) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-500, REQ-TC-503, REQ-TC-517, REQ-TC-640
-/// The run `insts[k..k + n]` scheduled, or as it was when that is not estimated faster.
-fn reschedule(mf: &MFunc, (k, n): (usize, usize), facts: &RunFacts) -> Vec<MI> {
-    let old = mf.insts[k..k + n].to_vec();
-    let flat = flatten(&old);
+/// The run `insts[k..k + n]` with everything its schedule depends on; `number` stands for
+/// the function around it ([`memo`]).
+fn asked(mf: &MFunc, (k, n): (usize, usize), (facts, number): (&RunFacts, usize)) -> Asked {
+    let run = mf.insts[k..k + n].to_vec();
     let at = place(mf, k, n);
     let simd = facts.simd[k];
-    let objs = stable_objects(&flat, &facts.objs[k]);
+    let objs = stable_objects(&flatten(&run), &facts.objs[k]);
     let excl = if simd {
         BTreeMap::new()
     } else {
         facts.excl.at(k)
     };
+    Asked {
+        around: number,
+        run,
+        objs,
+        excl,
+        private: facts.private,
+        simd,
+        short: at.body_len.is_some_and(|l| l < SHORT_BODY),
+        reps: if at.body { 2 } else { 1 },
+        live_out: facts.live_out[k + n - 1],
+        allowed_r: facts.allowed_r,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-500, REQ-TC-503, REQ-TC-517, REQ-TC-640
+/// The run `a` scheduled, or as it was when that is not estimated faster. `mf` is the
+/// function without its instructions ([`memo::surroundings`]).
+fn reschedule(mf: &MFunc, a: &Asked) -> Vec<MI> {
+    let old = a.run.clone();
+    let flat = flatten(&old);
+    let (simd, short, reps) = (a.simd, a.short, a.reps);
     let cx = Cx {
         mf,
-        objs: &objs,
-        private: facts.private,
-        excl,
+        objs: &a.objs,
+        private: a.private,
+        excl: a.excl.clone(),
         simd,
     };
-    let short = at.body_len.is_some_and(|l| l < SHORT_BODY);
-    let reps = if at.body { 2 } else { 1 };
     let old_cyc = cycles(&cx, &old, reps);
     let (mut best, mut best_cyc) =
         pick_faster((old, old_cyc), (&cx, bundles(&cx, &flat)), (short, reps));
-    let live_out = facts.live_out[k + n - 1];
     let (mut unbroken, locked, _) = rename::flatten_with_mf_locks(&best);
     let locked_defs = rename::existing_mf_defs(&unbroken, &locked, simd);
-    if webs::break_anti_deps(
-        &mut unbroken,
-        &locked_defs,
-        (simd, live_out, facts.allowed_r),
-    ) {
+    if webs::break_anti_deps(&mut unbroken, &locked_defs, (simd, a.live_out, a.allowed_r)) {
         let cand = bundles(&cx, &unbroken);
         (best, best_cyc) = pick_faster((best, best_cyc), (&cx, cand), (short, reps));
     }
     best = rename_rounds(
         (best, best_cyc),
-        (&cx, (live_out, facts.allowed_r)),
+        (&cx, (a.live_out, a.allowed_r)),
         (short, reps),
     );
     if crate::target::five_stage() && !short && !simd {
@@ -657,6 +691,27 @@ fn fits(mf: &MFunc, ops: &[MI], (group, k): (&[usize], usize)) -> bool {
 mod tests {
     use super::*;
     use crate::mir::{Comp, Op2};
+
+    // TRLC-LINKS: REQ-TC-517, REQ-TC-1630
+    /// What is asked for a run holds the exclusive words of a base that the run reaches only
+    /// through an index window: the scheduler looks the word up under the base's name.
+    #[test]
+    fn a_run_is_asked_for_with_the_words_behind_its_windows() {
+        let word = |n| MI::Ld(f(n), false, Addr::Off(Reg::I(10), i32::from(n)));
+        let mut mf = MFunc {
+            insts: vec![MI::Mov(None, Reg::I(8), f(4)), word(1), word(2)],
+            ..MFunc::default()
+        };
+        mf.windows.push((Reg::I(10), Reg::I(8), 2));
+        mf.exclusive.push(crate::spillhome::Exclusive {
+            scope: None,
+            base: Reg::I(8),
+            off: 3,
+            loads: true,
+        });
+        let asked = asked(&mf, (1, 2), (&RunFacts::of(&mf), 0));
+        assert_eq!(asked.excl.get(&(Reg::I(8), 3)), Some(&true));
+    }
 
     // TRLC-LINKS: REQ-TC-500
     fn f(n: u8) -> Reg {

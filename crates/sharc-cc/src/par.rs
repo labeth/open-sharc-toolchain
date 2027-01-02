@@ -123,12 +123,15 @@ cells! {
 
 /// What a unit added to the counters of its thread: the refusals of the lane pairing
 /// (crate::slp::take_refusals), the loops left unpipelined (crate::sched::skipped_large), the
+/// work of the schedulers (crate::sched::slots_tried, crate::postsched::runs_scheduled), the
 /// proven rewrites (crate::peep_proven::stats) and the allocator's rematerialisations and
 /// spill code (crate::regalloc::remats, crate::regalloc::spill_cost).
 #[derive(Default)]
 pub(crate) struct Tally {
     refusals: Vec<String>,
     skipped_large: u64,
+    places_tried: u64,
+    runs_scheduled: u64,
     stats: std::collections::BTreeMap<&'static str, u64>,
     remats: usize,
     spill_cost: u64,
@@ -141,6 +144,8 @@ impl Tally {
         Tally {
             refusals: crate::slp::REFUSALS.with(|r| std::mem::take(&mut *r.borrow_mut())),
             skipped_large: crate::sched::SKIPPED_LARGE.with(|c| c.replace(0)),
+            places_tried: crate::sched::TRIED.with(|c| c.replace(0)),
+            runs_scheduled: crate::postsched::memo::FRESH.with(|c| c.replace(0)),
             stats: crate::peep_proven::STATS.with(|s| std::mem::take(&mut *s.borrow_mut())),
             remats: crate::regalloc::REMATS.with(|c| c.replace(0)),
             spill_cost: crate::regalloc::SPILL_COST.with(|c| c.replace(0)),
@@ -157,6 +162,8 @@ impl Tally {
             r.extend(self.refusals.into_iter().take(room));
         });
         crate::sched::SKIPPED_LARGE.with(|c| c.set(c.get() + self.skipped_large));
+        crate::sched::TRIED.with(|c| c.set(c.get() + self.places_tried));
+        crate::postsched::memo::FRESH.with(|c| c.set(c.get() + self.runs_scheduled));
         crate::peep_proven::STATS.with(|s| {
             let mut s = s.borrow_mut();
             for (k, v) in self.stats {

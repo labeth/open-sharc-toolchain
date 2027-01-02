@@ -6,6 +6,7 @@
 //! compare+branch tail duplication for delay-slot filling.
 
 use crate::mir::{Addr, Cc, Comp, Imm, MFunc, Op1, Op2, Reg, Sys, MI};
+use crate::regs::RegSet;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Cfg = crate::regalloc::Cfg;
@@ -223,10 +224,8 @@ fn never_taken(code: &[MI], constants: &BTreeMap<Reg, u32>) -> bool {
 // TRLC-LINKS: REQ-TC-600
 /// All general-purpose data and DAG index/modify registers (conservatively live at opaque
 /// boundaries and function exits).
-fn all_gp_dag() -> BTreeSet<Reg> {
-    (0..16u8)
-        .flat_map(|n| [Reg::R(n), Reg::I(n), Reg::M(n)])
-        .collect()
+fn all_gp_dag() -> RegSet {
+    RegSet::data_and_dag()
 }
 
 // TRLC-LINKS: REQ-TC-600
@@ -254,9 +253,9 @@ fn is_opaque(mi: &MI) -> bool {
 }
 
 // TRLC-LINKS: REQ-TC-600
-fn step_live_back(mi: &MI, cur: &mut BTreeSet<Reg>) {
+fn step_live_back(mi: &MI, cur: &mut RegSet) {
     if is_opaque(mi) {
-        cur.extend(all_gp_dag());
+        cur.join(&all_gp_dag());
         return;
     }
     let (defs, uses) = mi.defs_uses();
@@ -267,18 +266,19 @@ fn step_live_back(mi: &MI, cur: &mut BTreeSet<Reg>) {
 }
 
 // TRLC-LINKS: REQ-TC-600
-fn block_live_out(succs: &[usize], live_in: &[BTreeSet<Reg>]) -> BTreeSet<Reg> {
+fn block_live_out(succs: &[usize], live_in: &[RegSet]) -> RegSet {
     if succs.is_empty() {
         return all_gp_dag();
     }
-    succs
-        .iter()
-        .flat_map(|&s| live_in[s].iter().copied())
-        .collect()
+    let mut out = RegSet::default();
+    for s in succs {
+        out.join(&live_in[*s]);
+    }
+    out
 }
 
 // TRLC-LINKS: REQ-TC-600
-fn block_live_step(mf: &MFunc, (s, e): (usize, usize), out: &BTreeSet<Reg>) -> BTreeSet<Reg> {
+fn block_live_step(mf: &MFunc, (s, e): (usize, usize), out: &RegSet) -> RegSet {
     let mut cur = out.clone();
     for mi in mf.insts[s..e].iter().rev() {
         step_live_back(mi, &mut cur);
@@ -287,11 +287,22 @@ fn block_live_step(mf: &MFunc, (s, e): (usize, usize), out: &BTreeSet<Reg>) -> B
 }
 
 // TRLC-LINKS: REQ-TC-600
-fn sweep_liveness(mf: &MFunc, cfg: &Cfg, live_in: &mut [BTreeSet<Reg>]) -> bool {
+/// What a block reads before it writes it, and what it writes: a register is live before
+/// the block when it is read there, or live after it and not written.
+fn block_effect(mf: &MFunc, (s, e): (usize, usize)) -> (RegSet, RegSet) {
+    let mut writes = RegSet::default();
+    let insts = mf.insts[s..e].iter().filter(|mi| !is_opaque(mi));
+    writes.extend(insts.flat_map(|mi| mi.defs_uses().0));
+    (block_live_step(mf, (s, e), &RegSet::default()), writes)
+}
+
+// TRLC-LINKS: REQ-TC-600
+fn sweep_liveness(effects: &[(RegSet, RegSet)], cfg: &Cfg, live_in: &mut [RegSet]) -> bool {
     let mut changed = false;
-    for b in (0..cfg.blocks.len()).rev() {
-        let out = block_live_out(&cfg.succs[b], live_in);
-        let cur = block_live_step(mf, cfg.blocks[b], &out);
+    for (b, (reads, writes)) in effects.iter().enumerate().rev() {
+        let mut cur = block_live_out(&cfg.succs[b], live_in);
+        cur.leave(writes);
+        cur.join(reads);
         if cur != live_in[b] {
             live_in[b] = cur;
             changed = true;
@@ -302,16 +313,36 @@ fn sweep_liveness(mf: &MFunc, cfg: &Cfg, live_in: &mut [BTreeSet<Reg>]) -> bool 
 
 // TRLC-LINKS: REQ-TC-600
 /// Computes exact `live_in` sets per basic block of `mf`.
-fn block_liveness(mf: &MFunc) -> (Cfg, Vec<BTreeSet<Reg>>) {
+fn block_liveness(mf: &MFunc) -> (Cfg, Vec<RegSet>) {
     let cfg = crate::regalloc::cfg(mf);
-    let mut live_in = vec![BTreeSet::new(); cfg.blocks.len()];
-    while sweep_liveness(mf, &cfg, &mut live_in) {}
+    let mut live_in = vec![RegSet::default(); cfg.blocks.len()];
+    let effects: Vec<_> = cfg.blocks.iter().map(|b| block_effect(mf, *b)).collect();
+    while sweep_liveness(&effects, &cfg, &mut live_in) {}
     (cfg, live_in)
 }
 
 // TRLC-LINKS: REQ-TC-600
+/// The instructions, in order, of which `def` names a register that is not live after
+/// them: one walk back through each block.
+fn unread(mf: &MFunc, def: impl Fn(usize, &MI) -> Option<Reg>) -> Vec<usize> {
+    let (cfg, live_in) = block_liveness(mf);
+    let mut found = Vec::new();
+    for (succs, &(s, e)) in cfg.succs.iter().zip(&cfg.blocks) {
+        let mut live = block_live_out(succs, &live_in);
+        let block = mf.insts[s..e].iter().enumerate().rev();
+        found.extend(block.filter_map(|(idx, mi)| {
+            let dead = def(s + idx, mi).is_some_and(|d| !live.contains(&d));
+            step_live_back(mi, &mut live);
+            dead.then_some(s + idx)
+        }));
+    }
+    found.sort_unstable();
+    found
+}
+
+// TRLC-LINKS: REQ-TC-600
 /// Registers live immediately after instruction `idx` within its own basic block.
-fn live_after(mf: &MFunc, (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]), idx: usize) -> BTreeSet<Reg> {
+fn live_after(mf: &MFunc, (cfg, live_in): (&Cfg, &[RegSet]), idx: usize) -> RegSet {
     let Some(b) = cfg.blocks.iter().position(|&(s, e)| idx >= s && idx < e) else {
         return all_gp_dag();
     };
@@ -609,19 +640,10 @@ fn fold_zero_trip(mf: &mut MFunc) {
 
 // TRLC-LINKS: REQ-TC-600
 fn strip_dead_zero_defs(mf: &mut MFunc) {
-    let (cfg, live_in) = block_liveness(mf);
-    let dead: Vec<usize> = mf
-        .insts
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, mi)| {
-            let d = match *mi {
-                MI::Li(d @ Reg::R(_), Imm::Num(0)) | MI::Mov(None, d @ Reg::R(_), _) => d,
-                _ => return None,
-            };
-            (!live_after(mf, (&cfg, &live_in), idx).contains(&d)).then_some(idx)
-        })
-        .collect();
+    let dead = unread(mf, |_, mi| match *mi {
+        MI::Li(d @ Reg::R(_), Imm::Num(0)) | MI::Mov(None, d @ Reg::R(_), _) => Some(d),
+        _ => None,
+    });
     for idx in dead.into_iter().rev() {
         mf.insts.remove(idx);
     }
@@ -631,19 +653,11 @@ fn strip_dead_zero_defs(mf: &mut MFunc) {
 /// Removes data-register immediates that nothing reads before they are written again (the
 /// trip count of a loop that the pipeliner replaced by its kernel's count).
 fn strip_dead_imms(mf: &mut MFunc) {
-    let (cfg, live_in) = block_liveness(mf);
-    let dead: Vec<usize> = mf
-        .insts
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, mi)| match *mi {
-            MI::Li(d @ Reg::R(_), Imm::Num(_)) => {
-                let dead = !live_after(mf, (&cfg, &live_in), idx).contains(&d);
-                (dead && !spaces_dag_use(&mf.insts, idx)).then_some(idx)
-            }
-            _ => None,
-        })
-        .collect();
+    let mut dead = unread(mf, |_, mi| match *mi {
+        MI::Li(d @ Reg::R(_), Imm::Num(_)) => Some(d),
+        _ => None,
+    });
+    dead.retain(|idx| !spaces_dag_use(&mf.insts, *idx));
     for idx in dead.into_iter().rev() {
         mf.insts.remove(idx);
     }
@@ -696,7 +710,7 @@ impl RegCopy {
 fn try_prop_copy_in_block(
     mf: &mut MFunc,
     (s, k, e): (usize, usize, usize),
-    (cfg, live_in, touched): (&Cfg, &[BTreeSet<Reg>], &mut BTreeSet<Reg>),
+    (cfg, live_in, touched): (&Cfg, &[RegSet], &mut BTreeSet<Reg>),
 ) -> bool {
     let MI::Mov(None, tmp @ Reg::R(_), src @ Reg::R(_)) = mf.insts[k] else {
         return false;
@@ -719,7 +733,7 @@ fn try_prop_copy_in_block(
 // TRLC-LINKS: REQ-TC-600
 /// Write a scalar result directly into the next register group when
 /// the copy is the temporary's last use. Keep arithmetic flag effects.
-fn define_in_copy(mf: &mut MFunc, copy: RegCopy, (cfg, live_in): (&Cfg, &[BTreeSet<Reg>])) -> bool {
+fn define_in_copy(mf: &mut MFunc, copy: RegCopy, (cfg, live_in): (&Cfg, &[RegSet])) -> bool {
     let RegCopy { k, tmp, src } = copy;
     let defines = matches!(mf.insts[k - 1],
         MI::Ld(r, ..) | MI::Comp(None, Comp::Op2(Op2::Add | Op2::Sub, r, ..)) if r == src);
@@ -738,7 +752,7 @@ fn define_in_copy(mf: &mut MFunc, copy: RegCopy, (cfg, live_in): (&Cfg, &[BTreeS
 fn use_source(
     mf: &mut MFunc,
     (copy, e): (RegCopy, usize),
-    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+    (cfg, live_in): (&Cfg, &[RegSet]),
 ) -> bool {
     let RegCopy { k, tmp, src } = copy;
     let Some(u) = find_single_copy_use(mf, (k + 1, e), (tmp, src)) else {
@@ -761,7 +775,7 @@ fn use_source(
 fn direct_uses(
     mf: &MFunc,
     (copy, code): (RegCopy, std::ops::Range<usize>),
-    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+    (cfg, live_in): (&Cfg, &[RegSet]),
 ) -> usize {
     let u = code.start;
     match mf.insts[u] {
@@ -801,7 +815,7 @@ fn shifts(code: &[MI], copy: RegCopy) -> usize {
 fn prop_dead_copy_block(
     mf: &mut MFunc,
     (s, e): (usize, usize),
-    (cfg, live_in, remove): (&Cfg, &[BTreeSet<Reg>], &mut Vec<usize>),
+    (cfg, live_in, remove): (&Cfg, &[RegSet], &mut Vec<usize>),
 ) {
     let mut touched = BTreeSet::new();
     for k in s..e {
@@ -964,7 +978,7 @@ fn extract_modify_pair(mf: &MFunc, idx: usize) -> Option<(Reg, Reg, Reg, Reg)> {
 // TRLC-LINKS: REQ-TC-600
 fn match_modify_at(
     mf: &MFunc,
-    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+    (cfg, live_in): (&Cfg, &[RegSet]),
     (blk_s, idx): (usize, usize),
 ) -> Option<ModToAdd> {
     let (i_tmp, i_base, m_reg, r_dst) = extract_modify_pair(mf, idx)?;
@@ -988,7 +1002,7 @@ fn match_modify_at(
 // TRLC-LINKS: REQ-TC-600
 fn find_modify_in_block(
     mf: &MFunc,
-    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+    (cfg, live_in): (&Cfg, &[RegSet]),
     (s, e): (usize, usize),
 ) -> Option<ModToAdd> {
     (s..e.saturating_sub(1)).find_map(|idx| match_modify_at(mf, (cfg, live_in), (s, idx)))
@@ -1085,7 +1099,7 @@ fn demote_pm_load(mi: &mut MI, i_pm: Reg, i_free: Reg) {
 // TRLC-LINKS: REQ-TC-600
 fn try_demote_with_reg(
     mf: &mut MFunc,
-    (cfg, live_in, reach): (&Cfg, &[BTreeSet<Reg>], &[bool]),
+    (cfg, live_in, reach): (&Cfg, &[RegSet], &[bool]),
     (def_idx, b0_e, i_pm, r_src, i_free): (usize, usize, Reg, Reg, Reg),
 ) -> bool {
     if !dag1_saved_or_caller(mf, i_free) || has_lreg(mf, i_free) {
@@ -1180,7 +1194,7 @@ fn reaching_single_def(mf: &MFunc, cfg: &Cfg, (def_idx, i_pm): (usize, Reg)) -> 
 // TRLC-LINKS: REQ-TC-600
 fn find_insert_point(
     mf: &MFunc,
-    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+    (cfg, live_in): (&Cfg, &[RegSet]),
     (def_idx, b0_e, r_src, i_free): (usize, usize, Reg, Reg),
 ) -> Option<usize> {
     for k in def_idx..b0_e {
@@ -1221,7 +1235,7 @@ fn transfer_clean_block(
 
 // TRLC-LINKS: REQ-TC-600
 fn propagate_clean_succs(
-    (succs, live_in): (&[usize], &[BTreeSet<Reg>]),
+    (succs, live_in): (&[usize], &[RegSet]),
     (ok, i_free): (bool, Reg),
     clean: &mut [Option<bool>],
 ) -> bool {
@@ -1240,7 +1254,7 @@ fn propagate_clean_succs(
 // TRLC-LINKS: REQ-TC-600
 fn compute_clean_blocks(
     mf: &MFunc,
-    (cfg, live_in): (&Cfg, &[BTreeSet<Reg>]),
+    (cfg, live_in): (&Cfg, &[RegSet]),
     (ins_after, i_pm, i_free): (usize, Reg, Reg),
 ) -> Vec<bool> {
     let mut clean: Vec<Option<bool>> = vec![None; cfg.blocks.len()];
@@ -1286,7 +1300,7 @@ fn collect_block_loads(
 // TRLC-LINKS: REQ-TC-600
 fn collect_demotable_loads(
     mf: &MFunc,
-    (cfg, live_in, reach): (&Cfg, &[BTreeSet<Reg>], &[bool]),
+    (cfg, live_in, reach): (&Cfg, &[RegSet], &[bool]),
     (ins_after, i_pm, i_free): (usize, Reg, Reg),
 ) -> Vec<usize> {
     let clean = compute_clean_blocks(mf, (cfg, live_in), (ins_after, i_pm, i_free));
@@ -1749,28 +1763,13 @@ fn sink_cold_imm(mf: &mut MFunc) {
 }
 
 // TRLC-LINKS: REQ-TC-600
-fn is_dead_dup_li(
-    trial: &MFunc,
-    (t_cfg, t_live): (&Cfg, &[BTreeSet<Reg>]),
-    (idx, skip_idx, r, v): (usize, usize, Reg, u32),
-) -> bool {
-    let MI::Li(d, Imm::Num(iv)) = trial.insts[idx] else {
-        return false;
-    };
-    if idx == skip_idx || (d, iv) != (r, v) {
-        return false;
-    }
-    !live_after(trial, (t_cfg, t_live), idx).contains(&r)
-}
-
-// TRLC-LINKS: REQ-TC-600
 fn try_sink_one_imm(mf: &mut MFunc, cs: usize, (r, v): (Reg, u32)) -> bool {
     let mut trial = mf.clone();
     trial.insts.insert(cs + 1, MI::Li(r, Imm::Num(v)));
-    let (t_cfg, t_live) = block_liveness(&trial);
-    let dead: Vec<usize> = (0..trial.insts.len())
-        .filter(|&idx| is_dead_dup_li(&trial, (&t_cfg, &t_live), (idx, cs + 1, r, v)))
-        .collect();
+    let again = MI::Li(r, Imm::Num(v));
+    let dead = unread(&trial, |idx, mi| {
+        (idx != cs + 1 && *mi == again).then_some(r)
+    });
     if dead.is_empty() {
         return false;
     }
