@@ -61,7 +61,7 @@ printf 'c 100000\nregs\nq\n' | ../open-sharc-sim/target/release/sharc-dbg -mcpu=
 | `-fwhole-program` | nothing but `main()` is called from C, assembly or an interrupt: smaller and faster |
 | `--emit-c`, `--emit-llvm` | print what the C++ became |
 
-`-I -D -U -include -isystem -std= -W -M` go to Clang, all others to `sharc-cc`.
+`-I -D -U -include -isystem -std= -W -M -fstrict-aliasing` go to Clang, all others to `sharc-cc`.
 
 Two `-c` objects may use the same templates and inline functions; each then has its own copy. An
 inline variable, or a static variable in an inline function, must be one object for the program:
@@ -75,6 +75,9 @@ there the linker reports a duplicate symbol. Use `-c -emit-llvm`, or compile all
   into an `int`, and becomes `unsigned` in arithmetic.
 - **Layout is that of C.** A class without virtual functions looks like the same `struct` in C,
   bit-fields included.
+- **An `int *` may look at a `float`.** Other compilers assume that it does not. `-fstrict-aliasing` lets this
+  one assume it too, which makes code with delay lines in objects faster. Such a program copies with `memcpy`
+  or looks through a `char *`.
 - **Static objects** whose constructor is not a constant run it at the start of `main()`. If `main()` is
   in C, call `sharc_run_constructors()` of `<sharc_cxx.h>` from a C++ function first. Destructors of static
   objects never run.
@@ -103,6 +106,8 @@ The code of LLVM 18 is larger than that of 23: by 13 % for the largest firmware 
 
 There is no debug information for C++ lines, and no compatibility with objects of other C++ compilers.
 
+**macOS is untested.** The tool ran on Linux only; nobody has built it or run its tests on a Mac.
+
 ## Tests
 
 ```sh
@@ -111,11 +116,10 @@ python3 tools/sharc-cxx/tests/check.py -k 21489 -v
 ```
 
 `tests/cases` run on this computer and on the simulator, for every processor, at `-O0`, `-O2` and `-Os`, and
-must give the same values: 4,555 of them. The ADSP-2137x has too little memory for `-O0`. The other
+must give the same values: 4,709 of them. The ADSP-2137x has too little memory for `-O0`. The other
 tests cover C callers, interrupts, sections, the command line and each refusal above.
 
 All tests pass with LLVM 18 and 23, which CI repeats. With LLVM 19 to 22 only those of the ADSP-2146x ran.
-macOS is not tested.
 
 ## How it works
 

@@ -3002,3 +3002,56 @@ decisions:
   - Old startup objects and links without startup do not acquire the table or change their BSS symbols.
   - New startup requires the matching linker and costs two initialized words per per-object BSS section.
   - Restarting startup clears all those ranges without relying on loader initialization.
+- id: ADR-TC-LOOP-CANON-UNSIGNED
+  title: Unsigned counters between constants and steps by a power of two become hardware loops (amends ADR-TC-LOOP-CANON)
+  status: proposed
+  date: '2027-01-02'
+  context: 'ADR-TC-LOOP-CANON never rewrites a `u32` counter, because it may wrap as C defines it, and rewrites a step
+    only if it is a constant. LLVM makes counters unsigned, and the stages of a Fourier transform step by `1 << stage`.
+    Both stayed loops of compare and branch.'
+  decision: 'canon_loops counts the rounds of a `u32` counter when its start, its end and its step are constants and the
+    count shows that it does not wrap. A step `1 << s`, or the counter `m` of an outer `m <<= 1`, is a power of two: the
+    rounds are then a shift by `31 - clz(m)`. That is done for innermost loops only; around another loop it cost more
+    words than it saved. Any other step of run time stays, since counting its rounds takes a division. Alternatives: (1)
+    versioning each loop on a test that it does not wrap (rejected: twice the code); (2) a division on entry (rejected:
+    about as long as the loops it would serve).'
+  consequences:
+  - A step of 0, or one whose bit is shifted out, is taken not to happen (C11 6.5.7p4, 6.8.5p6).
+- id: ADR-TC-IFCONV-WITNESS
+  title: If-conversion may load a word between two words of an object that both paths access (amends ADR-TC-IFCONV-SPECLOAD)
+  status: proposed
+  date: '2027-01-02'
+  context: 'A field `c ? d->x : y` is loaded ahead of its test only if the head accesses it or a `noalias N` names the
+    size of the object. C++ passes references without a size.'
+  decision: 'A load at a constant offset from a root is speculated if the head and the join access words of that root on
+    both sides of it. An object has no holes (C11 6.5.6p8), so the word exists. A root with a volatile access has no such
+    witnesses, as it may be a block of registers. The rule of ADR-TC-IFCONV-SPECLOAD that no path gets slower holds.'
+  consequences:
+  - The join counts only up to its first call, which may end the program.
+- id: ADR-TC-ADDRESS-FACTS
+  title: What is known of an address is kept until the accesses have their places
+  status: proposed
+  date: '2027-01-02'
+  context: 'sharc-cxx passes C++ references as integers. Each access cast its address to a pointer of its own, so the
+    passes that compare addresses by their root took two fields of one object for strangers. Strength reduction
+    makes a pointer of `base + 8 * i + k`, after which nothing can tell it from another field. And an access more than 32
+    words from its register cannot stand beside a computation.'
+  decision: 'sir casts one integer once (opt/onepointer.rs), knows the range of a counter with constant ends (span.rs),
+    computes offsets in one integer type (opt/offsets.rs) and orders a load before a store that it provably misses while
+    the index is still there (opt/loadearly.rs). sharc-cc lets a far access go through an index register that holds a
+    nearer address of the same object all the time (anchor.rs). All of it holds for C as well. Alternative: carry a list
+    of disjoint pairs to the scheduler (rejected: every pass between would have to keep it right).'
+  consequences:
+  - The order of a load and a store in the output may differ from the source where they share no word.
+- id: ADR-TC-CXX-TBAA
+  title: The type rule for C++ accesses is an option (amends ADR-TC-CXX)
+  status: proposed
+  date: '2027-01-02'
+  context: 'sharc-cxx compiles with -fno-strict-aliasing, and its tests hold it to that. A store to a delay line then may
+    change the pointers and lengths in its own object, which are loaded again in every round.'
+  decision: 'The default stays. With -fstrict-aliasing an object is accessed as its own type or as char
+    ([basic.lval]/11), as Clang does by default. source.py turns char into other types, so the plugin takes the type
+    tag from those. Alternative: the rule as the default (open: it changes what a program that reads a float through
+    an int pointer computes).'
+  consequences:
+  - A program that wants the speed must say so, and must then use memcpy to read one type as another.

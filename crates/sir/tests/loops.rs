@@ -349,6 +349,147 @@ fn rejected_shapes() {
     );
 }
 
+/// The loop of shape `l` with a `u32` counter between the constants `ends`.
+fn unsigned_src(l: &Shape, ends: (u32, u32)) -> String {
+    let hash = "%7: i32 = add %6, %3";
+    src(l)
+        .replace("%3: i32", "%3: u32")
+        .replace("%8: i32", "%8: u32")
+        .replace("%11: i32", "%11: u32")
+        .replace(hash, "%14: i32 = bitcast %3\n  %7: i32 = add %6, %14")
+        .replace(
+            "  br bb1(%0, %2)",
+            &format!(
+                "  %12: u32 = const {}\n  %13: u32 = const {}\n  br bb1(%12, %2)",
+                ends.0, ends.1
+            ),
+        )
+        .replace(" %3, %1\n", " %3, %13\n")
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-208
+#[test]
+fn unsigned_counter_between_constants() {
+    for (cond, op, k, ends) in [
+        ("lt", "add", 2, (0, 8)),
+        ("lt", "add", 3, (1, 9)),
+        ("lt", "add", 4, (9, 1)),
+        ("le", "add", 1, (0, 7)),
+        ("ne", "add", 1, (0, 7)),
+        ("ne", "add", 3, (u32::MAX - 9, u32::MAX)),
+        ("gt", "sub", 2, (9, 1)),
+        ("ge", "sub", 2, (u32::MAX, u32::MAX - 6)),
+        ("ne", "sub", 2, (8, 0)),
+    ] {
+        let s = unsigned_src(&shape(cond, op, k), ends);
+        let before = sir::parse_module(&s).unwrap();
+        let mut after = before.clone();
+        assert!(sir::canon::canon_loops(&mut after.funcs[0]), "{s}");
+        sir::verify_module(&after).unwrap();
+        assert!(canonical(&after), "{after}");
+        let args = [Val::W(0), Val::W(0)];
+        let run = |m| sir::Interp::new(m).call("f", &args).unwrap();
+        assert_eq!(run(&before), run(&after), "{after}");
+    }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-208
+#[test]
+fn unsigned_counter_that_wraps_stays() {
+    for (cond, op, k, ends) in [
+        ("lt", "add", 4, (0, u32::MAX)),
+        ("le", "add", 1, (0, u32::MAX)),
+        ("ge", "sub", 1, (7, 0)),
+        ("gt", "sub", 3, (8, 1)),
+        ("ne", "add", 2, (0, 7)),
+        ("ne", "add", 1, (7, 0)),
+        ("ne", "sub", 1, (0, 7)),
+    ] {
+        let s = unsigned_src(&shape(cond, op, k), ends);
+        let mut m = sir::parse_module(&s).unwrap();
+        assert!(!sir::canon::canon_loops(&mut m.funcs[0]), "{m}");
+    }
+}
+
+/// `for (i = %0; i < 64; i += STEP)` in the integer type `ty`; `step` defines `%11` from `%1`.
+fn power_src(ty: &str, step: &str) -> String {
+    let src = "func @f(TY, i32) -> TY export {
+bb0(%0: TY, %1: i32):
+  %2: TY = const 0
+  %10: TY = const 31
+  %12: TY = const 64
+  %13: TY = const 1
+STEP
+  br bb1(%0, %2)
+bb1(%3: TY, %4: TY):
+  %5: i1 = cmp.lt %3, %12
+  cbr %5, bb2(), bb3()
+bb2():
+  %6: TY = mul %4, %10
+  %7: TY = add %6, %3
+  %8: TY = add %3, %11
+  br bb1(%8, %7)
+bb3():
+  ret %4
+}
+";
+    src.replace("STEP", step).replace("TY", ty)
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-208
+#[test]
+fn step_by_a_power_of_two_known_at_run_time() {
+    for ty in ["i32", "u32"] {
+        let s = power_src(ty, &format!("  %11: {ty} = shl %13, %1"));
+        let before = sir::parse_module(&s).unwrap();
+        let mut after = before.clone();
+        assert!(sir::canon::canon_loops(&mut after.funcs[0]), "{s}");
+        sir::verify_module(&after).unwrap();
+        assert!(canonical(&after), "{after}");
+        for (from, shift) in (0..70).flat_map(|from| (0..8).map(move |s| (from, s))) {
+            let args = [Val::W(from), Val::W(shift)];
+            let run = |m| sir::Interp::new(m).call("f", &args).unwrap();
+            assert_eq!(run(&before), run(&after), "{from} {shift}\n{after}");
+        }
+    }
+}
+
+// TRLC-LINKS: REQ-TC-208
+#[test]
+fn step_by_a_power_of_two_around_another_loop_stays() {
+    // `while (a < b) a = a * 31` in every round.
+    let inner = "bb4():
+  br bb5(%7)
+bb5(%20: i32):
+  %21: i1 = cmp.lt %20, %1
+  cbr %21, bb6(), bb7()
+bb6():
+  %22: i32 = mul %20, %10
+  br bb5(%22)
+bb7():
+  br bb1(%8, %20)
+}
+";
+    let plain = power_src("i32", "  %11: i32 = shl %13, %1");
+    let nested = plain.replace("br bb1(%8, %7)", "br bb4()");
+    let s = nested.strip_suffix("}\n").unwrap().to_owned() + inner;
+    let mut m = sir::parse_module(&s).unwrap();
+    assert!(!sir::canon::canon_loops(&mut m.funcs[0]), "{m}");
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-208
+#[test]
+fn step_of_another_value_known_at_run_time_stays() {
+    for step in [
+        "  %15: i32 = const 3\n  %11: i32 = shl %15, %1",
+        "  %11: i32 = shr %12, %1",
+        "  %11: i32 = add %13, %1",
+    ] {
+        let mut m = sir::parse_module(&power_src("i32", step)).unwrap();
+        assert!(!sir::canon::canon_loops(&mut m.funcs[0]), "{m}");
+    }
+}
+
 // TRLC-LINKS: REQ-TC-052
 #[test]
 fn constant_bounds_unroll() {

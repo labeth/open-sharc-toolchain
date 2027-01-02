@@ -38,12 +38,15 @@ pub(crate) struct Ranges<'f> {
     /// computed under assumptions are not memoised. They hold for the values as the select
     /// reads them, so [`Ranges::param_range`] drops them.
     assumed: BTreeMap<Value, Range>,
+    /// The blocks that are entered only where a loop's test `x < n` holds, by the tested `x`.
+    tested: BTreeMap<Value, (Block, Value)>,
+    idom: Vec<Option<Block>>,
 }
 
 impl<'f> Ranges<'f> {
     // TRLC-LINKS: REQ-TC-144
     pub(crate) fn new(f: &'f Function) -> Ranges<'f> {
-        let def = f
+        let def: BTreeMap<Value, &Inst> = f
             .blocks
             .iter()
             .flat_map(|b| b.insts.iter())
@@ -58,8 +61,16 @@ impl<'f> Ranges<'f> {
                 .zip(&t.args)
                 .for_each(|(p, a)| incoming.entry(*p).or_default().push(*a));
         }
+        let tested = tested(f, &def);
+        let idom = if tested.is_empty() {
+            Vec::new()
+        } else {
+            crate::verify::idoms(f)
+        };
         Ranges {
             f,
+            tested,
+            idom,
             def,
             incoming,
             memo: BTreeMap::new(),
@@ -115,6 +126,9 @@ impl<'f> Ranges<'f> {
     /// ranges. An argument from a loop's back edge is a value of the round before, for which
     /// the condition of this round says nothing (`u < 10 ? p : 0` with `p` the last `u`).
     fn param_range(&mut self, v: Value, depth: u32) -> Option<Range> {
+        if let Some(r) = self.counter_range(v, depth) {
+            return Some(r);
+        }
         let args = self.incoming.get(&v)?.clone();
         let assumed = std::mem::take(&mut self.assumed);
         let mut out: Option<Range> = None;
@@ -124,6 +138,46 @@ impl<'f> Ranges<'f> {
         }
         self.assumed = assumed;
         out
+    }
+
+    // TRLC-LINKS: REQ-TC-144
+    /// The counter `v` of a loop `for (v = a; v < n; v += c)`, `c > 0`: from `a` up to the
+    /// value that ends the loop, at most `n - 1 + c`.
+    fn counter_range(&mut self, v: Value, depth: u32) -> Option<Range> {
+        let &(body, n) = self.tested.get(&v)?;
+        let args = self.incoming.get(&v)?.clone();
+        let (next, entry): (Vec<Value>, Vec<Value>) = args
+            .iter()
+            .partition(|a| self.step_in(body, v, **a).is_some());
+        let step = next
+            .iter()
+            .filter_map(|a| self.step_in(body, v, *a))
+            .max()?;
+        let &[start] = entry.as_slice() else {
+            return None;
+        };
+        let assumed = std::mem::take(&mut self.assumed);
+        let (a, n) = (self.eval(start, depth), self.eval(n, depth));
+        self.assumed = assumed;
+        Some((a.0, a.1.max(n.1 - 1 + step)))
+    }
+
+    // TRLC-LINKS: REQ-TC-144
+    /// `c` of `next = v + c`, `c > 0`, computed where the block `body` was passed.
+    fn step_in(&self, body: Block, v: Value, next: Value) -> Option<i64> {
+        let i = self.def.get(&next)?;
+        if i.op != Opcode::Add || i.args[0] != v || i.flags.sat {
+            return None;
+        }
+        let by = self.def.get(&i.args[1])?;
+        let c = match (by.op, &by.imm) {
+            (Opcode::Const, Imm::Int(c)) => *c,
+            _ => return None,
+        };
+        let makes = |b: &BlockData| b.insts.iter().any(|k| k.result == Some(next));
+        let home = Block(self.f.blocks.iter().position(makes)? as u32);
+        let inside = crate::verify::dominates(&self.idom, body, home);
+        (inside && (1..SPAN_LIMIT).contains(&c)).then_some(c)
     }
 
     // TRLC-LINKS: REQ-TC-144
@@ -332,6 +386,23 @@ fn hull(a: Range, b: Range) -> Range {
 fn scale(r: Range, c: i64) -> Range {
     let (x, y) = (r.0.saturating_mul(c), r.1.saturating_mul(c));
     (x.min(y), x.max(y))
+}
+
+// TRLC-LINKS: REQ-TC-144
+/// The block parameters `x` with a test `x < n` whose true edge alone enters a block: that
+/// block and `n`.
+fn tested(f: &Function, def: &BTreeMap<Value, &Inst>) -> BTreeMap<Value, (Block, Value)> {
+    let preds = f.preds();
+    let test = |b: &BlockData| {
+        let Term::CondBr(c, yes, no) = &b.term else {
+            return None;
+        };
+        let own_edge = yes.block != no.block && preds[yes.block.0 as usize].len() == 1;
+        let cmp = def.get(c).filter(|i| i.imm == Imm::Cond(Cond::Lt))?;
+        let param = !def.contains_key(&cmp.args[0]);
+        (own_edge && param).then_some((cmp.args[0], (yes.block, cmp.args[1])))
+    };
+    f.blocks.iter().filter_map(test).collect()
 }
 
 /// `x < n` holds in `block`, which is entered only over the true edge of that unsigned test.

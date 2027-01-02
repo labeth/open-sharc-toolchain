@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod bdcst;
 mod cond;
 mod deps;
-mod fuse;
+pub(crate) mod fuse;
 mod gather;
 pub(crate) mod memo;
 mod order;

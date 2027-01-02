@@ -22,13 +22,20 @@ struct SimpleLoop {
     body: BTreeSet<usize>,
 }
 
+/// What the back edge adds to a counter: a constant, or a value from outside the loop.
+#[derive(Clone, Copy)]
+enum Step {
+    By(i64),
+    Of(Value),
+}
+
 /// Matched `ptradd base, linear(p)` candidate for [`strength_reduce`].
 struct SrCand {
     b: usize,
     ii: usize,
     k: usize,
     pty: Type,
-    step: i64,
+    step: Step,
     pa: Inst,
     sign: i64,
     inv: Option<Value>,
@@ -134,6 +141,22 @@ fn counter_step(f: &Function, p: Value, la: Value) -> Option<i64> {
         _ => None,
     }?;
     Some(raw as i32 as i64)
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// The [`Step`] from the counter `p` to `la`.
+fn step_of(f: &Function, lp: &SimpleLoop, (p, la): (Value, Value)) -> Option<Step> {
+    if let Some(c) = counter_step(f, p, la) {
+        return Some(Step::By(c));
+    }
+    let (b, k) = def_of(f, la)?;
+    let i = &f.blocks[b].insts[k];
+    let m = match i.args[..] {
+        [a, m] | [m, a] if a == p => m,
+        _ => return None,
+    };
+    let sum = i.op == Opcode::Add && !i.flags.sat;
+    (sum && !defined_in_body(f, &lp.body, m)).then_some(Step::Of(m))
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-216
@@ -327,7 +350,7 @@ fn find_sr_for_param(
     let Term::Br(t) = &f.blocks[lp.latch].term else {
         unreachable!();
     };
-    let step = counter_step(f, p, t.args[k])?;
+    let step = step_of(f, lp, (p, t.args[k]))?;
     for &b in blocks {
         if let Some(cand) = find_sr_in_block(f, lp, (b, k, p, pty, step)) {
             return Some(cand);
@@ -371,7 +394,7 @@ fn addresses_f40(f: &Function, v: Value, depth: usize) -> bool {
 fn find_sr_in_block(
     f: &Function,
     lp: &SimpleLoop,
-    (b, k, p, pty, step): (usize, usize, Value, Type, i64),
+    (b, k, p, pty, step): (usize, usize, Value, Type, Step),
 ) -> Option<SrCand> {
     for (ii, pa) in f.blocks[b].insts.iter().enumerate() {
         if pa.op != Opcode::PtrAdd || defined_in_body(f, &lp.body, pa.args[0]) {
@@ -385,7 +408,9 @@ fn find_sr_in_block(
             // doing an add, multiply and dynamic MODIFY on every row.
             let fixed = inv.is_some_and(|v| const_of(f, v).is_some())
                 && lp.entries.iter().all(|&e| matches!(&f.blocks[e].term, Term::Br(t) if const_of(f, t.args[k]).is_some()));
-            (fixed || addresses_f40(f, pa.result?, 3)).then_some(((sign, inv, inv_minus, false), c))
+            // A step known only at run time keeps its multiple in a modify register.
+            let worth = fixed || matches!(step, Step::Of(_)) || addresses_f40(f, pa.result?, 3);
+            worth.then_some(((sign, inv, inv_minus, false), c))
         };
         let Some(((sign, inv, inv_minus, conv), scale)) = plain.or_else(scaled) else {
             continue;
@@ -454,6 +479,19 @@ fn emit_entry_offset(f: &mut Function, cand: &SrCand, p0: Value) -> (Vec<Inst>, 
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-216
+/// Emits what each round adds to the address of `cand`.
+fn emit_step(em: &mut Emitter, cand: &SrCand) -> Value {
+    let factor = cand.sign * cand.scale;
+    let m = match cand.step {
+        Step::By(c) => return em.konst(Type::I32, (factor * c) as i32 as i64),
+        Step::Of(m) if cand.pty == Type::I32 => m,
+        Step::Of(m) => em.push(Opcode::Conv, Type::I32, vec![m]),
+    };
+    let c = em.konst(Type::I32, factor as i32 as i64);
+    em.push(Opcode::Mul, Type::I32, vec![m, c])
+}
+
+// TRLC-LINKS: REQ-TC-053, REQ-TC-216
 /// Rewrites `lp` to carry `cand`'s address as a stepped pointer parameter `q`.
 fn rewrite_sr_cand(f: &mut Function, lp: &SimpleLoop, cand: &SrCand) {
     let pt = f.ty(cand.pa.result.unwrap());
@@ -477,10 +515,7 @@ fn rewrite_sr_cand(f: &mut Function, lp: &SimpleLoop, cand: &SrCand) {
             f,
             out: &mut step_insts,
         };
-        let c = em.konst(
-            Type::I32,
-            (cand.sign * cand.step * cand.scale) as i32 as i64,
-        );
+        let c = emit_step(&mut em, cand);
         em.push(Opcode::PtrAdd, pt, vec![q, c])
     };
     f.blocks[lp.latch].insts.extend(step_insts);
@@ -491,6 +526,10 @@ fn rewrite_sr_cand(f: &mut Function, lp: &SimpleLoop, cand: &SrCand) {
     f.blocks[cand.b].insts.remove(cand.ii);
     let map = BTreeMap::from([(r, q)]);
     apply_subst(f, &map);
+    if matches!(cand.step, Step::Of(_)) {
+        // The step of the pointer is a product that stands in the loop.
+        crate::opt::licm(f);
+    }
 }
 
 type Lin = (BTreeMap<Value, u32>, u32);

@@ -3,14 +3,20 @@
 //! dead-code elimination and removal of unreachable blocks. Every pass preserves the
 //! interpreter semantics.
 
+#[cfg(test)]
+mod address_tests;
 mod cleanup;
+mod condsum;
 mod div;
 mod guards;
 mod inline;
 mod ipcp;
 mod iv;
 mod licm;
+mod loadearly;
 mod mem;
+mod offsets;
+mod onepointer;
 mod promote;
 mod ptradd;
 mod rem;
@@ -42,10 +48,10 @@ pub use unroll::{unroll_small_loops, UNROLL_TRIPS};
 pub use version::version_loop_bounds;
 
 pub(crate) use iv::linear;
-pub(crate) use mem::Root;
+pub(crate) use mem::{address_keys, Root};
 pub(crate) use promote::{distinct_objects, loop_mem, object_of, AddrFacts, LoopMem, Obj};
 pub(crate) use sure::{SureWords, When};
-pub(crate) use util::{apply_subst, const_of, def_of};
+pub(crate) use util::{apply_subst, const_of, def_of, int_consts};
 pub(crate) use version::Assumed;
 
 use promote::promote_with;
@@ -265,6 +271,9 @@ impl Steps<'_> {
             }
             self.run(f, "dce", dce);
         }
+        if self.run(f, "conditional_sums", condsum::conditional_sums) {
+            self.run(f, "dce", dce);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-200, REQ-TC-204
@@ -283,6 +292,7 @@ impl Steps<'_> {
     /// After inlining: cleanup, if-conversion, divisions, counted loops.
     fn cleanup(&mut self, f: &mut Function) {
         self.run(f, "mem2reg", mem2reg);
+        self.run(f, "one_pointer", onepointer::one_pointer);
         for _ in 0..3 {
             self.run(f, "fold_constants", fold_constants);
             self.run(f, "combine_offsets", crate::reassoc::combine_offsets);
@@ -434,6 +444,11 @@ impl Steps<'_> {
         self.run(f, "licm", licm);
         // Index chains `i + c1 - c2` that unrolling and promotion left, as `i + c`.
         self.run(f, "combine_offsets", crate::reassoc::combine_offsets);
+        if self.run(f, "int_offsets", offsets::int_offsets) {
+            self.run(f, "dce", dce);
+            self.run(f, "licm", licm);
+        }
+        self.run(f, "load_early", loadearly::load_early);
         self.run(f, "strength_reduce", strength_reduce);
         // Fold separate unsigned-to-offset conversions of the same constant
         // start before comparing streams, or each looks like a distinct root.

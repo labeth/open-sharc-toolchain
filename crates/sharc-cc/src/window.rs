@@ -282,7 +282,7 @@ fn held_in_loop(mf: &MFunc, lp: &Loop) -> BTreeSet<Reg> {
 
 // TRLC-LINKS: REQ-TC-334
 /// No assembly and no handler (their register saving is special).
-fn eligible(mf: &MFunc) -> bool {
+pub(crate) fn eligible(mf: &MFunc) -> bool {
     !mf.interrupt
         && !mf.fast_interrupt
         && !mf
@@ -359,7 +359,7 @@ fn do_loops(mf: &MFunc) -> Vec<Loop> {
 
 // TRLC-LINKS: REQ-TC-334
 /// An offset an access can pack with.
-fn near(o: i32) -> bool {
+pub(crate) fn near(o: i32) -> bool {
     (-32..=31).contains(&o)
 }
 

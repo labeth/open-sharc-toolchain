@@ -7,6 +7,7 @@
 //! (local clean-ups) -> assembly text for `sharc-as`.
 
 pub mod addrspan;
+mod anchor;
 pub mod blockdeps;
 pub mod branch;
 pub mod bundle;
@@ -1990,6 +1991,8 @@ fn finish_passes_fresh(
     used: &std::collections::BTreeSet<mir::Reg>,
 ) -> Result<MFunc, Unsupported> {
     volorder::check_stores(&mf).map_err(Unsupported)?;
+    hk.mir_stage("anchors", &mut mf, anchor::reuse)
+        .map_err(Unsupported)?;
     let sregs = struct_stream_regs(&mf, used);
     let mut used = used.clone();
     used.extend(sregs.iter().copied());

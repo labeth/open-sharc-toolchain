@@ -330,3 +330,40 @@ fn cost_model_refuses_a_long_arm() {
     let mut m = sir::parse_module(&short_and_long(6)).unwrap();
     assert!(!sir::ifconv::if_convert(&mut m.funcs[0]), "{}", m);
 }
+
+/// `p[1] = 1; r = c ? 0 : p[OFFSET]; p[6] = 2` after which `r` is returned; `between` stands
+/// before the last store.
+fn guarded_field(offset: u32, between: &str) -> String {
+    format!(
+        "global @g: dm 8 = [3, 5, 7, 9, 11, 13, 15, 17]
+func @f(i32) -> i32 export {{
+bb0(%0: i32):
+  %1: i32 = const 0
+  %2: ptr.dm = addr @g+1
+  %3: ptr.dm = addr @g+6
+  store %2, %0
+  %4: i1 = cmp.eq %0, %1
+  cbr %4, bb2(%1), bb1()
+bb1():
+  %5: ptr.dm = addr @g+{offset}
+  %6: i32 = load %5
+  br bb2(%6)
+bb2(%7: i32):
+  {between}
+  store %3, %0
+  ret %7
+}}
+"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-300
+#[test]
+fn load_between_two_accessed_words() {
+    let args = [vec![Val::W(0)], vec![Val::W(4)]];
+    assert_eq!(branches(&conv(&guarded_field(4, ""), &args)), 0);
+    // Outside them the object may end, and a volatile word may be a register.
+    assert_eq!(branches(&conv(&guarded_field(7, ""), &args)), 1);
+    let port = guarded_field(4, "%8: i32 = load.vol %3");
+    assert_eq!(branches(&conv(&port, &args)), 1);
+}

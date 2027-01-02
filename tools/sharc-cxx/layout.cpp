@@ -359,12 +359,36 @@ struct AllocationWords : sharc::RequiredPass<AllocationWords> {
         return llvm::PreservedAnalyses::none();
     }
 };
+
+// source.py gives char another type. Like char, these types may access every object
+// ([basic.lval]/11), which Clang does not know of them.
+struct CharacterAccess : sharc::RequiredPass<CharacterAccess> {
+    // TRLC-LINKS: REQ-TC-1641
+    static bool isCharacter(const llvm::MDNode &tag) {
+        auto *type = llvm::dyn_cast<llvm::MDNode>(tag.getOperand(1));
+        auto *name = type && type->getNumOperands() ? llvm::dyn_cast<llvm::MDString>(type->getOperand(0)) : nullptr;
+        return name && llvm::is_contained({"wchar_t", "char32_t", "_BitInt(32)"}, name->getString());
+    }
+    // TRLC-LINKS: REQ-TC-1641
+    llvm::PreservedAnalyses run(llvm::Function &f, llvm::FunctionAnalysisManager &) {
+        for (auto &i : llvm::instructions(f)) {
+            auto *tag = i.getMetadata(llvm::LLVMContext::MD_tbaa);
+            if (tag && isCharacter(*tag))
+                i.setMetadata(llvm::LLVMContext::MD_tbaa, nullptr);
+            i.setMetadata(llvm::LLVMContext::MD_tbaa_struct, nullptr);
+        }
+        return llvm::PreservedAnalyses::none();
+    }
+};
 } // namespace
 
 // TRLC-LINKS: REQ-TC-1641
 extern "C" LLVM_ATTRIBUTE_WEAK llvm::PassPluginLibraryInfo llvmGetPassPluginInfo() {
     return {LLVM_PLUGIN_API_VERSION, "sharc-layout", LLVM_VERSION_STRING, [](llvm::PassBuilder &pb) {
                 pb.registerPipelineStartEPCallback(
-                    [](llvm::ModulePassManager &pm, llvm::OptimizationLevel) { pm.addPass(AllocationWords()); });
+                    [](llvm::ModulePassManager &pm, llvm::OptimizationLevel) {
+                        pm.addPass(AllocationWords());
+                        pm.addPass(llvm::createModuleToFunctionPassAdaptor(CharacterAccess()));
+                    });
             }};
 }

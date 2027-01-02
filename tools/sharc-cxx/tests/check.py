@@ -24,7 +24,7 @@ PROCESSORS = ('adsp-2146x', 'adsp-2137x', 'adsp-21489', 'adsp-2156x')
 LEVELS = ('-O0', '-O2', '-Os')
 # The cases that fit into one image. The ADSP-2137x has room for one case, without -O0, and for
 # the largest case only at -Os.
-IMAGES = (('floats', 'integers', 'memory'), ('library', 'objects', 'text'), ('planes', 'spectrum', 'streams'), ('scatter',))
+IMAGES = (('floats', 'integers', 'memory'), ('library', 'loops', 'objects', 'text'), ('planes', 'spectrum', 'streams'), ('scatter',))
 SMALL = 'adsp-2137x'
 
 
@@ -112,6 +112,14 @@ class Values(Case):
         self.compare('adsp-2146x', IMAGES[0], '-O2', *objects)
 
     # TRLC-LINKS: REQ-TC-1641
+    def test_strict_aliasing(self):
+        """Programs that keep to the type rule compute the same with it."""
+        for processor in PROCESSORS:
+            for names in (('loops',), ('objects',)):
+                with self.subTest(processor=processor, names=names):
+                    self.compare(processor, names, '-Os', '-fstrict-aliasing', *sources(names))
+
+    # TRLC-LINKS: REQ-TC-1641
     def test_whole_program(self):
         """Nothing is called from outside but main()."""
         self.compare('adsp-21489', ('objects',), '-O2', '-fwhole-program', *sources(('objects',)))
@@ -148,14 +156,14 @@ class Boundary(Case):
 
     # TRLC-LINKS: REQ-TC-1641
     def test_constructors_from_c(self):
-        """With main() in C the program says when the static objects are made."""
+        """With main() in C the program says when the static objects are made, in a function of any name."""
         unit = self.source('''#include <sharc_cxx.h>
             extern "C" int seed();
             struct Value { int x; Value(int v) : x(v) {} } value(seed());
-            extern "C" void begin() { sharc_run_constructors(); }
+            extern "C" void start() { sharc_run_constructors(); }
             extern "C" int get() { return value.x; }''')
-        main = self.source('''int get(void); void begin(void); int seed(void) { return 40; }
-            int main(void) { int before = get(); begin(); return get() + (before == 0); }''', 'main.c')
+        main = self.source('''int get(void); void start(void); int seed(void) { return 40; }
+            int main(void) { int before = get(); start(); return get() + (before == 0); }''', 'main.c')
         self.returns(41, unit, main)
 
     # TRLC-LINKS: REQ-TC-1641
@@ -258,6 +266,16 @@ class Driver(Case):
                 #endif
                 static_assert(__CHAR_BIT__ == 32 && __SIZEOF_POINTER__ == sizeof(void *));''')
             run(CXX, f'-mcpu={processor}', '-c', unit, '-o', self.directory / 'unit.o')
+
+    # TRLC-LINKS: REQ-TC-1641
+    def test_types_tell_objects_apart(self):
+        """A float is no int, but a char may be part of everything."""
+        known = {}
+        for other in ('float', 'char'):
+            unit = self.source(f'int f({other} *a, int *b) {{ *b = 77; *a = 2; return *b; }}')
+            for option in ('-fstrict-aliasing', '-fno-strict-aliasing'):
+                known[other, option] = 'return 77u;' in run(CXX, '-Os', option, '--emit-c', unit)
+        self.assertEqual([key for key, value in known.items() if value], [('float', '-fstrict-aliasing')])
 
     # TRLC-LINKS: REQ-TC-1641
     def test_dependencies(self):

@@ -347,6 +347,28 @@ fn f32_pow2_exp(f: &Function, defs: &BTreeMap<Value, (u32, usize)>, v: Value) ->
     (-126..=95).contains(&exp).then_some(exp)
 }
 
+// TRLC-LINKS: REQ-TC-052
+/// Lets `comp` write `d`, and read it in place of `other`, which has the same value.
+fn read_result(comp: &mut Comp, d: Reg, other: Reg) {
+    let own = |r: &mut Reg| {
+        if *r == other {
+            *r = d;
+        }
+    };
+    match comp {
+        Comp::Op2(_, r, x, y) => {
+            *r = d;
+            own(x);
+            own(y);
+        }
+        Comp::Op1(_, r, x) => {
+            *r = d;
+            own(x);
+        }
+        _ => unreachable!("only these computations are made conditional"),
+    }
+}
+
 impl Sel<'_> {
     // TRLC-LINKS: REQ-TC-621
     /// Finds same-block `fmul(conv(integer -> f32, a), 2^k)` pairs whose `conv` has one use,
@@ -969,23 +991,66 @@ impl Sel<'_> {
             Type::F64 => self.dp_compare(c, a, b),
             Type::F32 | Type::F40 => self.float_compare(c, a, b),
             _ => {
-                let x = self.as_r(a);
-                // PASS sets AZ for either signedness, but AN tests the sign bit.
-                let zero = self.const_of(b) == Some(0)
-                    && (t.is_signed() || matches!(c, Cond::Eq | Cond::Ne));
-                if zero {
-                    let d = self.r();
-                    self.comp(Comp::Op1(Op1::Pass, d, x));
-                    return cc(c);
-                }
-                let y = self.as_r(b);
-                if t.is_signed() {
-                    self.comp(Comp::Comp(x, y));
-                } else {
-                    // COMPU sets AN for unsigned less-than (PGR 11-8).
-                    self.comp(Comp::CompU(x, y));
-                }
+                self.word_compare((c, t.is_signed()), a, b);
                 cc(c)
+            }
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Sets the flags for the condition `c` of two integers of a word.
+    fn word_compare(&mut self, (c, signed): (Cond, bool), a: Value, b: Value) {
+        let x = self.as_r(a);
+        // PASS and a subtraction set AZ for either signedness, but AN for signed words.
+        let by_result = signed || matches!(c, Cond::Eq | Cond::Ne);
+        if by_result && self.const_of(b) == Some(0) {
+            let d = self.r();
+            self.comp(Comp::Op1(Op1::Pass, d, x));
+            return;
+        }
+        let y = self.as_r(b);
+        if by_result && self.just_subtracted(x, y) {
+            return;
+        }
+        if signed {
+            self.comp(Comp::Comp(x, y));
+        } else {
+            // COMPU sets AN for unsigned less-than (PGR 11-8).
+            self.comp(Comp::CompU(x, y));
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Whether the ALU flags are those of `x - y`: the subtraction stands before in the same
+    /// run with no later write of the flags. They order the operands as signed
+    /// words the way COMP does: LT is AN, inverted on an overflow while ALUSAT is off, and a
+    /// saturated result has the sign of the exact one (PGR 4-92, 11-4).
+    fn just_subtracted(&self, x: Reg, y: Reg) -> bool {
+        let writes = |mi: &MI| {
+            let alu = crate::sched::flags_written(mi).contains(&crate::sched::FLAG_ALU);
+            alu || matches!(mi, MI::Label(_))
+        };
+        let end = self.mf.insts.len();
+        let Some(k) = self.mf.insts.iter().rposition(writes) else {
+            return false;
+        };
+        let same = |r, a| self.origin(r, end) == self.origin(a, k);
+        matches!(self.mf.insts[k], MI::Comp(None, Comp::Op2(Op2::Sub, _, a, b))
+            if same(x, a) && same(y, b))
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Where the value that `r` has before instruction `at` comes from, through copies: the
+    /// register and the place that wrote it, or the label that starts the run.
+    fn origin(&self, mut r: Reg, mut at: usize) -> (Reg, Option<usize>) {
+        loop {
+            let writes = |mi: &MI| matches!(mi, MI::Label(_)) || mi.defs_uses().0.contains(&r);
+            let Some(k) = self.mf.insts[..at].iter().rposition(writes) else {
+                return (r, None);
+            };
+            match self.mf.insts[k] {
+                MI::Mov(None, _, from) => (r, at) = (from, k),
+                _ => return (r, Some(k)),
             }
         }
     }
@@ -1127,6 +1192,8 @@ impl Sel<'_> {
     /// `d` already holding the false value. The operation is selected first; when it is one
     /// unconditional computation into a fresh register it becomes conditional on `d` (PGR
     /// 4-91, compute types with a condition); otherwise its result moves under the condition.
+    /// An operand that is the false value is read from `d`: the copy is then often its
+    /// register's last use, and the allocator can drop it.
     fn cond_compute(&mut self, a: Value, c: Value, d: Reg) -> Result<(), Unsupported> {
         let (b, k) = self.defs[&a];
         let def = self.f.blocks[b as usize].insts[k].clone();
@@ -1151,11 +1218,12 @@ impl Sel<'_> {
             let MI::Comp(None, mut comp) = self.mf.insts.pop().unwrap() else {
                 unreachable!()
             };
+            let other = match start.checked_sub(1).map(|k| &self.mf.insts[k]) {
+                Some(MI::Mov(None, to, from)) if *to == d => *from,
+                _ => d,
+            };
             let cc = self.test(c);
-            match &mut comp {
-                Comp::Op2(_, r, ..) | Comp::Op1(_, r, _) => *r = d,
-                _ => unreachable!(),
-            }
+            read_result(&mut comp, d, other);
             self.emit(MI::Comp(Some(cc), comp));
         } else {
             let cc = self.test(c);
