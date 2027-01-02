@@ -68,14 +68,16 @@ float rnd(void)
     seed = seed * 1664525u + 1013904223u;
     return (float)((int)(seed >> 9)) * (1.0f / 4194304.0f) - 1.0f;
 }
-float hc[24], hist[64], xin[32], yv[32];
+/* A filter without taps writes the word ahead of its history, so that word is here too. */
+float history[65];
+float hc[24], xin[32], yv[32];
 
 static void one(float *y, unsigned taps, unsigned n)
 {
     fir f;
-    f.h = hc; f.hist = hist; f.taps = taps; f.n = n;
+    f.h = hc; f.hist = history + 1; f.taps = taps; f.n = n;
     fir_run(&f, xin, y);
-    for (int k = 0; k < 64; k++) put(hist[k]);
+    for (int k = 0; k < 64; k++) put(history[k + 1]);
     for (int k = 0; k < 24; k++) put(hc[k]);
     for (int k = 0; k < 32; k++) put(yv[k]);
 }
@@ -83,15 +85,15 @@ static void one(float *y, unsigned taps, unsigned n)
 int main(void)
 {
     for (int k = 0; k < 24; k++) hc[k] = rnd();
-    for (int k = 0; k < 64; k++) { hist[k] = rnd(); px[k] = rnd(); }
+    for (int k = 0; k < 64; k++) { history[k + 1] = rnd(); px[k] = rnd(); }
     for (int k = 0; k < 32; k++) xin[k] = rnd();
     one(yv, 8, 9);
     one(yv, 5, 0);
     one(yv, 1, 1);
     one(yv, 4, 6);
     /* Output inside the history the next outputs read. */
-    one(hist + 10, 6, 7);
-    one(hist + 3, 4, 8);
+    one(history + 11, 6, 7);
+    one(history + 4, 4, 8);
     /* Output inside the coefficients. */
     one(hc + 2, 6, 5);
     one(yv, 0, 4);
