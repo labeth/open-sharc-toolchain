@@ -11,7 +11,7 @@ kernel/O2/comp_db_fast.c	4efb5f5304129a67
 kernel/O2/conv_cmac.c	4f6822d330368d91
 kernel/O2/eq_setup.c	7ce205237e89249d
 kernel/O2/faust_comp.c	be9f521874c08e6f
-kernel/O2/faust_eqchain.c	664e070899ea68e9
+kernel/O2/faust_eqchain.c	d8be763544ffd066
 kernel/O2/faust_schroeder.c	d9449f299b63f691
 kernel/O2/faust_string.c	9134bb535ccf2995
 kernel/O2/fdn8.c	e5e30ef0837985fb
@@ -24,7 +24,7 @@ kernel/O2/node_mix.c	47beaa27294dd3eb
 kernel/O2/osc_vibrato.c	aab72025c15cd9e1
 kernel/O2/osc_vibrato_fast.c	8d0c0dc2db99dbf2
 kernel/O2/piano_longit.c	64350dfcbf26734e
-kernel/O2/piano_string.c	f8d1b6aecc8c0629
+kernel/O2/piano_string.c	289b51e3b2fa34b7
 kernel/O2/shaper_os2.c	6adc23146d5d30ce
 kernel/O2/shaper_os4.c	4c6f3f5110ddc010
 kernel/O2/shaper_tanh.c	c2d46c603530ca21
@@ -73,7 +73,7 @@ kernel/fast/comp_db_fast.c	4efb5f5304129a67
 kernel/fast/conv_cmac.c	4f6822d330368d91
 kernel/fast/eq_setup.c	c554a8b6397b4f0b
 kernel/fast/faust_comp.c	f9998d701c7be977
-kernel/fast/faust_eqchain.c	cc58e61302520c79
+kernel/fast/faust_eqchain.c	3c42913d67503d10
 kernel/fast/faust_schroeder.c	d9449f299b63f691
 kernel/fast/faust_string.c	ca49d7a030649743
 kernel/fast/fdn8.c	e5e30ef0837985fb
@@ -86,7 +86,7 @@ kernel/fast/node_mix.c	43825db7b80d47fa
 kernel/fast/osc_vibrato.c	aab72025c15cd9e1
 kernel/fast/osc_vibrato_fast.c	8d0c0dc2db99dbf2
 kernel/fast/piano_longit.c	24a23685072e11b9
-kernel/fast/piano_string.c	81bae5085b560ac8
+kernel/fast/piano_string.c	76e24f1f8ef842a7
 kernel/fast/shaper_os2.c	55e81a1c09d08af6
 kernel/fast/shaper_os4.c	8a246fd7e27da909
 kernel/fast/shaper_tanh.c	c2d46c603530ca21

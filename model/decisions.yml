@@ -3028,3 +3028,18 @@ decisions:
     witnesses, as it may be a block of registers. The rule of ADR-TC-IFCONV-SPECLOAD that no path gets slower holds.'
   consequences:
   - The join counts only up to its first call, which may end the program.
+- id: ADR-TC-ADDRESS-FACTS
+  title: What is known of an address is kept until the accesses have their places
+  status: proposed
+  date: '2027-01-02'
+  context: 'sharc-cxx passes C++ references as integers. Each access cast its address to a pointer of its own, so the
+    passes that compare addresses by their root took two fields of one object for strangers. Strength reduction
+    makes a pointer of `base + 8 * i + k`, after which nothing can tell it from another field. And an access more than 32
+    words from its register cannot stand beside a computation.'
+  decision: 'sir casts one integer once (opt/onepointer.rs), knows the range of a counter with constant ends (span.rs),
+    computes offsets in one integer type (opt/offsets.rs) and orders a load before a store that it provably misses while
+    the index is still there (opt/loadearly.rs). sharc-cc lets a far access go through an index register that holds a
+    nearer address of the same object all the time (anchor.rs). All of it holds for C as well. Alternative: carry a list
+    of disjoint pairs to the scheduler (rejected: every pass between would have to keep it right).'
+  consequences:
+  - The order of a load and a store in the output may differ from the source where they share no word.

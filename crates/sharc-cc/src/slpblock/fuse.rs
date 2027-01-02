@@ -218,7 +218,7 @@ fn fuse_cap() -> usize {
 
 // TRLC-LINKS: REQ-TC-356
 /// Block `a` dominates block `b`: no path from the entry reaches `b` without `a`.
-fn dominates(g: &crate::regalloc::Cfg, a: usize, b: usize) -> bool {
+pub(crate) fn dominates(g: &crate::regalloc::Cfg, a: usize, b: usize) -> bool {
     let mut seen = vec![false; g.blocks.len()];
     let mut work = vec![0usize];
     while let Some(k) = work.pop() {
