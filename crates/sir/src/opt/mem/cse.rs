@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
-//! Redundant loads ([`load_cse`]): known words of one block, across guards and between
+//! Redundant loads ([`load_cse`], docs/architecture.md): known words of one block, across guards and between
 //! neighbouring vector maps, and the words that stores through other indices cannot reach.
 
 use super::{address_keys, Root};

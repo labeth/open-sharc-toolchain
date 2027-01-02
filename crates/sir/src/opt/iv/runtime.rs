@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Strength reduction of indexed addresses whose stride or distance is known only at run time
-//! (`super::strength_reduce`).
+//! (`super::strength_reduce`, docs/architecture.md).
 
 use super::{counter_step, match_ptradd_index, SimpleLoop};
 use crate::ir::*;

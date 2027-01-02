@@ -518,11 +518,11 @@ fn touches_reg(mi: &MI, ix: Reg) -> bool {
 /// Finds the first live `MODIFY` after `start` before anything else stops the scan or touches
 /// `ix` (with [`past_other_modifies`], the first that steps `ix`), returning `(index, step)`
 /// when it folds into a post-modify of `ix`. Fields of the same pointer in between may follow
-/// the step ([`field_of`], [`rebased_offset`]).
+/// the step ([`field_of`], [`rebased_offset`]), unless it is one of `rings`.
 fn find_post_modify(
     insts: &[MI],
     kill: &[bool],
-    (start, ix): (usize, Reg),
+    (start, ix, rings): (usize, Reg, &BTreeSet<Reg>),
 ) -> Option<(usize, i32)> {
     let past = past_other_modifies();
     let mut fields = Vec::new();
@@ -539,7 +539,9 @@ fn find_post_modify(
                 return follow.then_some((j, c));
             }
             Some(None) if !past => return None,
-            None if field_of(mi, ix).is_some() => fields.extend(field_of(mi, ix)),
+            None if !rings.contains(&ix) && field_of(mi, ix).is_some() => {
+                fields.extend(field_of(mi, ix));
+            }
             _ if ends_post_modify_scan(mi) || touches_reg(mi, ix) => return None,
             _ => {}
         }
@@ -562,11 +564,19 @@ fn field_of(mi: &MI, ix: Reg) -> Option<i32> {
 
 // TRLC-LINKS: REQ-TC-053
 /// The access that takes the step `MODIFY(ix, c)` at `k`: the next one through `ix`, when it is
-/// at `-c`, the place before the step. Returns (index, `ix`, `c`).
-fn access_after_step(insts: &[MI], kill: &[bool], k: usize) -> Option<(usize, Reg, i32)> {
+/// at `-c`, the place before the step. Returns (index, `ix`, `c`). The step of one of `rings`
+/// may wrap, and then `-c` is another place.
+fn access_after_step(
+    insts: &[MI],
+    kill: &[bool],
+    (k, rings): (usize, &BTreeSet<Reg>),
+) -> Option<(usize, Reg, i32)> {
     let MI::Modify(ix, _, _) = &insts[k] else {
         return None;
     };
+    if rings.contains(ix) {
+        return None;
+    }
     let c = post_modify_step(&insts[k], *ix).filter(|_| !kill[k])?;
     let later = insts.iter().enumerate().skip(k + 1);
     for (j, mi) in later.filter(|(j, _)| !kill[*j]) {
@@ -695,14 +705,15 @@ fn passes_step(mi: &MI, ix: Reg, c: i32) -> bool {
 pub fn fold_post_modify(mf: &mut MFunc) {
     let n = mf.insts.len();
     let mut kill = vec![false; n];
+    let rings = possible_rings(mf);
     if folds_guarded_steps(mf) {
         fold_loop_steps(mf, &mut kill);
     }
     for i in 0..n {
-        fold_later_step(&mut mf.insts, &mut kill, i);
+        fold_later_step(&mut mf.insts, &mut kill, (i, &rings));
     }
     for k in 0..n {
-        if let Some((j, ix, c)) = access_after_step(&mf.insts, &kill, k) {
+        if let Some((j, ix, c)) = access_after_step(&mf.insts, &kill, (k, &rings)) {
             set_post_imm(&mut mf.insts[j], ix, c);
             kill[k] = true;
         }
@@ -714,9 +725,13 @@ pub fn fold_post_modify(mf: &mut MFunc) {
 // TRLC-LINKS: REQ-TC-053
 /// Folds the next step of the index of the access at `i` into that access; marks the step in
 /// `kill`.
-fn fold_later_step(insts: &mut [MI], kill: &mut [bool], i: usize) -> Option<()> {
+fn fold_later_step(
+    insts: &mut [MI],
+    kill: &mut [bool],
+    (i, rings): (usize, &BTreeSet<Reg>),
+) -> Option<()> {
     let ix = zero_offset_index(&insts[i])?;
-    let (j, c) = find_post_modify(insts, kill, (i + 1, ix))?;
+    let (j, c) = find_post_modify(insts, kill, (i + 1, ix, rings))?;
     set_post_imm(&mut insts[i], ix, c);
     kill[j] = true;
     rebase_fields(&mut insts[i + 1..j], ix, c);
@@ -733,6 +748,13 @@ fn folds_guarded_steps(mf: &MFunc) -> bool {
             MI::Jump(Some(_), _, false) | MI::LdIf(_, _, _, Addr::PreM(..))
         )
     };
+    mf.insts.iter().any(guarded) && possible_rings(mf).is_empty()
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The index registers that may point into a circular buffer: those whose base or length the
+/// function writes, and all when it has assembly that may write them unseen.
+fn possible_rings(mf: &MFunc) -> BTreeSet<Reg> {
     let opaque = |m: &MI| match m {
         MI::Raw(_) => true,
         // The scalar estimate instructions cannot change DAG state.
@@ -742,9 +764,10 @@ fn folds_guarded_steps(mf: &MFunc) -> bool {
         ),
         _ => false,
     };
-    mf.insts.iter().any(guarded)
-        && !mf.insts.iter().any(opaque)
-        && crate::window::circular_regs(mf).is_empty()
+    if mf.insts.iter().any(opaque) {
+        return (0..16).map(Reg::I).collect();
+    }
+    crate::window::circular_regs(mf)
 }
 
 // TRLC-LINKS: REQ-TC-053
@@ -1467,6 +1490,30 @@ mod tests {
             };
             fold_post_modify(&mut mf);
             assert_eq!(mf.insts, want);
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-053
+    /// The step of a circular buffer may wrap, and the place before it is then not at `-c`.
+    #[test]
+    fn a_step_of_a_ring_passes_no_field() {
+        use crate::mir::Sys;
+        use Reg::{I, R};
+        let off = |o| MI::St(R(2), false, Addr::Off(I(4), o));
+        let step = MI::Modify(I(4), I(4), 1);
+        let length = MI::Mov(None, Reg::Sys(Sys::L(4)), R(1));
+        let hidden = MI::Raw("L4 = R1;".into());
+        for code in [
+            vec![length.clone(), off(0), off(8), step.clone()],
+            vec![length, step.clone(), off(-1)],
+            vec![hidden, step, off(-1)],
+        ] {
+            let mut mf = MFunc {
+                insts: code.clone(),
+                ..Default::default()
+            };
+            fold_post_modify(&mut mf);
+            assert_eq!(mf.insts, code);
         }
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // ENGMODEL-OWNER-UNIT: FU-TC-SIR-OPT
 //! Loads, addresses and stores on both sides of a small guard: shared or moved above it, so
-//! that if-conversion can remove the branch.
+//! that if-conversion can remove the branch (docs/architecture.md).
 
 use super::cse::CseBlock;
 use super::{address_keys, Root};
