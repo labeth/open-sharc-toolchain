@@ -682,17 +682,17 @@ fn volatile_pointers_load_and_store() {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// Only the processor with small program memory makes its frame by pushing saved registers. The
+/// Only the processors whose description says so make a frame by pushing saved registers. The
 /// others keep `MODIFY(I7, -n)`: checks of the stack in a listing follow that form.
 #[test]
-fn frames_are_pushed_only_where_program_memory_is_small() {
+fn frames_are_pushed_only_where_the_chip_description_says_so() {
     let src = "int next(int);
         int one(int a) { return next(a) + a; }
         int two(int a, int b) { return next(a + b) + a * b; }
         int loop(int *p, int n) { int s = 0; while (n--) s += next(p[n]); return s; }";
     for (cpu, pushes) in [
         ("adsp-21371", true),
-        ("adsp-21489", false),
+        ("adsp-21489", true),
         ("adsp-21469", false),
         ("adsp-21569", false),
     ] {

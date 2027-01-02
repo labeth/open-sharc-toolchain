@@ -68,6 +68,10 @@ pub struct Chip {
     pub asm_macros: &'static [&'static str],
     /// Internal blocks so small that code size comes before sharing the whole run-time library.
     pub small_program_memory: bool,
+    /// A prologue may make its frame by pushing the saved registers, one instruction less. Not for
+    /// the processors of sound modules: the stack check of their listings reads the size of a
+    /// frame from `MODIFY(I7, -n)` (docs/abi.md).
+    pub frames_by_push: bool,
     /// SIMD accesses reach external memory.
     pub external_simd: bool,
     /// None: no kernel of ours boots it.
@@ -75,7 +79,8 @@ pub struct Chip {
     pub anomalies: Anomalies,
 }
 
-/// NR003870L and NR004008L list the same three.
+/// NR003870L and NR004008L list the same three. Of NR003870L only search excerpts were at hand
+/// (docs/abi.md).
 const ANOMALIES_214XX: Anomalies = Anomalies {
     mr_with_external: false,
     around_external: true,
@@ -95,6 +100,7 @@ pub static CHIPS: [Chip; Cpu::ALL.len()] = [
         c_macros: &["__ADSP21469__"],
         asm_macros: &["__ADSP2146X__", "__ADSP21469__"],
         small_program_memory: false,
+        frames_by_push: false,
         external_simd: true,
         boot: Some(Boot {
             ivt: 0x8_C000,
@@ -121,6 +127,7 @@ pub static CHIPS: [Chip; Cpu::ALL.len()] = [
         c_macros: &["__ADSP21469__", "__SHARC_PLUS__", "__ADSP2156x__"],
         asm_macros: &["__ADSP2146X__", "__ADSP21469__", "__SHARC_PLUS__"],
         small_program_memory: false,
+        frames_by_push: false,
         external_simd: true,
         boot: None,
         anomalies: Anomalies {
@@ -142,6 +149,7 @@ pub static CHIPS: [Chip; Cpu::ALL.len()] = [
         // Four blocks of 32 KiB each (ADSP-21371 data sheet, table 3): room for 5461
         // instructions in one, so the whole run-time library would take a third of it.
         small_program_memory: true,
+        frames_by_push: true,
         // PGR 4-103 names the ADSP-214xx only.
         external_simd: false,
         // HWR rev 2.2, 17-27. Its SDRAM controller has other registers (HWR 3-16): the program
@@ -167,6 +175,7 @@ pub static CHIPS: [Chip; Cpu::ALL.len()] = [
         c_macros: &["__ADSP21489__", "__ADSP2148X__"],
         asm_macros: &["__ADSP2148X__", "__ADSP21489__"],
         small_program_memory: false,
+        frames_by_push: true,
         external_simd: true,
         boot: Some(Boot {
             ivt: 0x8_C000,

@@ -783,11 +783,10 @@ fn isr_entry() -> Vec<MI> {
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
-/// Whether a prologue may allocate its frame by pushing the saved registers. It saves an
-/// instruction where program memory is small; elsewhere the frame stays one `MODIFY(I7, -n)`,
-/// the form stack checks of assembly listings follow (docs/abi.md).
+/// Whether a prologue may allocate its frame by pushing the saved registers
+/// ([`sharc_isa::chip::Chip::frames_by_push`]).
 fn saves_by_push() -> bool {
-    crate::target::cpu().small_program_memory()
+    crate::target::cpu().chip().frames_by_push
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456

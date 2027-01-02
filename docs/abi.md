@@ -129,6 +129,11 @@ routines and code that saves inline call each other freely, assembly included.
   `DM(-2 - k, I6)`. A function whose last saved register of the order has index n - 1 saves
   the first n registers, a superset of the ones it uses. Its other saved registers (I, M)
   follow at `DM(-2 - n - j, I6)` and are saved inline.
+- **Pushed frames.** On the ADSP-2137x and ADSP-21489 a prologue with one or two saved
+  registers may make its frame by pushing them (`DM(I7, M7) = R3;`) in place of `MODIFY(I7, -n)`.
+  The other processors keep the `MODIFY`: stack checks of a listing, such as the one of the
+  sound modules, read the size of a frame from it (`frames_by_push` in
+  crates/sharc-isa/src/chip.rs).
 - **Saving.** `CALL __sharc_save_r<n>;` comes after the prologue's `MODIFY(I7, -size)`, so
   an interrupt cannot overwrite the save area. It stores the n registers and returns with
   `RTS`. This is the only use of the PC stack in compiled code. The routine nests no deeper
