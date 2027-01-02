@@ -146,9 +146,9 @@ requirements:
     that waits for ever stores nothing).
 - id: REQ-TC-1630
   title: The schedulers search each loop body and each run once
-  text: When the compiler compiles a function, the toolchain shall search the modulo schedule of each distinct loop body
-    and schedule each distinct straight-line run after allocation at most once, and shall start the search at the
-    first initiation interval that the processor's resources allow, with the same assembly as without the reuse.
+  text: The toolchain shall search the modulo schedule of each distinct loop body, and the schedule of each distinct
+    straight-line run after allocation, at most once for each function, from the first initiation interval that the
+    processor's resources allow, with the same assembly as without the reuse.
   status: approved
   notes: |-
     Drafted by an AI agent on 2027-01-02, after small programs with ring buffers took over a minute of processor time.

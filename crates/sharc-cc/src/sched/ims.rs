@@ -38,10 +38,12 @@ impl Times {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-053
     fn slot(&self, c: i32) -> usize {
         c.rem_euclid(self.slots.len() as i32) as usize
     }
 
+    // TRLC-LINKS: REQ-TC-053
     /// The operations in the kernel instruction of cycle `c`.
     fn members(&self, c: i32) -> &[usize] {
         &self.slots[self.slot(c)]

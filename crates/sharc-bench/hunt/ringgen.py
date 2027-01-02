@@ -85,7 +85,7 @@ class RingGen(Gen):
         ty = "float" if flt else "uint32_t"
         reads = self.reads(size, n)
         srcs = ["v%d" % k for k in range(len(reads))]
-        loads = ["%s %s = %s;" % (ty, v, e) for v, e in zip(srcs, reads)]
+        loads = ["%s %s = %s;" % (ty, v, e) for v, e in zip(srcs, reads, strict=True)]
         stores = self.writes(flt, srcs)
         total = "acc = acc %s;" % ("* 0.5f + " + self.c(srcs) if flt else "* 31u + " + self.c(srcs))
         late = ["acc = acc + b[%s];" % self.tap(size, n)] if self.r.random() < 0.3 else []
@@ -164,7 +164,7 @@ class RingGen(Gen):
         o = [
             '#include "csmith.h"',
             "",
-            "static uint32_t iin[%d], iout[%d], ires;" % (N, N),
+            "static uint32_t words[%d], moved[%d], ires;" % (N, N),
             "static float fin[%d], fout[%d], fres;" % (N, N),
             *[ln for _, lines in made for ln in lines],
             "static uint32_t fbits(float f) { union { float f; uint32_t u; } x; x.f = f; return x.u; }",
@@ -174,14 +174,14 @@ class RingGen(Gen):
             "    platform_main_begin();",
             "    crc32_gentab();",
             "    for (j = 0; j < %d; j++) {" % N,
-            "        iin[j] = (uint32_t)j * 1103515245u + 12345u;",
+            "        words[j] = (uint32_t)j * 1103515245u + 12345u;",
             "        fin[j] = (float)((j * 29) % 65 - 32) * 0.0625f;",
             "    }",
             *[ln for kern in kernels for ln in self.start(kern)],
             *[self.call(kern) for kern in calls],
             *[ln for kern in kernels for ln in self.sums(kern)],
             "    for (j = 0; j < %d; j++) {" % N,
-            '        transparent_crc(iin[j], "iin", 0); transparent_crc(iout[j], "iout", 0);',
+            '        transparent_crc(words[j], "words", 0); transparent_crc(moved[j], "moved", 0);',
             '        transparent_crc(fbits(fin[j]), "fin", 0); transparent_crc(fbits(fout[j]), "fout", 0);',
             "    }",
             '    transparent_crc(ires, "ires", 0);',

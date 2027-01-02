@@ -131,6 +131,7 @@ impl Pairs {
         Pairs { n, ok }
     }
 
+    // TRLC-LINKS: REQ-TC-053
     fn share(&self, a: usize, b: usize) -> bool {
         self.ok[a * self.n + b]
     }
@@ -196,11 +197,13 @@ impl Graph {
         }
     }
 
+    // TRLC-LINKS: REQ-TC-053
     /// The number of operations.
     pub(super) fn len(&self) -> usize {
         self.nodes.len()
     }
 
+    // TRLC-LINKS: REQ-TC-053
     /// The fewest instructions of any kernel of the body: no search below it finds one.
     pub(super) fn floor(&self) -> i32 {
         self.floor
@@ -226,6 +229,7 @@ impl Graph {
         matches!(comps[..], [a, b] if self.any.share(a, b) && !self.grouped.share(a, b))
     }
 
+    // TRLC-LINKS: REQ-TC-053
     /// Every edge of the body.
     pub(super) fn edges(&self) -> impl Iterator<Item = &Edge> + Clone {
         self.own.iter().chain(self.from.iter().flatten())
@@ -258,6 +262,7 @@ thread_local! {
 pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
     struct Close(bool);
     impl Drop for Close {
+        // TRLC-LINKS: REQ-TC-053
         fn drop(&mut self) {
             if self.0 {
                 SEARCHES.with(|s| *s.borrow_mut() = None);

@@ -23,6 +23,7 @@ pub struct Regs {
 }
 
 impl Default for Regs {
+    // TRLC-LINKS: REQ-TC-056
     fn default() -> Regs {
         Regs {
             near: [Reg::R(0); INLINE],
@@ -65,6 +66,7 @@ impl Regs {
 impl std::ops::Deref for Regs {
     type Target = [Reg];
 
+    // TRLC-LINKS: REQ-TC-056
     fn deref(&self) -> &[Reg] {
         if self.far.is_empty() {
             &self.near[..usize::from(self.len)]
@@ -75,6 +77,7 @@ impl std::ops::Deref for Regs {
 }
 
 impl Extend<Reg> for Regs {
+    // TRLC-LINKS: REQ-TC-056
     fn extend<T: IntoIterator<Item = Reg>>(&mut self, regs: T) {
         for r in regs {
             self.push(r);
@@ -83,6 +86,7 @@ impl Extend<Reg> for Regs {
 }
 
 impl FromIterator<Reg> for Regs {
+    // TRLC-LINKS: REQ-TC-056
     fn from_iter<T: IntoIterator<Item = Reg>>(regs: T) -> Regs {
         let mut out = Regs::default();
         out.extend(regs);
@@ -91,6 +95,7 @@ impl FromIterator<Reg> for Regs {
 }
 
 impl From<Regs> for Vec<Reg> {
+    // TRLC-LINKS: REQ-TC-056
     fn from(r: Regs) -> Vec<Reg> {
         r.to_vec()
     }
@@ -106,6 +111,7 @@ pub struct IntoIter {
 impl Iterator for IntoIter {
     type Item = Reg;
 
+    // TRLC-LINKS: REQ-TC-056
     fn next(&mut self) -> Option<Reg> {
         let r = self.regs.get(self.at).copied();
         self.at += usize::from(r.is_some());
@@ -117,6 +123,7 @@ impl IntoIterator for Regs {
     type Item = Reg;
     type IntoIter = IntoIter;
 
+    // TRLC-LINKS: REQ-TC-056
     fn into_iter(self) -> IntoIter {
         IntoIter { regs: self, at: 0 }
     }
@@ -126,24 +133,28 @@ impl<'a> IntoIterator for &'a Regs {
     type Item = &'a Reg;
     type IntoIter = std::slice::Iter<'a, Reg>;
 
+    // TRLC-LINKS: REQ-TC-056
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
 }
 
 impl std::fmt::Debug for Regs {
+    // TRLC-LINKS: REQ-TC-056
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self[..].fmt(f)
     }
 }
 
 impl PartialEq for Regs {
+    // TRLC-LINKS: REQ-TC-056
     fn eq(&self, other: &Regs) -> bool {
         self[..] == other[..]
     }
 }
 
 impl<const N: usize> PartialEq<[Reg; N]> for Regs {
+    // TRLC-LINKS: REQ-TC-056
     fn eq(&self, other: &[Reg; N]) -> bool {
         self[..] == other[..]
     }
@@ -158,6 +169,7 @@ pub struct RegSet {
     far: BTreeSet<Reg>,
 }
 
+// TRLC-LINKS: REQ-TC-600
 /// The bit of `r` in [`RegSet::near`].
 fn bit(r: Reg) -> Option<u64> {
     match r {
@@ -221,6 +233,7 @@ impl RegSet {
 }
 
 impl Extend<Reg> for RegSet {
+    // TRLC-LINKS: REQ-TC-600
     fn extend<T: IntoIterator<Item = Reg>>(&mut self, regs: T) {
         for r in regs {
             self.insert(r);
