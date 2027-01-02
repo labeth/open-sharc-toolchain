@@ -33,7 +33,7 @@
 
 use crate::driver::{self, Opts};
 use crate::hooks;
-use sir::{Extern, Function, Imm, InitWord, Module};
+use sir::{Cond, Extern, Function, Imm, InitWord, Inst, Module, Opcode, Type, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One file of a whole-program build.
@@ -231,38 +231,42 @@ fn providers(lowered: &[Module], max: usize) -> BTreeMap<String, Provider> {
             local: local_names(m),
             count: &count,
         };
-        let copies = m.funcs.iter().filter(|f| sc.copyable(f));
+        let expanded = sc.without_helpers(max);
+        let funcs = m.funcs.iter().chain(&expanded);
+        let copies = funcs.filter(|f| sc.copyable(f));
         out.extend(copies.filter_map(|f| provider(j, f, max)));
-        // A private helper can disappear before import. Recheck every
-        // reference afterwards: private data and residual calls must stay
-        // in the defining unit. Never change that unit's own code.
-        let funcs = m
-            .funcs
-            .iter()
-            .filter(|f| {
-                !f.attrs.export
-                    || (inlinable_attrs(f)
-                        && !sc.copyable(f)
-                        && refs(f)
-                            .iter()
-                            .any(|r| sc.local.contains(r.as_str()) && m.func(r).is_some()))
-            })
-            .cloned()
-            .collect();
-        let mut candidates = Module {
-            funcs,
-            ..Module::default()
-        };
-        if candidates.funcs.iter().any(|f| f.attrs.export) {
-            for f in &mut candidates.funcs {
-                clean(f);
-            }
-            sir::opt::inline_calls(&mut candidates, max);
-            let copies = candidates.funcs.iter().filter(|f| sc.copyable(f));
-            out.extend(copies.filter_map(|f| provider(j, f, max)));
-        }
     }
     out
+}
+
+impl ProviderScope<'_> {
+    /// Whether `f` is exported and could be copied but for the private functions it calls.
+    // TRLC-LINKS: REQ-TC-205, REQ-TC-457
+    fn held_by_helpers(&self, f: &Function) -> bool {
+        let helper = |r: &String| self.local.contains(r.as_str()) && self.m.func(r).is_some();
+        let held = f.attrs.export && !self.copyable(f);
+        held && inlinable_attrs(f) && refs(f).iter().any(helper)
+    }
+
+    /// The functions of the unit that only private helpers keep from being copied, with these
+    /// inlined. A private helper can disappear before import. Recheck every
+    /// reference afterwards: private data and residual calls must stay
+    /// in the defining unit. Never change that unit's own code.
+    // TRLC-LINKS: REQ-TC-205, REQ-TC-457
+    fn without_helpers(&self, max: usize) -> Vec<Function> {
+        let funcs = self.m.funcs.iter();
+        let funcs = funcs.filter(|f| !f.attrs.export || self.held_by_helpers(f));
+        let mut candidates = Module {
+            funcs: funcs.cloned().collect(),
+            ..Module::default()
+        };
+        if !candidates.funcs.iter().any(|f| f.attrs.export) {
+            return Vec::new();
+        }
+        candidates.funcs.iter_mut().for_each(clean);
+        sir::opt::inline_calls(&mut candidates, max);
+        candidates.funcs
+    }
 }
 
 /// Whether `f` refers to a symbol local to module `m` (it would mean something else there).
@@ -436,72 +440,98 @@ fn lower(u: &Unit) -> Result<Module, String> {
     }
 }
 
+/// What is known of the values of a function.
+struct Known<'a> {
+    /// The size of each object that has one.
+    sizes: &'a BTreeMap<String, i64>,
+    constants: BTreeMap<Value, i64>,
+    /// Addresses inside an object: offset and size.
+    addresses: BTreeMap<Value, (i64, i64)>,
+}
+
+impl Known<'_> {
+    // TRLC-LINKS: REQ-TC-457
+    /// The place in an object that the result of `i` is the address of.
+    fn place(&self, i: &Inst) -> Option<(i64, i64)> {
+        let (off, size) = match (&i.op, &i.imm) {
+            (Opcode::Addr, Imm::Sym(name, off)) => (*off, *self.sizes.get(name)?),
+            // C pointer truth tests compare the address bits as a word.
+            (Opcode::Bitcast, _) if matches!(i.ty, Some(Type::U32 | Type::I32)) => {
+                *self.addresses.get(&i.args[0])?
+            }
+            (Opcode::PtrAdd, _) => {
+                let (off, size) = self.addresses.get(&i.args[0])?;
+                let step = *self.constants.get(&i.args[1])?;
+                (off + i64::from(step as i32), *size)
+            }
+            _ => return None,
+        };
+        (0..size).contains(&off).then_some((off, size))
+    }
+
+    // TRLC-LINKS: REQ-TC-457
+    /// The result of a comparison of an object's address with zero.
+    fn test(&self, i: &Inst) -> Option<bool> {
+        let (Opcode::Cmp, Imm::Cond(c @ (Cond::Eq | Cond::Ne))) = (&i.op, &i.imm) else {
+            return None;
+        };
+        let object = i.args.iter().any(|a| self.addresses.contains_key(a));
+        let zero = i.args.iter().any(|a| self.constants.get(a) == Some(&0));
+        (object && zero).then_some(*c == Cond::Ne)
+    }
+
+    // TRLC-LINKS: REQ-TC-457
+    /// Notes the result of `i`, a constant afterwards if it tests an object's address;
+    /// whether it does.
+    fn step(&mut self, i: &mut Inst) -> bool {
+        let Some(v) = i.result else { return false };
+        if let Some(holds) = self.test(i) {
+            i.imm = Imm::Int(i64::from(holds));
+            i.op = Opcode::Const;
+            i.args.clear();
+            i.flags = Default::default();
+            return true;
+        }
+        if let (Opcode::Const, Imm::Int(x)) = (&i.op, &i.imm) {
+            self.constants.insert(v, *x);
+        }
+        let place = self.place(i);
+        self.addresses.extend(place.map(|p| (v, p)));
+        false
+    }
+}
+
+// TRLC-LINKS: REQ-TC-457
+/// Folds the tests of the addresses of objects with the given sizes in `f`; whether there
+/// are any.
+fn fold_tests(f: &mut Function, sizes: &BTreeMap<String, i64>) -> bool {
+    let mut known = Known {
+        sizes,
+        constants: BTreeMap::new(),
+        addresses: BTreeMap::new(),
+    };
+    let mut changed = false;
+    for b in f.rpo() {
+        for i in &mut f.block_mut(b).insts {
+            changed |= known.step(i);
+        }
+    }
+    changed
+}
+
 // TRLC-LINKS: REQ-TC-457
 /// After inlining a C wrapper, a nullable parameter can be the address of
 /// a defined object or one of its members (C11 6.3.2.3p3). Do not infer this
 /// for arbitrary addresses, linker symbols or offsets outside the object.
 fn fold_object_tests(m: &mut Module) {
-    use sir::{Cond, Opcode};
     let sizes: BTreeMap<_, _> = m
         .globals
         .iter()
         .filter(|g| g.section.is_none() && !g.wide)
-        .map(|g| (&g.name, i64::from(g.words)))
+        .map(|g| (g.name.clone(), i64::from(g.words)))
         .collect();
-    for f in &mut m.funcs {
-        if f.attrs.no_opt {
-            continue;
-        }
-        let mut constants = BTreeMap::new();
-        let mut addresses = BTreeMap::new();
-        let mut changed = false;
-        for b in f.rpo() {
-            for i in &mut f.block_mut(b).insts {
-                let Some(v) = i.result else { continue };
-                match (&i.op, &i.imm) {
-                    (Opcode::Const, Imm::Int(x)) => {
-                        constants.insert(v, *x);
-                    }
-                    (Opcode::Addr, Imm::Sym(name, off)) => {
-                        if let Some(&size) = sizes.get(name) {
-                            if (0..size).contains(off) {
-                                addresses.insert(v, (*off, size));
-                            }
-                        }
-                    }
-                    // C pointer truth tests compare the address bits as a word.
-                    (Opcode::Bitcast, _)
-                        if matches!(i.ty, Some(sir::Type::U32 | sir::Type::I32)) =>
-                    {
-                        if let Some(&object) = addresses.get(&i.args[0]) {
-                            addresses.insert(v, object);
-                        }
-                    }
-                    (Opcode::PtrAdd, _) => {
-                        if let (Some(&(off, size)), Some(&step)) =
-                            (addresses.get(&i.args[0]), constants.get(&i.args[1]))
-                        {
-                            let next = off + i64::from(step as i32);
-                            if (0..size).contains(&next) {
-                                addresses.insert(v, (next, size));
-                            }
-                        }
-                    }
-                    (Opcode::Cmp, Imm::Cond(c @ (Cond::Eq | Cond::Ne)))
-                        if i.args.iter().any(|a| addresses.contains_key(a))
-                            && i.args.iter().any(|a| constants.get(a) == Some(&0)) =>
-                    {
-                        i.imm = Imm::Int(i64::from(*c == Cond::Ne));
-                        i.op = Opcode::Const;
-                        i.args.clear();
-                        i.flags = Default::default();
-                        changed = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if changed {
+    for f in m.funcs.iter_mut().filter(|f| !f.attrs.no_opt) {
+        if fold_tests(f, &sizes) {
             sir::opt::fold_branches(f);
             sir::opt::remove_unreachable(f);
             sir::opt::remove_dead_params(f);
@@ -514,56 +544,78 @@ fn fold_object_tests(m: &mut Module) {
 // TRLC-LINKS: REQ-TC-226, REQ-TC-457
 pub fn to_sir(units: &[Unit]) -> Result<Vec<Module>, String> {
     let lowered: Vec<Module> = units.iter().map(lower).collect::<Result<_, _>>()?;
-    let limit = |u: &Unit| u.opts.wp_inline_max.unwrap_or(sir::opt::INLINE_MAX);
-    let max = units.iter().map(limit).max().unwrap_or(0);
+    let max = units.iter().map(inline_limit).max().unwrap_or(0);
     let mut prov = providers(&lowered, max);
     if max > sir::opt::INLINE_MAX {
-        // A wrapper may become self-contained after folding in its private
-        // helpers. Recheck all references before allowing the copy to escape.
-        let mut expanded = lowered.clone();
-        for m in &mut expanded {
-            m.funcs.iter_mut().for_each(clean);
-            sir::opt::inline_calls(m, sir::opt::INLINE_MAX);
-            sir::verify_module(m).map_err(|e| format!("invalid expanded provider: {e}"))?;
-        }
-        for (name, p) in providers(&expanded, max) {
-            if p.size > sir::opt::INLINE_MAX {
-                prov.entry(name).or_insert(p);
-            }
+        for (name, p) in expanded_providers(&lowered, max)? {
+            prov.entry(name).or_insert(p);
         }
     }
-    let mut out = Vec::new();
-    for (i, u) in units.iter().enumerate() {
-        let mut m = lowered[i].clone();
-        let cx = ImportScope {
-            unit: i,
-            lowered: &lowered,
-            prov: &prov,
-            max: limit(u),
-        };
-        let imp = add_imports(&mut m, &cx);
-        sir::verify_module(&m)
-            .map_err(|e| format!("{}: internal error with imported functions: {}", u.input, e))?;
-        let hk = hooks::Active::for_opts(&u.opts);
-        // No clocked loop in a whole-program build: the gain decision (crate::clockgain)
-        // needs the single-file driver's two compiles (docs/design/clocking.md 4.25).
-        sir::clock::settings::with("SIR_CLOCK", "0", || {
-            sir::laneinterleave::with_wide_simd(!u.opts.cpu.has_dp(), || {
-                crate::optimize_sir_with_imports(&mut m, &hk, Some((&imp.names, limit(u))))
-            })
+    units
+        .iter()
+        .enumerate()
+        .map(|(unit, u)| {
+            let cx = ImportScope {
+                unit,
+                lowered: &lowered,
+                prov: &prov,
+                max: inline_limit(u),
+            };
+            unit_sir(u, &cx)
         })
-        .map_err(|e| format!("{}: {}", u.input, e))?;
-        drop_imports(&mut m, imp);
-        if !u.input.ends_with(".sir") {
-            fold_object_tests(&mut m);
-        }
-        sir::verify_module(&m).map_err(|e| format!("{}: internal error: {}", u.input, e))?;
-        hk.run_ir(hooks::Point::AfterSirOpt, &mut m, &u.opts)
-            .map_err(|e| format!("{}: {}", u.input, e))?;
-        sir::verify_module(&m).map_err(|e| format!("{}: internal error: {}", u.input, e))?;
-        out.push(m);
+        .collect()
+}
+
+/// The largest function the unit inlines.
+// TRLC-LINKS: REQ-TC-457
+fn inline_limit(u: &Unit) -> usize {
+    u.opts.wp_inline_max.unwrap_or(sir::opt::INLINE_MAX)
+}
+
+/// The large functions that other units may copy once their calls are inlined. A wrapper may
+/// become self-contained after folding in its private
+/// helpers. Recheck all references before allowing the copy to escape.
+// TRLC-LINKS: REQ-TC-226, REQ-TC-457
+fn expanded_providers(
+    lowered: &[Module],
+    max: usize,
+) -> Result<BTreeMap<String, Provider>, String> {
+    let mut expanded = lowered.to_vec();
+    for m in &mut expanded {
+        m.funcs.iter_mut().for_each(clean);
+        sir::opt::inline_calls(m, sir::opt::INLINE_MAX);
+        sir::verify_module(m).map_err(|e| format!("invalid expanded provider: {e}"))?;
     }
-    Ok(out)
+    let mut prov = providers(&expanded, max);
+    prov.retain(|_, p| p.size > sir::opt::INLINE_MAX);
+    Ok(prov)
+}
+
+/// Unit `u`, the one `cx` is about, optimised with its imports.
+// TRLC-LINKS: REQ-TC-226, REQ-TC-457
+fn unit_sir(u: &Unit, cx: &ImportScope) -> Result<Module, String> {
+    let mut m = cx.lowered[cx.unit].clone();
+    let imp = add_imports(&mut m, cx);
+    sir::verify_module(&m)
+        .map_err(|e| format!("{}: internal error with imported functions: {}", u.input, e))?;
+    let hk = hooks::Active::for_opts(&u.opts);
+    // No clocked loop in a whole-program build: the gain decision (crate::clockgain)
+    // needs the single-file driver's two compiles (docs/design/clocking.md 4.25).
+    sir::clock::settings::with("SIR_CLOCK", "0", || {
+        sir::laneinterleave::with_wide_simd(!u.opts.cpu.has_dp(), || {
+            crate::optimize_sir_with_imports(&mut m, &hk, Some((&imp.names, cx.max)))
+        })
+    })
+    .map_err(|e| format!("{}: {}", u.input, e))?;
+    drop_imports(&mut m, imp);
+    if !u.input.ends_with(".sir") {
+        fold_object_tests(&mut m);
+    }
+    sir::verify_module(&m).map_err(|e| format!("{}: internal error: {}", u.input, e))?;
+    hk.run_ir(hooks::Point::AfterSirOpt, &mut m, &u.opts)
+        .map_err(|e| format!("{}: {}", u.input, e))?;
+    sir::verify_module(&m).map_err(|e| format!("{}: internal error: {}", u.input, e))?;
+    Ok(m)
 }
 
 // TRLC-LINKS: REQ-TC-457

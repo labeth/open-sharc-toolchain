@@ -239,7 +239,6 @@ impl DelaySlotFiller {
         let MI::Jump(c, l, false) = orig else {
             unreachable!()
         };
-        let cond = c.is_some();
         let mut moved = Vec::new();
         while moved.len() < 2 {
             let Some(cand) = self.pop_slot_cand(c) else {
@@ -247,47 +246,16 @@ impl DelaySlotFiller {
             };
             moved.push(cand);
         }
-        if moved.is_empty() {
-            // PGR 4-115: a zero-trip guard often pairs PASS with one
-            // pointer setup. Put a second independent setup in the flag
-            // latency slot rather than adding a padded delayed branch.
+        moved.reverse();
+        if c.is_some() && self.latency_filler(moved.len()) {
             let n = self.out.len();
-            if cond && n >= self.pinned_until + 2 && crate::target::five_stage() {
-                let (setup, test) = (&self.out[n - 2], &self.out[n - 1]);
-                use crate::mir::{Comp, Op1};
-                let pass = |m: &MI| matches!(m, MI::Comp(None, Comp::Op1(Op1::Pass, _, _)));
-                if matches!(setup, MI::Mov(None, Reg::I(0..=5 | 8..=15), Reg::R(_)))
-                    && matches!(test, MI::Multi(parts) if parts.iter().any(pass))
-                    && crate::dagdist::simple(test)
-                    && !crate::dagdist::dependent(setup, test)
-                {
-                    self.out.swap(n - 2, n - 1);
-                }
-            }
+            self.out.swap(n - 2, n - 1);
+        }
+        if moved.is_empty() {
             self.out.push(orig);
             return;
         }
-        moved.reverse();
         let pad = 2 - moved.len();
-        // PGR 4-115: leave an independent pointer step between COMP and
-        // a conditional branch. Both delay slots are already occupied,
-        // so the step cannot instead save a word by filling one of them.
-        let n = self.out.len();
-        if cond
-            && pad == 0
-            && n >= self.pinned_until + 2
-            && matches!(self.out[n - 2], MI::Modify(Reg::I(_), Reg::I(_), _))
-            && matches!(
-                self.out[n - 1],
-                MI::Comp(
-                    None,
-                    crate::mir::Comp::Comp(Reg::R(_), Reg::R(_))
-                        | crate::mir::Comp::CompU(Reg::R(_), Reg::R(_))
-                )
-            )
-        {
-            self.out.swap(n - 2, n - 1);
-        }
         self.out.push(MI::Jump(c, l, true));
         if pad == 1 && self.stall_at(&moved[0], 2) < self.stall_at(&moved[0], 1) {
             self.out.push(MI::Nop);
@@ -297,6 +265,42 @@ impl DelaySlotFiller {
             self.out.extend((0..pad).map(|_| MI::Nop));
         }
         self.pinned_until = self.out.len();
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Whether the last but one instruction should stand in the flag latency between the test
+    /// after it and a conditional jump with `filled` slots.
+    fn latency_filler(&self, filled: usize) -> bool {
+        use crate::mir::{Comp, Op1};
+        let free = self.out.get(self.pinned_until..).unwrap_or_default();
+        let Some([setup, test]) = free.last_chunk() else {
+            return false;
+        };
+        match filled {
+            // PGR 4-115: a zero-trip guard often pairs PASS with one
+            // pointer setup. Put a second independent setup in the flag
+            // latency slot rather than adding a padded delayed branch.
+            0 if crate::target::five_stage() => {
+                let pass = |m: &MI| matches!(m, MI::Comp(None, Comp::Op1(Op1::Pass, _, _)));
+                matches!(setup, MI::Mov(None, Reg::I(0..=5 | 8..=15), Reg::R(_)))
+                    && matches!(test, MI::Multi(parts) if parts.iter().any(pass))
+                    && independent_setup(setup, test)
+            }
+            // PGR 4-115: leave an independent pointer step between COMP and
+            // a conditional branch. Both delay slots are already occupied,
+            // so the step cannot instead save a word by filling one of them.
+            2 => {
+                matches!(setup, MI::Modify(Reg::I(_), Reg::I(_), _))
+                    && matches!(
+                        test,
+                        MI::Comp(
+                            None,
+                            Comp::Comp(Reg::R(_), Reg::R(_)) | Comp::CompU(Reg::R(_), Reg::R(_))
+                        )
+                    )
+            }
+            _ => false,
+        }
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-600
@@ -363,26 +367,35 @@ pub fn fill_delay_slots(mf: &mut MFunc) {
 }
 
 // TRLC-LINKS: REQ-TC-052
-/// Both successors must overwrite the ALU flags before using them. A bundle
-/// reads its inputs before any part writes, so check all reads first.
+/// Whether `setup` may move behind the simple instruction `test`.
+fn independent_setup(setup: &MI, test: &MI) -> bool {
+    crate::dagdist::simple(test) && !crate::dagdist::dependent(setup, test)
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// Both successors must overwrite the ALU flags before using them.
 fn overwrites_alu(path: &[MI]) -> bool {
+    path.iter()
+        .map(replaces_alu)
+        .find(|replaced| *replaced != Some(false))
+        .flatten()
+        .is_some()
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// Whether `m` overwrites all ALU flags; `None` if it may read them. A bundle
+/// reads its inputs before any part writes, so all its reads count.
+fn replaces_alu(m: &MI) -> Option<bool> {
     use crate::peep_proven::{effect, ALU};
-    for m in path {
-        let mut kill = 0;
-        for p in crate::mi_parts(m) {
-            let Some((reads, writes)) = effect(p) else {
-                return false;
-            };
-            if reads & ALU != 0 {
-                return false;
-            }
-            kill |= writes;
+    let mut kill = 0;
+    for p in crate::mi_parts(m) {
+        let (reads, writes) = effect(p)?;
+        if reads & ALU != 0 {
+            return None;
         }
-        if kill & ALU == ALU {
-            return true;
-        }
+        kill |= writes;
     }
-    false
+    Some(kill & ALU == ALU)
 }
 
 // TRLC-LINKS: REQ-TC-052
@@ -390,80 +403,82 @@ fn overwrites_alu(path: &[MI]) -> bool {
 /// branch slots. When the test overwrites a multiplier input, save its old
 /// value in the product destination in parallel with the subtract.
 fn fill_float_guards(mf: &mut MFunc) {
-    use crate::mir::{Comp, Op1, Op2};
     for i in 5..mf.insts.len() {
-        let MI::Jump(Some(cc), target, false) = mf.insts[i] else {
-            continue;
-        };
-        let [mul, add, abs, sub, cmp] = &mf.insts[i - 5..i] else {
-            unreachable!()
-        };
-        let MI::Comp(None, Comp::Op2(Op2::FMul, tmp, x, y)) = mul else {
-            continue;
-        };
-        let MI::Comp(None, Comp::Op2(Op2::FAdd | Op2::FSub, dst, a, b)) = add else {
-            continue;
-        };
-        let MI::Comp(None, Comp::Op1(Op1::FAbs, mag, input)) = abs else {
-            continue;
-        };
-        let MI::Comp(None, Comp::Op2(Op2::FSub, diff, _, _)) = sub else {
-            continue;
-        };
-        if !matches!(cmp, MI::Comp(None, Comp::FComp(..))) {
-            continue;
+        if let Some(code) = delayed_guard(mf, i) {
+            mf.insts[i - 5..=i].clone_from_slice(&code);
         }
-        if ![x, y].contains(&diff)
-            || [x, y].contains(&tmp)
-            || ![a, b].contains(&tmp)
-            || [tmp, dst].contains(&input)
-            || [tmp, dst, x, y, a, b].contains(&mag)
-            || [tmp, dst, a, b].contains(&diff)
-            || [sub, cmp]
-                .iter()
-                .any(|m| m.defs_uses().1.iter().any(|r| r == tmp || r == dst))
-            || crate::cstream::in_simd(mf, i)
-            || mf.insts[..i - 5]
-                .iter()
-                .rev()
-                .filter(|m| !crate::is_marker(m))
-                .take(2)
-                .any(|m| {
-                    matches!(
-                        m,
-                        MI::Jump(_, _, true) | MI::JumpInd(..) | MI::Call(..) | MI::CallInd(..)
-                    )
-                })
-            || !overwrites_alu(&mf.insts[i + 1..])
-        {
-            continue;
-        }
-        let Some(t) = mf
-            .insts
-            .iter()
-            .position(|m| matches!(m, MI::Label(l) if *l == target))
-        else {
-            continue;
-        };
-        if !overwrites_alu(&mf.insts[t + 1..]) {
-            continue;
-        }
-        let Some(parts) = crate::bundle::realize(mf, &[sub.clone(), MI::Mov(None, *tmp, *diff)])
-        else {
-            continue;
-        };
-        let mut product = mul.clone();
-        product.map_regs(&mut |r, _| if r == *diff { *tmp } else { r });
-        let replacement = [
-            abs.clone(),
-            MI::Multi(parts),
-            cmp.clone(),
-            MI::Jump(Some(cc), target, true),
-            product,
-            add.clone(),
-        ];
-        mf.insts[i - 5..=i].clone_from_slice(&replacement);
     }
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// The product, sum and magnitude test before the jump at `i` with the product and sum in its
+/// slots.
+fn delayed_guard(mf: &MFunc, i: usize) -> Option<[MI; 6]> {
+    let MI::Jump(Some(cc), target, false) = mf.insts[i] else {
+        return None;
+    };
+    let code: &[MI; 5] = mf.insts[..i].last_chunk()?;
+    let (tmp, diff) = sinkable_product(code)?;
+    let in_slots = mf.insts[..i - 5]
+        .iter()
+        .rev()
+        .filter(|m| !crate::is_marker(m))
+        .take(2)
+        .any(|m| {
+            matches!(
+                m,
+                MI::Jump(_, _, true) | MI::JumpInd(..) | MI::Call(..) | MI::CallInd(..)
+            )
+        });
+    if in_slots || crate::cstream::in_simd(mf, i) || !overwrites_alu(&mf.insts[i + 1..]) {
+        return None;
+    }
+    let t = mf
+        .insts
+        .iter()
+        .position(|m| matches!(m, MI::Label(l) if *l == target))?;
+    if !overwrites_alu(&mf.insts[t + 1..]) {
+        return None;
+    }
+    let [mul, add, abs, sub, cmp] = code;
+    let parts = crate::bundle::realize(mf, &[sub.clone(), MI::Mov(None, tmp, diff)])?;
+    let mut product = mul.clone();
+    product.map_regs(&mut |r, _| if r == diff { tmp } else { r });
+    Some([
+        abs.clone(),
+        MI::Multi(parts),
+        cmp.clone(),
+        MI::Jump(Some(cc), target, true),
+        product,
+        add.clone(),
+    ])
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// The product register and the difference of `tmp = x * y; dst = a +- b; mag = |input|;
+/// diff = mag - limit; compare`, if the product is a term of the sum, the difference replaces
+/// a factor and the test needs neither product nor sum.
+fn sinkable_product([mul, add, abs, sub, cmp]: &[MI; 5]) -> Option<(Reg, Reg)> {
+    use crate::mir::{Comp, Op1, Op2};
+    let (
+        MI::Comp(None, Comp::Op2(Op2::FMul, tmp, x, y)),
+        MI::Comp(None, Comp::Op2(Op2::FAdd | Op2::FSub, dst, a, b)),
+        MI::Comp(None, Comp::Op1(Op1::FAbs, mag, _)),
+        MI::Comp(None, Comp::Op2(Op2::FSub, diff, _, _)),
+        MI::Comp(None, Comp::FComp(..)),
+    ) = (mul, add, abs, sub, cmp)
+    else {
+        return None;
+    };
+    let linked = [x, y].contains(&diff) && [a, b].contains(&tmp) && ![x, y].contains(&tmp);
+    let mag_apart = ![tmp, dst, x, y, a, b].contains(&mag);
+    let diff_apart = ![tmp, dst, a, b].contains(&diff);
+    let sunk = |r: &Reg| [tmp, dst].contains(&r);
+    let test_reads = [abs, sub, cmp]
+        .iter()
+        .any(|m| m.defs_uses().1.iter().any(sunk));
+    let apart = mag_apart && diff_apart && !test_reads;
+    (linked && apart).then_some((*tmp, *diff))
 }
 
 // TRLC-LINKS: REQ-TC-053, REQ-TC-056
@@ -589,13 +604,13 @@ fn rebased_offset(off: i32, c: i32) -> Option<i32> {
 
 // TRLC-LINKS: REQ-TC-053
 /// Step on an unconditional read, rebasing subsequent fields in the same
-/// stream. Predicated taps have no branch to rejoin after the read.
+/// stream; marks the step in `kill`. Predicated taps (`predicated`) have no branch to rejoin
+/// after the read. `refs` counts the references to each label.
 fn fold_guarded_step(
     body: &mut [MI],
-    refs: &BTreeMap<u32, usize>,
-    kill: &[bool],
-    predicated: bool,
-) -> Option<usize> {
+    kill: &mut [bool],
+    (refs, predicated): (&BTreeMap<u32, usize>, bool),
+) -> Option<()> {
     // A neighbouring field may already have been fetched before the index.
     let start = match body {
         [MI::Ld(_, _, Addr::Off(a, n)), MI::Ld(_, _, Addr::Off(b, 0)), ..] if a == b && *n != 0 => {
@@ -607,40 +622,63 @@ fn fold_guarded_step(
     let MI::Ld(Reg::R(_), _, Addr::Off(ix @ Reg::I(_), 0)) = *first else {
         return None;
     };
-    let step = rest
+    let (step, c) = rest
         .iter()
-        .position(|mi| post_modify_step(mi, ix).is_some())?;
-    let c = post_modify_step(&rest[step], ix)?;
-    if kill[start + step + 1] {
+        .enumerate()
+        .find_map(|(k, mi)| Some((k, post_modify_step(mi, ix)?)))?;
+    let killed = &mut kill[start + step + 1];
+    let rest = &mut rest[..step];
+    if *killed || !rejoins(rest, (ix, c), (refs, predicated)) {
         return None;
     }
-    let rest = &mut rest[..step];
-    let mut target = None;
-    let mut joined = false;
-    for mi in rest.iter() {
+    *killed = true;
+    set_post_imm(first, ix, c);
+    for mi in rest {
         match mi {
-            MI::Jump(Some(_), l, false) if target.is_none() && refs.get(l) == Some(&1) => {
-                target = Some(l)
+            MI::Ld(_, _, Addr::Off(p, off)) | MI::St(_, _, Addr::Off(p, off)) if *p == ix => {
+                *off -= c;
             }
-            MI::Label(l) if Some(l) == target => joined = true,
-            MI::Ld(Reg::R(_), _, Addr::Off(p, off)) | MI::St(Reg::R(_), _, Addr::Off(p, off))
-                if *p == ix && rebased_offset(*off, c).is_some() => {}
-            _ if ends_post_modify_scan(mi) || touches_reg(mi, ix) => return None,
             _ => {}
         }
     }
-    if !joined && (target.is_some() || !predicated) {
-        return None;
-    }
-    set_post_imm(first, ix, c);
-    for mi in rest {
-        if let MI::Ld(_, _, Addr::Off(p, off)) | MI::St(_, _, Addr::Off(p, off)) = mi {
-            if *p == ix {
-                *off -= c;
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Whether `code` is straight, or a branch over a part of it that nothing else enters, and
+/// touches `ix` only for fields whose offsets can take a step by `c`.
+fn rejoins(
+    code: &[MI],
+    (ix, c): (Reg, i32),
+    (refs, predicated): (&BTreeMap<u32, usize>, bool),
+) -> bool {
+    let mut target = None;
+    let mut joined = predicated;
+    for mi in code {
+        match mi {
+            MI::Jump(Some(_), l, false) if target.is_none() && refs.get(l) == Some(&1) => {
+                target = Some(l);
+                joined = false;
             }
+            MI::Label(l) if Some(l) == target => joined = true,
+            _ if passes_step(mi, ix, c) => {}
+            _ => return false,
         }
     }
-    Some(start + step + 1)
+    joined
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Whether the step of `ix` by `c` can move before `mi`.
+fn passes_step(mi: &MI, ix: Reg, c: i32) -> bool {
+    match mi {
+        MI::Ld(Reg::R(_), _, Addr::Off(p, off)) | MI::St(Reg::R(_), _, Addr::Off(p, off))
+            if *p == ix && rebased_offset(*off, c).is_some() =>
+        {
+            true
+        }
+        _ => !ends_post_modify_scan(mi) && !touches_reg(mi, ix),
+    }
 }
 
 // TRLC-LINKS: REQ-TC-053
@@ -651,47 +689,8 @@ fn fold_guarded_step(
 pub fn fold_post_modify(mf: &mut MFunc) {
     let n = mf.insts.len();
     let mut kill = vec![false; n];
-    if mf.insts.iter().any(|m| {
-        matches!(
-            m,
-            MI::Jump(Some(_), _, false) | MI::LdIf(_, _, _, Addr::PreM(..))
-        )
-    }) && !mf.insts.iter().any(|m| match m {
-        MI::Raw(_) => true,
-        // The scalar estimate instructions cannot change DAG state.
-        MI::Asm(a) => !matches!(
-            a.template.as_str(),
-            "%F0 = RECIPS %F1;" | "%F0 = RSQRTS %F1;"
-        ),
-        _ => false,
-    }) && crate::window::circular_regs(mf).is_empty()
-    {
-        let refs = crate::branch::label_ref_counts(&mf.insts);
-        let mut start = None;
-        for k in 0..n {
-            match mf.insts[k] {
-                MI::Do(_, label) => start = Some((k + 1, label)),
-                MI::LoopEnd(label) => {
-                    let Some((i, end)) = start.take() else {
-                        continue;
-                    };
-                    if end != label {
-                        continue;
-                    }
-                    let predicated = mf.insts[i..k]
-                        .iter()
-                        .any(|m| matches!(m, MI::LdIf(_, _, _, Addr::PreM(..))));
-                    for j in i..if predicated { k } else { i + 1 } {
-                        if let Some(step) =
-                            fold_guarded_step(&mut mf.insts[j..k], &refs, &kill[j..k], predicated)
-                        {
-                            kill[j + step] = true;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+    if folds_guarded_steps(mf) {
+        fold_loop_steps(mf, &mut kill);
     }
     for i in 0..n {
         let Some(ix) = zero_offset_index(&mf.insts[i]) else {
@@ -715,12 +714,67 @@ pub fn fold_post_modify(mf: &mut MFunc) {
             kill[k] = true;
         }
     }
-    let mut k = 0;
-    mf.insts.retain(|_| {
-        let keep = !kill[k];
-        k += 1;
-        keep
-    });
+    let mut killed = kill.into_iter();
+    mf.insts.retain(|_| killed.next() == Some(false));
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Whether `mf` has guarded code or predicated taps and nothing with an effect on the DAGs
+/// that the instructions do not show.
+fn folds_guarded_steps(mf: &MFunc) -> bool {
+    let guarded = |m: &MI| {
+        matches!(
+            m,
+            MI::Jump(Some(_), _, false) | MI::LdIf(_, _, _, Addr::PreM(..))
+        )
+    };
+    let opaque = |m: &MI| match m {
+        MI::Raw(_) => true,
+        // The scalar estimate instructions cannot change DAG state.
+        MI::Asm(a) => !matches!(
+            a.template.as_str(),
+            "%F0 = RECIPS %F1;" | "%F0 = RSQRTS %F1;"
+        ),
+        _ => false,
+    };
+    mf.insts.iter().any(guarded)
+        && !mf.insts.iter().any(opaque)
+        && crate::window::circular_regs(mf).is_empty()
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The bodies of the innermost hardware loops.
+fn innermost_loops(insts: &[MI]) -> Vec<std::ops::Range<usize>> {
+    let mut open = None;
+    let mut loops = Vec::new();
+    for (k, mi) in insts.iter().enumerate() {
+        match mi {
+            MI::Do(_, label) => open = Some((k + 1, label)),
+            MI::LoopEnd(label) => {
+                let body = open.take().filter(|(_, l)| *l == label);
+                loops.extend(body.map(|(start, _)| start..k));
+            }
+            _ => {}
+        }
+    }
+    loops
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// [`fold_guarded_step`] on the first read of each innermost loop, on every one in a loop with
+/// predicated taps.
+fn fold_loop_steps(mf: &mut MFunc, kill: &mut [bool]) {
+    let refs = crate::branch::label_ref_counts(&mf.insts);
+    for body in innermost_loops(&mf.insts) {
+        let (i, k) = (body.start, body.end);
+        let predicated = mf.insts[body]
+            .iter()
+            .any(|m| matches!(m, MI::LdIf(_, _, _, Addr::PreM(..))));
+        let last = if predicated { k } else { i + 1 };
+        for j in i..last {
+            fold_guarded_step(&mut mf.insts[j..k], &mut kill[j..k], (&refs, predicated));
+        }
+    }
 }
 
 // TRLC-LINKS: REQ-TC-033, REQ-TC-162
@@ -1316,26 +1370,25 @@ mod tests {
     #[test]
     fn zero_branch_can_precede_multiply_but_not_add() {
         use crate::mir::{Cc, Comp, Op2, Reg::R};
-        crate::target::with(sharc_isa::target::Cpu::Adsp2137x, || {
-            for cc in [Cc::Eq, Cc::Ne] {
-                let branch = MI::Jump(Some(cc), 1, true);
-                let store = MI::St(R(0), false, Addr::Off(Reg::I(2), 7));
-                for op in [Op2::FMul, Op2::FAdd] {
-                    let compute = MI::Comp(None, Comp::Op2(op, R(0), R(1), R(4)));
-                    let mut mf = MFunc {
-                        insts: vec![compute.clone(), store.clone(), MI::Jump(Some(cc), 1, false)],
-                        ..Default::default()
-                    };
-                    fill_delay_slots(&mut mf);
-                    let expected = if op == Op2::FMul {
-                        vec![branch.clone(), compute, store.clone()]
-                    } else {
-                        vec![compute, branch.clone(), store.clone(), MI::Nop]
-                    };
-                    assert_eq!(mf.insts, expected);
-                }
-            }
-        });
+        let cases = [Cc::Eq, Cc::Ne].map(|cc| [(cc, Op2::FMul), (cc, Op2::FAdd)]);
+        for (cc, op) in cases.into_iter().flatten() {
+            let branch = MI::Jump(Some(cc), 1, true);
+            let store = MI::St(R(0), false, Addr::Off(Reg::I(2), 7));
+            let compute = MI::Comp(None, Comp::Op2(op, R(0), R(1), R(4)));
+            let mut mf = MFunc {
+                insts: vec![compute.clone(), store.clone(), MI::Jump(Some(cc), 1, false)],
+                ..Default::default()
+            };
+            crate::target::with(sharc_isa::target::Cpu::Adsp2137x, || {
+                fill_delay_slots(&mut mf)
+            });
+            let expected = if op == Op2::FMul {
+                vec![branch, compute, store]
+            } else {
+                vec![compute, branch, store, MI::Nop]
+            };
+            assert_eq!(mf.insts, expected);
+        }
     }
 
     // TRLC-LINKS: REQ-TC-053
@@ -1458,7 +1511,7 @@ mod tests {
         use crate::mir::{Cc, Comp, Imm, Op1, Op2, Reg::R};
         use crate::mirsim::Sim;
         let load = |r, x: f32| MI::Li(R(r), Imm::Num(x.to_bits()));
-        let op = |code, d, x, y| MI::Comp(None, Comp::Op2(code, R(d), R(x), R(y)));
+        let op = |code, [d, x, y]: [u8; 3]| MI::Comp(None, Comp::Op2(code, R(d), R(x), R(y)));
         for (input, expected) in [(-0.5, 6.0f32), (-4.0, 9.0)] {
             let mut mf = MFunc {
                 name: "guard".into(),
@@ -1469,15 +1522,15 @@ mod tests {
                     load(12, 1.0),
                     load(13, 3.0),
                     load(15, 1.0),
-                    op(Op2::FMul, 14, 3, 13),
-                    op(Op2::FAdd, 12, 12, 14),
+                    op(Op2::FMul, [14, 3, 13]),
+                    op(Op2::FAdd, [12, 12, 14]),
                     MI::Comp(None, Comp::Op1(Op1::FAbs, R(6), R(11))),
-                    op(Op2::FSub, 3, 6, 15),
+                    op(Op2::FSub, [3, 6, 15]),
                     MI::Comp(None, Comp::FComp(R(4), R(3))),
                     MI::Jump(Some(Cc::Ge), 1, false),
-                    op(Op2::FAdd, 12, 12, 3),
+                    op(Op2::FAdd, [12, 12, 3]),
                     MI::Label(1),
-                    op(Op2::FSub, 0, 12, 15),
+                    op(Op2::FSub, [0, 12, 15]),
                     MI::Mov(None, R(1), R(0)),
                     MI::Ld(Reg::I(12), false, Addr::Off(Reg::I(6), -1)),
                     MI::JumpInd(Reg::M(14), Reg::I(12), true),

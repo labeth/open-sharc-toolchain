@@ -527,8 +527,7 @@ pub fn reg_name(r: Reg) -> String {
         Reg::R(n) => format!("R{}", n),
         Reg::I(n) => format!("I{}", n),
         Reg::M(n) => format!("M{}", n),
-        Reg::Mr(false) => "MRF".into(),
-        Reg::Mr(true) => "MRB".into(),
+        Reg::Mr(_) => format!("MR{}", mr_suffix(r)),
         Reg::Sys(s) => s.name(),
         Reg::LoopImm(n) => n.to_string(),
     }
@@ -813,42 +812,8 @@ pub fn fixup_stub(func: &str, (k, d, args): (Fixup, Reg, &[Reg])) -> Vec<String>
             format!("{} = RND {}", f(d), f(d)),
             format!("{} = {} + {}", f(d), f(d), f(d)),
         ],
-        // a normal (MANT a is neither 0 nor all ones, so MANT a + 1 < 0): b is the special
-        // operand and a * RECIPS b gives the result; otherwise RECIPS(RECIPS(a) * b)
-        // (a = inf with |b| >= 2^126: RECIPS b is 0, but RECIPS a * b is 0, RECIPS 0 = inf).
-        (Fixup::Div, [a, b, ma]) => vec![
-            format!("{}:", l),
-            format!("{} = {} + 1", r(d), r(*ma)),
-            format!("IF GE JUMP {}_b", l),
-            format!("{} = RECIPS {}", f(d), f(*b)),
-            "RTS (DB)".into(),
-            format!("{} = {} * {}", f(d), f(*a), f(d)),
-            "NOP".into(),
-            format!("{}_b:", l),
-            format!("{} = RECIPS {}", f(d), f(*a)),
-            format!("{} = {} * {}", f(d), f(d), f(*b)),
-            "RTS (DB)".into(),
-            format!("{} = RECIPS {}", f(d), f(d)),
-            "NOP".into(),
-        ],
-        // Per processing element, without branches (a SIMD branch tests both elements):
-        // where n <= 0, d = a * RECIPS b; then where MANT a >= -1 (NOT MANT a <= 0; a is
-        // special), d = RECIPS(RECIPS(a) * b), as Fixup::Div. Multiplications leave the
-        // ALU flags; MANT a is restored (NOT twice), n is only passed.
-        (Fixup::DivLanes, [a, b, ma, n]) => vec![
-            format!("{}:", l),
-            format!("{} = PASS {}", r(*n), r(*n)),
-            format!("IF LE {} = RECIPS {}", f(d), f(*b)),
-            format!("{} = PASS {}", r(*n), r(*n)),
-            format!("IF LE {} = {} * {}", f(d), f(*a), f(d)),
-            format!("{} = NOT {}", r(*ma), r(*ma)),
-            format!("IF LE {} = RECIPS {}", f(d), f(*a)),
-            format!("{} = PASS {}", r(*ma), r(*ma)),
-            format!("IF LE {} = {} * {}", f(d), f(d), f(*b)),
-            "RTS (DB)".into(),
-            format!("IF LE {} = RECIPS {}", f(d), f(d)),
-            format!("{} = NOT {}", r(*ma), r(*ma)),
-        ],
+        (Fixup::Div, [a, b, ma]) => div_stub(&l, [d, *a, *b, *ma]),
+        (Fixup::DivLanes, [a, b, ma, n]) => div_lanes_stub(&l, [d, *a, *b, *ma, *n]),
         // RSQRTS: +-0 -> +-inf, +inf -> +0, negative or NaN -> NaN; RECIPS maps them to
         // +-0, +inf and NaN (sir::arith::fsqrt).
         (Fixup::Sqrt, [x]) => vec![
@@ -860,6 +825,54 @@ pub fn fixup_stub(func: &str, (k, d, args): (Fixup, Reg, &[Reg])) -> Vec<String>
         ],
         _ => unreachable!("fix-up with the wrong operands"),
     }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-056
+/// The stub of [`Fixup::Div`]. For a normal a (MANT a is neither 0 nor all ones, so MANT a + 1 < 0), b is the special
+/// operand and a * RECIPS b gives the result; otherwise RECIPS(RECIPS(a) * b)
+/// (a = inf with |b| >= 2^126: RECIPS b is 0, but RECIPS a * b is 0, RECIPS 0 = inf).
+fn div_stub(l: &str, [d, a, b, ma]: [Reg; 4]) -> Vec<String> {
+    let f = |r: Reg| rf(r, true);
+    let r = |r: Reg| rf(r, false);
+    vec![
+        format!("{}:", l),
+        format!("{} = {} + 1", r(d), r(ma)),
+        format!("IF GE JUMP {}_b", l),
+        format!("{} = RECIPS {}", f(d), f(b)),
+        "RTS (DB)".into(),
+        format!("{} = {} * {}", f(d), f(a), f(d)),
+        "NOP".into(),
+        format!("{}_b:", l),
+        format!("{} = RECIPS {}", f(d), f(a)),
+        format!("{} = {} * {}", f(d), f(d), f(b)),
+        "RTS (DB)".into(),
+        format!("{} = RECIPS {}", f(d), f(d)),
+        "NOP".into(),
+    ]
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-056
+/// The stub of [`Fixup::DivLanes`]: per processing element, without branches (a SIMD branch tests both elements):
+/// where n <= 0, d = a * RECIPS b; then where MANT a >= -1 (NOT MANT a <= 0; a is
+/// special), d = RECIPS(RECIPS(a) * b), as [`Fixup::Div`]. Multiplications leave the
+/// ALU flags; MANT a is restored (NOT twice), n is only passed.
+fn div_lanes_stub(l: &str, [d, a, b, ma, n]: [Reg; 5]) -> Vec<String> {
+    let f = |r: Reg| rf(r, true);
+    let r = |r: Reg| rf(r, false);
+    vec![
+        format!("{}:", l),
+        format!("{} = PASS {}", r(n), r(n)),
+        format!("IF LE {} = RECIPS {}", f(d), f(b)),
+        format!("{} = PASS {}", r(n), r(n)),
+        format!("IF LE {} = {} * {}", f(d), f(a), f(d)),
+        format!("{} = NOT {}", r(ma), r(ma)),
+        format!("IF LE {} = RECIPS {}", f(d), f(a)),
+        format!("{} = PASS {}", r(ma), r(ma)),
+        format!("IF LE {} = {} * {}", f(d), f(d), f(b)),
+        "RTS (DB)".into(),
+        format!("IF LE {} = RECIPS {}", f(d), f(d)),
+        format!("{} = NOT {}", r(ma), r(ma)),
+    ]
 }
 
 fn space(pm: bool) -> &'static str {
@@ -881,16 +894,15 @@ pub(crate) fn register(n: u32) -> Addr {
 }
 
 fn addr_str(pm: bool, a: &Addr) -> String {
-    match a {
-        Addr::Abs(s, o) if s.is_empty() => format!("{}(0x{:X})", space(pm), o),
-        Addr::Abs(s, 0) => format!("{}({})", space(pm), s),
-        Addr::Abs(s, o) => format!("{}({} + {})", space(pm), s, o),
-        Addr::Off(i, o) => format!("{}({}, {})", space(pm), o, reg_name(*i)),
-        Addr::Post(i, m) => format!("{}({}, {})", space(pm), reg_name(*i), reg_name(*m)),
-        Addr::PostImm(i, o) => format!("{}({}, {})", space(pm), reg_name(*i), o),
-        Addr::Slot(s, o) => format!("{}(<slot{}+{}>)", space(pm), s, o),
-        Addr::PreM(i, m) => format!("{}({}, {})", space(pm), reg_name(*m), reg_name(*i)),
-    }
+    let place = match a {
+        Addr::Abs(s, o) if s.is_empty() => format!("0x{:X}", o),
+        Addr::Abs(s, o) => imm_str(&Imm::Sym(s.clone(), *o)),
+        Addr::Off(i, o) => format!("{}, {}", o, reg_name(*i)),
+        Addr::Post(a, b) | Addr::PreM(b, a) => format!("{}, {}", reg_name(*a), reg_name(*b)),
+        Addr::PostImm(i, o) => format!("{}, {}", reg_name(*i), o),
+        Addr::Slot(s, o) => format!("<slot{}+{}>", s, o),
+    };
+    format!("{}({place})", space(pm))
 }
 
 fn imm_str(i: &Imm) -> String {

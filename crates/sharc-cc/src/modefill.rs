@@ -27,7 +27,7 @@
 //! the instruction after it to be mode free and the toggle not to end a loop. Not in code that
 //! runs from external memory (two instructions of effect latency there, PGR table A-11).
 
-use crate::mir::{MFunc, Reg, Sys, BDCST1, BDCST9, MI, PEYEN};
+use crate::mir::{Addr, Imm, MFunc, Reg, Sys, BDCST1, BDCST9, MI, PEYEN};
 
 /// MODE1 floating-point precision control (PGR 3-37, A-5).
 pub(crate) const RND32: u32 = 1 << 16;
@@ -54,34 +54,42 @@ pub fn enabled() -> bool {
 /// modification or copy of index registers other than I6/I7, when `bits` are only PEYEN, BDCST1 and
 /// BDCST9 (module doc).
 pub fn mode_free(mi: &MI, bits: u32) -> bool {
-    // Neither loading an integer bit pattern nor shifting it uses RND32.
     if bits == RND32 {
-        use crate::mir::{Comp, Op1, Op2};
-        return matches!(
-            mi,
-            MI::Li(Reg::R(_), _)
-                | MI::Comp(
-                    None,
-                    Comp::Op1(Op1::LshiftI(_), ..) | Comp::Op2(Op2::Lshift, ..)
-                )
-        );
+        return rounding_free(mi);
     }
     if bits & !(PEYEN | BDCST1 | BDCST9) != 0 {
         return false;
     }
     let dag = |r: &Reg| matches!(r, Reg::I(n) if *n != 6 && *n != 7);
     match mi {
-        MI::Modify(d, s, _) | MI::Mov(None, d, s) => dag(d) && dag(s),
-        MI::ModifyM(d, s, m) => dag(d) && dag(s) && matches!(m, Reg::M(_)),
+        MI::Modify(d, s, _) | MI::Mov(None, d, s) | MI::ModifyM(d, s, Reg::M(_)) => {
+            dag(d) && dag(s)
+        }
         _ => false,
     }
 }
 
 // TRLC-LINKS: REQ-TC-1280
-/// The MODE1 bits toggle `mi` changes, if it is an unfilled SIMD toggle.
-fn unfilled_toggle(mi: &MI) -> Option<u32> {
-    match mi {
-        MI::SimdOn(_, e) | MI::SimdOff(e) if e & FILLED == 0 => Some(PEYEN | e),
+/// Neither loading an integer bit pattern nor shifting it uses RND32.
+fn rounding_free(mi: &MI) -> bool {
+    use crate::mir::{Comp, Op1, Op2};
+    matches!(
+        mi,
+        MI::Li(Reg::R(_), _)
+            | MI::Comp(
+                None,
+                Comp::Op1(Op1::LshiftI(_), ..) | Comp::Op2(Op2::Lshift, ..)
+            )
+    )
+}
+
+// TRLC-LINKS: REQ-TC-1280
+/// The MODE1 bits changed at `k` by an unfilled SIMD toggle or by a rounding toggle with its
+/// NOP.
+fn unfilled_toggle(insts: &[MI], k: usize) -> Option<u32> {
+    match &insts[k..] {
+        [MI::SimdOn(_, e) | MI::SimdOff(e), ..] if e & FILLED == 0 => Some(PEYEN | e),
+        [MI::Bit("SET" | "CLR", Sys::Mode1, RND32), MI::Nop, ..] => Some(RND32),
         _ => None,
     }
 }
@@ -97,12 +105,8 @@ pub fn run(mf: &mut MFunc) {
     }
     let mut k = 0;
     while k < mf.insts.len() {
-        if let Some(bits) = unfilled_toggle(&mf.insts[k]) {
+        if let Some(bits) = unfilled_toggle(&mf.insts, k) {
             k = fill(mf, (k, bits));
-        } else if matches!(mf.insts[k], MI::Bit("SET" | "CLR", Sys::Mode1, RND32))
-            && matches!(mf.insts.get(k + 1), Some(MI::Nop))
-        {
-            k = fill(mf, (k, RND32));
         }
         k += 1;
     }
@@ -114,71 +118,70 @@ pub fn run(mf: &mut MFunc) {
 fn join_maps(mf: &mut MFunc) {
     let mut k = 0;
     while k < mf.insts.len() {
-        let MI::SimdOn(ref copies, 0) = mf.insts[k] else {
+        let Some((end, next)) = adjacent_map(&mf.insts, k) else {
             k += 1;
             continue;
         };
-        let &[(gain, source)] = copies.as_slice() else {
-            k += 1;
+        mf.insts.remove(next);
+        drop_repeated_strides(&mut mf.insts, end + 1..next);
+        mf.insts.remove(end);
+        if mf.circ.is_empty() {
+            reuse_advanced_index(&mut mf.insts, k, end);
+        }
+        k = end;
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1280
+/// For a map that starts at `start`: where its region ends and where the next one starts, if
+/// that does not need PEYEN cleared before it.
+fn adjacent_map(insts: &[MI], start: usize) -> Option<(usize, usize)> {
+    let MI::SimdOn(copies, 0) = &insts[start] else {
+        return None;
+    };
+    let &[(gain, source)] = copies.as_slice() else {
+        return None;
+    };
+    let keeps_gain = |mi: &&MI| {
+        matches!(mi, MI::Ld(..) | MI::St(..) | MI::Multi(_)) && !mi.defs_uses().0.contains(&gain)
+    };
+    let setup = |mi: &&MI| mode_free(mi, PEYEN) || matches!(mi, MI::Li(Reg::M(_), _));
+    let end = start + 1 + insts[start + 1..].iter().take_while(keeps_gain).count();
+    if gain != source || insts.get(end) != Some(&MI::SimdOff(0)) {
+        return None;
+    }
+    let next = end + 1 + insts[end + 1..].iter().take_while(setup).count();
+    (insts.get(next) == Some(&insts[start])).then_some((end, next))
+}
+
+// TRLC-LINKS: REQ-TC-1280
+/// A post-modify changes I, not M. The second map normally
+/// reinitializes both strides to the values still in the DAGs.
+fn drop_repeated_strides(insts: &mut Vec<MI>, setup: std::ops::Range<usize>) {
+    for p in setup.rev() {
+        let MI::Li(r @ Reg::M(_), _) = insts[p] else {
             continue;
         };
-        let start = k;
-        k += 1;
-        if gain != source {
-            continue;
-        }
-        while let Some(mi) = mf.insts.get(k) {
-            if !matches!(mi, MI::Ld(..) | MI::St(..) | MI::Multi(_))
-                || mi.defs_uses().0.contains(&gain)
-            {
-                break;
-            }
-            k += 1;
-        }
-        if mf.insts.get(k) != Some(&MI::SimdOff(0)) {
-            continue;
-        }
-        let mut next = k + 1;
-        while let Some(mi) = mf.insts.get(next) {
-            if !mode_free(mi, PEYEN) && !matches!(mi, MI::Li(Reg::M(_), _)) {
-                break;
-            }
-            next += 1;
-        }
-        if mf.insts.get(next) == Some(&mf.insts[start]) {
-            mf.insts.remove(next);
-            // A post-modify changes I, not M. The second map normally
-            // reinitializes both strides to the values still in the DAGs.
-            for p in (k + 1..next).rev() {
-                let MI::Li(r @ Reg::M(_), _) = mf.insts[p] else {
-                    continue;
-                };
-                let prior = mf.insts[..p]
-                    .iter()
-                    .rev()
-                    .take_while(|mi| {
-                        matches!(
-                            mi,
-                            MI::Ld(..)
-                                | MI::St(..)
-                                | MI::Multi(_)
-                                | MI::SimdOn(..)
-                                | MI::SimdOff(..)
-                                | MI::Li(..)
-                                | MI::Mov(None, ..)
-                                | MI::Modify(..)
-                                | MI::ModifyM(..)
-                        )
-                    })
-                    .find(|mi| mi.defs_uses().0.contains(&r));
-                if prior == Some(&mf.insts[p]) {
-                    mf.insts.remove(p);
-                }
-            }
-            mf.insts.remove(k);
-            if mf.circ.is_empty() {
-                reuse_advanced_index(&mut mf.insts, start, k);
-            }
+        let prior = insts[..p]
+            .iter()
+            .rev()
+            .take_while(|mi| {
+                matches!(
+                    mi,
+                    MI::Ld(..)
+                        | MI::St(..)
+                        | MI::Multi(_)
+                        | MI::SimdOn(..)
+                        | MI::SimdOff(..)
+                        | MI::Li(..)
+                        | MI::Mov(None, ..)
+                        | MI::Modify(..)
+                        | MI::ModifyM(..)
+                )
+            })
+            .find(|mi| mi.defs_uses().0.contains(&r));
+        if prior == Some(&insts[p]) {
+            insts.remove(p);
         }
     }
 }
@@ -188,54 +191,54 @@ fn join_maps(mf: &mut MFunc) {
 /// final address instead of rebuilding it from the common base. Count
 /// only proven linear post-modifies, in SHARC words.
 fn reuse_advanced_index(ins: &mut Vec<MI>, start: usize, k: usize) {
-    use crate::mir::{Addr, Imm};
     let [MI::Mov(None, dst, base), MI::Modify(d, s, offset), ..] = ins[k..] else {
         return;
     };
-    if dst != d || dst != s || dst == base || start < 3 {
+    if [d, s] != [dst, dst] || dst == base || start < 3 {
         return;
     }
-    let [MI::Mov(None, index, origin), MI::Li(Reg::M(_), _), MI::Modify(a, b, mut pos)] =
+    let [MI::Mov(None, index, origin), MI::Li(Reg::M(_), _), MI::Modify(a, b, first)] =
         ins[start - 3..start]
     else {
         return;
     };
-    if origin != base || index != a || index != b || index == base {
+    if [origin, a, b] != [base, index, index] || index == base {
         return;
     }
-    for m in ins[start + 1..k].iter().flat_map(parts) {
-        let defs = m.defs_uses().0;
-        if defs.contains(&base) {
-            return;
-        }
-        if !defs.contains(&index) {
-            continue;
-        }
+    let (before, map) = ins[..k].split_at(start);
+    let walked = advance(before, &map[1..], (index, base));
+    if walked.is_some_and(|n| first.wrapping_add(n) == offset) {
+        ins.splice(k..k + 2, [MI::Mov(None, dst, index)]);
+    }
+}
+
+// TRLC-LINKS: REQ-TC-1280
+/// By how many words the loads of `map` advance `index`, if they do so by constant strides
+/// set up in `before` and nothing writes `base`.
+fn advance(before: &[MI], map: &[MI], (index, base): (Reg, Reg)) -> Option<i32> {
+    let writes = |m: &MI, r: Reg| m.defs_uses().0.contains(&r);
+    if map.iter().any(|m| writes(m, base)) {
+        return None;
+    }
+    let mut words = 0i32;
+    for m in map.iter().flat_map(parts).filter(|m| writes(m, index)) {
         let MI::Ld(Reg::R(_), _, Addr::Post(p, stride)) = *m else {
-            return;
+            return None;
         };
-        if p != index {
-            return;
-        }
-        let Some(MI::Li(_, Imm::Num(step))) = ins[..start]
+        let setup = before
             .iter()
             .rev()
             .take_while(|x| mode_free(x, PEYEN) || matches!(x, MI::Li(Reg::M(_), _)))
-            .find(|x| x.defs_uses().0.contains(&stride))
-        else {
-            return;
+            .find(|x| writes(x, stride))?;
+        let MI::Li(_, Imm::Num(step)) = setup else {
+            return None;
         };
-        if ins[start + 1..k]
-            .iter()
-            .any(|x| x.defs_uses().0.contains(&stride))
-        {
-            return;
+        if p != index || map.iter().any(|x| writes(x, stride)) {
+            return None;
         }
-        pos = pos.wrapping_add(*step as i32);
+        words = words.wrapping_add(*step as i32);
     }
-    if pos == offset {
-        ins.splice(k..k + 2, [MI::Mov(None, dst, index)]);
-    }
+    Some(words)
 }
 
 // TRLC-LINKS: REQ-TC-1280
@@ -253,6 +256,7 @@ fn fill(mf: &mut MFunc, (k, bits): (usize, u32)) -> usize {
         .chain(after(mf, (slot, bits)))
         .collect();
     let misses = std::cell::OnceCell::new();
+    let weighs_misses = bits == RND32 && crate::target::five_stage();
     let best = cands
         .into_iter()
         .filter_map(|j| {
@@ -265,10 +269,7 @@ fn fill(mf: &mut MFunc, (k, bits): (usize, u32)) -> usize {
                 return None;
             }
             let extra = pm_misses(&moved).saturating_sub(*misses.get_or_init(|| pm_misses(mf)));
-            let pays = extra == 0
-                || (bits == RND32
-                    && crate::target::five_stage()
-                    && extra < crate::regalloc::frequencies(mf)[k]);
+            let pays = extra == 0 || (weighs_misses && extra < crate::regalloc::frequencies(mf)[k]);
             pays.then_some((after as i64 - before as i64, j, moved, at))
         })
         .min_by_key(|c| (c.0, c.1));

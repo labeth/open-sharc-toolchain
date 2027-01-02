@@ -72,56 +72,70 @@ impl<'a> Emitter<'a> {
         emit_default_sections(
             &mut self.s,
             &self.m.globals,
-            self.records.data_sections,
-            &preferred,
+            (self.records.data_sections, &preferred),
         );
         emit_named_sections(&mut self.s, &self.m.globals);
         emit_file_table(&mut self.s, &self.files);
         if !funcs.is_empty() || !self.m.asm.is_empty() {
             let _ = writeln!(self.s, "    .section .text;");
         }
-        // A jump to an identical local wrapper keeps its own address and
-        // transfers the caller's frame intact (PGR 4-16). Compare after
-        // allocation, including linkage stores and the restore convention.
-        use mir::MI;
         let mut wrappers: Vec<&MFunc> = Vec::new();
         for f in funcs {
-            if f.opt_size
-                && !f.export
-                && !f.interrupt
-                && !f.external_code
-                && !self.records.wcet_info
-                && crate::target::five_stage()
-                && matches!(f.insts.last(), Some(MI::RestoreRet(_)))
-                && f.insts.iter().any(|i| matches!(i, MI::Call(_)))
-                && f.insts.iter().all(|i| {
-                    matches!(
-                        i,
-                        MI::Mov(..) | MI::St(..) | MI::Call(_) | MI::RestoreRet(_)
-                    )
-                })
-                && self.m.func(&f.name).is_some_and(|fun| {
-                    fun.attrs
-                        .section
-                        .as_deref()
-                        .is_none_or(|s| s == ".text" || s.starts_with(".text."))
-                })
-            {
-                if let Some(first) = wrappers.iter().find(|other| other.insts == f.insts) {
-                    self.switch_code_section(f);
-                    self.emit_function_header(f);
-                    let _ = writeln!(self.s, "    JUMP {};", first.name);
-                    let _ = writeln!(self.s, "    .size {}, . - {};", f.name, f.name);
-                    continue;
-                }
-                wrappers.push(f);
+            let wrapper = self.is_wrapper(f);
+            let same = wrappers.iter().find(|first| first.insts == f.insts);
+            if let Some(first) = same.filter(|_| wrapper) {
+                self.emit_jump_to(f, &first.name);
+                continue;
             }
+            wrappers.extend(wrapper.then_some(f));
             self.emit_function(f);
         }
         self.emit_file_asm(funcs);
         emit_wcet_loops(&mut self.s, &self.wcet_entries);
         emit_wcet_guards(&mut self.s, &self.guard_recs);
         emit_lw_objects(&mut self.s, funcs);
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// Whether `f` is a local function that only calls another one, so that it may be a jump
+    /// to an identical one.
+    fn is_wrapper(&self, f: &MFunc) -> bool {
+        use mir::MI;
+        let special = [
+            !f.opt_size,
+            f.export,
+            f.interrupt,
+            f.external_code,
+            self.records.wcet_info,
+        ];
+        if special.contains(&true) || !crate::target::five_stage() {
+            return false;
+        }
+        let forwards = |i: &MI| {
+            matches!(
+                i,
+                MI::Mov(..) | MI::St(..) | MI::Call(_) | MI::RestoreRet(_)
+            )
+        };
+        let returns = matches!(f.insts.last(), Some(MI::RestoreRet(_)));
+        let calls = f.insts.iter().any(|i| matches!(i, MI::Call(_)));
+        let only_calls = calls && f.insts.iter().all(forwards);
+        let in_text = |fun: &sir::Function| {
+            let section = fun.attrs.section.as_deref();
+            section.is_none_or(|s| s == ".text" || s.starts_with(".text."))
+        };
+        returns && only_calls && self.m.func(&f.name).is_some_and(in_text)
+    }
+
+    // TRLC-LINKS: REQ-TC-052
+    /// A jump to an identical local wrapper keeps its own address and
+    /// transfers the caller's frame intact (PGR 4-16). They are compared after
+    /// allocation, including linkage stores and the restore convention.
+    fn emit_jump_to(&mut self, f: &MFunc, first: &str) {
+        self.switch_code_section(f);
+        self.emit_function_header(f);
+        let _ = writeln!(self.s, "    JUMP {first};");
+        let _ = writeln!(self.s, "    .size {}, . - {};", f.name, f.name);
     }
 
     // TRLC-LINKS: REQ-TC-052, REQ-TC-223
@@ -239,12 +253,12 @@ fn global_in_default_section(g: &sir::Global, sp: Space, init: Option<bool>) -> 
 
 // TRLC-LINKS: REQ-TC-052
 /// The objects without a section of their own; with `own` (`-fdata-sections`) each in the
-/// section `NAME.object` of its kind.
+/// section `NAME.object` of its kind. The linker may put the arrays of `preferred` into
+/// program memory.
 fn emit_default_sections(
     s: &mut String,
     globals: &[sir::Global],
-    own: bool,
-    preferred: &BTreeSet<&String>,
+    (own, preferred): (bool, &BTreeSet<&String>),
 ) {
     for (sec, sp, init) in DEFAULT_SECTIONS {
         let (auto, gs): (Vec<_>, Vec<_>) = globals
@@ -252,22 +266,26 @@ fn emit_default_sections(
             .filter(|g| global_in_default_section(g, sp, init))
             .partition(|g| sp == Space::Dm && g.words > 1 && preferred.contains(&g.name));
         // Like .pmdata, use loadable zero words: crt0 clears only the contiguous .bss.
-        for g in auto {
-            emit_section(
-                s,
-                &quote_section_name(&format!(".data.autopm.{}", g.name)),
-                &[g],
-            );
-        }
+        emit_own_sections(s, ".data.autopm", &auto);
         if own {
-            for g in gs {
-                emit_section(s, &quote_section_name(&format!("{sec}.{}", g.name)), &[g]);
-            }
+            emit_own_sections(s, sec, &gs);
         } else {
             emit_section(s, sec, &gs);
         }
     }
     emit_wide_sections(s, globals);
+}
+
+// TRLC-LINKS: REQ-TC-052
+/// Each of `globals` in a section `prefix.object`.
+fn emit_own_sections(s: &mut String, prefix: &str, globals: &[&sir::Global]) {
+    for g in globals {
+        emit_section(
+            s,
+            &quote_section_name(&format!("{prefix}.{}", g.name)),
+            &[*g],
+        );
+    }
 }
 
 /// The sections of the native 40-bit objects: name with its `.section` operands, memory

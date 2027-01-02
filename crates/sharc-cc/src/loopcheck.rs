@@ -210,17 +210,15 @@ fn check_mode_latency(mf: &MFunc) -> Result<(), String> {
         if !writes_mode(&mf.insts[k]) {
             continue;
         }
+        let rounding = matches!(
+            mf.insts[k],
+            MI::Bit("SET" | "CLR", Sys::Mode1, crate::modefill::RND32)
+        );
+        let fills = |m: &&MI| {
+            rounding && !mf.external_code && crate::modefill::mode_free(m, crate::modefill::RND32)
+        };
         let next = mf.insts[k + 1..].iter().find(|m| !pseudo(m));
-        if let Some(m) = next.filter(|m| !safe(m)) {
-            if !mf.external_code
-                && matches!(
-                    mf.insts[k],
-                    MI::Bit("SET" | "CLR", Sys::Mode1, crate::modefill::RND32)
-                )
-                && crate::modefill::mode_free(m, crate::modefill::RND32)
-            {
-                continue;
-            }
+        if let Some(m) = next.filter(|m| !safe(m) && !fills(m)) {
             return Err(format!(
                 "{}: `{}` directly after a MODE1/MODE2 change (effect latency, PGR A-31)",
                 mf.name,

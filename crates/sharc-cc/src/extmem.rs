@@ -135,54 +135,62 @@ impl Scan<'_> {
     // TRLC-LINKS: REQ-TC-091
     /// The definitions of `mi` (no bundle) with their origins.
     fn defs(&self, mi: &MI) -> Vec<(Reg, Origin)> {
-        match mi {
-            MI::Li(r, Imm::Num(n)) => vec![(*r, number(*n))],
-            MI::Li(r, Imm::Sym(s, _)) => vec![(*r, self.places.symbol(s))],
-            MI::SlotAddr(r, ..) => vec![(*r, NEAR)],
-            MI::Mov(_, r, q) => vec![(*r, self.get(*q))],
-            MI::Modify(r, q, k) => vec![(*r, sum(self.get(*q), number(*k as u32)))],
-            MI::ModifyM(r, q, m) => vec![(*r, sum(self.get(*q), self.get(*m)))],
-            MI::Comp(_, Comp::Op2(Op2::Add | Op2::Sub, r, a, b)) => {
-                vec![(*r, sum(self.get(*a), self.get(*b)))]
+        let (r, origin) = match mi {
+            MI::Li(r, Imm::Num(n)) => (r, number(*n)),
+            MI::Li(r, Imm::Sym(s, _)) => (r, self.places.symbol(s)),
+            MI::SlotAddr(r, ..) => (r, NEAR),
+            MI::Mov(_, r, q) => (r, self.get(*q)),
+            MI::Modify(r, q, k) => (r, sum(self.get(*q), number(*k as u32))),
+            MI::ModifyM(r, a, b) | MI::Comp(_, Comp::Op2(Op2::Add | Op2::Sub, r, a, b)) => {
+                (r, sum(self.get(*a), self.get(*b)))
             }
-            // A post-modify step of a pointer stays in its object; everything else (a load, a
-            // call's result) is not known, except that it may carry on an operand's address.
-            _ => {
-                let (d, u) = mi.defs_uses();
-                let far = u.iter().fold(0, |o, r| o | self.get(*r)) & FAR;
-                let far = if matches!(mi, MI::Comp(..)) { far } else { 0 };
-                let step = |r: &Reg| step_of(mi) == Some(*r);
-                d.into_iter()
-                    .filter(|r| !step(r))
-                    .map(|r| (r, UNKNOWN | far))
-                    .collect()
-            }
-        }
+            _ => return self.other_defs(mi),
+        };
+        vec![(*r, origin)]
+    }
+
+    // TRLC-LINKS: REQ-TC-091
+    /// A post-modify step of a pointer stays in its object; everything else (a load, a
+    /// call's result) is not known, except that it may carry on an operand's address.
+    fn other_defs(&self, mi: &MI) -> Vec<(Reg, Origin)> {
+        let (d, u) = mi.defs_uses();
+        let far = u.iter().fold(0, |o, r| o | self.get(*r)) & FAR;
+        let far = if matches!(mi, MI::Comp(..)) { far } else { 0 };
+        let step = |r: &Reg| step_of(mi) == Some(*r);
+        d.into_iter()
+            .filter(|r| !step(r))
+            .map(|r| (r, UNKNOWN | far))
+            .collect()
     }
 
     // TRLC-LINKS: REQ-TC-091
     fn run(&mut self) {
-        let mf = self.mf;
-        for (r, g) in &mf.objects {
+        for (r, g) in &self.mf.objects {
             self.add(*r, self.places.symbol(g));
         }
-        let mut again = true;
-        while again {
-            again = false;
-            for mi in mf.insts.iter().flat_map(parts) {
-                for (r, o) in self.defs(mi) {
-                    // The entry's copy of a parameter with a known object.
-                    again |= !mf.objects.contains_key(&r) && self.add(r, o);
-                }
+        while self.pass() {}
+    }
+
+    // TRLC-LINKS: REQ-TC-091
+    /// Adds what every definition says; whether any of it is new.
+    fn pass(&mut self) -> bool {
+        let mf = self.mf;
+        let mut new = false;
+        for mi in mf.insts.iter().flat_map(parts) {
+            for (r, o) in self.defs(mi) {
+                // The entry's copy of a parameter with a known object.
+                new |= !mf.objects.contains_key(&r) && self.add(r, o);
             }
         }
+        new
     }
 
     // TRLC-LINKS: REQ-TC-091
     /// Whether a SIMD access through `r` may leave internal memory.
     fn out_of_reach(&self, r: Reg) -> bool {
         let o = self.get(r);
-        o & FAR != 0 || (!self.places.assume_internal && (o == 0 || o & UNKNOWN != 0))
+        let near = self.places.assume_internal || (o != 0 && o & UNKNOWN == 0);
+        o & FAR != 0 || !near
     }
 }
 

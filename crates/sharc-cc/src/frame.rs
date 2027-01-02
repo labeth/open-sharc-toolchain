@@ -493,7 +493,13 @@ pub fn share_slots(mf: &mut MFunc) {
 /// function unless `SHARC_CC_FRAME_HOT=0`, else the slots in creation order below the
 /// save area), after sharing its slots when the frame exceeds window A.
 fn plan_frame(mf: &mut MFunc, nsaved: u32) -> Layout {
-    let normal = !(mf.interrupt || mf.fast_interrupt || mf.opt_size || mf.compact_calls);
+    let special = [
+        mf.interrupt,
+        mf.fast_interrupt,
+        mf.opt_size,
+        mf.compact_calls,
+    ];
+    let normal = !special.contains(&true);
     // Sharing changes nothing a function whose frame fits window A could gain from.
     if normal && nsaved + mf.slots.iter().sum::<u32>() > WINDOW && knob("SHARC_CC_SLOT_SHARE") {
         share_slots(mf);
@@ -655,37 +661,38 @@ fn plan_saves(mf: &MFunc, used: &BTreeSet<Reg>) -> Saves {
     // (a superset of the used ones up to the last) at the start of the save area, the
     // others as before (docs/abi.md). The index registers likewise, right after the data
     // registers. -Os returns through the shared routine also without saved data registers.
-    // In a speed-selected leaf kernel, the two out-of-line transfers can
-    // cost more than an iteration. Limit expansion to register-only loops
-    // with one return, so the inline restore is never duplicated.
-    let hot_leaf = mf.compact_calls
-        && crate::target::five_stage()
-        && mf.slots.is_empty()
-        && saved.iter().all(|r| matches!(r, Reg::R(_)))
-        && mf.insts.iter().any(|m| matches!(m, MI::Do(..)))
-        && !mf
-            .insts
-            .iter()
-            .any(|m| matches!(m, MI::Call(_) | MI::CallInd(_)))
-        && mf.insts.iter().filter(|m| matches!(m, MI::Ret)).count() == 1;
-    let shared_ret =
-        (mf.opt_size || mf.compact_calls) && !mf.interrupt && !mf.fast_interrupt && !hot_leaf;
+    let handler = mf.interrupt || mf.fast_interrupt;
+    let small = mf.opt_size || mf.compact_calls;
+    let shared_ret = small && !handler && !hot_leaf(mf, &saved);
     let (shared, shared_i) = if shared_ret {
         (SHARED_R.count(&saved), SHARED_I.count(&saved))
     } else {
         (0, 0)
     };
-    if shared > 0 || shared_i > 0 {
-        saved = shared_first(&saved, shared, shared_i);
-    }
     Saves {
-        saved,
+        saved: shared_first(&saved, shared, shared_i),
         lregs: isr_lregs(mf, used),
         wide: mf.interrupt && !mf.fast_interrupt,
         shared,
         shared_i,
         shared_ret,
     }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-456
+/// In a speed-selected leaf kernel, the two out-of-line transfers can
+/// cost more than an iteration. Limit expansion to register-only loops
+/// with one return, so the inline restore is never duplicated.
+fn hot_leaf(mf: &MFunc, saved: &[Reg]) -> bool {
+    if !mf.compact_calls || !crate::target::five_stage() {
+        return false;
+    }
+    let count = |is: fn(&MI) -> bool| mf.insts.iter().filter(|m| is(m)).count();
+    let calls = count(|m| matches!(m, MI::Call(_) | MI::CallInd(_)));
+    let loops = count(|m| matches!(m, MI::Do(..)));
+    let returns = count(|m| matches!(m, MI::Ret));
+    let registers_only = mf.slots.is_empty() && saved.iter().all(|r| matches!(r, Reg::R(_)));
+    registers_only && loops > 0 && (calls, returns) == (0, 1)
 }
 
 // TRLC-LINKS: REQ-TC-052, REQ-TC-456
@@ -805,24 +812,32 @@ fn frame_entry(mf: &MFunc, sv: &Saves, below: u32) -> Vec<MI> {
     }
     // At most two pushes can replace MODIFY + CALL without growing the
     // prologue. Keep the shared restore: the slot order is unchanged.
-    if sv.shared > 0 && sv.shared <= 2 && below == sv.shared as u32 && saves_by_push() {
+    let few = (1..=2).contains(&sv.shared) && saves_by_push();
+    if few && below == sv.shared as u32 {
         return SHARED_R
             .prefix(sv.shared)
             .map(|r| MI::St(r, false, Addr::Post(Reg::I(7), Reg::M(7))))
             .collect();
     }
+    pro.extend(shared_saves(sv));
+    pro
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-456
+/// The calls that fill the start of the save area of an allocated frame.
+fn shared_saves(sv: &Saves) -> Vec<MI> {
     if sv.combined() {
-        pro.push(MI::SaveRegs((sv.shared + sv.shared_i) as u8));
-        return pro;
+        return vec![MI::SaveRegs((sv.shared + sv.shared_i) as u8)];
     }
-    if sv.shared == 1 && crate::target::five_stage() {
-        pro.push(MI::St(
+    let mut pro = Vec::new();
+    match sv.shared {
+        0 => {}
+        1 if crate::target::five_stage() => pro.push(MI::St(
             Reg::R(SHARED_SAVE[0]),
             false,
             Addr::Off(Reg::I(6), -2),
-        ));
-    } else if sv.shared > 0 {
-        pro.push(MI::SaveRegs(sv.shared as u8));
+        )),
+        n => pro.push(MI::SaveRegs(n as u8)),
     }
     if sv.shared_i > 0 {
         pro.push(MI::Modify(Reg::I(4), Reg::I(6), sv.i_base()));
@@ -1334,32 +1349,34 @@ pub(crate) fn pack_entry_zero(mf: &mut MFunc) {
     else {
         return;
     };
-    if mf.interrupt
-        || mf.fast_interrupt
-        || mf
-            .insts
-            .iter()
-            .any(|m| matches!(m, MI::Raw(_) | MI::Asm(_)))
-    {
+    let assembly = |m: &MI| matches!(m, MI::Raw(_) | MI::Asm(_));
+    if mf.interrupt || mf.fast_interrupt || mf.insts.iter().any(assembly) {
         return;
     }
-    let mut written = BTreeSet::new();
-    for k in 1..mf.insts.len() {
-        let MI::Li(r, ref imm) = mf.insts[k] else {
-            break;
-        };
-        if !matches!(r, Reg::R(_) | Reg::I(_) | Reg::M(_)) {
-            break;
-        }
-        if written.insert(r) && matches!(r, Reg::R(_)) && matches!(imm, Imm::Num(0)) {
-            let zero = MI::Comp(None, Comp::Op2(Op2::Xor, r, r, r));
-            if let Some(parts) = crate::bundle::realize(mf, &[zero, push.clone()]) {
-                mf.insts[0] = MI::Multi(parts);
-                mf.insts.remove(k);
-            }
-            break;
-        }
+    let Some((k, r)) = first_zero(&mf.insts[1..]) else {
+        return;
+    };
+    let zero = MI::Comp(None, Comp::Op2(Op2::Xor, r, r, r));
+    if let Some(parts) = crate::bundle::realize(mf, &[zero, push.clone()]) {
+        mf.insts[0] = MI::Multi(parts);
+        mf.insts.remove(1 + k);
     }
+}
+
+// TRLC-LINKS: REQ-TC-052, REQ-TC-456
+/// The first data register that the immediate loads at the start of `code` clear, before any
+/// other load of it, and the index of that load.
+fn first_zero(code: &[MI]) -> Option<(usize, Reg)> {
+    let mut written = BTreeSet::new();
+    code.iter()
+        .map_while(|m| match m {
+            MI::Li(r @ (Reg::R(_) | Reg::I(_) | Reg::M(_)), imm) => Some((*r, imm)),
+            _ => None,
+        })
+        .enumerate()
+        .filter(|(_, (r, _))| written.insert(*r))
+        .find(|(_, (r, imm))| matches!((r, imm), (Reg::R(_), Imm::Num(0))))
+        .map(|(k, (r, _))| (k, r))
 }
 
 // TRLC-LINKS: REQ-TC-171, REQ-TC-620

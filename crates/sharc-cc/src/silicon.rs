@@ -111,10 +111,11 @@ fn writes_mode(mi: &MI) -> bool {
 /// it and it cannot be split.
 pub fn slot_ok(mi: &MI) -> bool {
     let a = crate::target::cpu().chip().anomalies;
-    let accesses = || parts(mi).iter().any(|p| address(p).is_some());
-    !(a.around_external && may_be_register(mi)
-        || a.modify_result && parts(mi).iter().any(enhanced_modify)
-        || a.mr_with_external && accesses() && parts(mi).iter().any(sets_mr))
+    let any = |has: fn(&MI) -> bool| parts(mi).iter().any(has);
+    let register = a.around_external && may_be_register(mi);
+    let late_result = a.modify_result && any(enhanced_modify);
+    let product_beside_access = a.mr_with_external && any(|p| address(p).is_some()) && any(sets_mr);
+    !(register || late_result || product_beside_access)
 }
 
 /// Which accesses of a function may be external.
@@ -182,31 +183,16 @@ fn pad_modifies(mf: &mut MFunc) {
     let mut moved = BTreeMap::new();
     let mut out = Vec::with_capacity(mf.insts.len());
     // Keep this valid for MIR callers that supplied labels without using new_label().
-    for mi in &mf.insts {
-        if let MI::Label(l) = mi {
-            mf.next_label = mf.next_label.max(*l);
-        }
-    }
+    let labels = mf.insts.iter().filter_map(label);
+    mf.next_label = labels.fold(mf.next_label, u32::max);
     let insts = std::mem::take(&mut mf.insts);
     for (k, mi) in insts.iter().enumerate() {
-        let mi = mi.clone();
-        if !parts(&mi).iter().any(enhanced_modify) {
-            out.push(mi);
+        let end = loop_ends_here(&out, &ends);
+        out.push(mi.clone());
+        let late = parts(mi).iter().any(enhanced_modify);
+        if !late || (end.is_empty() && independent(mi, &insts[k + 1..])) {
             continue;
         }
-        let from = out.iter().rposition(|m| !pseudo(m)).map_or(0, |k| k + 1);
-        let end: Vec<_> = out[from..]
-            .iter()
-            .filter_map(|m| match m {
-                MI::Label(l) if ends.contains(l) => Some(*l),
-                _ => None,
-            })
-            .collect();
-        if end.is_empty() && independent(&mi, &insts[k + 1..]) {
-            out.push(mi);
-            continue;
-        }
-        out.push(mi);
         // A jump to an old loop-end label must still execute MODIFY. Only the DO
         // changes target; its new end label names the following separator.
         for old in end {
@@ -216,14 +202,37 @@ fn pad_modifies(mf: &mut MFunc) {
         }
         out.push(MI::Nop);
     }
-    for mi in &mut out {
+    move_loop_ends(&mut out, &moved);
+    mf.insts = out;
+}
+
+// TRLC-LINKS: REQ-TC-091
+/// Lets each hardware loop whose end label `moved` renames end at the new label.
+fn move_loop_ends(insts: &mut [MI], moved: &BTreeMap<u32, u32>) {
+    for mi in insts {
         if let MI::Do(_, l) = mi {
-            if let Some(new) = moved.get(l) {
-                *l = *new;
-            }
+            *l = moved.get(l).copied().unwrap_or(*l);
         }
     }
-    mf.insts = out;
+}
+
+// TRLC-LINKS: REQ-TC-091
+fn label(mi: &MI) -> Option<u32> {
+    match mi {
+        MI::Label(l) => Some(*l),
+        _ => None,
+    }
+}
+
+// TRLC-LINKS: REQ-TC-091
+/// The labels of `ends` that the instruction after `out` gets.
+fn loop_ends_here(out: &[MI], ends: &BTreeSet<u32>) -> Vec<u32> {
+    let from = out.iter().rposition(|m| !pseudo(m)).map_or(0, |k| k + 1);
+    out[from..]
+        .iter()
+        .filter_map(label)
+        .filter(|l| ends.contains(l))
+        .collect()
 }
 
 // TRLC-LINKS: REQ-TC-091
@@ -308,33 +317,40 @@ struct Before {
 }
 
 // TRLC-LINKS: REQ-TC-091
+/// For each loop-end label how many instructions the mode writes of the loop's last two still
+/// bar an external access. NR004008L 15000004 / NR003347G 09000022: a DO's first instruction
+/// can follow its loop end. Only mode writes in the last two instructions can
+/// reach it. Padding added later can only increase their distance.
+fn back_edges(insts: &[MI], ends: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
+    let mut back_edges = BTreeMap::new();
+    let mut left = 0;
+    for (idx, mi) in insts.iter().enumerate() {
+        if !pseudo(mi) {
+            left = mode_after(mi, left);
+            continue;
+        }
+        let end = label(mi).filter(|l| ends.contains(l));
+        let last = insts[idx + 1..].iter().find(|m| !pseudo(m));
+        if let (Some(l), Some(last)) = (end, last) {
+            back_edges.insert(l, mode_after(last, left));
+        }
+    }
+    back_edges
+}
+
+// TRLC-LINKS: REQ-TC-091
 /// 09000021 and 09000022: NOPs between the instructions that must not follow each other. None
 /// is needed in a delay slot: a register access does not stand there ([`slot_ok`]), and a mode
 /// write is one instruction (its own NOP or the branch) and more away from it.
 fn separate(insts: &mut Vec<MI>, reach: &Reach) {
     let ends = end_labels(insts);
-    // NR004008L 15000004 / NR003347G 09000022: a DO's first instruction can
-    // follow its loop end. Only mode writes in the last two instructions can
-    // reach it. Padding added below can only increase their distance.
-    let mut back_edges = BTreeMap::new();
-    let mut left = 0;
-    for (idx, mi) in insts.iter().enumerate() {
-        if let MI::Label(l) = mi {
-            if ends.contains(l) {
-                if let Some(last) = insts[idx + 1..].iter().find(|m| !pseudo(m)) {
-                    back_edges.insert(*l, mode_after(last, left));
-                }
-            }
-        } else if !pseudo(mi) {
-            left = mode_after(mi, left);
-        }
-    }
+    let back_edges = back_edges(insts, &ends);
     let mut out = Vec::with_capacity(insts.len());
     let mut before = Before::default();
     let mut slots = 0u32;
     for mi in std::mem::take(insts) {
         if pseudo(&mi) {
-            before.external |= matches!(&mi, MI::Label(l) if !ends.contains(l));
+            before.external |= label(&mi).is_some_and(|l| !ends.contains(&l));
             out.push(mi);
             continue;
         }
@@ -342,10 +358,7 @@ fn separate(insts: &mut Vec<MI>, reach: &Reach) {
         let nops = if slots > 0 {
             0
         } else {
-            // A volatile unknown pointer can reach either external memory or IOP;
-            // satisfying one hazard must not suppress the other (NR004008L pp. 3-4).
-            let mode = if external { before.mode } else { 0 };
-            mode.max(u32::from(before.external && may_be_register(&mi)))
+            before.nops(&mi, external)
         };
         for _ in 0..nops {
             put_before(&mut out, &ends, MI::Nop);
@@ -354,18 +367,29 @@ fn separate(insts: &mut Vec<MI>, reach: &Reach) {
             MI::Jump(_, _, true) | MI::JumpInd(_, _, true) => 2,
             _ => slots.saturating_sub(1),
         };
-        let mut mode = mode_after(&mi, before.mode.saturating_sub(nops));
-        if let MI::Do(_, l) = mi {
-            mode = mode.max(back_edges.get(&l).copied().unwrap_or(2));
-        }
-        before = Before {
+        let mode = mode_after(&mi, before.mode.saturating_sub(nops));
+        before = match mi {
             // The first instruction of a loop also follows its last.
-            external: external || matches!(mi, MI::Do(..)),
-            mode,
+            MI::Do(_, l) => Before {
+                external: true,
+                mode: mode.max(back_edges.get(&l).copied().unwrap_or(2)),
+            },
+            _ => Before { external, mode },
         };
         out.push(mi);
     }
     *insts = out;
+}
+
+impl Before {
+    // TRLC-LINKS: REQ-TC-091
+    /// How many NOPs `mi`, an external access or not, needs before it.
+    fn nops(&self, mi: &MI, external: bool) -> u32 {
+        // A volatile unknown pointer can reach either external memory or IOP;
+        // satisfying one hazard must not suppress the other (NR004008L pp. 3-4).
+        let mode = if external { self.mode } else { 0 };
+        mode.max(u32::from(self.external && may_be_register(mi)))
+    }
 }
 
 // TRLC-LINKS: REQ-TC-091
@@ -428,16 +452,25 @@ mod tests {
                 vec![MI::Li(Reg::R(1), Imm::Num(0)), first, reg()],
             ))
         };
-        assert_eq!(one(through(4)), 1);
-        assert_eq!(one(sym("_ext")), 1);
-        assert_eq!(one(through(6)), 0);
-        assert_eq!(one(sym("_in")), 0);
-        assert_eq!(one(reg()), 0);
+        for (access, gap) in [
+            (through(4), 1),
+            (sym("_ext"), 1),
+            (through(6), 0),
+            (sym("_in"), 0),
+            (reg(), 0),
+        ] {
+            assert_eq!(one(access.clone()), gap, "{access:?}");
+        }
         assert_eq!(nops(&after(true, vec![through(4), reg()])), 0);
-        // The way back of a loop: its last instruction stays the last.
+    }
+
+    // TRLC-LINKS: REQ-TC-091
+    #[test]
+    fn the_way_back_of_a_loop_keeps_the_distance_too() {
+        // Its last instruction stays the last.
         let body = vec![
             MI::Do(Reg::R(1), 5),
-            reg(),
+            load(register(0x2450)),
             MI::Label(5),
             through(4),
             MI::Rti,
