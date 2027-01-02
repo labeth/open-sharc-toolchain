@@ -23,7 +23,7 @@
 //!
 //! The parts: `setup` (regions, entries, block classes), `fixpoint` (contexts and the
 //! per-function worklist), `memfacts` (facts about memory words along a path, write sets),
-//! `refine` (branch conditions), `eval` and `calls` (transfer functions), `check` (the
+//! `refine` (branch conditions), `eval` and `calls` (transfer functions), `stride` (places in the records of a table), `check` (the
 //! verdicts), `intops` (integer arithmetic), `graph` (control-flow helpers).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -45,6 +45,7 @@ mod memfacts;
 mod refine;
 mod setup;
 mod stopped;
+mod stride;
 
 /// Contexts per function before calls are merged, unless the configuration gives a number.
 pub const MAX_CTX: usize = 12;
@@ -216,6 +217,7 @@ pub struct Analyzer<'m> {
     /// Per function and value: the blocks that use it.
     users: std::rc::Rc<Vec<Vec<Vec<usize>>>>,
     rels: std::rc::Rc<Vec<crate::linrel::Rel>>,
+    orders: std::rc::Rc<Vec<crate::order::Order>>,
 }
 
 /// The path facts at a program point: refined values and memory-word facts by key.

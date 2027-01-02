@@ -13,7 +13,7 @@
 //! proves (a store outside its object is reported, and the heap model is valid once it is
 //! fixed).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sir::{InitWord, Space};
 
@@ -67,6 +67,25 @@ struct Cells {
     smash_by: Vec<String>,
 }
 
+/// The places of an access in the records of a table: every offset is a multiple of `step` plus one
+/// of `at` (each in `0..step`): one field of every record, or a few places of an array in each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stride {
+    pub step: i128,
+    pub at: BTreeSet<i128>,
+}
+
+impl Stride {
+    // TRLC-LINKS: REQ-TC-120
+    /// One place in every record.
+    pub fn one(step: i128, at: i128) -> Stride {
+        Stride {
+            step,
+            at: [at.rem_euclid(step)].into(),
+        }
+    }
+}
+
 /// A segment of words: (lo, hi, value, changes).
 type Seg = (i128, i128, AbsVal, u32);
 
@@ -114,7 +133,7 @@ impl Cells {
     // TRLC-LINKS: REQ-TC-120
     /// The join of `v` and the stored values of the words of `span` (only those of the
     /// residue of a strided one-word access).
-    fn read(&self, v: AbsVal, (span, stride): (&Int, Option<(i128, i128)>), syms: &Syms) -> AbsVal {
+    fn read(&self, v: AbsVal, (span, stride): (&Int, Option<&Stride>), syms: &Syms) -> AbsVal {
         let v = self.read_exact(v, (span, stride), syms);
         let v = self.read_smash(v, span, syms);
         self.read_strided(v, (span, stride), syms)
@@ -136,15 +155,15 @@ impl Cells {
     }
 
     // TRLC-LINKS: REQ-TC-120
-    /// The strided segments the span meets (not those of another residue of its stride).
+    /// The strided segments the span meets (not those of residues its stride has not).
     fn read_strided(
         &self,
         v: AbsVal,
-        (span, stride): (&Int, Option<(i128, i128)>),
+        (span, stride): (&Int, Option<&Stride>),
         syms: &Syms,
     ) -> AbsVal {
         let meets = |((k, r), (lo, hi, _, _)): &(&(i128, i128), &Seg)| {
-            let disjoint = matches!(stride, Some((k2, r2)) if k2 == *k && r2 != *r);
+            let disjoint = stride.is_some_and(|s| s.step == *k && !s.at.contains(r));
             !span.clamp(*lo, *hi).is_bot() && !disjoint
         };
         self.strided_segments()
@@ -156,7 +175,7 @@ impl Cells {
     fn read_exact(
         &self,
         v: AbsVal,
-        (span, stride): (&Int, Option<(i128, i128)>),
+        (span, stride): (&Int, Option<&Stride>),
         syms: &Syms,
     ) -> AbsVal {
         match span.values() {
@@ -177,6 +196,16 @@ impl Cells {
         let mut changed = false;
         for k in ks {
             changed |= put.apply(self.exact.entry(*k).or_insert((AbsVal::Bot, 0)));
+        }
+        changed
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// A store at each place of a stride.
+    fn store_places(&mut self, s: &Stride, range: (i128, i128), put: &Put) -> bool {
+        let mut changed = false;
+        for r in &s.at {
+            changed |= self.store_strided((s.step, *r), range, put);
         }
         changed
     }
@@ -263,9 +292,9 @@ fn keep_few(segs: &mut Vec<Seg>, syms: &Syms) {
 }
 
 // TRLC-LINKS: REQ-TC-120
-/// Whether offset `o` is a word of the stride's residue (any word without a stride).
-fn on_stride(stride: Option<(i128, i128)>, o: i128) -> bool {
-    stride.is_none_or(|(k, r)| (o - r).rem_euclid(k) == 0)
+/// Whether offset `o` is a word of the stride's residues (any word without a stride).
+fn on_stride(stride: Option<&Stride>, o: i128) -> bool {
+    stride.is_none_or(|s| s.at.contains(&o.rem_euclid(s.step)))
 }
 
 // TRLC-LINKS: REQ-TC-120
@@ -428,9 +457,9 @@ pub struct Regions {
     pub frozen: bool,
     /// Trace only regions whose name contains this (debugging).
     pub trace_only: Option<String>,
-    /// The stride (k, residue mod k) of the next load or store, when its address is
-    /// `base + k*i + c` (set by the analyser for that access only).
-    pub stride: Option<(i128, i128)>,
+    /// The stride of the next load or store, when its address is `base + k*i + c` (set by the
+    /// analyser for that access only).
+    pub stride: Option<Stride>,
     /// The function storing now (debugging: who wrote a range).
     pub who: String,
     /// Widening thresholds of heap words (sorted): those of the function storing now (the
@@ -505,7 +534,7 @@ impl InitWords<'_> {
 
     // TRLC-LINKS: REQ-TC-120
     /// The join of the words of `off` that lie on a stride's residue (one field of a table).
-    fn on(&self, off: &Int, stride: Option<(i128, i128)>) -> AbsVal {
+    fn on(&self, off: &Int, stride: Option<&Stride>) -> AbsVal {
         let (lo, hi) = (off.lo.max(0), off.hi.min(self.w.len() as i128 - 1));
         let words = (lo..=hi).filter(|k| off.contains(*k) && on_stride(stride, *k));
         join_all(words.map(|k| self.word(k)), self.syms)
@@ -569,7 +598,7 @@ impl Regions {
     fn init_val(
         &mut self,
         id: RegionId,
-        (off, stride): (&Int, Option<(i128, i128)>),
+        (off, stride): (&Int, Option<&Stride>),
         syms: &Syms,
     ) -> AbsVal {
         match &self.list[id as usize].init {
@@ -599,7 +628,8 @@ impl Regions {
         }
         let span = span_of(off, words, syms);
         // a strided one-word access touches only the words of its residue
-        let stride = self.stride.or(span.stride()).filter(|_| words == 1);
+        let stride = self.stride_at(&span).filter(|_| words == 1);
+        let stride = stride.as_ref();
         let v = self.init_val(id, (&span, stride), syms);
         match self.cells.get(&id) {
             Some(c) => c.read(v, (&span, stride), syms),
@@ -654,15 +684,23 @@ impl Regions {
         let lim = self.list[id as usize].size.as_ref().map(|z| z.hi - 1);
         let th = self.store_thresholds(val);
         let put = Put { val, syms, th: &th };
+        let stride = self.stride_at(&span);
         let c = self.cells.entry(id).or_default();
-        let changed = match (span.values(), self.stride.or(span.stride())) {
+        let changed = match (span.values(), stride) {
             (Some(ks), _) if ks.len() <= crate::dom::SET_MAX => c.store_exact(ks, &put),
-            (_, Some(key)) if words == 1 => c.store_strided(key, clip(&span, lim), &put),
+            (_, Some(s)) if words == 1 => c.store_places(&s, clip(&span, lim), &put),
             _ => c.store_range(clip(&span, lim), (lim, &put), &self.who),
         };
         if changed {
             self.note_change(id, &span);
         }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The stride of an access to the words `span`.
+    fn stride_at(&self, span: &Int) -> Option<Stride> {
+        let own = || span.stride().map(|(k, r)| Stride::one(k, r));
+        self.stride.clone().or_else(own)
     }
 
     // TRLC-LINKS: REQ-TC-120

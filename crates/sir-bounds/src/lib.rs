@@ -30,6 +30,7 @@ pub mod dom;
 pub mod link;
 pub mod linrel;
 pub mod mem;
+pub mod order;
 pub mod report;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

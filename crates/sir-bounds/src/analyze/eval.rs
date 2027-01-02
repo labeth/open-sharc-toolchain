@@ -16,6 +16,7 @@ use super::{
 use crate::dom::*;
 use crate::link::{c_name, loc_of};
 use crate::mem::{Init, Kind, Region, ABS_DM, ABS_PM};
+use crate::order::Query;
 
 // TRLC-LINKS: REQ-TC-120
 /// The space a pointer type addresses (data memory for anything else).
@@ -277,7 +278,7 @@ impl Analyzer<'_> {
     // TRLC-LINKS: REQ-TC-120
     fn eval_load(&mut self, at: At, inst: &Inst, vals: Vals) -> AbsVal {
         let rt = inst.ty;
-        let p = self.sharpened(at.fi, inst.args[0], vals);
+        let p = self.sharpened((at.fi, at.b), inst.args[0], vals);
         let words = rt.map(|t| t.words()).unwrap_or(1);
         let space = ptr_space(self.m.funcs[at.fi].ty(inst.args[0]));
         self.check(at, (&p, words, space), (AccessKind::Load, vals.st));
@@ -300,13 +301,13 @@ impl Analyzer<'_> {
     fn eval_store(&mut self, at: At, inst: &Inst, vals: Vals) {
         let m = self.m;
         let f = &m.funcs[at.fi];
-        let p = self.sharpened(at.fi, inst.args[0], vals);
+        let p = self.sharpened((at.fi, at.b), inst.args[0], vals);
         let words = f.ty(inst.args[1]).words();
         let space = ptr_space(f.ty(inst.args[0]));
         self.check(at, (&p, words, space), (AccessKind::Store, vals.st));
         self.check_write(at, &p, (AccessKind::Store, words));
         self.note_write(at.fi, &p, words as i128);
-        let v = self.stored_value(at.fi, inst, vals);
+        let v = self.stored_value((at.fi, at.b), inst, vals);
         self.regions.thresholds = self.cmp_th[at.fi].clone();
         if self.dump.is_some() {
             self.regions.who = format!(
@@ -368,13 +369,13 @@ impl Analyzer<'_> {
     /// The value a store writes to the heap: without local facts; a stored address (also
     /// one cast to an integer) tied to its loop counter, as at an access: the stored word is
     /// no loop value, so the meet cannot stop growth; data for wide or float values.
-    fn stored_value(&self, fi: usize, inst: &Inst, vals: Vals) -> AbsVal {
+    fn stored_value(&self, (fi, b): (usize, usize), inst: &Inst, vals: Vals) -> AbsVal {
         let vt = self.m.funcs[fi].ty(inst.args[1]);
         let vsrc = self
             .ptr_cast_source(fi, inst.args[1])
             .unwrap_or(inst.args[1]);
         let mut v = self.strip(&vals.get(inst.args[1]));
-        if let (AbsVal::Ptr(_), AbsVal::Ptr(sv)) = (&v, self.sharpened(fi, vsrc, vals)) {
+        if let (AbsVal::Ptr(_), AbsVal::Ptr(sv)) = (&v, self.sharpened((fi, b), vsrc, vals)) {
             v = self.strip(&AbsVal::Ptr(sv));
         }
         if vt.words() > 1 || vt.is_float() || vt.is_fract() {
@@ -648,6 +649,9 @@ impl Analyzer<'_> {
     fn int_result(&self, at: At, inst: &Inst, (vals, ints): (Vals, &[Int])) -> Int {
         let r = int_op((inst.op, inst.ty.unwrap()), ints, &self.syms);
         let mut r = self.sub_bound(at.fi, inst, (ints, r));
+        if let Some((lo, hi)) = self.tested_difference((at.fi, at.b), inst, (vals, ints)) {
+            r = r.clamp(lo, hi);
+        }
         if let Some(d) = self.const_remainder(at.fi, inst, vals) {
             r = r.clamp(0, d - 1);
         }
@@ -707,6 +711,44 @@ impl Analyzer<'_> {
             Int::range(lo, hi)
         } else {
             r
+        }
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The range of `x - y` where the tests on the way say `x >= y`: nothing wraps.
+    fn tested_difference(
+        &self,
+        (fi, b): (usize, usize),
+        inst: &Inst,
+        (vals, ints): (Vals, &[Int]),
+    ) -> Option<(i128, i128)> {
+        if inst.op != Opcode::Sub || inst.ty != Some(Type::U32) {
+            return None;
+        }
+        let most = |v: Value| self.most_of(v, vals);
+        let q = self.order_at(fi, &most);
+        let known = q.at_least(b, (inst.args[0], inst.args[1]));
+        let (x, y) = (&ints[0], &ints[1]);
+        known.then(|| ((x.lo - y.hi).max(0), (x.hi - y.lo).max(0)))
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The largest value of `v` where it is defined.
+    pub(super) fn most_of(&self, v: Value, vals: Vals) -> Option<i128> {
+        vals.env[v.0 as usize].as_int().map(|i| i.hi)
+    }
+
+    // TRLC-LINKS: REQ-TC-120
+    /// The relations of two values in function `fi`.
+    pub(super) fn order_at<'a>(
+        &'a self,
+        fi: usize,
+        most: &'a dyn Fn(Value) -> Option<i128>,
+    ) -> Query<'a> {
+        Query {
+            f: &self.m.funcs[fi],
+            order: &self.orders[fi],
+            most,
         }
     }
 

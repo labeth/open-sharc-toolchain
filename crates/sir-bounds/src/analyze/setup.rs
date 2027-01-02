@@ -248,6 +248,25 @@ fn param_index(np: u32) -> Int {
     }
 }
 
+// TRLC-LINKS: REQ-TC-120
+/// The functions by name.
+fn numbers_of(m: &Module) -> HashMap<String, usize> {
+    let names = m.funcs.iter().enumerate();
+    names.map(|(i, f)| (f.name.clone(), i)).collect()
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// Whether the environment has the variable `name`.
+fn asked(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
+// TRLC-LINKS: REQ-TC-120
+/// The relations of two values, per function.
+fn orders_of(m: &Module) -> std::rc::Rc<Vec<crate::order::Order>> {
+    std::rc::Rc::new(m.funcs.iter().map(crate::order::compute).collect())
+}
+
 impl<'m> Analyzer<'m> {
     // TRLC-LINKS: REQ-TC-120
     pub fn new(m: &'m Module, cfg: &'m Config) -> Analyzer<'m> {
@@ -272,19 +291,13 @@ impl<'m> Analyzer<'m> {
     // TRLC-LINKS: REQ-TC-120
     /// The analyser before the per-function symbols and the regions of the program.
     fn blank(m: &'m Module, cfg: &'m Config) -> Analyzer<'m> {
-        let fidx = m
-            .funcs
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.name.clone(), i))
-            .collect();
         let (defs, thresholds) = m.funcs.iter().map(defs_and_thresholds).unzip();
         Analyzer {
             m,
             cfg,
             syms: Syms::default(),
             regions: Regions::new(),
-            fidx,
+            fidx: numbers_of(m),
             ctxs: m.funcs.iter().map(|_| Vec::new()).collect(),
             pass: 0,
             stack: Vec::new(),
@@ -301,8 +314,8 @@ impl<'m> Analyzer<'m> {
             converged: false,
             course: Default::default(),
             addr_taken: addr_taken_funcs(m),
-            trace: std::env::var_os("SIR_BOUNDS_TRACE").is_some(),
-            debug: std::env::var_os("SIR_BOUNDS_DEBUG").is_some(),
+            trace: asked("SIR_BOUNDS_TRACE"),
+            debug: asked("SIR_BOUNDS_DEBUG"),
             dump: std::env::var("SIR_BOUNDS_DUMP").ok(),
             dma_addrs: Self::dma_addrs(cfg),
             dma_stores: HashMap::new(),
@@ -318,6 +331,7 @@ impl<'m> Analyzer<'m> {
             local: HashSet::new(),
             users: std::rc::Rc::new(m.funcs.iter().map(users_of).collect()),
             rels: std::rc::Rc::new(m.funcs.iter().map(crate::linrel::compute).collect()),
+            orders: orders_of(m),
         }
     }
 

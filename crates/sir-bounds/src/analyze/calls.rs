@@ -92,12 +92,16 @@ impl Analyzer<'_> {
                 return ControlFlow::Break(AbsVal::Top);
             };
             let args = inst.args.iter();
-            let args = args.map(|v| self.sharpened(at.fi, *v, vals)).collect();
+            let args = args
+                .map(|v| self.sharpened((at.fi, at.b), *v, vals))
+                .collect();
             return ControlFlow::Continue((vec![s.clone()], args));
         }
         let fp = vals.get(inst.args[0]);
         let args = inst.args[1..].iter();
-        let args: Vec<AbsVal> = args.map(|v| self.sharpened(at.fi, *v, vals)).collect();
+        let args: Vec<AbsVal> = args
+            .map(|v| self.sharpened((at.fi, at.b), *v, vals))
+            .collect();
         let mut t = match &fp {
             AbsVal::Ptr(p) if !p.any => self.pointer_targets(at, p),
             AbsVal::Bot => return ControlFlow::Break(AbsVal::Bot),

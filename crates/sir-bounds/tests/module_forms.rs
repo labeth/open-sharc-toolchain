@@ -734,3 +734,51 @@ fn filters_set_in_a_loop_over_their_rows() {
         assert!(!filters_in_rows(rows, rows + 1), "{rows} rows");
     }
 }
+
+/// A table of 8 records, each with a list of 4 numbers and a pointer behind it; `put` changes `n`
+/// numbers of a record, and `get` reads through its pointer.
+fn lists_in_records(n: u32) -> String {
+    format!(
+        "static float room[16];\n\
+         static struct {{ unsigned on, list[4]; float *to; }} t[8];\n\
+         void init(void) {{ unsigned i; for (i = 0; i < 8u; i++) t[i].to = room; }}\n\
+         void put(unsigned i, unsigned v) {{ unsigned k;\n\
+           if (i >= 8u) return;\n\
+           for (k = 0; k < {n}u; k++) t[i].list[k] = v + (k ^ i); }}\n\
+         float get(unsigned i) {{ float *p = i < 8u ? t[i].to : 0; return p ? p[15] : 0.0f; }}\n"
+    )
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn a_list_in_a_record_leaves_the_field_behind_it() {
+    let cfg = "entry init\nentry-any put\nentry-any get\n";
+    assert!(proven(&lists_in_records(4), cfg, "put"));
+    assert!(proven(&lists_in_records(4), cfg, "get"));
+    // one number more lies on the pointer
+    assert!(!proven(&lists_in_records(5), cfg, "put"));
+    assert!(!proven(&lists_in_records(5), cfg, "get"));
+}
+
+/// A ring of 64 words out of which `n` go in two straight runs: to its end, and on from its start.
+/// `end` is what the program takes for the end of the ring.
+fn two_runs(end: u32, second: &str) -> bool {
+    let text = format!(
+        "static unsigned ring[64], out[64];\n\
+         void take(unsigned at, unsigned n) {{ unsigned i, first;\n\
+           at &= 63u; if (n > 64u) n = 64u;\n\
+           first = {end}u - at; if (first > n) first = n;\n\
+           for (i = 0; i < first; i++) out[i] = ring[at + i];\n\
+           for (; i < n; i++) out[i] = ring[{second}]; }}\n"
+    );
+    proven(&text, "entry-any take\n", "take")
+}
+
+// TRLC-LINKS: REQ-TC-120
+#[test]
+fn a_ring_read_in_two_runs() {
+    assert!(two_runs(64, "i - first"));
+    // the first run one word too long, the second one word too early
+    assert!(!two_runs(65, "i - first"));
+    assert!(!two_runs(64, "i - first - 1u"));
+}

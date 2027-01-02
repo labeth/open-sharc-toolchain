@@ -25,6 +25,9 @@ allocators, the contracts of assembly functions and the accepted assumptions.
 - Linear relations (`linrel`): pointer induction variables `p = B + O + k*i` made by address
   strength reduction, solved over a loop's incoming edges; exact modulo 2^32, so an access
   through `p` uses the range of `i` at that point (refined by the loop test).
+- Two values that both change (`order`): `i + a <= k` after the test of `i` against the rest `k - a`
+  of a ring, and `x >= y` for a counter that goes on where another loop ended; from the tests on
+  every way to the access, unsigned 32-bit values only.
 - Control flow: worklist in reverse post-order per function and call context; branch
   refinement on integer and pointer compares (through `conv`, `add`/`sub` of constants);
   widening at loop headers to thresholds (the function's constants, 0, ±2^k, 2^k-1) after the
