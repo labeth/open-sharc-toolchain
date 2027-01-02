@@ -34,6 +34,9 @@ CSMITH_OPTS = [
     "--no-argc",
 ]
 
+# --gen -> the generator beside this file
+OWN = {"dsp": "dspgen.py", "rings": "ringgen.py"}
+
 # name -> sharc-cc options (the program and -I/-o are added). "tv" runs sharc-cc-tv.
 CONFIGS = {
     "O0": ["-O0"],
@@ -108,10 +111,10 @@ class Hunt:
 
     # TRLC-LINKS: REQ-TC-052
     def gen(self, seed, d):
-        """The program of seed in d/p.c: Csmith's, or with --gen dsp dspgen.py's."""
+        """The program of seed in d/p.c: Csmith's, or that of our own generator --gen names."""
         c = d / "p.c"
-        if self.a.gen == "dsp":
-            cmd = [sys.executable, str(HERE / "dspgen.py"), str(seed), str(c)]
+        if self.a.gen in OWN:
+            cmd = [sys.executable, str(HERE / OWN[self.a.gen]), str(seed), str(c)]
         else:
             cmd = [
                 "csmith",
@@ -435,9 +438,9 @@ def parse_args():
     ap.add_argument(
         "--configs",
         default=",".join(CONFIGS),
-        help="sharc-cc configurations, each with @CPU for another processor (fast reassociates float sums: not for --gen dsp)",
+        help="sharc-cc configurations, each with @CPU for another processor (fast reassociates float sums: not for --gen dsp or rings)",
     )
-    ap.add_argument("--gen", choices=["csmith", "dsp"], default="csmith")
+    ap.add_argument("--gen", choices=["csmith", *OWN], default="csmith")
     ap.add_argument("--csmith", default="", help="extra csmith options")
     ap.add_argument(
         "--csmith-include",

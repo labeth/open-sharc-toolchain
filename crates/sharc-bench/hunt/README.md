@@ -24,6 +24,11 @@ disagreement:
   circular buffers; well defined by construction. Run without the `fast`
   configuration (it reassociates float sums) and, as translation validation takes many
   minutes on them, without `tv`.
+- **Rings** (`--gen rings`, `ringgen.py`): random loops over delay lines, of sizes that are and
+  are not powers of two, with taps, a second ring and single fields in the same struct, and words
+  worked on in place. Their positions live in index registers that wrap, with and without
+  `-fcircbuf`, so run both: `--configs O2,Os,circ,plus`. A volatile input keeps some of the loops
+  from being pipelined, so the local clean-ups meet plain loops as well. Not with `fast`, as above.
 - **EMI** (`--emi N`): N variants per program with statements that the x86-64 gcov profile
   shows unexecuted deleted at random (`rt/host_rt64.c`); each variant gets its own oracle.
 
