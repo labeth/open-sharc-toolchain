@@ -633,7 +633,14 @@ fn fold_guarded_step(
     }
     *killed = true;
     set_post_imm(first, ix, c);
-    for mi in rest {
+    rebase_fields(rest, ix, c);
+    Some(())
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// The fields of `ix` in `code` keep their places after `ix` has taken a step by `c`.
+fn rebase_fields(code: &mut [MI], ix: Reg, c: i32) {
+    for mi in code {
         match mi {
             MI::Ld(_, _, Addr::Off(p, off)) | MI::St(_, _, Addr::Off(p, off)) if *p == ix => {
                 *off -= c;
@@ -641,7 +648,6 @@ fn fold_guarded_step(
             _ => {}
         }
     }
-    Some(())
 }
 
 // TRLC-LINKS: REQ-TC-053
@@ -693,20 +699,7 @@ pub fn fold_post_modify(mf: &mut MFunc) {
         fold_loop_steps(mf, &mut kill);
     }
     for i in 0..n {
-        let Some(ix) = zero_offset_index(&mf.insts[i]) else {
-            continue;
-        };
-        if let Some((j, c)) = find_post_modify(&mf.insts, &kill, (i + 1, ix)) {
-            set_post_imm(&mut mf.insts[i], ix, c);
-            kill[j] = true;
-            for mi in &mut mf.insts[i + 1..j] {
-                if let MI::Ld(_, _, Addr::Off(p, off)) | MI::St(_, _, Addr::Off(p, off)) = mi {
-                    if *p == ix {
-                        *off -= c;
-                    }
-                }
-            }
-        }
+        fold_later_step(&mut mf.insts, &mut kill, i);
     }
     for k in 0..n {
         if let Some((j, ix, c)) = access_after_step(&mf.insts, &kill, k) {
@@ -716,6 +709,18 @@ pub fn fold_post_modify(mf: &mut MFunc) {
     }
     let mut killed = kill.into_iter();
     mf.insts.retain(|_| killed.next() == Some(false));
+}
+
+// TRLC-LINKS: REQ-TC-053
+/// Folds the next step of the index of the access at `i` into that access; marks the step in
+/// `kill`.
+fn fold_later_step(insts: &mut [MI], kill: &mut [bool], i: usize) -> Option<()> {
+    let ix = zero_offset_index(&insts[i])?;
+    let (j, c) = find_post_modify(insts, kill, (i + 1, ix))?;
+    set_post_imm(&mut insts[i], ix, c);
+    kill[j] = true;
+    rebase_fields(&mut insts[i + 1..j], ix, c);
+    Some(())
 }
 
 // TRLC-LINKS: REQ-TC-053

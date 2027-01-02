@@ -36,7 +36,7 @@ fn passable(mf: &MFunc, refs: &BTreeMap<u32, usize>, k: usize) -> bool {
 
 // TRLC-LINKS: REQ-TC-427, REQ-TC-054
 /// The last write to either index on the unique path into the loop is `hi = lo + 1`.
-pub(crate) fn adjacent_at_entry(mf: &MFunc, d: usize, lo: Reg, hi: Reg) -> bool {
+pub(crate) fn adjacent_at_entry(mf: &MFunc, d: usize, (lo, hi): (Reg, Reg)) -> bool {
     use crate::mir::{Comp, Op1};
     let refs = label_refs(mf);
     for k in (0..d).rev() {

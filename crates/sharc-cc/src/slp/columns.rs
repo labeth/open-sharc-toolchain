@@ -35,7 +35,7 @@ pub(crate) fn pair_columns(mf: &MFunc, span: LoopSpan) -> Option<MFunc> {
     let [lo, hi] = columns.indices[..] else {
         return None;
     };
-    if !crate::sched::adjacent_at_entry(mf, span.d, lo, hi) {
+    if !crate::sched::adjacent_at_entry(mf, span.d, (lo, hi)) {
         return None;
     }
     let first = ops[*columns.remove.first()?].clone();
